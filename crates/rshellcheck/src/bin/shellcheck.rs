@@ -529,13 +529,16 @@ fn run(config: RunConfig) -> ExitCode {
     // the Haskell Quiet formatter, which folds inputs lazily and reports the
     // first failing result. A read failure counts as a problem (exit 1), not a
     // runtime error (2), matching the oracle.
+    // An rc file that could not be read turns the formatter's status into a
+    // runtime failure (2), as `process` does with `rcReadFailed`.
+    let rc_read_failed = || config.as_ref().is_some_and(ConfigLookup::rc_read_failed);
     if format == "quiet" {
         for i in &inputs {
             if load(i, &spec_template, dialect, config.as_ref(), &sys).is_problem() {
-                return ExitCode::from(1);
+                return ExitCode::from(if rc_read_failed() { 2 } else { 1 });
             }
         }
-        return ExitCode::SUCCESS;
+        return ExitCode::from(if rc_read_failed() { 2 } else { 0 });
     }
 
     let loaded = if jobs > 1 && inputs.len() > 1 && inputs.iter().all(|path| path.is_file()) {
@@ -592,6 +595,9 @@ fn run(config: RunConfig) -> ExitCode {
         return ExitCode::from(2);
     }
 
+    if rc_read_failed() {
+        return ExitCode::from(2);
+    }
     ExitCode::from(exit_status(&loaded))
 }
 

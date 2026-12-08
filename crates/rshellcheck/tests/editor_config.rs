@@ -434,7 +434,7 @@ fn rcfile_replaces_the_shellcheckrc_and_keeps_the_editorconfig() -> io::Result<(
         &run,
         &json1(&[on(X_2086, "m/x.sh")]),
         "Warning: unable to read --rcfile nope",
-        1,
+        2,
     );
     Ok(())
 }

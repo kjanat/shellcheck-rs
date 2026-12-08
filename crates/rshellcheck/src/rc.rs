@@ -21,7 +21,7 @@
 //! are dropped upstream too: `readConfig` runs the sub-parser with its own
 //! state and keeps only the annotations, so only the fatal SC1134 survives.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::Path;
 
 use rshellcheck_core::ast::Annotation;
@@ -540,6 +540,9 @@ pub struct ConfigLookup {
     /// `getRcConfig`'s cache: the directory last searched and what was found,
     /// with `/` standing for the `--rcfile`.
     cache: RefCell<Option<(String, Option<RawConfig>)>>,
+    /// `rcReadFailed`: set when an rc file could not be read, which ends the
+    /// run with a failure status.
+    rc_read_failed: Cell<bool>,
 }
 
 impl ConfigLookup {
@@ -549,7 +552,16 @@ impl ConfigLookup {
         Self {
             rcfile,
             cache: RefCell::new(None),
+            rc_read_failed: Cell::new(false),
         }
+    }
+
+    /// Whether an rc file this lookup looked for could not be read: an
+    /// unreadable `--rcfile`, or a `.shellcheckrc` that exists and fails to
+    /// read.
+    #[must_use]
+    pub const fn rc_read_failed(&self) -> bool {
+        self.rc_read_failed.get()
     }
 
     /// `getConfig`, parsed: returns the name and contents of .shellcheckrc for
@@ -584,18 +596,24 @@ impl ConfigLookup {
         {
             return result.clone();
         }
+        let on_rc_read_failure = || self.rc_read_failed.set(true);
         let result = self.rcfile.as_deref().map_or_else(
             // `findConfig`/`readConfig` select the FIRST candidate that EXISTS
-            // (doesFileExist). A nearer existing-but-unreadable file is still
+            // (`rcFileExists`). A nearer existing-but-unreadable file is still
             // selected: the oracle reports the read error and uses an empty
             // config, rather than silently falling through to a parent or user
             // config.
-            || config_paths(&key).iter().find_map(|p| read_config(p)),
+            || {
+                config_paths(&key)
+                    .iter()
+                    .find_map(|p| read_config_with(p, rc_file_exists, &on_rc_read_failure))
+            },
             // We have a specified rcfile. Ignore normal rcfile resolution.
             |file| {
-                let result = read_config(file);
+                let result = read_config_with(file, does_file_exist, &on_rc_read_failure);
                 if result.is_none() {
                     eprintln!("Warning: unable to read --rcfile {file}");
+                    on_rc_read_failure();
                 }
                 result
             },
@@ -610,7 +628,18 @@ impl ConfigLookup {
 /// verbatim in SC1134, as the oracle does.
 #[must_use]
 pub fn read_config(file: &str) -> Option<RawConfig> {
-    if !does_file_exist(file) {
+    read_config_with(file, does_file_exist, &|| {})
+}
+
+/// `readConfig fileExists onReadFailure file`: [`read_config`], with the test
+/// for whether `file` exists, and what to do when it exists but cannot be
+/// read.
+fn read_config_with(
+    file: &str,
+    file_exists: fn(&str) -> bool,
+    on_read_failure: &dyn Fn(),
+) -> Option<RawConfig> {
+    if !file_exists(file) {
         return None;
     }
     // `readConfig` goes through `inputFile`, so an rc file is decoded exactly
@@ -619,10 +648,19 @@ pub fn read_config(file: &str) -> Option<RawConfig> {
         Ok(bytes) => decode_bytes(&bytes),
         Err(e) => {
             eprintln!("{file}: {}", io_error_message(file, &e));
+            on_read_failure();
             String::new()
         }
     };
     Some((file.to_string(), contents))
+}
+
+/// `rcFileExists`: a dangling symlink is a configured path even though its
+/// target is absent.
+fn rc_file_exists(file: &str) -> bool {
+    does_file_exist(file)
+        || (std::fs::symlink_metadata(file).is_ok_and(|m| m.file_type().is_symlink())
+            && !Path::new(file).is_dir())
 }
 
 /// `mergeConfigs`: the `.shellcheckrc` followed by the EditorConfig
