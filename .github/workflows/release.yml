@@ -239,8 +239,8 @@ jobs:
         run: node .github/release/native-cli-npm-platform-packages.ts test dist
       - name: Build and install native Python wheels
         run: |
-          uv run --locked --no-dev --package rshellcheck-release python -m native_wheels build dist --label "${LABEL}"
-          uv run --locked --no-dev --package rshellcheck-release python -m native_wheels test dist
+          node .github/release/native-cli-python-platform-wheels.ts build dist --label "${LABEL}"
+          node .github/release/native-cli-python-platform-wheels.ts test dist
       - name: Prepare exact released source for SBOM scanning
         run: mkdir -p sbom-source && tar -xzf "dist/rshellcheck-${LABEL}-source.tar.gz" -C sbom-source --strip-components=1
       - name: Generate source dependency SBOM
@@ -304,11 +304,11 @@ jobs:
           node .github/release/native-cli-npm-platform-packages.ts verify dist
           if [[ "${REGISTRY}" != npm ]]; then
             if [[ ! -f dist/native-wheels.json ]]; then
-              uv run --locked --no-dev --package rshellcheck-release python -m native_wheels build dist
-              uv run --locked --no-dev --package rshellcheck-release python -m native_wheels test dist
+              node .github/release/native-cli-python-platform-wheels.ts build dist
+              node .github/release/native-cli-python-platform-wheels.ts test dist
               (cd dist && sha256sum rshellcheck-*-py3-none-*.whl native-wheels.json >> SHA256SUMS)
             fi
-            uv run --locked --no-dev --package rshellcheck-release python -m native_wheels verify dist
+            node .github/release/native-cli-python-platform-wheels.ts verify dist
           fi
       - uses: *ul
         with:
@@ -637,10 +637,12 @@ jobs:
     steps:
       - *co0
       - *py
+      - *node26
+      - *releaseToolingRuntime
       - uses: *dl
         with: { name: "rshellcheck-${{ needs.plan.outputs.label }}", path: dist }
       - name: Install native wheel without network and run CLI checks
-        run: uv run --locked --no-dev --package rshellcheck-release python -m native_wheels test dist
+        run: node .github/release/native-cli-python-platform-wheels.ts test dist
 
   pypi-native:
     name: Publish native Python wheels
@@ -657,13 +659,15 @@ jobs:
     steps:
       - *co0
       - *py
+      - *node26
+      - *releaseToolingRuntime
       - uses: *dl
         with: { name: "rshellcheck-${{ needs.plan.outputs.label }}", path: dist }
       - name: Verify complete payload checksums
         working-directory: dist
         run: sha256sum --check SHA256SUMS
       - name: Publish native wheels with trusted publishing
-        run: uv run --locked --no-dev --package rshellcheck-release python -m native_wheels publish dist
+        run: node .github/release/native-cli-python-platform-wheels.ts publish dist
 
   upstream-aliases:
     name: Advance stable upstream aliases
