@@ -224,14 +224,15 @@ fn trap_quote_expansions<'a>(params: &Parameters, t: &'a Token) -> Vec<(&'a Toke
     };
     let stable = stable_trap_variables(params, t, arg);
     rs.iter()
-        .filter(|r| {
-            matches!(
-                &*r.inner,
-                InnerToken::T_DollarExpansion(_)
-                    | InnerToken::T_Backticked(_)
-                    | InnerToken::T_DollarBraced { .. }
-                    | InnerToken::T_DollarArithmetic(_)
-            )
+        .filter(|r| match &*r.inner {
+            InnerToken::T_DollarExpansion(_)
+            | InnerToken::T_Backticked(_)
+            | InnerToken::T_DollarArithmetic(_) => true,
+            InnerToken::T_DollarBraced { op, .. } => {
+                let name = oversimplify_concat(op);
+                !(crate::cfg::is_variable_name(&name) && is_readonly(params, r.id(), &name))
+            }
+            _ => false,
         })
         .map(|r| {
             let withheld = matches!(r.inner(), InnerToken::T_DollarBraced { op, .. }
@@ -239,6 +240,17 @@ fn trap_quote_expansions<'a>(params: &Parameters, t: &'a Token) -> Vec<(&'a Toke
             (r, withheld)
         })
         .collect()
+}
+
+// A readonly variable can never change value, so it doesn't matter
+// whether it's expanded now or when the trap runs.
+fn is_readonly(params: &Parameters, id: Id, name: &str) -> bool {
+    params
+        .cfg_analysis
+        .as_ref()
+        .and_then(|cfga| cfga.get_incoming_state(id))
+        .and_then(|state| state.variable_must_be_declared_readonly(name))
+        .unwrap_or(false)
 }
 
 fn trap_quotes(withheld: bool) -> CommandCheck {
@@ -1253,6 +1265,142 @@ $ENGINE stop "$CONTAINER_ID""#,
         assert!(emits(
             check_trap_quotes(),
             "trap \"echo $((1+num))\" EXIT DEBUG"
+        ));
+    }
+
+    #[test]
+    fn prop_checkTrapQuotes4() {
+        assert!(!emits(
+            check_trap_quotes(),
+            "readonly num; trap \"echo $num\" INT"
+        ));
+    }
+
+    #[test]
+    fn prop_checkTrapQuotes5() {
+        assert!(!emits(
+            check_trap_quotes(),
+            "num=1; readonly num; trap \"echo ${num}\" INT"
+        ));
+    }
+
+    #[test]
+    fn prop_checkTrapQuotes6() {
+        assert!(!emits(
+            check_trap_quotes(),
+            "declare -r num=1; trap \"echo $num\" INT"
+        ));
+    }
+
+    #[test]
+    fn prop_checkTrapQuotes7() {
+        assert!(!emits(
+            check_trap_quotes(),
+            "typeset -r num=1; trap \"echo $num\" INT"
+        ));
+    }
+
+    #[test]
+    fn prop_checkTrapQuotes8() {
+        assert!(emits(
+            check_trap_quotes(),
+            "trap \"echo $num\" INT; readonly num"
+        ));
+    }
+
+    #[test]
+    fn prop_checkTrapQuotes9() {
+        assert!(emits(
+            check_trap_quotes(),
+            "declare num=1; trap \"echo $num\" INT"
+        ));
+    }
+
+    #[test]
+    fn prop_checkTrapQuotes10() {
+        assert!(!emits(
+            check_trap_quotes(),
+            "f() { readonly num=1; }; f; trap \"echo $num\" ERR"
+        ));
+    }
+
+    #[test]
+    fn prop_checkTrapQuotes11() {
+        assert!(emits(
+            check_trap_quotes(),
+            "readonly num; f() { local num; trap \"echo $num\" ERR; }"
+        ));
+    }
+
+    #[test]
+    fn prop_checkTrapQuotes12() {
+        assert!(!emits(
+            check_trap_quotes(),
+            "f() { local -r num; trap \"echo $num\" ERR; }"
+        ));
+    }
+
+    #[test]
+    fn prop_checkTrapQuotes13() {
+        assert!(emits(
+            check_trap_quotes(),
+            "readonly num; trap \"echo $num $other\" ERR"
+        ));
+    }
+
+    #[test]
+    fn prop_checkTrapQuotes14() {
+        assert!(emits(
+            check_trap_quotes(),
+            "[ \"$1\" ] && readonly num; trap \"echo $num\" ERR"
+        ));
+    }
+
+    #[test]
+    fn prop_checkTrapQuotes15() {
+        assert!(!emits(
+            check_trap_quotes(),
+            "if [ \"$1\" ]; then readonly num=1; else readonly num=2; fi; trap \"echo $num\" ERR"
+        ));
+    }
+
+    #[test]
+    fn prop_checkTrapQuotes16() {
+        assert!(emits(
+            check_trap_quotes(),
+            "f() { readonly num=1; }; trap \"echo $num\" ERR"
+        ));
+    }
+
+    #[test]
+    fn prop_checkTrapQuotes17() {
+        assert!(emits(
+            check_trap_quotes(),
+            "readonly -f num; trap \"echo $num\" ERR"
+        ));
+    }
+
+    #[test]
+    fn prop_checkTrapQuotes18() {
+        assert!(!emits(
+            check_trap_quotes(),
+            "builtin readonly num; trap \"echo $num\" ERR"
+        ));
+    }
+
+    #[test]
+    fn prop_checkTrapQuotes19() {
+        assert!(emits(
+            check_trap_quotes(),
+            "f() { local -r num; }; f; trap \"echo $num\" ERR"
+        ));
+    }
+
+    #[test]
+    fn prop_checkTrapQuotes20() {
+        assert!(!emits(
+            check_trap_quotes(),
+            "f() { declare -gr num; }; f; trap \"echo $num\" ERR"
         ));
     }
 

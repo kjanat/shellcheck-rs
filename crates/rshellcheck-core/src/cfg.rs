@@ -167,6 +167,8 @@ pub enum CFVariableProp {
     CFVPAssociative,
     /// Declared integer with `declare -i`.
     CFVPInteger,
+    /// Declared readonly with `readonly` or `declare -r`.
+    CFVPReadonly,
 }
 
 /// `data Scope`.
@@ -1452,7 +1454,10 @@ impl Builder {
                 })
                 .await
             }
-            Some("declare" | "local" | "typeset") => self.handle_declare(stk, cmd_id, words).await,
+            Some("declare" | "local" | "typeset") => {
+                self.handle_declare(stk, cmd_id, words, false).await
+            }
+            Some("readonly") => self.handle_declare(stk, cmd_id, words, true).await,
             Some("printf") => {
                 self.regular_expansion_with_status(stk, cmd_id, vars, words, async |b, _stk| {
                     b.handle_printf(words)
@@ -1614,7 +1619,13 @@ impl Builder {
         self.new_node_range(CFNode::CFApplyEffects(effects))
     }
 
-    async fn handle_declare(&mut self, stk: &mut Stk, cmd_id: Id, words: &[Token]) -> Range {
+    async fn handle_declare(
+        &mut self,
+        stk: &mut Stk,
+        cmd_id: Id,
+        words: &[Token],
+        is_readonly_command: bool,
+    ) -> Range {
         let args = &words[1..];
         let is_func = self.ctx.is_function;
 
@@ -1624,6 +1635,9 @@ impl Builder {
         let integer = opts.iter().any(|s| s == "i");
         let global = opts.iter().any(|s| s == "g");
         let export = opts.iter().any(|s| s == "x");
+        let func = opts.iter().any(|s| s == "f" || s == "F");
+        // 'readonly' is like 'declare -r', except it doesn't make variables local
+        let readonly = opts.iter().any(|s| s == "r") || is_readonly_command;
 
         let mut added_props: BTreeSet<CFVariableProp> = BTreeSet::new();
         if array {
@@ -1637,6 +1651,10 @@ impl Builder {
         }
         if associative {
             added_props.insert(CFVariableProp::CFVPAssociative);
+        }
+        // 'readonly -f' and 'declare -rf' apply to functions, not variables
+        if readonly && !func {
+            added_props.insert(CFVariableProp::CFVPReadonly);
         }
 
         // find "ia" from `declare +i +a`
@@ -1672,8 +1690,8 @@ impl Builder {
                 None
             }
         };
-        let w = writer(global, is_func);
-        let sc = scope(global, is_func);
+        let w = writer(global, is_func && !is_readonly_command);
+        let sc = scope(global, is_func && !is_readonly_command);
 
         // mconcat of per-arg (evaluated, assignments, added, removed)
         let mut effects = DeclareEffects::default();
