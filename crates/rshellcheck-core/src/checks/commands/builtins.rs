@@ -789,21 +789,23 @@ fn return_lit(value: &Token) -> String {
 }
 
 /// Return whether token (isNegative, isOutOfRange (0-256), isNaN)
-fn return_properties(t: &Token) -> (bool, bool, bool) {
+///
+/// `isOutOfRange` is `None` for an empty literal: upstream computes it as
+/// `read "" >= 256`, which dies with "Prelude.read: no parse" only where a
+/// guard forces it.
+fn return_properties(t: &Token) -> (bool, Option<bool>, bool) {
     let s = return_lit(t);
     let all_digits = |s: &str| s.chars().all(|c| c.is_ascii_digit());
     match s.strip_prefix('-') {
-        Some(rest) if all_digits(rest) => (true, true, false),
-        // Upstream calls `read` on the empty string and dies with
-        // "Prelude.read: no parse". The port reports it as not-a-number.
-        _ if s.is_empty() => (false, false, true),
+        Some(rest) if all_digits(rest) => (true, Some(true), false),
+        _ if s.is_empty() => (false, None, false),
         _ if all_digits(&s) => {
             let significant = s.trim_start_matches('0');
             let out_of_range =
                 significant.len() > 3 || significant.parse::<u32>().is_ok_and(|v| v >= 256);
-            (false, out_of_range, false)
+            (false, Some(out_of_range), false)
         }
-        _ => (false, false, true),
+        _ => (false, Some(false), true),
     }
 }
 
@@ -836,7 +838,15 @@ fn return_or_exit(params: &Parameters, is_exit: bool, args: &[Token], out: &mut 
                 Shell::Ksh | Shell::Dash => "an integer",
             };
 
-            let (is_negative, is_out_of_range, is_nan) = return_properties(arg);
+            let (is_negative, out_of_range, is_nan) = return_properties(arg);
+            // Upstream crashes where a guard below forces the range of an
+            // empty literal: `exit` in every shell, and `return` everywhere
+            // but dash and ksh, which reach the silent fallback without it.
+            // The port reports the script, as for any other non-number.
+            let is_nan = is_nan
+                || (out_of_range.is_none()
+                    && (is_exit || !matches!(shell, Shell::Dash | Shell::Ksh)));
+            let is_out_of_range = out_of_range.unwrap_or(false);
             // These cases have strong overlap, so order matters.
             match shell {
                 _ if is_nan => {
@@ -1665,11 +1675,36 @@ $ENGINE stop "$CONTAINER_ID""#,
 
     #[test]
     fn empty_return_and_exit_status_is_not_a_number() {
-        assert_eq!(
-            codes(check_return(), "#!/bin/sh\nf() { return \"\"; }; f"),
-            vec![2152]
-        );
-        assert_eq!(codes(check_exit(), "#!/bin/bash\nexit \"\""), vec![2242]);
+        // Upstream dies on these; the port reports them as not-a-number.
+        for shell in ["sh", "bash", "busybox sh"] {
+            assert_eq!(
+                codes(
+                    check_return(),
+                    &format!("#!/bin/{shell}\nf() {{ return \"\"; }}; f")
+                ),
+                vec![2152],
+                "{shell}"
+            );
+        }
+        for shell in ["sh", "bash", "busybox sh", "dash", "ksh"] {
+            assert_eq!(
+                codes(check_exit(), &format!("#!/bin/{shell}\nexit \"\"")),
+                vec![2242],
+                "{shell}"
+            );
+        }
+        // In dash and ksh upstream never reads the empty status of `return`,
+        // and is silent.
+        for shell in ["dash", "ksh"] {
+            assert_eq!(
+                codes(
+                    check_return(),
+                    &format!("#!/bin/{shell}\nf() {{ return \"\"; }}; f")
+                ),
+                Vec::<i64>::new(),
+                "{shell}"
+            );
+        }
     }
 
     // checkExit
