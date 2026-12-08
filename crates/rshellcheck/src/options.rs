@@ -31,6 +31,7 @@ use std::fmt::Write;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 
+use rshellcheck_core::data::SUPPORTED_SHELL_DIALECTS;
 use rshellcheck_core::interface::{CheckSpec, ColorOption, Severity, Shell};
 use rshellcheck_core::parser::read_extended_analysis_value;
 use rshellcheck_core::{Dialect, optional_checks};
@@ -391,8 +392,7 @@ const fn separate_shell(_: &OptDef, _: &mut std::slice::Iter<'_, OsString>) -> O
 }
 
 /// A recognised option with a value that the option accepts. `parseOption`
-/// and the format lookup decide, and `--enable` names must be checks that
-/// exist.
+/// and the format lookup decide.
 fn is_valid_opt(result: &OptResult) -> bool {
     let OptResult::Opt(flag) = result else {
         return false;
@@ -402,11 +402,6 @@ fn is_valid_opt(result: &OptResult) -> bool {
             .value
             .as_deref()
             .is_some_and(|f| SUPPORTED_FORMATS.contains(&f)),
-        "enable" => {
-            flag.value.as_deref().unwrap_or("").split(',').all(|name| {
-                name == "all" || optional_checks().iter().any(|check| check.name == name)
-            })
-        }
         _ => !matches!(
             parse_option(flag, &mut Folded::new()),
             ControlFlow::Break(Outcome::Error { .. })
@@ -466,6 +461,37 @@ pub fn parse_shell(s: &str) -> Option<Shell> {
 #[must_use]
 pub fn parse_dialect(s: &str) -> Option<Dialect> {
     Dialect::from_name(s)
+}
+
+/// `Flag "enable"`: the non-empty names in a comma-separated list, each
+/// `all` or an optional check.
+fn enabled_checks(value: &str) -> Result<Vec<String>, Outcome> {
+    let checks = split_nonempty(value);
+    let unknown: Vec<&str> = checks
+        .iter()
+        .map(String::as_str)
+        .filter(|name| *name != "all" && !optional_checks().iter().any(|check| check.name == *name))
+        .collect();
+    if unknown.is_empty() {
+        return Ok(checks);
+    }
+    Err(Outcome::Error {
+        message: format!(
+            "Unrecognized optional checks: {}\nSupported checks: see `shellcheck --list-optional` (or 'all')",
+            unknown.join(", ")
+        ),
+        code: 4,
+    })
+}
+
+/// `Flag "shell"`: a name in `supportedShellDialects`, or the name of a
+/// dialect the port adds. Executable aliases such as `ksh93` or `ash` are
+/// rejected, as upstream does.
+#[must_use]
+pub fn parse_shell_flag(s: &str) -> Option<Dialect> {
+    let dialect = Dialect::from_name(s)?;
+    (SUPPORTED_SHELL_DIALECTS.contains(&s) || (dialect.is_added() && dialect.name() == s))
+        .then_some(dialect)
 }
 
 fn parse_severity(s: &str) -> Option<Severity> {
@@ -555,7 +581,7 @@ fn parse_option(flag: &Flag, o: &mut Folded) -> ControlFlow<Outcome> {
         // Wired into CheckSpec (effective in the analysis core).
         "shell" => {
             let v = flag.value.as_deref().unwrap_or("");
-            match parse_dialect(v) {
+            match parse_shell_flag(v) {
                 Some(dialect) => o.check_as(dialect),
                 None => {
                     return ControlFlow::Break(Outcome::Error {
@@ -587,13 +613,10 @@ fn parse_option(flag: &Flag, o: &mut Folded) -> ControlFlow<Outcome> {
             new.extend(std::mem::take(&mut o.spec.excluded_warnings));
             o.spec.excluded_warnings = new;
         }
-        "enable" => {
-            // csOptionalChecks = old ++ split ',' value  (no empty-filter)
-            let value = flag.value.as_deref().unwrap_or("");
-            for c in value.split(',') {
-                o.spec.optional_checks.push(c.to_string());
-            }
-        }
+        "enable" => match enabled_checks(flag.value.as_deref().unwrap_or("")) {
+            Ok(checks) => o.spec.optional_checks.extend(checks),
+            Err(error) => return ControlFlow::Break(error),
+        },
         "norc" => o.spec.ignore_rc = true,
 
         // Accepted and set on the spec, effective where the core supports it.
@@ -1315,6 +1338,54 @@ mod tests {
         let c = run(&["-s", "zsh", "-"]);
         assert_eq!(c.dialect, Some(Dialect::Zsh));
         assert_eq!(c.spec_template.shell_type_override, Some(Shell::Bash));
+    }
+
+    #[test]
+    fn shell_takes_upstreams_names_and_the_added_dialects_but_no_aliases() {
+        for name in SUPPORTED_SHELL_DIALECTS {
+            assert!(parse_shell_flag(name).is_some(), "{name}");
+        }
+        for dialect in Dialect::ALL {
+            assert_eq!(parse_shell_flag(dialect.name()), Some(dialect));
+        }
+        for alias in [
+            "ash",
+            "bats",
+            "ksh88",
+            "ksh93",
+            "busybox sh",
+            "busybox ash",
+            "fish",
+        ] {
+            assert_eq!(parse_shell_flag(alias), None, "{alias}");
+            match parse(&args(&["-s", alias, "-"])) {
+                Outcome::Error { code, message } => {
+                    assert_eq!(code, 4);
+                    assert_eq!(message, format!("Unknown shell: {alias}"));
+                }
+                other => panic!("expected Error(4), got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn enable_rejects_unknown_checks_and_skips_empty_names() {
+        match parse(&args(&["--enable=foo,,bar,all", "-"])) {
+            Outcome::Error { code, message } => {
+                assert_eq!(code, 4);
+                assert_eq!(
+                    message,
+                    "Unrecognized optional checks: foo, bar\nSupported checks: see `shellcheck --list-optional` (or 'all')"
+                );
+            }
+            other => panic!("expected Error(4), got {other:?}"),
+        }
+        assert_eq!(
+            run(&["--enable=,quote-safe-variables,", "-o", "all", "-"])
+                .spec_template
+                .optional_checks,
+            ["quote-safe-variables", "all"]
+        );
     }
 
     #[test]

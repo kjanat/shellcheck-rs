@@ -390,6 +390,10 @@ pub(crate) const DECLARING_COMMANDS: &[&str] =
 /// `privilegeElevationCommands`.
 pub(crate) const PRIVILEGE_ELEVATION_COMMANDS: &[&str] = &["sudo", "doas", "run0"];
 
+/// `supportedShellDialects`: the names `--shell` takes for upstream's five
+/// shells.
+pub const SUPPORTED_SHELL_DIALECTS: [&str; 5] = ["sh", "bash", "dash", "ksh", "busybox"];
+
 /// `shellFromAnnotations`: the shell the first `shell=` directive names,
 /// else the one the shebang's executable names. A dialect the port adds
 /// resolves to its upstream floor.

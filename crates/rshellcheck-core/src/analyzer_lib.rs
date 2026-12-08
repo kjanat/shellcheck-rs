@@ -2927,6 +2927,16 @@ mod tests {
         determine_shell_test_with(None, script)
     }
 
+    // Make sure all shells in supportedShellDialects resolve with shellForExecutable
+    #[test]
+    fn prop_supportedShellsResolve() {
+        assert!(
+            crate::data::SUPPORTED_SHELL_DIALECTS
+                .iter()
+                .all(|name| crate::data::shell_for_executable(name).is_some())
+        );
+    }
+
     #[test]
     fn prop_determineShell0() {
         assert_eq!(determine_shell_test("#!/bin/sh"), Shell::Sh);

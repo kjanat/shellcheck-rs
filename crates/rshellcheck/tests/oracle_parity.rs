@@ -277,6 +277,18 @@ parity! {
         args: &["--enable=quote-safe-variables", "-f", "json1", "-"],
         ..script(b"#!/bin/bash\nvar=hello; echo $var\n")
     };
+    enable_flag_rejects_unknown_checks = Case {
+        args: &["--enable=foo,,bar,all", "-f", "json1", "-"],
+        ..script(b"#!/bin/bash\nvar=hello; echo $var\n")
+    };
+    enable_flag_rejects_an_unknown_check_after_a_known_one = Case {
+        args: &["-o", "quote-safe-variables", "-o", "foo", "-f", "json1", "-"],
+        ..script(b"#!/bin/bash\nvar=hello; echo $var\n")
+    };
+    enable_flag_skips_empty_names = Case {
+        args: &["--enable=,quote-safe-variables,", "-f", "json1", "-"],
+        ..script(b"#!/bin/bash\nvar=hello; echo $var\n")
+    };
     enable_directive_runs_the_optional_check = script(b"#!/bin/bash\n# shellcheck enable=quote-safe-variables\nvar=hello; echo $var\n");
     unterminated_quoted_directive_value = script(b"#!/bin/sh\n# shellcheck shell=\"bash\necho hi\n");
     arithmetic_for_with_a_brace_body = script(b"#!/bin/bash\nfor ((;;)) { true; }\n");
@@ -470,7 +482,6 @@ parity! {
     shell_bats = Case { args: &["--shell=bats", "-f", "json1", "-"], ..script(b"echo $'x' $1\n") };
     shell_ksh88 = Case { args: &["--shell=ksh88", "-f", "json1", "-"], ..script(b"echo $'x' $1\n") };
     shell_ksh93 = Case { args: &["--shell=ksh93", "-f", "json1", "-"], ..script(b"echo $'x' $1\n") };
-    shell_oksh = Case { args: &["--shell=oksh", "-f", "json1", "-"], ..script(b"echo $'x' $1\n") };
     shellcheckrc_first_extended_analysis_wins = files(
         &["-f", "json1", "x.sh"],
         &[
