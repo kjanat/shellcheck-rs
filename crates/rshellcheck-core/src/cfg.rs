@@ -1266,64 +1266,79 @@ impl Builder {
         cases: &[CaseClause],
     ) -> Range {
         let start = self.new_structural_node();
-        let token = self.build(stk, word).await;
-        // Build each branch: (typ, cond_range, body_range)
-        let mut branches: Vec<(CaseType, Range, Range)> = Vec::new();
-        for (typ, conds, body) in cases {
-            let c = self.build_case_cond(stk, conds).await;
-            let b = self.sequentially(stk, body).await;
-            self.link_range(c, b);
-            branches.push((*typ, c, b));
-        }
         let end = self.new_structural_node();
+        let token = self.build(stk, word).await;
+        // Each branch: (condNode, bodyNode, nextCondNode, nextBodyNode)
+        let mut branches: Vec<(Range, Range, Range, Range)> = Vec::new();
+        for (typ, cond, body) in cases {
+            let branch = self.build_branch(stk, end, *typ, cond, body).await;
+            branches.push(branch);
+        }
 
-        let first_cond = branches[0].1;
-        let last_body = branches[branches.len() - 1].2;
+        let Some(&(first_cond, _, _, _)) = branches.first() else {
+            return Range(start.0, end.1);
+        };
 
         self.link_range(start, token);
         self.link_range(token, first_cond);
-
-        // neighbors: zip branches (tail branches)
-        for i in 0..branches.len() - 1 {
-            let (typ, cond, body) = branches[i];
-            let (_, next_cond, next_body) = branches[i + 1];
-            // Failure case
-            self.link_range(cond, next_cond);
-            // After body
-            match typ {
-                CaseType::CaseBreak => {
-                    self.link_range(body, end);
-                }
-                CaseType::CaseFallThrough => {
-                    self.link_range(body, next_body);
-                }
-                CaseType::CaseContinue => {
-                    self.link_range(body, next_cond);
-                }
-            }
+        // neighbors = zip branches (tail branches ++ [(end, end, _, _)])
+        for i in 0..branches.len() {
+            let (_, _, next_cond, next_body) = branches[i];
+            let (cond2, body2) = branches
+                .get(i + 1)
+                .map_or((end, end), |&(c, b, _, _)| (c, b));
+            self.link_branch(next_cond, next_body, cond2, body2);
         }
-        self.link_range(last_body, end);
 
-        if !cases.iter().any(|(_, conds, _)| has_catch_all(conds)) {
-            self.link_range(token, end);
-        }
         Range(start.0, end.1)
     }
 
-    // for `a | b | c`, evaluate each in turn and allow short circuiting
-    async fn build_case_cond(&mut self, stk: &mut Stk, list: &[Token]) -> Range {
-        let start = self.new_structural_node();
-        let mut conds = Vec::new();
-        for t in list {
-            let r = self.build(stk, t).await;
-            conds.push(r);
+    async fn build_branch(
+        &mut self,
+        stk: &mut Stk,
+        end: Range,
+        typ: CaseType,
+        cond: &[Token],
+        body: &[Token],
+    ) -> (Range, Range, Range, Range) {
+        let body_node = self.sequentially(stk, body).await;
+        let cond_node = self.build_case_cond(stk, body_node, cond).await;
+        let next_cond_node = self.new_structural_node();
+        let next_body_node = self.new_structural_node();
+        match typ {
+            CaseType::CaseBreak => self.link_range(body_node, end),
+            CaseType::CaseFallThrough => self.link_range(body_node, next_body_node),
+            CaseType::CaseContinue => self.link_range(body_node, next_cond_node),
+        };
+        self.link_range(cond_node, next_cond_node);
+        (cond_node, body_node, next_cond_node, next_body_node)
+    }
+
+    // for a | b | c, evaluate each in turn and allow short circuiting
+    async fn build_case_cond(&mut self, stk: &mut Stk, body: Range, list: &[Token]) -> Range {
+        // `buildCond` recurses on the tail before linking an alternative to
+        // the rest, so the links to the rest are added from the back.
+        let mut alts: Vec<(Range, bool)> = Vec::new();
+        for alt in list {
+            let alt_node = self.build(stk, alt).await;
+            self.link_range(alt_node, body);
+            let is_catch_all = word_to_exact_pseudo_glob(alt)
+                .is_some_and(|pg| pseudo_glob_is_superset_of(&pg, &[PseudoGlob::PGMany]));
+            alts.push((alt_node, is_catch_all));
         }
-        let end = self.new_structural_node();
-        self.link_ranges(start, &conds);
-        for c in &conds {
-            self.link_range(*c, end);
+        let mut next_node = self.new_structural_node();
+        for &(alt_node, is_catch_all) in alts.iter().rev() {
+            if !is_catch_all {
+                self.link_range(alt_node, next_node);
+            }
+            next_node = Range(alt_node.0, next_node.1);
         }
-        Range(start.0, end.1)
+        next_node
+    }
+
+    fn link_branch(&mut self, next_cond: Range, next_body: Range, cond2: Range, body2: Range) {
+        self.link_range(next_cond, cond2);
+        self.link_range(next_body, body2);
     }
 
     async fn for_in_helper(
@@ -2129,12 +2144,11 @@ fn collapse_structural_nodes(g: CFW) -> (CFW, IdMap<Node, Node>) {
     let regular_edges: Vec<(Node, Node, CFEdge)> =
         edges.iter().copied().filter(is_regular_edge).collect();
 
-    // NB: names mirror CFG.hs (swapped in the original).
     let mut in_degree: IdMap<Node, usize> = IdMap::default();
     let mut out_degree: IdMap<Node, usize> = IdMap::default();
     for (from, to, _) in &regular_edges {
-        *in_degree.entry(*from).or_insert(0) += 1;
-        *out_degree.entry(*to).or_insert(0) += 1;
+        *in_degree.entry(*to).or_insert(0) += 1;
+        *out_degree.entry(*from).or_insert(0) += 1;
     }
     let is_linear = |node: Node| {
         *in_degree.get(&node).unwrap_or(&0) == 1 && *out_degree.get(&node).unwrap_or(&0) == 1
@@ -2157,34 +2171,46 @@ fn collapse_structural_nodes(g: CFW) -> (CFW, IdMap<Node, Node>) {
         .copied()
         .filter(|(a, b, _)| candidate_nodes.contains(a) && candidate_nodes.contains(b))
         .collect();
-    // Emulate S.fromList: dedup + sorted order (affects fromList "last wins").
+    // Emulate S.fromList: dedup + sorted order.
     edges_to_collapse.sort_by_key(|x| (x.0, x.1, x.2));
     edges_to_collapse.dedup();
     let edges_to_collapse_set: IdSet<(Node, Node, CFEdge)> =
         edges_to_collapse.iter().copied().collect();
 
-    // remapping = fromList (map orderEdge edgesToCollapse): larger -> smaller.
+    // remapping = fromList (map (\(a,b,_) -> (a,b)) edgesToCollapse).
+    // Every candidate has out-degree 1, so each key appears once.
     let mut remapping: IdMap<Node, Node> = IdMap::default();
     for (a, b, _) in &edges_to_collapse {
-        let (k, v) = if a < b { (*b, *a) } else { (*a, *b) };
-        remapping.insert(k, v); // last wins, matching sorted fromList
+        remapping.insert(*a, *b);
     }
 
     // `recursiveLookup` follows the remapping to a node that it does not
-    // move. The remapping only moves a node to a smaller node. In ascending
-    // order, every node's target is therefore resolved already, and each
-    // chain is walked once.
-    let mut sorted: Vec<Node> = remapping.keys().copied().collect();
-    sorted.sort_unstable();
+    // move. Each chain is walked once: every node on a walked path resolves
+    // to the same end. A cycle of collapsible nodes, on which upstream would
+    // loop, resolves to the node where the walk meets itself.
     let mut resolved: IdMap<Node, Node> = IdMap::default();
-    for c in sorted {
-        let next = remapping[&c];
-        let end = if next == c {
-            c
-        } else {
-            resolved.get(&next).copied().unwrap_or(next)
+    let mut keys: Vec<Node> = remapping.keys().copied().collect();
+    keys.sort_unstable();
+    for c in keys {
+        let mut path: Vec<Node> = Vec::new();
+        let mut on_path: IdSet<Node> = IdSet::default();
+        let mut node = c;
+        let end = loop {
+            if let Some(&done) = resolved.get(&node) {
+                break done;
+            }
+            let Some(&next) = remapping.get(&node) else {
+                break node;
+            };
+            if !on_path.insert(node) {
+                break node;
+            }
+            path.push(node);
+            node = next;
         };
-        resolved.insert(c, end);
+        for n in path {
+            resolved.insert(n, end);
+        }
     }
     let recursive_remapping: IdMap<Node, Node> =
         remapping.keys().map(|c| (*c, resolved[c])).collect();
@@ -2850,13 +2876,6 @@ pub(crate) fn pseudo_glob_is_superset_of(x: &[PseudoGlob], y: &[PseudoGlob]) -> 
     false
 }
 
-fn has_catch_all(conds: &[Token]) -> bool {
-    conds.iter().any(|c| {
-        word_to_exact_pseudo_glob(c)
-            .is_some_and(|pg| pseudo_glob_is_superset_of(&pg, &[PseudoGlob::PGMany]))
-    })
-}
-
 // getOpts family
 
 fn lookup(key: &str, flags: &[(String, (Token, Token))]) -> Option<(Token, Token)> {
@@ -3253,10 +3272,10 @@ mod tests {
             vec![(Id(0), 3)],
         );
         let after: CFW = (
-            vec![(1, s()), (2, s()), (4, s())],
-            vec![(1, 2, CFEdge::CFEFlow), (2, 4, CFEdge::CFEFlow)],
-            vec![(Id(0), (2, 2))],
-            vec![(Id(0), 2)],
+            vec![(1, s()), (3, s()), (4, s())],
+            vec![(1, 3, CFEdge::CFEFlow), (3, 4, CFEdge::CFEFlow)],
+            vec![(Id(0), (3, 3))],
+            vec![(Id(0), 3)],
         );
         assert_eq!(after, remove_unnecessary_structural_nodes(before));
     }

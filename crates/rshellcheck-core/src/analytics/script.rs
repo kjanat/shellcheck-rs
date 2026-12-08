@@ -1550,6 +1550,70 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn prop_checkCommandIsUnreachable6() {
+        assert!(
+            !(node_emits(
+                check_command_is_unreachable,
+                "f() { case x in *) : ;;& foo) return;; esac; echo x; }; f"
+            ))
+        );
+    }
+
+    #[test]
+    fn prop_checkCommandIsUnreachable7() {
+        assert!(node_emits(
+            check_command_is_unreachable,
+            "f() { case x in *) return;; foo) return;; esac; echo x; }; f"
+        ));
+    }
+
+    #[test]
+    fn prop_checkCommandIsUnreachable8() {
+        assert!(node_emits(
+            check_command_is_unreachable,
+            "f() { case x in foo) : ;;& *) return;; esac; echo x; }; f"
+        ));
+    }
+
+    #[test]
+    fn prop_checkCommandIsUnreachable9() {
+        assert!(
+            !(node_emits(
+                check_command_is_unreachable,
+                "f() { case x in *) : ;;& foo) return;; bar) return;; esac; echo x; }; f"
+            ))
+        );
+    }
+
+    #[test]
+    fn prop_checkCommandIsUnreachable10() {
+        assert!(
+            !(node_emits(
+                check_command_is_unreachable,
+                "f() { case x in *) : ;& foo) : ;;& bar) return;; esac; echo x; }; f"
+            ))
+        );
+    }
+
+    #[test]
+    fn prop_checkCommandIsUnreachable11() {
+        assert!(node_emits(
+            check_command_is_unreachable,
+            "f() { case x in *) : ;& foo) return;; esac; echo x; }; f"
+        ));
+    }
+
+    #[test]
+    fn prop_checkCommandIsUnreachable12() {
+        assert!(
+            !(node_emits(
+                check_command_is_unreachable,
+                "f() { case x in *) : ;;& foo) return;; *) :;; esac; echo x; }; f"
+            ))
+        );
+    }
+
     // SC2319/2320 checkOverwrittenExitCode
 
     #[test]
