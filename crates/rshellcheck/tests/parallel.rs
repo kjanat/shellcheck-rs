@@ -37,11 +37,17 @@ impl Fixture {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap_or_else(|error| panic!("fixture operation failed: {error}"));
+        // A run whose inputs are all files never reads stdin and may close it
+        // first.
         child
             .stdin
             .take()
             .unwrap_or_else(|| panic!("stdin pipe missing"))
             .write_all(stdin.as_bytes())
+            .or_else(|error| match error.kind() {
+                std::io::ErrorKind::BrokenPipe => Ok(()),
+                _ => Err(error),
+            })
             .unwrap_or_else(|error| panic!("fixture operation failed: {error}"));
         child
             .wait_with_output()
