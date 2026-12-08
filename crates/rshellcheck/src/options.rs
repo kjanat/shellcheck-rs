@@ -32,6 +32,7 @@ use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 
 use rshellcheck_core::interface::{CheckSpec, ColorOption, Severity, Shell};
+use rshellcheck_core::parser::read_extended_analysis_value;
 use rshellcheck_core::{Dialect, optional_checks};
 
 #[cfg(feature = "completions")]
@@ -599,16 +600,17 @@ fn parse_option(flag: &Flag, o: &mut Folded) -> ControlFlow<Outcome> {
         "sourced" => o.spec.check_sourced = true,
         "extended-analysis" => {
             let v = flag.value.as_deref().unwrap_or("");
-            match v {
-                "true" => o.spec.extended_analysis = Some(true),
-                "false" => o.spec.extended_analysis = Some(false),
-                _ => {
-                    return ControlFlow::Break(Outcome::Error {
-                        message: format!("Invalid boolean, expected true/false: {v}"),
-                        code: 3,
-                    });
-                }
-            }
+            // `parseExtendedAnalysis`: the legacy values `true` and `false`,
+            // and the new values `full`, `local` and `none`.
+            let Some(mode) = read_extended_analysis_value(v) else {
+                return ControlFlow::Break(Outcome::Error {
+                    message: format!(
+                        "Invalid extended-analysis value, expected full/local/none (or historical true=full, false=none): {v}"
+                    ),
+                    code: 3,
+                });
+            };
+            o.spec.extended_analysis = Some(mode);
         }
 
         // Validated but not yet effective in the core.
@@ -809,6 +811,7 @@ fn support_error(name: &str, valid: &[&str]) -> Outcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rshellcheck_core::interface::ExtendedAnalysisMode;
 
     fn args(a: &[&str]) -> Vec<String> {
         a.iter().map(std::string::ToString::to_string).collect()
@@ -1006,7 +1009,7 @@ mod tests {
         assert_eq!(parse(&args(&["--vers"])), Outcome::PrintVersion);
         assert_eq!(
             run(&["--exten=false", "-"]).spec_template.extended_analysis,
-            Some(false)
+            Some(ExtendedAnalysisMode::None)
         );
     }
 
@@ -1017,7 +1020,7 @@ mod tests {
                 assert_eq!(code, 3);
                 let candidates = "option `--e' is ambiguous; could be one of:\n  \
                     -e CODE1,CODE2..    --exclude=CODE1,CODE2..   Exclude types of warnings\n  \
-                    \x20                   --extended-analysis=bool  Perform dataflow analysis (default true)\n  \
+                    \x20                   --extended-analysis=mode  Perform dataflow analysis: true|local|false (default true; local treats sourced files as boundaries)\n  \
                     -o check1,check2..  --enable=check1,check2..  List of optional checks to enable (or 'all')\n  \
                     -x                  --external-sources        Allow 'source' outside of FILES\n\nUsage:";
                 assert!(message.starts_with(candidates), "{message}");

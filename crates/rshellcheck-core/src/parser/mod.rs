@@ -38,7 +38,9 @@ mod directives;
 mod tests;
 mod words;
 
-pub use directives::{read_disable_list, unknown_disable_value_message};
+pub use directives::{
+    read_disable_list, read_extended_analysis_value, unknown_disable_value_message,
+};
 
 /// `ShellCheck.Data.commonCommands` — used by the SC1014 parser note to detect
 /// a command mistakenly used as a `[ .. ]`/`[[ .. ]]` test operand.

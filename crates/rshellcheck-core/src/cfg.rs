@@ -189,6 +189,10 @@ pub struct CFGParameters {
     pub cf_lastpipe: bool,
     /// Whether all elements in a pipeline count towards the exit status.
     pub cf_pipefail: bool,
+    /// Treat 'source'd files as data-flow boundaries: don't inline their
+    /// bodies into the CFG. Bounds memory when many inputs source a shared
+    /// tree (each includer would otherwise re-analyze the whole tree).
+    pub cf_source_as_boundary: bool,
 }
 
 /// Compact token-to-node associations, expanded only when requested.
@@ -1142,6 +1146,12 @@ impl Builder {
         inlined_source: &Token,
     ) -> Range {
         let cmd = self.build(stk, original_command).await;
+        if self.params.cf_source_as_boundary {
+            // Data-flow boundary: do not inline the sourced body into the CFG.
+            // Functions/vars it defines become opaque here; the file is
+            // analyzed on its own when it is itself an input.
+            return cmd;
+        }
         let end = self.new_structural_node();
         let _ = end; // withReturn end is a no-op in CFG.hs
         let inline = self.build(stk, inlined_source).await;
@@ -3159,6 +3169,7 @@ mod tests {
             CFGParameters {
                 cf_lastpipe: false,
                 cf_pipefail: false,
+                cf_source_as_boundary: false,
             },
             &root,
         )
@@ -3208,6 +3219,7 @@ mod tests {
                 CFGParameters {
                     cf_lastpipe: false,
                     cf_pipefail: false,
+                    cf_source_as_boundary: false,
                 },
                 &root,
             )
@@ -3291,6 +3303,7 @@ mod tests {
         let mut builder = Builder::new(CFGParameters {
             cf_lastpipe: false,
             cf_pipefail: false,
+            cf_source_as_boundary: false,
         });
         builder.handle_return();
         assert_eq!(
@@ -3307,6 +3320,7 @@ mod tests {
         let params = CFGParameters {
             cf_lastpipe: false,
             cf_pipefail: false,
+            cf_source_as_boundary: false,
         };
         let result = build_graph(params, &root).expect("the graph builds");
         // The root's range must exist and its exit must be post-dominated by itself.
@@ -3333,6 +3347,7 @@ mod tests {
         let params = CFGParameters {
             cf_lastpipe: true,
             cf_pipefail: true,
+            cf_source_as_boundary: false,
         };
         for src in scripts {
             let out = crate::parser::parse_script("test.sh", src);

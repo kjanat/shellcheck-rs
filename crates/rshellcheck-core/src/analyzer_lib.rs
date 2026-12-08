@@ -14,7 +14,9 @@ use crate::cfg::{CFGParameters, InternalError};
 use crate::cfg_analysis::{self, CFGAnalysis};
 use crate::dialect::Dialect;
 use crate::idhash::IdMap;
-use crate::interface::{Code, Comment, Fix, PositionMap, Severity, Shell, TokenComment};
+use crate::interface::{
+    Code, Comment, ExtendedAnalysisMode, Fix, PositionMap, Severity, Shell, TokenComment,
+};
 use crate::regex_lib::mk_regex;
 
 /// Precomputed analysis context (`ShellCheck.AnalyzerLib.Parameters`).
@@ -801,14 +803,14 @@ pub fn make_parameters(
 /// the `CheckSpec` (`--extended-analysis` / rc `extended-analysis=`).
 ///
 /// The override takes precedence over any inline directive, matching the Haskell
-/// `AnalyzerLib`: `fromMaybe True $ msum [asExtendedAnalysis spec, directive]`.
+/// `AnalyzerLib`: `fromMaybe ExtendedAnalysisFull $ msum [asExtendedAnalysis spec, directive]`.
 #[must_use]
 pub fn make_parameters_ext(
     root: Token,
     token_positions: PositionMap,
     shell_override: Option<Shell>,
     fallback_shell: Option<Shell>,
-    extended_analysis_override: Option<bool>,
+    extended_analysis_override: Option<ExtendedAnalysisMode>,
 ) -> Parameters {
     make_parameters_as(
         root,
@@ -826,7 +828,7 @@ pub fn make_parameters_as(
     token_positions: PositionMap,
     dialect_override: Option<Dialect>,
     fallback_shell: Option<Shell>,
-    extended_analysis_override: Option<bool>,
+    extended_analysis_override: Option<ExtendedAnalysisMode>,
 ) -> Parameters {
     let shell = dialect_override
         .unwrap_or_else(|| determine_dialect(fallback_shell, &root))
@@ -860,21 +862,25 @@ pub fn make_parameters_as(
 
     // Control Flow Graph data-flow analysis, gated on extended analysis. The
     // spec override (CLI/rc) wins over a `# shellcheck extended-analysis=...`
-    // directive, which wins over the default True (Haskell `msum`).
-    let extended_analysis = extended_analysis_override
+    // directive, which wins over the default `full` (Haskell `msum`).
+    let extended_analysis_mode = extended_analysis_override
         .or_else(|| get_extended_analysis_directive(&root))
-        .unwrap_or(true);
-    let (cfg_analysis, dataflow_error) = if extended_analysis {
+        .unwrap_or(ExtendedAnalysisMode::Full);
+    let (cfg_analysis, dataflow_error) = if extended_analysis_mode == ExtendedAnalysisMode::None {
+        (None, None)
+    } else {
         let cf_params = CFGParameters {
             cf_lastpipe: has_lastpipe,
             cf_pipefail: has_pipefail,
+            // In 'local' mode, sourced files are data-flow boundaries: their
+            // bodies are not inlined into the CFG (bounds memory on large
+            // mutually-sourcing trees). See CFG.cfSourceAsBoundary.
+            cf_source_as_boundary: extended_analysis_mode == ExtendedAnalysisMode::Local,
         };
         match analyze_control_flow(cf_params, &root) {
             Ok(analysis) => (Some(analysis), None),
             Err(e) => (None, Some(e)),
         }
-    } else {
-        (None, None)
     };
 
     Parameters {
@@ -936,10 +942,10 @@ fn analyze_control_flow(params: CFGParameters, root: &Token) -> Result<CFGAnalys
 }
 
 /// `getExtendedAnalysisDirective`: the first `extended-analysis=` annotation, if any.
-fn get_extended_analysis_directive(root: &Token) -> Option<bool> {
+fn get_extended_analysis_directive(root: &Token) -> Option<ExtendedAnalysisMode> {
     if let InnerToken::T_Annotation { annotations, .. } = &*root.inner {
         annotations.iter().find_map(|a| match a {
-            Annotation::ExtendedAnalysis(b) => Some(*b),
+            Annotation::ExtendedAnalysis(mode) => Some(*mode),
             _ => None,
         })
     } else {

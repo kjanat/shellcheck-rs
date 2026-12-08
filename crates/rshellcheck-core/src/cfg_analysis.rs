@@ -2244,6 +2244,7 @@ mod tests {
         let params = CFGParameters {
             cf_lastpipe: false,
             cf_pipefail: false,
+            cf_source_as_boundary: false,
         };
         let cfg = build_graph(params, &root).expect("the graph builds");
         let mut ctx = Ctx::new(&cfg.cf_graph);
@@ -2271,6 +2272,7 @@ mod tests {
         let params = CFGParameters {
             cf_lastpipe: false,
             cf_pipefail: false,
+            cf_source_as_boundary: false,
         };
         let a = analyze_control_flow(&params, &root).expect("the analysis succeeds");
         (a, root)

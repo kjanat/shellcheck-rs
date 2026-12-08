@@ -404,6 +404,21 @@ pub struct TokenComment {
     pub fix: Option<Fix>,
 }
 
+/// `ShellCheck.Interface.ExtendedAnalysisMode`: the scope of the data-flow
+/// ("extended") analysis.
+///
+/// Upstream keeps a twin, `ExtendedAnalysisAnnotation`, in `AST.hs` to avoid a
+/// circular import; here the annotation carries this type directly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ExtendedAnalysisMode {
+    /// No data-flow analysis.
+    None,
+    /// Dataflow analysis stops at 'source' boundaries
+    Local,
+    /// Whole-program: data flow is followed into sourced files.
+    Full,
+}
+
 /// `ShellCheck.Interface.ColorOption`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ColorOption {
@@ -470,7 +485,7 @@ pub struct CheckSpec {
     /// `csMinSeverity`.
     pub min_severity: Severity,
     /// `csExtendedAnalysis`.
-    pub extended_analysis: Option<bool>,
+    pub extended_analysis: Option<ExtendedAnalysisMode>,
     /// `csOptionalChecks`.
     pub optional_checks: Vec<String>,
     /// Whatever an rc file contributed that has no `csXxx` counterpart. Boxed

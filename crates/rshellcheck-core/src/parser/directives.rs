@@ -1,5 +1,6 @@
 //! ShellCheck directive annotations (`# shellcheck ...`).
 use super::{ALMOST_SPACE_CHARS, Annotation, PResult, Parser, Position, Severity};
+use crate::interface::ExtendedAnalysisMode;
 use reblessive::Stk;
 
 impl Parser {
@@ -309,20 +310,17 @@ impl Parser {
             "extended-analysis" => {
                 let pos = self.pos();
                 let v = self.plain_or_quoted(Self::read_letters1)?;
-                match v.as_str() {
-                    "true" => vec![Annotation::ExtendedAnalysis(true)],
-                    "false" => vec![Annotation::ExtendedAnalysis(false)],
-                    _ => {
-                        self.note_at(
-                            pos,
-                            pos,
-                            Severity::ErrorC,
-                            1146,
-                            "Unknown extended-analysis value. Expected true/false.",
-                        );
-                        Vec::new()
-                    }
-                }
+                let Some(mode) = read_extended_analysis_value(&v) else {
+                    self.note_at(
+                        pos,
+                        pos,
+                        Severity::ErrorC,
+                        1146,
+                        "Unknown extended-analysis value. Expected full/local/none (or true/false).",
+                    );
+                    return Ok(Vec::new());
+                };
+                vec![Annotation::ExtendedAnalysis(mode)]
             }
             "external-sources" => {
                 let pos = self.pos();
@@ -378,6 +376,18 @@ impl Parser {
                 Vec::new()
             }
         })
+    }
+}
+
+/// The `extended-analysis=` values: `full`, `local` and `none`, and the
+/// historical `true` and `false`.
+#[must_use]
+pub fn read_extended_analysis_value(value: &str) -> Option<ExtendedAnalysisMode> {
+    match value {
+        "true" | "full" => Some(ExtendedAnalysisMode::Full),
+        "false" | "none" => Some(ExtendedAnalysisMode::None),
+        "local" => Some(ExtendedAnalysisMode::Local),
+        _ => None,
     }
 }
 

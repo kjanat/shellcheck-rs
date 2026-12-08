@@ -231,6 +231,38 @@ parity! {
     first_extended_analysis_directive_wins = script(b"#!/bin/sh\n# shellcheck extended-analysis=false\n# shellcheck extended-analysis=true\nexit; foo;\n");
     extended_analysis_directive_false = script(b"#!/bin/sh\n# shellcheck extended-analysis=false\nf() { return; echo hi; }\n");
     extended_analysis_bad_value = script(b"# shellcheck extended-analysis=tru\ntrue\n");
+    extended_analysis_directive_none = script(b"#!/bin/sh\n# shellcheck extended-analysis=none\nexit; foo;\n");
+    extended_analysis_directive_full = script(b"#!/bin/sh\n# shellcheck extended-analysis=full\nexit; foo;\n");
+    extended_analysis_directive_local = script(b"#!/bin/sh\n# shellcheck extended-analysis=local\nexit; foo;\n");
+    extended_analysis_flag_bad_value = Case {
+        args: &["--extended-analysis=maybe", "-f", "json1", "-"],
+        ..script(b"#!/bin/sh\nexit; foo;\n")
+    };
+    extended_analysis_flag_local_stops_at_a_source = Case {
+        sources: &["./lib.sh"],
+        ..files(
+            &["--extended-analysis=local", "-x", "-f", "json1", "x.sh"],
+            &[("lib.sh", b"f() { exit 1; }\n"), ("x.sh", b"#!/bin/sh\n. ./lib.sh\nf\nfoo\n")],
+        )
+    };
+    extended_analysis_flag_full_follows_a_source = Case {
+        sources: &["./lib.sh"],
+        ..files(
+            &["--extended-analysis=full", "-x", "-f", "json1", "x.sh"],
+            &[("lib.sh", b"f() { exit 1; }\n"), ("x.sh", b"#!/bin/sh\n. ./lib.sh\nf\nfoo\n")],
+        )
+    };
+    shellcheckrc_extended_analysis_local_stops_at_a_source = Case {
+        sources: &["./lib.sh"],
+        ..files(
+            &["-x", "-f", "json1", "x.sh"],
+            &[
+                (".shellcheckrc", b"extended-analysis=local\n"),
+                ("lib.sh", b"f() { exit 1; }\n"),
+                ("x.sh", b"#!/bin/sh\n. ./lib.sh\nf\nfoo\n"),
+            ],
+        )
+    };
     linefeed_in_single_bracket_test = script(b"#!/bin/sh\n[ \n foo ]\n");
     linefeed_before_single_bracket_close = script(b"#!/bin/sh\n[ foo = bar\n]\n");
     external_sources_directive_in_a_script = script(b"#!/bin/sh\n# shellcheck external-sources=true\necho hi\n");

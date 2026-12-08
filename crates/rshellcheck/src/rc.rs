@@ -29,7 +29,9 @@ use rshellcheck_core::editor_config::{
     invalid_root_lines, is_editor_config_root, is_rejection, rejected_root,
 };
 use rshellcheck_core::interface::{CheckSpec, RcDirectives, RcParseProblem, decode_bytes};
-use rshellcheck_core::parser::{read_disable_list, unknown_disable_value_message};
+use rshellcheck_core::parser::{
+    read_disable_list, read_extended_analysis_value, unknown_disable_value_message,
+};
 
 use crate::paths::{does_file_exist, io_error_message, normalize_path, xdg_config_home};
 
@@ -408,12 +410,11 @@ impl ConfigParser {
             "shell" => Ok(vec![Annotation::ShellOverride(self.read_word_value()?)]),
             "extended-analysis" => {
                 let value = self.plain_or_quoted(Self::read_letters)?;
-                Ok(match value.as_str() {
-                    "true" => vec![Annotation::ExtendedAnalysis(true)],
-                    "false" => vec![Annotation::ExtendedAnalysis(false)],
-                    // SC1146, discarded.
-                    _ => Vec::new(),
-                })
+                // An unknown value draws SC1146, discarded.
+                Ok(read_extended_analysis_value(&value)
+                    .map(Annotation::ExtendedAnalysis)
+                    .into_iter()
+                    .collect())
             }
             "external-sources" => {
                 let value = self.plain_or_quoted(Self::read_letters)?;
@@ -771,6 +772,7 @@ mod tests {
     use super::*;
     use crate::options::parse_dialect;
     use rshellcheck_core::Dialect;
+    use rshellcheck_core::interface::ExtendedAnalysisMode;
     use rshellcheck_core::interface::Shell;
 
     impl Config {
@@ -806,9 +808,9 @@ mod tests {
         }
 
         /// `getExtendedAnalysisDirective`: the first one.
-        fn extended_analysis(&self) -> Option<bool> {
+        fn extended_analysis(&self) -> Option<ExtendedAnalysisMode> {
             self.annotations.iter().find_map(|a| match a {
-                Annotation::ExtendedAnalysis(b) => Some(*b),
+                Annotation::ExtendedAnalysis(mode) => Some(*mode),
                 _ => None,
             })
         }
@@ -952,7 +954,7 @@ mod tests {
             vec!["require-variable-braces".to_string()]
         );
         assert_eq!(c.disabled().len(), 1);
-        assert_eq!(c.extended_analysis(), Some(false));
+        assert_eq!(c.extended_analysis(), Some(ExtendedAnalysisMode::None));
     }
 
     #[test]
@@ -1017,18 +1019,22 @@ mod tests {
 
     #[test]
     fn extended_analysis_first_wins() {
-        assert_eq!(
-            parse("extended-analysis=true").extended_analysis(),
-            Some(true)
-        );
-        assert_eq!(
-            parse("extended-analysis=false").extended_analysis(),
-            Some(false)
-        );
+        for (value, mode) in [
+            ("true", ExtendedAnalysisMode::Full),
+            ("full", ExtendedAnalysisMode::Full),
+            ("local", ExtendedAnalysisMode::Local),
+            ("false", ExtendedAnalysisMode::None),
+            ("none", ExtendedAnalysisMode::None),
+        ] {
+            assert_eq!(
+                parse(&format!("extended-analysis={value}")).extended_analysis(),
+                Some(mode)
+            );
+        }
         // getExtendedAnalysisDirective is listToMaybe: the first one wins.
         assert_eq!(
             parse("extended-analysis=false\nextended-analysis=true\n").extended_analysis(),
-            Some(false)
+            Some(ExtendedAnalysisMode::None)
         );
         // Unrecognised value draws SC1146 (discarded) and no annotation.
         assert_eq!(parse("extended-analysis=maybe").extended_analysis(), None);
@@ -1157,7 +1163,7 @@ mod tests {
         let rc = parse("disable=SC2086 enable=foo shell=sh extended-analysis=false");
         let mut spec = CheckSpec {
             shell_type_override: Some(Shell::Bash),
-            extended_analysis: Some(true),
+            extended_analysis: Some(ExtendedAnalysisMode::Full),
             ..CheckSpec::default()
         };
         merge_into(&mut spec, &rc);
@@ -1168,12 +1174,12 @@ mod tests {
                 Annotation::DisableComment(2086, 2087),
                 Annotation::EnableComment("foo".to_string()),
                 Annotation::ShellOverride("sh".to_string()),
-                Annotation::ExtendedAnalysis(false),
+                Annotation::ExtendedAnalysis(ExtendedAnalysisMode::None),
             ]
         );
         assert!(directives.parse_problem.is_none());
         assert_eq!(spec.shell_type_override, Some(Shell::Bash));
-        assert_eq!(spec.extended_analysis, Some(true));
+        assert_eq!(spec.extended_analysis, Some(ExtendedAnalysisMode::Full));
         assert_eq!(spec.optional_checks, [] as [String; 0]);
     }
 
@@ -1358,7 +1364,7 @@ mod tests {
         assert!(c.parse_problem.is_none());
         assert_eq!(c.shell(), Some(Dialect::Bash));
         assert_eq!(c.disabled(), vec![(2154, 2155)]);
-        assert_eq!(c.extended_analysis(), Some(false));
+        assert_eq!(c.extended_analysis(), Some(ExtendedAnalysisMode::None));
     }
 
     #[test]
@@ -1719,8 +1725,8 @@ mod tests {
     #[test]
     fn prop_flagWinsWhenSuppressingDfa1() {
         let spec = CheckSpec {
-            extended_analysis: Some(true),
-            ..script("#!/bin/sh\n# shellcheck extended-analysis=false\nexit; foo;")
+            extended_analysis: Some(ExtendedAnalysisMode::Full),
+            ..script("#!/bin/sh\n# shellcheck extended-analysis=none\nexit; foo;")
         };
         assert_eq!(
             check_with_rc(|| "extended-analysis=false", spec),
@@ -1731,8 +1737,8 @@ mod tests {
     #[test]
     fn prop_flagWinsWhenSuppressingDfa2() {
         let spec = CheckSpec {
-            extended_analysis: Some(false),
-            ..script("#!/bin/sh\n# shellcheck extended-analysis=true\nexit; foo;")
+            extended_analysis: Some(ExtendedAnalysisMode::None),
+            ..script("#!/bin/sh\n# shellcheck extended-analysis=full\nexit; foo;")
         };
         assert_eq!(
             check_with_rc(|| "extended-analysis=true", spec),

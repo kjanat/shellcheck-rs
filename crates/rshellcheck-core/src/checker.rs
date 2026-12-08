@@ -339,7 +339,7 @@ mod source_tests {
     //! `mockedSystemInterface`. The ones that read an rc file are in
     //! `rshellcheck::rc`, where this port reads it.
     use super::*;
-    use crate::interface::{ErrorMessage, MockSystem, Shell};
+    use crate::interface::{ErrorMessage, ExtendedAnalysisMode, MockSystem, Shell};
     use std::cell::RefCell;
 
     /// `getErrors`: the codes, sorted.
@@ -1113,6 +1113,64 @@ mod source_tests {
         assert_eq!(check("echo \"$12\""), vec![1037]);
     }
 
+    // 'local' still does data-flow analysis within a file...
+    #[test]
+    fn prop_localKeepsIntraFileDfa() {
+        let result = errors(
+            Rc::new(MockSystem::new(&[])),
+            &CheckSpec {
+                script: "#!/bin/sh\nexit; foo;".to_string(),
+                extended_analysis: Some(ExtendedAnalysisMode::Local),
+                ..CheckSpec::default()
+            },
+        );
+        assert!(result.contains(&2317), "{result:?}");
+    }
+
+    // ...but treats sourced files as boundaries, so it does not use data flow
+    // from a sourced file (here: that f() always exits) the way 'full' does.
+    #[test]
+    fn prop_localTreatsSourcesAsBoundary() {
+        let result = errors(
+            Rc::new(MockSystem::new(&[("lib", "f() { exit 1; }")])),
+            &CheckSpec {
+                script: "#!/bin/sh\nsource lib\nf\nfoo".to_string(),
+                check_sourced: true,
+                extended_analysis: Some(ExtendedAnalysisMode::Local),
+                ..CheckSpec::default()
+            },
+        );
+        assert!(!result.contains(&2317), "{result:?}");
+    }
+
+    #[test]
+    fn prop_localDirectiveTreatsSourcesAsBoundary() {
+        let result = errors(
+            Rc::new(MockSystem::new(&[("lib", "f() { exit 1; }")])),
+            &CheckSpec {
+                script: "#!/bin/sh\n# shellcheck extended-analysis=local\nsource lib\nf\nfoo"
+                    .to_string(),
+                check_sourced: true,
+                ..CheckSpec::default()
+            },
+        );
+        assert!(!result.contains(&2317), "{result:?}");
+    }
+
+    #[test]
+    fn prop_fullFollowsDataFlowIntoSources() {
+        let result = errors(
+            Rc::new(MockSystem::new(&[("lib", "f() { exit 1; }")])),
+            &CheckSpec {
+                script: "#!/bin/sh\nsource lib\nf\nfoo".to_string(),
+                check_sourced: true,
+                extended_analysis: Some(ExtendedAnalysisMode::Full),
+                ..CheckSpec::default()
+            },
+        );
+        assert!(result.contains(&2317), "{result:?}");
+    }
+
     #[test]
     fn prop_kshCoprocessRead() {
         assert_eq!(
@@ -1767,6 +1825,7 @@ mod tests {
 
     use crate::analyzer_lib::INJECTED_DATAFLOW_ERROR;
     use crate::cfg::InternalError;
+    use crate::interface::ExtendedAnalysisMode;
 
     #[test]
     fn annotation_ignores_equals_the_plain_climb() {
@@ -1925,7 +1984,7 @@ mod tests {
     #[test]
     fn no_dataflow_analysis_means_no_dataflow_error() {
         let spec = CheckSpec {
-            extended_analysis: Some(false),
+            extended_analysis: Some(ExtendedAnalysisMode::None),
             ..spec("#!/bin/sh\necho $1\n")
         };
         let result = with_dataflow_error(&spec);

@@ -146,6 +146,7 @@ fn time_port(script: &str, filename: &str) -> Result<Split, String> {
         &CFGParameters {
             cf_lastpipe: false,
             cf_pipefail: false,
+            cf_source_as_boundary: false,
         },
         &root,
     );

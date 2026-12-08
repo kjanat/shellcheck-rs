@@ -87,8 +87,8 @@ pub enum Annotation {
     SourcePath(String),
     /// `external-sources=bool`: whether to follow sourced files outside the input list.
     ExternalSources(bool),
-    /// `extended-analysis=bool`: whether to run dataflow analysis.
-    ExtendedAnalysis(bool),
+    /// `extended-analysis=mode`: how far dataflow analysis reaches.
+    ExtendedAnalysis(crate::interface::ExtendedAnalysisMode),
 }
 
 /// One `(CaseType, patterns, body)` clause of a case expression.
