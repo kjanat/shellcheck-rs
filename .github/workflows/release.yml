@@ -647,7 +647,7 @@ jobs:
     if: ${{ inputs.registry != 'npm' && !cancelled() && (needs.assemble.result == 'success' || needs.registry-payload.result == 'success') }}
     strategy:
       fail-fast: false
-      matrix: { runner: [ubuntu-26.04, windows-2025, macos-15] }
+      matrix: { runner: [ubuntu-26.04, windows-2025, macos-26] }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
     env: { RELEASE_SOURCE_COMMIT: "${{ needs.plan.outputs.commit }}" }
