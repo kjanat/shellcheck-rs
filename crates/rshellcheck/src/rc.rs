@@ -29,6 +29,7 @@ use rshellcheck_core::editor_config::{
     invalid_root_lines, is_editor_config_root, is_rejection, rejected_root,
 };
 use rshellcheck_core::interface::{CheckSpec, RcDirectives, RcParseProblem, decode_bytes};
+use rshellcheck_core::parser::{read_disable_list, unknown_disable_value_message};
 
 use crate::paths::{does_file_exist, io_error_message, normalize_path, xdg_config_home};
 
@@ -398,7 +399,7 @@ impl ConfigParser {
     /// The `case key of` in `readKey`.
     fn read_value(&mut self, key: &str) -> Result<Vec<Annotation>, Fail> {
         match key {
-            "disable" => self.plain_or_quoted(Self::read_disable_elements),
+            "disable" => self.read_disable_value(),
             "enable" => self.plain_or_quoted(Self::read_enable_names),
             "source" => Ok(vec![Annotation::SourceOverride(self.read_word_value()?)]),
             "source-path" => Ok(vec![Annotation::SourcePath(self.read_word_value()?)]),
@@ -490,86 +491,20 @@ impl ConfigParser {
         Ok(s)
     }
 
-    /// `readElement `sepBy` char ','` for `disable=`.
-    fn read_disable_elements(&mut self) -> Result<Vec<Annotation>, Fail> {
-        let mut out = Vec::new();
-        let start = self.idx;
-        match self.read_disable_element() {
-            Ok(a) => out.push(a),
-            Err(fail) => {
-                // `sepBy` allows none at all, but only if nothing was consumed.
-                if self.idx != start {
-                    return Err(fail);
-                }
-                return Ok(out);
-            }
-        }
-        while self.eat(',') {
-            out.push(self.read_disable_element()?);
-        }
-        Ok(out)
-    }
-
-    /// `readElement = readRange <|> readAll`.
-    fn read_disable_element(&mut self) -> Result<Annotation, Fail> {
-        let start = self.idx;
-        match self.read_disable_range() {
-            Ok(a) => return Ok(a),
-            Err(fail) => {
-                if self.idx != start {
-                    return Err(fail);
-                }
-            }
-        }
-        // `readAll`: `string "all"`, which consumes what it matched but reports
-        // a mismatch at the position where the string began.
-        let (line, column) = (self.line, self.column);
-        for expected in "all".chars() {
-            if !self.eat(expected) {
-                return Err(Fail {
-                    line,
-                    column,
-                    message: None,
-                });
-            }
-        }
-        Ok(Annotation::DisableComment(0, 1_000_000))
-    }
-
-    /// `readRange`: a code, optionally `-` and another. A lone code disables
-    /// itself alone (`DisableComment from (from+1)`); the endpoints are kept as
-    /// they are, however far apart.
-    fn read_disable_range(&mut self) -> Result<Annotation, Fail> {
-        let from = self.read_disable_code()?;
-        let to = if self.eat('-') {
-            self.read_disable_code()?
+    /// `"disable"`: the value is read whole, as
+    /// `quoted (many1 anyChar) <|> many1 (letter <|> digit <|> char '-' <|> char ',') <|> return ""`,
+    /// and then parsed as a list of codes. A value that does not parse fails
+    /// after the value, naming it.
+    fn read_disable_value(&mut self) -> Result<Vec<Annotation>, Fail> {
+        let value = if matches!(self.peek(), Some('\'' | '"')) {
+            self.read_word_value()?
         } else {
-            from.saturating_add(1)
+            self.take_while(|c| c.is_alphabetic() || c.is_ascii_digit() || c == '-' || c == ',')
         };
-        Ok(Annotation::DisableComment(from, to))
-    }
-
-    /// `readCode = optional (string "SC") >> many1 digit`. Parsec's `string`
-    /// consumes what it matched before failing, so a lone `S` is fatal, and
-    /// the failure is positioned where the string began.
-    fn read_disable_code(&mut self) -> Result<i64, Fail> {
-        if self.peek() == Some('S') {
-            let (line, column) = (self.line, self.column);
-            self.bump();
-            if !self.eat('C') {
-                return Err(Fail {
-                    line,
-                    column,
-                    message: None,
-                });
-            }
+        if let Some(annotations) = read_disable_list(&value) {
+            return Ok(annotations);
         }
-        let s = self.take_while(|c| c.is_ascii_digit());
-        if s.is_empty() {
-            return self.fail();
-        }
-        // Haskell reads an unbounded Integer; clamp instead of overflowing.
-        Ok(s.parse::<i64>().unwrap_or(i64::MAX))
+        self.fail_with(&unknown_disable_value_message(&value))
     }
 
     /// `readName `sepBy` char ','` for `enable=`, with
@@ -879,6 +814,12 @@ mod tests {
         }
     }
 
+    /// The SC1134 suggestion for a `disable=` value that is not a list of
+    /// codes, as the oracle renders it.
+    fn unknown_disable_value(value: &str) -> String {
+        format!("{}.", unknown_disable_value_message(value))
+    }
+
     fn parse(contents: &str) -> Config {
         parse_contents("rc", contents)
     }
@@ -1147,8 +1088,14 @@ mod tests {
         // A key whose value is missing entirely fails without a message.
         assert_eq!(problem("shell=\n"), Some((1, String::new())));
         assert_eq!(problem("disable=''\n"), Some((1, String::new())));
-        assert_eq!(problem("disable=SC2086,\n"), Some((1, String::new())));
-        assert_eq!(problem("disable=S\n"), Some((1, String::new())));
+        assert_eq!(
+            problem("disable=SC2086,\n"),
+            Some((1, unknown_disable_value("SC2086,")))
+        );
+        assert_eq!(
+            problem("disable=S\n"),
+            Some((1, unknown_disable_value("S")))
+        );
     }
 
     #[test]
@@ -1158,11 +1105,10 @@ mod tests {
         let c = parse("disable=SC2086 !!!\n");
         assert!(c.parse_problem.is_none());
         assert_eq!(c.disabled().len(), 1);
-        // A non-numeric disable element leaves a word behind, which then looks
-        // like a key without '='.
+        // A disable value that is not a list of codes is named.
         assert_eq!(
             problem("disable=x\n"),
-            Some((1, "Expected '=' after directive key.".to_string()))
+            Some((1, unknown_disable_value("x")))
         );
     }
 
@@ -1257,8 +1203,11 @@ mod tests {
             at("disable='SC2086"),
             expected(1, 16, "Missing terminating quote for directive..")
         );
-        // `string "SC"` reports a partial match where it began.
-        assert_eq!(at("disable=S"), expected(1, 9, ""));
+        // A disable value that does not parse fails after the value.
+        assert_eq!(
+            at("disable=S"),
+            expected(1, 10, &unknown_disable_value("S"))
+        );
         assert_eq!(
             at("x\r"),
             expected(1, 2, "Expected '=' after directive key.")
