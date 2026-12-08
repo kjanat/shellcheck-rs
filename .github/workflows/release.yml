@@ -1,5 +1,5 @@
 name: Release rshellcheck
-run-name: ${{ inputs.publish_existing && format('Publish {0} to {1}', inputs.publish_existing, inputs.registry == 'npm' && 'npm' || inputs.registry == 'pypi' && 'PyPI' || 'npm, PyPI and GHCR') || (github.ref_type == 'tag' && format('Release {0}', github.ref_name)) || format('Validate release packaging — {0}', github.head_ref || github.ref_name) }}
+run-name: ${{ inputs.publish_existing && format('Publish {0} to {1}', inputs.publish_existing, inputs.registry == 'npm' && 'npm' || inputs.registry == 'pypi' && 'PyPI' || 'npm, PyPI and GHCR') || (github.ref_type == 'tag' && format('Release {0}', github.ref_name)) || format('Validate release packaging for {0}', github.head_ref || github.ref_name) }}
 
 on:
   push:
@@ -55,18 +55,28 @@ jobs:
       - &node26
         uses: &node actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with: { node-version: "26" }
-      - name: Install release tooling and its type checker
-        run: npm ci --prefix .github/release --ignore-scripts --no-audit --no-fund
+      - &releaseToolingRuntime
+        name: Install release tooling
+        run: npm ci --prefix .github/release --omit=dev --ignore-scripts --no-audit --no-fund
       - name: Resolve once
         id: plan
         env: { PUBLISH_EXISTING: "${{ inputs.publish_existing }}", GH_TOKEN: "${{ github.token }}" }
         run: node .github/release/release-binary-build-and-packaging-pipeline.ts plan
+
+  tooling:
+    name: Type-check and test release tooling
+    needs: plan
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - *co0
+      - *node26
+      - name: Install release tooling and its type checker
+        run: npm ci --prefix .github/release --ignore-scripts --no-audit --no-fund
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
-        with: { toolchain: "${{ steps.plan.outputs.rust }}" }
-      - name: Test release tooling
-        run: |
-          npm run --prefix .github/release typecheck
-          npm test --prefix .github/release
+        with: { toolchain: "${{ needs.plan.outputs.rust }}" }
+      - run: npm run --prefix .github/release typecheck
+      - run: npm test --prefix .github/release
 
   check:
     name: Rust tests and behavior snapshot
@@ -119,8 +129,8 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: *cargoCachePaths
-          key: release-${{ matrix.target }}-${{ needs.plan.outputs.rust }}-${{ hashFiles('Cargo.lock', '.cargo/**', '.github/release/**') }}-${{ hashFiles('crates/**', 'rust/**') }}
-          restore-keys: release-${{ matrix.target }}-${{ needs.plan.outputs.rust }}-${{ hashFiles('Cargo.lock', '.cargo/**', '.github/release/**') }}-
+          key: release-${{ matrix.target }}-${{ needs.plan.outputs.rust }}-${{ hashFiles('Cargo.lock', '.cargo/**') }}-${{ hashFiles('crates/**', 'rust/**') }}
+          restore-keys: release-${{ matrix.target }}-${{ needs.plan.outputs.rust }}-${{ hashFiles('Cargo.lock', '.cargo/**') }}-
       - name: Cache cross
         if: matrix.backend == 'cross'
         id: cross
@@ -134,9 +144,7 @@ jobs:
       - name: Install Android NDK
         if: matrix.backend == 'android'
         run: '"${ANDROID_HOME:?}/cmdline-tools/latest/bin/sdkmanager" "ndk;${NDK_VERSION}"'
-      - &releaseToolingRuntime
-        name: Install release tooling
-        run: npm ci --prefix .github/release --omit=dev --ignore-scripts --no-audit --no-fund
+      - *releaseToolingRuntime
       - name: Build and smoke-test
         run: node .github/release/release-binary-build-and-packaging-pipeline.ts build --target "${TARGET}"
       - name: Smoke-test on FreeBSD
@@ -146,7 +154,7 @@ jobs:
           release: "15.1"
           envs: TARGET
           copyback: false
-          prepare: pkg install -y node24
+          prepare: pkg install -y node26
           run: node .github/release/release-binary-build-and-packaging-pipeline.ts smoke --target "${TARGET}"
       - name: Package binary, license and build metadata
         run: node .github/release/release-binary-build-and-packaging-pipeline.ts pack --target "${TARGET}" --label "${LABEL}"
@@ -209,7 +217,7 @@ jobs:
 
   assemble:
     name: Verify complete release payload
-    needs: [plan, check, build, bindings]
+    needs: [plan, tooling, check, build, bindings]
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     env: { LABEL: "${{ needs.plan.outputs.label }}" }
@@ -711,6 +719,6 @@ jobs:
       - name: Verify release payload
         working-directory: dist
         run: sha256sum --check SHA256SUMS
-      - name: Promote upstream aliases and verify their targets
+      - name: Promote upstream aliases
         env: { GH_TOKEN: "${{ github.token }}" }
         run: node .github/release/upstream-alias-promotion-after-stable-release.ts dist
