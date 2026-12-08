@@ -105,13 +105,13 @@ For local release-tooling checks:
 
 ```sh
 npm ci --prefix .github/release
+rustup toolchain install "$(node .github/release/release-binary-build-and-packaging-pipeline.ts plan | jq -r .rust)"
 npm run --prefix .github/release typecheck
 npm test --prefix .github/release
-node .github/release/release-binary-build-and-packaging-pipeline.ts plan
 ```
 
-The tests run the archive, wheel, checksum and target-check code on real files
-and read the results back with `tar`, `unzip` and `sha256sum`.
+The tests run the archive, wheel, checksum and target-check code on real files.
+They need `rustup` with that toolchain, `tar`, `zip`, `unzip` and `sha256sum`.
 
 The platform choices follow [Rust's supported targets](https://doc.rust-lang.org/rustc/platform-support.html),
 [GitHub's hosted runner labels](https://docs.github.com/en/actions/reference/runners/github-hosted-runners),
