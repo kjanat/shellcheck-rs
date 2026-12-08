@@ -878,6 +878,22 @@ mod source_tests {
     }
 
     #[test]
+    fn prop_sourcedCommandInExpansionDoesntCrash() {
+        assert_eq!(
+            errors(
+                Rc::new(MockSystem::new(&[("lib.sh", "echo hello")])),
+                &CheckSpec {
+                    filename: "file.bash".to_string(),
+                    script: "x=$(source lib.sh)".to_string(),
+                    check_sourced: true,
+                    ..CheckSpec::default()
+                }
+            ),
+            vec![2034]
+        );
+    }
+
+    #[test]
     fn prop_sourceWithHereDocWorks() {
         // The sourced file is read between the `<<` and its body, and the
         // caller's pending here document survives that.
