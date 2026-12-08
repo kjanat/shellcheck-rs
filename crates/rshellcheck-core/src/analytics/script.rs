@@ -1,5 +1,6 @@
 //! Script-structure checks (shebang, functions, aliases, reachability) from `ShellCheck.Analytics`.
 use super::common::get_command_local;
+use crate::analyzer_lib::get_closest_command;
 use crate::analyzer_lib::is_sourced;
 use crate::analyzer_lib::is_unqualified_command;
 use crate::analyzer_lib::{
@@ -262,9 +263,12 @@ pub(super) fn check_use_before_definition(params: &Parameters, root: &Token, out
                     return None;
                 }
                 // Is the function definitely being defined later?
+                // Every definition has to be later: one whose order we can't
+                // determine, such as in a function nothing visibly invokes,
+                // may already have run.
                 if !invocations
                     .iter()
-                    .any(|&(c, _)| cfga.does_post_dominate(c, id))
+                    .all(|&(c, _)| cfga.does_post_dominate(c, id))
                 {
                     return None;
                 }
@@ -787,8 +791,12 @@ fn overwritten_check(params: &Parameters, t: &Token, out: &mut Out) {
             exit_code_tokens.push(tok.clone());
         }
 
+        let in_assignment = is_in_assignment(params, t);
+        let cond_has_dollar_q = condition_contains_dollar_question(id, &exit_code_tokens);
+        let suppress = in_assignment && !cond_has_dollar_q;
         if exit_code_tokens.iter().all(is_condition)
             && !used_unconditionally(params, t, exit_code_ids)
+            && !suppress
         {
             warn(
                 out,
@@ -797,7 +805,7 @@ fn overwritten_check(params: &Parameters, t: &Token, out: &mut Out) {
                 "This $? refers to a condition, not a command. Assign to a variable to avoid it being overwritten.",
             );
         }
-        if exit_code_tokens.iter().all(is_printing) {
+        if exit_code_tokens.iter().all(|c| is_printing(params, c)) && !suppress {
             warn(
                 out,
                 id,
@@ -824,8 +832,52 @@ fn used_unconditionally(params: &Parameters, t: &Token, test_ids: &im_rc::OrdSet
     test_ids.iter().all(|&c| cfga.does_post_dominate(t.id(), c))
 }
 
-fn is_printing(t: &Token) -> bool {
-    matches!(get_command_basename(t).as_deref(), Some("echo" | "printf"))
+fn is_printing(params: &Parameters, t: &Token) -> bool {
+    if has_redirection(params, t) == Some(true) {
+        // If the command writes somewhere, that's probably what the user wanted to check
+        false
+    } else {
+        matches!(get_command_basename(t).as_deref(), Some("echo" | "printf"))
+    }
+}
+
+fn has_redirection(params: &Parameters, simple_cmd: &Token) -> Option<bool> {
+    // The CFG annotates exit statuses with their SimpleCommand, so we have to look up the surrounding Redircting:
+    let InnerToken::T_Redirecting { redirs, .. } = &*get_closest_command(params, simple_cmd)?.inner
+    else {
+        return None;
+    };
+    Some(!redirs.is_empty())
+}
+
+fn is_in_assignment(params: &Parameters, token: &Token) -> bool {
+    let mut cur = token;
+    loop {
+        if matches!(&*cur.inner, InnerToken::T_Assignment { .. }) {
+            return true;
+        }
+        match params.parent(cur) {
+            Some(parent) => cur = parent,
+            None => return false,
+        }
+    }
+}
+
+/// `conditionContainsDollarQuestion`: another `$?` sits inside one of the
+/// commands whose exit code this `$?` reads.
+fn condition_contains_dollar_question(token_id: Id, cond_tokens: &[Token]) -> bool {
+    cond_tokens.iter().any(|cond| {
+        let mut found = false;
+        cond.visit_preorder(&mut |tok| {
+            if tok.id() != token_id
+                && let InnerToken::T_DollarBraced { op, .. } = &*tok.inner
+                && crate::ast_lib::get_literal_string(op).as_deref() == Some("?")
+            {
+                found = true;
+            }
+        });
+        found
+    })
 }
 
 #[cfg(test)]
@@ -1391,6 +1443,22 @@ mod tests {
     }
 
     #[test]
+    fn prop_checkUseBeforeDefinition12() {
+        assert!(!tree_emits(
+            check_use_before_definition,
+            "setup() { f() { true; }; }; f; f() { true; }"
+        ));
+    }
+
+    #[test]
+    fn prop_checkUseBeforeDefinition13() {
+        assert!(!tree_emits(
+            check_use_before_definition,
+            "#!/usr/bin/env bats\nsetup() { f() { true; }; }\n@test \"a\" {\n  f\n}\n@test \"b\" {\n  f() { true; }\n}"
+        ));
+    }
+
+    #[test]
     fn prop_checkUseBeforeDefinition1() {
         assert!(tree_emits(check_use_before_definition, "f; f() { true; }"));
     }
@@ -1539,5 +1607,85 @@ mod tests {
     #[test]
     fn prop_checkOverwrittenExitCode8() {
         assert!(!(node_emits(check_overwritten_exit_code, "[ 1 -eq 2 ]; exit $?")));
+    }
+
+    #[test]
+    fn prop_checkOverwrittenExitCode9() {
+        assert!(!node_emits(
+            check_overwritten_exit_code,
+            "[[ -e \"./lockfile\" ]] || retval=$?"
+        ));
+    }
+
+    #[test]
+    fn prop_checkOverwrittenExitCode10() {
+        assert!(!node_emits(
+            check_overwritten_exit_code,
+            "[ -e \"./lockfile\" ] || retval=$?"
+        ));
+    }
+
+    #[test]
+    fn prop_checkOverwrittenExitCode11() {
+        assert!(!node_emits(
+            check_overwritten_exit_code,
+            "[ 1 -eq 2 ] && status=$?"
+        ));
+    }
+
+    #[test]
+    fn prop_checkOverwrittenExitCode12() {
+        assert!(node_emits(
+            check_overwritten_exit_code,
+            "x; printf '%d' $?; [ $? -eq 0 ]"
+        ));
+    }
+
+    #[test]
+    fn prop_checkOverwrittenExitCode13() {
+        assert!(!node_emits(
+            check_overwritten_exit_code,
+            "read -r x; [ $? -eq 0 ]"
+        ));
+    }
+
+    #[test]
+    fn prop_checkOverwrittenExitCode14() {
+        assert!(!node_emits(
+            check_overwritten_exit_code,
+            "x; echo $! > pid; [ $? -eq 0 ]"
+        ));
+    }
+
+    #[test]
+    fn prop_checkOverwrittenExitCode15() {
+        assert!(!node_emits(
+            check_overwritten_exit_code,
+            "x; printf \"%s\" \"$passwd\" >> /etc/passwd; [ $? -gt 0 ]"
+        ));
+    }
+
+    #[test]
+    fn prop_checkOverwrittenExitCode16() {
+        assert!(!node_emits(
+            check_overwritten_exit_code,
+            "x & echo $! > /var/something/pid; [ $? -eq 0 ] || ..."
+        ));
+    }
+
+    #[test]
+    fn prop_checkOverwrittenExitCode5a() {
+        assert!(node_emits(
+            check_overwritten_exit_code,
+            "x; if [ $? -eq 0 ]; then exit $?; fi"
+        ));
+    }
+
+    #[test]
+    fn prop_checkOverwrittenExitCode6a() {
+        assert!(node_emits(
+            check_overwritten_exit_code,
+            "x; [ $? -eq 0 ] && exit $?"
+        ));
     }
 }

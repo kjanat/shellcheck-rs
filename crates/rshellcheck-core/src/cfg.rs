@@ -1426,7 +1426,7 @@ impl Builder {
     async fn handle_command(
         &mut self,
         stk: &mut Stk,
-        mut cmd_id: Id,
+        cmd_id: Id,
         vars: &[Token],
         mut words: &[Token],
         mut literal_cmd: Option<String>,
@@ -1434,7 +1434,6 @@ impl Builder {
         // `builtin cmd ..` is handled as `cmd ..`, however many times it is
         // repeated.
         while literal_cmd.as_deref() == Some("builtin") && words.len() > 1 {
-            cmd_id = words[1].id;
             literal_cmd = get_literal_string(&words[1]);
             words = &words[1..];
         }
@@ -1448,38 +1447,40 @@ impl Builder {
                     .await
             }
             Some("unset") => {
-                self.regular_expansion_with_status(stk, vars, words, async |b, _stk| {
+                self.regular_expansion_with_status(stk, cmd_id, vars, words, async |b, _stk| {
                     b.handle_unset(words)
                 })
                 .await
             }
-            Some("declare" | "local" | "typeset") => self.handle_declare(stk, words).await,
+            Some("declare" | "local" | "typeset") => {
+                self.handle_declare(stk, cmd_id, words).await
+            }
             Some("printf") => {
-                self.regular_expansion_with_status(stk, vars, words, async |b, _stk| {
+                self.regular_expansion_with_status(stk, cmd_id, vars, words, async |b, _stk| {
                     b.handle_printf(words)
                 })
                 .await
             }
             Some("wait") => {
-                self.regular_expansion_with_status(stk, vars, words, async |b, _stk| {
+                self.regular_expansion_with_status(stk, cmd_id, vars, words, async |b, _stk| {
                     b.handle_wait(words)
                 })
                 .await
             }
             Some("mapfile" | "readarray") => {
-                self.regular_expansion_with_status(stk, vars, words, async |b, _stk| {
-                    b.handle_mapfile(words)
+                self.regular_expansion_with_status(stk, cmd_id, vars, words, async |b, _stk| {
+                    b.handle_mapfile(cmd_id, words)
                 })
                 .await
             }
             Some("read") => {
-                self.regular_expansion_with_status(stk, vars, words, async |b, _stk| {
-                    b.handle_read(words)
+                self.regular_expansion_with_status(stk, cmd_id, vars, words, async |b, _stk| {
+                    b.handle_read(cmd_id, words)
                 })
                 .await
             }
             Some("DEFINE_boolean" | "DEFINE_float" | "DEFINE_integer" | "DEFINE_string") => {
-                self.regular_expansion_with_status(stk, vars, words, async |b, _stk| {
+                self.regular_expansion_with_status(stk, cmd_id, vars, words, async |b, _stk| {
                     b.handle_define(words)
                 })
                 .await
@@ -1490,7 +1491,7 @@ impl Builder {
                         .await
                 } else {
                     let lit = get_literal_string(&words[1]);
-                    self.handle_others(stk, words[1].id, vars, &words[1..], lit)
+                    self.handle_others(stk, cmd_id, vars, &words[1..], lit)
                         .await
                 }
             }
@@ -1544,11 +1545,11 @@ impl Builder {
     async fn regular_expansion_with_status(
         &mut self,
         stk: &mut Stk,
+        cmd_id: Id,
         vars: &[Token],
         args: &[Token],
         p: impl AsyncFnOnce(&mut Self, &mut Stk) -> Range,
     ) -> Range {
-        let cmd_id = args[0].id;
         let initial = self.regular_expansion(stk, vars, args, p).await;
         let status = self.new_node_range(CFNode::CFSetExitCode(cmd_id));
         self.link_range(initial, status)
@@ -1615,8 +1616,7 @@ impl Builder {
         self.new_node_range(CFNode::CFApplyEffects(effects))
     }
 
-    async fn handle_declare(&mut self, stk: &mut Stk, words: &[Token]) -> Range {
-        let cmd = &words[0];
+    async fn handle_declare(&mut self, stk: &mut Stk, cmd_id: Id, words: &[Token]) -> Range {
         let args = &words[1..];
         let is_func = self.ctx.is_function;
 
@@ -1701,7 +1701,7 @@ impl Builder {
         } else {
             self.new_node_range(CFNode::CFApplyEffects(removed))
         };
-        let result = self.new_node_range(CFNode::CFSetExitCode(cmd.id));
+        let result = self.new_node_range(CFNode::CFSetExitCode(cmd_id));
         self.link_ranges(before, &[assignments_r, added_r, removed_r, result])
     }
 
@@ -1733,8 +1733,7 @@ impl Builder {
         self.new_node_range(CFNode::CFApplyEffects(find_var.into_iter().collect()))
     }
 
-    fn handle_mapfile(&mut self, words: &[Token]) -> Range {
-        let cmd = &words[0];
+    fn handle_mapfile(&mut self, cmd_id: Id, words: &[Token]) -> Range {
         let args = &words[1..];
         let get_from_arg = || -> Option<(Id, String)> {
             let flags = get_gnu_opts(FLAGS_FOR_MAPFILE, args)?;
@@ -1754,13 +1753,12 @@ impl Builder {
         };
         let (id, name) = get_from_arg()
             .or_else(get_from_fallback)
-            .unwrap_or_else(|| (cmd.id, "MAPFILE".to_string()));
+            .unwrap_or_else(|| (cmd_id, "MAPFILE".to_string()));
         let effect = IdTagged::new(id, CFEffect::CFWriteVariable(name, CFValue::CFValueArray));
         self.new_node_range(CFNode::CFApplyEffects(vec![effect]))
     }
 
-    fn handle_read(&mut self, words: &[Token]) -> Range {
-        let cmd = &words[0];
+    fn handle_read(&mut self, cmd_id: Id, words: &[Token]) -> Range {
         let args = &words[1..];
 
         // Trailing run of literal args (or REPLY). Shared fallback, used both
@@ -1780,7 +1778,7 @@ impl Builder {
             }
             names.reverse();
             let names_or_default = if names.is_empty() {
-                vec![(cmd.id, "REPLY".to_string())]
+                vec![(cmd_id, "REPLY".to_string())]
             } else {
                 names
             };
