@@ -521,6 +521,29 @@ parity! {
         &["-f", "json1", "x.sh"],
         &[(".shellcheckrc", b"disable=1104\n"), ("x.sh", b"!/bin/bash\necho 'hello world'\n")],
     );
+    shellcheckrc_unknown_directive_gets_a_warning = files(
+        &["-f", "json1", "x.sh"],
+        &[(".shellcheckrc", b"foo=bar\n"), ("x.sh", b"#!/bin/sh\necho $1\n")],
+    );
+    shellcheckrc_notes_are_positioned_in_the_rc_file = files(
+        &["-f", "gcc", "x.sh"],
+        &[
+            (".shellcheckrc", b"foo=bar\nshell=zzz extended-analysis=maybe external-sources=x\ndisable=SC2154 !!!\n"),
+            ("x.sh", b"#!/bin/sh\necho $1\n"),
+        ],
+    );
+    shellcheckrc_notes_are_dropped_when_the_script_fails = files(
+        &["-f", "gcc", "x.sh"],
+        &[(".shellcheckrc", b"foo=bar\n"), ("x.sh", b"#!/bin/sh\necho $1\nif\n")],
+    );
+    shellcheckrc_carriage_return_is_a_problem = files(
+        &["-f", "gcc", "x.sh"],
+        &[(".shellcheckrc", b"disable=SC2086\r\nfoo=bar\rjunk\n"), ("x.sh", b"#!/bin/sh\necho $1\nif\n")],
+    );
+    script_disable_covers_shellcheckrc_notes = files(
+        &["-f", "gcc", "x.sh"],
+        &[(".shellcheckrc", b"foo=bar\nshell=zzz\n"), ("x.sh", b"#!/bin/sh\n# shellcheck disable=SC1107,SC1103\necho $1\n")],
+    );
     shellcheckrc_suppresses_dataflow = files(
         &["-f", "json1", "x.sh"],
         &[(".shellcheckrc", b"extended-analysis=false\n"), ("x.sh", b"#!/bin/sh\nexit; foo;\n")],

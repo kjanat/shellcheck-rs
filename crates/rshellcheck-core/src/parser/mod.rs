@@ -383,6 +383,9 @@ pub struct Parser {
     empty_negation: EmptyNegation,
     /// `rcAnnotations`, which only the top-level `readScriptFile` reads.
     rc_annotations: Vec<Annotation>,
+    /// The parse notes `readConfigFile` added from the rc file. Like every
+    /// parse note, they only reach the result when the script parses.
+    rc_notes: Vec<ParseNote>,
     /// `Environment.systemInterface`: how a sourced file is resolved and read.
     sys: Rc<dyn System>,
     /// `Environment.checkSourced`: whether diagnostics from inside a sourced
@@ -478,7 +481,7 @@ const UNICODE_SINGLE_QUOTES: &str = "\u{2018}\u{2019}";
 
 /// `almostSpace`'s character set: the unicode spaces that a shell does *not*
 /// treat as whitespace, so a script containing one behaves unexpectedly.
-const ALMOST_SPACE_CHARS: &str =
+pub const ALMOST_SPACE_CHARS: &str =
     "\u{A0}\u{2002}\u{2003}\u{2004}\u{2005}\u{2006}\u{2007}\u{2008}\u{2009}\u{200B}\u{202F}";
 
 /// True if `c` terminates a glob character class body (`readClass`'s inner
@@ -539,6 +542,7 @@ impl Parser {
             script_file: ScriptFile::Checked,
             empty_negation: EmptyNegation::Allowed,
             rc_annotations: Vec::new(),
+            rc_notes: Vec::new(),
             sys: Rc::new(NoExternalSources),
             check_sourced: false,
             root_filename: filename.to_string(),
@@ -1751,6 +1755,11 @@ pub struct ParseSpec {
     pub shell_hint: Option<Shell>,
     /// The annotations `readConfigFile` would have read for this script.
     pub rc_annotations: Vec<Annotation>,
+    /// The parse notes `readConfigFile` adds from the rc file.
+    pub rc_notes: Vec<ParseNote>,
+    /// The parse problems `readConfigFile` reports for the rc file,
+    /// including SC1134 when it does not parse.
+    pub rc_problems: Vec<ParseNote>,
     /// How `source` statements are resolved and read.
     pub sys: Rc<dyn System>,
 }
@@ -1766,6 +1775,8 @@ impl Default for ParseSpec {
             shell_flag_specified: false,
             shell_hint: None,
             rc_annotations: Vec::new(),
+            rc_notes: Vec::new(),
+            rc_problems: Vec::new(),
             sys: Rc::new(NoExternalSources),
         }
     }
@@ -1783,6 +1794,8 @@ pub fn parse_script_spec(spec: &ParseSpec) -> ParseOutput {
         );
         p.sys = Rc::clone(&spec.sys);
         p.rc_annotations.clone_from(&spec.rc_annotations);
+        p.rc_notes.clone_from(&spec.rc_notes);
+        p.problems.extend(spec.rc_problems.iter().cloned());
         p.check_sourced = spec.check_sourced;
         p.root_filename.clone_from(&spec.filename);
         p
@@ -1883,6 +1896,7 @@ async fn parse_to_output_on(p: &mut Parser, stk: &mut Stk) -> ParseOutput {
     // Parse succeeded (we always return a tree in the slice); emit notes+problems.
     let mut notes = p.problems.clone();
     notes.extend(p.notes.clone());
+    notes.append(&mut p.rc_notes);
     // `isScriptLevelDisabled`: a script-level directive also covers what was
     // reported before it was read, such as a problem with the shebang.
     if let Some(r) = &root {

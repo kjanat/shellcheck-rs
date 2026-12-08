@@ -9,7 +9,7 @@ use crate::dialect::Dialect;
 use crate::dialect_policy;
 use crate::interface::{
     CheckResult, CheckSpec, Code, Comment, NoExternalSources, Position, PositionedComment,
-    RcParseProblem, Severity, System, TokenComment,
+    RcParseNote, RcParseProblem, Severity, System, TokenComment,
 };
 use crate::parser::{self, ParseNote};
 use std::rc::Rc;
@@ -46,6 +46,17 @@ pub fn check_script_as(
             .map(Dialect::floor)
             .or_else(|| shell_from_filename(&spec.filename)),
         rc_annotations: spec.rc.as_ref().map_or_default(|rc| rc.annotations.clone()),
+        rc_notes: spec
+            .rc
+            .as_ref()
+            .map_or_default(|rc| rc.parse_notes.iter().map(rc_parse_note).collect()),
+        rc_problems: spec.rc.as_ref().map_or_default(|rc| {
+            rc.parse_problems
+                .iter()
+                .map(rc_parse_note)
+                .chain(rc.parse_problem.as_ref().map(rc_problem_note))
+                .collect()
+        }),
         sys,
     });
 
@@ -65,13 +76,6 @@ pub fn check_script_as(
     // Parse comments (SC1xxx): already positioned.
     let mut positioned: Vec<PositionedComment> =
         parse.notes.iter().map(note_to_positioned).collect();
-
-    // An unparsable rc file is a parse *problem* (`readConfigFile` ->
-    // `parseProblemAt (errorPos err) ErrorC 1134`), emitted at its position in
-    // the configuration file whether or not the script itself parses.
-    if let Some(problem) = spec.rc.as_ref().and_then(|rc| rc.parse_problem.as_ref()) {
-        positioned.push(rc_problem_comment(problem));
-    }
 
     // Analysis comments (SC2xxx/SC3xxx): resolved from ids via the position map.
     let dataflow_error = if let Some(root) = parse.root {
@@ -237,27 +241,41 @@ impl Silencers {
 /// `readConfigFile`'s failure branch:
 /// `parseProblemAt (errorPos err) ErrorC 1134 $ errorFor ..`. Report the error
 /// at its location in the config file (e.g. .shellcheckrc or .editorconfig),
-/// not at the current position in the script being checked.
-fn rc_problem_comment(problem: &RcParseProblem) -> PositionedComment {
+/// not at the current position in the script being checked. It is a parse
+/// problem, emitted whether or not the script itself parses.
+fn rc_problem_note(problem: &RcParseProblem) -> ParseNote {
     let pos = Position {
         file: problem.filename.clone(),
         line: problem.line,
         column: problem.column,
     };
-    PositionedComment {
+    ParseNote {
         start: pos.clone(),
         end: pos,
-        comment: Comment {
-            severity: Severity::ErrorC,
-            code: 1134,
-            message: format!(
-                "Failed to process {}, line {}: {} Fix any mentioned problems and try again.",
-                crate::ast_lib::e4m(&problem.filename),
-                problem.line,
-                problem.suggestion
-            ),
-        },
-        fix: None,
+        severity: Severity::ErrorC,
+        code: 1134,
+        message: format!(
+            "Failed to process {}, line {}: {} Fix any mentioned problems and try again.",
+            crate::ast_lib::e4m(&problem.filename),
+            problem.line,
+            problem.suggestion
+        ),
+    }
+}
+
+/// A note or problem from parsing the rc file, at its position there.
+fn rc_parse_note(note: &RcParseNote) -> ParseNote {
+    let pos = Position {
+        file: note.filename.clone(),
+        line: note.line,
+        column: note.column,
+    };
+    ParseNote {
+        start: pos.clone(),
+        end: pos,
+        severity: note.severity,
+        code: note.code,
+        message: note.message.clone(),
     }
 }
 
@@ -1952,6 +1970,7 @@ mod tests {
                 rc: Some(Box::new(RcDirectives {
                     annotations: vec![Annotation::DisableComment(0, 1_000_000)],
                     parse_problem: None,
+                    ..RcDirectives::default()
                 })),
                 ..CheckSpec::default()
             },
@@ -2019,6 +2038,7 @@ mod tests {
                     .map(|&(from, to)| Annotation::DisableComment(from, to))
                     .collect(),
                 parse_problem: None,
+                ..RcDirectives::default()
             })),
             ..spec(script)
         }
@@ -2141,6 +2161,7 @@ mod tests {
                     column: 7,
                     suggestion: "Expected '=' after directive key.".to_string(),
                 }),
+                ..RcDirectives::default()
             })),
             ..spec("echo $x\n")
         };
@@ -2181,6 +2202,7 @@ mod tests {
                     column: 1,
                     suggestion: String::new(),
                 }),
+                ..RcDirectives::default()
             })),
             ..spec("if true\n")
         };

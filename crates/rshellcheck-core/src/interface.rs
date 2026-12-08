@@ -451,6 +451,24 @@ pub struct RcParseProblem {
     pub suggestion: String,
 }
 
+/// A note or problem that parsing an rc file reports, positioned in the rc
+/// file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RcParseNote {
+    /// The rc file path, as it was used to open the file.
+    pub filename: String,
+    /// 1-based line.
+    pub line: i64,
+    /// 1-based column.
+    pub column: i64,
+    /// How serious the note is.
+    pub severity: Severity,
+    /// The `SC` code number.
+    pub code: Code,
+    /// The message text.
+    pub message: String,
+}
+
 /// What an rc file contributes to a check.
 ///
 /// Upstream `readScriptFile` reads the rc file itself, puts its annotations in
@@ -463,6 +481,13 @@ pub struct RcDirectives {
     /// Set when the rc file itself could not be parsed; the checker turns it
     /// into the SC1134 comment and no rc directive takes effect.
     pub parse_problem: Option<RcParseProblem>,
+    /// The parse notes of an rc file that parsed (`readConfig`'s
+    /// `mapM_ addParseNote`). Like the script's own parse notes, they are
+    /// dropped when the script does not parse.
+    pub parse_notes: Vec<RcParseNote>,
+    /// The parse problems of the rc file, such as SC1017, which stand whether
+    /// or not the rc file or the script parses.
+    pub parse_problems: Vec<RcParseNote>,
 }
 
 /// `ShellCheck.Interface.CheckSpec`.
