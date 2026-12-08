@@ -379,18 +379,46 @@ impl Parser {
         // `readCondNot <|> readCondExpr`: a `!` is a negation, whatever
         // follows it -- `[ != x ]` is `!` with a missing space and then the
         // word `=`, which is what upstream reports (SC1035, then SC1108).
-        let t = if self.peek() == Some('!') {
-            self.read_cond_not(stk, single).await?
-        } else {
-            self.read_cond_expr(stk, single).await?
+        // In `[ ]` the `!` may also be escaped or quoted. A negation that
+        // fails without consuming leaves the expression to `readCondExpr`.
+        let m = self.mark();
+        let t = match self.read_cond_not(stk, single).await {
+            Ok(t) => t,
+            Err(()) if self.idx != m.idx => return Err(()),
+            Err(()) => self.read_cond_expr(stk, single).await?,
         };
         self.cond_spacing_checked(stk, single, false).await;
         Ok(t)
     }
 
     pub(super) async fn read_cond_not(&mut self, stk: &mut Stk, single: bool) -> PResult<Token> {
+        // `notFollowedBy2`: an escaped `!` followed by a binary operator is
+        // the left operand of a comparison, as in `[ '!' = "$x" ]`. The
+        // lookahead rewinds, and a missing space it reported stays reported.
+        {
+            let m = self.mark();
+            let saved = self.failure.clone();
+            let is_operand = if self.read_cond_escaped_lit("!").is_some() {
+                self.cond_spacing_checked(stk, single, true).await;
+                crate::data::BINARY_TEST_OPS
+                    .iter()
+                    .any(|op| self.string(op).is_ok())
+            } else {
+                false
+            };
+            self.reset(m);
+            self.restore_failure(saved);
+            if is_operand {
+                self.fail_implicitly();
+                return Err(());
+            }
+        }
         let start = self.pos();
-        self.char('!')?;
+        // `[ ]` hands `test` the argument `!` however it is quoted. `[[ ]]`
+        // takes the bare keyword only.
+        if !(single && self.read_cond_escaped_lit("!").is_some()) {
+            self.char('!')?;
+        }
         // `readCondNot`: the TC_Unary id spans the `!` alone (`endSpan start`
         // immediately after `char '!'`), not the whole negated expression.
         let id = self.next_id_between(start, self.pos());
@@ -1262,6 +1290,41 @@ mod tests {
     #[test]
     fn prop_readCondition29() {
         assert!(is_ok("[[ x = [*] ]]", Parser::read_condition));
+    }
+    #[test]
+    fn prop_readCondition30() {
+        assert!(is_ok(
+            "[ \\! \\( -e foo -a -e bar \\) ]",
+            Parser::read_condition
+        ));
+    }
+    #[test]
+    fn prop_readCondition31() {
+        assert!(is_ok("[ '!' = $x ]", Parser::read_condition));
+    }
+    #[test]
+    fn prop_readCondition32() {
+        assert!(is_ok("[ \"!\" = $x ]", Parser::read_condition));
+    }
+    #[test]
+    fn prop_readCondition33() {
+        assert!(is_ok("[ \\! = $x ]", Parser::read_condition));
+    }
+    #[test]
+    fn prop_readCondition34() {
+        assert!(is_warning("[ !x = $x ]", Parser::read_condition));
+    }
+    #[test]
+    fn prop_readCondition35() {
+        assert!(is_warning("[ \\!x = $x ]", Parser::read_condition));
+    }
+    #[test]
+    fn prop_readCondition36() {
+        assert!(is_warning("[ '!'x = $x ]", Parser::read_condition));
+    }
+    #[test]
+    fn prop_readCondition37() {
+        assert!(is_ok("[ '!' x = $x ]", Parser::read_condition));
     }
 
     #[test]
