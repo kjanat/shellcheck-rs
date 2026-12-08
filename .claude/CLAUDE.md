@@ -6,7 +6,7 @@ Haskell reference source is fetched into an ignored cache; do not vendor it.
 - Build: `cargo build --release --locked`.
 - Unit tests: `cargo test --workspace --locked --lib --bins`.
 - Behavior snapshots: `cargo conformance-snapshot` (offline, no oracle).
-- Formatting: `dprint fmt`; lint: `cargo lint`.
+- Formatting: `kprint fmt`; lint: `cargo lint`.
 - Oracle: `tools/oracle.sh` (requires GHC, Cabal and gh).
 - Conformance: `cargo conformance-gate` and `cargo conformance-fuzz`.
 
@@ -156,7 +156,7 @@ Rules:
 ## Gates before "done"
 
 ```sh
-dprint fmt
+kprint fmt
 cargo lint
 cargo test --workspace --locked --lib --bins
 cargo conformance-snapshot
