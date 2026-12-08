@@ -1581,6 +1581,21 @@ mod keyword_separator_and_failure_tests {
         .any(|c| c.comment.code == code && c.start.line == line && c.start.column == column)
     }
 
+    // readSequentialSep = void (g_Semi >> readLineBreak) <|> void readNewlineList
+
+    #[test]
+    fn a_double_semicolon_does_not_separate_an_in_less_loop_header() {
+        // `g_Semi` refuses the first half of a `;;`, so `select x;;` fails
+        // at the separator and never asks for a `do`.
+        assert!(checked("select x;;", 1072, 1, 11));
+        assert!(!checked("select x;;", 1058, 1, 10));
+        // The `for` loop's separator is optional, so it goes on to `do`.
+        assert!(checked("for x;;", 1058, 1, 6));
+        assert!(checked("for x;;", 1072, 1, 8));
+        assert!(checked("select x; do :; done", 2034, 1, 1));
+        assert!(checked("for x; do :; done", 2034, 1, 1));
+    }
+
     // keywordSeparator = eof <|> void (try allspacingOrFail) <|> ...
 
     #[test]

@@ -1,5 +1,6 @@
 //! ShellCheck directive annotations (`# shellcheck ...`).
 use super::{ALMOST_SPACE_CHARS, Annotation, PResult, Parser, Position, Severity};
+use crate::interface::ExtendedAnalysisMode;
 use reblessive::Stk;
 
 impl Parser {
@@ -125,24 +126,7 @@ impl Parser {
         if let Some(q) = self.peek()
             && (q == '\'' || q == '"')
         {
-            self.bump();
-            let mut s = String::new();
-            while let Some(c) = self.peek() {
-                if c == q || c == '\n' {
-                    break;
-                }
-                s.push(c);
-                self.bump();
-            }
-            if s.is_empty() {
-                // `many1 $ noneOf (c:"\n")` with nothing to take.
-                self.fail_implicitly();
-                return Err(());
-            }
-            if self.char(q).is_err() {
-                return self.fail_with("Missing terminating quote for directive.");
-            }
-            return Ok(s);
+            return self.read_quoted_directive_value(q);
         }
         let mut s = String::new();
         while let Some(c) = self.peek() {
@@ -155,6 +139,28 @@ impl Parser {
         if s.is_empty() {
             self.fail_implicitly();
             return Err(());
+        }
+        Ok(s)
+    }
+
+    /// `quoted (many1 anyChar)`, with the opening quote `q` next.
+    fn read_quoted_directive_value(&mut self, q: char) -> PResult<String> {
+        self.bump();
+        let mut s = String::new();
+        while let Some(c) = self.peek() {
+            if c == q || c == '\n' {
+                break;
+            }
+            s.push(c);
+            self.bump();
+        }
+        if s.is_empty() {
+            // `many1 $ noneOf (c:"\n")` with nothing to take.
+            self.fail_implicitly();
+            return Err(());
+        }
+        if self.char(q).is_err() {
+            return self.fail_with("Missing terminating quote for directive.");
         }
         Ok(s)
     }
@@ -207,92 +213,30 @@ impl Parser {
         Ok(s)
     }
 
-    /// `"disable" -> plainOrQuoted $ readElement `sepBy` char ','`, parsed
-    /// rather than split: a malformed element is a parse failure at a precise
-    /// position, and what it leaves unread is what SC1125 reports.
+    /// `"disable"`: the value is read whole, as
+    /// `quoted (many1 anyChar) <|> many1 (letter <|> digit <|> char '-' <|> char ',') <|> return ""`,
+    /// and then parsed as a list of codes. A value that does not parse fails
+    /// after the value, naming it.
     fn read_disable_value(&mut self) -> PResult<Vec<Annotation>> {
-        self.plain_or_quoted(Self::read_disable_elements)
-    }
-
-    fn read_disable_elements(&mut self) -> PResult<Vec<Annotation>> {
-        let mut out = Vec::new();
-        let m = self.mark();
-        if let Ok(a) = self.read_disable_element() {
-            out.push(a);
+        let value = if let Some(q) = self.peek()
+            && (q == '\'' || q == '"')
+        {
+            self.read_quoted_directive_value(q)?
         } else {
-            // `sepBy` allows none at all, but only if the first attempt
-            // consumed nothing.
-            if self.idx != m.idx {
-                return Err(());
-            }
-            self.reset(m);
-            return Ok(out);
-        }
-        while self.char(',').is_ok() {
-            out.push(self.read_disable_element()?);
-        }
-        Ok(out)
-    }
-
-    /// `readElement = readRange <|> readAll`
-    fn read_disable_element(&mut self) -> PResult<Annotation> {
-        let m = self.mark();
-        match self.read_disable_range() {
-            Ok(a) => return Ok(a),
-            Err(()) => {
-                if self.idx != m.idx {
-                    return Err(());
+            let mut s = String::new();
+            while let Some(c) = self.peek() {
+                if !(c.is_alphabetic() || c.is_ascii_digit() || c == '-' || c == ',') {
+                    break;
                 }
+                s.push(c);
+                self.bump();
             }
-        }
-        // `readAll = do { string "all"; .. }`, a bare `string`: a partial match
-        // has consumed and `readRange <|> readAll` cannot recover from it.
-        self.string_tokens("all")?;
-        Ok(Annotation::DisableComment(0, 1_000_000))
-    }
-
-    /// `readRange`: a code, optionally `-` and another; a lone code covers
-    /// itself alone.
-    fn read_disable_range(&mut self) -> PResult<Annotation> {
-        let from = self.read_disable_code()?;
-        let m = self.mark();
-        let to = if self.char('-').is_ok() {
-            self.read_disable_code()?
-        } else {
-            self.reset(m);
-            from + 1
+            s
         };
-        Ok(Annotation::DisableComment(from, to))
-    }
-
-    /// `readCode = optional (string "SC") >> many1 digit`. Parsec's `string`
-    /// consumes what matched before failing, so a lone `S` takes the whole
-    /// directive down -- while reporting at the `S`, where the string began.
-    fn read_disable_code(&mut self) -> PResult<i64> {
-        if self.peek() == Some('S') {
-            let start = self.mark();
-            self.bump();
-            if self.peek() != Some('C') {
-                let consumed = self.mark();
-                self.reset(start);
-                self.fail_implicitly();
-                self.reset(consumed);
-                return Err(());
-            }
-            self.bump();
+        if let Some(annotations) = read_disable_list(&value) {
+            return Ok(annotations);
         }
-        let m = self.mark();
-        let mut s = String::new();
-        while let Some(c) = self.peek().filter(char::is_ascii_digit) {
-            s.push(c);
-            self.bump();
-        }
-        if s.is_empty() {
-            self.reset(m);
-            self.fail_implicitly();
-            return Err(());
-        }
-        s.parse().map_err(|_| ())
+        self.fail_with(&unknown_disable_value_message(&value))
     }
 
     /// `plainOrQuoted p = quoted p <|> p`: the value may be wrapped in quotes,
@@ -366,20 +310,17 @@ impl Parser {
             "extended-analysis" => {
                 let pos = self.pos();
                 let v = self.plain_or_quoted(Self::read_letters1)?;
-                match v.as_str() {
-                    "true" => vec![Annotation::ExtendedAnalysis(true)],
-                    "false" => vec![Annotation::ExtendedAnalysis(false)],
-                    _ => {
-                        self.note_at(
-                            pos,
-                            pos,
-                            Severity::ErrorC,
-                            1146,
-                            "Unknown extended-analysis value. Expected true/false.",
-                        );
-                        Vec::new()
-                    }
-                }
+                let Some(mode) = read_extended_analysis_value(&v) else {
+                    self.note_at(
+                        pos,
+                        pos,
+                        Severity::ErrorC,
+                        1146,
+                        "Unknown extended-analysis value. Expected full/local/none (or true/false).",
+                    );
+                    return Ok(Vec::new());
+                };
+                vec![Annotation::ExtendedAnalysis(mode)]
             }
             "external-sources" => {
                 let pos = self.pos();
@@ -438,10 +379,68 @@ impl Parser {
     }
 }
 
+/// The `extended-analysis=` values: `full`, `local` and `none`, and the
+/// historical `true` and `false`.
+#[must_use]
+pub fn read_extended_analysis_value(value: &str) -> Option<ExtendedAnalysisMode> {
+    match value {
+        "true" | "full" => Some(ExtendedAnalysisMode::Full),
+        "false" | "none" => Some(ExtendedAnalysisMode::None),
+        "local" => Some(ExtendedAnalysisMode::Local),
+        _ => None,
+    }
+}
+
+/// The SC1072 message for a `disable=` value that is not a list of codes.
+#[must_use]
+pub fn unknown_disable_value_message(value: &str) -> String {
+    format!(
+        "Unknown disable value '{value}'. Expected a code like 'SC2000', or a range like 'SC2000-SC3000', or 'all'."
+    )
+}
+
+/// `readElement `sepBy` char ',' <* eof`, run on the whole `disable=` value:
+/// `None` when the value is not a comma-separated list of elements. An
+/// empty value is an empty list.
+#[must_use]
+pub fn read_disable_list(value: &str) -> Option<Vec<Annotation>> {
+    if value.is_empty() {
+        return Some(Vec::new());
+    }
+    value.split(',').map(read_disable_element).collect()
+}
+
+/// `readElement = readRange <|> readAll`, over one whole element.
+fn read_disable_element(element: &str) -> Option<Annotation> {
+    if element == "all" {
+        return Some(Annotation::DisableComment(0, 1_000_000));
+    }
+    // `readRange`: a code, optionally `-` and another; a lone code covers
+    // itself alone.
+    if let Some((from, to)) = element.split_once('-') {
+        return Some(Annotation::DisableComment(
+            read_disable_code(from)?,
+            read_disable_code(to)?,
+        ));
+    }
+    let from = read_disable_code(element)?;
+    Some(Annotation::DisableComment(from, from.saturating_add(1)))
+}
+
+/// `readCode = optional (string "SC") >> many1 digit`, over the whole text.
+fn read_disable_code(code: &str) -> Option<i64> {
+    let digits = code.strip_prefix("SC").unwrap_or(code);
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    // Haskell reads an unbounded Integer; clamp instead of overflowing.
+    Some(digits.parse::<i64>().unwrap_or(i64::MAX))
+}
+
 #[cfg(test)]
 #[allow(non_snake_case)]
 mod tests {
-    use super::super::tests::{is_ok, is_warning};
+    use super::super::tests::{is_not_ok, is_ok, is_warning};
     use super::*;
 
     #[test]
@@ -510,5 +509,62 @@ mod tests {
             "# shellcheck disable='SC1234,SC2345' enable=\"foo\" shell='bash'\n",
             Parser::read_annotation
         ));
+    }
+    #[test]
+    fn prop_readAnnotation12() {
+        assert!(is_ok(
+            "# shellcheck disable=2034-2036\n",
+            Parser::read_annotation
+        ));
+    }
+    #[test]
+    fn prop_readAnnotation13() {
+        assert!(is_ok(
+            "# shellcheck disable=all,SC2034\n",
+            Parser::read_annotation
+        ));
+    }
+    #[test]
+    fn prop_readAnnotation14() {
+        assert!(is_not_ok(
+            "# shellcheck disable=foo\n",
+            Parser::read_annotation
+        ));
+    }
+    #[test]
+    fn prop_readAnnotation15() {
+        assert!(is_not_ok(
+            "# shellcheck disable='foo'\n",
+            Parser::read_annotation
+        ));
+    }
+    #[test]
+    fn prop_readAnnotation16() {
+        assert!(is_not_ok(
+            "# shellcheck disable=SC2034-x\n",
+            Parser::read_annotation
+        ));
+    }
+    // #3425: an invalid disable value should blame the value, not a missing '='
+    #[test]
+    fn prop_readAnnotationBadDisableMessage() {
+        let notes = crate::parser::parse_script("-", "# shellcheck disable=foo\n").notes;
+        let rendered: Vec<&str> = notes
+            .iter()
+            .filter(|n| n.code == 1072)
+            .map(|n| n.message.as_str())
+            .collect();
+        assert!(
+            rendered
+                .iter()
+                .any(|m| m.contains("Unknown disable value 'foo'")),
+            "{rendered:?}"
+        );
+        assert!(
+            !rendered
+                .iter()
+                .any(|m| m.contains("Expected '=' after directive key")),
+            "{rendered:?}"
+        );
     }
 }

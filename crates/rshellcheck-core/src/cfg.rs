@@ -167,6 +167,8 @@ pub enum CFVariableProp {
     CFVPAssociative,
     /// Declared integer with `declare -i`.
     CFVPInteger,
+    /// Declared readonly with `readonly` or `declare -r`.
+    CFVPReadonly,
 }
 
 /// `data Scope`.
@@ -187,6 +189,10 @@ pub struct CFGParameters {
     pub cf_lastpipe: bool,
     /// Whether all elements in a pipeline count towards the exit status.
     pub cf_pipefail: bool,
+    /// Treat 'source'd files as data-flow boundaries: don't inline their
+    /// bodies into the CFG. Bounds memory when many inputs source a shared
+    /// tree (each includer would otherwise re-analyze the whole tree).
+    pub cf_source_as_boundary: bool,
 }
 
 /// Compact token-to-node associations, expanded only when requested.
@@ -686,8 +692,8 @@ impl Builder {
             T_DollarBraced, T_DollarBracket, T_DollarDoubleQuoted, T_DollarExpansion,
             T_DoubleQuoted, T_Extglob, T_FdRedirect, T_ForArithmetic, T_ForIn, T_Function,
             T_HereDoc, T_HereString, T_IfExpression, T_Include, T_IndexedElement, T_IoDuplicate,
-            T_IoFile, T_NormalWord, T_OrIf, T_Pipeline, T_ProcSub, T_Redirecting, T_Script,
-            T_SelectIn, T_SimpleCommand, T_SourceCommand, T_Subshell, T_UntilExpression,
+            T_IoFile, T_KshCoprocess, T_NormalWord, T_OrIf, T_Pipeline, T_ProcSub, T_Redirecting,
+            T_Script, T_SelectIn, T_SimpleCommand, T_SourceCommand, T_Subshell, T_UntilExpression,
             T_WhileExpression, TC_And, TC_Binary, TC_Empty, TC_Group, TC_Nullary, TC_Or, TC_Unary,
         };
         if let Some(range) = self.build_arithmetic(stk, t).await {
@@ -725,7 +731,7 @@ impl Builder {
             }
             T_AndIf { lhs, rhs } | T_OrIf { lhs, rhs } => self.build_and_or_if(stk, lhs, rhs).await,
             T_Assignment { .. } => self.build_assignment(stk, None, t).await,
-            T_Backgrounded(body) => self.build_backgrounded(stk, id, body).await,
+            T_Backgrounded(b) | T_KshCoprocess(b) => self.build_background(stk, t, b).await,
             T_Backticked(body) => {
                 self.subshell(stk, id, "`..` expansion", async |b, stk| {
                     b.sequentially(stk, body).await
@@ -1007,16 +1013,22 @@ impl Builder {
         self.link_range(left, end)
     }
 
-    async fn build_backgrounded(&mut self, stk: &mut Stk, id: Id, body: &Token) -> Range {
+    /// `buildBackground`, for `T_Backgrounded` and `T_KshCoprocess`.
+    async fn build_background(&mut self, stk: &mut Stk, t: &Token, body: &Token) -> Range {
+        let id = t.id();
+        let reason = if matches!(&*t.inner, InnerToken::T_KshCoprocess(_)) {
+            "backgrounding '|&'"
+        } else {
+            "backgrounding '&'"
+        };
         let start = self.new_structural_node();
         let fork = self
-            .subshell(stk, id, "backgrounding '&'", async |b, stk| {
-                b.build(stk, body).await
-            })
+            .subshell(stk, id, reason, async |b, stk| b.build(stk, body).await)
             .await;
         let pid = self.new_node_range(CFNode::CFSetBackgroundPid(id));
         let status = self.new_node_range(CFNode::CFSetExitCode(id));
         self.link_range(start, fork);
+        // Add a join from the fork to warn about variable changes
         self.link_range_as(CFEdge::CFEFalseFlow, fork, pid);
         self.link_ranges(start, &[pid, status])
     }
@@ -1134,6 +1146,12 @@ impl Builder {
         inlined_source: &Token,
     ) -> Range {
         let cmd = self.build(stk, original_command).await;
+        if self.params.cf_source_as_boundary {
+            // Data-flow boundary: do not inline the sourced body into the CFG.
+            // Functions/vars it defines become opaque here; the file is
+            // analyzed on its own when it is itself an input.
+            return cmd;
+        }
         let end = self.new_structural_node();
         let _ = end; // withReturn end is a no-op in CFG.hs
         let inline = self.build(stk, inlined_source).await;
@@ -1264,64 +1282,79 @@ impl Builder {
         cases: &[CaseClause],
     ) -> Range {
         let start = self.new_structural_node();
-        let token = self.build(stk, word).await;
-        // Build each branch: (typ, cond_range, body_range)
-        let mut branches: Vec<(CaseType, Range, Range)> = Vec::new();
-        for (typ, conds, body) in cases {
-            let c = self.build_case_cond(stk, conds).await;
-            let b = self.sequentially(stk, body).await;
-            self.link_range(c, b);
-            branches.push((*typ, c, b));
-        }
         let end = self.new_structural_node();
+        let token = self.build(stk, word).await;
+        // Each branch: (condNode, bodyNode, nextCondNode, nextBodyNode)
+        let mut branches: Vec<(Range, Range, Range, Range)> = Vec::new();
+        for (typ, cond, body) in cases {
+            let branch = self.build_branch(stk, end, *typ, cond, body).await;
+            branches.push(branch);
+        }
 
-        let first_cond = branches[0].1;
-        let last_body = branches[branches.len() - 1].2;
+        let Some(&(first_cond, _, _, _)) = branches.first() else {
+            return Range(start.0, end.1);
+        };
 
         self.link_range(start, token);
         self.link_range(token, first_cond);
-
-        // neighbors: zip branches (tail branches)
-        for i in 0..branches.len() - 1 {
-            let (typ, cond, body) = branches[i];
-            let (_, next_cond, next_body) = branches[i + 1];
-            // Failure case
-            self.link_range(cond, next_cond);
-            // After body
-            match typ {
-                CaseType::CaseBreak => {
-                    self.link_range(body, end);
-                }
-                CaseType::CaseFallThrough => {
-                    self.link_range(body, next_body);
-                }
-                CaseType::CaseContinue => {
-                    self.link_range(body, next_cond);
-                }
-            }
+        // neighbors = zip branches (tail branches ++ [(end, end, _, _)])
+        for i in 0..branches.len() {
+            let (_, _, next_cond, next_body) = branches[i];
+            let (cond2, body2) = branches
+                .get(i + 1)
+                .map_or((end, end), |&(c, b, _, _)| (c, b));
+            self.link_branch(next_cond, next_body, cond2, body2);
         }
-        self.link_range(last_body, end);
 
-        if !cases.iter().any(|(_, conds, _)| has_catch_all(conds)) {
-            self.link_range(token, end);
-        }
         Range(start.0, end.1)
     }
 
-    // for `a | b | c`, evaluate each in turn and allow short circuiting
-    async fn build_case_cond(&mut self, stk: &mut Stk, list: &[Token]) -> Range {
-        let start = self.new_structural_node();
-        let mut conds = Vec::new();
-        for t in list {
-            let r = self.build(stk, t).await;
-            conds.push(r);
+    async fn build_branch(
+        &mut self,
+        stk: &mut Stk,
+        end: Range,
+        typ: CaseType,
+        cond: &[Token],
+        body: &[Token],
+    ) -> (Range, Range, Range, Range) {
+        let body_node = self.sequentially(stk, body).await;
+        let cond_node = self.build_case_cond(stk, body_node, cond).await;
+        let next_cond_node = self.new_structural_node();
+        let next_body_node = self.new_structural_node();
+        match typ {
+            CaseType::CaseBreak => self.link_range(body_node, end),
+            CaseType::CaseFallThrough => self.link_range(body_node, next_body_node),
+            CaseType::CaseContinue => self.link_range(body_node, next_cond_node),
+        };
+        self.link_range(cond_node, next_cond_node);
+        (cond_node, body_node, next_cond_node, next_body_node)
+    }
+
+    // for a | b | c, evaluate each in turn and allow short circuiting
+    async fn build_case_cond(&mut self, stk: &mut Stk, body: Range, list: &[Token]) -> Range {
+        // `buildCond` recurses on the tail before linking an alternative to
+        // the rest, so the links to the rest are added from the back.
+        let mut alts: Vec<(Range, bool)> = Vec::new();
+        for alt in list {
+            let alt_node = self.build(stk, alt).await;
+            self.link_range(alt_node, body);
+            let is_catch_all = word_to_exact_pseudo_glob(alt)
+                .is_some_and(|pg| pseudo_glob_is_superset_of(&pg, &[PseudoGlob::PGMany]));
+            alts.push((alt_node, is_catch_all));
         }
-        let end = self.new_structural_node();
-        self.link_ranges(start, &conds);
-        for c in &conds {
-            self.link_range(*c, end);
+        let mut next_node = self.new_structural_node();
+        for &(alt_node, is_catch_all) in alts.iter().rev() {
+            if !is_catch_all {
+                self.link_range(alt_node, next_node);
+            }
+            next_node = Range(alt_node.0, next_node.1);
         }
-        Range(start.0, end.1)
+        next_node
+    }
+
+    fn link_branch(&mut self, next_cond: Range, next_body: Range, cond2: Range, body2: Range) {
+        self.link_range(next_cond, cond2);
+        self.link_range(next_body, body2);
     }
 
     async fn for_in_helper(
@@ -1426,7 +1459,7 @@ impl Builder {
     async fn handle_command(
         &mut self,
         stk: &mut Stk,
-        mut cmd_id: Id,
+        cmd_id: Id,
         vars: &[Token],
         mut words: &[Token],
         mut literal_cmd: Option<String>,
@@ -1434,7 +1467,6 @@ impl Builder {
         // `builtin cmd ..` is handled as `cmd ..`, however many times it is
         // repeated.
         while literal_cmd.as_deref() == Some("builtin") && words.len() > 1 {
-            cmd_id = words[1].id;
             literal_cmd = get_literal_string(&words[1]);
             words = &words[1..];
         }
@@ -1448,38 +1480,41 @@ impl Builder {
                     .await
             }
             Some("unset") => {
-                self.regular_expansion_with_status(stk, vars, words, async |b, _stk| {
+                self.regular_expansion_with_status(stk, cmd_id, vars, words, async |b, _stk| {
                     b.handle_unset(words)
                 })
                 .await
             }
-            Some("declare" | "local" | "typeset") => self.handle_declare(stk, words).await,
+            Some("declare" | "local" | "typeset") => {
+                self.handle_declare(stk, cmd_id, words, false).await
+            }
+            Some("readonly") => self.handle_declare(stk, cmd_id, words, true).await,
             Some("printf") => {
-                self.regular_expansion_with_status(stk, vars, words, async |b, _stk| {
+                self.regular_expansion_with_status(stk, cmd_id, vars, words, async |b, _stk| {
                     b.handle_printf(words)
                 })
                 .await
             }
             Some("wait") => {
-                self.regular_expansion_with_status(stk, vars, words, async |b, _stk| {
+                self.regular_expansion_with_status(stk, cmd_id, vars, words, async |b, _stk| {
                     b.handle_wait(words)
                 })
                 .await
             }
             Some("mapfile" | "readarray") => {
-                self.regular_expansion_with_status(stk, vars, words, async |b, _stk| {
-                    b.handle_mapfile(words)
+                self.regular_expansion_with_status(stk, cmd_id, vars, words, async |b, _stk| {
+                    b.handle_mapfile(cmd_id, words)
                 })
                 .await
             }
             Some("read") => {
-                self.regular_expansion_with_status(stk, vars, words, async |b, _stk| {
-                    b.handle_read(words)
+                self.regular_expansion_with_status(stk, cmd_id, vars, words, async |b, _stk| {
+                    b.handle_read(cmd_id, words)
                 })
                 .await
             }
             Some("DEFINE_boolean" | "DEFINE_float" | "DEFINE_integer" | "DEFINE_string") => {
-                self.regular_expansion_with_status(stk, vars, words, async |b, _stk| {
+                self.regular_expansion_with_status(stk, cmd_id, vars, words, async |b, _stk| {
                     b.handle_define(words)
                 })
                 .await
@@ -1490,7 +1525,7 @@ impl Builder {
                         .await
                 } else {
                     let lit = get_literal_string(&words[1]);
-                    self.handle_others(stk, words[1].id, vars, &words[1..], lit)
+                    self.handle_others(stk, cmd_id, vars, &words[1..], lit)
                         .await
                 }
             }
@@ -1544,11 +1579,11 @@ impl Builder {
     async fn regular_expansion_with_status(
         &mut self,
         stk: &mut Stk,
+        cmd_id: Id,
         vars: &[Token],
         args: &[Token],
         p: impl AsyncFnOnce(&mut Self, &mut Stk) -> Range,
     ) -> Range {
-        let cmd_id = args[0].id;
         let initial = self.regular_expansion(stk, vars, args, p).await;
         let status = self.new_node_range(CFNode::CFSetExitCode(cmd_id));
         self.link_range(initial, status)
@@ -1615,8 +1650,13 @@ impl Builder {
         self.new_node_range(CFNode::CFApplyEffects(effects))
     }
 
-    async fn handle_declare(&mut self, stk: &mut Stk, words: &[Token]) -> Range {
-        let cmd = &words[0];
+    async fn handle_declare(
+        &mut self,
+        stk: &mut Stk,
+        cmd_id: Id,
+        words: &[Token],
+        is_readonly_command: bool,
+    ) -> Range {
         let args = &words[1..];
         let is_func = self.ctx.is_function;
 
@@ -1626,6 +1666,9 @@ impl Builder {
         let integer = opts.iter().any(|s| s == "i");
         let global = opts.iter().any(|s| s == "g");
         let export = opts.iter().any(|s| s == "x");
+        let func = opts.iter().any(|s| s == "f" || s == "F");
+        // 'readonly' is like 'declare -r', except it doesn't make variables local
+        let readonly = opts.iter().any(|s| s == "r") || is_readonly_command;
 
         let mut added_props: BTreeSet<CFVariableProp> = BTreeSet::new();
         if array {
@@ -1639,6 +1682,10 @@ impl Builder {
         }
         if associative {
             added_props.insert(CFVariableProp::CFVPAssociative);
+        }
+        // 'readonly -f' and 'declare -rf' apply to functions, not variables
+        if readonly && !func {
+            added_props.insert(CFVariableProp::CFVPReadonly);
         }
 
         // find "ia" from `declare +i +a`
@@ -1674,8 +1721,8 @@ impl Builder {
                 None
             }
         };
-        let w = writer(global, is_func);
-        let sc = scope(global, is_func);
+        let w = writer(global, is_func && !is_readonly_command);
+        let sc = scope(global, is_func && !is_readonly_command);
 
         // mconcat of per-arg (evaluated, assignments, added, removed)
         let mut effects = DeclareEffects::default();
@@ -1701,7 +1748,7 @@ impl Builder {
         } else {
             self.new_node_range(CFNode::CFApplyEffects(removed))
         };
-        let result = self.new_node_range(CFNode::CFSetExitCode(cmd.id));
+        let result = self.new_node_range(CFNode::CFSetExitCode(cmd_id));
         self.link_ranges(before, &[assignments_r, added_r, removed_r, result])
     }
 
@@ -1733,8 +1780,7 @@ impl Builder {
         self.new_node_range(CFNode::CFApplyEffects(find_var.into_iter().collect()))
     }
 
-    fn handle_mapfile(&mut self, words: &[Token]) -> Range {
-        let cmd = &words[0];
+    fn handle_mapfile(&mut self, cmd_id: Id, words: &[Token]) -> Range {
         let args = &words[1..];
         let get_from_arg = || -> Option<(Id, String)> {
             let flags = get_gnu_opts(FLAGS_FOR_MAPFILE, args)?;
@@ -1754,13 +1800,12 @@ impl Builder {
         };
         let (id, name) = get_from_arg()
             .or_else(get_from_fallback)
-            .unwrap_or_else(|| (cmd.id, "MAPFILE".to_string()));
+            .unwrap_or_else(|| (cmd_id, "MAPFILE".to_string()));
         let effect = IdTagged::new(id, CFEffect::CFWriteVariable(name, CFValue::CFValueArray));
         self.new_node_range(CFNode::CFApplyEffects(vec![effect]))
     }
 
-    fn handle_read(&mut self, words: &[Token]) -> Range {
-        let cmd = &words[0];
+    fn handle_read(&mut self, cmd_id: Id, words: &[Token]) -> Range {
         let args = &words[1..];
 
         // Trailing run of literal args (or REPLY). Shared fallback, used both
@@ -1780,7 +1825,7 @@ impl Builder {
             }
             names.reverse();
             let names_or_default = if names.is_empty() {
-                vec![(cmd.id, "REPLY".to_string())]
+                vec![(cmd_id, "REPLY".to_string())]
             } else {
                 names
             };
@@ -2115,12 +2160,11 @@ fn collapse_structural_nodes(g: CFW) -> (CFW, IdMap<Node, Node>) {
     let regular_edges: Vec<(Node, Node, CFEdge)> =
         edges.iter().copied().filter(is_regular_edge).collect();
 
-    // NB: names mirror CFG.hs (swapped in the original).
     let mut in_degree: IdMap<Node, usize> = IdMap::default();
     let mut out_degree: IdMap<Node, usize> = IdMap::default();
     for (from, to, _) in &regular_edges {
-        *in_degree.entry(*from).or_insert(0) += 1;
-        *out_degree.entry(*to).or_insert(0) += 1;
+        *in_degree.entry(*to).or_insert(0) += 1;
+        *out_degree.entry(*from).or_insert(0) += 1;
     }
     let is_linear = |node: Node| {
         *in_degree.get(&node).unwrap_or(&0) == 1 && *out_degree.get(&node).unwrap_or(&0) == 1
@@ -2143,34 +2187,46 @@ fn collapse_structural_nodes(g: CFW) -> (CFW, IdMap<Node, Node>) {
         .copied()
         .filter(|(a, b, _)| candidate_nodes.contains(a) && candidate_nodes.contains(b))
         .collect();
-    // Emulate S.fromList: dedup + sorted order (affects fromList "last wins").
+    // Emulate S.fromList: dedup + sorted order.
     edges_to_collapse.sort_by_key(|x| (x.0, x.1, x.2));
     edges_to_collapse.dedup();
     let edges_to_collapse_set: IdSet<(Node, Node, CFEdge)> =
         edges_to_collapse.iter().copied().collect();
 
-    // remapping = fromList (map orderEdge edgesToCollapse): larger -> smaller.
+    // remapping = fromList (map (\(a,b,_) -> (a,b)) edgesToCollapse).
+    // Every candidate has out-degree 1, so each key appears once.
     let mut remapping: IdMap<Node, Node> = IdMap::default();
     for (a, b, _) in &edges_to_collapse {
-        let (k, v) = if a < b { (*b, *a) } else { (*a, *b) };
-        remapping.insert(k, v); // last wins, matching sorted fromList
+        remapping.insert(*a, *b);
     }
 
     // `recursiveLookup` follows the remapping to a node that it does not
-    // move. The remapping only moves a node to a smaller node. In ascending
-    // order, every node's target is therefore resolved already, and each
-    // chain is walked once.
-    let mut sorted: Vec<Node> = remapping.keys().copied().collect();
-    sorted.sort_unstable();
+    // move. Each chain is walked once: every node on a walked path resolves
+    // to the same end. A cycle of collapsible nodes, on which upstream would
+    // loop, resolves to the node where the walk meets itself.
     let mut resolved: IdMap<Node, Node> = IdMap::default();
-    for c in sorted {
-        let next = remapping[&c];
-        let end = if next == c {
-            c
-        } else {
-            resolved.get(&next).copied().unwrap_or(next)
+    let mut keys: Vec<Node> = remapping.keys().copied().collect();
+    keys.sort_unstable();
+    for c in keys {
+        let mut path: Vec<Node> = Vec::new();
+        let mut on_path: IdSet<Node> = IdSet::default();
+        let mut node = c;
+        let end = loop {
+            if let Some(&done) = resolved.get(&node) {
+                break done;
+            }
+            let Some(&next) = remapping.get(&node) else {
+                break node;
+            };
+            if !on_path.insert(node) {
+                break node;
+            }
+            path.push(node);
+            node = next;
         };
-        resolved.insert(c, end);
+        for n in path {
+            resolved.insert(n, end);
+        }
     }
     let recursive_remapping: IdMap<Node, Node> =
         remapping.keys().map(|c| (*c, resolved[c])).collect();
@@ -2836,13 +2892,6 @@ pub(crate) fn pseudo_glob_is_superset_of(x: &[PseudoGlob], y: &[PseudoGlob]) -> 
     false
 }
 
-fn has_catch_all(conds: &[Token]) -> bool {
-    conds.iter().any(|c| {
-        word_to_exact_pseudo_glob(c)
-            .is_some_and(|pg| pseudo_glob_is_superset_of(&pg, &[PseudoGlob::PGMany]))
-    })
-}
-
 // getOpts family
 
 fn lookup(key: &str, flags: &[(String, (Token, Token))]) -> Option<(Token, Token)> {
@@ -3120,6 +3169,7 @@ mod tests {
             CFGParameters {
                 cf_lastpipe: false,
                 cf_pipefail: false,
+                cf_source_as_boundary: false,
             },
             &root,
         )
@@ -3169,6 +3219,7 @@ mod tests {
                 CFGParameters {
                     cf_lastpipe: false,
                     cf_pipefail: false,
+                    cf_source_as_boundary: false,
                 },
                 &root,
             )
@@ -3239,10 +3290,10 @@ mod tests {
             vec![(Id(0), 3)],
         );
         let after: CFW = (
-            vec![(1, s()), (2, s()), (4, s())],
-            vec![(1, 2, CFEdge::CFEFlow), (2, 4, CFEdge::CFEFlow)],
-            vec![(Id(0), (2, 2))],
-            vec![(Id(0), 2)],
+            vec![(1, s()), (3, s()), (4, s())],
+            vec![(1, 3, CFEdge::CFEFlow), (3, 4, CFEdge::CFEFlow)],
+            vec![(Id(0), (3, 3))],
+            vec![(Id(0), 3)],
         );
         assert_eq!(after, remove_unnecessary_structural_nodes(before));
     }
@@ -3252,6 +3303,7 @@ mod tests {
         let mut builder = Builder::new(CFGParameters {
             cf_lastpipe: false,
             cf_pipefail: false,
+            cf_source_as_boundary: false,
         });
         builder.handle_return();
         assert_eq!(
@@ -3268,6 +3320,7 @@ mod tests {
         let params = CFGParameters {
             cf_lastpipe: false,
             cf_pipefail: false,
+            cf_source_as_boundary: false,
         };
         let result = build_graph(params, &root).expect("the graph builds");
         // The root's range must exist and its exit must be post-dominated by itself.
@@ -3294,6 +3347,7 @@ mod tests {
         let params = CFGParameters {
             cf_lastpipe: true,
             cf_pipefail: true,
+            cf_source_as_boundary: false,
         };
         for src in scripts {
             let out = crate::parser::parse_script("test.sh", src);

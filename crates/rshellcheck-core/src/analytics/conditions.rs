@@ -3651,6 +3651,16 @@ mod tests {
         assert!(!emits(check_valid_cond_ops, "[[ ! -v foo ]]"));
     }
 
+    #[test]
+    fn prop_checkValidCondOps5() {
+        assert!(!emits(check_valid_cond_ops, "[ \\! -e foo ]"));
+    }
+
+    #[test]
+    fn prop_checkValidCondOps6() {
+        assert!(!emits(check_valid_cond_ops, "[ '!' -e foo ]"));
+    }
+
     // SC2053/2081/2330 checkComparisonAgainstGlob
 
     #[test]

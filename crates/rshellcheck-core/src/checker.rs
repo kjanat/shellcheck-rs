@@ -4,11 +4,12 @@
 use crate::analytics;
 use crate::analyzer_lib;
 use crate::ast::Id;
+use crate::data::shell_from_filename;
 use crate::dialect::Dialect;
 use crate::dialect_policy;
 use crate::interface::{
     CheckResult, CheckSpec, Code, Comment, NoExternalSources, Position, PositionedComment,
-    RcParseProblem, Severity, Shell, System, TokenComment,
+    RcParseNote, RcParseProblem, Severity, System, TokenComment,
 };
 use crate::parser::{self, ParseNote};
 use std::rc::Rc;
@@ -45,6 +46,17 @@ pub fn check_script_as(
             .map(Dialect::floor)
             .or_else(|| shell_from_filename(&spec.filename)),
         rc_annotations: spec.rc.as_ref().map_or_default(|rc| rc.annotations.clone()),
+        rc_notes: spec
+            .rc
+            .as_ref()
+            .map_or_default(|rc| rc.parse_notes.iter().map(rc_parse_note).collect()),
+        rc_problems: spec.rc.as_ref().map_or_default(|rc| {
+            rc.parse_problems
+                .iter()
+                .map(rc_parse_note)
+                .chain(rc.parse_problem.as_ref().map(rc_problem_note))
+                .collect()
+        }),
         sys,
     });
 
@@ -64,13 +76,6 @@ pub fn check_script_as(
     // Parse comments (SC1xxx): already positioned.
     let mut positioned: Vec<PositionedComment> =
         parse.notes.iter().map(note_to_positioned).collect();
-
-    // An unparsable rc file is a parse *problem* (`readConfigFile` ->
-    // `parseProblemAt (errorPos err) ErrorC 1134`), emitted at its position in
-    // the configuration file whether or not the script itself parses.
-    if let Some(problem) = spec.rc.as_ref().and_then(|rc| rc.parse_problem.as_ref()) {
-        positioned.push(rc_problem_comment(problem));
-    }
 
     // Analysis comments (SC2xxx/SC3xxx): resolved from ids via the position map.
     let dataflow_error = if let Some(root) = parse.root {
@@ -236,27 +241,41 @@ impl Silencers {
 /// `readConfigFile`'s failure branch:
 /// `parseProblemAt (errorPos err) ErrorC 1134 $ errorFor ..`. Report the error
 /// at its location in the config file (e.g. .shellcheckrc or .editorconfig),
-/// not at the current position in the script being checked.
-fn rc_problem_comment(problem: &RcParseProblem) -> PositionedComment {
+/// not at the current position in the script being checked. It is a parse
+/// problem, emitted whether or not the script itself parses.
+fn rc_problem_note(problem: &RcParseProblem) -> ParseNote {
     let pos = Position {
         file: problem.filename.clone(),
         line: problem.line,
         column: problem.column,
     };
-    PositionedComment {
+    ParseNote {
         start: pos.clone(),
         end: pos,
-        comment: Comment {
-            severity: Severity::ErrorC,
-            code: 1134,
-            message: format!(
-                "Failed to process {}, line {}: {} Fix any mentioned problems and try again.",
-                crate::ast_lib::e4m(&problem.filename),
-                problem.line,
-                problem.suggestion
-            ),
-        },
-        fix: None,
+        severity: Severity::ErrorC,
+        code: 1134,
+        message: format!(
+            "Failed to process {}, line {}: {} Fix any mentioned problems and try again.",
+            crate::ast_lib::e4m(&problem.filename),
+            problem.line,
+            problem.suggestion
+        ),
+    }
+}
+
+/// A note or problem from parsing the rc file, at its position there.
+fn rc_parse_note(note: &RcParseNote) -> ParseNote {
+    let pos = Position {
+        file: note.filename.clone(),
+        line: note.line,
+        column: note.column,
+    };
+    ParseNote {
+        start: pos.clone(),
+        end: pos,
+        severity: note.severity,
+        code: note.code,
+        message: note.message.clone(),
     }
 }
 
@@ -331,24 +350,6 @@ fn order_key(pc: &PositionedComment) -> OrderKey<'_> {
     )
 }
 
-/// `shellFromFilename`: infer a fallback shell from the file extension.
-#[must_use]
-pub fn shell_from_filename(filename: &str) -> Option<Shell> {
-    let candidates = [
-        (".ksh", Shell::Ksh),
-        (".bash", Shell::Bash),
-        (".bats", Shell::Bash),
-        (".dash", Shell::Dash),
-        (".envrc", Shell::Bash),
-    ];
-    for (ext, sh) in candidates {
-        if filename.ends_with(ext) {
-            return Some(sh);
-        }
-    }
-    None
-}
-
 #[cfg(test)]
 #[allow(non_snake_case)]
 mod source_tests {
@@ -356,7 +357,7 @@ mod source_tests {
     //! `mockedSystemInterface`. The ones that read an rc file are in
     //! `rshellcheck::rc`, where this port reads it.
     use super::*;
-    use crate::interface::{ErrorMessage, MockSystem};
+    use crate::interface::{ErrorMessage, ExtendedAnalysisMode, MockSystem, Shell};
     use std::cell::RefCell;
 
     /// `getErrors`: the codes, sorted.
@@ -497,6 +498,8 @@ mod source_tests {
             "{ cd /missing; echo continued; }",
             "case x in x) cd /missing;& y) echo continued;; esac",
             "if true; then if true; then cd /missing; fi; echo continued; fi",
+            "if true; then cd /missing; echo continued; fi; return",
+            "if true; then cd /missing; echo continued; fi; exit $?",
         ] {
             let script = format!("#!/bin/bash\nf() {{ {body}; }}\n");
             assert!(check(&script).contains(&2164), "{script}");
@@ -599,9 +602,14 @@ mod source_tests {
 
     #[test]
     fn upstream_crash_inputs_do_not_crash_the_port() {
+        // Upstream v0.12.0 dies on the first two ("Prelude.chr: bad argument"
+        // and "Prelude.read: no parse"). The previous pin, 919d37c4, also died
+        // on the coproc in a command substitution. The surrogate escapes are
+        // regression inputs.
         for script in [
-            "x=$(coproc foo)",
             r"echo $'\U110000'",
+            "exit \"\"",
+            "x=$(coproc foo)",
             r"echo $'\uD800'",
             r"echo $'\uDFFF'",
         ] {
@@ -877,6 +885,22 @@ mod source_tests {
     }
 
     #[test]
+    fn prop_sourcedCommandInExpansionDoesntCrash() {
+        assert_eq!(
+            errors(
+                Rc::new(MockSystem::new(&[("lib.sh", "echo hello")])),
+                &CheckSpec {
+                    filename: "file.bash".to_string(),
+                    script: "x=$(source lib.sh)".to_string(),
+                    check_sourced: true,
+                    ..CheckSpec::default()
+                }
+            ),
+            vec![2034]
+        );
+    }
+
+    #[test]
     fn prop_sourceWithHereDocWorks() {
         // The sourced file is read between the `<<` and its body, and the
         // caller's pending here document survives that.
@@ -1128,6 +1152,166 @@ mod source_tests {
     #[test]
     fn prop_findsParseIssue() {
         assert_eq!(check("echo \"$12\""), vec![1037]);
+    }
+
+    // 'local' still does data-flow analysis within a file...
+    #[test]
+    fn prop_localKeepsIntraFileDfa() {
+        let result = errors(
+            Rc::new(MockSystem::new(&[])),
+            &CheckSpec {
+                script: "#!/bin/sh\nexit; foo;".to_string(),
+                extended_analysis: Some(ExtendedAnalysisMode::Local),
+                ..CheckSpec::default()
+            },
+        );
+        assert!(result.contains(&2317), "{result:?}");
+    }
+
+    // ...but treats sourced files as boundaries, so it does not use data flow
+    // from a sourced file (here: that f() always exits) the way 'full' does.
+    #[test]
+    fn prop_localTreatsSourcesAsBoundary() {
+        let result = errors(
+            Rc::new(MockSystem::new(&[("lib", "f() { exit 1; }")])),
+            &CheckSpec {
+                script: "#!/bin/sh\nsource lib\nf\nfoo".to_string(),
+                check_sourced: true,
+                extended_analysis: Some(ExtendedAnalysisMode::Local),
+                ..CheckSpec::default()
+            },
+        );
+        assert!(!result.contains(&2317), "{result:?}");
+    }
+
+    #[test]
+    fn prop_localDirectiveTreatsSourcesAsBoundary() {
+        let result = errors(
+            Rc::new(MockSystem::new(&[("lib", "f() { exit 1; }")])),
+            &CheckSpec {
+                script: "#!/bin/sh\n# shellcheck extended-analysis=local\nsource lib\nf\nfoo"
+                    .to_string(),
+                check_sourced: true,
+                ..CheckSpec::default()
+            },
+        );
+        assert!(!result.contains(&2317), "{result:?}");
+    }
+
+    #[test]
+    fn prop_fullFollowsDataFlowIntoSources() {
+        let result = errors(
+            Rc::new(MockSystem::new(&[("lib", "f() { exit 1; }")])),
+            &CheckSpec {
+                script: "#!/bin/sh\nsource lib\nf\nfoo".to_string(),
+                check_sourced: true,
+                extended_analysis: Some(ExtendedAnalysisMode::Full),
+                ..CheckSpec::default()
+            },
+        );
+        assert!(result.contains(&2317), "{result:?}");
+    }
+
+    #[test]
+    fn prop_kshCoprocessRead() {
+        assert_eq!(
+            check(
+                "#!/bin/ksh\nprintf '%s\\n' data |&\nread -pr record\nprintf '%s\\n' \"$record\""
+            ),
+            Vec::<i64>::new()
+        );
+    }
+
+    #[test]
+    fn prop_kshCoprocessReadWithoutSpaces() {
+        assert_eq!(
+            check(
+                "#!/bin/ksh\nprintf '%s\\n' data|&read -r record <&p\nprintf '%s\\n' \"$record\""
+            ),
+            Vec::<i64>::new()
+        );
+    }
+
+    #[test]
+    fn prop_kshCoprocessAssignmentScope() {
+        assert_eq!(
+            check(
+                "#!/bin/ksh\nvalue=parent\nvalue=child && : |&\nwait \"$!\"\nprintf '%s\\n' \"$value\""
+            ),
+            vec![2030, 2031]
+        );
+    }
+
+    #[test]
+    fn prop_kshCoprocessEof() {
+        assert_eq!(check("#!/bin/ksh\ntrue|&"), Vec::<i64>::new());
+    }
+
+    #[test]
+    fn prop_kshCoprocessFilename() {
+        assert_eq!(check_file("example.ksh", "true|&"), Vec::<i64>::new());
+    }
+
+    #[test]
+    fn prop_kshCoprocessDirective() {
+        assert_eq!(
+            check("#!/bin/bash\n#shellcheck shell=ksh\ntrue|&"),
+            Vec::<i64>::new()
+        );
+    }
+
+    #[test]
+    fn prop_kshCoprocessOverride() {
+        assert_eq!(
+            check_with_spec(
+                &[],
+                &CheckSpec {
+                    shell_type_override: Some(Shell::Ksh),
+                    script: "#!/bin/bash\ntrue|&".to_string(),
+                    ..CheckSpec::default()
+                }
+            ),
+            Vec::<i64>::new()
+        );
+    }
+
+    #[test]
+    fn prop_kshCoprocessInSourcedCode() {
+        assert_eq!(
+            check_with_includes(
+                &[("helper", "#!/bin/bash\ntrue |&")],
+                "#!/bin/ksh\n. helper"
+            ),
+            Vec::<i64>::new()
+        );
+    }
+
+    #[test]
+    fn prop_bashStderrPipe() {
+        assert_eq!(
+            check("#!/bin/bash\nprintf '%s\\n' data |&\ncat"),
+            Vec::<i64>::new()
+        );
+    }
+
+    #[test]
+    fn prop_bashOverrideKeepsStderrPipe() {
+        assert_eq!(
+            check_with_spec(
+                &[],
+                &CheckSpec {
+                    shell_type_override: Some(Shell::Bash),
+                    script: "#!/bin/ksh\n#shellcheck shell=ksh\ntrue|&".to_string(),
+                    ..CheckSpec::default()
+                }
+            ),
+            vec![1072]
+        );
+    }
+
+    #[test]
+    fn prop_shStderrPipe() {
+        assert_eq!(check("#!/bin/sh\nprintf '%s\\n' data |& cat"), vec![3029]);
     }
 
     #[test]
@@ -1513,6 +1697,81 @@ mod source_tests {
     }
 
     #[test]
+    fn prop_warnsButIgnoresLeadingCommentWithFilename() {
+        assert_eq!(
+            check_file(
+                "file.sh",
+                "# /usr/bin/python is an interpreter\n/usr/bin/python \"$@\""
+            ),
+            vec![1113, 2148]
+        );
+    }
+
+    #[test]
+    fn prop_canIgnoreLeadingFormatWarning1() {
+        assert_eq!(
+            check_file(
+                "file.sh",
+                "# /usr/bin/python is an interpreter\n# shellcheck disable=SC1113\n/usr/bin/python \"$@\""
+            ),
+            vec![2148]
+        );
+    }
+
+    // This technically avoids the warning, but either way
+    #[test]
+    fn prop_canIgnoreLeadingFormatWarning2() {
+        assert_eq!(
+            check_file(
+                "file.sh",
+                "# shellcheck disable=SC1113\n# /usr/bin/python is an interpreter\n/usr/bin/python \"$@\""
+            ),
+            vec![2148]
+        );
+    }
+
+    #[test]
+    fn prop_canIgnoreLeadingFormatWarning3() {
+        assert_eq!(
+            check_file(
+                "file.sh",
+                "# /etc/profile -- Shell Initialization\n# shellcheck disable=SC1113 shell=sh\nVAR=VALUE\nexport VAR\n"
+            ),
+            Vec::<i64>::new()
+        );
+    }
+
+    #[test]
+    fn prop_onlyFirstLineCanTriggerMissingBangWarning() {
+        assert_eq!(
+            check_file(
+                "file.sh",
+                "# shell init file\n# /etc/profile is my name and init is my game\n echo 'Hello World' >&2\n"
+            ),
+            vec![2148]
+        );
+    }
+
+    #[test]
+    fn prop_bangInLeadingCommentIsNotShebang() {
+        assert_eq!(
+            check_file(
+                "file.bash",
+                "# Notes:\n#  ! python is needed for the helper\necho $1\n"
+            ),
+            vec![2086]
+        );
+    }
+
+    #[test]
+    fn prop_stillWarnsAboutSpacedShebangAfterComment() {
+        assert_eq!(
+            check_file("file.sh", "# Copyright\n#  !/bin/sh\necho b\n"),
+            vec![1115, 1128]
+        );
+    }
+
+    #[test]
     fn prop_canDisableAllWarnings() {
         assert_eq!(
             check_file(
@@ -1607,6 +1866,7 @@ mod tests {
 
     use crate::analyzer_lib::INJECTED_DATAFLOW_ERROR;
     use crate::cfg::InternalError;
+    use crate::interface::ExtendedAnalysisMode;
 
     #[test]
     fn annotation_ignores_equals_the_plain_climb() {
@@ -1733,6 +1993,7 @@ mod tests {
                 rc: Some(Box::new(RcDirectives {
                     annotations: vec![Annotation::DisableComment(0, 1_000_000)],
                     parse_problem: None,
+                    ..RcDirectives::default()
                 })),
                 ..CheckSpec::default()
             },
@@ -1765,7 +2026,7 @@ mod tests {
     #[test]
     fn no_dataflow_analysis_means_no_dataflow_error() {
         let spec = CheckSpec {
-            extended_analysis: Some(false),
+            extended_analysis: Some(ExtendedAnalysisMode::None),
             ..spec("#!/bin/sh\necho $1\n")
         };
         let result = with_dataflow_error(&spec);
@@ -1800,6 +2061,7 @@ mod tests {
                     .map(|&(from, to)| Annotation::DisableComment(from, to))
                     .collect(),
                 parse_problem: None,
+                ..RcDirectives::default()
             })),
             ..spec(script)
         }
@@ -1922,6 +2184,7 @@ mod tests {
                     column: 7,
                     suggestion: "Expected '=' after directive key.".to_string(),
                 }),
+                ..RcDirectives::default()
             })),
             ..spec("echo $x\n")
         };
@@ -1962,6 +2225,7 @@ mod tests {
                     column: 1,
                     suggestion: String::new(),
                 }),
+                ..RcDirectives::default()
             })),
             ..spec("if true\n")
         };

@@ -762,6 +762,78 @@ mod tests {
     }
 
     #[test]
+    fn prop_checkSetESuppressed20() {
+        assert!(tree_emits(
+            check_set_e_suppressed,
+            "set -e; set -o pipefail; f(){ :; }; x=$(f)"
+        ));
+    }
+
+    #[test]
+    fn prop_checkSetESuppressed21() {
+        assert!(tree_emits(
+            check_set_e_suppressed,
+            "set -e; set +o inherit_errexit; f(){ :; }; x=$(f)"
+        ));
+    }
+
+    #[test]
+    fn prop_checkSetESuppressed22() {
+        assert!(tree_emits(
+            check_set_e_suppressed,
+            "set -e; set -o vi; f(){ :; }; x=$(f)"
+        ));
+    }
+
+    #[test]
+    fn prop_checkSetESuppressed23() {
+        assert!(tree_emits(
+            check_set_e_suppressed,
+            "set -e; set -o noglob; f(){ :; }; x=$(f)"
+        ));
+    }
+
+    #[test]
+    fn prop_checkSetESuppressed24() {
+        assert!(!tree_emits(
+            check_set_e_suppressed,
+            "set -e; shopt -s inherit_errexit; set -o pipefail; f(){ :; }; x=$(f)"
+        ));
+    }
+
+    #[test]
+    fn prop_checkSetESuppressed24B() {
+        assert!(!tree_emits(
+            check_set_e_suppressed,
+            "builtin set -e; builtin shopt -s inherit_errexit; builtin set -o pipefail; f(){ :; }; x=$(f)"
+        ));
+    }
+
+    #[test]
+    fn prop_checkSetESuppressed25() {
+        assert!(tree_emits(
+            check_set_e_suppressed,
+            "set -e; shopt -u inherit_errexit; set -o pipefail; f(){ :; }; x=$(f)"
+        ));
+    }
+
+    #[test]
+    fn prop_checkSetESuppressed26() {
+        assert!(tree_emits(
+            check_set_e_suppressed,
+            "set -e; set -euo pipefail; f(){ :; }; x=$(f)"
+        ));
+    }
+
+    #[test]
+    fn prop_checkSetESuppressed27() {
+        assert!(tree_emits(
+            check_set_e_suppressed,
+            "builtin set -e; builtin set -euo pipefail; f(){ :; }; x=$(f)"
+        ));
+    }
+
+    #[test]
     fn extra_masked_returns_harmless_wrapper_and_deliberate_masks() {
         // `isHarmlessCommand` is about the *masked* command, so `echo $(false)`
         // still reports: it is `false`'s status that is lost.
@@ -2238,5 +2310,58 @@ mod tests {
     #[test]
     fn prop_checkUnassignedReferences53() {
         assert!(tree_emits(check_unassigned_references, "x=($foo)"));
+    }
+
+    #[test]
+    fn prop_checkUnassignedReferences54() {
+        assert!(!tree_emits(
+            check_unassigned_references,
+            "f() { run true; echo \"$status $output ${lines[0]}\"; }"
+        ));
+    }
+
+    #[test]
+    fn prop_checkUnassignedReferences55() {
+        assert!(!tree_emits(
+            check_unassigned_references,
+            "#!/usr/bin/env bats\n@test 'foo' { run_wrapper; echo \"$status $stderr\"; }"
+        ));
+    }
+
+    #[test]
+    fn prop_checkUnassignedReferences56() {
+        assert!(tree_emits(
+            check_unassigned_references,
+            "f() { run true; echo $stderr; }"
+        ));
+    }
+
+    #[test]
+    fn prop_checkUnassignedReferences57() {
+        assert!(!tree_emits(
+            check_unassigned_references,
+            "f() { run -1 --separate-stderr false; echo \"$stderr ${stderr_lines[0]}\"; }"
+        ));
+    }
+
+    #[test]
+    fn prop_checkUnassignedReferences58() {
+        assert!(tree_emits(check_unassigned_references, "echo $stderr"));
+    }
+
+    #[test]
+    fn prop_checkUnassignedReferences59() {
+        assert!(!tree_emits(
+            check_unassigned_references,
+            "compgen -V files -G '*'; echo \"${files[@]}\""
+        ));
+    }
+
+    #[test]
+    fn prop_checkUnassignedReferences60() {
+        assert!(!tree_emits(
+            check_unassigned_references,
+            "compgen -A function -V funcs; echo \"${funcs[@]}\""
+        ));
     }
 }

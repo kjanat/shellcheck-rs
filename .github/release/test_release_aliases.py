@@ -14,6 +14,8 @@ import release
 import release_aliases as aliases
 from native_packages import MANIFEST
 
+PIN = {"upstream_version": "0.11.0", "upstream_revision": "c" * 40}
+
 
 class AliasTests(unittest.TestCase):
     def test_versions_only_move_forward(self):
@@ -123,6 +125,7 @@ class AliasTests(unittest.TestCase):
                         {"GITHUB_REPOSITORY": "kjanat/shellcheck-rs"},
                     ),
                     patch.object(aliases, "metadata", return_value=meta),
+                    patch.object(aliases, "upstream", return_value=PIN),
                     patch.object(aliases, "verify_bindings"),
                     patch.object(aliases, "verify_native"),
                     patch.object(aliases, "load_record", return_value={"packages": []}),
@@ -164,6 +167,7 @@ class AliasTests(unittest.TestCase):
             tempfile.TemporaryDirectory() as temp,
             patch.dict(os.environ, {"GITHUB_REPOSITORY": "kjanat/shellcheck-rs"}),
             patch.object(aliases, "metadata", return_value=meta),
+            patch.object(aliases, "upstream", return_value=PIN),
             patch.object(aliases, "verify_bindings"),
             patch.object(aliases, "verify_native"),
             patch.object(aliases, "load_record", return_value={"packages": []}),

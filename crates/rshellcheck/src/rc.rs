@@ -14,23 +14,31 @@
 //!
 //! The directives are those of `readAnnotationWithoutPrefix` with
 //! `sandboxed = False`, and the parser places them as `readScriptFile` does
-//! (see `RcDirectives`). An unknown key is SC1107, a note that rc parsing
-//! discards.
+//! (see `RcDirectives`).
 //!
-//! Notes raised while parsing an rc file (SC1103, SC1107, SC1125, SC1146, ...)
-//! are dropped upstream too: `readConfig` runs the sub-parser with its own
-//! state and keeps only the annotations, so only the fatal SC1134 survives.
+//! `readConfig` adds the parse notes of an rc file that parses (SC1018,
+//! SC1103, SC1107, SC1125, SC1145, SC1146) to the script's, positioned in the
+//! rc file. Its parse problems (SC1017) stand even when the rc file fails.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::Path;
 
+use rshellcheck_core::Dialect;
 use rshellcheck_core::ast::Annotation;
 use rshellcheck_core::editor_config::{
     invalid_root_lines, is_editor_config_root, is_rejection, rejected_root,
 };
-use rshellcheck_core::interface::{CheckSpec, RcDirectives, RcParseProblem, decode_bytes};
+use rshellcheck_core::interface::{
+    CheckSpec, RcDirectives, RcParseNote, RcParseProblem, Severity, decode_bytes,
+};
+use rshellcheck_core::parser::{
+    ALMOST_SPACE_CHARS, read_disable_list, read_extended_analysis_value,
+    unknown_disable_value_message,
+};
 
-use crate::paths::{does_file_exist, io_error_message, normalize_path, xdg_config_home};
+use crate::paths::{
+    app_user_data_directory, does_file_exist, io_error_message, normalize_path, xdg_config_file,
+};
 
 /// The directives of one rc file.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -39,6 +47,10 @@ pub struct Config {
     pub annotations: Vec<Annotation>,
     /// Set when the file could not be parsed; then no directive applies.
     pub parse_problem: Option<RcParseProblem>,
+    /// The parse notes of a file that parsed.
+    pub parse_notes: Vec<RcParseNote>,
+    /// The parse problems, whether or not the file parsed.
+    pub parse_problems: Vec<RcParseNote>,
 }
 
 /// Parse the contents of the rc file at `filename` (used only in the SC1134
@@ -48,10 +60,28 @@ pub struct Config {
 /// directive discarded, as `readConfigFile` returns `[]` on `Left`.
 #[must_use]
 pub fn parse_contents(filename: &str, contents: &str) -> Config {
-    match read_config_kvs(contents) {
+    let mut p = ConfigParser::new(contents);
+    let result = read_config_kvs(&mut p);
+    let positioned = |notes: Vec<ConfigNote>| -> Vec<RcParseNote> {
+        notes
+            .into_iter()
+            .map(|n| RcParseNote {
+                filename: filename.to_string(),
+                line: n.line,
+                column: n.column,
+                severity: n.severity,
+                code: n.code,
+                message: n.message.to_string(),
+            })
+            .collect()
+    };
+    let parse_problems = positioned(std::mem::take(&mut p.problems));
+    match result {
         Ok(annotations) => Config {
             annotations,
             parse_problem: None,
+            parse_notes: positioned(std::mem::take(&mut p.notes)),
+            parse_problems,
         },
         Err(fail) => Config {
             parse_problem: Some(RcParseProblem {
@@ -60,6 +90,7 @@ pub fn parse_contents(filename: &str, contents: &str) -> Config {
                 column: fail.column,
                 suggestion: fail.suggestion(),
             }),
+            parse_problems,
             ..Config::default()
         },
     }
@@ -70,6 +101,12 @@ pub fn merge_into(spec: &mut CheckSpec, rc: &Config) {
     let directives = spec
         .rc
         .get_or_insert_with(|| Box::new(RcDirectives::default()));
+    directives
+        .parse_problems
+        .extend(rc.parse_problems.iter().cloned());
+    directives
+        .parse_notes
+        .extend(rc.parse_notes.iter().cloned());
     if let Some(problem) = &rc.parse_problem {
         directives.parse_problem = Some(problem.clone());
         return;
@@ -102,8 +139,7 @@ impl Fail {
 /// `many (readAnnotationWithoutPrefix False <* anySpacingOrComment)`, then
 /// `eof`. As in Parsec, an inner parser that fails without consuming ends the
 /// `many`, while one that fails after consuming takes the whole file down.
-fn read_config_kvs(contents: &str) -> Result<Vec<Annotation>, Fail> {
-    let mut p = ConfigParser::new(contents);
+fn read_config_kvs(p: &mut ConfigParser) -> Result<Vec<Annotation>, Fail> {
     p.any_spacing_or_comment()?;
     let mut out = Vec::new();
     let mut parsed_any = false;
@@ -149,6 +185,19 @@ struct ConfigParser {
     idx: usize,
     line: i64,
     column: i64,
+    /// The parse notes, in the order they were raised.
+    notes: Vec<ConfigNote>,
+    /// The parse problems, in the order they were raised.
+    problems: Vec<ConfigNote>,
+}
+
+/// A parse note or problem, at its position in the rc file.
+struct ConfigNote {
+    line: i64,
+    column: i64,
+    severity: Severity,
+    code: i64,
+    message: &'static str,
 }
 
 impl ConfigParser {
@@ -158,7 +207,38 @@ impl ConfigParser {
             idx: 0,
             line: 1,
             column: 1,
+            notes: Vec::new(),
+            problems: Vec::new(),
         }
+    }
+
+    /// `parseNoteAt (line, column)`.
+    fn note_at(
+        &mut self,
+        (line, column): (i64, i64),
+        severity: Severity,
+        code: i64,
+        message: &'static str,
+    ) {
+        self.notes.push(ConfigNote {
+            line,
+            column,
+            severity,
+            code,
+            message,
+        });
+    }
+
+    /// `carriageReturn`: a `\r`, which is the parse problem SC1017.
+    fn carriage_return(&mut self) {
+        self.problems.push(ConfigNote {
+            line: self.line,
+            column: self.column,
+            severity: Severity::ErrorC,
+            code: 1017,
+            message: "Literal carriage return. Run script through tr -d '\\r' .",
+        });
+        self.bump();
     }
 
     fn peek(&self) -> Option<char> {
@@ -222,9 +302,27 @@ impl ConfigParser {
         out
     }
 
-    /// `many linewhitespace`, returning what it matched.
+    /// `many linewhitespace`, returning what it matched. `linewhitespace` is
+    /// `oneOf " \t" <|> almostSpace`, and a unicode space draws SC1018.
     fn line_whitespace(&mut self) -> String {
-        self.take_while(|c| c == ' ' || c == '\t')
+        let mut out = String::new();
+        while let Some(c) = self.peek() {
+            if c == ' ' || c == '\t' {
+                out.push(c);
+            } else if ALMOST_SPACE_CHARS.contains(c) {
+                self.note_at(
+                    (self.line, self.column),
+                    Severity::ErrorC,
+                    1018,
+                    "This is a unicode space. Delete and retype it.",
+                );
+                out.push(' ');
+            } else {
+                break;
+            }
+            self.bump();
+        }
+        out
     }
 
     /// `readAnyComment`: `#` and the rest of the line.
@@ -283,7 +381,7 @@ impl ConfigParser {
         loop {
             out.push_str(&self.spacing());
             if self.peek() == Some('\r') {
-                self.bump();
+                self.carriage_return();
                 if !self.eat('\n') {
                     return self.fail();
                 }
@@ -350,6 +448,7 @@ impl ConfigParser {
         // whose value parses to nothing.
         let mut keys = 0;
         loop {
+            let key_pos = (self.line, self.column);
             let key = self.read_key_name();
             if key.is_empty() {
                 // `many1 (letter <|> char '-')` failed without consuming.
@@ -358,7 +457,7 @@ impl ConfigParser {
             if !self.eat('=') {
                 return self.fail_with("Expected '=' after directive key");
             }
-            out.append(&mut self.read_value(&key)?);
+            out.append(&mut self.read_value(&key, key_pos)?);
             keys += 1;
             self.line_whitespace();
         }
@@ -369,11 +468,9 @@ impl ConfigParser {
         // `void linefeed <|> eof <|> do { SC1125; many (noneOf "\n"); .. }`,
         // where `linefeed = optional carriageReturn >> char '\n'`: a carriage
         // return that is not followed by one has consumed input, so neither
-        // `eof` nor the SC1125 recovery gets a turn and the file fails. (The
-        // SC1017 the return itself draws is a parse problem on the rc file,
-        // which this port has no channel for.)
+        // `eof` nor the SC1125 recovery gets a turn and the file fails.
         if self.peek() == Some('\r') {
-            self.bump();
+            self.carriage_return();
             if !self.eat('\n') {
                 return self.fail();
             }
@@ -381,6 +478,12 @@ impl ConfigParser {
             return Ok(out);
         }
         if !self.eat('\n') && !self.eof() {
+            self.note_at(
+                (self.line, self.column),
+                Severity::ErrorC,
+                1125,
+                "Invalid key=value pair? Ignoring the rest of this directive starting here.",
+            );
             while matches!(self.peek(), Some(c) if c != '\n') {
                 self.bump();
             }
@@ -396,23 +499,39 @@ impl ConfigParser {
     }
 
     /// The `case key of` in `readKey`.
-    fn read_value(&mut self, key: &str) -> Result<Vec<Annotation>, Fail> {
+    fn read_value(&mut self, key: &str, key_pos: (i64, i64)) -> Result<Vec<Annotation>, Fail> {
+        let pos = (self.line, self.column);
         match key {
-            "disable" => self.plain_or_quoted(Self::read_disable_elements),
+            "disable" => self.read_disable_value(),
             "enable" => self.plain_or_quoted(Self::read_enable_names),
             "source" => Ok(vec![Annotation::SourceOverride(self.read_word_value()?)]),
             "source-path" => Ok(vec![Annotation::SourcePath(self.read_word_value()?)]),
-            // An unknown shell only draws SC1103 (a discarded note); the
-            // override itself still stands.
-            "shell" => Ok(vec![Annotation::ShellOverride(self.read_word_value()?)]),
+            // An unknown shell only draws SC1103; the override itself still
+            // stands.
+            "shell" => {
+                let shell = self.read_word_value()?;
+                if Dialect::from_name(&shell).is_none() {
+                    self.note_at(
+                        pos,
+                        Severity::ErrorC,
+                        1103,
+                        "This shell type is unknown. Use e.g. sh or bash.",
+                    );
+                }
+                Ok(vec![Annotation::ShellOverride(shell)])
+            }
             "extended-analysis" => {
                 let value = self.plain_or_quoted(Self::read_letters)?;
-                Ok(match value.as_str() {
-                    "true" => vec![Annotation::ExtendedAnalysis(true)],
-                    "false" => vec![Annotation::ExtendedAnalysis(false)],
-                    // SC1146, discarded.
-                    _ => Vec::new(),
-                })
+                let Some(mode) = read_extended_analysis_value(&value) else {
+                    self.note_at(
+                        pos,
+                        Severity::ErrorC,
+                        1146,
+                        "Unknown extended-analysis value. Expected full/local/none (or true/false).",
+                    );
+                    return Ok(Vec::new());
+                };
+                Ok(vec![Annotation::ExtendedAnalysis(mode)])
             }
             "external-sources" => {
                 let value = self.plain_or_quoted(Self::read_letters)?;
@@ -420,12 +539,25 @@ impl ConfigParser {
                     // Not sandboxed in an rc file, so `true` is allowed here.
                     "true" => vec![Annotation::ExternalSources(true)],
                     "false" => vec![Annotation::ExternalSources(false)],
-                    // SC1145, discarded.
-                    _ => Vec::new(),
+                    _ => {
+                        self.note_at(
+                            pos,
+                            Severity::ErrorC,
+                            1145,
+                            "Unknown external-sources value. Expected true/false.",
+                        );
+                        Vec::new()
+                    }
                 })
             }
-            // SC1107, discarded: `anyChar reluctantlyTill whitespace`.
+            // `anyChar reluctantlyTill whitespace`
             _ => {
+                self.note_at(
+                    key_pos,
+                    Severity::WarningC,
+                    1107,
+                    "This directive is unknown. It will be ignored.",
+                );
                 while matches!(self.peek(), Some(c) if !c.is_whitespace()) {
                     self.bump();
                 }
@@ -490,86 +622,20 @@ impl ConfigParser {
         Ok(s)
     }
 
-    /// `readElement `sepBy` char ','` for `disable=`.
-    fn read_disable_elements(&mut self) -> Result<Vec<Annotation>, Fail> {
-        let mut out = Vec::new();
-        let start = self.idx;
-        match self.read_disable_element() {
-            Ok(a) => out.push(a),
-            Err(fail) => {
-                // `sepBy` allows none at all, but only if nothing was consumed.
-                if self.idx != start {
-                    return Err(fail);
-                }
-                return Ok(out);
-            }
-        }
-        while self.eat(',') {
-            out.push(self.read_disable_element()?);
-        }
-        Ok(out)
-    }
-
-    /// `readElement = readRange <|> readAll`.
-    fn read_disable_element(&mut self) -> Result<Annotation, Fail> {
-        let start = self.idx;
-        match self.read_disable_range() {
-            Ok(a) => return Ok(a),
-            Err(fail) => {
-                if self.idx != start {
-                    return Err(fail);
-                }
-            }
-        }
-        // `readAll`: `string "all"`, which consumes what it matched but reports
-        // a mismatch at the position where the string began.
-        let (line, column) = (self.line, self.column);
-        for expected in "all".chars() {
-            if !self.eat(expected) {
-                return Err(Fail {
-                    line,
-                    column,
-                    message: None,
-                });
-            }
-        }
-        Ok(Annotation::DisableComment(0, 1_000_000))
-    }
-
-    /// `readRange`: a code, optionally `-` and another. A lone code disables
-    /// itself alone (`DisableComment from (from+1)`); the endpoints are kept as
-    /// they are, however far apart.
-    fn read_disable_range(&mut self) -> Result<Annotation, Fail> {
-        let from = self.read_disable_code()?;
-        let to = if self.eat('-') {
-            self.read_disable_code()?
+    /// `"disable"`: the value is read whole, as
+    /// `quoted (many1 anyChar) <|> many1 (letter <|> digit <|> char '-' <|> char ',') <|> return ""`,
+    /// and then parsed as a list of codes. A value that does not parse fails
+    /// after the value, naming it.
+    fn read_disable_value(&mut self) -> Result<Vec<Annotation>, Fail> {
+        let value = if matches!(self.peek(), Some('\'' | '"')) {
+            self.read_word_value()?
         } else {
-            from.saturating_add(1)
+            self.take_while(|c| c.is_alphabetic() || c.is_ascii_digit() || c == '-' || c == ',')
         };
-        Ok(Annotation::DisableComment(from, to))
-    }
-
-    /// `readCode = optional (string "SC") >> many1 digit`. Parsec's `string`
-    /// consumes what it matched before failing, so a lone `S` is fatal, and
-    /// the failure is positioned where the string began.
-    fn read_disable_code(&mut self) -> Result<i64, Fail> {
-        if self.peek() == Some('S') {
-            let (line, column) = (self.line, self.column);
-            self.bump();
-            if !self.eat('C') {
-                return Err(Fail {
-                    line,
-                    column,
-                    message: None,
-                });
-            }
+        if let Some(annotations) = read_disable_list(&value) {
+            return Ok(annotations);
         }
-        let s = self.take_while(|c| c.is_ascii_digit());
-        if s.is_empty() {
-            return self.fail();
-        }
-        // Haskell reads an unbounded Integer; clamp instead of overflowing.
-        Ok(s.parse::<i64>().unwrap_or(i64::MAX))
+        self.fail_with(&unknown_disable_value_message(&value))
     }
 
     /// `readName `sepBy` char ','` for `enable=`, with
@@ -604,6 +670,9 @@ pub struct ConfigLookup {
     /// `getRcConfig`'s cache: the directory last searched and what was found,
     /// with `/` standing for the `--rcfile`.
     cache: RefCell<Option<(String, Option<RawConfig>)>>,
+    /// `rcReadFailed`: set when an rc file could not be read, which ends the
+    /// run with a failure status.
+    rc_read_failed: Cell<bool>,
 }
 
 impl ConfigLookup {
@@ -613,7 +682,16 @@ impl ConfigLookup {
         Self {
             rcfile,
             cache: RefCell::new(None),
+            rc_read_failed: Cell::new(false),
         }
+    }
+
+    /// Whether an rc file this lookup looked for could not be read: an
+    /// unreadable `--rcfile`, or a `.shellcheckrc` that exists and fails to
+    /// read.
+    #[must_use]
+    pub const fn rc_read_failed(&self) -> bool {
+        self.rc_read_failed.get()
     }
 
     /// `getConfig`, parsed: returns the name and contents of .shellcheckrc for
@@ -648,18 +726,24 @@ impl ConfigLookup {
         {
             return result.clone();
         }
+        let on_rc_read_failure = || self.rc_read_failed.set(true);
         let result = self.rcfile.as_deref().map_or_else(
             // `findConfig`/`readConfig` select the FIRST candidate that EXISTS
-            // (doesFileExist). A nearer existing-but-unreadable file is still
+            // (`rcFileExists`). A nearer existing-but-unreadable file is still
             // selected: the oracle reports the read error and uses an empty
             // config, rather than silently falling through to a parent or user
             // config.
-            || config_paths(&key).iter().find_map(|p| read_config(p)),
+            || {
+                config_paths(&key)
+                    .iter()
+                    .find_map(|p| read_config_with(p, rc_file_exists, &on_rc_read_failure))
+            },
             // We have a specified rcfile. Ignore normal rcfile resolution.
             |file| {
-                let result = read_config(file);
+                let result = read_config_with(file, does_file_exist, &on_rc_read_failure);
                 if result.is_none() {
                     eprintln!("Warning: unable to read --rcfile {file}");
+                    on_rc_read_failure();
                 }
                 result
             },
@@ -674,7 +758,18 @@ impl ConfigLookup {
 /// verbatim in SC1134, as the oracle does.
 #[must_use]
 pub fn read_config(file: &str) -> Option<RawConfig> {
-    if !does_file_exist(file) {
+    read_config_with(file, does_file_exist, &|| {})
+}
+
+/// `readConfig fileExists onReadFailure file`: [`read_config`], with the test
+/// for whether `file` exists, and what to do when it exists but cannot be
+/// read.
+fn read_config_with(
+    file: &str,
+    file_exists: fn(&str) -> bool,
+    on_read_failure: &dyn Fn(),
+) -> Option<RawConfig> {
+    if !file_exists(file) {
         return None;
     }
     // `readConfig` goes through `inputFile`, so an rc file is decoded exactly
@@ -683,10 +778,19 @@ pub fn read_config(file: &str) -> Option<RawConfig> {
         Ok(bytes) => decode_bytes(&bytes),
         Err(e) => {
             eprintln!("{file}: {}", io_error_message(file, &e));
+            on_read_failure();
             String::new()
         }
     };
     Some((file.to_string(), contents))
+}
+
+/// `rcFileExists`: a dangling symlink is a configured path even though its
+/// target is absent.
+fn rc_file_exists(file: &str) -> bool {
+    does_file_exist(file)
+        || (std::fs::symlink_metadata(file).is_ok_and(|m| m.file_type().is_symlink())
+            && !Path::new(file).is_dir())
 }
 
 /// `mergeConfigs`: the `.shellcheckrc` followed by the EditorConfig
@@ -710,12 +814,7 @@ pub fn merge_configs(rc: Option<RawConfig>, ec: Option<RawConfig>) -> Option<Raw
 /// blobs are concatenated under the first contributing file's name.
 #[must_use]
 pub fn editor_config(filename: &str) -> Option<RawConfig> {
-    let global = xdg_config_home().map(|dir| {
-        Path::new(&dir)
-            .join("editorconfig.ini")
-            .to_string_lossy()
-            .into_owned()
-    });
+    let global = xdg_config_file("editorconfig.ini");
     editor_config_with(filename, global.as_deref())
 }
 
@@ -809,25 +908,16 @@ fn config_paths(dir: &str) -> Vec<String> {
     paths
 }
 
-/// `defaultPaths`: the user home rc (`getAppUserDataDirectory "shellcheckrc"`,
-/// i.e. `$HOME/.shellcheckrc` on Unix) and the XDG config rc
-/// (`getXdgDirectory XdgConfig "shellcheckrc"`, i.e.
-/// `$XDG_CONFIG_HOME/shellcheckrc` when that is absolute, or
-/// `$HOME/.config/shellcheckrc`).
+/// `defaultPaths`: `getAppUserDataDirectory "shellcheckrc"` and then
+/// `getXdgDirectory XdgConfig "shellcheckrc"`. On Unix-like systems these are
+/// `$HOME/.shellcheckrc` and `$XDG_CONFIG_HOME/shellcheckrc`, the latter
+/// under `$HOME/.config` by default. On Windows both sit in `%APPDATA%`
+/// unless `%XDG_CONFIG_HOME%` is an absolute path.
 fn default_paths() -> Vec<String> {
-    let home = std::env::var("HOME").ok().map(|home| {
-        Path::new(&home)
-            .join(".shellcheckrc")
-            .to_string_lossy()
-            .into_owned()
-    });
-    let xdg = xdg_config_home().map(|dir| {
-        Path::new(&dir)
-            .join("shellcheckrc")
-            .to_string_lossy()
-            .into_owned()
-    });
-    home.into_iter().chain(xdg).collect()
+    app_user_data_directory("shellcheckrc")
+        .into_iter()
+        .chain(xdg_config_file("shellcheckrc"))
+        .collect()
 }
 
 #[cfg(test)]
@@ -836,6 +926,7 @@ mod tests {
     use super::*;
     use crate::options::parse_dialect;
     use rshellcheck_core::Dialect;
+    use rshellcheck_core::interface::ExtendedAnalysisMode;
     use rshellcheck_core::interface::Shell;
 
     impl Config {
@@ -871,12 +962,18 @@ mod tests {
         }
 
         /// `getExtendedAnalysisDirective`: the first one.
-        fn extended_analysis(&self) -> Option<bool> {
+        fn extended_analysis(&self) -> Option<ExtendedAnalysisMode> {
             self.annotations.iter().find_map(|a| match a {
-                Annotation::ExtendedAnalysis(b) => Some(*b),
+                Annotation::ExtendedAnalysis(mode) => Some(*mode),
                 _ => None,
             })
         }
+    }
+
+    /// The SC1134 suggestion for a `disable=` value that is not a list of
+    /// codes, as the oracle renders it.
+    fn unknown_disable_value(value: &str) -> String {
+        format!("{}.", unknown_disable_value_message(value))
     }
 
     fn parse(contents: &str) -> Config {
@@ -901,30 +998,33 @@ mod tests {
         assert!(p.read_annotation_without_prefix().is_ok() && p.eof());
     }
 
+    /// `isOk readConfigKVs`: parses, with no notes or problems.
+    fn is_ok(contents: &str) -> bool {
+        let mut p = ConfigParser::new(contents);
+        read_config_kvs(&mut p).is_ok() && p.notes.is_empty() && p.problems.is_empty()
+    }
+
     #[test]
     fn prop_readConfigKVs1() {
-        assert!(read_config_kvs("disable=1234").is_ok());
+        assert!(is_ok("disable=1234"));
     }
     #[test]
     fn prop_readConfigKVs2() {
-        assert!(read_config_kvs("# Comment\ndisable=1234 # Comment\n").is_ok());
+        assert!(is_ok("# Comment\ndisable=1234 # Comment\n"));
     }
     #[test]
     fn prop_readConfigKVs3() {
-        assert!(read_config_kvs("").is_ok());
+        assert!(is_ok(""));
     }
     #[test]
     fn prop_readConfigKVs4() {
-        assert!(read_config_kvs("\n\n\n\n\t \n").is_ok());
+        assert!(is_ok("\n\n\n\n\t \n"));
     }
     #[test]
     fn prop_readConfigKVs5() {
-        assert!(
-            read_config_kvs(
-                "# shellcheck accepts annotation-like comments in rc files\ndisable=1234"
-            )
-            .is_ok()
-        );
+        assert!(is_ok(
+            "# shellcheck accepts annotation-like comments in rc files\ndisable=1234"
+        ));
     }
 
     #[test]
@@ -1011,7 +1111,7 @@ mod tests {
             vec!["require-variable-braces".to_string()]
         );
         assert_eq!(c.disabled().len(), 1);
-        assert_eq!(c.extended_analysis(), Some(false));
+        assert_eq!(c.extended_analysis(), Some(ExtendedAnalysisMode::None));
     }
 
     #[test]
@@ -1076,18 +1176,22 @@ mod tests {
 
     #[test]
     fn extended_analysis_first_wins() {
-        assert_eq!(
-            parse("extended-analysis=true").extended_analysis(),
-            Some(true)
-        );
-        assert_eq!(
-            parse("extended-analysis=false").extended_analysis(),
-            Some(false)
-        );
+        for (value, mode) in [
+            ("true", ExtendedAnalysisMode::Full),
+            ("full", ExtendedAnalysisMode::Full),
+            ("local", ExtendedAnalysisMode::Local),
+            ("false", ExtendedAnalysisMode::None),
+            ("none", ExtendedAnalysisMode::None),
+        ] {
+            assert_eq!(
+                parse(&format!("extended-analysis={value}")).extended_analysis(),
+                Some(mode)
+            );
+        }
         // getExtendedAnalysisDirective is listToMaybe: the first one wins.
         assert_eq!(
             parse("extended-analysis=false\nextended-analysis=true\n").extended_analysis(),
-            Some(false)
+            Some(ExtendedAnalysisMode::None)
         );
         // Unrecognised value draws SC1146 (discarded) and no annotation.
         assert_eq!(parse("extended-analysis=maybe").extended_analysis(), None);
@@ -1147,22 +1251,34 @@ mod tests {
         // A key whose value is missing entirely fails without a message.
         assert_eq!(problem("shell=\n"), Some((1, String::new())));
         assert_eq!(problem("disable=''\n"), Some((1, String::new())));
-        assert_eq!(problem("disable=SC2086,\n"), Some((1, String::new())));
-        assert_eq!(problem("disable=S\n"), Some((1, String::new())));
+        assert_eq!(
+            problem("disable=SC2086,\n"),
+            Some((1, unknown_disable_value("SC2086,")))
+        );
+        assert_eq!(
+            problem("disable=S\n"),
+            Some((1, unknown_disable_value("S")))
+        );
     }
 
     #[test]
     fn trailing_garbage_after_a_pair_is_not_a_failure() {
         // `readAnnotationWithoutPrefix` notes SC1125 and skips the rest of the
-        // line; the note is discarded for rc files, so nothing is reported.
+        // line.
         let c = parse("disable=SC2086 !!!\n");
         assert!(c.parse_problem.is_none());
         assert_eq!(c.disabled().len(), 1);
-        // A non-numeric disable element leaves a word behind, which then looks
-        // like a key without '='.
+        assert_eq!(
+            c.parse_notes
+                .iter()
+                .map(|n| (n.line, n.column, n.code))
+                .collect::<Vec<_>>(),
+            [(1, 16, 1125)]
+        );
+        // A disable value that is not a list of codes is named.
         assert_eq!(
             problem("disable=x\n"),
-            Some((1, "Expected '=' after directive key.".to_string()))
+            Some((1, unknown_disable_value("x")))
         );
     }
 
@@ -1211,7 +1327,7 @@ mod tests {
         let rc = parse("disable=SC2086 enable=foo shell=sh extended-analysis=false");
         let mut spec = CheckSpec {
             shell_type_override: Some(Shell::Bash),
-            extended_analysis: Some(true),
+            extended_analysis: Some(ExtendedAnalysisMode::Full),
             ..CheckSpec::default()
         };
         merge_into(&mut spec, &rc);
@@ -1222,12 +1338,12 @@ mod tests {
                 Annotation::DisableComment(2086, 2087),
                 Annotation::EnableComment("foo".to_string()),
                 Annotation::ShellOverride("sh".to_string()),
-                Annotation::ExtendedAnalysis(false),
+                Annotation::ExtendedAnalysis(ExtendedAnalysisMode::None),
             ]
         );
         assert!(directives.parse_problem.is_none());
         assert_eq!(spec.shell_type_override, Some(Shell::Bash));
-        assert_eq!(spec.extended_analysis, Some(true));
+        assert_eq!(spec.extended_analysis, Some(ExtendedAnalysisMode::Full));
         assert_eq!(spec.optional_checks, [] as [String; 0]);
     }
 
@@ -1257,8 +1373,11 @@ mod tests {
             at("disable='SC2086"),
             expected(1, 16, "Missing terminating quote for directive..")
         );
-        // `string "SC"` reports a partial match where it began.
-        assert_eq!(at("disable=S"), expected(1, 9, ""));
+        // A disable value that does not parse fails after the value.
+        assert_eq!(
+            at("disable=S"),
+            expected(1, 10, &unknown_disable_value("S"))
+        );
         assert_eq!(
             at("x\r"),
             expected(1, 2, "Expected '=' after directive key.")
@@ -1409,7 +1528,7 @@ mod tests {
         assert!(c.parse_problem.is_none());
         assert_eq!(c.shell(), Some(Dialect::Bash));
         assert_eq!(c.disabled(), vec![(2154, 2155)]);
-        assert_eq!(c.extended_analysis(), Some(false));
+        assert_eq!(c.extended_analysis(), Some(ExtendedAnalysisMode::None));
     }
 
     #[test]
@@ -1558,6 +1677,25 @@ mod tests {
     }
 
     #[test]
+    fn prop_kshCoprocessRc() {
+        assert_eq!(
+            check_with_rc(|| "shell=ksh\n", script("#!/bin/bash\ntrue|&")),
+            Vec::<i64>::new()
+        );
+    }
+
+    #[test]
+    fn prop_kshCoprocessDirectiveOverridesRc() {
+        assert_eq!(
+            check_with_rc(
+                || "shell=bash\n",
+                script("#!/bin/bash\n#shellcheck shell=ksh\ntrue|&")
+            ),
+            Vec::<i64>::new()
+        );
+    }
+
+    #[test]
     fn prop_canUseNoRC() {
         let spec = CheckSpec {
             ignore_rc: true,
@@ -1580,6 +1718,76 @@ mod tests {
         assert_eq!(
             check_with_rc(|| "rofl", script("#!/bin/sh\necho $1")),
             vec![1134, 2086]
+        );
+    }
+
+    #[test]
+    fn prop_unknownRcDirectiveGetsWarning() {
+        assert_eq!(
+            check_with_rc(|| "foo=bar", script("#!/bin/sh\necho $1")),
+            vec![1107, 2086]
+        );
+    }
+
+    #[test]
+    fn rc_notes_and_problems_are_reported_where_the_oracle_puts_them() {
+        let notes = |contents: &str| {
+            let c = parse(contents);
+            let at = |n: &RcParseNote| (n.line, n.column, n.code);
+            (
+                c.parse_notes.iter().map(at).collect::<Vec<_>>(),
+                c.parse_problems.iter().map(at).collect::<Vec<_>>(),
+            )
+        };
+        assert_eq!(
+            notes("foo=bar\nshell=zzz disable=SC1000 extended-analysis=maybe external-sources=x\n"),
+            (
+                vec![(1, 1, 1107), (2, 7, 1103), (2, 44, 1146), (2, 67, 1145)],
+                vec![]
+            )
+        );
+        assert_eq!(
+            notes("disable=SC2086\u{a0}shell=sh\n"),
+            (vec![(1, 15, 1018)], vec![])
+        );
+        assert_eq!(notes("disable=SC2086\r\n"), (vec![], vec![(1, 15, 1017)]));
+        // A problem stands when the file does not parse; its notes do not.
+        let c = parse("foo=bar\ndisable=SC2086\rjunk\n");
+        assert!(c.parse_problem.is_some());
+        assert_eq!(c.parse_notes, []);
+        assert_eq!(c.parse_problems.len(), 1);
+    }
+
+    #[test]
+    fn a_script_level_disable_drops_rc_notes_and_problems() {
+        // `isScriptLevelDisabled`: the rc file's own `disable=` and the
+        // script's both cover what the rc file reported.
+        assert_eq!(
+            check_with_rc(|| "disable=SC1107\nfoo=bar", script("#!/bin/sh\necho $1")),
+            vec![2086]
+        );
+        assert_eq!(
+            check_with_rc(
+                || "foo=bar",
+                script("#!/bin/sh\n# shellcheck disable=SC1107\necho $1")
+            ),
+            vec![2086]
+        );
+        assert_eq!(
+            check_with_rc(
+                || "foo bar",
+                script("#!/bin/sh\n# shellcheck disable=SC1134\necho $1")
+            ),
+            vec![2086]
+        );
+        // A script that does not parse drops the notes but no problem.
+        assert_eq!(
+            check_with_rc(|| "foo=bar", script("#!/bin/sh\necho $1\nif\n")),
+            vec![1072, 1073]
+        );
+        assert_eq!(
+            check_with_rc(|| "disable=SC1017\r\n", script("#!/bin/sh\necho $1\nif\n")),
+            vec![1017, 1072, 1073]
         );
     }
 
@@ -1751,8 +1959,8 @@ mod tests {
     #[test]
     fn prop_flagWinsWhenSuppressingDfa1() {
         let spec = CheckSpec {
-            extended_analysis: Some(true),
-            ..script("#!/bin/sh\n# shellcheck extended-analysis=false\nexit; foo;")
+            extended_analysis: Some(ExtendedAnalysisMode::Full),
+            ..script("#!/bin/sh\n# shellcheck extended-analysis=none\nexit; foo;")
         };
         assert_eq!(
             check_with_rc(|| "extended-analysis=false", spec),
@@ -1763,8 +1971,8 @@ mod tests {
     #[test]
     fn prop_flagWinsWhenSuppressingDfa2() {
         let spec = CheckSpec {
-            extended_analysis: Some(false),
-            ..script("#!/bin/sh\n# shellcheck extended-analysis=true\nexit; foo;")
+            extended_analysis: Some(ExtendedAnalysisMode::None),
+            ..script("#!/bin/sh\n# shellcheck extended-analysis=full\nexit; foo;")
         };
         assert_eq!(
             check_with_rc(|| "extended-analysis=true", spec),

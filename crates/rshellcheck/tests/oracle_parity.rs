@@ -112,7 +112,14 @@ fn run(binary: &Path, dir: &Path, case: &Case) -> io::Result<Run> {
         .stdin
         .take()
         .ok_or_else(|| io::Error::other("stdin is not piped"))?;
-    input.write_all(case.stdin)?;
+    // A run that rejects its flags exits with stdin unread, and the write
+    // then reports a broken pipe.
+    input
+        .write_all(case.stdin)
+        .or_else(|error| match error.kind() {
+            io::ErrorKind::BrokenPipe => Ok(()),
+            _ => Err(error),
+        })?;
     drop(input);
     let out = child.wait_with_output()?;
     Ok(Run {
@@ -231,6 +238,38 @@ parity! {
     first_extended_analysis_directive_wins = script(b"#!/bin/sh\n# shellcheck extended-analysis=false\n# shellcheck extended-analysis=true\nexit; foo;\n");
     extended_analysis_directive_false = script(b"#!/bin/sh\n# shellcheck extended-analysis=false\nf() { return; echo hi; }\n");
     extended_analysis_bad_value = script(b"# shellcheck extended-analysis=tru\ntrue\n");
+    extended_analysis_directive_none = script(b"#!/bin/sh\n# shellcheck extended-analysis=none\nexit; foo;\n");
+    extended_analysis_directive_full = script(b"#!/bin/sh\n# shellcheck extended-analysis=full\nexit; foo;\n");
+    extended_analysis_directive_local = script(b"#!/bin/sh\n# shellcheck extended-analysis=local\nexit; foo;\n");
+    extended_analysis_flag_bad_value = Case {
+        args: &["--extended-analysis=maybe", "-f", "json1", "-"],
+        ..script(b"#!/bin/sh\nexit; foo;\n")
+    };
+    extended_analysis_flag_local_stops_at_a_source = Case {
+        sources: &["./lib.sh"],
+        ..files(
+            &["--extended-analysis=local", "-x", "-f", "json1", "x.sh"],
+            &[("lib.sh", b"f() { exit 1; }\n"), ("x.sh", b"#!/bin/sh\n. ./lib.sh\nf\nfoo\n")],
+        )
+    };
+    extended_analysis_flag_full_follows_a_source = Case {
+        sources: &["./lib.sh"],
+        ..files(
+            &["--extended-analysis=full", "-x", "-f", "json1", "x.sh"],
+            &[("lib.sh", b"f() { exit 1; }\n"), ("x.sh", b"#!/bin/sh\n. ./lib.sh\nf\nfoo\n")],
+        )
+    };
+    shellcheckrc_extended_analysis_local_stops_at_a_source = Case {
+        sources: &["./lib.sh"],
+        ..files(
+            &["-x", "-f", "json1", "x.sh"],
+            &[
+                (".shellcheckrc", b"extended-analysis=local\n"),
+                ("lib.sh", b"f() { exit 1; }\n"),
+                ("x.sh", b"#!/bin/sh\n. ./lib.sh\nf\nfoo\n"),
+            ],
+        )
+    };
     linefeed_in_single_bracket_test = script(b"#!/bin/sh\n[ \n foo ]\n");
     linefeed_before_single_bracket_close = script(b"#!/bin/sh\n[ foo = bar\n]\n");
     external_sources_directive_in_a_script = script(b"#!/bin/sh\n# shellcheck external-sources=true\necho hi\n");
@@ -243,6 +282,18 @@ parity! {
     index_parser_problems_are_kept = script(b"#!/bin/bash\na[(1]=x\n");
     enable_flag_runs_the_optional_check = Case {
         args: &["--enable=quote-safe-variables", "-f", "json1", "-"],
+        ..script(b"#!/bin/bash\nvar=hello; echo $var\n")
+    };
+    enable_flag_rejects_unknown_checks = Case {
+        args: &["--enable=foo,,bar,all", "-f", "json1", "-"],
+        ..script(b"#!/bin/bash\nvar=hello; echo $var\n")
+    };
+    enable_flag_rejects_an_unknown_check_after_a_known_one = Case {
+        args: &["-o", "quote-safe-variables", "-o", "foo", "-f", "json1", "-"],
+        ..script(b"#!/bin/bash\nvar=hello; echo $var\n")
+    };
+    enable_flag_skips_empty_names = Case {
+        args: &["--enable=,quote-safe-variables,", "-f", "json1", "-"],
         ..script(b"#!/bin/bash\nvar=hello; echo $var\n")
     };
     enable_directive_runs_the_optional_check = script(b"#!/bin/bash\n# shellcheck enable=quote-safe-variables\nvar=hello; echo $var\n");
@@ -438,7 +489,6 @@ parity! {
     shell_bats = Case { args: &["--shell=bats", "-f", "json1", "-"], ..script(b"echo $'x' $1\n") };
     shell_ksh88 = Case { args: &["--shell=ksh88", "-f", "json1", "-"], ..script(b"echo $'x' $1\n") };
     shell_ksh93 = Case { args: &["--shell=ksh93", "-f", "json1", "-"], ..script(b"echo $'x' $1\n") };
-    shell_oksh = Case { args: &["--shell=oksh", "-f", "json1", "-"], ..script(b"echo $'x' $1\n") };
     shellcheckrc_first_extended_analysis_wins = files(
         &["-f", "json1", "x.sh"],
         &[
@@ -477,6 +527,29 @@ parity! {
     shellcheckrc_disables_a_malformed_shebang = files(
         &["-f", "json1", "x.sh"],
         &[(".shellcheckrc", b"disable=1104\n"), ("x.sh", b"!/bin/bash\necho 'hello world'\n")],
+    );
+    shellcheckrc_unknown_directive_gets_a_warning = files(
+        &["-f", "json1", "x.sh"],
+        &[(".shellcheckrc", b"foo=bar\n"), ("x.sh", b"#!/bin/sh\necho $1\n")],
+    );
+    shellcheckrc_notes_are_positioned_in_the_rc_file = files(
+        &["-f", "gcc", "x.sh"],
+        &[
+            (".shellcheckrc", b"foo=bar\nshell=zzz extended-analysis=maybe external-sources=x\ndisable=SC2154 !!!\n"),
+            ("x.sh", b"#!/bin/sh\necho $1\n"),
+        ],
+    );
+    shellcheckrc_notes_are_dropped_when_the_script_fails = files(
+        &["-f", "gcc", "x.sh"],
+        &[(".shellcheckrc", b"foo=bar\n"), ("x.sh", b"#!/bin/sh\necho $1\nif\n")],
+    );
+    shellcheckrc_carriage_return_is_a_problem = files(
+        &["-f", "gcc", "x.sh"],
+        &[(".shellcheckrc", b"disable=SC2086\r\nfoo=bar\rjunk\n"), ("x.sh", b"#!/bin/sh\necho $1\nif\n")],
+    );
+    script_disable_covers_shellcheckrc_notes = files(
+        &["-f", "gcc", "x.sh"],
+        &[(".shellcheckrc", b"foo=bar\nshell=zzz\n"), ("x.sh", b"#!/bin/sh\n# shellcheck disable=SC1107,SC1103\necho $1\n")],
     );
     shellcheckrc_suppresses_dataflow = files(
         &["-f", "json1", "x.sh"],

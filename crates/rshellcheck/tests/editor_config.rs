@@ -1,5 +1,7 @@
 //! Configuration lookup (`.shellcheckrc`, EditorConfig, `--rcfile`, `--norc`)
-//! and exit codes, against output captured from the oracle (v0.11.0).
+//! and exit codes, against output captured from the oracle (v0.12.0). Upstream
+//! dies on a glob that is not a regex; that test pins the port's report
+//! (DIVERGENCES.md, Z6).
 //!
 //! Expected output names the fixture's root as `{T}`, its checkstyle escape as
 //! `{TX}`, message-escaped paths as `{TM}`/`{TMX}`, and the first 15
@@ -205,7 +207,14 @@ impl Fixture {
             .stdin
             .take()
             .ok_or_else(|| io::Error::other("stdin is not piped"))?;
-        input.write_all(stdin.unwrap_or_default().as_bytes())?;
+        // A run that never reads stdin can exit first, and the write then
+        // reports a broken pipe.
+        input
+            .write_all(stdin.unwrap_or_default().as_bytes())
+            .or_else(|error| match error.kind() {
+                io::ErrorKind::BrokenPipe => Ok(()),
+                _ => Err(error),
+            })?;
         drop(input);
         let out = child.wait_with_output()?;
         Ok(Run {
@@ -434,7 +443,7 @@ fn rcfile_replaces_the_shellcheckrc_and_keeps_the_editorconfig() -> io::Result<(
         &run,
         &json1(&[on(X_2086, "m/x.sh")]),
         "Warning: unable to read --rcfile nope",
-        1,
+        2,
     );
     Ok(())
 }

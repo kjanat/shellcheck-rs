@@ -38,6 +38,10 @@ mod directives;
 mod tests;
 mod words;
 
+pub use directives::{
+    read_disable_list, read_extended_analysis_value, unknown_disable_value_message,
+};
+
 /// `ShellCheck.Data.commonCommands` — used by the SC1014 parser note to detect
 /// a command mistakenly used as a `[ .. ]`/`[[ .. ]]` test operand.
 const COMMON_COMMANDS: &[&str] = &[
@@ -357,22 +361,31 @@ pub struct Parser {
     /// dead there, so that is the stack `notesForContext` reads at the end --
     /// whatever this parser goes on to push while it unwinds.
     frozen_contexts: Option<ContextStack>,
-    /// The dialect the script is being checked as, as far as it is known while
-    /// parsing: `--shell` or a file-wide `shell=` directive, else the shebang,
-    /// else `None` — which means the same as bash, the dialect ShellCheck
-    /// assumes when nothing says otherwise.
-    ///
-    /// Upstream's parser never asks, because every construct it accepts is
-    /// accepted by every shell it supports — with one exception, a `!` with
-    /// nothing to negate. See `empty_negation_ok` and `PARITY-NOTES.md`.
+    /// What the caller knows of the dialect: the `--shell` dialect when
+    /// `shell_flag_specified`, else the one the file name implies.
     shell_hint: Option<Shell>,
     /// Whether the caller passed `--shell`, which like a `shell=` directive
     /// means the shebang no longer decides anything and is not checked.
     shell_flag_specified: bool,
+    /// `parseShellType`: the dialect the body is parsed as. The top-level
+    /// `readScriptFile` settles it before reading the body, and a sourced
+    /// file is parsed as the dialect of the file that sources it.
+    ///
+    /// Two parse decisions consult it: a ksh `|&` (see
+    /// `ksh_coprocess_op_ahead`), and a `!` with nothing to negate, which
+    /// upstream's parser rejects for every dialect (see `empty_negation_ok`
+    /// and `PARITY-NOTES.md`).
+    parse_shell_type: Shell,
+    /// Whether this parser reads the checked script or a file it sources
+    /// (`readScriptFile sourced`).
+    script_file: ScriptFile,
     /// What this parse does with a `!` that has nothing to negate.
     empty_negation: EmptyNegation,
     /// `rcAnnotations`, which only the top-level `readScriptFile` reads.
     rc_annotations: Vec<Annotation>,
+    /// The parse notes `readConfigFile` added from the rc file. Like every
+    /// parse note, they only reach the result when the script parses.
+    rc_notes: Vec<ParseNote>,
     /// `Environment.systemInterface`: how a sourced file is resolved and read.
     sys: Rc<dyn System>,
     /// `Environment.checkSourced`: whether diagnostics from inside a sourced
@@ -383,6 +396,15 @@ pub struct Parser {
     /// not to whichever file the `source` was written in.
     root_filename: String,
     sources: Vec<String>,
+}
+
+/// The `sourced` argument of `readScriptFile`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ScriptFile {
+    /// The script being checked.
+    Checked,
+    /// A file the checked script sources.
+    Sourced,
 }
 
 /// Whether a `!` with nothing to negate parses, for bash.
@@ -459,7 +481,7 @@ const UNICODE_SINGLE_QUOTES: &str = "\u{2018}\u{2019}";
 
 /// `almostSpace`'s character set: the unicode spaces that a shell does *not*
 /// treat as whitespace, so a script containing one behaves unexpectedly.
-const ALMOST_SPACE_CHARS: &str =
+pub const ALMOST_SPACE_CHARS: &str =
     "\u{A0}\u{2002}\u{2003}\u{2004}\u{2005}\u{2006}\u{2007}\u{2008}\u{2009}\u{200B}\u{202F}";
 
 /// True if `c` terminates a glob character class body (`readClass`'s inner
@@ -516,8 +538,11 @@ impl Parser {
         Self {
             shell_hint,
             shell_flag_specified,
+            parse_shell_type: Shell::Bash,
+            script_file: ScriptFile::Checked,
             empty_negation: EmptyNegation::Allowed,
             rc_annotations: Vec::new(),
+            rc_notes: Vec::new(),
             sys: Rc::new(NoExternalSources),
             check_sourced: false,
             root_filename: filename.to_string(),
@@ -1127,6 +1152,8 @@ impl Parser {
             self.shell_hint,
         );
         sub.empty_negation = self.empty_negation.for_sub_parse();
+        sub.parse_shell_type = self.parse_shell_type;
+        sub.script_file = self.script_file;
         sub.line = start.line;
         sub.col = start.column;
         sub.next_id = self.next_id;
@@ -1290,8 +1317,7 @@ impl Parser {
     /// `try (string s)`, which is how ShellCheck writes nearly every one of
     /// them: the cursor goes back on a mismatch, and the error is reported at
     /// the position the string started at however far into it the mismatch was
-    /// -- so `optional (string "SC")` on `S]` fails at the `S`. For the handful
-    /// of places that write a bare `string`, see [`Parser::string_tokens`].
+    /// -- so `optional (string "SC")` on `S]` fails at the `S`.
     fn string(&mut self, s: &str) -> PResult<()> {
         let m = self.mark();
         // `tokens` is one primitive: matching the string char by char is an
@@ -1304,44 +1330,6 @@ impl Parser {
                 self.fail_implicitly();
                 return Err(());
             }
-        }
-        Ok(())
-    }
-
-    /// A bare `string s`, with Parsec's `tokens` reply rules rather than a
-    /// `try`'s: a mismatch on the *first* character replies `eerr` and an
-    /// enclosing `<|>` may recover, while a mismatch past it replies `cerr`
-    /// and none can. Either way the error is reported from the start. So
-    /// `readAll`'s `string "all"` on `a` has read the `a`, and `disable=a` is
-    /// a parse error rather than a key that quietly takes no value.
-    fn string_tokens(&mut self, s: &str) -> PResult<()> {
-        let start_idx = self.idx;
-        let start_pos = (self.line, self.col);
-        let saved = self.failure.clone();
-        for (i, c) in s.chars().enumerate() {
-            if self.peek() == Some(c) {
-                self.bump();
-                continue;
-            }
-            // Whatever matched so far cleared the failure standing before it.
-            self.failure = saved;
-            if i == 0 {
-                // Nothing was read, so the cursor is still at the start.
-                self.fail_implicitly();
-            } else {
-                // The cursor stays where the mismatch found it, since that is
-                // what tells a caller the failure consumed; the error is
-                // reported from the start all the same.
-                self.restore_failure(Some(Failure {
-                    reach: start_idx,
-                    pos: start_pos,
-                    message: String::new(),
-                    contexts: self.contexts.clone(),
-                    consumed: true,
-                    explicit: false,
-                }));
-            }
-            return Err(());
         }
         Ok(())
     }
@@ -1767,6 +1755,11 @@ pub struct ParseSpec {
     pub shell_hint: Option<Shell>,
     /// The annotations `readConfigFile` would have read for this script.
     pub rc_annotations: Vec<Annotation>,
+    /// The parse notes `readConfigFile` adds from the rc file.
+    pub rc_notes: Vec<ParseNote>,
+    /// The parse problems `readConfigFile` reports for the rc file,
+    /// including SC1134 when it does not parse.
+    pub rc_problems: Vec<ParseNote>,
     /// How `source` statements are resolved and read.
     pub sys: Rc<dyn System>,
 }
@@ -1782,6 +1775,8 @@ impl Default for ParseSpec {
             shell_flag_specified: false,
             shell_hint: None,
             rc_annotations: Vec::new(),
+            rc_notes: Vec::new(),
+            rc_problems: Vec::new(),
             sys: Rc::new(NoExternalSources),
         }
     }
@@ -1799,6 +1794,8 @@ pub fn parse_script_spec(spec: &ParseSpec) -> ParseOutput {
         );
         p.sys = Rc::clone(&spec.sys);
         p.rc_annotations.clone_from(&spec.rc_annotations);
+        p.rc_notes.clone_from(&spec.rc_notes);
+        p.problems.extend(spec.rc_problems.iter().cloned());
         p.check_sourced = spec.check_sourced;
         p.root_filename.clone_from(&spec.filename);
         p
@@ -1899,6 +1896,12 @@ async fn parse_to_output_on(p: &mut Parser, stk: &mut Stk) -> ParseOutput {
     // Parse succeeded (we always return a tree in the slice); emit notes+problems.
     let mut notes = p.problems.clone();
     notes.extend(p.notes.clone());
+    notes.append(&mut p.rc_notes);
+    // `isScriptLevelDisabled`: a script-level directive also covers what was
+    // reported before it was read, such as a problem with the shebang.
+    if let Some(r) = &root {
+        notes.retain(|n| !ast_lib::is_annotation_ignoring_code(n.code, r));
+    }
     let mut positions: BTreeMap<Id, (FilePosition, FilePosition)> =
         std::mem::take(&mut p.positions)
             .into_iter()

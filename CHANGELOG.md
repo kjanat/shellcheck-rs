@@ -2,9 +2,19 @@
 
 ## [Unreleased]
 
+Upstream: ShellCheck 0.12.0 at `5e068a5700cf`.
+
 ### Added
 
 - `-h` is `--help`
+- `--extended-analysis`, the `extended-analysis` rc key and directive take
+  `full`, `local` or `none`. `local` runs the dataflow analysis per file and
+  leaves sourced files out of it. `true` means `full` and `false` means `none`
+- SC3426: `exit` or `return` with a status outside 0-255 in POSIX sh
+- SC2339: a negative `exit` or `return` status in dash and busybox
+- SC2340: an `exit` status that wraps to 0-255
+- SC2341: a `return` status that wraps to 0-255 in bash and busybox
+- SC1107 for an unknown key in a shellcheckrc file
 
 ### Changed
 
@@ -14,6 +24,40 @@
   prefixes `--completions`
 - Zsh completion lists the spellings of one option on one line with its
   description, and offers options only after `-`
+- `--enable` with an unknown check name prints
+  `Unrecognized optional checks: NAME` and exits 4
+- `--shell` takes dialect names. `ash`, `bats`, `ksh88`, `ksh93`, `busybox sh`
+  and `busybox ash` print `Unknown shell: NAME` and exit 4
+- A shellcheckrc file that exists and cannot be read makes the run exit 2
+- SC1072 for an invalid `disable=` value names the value
+- SC2114/SC2115 resolve `.` and `..` in the path, so `rm -rf /etc/../etc` and
+  `rm -rf /*/../etc` warn, and `rm /bin/*` warns without `-r`
+- SC2147 checks `PATH=` arguments of `export`, `declare`, `typeset` and `local`
+- SC2016 treats `yq` like `jq`
+- SC2337 for `grep -m` or `-L` fires only under errexit or in a condition
+- A leading `# /path` comment, or `#  !` with no path after it, is a comment
+  and no shebang. The warnings for `# /path` remain
+
+### Fixed
+
+- In ksh, `cat |&` parses as a coprocess instead of failing with SC1072
+- SC2064 accepts a variable that is readonly on every path to the `trap`
+- SC2164 accepts `cd dir; return`, `cd dir; exit` and the `$?` forms at the end
+  of a function
+- SC2185 accepts `find -files0-from FILE` as a starting point
+- SC2317 accepts code after a `case` whose catch-all is followed by `;;&` and
+  a non-default final clause
+- SC2319 and SC2320 accept `$?` assigned to a variable, and SC2320 accepts
+  `echo` or `printf` with a redirection
+- SC2218 requires every definition of the function to follow the call
+- SC2154 treats `compgen -V NAME` as assigning the array `NAME`
+- SC2145 ignores a line continuation after a quoted array
+- `[ \! -e foo ]` and `[ '!' -e foo ]` are negations, and `[ '!' = "$x" ]` is
+  a comparison
+- `set -o NAME` and `shopt -s NAME` enable only the named option, so
+  `set -o vi` no longer counts as `pipefail`
+- `exit ""` gives SC2242, and `return ""` gives SC2152 in sh, bash and busybox,
+  where ShellCheck 0.12.0 crashes
 
 ## [1.2.0] - 2026-11-15
 
@@ -146,6 +190,54 @@ the upstream 0.11.0 release:
 [0.11.0]: https://github.com/kjanat/shellcheck-rs/releases/tag/rshellcheck-v0.11.0
 
 # ShellCheck
+
+## v0.12.0 - 2026-12-02
+
+### Added
+
+- Add `--files-from` option to read input files from a file
+- Add `--extended-analysis=local` directive/flag to run dataflow analysis
+  on the current script only, without considering any `source`d includes.
+- `--list-optional` now lists the SC error code for optional checks
+- Support EditorConfig `shellcheck.*` keys
+- SC2336: Suggest `cp -R` over implementation specific `cp -r`
+- SC2337: Warn about `grep -q` in pipelines under pipefail
+- SC2338: Optionally suggest `[[ x == y ]]` over `[[ x = y ]]`
+  (bash `require-double-equals`)
+- SC2339/SC2340/SC2341/SC3426: Improved exit/return validation across shells
+
+### Changed
+
+- SC2024/SC2232: sudo redirection/builtin now also apply to doas and run0
+- SC2114/SC2115: Unintentional `rm` warning now also triggers on globs like
+  `rm /bin/*$empty*` and non-canonical paths like `rm -rf /home/foo/$empty/..`
+- SC2236/SC2237: warning for negated -n/-z in `[ ]` now also triggers for `test`
+- SC2312: `cmd || echo ..` is now considered handling failure
+- SC3040: Support `pipefail` as specified in POSIX.1-2024
+
+### Fixed
+
+- `|&` now parses correctly as coprocess separator it Ksh
+- Malformed shebangs retain warnings, but are no longer counted as shebangs
+- `json1` output no longer contains duplicates instances of warnings
+- SC1072 about an invalid `disable=` value now names the value instead
+  of a missing `=`
+- SC2031: No longer warns that assignments to `_` may be lost in a subshell
+- SC2034: Unused variables no longer warn when `allexport` is enabled
+- SC2035: Unprotected globs no longer warn when `noglob` is enabled
+- SC2064: readonly variables no longer warn about expanding in `trap`
+- SC2147: Check for tilde in $PATH now also triggers for declare/local/export
+- SC2164: Status of `cd` is considered handled when returned from a function
+- SC2178: Overwriting built-in bash arrays no longer warns in non-bash shells
+- SC2185: `find -files0-from` no longer triggers check about missing path
+- SC2218: Won't trigger on `bats` tests invoking functions defined later
+- SC2317: No longer reports commands as unreachable when a `case` catch-all
+  is followed by `;;&` and a non-default final clause
+- SC3001: busybox sh now considered to support `<(process substitution)`
+
+### Removed
+
+- SC3003: removed since ANSI C string is specified in POSIX.1-2024
 
 ## v0.11.0 - 2025-08-03
 

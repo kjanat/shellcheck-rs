@@ -179,6 +179,9 @@ fn find_accepts_glob(s: &str) -> bool {
 fn find_has_path(mut args: &[Token]) -> bool {
     while let Some((first, rest)) = args.split_first() {
         let flag = get_literal_string_def("___", first);
+        if flag == "-files0-from" {
+            return !rest.is_empty();
+        }
         if !flag.starts_with('-') {
             return true;
         }
@@ -333,6 +336,56 @@ mod tests {
     #[test]
     fn prop_checkFindWithoutPath8() {
         assert!(!emits(check_find_without_path(), "find -Hx . -print"));
+    }
+
+    #[test]
+    fn prop_checkFindWithoutPath9() {
+        assert!(!emits(
+            check_find_without_path(),
+            "find -files0-from - < file"
+        ));
+    }
+
+    #[test]
+    fn prop_checkFindWithoutPath10() {
+        assert!(!emits(
+            check_find_without_path(),
+            "find -files0-from 'paths list.nul' -print"
+        ));
+    }
+
+    #[test]
+    fn prop_checkFindWithoutPath11() {
+        assert!(!emits(
+            check_find_without_path(),
+            "find -L '-files0-from' \"$paths\" -print"
+        ));
+    }
+
+    #[test]
+    fn prop_checkFindWithoutPath12() {
+        assert!(emits(check_find_without_path(), "find -L"));
+    }
+
+    #[test]
+    fn prop_checkFindWithoutPath13() {
+        assert!(emits(check_find_without_path(), "find -L -files0-from"));
+    }
+
+    #[test]
+    fn prop_checkFindWithoutPath14() {
+        assert!(emits(
+            check_find_without_path(),
+            "find -name '-files0-from' -print"
+        ));
+    }
+
+    #[test]
+    fn prop_checkFindWithoutPath15() {
+        assert!(emits(
+            check_find_without_path(),
+            "find -exec echo -files0-from {} \\;"
+        ));
     }
 
     // SC2253 checkChmodDashr

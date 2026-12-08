@@ -240,7 +240,10 @@ const CASES: &[(&[&str], &[&str])] = &[
             "--completions=zsh",
         ],
     ),
-    (&["--extended-analysis", ""], &["false", "true"]),
+    (
+        &["--extended-analysis", ""],
+        &["false", "full", "local", "none", "true"],
+    ),
     (&["my"], &["my script.sh"]),
     (&["--color", "my"], &["my script.sh"]),
     (&["--color=al"], &["--color=always"]),

@@ -13,8 +13,8 @@ cargo conformance-fuzz --max-findings 40
 ```
 
 When the oracle dies on an input, fuzz adds an `oracle crashed on N input(s)`
-line. Such an input has no answer to compare against (`PARITY-NOTES.md` items 4
-and 5, and **Z3** below). The harness re-runs that batch one script at a time,
+line. Such an input has no answer to compare against (`PARITY-NOTES.md` items 5
+and 10, and **Z3** below). The harness re-runs that batch one script at a time,
 so the crash costs that one input and nothing else.
 
 A seed covers what it happens to generate, so a clean seed 0 says nothing
@@ -49,10 +49,11 @@ The `gate` is clean, so none of these is exposed by the extracted upstream
 fuzzer. That is a weaker statement than "no upstream test covers them": the gate
 replays the *script* each property names through the whole pipeline, not the
 isolated helper (`verifyTree`, `verifyCodes`, …) the property originally called,
-and it only covers the properties whose script it can extract — 2102 of 2394
-definitions, which the gate now prints on every run rather than leaving implied.
-The other 292 test the Checker's IO, `ASTLib` helpers, the EditorConfig reader
-and the like, and have no shell snippet to replay.
+and it only covers the properties whose script it can extract:
+2251 of 2575 definitions, which the gate now
+prints on every run rather than leaving implied. The other 324
+test the Checker's IO, `ASTLib` helpers, the EditorConfig reader and the like,
+and have no shell snippet to replay.
 
 Where an entry's port-side half can be checked without the oracle, it gets a
 `#[should_panic]` test in `crates/rshellcheck-core/src/parser/tests.rs`, which
@@ -80,11 +81,13 @@ guidelines.
 
 ### Z3. Two inputs that kill upstream outright
 
-`x=$(coproc foo)` and `$'\U110000'` end the Haskell process with a pattern-match
-failure and a partial `chr` — no diagnostics, no JSON, every other file in the
-invocation lost. The port analyses both. There is no oracle output to agree
-with, so these are not divergences at all; see `PARITY-NOTES.md` items 4 and 5,
-and the harness counts them separately as `oracle crashed on N input(s)`.
+`$'\U110000'` and `exit ""` end the Haskell process with a partial `chr` and a
+`read` of an empty string. They leave no diagnostics and no JSON, and every
+other file in the invocation is lost. The port analyses both. There is no oracle output to agree
+with, so these are not divergences at all; see `PARITY-NOTES.md` items 5 and
+10, and the harness counts them separately as `oracle crashed on N input(s)`.
+`x=$(coproc foo)` crashed ShellCheck 0.11.0, and v0.12.0 gives the port's
+output (`PARITY-NOTES.md` item 4).
 
 ### Z4. `! # comment`
 
@@ -140,6 +143,12 @@ share a name.
 
 Kept so a reader can tell a closed entry from a missed one.
 
+- `select x;;`. The port read the first `;` of the `;;` as the separator
+  after the variable and then asked for a `do` (SC1058 at 1:10). Upstream's
+  `g_Semi` refuses half of a `;;`, so `readSequentialSep` fails there and the
+  loop reports SC1072 at 1:11. Seed 1013 found it once the v0.12.0 corpus
+  changed the generated inputs. The `for` loop header reads its separator the
+  same way now.
 - `source /dev/null` under `-s dash` (was **E1**) — upstream gives SC3046 and
   SC3051, the second from the source-following path. The port gave SC3046 only
   until the source resolver landed (`6ae02a9f`).

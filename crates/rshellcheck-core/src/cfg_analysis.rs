@@ -236,6 +236,19 @@ impl ProgramState {
         )
     }
 
+    /// See if every execution path declares the variable readonly (readonly,
+    /// declare -r).
+    #[must_use]
+    pub fn variable_must_be_declared_readonly(&self, var: &str) -> Option<bool> {
+        let value = self.variable_state(var)?;
+        Some(
+            value
+                .variable_properties
+                .iter()
+                .all(|s| s.contains(&CFVariableProp::CFVPReadonly)),
+        )
+    }
+
     /// See if any execution path suggests the variable may contain an integer.
     #[must_use]
     pub fn variable_may_be_assigned_integer(&self, var: &str) -> Option<bool> {
@@ -248,6 +261,11 @@ impl ProgramState {
 #[must_use]
 pub fn variable_may_be_declared_integer(state: &ProgramState, var: &str) -> Option<bool> {
     state.variable_may_be_declared_integer(var)
+}
+/// See if every execution path declares the variable readonly.
+#[must_use]
+pub fn variable_must_be_declared_readonly(state: &ProgramState, var: &str) -> Option<bool> {
+    state.variable_must_be_declared_readonly(var)
 }
 /// See if any execution path suggests the variable may contain an integer.
 #[must_use]
@@ -2226,6 +2244,7 @@ mod tests {
         let params = CFGParameters {
             cf_lastpipe: false,
             cf_pipefail: false,
+            cf_source_as_boundary: false,
         };
         let cfg = build_graph(params, &root).expect("the graph builds");
         let mut ctx = Ctx::new(&cfg.cf_graph);
@@ -2253,6 +2272,7 @@ mod tests {
         let params = CFGParameters {
             cf_lastpipe: false,
             cf_pipefail: false,
+            cf_source_as_boundary: false,
         };
         let a = analyze_control_flow(&params, &root).expect("the analysis succeeds");
         (a, root)

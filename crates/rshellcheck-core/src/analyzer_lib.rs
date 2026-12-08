@@ -14,7 +14,9 @@ use crate::cfg::{CFGParameters, InternalError};
 use crate::cfg_analysis::{self, CFGAnalysis};
 use crate::dialect::Dialect;
 use crate::idhash::IdMap;
-use crate::interface::{Code, Comment, Fix, PositionMap, Severity, Shell, TokenComment};
+use crate::interface::{
+    Code, Comment, ExtendedAnalysisMode, Fix, PositionMap, Severity, Shell, TokenComment,
+};
 use crate::regex_lib::mk_regex;
 
 /// Precomputed analysis context (`ShellCheck.AnalyzerLib.Parameters`).
@@ -635,48 +637,92 @@ pub fn build_maps(root: &Token) -> (IdMap<Id, Id>, IdMap<Id, Token>) {
     (parent, id_map)
 }
 
-/// `isOptionSet opt`: does the script mention `shopt -s opt` or `set -o opt`
-/// anywhere? Mirrors `containsShopt opt || containsSetOption opt`:
+/// `isOptionSet`: Detect shell option (`set -o errexit`, `shopt -o -s errexit`,
+/// `set -e`, `#!/bin/sh -e`).
 ///
-/// - `containsShopt`: a `shopt` command with `opt` among its arguments.
-/// - `containsSetOption`: a `set` command with `opt` among its arguments, or
-///   with an `o` flag before `--` at all. That last clause is the oracle's
-///   behaviour (any `set -o ...` satisfies it for every `opt`), reproduced
-///   deliberately rather than "corrected".
+/// This is a hack that does not account for flow control, but helps disable
+/// certain warnings.
 #[must_use]
-pub fn is_option_set(opt: &str, root: &Token) -> bool {
+pub fn is_option_set(long_opt: &str, short_opt: Option<char>, root: &Token) -> bool {
     let mut found = false;
     root.visit_preorder(&mut |t| {
         if found {
             return;
         }
-        if let InnerToken::T_SimpleCommand { .. } = &*t.inner {
-            let name = get_command_name(t);
-            let has_opt = || ast_lib::oversimplify(t).iter().any(|w| w == opt);
-            found = match name.as_deref() {
-                Some("shopt") => has_opt(),
-                Some("set") => has_opt() || get_all_flags(t).iter().any(|(_, f)| f == "o"),
+        found = match &*t.inner {
+            InnerToken::T_Script { shebang, .. } => match (&*shebang.inner, short_opt) {
+                (InnerToken::T_Literal(s), Some(c)) => shebang_has_short_flag(s, c),
                 _ => false,
-            };
-        }
+            },
+            InnerToken::T_SimpleCommand { .. } => {
+                let has_flag = |flag: &str| get_all_flags(t).iter().any(|(_, f)| f == flag);
+                let has_long = || ast_lib::oversimplify(t).iter().any(|w| w == long_opt);
+                match get_command_name(t).as_deref() {
+                    Some("set") => {
+                        (has_long() && has_flag("o"))
+                            || short_opt.is_some_and(|c| has_flag(&c.to_string()))
+                    }
+                    Some("shopt") => has_long() && has_flag("s"),
+                    _ => false,
+                }
+            }
+            _ => false,
+        };
     });
     found
 }
 
-/// `containsNoglob`: does the script disable globbing anywhere?
-///
-/// Same shape as `contains_set_e` with `noglob` / flag `f`: a `set` command whose arguments
-/// contain `noglob` (with or without `-o`) or carry `f` in a flag group before
-/// `--`, or a shebang such as `#!/bin/sh -f` (Haskell's `[[:space:]]-[^-]*f`).
+/// `shebangRegex c`, the pattern `[[:space:]]-[^-]*c`: a whitespace
+/// character, a dash, and `flag` before the next dash.
+fn shebang_has_short_flag(shebang: &str, flag: char) -> bool {
+    let is_space = |c: char| matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0b' | '\x0c');
+    let mut chars = shebang.chars();
+    while let Some(c) = chars.next() {
+        let mut rest = chars.clone();
+        if is_space(c)
+            && rest.next() == Some('-')
+            && rest.take_while(|&c| c != '-').any(|c| c == flag)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// `containsNoglob`.
+#[must_use]
 pub fn contains_noglob(root: &Token) -> bool {
-    use std::sync::OnceLock;
-    static RE: OnceLock<regex::Regex> = OnceLock::new();
-    contains_short_option(
-        root,
-        "noglob",
-        "f",
-        RE.get_or_init(|| mk_regex(r"[[:space:]]-[^-]*f")),
-    )
+    is_option_set("noglob", Some('f'), root)
+}
+
+/// `containsPipefail`.
+#[must_use]
+pub fn contains_pipefail(root: &Token) -> bool {
+    is_option_set("pipefail", None, root)
+}
+
+/// `containsLastpipe`.
+#[must_use]
+pub fn contains_lastpipe(root: &Token) -> bool {
+    is_option_set("lastpipe", None, root)
+}
+
+/// `containsExecfail`.
+#[must_use]
+pub fn contains_execfail(root: &Token) -> bool {
+    is_option_set("execfail", None, root)
+}
+
+/// `containsInheritErrexit`.
+#[must_use]
+pub fn contains_inherit_errexit(root: &Token) -> bool {
+    is_option_set("inherit_errexit", None, root)
+}
+
+/// `containsPosix`.
+#[must_use]
+pub fn contains_posix(root: &Token) -> bool {
+    is_option_set("posix", None, root)
 }
 
 /// `getFlagsUntil stopCondition`: turn a simple command's arguments into
@@ -730,55 +776,16 @@ pub(crate) fn get_all_flags(t: &Token) -> Vec<(&Token, String)> {
     get_flags_until(&|s| s == "--", t)
 }
 
-/// `containsSetE`: does the script enable errexit anywhere?
-///
-/// True for a `set` command whose arguments contain `errexit` or carry the short flag `e` in
-/// any flag group before `--` (`set -e`, `set -ue`, `set -xe`, `set -o
-/// errexit`, but not `set -- -e`), or for a shebang such as `#!/bin/sh -e`
-/// (Haskell's `[[:space:]]-[^-]*e`).
+/// `containsErrexit`: does the script enable errexit anywhere?
+#[must_use]
 pub fn contains_set_e(root: &Token) -> bool {
-    use std::sync::OnceLock;
-    static RE: OnceLock<regex::Regex> = OnceLock::new();
-    contains_short_option(
-        root,
-        "errexit",
-        "e",
-        RE.get_or_init(|| mk_regex(r"[[:space:]]-[^-]*e")),
-    )
+    is_option_set("errexit", Some('e'), root)
 }
 
-/// Whether this script enables `set -a` or `set -o allexport` anywhere.
+/// `containsAllexport`.
+#[must_use]
 pub fn contains_allexport(root: &Token) -> bool {
-    use std::sync::OnceLock;
-    static RE: OnceLock<regex::Regex> = OnceLock::new();
-    contains_short_option(
-        root,
-        "allexport",
-        "a",
-        RE.get_or_init(|| mk_regex(r"[[:space:]]-[^-]*a")),
-    )
-}
-
-fn contains_short_option(root: &Token, long: &str, short: &str, shebang_re: &regex::Regex) -> bool {
-    let mut found = false;
-    root.visit_preorder(&mut |t| {
-        if found {
-            return;
-        }
-        found = match &*t.inner {
-            InnerToken::T_Script { shebang, .. } => match &*shebang.inner {
-                InnerToken::T_Literal(s) => shebang_re.is_match(s),
-                _ => false,
-            },
-            InnerToken::T_SimpleCommand { .. } => {
-                get_command_name(t).as_deref() == Some("set")
-                    && (ast_lib::oversimplify(t).iter().any(|w| w == long)
-                        || get_all_flags(t).iter().any(|(_, f)| f == short))
-            }
-            _ => false,
-        };
-    });
-    found
+    is_option_set("allexport", Some('a'), root)
 }
 
 /// Build the full `Parameters` for a parsed script.
@@ -796,14 +803,14 @@ pub fn make_parameters(
 /// the `CheckSpec` (`--extended-analysis` / rc `extended-analysis=`).
 ///
 /// The override takes precedence over any inline directive, matching the Haskell
-/// `AnalyzerLib`: `fromMaybe True $ msum [asExtendedAnalysis spec, directive]`.
+/// `AnalyzerLib`: `fromMaybe ExtendedAnalysisFull $ msum [asExtendedAnalysis spec, directive]`.
 #[must_use]
 pub fn make_parameters_ext(
     root: Token,
     token_positions: PositionMap,
     shell_override: Option<Shell>,
     fallback_shell: Option<Shell>,
-    extended_analysis_override: Option<bool>,
+    extended_analysis_override: Option<ExtendedAnalysisMode>,
 ) -> Parameters {
     make_parameters_as(
         root,
@@ -821,7 +828,7 @@ pub fn make_parameters_as(
     token_positions: PositionMap,
     dialect_override: Option<Dialect>,
     fallback_shell: Option<Shell>,
-    extended_analysis_override: Option<bool>,
+    extended_analysis_override: Option<ExtendedAnalysisMode>,
 ) -> Parameters {
     let shell = dialect_override
         .unwrap_or_else(|| determine_dialect(fallback_shell, &root))
@@ -831,21 +838,22 @@ pub fn make_parameters_as(
     let has_set_e = contains_set_e(&root);
     let has_allexport = contains_allexport(&root);
     let has_noglob = contains_noglob(&root);
-    let has_pipefail = is_option_set("pipefail", &root);
+    let has_pipefail = contains_pipefail(&root);
     let has_inherit_errexit = match shell {
-        Shell::Bash => is_option_set("inherit_errexit", &root),
+        // POSIX mode enables inherit_errexit by default in Bash.
+        Shell::Bash => contains_inherit_errexit(&root) || contains_posix(&root),
         Shell::Dash | Shell::BusyboxSh | Shell::Sh => true,
         Shell::Ksh => false,
     };
     let has_lastpipe = match shell {
-        Shell::Bash => is_option_set("lastpipe", &root),
+        Shell::Bash => contains_lastpipe(&root),
         Shell::Ksh => true,
         _ => false,
     };
     // `hasExecfail`, computed here once as upstream does. `checkSpuriousExec`
     // consults it on every node, and `isOptionSet` walks the whole tree.
     let has_execfail = match shell {
-        Shell::Bash => is_option_set("execfail", &root),
+        Shell::Bash => contains_execfail(&root),
         _ => false,
     };
 
@@ -854,21 +862,25 @@ pub fn make_parameters_as(
 
     // Control Flow Graph data-flow analysis, gated on extended analysis. The
     // spec override (CLI/rc) wins over a `# shellcheck extended-analysis=...`
-    // directive, which wins over the default True (Haskell `msum`).
-    let extended_analysis = extended_analysis_override
+    // directive, which wins over the default `full` (Haskell `msum`).
+    let extended_analysis_mode = extended_analysis_override
         .or_else(|| get_extended_analysis_directive(&root))
-        .unwrap_or(true);
-    let (cfg_analysis, dataflow_error) = if extended_analysis {
+        .unwrap_or(ExtendedAnalysisMode::Full);
+    let (cfg_analysis, dataflow_error) = if extended_analysis_mode == ExtendedAnalysisMode::None {
+        (None, None)
+    } else {
         let cf_params = CFGParameters {
             cf_lastpipe: has_lastpipe,
             cf_pipefail: has_pipefail,
+            // In 'local' mode, sourced files are data-flow boundaries: their
+            // bodies are not inlined into the CFG (bounds memory on large
+            // mutually-sourcing trees). See CFG.cfSourceAsBoundary.
+            cf_source_as_boundary: extended_analysis_mode == ExtendedAnalysisMode::Local,
         };
         match analyze_control_flow(cf_params, &root) {
             Ok(analysis) => (Some(analysis), None),
             Err(e) => (None, Some(e)),
         }
-    } else {
-        (None, None)
     };
 
     Parameters {
@@ -930,10 +942,10 @@ fn analyze_control_flow(params: CFGParameters, root: &Token) -> Result<CFGAnalys
 }
 
 /// `getExtendedAnalysisDirective`: the first `extended-analysis=` annotation, if any.
-fn get_extended_analysis_directive(root: &Token) -> Option<bool> {
+fn get_extended_analysis_directive(root: &Token) -> Option<ExtendedAnalysisMode> {
     if let InnerToken::T_Annotation { annotations, .. } = &*root.inner {
         annotations.iter().find_map(|a| match a {
-            Annotation::ExtendedAnalysis(b) => Some(*b),
+            Annotation::ExtendedAnalysis(mode) => Some(*mode),
             _ => None,
         })
     } else {
@@ -1600,14 +1612,15 @@ fn push_modified(t: &Token, out: &mut Vec<StackData>) {
 
 fn lead_type(ctx: &FlowCtx, t: &Token) -> Scope {
     use InnerToken::{
-        T_Backgrounded, T_Backticked, T_BatsTest, T_CoProcBody, T_DollarExpansion, T_Redirecting,
-        T_Subshell,
+        T_Backgrounded, T_Backticked, T_BatsTest, T_CoProcBody, T_DollarExpansion, T_KshCoprocess,
+        T_Redirecting, T_Subshell,
     };
     let s = |x: &str| Scope::SubshellScope(x.to_string());
     match &*t.inner {
         T_DollarExpansion(_) => s("$(..) expansion"),
         T_Backticked(_) => s("`..` expansion"),
         T_Backgrounded(_) => s("backgrounding &"),
+        T_KshCoprocess(_) => s("backgrounding |&"),
         T_Subshell(_) => s("(..) group"),
         T_BatsTest { .. } => s("@bats test"),
         InnerToken::T_Function { .. } => Scope::FunctionScope,
@@ -2000,6 +2013,23 @@ fn get_printf_variable(base: &Token, rest: &[Token]) -> Option<(Token, Token, St
     )
 }
 
+/// `getCompgenArray`: compgen -V arr stores the completions in the array arr
+/// rather than printing them.
+fn get_compgen_array(base: &Token, rest: &[Token]) -> Option<(Token, Token, String, DataType)> {
+    let flags = cfg_get_generic_opts(rest);
+    let (_, (_, value)) = flags.iter().find(|(f, _)| f == "V")?;
+    let name = ast_lib::get_literal_string(value)?;
+    if !crate::cfg::is_variable_name(&name) {
+        return None;
+    }
+    Some((
+        base.clone(),
+        value.clone(),
+        name,
+        DataType::DataArray(DataSource::SourceExternal),
+    ))
+}
+
 /// `getWaitVariable`.
 fn get_wait_variable(base: &Token, rest: &[Token]) -> Option<(Token, Token, String, DataType)> {
     get_flag_assigned_variable(
@@ -2156,6 +2186,7 @@ fn get_modified_variable_command(
         "printf" => get_printf_variable(base, rest).into_iter().collect(),
         "wait" => get_wait_variable(base, rest).into_iter().collect(),
         "mapfile" | "readarray" => get_mapfile_array(base, rest).into_iter().collect(),
+        "compgen" => get_compgen_array(base, rest).into_iter().collect(),
         "DEFINE_boolean" | "DEFINE_float" | "DEFINE_integer" | "DEFINE_string" => {
             get_flag_variable(base, rest).into_iter().collect()
         }
@@ -2504,7 +2535,8 @@ mod set_option_tests {
             "set -xe",
             "set -eu",
             "set -o errexit",
-            "set errexit",
+            "shopt -s errexit",
+            "builtin set -e",
         ] {
             assert!(contains_set_e(&root(s)), "{s}");
         }
@@ -2526,7 +2558,9 @@ mod set_option_tests {
             "set -- -e",
             "set --errexit",
             "echo set -e",
-            "shopt -s errexit",
+            "set errexit",
+            "set +o errexit",
+            "shopt -u errexit",
         ] {
             assert!(!contains_set_e(&root(s)), "{s}");
         }
@@ -2534,38 +2568,46 @@ mod set_option_tests {
 
     #[test]
     fn noglob_forms() {
-        for s in [
-            "set -f",
-            "set -xf",
-            "set -o noglob",
-            "set noglob",
-            "#!/bin/sh -f\ntrue",
-        ] {
+        for s in ["set -f", "set -xf", "set -o noglob", "#!/bin/sh -f\ntrue"] {
             assert!(contains_noglob(&root(s)), "{s}");
         }
-        for s in ["true", "set -- -f", "set -e", "echo set -f"] {
+        for s in ["true", "set -- -f", "set -e", "echo set -f", "set noglob"] {
             assert!(!contains_noglob(&root(s)), "{s}");
         }
     }
 
     #[test]
     fn option_set_shopt_and_set_o() {
-        assert!(is_option_set("lastpipe", &root("shopt -s lastpipe")));
-        assert!(is_option_set("lastpipe", &root("shopt -- -s lastpipe")));
-        assert!(is_option_set("pipefail", &root("set -o pipefail")));
-        assert!(is_option_set("pipefail", &root("set -- -o pipefail")));
-        assert!(is_option_set("pipefail", &root("shopt -s pipefail")));
-        assert!(!is_option_set("pipefail", &root("true")));
-        assert!(!is_option_set("lastpipe", &root("set -e")));
-        assert!(!is_option_set("pipefail", &root("echo set -o pipefail")));
+        assert!(contains_lastpipe(&root("shopt -s lastpipe")));
+        assert!(contains_pipefail(&root("set -o pipefail")));
+        assert!(contains_pipefail(&root("set -euo pipefail")));
+        assert!(contains_pipefail(&root("shopt -s pipefail")));
+        assert!(!contains_lastpipe(&root("shopt -- -s lastpipe")));
+        assert!(!contains_lastpipe(&root("shopt -u lastpipe")));
+        assert!(!contains_pipefail(&root("set -- -o pipefail")));
+        assert!(!contains_pipefail(&root("set +o pipefail")));
+        assert!(!contains_pipefail(&root("true")));
+        assert!(!contains_lastpipe(&root("set -e")));
+        assert!(!contains_pipefail(&root("echo set -o pipefail")));
     }
 
     #[test]
-    fn option_set_mirrors_oracle_dash_o_quirk() {
-        // Haskell's containsSetOption is satisfied by any `set -o ...` for
-        // every opt (`"o" elem map snd (getAllFlags t)`); mirrored on purpose.
-        assert!(is_option_set("pipefail", &root("set -o vi")));
-        assert!(!is_option_set("pipefail", &root("set -- -o vi")));
+    fn option_set_names_the_option() {
+        assert!(!contains_pipefail(&root("set -o vi")));
+        assert!(!contains_pipefail(&root("#!/bin/bash -e\ntrue")));
+    }
+
+    #[test]
+    fn shebang_short_flag_matches_upstream_regex() {
+        assert!(shebang_has_short_flag("/bin/sh -e", 'e'));
+        assert!(shebang_has_short_flag("/bin/sh -xe", 'e'));
+        assert!(shebang_has_short_flag("/bin/sh\t-ue", 'e'));
+        assert!(shebang_has_short_flag("/bin/sh -x -e", 'e'));
+        assert!(shebang_has_short_flag("/usr/bin/env -S bash -e", 'e'));
+        assert!(!shebang_has_short_flag("/bin/sh -x-e", 'e'));
+        assert!(!shebang_has_short_flag("/bin/sh --posix", 'e'));
+        assert!(!shebang_has_short_flag("/bin/she -x", 'e'));
+        assert!(!shebang_has_short_flag("/bin/sh-e", 'e'));
     }
 
     /// `hasExecfail` is a `Parameters` field upstream, computed once from the
@@ -2582,7 +2624,7 @@ mod set_option_tests {
         assert!(!params("#!/bin/dash\nshopt -s execfail; exec foo; bar").has_execfail());
         // And the value the check reads is the field, not a fresh tree walk.
         let p = params("#!/bin/bash\nshopt -s execfail; exec foo; bar");
-        assert_eq!(p.has_execfail(), is_option_set("execfail", &p.root));
+        assert_eq!(p.has_execfail(), contains_execfail(&p.root));
     }
 }
 
@@ -2883,6 +2925,16 @@ mod tests {
 
     fn determine_shell_test(script: &str) -> Shell {
         determine_shell_test_with(None, script)
+    }
+
+    // Make sure all shells in supportedShellDialects resolve with shellForExecutable
+    #[test]
+    fn prop_supportedShellsResolve() {
+        assert!(
+            crate::data::SUPPORTED_SHELL_DIALECTS
+                .iter()
+                .all(|name| crate::data::shell_for_executable(name).is_some())
+        );
     }
 
     #[test]

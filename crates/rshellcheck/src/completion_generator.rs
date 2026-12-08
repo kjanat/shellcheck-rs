@@ -38,7 +38,10 @@ fn declare(def: &OptDef) -> Result<InputSchema, String> {
             def,
         ),
         "severity" => finish(flag::enumeration(def.long, SEVERITIES), def),
-        "extended-analysis" => finish(flag::enumeration(def.long, ["true", "false"]), def),
+        "extended-analysis" => finish(
+            flag::enumeration(def.long, ["full", "local", "none", "true", "false"]),
+            def,
+        ),
         // A bare `--completions` detects the shell at run time. fujo wants
         // one of the choices as the value of the flag alone; only its own
         // parser reads it, and rshellcheck parses its arguments itself.

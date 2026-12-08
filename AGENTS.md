@@ -133,10 +133,9 @@ Tracking issues in kjanat/shellcheck-rs carry checkbox lists. Each box names
 one deliverable with a commit or upstream link once done.
 
 - #3 tracks parser and conformance findings and the upstream reports still
-  unfiled: the coproc crash, the `\U110000` crash, and `! # comment`.
-- #4 tracks the zed-editor comparison and the SC2064 variable-flow
-  refinement. That refinement is a divergence and follows the deviation
-  procedure, or lands upstream first.
+  unfiled: the `\U110000` crash, the `exit ""` crash, and `! # comment`.
+- #4 holds the zed-editor comparison. The SC2064 variable-flow refinement
+  from it shipped as the `stable-trap-variables` deviation class.
 - An upstream pull request we intend to port gets one issue here, labelled
   `conformance`, holding the PR link, the Rust locations it touches and the
   re-pin plan. Close it when the port lands with the moved pin.

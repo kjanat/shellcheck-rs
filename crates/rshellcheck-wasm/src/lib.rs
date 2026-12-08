@@ -1,6 +1,7 @@
 //! Core-only JSON API shared by native parity tests and an import-free WASM ABI.
 
-use rshellcheck_core::interface::{InsertionPoint, System};
+use rshellcheck_core::interface::{ExtendedAnalysisMode, InsertionPoint, System};
+use rshellcheck_core::parser::read_extended_analysis_value;
 use rshellcheck_core::{CheckSpec, Dialect, Severity};
 use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
@@ -37,9 +38,10 @@ pub struct Request {
     /// Optional check names to enable.
     #[serde(default)]
     optional_checks: Vec<String>,
-    /// Override the script's extended analysis directive.
+    /// Override the script's extended analysis directive: `full`, `local` or
+    /// `none`, or the historical `true` and `false`.
     #[serde(default)]
-    extended_analysis: Option<bool>,
+    extended_analysis: Option<ExtendedAnalysisValue>,
     /// The minimum severity, `style` when unset.
     #[serde(default)]
     severity: Option<RequestSeverity>,
@@ -66,6 +68,47 @@ impl schemars::JsonSchema for ShellName {
 
     fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
         schemars::json_schema!({ "type": "string", "enum": Dialect::NAMES })
+    }
+}
+
+/// An `extended-analysis` value: a boolean, or a mode name that the
+/// `extended-analysis=` directive accepts.
+#[derive(Clone, Copy)]
+struct ExtendedAnalysisValue(ExtendedAnalysisMode);
+
+impl<'de> Deserialize<'de> for ExtendedAnalysisValue {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Raw {
+            Bool(bool),
+            Name(String),
+        }
+        match Raw::deserialize(deserializer)? {
+            Raw::Bool(true) => Ok(Self(ExtendedAnalysisMode::Full)),
+            Raw::Bool(false) => Ok(Self(ExtendedAnalysisMode::None)),
+            Raw::Name(name) => read_extended_analysis_value(&name)
+                .map(Self)
+                .ok_or_else(|| {
+                    serde::de::Error::custom(format!("unsupported extended analysis: {name}"))
+                }),
+        }
+    }
+}
+
+#[cfg(feature = "schema")]
+impl schemars::JsonSchema for ExtendedAnalysisValue {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "ExtendedAnalysisValue".into()
+    }
+
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({
+            "anyOf": [
+                { "type": "boolean" },
+                { "type": "string", "enum": ["full", "local", "none", "true", "false"] }
+            ]
+        })
     }
 }
 
@@ -130,7 +173,9 @@ fn analyze(input: &[u8]) -> Result<Value, String> {
         excluded_warnings: req.exclude,
         included_warnings: req.include,
         optional_checks: req.optional_checks,
-        extended_analysis: req.extended_analysis,
+        extended_analysis: req
+            .extended_analysis
+            .map(|ExtendedAnalysisValue(mode)| mode),
         min_severity: severity,
         ..CheckSpec::default()
     };
@@ -227,6 +272,35 @@ mod tests {
         assert_eq!(warning["comments"], json!([]));
         let ksh93 = check(json!({"script": "echo $1\n", "shell": "ksh93"}));
         assert_eq!(ksh93["comments"][0]["code"], json!(2086));
+    }
+
+    #[test]
+    fn extended_analysis_takes_a_boolean_or_a_mode() {
+        let script = "#!/bin/sh\n. lib\nf\nfoo\n";
+        let files = json!({"lib": "f() { exit 1; }\n"});
+        let codes = |value: Value| -> Vec<Value> {
+            let result =
+                check(json!({"script": script, "files": files, "extendedAnalysis": value}));
+            result["comments"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{result}"))
+                .iter()
+                .map(|c| c["code"].clone())
+                .collect()
+        };
+        assert!(codes(json!(true)).contains(&json!(2317)));
+        assert!(codes(json!("full")).contains(&json!(2317)));
+        assert!(!codes(json!("local")).contains(&json!(2317)));
+        assert!(!codes(json!(false)).contains(&json!(2317)));
+        assert!(!codes(json!("none")).contains(&json!(2317)));
+        let bad = check(json!({"script": script, "extendedAnalysis": "maybe"}));
+        assert!(
+            bad["error"]
+                .as_str()
+                .unwrap()
+                .contains("unsupported extended analysis: maybe"),
+            "{bad}"
+        );
     }
 
     #[test]

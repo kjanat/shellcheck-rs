@@ -126,8 +126,8 @@ fn time_port(script: &str, filename: &str) -> Result<Split, String> {
         check_sourced: spec.check_sourced,
         shell_flag_specified: false,
         shell_hint: None,
-        rc_annotations: Vec::new(),
         sys: std::rc::Rc::new(rshellcheck_core::interface::NoExternalSources),
+        ..parser::ParseSpec::default()
     });
     let d_parse = t0.elapsed();
     let root = parse
@@ -146,6 +146,7 @@ fn time_port(script: &str, filename: &str) -> Result<Split, String> {
         &CFGParameters {
             cf_lastpipe: false,
             cf_pipefail: false,
+            cf_source_as_boundary: false,
         },
         &root,
     );

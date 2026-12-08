@@ -1,6 +1,8 @@
 //! Port of `ShellCheck.Data`: the shared word lists and small tables the
 //! parser, the analyzer library and the checks all consult.
 
+use crate::ast::Annotation;
+use crate::dialect::Dialect;
 use crate::interface::Shell;
 
 /// `internalVariables`.
@@ -387,6 +389,43 @@ pub(crate) const DECLARING_COMMANDS: &[&str] =
 
 /// `privilegeElevationCommands`.
 pub(crate) const PRIVILEGE_ELEVATION_COMMANDS: &[&str] = &["sudo", "doas", "run0"];
+
+/// `supportedShellDialects`: the names `--shell` takes for upstream's five
+/// shells.
+pub const SUPPORTED_SHELL_DIALECTS: [&str; 5] = ["sh", "bash", "dash", "ksh", "busybox"];
+
+/// `shellFromAnnotations`: the shell the first `shell=` directive names,
+/// else the one the shebang's executable names. A dialect the port adds
+/// resolves to its upstream floor.
+#[must_use]
+pub fn shell_from_annotations(annotations: &[Annotation], executable: &str) -> Option<Shell> {
+    let name = annotations
+        .iter()
+        .find_map(|a| match a {
+            Annotation::ShellOverride(s) => Some(s.as_str()),
+            _ => None,
+        })
+        .unwrap_or(executable);
+    Dialect::from_name(name).map(Dialect::floor)
+}
+
+/// `shellFromFilename`: infer a fallback shell from the file extension.
+#[must_use]
+pub fn shell_from_filename(filename: &str) -> Option<Shell> {
+    let shell_extensions = [
+        (".ksh", Shell::Ksh),
+        (".bash", Shell::Bash),
+        (".bats", Shell::Bash),
+        (".dash", Shell::Dash),
+        (".envrc", Shell::Bash),
+        // The `.sh` is too generic to determine the shell:
+        // We fallback to Bash in this case and emit SC2148 if there is no shebang
+    ];
+    shell_extensions
+        .into_iter()
+        .find(|(ext, _)| filename.ends_with(ext))
+        .map(|(_, sh)| sh)
+}
 
 /// `shellForExecutable`.
 pub(crate) fn shell_for_executable(name: &str) -> Option<Shell> {

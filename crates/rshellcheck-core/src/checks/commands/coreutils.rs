@@ -8,6 +8,7 @@ use crate::analyzer_lib::arguments;
 use crate::analyzer_lib::find_grep_regex;
 use crate::analyzer_lib::get_all_flags;
 use crate::analyzer_lib::get_closest_command;
+use crate::analyzer_lib::in_condition;
 use crate::analyzer_lib::is_confused_glob_regex;
 use crate::analyzer_lib::{
     Out, Parameters, err, get_command_token_or_this, info, simple_command_words, style,
@@ -404,7 +405,8 @@ fn check_grep_sends_pipefail_impl(params: &Parameters, cmd: &Token, out: &mut Ou
     // warning about potential problems, while also allowing users to disable
     // specific linter checks locally.
     // `--silent` never matches upstream either.
-    const EARLY_EXIT_FLAGS: &[&str] = &["q", "quiet", "--silent", "m", "max-count", "L"];
+    const QUIET_FLAGS: &[&str] = &["q", "quiet", "--silent"];
+    const EARLY_EXIT_FLAGS: &[&str] = &["m", "max-count", "L"];
     const LONG_OPTIONS_CONSUMING_PARAMETER: &[&str] = &[
         "regexp",
         "file",
@@ -431,10 +433,14 @@ fn check_grep_sends_pipefail_impl(params: &Parameters, cmd: &Token, out: &mut Ou
     ) else {
         return;
     };
-    if !opts
+    let is_quiet = opts
         .iter()
-        .any(|(name, _)| EARLY_EXIT_FLAGS.contains(&name.as_str()))
-    {
+        .any(|(name, _)| QUIET_FLAGS.contains(&name.as_str()));
+    let is_early_exit = is_quiet
+        || opts
+            .iter()
+            .any(|(name, _)| EARLY_EXIT_FLAGS.contains(&name.as_str()));
+    if !is_early_exit {
         return;
     }
     let path = get_path(params, cmd);
@@ -444,12 +450,14 @@ fn check_grep_sends_pipefail_impl(params: &Parameters, cmd: &Token, out: &mut Ou
     let InnerToken::T_Pipeline { commands, .. } = &*parent.inner else {
         return;
     };
-    if commands.iter().skip(1).any(|c| c.id() == redirecting.id()) {
+    if commands.iter().skip(1).any(|c| c.id() == redirecting.id())
+        && (is_quiet || params.has_set_e() || in_condition(params, redirecting))
+    {
         warn(
             out,
             cmd.id(),
             2337,
-            "In pipefail mode, flags like -q, -m, or -L can cause grep to exit early, aborting the pipeline with SIGPIPE. Use a non-pipe input like '< <(cmd)' or '<<<' instead.",
+            "In pipefail mode, the exit code of grep -q/-m/-L is subject to a race. Use a non-pipe input like '< <(cmd)' or '<<<' instead.",
         );
     }
 }
@@ -459,14 +467,13 @@ pub(super) fn check_catastrophic_rm() -> CommandCheck {
         let recursive = get_all_flags(t)
             .iter()
             .any(|(_, f)| f == "r" || f == "R" || f == "recursive");
-        if !recursive {
-            return;
-        }
         let important = important_paths();
-        // `mapM_ (mapM_ checkWord . braceExpand) $ arguments t`
+        // `mapM_ (mapM_ (checkWord recursive) . braceExpand) $ arguments t`
         for arg in arguments(t) {
             for word in ast_lib::brace_expand(arg) {
-                check_rm_word(&word, &important, out);
+                if recursive || ast_lib::is_glob(&word) {
+                    check_rm_word(&word, &important, out);
+                }
             }
         }
     })
@@ -707,7 +714,30 @@ fn fix_path(filename: &str) -> String {
     if normalized == "/" {
         normalized
     } else {
-        normalized.trim_end_matches('/').to_string()
+        canonicalize(normalized.trim_end_matches('/'))
+    }
+}
+
+// Lexically resolve "." and ".." components so that e.g. "/./etc",
+// "/etc/../etc" and "/*/../etc" are recognized. A ".." pops the nearest
+// previous segment, glob or concrete: "/*" expands to top-level entries
+// "/name", so "/name/../etc" is exactly "/etc". Only a leading ".." of a
+// relative path survives, since there is nothing above it to pop.
+fn canonicalize(path: &str) -> String {
+    let mut done: Vec<&str> = Vec::new();
+    for seg in path.split('/') {
+        match (seg, done.last().copied()) {
+            (".", _) | ("..", Some("")) => {}
+            ("..", Some(top)) if top != ".." => {
+                done.pop();
+            }
+            _ => done.push(seg),
+        }
+    }
+    if done == [""] && path.starts_with('/') {
+        "/".to_string()
+    } else {
+        done.join("/")
     }
 }
 
@@ -1378,7 +1408,7 @@ mod tests {
     fn prop_checkGrepSendsPipefail6() {
         assert!(emits(
             check_grep_sends_pipefail(),
-            "set -o pipefail; cmd | grep -m 2 foo | cmd2"
+            "set -o pipefail; if cmd | grep -m 2 foo | cmd2; then true; fi"
         ));
     }
 
@@ -1386,7 +1416,7 @@ mod tests {
     fn prop_checkGrepSendsPipefail7() {
         assert!(emits(
             check_grep_sends_pipefail(),
-            "set -o pipefail; cmd | grep -L foo | cmd2"
+            "set -e -o pipefail; cmd | grep -L foo | cmd2"
         ));
     }
 
@@ -1464,6 +1494,14 @@ mod tests {
         assert!(!emits(
             check_grep_sends_pipefail(),
             "set -o pipefail; cmd1 | grep -- -q"
+        ));
+    }
+
+    #[test]
+    fn prop_checkGrepSendsPipefailN11() {
+        assert!(!emits(
+            check_grep_sends_pipefail(),
+            "set -o pipefail; cmd | grep -m 2 foo | cmd2"
         ));
     }
 
@@ -2044,7 +2082,7 @@ mod tests {
     }
 
     #[test]
-    fn prop_checkCatastrophicRmA() {
+    fn prop_checkCatastrophicRm13A() {
         assert!(emits(
             check_catastrophic_rm(),
             "rm -rf /usr /lib/nvidia-current/xorg/xorg"
@@ -2052,8 +2090,106 @@ mod tests {
     }
 
     #[test]
-    fn prop_checkCatastrophicRmB() {
+    fn prop_checkCatastrophicRm13B() {
         assert!(emits(check_catastrophic_rm(), "rm -rf \"$STEAMROOT/\"*"));
+    }
+
+    #[test]
+    fn prop_checkCatastrophicRm13C() {
+        assert!(emits(check_catastrophic_rm(), "rm -rf /boot/*"));
+    }
+
+    #[test]
+    fn prop_checkCatastrophicRm14() {
+        assert!(emits(check_catastrophic_rm(), "rm -rf /./etc"));
+    }
+
+    #[test]
+    fn prop_checkCatastrophicRm15() {
+        assert!(emits(check_catastrophic_rm(), "rm -rf /etc/../etc"));
+    }
+
+    #[test]
+    fn prop_checkCatastrophicRm16() {
+        assert!(!emits(check_catastrophic_rm(), "rm -rf /usr/local/../etc"));
+    }
+
+    #[test]
+    fn prop_checkCatastrophicRm17() {
+        assert!(emits(check_catastrophic_rm(), "rm -rf /etc/.."));
+    }
+
+    #[test]
+    fn prop_checkCatastrophicRm18() {
+        assert!(emits(check_catastrophic_rm(), "rm -rf /./etc/*"));
+    }
+
+    #[test]
+    fn prop_checkCatastrophicRm19() {
+        assert!(!emits(check_catastrophic_rm(), "rm -rf /etc/*/../foo"));
+    }
+
+    #[test]
+    fn prop_checkCatastrophicRm20() {
+        assert!(emits(check_catastrophic_rm(), "rm -rf \"$x/../etc\""));
+    }
+
+    #[test]
+    fn prop_checkCatastrophicRm21() {
+        assert!(!emits(check_catastrophic_rm(), "rm -rf ../etc"));
+    }
+
+    #[test]
+    fn prop_checkCatastrophicRm22() {
+        assert!(!emits(check_catastrophic_rm(), "rm -rf foo/../etc"));
+    }
+
+    #[test]
+    fn prop_checkCatastrophicRm23() {
+        assert!(emits(check_catastrophic_rm(), "rm -rf /etc/./"));
+    }
+
+    #[test]
+    fn prop_checkCatastrophicRm24() {
+        assert!(emits(check_catastrophic_rm(), "rm -rf /*/../etc/"));
+    }
+
+    #[test]
+    fn prop_checkCatastrophicRm25() {
+        assert!(!emits(check_catastrophic_rm(), "rm -rf /etc/*/../etc"));
+    }
+
+    #[test]
+    fn prop_checkCatastrophicRm26() {
+        assert!(!emits(
+            check_catastrophic_rm(),
+            "rm -rf /usr/*/../local/etc"
+        ));
+    }
+
+    #[test]
+    fn prop_checkCatastrophicRm27() {
+        assert!(emits(check_catastrophic_rm(), "rm /bin/*"));
+    }
+
+    #[test]
+    fn prop_checkCatastrophicRm28() {
+        assert!(!emits(check_catastrophic_rm(), "rm /bin"));
+    }
+
+    #[test]
+    fn prop_checkCatastrophicRm29() {
+        assert!(!emits(check_catastrophic_rm(), "rm '/bin/*'"));
+    }
+
+    #[test]
+    fn prop_checkCatastrophicRm30() {
+        assert!(!emits(check_catastrophic_rm(), "rm /home/$foo"));
+    }
+
+    #[test]
+    fn prop_checkCatastrophicRm31() {
+        assert!(emits(check_catastrophic_rm(), "rm /home/*$foo*"));
     }
 
     #[test]
@@ -2084,7 +2220,8 @@ mod tests {
             }
         }
         assert!(!emits(check_catastrophic_rm(), "rm -rf /opt/my-app"));
-        assert!(!emits(check_catastrophic_rm(), "rm /boot/*"));
+        assert!(emits(check_catastrophic_rm(), "rm /boot/*"));
+        assert!(!emits(check_catastrophic_rm(), "rm /boot"));
     }
 
     #[test]

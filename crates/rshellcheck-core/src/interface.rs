@@ -404,6 +404,21 @@ pub struct TokenComment {
     pub fix: Option<Fix>,
 }
 
+/// `ShellCheck.Interface.ExtendedAnalysisMode`: the scope of the data-flow
+/// ("extended") analysis.
+///
+/// Upstream keeps a twin, `ExtendedAnalysisAnnotation`, in `AST.hs` to avoid a
+/// circular import; here the annotation carries this type directly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ExtendedAnalysisMode {
+    /// No data-flow analysis.
+    None,
+    /// Dataflow analysis stops at 'source' boundaries
+    Local,
+    /// Whole-program: data flow is followed into sourced files.
+    Full,
+}
+
 /// `ShellCheck.Interface.ColorOption`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ColorOption {
@@ -436,6 +451,24 @@ pub struct RcParseProblem {
     pub suggestion: String,
 }
 
+/// A note or problem that parsing an rc file reports, positioned in the rc
+/// file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RcParseNote {
+    /// The rc file path, as it was used to open the file.
+    pub filename: String,
+    /// 1-based line.
+    pub line: i64,
+    /// 1-based column.
+    pub column: i64,
+    /// How serious the note is.
+    pub severity: Severity,
+    /// The `SC` code number.
+    pub code: Code,
+    /// The message text.
+    pub message: String,
+}
+
 /// What an rc file contributes to a check.
 ///
 /// Upstream `readScriptFile` reads the rc file itself, puts its annotations in
@@ -448,6 +481,13 @@ pub struct RcDirectives {
     /// Set when the rc file itself could not be parsed; the checker turns it
     /// into the SC1134 comment and no rc directive takes effect.
     pub parse_problem: Option<RcParseProblem>,
+    /// The parse notes of an rc file that parsed (`readConfig`'s
+    /// `mapM_ addParseNote`). Like the script's own parse notes, they are
+    /// dropped when the script does not parse.
+    pub parse_notes: Vec<RcParseNote>,
+    /// The parse problems of the rc file, such as SC1017, which stand whether
+    /// or not the rc file or the script parses.
+    pub parse_problems: Vec<RcParseNote>,
 }
 
 /// `ShellCheck.Interface.CheckSpec`.
@@ -470,7 +510,7 @@ pub struct CheckSpec {
     /// `csMinSeverity`.
     pub min_severity: Severity,
     /// `csExtendedAnalysis`.
-    pub extended_analysis: Option<bool>,
+    pub extended_analysis: Option<ExtendedAnalysisMode>,
     /// `csOptionalChecks`.
     pub optional_checks: Vec<String>,
     /// Whatever an rc file contributed that has no `csXxx` counterpart. Boxed

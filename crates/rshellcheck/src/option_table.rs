@@ -75,8 +75,8 @@ pub const OPTS: &[OptDef] = &[
         long: "extended-analysis",
         key: "extended-analysis",
         kind: ArgKind::Required,
-        arg: "bool",
-        help: "Perform dataflow analysis (default true)",
+        arg: "mode",
+        help: "Perform dataflow analysis: true|local|false (default true; local treats sourced files as boundaries)",
     },
     OptDef {
         short: Some('f'),

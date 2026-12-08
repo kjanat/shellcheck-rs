@@ -342,7 +342,7 @@ To run ShellCheck via [pre-commit](https://pre-commit.com/), add the hook to you
 ```yaml
 repos:
   - repo: https://github.com/koalaman/shellcheck-precommit
-    rev: v0.11.0
+    rev: v0.12.0
     hooks:
       - id: shellcheck
         # args: ["--severity=warning"]  # Optionally only show errors and warnings
@@ -453,7 +453,7 @@ time --format=%s sleep 10         # Passing time(1) flags to time builtin
 while read h; do ssh "$h" uptime  # Commands eating while loop input
 alias archive='mv $1 /backup'     # Defining aliases with arguments
 tr -cd '[a-zA-Z0-9]'              # [] around ranges in tr
-exec foo; echo "Done!"            # Misused 'exec'
+exec foo; bar                     # Misused 'exec'
 find -name \*.bak -o -name \*~ -delete  # Implicit precedence in find
 # find . -exec foo > bar \;       # Redirections in find
 f() { whoami; }; sudo f           # External use of internal functions
@@ -492,7 +492,7 @@ cd dir; process *; cd ..;         # Use subshells instead
 echo $[1+2]                       # Use standard $((..)) instead of old $[]
 echo $(($RANDOM % 6))             # Don't use $ on variables in $((..))
 echo "$(date)"                    # Useless use of echo
-cat file | grep foo               # Useless use of cat
+cat file | grep foo               # Useless use of cat (optional check)
 ```
 
 ### Data and typing errors
@@ -565,7 +565,8 @@ var2=$var2                        # Variable assigned to itself
 [ x$var = xval ]                  # Antiquated x-comparisons
 ls() { ls -l "$@"; }              # Infinitely recursive wrapper
 alias ls='ls -l'; ls foo          # Alias used before it takes effect
-for x; do for x; do               # Nested loop uses same variable
+for x; do for x; do               # Nested loop uses same variable name
+set -o pipefail; cmd | grep -q x  # pipefail interferes with grep -q
 while getopts "a" f; do case $f in "b") # Unhandled getopts flags
 ```
 

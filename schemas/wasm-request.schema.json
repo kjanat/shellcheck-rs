@@ -2,6 +2,23 @@
   "$id": "https://raw.githubusercontent.com/kjanat/shellcheck-rs/master/schemas/wasm-request.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$defs": {
+    "ExtendedAnalysisValue": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "string",
+          "enum": [
+            "full",
+            "local",
+            "none",
+            "true",
+            "false"
+          ]
+        }
+      ]
+    },
     "RequestSeverity": {
       "description": "The minimum severity a request reports.",
       "type": "string",
@@ -62,11 +79,14 @@
       }
     },
     "extendedAnalysis": {
-      "description": "Override the script's extended analysis directive.",
-      "default": null,
-      "type": [
-        "boolean",
-        "null"
+      "description": "Override the script's extended analysis directive: `full`, `local` or\n`none`, or the historical `true` and `false`.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ExtendedAnalysisValue"
+        },
+        {
+          "type": "null"
+        }
       ]
     },
     "filename": {
