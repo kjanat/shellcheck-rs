@@ -43,7 +43,8 @@ Windows and macOS assets are not Authenticode-signed or Apple-notarized.
 ## Release flow
 
 The [release workflow](../workflows/release.yml) uses the target list in
-[release.py](release.py). The Rust toolchain is the exact minimum version from
+[release-binary-build-and-packaging-pipeline.ts](release-binary-build-and-packaging-pipeline.ts).
+The Rust toolchain is the exact minimum version from
 the workspace manifest, expanded to a patch version (`1.99` → `1.99.0`).
 Builds use `Cargo.lock`, pinned cross/NDK versions, target-specific Cargo caches,
 and at most six concurrent build jobs. Only the Rust CLI is cross-compiled;
@@ -98,16 +99,20 @@ compatibility libraries. The Rust release gate
 runs local behavior snapshots; the separate conformance workflow compares
 against the Haskell oracle.
 
-Release tooling is the private `rshellcheck-release` uv workspace package.
-It shares the root `uv.lock` and `.venv`; `uv sync` installs it with the dev
-group for editor discovery. Run it from this checkout, using the editable
+The target list, build, smoke test, packaging and assembly run as TypeScript
+on Node 24.2 or newer. The rest of the release tooling is the private
+`rshellcheck-release` uv workspace package. It shares the root `uv.lock` and
+`.venv`; `uv sync` installs it with the dev group for editor discovery. Run it from this checkout, using the editable
 workspace installation. CI selects only this package with `--no-dev`.
 
 For local release-tooling checks:
 
 ```sh
+npm ci --prefix .github/release
+npm run --prefix .github/release typecheck
+npm test --prefix .github/release
+node .github/release/release-binary-build-and-packaging-pipeline.ts plan
 uv run --locked --package rshellcheck-release python -m unittest discover -s .github/release -p 'test_*.py' -v
-uv run --locked --package rshellcheck-release rshellcheck-release plan
 ```
 
 The platform choices follow [Rust's supported targets](https://doc.rust-lang.org/rustc/platform-support.html),

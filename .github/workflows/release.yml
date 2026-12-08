@@ -55,20 +55,22 @@ jobs:
       - &py
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with: { version: "0.13.10" }
+      - &node26
+        uses: &node actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with: { node-version: "26" }
+      - name: Install release tooling and its type checker
+        run: npm ci --prefix .github/release --ignore-scripts --no-audit --no-fund
       - name: Resolve once
         id: plan
         env: { PUBLISH_EXISTING: "${{ inputs.publish_existing }}", GH_TOKEN: "${{ github.token }}" }
-        run: uv run --locked --no-dev
-          --package rshellcheck-release
-          rshellcheck-release plan
+        run: node .github/release/release-binary-build-and-packaging-pipeline.ts plan
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with: { toolchain: "${{ steps.plan.outputs.rust }}" }
       - name: Test release tooling
-        run: uv run --locked --no-dev
-          --package rshellcheck-release
-          python -m unittest discover
-          -s .github/release
-          -p 'test_*.py' -v
+        run: |
+          npm run --prefix .github/release typecheck
+          npm test --prefix .github/release
+          uv run --locked --no-dev --package rshellcheck-release python -m unittest discover -s .github/release -p 'test_*.py' -v
 
   check:
     name: Rust tests and behavior snapshot
@@ -93,9 +95,13 @@ jobs:
       # Oracle-dependent CLI integration tests run in rust.yml, which builds
       # the Haskell oracle. This job gates releases on unit tests and snapshots.
       - run: cargo test --workspace --locked --lib --bins
+      - *node26
+      - &releaseToolingRuntime
+        name: Install release tooling
+        run: npm ci --prefix .github/release --omit=dev --ignore-scripts --no-audit --no-fund
       - name: Verify final-build asset ownership
         env: { RSHELLCHECK_TEST_ASSET_LIFECYCLE: "1" }
-        run: python3 -m unittest discover -s .github/release -p test_asset_lifecycle.py -v
+        run: node --test .github/release/release-build-assets-follow-the-final-cargo-binary.test.ts
       - run: cargo run --release --locked -p conformance -- snapshot
 
   build:
@@ -115,7 +121,7 @@ jobs:
       NDK_VERSION: ${{ needs.plan.outputs.ndk }}
     steps:
       - *co1
-      - *py
+      - *node26
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: ${{ needs.plan.outputs.rust }}
@@ -139,8 +145,9 @@ jobs:
       - name: Install Android NDK
         if: matrix.backend == 'android'
         run: '"${ANDROID_HOME:?}/cmdline-tools/latest/bin/sdkmanager" "ndk;${NDK_VERSION}"'
+      - *releaseToolingRuntime
       - name: Build and smoke-test
-        run: uv run --locked --no-dev --package rshellcheck-release rshellcheck-release build --target "${TARGET}"
+        run: node .github/release/release-binary-build-and-packaging-pipeline.ts build --target "${TARGET}"
       - name: Smoke-test on FreeBSD
         if: contains(matrix.target, 'freebsd')
         uses: vmactions/freebsd-vm@811efaaac0668df8bfb8308c3ec997b5ab50037b # v1.6.0
@@ -148,10 +155,10 @@ jobs:
           release: "15.1"
           envs: TARGET
           copyback: false
-          prepare: pkg install -y python314
-          run: python3.14 .github/release/release.py smoke --target "${TARGET}"
+          prepare: pkg install -y node24
+          run: node .github/release/release-binary-build-and-packaging-pipeline.ts smoke --target "${TARGET}"
       - name: Package binary, license and build metadata
-        run: uv run --locked --no-dev --package rshellcheck-release rshellcheck-release pack --target "${TARGET}" --label "${LABEL}"
+        run: node .github/release/release-binary-build-and-packaging-pipeline.ts pack --target "${TARGET}" --label "${LABEL}"
       - uses: &ul actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: binary-${{ matrix.target }}
@@ -170,9 +177,7 @@ jobs:
     steps:
       - *co1
       - *py
-      - &node26
-        uses: &node actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with: { node-version: "26" }
+      - *node26
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with: { toolchain: "${{ needs.plan.outputs.rust }}", targets: wasm32-unknown-unknown }
       - name: Build portable core
@@ -217,15 +222,16 @@ jobs:
     steps:
       - *co1
       - *py
+      - *node26
+      - *releaseToolingRuntime
       - uses: &dl actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { pattern: "binary-*", path: dist, merge-multiple: true }
       - name: Check every target and add source archive and checksums
-        run: uv run --locked --no-dev --package rshellcheck-release rshellcheck-release assemble --label "${LABEL}"
+        run: node .github/release/release-binary-build-and-packaging-pipeline.ts assemble --label "${LABEL}"
       - uses: *dl
         with: { pattern: "binding-*", path: dist, merge-multiple: true }
       - name: Verify all binding distributions and their source identity
         run: uv run --locked --no-dev --package rshellcheck-release python -m binding_packages verify dist
-      - *node26
       - name: Package native npm binaries and launcher
         run: uv run --locked --no-dev --package rshellcheck-release python -m native_packages build dist --label "${LABEL}"
       - name: Test native npm installation without install scripts
@@ -372,14 +378,11 @@ jobs:
           fi
           gh release upload "${TAG}" dist/* --clobber
           gh release view "${TAG}" --json assets > release.json
-          python3 - <<'PY'
-          import json
-          from pathlib import Path
-          expected = {p.name for p in Path("dist").iterdir()}
-          actual = {asset["name"] for asset in json.loads(Path("release.json").read_text())["assets"]}
-          if actual != expected:
-              raise SystemExit(f"Release assets differ: missing={expected - actual}, extra={actual - expected}")
-          PY
+          if ! diff <(find dist -mindepth 1 -maxdepth 1 -printf '%f\n' | LC_ALL=C sort) \
+            <(jq -r '.assets[].name' release.json | LC_ALL=C sort); then
+            echo "Release assets differ from dist: < missing, > extra" >&2
+            exit 1
+          fi
           # Publication happens only after every upload completes.
           gh release edit "${TAG}" --draft=false
           gh release view "${TAG}" --json url,isDraft > release.json
