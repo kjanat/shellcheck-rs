@@ -111,7 +111,8 @@ npm test --prefix .github/release
 ```
 
 The tests run the archive, wheel, checksum and target-check code on real files.
-They need `rustup` with that toolchain, `tar`, `zip`, `unzip` and `sha256sum`.
+They need `rustup` with that toolchain, `tar`, `zip`, `unzip` and `sha256sum`,
+and the toolchain line above needs `jq`.
 
 The platform choices follow [Rust's supported targets](https://doc.rust-lang.org/rustc/platform-support.html),
 [GitHub's hosted runner labels](https://docs.github.com/en/actions/reference/runners/github-hosted-runners),

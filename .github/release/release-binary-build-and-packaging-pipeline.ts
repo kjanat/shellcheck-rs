@@ -445,7 +445,7 @@ function exportBuildAssetsOfFinalCargoBuild(
 	cargoMessages: string,
 	binaryPath: string,
 	target: ReleaseTargetTriple,
-	buildIdentityDigest: string,
+	metadata: ReleaseSourceMetadata,
 ): void {
 	const events = cargoMessages.split('\n').filter((line) => line.startsWith('{')).map((line) =>
 		requireJsonObject(parseJsonText(line), 'Cargo message')
@@ -483,7 +483,12 @@ function exportBuildAssetsOfFinalCargoBuild(
 		`RSHELLCHECK-BUILD-SHA256:${
 			sha256HexDigest(
 				Buffer.concat(
-					[payload, Buffer.from(buildIdentityDigest), Buffer.from(target), Buffer.from(enabledFeatures)].flatMap(
+					[
+						payload,
+						Buffer.from(releaseBuildIdentityDigest(metadata)),
+						Buffer.from(target),
+						Buffer.from(enabledFeatures),
+					].flatMap(
 						(part) => [part, Buffer.from('\n')],
 					),
 				),
@@ -498,7 +503,7 @@ function exportBuildAssetsOfFinalCargoBuild(
 	}
 	const sidecar = {
 		binary_sha256: sha256HexDigest(binary),
-		build: { ...readReleaseSourceMetadata(), target },
+		build: { ...metadata, target },
 		files: requireJsonObject(parseJsonText(payload.toString('utf8')), 'build assets'),
 	};
 	writeFileSync(buildAssetsSidecarPath(binaryPath), `${JSON.stringify(sidecar)}\n`);
@@ -563,8 +568,7 @@ export function buildVerifyAndSmokeTestReleaseBinary(
 		environment['MACOSX_DEPLOYMENT_TARGET'] = '11.0';
 	}
 	const metadata = readReleaseSourceMetadata();
-	const buildIdentityDigest = releaseBuildIdentityDigest(metadata);
-	environment['RSHELLCHECK_BUILD_IDENTITY'] = buildIdentityDigest;
+	environment['RSHELLCHECK_BUILD_IDENTITY'] = releaseBuildIdentityDigest(metadata);
 	// Cargo prints its JSON messages on stdout and the rendered diagnostics on stderr.
 	const cargoMessages = runCommandWithInheritedStandardErrorAndReturnStandardOutput(
 		[
@@ -584,7 +588,7 @@ export function buildVerifyAndSmokeTestReleaseBinary(
 	);
 	const binaryPath = builtReleaseBinaryPath(target);
 	verifyBinaryMatchesReleaseTarget(readFileSync(binaryPath), target);
-	exportBuildAssetsOfFinalCargoBuild(cargoMessages, binaryPath, target, buildIdentityDigest);
+	exportBuildAssetsOfFinalCargoBuild(cargoMessages, binaryPath, target, metadata);
 	const architecture = target.split('-', 1)[0];
 	if (backend === 'cargo' || target === 'x86_64-unknown-linux-musl' || target === 'i686-unknown-linux-musl') {
 		smokeTestReleaseBinaryCommand([binaryPath], metadata.version);
