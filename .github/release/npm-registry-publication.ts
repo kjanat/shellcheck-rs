@@ -1,0 +1,136 @@
+/**
+ * Plan and publish the npm tarballs of a verified payload. A version npm
+ * already holds with the same integrity is skipped, so a failed job reruns
+ * safely; one holding other contents fails.
+ *
+ * Command line: `node npm-registry-publication.ts DIRECTORY --plan |
+ * DIRECTORY --package NAME`.
+ */
+import { createHash } from 'node:crypto';
+import { appendFileSync, readFileSync } from 'node:fs';
+import path from 'node:path';
+import { parseArgs } from 'node:util';
+
+import { runCommandAndCaptureOutput, runCommandWithInheritedOutput } from './external-process-execution.ts';
+import {
+	listNativeNpmTarballs,
+	nativeNpmManifestFileName,
+	npmPackageNameAndVersionOfTarball,
+} from './native-cli-npm-platform-packages.ts';
+import {
+	isJsonArray,
+	isJsonObject,
+	parseJsonText,
+	requireJsonArray,
+	requireJsonObject,
+	requireStringField,
+} from './parsed-json-guards.ts';
+import { requirePayloadManifestsFromReleaseSource } from './release-binary-build-and-packaging-pipeline.ts';
+import { wasmBindingManifestFileName } from './wasm-binding-npm-and-python-distributions.ts';
+
+export const npmRegistryUrl = 'https://registry.npmjs.org';
+
+/** The payload's npm tarballs in publication order: platform packages, launcher, then the WASM binding. */
+export function listVerifiedNpmTarballs(directory: string): string[] {
+	requirePayloadManifestsFromReleaseSource(directory, [wasmBindingManifestFileName, nativeNpmManifestFileName]);
+	const bindings = requireJsonObject(
+		parseJsonText(readFileSync(path.join(directory, wasmBindingManifestFileName), 'utf8')),
+		wasmBindingManifestFileName,
+	);
+	const wasmTarballs = requireJsonArray(bindings['packages'], 'binding packages')
+		.map((entry) => requireJsonObject(entry, 'binding package'))
+		.filter((entry) => entry['kind'] === 'npm')
+		.map((entry) => path.join(directory, requireStringField(entry, 'name', 'binding package')));
+	return [...listNativeNpmTarballs(directory), ...wasmTarballs];
+}
+
+/** Whether npm holds this tarball's version; fails when it holds other contents or npm cannot answer. */
+export function isTarballAlreadyPublished(tarballPath: string): boolean {
+	const { name, version } = npmPackageNameAndVersionOfTarball(tarballPath);
+	const spec = `${name}@${version}`;
+	const view = runCommandAndCaptureOutput(
+		['npm', 'view', spec, 'dist.integrity', '--json', `--registry=${npmRegistryUrl}`],
+		{ timeoutSeconds: 120 },
+	);
+	if (view.exitCode !== 0) {
+		const reply = view.standardOutput.trim() === '' ? undefined : parseJsonText(view.standardOutput);
+		const error = isJsonObject(reply) ? reply['error'] : undefined;
+		if (isJsonObject(error) && error['code'] === 'E404') {
+			return false;
+		}
+		throw new Error(`Cannot check ${spec}: ${view.standardError}`);
+	}
+	let published = parseJsonText(view.standardOutput);
+	// npm 12 prints the field of a single matching version inside a list.
+	if (isJsonArray(published) && published.length === 1) {
+		[published] = published;
+	}
+	const integrity = `sha512-${createHash('sha512').update(readFileSync(tarballPath)).digest('base64')}`;
+	if (published !== integrity) {
+		throw new Error(`${spec} already exists with different contents`);
+	}
+	console.log(`${spec}: identical archive already published`);
+	return true;
+}
+
+export function planMissingNpmPublications(
+	directory: string,
+): Record<'matrix' | 'native' | 'wasm' | 'launcher', string> {
+	const missing = listVerifiedNpmTarballs(directory)
+		.filter((tarball) => !isTarballAlreadyPublished(tarball))
+		.map((tarball) => npmPackageNameAndVersionOfTarball(tarball).name);
+	const native = missing.filter((name) => name.startsWith('@rshellcheck/'));
+	return {
+		matrix: JSON.stringify({ package: native }),
+		native: String(native.length > 0),
+		wasm: String(missing.includes('@kjanat/rshellcheck-wasm')),
+		launcher: String(missing.includes('@kjanat/rshellcheck')),
+	};
+}
+
+export function publishNpmPackageFromPayload(directory: string, packageName: string): void {
+	const tarballs = listVerifiedNpmTarballs(directory).filter((tarball) =>
+		npmPackageNameAndVersionOfTarball(tarball).name === packageName
+	);
+	const [tarball] = tarballs;
+	if (tarball === undefined || tarballs.length !== 1) {
+		throw new Error(`Expected exactly one archive for ${packageName}`);
+	}
+	if (isTarballAlreadyPublished(tarball)) {
+		return;
+	}
+	const distributionTag = npmPackageNameAndVersionOfTarball(tarball).version.includes('-') ? 'next' : 'latest';
+	runCommandWithInheritedOutput([
+		'npm',
+		'publish',
+		path.resolve(tarball),
+		'--access=public',
+		'--provenance',
+		'--tag',
+		distributionTag,
+		`--registry=${npmRegistryUrl}`,
+	]);
+}
+
+if (import.meta.main) {
+	const { values, positionals } = parseArgs({
+		options: { package: { type: 'string' }, plan: { type: 'boolean', default: false } },
+		allowPositionals: true,
+	});
+	const [directory] = positionals;
+	if (directory !== undefined && values.plan) {
+		const plan = planMissingNpmPublications(directory);
+		const lines = Object.entries(plan).map(([key, value]) => `${key}=${value}\n`).join('');
+		const gitHubOutput = process.env['GITHUB_OUTPUT'] ?? '';
+		if (gitHubOutput === '') {
+			process.stdout.write(lines);
+		} else {
+			appendFileSync(gitHubOutput, lines);
+		}
+	} else if (directory !== undefined && values.package !== undefined) {
+		publishNpmPackageFromPayload(directory, values.package);
+	} else {
+		process.stderr.write('usage: npm-registry-publication.ts DIRECTORY {--plan,--package NAME}\n');
+		process.exit(2);
+	}
+}

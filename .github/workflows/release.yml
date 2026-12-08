@@ -91,13 +91,6 @@ jobs:
       # Oracle-dependent CLI integration tests run in rust.yml, which builds
       # the Haskell oracle. This job gates releases on unit tests and snapshots.
       - run: cargo test --workspace --locked --lib --bins
-      - *node26
-      - &releaseToolingRuntime
-        name: Install release tooling
-        run: npm ci --prefix .github/release --omit=dev --ignore-scripts --no-audit --no-fund
-      - name: Verify final-build asset ownership
-        env: { RSHELLCHECK_TEST_ASSET_LIFECYCLE: "1" }
-        run: node --test .github/release/release-build-assets-follow-the-final-cargo-binary.test.ts
       - run: cargo run --release --locked -p conformance -- snapshot
 
   build:
@@ -141,7 +134,9 @@ jobs:
       - name: Install Android NDK
         if: matrix.backend == 'android'
         run: '"${ANDROID_HOME:?}/cmdline-tools/latest/bin/sdkmanager" "ndk;${NDK_VERSION}"'
-      - *releaseToolingRuntime
+      - &releaseToolingRuntime
+        name: Install release tooling
+        run: npm ci --prefix .github/release --omit=dev --ignore-scripts --no-audit --no-fund
       - name: Build and smoke-test
         run: node .github/release/release-binary-build-and-packaging-pipeline.ts build --target "${TARGET}"
       - name: Smoke-test on FreeBSD
@@ -229,8 +224,6 @@ jobs:
         run: node .github/release/release-binary-build-and-packaging-pipeline.ts assemble --label "${LABEL}"
       - uses: *dl
         with: { pattern: "binding-*", path: dist, merge-multiple: true }
-      - name: Verify all binding distributions and their source identity
-        run: node .github/release/wasm-binding-npm-and-python-distributions.ts verify dist
       - name: Package native npm binaries and launcher
         run: node .github/release/native-cli-npm-platform-packages.ts build dist --label "${LABEL}"
       - name: Test native npm installation without install scripts
@@ -276,6 +269,9 @@ jobs:
     env:
       REGISTRY: ${{ inputs.registry }}
       RELEASE_SOURCE_COMMIT: ${{ needs.plan.outputs.commit }}
+      LABEL: ${{ needs.plan.outputs.label }}
+      TAG: ${{ needs.plan.outputs.tag }}
+      TARGETS: ${{ needs.plan.outputs.matrix }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - *co0
@@ -291,20 +287,44 @@ jobs:
           github-token: ${{ github.token }}
       - name: Verify original signatures, package and smoke-test
         if: inputs.artifact_run_id == ''
-        run: node .github/release/registry-payload-from-published-immutable-release.ts dist
+        run: |
+          original="${RUNNER_TEMP}/published-release"
+          gh release download "${TAG}" --dir "${original}"
+          gh attestation verify "${original}/SHA256SUMS" --bundle "${original}/provenance.sigstore.json" \
+            --repo "${GITHUB_REPOSITORY}" --signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/release.yml" \
+            --source-digest "${RELEASE_SOURCE_COMMIT}" --source-ref "refs/tags/${TAG}"
+          (cd "${original}" && sha256sum --check --strict SHA256SUMS)
+          npm_binding="$(jq -er '.packages[] | select(.kind == "npm") | .name' "${original}/binding-packages.json")"
+          mkdir "${original}/wasm"
+          tar -xzf "${original}/${npm_binding}" -C "${original}/wasm" --wildcards '*.wasm'
+          mapfile -t modules < <(find "${original}/wasm" -type f -name '*.wasm')
+          test "${#modules[@]}" -eq 1
+          node .github/release/wasm-binding-npm-and-python-distributions.ts build dist --wasm "${modules[0]}"
+          node .github/release/wasm-binding-npm-and-python-distributions.ts test dist
+          for target in $(jq -er '.include[].target' <<< "${TARGETS}"); do
+            cp "${original}/rshellcheck-${LABEL}-${target}".* dist/
+          done
+          node .github/release/native-cli-npm-platform-packages.ts build dist --label "${LABEL}"
+          node .github/release/native-cli-npm-platform-packages.ts test dist
+          node .github/release/native-cli-python-platform-wheels.ts build dist --label "${LABEL}"
+          node .github/release/native-cli-python-platform-wheels.ts test dist
+          cd dist
+          find . -maxdepth 1 -type f -printf '%P\0' | LC_ALL=C sort -z | xargs -0 sha256sum > "${RUNNER_TEMP}/SHA256SUMS"
+          mv "${RUNNER_TEMP}/SHA256SUMS" SHA256SUMS
       - name: Verify resumed payload checksums and source identity
         if: inputs.artifact_run_id != ''
         run: |
           (cd dist && sha256sum --check SHA256SUMS)
-          node .github/release/wasm-binding-npm-and-python-distributions.ts verify dist
-          node .github/release/native-cli-npm-platform-packages.ts verify dist
+          node .github/release/release-binary-build-and-packaging-pipeline.ts verify-identity --directory dist \
+            binding-packages.json native-packages.json
           if [[ "${REGISTRY}" != npm ]]; then
             if [[ ! -f dist/native-wheels.json ]]; then
-              node .github/release/native-cli-python-platform-wheels.ts build dist
+              node .github/release/native-cli-python-platform-wheels.ts build dist --label "${LABEL}"
               node .github/release/native-cli-python-platform-wheels.ts test dist
               (cd dist && sha256sum rshellcheck-*-py3-none-*.whl native-wheels.json >> SHA256SUMS)
             fi
-            node .github/release/native-cli-python-platform-wheels.ts verify dist
+            node .github/release/release-binary-build-and-packaging-pipeline.ts verify-identity --directory dist \
+              native-wheels.json
           fi
       - uses: *ul
         with:
@@ -547,8 +567,8 @@ jobs:
       - name: Plan or publish verified npm archive
         id: npm
         run: |
-          if [[ "${NPM_PLAN:-false}" == true ]]; then node .github/release/npm-registry-publication-with-resumable-verification.ts dist --plan
-          else node .github/release/npm-registry-publication-with-resumable-verification.ts dist --package "${NPM_PACKAGE:?}"
+          if [[ "${NPM_PLAN:-false}" == true ]]; then node .github/release/npm-registry-publication.ts dist --plan
+          else node .github/release/npm-registry-publication.ts dist --package "${NPM_PACKAGE:?}"
           fi
 
   npm:
@@ -598,8 +618,6 @@ jobs:
   pypi:
     name: Publish Python bindings to PyPI
     needs: [plan, publish, registry-payload]
-    env:
-      RELEASE_SOURCE_COMMIT: ${{ needs.plan.outputs.commit }}
     environment:
       name: pypi
       url: https://pypi.org/project/rshellcheck-wasm/${{ needs.plan.outputs.label }}/
@@ -608,17 +626,15 @@ jobs:
     timeout-minutes: 15
     permissions: { contents: read, id-token: write }
     steps:
-      - *co0
       - *py
-      - *node26
-      - *releaseToolingRuntime
       - uses: *dl
         with: { name: "rshellcheck-${{ needs.plan.outputs.label }}", path: dist }
       - name: Verify complete payload checksums
         working-directory: dist
         run: sha256sum --check SHA256SUMS
       - name: Publish verified wheel and source distribution
-        run: node .github/release/wasm-binding-npm-and-python-distributions.ts publish-pypi dist
+        run: uv publish --trusted-publishing always --check-url https://pypi.org/simple/
+          dist/rshellcheck_wasm-*.whl dist/rshellcheck_wasm-*.tar.gz
 
   native-wheel-smoke:
     name: Native wheel on ${{ matrix.runner }}
@@ -650,20 +666,16 @@ jobs:
     environment:
       name: pypi
       url: https://pypi.org/project/rshellcheck/${{ needs.plan.outputs.label }}/
-    env:
-      RELEASE_SOURCE_COMMIT: ${{ needs.plan.outputs.commit }}
     steps:
-      - *co0
       - *py
-      - *node26
-      - *releaseToolingRuntime
       - uses: *dl
         with: { name: "rshellcheck-${{ needs.plan.outputs.label }}", path: dist }
       - name: Verify complete payload checksums
         working-directory: dist
         run: sha256sum --check SHA256SUMS
       - name: Publish native wheels with trusted publishing
-        run: node .github/release/native-cli-python-platform-wheels.ts publish dist
+        run: uv publish --trusted-publishing always --check-url https://pypi.org/simple/
+          dist/rshellcheck-*-py3-none-*.whl
 
   upstream-aliases:
     name: Advance stable upstream aliases

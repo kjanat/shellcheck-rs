@@ -1,418 +1,211 @@
 /**
- * Promote completed stable releases to `upstream-<version>` aliases on npm,
- * GHCR and Git, never backwards.
+ * Point the `upstream-<version>` aliases on npm, GHCR and Git at a completed
+ * stable release, never at an older release than they name.
  *
- * Command line: `node upstream-alias-promotion-after-stable-release.ts
- * DIRECTORY`.
+ * Command line: `node upstream-alias-promotion-after-stable-release.ts DIRECTORY`.
  */
-import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { parse as parseTomlDocument } from 'smol-toml';
 
 import {
-	createReleaseToolingContextForThisCheckout,
-	ExternalProcessFailedError,
-	type ReleaseToolingContext,
-	runExternalProcessAndRequireSuccessfulExit,
+	runCommandAndCaptureOutput,
+	runCommandAndRequireSuccess,
+	runCommandWithInheritedOutput,
 } from './external-process-execution.ts';
+import { npmPackageNameAndVersionOfTarball } from './native-cli-npm-platform-packages.ts';
+import { listVerifiedNpmTarballs, npmRegistryUrl } from './npm-registry-publication.ts';
 import {
-	isJsonObjectRecord,
-	parseJsonTextIntoUnknownValue,
+	isJsonArray,
+	isJsonObject,
+	parseJsonText,
 	requireJsonArray,
-	requireJsonObjectRecord,
-	requireStringPropertyOfJsonObject,
-} from './json-values-with-python-compatible-serialization.ts';
-import {
-	loadNativeNpmPackageRecord,
-	readNpmPackageNameOfArchive,
-	verifyNativeNpmPackages,
-} from './native-cli-npm-platform-packages.ts';
-import {
-	isNpmServerErrorCode,
-	npmRegistryUrl,
-	readNpmErrorCodeFromJsonOutput,
-} from './npm-registry-publication-with-resumable-verification.ts';
-import {
-	type MonotonicClockWithSleep,
-	parseNpmViewJsonOutputForOnePackageVersion,
-	RegistryStateNotVisibleYetError,
-	retryReadOnlyRegistryCheckUntilDeadline,
-	systemMonotonicClockWithSleep,
-} from './registry-visibility-verification-with-bounded-retries.ts';
+	requireJsonObject,
+	requireStringField,
+} from './parsed-json-guards.ts';
 import {
 	readPinnedUpstreamShellCheckRelease,
 	readReleaseSourceMetadata,
 	releaseBuildTargets,
-	type ReleaseSourceMetadata,
 } from './release-binary-build-and-packaging-pipeline.ts';
-import {
-	loadWasmBindingDistributionRecord,
-	verifyWasmBindingDistributions,
-} from './wasm-binding-npm-and-python-distributions.ts';
 
 const releaseContainerImage = 'ghcr.io/kjanat/shellcheck-rs';
-const aliasOwningRepository = 'kjanat/shellcheck-rs';
 
-/** npm error codes that a later dist-tag read may not repeat. */
-const transientNpmDistributionTagReadErrorCodes: ReadonlySet<string> = new Set([
-	'E404',
-	'E408',
-	'E429',
-	'ETIMEDOUT',
-	'ESOCKETTIMEDOUT',
-	'ECONNRESET',
-	'EAI_AGAIN',
-]);
-
-function parseNumericVersionComponents(version: string): number[] {
-	return version.split('.').map((component) => {
-		if (!/^\d+$/u.test(component.trim())) {
-			throw new Error(`invalid literal for int() with base 10: '${component}'`);
-		}
-		return Number.parseInt(component, 10);
-	});
-}
-
-/**
- * Whether `current` may replace `previous` as an alias target: only stable
- * versions, and never one older than `previous`.
- */
-export function stableReleaseVersionAdvancesAlias(current: string, previous: string | undefined): boolean {
+/** Whether `current` may replace `previous` as an alias target: a stable version no older than `previous`. */
+export function stableVersionMayReplaceAliasTarget(current: string, previous: string | undefined): boolean {
 	if (current.includes('-')) {
 		return false;
 	}
 	if (previous === undefined) {
 		return true;
 	}
-	const currentComponents = parseNumericVersionComponents(current);
-	const previousComponents = parseNumericVersionComponents(previous);
-	for (let index = 0; index < Math.min(currentComponents.length, previousComponents.length); index += 1) {
-		const difference = (currentComponents[index] ?? 0) - (previousComponents[index] ?? 0);
+	const parse = (version: string) => version.split('.').map((part) => {
+		if (!/^\d+$/u.test(part)) {
+			throw new Error(`Alias target ${version} is not a stable version`);
+		}
+		return Number.parseInt(part, 10);
+	});
+	const [currentParts, previousParts] = [parse(current), parse(previous)];
+	for (let index = 0; index < Math.min(currentParts.length, previousParts.length); index += 1) {
+		const difference = (currentParts[index] ?? 0) - (previousParts[index] ?? 0);
 		if (difference !== 0) {
 			return difference > 0;
 		}
 	}
-	return currentComponents.length >= previousComponents.length;
+	return currentParts.length >= previousParts.length;
 }
 
-async function runAndCaptureTrimmedOutput(
-	context: ReleaseToolingContext,
-	commandArguments: readonly [string, ...string[]],
-): Promise<string> {
-	const { standardOutput } = await runExternalProcessAndRequireSuccessfulExit(context.runExternalProcess, {
-		commandArguments,
-		workingDirectory: context.repositoryRootDirectory,
-		environmentVariables: context.environmentVariables,
-		standardOutputHandling: 'capture',
-		standardErrorHandling: 'inherit',
-	});
-	return standardOutput.toString('utf8').trim();
+function requestGitHubApi(apiPath: string, ...gitHubArguments: string[]): unknown {
+	return parseJsonText(runCommandAndRequireSuccess(['gh', 'api', apiPath, ...gitHubArguments]));
 }
 
-export async function requestGitHubApiAsJson(
-	context: ReleaseToolingContext,
-	apiPath: string,
-	...gitHubCommandLineArguments: string[]
-): Promise<unknown> {
-	return parseJsonTextIntoUnknownValue(
-		await runAndCaptureTrimmedOutput(context, ['gh', 'api', apiPath, ...gitHubCommandLineArguments]),
-	);
-}
-
-export async function promoteContainerImageAliasToExactDigest(
-	context: ReleaseToolingContext,
-	sourceImage: string,
-	aliasImage: string,
-): Promise<void> {
-	const inspectDigest = (image: string) =>
-		runAndCaptureTrimmedOutput(context, [
-			'docker',
-			'buildx',
-			'imagetools',
-			'inspect',
-			image,
-			'--format',
-			'{{.Manifest.Digest}}',
-		]);
-	const digest = await inspectDigest(sourceImage);
-	if (!digest.startsWith('sha256:') || digest.length !== 71) {
-		throw new Error(`Invalid image digest: ${sourceImage}`);
-	}
-	const repository = sourceImage.slice(0, sourceImage.lastIndexOf(':'));
-	await runExternalProcessAndRequireSuccessfulExit(context.runExternalProcess, {
-		commandArguments: ['docker', 'buildx', 'imagetools', 'create', '--tag', aliasImage, `${repository}@${digest}`],
-		workingDirectory: context.repositoryRootDirectory,
-		environmentVariables: context.environmentVariables,
-		standardOutputHandling: 'inherit',
-		standardErrorHandling: 'inherit',
-	});
-	if ((await inspectDigest(aliasImage)) !== digest) {
-		throw new Error(`Image alias digest mismatch: ${aliasImage}`);
-	}
-}
-
-export async function readNpmDistributionTags(
-	context: ReleaseToolingContext,
-	packageName: string,
-	timeoutSeconds: number,
-): Promise<Map<string, string>> {
-	const commandArguments: [string, ...string[]] = [
+function readNpmDistributionTag(packageName: string, alias: string): string | undefined {
+	const view = runCommandAndCaptureOutput([
 		'npm',
 		'view',
 		packageName,
 		'dist-tags',
 		'--json',
 		`--registry=${npmRegistryUrl}`,
-		'--fetch-retries=0',
-	];
-	const outcome = await context.runExternalProcess({
-		commandArguments,
-		workingDirectory: context.repositoryRootDirectory,
-		environmentVariables: context.environmentVariables,
-		standardOutputHandling: 'capture',
-		standardErrorHandling: 'capture',
-		timeoutSeconds,
-	});
-	if (outcome.kind === 'timed-out') {
-		throw new RegistryStateNotVisibleYetError('npm tag read timed out');
+	]);
+	if (view.exitCode !== 0) {
+		throw new Error(`Cannot read the dist-tags of ${packageName}: ${view.standardError}`);
 	}
-	if (outcome.kind !== 'exited' || outcome.exitCode !== 0) {
-		const code = readNpmErrorCodeFromJsonOutput(outcome.standardOutput.toString('utf8'));
-		if (code !== undefined && (transientNpmDistributionTagReadErrorCodes.has(code) || isNpmServerErrorCode(code))) {
-			throw new RegistryStateNotVisibleYetError(code);
-		}
-		throw new ExternalProcessFailedError(commandArguments, outcome);
+	let tags = parseJsonText(view.standardOutput);
+	// npm 12 prints the field of a single matching version inside a list.
+	if (isJsonArray(tags) && tags.length === 1) {
+		[tags] = tags;
 	}
-	const tags = requireJsonObjectRecord(
-		parseNpmViewJsonOutputForOnePackageVersion(outcome.standardOutput.toString('utf8')),
-		`${packageName} dist-tags`,
-	);
-	return new Map(
-		Object.keys(tags).map((tag) => [tag, requireStringPropertyOfJsonObject(tags, tag, `${packageName} dist-tags`)]),
-	);
+	const target = requireJsonObject(tags, `${packageName} dist-tags`)[alias];
+	return typeof target === 'string' ? target : undefined;
 }
 
-export async function promoteNpmDistributionTagAlias(
-	context: ReleaseToolingContext,
-	packageName: string,
-	version: string,
-	alias: string,
-	clock: MonotonicClockWithSleep,
-): Promise<void> {
-	const tags = await retryReadOnlyRegistryCheckUntilDeadline(
-		packageName,
-		(timeoutSeconds) => readNpmDistributionTags(context, packageName, timeoutSeconds),
-		clock,
-		60,
+/** The CLI crate version at `commit`; releases through 1.2.0 hold the crate in `crates/shellcheck-cli`. */
+function readCliVersionAtCommit(endpoint: string, commit: string): string {
+	const crates = requireJsonArray(requestGitHubApi(`${endpoint}/contents/crates?ref=${commit}`), 'crates listing');
+	const cli = crates.map((entry) => (isJsonObject(entry) ? entry['name'] : undefined)).find((name) =>
+		name === 'rshellcheck' || name === 'shellcheck-cli'
 	);
-	if (tags.get(alias) === version) {
-		console.log(`${packageName}: ${alias} already points to ${version}`);
-		return;
-	}
-	if (!stableReleaseVersionAdvancesAlias(version, tags.get(alias))) {
-		throw new Error(`Refusing to replace newer npm alias: ${packageName}`);
-	}
-	const commandArguments: [string, ...string[]] = [
-		'npm',
-		'dist-tag',
-		'add',
-		`${packageName}@${version}`,
-		alias,
-		`--registry=${npmRegistryUrl}`,
-	];
-	const outcome = await context.runExternalProcess({
-		commandArguments,
-		workingDirectory: context.repositoryRootDirectory,
-		environmentVariables: context.environmentVariables,
-		standardOutputHandling: 'inherit',
-		standardErrorHandling: 'inherit',
-		timeoutSeconds: 120,
-	});
-	if (outcome.kind !== 'exited' || outcome.exitCode !== 0) {
-		throw new ExternalProcessFailedError(commandArguments, outcome);
-	}
-	await retryReadOnlyRegistryCheckUntilDeadline(
-		`${packageName}:${alias}`,
-		async (timeoutSeconds) => {
-			const actual = (await readNpmDistributionTags(context, packageName, timeoutSeconds)).get(alias);
-			if (actual === version) {
-				return;
-			}
-			if (!stableReleaseVersionAdvancesAlias(version, actual)) {
-				throw new Error(`npm alias moved to a newer version: ${packageName}`);
-			}
-			throw new RegistryStateNotVisibleYetError(`${alias} update not visible yet`);
-		},
-		clock,
-	);
-}
-
-export interface VerifiedStableReleaseForAliasPromotion {
-	readonly metadata: ReleaseSourceMetadata;
-	readonly upstreamShellCheckVersion: string;
-	readonly npmPackageNames: readonly string[];
-}
-
-interface ExistingLightweightAliasTag {
-	readonly commit: string;
-}
-
-async function readExistingUpstreamAliasTag(
-	context: ReleaseToolingContext,
-	endpoint: string,
-	alias: string,
-): Promise<ExistingLightweightAliasTag | undefined> {
-	// Inspect the exact existing alias; an API failure is not an absent tag.
-	const references = requireJsonArray(
-		await requestGitHubApiAsJson(context, `${endpoint}/git/matching-refs/tags/${alias}`),
-		'matching tag references',
-	);
-	const existing = references
-		.map((reference) => requireJsonObjectRecord(reference, 'tag reference'))
-		.find((reference) => reference['ref'] === `refs/tags/${alias}`);
-	if (existing === undefined) {
-		return undefined;
-	}
-	const target = requireJsonObjectRecord(existing['object'], 'tag reference object');
-	if (target['type'] !== 'commit') {
-		throw new Error('Expected a lightweight upstream alias tag');
-	}
-	return { commit: requireStringPropertyOfJsonObject(target, 'sha', 'tag reference object') };
-}
-
-async function readCliVersionAtCommit(
-	context: ReleaseToolingContext,
-	endpoint: string,
-	commit: string,
-): Promise<string> {
-	// Releases through 1.2.0 hold the CLI crate in `crates/shellcheck-cli`.
-	const crates = requireJsonArray(
-		await requestGitHubApiAsJson(context, `${endpoint}/contents/crates?ref=${commit}`),
-		'crates directory listing',
-	);
-	const cli = crates
-		.map((entry) => (isJsonObjectRecord(entry) ? entry['name'] : undefined))
-		.find((name) => name === 'rshellcheck' || name === 'shellcheck-cli');
 	if (typeof cli !== 'string') {
 		throw new Error(`No CLI crate at ${commit}`);
 	}
-	const content = requireJsonObjectRecord(
-		await requestGitHubApiAsJson(context, `${endpoint}/contents/crates/${cli}/Cargo.toml?ref=${commit}`),
-		'Cargo.toml contents',
+	const content = requireJsonObject(
+		requestGitHubApi(`${endpoint}/contents/crates/${cli}/Cargo.toml?ref=${commit}`),
+		'Cargo.toml',
 	);
 	const manifest: unknown = parseTomlDocument(
-		Buffer.from(requireStringPropertyOfJsonObject(content, 'content', 'Cargo.toml contents'), 'base64').toString(
-			'utf8',
-		),
+		Buffer.from(requireStringField(content, 'content', 'Cargo.toml'), 'base64').toString('utf8'),
 	);
-	const packageTable = isJsonObjectRecord(manifest) ? manifest['package'] : undefined;
-	const version = isJsonObjectRecord(packageTable) ? packageTable['version'] : undefined;
-	if (typeof version !== 'string') {
-		throw new TypeError(`crates/${cli}/Cargo.toml at ${commit} lacks package.version`);
-	}
-	return version;
+	const packageTable = isJsonObject(manifest) ? manifest['package'] : undefined;
+	return requireStringField(
+		requireJsonObject(packageTable, `crates/${cli}/Cargo.toml package`),
+		'version',
+		'Cargo.toml',
+	);
 }
 
-async function mapWithConcurrencyLimit<Item>(
-	items: readonly Item[],
-	limit: number,
-	transform: (item: Item) => Promise<void>,
-): Promise<void> {
-	let next = 0;
-	const worker = async (): Promise<void> => {
-		while (next < items.length) {
-			const item = items[next];
-			next += 1;
-			if (item !== undefined) {
-				await transform(item);
-			}
-		}
-	};
-	await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
-}
-
-/**
- * Moves the npm dist-tags, the container image tags and last the Git tag
- * `upstream-<version>` to this release, after checking that none of them
- * already names a newer release.
- */
-export async function promoteUpstreamAliasesForVerifiedStableRelease(
-	context: ReleaseToolingContext,
-	release: VerifiedStableReleaseForAliasPromotion,
-	clock: MonotonicClockWithSleep = systemMonotonicClockWithSleep,
-): Promise<void> {
-	const { metadata } = release;
-	const version = metadata.version;
-	const repository = context.environmentVariables['GITHUB_REPOSITORY'];
-	if (repository !== aliasOwningRepository) {
-		throw new Error(`Release aliases belong to ${aliasOwningRepository}`);
+export function promoteUpstreamAliasesToStableRelease(directory: string): void {
+	const metadata = readReleaseSourceMetadata();
+	if (!stableVersionMayReplaceAliasTarget(metadata.version, undefined)) {
+		console.log('Prerelease: upstream aliases stay unchanged.');
+		return;
 	}
-	const alias = `upstream-${release.upstreamShellCheckVersion}`;
-	const endpoint = `repos/${repository}`;
-	const existing = await readExistingUpstreamAliasTag(context, endpoint, alias);
+	const npmPackageNames = listVerifiedNpmTarballs(directory).map((tarball) =>
+		npmPackageNameAndVersionOfTarball(tarball).name
+	);
+	const alias = `upstream-${readPinnedUpstreamShellCheckRelease().version}`;
+	const endpoint = `repos/${process.env['GITHUB_REPOSITORY'] ?? ''}`;
+	// An API failure is not an absent tag: read the exact existing alias.
+	const existing = requireJsonArray(requestGitHubApi(`${endpoint}/git/matching-refs/tags/${alias}`), 'matching refs')
+		.map((reference) => requireJsonObject(reference, 'tag reference'))
+		.find((reference) => reference['ref'] === `refs/tags/${alias}`);
+	let existingCommit: string | undefined;
 	if (existing !== undefined) {
-		const previous = await readCliVersionAtCommit(context, endpoint, existing.commit);
-		if (!stableReleaseVersionAdvancesAlias(version, previous)) {
-			console.log(`Keeping newer upstream alias at ${previous}.`);
+		const target = requireJsonObject(existing['object'], 'tag reference object');
+		if (target['type'] !== 'commit') {
+			throw new Error('Expected a lightweight upstream alias tag');
+		}
+		existingCommit = requireStringField(target, 'sha', 'tag reference object');
+		const previous = readCliVersionAtCommit(endpoint, existingCommit);
+		if (!stableVersionMayReplaceAliasTarget(metadata.version, previous)) {
+			console.log(`The upstream alias names the newer release ${previous}.`);
 			return;
 		}
-		if (version === previous && existing.commit !== metadata.commit) {
+		if (metadata.version === previous && existingCommit !== metadata.commit) {
 			throw new Error('Same release version points at a different commit');
 		}
 	}
-	const commit = requireJsonObjectRecord(
-		await requestGitHubApiAsJson(context, `${endpoint}/commits/${metadata.commit}`),
-		'commit',
-	);
-	const verification = requireJsonObjectRecord(
-		requireJsonObjectRecord(commit['commit'], 'commit.commit')['verification'],
-		'verification',
-	);
-	if (verification['verified'] !== true) {
+	const verified = runCommandAndRequireSuccess([
+		'gh',
+		'api',
+		`${endpoint}/commits/${metadata.commit}`,
+		'--jq',
+		'.commit.verification.verified',
+	]);
+	if (verified !== 'true') {
 		throw new Error('Refusing to tag an unverified release commit');
 	}
 	// A failed newer promotion may have moved npm aliases before its Git tag.
 	// Inspect every package first so retrying an older run cannot undo that work.
-	for (const packageName of release.npmPackageNames) {
-		const tags = await retryReadOnlyRegistryCheckUntilDeadline(
-			packageName,
-			(timeoutSeconds) => readNpmDistributionTags(context, packageName, timeoutSeconds),
-			clock,
-			60,
-		);
-		if (!stableReleaseVersionAdvancesAlias(version, tags.get(alias))) {
-			console.log(`Keeping newer npm upstream alias for ${packageName}.`);
+	const currentTargets = new Map(npmPackageNames.map((name) => [name, readNpmDistributionTag(name, alias)]));
+	for (const [name, target] of currentTargets) {
+		if (!stableVersionMayReplaceAliasTarget(metadata.version, target)) {
+			console.log(`The npm upstream alias of ${name} names the newer release ${target ?? ''}.`);
 			return;
 		}
 	}
-	await mapWithConcurrencyLimit(
-		release.npmPackageNames,
-		8,
-		(packageName) => promoteNpmDistributionTagAlias(context, packageName, version, alias, clock),
-	);
-	if (context.environmentVariables['REGISTRY'] === 'npm') {
+	for (const [name, target] of currentTargets) {
+		if (target !== metadata.version) {
+			runCommandWithInheritedOutput([
+				'npm',
+				'dist-tag',
+				'add',
+				`${name}@${metadata.version}`,
+				alias,
+				`--registry=${npmRegistryUrl}`,
+			]);
+		}
+	}
+	if (process.env['REGISTRY'] === 'npm') {
 		return;
 	}
-	await promoteContainerImageAliasToExactDigest(
-		context,
-		`${releaseContainerImage}:${version}`,
-		`${releaseContainerImage}:${alias}`,
-	);
-	for (const { target } of releaseBuildTargets) {
-		await promoteContainerImageAliasToExactDigest(
-			context,
-			`${releaseContainerImage}/binaries:${version}-${target}`,
+	const images: [string, string][] = [
+		[`${releaseContainerImage}:${metadata.version}`, `${releaseContainerImage}:${alias}`],
+		...releaseBuildTargets.map(({ target }): [string, string] => [
+			`${releaseContainerImage}/binaries:${metadata.version}-${target}`,
 			`${releaseContainerImage}/binaries:${alias}-${target}`,
-		);
+		]),
+	];
+	for (const [source, aliasImage] of images) {
+		const digest = runCommandAndRequireSuccess([
+			'docker',
+			'buildx',
+			'imagetools',
+			'inspect',
+			source,
+			'--format',
+			'{{.Manifest.Digest}}',
+		]);
+		if (!/^sha256:[0-9a-f]{64}$/u.test(digest)) {
+			throw new Error(`Invalid image digest: ${source}`);
+		}
+		const repository = source.slice(0, source.lastIndexOf(':'));
+		runCommandWithInheritedOutput([
+			'docker',
+			'buildx',
+			'imagetools',
+			'create',
+			'--tag',
+			aliasImage,
+			`${repository}@${digest}`,
+		]);
 	}
-	if (existing !== undefined && existing.commit === metadata.commit) {
+	if (existingCommit === metadata.commit) {
 		// GitHub refuses the job token a ref update, even an unchanged one,
 		// while the release commit's workflow files differ from the default
 		// branch.
 		console.log(`${alias} already points to ${metadata.commit}`);
-	} else if (existing !== undefined) {
-		await requestGitHubApiAsJson(
-			context,
+	} else if (existingCommit !== undefined) {
+		requestGitHubApi(
 			`${endpoint}/git/refs/tags/${alias}`,
 			'--method',
 			'PATCH',
@@ -422,8 +215,7 @@ export async function promoteUpstreamAliasesForVerifiedStableRelease(
 			'force=true',
 		);
 	} else {
-		await requestGitHubApiAsJson(
-			context,
+		requestGitHubApi(
 			`${endpoint}/git/refs`,
 			'--method',
 			'POST',
@@ -433,49 +225,14 @@ export async function promoteUpstreamAliasesForVerifiedStableRelease(
 			`sha=${metadata.commit}`,
 		);
 	}
-	const actual = requireJsonObjectRecord(
-		await requestGitHubApiAsJson(context, `${endpoint}/git/ref/tags/${alias}`),
-		'tag reference',
-	);
-	if (requireJsonObjectRecord(actual['object'], 'tag reference object')['sha'] !== metadata.commit) {
-		throw new Error('Git upstream alias target mismatch');
-	}
-}
-
-export async function promoteUpstreamAliasesAfterCompletedStableRelease(
-	context: ReleaseToolingContext,
-	directory: string,
-): Promise<void> {
-	const metadata = await readReleaseSourceMetadata(context);
-	if (!stableReleaseVersionAdvancesAlias(metadata.version, undefined)) {
-		console.log('Prerelease: upstream aliases stay unchanged.');
-		return;
-	}
-	await verifyWasmBindingDistributions(context, directory);
-	await verifyNativeNpmPackages(context, directory);
-	const archivePaths = [
-		...loadNativeNpmPackageRecord(directory).packages.map((archive) => path.join(directory, archive.file)),
-		...loadWasmBindingDistributionRecord(directory)
-			.packages.filter((distribution) => distribution.kind === 'npm')
-			.map((distribution) => path.join(directory, distribution.name)),
-	];
-	await promoteUpstreamAliasesForVerifiedStableRelease(context, {
-		metadata,
-		upstreamShellCheckVersion: (await readPinnedUpstreamShellCheckRelease(context)).upstream_version,
-		npmPackageNames: archivePaths.map(readNpmPackageNameOfArchive),
-	});
-}
-
-export async function runUpstreamAliasPromotionCommandLine(commandLineArguments: readonly string[]): Promise<void> {
-	const { positionals } = parseArgs({ args: [...commandLineArguments], allowPositionals: true, strict: true });
-	const [directory, ...unexpected] = positionals;
-	if (directory === undefined || unexpected.length > 0) {
-		process.stderr.write('usage: upstream-alias-promotion-after-stable-release.ts directory\n');
-		process.exit(2);
-	}
-	await promoteUpstreamAliasesAfterCompletedStableRelease(createReleaseToolingContextForThisCheckout(), directory);
 }
 
 if (import.meta.main) {
-	await runUpstreamAliasPromotionCommandLine(process.argv.slice(2));
+	const { positionals } = parseArgs({ allowPositionals: true });
+	const [directory] = positionals;
+	if (directory === undefined) {
+		process.stderr.write('usage: upstream-alias-promotion-after-stable-release.ts DIRECTORY\n');
+		process.exit(2);
+	}
+	promoteUpstreamAliasesToStableRelease(directory);
 }
