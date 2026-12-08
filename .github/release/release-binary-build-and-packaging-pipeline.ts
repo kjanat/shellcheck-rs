@@ -180,8 +180,14 @@ function requireGoInstallerTagOnReleaseCommit(version: string, commit: string): 
 }
 
 /** Resolves the version, commit, label and matrix once for every later job. */
-export function planRelease(gitReference: string, eventName: string): Record<string, string | boolean | object> {
-	const existingRelease = process.env['PUBLISH_EXISTING'] ?? '';
+export function planRelease(
+	{ gitReference, eventName, existingRelease, repository }: {
+		readonly gitReference: string;
+		readonly eventName: string;
+		readonly existingRelease: string;
+		readonly repository: string;
+	},
+): Record<string, string | boolean | object> {
 	if (existingRelease !== '') {
 		if (eventName !== 'workflow_dispatch' || existingRelease !== releaseTagPrefix + readReleaseCargoVersion()) {
 			throw new Error('Existing release dispatch must match the package version');
@@ -199,7 +205,7 @@ export function planRelease(gitReference: string, eventName: string): Record<str
 		const verified = runCommandAndRequireSuccess([
 			'gh',
 			'api',
-			`repos/${process.env['GITHUB_REPOSITORY'] ?? ''}/commits/${commit}`,
+			`repos/${repository}/commits/${commit}`,
 			'--jq',
 			'.commit.verification.verified',
 		]);
@@ -452,7 +458,7 @@ function findReleaseBuildTarget(target: string): ReleaseBuildTarget {
 	return entry;
 }
 
-export function buildVerifyAndSmokeTestReleaseBinary(target: string): void {
+export function buildVerifyAndSmokeTestReleaseBinary(target: string, androidSdkDirectory: string): void {
 	const { backend } = findReleaseBuildTarget(target);
 	const environment: Record<string, string | undefined> = { ...process.env };
 	const environmentKey = target.toUpperCase().replaceAll('-', '_');
@@ -463,7 +469,7 @@ export function buildVerifyAndSmokeTestReleaseBinary(target: string): void {
 	if (backend === 'android') {
 		const clangTarget = target.replace('armv7-linux-androideabi', 'armv7a-linux-androideabi');
 		const linker = path.join(
-			process.env['ANDROID_HOME'] ?? '',
+			androidSdkDirectory,
 			'ndk',
 			pinnedAndroidNdkVersion,
 			'toolchains/llvm/prebuilt/linux-x86_64/bin',
@@ -617,8 +623,9 @@ export function requirePayloadManifestsFromReleaseSource(directory: string, mani
 	}
 }
 
-const releaseTargetFlag = flag.string().describe('Release target triple').required();
-const releaseLabelFlag = flag.string().describe('Release label: the version, or VERSION-dev.COMMIT').required();
+const releaseTargetFlag = flag.string().env('TARGET').describe('Release target triple').required();
+const releaseLabelFlag = flag.string().env('LABEL').describe('Release label: the version, or VERSION-dev.COMMIT')
+	.required();
 
 if (import.meta.main) {
 	await cli('release-binary-build-and-packaging-pipeline')
@@ -626,13 +633,29 @@ if (import.meta.main) {
 		.command(
 			command('plan')
 				.description('Resolve the version, commit, label and build matrix for every later job')
-				.action(({ out }) => {
-					const plan = planRelease(process.env['GITHUB_REF'] ?? '', process.env['GITHUB_EVENT_NAME'] ?? '');
+				.flag('ref', flag.string().env('GITHUB_REF').describe('Git reference of the workflow run').default(''))
+				.flag('event', flag.string().env('GITHUB_EVENT_NAME').describe('Event of the workflow run').default(''))
+				.flag(
+					'publish-existing',
+					flag.string().env('PUBLISH_EXISTING').describe('Published release tag whose registries to publish')
+						.default(''),
+				)
+				.flag(
+					'repository',
+					flag.string().env('GITHUB_REPOSITORY').describe('OWNER/NAME of the GitHub repository').default(''),
+				)
+				.flag('output', flag.string().env('GITHUB_OUTPUT').describe('File that receives the plan as job outputs'))
+				.action(({ flags, out }) => {
+					const plan = planRelease({
+						gitReference: flags.ref,
+						eventName: flags.event,
+						existingRelease: flags['publish-existing'],
+						repository: flags.repository,
+					});
 					out.log(JSON.stringify(plan, null, 2));
-					const gitHubOutput = process.env['GITHUB_OUTPUT'] ?? '';
-					if (gitHubOutput !== '') {
+					if (flags.output !== undefined) {
 						appendFileSync(
-							gitHubOutput,
+							flags.output,
 							Object.entries(plan).map(([key, value]) =>
 								`${key}=${typeof value === 'string' ? value : JSON.stringify(value)}\n`
 							).join(''),
@@ -644,7 +667,11 @@ if (import.meta.main) {
 			command('build')
 				.description('Build one target, check its binary header and smoke-test it')
 				.flag('target', releaseTargetFlag)
-				.action(({ flags }) => buildVerifyAndSmokeTestReleaseBinary(flags.target)),
+				.flag(
+					'android-home',
+					flag.string().env('ANDROID_HOME').describe('Android SDK directory with the pinned NDK').default(''),
+				)
+				.action(({ flags }) => buildVerifyAndSmokeTestReleaseBinary(flags.target, flags['android-home'])),
 		)
 		.command(
 			command('smoke')

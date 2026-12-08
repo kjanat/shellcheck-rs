@@ -6,7 +6,7 @@
  * Command line: `node npm-registry-publication.ts DIRECTORY --plan |
  * DIRECTORY --package NAME`.
  */
-import { arg, cli, CLIError, command, flag } from '@kjanat/dreamcli';
+import { arg, cli, command, flag } from '@kjanat/dreamcli';
 import { createHash } from 'node:crypto';
 import { appendFileSync, readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -117,26 +117,21 @@ if (import.meta.main) {
 			command('publish')
 				.description('Plan the npm tarballs the registry lacks, or publish one of them')
 				.arg('directory', arg.string().describe('Release payload directory'))
-				.flag('plan', flag.boolean().describe('Write the missing packages as job outputs'))
-				.flag('package', flag.string().describe('Name of the one package to publish'))
+				.flag('plan', flag.boolean().env('NPM_PLAN').describe('Write the missing packages as job outputs'))
+				.flag('package', flag.string().env('NPM_PACKAGE').describe('Name of the one package to publish'))
+				.flag('output', flag.string().env('GITHUB_OUTPUT').describe('File that receives the plan as job outputs'))
+				.constrain((inputs) => [inputs.exactlyOne('plan', 'package')])
 				.action(({ args, flags }) => {
-					if (flags.plan === (flags.package !== undefined)) {
-						throw new CLIError('Pass exactly one of --plan and --package', {
-							code: 'INVALID_FLAG_COMBINATION',
-							exitCode: 2,
-						});
-					}
 					if (flags.package !== undefined) {
 						publishNpmPackageFromPayload(args.directory, flags.package);
 						return;
 					}
 					const plan = planMissingNpmPublications(args.directory);
 					const lines = Object.entries(plan).map(([key, value]) => `${key}=${value}\n`).join('');
-					const gitHubOutput = process.env['GITHUB_OUTPUT'] ?? '';
-					if (gitHubOutput === '') {
+					if (flags.output === undefined) {
 						process.stdout.write(lines);
 					} else {
-						appendFileSync(gitHubOutput, lines);
+						appendFileSync(flags.output, lines);
 					}
 				}),
 		)

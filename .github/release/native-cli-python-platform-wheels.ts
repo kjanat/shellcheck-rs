@@ -229,7 +229,10 @@ if (import.meta.main) {
 			command('build')
 				.description('Write one wheel per platform into the directory')
 				.arg('directory', payloadDirectoryArgument)
-				.flag('label', flag.string().describe('Release label of the archives; the Cargo version when absent'))
+				.flag(
+					'label',
+					flag.string().env('LABEL').describe('Release label of the archives; the Cargo version when absent'),
+				)
 				.action(({ args, flags }) =>
 					buildNativeWheels(args.directory, flags.label ?? readReleaseSourceMetadata().version)
 				),

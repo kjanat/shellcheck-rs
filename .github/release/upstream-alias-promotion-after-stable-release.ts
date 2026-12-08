@@ -4,7 +4,7 @@
  *
  * Command line: `node upstream-alias-promotion-after-stable-release.ts DIRECTORY`.
  */
-import { arg, cli, command } from '@kjanat/dreamcli';
+import { arg, cli, command, flag } from '@kjanat/dreamcli';
 import { parse as parseTomlDocument } from 'smol-toml';
 
 import {
@@ -103,7 +103,10 @@ function readCliVersionAtCommit(endpoint: string, commit: string): string {
 	);
 }
 
-export function promoteUpstreamAliasesToStableRelease(directory: string): void {
+export function promoteUpstreamAliasesToStableRelease(
+	directory: string,
+	{ repository, registries }: { readonly repository: string; readonly registries: 'all' | 'npm' },
+): void {
 	const metadata = readReleaseSourceMetadata();
 	if (!stableVersionMayReplaceAliasTarget(metadata.version, undefined)) {
 		console.log('Prerelease: upstream aliases stay unchanged.');
@@ -113,7 +116,7 @@ export function promoteUpstreamAliasesToStableRelease(directory: string): void {
 		npmPackageNameAndVersionOfTarball(tarball).name
 	);
 	const alias = `upstream-${readPinnedUpstreamShellCheckRelease().version}`;
-	const endpoint = `repos/${process.env['GITHUB_REPOSITORY'] ?? ''}`;
+	const endpoint = `repos/${repository}`;
 	// An API failure is not an absent tag: read the exact existing alias.
 	const existing = requireJsonArray(requestGitHubApi(`${endpoint}/git/matching-refs/tags/${alias}`), 'matching refs')
 		.map((reference) => requireJsonObject(reference, 'tag reference'))
@@ -165,7 +168,7 @@ export function promoteUpstreamAliasesToStableRelease(directory: string): void {
 			]);
 		}
 	}
-	if (process.env['REGISTRY'] === 'npm') {
+	if (registries === 'npm') {
 		return;
 	}
 	const images: [string, string][] = [
@@ -233,7 +236,20 @@ if (import.meta.main) {
 			command('promote')
 				.description('Move the upstream-VERSION aliases on npm, GHCR and Git to this stable release')
 				.arg('directory', arg.string().describe('Release payload directory'))
-				.action(({ args }) => promoteUpstreamAliasesToStableRelease(args.directory)),
+				.flag(
+					'repository',
+					flag.string().env('GITHUB_REPOSITORY').describe('OWNER/NAME of the GitHub repository').required(),
+				)
+				.flag(
+					'registries',
+					flag.enum(['all', 'npm']).env('REGISTRY').describe('Registries whose aliases move').default('all'),
+				)
+				.action(({ args, flags }) =>
+					promoteUpstreamAliasesToStableRelease(args.directory, {
+						repository: flags.repository,
+						registries: flags.registries,
+					})
+				),
 		)
 		.run();
 }

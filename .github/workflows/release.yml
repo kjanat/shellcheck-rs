@@ -146,7 +146,7 @@ jobs:
         run: '"${ANDROID_HOME:?}/cmdline-tools/latest/bin/sdkmanager" "ndk;${NDK_VERSION}"'
       - *releaseToolingRuntime
       - name: Build and smoke-test
-        run: node .github/release/release-binary-build-and-packaging-pipeline.ts build --target "${TARGET}"
+        run: node .github/release/release-binary-build-and-packaging-pipeline.ts build
       - name: Smoke-test on FreeBSD
         if: contains(matrix.target, 'freebsd')
         uses: vmactions/freebsd-vm@811efaaac0668df8bfb8308c3ec997b5ab50037b # v1.6.0
@@ -155,9 +155,9 @@ jobs:
           envs: TARGET
           copyback: false
           prepare: pkg install -y node26
-          run: node .github/release/release-binary-build-and-packaging-pipeline.ts smoke --target "${TARGET}"
+          run: node .github/release/release-binary-build-and-packaging-pipeline.ts smoke
       - name: Package binary, license and build metadata
-        run: node .github/release/release-binary-build-and-packaging-pipeline.ts pack --target "${TARGET}" --label "${LABEL}"
+        run: node .github/release/release-binary-build-and-packaging-pipeline.ts pack
       - uses: &ul actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: binary-${{ matrix.target }}
@@ -229,16 +229,16 @@ jobs:
       - uses: &dl actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { pattern: "binary-*", path: dist, merge-multiple: true }
       - name: Check every target and add source archive and checksums
-        run: node .github/release/release-binary-build-and-packaging-pipeline.ts assemble --label "${LABEL}"
+        run: node .github/release/release-binary-build-and-packaging-pipeline.ts assemble
       - uses: *dl
         with: { pattern: "binding-*", path: dist, merge-multiple: true }
       - name: Package native npm binaries and launcher
-        run: node .github/release/native-cli-npm-platform-packages.ts build dist --label "${LABEL}"
+        run: node .github/release/native-cli-npm-platform-packages.ts build dist
       - name: Test native npm installation without install scripts
         run: node .github/release/native-cli-npm-platform-packages.ts test dist
       - name: Build and install native Python wheels
         run: |
-          node .github/release/native-cli-python-platform-wheels.ts build dist --label "${LABEL}"
+          node .github/release/native-cli-python-platform-wheels.ts build dist
           node .github/release/native-cli-python-platform-wheels.ts test dist
       - name: Prepare exact released source for SBOM scanning
         run: mkdir -p sbom-source && tar -xzf "dist/rshellcheck-${LABEL}-source.tar.gz" -C sbom-source --strip-components=1
@@ -312,9 +312,9 @@ jobs:
           for target in $(jq -er '.include[].target' <<< "${TARGETS}"); do
             cp "${original}/rshellcheck-${LABEL}-${target}".* dist/
           done
-          node .github/release/native-cli-npm-platform-packages.ts build dist --label "${LABEL}"
+          node .github/release/native-cli-npm-platform-packages.ts build dist
           node .github/release/native-cli-npm-platform-packages.ts test dist
-          node .github/release/native-cli-python-platform-wheels.ts build dist --label "${LABEL}"
+          node .github/release/native-cli-python-platform-wheels.ts build dist
           node .github/release/native-cli-python-platform-wheels.ts test dist
           cd dist
           find . -maxdepth 1 -type f -printf '%P\0' | LC_ALL=C sort -z | xargs -0 sha256sum > "${RUNNER_TEMP}/SHA256SUMS"
@@ -327,7 +327,7 @@ jobs:
             binding-packages.json native-packages.json
           if [[ "${REGISTRY}" != npm ]]; then
             if [[ ! -f dist/native-wheels.json ]]; then
-              node .github/release/native-cli-python-platform-wheels.ts build dist --label "${LABEL}"
+              node .github/release/native-cli-python-platform-wheels.ts build dist
               node .github/release/native-cli-python-platform-wheels.ts test dist
               (cd dist && sha256sum rshellcheck-*-py3-none-*.whl native-wheels.json >> SHA256SUMS)
             fi
@@ -574,10 +574,7 @@ jobs:
         run: sha256sum --check SHA256SUMS
       - name: Plan or publish verified npm archive
         id: npm
-        run: |
-          if [[ "${NPM_PLAN:-false}" == true ]]; then node .github/release/npm-registry-publication.ts dist --plan
-          else node .github/release/npm-registry-publication.ts dist --package "${NPM_PACKAGE:?}"
-          fi
+        run: node .github/release/npm-registry-publication.ts dist
 
   npm:
     name: Publish ${{ matrix.package }}
@@ -689,7 +686,7 @@ jobs:
     name: Advance stable upstream aliases
     needs: [plan, npm-plan, npm, npm-wasm, npm-launcher, pypi, pypi-native, container, binary-images]
     env:
-      REGISTRY: ${{ inputs.registry }}
+      REGISTRY: ${{ inputs.registry || 'all' }}
       RELEASE_SOURCE_COMMIT: ${{ needs.plan.outputs.commit }}
     if: ${{ !cancelled() && needs.npm-plan.result == 'success' && (needs.npm.result == 'success' || needs.npm-plan.outputs.native == 'false') && (needs.npm-wasm.result == 'success' || needs.npm-plan.outputs.wasm == 'false') && (needs.npm-launcher.result == 'success' || needs.npm-plan.outputs.launcher == 'false') && (inputs.registry == 'npm' || (needs.pypi.result == 'success' && needs.pypi-native.result == 'success' && needs.container.result == 'success' && needs.binary-images.result == 'success')) && needs.plan.outputs.publish == 'true' && !contains(needs.plan.outputs.label, '-') && github.repository == 'kjanat/shellcheck-rs' }}
     runs-on: ubuntu-26.04
