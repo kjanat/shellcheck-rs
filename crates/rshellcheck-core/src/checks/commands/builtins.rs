@@ -26,7 +26,6 @@ use crate::cfg::{
     get_braced_modifier, get_braced_reference, get_gnu_opts, get_unquoted_literal, is_variable_name,
 };
 use crate::data::{DECLARING_COMMANDS, FLAGS_FOR_READ};
-use crate::interface::Code;
 use crate::interface::Shell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -266,36 +265,14 @@ pub(super) fn withheld_trap_quotes() -> CommandCheck {
 }
 
 pub(super) fn check_return() -> CommandCheck {
-    CommandCheck::new(Exactly("return"), |_params, te, out| {
-        return_or_exit(
-            arguments(te),
-            out,
-            (
-                2151,
-                "Only one integer 0-255 can be returned. Use stdout for other data.",
-            ),
-            (
-                2152,
-                "Can only return 0-255. Other data should be written to stdout.",
-            ),
-        );
+    CommandCheck::new(Exactly("return"), |params, te, out| {
+        return_or_exit(params, false, arguments(te), out);
     })
 }
 
 pub(super) fn check_exit() -> CommandCheck {
-    CommandCheck::new(Exactly("exit"), |_params, te, out| {
-        return_or_exit(
-            arguments(te),
-            out,
-            (
-                2241,
-                "The exit status can only be one integer 0-255. Use stdout for other data.",
-            ),
-            (
-                2242,
-                "Can only exit with status 0-255. Other data should be written to stdout/stderr.",
-            ),
-        );
+    CommandCheck::new(Exactly("exit"), |params, te, out| {
+        return_or_exit(params, true, arguments(te), out);
     })
 }
 
@@ -798,20 +775,119 @@ fn return_lit(value: &Token) -> String {
     .unwrap_or_default()
 }
 
-fn return_is_invalid(s: &str) -> bool {
-    s.is_empty()
-        || s.chars().any(|c| !c.is_ascii_digit())
-        || s.chars().count() > 5
-        || s.parse::<u64>().is_ok_and(|v| v > 255)
+/// Return whether token (isNegative, isOutOfRange (0-256), isNaN)
+fn return_properties(t: &Token) -> (bool, bool, bool) {
+    let s = return_lit(t);
+    let all_digits = |s: &str| s.chars().all(|c| c.is_ascii_digit());
+    match s.strip_prefix('-') {
+        Some(rest) if all_digits(rest) => (true, true, false),
+        // Upstream calls `read` on the empty string and dies with
+        // "Prelude.read: no parse". The port reports it as not-a-number.
+        _ if s.is_empty() => (false, false, true),
+        _ if all_digits(&s) => {
+            let significant = s.trim_start_matches('0');
+            let out_of_range =
+                significant.len() > 3 || significant.parse::<u32>().is_ok_and(|v| v >= 256);
+            (false, out_of_range, false)
+        }
+        _ => (false, false, true),
+    }
 }
 
-fn return_or_exit(args: &[Token], out: &mut Out, multi: (Code, &str), invalid: (Code, &str)) {
+fn return_or_exit(params: &Parameters, is_exit: bool, args: &[Token], out: &mut Out) {
     match args {
-        [first, _second, ..] => err(out, first.id(), multi.0, multi.1),
-        [value] if return_is_invalid(&return_lit(value)) => {
-            err(out, value.id(), invalid.0, invalid.1);
+        [first, _second, ..] => {
+            if is_exit {
+                err(
+                    out,
+                    first.id(),
+                    2241,
+                    "The exit status can only be one integer 0-255. Use stdout for other data.",
+                );
+            } else {
+                err(
+                    out,
+                    first.id(),
+                    2151,
+                    "Only one integer 0-255 can be returned. Use stdout for other data.",
+                );
+            }
         }
-        _ => {}
+        [] => {}
+        [arg] => {
+            let shell = params.shell;
+            let id = arg.id();
+            let return_range = match shell {
+                Shell::Sh | Shell::Bash | Shell::BusyboxSh => "0-255",
+                Shell::Ksh => "an integer",
+                Shell::Dash => "an integer", // a positive one, at that
+            };
+
+            let (is_negative, is_out_of_range, is_nan) = return_properties(arg);
+            // These cases have strong overlap, so order matters.
+            match shell {
+                _ if is_nan => {
+                    if is_exit {
+                        err(
+                            out,
+                            id,
+                            2242,
+                            "Can only exit with status 0-255. Other data should be written to stdout/stderr.",
+                        );
+                    } else {
+                        err(
+                            out,
+                            id,
+                            2152,
+                            &format!(
+                                "Can only return {return_range}. Other data should be written to stdout."
+                            ),
+                        );
+                    }
+                }
+
+                Shell::Sh if is_negative || is_out_of_range => err(
+                    out,
+                    id,
+                    3426,
+                    "Return/exit values outside 0-255 are undefined in POSIX sh.",
+                ),
+                Shell::Dash if is_negative => err(
+                    out,
+                    id,
+                    2339,
+                    "Dash does not wrap negative return/exit values. Use a positive integer.",
+                ),
+                Shell::BusyboxSh if is_negative => err(
+                    out,
+                    id,
+                    2339,
+                    "Busybox does not wrap negative return/exit values. Use a positive integer.",
+                ),
+
+                _ if is_exit && is_out_of_range => warn(
+                    out,
+                    id,
+                    2340,
+                    "Exit codes wrap to the range of 0-255. Prefer a canonical exit code.",
+                ),
+
+                Shell::Bash if is_out_of_range => warn(
+                    out,
+                    id,
+                    2341,
+                    "Bash wraps return codes to the range 0-255. Prefer a canonical return code.",
+                ),
+                Shell::BusyboxSh if is_out_of_range => warn(
+                    out,
+                    id,
+                    2341,
+                    "Busybox wraps return codes to the range 0-255. Prefer a canonical return code.",
+                ),
+
+                _ => {}
+            }
+        }
     }
 }
 
@@ -1274,6 +1350,179 @@ $ENGINE stop "$CONTAINER_ID""#,
         assert!(produces(check_return(), "return 'hello world'"));
     }
 
+    // Return a safe value.
+    #[test]
+    fn prop_checkReturn8A() {
+        assert_eq!(
+            codes(check_return(), "#!/bin/sh\nf() { return 0; }; f"),
+            Vec::<i64>::new()
+        );
+    }
+
+    #[test]
+    fn prop_checkReturn8B() {
+        assert_eq!(
+            codes(check_return(), "#!/bin/bash\nf() { return 0; }; f"),
+            Vec::<i64>::new()
+        );
+    }
+
+    #[test]
+    fn prop_checkReturn8C() {
+        assert_eq!(
+            codes(check_return(), "#!/bin/dash\nf() { return 0; }; f"),
+            Vec::<i64>::new()
+        );
+    }
+
+    #[test]
+    fn prop_checkReturn8D() {
+        assert_eq!(
+            codes(check_return(), "#!/bin/ksh\nf() { return 0; }; f"),
+            Vec::<i64>::new()
+        );
+    }
+
+    #[test]
+    fn prop_checkReturn8E() {
+        assert_eq!(
+            codes(check_return(), "#!/bin/busybox sh\nf() { return 0; }; f"),
+            Vec::<i64>::new()
+        );
+    }
+
+
+    // Return not-a-number. Not supported on any shell, but bash treats it as 2, ksh as 0, the rest error.
+    #[test]
+    fn prop_checkReturn9A() {
+        assert_eq!(
+            codes(check_return(), "#!/bin/sh\nf() { return asdf; }; f"),
+            vec![2152]
+        );
+    }
+
+    #[test]
+    fn prop_checkReturn9B() {
+        assert_eq!(
+            codes(check_return(), "#!/bin/bash\nf() { return asdf; }; f"),
+            vec![2152]
+        );
+    }
+
+    #[test]
+    fn prop_checkReturn9C() {
+        assert_eq!(
+            codes(check_return(), "#!/bin/dash\nf() { return asdf; }; f"),
+            vec![2152]
+        );
+    }
+
+    #[test]
+    fn prop_checkReturn9D() {
+        assert_eq!(
+            codes(check_return(), "#!/bin/ksh\nf() { return asdf; }; f"),
+            vec![2152]
+        );
+    }
+
+    #[test]
+    fn prop_checkReturn9E() {
+        assert_eq!(
+            codes(check_return(), "#!/bin/busybox sh\nf() { return asdf; }; f"),
+            vec![2152]
+        );
+    }
+
+
+    // Return negative. Dash and Busybox error, bash wraps, ksh allows.
+    #[test]
+    fn prop_checkReturn10A() {
+        assert_eq!(
+            codes(check_return(), "#!/bin/sh\nf() { return -1; }; f"),
+            vec![3426]
+        );
+    }
+
+    #[test]
+    fn prop_checkReturn10B() {
+        assert_eq!(
+            codes(check_return(), "#!/bin/bash\nf() { return -1; }; f"),
+            vec![2341]
+        );
+    }
+
+    #[test]
+    fn prop_checkReturn10C() {
+        assert_eq!(
+            codes(check_return(), "#!/bin/dash\nf() { return -1; }; f"),
+            vec![2339]
+        );
+    }
+
+    #[test]
+    fn prop_checkReturn10D() {
+        assert_eq!(
+            codes(check_return(), "#!/bin/ksh\nf() { return -1; }; f"),
+            Vec::<i64>::new()
+        );
+    }
+
+    #[test]
+    fn prop_checkReturn10E() {
+        assert_eq!(
+            codes(check_return(), "#!/bin/busybox sh\nf() { return -1; }; f"),
+            vec![2339]
+        );
+    }
+
+
+    // Return out-of-bounds. Bash and Busybox error, bash wraps, dash and ksh allows.
+    #[test]
+    fn prop_checkReturn11A() {
+        assert_eq!(
+            codes(check_return(), "#!/bin/sh\nf() { return 1000; }; f"),
+            vec![3426]
+        );
+    }
+
+    #[test]
+    fn prop_checkReturn11B() {
+        assert_eq!(
+            codes(check_return(), "#!/bin/bash\nf() { return 1000; }; f"),
+            vec![2341]
+        );
+    }
+
+    #[test]
+    fn prop_checkReturn11C() {
+        assert_eq!(
+            codes(check_return(), "#!/bin/dash\nf() { return 1000; }; f"),
+            Vec::<i64>::new()
+        );
+    }
+
+    #[test]
+    fn prop_checkReturn11D() {
+        assert_eq!(
+            codes(check_return(), "#!/bin/ksh\nf() { return 1000; }; f"),
+            Vec::<i64>::new()
+        );
+    }
+
+    #[test]
+    fn prop_checkReturn11E() {
+        assert_eq!(
+            codes(check_return(), "#!/bin/busybox sh\nf() { return 1000; }; f"),
+            vec![2341]
+        );
+    }
+
+    #[test]
+    fn empty_return_and_exit_status_is_not_a_number() {
+        assert_eq!(codes(check_return(), "#!/bin/sh\nf() { return \"\"; }; f"), vec![2152]);
+        assert_eq!(codes(check_exit(), "#!/bin/bash\nexit \"\""), vec![2242]);
+    }
+
     // checkExit
 
     #[test]
@@ -1310,6 +1559,174 @@ $ENGINE stop "$CONTAINER_ID""#,
     fn prop_checkExit7() {
         assert!(produces(check_exit(), "exit 'hello world'"));
     }
+
+    // Exit with a safe value.
+    #[test]
+    fn prop_checkExit8A() {
+        assert_eq!(
+            codes(check_exit(), "#!/bin/sh\nexit 0"),
+            Vec::<i64>::new()
+        );
+    }
+
+    #[test]
+    fn prop_checkExit8B() {
+        assert_eq!(
+            codes(check_exit(), "#!/bin/bash\nexit 0"),
+            Vec::<i64>::new()
+        );
+    }
+
+    #[test]
+    fn prop_checkExit8C() {
+        assert_eq!(
+            codes(check_exit(), "#!/bin/dash\nexit 0"),
+            Vec::<i64>::new()
+        );
+    }
+
+    #[test]
+    fn prop_checkExit8D() {
+        assert_eq!(
+            codes(check_exit(), "#!/bin/ksh\nexit 0"),
+            Vec::<i64>::new()
+        );
+    }
+
+    #[test]
+    fn prop_checkExit8E() {
+        assert_eq!(
+            codes(check_exit(), "#!/bin/busybox sh\nexit 0"),
+            Vec::<i64>::new()
+        );
+    }
+
+
+    // Exit not-a-number. Not supported on any shell, but ksh treats it as 0.
+    #[test]
+    fn prop_checkExit9A() {
+        assert_eq!(
+            codes(check_exit(), "#!/bin/sh\nexit asdf"),
+            vec![2242]
+        );
+    }
+
+    #[test]
+    fn prop_checkExit9B() {
+        assert_eq!(
+            codes(check_exit(), "#!/bin/bash\nexit asdf"),
+            vec![2242]
+        );
+    }
+
+    #[test]
+    fn prop_checkExit9C() {
+        assert_eq!(
+            codes(check_exit(), "#!/bin/dash\nexit asdf"),
+            vec![2242]
+        );
+    }
+
+    #[test]
+    fn prop_checkExit9D() {
+        assert_eq!(
+            codes(check_exit(), "#!/bin/ksh\nexit adsf"),
+            vec![2242]
+        );
+    }
+
+    #[test]
+    fn prop_checkExit9E() {
+        assert_eq!(
+            codes(check_exit(), "#!/bin/busybox sh\nexit asdf"),
+            vec![2242]
+        );
+    }
+
+
+    // Exit negative. Dash and Busybox error. Bash and Ksh wrap.
+    #[test]
+    fn prop_checkExit10A() {
+        assert_eq!(
+            codes(check_exit(), "#!/bin/sh\nexit -1"),
+            vec![3426]
+        );
+    }
+
+    #[test]
+    fn prop_checkExit10B() {
+        assert_eq!(
+            codes(check_exit(), "#!/bin/bash\nexit -1"),
+            vec![2340]
+        );
+    }
+
+    #[test]
+    fn prop_checkExit10C() {
+        assert_eq!(
+            codes(check_exit(), "#!/bin/dash\nexit -1"),
+            vec![2339]
+        );
+    }
+
+    #[test]
+    fn prop_checkExit10D() {
+        assert_eq!(
+            codes(check_exit(), "#!/bin/ksh\nexit -1"),
+            vec![2340]
+        );
+    }
+
+    #[test]
+    fn prop_checkExit10E() {
+        assert_eq!(
+            codes(check_exit(), "#!/bin/busybox sh\nexit -1"),
+            vec![2339]
+        );
+    }
+
+
+    // Return out-of-bounds. They all wrap.
+    #[test]
+    fn prop_checkExit11A() {
+        assert_eq!(
+            codes(check_exit(), "#!/bin/sh\nexit 1000"),
+            vec![3426]
+        );
+    }
+
+    #[test]
+    fn prop_checkExit11B() {
+        assert_eq!(
+            codes(check_exit(), "#!/bin/bash\nexit 1000"),
+            vec![2340]
+        );
+    }
+
+    #[test]
+    fn prop_checkExit11C() {
+        assert_eq!(
+            codes(check_exit(), "#!/bin/dash\nexit 1000"),
+            vec![2340]
+        );
+    }
+
+    #[test]
+    fn prop_checkExit11D() {
+        assert_eq!(
+            codes(check_exit(), "#!/bin/ksh\nexit 1000"),
+            vec![2340]
+        );
+    }
+
+    #[test]
+    fn prop_checkExit11E() {
+        assert_eq!(
+            codes(check_exit(), "#!/bin/busybox sh\nexit 1000"),
+            vec![2340]
+        );
+    }
+
 
     // checkSetAssignment
 
