@@ -178,6 +178,7 @@ jobs:
       - *co1
       - *py
       - *node26
+      - *releaseToolingRuntime
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with: { toolchain: "${{ needs.plan.outputs.rust }}", targets: wasm32-unknown-unknown }
       - name: Build portable core
@@ -185,9 +186,9 @@ jobs:
       - name: Test native package platform selection
         run: npm run test:native
       - name: Build installable distributions
-        run: uv run --locked --no-dev --package rshellcheck-release python -m binding_packages build dist-bindings
+        run: node .github/release/wasm-binding-npm-and-python-distributions.ts build dist-bindings
       - name: Install and test every distribution in isolation
-        run: uv run --locked --no-dev --package rshellcheck-release python -m binding_packages test dist-bindings
+        run: node .github/release/wasm-binding-npm-and-python-distributions.ts test dist-bindings
       - uses: *ul
         with:
           name: binding-npm
@@ -231,7 +232,7 @@ jobs:
       - uses: *dl
         with: { pattern: "binding-*", path: dist, merge-multiple: true }
       - name: Verify all binding distributions and their source identity
-        run: uv run --locked --no-dev --package rshellcheck-release python -m binding_packages verify dist
+        run: node .github/release/wasm-binding-npm-and-python-distributions.ts verify dist
       - name: Package native npm binaries and launcher
         run: uv run --locked --no-dev --package rshellcheck-release python -m native_packages build dist --label "${LABEL}"
       - name: Test native npm installation without install scripts
@@ -284,6 +285,7 @@ jobs:
       - *co0
       - *py
       - *node26
+      - *releaseToolingRuntime
       - uses: *dl
         if: inputs.artifact_run_id != ''
         with:
@@ -298,7 +300,7 @@ jobs:
         if: inputs.artifact_run_id != ''
         run: |
           (cd dist && sha256sum --check SHA256SUMS)
-          uv run --locked --no-dev --package rshellcheck-release python -m binding_packages verify dist
+          node .github/release/wasm-binding-npm-and-python-distributions.ts verify dist
           uv run --locked --no-dev --package rshellcheck-release python -m native_packages verify dist
           if [[ "${REGISTRY}" != npm ]]; then
             if [[ ! -f dist/native-wheels.json ]]; then
@@ -612,13 +614,15 @@ jobs:
     steps:
       - *co0
       - *py
+      - *node26
+      - *releaseToolingRuntime
       - uses: *dl
         with: { name: "rshellcheck-${{ needs.plan.outputs.label }}", path: dist }
       - name: Verify complete payload checksums
         working-directory: dist
         run: sha256sum --check SHA256SUMS
       - name: Publish verified wheel and source distribution
-        run: uv run --locked --no-dev --package rshellcheck-release python -m binding_packages publish-pypi dist
+        run: node .github/release/wasm-binding-npm-and-python-distributions.ts publish-pypi dist
 
   native-wheel-smoke:
     name: Native wheel on ${{ matrix.runner }}

@@ -12,6 +12,7 @@ import {
 } from './external-process-execution.ts';
 import {
 	isArrayOfUnknownValues,
+	type JsonValue,
 	serializeJsonWithPythonJsonDumpsLayout,
 } from './json-values-with-python-compatible-serialization.ts';
 import type { MonotonicClockWithSleep } from './registry-visibility-verification-with-bounded-retries.ts';
@@ -19,9 +20,21 @@ import {
 	computeLinkedBuildAssetMarker,
 	computeReleaseBuildIdentityDigest,
 	exportBuildAssetsOfFinalCargoBuild,
+	readReleaseSourceMetadata,
 	releaseBinaryFileName,
+	releaseSourceMetadataAsJsonObject,
 	type ReleaseTargetTriple,
+	sha256HexDigest,
 } from './release-binary-build-and-packaging-pipeline.ts';
+import {
+	compressWithGzipHeaderLikePythonGzipFile,
+	createTarArchiveBytesLikePythonTarfile,
+	createZipArchiveBytesLikePythonZipfile,
+} from './tar-gzip-and-zip-archive-formats.ts';
+import {
+	bundledWasmModuleFileName,
+	wasmBindingDistributionManifestFileName,
+} from './wasm-binding-npm-and-python-distributions.ts';
 
 export const fixturePackageVersion = '7.7.7';
 export const fixtureUpstreamShellCheckVersion = '9.9.9';
@@ -429,3 +442,67 @@ export const frozenClockWithoutSleeping: MonotonicClockWithSleep = {
 	readMonotonicSeconds: () => 0,
 	sleepForSeconds: async () => {},
 };
+
+export const fixtureCoreWasmModule = Buffer.from([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]);
+
+export type FixtureArchiveMembers = readonly (readonly [string, Buffer])[];
+
+export function writeFixtureGzippedTarArchive(archivePath: string, members: FixtureArchiveMembers): void {
+	writeFileSync(
+		archivePath,
+		compressWithGzipHeaderLikePythonGzipFile(
+			createTarArchiveBytesLikePythonTarfile(
+				members.map(([memberPath, contents]) => ({
+					kind: 'regular-file',
+					memberPath,
+					contents,
+					permissionMode: 0o644,
+					modificationTimeInSeconds: 0,
+				})),
+			),
+			0,
+		),
+	);
+}
+
+export function writeFixtureZipArchive(archivePath: string, members: FixtureArchiveMembers): void {
+	writeFileSync(
+		archivePath,
+		createZipArchiveBytesLikePythonZipfile(
+			members.map(([memberPath, contents]) => ({ memberPath, contents, unixPermissionAndTypeBits: 0o100600 })),
+		),
+	);
+}
+
+/**
+ * An npm tarball, wheel and source distribution, each holding the fixture
+ * WASM module under every name in `wasmModuleNames`, with their manifest.
+ */
+export async function writeWasmBindingDistributionPayloadFixture(
+	context: ReleaseToolingContext,
+	directory: string,
+	wasmModuleNames: readonly string[] = [bundledWasmModuleFileName],
+): Promise<void> {
+	const packages: JsonValue[] = [];
+	const license = readFileSync(path.join(context.repositoryRootDirectory, 'LICENSE'));
+	for (const [kind, name] of [['npm', 'npm.tgz'], ['wheel', 'python.whl'], ['sdist', 'python.tar.gz']] as const) {
+		const members: FixtureArchiveMembers = [
+			...wasmModuleNames.map((moduleName) => [`package/${moduleName}`, fixtureCoreWasmModule] as const),
+			['package/LICENSE', license],
+		];
+		if (kind === 'wheel') {
+			writeFixtureZipArchive(path.join(directory, name), members);
+		} else {
+			writeFixtureGzippedTarArchive(path.join(directory, name), members);
+		}
+		packages.push({ kind, name, sha256: sha256HexDigest(readFileSync(path.join(directory, name))) });
+	}
+	writeFileSync(
+		path.join(directory, wasmBindingDistributionManifestFileName),
+		JSON.stringify({
+			...releaseSourceMetadataAsJsonObject(await readReleaseSourceMetadata(context)),
+			wasm_sha256: sha256HexDigest(fixtureCoreWasmModule),
+			packages,
+		}),
+	);
+}
