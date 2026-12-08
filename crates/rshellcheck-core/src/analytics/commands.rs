@@ -853,9 +853,14 @@ fn is_last_command_in_function(params: &Parameters, t: &Token) -> bool {
                 // A failed last command makes the pipeline fail, with or without pipefail.
                 ends_with(commands, cur)
             }
-            InnerToken::T_BraceGroup(commands) | InnerToken::T_Subshell(commands) => {
+            InnerToken::T_BraceGroup(commands) => {
                 ends_with(commands, cur)
+                    || (params
+                        .parent(parent)
+                        .is_some_and(|f| matches!(&*f.inner, InnerToken::T_Function { .. }))
+                        && is_followed_by_status_passthrough(commands, cur))
             }
+            InnerToken::T_Subshell(commands) => ends_with(commands, cur),
             InnerToken::T_IfExpression { clauses, elses } => {
                 clauses.iter().any(|(_, body)| ends_with(body, cur)) || ends_with(elses, cur)
             }
@@ -876,6 +881,60 @@ fn is_last_command_in_function(params: &Parameters, t: &Token) -> bool {
         cur = parent;
     }
     false
+}
+
+/// Upstream's second `checkUncheckedCdPushdPopd` function-body case: `child`
+/// is followed by exactly one more command, a bare `return` or `exit`, or one
+/// passing `$?`. Either hands the status of `child` to the caller.
+fn is_followed_by_status_passthrough(commands: &[Token], child: &Token) -> bool {
+    let Some(at) = commands.iter().position(|c| c.id() == child.id()) else {
+        return false;
+    };
+    let [next] = &commands[at + 1..] else {
+        return false;
+    };
+    let InnerToken::T_Pipeline {
+        separators,
+        commands: stages,
+    } = &*next.inner
+    else {
+        return false;
+    };
+    let [stage] = stages.as_slice() else {
+        return false;
+    };
+    let InnerToken::T_Redirecting { redirs, cmd } = &*stage.inner else {
+        return false;
+    };
+    let InnerToken::T_SimpleCommand { assignments, words } = &*cmd.inner else {
+        return false;
+    };
+    if !separators.is_empty() || !redirs.is_empty() || !assignments.is_empty() {
+        return false;
+    }
+    let Some((name, args)) = words.split_first() else {
+        return false;
+    };
+    if !matches!(
+        ast_lib::get_literal_string(name).as_deref(),
+        Some("return" | "exit")
+    ) {
+        return false;
+    }
+    match args {
+        [] => true,
+        [arg] => {
+            if let InnerToken::T_NormalWord(parts) = &*arg.inner
+                && let [part] = parts.as_slice()
+                && let InnerToken::T_DollarBraced { braced: false, op } = &*part.inner
+            {
+                ast_lib::get_literal_string(op).as_deref() == Some("?")
+            } else {
+                false
+            }
+        }
+        _ => false,
+    }
 }
 
 fn is_common_command(s: Option<&str>) -> bool {
@@ -1464,6 +1523,62 @@ mod tests {
         assert!(!emits(
             check_unchecked_cd_pushd_popd,
             "#!/bin/bash\nfoo() {\n  cd /abc\n}"
+        ));
+    }
+
+    #[test]
+    fn prop_checkUncheckedCdInFunction2() {
+        assert!(!emits(
+            check_unchecked_cd_pushd_popd,
+            "foo() { cd /abc; return; }"
+        ));
+    }
+
+    #[test]
+    fn prop_checkUncheckedCdInFunction3() {
+        assert!(!emits(
+            check_unchecked_cd_pushd_popd,
+            "foo() { cd /abc; exit; }"
+        ));
+    }
+
+    #[test]
+    fn prop_checkUncheckedCdInFunction4() {
+        assert!(emits(
+            check_unchecked_cd_pushd_popd,
+            "foo() { cd /abc; return 0; }"
+        ));
+    }
+
+    #[test]
+    fn prop_checkUncheckedCdInFunction5() {
+        assert!(emits(
+            check_unchecked_cd_pushd_popd,
+            "foo() { cd /abc; return > output; }"
+        ));
+    }
+
+    #[test]
+    fn prop_checkUncheckedCdInFunction6() {
+        assert!(emits(
+            check_unchecked_cd_pushd_popd,
+            "foo() { cd /abc; return | cat; }"
+        ));
+    }
+
+    #[test]
+    fn prop_checkUncheckedCdInFunction7() {
+        assert!(!emits(
+            check_unchecked_cd_pushd_popd,
+            "foo() { cd /abc; return $?; }"
+        ));
+    }
+
+    #[test]
+    fn prop_checkUncheckedCdInFunction8() {
+        assert!(!emits(
+            check_unchecked_cd_pushd_popd,
+            "foo() { cd /abc; exit $?; }"
         ));
     }
 
