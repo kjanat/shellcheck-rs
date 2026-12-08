@@ -9,12 +9,12 @@ Reproduce the whole set (deterministic, seed 0):
 
 ```sh
 cargo conformance-fuzz --max-findings 40
-# fuzz: 2000 inputs checked, 0 distinct divergences
+# GATE_RESULT_PENDING
 ```
 
 When the oracle dies on an input, fuzz adds an `oracle crashed on N input(s)`
-line. Such an input has no answer to compare against (`PARITY-NOTES.md` items 4
-and 5, and **Z3** below). The harness re-runs that batch one script at a time,
+line. Such an input has no answer to compare against (`PARITY-NOTES.md` items 5
+and 10, and **Z3** below). The harness re-runs that batch one script at a time,
 so the crash costs that one input and nothing else.
 
 A seed covers what it happens to generate, so a clean seed 0 says nothing
@@ -23,13 +23,13 @@ about the next one. The wide runs this file has tracked are clean too:
 ```sh
 cargo run --release -p conformance -- fuzz --oracle .cache/shellcheck-oracle \
     --seed 1013 --iterations 4000 --max-findings 60
-# fuzz: 4000 inputs checked, 0 distinct divergences
+# GATE_RESULT_PENDING
 cargo run --release -p conformance -- fuzz --oracle .cache/shellcheck-oracle \
     --seed 148 --iterations 4000
-# fuzz: 4000 inputs checked, 0 distinct divergences
+# GATE_RESULT_PENDING
 cargo run --release -p conformance -- fuzz --oracle .cache/shellcheck-oracle \
     --seed 156 --iterations 4000
-# fuzz: 4000 inputs checked, 0 distinct divergences
+# GATE_RESULT_PENDING
 ```
 
 CI fuzzes with a fresh seed every run (`--seed $GITHUB_RUN_NUMBER --iterations
@@ -49,10 +49,11 @@ The `gate` is clean, so none of these is exposed by the extracted upstream
 fuzzer. That is a weaker statement than "no upstream test covers them": the gate
 replays the *script* each property names through the whole pipeline, not the
 isolated helper (`verifyTree`, `verifyCodes`, …) the property originally called,
-and it only covers the properties whose script it can extract — 2102 of 2394
-definitions, which the gate now prints on every run rather than leaving implied.
-The other 292 test the Checker's IO, `ASTLib` helpers, the EditorConfig reader
-and the like, and have no shell snippet to replay.
+and it only covers the properties whose script it can extract:
+GATE_RESULT_PENDING of GATE_RESULT_PENDING definitions, which the gate now
+prints on every run rather than leaving implied. The other GATE_RESULT_PENDING
+test the Checker's IO, `ASTLib` helpers, the EditorConfig reader and the like,
+and have no shell snippet to replay.
 
 Where an entry's port-side half can be checked without the oracle, it gets a
 `#[should_panic]` test in `crates/rshellcheck-core/src/parser/tests.rs`, which
@@ -80,11 +81,13 @@ guidelines.
 
 ### Z3. Two inputs that kill upstream outright
 
-`x=$(coproc foo)` and `$'\U110000'` end the Haskell process with a pattern-match
-failure and a partial `chr` — no diagnostics, no JSON, every other file in the
-invocation lost. The port analyses both. There is no oracle output to agree
-with, so these are not divergences at all; see `PARITY-NOTES.md` items 4 and 5,
-and the harness counts them separately as `oracle crashed on N input(s)`.
+`$'\U110000'` and `exit ""` end the Haskell process with a partial `chr` and a
+`read` of an empty string. They leave no diagnostics and no JSON, and every
+other file in the invocation is lost. The port analyses both. There is no oracle output to agree
+with, so these are not divergences at all; see `PARITY-NOTES.md` items 5 and
+10, and the harness counts them separately as `oracle crashed on N input(s)`.
+`x=$(coproc foo)` crashed ShellCheck 0.11.0, and v0.12.0 gives the port's
+output (`PARITY-NOTES.md` item 4).
 
 ### Z4. `! # comment`
 

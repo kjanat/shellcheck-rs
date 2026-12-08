@@ -1,7 +1,7 @@
 # Parity notes: upstream diagnostics that are wrong, or merely strange
 
-Findings about **ShellCheck 0.11.0's own diagnostics**, collected while building a
-faithful port and gating it against the Haskell binary as an oracle.
+Findings about **ShellCheck v0.12.0's own diagnostics**, collected while building
+a faithful port and gating it against the Haskell binary as an oracle.
 
 Most items here are reproduced by the port **on purpose**; an entry's **Port**
 line says when it is not. A fix that makes the port better than the oracle needs
@@ -21,7 +21,7 @@ which oddities are inherited, which are not, what a user actually experiences,
 and why upstream behaves that way.
 
 Each entry is runnable. `shellcheck` below is the Haskell binary; every output
-block is verbatim from 0.11.0 with no shebang in the input, so the SC2148 line
+block is verbatim from v0.12.0 with no shebang in the input, so the SC2148 line
 ("add a shebang") is omitted for brevity where it appears.
 
 Every entry was also run through the shells themselves — **bash 5.2.21** and
@@ -213,98 +213,37 @@ on it. Nothing on that path looks at *why* the arithmetic failed.
 
 ---
 
-### 4. `coproc` inside a command substitution crashes ShellCheck
+### 4. `coproc` inside a command substitution crashed ShellCheck 0.11.0
+
+Fixed upstream in v0.12.0 by
+[`4ca1377c`](https://github.com/koalaman/shellcheck/commit/4ca1377cb453f767a2ab152a301598ec1febcf7b).
 
 **Reproduce**
 
 ```sh
-echo 'x=$(coproc foo)' | shellcheck -
+echo 'x=$(coproc foo)' | shellcheck -s bash -f gcc -
 ```
 
 **You get**
 
 ```
-shellcheck-oracle: src/ShellCheck/Analytics.hs:5275:5-93: Non-exhaustive patterns in function checkCmd
+-:1:1: warning: x appears unused. Verify use (or export if used externally). [SC2034]
 ```
 
-Nothing else: no diagnostics, no JSON, exit status 1. Every spelling of the same
-shape does it — `` x=`coproc { :; }` ``, `echo $(coproc x)`, `x=${ coproc foo; }`,
-`x=$(foo | coproc bar)` — and each is valid bash (`bash -n` accepts them).
+The port prints the same line. `` x=`coproc { :; }` ``, `echo $(coproc x)`,
+`x=${ coproc foo; }`, `x=$(foo | coproc bar)`, `x=$(source /dev/null)`,
+`x=$(a | ! b)` and `shellcheck -x` on a file holding `` echo `. ./lib.sh` `` give
+the same output from the oracle and the port.
 
-**What the shell does**
+**Why it crashed.** `checkExpansionWithRedirection` (`Analytics.hs`) passes the
+last element of the substituted pipeline to `checkCmd`, which had one equation,
+for `T_Redirecting`. A `coproc` (`T_CoProc`), a `source` or `.` command
+(`T_SourceCommand`) or a negated command (`T_Banged`) matched nothing, and the
+process died with `Non-exhaustive patterns in function checkCmd`. `4ca1377c`
+adds `checkCmd _ _ = return ()`.
 
-```
-$ bash -n <<< 'x=$(coproc foo)'      # accepts it
-```
-
-**What's wrong.** This is a crash, not a diagnostic, and it takes the whole
-invocation with it. One such line anywhere in a project means `shellcheck *.sh`
-prints the files it happened to reach first and then dies:
-
-```
-$ shellcheck a.sh b.sh               # b.sh contains x=$(coproc foo)
-In a.sh line 2:
-echo $x
-     ^-- SC2154 (warning): x is referenced but not assigned.
-...
-shellcheck-oracle: src/ShellCheck/Analytics.hs:5275:5-93: Non-exhaustive patterns in function checkCmd
-```
-
-With `--format=json1` there is no output at all, so an editor integration or a
-CI step consuming JSON sees an empty answer rather than an error it can report.
-Exit status 1 is indistinguishable from "found problems".
-
-**Why.** `checkExpansionWithRedirection` (`Analytics.hs`) takes the last element
-of the substituted pipeline and matches it:
-
-```haskell
-    check id pipe =
-        case pipe of
-            (T_Pipeline _ _ t@(_:_)) -> checkCmd id (last t)
-            _ -> return ()
-
-    checkCmd captureId (T_Redirecting _ redirs _) = foldr (walk captureId) (return ()) redirs
-```
-
-`checkCmd` has that one equation. A pipeline element is normally a
-`T_Redirecting`, but `coproc` parses to `T_CoProc`, which matches nothing — so
-the pattern match fails and the process aborts. `coproc` on its own
-(`coproc foo`) is fine; it only crashes inside `$(..)`, `` `..` `` or `${ ..; }`,
-which is where this check looks. Wrapping it in a group (`y=$( { coproc a; } )`)
-also avoids it, because the last element is then the `{ ...; }`.
-
-Two other last elements crash the same way: a `source` or `.` command, which
-parses to `T_SourceCommand` (`x=$(source /dev/null)`, valid bash), and a negated
-command, which parses to `T_Banged` (`x=$(a | ! b)`, which bash rejects and the
-port reports as SC2326).
-
-The `source` case also fires on a file the parser reads. With `-x` and the file
-present, the parse succeeds and the analysis dies on the same equation:
-
-```sh
-printf 'v=1\n' > lib.sh
-printf '#!/bin/bash\necho `. ./lib.sh`\n' > main.sh
-shellcheck -x -f json1 main.sh
-```
-
-```
-shellcheck-oracle: Uncaught exception ghc-internal:GHC.Internal.Control.Exception.Base.PatternMatchFail:
-
-src/ShellCheck/Analytics.hs:5275:5-93: Non-exhaustive patterns in function checkCmd
-```
-
-A here-document body holding `$(. ./lib.sh)` crashes the same way. The port
-checks both and lists the file in json1 `sources`;
 `sources_read_inside_sub_parsed_fragments_are_listed` in `checker.rs` holds the
-scripts.
-
-**Port.** The port does not crash: it reports SC2148 and SC2034 for
-`x=$(coproc foo)` and carries on. That is not a sanctioned deviation — there is
-no oracle output to deviate from — so the conformance harness records it
-separately. `Oracle::check` re-runs a batch one script at a time when the oracle
-dies, so one crashing input costs its own answer and not the other 199's, and
-both `gate` and `fuzz` end with `oracle crashed on N input(s)`. It was found by
-`fuzz`, not by hand.
+`source` scripts.
 
 ---
 
@@ -319,13 +258,15 @@ printf "%s" "\$'\\U110000'" | shellcheck -
 **You get**
 
 ```
-shellcheck: Prelude.chr: bad argument: 1114112
+shellcheck-oracle: Uncaught exception ghc-internal:GHC.Internal.Exception.ErrorCall:
+
+Prelude.chr: bad argument: 1114112
 ```
 
-Nothing else, and no JSON with `--format=json1` — the same shape as item 4, from
-a different cause. `$'\UFFFFFFFF'` does it too, and so does the escape in any
-position: a command name, `printf $'\U110000' foo`, `[ $'\U110000' = x ]`,
-`x=$'\U110000'`, `IFS=$'\U110000'`, or concatenated with a quoted string.
+Nothing else: no diagnostics, no JSON with `--format=json1`, exit status 1.
+`$'\UFFFFFFFF'` does it too, and so does the escape in any position: a command
+name, `printf $'\U110000' foo`, `[ $'\U110000' = x ]`, `x=$'\U110000'`,
+`IFS=$'\U110000'`, or concatenated with a quoted string.
 
 **What the shell does**
 
@@ -336,8 +277,11 @@ $ bash -c "printf '%s' \$'\U110000' | xxd | head -1"   # bash prints the bytes a
 bash accepts the escape; it is out of Unicode range, so bash emits it as raw
 bytes rather than refusing the script.
 
-**What's wrong.** Same as item 4: a crash, not a diagnostic, taking every other
-file in the invocation with it.
+**What's wrong.** This is a crash, not a diagnostic, and it takes the whole
+invocation with it. `shellcheck *.sh` prints the files it reached first and then
+dies. With `--format=json1` there is no output at all, so an editor integration
+or a CI step consuming JSON sees an empty answer rather than an error it can
+report. Exit status 1 is indistinguishable from "found problems".
 
 **Why.** `decodeEscapes` in `ASTLib.hs` builds the character with `chr` on
 whatever `readHex` returns. `chr` is partial — it rejects anything above
@@ -346,12 +290,87 @@ limit with four digits, so only `\U` is affected.
 
 **Port.** The port does not crash: `char::from_u32` declines the value and the
 escape contributes nothing, so `$'\U110000'` reads as an empty string (SC2286).
-That is a deviation with no oracle to compare against, like item 4, and the
-surrogate escapes `$'\uD800'`/`$'\uDFFF'` are the same story in reverse —
+That is a deviation with no oracle to compare against, and the surrogate
+escapes `$'\uD800'`/`$'\uDFFF'` are the same story in reverse —
 Haskell's `chr` accepts a surrogate where Rust's `char` cannot hold one, so the
 port drops the character and the oracle keeps it. Found by the adversarial
 verifier for the ANSI-C decoder, not by the fuzzer, which does not invent
 `$'\x..'`.
+
+A crash leaves no oracle output, so the conformance harness records it apart
+from the sanctioned deviations. `Oracle::check` re-runs a batch one script at a
+time when the oracle dies, so one crashing input costs its own answer and not
+the other 199's, and both `gate` and `fuzz` end with
+`oracle crashed on N input(s)`.
+
+---
+
+### 10. `exit ""` and `return ""` crash ShellCheck
+
+**Reproduce**
+
+```sh
+printf 'exit ""\n' | shellcheck -s bash -f gcc -
+printf 'f() { return ""; }\n' | shellcheck -s bash -f gcc -
+printf 'f() { return ""; }\n' | shellcheck -s dash -f gcc -
+```
+
+**You get**
+
+```
+shellcheck-oracle: Uncaught exception ghc-internal:GHC.Internal.Exception.ErrorCall:
+
+Prelude.read: no parse
+```
+
+for each of the first two, with exit status 1, and nothing at all with exit
+status 0 for the third. `exit ""` crashes with `-s sh`, `bash`, `dash`, `ksh`
+and `busybox`. `return ""` crashes with `-s sh`, `bash` and `busybox`, and
+gives no diagnostic with `-s dash` and `-s ksh`. `exit ''` is the same input.
+
+**What the shell does**
+
+```
+$ bash --version
+GNU bash, version 5.3.20(1)-release (x86_64-pc-linux-gnu)
+$ bash -c 'exit ""'; echo "exit status $?"
+bash: line 1: exit: : numeric argument required
+exit status 2
+$ bash -c 'f() { return ""; }; f'; echo "return status $?"
+bash: line 1: return: : numeric argument required
+return status 2
+```
+
+**What's wrong.** A crash, as in item 5, on a status that bash rejects and that
+SC2242 and SC2152 exist to report.
+
+**Why.** `returnOrExit` in `Checks/Commands.hs` classifies the argument:
+
+```haskell
+    properties t =
+        case literal t of
+            '-':s | all isDigit s -> (True, True, False)
+            s | all isDigit s -> (False, (read s :: Integer) >= 256, False)
+            _ -> (False, False, True)
+```
+
+`all isDigit ""` is `True`, so the empty literal takes the second equation, and
+`read ""` has no parse. The tuple is lazy: the read runs only when a guard
+asks for `isOutOfRange`. Every `exit` asks (`_ | isExit && isOutOfRange`), as
+do `Sh`, `Bash` and `BusyboxSh` for `return`. `Dash` asks only `isNegative`, and
+`Ksh` asks nothing, so `return ""` there falls through to `return ()`.
+
+**Port.** The port reports the argument as not a number where upstream
+crashes: SC2242 for `exit ""` in every dialect, and SC2152 for `return ""` in
+`sh`, `bash` and `busybox`:
+
+```
+-:1:6: error: Can only exit with status 0-255. Other data should be written to stdout/stderr. [SC2242]
+```
+
+With `-s dash` and `-s ksh`, `return ""` gives nothing, as upstream gives
+nothing. The harness counts the crashing inputs as `oracle crashed on N
+input(s)`, as for item 5.
 
 ---
 
@@ -558,16 +577,17 @@ sanctioned deviations.
 
 ## Reporting upstream
 
-Items 4 and 5 are the ones to report first: both are crashes, both lose the
+Items 5 and 10 are the ones to report first: both are crashes, both lose the
 analysis of every other file in the same invocation, and both produce no JSON
-for tooling to read. They are also both one-line fixes upstream — a missing
-pattern and a partial `chr` — so they are worth reporting together.
+for tooling to read. Both are small fixes upstream, a partial `chr` and a
+`read` of an empty string, so they are worth reporting together.
 Item 2 is next: bash runs `! # comment`, ShellCheck declares the file
 unparseable and checks none of it. Item 1 is a misattributed context on input
 that genuinely is a syntax error, and item 3 is a missing hint on a path that
 already has the right words for it — both cosmetic next to the crashes and 2.
 Those five are worth a bug report against
-[koalaman/shellcheck](https://github.com/koalaman/shellcheck).
+[koalaman/shellcheck](https://github.com/koalaman/shellcheck). Item 4 is fixed
+upstream in v0.12.0.
 
 Items 6–9 are working as designed, or as Parsec dictates. Changing them would
 change output that existing users, tests and editor integrations depend on, so
@@ -576,20 +596,59 @@ they belong here rather than in an upstream issue.
 ## SC2164: function-tail directory changes
 
 Rust deliberately warns when a failed `cd` inside a final compound statement can
-be followed by another command or loop iteration. Upstream at the revision
-pinned in `UPSTREAM.md` suppresses some of these warnings by
-checking only whether the enclosing compound statement is last in a function.
-For example, `f() { if true; then cd /missing; echo continued; fi; }` must warn.
-A direct final `cd`, or a final `cd` in a status-preserving branch, stays exempt.
+be followed by another command or loop iteration. Upstream v0.12.0 exempts a
+`cd` anywhere inside the statement that ends a function body, and anywhere
+inside the statement before a closing bare `return`, `exit`, `return $?` or
+`exit $?` (`isLastCommandInFunction` in `Analytics.hs`). It never asks whether
+the status of the `cd` reaches that statement's end:
 
-The external oracle is pristine and retains this upstream regression. Rust unit
-tests and the frozen snapshot corpus preserve the correction. The differential harness sanctions only additional SC2164 findings at exact
-directory-command spans where the AST proves both upstream's final-compound
-condition and a subsequent command, loop iteration (including `select`), non-final
-pipeline position, negation, asynchronous execution, command substitution, or
-case fallthrough. A final pipeline command propagates its
-failure and does not earn an extra SC2164 warning. All
-remaining diagnostics must agree exactly; other SC2164 differences still fail.
+```sh
+printf '%s\n' 'f() { if true; then cd /missing; echo continued; fi; }' | shellcheck -s bash -f gcc -
+printf '%s\n' 'f() { if true; then cd /missing; echo continued; fi; return; }' | shellcheck -s bash -f gcc -
+printf '%s\n' 'f() { cd /abc; return 0; }' | shellcheck -s bash -f gcc -
+```
+
+The first two print nothing. The third prints
+
+```
+-:1:7: warning: Use 'cd ... || exit' or 'cd ... || return' in case cd fails. [SC2164]
+```
+
+**What the shell does**
+
+```
+$ bash -c 'f() { if true; then cd /missing; echo continued; fi; return; }; f; echo "status $?"'
+bash: line 1: cd: /missing: No such file or directory
+continued
+status 0
+$ bash -c 'f() { cd /missing; return; }; f; echo "status $?"'
+bash: line 1: cd: /missing: No such file or directory
+status 1
+```
+
+**Port: diverges.** Deviation `upstream-function-tail-cd`. The port exempts a
+`cd` only when its status reaches the end of the function: the `cd` ends every
+enclosing list inside the function body, and in the body its statement is last
+or followed only by a bare `return`, `exit`, `return $?` or `exit $?`. The first
+two scripts give
+
+```
+-:1:21: warning: Use 'cd ... || exit' or 'cd ... || return' in case cd fails. [SC2164]
+```
+
+`f() { cd /missing; return; }` and a final `cd` in a status-preserving branch
+stay exempt, as upstream has them.
+
+The external oracle is pristine upstream. Rust unit tests and the frozen
+snapshot corpus preserve the correction. The differential harness sanctions
+only additional SC2164 findings at exact directory-command spans where the AST
+proves both upstream's function-tail condition (the last statement, or the
+statement before a closing `return` or `exit`) and a subsequent command, loop
+iteration (including `select`), non-final pipeline position, negation,
+asynchronous execution, command substitution, or case fallthrough. A final
+pipeline command propagates its failure and does not earn an extra SC2164
+warning. All remaining diagnostics must agree exactly; other SC2164 differences
+still fail.
 
 ## Follow-up diagnostics
 
@@ -629,11 +688,15 @@ upstream follow-up; no upstream source is patched here.
 
 ## SC2064: stable trap variables
 
-Upstream warns on every expansion inside a double-quoted `trap` action:
+Upstream warns on every expansion inside a double-quoted `trap` action, except
+a variable that the control flow graph shows readonly at the `trap`
+([`d8d72516`](https://github.com/koalaman/shellcheck/commit/d8d72516),
+[`d52cd8ba`](https://github.com/koalaman/shellcheck/commit/d52cd8ba)):
 
 ```sh
 printf '%s\n' 'ENGINE=podman; trap "$ENGINE rm -f x" EXIT' | shellcheck -f json1 -
 printf '%s\n' 'trap "$x" INT; x=1' | shellcheck -f json1 -
+printf '%s\n' 'readonly ENGINE=podman; trap "$ENGINE rm -f x" EXIT' | shellcheck -f json1 -
 ```
 
 ```
@@ -642,6 +705,10 @@ printf '%s\n' 'trap "$x" INT; x=1' | shellcheck -f json1 -
 
 ```
 {"comments":[{"file":"-","line":1,"endLine":1,"column":1,"endColumn":1,"level":"error","code":2148,"message":"Tips depend on target shell and yours is unknown. Add a shebang or a 'shell' directive.","fix":null},{"file":"-","line":1,"endLine":1,"column":7,"endColumn":9,"level":"warning","code":2064,"message":"Use single quotes, otherwise this expands now rather than when signalled.","fix":null}]}
+```
+
+```
+{"comments":[{"file":"-","line":1,"endLine":1,"column":1,"endColumn":1,"level":"error","code":2148,"message":"Tips depend on target shell and yours is unknown. Add a shebang or a 'shell' directive.","fix":null}]}
 ```
 
 **What the shell does**
@@ -662,12 +729,22 @@ $ bash -c 'ENGINE=podman; trap '\''echo $ENGINE rm -f x'\'' EXIT; ENGINE=docker'
 docker rm -f x
 ```
 
-INT traps fired with `kill -INT $$` give the same four lines.
+INT traps fired with `kill -INT $$` give the same four lines. A readonly
+variable cannot be reassigned, so the action cannot change:
 
-**Port: diverges.** Deviation `stable-trap-variables`. The port withholds SC2064
-for a plain `$name` or `${name}` whose every write precedes the trap
+```
+$ bash -c 'readonly ENGINE=podman; trap "echo $ENGINE rm -f x" EXIT; ENGINE=docker'; echo "exit $?"
+bash: line 1: ENGINE: readonly variable
+podman rm -f x
+exit 1
+```
+
+**Port: diverges.** Deviation `stable-trap-variables`. The port follows upstream
+for readonly variables, and also withholds SC2064 for a plain `$name` or
+`${name}` whose every write precedes the trap
 ([Trap expansion timing](docs/diagnostics.md)). The first script gives only
-SC2148. The second keeps SC2064 at 1:7-1:9.
+SC2148. The second keeps SC2064 at 1:7-1:9. The third gives only SC2148, as
+upstream does.
 
 The harness removes an SC2064 from the oracle's findings when the port lacks it
 and `withheld_trap_warnings` in `crates/rshellcheck-core/src/checks/commands/mod.rs`
