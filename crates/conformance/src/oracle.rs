@@ -728,15 +728,14 @@ mod tests {
     }
 
     /// An input that kills the oracle must not take the rest of the batch with
-    /// it: upstream 0.11.0 dies on `coproc` inside a command substitution
-    /// (`Analytics.hs` `checkExpansionWithRedirection`, non-exhaustive
-    /// `checkCmd`), and a run that stopped there would say nothing about the
-    /// other 199 scripts it was given.
+    /// it: upstream 0.12.0 dies on `$'\U110000'` (`Prelude.chr: bad argument`),
+    /// and a run that stopped there would say nothing about the other 199
+    /// scripts it was given.
     #[test]
     fn a_crashing_input_does_not_lose_the_rest_of_the_batch() {
         let Some(o) = oracle() else { return };
         let scripts = vec![
-            ("crasher".to_string(), "x=$(coproc foo)\n".to_string()),
+            ("crasher".to_string(), "echo $'\\U110000'\n".to_string()),
             ("healthy".to_string(), "echo $x\n".to_string()),
         ];
         let out = o.check(&scripts, None).expect("batch must not fail");
@@ -753,7 +752,7 @@ mod tests {
         );
         let crashes = o.crashes();
         assert_eq!(crashes.len(), 1, "one recorded crash: {crashes:?}");
-        assert!(crashes[0].0.contains("coproc"));
+        assert!(crashes[0].0.contains("U110000"));
     }
 
     /// The one-at-a-time retry after a crash checks each script under its own
@@ -762,7 +761,7 @@ mod tests {
     fn a_crash_retry_keeps_each_scripts_file_name() {
         let Some(o) = oracle() else { return };
         let scripts = vec![
-            ("crasher".to_string(), "x=$(coproc foo)\n".to_string()),
+            ("crasher".to_string(), "echo $'\\U110000'\n".to_string()),
             ("healthy.bash".to_string(), "true\n".to_string()),
         ];
         let out = o.check(&scripts, None).expect("batch must not fail");
