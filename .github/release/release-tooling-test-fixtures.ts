@@ -14,6 +14,7 @@ import {
 	isArrayOfUnknownValues,
 	serializeJsonWithPythonJsonDumpsLayout,
 } from './json-values-with-python-compatible-serialization.ts';
+import type { MonotonicClockWithSleep } from './registry-visibility-verification-with-bounded-retries.ts';
 import {
 	computeLinkedBuildAssetMarker,
 	computeReleaseBuildIdentityDigest,
@@ -423,3 +424,8 @@ export function readRecordedFakeCommandCalls(callLog: string): string[][] {
 			});
 		});
 }
+
+export const frozenClockWithoutSleeping: MonotonicClockWithSleep = {
+	readMonotonicSeconds: () => 0,
+	sleepForSeconds: async () => {},
+};
