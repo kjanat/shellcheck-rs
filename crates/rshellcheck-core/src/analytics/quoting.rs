@@ -367,8 +367,12 @@ pub(super) fn check_concatenated_dollar_at(params: &Parameters, word: &Token, ou
     if !matches!(&*word.inner, InnerToken::T_NormalWord(_)) {
         return;
     }
-    let mut parts: Vec<&Token> = Vec::new();
-    parts.extend(get_word_parts(word));
+    // Escaped linefeeds can leave empty unquoted literals in the word.
+    let has_content = |t: &&Token| !matches!(&*t.inner, InnerToken::T_Literal(s) if s.is_empty());
+    let parts: Vec<&Token> = get_word_parts(word)
+        .into_iter()
+        .filter(has_content)
+        .collect();
     // Guard: not quote-free AND more than one part.
     if is_quote_free(params, word) || parts.len() <= 1 {
         return;
@@ -383,41 +387,38 @@ pub(super) fn check_concatenated_dollar_at(params: &Parameters, word: &Token, ou
     }
 }
 
+// Match T_Assignment directly so PATH=… args of export/declare/typeset/local
+// are covered, not only prefix assignments on a simple command.
 pub(super) fn check_tilde_in_path(_params: &Parameters, t: &Token, out: &mut Out) {
-    let InnerToken::T_SimpleCommand { assignments, .. } = &*t.inner else {
+    let InnerToken::T_Assignment {
+        mode,
+        var: name,
+        indices,
+        value,
+    } = &*t.inner
+    else {
         return;
     };
-    for var in assignments {
-        let InnerToken::T_Assignment {
-            mode,
-            var: name,
-            indices,
-            value,
-        } = &*var.inner
-        else {
-            continue;
-        };
-        if *mode != AssignmentMode::Assign || name != "PATH" || !indices.is_empty() {
-            continue;
-        }
-        let InnerToken::T_NormalWord(parts) = &*value.inner else {
-            continue;
-        };
-        let is_quoted = |x: &Token| {
-            matches!(
-                &*x.inner,
-                InnerToken::T_DoubleQuoted(_) | InnerToken::T_SingleQuoted(_)
-            )
-        };
-        let has_tilde = |x: &Token| ast_lib::only_literal_string(x).contains('~');
-        if parts.iter().any(|x| is_quoted(x) && has_tilde(x)) {
-            warn(
-                out,
-                var.id(),
-                2147,
-                "Literal tilde in PATH works poorly across programs.",
-            );
-        }
+    if *mode != AssignmentMode::Assign || name != "PATH" || !indices.is_empty() {
+        return;
+    }
+    let InnerToken::T_NormalWord(parts) = &*value.inner else {
+        return;
+    };
+    let is_quoted = |x: &Token| {
+        matches!(
+            &*x.inner,
+            InnerToken::T_DoubleQuoted(_) | InnerToken::T_SingleQuoted(_)
+        )
+    };
+    let has_tilde = |x: &Token| ast_lib::only_literal_string(x).contains('~');
+    if parts.iter().any(|x| is_quoted(x) && has_tilde(x)) {
+        warn(
+            out,
+            t.id(),
+            2147,
+            "Literal tilde in PATH works poorly across programs.",
+        );
     }
 }
 
@@ -667,6 +668,7 @@ const SC2016_OK_COMMANDS: &[&str] = &[
     "oc",
     "dpkg-query",
     "jq",
+    "yq",
     "rename",
     "rg",
     "unset",
@@ -1235,6 +1237,27 @@ mod tests {
     }
 
     #[test]
+    fn prop_checkConcatenatedDollarAt6() {
+        assert!(!emits(
+            check_concatenated_dollar_at,
+            "echo \"${@}\"\\\n    | cat\n"
+        ));
+    }
+
+    #[test]
+    fn prop_checkConcatenatedDollarAt7() {
+        assert!(!emits(
+            check_concatenated_dollar_at,
+            "echo \"${arr[@]}\"\\\n    other\n"
+        ));
+    }
+
+    #[test]
+    fn prop_checkConcatenatedDollarAt8() {
+        assert!(emits(check_concatenated_dollar_at, "echo \"$@\"''"));
+    }
+
+    #[test]
     fn prop_checkArrayAsString1() {
         assert!(emits(check_array_as_string, "a=$@"));
     }
@@ -1536,6 +1559,11 @@ mod tests {
             check_single_quoted_variables,
             "chroot /mnt /bin/ksh93 -c 'echo $HOME'"
         ));
+    }
+
+    #[test]
+    fn prop_checkSingleQuotedVariables34() {
+        assert!(!emits(check_single_quoted_variables, "yq '.a as $x | $x'"));
     }
 
     #[test]
@@ -1975,6 +2003,34 @@ mod tests {
     #[test]
     fn prop_checkTildeInPath3() {
         assert!(!emits(check_tilde_in_path, "PATH=~/bin"));
+    }
+
+    #[test]
+    fn prop_checkTildeInPath4() {
+        assert!(emits(check_tilde_in_path, "export PATH=\"$PATH:~/b\""));
+    }
+
+    #[test]
+    fn prop_checkTildeInPath5() {
+        assert!(emits(check_tilde_in_path, "export PATH=$PATH:\"~/c\""));
+    }
+
+    #[test]
+    fn prop_checkTildeInPath6() {
+        assert!(emits(check_tilde_in_path, "declare -x PATH=\"$PATH:~/d\""));
+    }
+
+    #[test]
+    fn prop_checkTildeInPath7() {
+        assert!(emits(check_tilde_in_path, "typeset -x PATH=\"$PATH:~/e\""));
+    }
+
+    #[test]
+    fn prop_checkTildeInPath8() {
+        assert!(emits(
+            check_tilde_in_path,
+            "f() { local PATH=\"$PATH:~/f\"; }"
+        ));
     }
 
     // checkUnsupported

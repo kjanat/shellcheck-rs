@@ -134,7 +134,7 @@ node_checks! {
     redirections::check_should_use_grep_q => TC_Nullary { .. } | TC_Unary { .. },
     conditions::check_test_argument_splitting => _,
     quoting::check_concatenated_dollar_at => T_NormalWord(..),
-    quoting::check_tilde_in_path => T_SimpleCommand { .. },
+    quoting::check_tilde_in_path => T_Assignment { .. },
     loops::check_read_without_r => T_SimpleCommand { .. },
     commands::check_cp_legacy_r => T_SimpleCommand { .. },
     loops::check_loop_variable_reassignment => T_ForIn { .. } | T_ForArithmetic { .. },
