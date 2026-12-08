@@ -819,8 +819,8 @@ fn return_or_exit(params: &Parameters, is_exit: bool, args: &[Token], out: &mut 
             let id = arg.id();
             let return_range = match shell {
                 Shell::Sh | Shell::Bash | Shell::BusyboxSh => "0-255",
-                Shell::Ksh => "an integer",
-                Shell::Dash => "an integer", // a positive one, at that
+                // Dash: a positive one, at that
+                Shell::Ksh | Shell::Dash => "an integer",
             };
 
             let (is_negative, is_out_of_range, is_nan) = return_properties(arg);
@@ -1391,7 +1391,6 @@ $ENGINE stop "$CONTAINER_ID""#,
         );
     }
 
-
     // Return not-a-number. Not supported on any shell, but bash treats it as 2, ksh as 0, the rest error.
     #[test]
     fn prop_checkReturn9A() {
@@ -1433,7 +1432,6 @@ $ENGINE stop "$CONTAINER_ID""#,
         );
     }
 
-
     // Return negative. Dash and Busybox error, bash wraps, ksh allows.
     #[test]
     fn prop_checkReturn10A() {
@@ -1474,7 +1472,6 @@ $ENGINE stop "$CONTAINER_ID""#,
             vec![2339]
         );
     }
-
 
     // Return out-of-bounds. Bash and Busybox error, bash wraps, dash and ksh allows.
     #[test]
@@ -1519,7 +1516,10 @@ $ENGINE stop "$CONTAINER_ID""#,
 
     #[test]
     fn empty_return_and_exit_status_is_not_a_number() {
-        assert_eq!(codes(check_return(), "#!/bin/sh\nf() { return \"\"; }; f"), vec![2152]);
+        assert_eq!(
+            codes(check_return(), "#!/bin/sh\nf() { return \"\"; }; f"),
+            vec![2152]
+        );
         assert_eq!(codes(check_exit(), "#!/bin/bash\nexit \"\""), vec![2242]);
     }
 
@@ -1563,10 +1563,7 @@ $ENGINE stop "$CONTAINER_ID""#,
     // Exit with a safe value.
     #[test]
     fn prop_checkExit8A() {
-        assert_eq!(
-            codes(check_exit(), "#!/bin/sh\nexit 0"),
-            Vec::<i64>::new()
-        );
+        assert_eq!(codes(check_exit(), "#!/bin/sh\nexit 0"), Vec::<i64>::new());
     }
 
     #[test]
@@ -1587,10 +1584,7 @@ $ENGINE stop "$CONTAINER_ID""#,
 
     #[test]
     fn prop_checkExit8D() {
-        assert_eq!(
-            codes(check_exit(), "#!/bin/ksh\nexit 0"),
-            Vec::<i64>::new()
-        );
+        assert_eq!(codes(check_exit(), "#!/bin/ksh\nexit 0"), Vec::<i64>::new());
     }
 
     #[test]
@@ -1601,38 +1595,25 @@ $ENGINE stop "$CONTAINER_ID""#,
         );
     }
 
-
     // Exit not-a-number. Not supported on any shell, but ksh treats it as 0.
     #[test]
     fn prop_checkExit9A() {
-        assert_eq!(
-            codes(check_exit(), "#!/bin/sh\nexit asdf"),
-            vec![2242]
-        );
+        assert_eq!(codes(check_exit(), "#!/bin/sh\nexit asdf"), vec![2242]);
     }
 
     #[test]
     fn prop_checkExit9B() {
-        assert_eq!(
-            codes(check_exit(), "#!/bin/bash\nexit asdf"),
-            vec![2242]
-        );
+        assert_eq!(codes(check_exit(), "#!/bin/bash\nexit asdf"), vec![2242]);
     }
 
     #[test]
     fn prop_checkExit9C() {
-        assert_eq!(
-            codes(check_exit(), "#!/bin/dash\nexit asdf"),
-            vec![2242]
-        );
+        assert_eq!(codes(check_exit(), "#!/bin/dash\nexit asdf"), vec![2242]);
     }
 
     #[test]
     fn prop_checkExit9D() {
-        assert_eq!(
-            codes(check_exit(), "#!/bin/ksh\nexit adsf"),
-            vec![2242]
-        );
+        assert_eq!(codes(check_exit(), "#!/bin/ksh\nexit adsf"), vec![2242]);
     }
 
     #[test]
@@ -1643,38 +1624,25 @@ $ENGINE stop "$CONTAINER_ID""#,
         );
     }
 
-
     // Exit negative. Dash and Busybox error. Bash and Ksh wrap.
     #[test]
     fn prop_checkExit10A() {
-        assert_eq!(
-            codes(check_exit(), "#!/bin/sh\nexit -1"),
-            vec![3426]
-        );
+        assert_eq!(codes(check_exit(), "#!/bin/sh\nexit -1"), vec![3426]);
     }
 
     #[test]
     fn prop_checkExit10B() {
-        assert_eq!(
-            codes(check_exit(), "#!/bin/bash\nexit -1"),
-            vec![2340]
-        );
+        assert_eq!(codes(check_exit(), "#!/bin/bash\nexit -1"), vec![2340]);
     }
 
     #[test]
     fn prop_checkExit10C() {
-        assert_eq!(
-            codes(check_exit(), "#!/bin/dash\nexit -1"),
-            vec![2339]
-        );
+        assert_eq!(codes(check_exit(), "#!/bin/dash\nexit -1"), vec![2339]);
     }
 
     #[test]
     fn prop_checkExit10D() {
-        assert_eq!(
-            codes(check_exit(), "#!/bin/ksh\nexit -1"),
-            vec![2340]
-        );
+        assert_eq!(codes(check_exit(), "#!/bin/ksh\nexit -1"), vec![2340]);
     }
 
     #[test]
@@ -1685,38 +1653,25 @@ $ENGINE stop "$CONTAINER_ID""#,
         );
     }
 
-
     // Return out-of-bounds. They all wrap.
     #[test]
     fn prop_checkExit11A() {
-        assert_eq!(
-            codes(check_exit(), "#!/bin/sh\nexit 1000"),
-            vec![3426]
-        );
+        assert_eq!(codes(check_exit(), "#!/bin/sh\nexit 1000"), vec![3426]);
     }
 
     #[test]
     fn prop_checkExit11B() {
-        assert_eq!(
-            codes(check_exit(), "#!/bin/bash\nexit 1000"),
-            vec![2340]
-        );
+        assert_eq!(codes(check_exit(), "#!/bin/bash\nexit 1000"), vec![2340]);
     }
 
     #[test]
     fn prop_checkExit11C() {
-        assert_eq!(
-            codes(check_exit(), "#!/bin/dash\nexit 1000"),
-            vec![2340]
-        );
+        assert_eq!(codes(check_exit(), "#!/bin/dash\nexit 1000"), vec![2340]);
     }
 
     #[test]
     fn prop_checkExit11D() {
-        assert_eq!(
-            codes(check_exit(), "#!/bin/ksh\nexit 1000"),
-            vec![2340]
-        );
+        assert_eq!(codes(check_exit(), "#!/bin/ksh\nexit 1000"), vec![2340]);
     }
 
     #[test]
@@ -1726,7 +1681,6 @@ $ENGINE stop "$CONTAINER_ID""#,
             vec![2340]
         );
     }
-
 
     // checkSetAssignment
 

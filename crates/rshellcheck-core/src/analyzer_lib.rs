@@ -2561,12 +2561,7 @@ mod set_option_tests {
 
     #[test]
     fn noglob_forms() {
-        for s in [
-            "set -f",
-            "set -xf",
-            "set -o noglob",
-            "#!/bin/sh -f\ntrue",
-        ] {
+        for s in ["set -f", "set -xf", "set -o noglob", "#!/bin/sh -f\ntrue"] {
             assert!(contains_noglob(&root(s)), "{s}");
         }
         for s in ["true", "set -- -f", "set -e", "echo set -f", "set noglob"] {

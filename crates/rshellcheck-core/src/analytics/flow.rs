@@ -2346,10 +2346,7 @@ mod tests {
 
     #[test]
     fn prop_checkUnassignedReferences58() {
-        assert!(tree_emits(
-            check_unassigned_references,
-            "echo $stderr"
-        ));
+        assert!(tree_emits(check_unassigned_references, "echo $stderr"));
     }
 
     #[test]

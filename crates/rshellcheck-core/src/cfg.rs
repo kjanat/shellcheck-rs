@@ -1452,9 +1452,7 @@ impl Builder {
                 })
                 .await
             }
-            Some("declare" | "local" | "typeset") => {
-                self.handle_declare(stk, cmd_id, words).await
-            }
+            Some("declare" | "local" | "typeset") => self.handle_declare(stk, cmd_id, words).await,
             Some("printf") => {
                 self.regular_expansion_with_status(stk, cmd_id, vars, words, async |b, _stk| {
                     b.handle_printf(words)

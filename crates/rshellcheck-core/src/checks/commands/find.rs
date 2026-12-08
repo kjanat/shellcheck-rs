@@ -340,17 +340,26 @@ mod tests {
 
     #[test]
     fn prop_checkFindWithoutPath9() {
-        assert!(!emits(check_find_without_path(), "find -files0-from - < file"));
+        assert!(!emits(
+            check_find_without_path(),
+            "find -files0-from - < file"
+        ));
     }
 
     #[test]
     fn prop_checkFindWithoutPath10() {
-        assert!(!emits(check_find_without_path(), "find -files0-from 'paths list.nul' -print"));
+        assert!(!emits(
+            check_find_without_path(),
+            "find -files0-from 'paths list.nul' -print"
+        ));
     }
 
     #[test]
     fn prop_checkFindWithoutPath11() {
-        assert!(!emits(check_find_without_path(), "find -L '-files0-from' \"$paths\" -print"));
+        assert!(!emits(
+            check_find_without_path(),
+            "find -L '-files0-from' \"$paths\" -print"
+        ));
     }
 
     #[test]
@@ -365,12 +374,18 @@ mod tests {
 
     #[test]
     fn prop_checkFindWithoutPath14() {
-        assert!(emits(check_find_without_path(), "find -name '-files0-from' -print"));
+        assert!(emits(
+            check_find_without_path(),
+            "find -name '-files0-from' -print"
+        ));
     }
 
     #[test]
     fn prop_checkFindWithoutPath15() {
-        assert!(emits(check_find_without_path(), "find -exec echo -files0-from {} \\;"));
+        assert!(emits(
+            check_find_without_path(),
+            "find -exec echo -files0-from {} \\;"
+        ));
     }
 
     // SC2253 checkChmodDashr
