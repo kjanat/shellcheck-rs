@@ -10,13 +10,12 @@ rshellcheck's own version number is independent of the upstream version;
 The December sync reviews [all changes after `919d37c4d77a`](https://github.com/koalaman/shellcheck/compare/919d37c4d77a7ce16cfc76ebdd781dd6e8081fa5...v0.12.0):
 72 ordinary commits and 43 merge commits. The 50 behavioral commits listed
 below are implemented in Rust with their `prop_` tests. The frozen snapshot was
-regenerated against the unchanged 4,067 inputs: GATE_RESULT_PENDING rows
-changed. The oracle gate covers GATE_RESULT_PENDING upstream properties and
-GATE_RESULT_PENDING optional-check examples: GATE_RESULT_PENDING agree,
-GATE_RESULT_PENDING diverge, and GATE_RESULT_PENDING have a sanctioned
-difference. `cargo conformance-fuzz` reports GATE_RESULT_PENDING. The full
-property extractor skips GATE_RESULT_PENDING properties without a replayable
-script.
+regenerated against the unchanged 4,067 inputs: 205 rows changed. The oracle
+gate covers 2,251 upstream properties and 24 optional-check examples: 2,274
+agree, none diverge, and one has the sanctioned added-dialect difference.
+`cargo conformance-fuzz` reports `2000 inputs checked, 0 distinct
+divergences`. The full property extractor skips 324 properties without a
+replayable script.
 
 | Commit                                                                                                                                                                                                                                                                         | Upstream behavioral change                                                                                                                                                                                                                    |
 | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
