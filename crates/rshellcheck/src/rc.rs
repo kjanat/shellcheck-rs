@@ -36,7 +36,9 @@ use rshellcheck_core::parser::{
     unknown_disable_value_message,
 };
 
-use crate::paths::{does_file_exist, io_error_message, normalize_path, xdg_config_home};
+use crate::paths::{
+    app_user_data_directory, does_file_exist, io_error_message, normalize_path, xdg_config_file,
+};
 
 /// The directives of one rc file.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -812,12 +814,7 @@ pub fn merge_configs(rc: Option<RawConfig>, ec: Option<RawConfig>) -> Option<Raw
 /// blobs are concatenated under the first contributing file's name.
 #[must_use]
 pub fn editor_config(filename: &str) -> Option<RawConfig> {
-    let global = xdg_config_home().map(|dir| {
-        Path::new(&dir)
-            .join("editorconfig.ini")
-            .to_string_lossy()
-            .into_owned()
-    });
+    let global = xdg_config_file("editorconfig.ini");
     editor_config_with(filename, global.as_deref())
 }
 
@@ -911,25 +908,16 @@ fn config_paths(dir: &str) -> Vec<String> {
     paths
 }
 
-/// `defaultPaths`: the user home rc (`getAppUserDataDirectory "shellcheckrc"`,
-/// i.e. `$HOME/.shellcheckrc` on Unix) and the XDG config rc
-/// (`getXdgDirectory XdgConfig "shellcheckrc"`, i.e.
-/// `$XDG_CONFIG_HOME/shellcheckrc` when that is absolute, or
-/// `$HOME/.config/shellcheckrc`).
+/// `defaultPaths`: `getAppUserDataDirectory "shellcheckrc"` and then
+/// `getXdgDirectory XdgConfig "shellcheckrc"`. On Unix-like systems these are
+/// `$HOME/.shellcheckrc` and `$XDG_CONFIG_HOME/shellcheckrc`, the latter
+/// under `$HOME/.config` by default. On Windows both sit in `%APPDATA%`
+/// unless `%XDG_CONFIG_HOME%` is an absolute path.
 fn default_paths() -> Vec<String> {
-    let home = std::env::var("HOME").ok().map(|home| {
-        Path::new(&home)
-            .join(".shellcheckrc")
-            .to_string_lossy()
-            .into_owned()
-    });
-    let xdg = xdg_config_home().map(|dir| {
-        Path::new(&dir)
-            .join("shellcheckrc")
-            .to_string_lossy()
-            .into_owned()
-    });
-    home.into_iter().chain(xdg).collect()
+    app_user_data_directory("shellcheckrc")
+        .into_iter()
+        .chain(xdg_config_file("shellcheckrc"))
+        .collect()
 }
 
 #[cfg(test)]
