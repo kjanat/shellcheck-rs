@@ -538,7 +538,7 @@ jobs:
       - *co0
       - uses: *node
         with: { node-version: "26", registry-url: "https://registry.npmjs.org" }
-      - *py
+      - *releaseToolingRuntime
       - uses: *dl
         with:
           name: rshellcheck-${{ needs.plan.outputs.label }}
@@ -551,8 +551,8 @@ jobs:
       - name: Plan or publish verified npm archive
         id: npm
         run: |
-          if [[ "${NPM_PLAN:-false}" == true ]]; then uv run --locked --no-dev --package rshellcheck-release python -m npm_publish dist --plan
-          else uv run --locked --no-dev --package rshellcheck-release python -m npm_publish dist --package "${NPM_PACKAGE:?}"
+          if [[ "${NPM_PLAN:-false}" == true ]]; then node .github/release/npm-registry-publication-with-resumable-verification.ts dist --plan
+          else node .github/release/npm-registry-publication-with-resumable-verification.ts dist --package "${NPM_PACKAGE:?}"
           fi
 
   npm:
