@@ -384,17 +384,17 @@ export async function stageBuiltBinaryWithExportedAssets(
 }
 
 /** The dedented `run: |` script of the release workflow step that starts with `stepHeader`. */
-export function extractRunScriptOfReleaseWorkflowStep(
-	repositoryRootDirectory: string,
-	stepHeader: string,
-): string {
+export function extractRunScriptOfReleaseWorkflowStep(repositoryRootDirectory: string, stepName: string): string {
 	const workflow = readFileSync(path.join(repositoryRootDirectory, '.github/workflows/release.yml'), 'utf8');
-	const start = workflow.indexOf(stepHeader);
-	if (start === -1) {
-		throw new Error(`Workflow step not found: ${stepHeader}`);
+	const stepHeader = `      - name: ${stepName}\n`;
+	const runHeader = '        run: |\n';
+	const step = workflow.indexOf(stepHeader);
+	const run = step === -1 ? -1 : workflow.indexOf(runHeader, step + stepHeader.length);
+	if (run === -1) {
+		throw new Error(`Workflow step with a run script not found: ${stepName}`);
 	}
 	const lines: string[] = [];
-	for (const line of workflow.slice(start + stepHeader.length).split('\n')) {
+	for (const line of workflow.slice(run + runHeader.length).split('\n')) {
 		if (line.trim() !== '' && !line.startsWith('          ')) {
 			break;
 		}

@@ -44,10 +44,7 @@ function runPublicationStepAgainstFakeGitHub(
 	registerCleanup: (cleanup: () => void) => void,
 	scenario: string,
 ): { readonly result: SpawnSyncReturns<string>; readonly calls: string[][] } {
-	const script = extractRunScriptOfReleaseWorkflowStep(
-		repositoryRootDirectory,
-		'      - name: Upload to a draft, then publish\n        run: |\n',
-	);
+	const script = extractRunScriptOfReleaseWorkflowStep(repositoryRootDirectory, 'Upload to a draft, then publish');
 	const root = createTemporaryDirectoryRemovedAfterTest(registerCleanup);
 	installFakeGitHubCommandLine(root, fakeGitHubReleaseBehaviour);
 	mkdirSync(path.join(root, 'dist'));

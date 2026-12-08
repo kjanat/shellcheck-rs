@@ -52,9 +52,6 @@ jobs:
       - &co0
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with: { persist-credentials: false, fetch-depth: 0 }
-      - &py
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
-        with: { version: "0.13.10" }
       - &node26
         uses: &node actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with: { node-version: "26" }
@@ -70,7 +67,6 @@ jobs:
         run: |
           npm run --prefix .github/release typecheck
           npm test --prefix .github/release
-          uv run --locked --no-dev --package rshellcheck-release python -m unittest discover -s .github/release -p 'test_*.py' -v
 
   check:
     name: Rust tests and behavior snapshot
@@ -176,7 +172,9 @@ jobs:
     timeout-minutes: 20
     steps:
       - *co1
-      - *py
+      - &py
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with: { version: "0.13.10" }
       - *node26
       - *releaseToolingRuntime
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
@@ -257,9 +255,7 @@ jobs:
           upload-release-assets: false
           dependency-snapshot: false
       - name: Validate SBOM and checksum the complete payload
-        run: uv run --locked --no-dev
-          --package rshellcheck-release
-          rshellcheck-supply-chain dist
+        run: node .github/release/source-sbom-validation-and-release-payload-checksums.ts dist
           --lockfile sbom-source/Cargo.lock
       - uses: *ul
         with:
