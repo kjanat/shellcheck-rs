@@ -688,8 +688,8 @@ impl Builder {
             T_DollarBraced, T_DollarBracket, T_DollarDoubleQuoted, T_DollarExpansion,
             T_DoubleQuoted, T_Extglob, T_FdRedirect, T_ForArithmetic, T_ForIn, T_Function,
             T_HereDoc, T_HereString, T_IfExpression, T_Include, T_IndexedElement, T_IoDuplicate,
-            T_IoFile, T_NormalWord, T_OrIf, T_Pipeline, T_ProcSub, T_Redirecting, T_Script,
-            T_SelectIn, T_SimpleCommand, T_SourceCommand, T_Subshell, T_UntilExpression,
+            T_IoFile, T_KshCoprocess, T_NormalWord, T_OrIf, T_Pipeline, T_ProcSub, T_Redirecting,
+            T_Script, T_SelectIn, T_SimpleCommand, T_SourceCommand, T_Subshell, T_UntilExpression,
             T_WhileExpression, TC_And, TC_Binary, TC_Empty, TC_Group, TC_Nullary, TC_Or, TC_Unary,
         };
         if let Some(range) = self.build_arithmetic(stk, t).await {
@@ -727,7 +727,7 @@ impl Builder {
             }
             T_AndIf { lhs, rhs } | T_OrIf { lhs, rhs } => self.build_and_or_if(stk, lhs, rhs).await,
             T_Assignment { .. } => self.build_assignment(stk, None, t).await,
-            T_Backgrounded(body) => self.build_backgrounded(stk, id, body).await,
+            T_Backgrounded(b) | T_KshCoprocess(b) => self.build_background(stk, t, b).await,
             T_Backticked(body) => {
                 self.subshell(stk, id, "`..` expansion", async |b, stk| {
                     b.sequentially(stk, body).await
@@ -1009,16 +1009,22 @@ impl Builder {
         self.link_range(left, end)
     }
 
-    async fn build_backgrounded(&mut self, stk: &mut Stk, id: Id, body: &Token) -> Range {
+    /// `buildBackground`, for `T_Backgrounded` and `T_KshCoprocess`.
+    async fn build_background(&mut self, stk: &mut Stk, t: &Token, body: &Token) -> Range {
+        let id = t.id();
+        let reason = if matches!(&*t.inner, InnerToken::T_KshCoprocess(_)) {
+            "backgrounding '|&'"
+        } else {
+            "backgrounding '&'"
+        };
         let start = self.new_structural_node();
         let fork = self
-            .subshell(stk, id, "backgrounding '&'", async |b, stk| {
-                b.build(stk, body).await
-            })
+            .subshell(stk, id, reason, async |b, stk| b.build(stk, body).await)
             .await;
         let pid = self.new_node_range(CFNode::CFSetBackgroundPid(id));
         let status = self.new_node_range(CFNode::CFSetExitCode(id));
         self.link_range(start, fork);
+        // Add a join from the fork to warn about variable changes
         self.link_range_as(CFEdge::CFEFalseFlow, fork, pid);
         self.link_ranges(start, &[pid, status])
     }

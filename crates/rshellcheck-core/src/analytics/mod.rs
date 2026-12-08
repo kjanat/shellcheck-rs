@@ -125,7 +125,6 @@ node_checks! {
     arithmetic::check_wrong_arithmetic_assignment => T_SimpleCommand { .. },
     conditions::check_conditional_and_ors => TC_And { .. } | TC_Or { .. },
     script::check_function_declarations => T_Function { .. },
-    redirections::check_stderr_pipe => T_Pipe(..),
     variables::check_overriding_path => T_SimpleCommand { .. },
     quoting::check_array_as_string => T_Assignment { .. },
     commands::check_unsupported => _,

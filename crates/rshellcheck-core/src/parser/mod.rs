@@ -359,18 +359,24 @@ pub struct Parser {
     /// dead there, so that is the stack `notesForContext` reads at the end --
     /// whatever this parser goes on to push while it unwinds.
     frozen_contexts: Option<ContextStack>,
-    /// The dialect the script is being checked as, as far as it is known while
-    /// parsing: `--shell` or a file-wide `shell=` directive, else the shebang,
-    /// else `None` — which means the same as bash, the dialect ShellCheck
-    /// assumes when nothing says otherwise.
-    ///
-    /// Upstream's parser never asks, because every construct it accepts is
-    /// accepted by every shell it supports — with one exception, a `!` with
-    /// nothing to negate. See `empty_negation_ok` and `PARITY-NOTES.md`.
+    /// What the caller knows of the dialect: the `--shell` dialect when
+    /// `shell_flag_specified`, else the one the file name implies.
     shell_hint: Option<Shell>,
     /// Whether the caller passed `--shell`, which like a `shell=` directive
     /// means the shebang no longer decides anything and is not checked.
     shell_flag_specified: bool,
+    /// `parseShellType`: the dialect the body is parsed as. The top-level
+    /// `readScriptFile` settles it before reading the body, and a sourced
+    /// file is parsed as the dialect of the file that sources it.
+    ///
+    /// Two parse decisions consult it: a ksh `|&` (see
+    /// `ksh_coprocess_op_ahead`), and a `!` with nothing to negate, which
+    /// upstream's parser rejects for every dialect (see `empty_negation_ok`
+    /// and `PARITY-NOTES.md`).
+    parse_shell_type: Shell,
+    /// Whether this parser reads the checked script or a file it sources
+    /// (`readScriptFile sourced`).
+    script_file: ScriptFile,
     /// What this parse does with a `!` that has nothing to negate.
     empty_negation: EmptyNegation,
     /// `rcAnnotations`, which only the top-level `readScriptFile` reads.
@@ -385,6 +391,15 @@ pub struct Parser {
     /// not to whichever file the `source` was written in.
     root_filename: String,
     sources: Vec<String>,
+}
+
+/// The `sourced` argument of `readScriptFile`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ScriptFile {
+    /// The script being checked.
+    Checked,
+    /// A file the checked script sources.
+    Sourced,
 }
 
 /// Whether a `!` with nothing to negate parses, for bash.
@@ -518,6 +533,8 @@ impl Parser {
         Self {
             shell_hint,
             shell_flag_specified,
+            parse_shell_type: Shell::Bash,
+            script_file: ScriptFile::Checked,
             empty_negation: EmptyNegation::Allowed,
             rc_annotations: Vec::new(),
             sys: Rc::new(NoExternalSources),
@@ -1129,6 +1146,8 @@ impl Parser {
             self.shell_hint,
         );
         sub.empty_negation = self.empty_negation.for_sub_parse();
+        sub.parse_shell_type = self.parse_shell_type;
+        sub.script_file = self.script_file;
         sub.line = start.line;
         sub.col = start.column;
         sub.next_id = self.next_id;

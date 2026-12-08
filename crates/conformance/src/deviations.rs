@@ -17,7 +17,7 @@
 use std::io::Write;
 use std::process::{Command, Stdio};
 
-use rshellcheck_core::checker::shell_from_filename;
+use rshellcheck_core::data::shell_from_filename;
 use rshellcheck_core::{Dialect, Shell};
 
 use crate::CommentKey;
@@ -379,6 +379,7 @@ fn function_tail_cd(
                     | InnerToken::T_Backticked(_)
                     | InnerToken::T_Banged(_)
                     | InnerToken::T_Backgrounded(_)
+                    | InnerToken::T_KshCoprocess(_)
                     | InnerToken::T_CoProc { .. }
                     | InnerToken::T_SelectIn { .. }
                     | InnerToken::T_ForIn { .. }

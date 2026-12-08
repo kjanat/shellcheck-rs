@@ -731,7 +731,7 @@ fn direct_command_name_and_token(cmd: &Token) -> (Option<String>, &Token) {
 fn recursion_check_list(params: &Parameters, name: &str, mut t: &Token, out: &mut Out) {
     loop {
         t = match &*t.inner {
-            InnerToken::T_Backgrounded(inner) => inner,
+            InnerToken::T_Backgrounded(inner) | InnerToken::T_KshCoprocess(inner) => inner,
             InnerToken::T_AndIf { lhs, .. } | InnerToken::T_OrIf { lhs, .. } => lhs,
             _ => break,
         };

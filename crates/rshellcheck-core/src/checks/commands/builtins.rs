@@ -47,6 +47,7 @@ fn stable_trap_variables(params: &Parameters, trap: &Token, action: &Token) -> H
                 | InnerToken::T_SelectIn { .. }
                 | InnerToken::T_Subshell(_)
                 | InnerToken::T_Backgrounded(_)
+                | InnerToken::T_KshCoprocess(_)
         )
     }) {
         return HashSet::new();

@@ -4,11 +4,12 @@
 use crate::analytics;
 use crate::analyzer_lib;
 use crate::ast::Id;
+use crate::data::shell_from_filename;
 use crate::dialect::Dialect;
 use crate::dialect_policy;
 use crate::interface::{
     CheckResult, CheckSpec, Code, Comment, NoExternalSources, Position, PositionedComment,
-    RcParseProblem, Severity, Shell, System, TokenComment,
+    RcParseProblem, Severity, System, TokenComment,
 };
 use crate::parser::{self, ParseNote};
 use std::rc::Rc;
@@ -331,24 +332,6 @@ fn order_key(pc: &PositionedComment) -> OrderKey<'_> {
     )
 }
 
-/// `shellFromFilename`: infer a fallback shell from the file extension.
-#[must_use]
-pub fn shell_from_filename(filename: &str) -> Option<Shell> {
-    let candidates = [
-        (".ksh", Shell::Ksh),
-        (".bash", Shell::Bash),
-        (".bats", Shell::Bash),
-        (".dash", Shell::Dash),
-        (".envrc", Shell::Bash),
-    ];
-    for (ext, sh) in candidates {
-        if filename.ends_with(ext) {
-            return Some(sh);
-        }
-    }
-    None
-}
-
 #[cfg(test)]
 #[allow(non_snake_case)]
 mod source_tests {
@@ -356,7 +339,7 @@ mod source_tests {
     //! `mockedSystemInterface`. The ones that read an rc file are in
     //! `rshellcheck::rc`, where this port reads it.
     use super::*;
-    use crate::interface::{ErrorMessage, MockSystem};
+    use crate::interface::{ErrorMessage, MockSystem, Shell};
     use std::cell::RefCell;
 
     /// `getErrors`: the codes, sorted.
@@ -1128,6 +1111,108 @@ mod source_tests {
     #[test]
     fn prop_findsParseIssue() {
         assert_eq!(check("echo \"$12\""), vec![1037]);
+    }
+
+    #[test]
+    fn prop_kshCoprocessRead() {
+        assert_eq!(
+            check(
+                "#!/bin/ksh\nprintf '%s\\n' data |&\nread -pr record\nprintf '%s\\n' \"$record\""
+            ),
+            Vec::<i64>::new()
+        );
+    }
+
+    #[test]
+    fn prop_kshCoprocessReadWithoutSpaces() {
+        assert_eq!(
+            check(
+                "#!/bin/ksh\nprintf '%s\\n' data|&read -r record <&p\nprintf '%s\\n' \"$record\""
+            ),
+            Vec::<i64>::new()
+        );
+    }
+
+    #[test]
+    fn prop_kshCoprocessAssignmentScope() {
+        assert_eq!(
+            check(
+                "#!/bin/ksh\nvalue=parent\nvalue=child && : |&\nwait \"$!\"\nprintf '%s\\n' \"$value\""
+            ),
+            vec![2030, 2031]
+        );
+    }
+
+    #[test]
+    fn prop_kshCoprocessEof() {
+        assert_eq!(check("#!/bin/ksh\ntrue|&"), Vec::<i64>::new());
+    }
+
+    #[test]
+    fn prop_kshCoprocessFilename() {
+        assert_eq!(check_file("example.ksh", "true|&"), Vec::<i64>::new());
+    }
+
+    #[test]
+    fn prop_kshCoprocessDirective() {
+        assert_eq!(
+            check("#!/bin/bash\n#shellcheck shell=ksh\ntrue|&"),
+            Vec::<i64>::new()
+        );
+    }
+
+    #[test]
+    fn prop_kshCoprocessOverride() {
+        assert_eq!(
+            check_with_spec(
+                &[],
+                &CheckSpec {
+                    shell_type_override: Some(Shell::Ksh),
+                    script: "#!/bin/bash\ntrue|&".to_string(),
+                    ..CheckSpec::default()
+                }
+            ),
+            Vec::<i64>::new()
+        );
+    }
+
+    #[test]
+    fn prop_kshCoprocessInSourcedCode() {
+        assert_eq!(
+            check_with_includes(
+                &[("helper", "#!/bin/bash\ntrue |&")],
+                "#!/bin/ksh\n. helper"
+            ),
+            Vec::<i64>::new()
+        );
+    }
+
+    #[test]
+    fn prop_bashStderrPipe() {
+        assert_eq!(
+            check("#!/bin/bash\nprintf '%s\\n' data |&\ncat"),
+            Vec::<i64>::new()
+        );
+    }
+
+    #[test]
+    fn prop_bashOverrideKeepsStderrPipe() {
+        assert_eq!(
+            check_with_spec(
+                &[],
+                &CheckSpec {
+                    shell_type_override: Some(Shell::Bash),
+                    script: "#!/bin/ksh\n#shellcheck shell=ksh\ntrue|&".to_string(),
+                    ..CheckSpec::default()
+                }
+            ),
+            vec![1072]
+        );
+    }
+
+    #[test]
+    fn prop_shStderrPipe() {
+        assert_eq!(check("#!/bin/sh\nprintf '%s\\n' data |& cat"), vec![3029]);
     }
 
     #[test]

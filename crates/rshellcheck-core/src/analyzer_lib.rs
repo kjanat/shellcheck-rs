@@ -1606,14 +1606,15 @@ fn push_modified(t: &Token, out: &mut Vec<StackData>) {
 
 fn lead_type(ctx: &FlowCtx, t: &Token) -> Scope {
     use InnerToken::{
-        T_Backgrounded, T_Backticked, T_BatsTest, T_CoProcBody, T_DollarExpansion, T_Redirecting,
-        T_Subshell,
+        T_Backgrounded, T_Backticked, T_BatsTest, T_CoProcBody, T_DollarExpansion, T_KshCoprocess,
+        T_Redirecting, T_Subshell,
     };
     let s = |x: &str| Scope::SubshellScope(x.to_string());
     match &*t.inner {
         T_DollarExpansion(_) => s("$(..) expansion"),
         T_Backticked(_) => s("`..` expansion"),
         T_Backgrounded(_) => s("backgrounding &"),
+        T_KshCoprocess(_) => s("backgrounding |&"),
         T_Subshell(_) => s("(..) group"),
         T_BatsTest { .. } => s("@bats test"),
         InnerToken::T_Function { .. } => Scope::FunctionScope,

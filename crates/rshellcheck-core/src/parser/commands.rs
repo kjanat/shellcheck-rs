@@ -16,6 +16,15 @@ pub(super) enum CmdSuffix {
     Eval,
 }
 
+/// `readSeparator`'s `Maybe BackgroundOperator`: `;` or a newline, `&`, or
+/// a ksh `|&`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Separator {
+    Sequential,
+    Ampersand,
+    Coprocess,
+}
+
 impl Parser {
     pub(super) fn empty_literal(&mut self) -> Token {
         let p = self.pos();
@@ -220,7 +229,15 @@ impl Parser {
         Ok(())
     }
 
-    pub(super) async fn read_separator_op(&mut self, stk: &mut Stk) -> Option<char> {
+    /// `readKshCoprocessOp`, as a lookahead: in Ksh, `|&` terminates the
+    /// preceding and-or list, like `&`.
+    fn ksh_coprocess_op_ahead(&self) -> bool {
+        self.parse_shell_type == Shell::Ksh
+            && self.peek() == Some('|')
+            && self.peek_at(1) == Some('&')
+    }
+
+    pub(super) async fn read_separator_op(&mut self, stk: &mut Stk) -> Option<Separator> {
         // `notFollowedBy2 (void g_AND_IF <|> void readCaseSeparator)`, whose
         // last arm is `lookAhead (readLineBreak >> g_Esac)`: `g_Esac` reads as
         // much of `esac` as matches before it fails, so a command that ends
@@ -241,6 +258,12 @@ impl Parser {
                 Err(())
             })
             .await;
+        // `(Just Coprocess <$ readKshCoprocessOp) <|> ...`
+        if self.ksh_coprocess_op_ahead() {
+            self.bump();
+            self.bump();
+            return Some(Separator::Coprocess);
+        }
         match self.peek() {
             Some('&') if self.peek_at(1) != Some('&') => {
                 let pos = self.pos();
@@ -278,7 +301,7 @@ impl Parser {
                 } else {
                     self.reset(m);
                 }
-                Some('&')
+                Some(Separator::Ampersand)
             }
             Some(';') if matches!(self.peek_at(1), Some(';' | '&')) => {
                 // `notFollowedBy2 (void g_AND_IF <|> void readCaseSeparator)`,
@@ -300,17 +323,17 @@ impl Parser {
             }
             Some(';') => {
                 self.bump();
-                Some(';')
+                Some(Separator::Sequential)
             }
             _ => None,
         }
     }
 
-    /// Returns (`separator_char`, (start,end)) or None.
+    /// Returns (separator, (start,end)) or None.
     pub(super) async fn read_separator(
         &mut self,
         stk: &mut Stk,
-    ) -> Option<(char, (Position, Position))> {
+    ) -> Option<(Separator, (Position, Position))> {
         let start = self.pos();
         if let Some(op) = self.read_separator_op(stk).await {
             let end = self.pos();
@@ -324,7 +347,7 @@ impl Parser {
                 let s2 = self.pos();
                 self.newline_list(stk).await;
                 let e2 = self.pos();
-                Some(('\n', (s2, e2)))
+                Some((Separator::Sequential, (s2, e2)))
             } else {
                 self.reset(m);
                 None
@@ -417,10 +440,11 @@ impl Parser {
                 return Ok(terms);
             };
             let id = self.next_id_between(start, end);
-            let node = if sep == '&' {
-                Token::new(id, InnerToken::T_Backgrounded(current))
-            } else {
-                current
+            // `transformWithSeparator`
+            let node = match sep {
+                Separator::Ampersand => Token::new(id, InnerToken::T_Backgrounded(current)),
+                Separator::Coprocess => Token::new(id, InnerToken::T_KshCoprocess(current)),
+                Separator::Sequential => current,
             };
             // Only complete root statements are safe to retain after a fatal error.
             // Nested/unfinished compounds and unread here-documents are not committed.
@@ -709,7 +733,7 @@ impl Parser {
     /// That keeps upstream's reading, and its error.
     fn empty_negation_ok(&self) -> bool {
         if self.empty_negation == super::EmptyNegation::Refused
-            || self.shell_hint.unwrap_or(Shell::Bash) != Shell::Bash
+            || self.parse_shell_type != Shell::Bash
         {
             return false;
         }
@@ -746,7 +770,11 @@ impl Parser {
         loop {
             let m = self.mark();
             self.spacing();
-            if self.peek() == Some('|') && self.peek_at(1) != Some('|') {
+            // `notFollowedBy2 g_OR_IF`, `notFollowedBy2 readKshCoprocessOp`
+            if self.peek() == Some('|')
+                && self.peek_at(1) != Some('|')
+                && !self.ksh_coprocess_op_ahead()
+            {
                 let pstart = self.pos();
                 self.bump();
                 let mut op = String::from("|");
@@ -1222,6 +1250,8 @@ impl Parser {
             self.shell_hint,
         );
         sub.empty_negation = self.empty_negation.for_sub_parse();
+        sub.parse_shell_type = self.parse_shell_type;
+        sub.script_file = super::ScriptFile::Sourced;
         sub.next_id = self.next_id;
         sub.next_serial = self.next_serial;
         sub.contexts.clone_from(&self.contexts);
@@ -3060,24 +3090,23 @@ impl Parser {
                 .iter()
                 .any(|a| matches!(a, Annotation::ShellOverride(_)));
 
-        // Settle the dialect before the body is read, in the order the analyzer
-        // resolves it: what the caller said (already in `shell_hint`), then a
-        // file-wide `shell=` directive, then the shebang. Only one parse
-        // decision consults it -- see `empty_negation_ok`.
-        if self.shell_hint.is_none() {
-            self.shell_hint = annotations.iter().find_map(|a| match a {
-                Annotation::ShellOverride(s) => {
-                    crate::dialect::Dialect::from_name(s).map(crate::dialect::Dialect::floor)
-                }
-                _ => None,
-            });
-        }
-        if self.shell_hint.is_none()
-            && let InnerToken::T_Literal(sb) = &*shebang.inner
-        {
-            self.shell_hint =
-                crate::dialect::Dialect::from_name(&ast_lib::executable_from_shebang(sb))
-                    .map(crate::dialect::Dialect::floor);
+        // `parseShellType`: `--shell`, else the first `shell=` directive or
+        // the shebang, else the file name, else Bash. A sourced file keeps
+        // the dialect of the file that sources it.
+        if self.script_file == super::ScriptFile::Checked {
+            let (shell_override, filename_shell) = if self.shell_flag_specified {
+                (self.shell_hint, None)
+            } else {
+                (None, self.shell_hint)
+            };
+            let executable = match &*shebang.inner {
+                InnerToken::T_Literal(sb) => ast_lib::executable_from_shebang(sb),
+                _ => String::new(),
+            };
+            self.parse_shell_type = shell_override
+                .or_else(|| crate::data::shell_from_annotations(&annotations, &executable))
+                .or(filename_shell)
+                .unwrap_or(Shell::Bash);
         }
         let unsupported_shell = !ignore_shebang && self.verify_shebang(&start, &shebang);
 
@@ -3600,6 +3629,28 @@ mod tests {
             .read_term(stk)
             .await
             .ok_or(())));
+    }
+    #[test]
+    fn prop_readKshCoprocessAndOr() {
+        let root =
+            super::super::parse_script("-", "#!/bin/ksh\ntrue && echo data |& read -r -p record")
+                .root
+                .expect("parses");
+        let InnerToken::T_Annotation { token, .. } = &*root.inner else {
+            panic!("{root:?}");
+        };
+        let InnerToken::T_Script { commands, .. } = &*token.inner else {
+            panic!("{token:?}");
+        };
+        assert_eq!(commands.len(), 2, "{commands:?}");
+        assert!(
+            matches!(&*commands[0].inner, InnerToken::T_KshCoprocess(t) if matches!(&*t.inner, InnerToken::T_AndIf { .. })),
+            "{commands:?}"
+        );
+    }
+    #[test]
+    fn prop_readKshCoprocessBeforeClosingDelimiter() {
+        assert!(is_ok("#!/bin/ksh\n{ true|& }", read_script));
     }
 
     #[test]

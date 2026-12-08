@@ -416,6 +416,8 @@ pub enum InnerToken {
     },
     /// `T_Backgrounded`: a command followed by `&`.
     T_Backgrounded(Token),
+    /// `T_KshCoprocess`: a command followed by a ksh `|&`.
+    T_KshCoprocess(Token),
     /// `T_Backticked`: a `` `...` `` command substitution.
     T_Backticked(Vec<Token>),
     /// `T_Bang`: the `!` keyword.
@@ -735,14 +737,14 @@ macro_rules! children_of {
             T_DollarSingleQuoted, T_Done, T_DoubleQuoted, T_EOF, T_Elif, T_Else, T_Esac, T_Extglob,
             T_FdRedirect, T_Fi, T_For, T_ForArithmetic, T_ForIn, T_Function, T_GREATAND, T_Glob,
             T_Greater, T_HereDoc, T_HereString, T_If, T_IfExpression, T_In, T_Include,
-            T_IndexedElement, T_IoDuplicate, T_IoFile, T_LESSAND, T_LESSGREAT, T_Lbrace, T_Less,
-            T_Literal, T_Lparen, T_NEWLINE, T_NormalWord, T_OR_IF, T_OrIf, T_ParamSubSpecialChar,
-            T_Pipe, T_Pipeline, T_ProcSub, T_Rbrace, T_Redirecting, T_Rparen, T_Script, T_Select,
-            T_SelectIn, T_Semi, T_SimpleCommand, T_SingleQuoted, T_SourceCommand, T_Subshell,
-            T_Then, T_UnparsedIndex, T_Until, T_UntilExpression, T_While, T_WhileExpression,
-            TA_Assignment, TA_Binary, TA_Expansion, TA_Parenthesis, TA_Sequence, TA_Trinary,
-            TA_Unary, TA_Variable, TC_And, TC_Binary, TC_Empty, TC_Group, TC_Nullary, TC_Or,
-            TC_Unary,
+            T_IndexedElement, T_IoDuplicate, T_IoFile, T_KshCoprocess, T_LESSAND, T_LESSGREAT,
+            T_Lbrace, T_Less, T_Literal, T_Lparen, T_NEWLINE, T_NormalWord, T_OR_IF, T_OrIf,
+            T_ParamSubSpecialChar, T_Pipe, T_Pipeline, T_ProcSub, T_Rbrace, T_Redirecting,
+            T_Rparen, T_Script, T_Select, T_SelectIn, T_Semi, T_SimpleCommand, T_SingleQuoted,
+            T_SourceCommand, T_Subshell, T_Then, T_UnparsedIndex, T_Until, T_UntilExpression,
+            T_While, T_WhileExpression, TA_Assignment, TA_Binary, TA_Expansion, TA_Parenthesis,
+            TA_Sequence, TA_Trinary, TA_Unary, TA_Variable, TC_And, TC_Binary, TC_Empty, TC_Group,
+            TC_Nullary, TC_Or, TC_Unary,
         };
         match $inner {
             TA_Binary { lhs, rhs, .. }
@@ -778,6 +780,7 @@ macro_rules! children_of {
             TA_Parenthesis(t)
             | T_Arithmetic(t)
             | T_Backgrounded(t)
+            | T_KshCoprocess(t)
             | T_Banged(t)
             | T_DollarArithmetic(t)
             | T_DollarBracket(t)

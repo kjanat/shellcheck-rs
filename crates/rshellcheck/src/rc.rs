@@ -1507,6 +1507,25 @@ mod tests {
     }
 
     #[test]
+    fn prop_kshCoprocessRc() {
+        assert_eq!(
+            check_with_rc(|| "shell=ksh\n", script("#!/bin/bash\ntrue|&")),
+            Vec::<i64>::new()
+        );
+    }
+
+    #[test]
+    fn prop_kshCoprocessDirectiveOverridesRc() {
+        assert_eq!(
+            check_with_rc(
+                || "shell=bash\n",
+                script("#!/bin/bash\n#shellcheck shell=ksh\ntrue|&")
+            ),
+            Vec::<i64>::new()
+        );
+    }
+
+    #[test]
     fn prop_canUseNoRC() {
         let spec = CheckSpec {
             ignore_rc: true,

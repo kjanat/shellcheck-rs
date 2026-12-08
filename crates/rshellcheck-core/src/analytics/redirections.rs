@@ -15,7 +15,6 @@ use crate::ast_lib::is_constant;
 use crate::ast_lib::oversimplify;
 use crate::cfg::get_unquoted_literal;
 use crate::data::COMMON_COMMANDS;
-use crate::interface::Shell;
 
 pub(super) fn check_pipe_pitfalls(_params: &Parameters, t: &Token, out: &mut Out) {
     let InnerToken::T_Pipeline { commands, .. } = &*t.inner else {
@@ -284,17 +283,6 @@ pub(super) fn check_redirect_to_same(params: &Parameters, t: &Token, out: &mut O
                 check_occurrences(params, redir_file, node, out);
             }
         }
-    }
-}
-
-pub(super) fn check_stderr_pipe(params: &Parameters, t: &Token, out: &mut Out) {
-    if params.shell != Shell::Ksh {
-        return;
-    }
-    if let InnerToken::T_Pipe(s) = &*t.inner
-        && s == "|&"
-    {
-        err(out, t.id(), 2118, "Ksh does not support |&. Use 2>&1 |.");
     }
 }
 
@@ -1686,16 +1674,6 @@ mod tests {
     }
 
     // checkShebangParameters
-
-    #[test]
-    fn prop_checkStderrPipe1() {
-        assert!(emits(check_stderr_pipe, "#!/bin/ksh\nfoo |& bar"));
-    }
-
-    #[test]
-    fn prop_checkStderrPipe2() {
-        assert!(!emits(check_stderr_pipe, "#!/bin/bash\nfoo |& bar"));
-    }
 
     // checkOverridingPath
 

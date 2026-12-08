@@ -583,14 +583,15 @@ fn would_have_been_glob(s: &str) -> bool {
 /// `leadType`/`subshellType` for a token (returns the subshell scope string).
 fn subshell_type(params: &Parameters, t: &Token) -> Option<String> {
     use InnerToken::{
-        T_Backgrounded, T_Backticked, T_BatsTest, T_CoProcBody, T_DollarExpansion, T_Redirecting,
-        T_Subshell,
+        T_Backgrounded, T_Backticked, T_BatsTest, T_CoProcBody, T_DollarExpansion, T_KshCoprocess,
+        T_Redirecting, T_Subshell,
     };
     let s = |x: &str| Some(x.to_string());
     match &*t.inner {
         T_DollarExpansion(_) => s("$(..) expansion"),
         T_Backticked(_) => s("`..` expansion"),
         T_Backgrounded(_) => s("backgrounding &"),
+        T_KshCoprocess(_) => s("backgrounding |&"),
         T_Subshell(_) => s("(..) group"),
         T_BatsTest { .. } => s("@bats test"),
         T_CoProcBody(_) => s("coproc"),
