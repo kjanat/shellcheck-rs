@@ -7,12 +7,10 @@ export interface ExternalCommandOptions {
 	readonly workingDirectory?: string;
 	readonly environment?: Readonly<Record<string, string | undefined>>;
 	readonly standardInput?: Uint8Array;
-	readonly timeoutSeconds?: number;
 }
 
 export interface CompletedExternalCommand {
 	readonly exitCode: number | null;
-	readonly timedOut: boolean;
 	readonly standardOutput: string;
 	readonly standardError: string;
 }
@@ -29,14 +27,12 @@ export function runCommandAndCaptureOutput(
 		input: options.standardInput,
 		encoding: 'utf8',
 		maxBuffer: 1024 * 1024 * 1024,
-		...(options.timeoutSeconds === undefined ? {} : { timeout: options.timeoutSeconds * 1000 }),
 	});
-	if (result.error !== undefined && result.signal === null) {
+	if (result.error !== undefined) {
 		throw result.error;
 	}
 	return {
 		exitCode: result.status,
-		timedOut: result.signal !== null && options.timeoutSeconds !== undefined,
 		standardOutput: result.stdout,
 		standardError: result.stderr,
 	};
@@ -56,10 +52,35 @@ export function runCommandAndRequireSuccess(
 	return completed.standardOutput.trim();
 }
 
+/**
+ * Runs a command with its standard error on this process's terminal, fails on
+ * a non-zero exit, and returns its standard output.
+ */
+export function runCommandWithInheritedStandardErrorAndReturnStandardOutput(
+	commandArguments: readonly [string, ...string[]],
+	options: Omit<ExternalCommandOptions, 'standardInput'> = {},
+): string {
+	const [command, ...commandLineArguments] = commandArguments;
+	const result = spawnSync(command, commandLineArguments, {
+		cwd: options.workingDirectory ?? repositoryRootDirectory,
+		env: options.environment ?? process.env,
+		stdio: ['ignore', 'pipe', 'inherit'],
+		encoding: 'utf8',
+		maxBuffer: 1024 * 1024 * 1024,
+	});
+	if (result.error !== undefined) {
+		throw result.error;
+	}
+	if (result.status !== 0) {
+		throw new Error(`${commandArguments.join(' ')} exited with ${result.status ?? 'a signal'}`);
+	}
+	return result.stdout;
+}
+
 /** Runs a command with its output on this process's terminal and fails on a non-zero exit. */
 export function runCommandWithInheritedOutput(
 	commandArguments: readonly [string, ...string[]],
-	options: Omit<ExternalCommandOptions, 'standardInput' | 'timeoutSeconds'> = {},
+	options: Omit<ExternalCommandOptions, 'standardInput'> = {},
 ): void {
 	const [command, ...commandLineArguments] = commandArguments;
 	const result = spawnSync(command, commandLineArguments, {

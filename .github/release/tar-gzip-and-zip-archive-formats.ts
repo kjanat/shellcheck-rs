@@ -25,11 +25,11 @@ function padToTarBlock(data: Uint8Array): Buffer {
 }
 
 /**
- * A gzipped tar archive laid out as Python's `tarfile` and `gzip` modules
- * write it: USTAR headers with zero owners and empty owner names, two end
- * blocks padded to a 10240-byte record, and a gzip header without a file name,
- * extra flags 0 and operating system 255 around a level 6 deflate stream.
- * Member paths must fit the 100-byte name field.
+ * A gzipped tar archive whose bytes depend only on its arguments: USTAR
+ * headers with zero owners and empty owner names, two end blocks padded to a
+ * 10240-byte record, and a gzip header without a file name, extra flags 0 and
+ * operating system 255 around a level 6 deflate stream. Member paths must fit
+ * the 100-byte name field.
  */
 export function writeTarGzArchive(files: readonly ArchiveFileToWrite[], modificationTimeInSeconds: number): Buffer {
 	const blocks: Buffer[] = [];
@@ -66,8 +66,8 @@ export function writeTarGzArchive(files: readonly ArchiveFileToWrite[], modifica
 }
 
 /**
- * A zip archive laid out as Python's `zipfile.ZipFile.writestr` writes deflated
- * entries: dated 1980-01-01, made on Unix, without extra fields.
+ * A zip archive whose bytes depend only on its arguments: deflated entries
+ * dated 1980-01-01, made on Unix, without extra fields.
  */
 export function writeZipArchive(files: readonly ArchiveFileToWrite[]): Buffer {
 	const dosDateOfFirstJanuary1980 = (1 << 5) | 1;

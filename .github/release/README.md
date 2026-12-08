@@ -57,7 +57,7 @@ version to the newest port release.
    `package-lock.json` with `npm install --package-lock-only`, and include
    both in the version commit; release builds use `--locked`.
 2. Review the tests and build artifacts from the pull request. The workflow
-   builds all 15 targets on relevant PR changes and checks workspace unit tests
+   builds all 15 targets on every pull request and checks workspace unit tests
    and the 4,067-entry behavior snapshot.
 3. After the intended commit is merged, verify its required signature, then
    create and push a tag such as `rshellcheck-v1.0.0`, and on the same commit
@@ -177,9 +177,9 @@ for the signing and verification model.
 
 Each release also includes three separate installable assets:
 
-- `kjanat-rshellcheck-wasm-VERSION.tgz` — install with `npm install ./FILE.tgz`.
-- `rshellcheck_wasm-VERSION-py3-none-any.whl` — install with `pip install ./FILE.whl`.
-- `rshellcheck_wasm-VERSION.tar.gz` — Python source distribution; installation
+- `kjanat-rshellcheck-wasm-VERSION.tgz`: install with `npm install ./FILE.tgz`.
+- `rshellcheck_wasm-VERSION-py3-none-any.whl`: install with `pip install ./FILE.whl`.
+- `rshellcheck_wasm-VERSION.tar.gz`: Python source distribution; installation
   builds a wheel without requiring Rust, because the WASM module is included.
 
 All three contain the same core WASM binary and the project license. Installed
@@ -226,11 +226,11 @@ Prerelease versions use the `next` dist-tag; stable versions use `latest`.
 After all distributions publish successfully, stable releases advance aliases
 derived from `tools/oracle.json`:
 
-- npm: `@kjanat/rshellcheck@upstream-0.11.0`, with the same dist-tag on WASM
+- npm: `@kjanat/rshellcheck@upstream-0.12.0`, with the same dist-tag on WASM
   and all platform packages.
-- Docker: `ghcr.io/kjanat/shellcheck-rs:upstream-0.11.0` and
-  `ghcr.io/kjanat/shellcheck-rs/binaries:upstream-0.11.0-TARGET`.
-- Git: the moving tag `upstream-0.11.0` points to our release commit, not the
+- Docker: `ghcr.io/kjanat/shellcheck-rs:upstream-0.12.0` and
+  `ghcr.io/kjanat/shellcheck-rs/binaries:upstream-0.12.0-TARGET`.
+- Git: the moving tag `upstream-0.12.0` points to our release commit, not the
   original upstream commit. Existing `rshellcheck-v*` release tags stay fixed.
 
 These aliases track our latest stable release based on that upstream version,

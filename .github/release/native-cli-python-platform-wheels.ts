@@ -126,7 +126,7 @@ export function composeNativeWheelMembers(
 		{
 			memberPath: `${information}/WHEEL`,
 			contents: text(
-				`Wheel-Version: 1.0\nGenerator: rshellcheck-release\nRoot-Is-Purelib: false\nTag: py3-none-${platformTag}\n`,
+				`Wheel-Version: 1.0\nGenerator: rshellcheck-release-tooling\nRoot-Is-Purelib: false\nTag: py3-none-${platformTag}\n`,
 			),
 			permissionMode: 0o644,
 		},

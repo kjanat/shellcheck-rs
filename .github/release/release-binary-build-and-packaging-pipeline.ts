@@ -16,6 +16,7 @@ import {
 	repositoryRootDirectory,
 	runCommandAndCaptureOutput,
 	runCommandAndRequireSuccess,
+	runCommandWithInheritedStandardErrorAndReturnStandardOutput,
 } from './external-process-execution.ts';
 import {
 	isJsonArray,
@@ -349,7 +350,7 @@ export function smokeTestReleaseBinaryCommand(
 ): void {
 	const environment = { ...process.env };
 	delete environment['SHELLCHECK_OPTS'];
-	const banner = runCommandAndRequireSuccess([...commandArguments, '--version'], { environment, timeoutSeconds: 60 });
+	const banner = runCommandAndRequireSuccess([...commandArguments, '--version'], { environment });
 	if (!`${banner}\n`.includes(`version: ${expectedVersion}\n`)) {
 		throw new Error('Binary version differs from Cargo version');
 	}
@@ -363,7 +364,6 @@ export function smokeTestReleaseBinaryCommand(
 		const completed = runCommandAndCaptureOutput([...commandArguments, '--norc', '-s', 'sh', '-f', 'json1', '-'], {
 			environment,
 			standardInput: Buffer.from(script, 'utf8'),
-			timeoutSeconds: 60,
 		});
 		if (completed.exitCode !== expectedExitCode || completed.standardError !== '') {
 			throw new Error(
@@ -384,11 +384,9 @@ export function smokeTestReleaseBinaryCommand(
 	}
 }
 
-/** `json.dumps(metadata, sort_keys=True)` of the release source, as earlier releases named it to `build.rs`. */
+/** The digest `build.rs` reads from `RSHELLCHECK_BUILD_IDENTITY` to name the release source. */
 function releaseBuildIdentityDigest(metadata: ReleaseSourceMetadata): string {
-	return sha256HexDigest(
-		`{"commit": "${metadata.commit}", "rust": "${metadata.rust}", "version": "${metadata.version}"}`,
-	);
+	return sha256HexDigest(JSON.stringify([metadata.commit, metadata.rust, metadata.version]));
 }
 
 /** Copies the `release-assets.json` that `build.rs` wrote for this build's final binary next to the binary. */
@@ -486,7 +484,8 @@ export function buildVerifyAndSmokeTestReleaseBinary(target: string): void {
 	}
 	const metadata = readReleaseSourceMetadata();
 	environment['RSHELLCHECK_BUILD_IDENTITY'] = releaseBuildIdentityDigest(metadata);
-	const cargoMessages = runCommandAndRequireSuccess(
+	// Cargo prints its JSON messages on stdout and the rendered diagnostics on stderr.
+	const cargoMessages = runCommandWithInheritedStandardErrorAndReturnStandardOutput(
 		[
 			backend === 'cross' ? 'cross' : 'cargo',
 			'build',

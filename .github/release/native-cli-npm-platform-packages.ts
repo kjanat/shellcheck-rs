@@ -18,7 +18,6 @@ import {
 } from './external-process-execution.ts';
 import {
 	isJsonArray,
-	isJsonObject,
 	parseJsonText,
 	requireJsonArray,
 	requireJsonObject,
@@ -36,30 +35,6 @@ import { copyFilePreservingTimestamps } from './wasm-binding-npm-and-python-dist
 export const nativeNpmManifestFileName = 'native-packages.json';
 export const nativeNpmLauncherPackageName = '@kjanat/rshellcheck';
 const nativeNpmSourceDirectory = path.join(repositoryRootDirectory, 'bindings/native/npm');
-
-/**
- * Python's `json.dumps(value)` with its default `, ` and `: ` separators and
- * ASCII escapes: earlier releases wrote every published package.json so.
- */
-export function serializeJsonOnOneLineLikePythonJsonDumps(value: unknown): string {
-	if (typeof value === 'string') {
-		return JSON.stringify(value).replace(
-			/[\u007f-￿]/gu,
-			(character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, '0')}`,
-		);
-	}
-	if (isJsonArray(value)) {
-		return `[${value.map(serializeJsonOnOneLineLikePythonJsonDumps).join(', ')}]`;
-	}
-	if (isJsonObject(value)) {
-		return `{${
-			Object.entries(value).map(([key, item]) =>
-				`${serializeJsonOnOneLineLikePythonJsonDumps(key)}: ${serializeJsonOnOneLineLikePythonJsonDumps(item)}`
-			).join(', ')
-		}}`;
-	}
-	return JSON.stringify(value);
-}
 
 /** `bindings/native/npm/platforms.json`: npm `os-cpu` key to release target. */
 export function readNpmPlatformTargets(): Map<string, string> {
@@ -132,16 +107,22 @@ export function buildNativeNpmPackages(requestedDirectory: string, label: string
 			);
 			writeFileSync(
 				path.join(stage, 'package.json'),
-				serializeJsonOnOneLineLikePythonJsonDumps({
-					name,
-					version: metadata.version,
-					os: [platform],
-					cpu: [architecture],
-					license: launcherManifest['license'],
-					repository: launcherManifest['repository'],
-					publishConfig: { access: 'public' },
-					files: ['bin', 'BUILD.json', 'LICENSE', 'README.md'],
-				}),
+				`${
+					JSON.stringify(
+						{
+							name,
+							version: metadata.version,
+							os: [platform],
+							cpu: [architecture],
+							license: launcherManifest['license'],
+							repository: launcherManifest['repository'],
+							publishConfig: { access: 'public' },
+							files: ['bin', 'BUILD.json', 'LICENSE', 'README.md'],
+						},
+						null,
+						2,
+					)
+				}\n`,
 			);
 			records.push(packNpmPackageDirectory(stage, directory));
 		} finally {
@@ -158,7 +139,7 @@ export function buildNativeNpmPackages(requestedDirectory: string, label: string
 		launcherManifest['optionalDependencies'] = dependencies;
 		writeFileSync(
 			path.join(launcherStage, 'package.json'),
-			serializeJsonOnOneLineLikePythonJsonDumps(launcherManifest),
+			`${JSON.stringify(launcherManifest, null, 2)}\n`,
 		);
 		records.push(packNpmPackageDirectory(launcherStage, directory));
 	} finally {

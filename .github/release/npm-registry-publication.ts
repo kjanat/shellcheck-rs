@@ -50,7 +50,6 @@ export function isTarballAlreadyPublished(tarballPath: string): boolean {
 	const spec = `${name}@${version}`;
 	const view = runCommandAndCaptureOutput(
 		['npm', 'view', spec, 'dist.integrity', '--json', `--registry=${npmRegistryUrl}`],
-		{ timeoutSeconds: 120 },
 	);
 	if (view.exitCode !== 0) {
 		const reply = view.standardOutput.trim() === '' ? undefined : parseJsonText(view.standardOutput);
