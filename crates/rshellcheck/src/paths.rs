@@ -52,18 +52,126 @@ pub fn does_file_exist(path: &str) -> bool {
     std::fs::metadata(path).is_ok_and(|m| !m.is_dir())
 }
 
-/// `getXdgDirectory XdgConfig`: `$XDG_CONFIG_HOME` when it is absolute, else
-/// `.config` in the home directory.
+/// The operating-system family whose conventions place the per-user
+/// configuration files. `System.Directory` answers differently on each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UserConfigurationPlatform {
+    /// `$HOME` and `$XDG_CONFIG_HOME`, joined with `/`.
+    UnixLike,
+    /// `%APPDATA%` and `%XDG_CONFIG_HOME%`, joined with `\`.
+    Windows,
+}
+
+impl UserConfigurationPlatform {
+    /// The family this binary was built for.
+    pub const CURRENT: Self = if cfg!(windows) {
+        Self::Windows
+    } else {
+        Self::UnixLike
+    };
+
+    const fn separator(self) -> char {
+        match self {
+            Self::UnixLike => '/',
+            Self::Windows => '\\',
+        }
+    }
+
+    /// `System.FilePath.isAbsolute` for this family. On Windows a path is
+    /// absolute with a drive and a root (`C:\x`, `C:/x`) or as a UNC path.
+    fn is_absolute_path(self, path: &str) -> bool {
+        match self {
+            Self::UnixLike => path.starts_with('/'),
+            Self::Windows => {
+                let mut chars = path.chars();
+                match (chars.next(), chars.next(), chars.next()) {
+                    (Some(drive), Some(':'), Some('\\' | '/')) => drive.is_ascii_alphabetic(),
+                    (Some('\\'), Some('\\'), _) => true,
+                    _ => false,
+                }
+            }
+        }
+    }
+
+    fn join_directory_and_file_name(self, directory: &str, file_name: &str) -> String {
+        let separator = self.separator();
+        if directory.ends_with(separator) || directory.ends_with('/') {
+            format!("{directory}{file_name}")
+        } else {
+            format!("{directory}{separator}{file_name}")
+        }
+    }
+}
+
+fn read_process_environment_variable(name: &str) -> Option<String> {
+    std::env::var(name).ok()
+}
+
+/// `getXdgDirectory XdgConfig`: `XDG_CONFIG_HOME` when it is absolute, else
+/// `.config` in the home directory, or `%APPDATA%` on Windows.
 #[must_use]
 pub fn xdg_config_home() -> Option<String> {
-    match std::env::var("XDG_CONFIG_HOME") {
-        Ok(dir) if Path::new(&dir).is_absolute() => Some(dir),
-        _ => std::env::var("HOME").ok().map(|home| {
-            Path::new(&home)
-                .join(".config")
-                .to_string_lossy()
-                .into_owned()
+    xdg_config_home_on_platform(
+        UserConfigurationPlatform::CURRENT,
+        &read_process_environment_variable,
+    )
+}
+
+fn xdg_config_home_on_platform(
+    platform: UserConfigurationPlatform,
+    environment_variable: &dyn Fn(&str) -> Option<String>,
+) -> Option<String> {
+    match environment_variable("XDG_CONFIG_HOME") {
+        Some(directory) if platform.is_absolute_path(&directory) => Some(directory),
+        _ => match platform {
+            UserConfigurationPlatform::UnixLike => environment_variable("HOME")
+                .map(|home| platform.join_directory_and_file_name(&home, ".config")),
+            UserConfigurationPlatform::Windows => environment_variable("APPDATA"),
+        },
+    }
+}
+
+/// `getXdgDirectory XdgConfig file_name`.
+#[must_use]
+pub fn xdg_config_file(file_name: &str) -> Option<String> {
+    xdg_config_file_on_platform(
+        UserConfigurationPlatform::CURRENT,
+        &read_process_environment_variable,
+        file_name,
+    )
+}
+
+fn xdg_config_file_on_platform(
+    platform: UserConfigurationPlatform,
+    environment_variable: &dyn Fn(&str) -> Option<String>,
+    file_name: &str,
+) -> Option<String> {
+    xdg_config_home_on_platform(platform, environment_variable)
+        .map(|directory| platform.join_directory_and_file_name(&directory, file_name))
+}
+
+/// `getAppUserDataDirectory application_name`: `$HOME/.application_name` on
+/// Unix-like systems and `%APPDATA%\application_name` on Windows.
+#[must_use]
+pub fn app_user_data_directory(application_name: &str) -> Option<String> {
+    app_user_data_directory_on_platform(
+        UserConfigurationPlatform::CURRENT,
+        &read_process_environment_variable,
+        application_name,
+    )
+}
+
+fn app_user_data_directory_on_platform(
+    platform: UserConfigurationPlatform,
+    environment_variable: &dyn Fn(&str) -> Option<String>,
+    application_name: &str,
+) -> Option<String> {
+    match platform {
+        UserConfigurationPlatform::UnixLike => environment_variable("HOME").map(|home| {
+            platform.join_directory_and_file_name(&home, &format!(".{application_name}"))
         }),
+        UserConfigurationPlatform::Windows => environment_variable("APPDATA")
+            .map(|app_data| platform.join_directory_and_file_name(&app_data, application_name)),
     }
 }
 
@@ -154,6 +262,101 @@ mod tests {
         assert_eq!(take_directory("/foo"), "/");
         assert_eq!(take_directory("/"), "/");
         assert_eq!(take_directory("//foo"), "//");
+    }
+
+    fn fake_environment(variables: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> + use<> {
+        let variables: Vec<(String, String)> = variables
+            .iter()
+            .map(|(name, value)| ((*name).to_string(), (*value).to_string()))
+            .collect();
+        move |name| {
+            variables
+                .iter()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value.clone())
+        }
+    }
+
+    #[test]
+    fn unix_like_user_configuration_files_come_from_home_and_xdg() {
+        let platform = UserConfigurationPlatform::UnixLike;
+        let home_only = fake_environment(&[("HOME", "/home/u"), ("APPDATA", "C:\\ignored")]);
+        assert_eq!(
+            app_user_data_directory_on_platform(platform, &home_only, "shellcheckrc").as_deref(),
+            Some("/home/u/.shellcheckrc")
+        );
+        assert_eq!(
+            xdg_config_file_on_platform(platform, &home_only, "shellcheckrc").as_deref(),
+            Some("/home/u/.config/shellcheckrc")
+        );
+        let with_xdg = fake_environment(&[("HOME", "/home/u"), ("XDG_CONFIG_HOME", "/cfg")]);
+        assert_eq!(
+            xdg_config_file_on_platform(platform, &with_xdg, "shellcheckrc").as_deref(),
+            Some("/cfg/shellcheckrc")
+        );
+        // A relative `XDG_CONFIG_HOME` is ignored.
+        let relative_xdg = fake_environment(&[("HOME", "/home/u"), ("XDG_CONFIG_HOME", "cfg")]);
+        assert_eq!(
+            xdg_config_home_on_platform(platform, &relative_xdg).as_deref(),
+            Some("/home/u/.config")
+        );
+        let nothing = fake_environment(&[]);
+        assert_eq!(
+            app_user_data_directory_on_platform(platform, &nothing, "shellcheckrc"),
+            None
+        );
+        assert_eq!(xdg_config_home_on_platform(platform, &nothing), None);
+    }
+
+    #[test]
+    fn windows_user_configuration_files_come_from_appdata_and_xdg() {
+        let platform = UserConfigurationPlatform::Windows;
+        let app_data = "C:\\Users\\u\\AppData\\Roaming";
+        // `HOME` plays no part on Windows.
+        let app_data_only = fake_environment(&[("APPDATA", app_data), ("HOME", "/home/u")]);
+        assert_eq!(
+            app_user_data_directory_on_platform(platform, &app_data_only, "shellcheckrc")
+                .as_deref(),
+            Some("C:\\Users\\u\\AppData\\Roaming\\shellcheckrc")
+        );
+        // Without `XDG_CONFIG_HOME` the second candidate equals the first.
+        assert_eq!(
+            xdg_config_file_on_platform(platform, &app_data_only, "shellcheckrc").as_deref(),
+            Some("C:\\Users\\u\\AppData\\Roaming\\shellcheckrc")
+        );
+        let with_xdg = fake_environment(&[("APPDATA", app_data), ("XDG_CONFIG_HOME", "D:/cfg/")]);
+        assert_eq!(
+            xdg_config_file_on_platform(platform, &with_xdg, "editorconfig.ini").as_deref(),
+            Some("D:/cfg/editorconfig.ini")
+        );
+        for not_absolute in ["cfg", "\\cfg", "C:cfg", "/cfg"] {
+            let relative_xdg =
+                fake_environment(&[("APPDATA", app_data), ("XDG_CONFIG_HOME", not_absolute)]);
+            assert_eq!(
+                xdg_config_home_on_platform(platform, &relative_xdg).as_deref(),
+                Some(app_data),
+                "{not_absolute}"
+            );
+        }
+        let unc = fake_environment(&[("XDG_CONFIG_HOME", "\\\\server\\share")]);
+        assert_eq!(
+            xdg_config_home_on_platform(platform, &unc).as_deref(),
+            Some("\\\\server\\share")
+        );
+        let nothing = fake_environment(&[("HOME", "/home/u")]);
+        assert_eq!(
+            app_user_data_directory_on_platform(platform, &nothing, "shellcheckrc"),
+            None
+        );
+        assert_eq!(xdg_config_home_on_platform(platform, &nothing), None);
+    }
+
+    #[test]
+    fn this_build_uses_the_platform_it_was_compiled_for() {
+        assert_eq!(
+            UserConfigurationPlatform::CURRENT == UserConfigurationPlatform::Windows,
+            cfg!(windows)
+        );
     }
 
     #[test]
