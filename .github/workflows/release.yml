@@ -295,7 +295,7 @@ jobs:
           github-token: ${{ github.token }}
       - name: Verify original signatures, package and smoke-test
         if: inputs.artifact_run_id == ''
-        run: uv run --locked --no-dev --package rshellcheck-release python -m registry_payload dist
+        run: node .github/release/registry-payload-from-published-immutable-release.ts dist
       - name: Verify resumed payload checksums and source identity
         if: inputs.artifact_run_id != ''
         run: |
