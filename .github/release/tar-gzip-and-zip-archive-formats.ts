@@ -25,21 +25,38 @@ function padToTarBlock(data: Uint8Array): Buffer {
 }
 
 /**
+ * The USTAR prefix and name fields of a member path: the whole path as the
+ * name when it fits 100 bytes, and otherwise the longest leading directories
+ * of at most 155 bytes as the prefix.
+ */
+function splitMemberPathIntoUstarPrefixAndName(memberPath: string): { prefix: string; name: string } {
+	if (Buffer.byteLength(memberPath) <= 100) {
+		return { prefix: '', name: memberPath };
+	}
+	for (let slash = memberPath.lastIndexOf('/'); slash > 0; slash = memberPath.lastIndexOf('/', slash - 1)) {
+		const prefix = memberPath.slice(0, slash);
+		const name = memberPath.slice(slash + 1);
+		if (Buffer.byteLength(prefix) <= 155 && Buffer.byteLength(name) <= 100 && name !== '') {
+			return { prefix, name };
+		}
+	}
+	throw new Error(`Archive member path fits no USTAR prefix and name: ${memberPath}`);
+}
+
+/**
  * A gzipped tar archive whose bytes depend only on its arguments: USTAR
  * headers with zero owners and empty owner names, two end blocks padded to a
  * 10240-byte record, and a gzip header without a file name, extra flags 0 and
- * operating system 255 around a level 6 deflate stream. Member paths must fit
- * the 100-byte name field.
+ * operating system 255 around a level 6 deflate stream.
  */
 export function writeTarGzArchive(files: readonly ArchiveFileToWrite[], modificationTimeInSeconds: number): Buffer {
 	const blocks: Buffer[] = [];
 	for (const file of files) {
-		if (Buffer.byteLength(file.memberPath) > 100) {
-			throw new Error(`Archive member path exceeds 100 bytes: ${file.memberPath}`);
-		}
+		const { prefix, name } = splitMemberPathIntoUstarPrefixAndName(file.memberPath);
 		const header = Buffer.alloc(tarBlockSizeInBytes);
+		tarStringField(prefix, 155).copy(header, 345);
 		Buffer.concat([
-			tarStringField(file.memberPath, 100),
+			tarStringField(name, 100),
 			tarOctalField(file.permissionMode, 8),
 			tarOctalField(0, 8),
 			tarOctalField(0, 8),

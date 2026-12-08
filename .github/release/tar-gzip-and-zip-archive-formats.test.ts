@@ -26,6 +26,12 @@ const repositoryFiles: readonly ArchiveFileToWrite[] = [
 		contents: readFileSync(path.join(import.meta.dirname, 'README.md')),
 		permissionMode: 0o644,
 	},
+	{
+		// 101 bytes: the name field holds 100.
+		memberPath: 'rshellcheck-1.2.0-rc.123-dev.0123456789ab-armv7-unknown-linux-musleabihf/completions/rshellcheck.bash',
+		contents: readFileSync(path.join(import.meta.dirname, 'package.json')),
+		permissionMode: 0o644,
+	},
 ];
 
 function temporaryDirectory(t: { after: (cleanup: () => void) => void }): string {
@@ -64,12 +70,13 @@ test('the system unzip extracts the written zip with its contents and modes', (t
 test('the readers return the files of archives the system tar and zip wrote', (t) => {
 	const directory = temporaryDirectory(t);
 	const content = path.join(directory, 'content');
-	mkdirSync(path.join(content, 'stem', 'completions'), { recursive: true });
 	for (const file of repositoryFiles) {
+		mkdirSync(path.dirname(path.join(content, file.memberPath)), { recursive: true });
 		writeFileSync(path.join(content, file.memberPath), file.contents);
 	}
-	execFileSync('tar', ['--format=ustar', '-czf', '../archive.tar.gz', 'stem'], { cwd: content });
-	execFileSync('zip', ['-q', '-r', '../archive.zip', 'stem'], { cwd: content });
+	const topLevelDirectories = [...new Set(repositoryFiles.map((file) => file.memberPath.split('/', 1)[0] ?? ''))];
+	execFileSync('tar', ['--format=ustar', '-czf', '../archive.tar.gz', ...topLevelDirectories], { cwd: content });
+	execFileSync('zip', ['-q', '-r', '../archive.zip', ...topLevelDirectories], { cwd: content });
 	for (const files of [
 		readRegularFilesOfTarGzArchive(readFileSync(path.join(directory, 'archive.tar.gz'))),
 		readFilesOfZipArchive(readFileSync(path.join(directory, 'archive.zip'))),
