@@ -207,7 +207,14 @@ impl Fixture {
             .stdin
             .take()
             .ok_or_else(|| io::Error::other("stdin is not piped"))?;
-        input.write_all(stdin.unwrap_or_default().as_bytes())?;
+        // A run that never reads stdin can exit first, and the write then
+        // reports a broken pipe.
+        input
+            .write_all(stdin.unwrap_or_default().as_bytes())
+            .or_else(|error| match error.kind() {
+                io::ErrorKind::BrokenPipe => Ok(()),
+                _ => Err(error),
+            })?;
         drop(input);
         let out = child.wait_with_output()?;
         Ok(Run {

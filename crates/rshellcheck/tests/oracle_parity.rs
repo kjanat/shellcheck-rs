@@ -112,7 +112,14 @@ fn run(binary: &Path, dir: &Path, case: &Case) -> io::Result<Run> {
         .stdin
         .take()
         .ok_or_else(|| io::Error::other("stdin is not piped"))?;
-    input.write_all(case.stdin)?;
+    // A run that rejects its flags exits with stdin unread, and the write
+    // then reports a broken pipe.
+    input
+        .write_all(case.stdin)
+        .or_else(|error| match error.kind() {
+            io::ErrorKind::BrokenPipe => Ok(()),
+            _ => Err(error),
+        })?;
     drop(input);
     let out = child.wait_with_output()?;
     Ok(Run {
