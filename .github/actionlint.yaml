@@ -1,5 +1,12 @@
-# yaml-language-server: $schema=https://cdn.jsdelivr.net/gh/kjanat/actionlint@f97b5231b8634a165263db1fad9ee0e13d4700e4/actionlint.schema.json
+# yaml-language-server: $schema=https://cdn.jsdelivr.net/gh/kjanat/actionlint@master/actionlint.schema.json
 ---
+lint:
+  experimental: true
+  dependencies: { fail-on-all: false }
+  rules:
+    preset: all
+    disable:
+      - unpinned-reference
 plugins:
-  - kjanat/actionlint-plugin-shellcheck@v0.3.1
-  - kjanat/actionlint-plugin-ruff@v0.2.0
+  - github.com/kjanat/actionlint-plugin-shellcheck@v0.3.1
+  - github.com/kjanat/actionlint-plugin-ruff@v0.4.0
