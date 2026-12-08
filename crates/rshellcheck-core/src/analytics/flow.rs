@@ -762,6 +762,78 @@ mod tests {
     }
 
     #[test]
+    fn prop_checkSetESuppressed20() {
+        assert!(tree_emits(
+            check_set_e_suppressed,
+            "set -e; set -o pipefail; f(){ :; }; x=$(f)"
+        ));
+    }
+
+    #[test]
+    fn prop_checkSetESuppressed21() {
+        assert!(tree_emits(
+            check_set_e_suppressed,
+            "set -e; set +o inherit_errexit; f(){ :; }; x=$(f)"
+        ));
+    }
+
+    #[test]
+    fn prop_checkSetESuppressed22() {
+        assert!(tree_emits(
+            check_set_e_suppressed,
+            "set -e; set -o vi; f(){ :; }; x=$(f)"
+        ));
+    }
+
+    #[test]
+    fn prop_checkSetESuppressed23() {
+        assert!(tree_emits(
+            check_set_e_suppressed,
+            "set -e; set -o noglob; f(){ :; }; x=$(f)"
+        ));
+    }
+
+    #[test]
+    fn prop_checkSetESuppressed24() {
+        assert!(!tree_emits(
+            check_set_e_suppressed,
+            "set -e; shopt -s inherit_errexit; set -o pipefail; f(){ :; }; x=$(f)"
+        ));
+    }
+
+    #[test]
+    fn prop_checkSetESuppressed24B() {
+        assert!(!tree_emits(
+            check_set_e_suppressed,
+            "builtin set -e; builtin shopt -s inherit_errexit; builtin set -o pipefail; f(){ :; }; x=$(f)"
+        ));
+    }
+
+    #[test]
+    fn prop_checkSetESuppressed25() {
+        assert!(tree_emits(
+            check_set_e_suppressed,
+            "set -e; shopt -u inherit_errexit; set -o pipefail; f(){ :; }; x=$(f)"
+        ));
+    }
+
+    #[test]
+    fn prop_checkSetESuppressed26() {
+        assert!(tree_emits(
+            check_set_e_suppressed,
+            "set -e; set -euo pipefail; f(){ :; }; x=$(f)"
+        ));
+    }
+
+    #[test]
+    fn prop_checkSetESuppressed27() {
+        assert!(tree_emits(
+            check_set_e_suppressed,
+            "builtin set -e; builtin set -euo pipefail; f(){ :; }; x=$(f)"
+        ));
+    }
+
+    #[test]
     fn extra_masked_returns_harmless_wrapper_and_deliberate_masks() {
         // `isHarmlessCommand` is about the *masked* command, so `echo $(false)`
         // still reports: it is `false`'s status that is lost.
