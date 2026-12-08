@@ -1,5 +1,7 @@
 //! Configuration lookup (`.shellcheckrc`, EditorConfig, `--rcfile`, `--norc`)
-//! and exit codes, against output captured from the oracle (v0.11.0).
+//! and exit codes, against output captured from the oracle (v0.12.0). Upstream
+//! dies on a glob that is not a regex; that test pins the port's report
+//! (DIVERGENCES.md, Z6).
 //!
 //! Expected output names the fixture's root as `{T}`, its checkstyle escape as
 //! `{TX}`, message-escaped paths as `{TM}`/`{TMX}`, and the first 15

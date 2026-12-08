@@ -1,5 +1,5 @@
 //! Formatter output tests against known-good strings captured from the real
-//! `shellcheck` oracle (v0.11.0) on a small autofix script:
+//! `shellcheck` oracle (v0.12.0) on a small autofix script:
 //!
 //! ```sh
 //! #!/bin/bash
