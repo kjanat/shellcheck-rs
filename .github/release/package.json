@@ -7,15 +7,15 @@
 	"type": "module",
 	"scripts": {
 		"test": "node --test \"*.test.ts\"",
-		"typecheck": "tsc --project tsconfig.json"
+		"typecheck": "tsrs-wasm -p tsconfig.json"
 	},
 	"dependencies": {
 		"@kjanat/dreamcli": "5.7.0",
 		"smol-toml": "1.9.1"
 	},
 	"devDependencies": {
-		"@types/node": "26.6.11",
-		"typescript": "7.0.2"
+		"@tsrs/wasm": "7.1.0-rc.2",
+		"@types/node": "26.6.11"
 	},
 	"engines": {
 		"node": ">=24.2"
