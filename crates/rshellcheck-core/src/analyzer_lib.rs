@@ -2000,6 +2000,23 @@ fn get_printf_variable(base: &Token, rest: &[Token]) -> Option<(Token, Token, St
     )
 }
 
+/// `getCompgenArray`: compgen -V arr stores the completions in the array arr
+/// rather than printing them.
+fn get_compgen_array(base: &Token, rest: &[Token]) -> Option<(Token, Token, String, DataType)> {
+    let flags = cfg_get_generic_opts(rest);
+    let (_, (_, value)) = flags.iter().find(|(f, _)| f == "V")?;
+    let name = ast_lib::get_literal_string(value)?;
+    if !crate::cfg::is_variable_name(&name) {
+        return None;
+    }
+    Some((
+        base.clone(),
+        value.clone(),
+        name,
+        DataType::DataArray(DataSource::SourceExternal),
+    ))
+}
+
 /// `getWaitVariable`.
 fn get_wait_variable(base: &Token, rest: &[Token]) -> Option<(Token, Token, String, DataType)> {
     get_flag_assigned_variable(
@@ -2156,6 +2173,7 @@ fn get_modified_variable_command(
         "printf" => get_printf_variable(base, rest).into_iter().collect(),
         "wait" => get_wait_variable(base, rest).into_iter().collect(),
         "mapfile" | "readarray" => get_mapfile_array(base, rest).into_iter().collect(),
+        "compgen" => get_compgen_array(base, rest).into_iter().collect(),
         "DEFINE_boolean" | "DEFINE_float" | "DEFINE_integer" | "DEFINE_string" => {
             get_flag_variable(base, rest).into_iter().collect()
         }

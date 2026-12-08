@@ -2239,4 +2239,60 @@ mod tests {
     fn prop_checkUnassignedReferences53() {
         assert!(tree_emits(check_unassigned_references, "x=($foo)"));
     }
+
+    #[test]
+    fn prop_checkUnassignedReferences54() {
+        assert!(!tree_emits(
+            check_unassigned_references,
+            "f() { run true; echo \"$status $output ${lines[0]}\"; }"
+        ));
+    }
+
+    #[test]
+    fn prop_checkUnassignedReferences55() {
+        assert!(!tree_emits(
+            check_unassigned_references,
+            "#!/usr/bin/env bats\n@test 'foo' { run_wrapper; echo \"$status $stderr\"; }"
+        ));
+    }
+
+    #[test]
+    fn prop_checkUnassignedReferences56() {
+        assert!(tree_emits(
+            check_unassigned_references,
+            "f() { run true; echo $stderr; }"
+        ));
+    }
+
+    #[test]
+    fn prop_checkUnassignedReferences57() {
+        assert!(!tree_emits(
+            check_unassigned_references,
+            "f() { run -1 --separate-stderr false; echo \"$stderr ${stderr_lines[0]}\"; }"
+        ));
+    }
+
+    #[test]
+    fn prop_checkUnassignedReferences58() {
+        assert!(tree_emits(
+            check_unassigned_references,
+            "echo $stderr"
+        ));
+    }
+
+    #[test]
+    fn prop_checkUnassignedReferences59() {
+        assert!(!tree_emits(
+            check_unassigned_references,
+            "compgen -V files -G '*'; echo \"${files[@]}\""
+        ));
+    }
+
+    #[test]
+    fn prop_checkUnassignedReferences60() {
+        assert!(!tree_emits(
+            check_unassigned_references,
+            "compgen -A function -V funcs; echo \"${funcs[@]}\""
+        ));
+    }
 }
