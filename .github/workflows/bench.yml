@@ -39,7 +39,7 @@ jobs:
       harness: ${{ steps.harness.outputs.harness }}
     steps:
       - uses: actions/checkout@v7
-      - uses: jdx/mise-action@v5
+      - uses: kjanat/mise-action@v6
         with: { install_args: "python uv shellcheck" }
       - name: Pin the harness revision
         id: harness
@@ -96,7 +96,7 @@ jobs:
         include: ${{ fromJSON(needs.resolve.outputs.candidates) }}
     steps:
       - uses: actions/checkout@v7
-      - uses: jdx/mise-action@v5
+      - uses: kjanat/mise-action@v6
         with: { install_args: "python uv shellcheck" }
       - uses: actions/download-artifact@v8
         with: { name: candidate-plan, path: .bench }
@@ -166,7 +166,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with: { persist-credentials: false }
-      - uses: jdx/mise-action@v5
+      - uses: kjanat/mise-action@v6
         with: { install_args: "python uv hyperfine node kprint" }
       - name: Install measurement runtime dependencies
         run: sudo apt-get update -qq && sudo apt-get install -y -qq time libgmp10 libnuma1
@@ -225,7 +225,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with: { persist-credentials: false }
-      - uses: jdx/mise-action@v5
+      - uses: kjanat/mise-action@v6
         with: { install_args: "python uv node kprint" }
       - uses: actions/download-artifact@v8
         with: { name: bench-results, path: .bench/results/ci }
