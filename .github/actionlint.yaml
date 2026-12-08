@@ -7,6 +7,8 @@ lint:
     preset: all
     disable:
       - unpinned-reference
+    suspicious:
+      case-insensitive-conditions: info
 plugins:
   - github.com/kjanat/actionlint-plugin-shellcheck@v0.3.1
   - github.com/kjanat/actionlint-plugin-ruff@v0.4.0

@@ -28,6 +28,7 @@ jobs:
     name: Pin sources
     if: github.event_name != 'pull_request' || github.head_ref != 'validity/drift'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs: { cells: "${{ steps.cells.outputs.cells }}" }
     steps:
       - name: Checkout repository
@@ -71,6 +72,7 @@ jobs:
     needs: pin
     if: needs.pin.outputs.cells != '[]'
     runs-on: ubuntu-latest
+    timeout-minutes: 120
     permissions: { contents: read, packages: write, id-token: write, attestations: write }
     strategy:
       fail-fast: false
@@ -147,6 +149,7 @@ jobs:
     needs: build
     if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.build.result != 'skipped' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions: { contents: read, id-token: write, attestations: write }
     steps:
       - name: Download image digests
@@ -165,6 +168,7 @@ jobs:
     needs: [pin, build]
     if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.pin.result == 'success' && (needs.build.result == 'success' || needs.build.result == 'skipped') }}
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     permissions: { contents: write, pull-requests: write, packages: read, id-token: write }
     steps:
       - name: Checkout repository
@@ -304,6 +308,7 @@ jobs:
     name: Check the drift against the shells
     if: github.event_name == 'pull_request' && github.head_ref == 'validity/drift'
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions: { contents: read, packages: read }
     steps:
       - name: Checkout repository
