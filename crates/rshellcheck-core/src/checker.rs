@@ -498,6 +498,8 @@ mod source_tests {
             "{ cd /missing; echo continued; }",
             "case x in x) cd /missing;& y) echo continued;; esac",
             "if true; then if true; then cd /missing; fi; echo continued; fi",
+            "if true; then cd /missing; echo continued; fi; return",
+            "if true; then cd /missing; echo continued; fi; exit $?",
         ] {
             let script = format!("#!/bin/bash\nf() {{ {body}; }}\n");
             assert!(check(&script).contains(&2164), "{script}");

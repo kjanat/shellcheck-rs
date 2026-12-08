@@ -288,7 +288,62 @@ fn unclosed_test_quote(script: &str, port: &[CommentKey], oracle: &[CommentKey])
     })
 }
 
-// Recognize the old upstream predicate AND an ancestor that can overwrite the
+/// Upstream's second function-body exemption: `child` is followed by exactly
+/// one more statement, a bare `return` or `exit`, or one passing `$?`.
+fn precedes_status_passthrough(
+    commands: &[rshellcheck_core::ast::Token],
+    child: &rshellcheck_core::ast::Token,
+) -> bool {
+    use rshellcheck_core::ast::InnerToken;
+    use rshellcheck_core::ast_lib::get_literal_string;
+    let Some(at) = commands.iter().position(|t| t.id() == child.id()) else {
+        return false;
+    };
+    let [next] = &commands[at + 1..] else {
+        return false;
+    };
+    let InnerToken::T_Pipeline {
+        separators,
+        commands: stages,
+    } = &*next.inner
+    else {
+        return false;
+    };
+    let [stage] = stages.as_slice() else {
+        return false;
+    };
+    let InnerToken::T_Redirecting { redirs, cmd } = &*stage.inner else {
+        return false;
+    };
+    let InnerToken::T_SimpleCommand { assignments, words } = &*cmd.inner else {
+        return false;
+    };
+    if !separators.is_empty() || !redirs.is_empty() || !assignments.is_empty() {
+        return false;
+    }
+    let Some((name, args)) = words.split_first() else {
+        return false;
+    };
+    if !matches!(get_literal_string(name).as_deref(), Some("return" | "exit")) {
+        return false;
+    }
+    match args {
+        [] => true,
+        [arg] => {
+            if let InnerToken::T_NormalWord(parts) = &*arg.inner
+                && let [part] = parts.as_slice()
+                && let InnerToken::T_DollarBraced { braced: false, op } = &*part.inner
+            {
+                get_literal_string(op).as_deref() == Some("?")
+            } else {
+                false
+            }
+        }
+        _ => false,
+    }
+}
+
+// Recognize the upstream predicate AND an ancestor that can overwrite the
 // command's status. Match the precise diagnostic span; never waive SC2164 by code.
 fn function_tail_cd(
     script: &str,
@@ -357,7 +412,8 @@ fn function_tail_cd(
                             .is_some_and(|t| matches!(&*t.inner, InnerToken::T_Function { .. }))
                         {
                             return overwritten
-                                && commands.last().is_some_and(|t| t.id() == child.id());
+                                && (commands.last().is_some_and(|t| t.id() == child.id())
+                                    || precedes_status_passthrough(commands, child));
                         }
                         overwritten |= follows(commands);
                     }
@@ -782,6 +838,10 @@ mod tests {
             "f() { coproc { cd /missing; }; }",
             "f() { cd /missing & }",
             "f() { case x in x) cd /missing; echo continued;; esac; }",
+            "f() { if true; then cd /missing; echo continued; fi; return; }",
+            "f() { if true; then cd /missing; echo continued; fi; exit; }",
+            "f() { if true; then cd /missing; echo continued; fi; return $?; }",
+            "f() { for x in a b; do cd /missing; done; exit $?; }",
         ] {
             let port = crate::port_keys(script, "-", Some("bash")).expect("port");
             let oracle: Vec<_> = port.iter().filter(|k| k.code != 2164).cloned().collect();
@@ -815,6 +875,9 @@ mod tests {
             "f() { printf x | cd /missing; }",
             "cd /missing; echo continued",
             "f() { cd /missing; echo continued; }",
+            "f() { if true; then cd /missing; echo continued; fi; return 0; }",
+            "f() { if true; then cd /missing; echo continued; fi; return > out; }",
+            "f() { if true; then cd /missing; echo continued; fi; echo x; return; }",
         ] {
             let port = crate::port_keys(script, "-", Some("bash")).expect("port");
             let oracle: Vec<_> = port.iter().filter(|k| k.code != 2164).cloned().collect();
