@@ -99,11 +99,11 @@ compatibility libraries. The Rust release gate
 runs local behavior snapshots; the separate conformance workflow compares
 against the Haskell oracle.
 
-The target list, build, smoke test, packaging and assembly run as TypeScript
-on Node 24.2 or newer. The rest of the release tooling is the private
-`rshellcheck-release` uv workspace package. It shares the root `uv.lock` and
-`.venv`; `uv sync` installs it with the dev group for editor discovery. Run it from this checkout, using the editable
-workspace installation. CI selects only this package with `--no-dev`.
+The release tooling is TypeScript that Node 24.2 or newer runs directly. Each
+command is one file in this directory, run from this checkout with
+`node .github/release/<file>.ts`. `package.json` pins its one runtime
+dependency, `smol-toml`, and the type checker. Building and installing the
+Python packages needs `uv`.
 
 For local release-tooling checks:
 
@@ -112,8 +112,10 @@ npm ci --prefix .github/release
 npm run --prefix .github/release typecheck
 npm test --prefix .github/release
 node .github/release/release-binary-build-and-packaging-pipeline.ts plan
-uv run --locked --package rshellcheck-release python -m unittest discover -s .github/release -p 'test_*.py' -v
 ```
+
+`RSHELLCHECK_TEST_ASSET_LIFECYCLE=1` enables the test that builds the CLI with
+Cargo several times.
 
 The platform choices follow [Rust's supported targets](https://doc.rust-lang.org/rustc/platform-support.html),
 [GitHub's hosted runner labels](https://docs.github.com/en/actions/reference/runners/github-hosted-runners),
