@@ -148,7 +148,7 @@ metadata. Run Python commands with `uv run` from the root or a workspace member.
 
 ```sh
 cargo build --release -p rshellcheck-wasm --example check
-python bindings/wasm/fixtures.py
+node bindings/wasm/generate-native-parity-fixtures.mjs
 npm run test:wasm
 uv run --locked python -m unittest discover -s bindings/wasm/python -v
 (cd bindings/wasm/go && go test -race ./...)
@@ -156,7 +156,7 @@ npm run install:browser --workspace=@kjanat/rshellcheck-wasm
 npm run test:browser
 ```
 
-The same 26 cases are compared with the native core in Go, Python, Node and a real
+The same 35 cases are compared with the native core in Go, Python, Node and a real
 Chromium module worker. They cover diagnostics, fixes, Unicode/tabs, shell variants,
 source files, options, parse errors and invalid requests. Additional tests cover
 repeated calls, memory growth, ABI misuse, cancellation and fuel exhaustion.
