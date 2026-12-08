@@ -3579,6 +3579,34 @@ mod tests {
             Parser::read_simple_command
         ));
     }
+    #[test]
+    fn prop_readSimpleCommand16() {
+        assert!(is_ok(
+            "builtin export foo=(bar baz)",
+            Parser::read_simple_command
+        ));
+    }
+    #[test]
+    fn prop_readSimpleCommand17() {
+        assert!(is_ok(
+            "builtin declare -a foo=(bar baz)",
+            Parser::read_simple_command
+        ));
+    }
+    #[test]
+    fn prop_readSimpleCommand18() {
+        assert!(is_not_ok(
+            "builtin echo foo=(bar baz)",
+            Parser::read_simple_command
+        ));
+    }
+    #[test]
+    fn prop_readSimpleCommand19() {
+        assert!(is_not_ok(
+            "echo export foo=(bar baz)",
+            Parser::read_simple_command
+        ));
+    }
 
     #[test]
     fn prop_readPipeline() {
