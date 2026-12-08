@@ -23,7 +23,13 @@ import {
 	requireJsonObject,
 	requireStringField,
 } from './parsed-json-guards.ts';
-import { type ArchiveFileToWrite, writeTarGzArchive, writeZipArchive } from './tar-gzip-and-zip-archive-formats.ts';
+import {
+	type ArchiveFileToWrite,
+	readFilesOfReleaseArchive,
+	requireArchiveMember,
+	writeTarGzArchive,
+	writeZipArchive,
+} from './tar-gzip-and-zip-archive-formats.ts';
 
 export const releaseTagPrefix = 'rshellcheck-v';
 export const releaseLabelPattern = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u;
@@ -429,8 +435,18 @@ function releaseBuildIdentityDigest(metadata: ReleaseSourceMetadata): string {
 	return sha256HexDigest(JSON.stringify([metadata.commit, metadata.rust, metadata.version]));
 }
 
-/** Copies the `release-assets.json` that `build.rs` wrote for this build's final binary next to the binary. */
-function exportBuildAssetsOfFinalCargoBuild(cargoMessages: string, binaryPath: string): void {
+/**
+ * Writes the `release-assets.json` that `build.rs` wrote for this build's
+ * final binary next to the binary, with the binary's SHA-256. Fails unless
+ * the binary holds the marker `build.rs` links in for exactly that payload,
+ * build identity, target and feature set.
+ */
+function exportBuildAssetsOfFinalCargoBuild(
+	cargoMessages: string,
+	binaryPath: string,
+	target: ReleaseTargetTriple,
+	buildIdentityDigest: string,
+): void {
 	const events = cargoMessages.split('\n').filter((line) => line.startsWith('{')).map((line) =>
 		requireJsonObject(parseJsonText(line), 'Cargo message')
 	);
@@ -456,10 +472,35 @@ function exportBuildAssetsOfFinalCargoBuild(cargoMessages: string, binaryPath: s
 		path.dirname(requireStringField(artifact, 'executable', 'Cargo artifact')),
 		outputDirectory,
 	);
-	writeFileSync(
-		buildAssetsSidecarPath(binaryPath),
-		readFileSync(path.join(path.dirname(binaryPath), relative, 'release-assets.json')),
+	const payload = readFileSync(path.join(path.dirname(binaryPath), relative, 'release-assets.json'));
+	const features = artifact['features'];
+	if (!isJsonArray(features) || !features.every((feature) => typeof feature === 'string')) {
+		throw new TypeError('Cargo artifact lacks its feature list');
+	}
+	// `build.rs` reads the features from its `CARGO_FEATURE_<NAME>` variables.
+	const enabledFeatures = features.map((feature) => feature.toUpperCase().replaceAll('-', '_')).sort().join(',');
+	const marker = Buffer.from(
+		`RSHELLCHECK-BUILD-SHA256:${
+			sha256HexDigest(
+				Buffer.concat(
+					[payload, Buffer.from(buildIdentityDigest), Buffer.from(target), Buffer.from(enabledFeatures)].flatMap(
+						(part) => [part, Buffer.from('\n')],
+					),
+				),
+			)
+		}:END`,
+		'latin1',
 	);
+	const binary = readFileSync(binaryPath);
+	const firstMarker = binary.indexOf(marker);
+	if (firstMarker < 0 || binary.indexOf(marker, firstMarker + 1) >= 0) {
+		throw new Error('Build asset producer does not match the linked binary');
+	}
+	const sidecar = {
+		binary_sha256: sha256HexDigest(binary),
+		files: requireJsonObject(parseJsonText(payload.toString('utf8')), 'build assets'),
+	};
+	writeFileSync(buildAssetsSidecarPath(binaryPath), `${JSON.stringify(sidecar)}\n`);
 }
 
 function emulatedSmokeTestCommand(
@@ -521,7 +562,8 @@ export function buildVerifyAndSmokeTestReleaseBinary(
 		environment['MACOSX_DEPLOYMENT_TARGET'] = '11.0';
 	}
 	const metadata = readReleaseSourceMetadata();
-	environment['RSHELLCHECK_BUILD_IDENTITY'] = releaseBuildIdentityDigest(metadata);
+	const buildIdentityDigest = releaseBuildIdentityDigest(metadata);
+	environment['RSHELLCHECK_BUILD_IDENTITY'] = buildIdentityDigest;
 	// Cargo prints its JSON messages on stdout and the rendered diagnostics on stderr.
 	const cargoMessages = runCommandWithInheritedStandardErrorAndReturnStandardOutput(
 		[
@@ -541,7 +583,7 @@ export function buildVerifyAndSmokeTestReleaseBinary(
 	);
 	const binaryPath = builtReleaseBinaryPath(target);
 	verifyBinaryMatchesReleaseTarget(readFileSync(binaryPath), target);
-	exportBuildAssetsOfFinalCargoBuild(cargoMessages, binaryPath);
+	exportBuildAssetsOfFinalCargoBuild(cargoMessages, binaryPath, target, buildIdentityDigest);
 	const architecture = target.split('-', 1)[0];
 	if (backend === 'cargo' || target === 'x86_64-unknown-linux-musl' || target === 'i686-unknown-linux-musl') {
 		smokeTestReleaseBinaryCommand([binaryPath], metadata.version);
@@ -587,10 +629,14 @@ export function packReleaseArchive(target: string, label: string): string {
 		['README.md', Buffer.from(readme, 'utf8'), 0o644],
 		['BUILD.json', Buffer.from(`${JSON.stringify(buildJson, null, 2)}\n`, 'utf8'), 0o644],
 	];
-	const assets = requireJsonObject(
+	const sidecar = requireJsonObject(
 		parseJsonText(readFileSync(buildAssetsSidecarPath(binaryPath), 'utf8')),
-		'build assets',
+		'build assets sidecar',
 	);
+	if (sidecar['binary_sha256'] !== buildJson.binary_sha256) {
+		throw new Error('Build assets belong to another binary than the one in target');
+	}
+	const assets = requireJsonObject(sidecar['files'], 'build assets');
 	for (const name of Object.keys(assets)) {
 		files.push([name, Buffer.from(requireStringField(assets, name, 'build assets'), 'utf8'), 0o644]);
 	}
@@ -630,6 +676,24 @@ export function assembleReleasePayload(label: string): void {
 		throw new Error(
 			`Incomplete release: missing ${missing.join(', ') || 'none'}; unexpected ${unexpected.join(', ') || 'none'}`,
 		);
+	}
+	const metadata = readReleaseSourceMetadata();
+	for (const { target } of releaseBuildTargets) {
+		const archiveName = composeReleaseArchiveFileName(label, target);
+		const files = readFilesOfReleaseArchive(archiveName, readFileSync(path.join(distribution, archiveName)));
+		const prefix = `rshellcheck-${label}-${target}/`;
+		const binary = requireArchiveMember(files, archiveName, prefix + releaseBinaryFileName(target));
+		const buildJson = requireJsonObject(
+			parseJsonText(requireArchiveMember(files, archiveName, `${prefix}BUILD.json`).toString('utf8')),
+			`${archiveName} BUILD.json`,
+		);
+		const expectedBuild = { ...metadata, label, target, binary_sha256: sha256HexDigest(binary) };
+		for (const [key, value] of Object.entries(expectedBuild)) {
+			if (buildJson[key] !== value) {
+				throw new Error(`${archiveName}: mismatched ${key}`);
+			}
+		}
+		verifyBinaryMatchesReleaseTarget(binary, target);
 	}
 	const sourceArchive = `rshellcheck-${label}-source.tar.gz`;
 	runCommandAndRequireSuccess([
