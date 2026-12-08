@@ -11,7 +11,7 @@ import { createHash } from 'node:crypto';
 import { appendFileSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 
-import { runCommandAndCaptureOutput, runCommandWithInheritedOutput } from './external-process-execution.ts';
+import { runCommandAndCaptureOutput } from './external-process-execution.ts';
 import {
 	listNativeNpmTarballs,
 	nativeNpmManifestFileName,
@@ -99,7 +99,7 @@ export function publishNpmPackageFromPayload(directory: string, packageName: str
 		return;
 	}
 	const distributionTag = npmPackageNameAndVersionOfTarball(tarball).version.includes('-') ? 'next' : 'latest';
-	runCommandWithInheritedOutput([
+	const publication = runCommandAndCaptureOutput([
 		'npm',
 		'publish',
 		path.resolve(tarball),
@@ -109,6 +109,19 @@ export function publishNpmPackageFromPayload(directory: string, packageName: str
 		distributionTag,
 		`--registry=${npmRegistryUrl}`,
 	]);
+	process.stdout.write(publication.standardOutput);
+	process.stderr.write(publication.standardError);
+	if (publication.exitCode === 0) {
+		return;
+	}
+	// npm answers so when an earlier upload of this version went through.
+	const registryHoldsThisVersion = (publication.standardError.includes('E403')
+		&& publication.standardError.includes('You cannot publish over the previously published versions:'))
+		|| (publication.standardError.includes('E409')
+			&& publication.standardError.includes('Cannot publish over previously staged version'));
+	if (!registryHoldsThisVersion || !isTarballAlreadyPublished(tarball)) {
+		throw new Error(`npm publish ${tarball} exited with ${publication.exitCode ?? 'a signal'}`);
+	}
 }
 
 if (import.meta.main) {
