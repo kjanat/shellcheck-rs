@@ -54,7 +54,7 @@ jobs:
         with: { persist-credentials: false, fetch-depth: 0 }
       - &py
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with: { version: "0.13.10" }
+        with: { version: "0.13.13" }
       - name: Resolve once
         id: plan
         env: { PUBLISH_EXISTING: "${{ inputs.publish_existing }}", GH_TOKEN: "${{ github.token }}" }
