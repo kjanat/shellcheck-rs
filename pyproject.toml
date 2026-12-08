@@ -15,12 +15,11 @@ lint = [
 [tool.basedpyright]
 venvPath                    = "."
 venv                        = ".venv"
-include                     = ["bindings", "tools"]
+include                     = ["bindings"]
 exclude                     = ["**/node_modules"]
 ignore                      = []
 executionEnvironments       = [
   { root = "bindings/wasm/python" },
-  { root = "tools" },
 ]
 analyzeUnannotatedFunctions = true
 
