@@ -96,6 +96,7 @@ export function composeNativeWheelMembers(
 		readonly buildJson: Buffer;
 		readonly license: Buffer;
 		readonly readme: string;
+		readonly requiresPython: string;
 	},
 ): ArchiveFileToWrite[] {
 	const information = `rshellcheck-${version}.dist-info`;
@@ -113,7 +114,7 @@ export function composeNativeWheelMembers(
 					'Name: rshellcheck',
 					`Version: ${version}`,
 					'Summary: Native Rust ShellCheck command-line tool',
-					'Requires-Python: >=3.12',
+					`Requires-Python: ${files.requiresPython}`,
 					'License-Expression: GPL-3.0-or-later',
 					'License-File: LICENSE.txt',
 					'Project-URL: Repository, https://github.com/kjanat/shellcheck-rs',
@@ -160,6 +161,11 @@ export function buildNativeWheels(requestedDirectory: string, label: string): vo
 	) {
 		throw new Error('Native Python and Rust versions must agree');
 	}
+	const requiresPython = readStringAtTomlKeyPath(
+		project,
+		['project', 'requires-python'],
+		'bindings/native/python/pyproject.toml',
+	);
 	const launcher = readFileSync(path.join(nativeWheelSourceDirectory, 'rshellcheck/__init__.py'));
 	const readme = readFileSync(path.join(nativeWheelSourceDirectory, 'README.md'), 'utf8').replace(/\r\n?/gu, '\n');
 	const packages: { name: string; sha256: string; target: string; platform: string }[] = [];
@@ -175,6 +181,7 @@ export function buildNativeWheels(requestedDirectory: string, label: string): vo
 			buildJson: requireArchiveMember(files, archiveName, `${prefix}BUILD.json`),
 			license: requireArchiveMember(files, archiveName, `${prefix}LICENSE.txt`),
 			readme,
+			requiresPython,
 		};
 		const tags = platforms.kind === 'macos'
 			? [macosWheelPlatformTag(contents.binary, platforms.architecture)]

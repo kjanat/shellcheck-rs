@@ -21,6 +21,7 @@ test('every RECORD line of a written wheel matches the file unzip extracts', (t)
 		buildJson: Buffer.from('{}\n'),
 		license: readFileSync(path.join(repositoryRootDirectory, 'LICENSE')),
 		readme: readFileSync(path.join(source, 'README.md'), 'utf8'),
+		requiresPython: '>=3.9',
 	});
 	writeFileSync(path.join(directory, 'rshellcheck.whl'), writeZipArchive(members));
 	execFileSync('unzip', ['-q', 'rshellcheck.whl'], { cwd: directory });
