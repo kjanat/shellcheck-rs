@@ -116,10 +116,16 @@ if (import.meta.main) {
 		.default(
 			command('publish')
 				.description('Plan the npm tarballs the registry lacks, or publish one of them')
-				.arg('directory', arg.string().describe('Release payload directory'))
+				.arg('directory', arg.path({ type: 'directory' }).describe('Release payload directory'))
 				.flag('plan', flag.boolean().env('NPM_PLAN').describe('Write the missing packages as job outputs'))
-				.flag('package', flag.string().env('NPM_PACKAGE').describe('Name of the one package to publish'))
-				.flag('output', flag.string().env('GITHUB_OUTPUT').describe('File that receives the plan as job outputs'))
+				.flag(
+					'package',
+					flag.string({ nonEmpty: true }).env('NPM_PACKAGE').describe('Name of the one package to publish'),
+				)
+				.flag(
+					'output',
+					flag.path({ type: 'file' }).env('GITHUB_OUTPUT').describe('File that receives the plan as job outputs'),
+				)
 				.constrain((inputs) => [inputs.exactlyOne('plan', 'package')])
 				.action(({ args, flags }) => {
 					if (flags.package !== undefined) {

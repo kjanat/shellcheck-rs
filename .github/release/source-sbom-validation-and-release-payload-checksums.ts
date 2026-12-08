@@ -108,8 +108,8 @@ if (import.meta.main) {
 		.default(
 			command('validate')
 				.description('Check the source SBOM against the lockfile and write SHA256SUMS of the payload')
-				.arg('directory', arg.string().describe('Release payload directory'))
-				.flag('lockfile', flag.string().describe('Cargo.lock of the released source').required())
+				.arg('directory', arg.path({ type: 'directory' }).describe('Release payload directory'))
+				.flag('lockfile', flag.path({ type: 'file' }).describe('Cargo.lock of the released source').required())
 				.action(({ args, flags }) => validateSourceSbomAndWritePayloadChecksums(args.directory, flags.lockfile)),
 		)
 		.run();

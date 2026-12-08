@@ -23,6 +23,7 @@ import {
 	requireStringField,
 } from './parsed-json-guards.ts';
 import {
+	gitHubRepositoryPattern,
 	readPinnedUpstreamShellCheckRelease,
 	readReleaseSourceMetadata,
 	releaseBuildTargets,
@@ -235,10 +236,12 @@ if (import.meta.main) {
 		.default(
 			command('promote')
 				.description('Move the upstream-VERSION aliases on npm, GHCR and Git to this stable release')
-				.arg('directory', arg.string().describe('Release payload directory'))
+				.arg('directory', arg.path({ type: 'directory' }).describe('Release payload directory'))
 				.flag(
 					'repository',
-					flag.string().env('GITHUB_REPOSITORY').describe('OWNER/NAME of the GitHub repository').required(),
+					flag.string({ pattern: gitHubRepositoryPattern }).env('GITHUB_REPOSITORY').describe(
+						'OWNER/NAME of the GitHub repository',
+					).required(),
 				)
 				.flag(
 					'registries',

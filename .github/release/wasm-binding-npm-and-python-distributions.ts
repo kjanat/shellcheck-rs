@@ -196,7 +196,9 @@ export function installAndRunWasmBindingDistributions(requestedDirectory: string
 	}
 }
 
-const distributionDirectoryArgument = arg.string().describe('Directory of the binding distributions');
+const distributionDirectoryArgument = arg.path({ type: 'directory', create: true }).describe(
+	'Directory of the binding distributions',
+);
 
 if (import.meta.main) {
 	await cli('wasm-binding-npm-and-python-distributions')
@@ -207,7 +209,7 @@ if (import.meta.main) {
 				.arg('directory', distributionDirectoryArgument)
 				.flag(
 					'wasm',
-					flag.string().describe('WASM core module').default(
+					flag.path({ type: 'file' }).describe('WASM core module').default(
 						path.join(repositoryRootDirectory, 'target/wasm32-unknown-unknown/release/rshellcheck_wasm.wasm'),
 					),
 				)

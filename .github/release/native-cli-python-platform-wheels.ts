@@ -21,6 +21,7 @@ import {
 	readReleaseSourceMetadata,
 	readStringAtTomlKeyPath,
 	releaseBinaryFileName,
+	releaseLabelPattern,
 	sha256HexDigest,
 	smokeTestReleaseBinaryCommand,
 } from './release-binary-build-and-packaging-pipeline.ts';
@@ -220,7 +221,7 @@ export function installAndSmokeTestNativeWheel(requestedDirectory: string): void
 	}
 }
 
-const payloadDirectoryArgument = arg.string().describe('Release payload directory');
+const payloadDirectoryArgument = arg.path({ type: 'directory' }).describe('Release payload directory');
 
 if (import.meta.main) {
 	await cli('native-cli-python-platform-wheels')
@@ -231,7 +232,9 @@ if (import.meta.main) {
 				.arg('directory', payloadDirectoryArgument)
 				.flag(
 					'label',
-					flag.string().env('LABEL').describe('Release label of the archives; the Cargo version when absent'),
+					flag.string({ pattern: releaseLabelPattern }).env('LABEL').describe(
+						'Release label of the archives; the Cargo version when absent',
+					),
 				)
 				.action(({ args, flags }) =>
 					buildNativeWheels(args.directory, flags.label ?? readReleaseSourceMetadata().version)

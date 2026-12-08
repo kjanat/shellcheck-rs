@@ -4,7 +4,7 @@
  *
  * Command line: `node release-binary-build-and-packaging-pipeline.ts --help`.
  */
-import { arg, cli, CLIError, command, flag } from '@kjanat/dreamcli';
+import { arg, cli, command, flag } from '@kjanat/dreamcli';
 import { createHash } from 'node:crypto';
 import { appendFileSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -26,36 +26,66 @@ import {
 import { type ArchiveFileToWrite, writeTarGzArchive, writeZipArchive } from './tar-gzip-and-zip-archive-formats.ts';
 
 export const releaseTagPrefix = 'rshellcheck-v';
+export const releaseLabelPattern = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u;
+export const gitHubRepositoryPattern = /^[^/\s]+\/[^/\s]+$/u;
 const pinnedCrossToolVersion = '0.2.5';
 const pinnedAndroidNdkVersion = '30.0.16248370';
 const androidApiLevel = 23;
 
 export type ReleaseBuildBackend = 'cargo' | 'cross' | 'android';
 
-export interface ReleaseBuildTarget {
-	readonly target: string;
+// One source of truth for the workflow matrix, archives and completeness gate.
+export const releaseTargetTriples = [
+	'x86_64-pc-windows-msvc',
+	'i686-pc-windows-msvc',
+	'aarch64-pc-windows-msvc',
+	'x86_64-unknown-linux-musl',
+	'i686-unknown-linux-musl',
+	'aarch64-unknown-linux-musl',
+	'armv7-unknown-linux-musleabihf',
+	'x86_64-apple-darwin',
+	'aarch64-apple-darwin',
+	'x86_64-unknown-freebsd',
+	'i686-unknown-freebsd',
+	'aarch64-linux-android',
+	'armv7-linux-androideabi',
+	'x86_64-linux-android',
+	'i686-linux-android',
+] as const;
+
+export type ReleaseTargetTriple = (typeof releaseTargetTriples)[number];
+
+export interface ReleaseBuildSettings {
 	readonly runner: string;
 	readonly backend: ReleaseBuildBackend;
 }
 
-// One source of truth for the workflow matrix, archives and completeness gate.
-export const releaseBuildTargets: readonly ReleaseBuildTarget[] = [
-	{ target: 'x86_64-pc-windows-msvc', runner: 'windows-2025-vs2026', backend: 'cargo' },
-	{ target: 'i686-pc-windows-msvc', runner: 'windows-2025-vs2026', backend: 'cargo' },
-	{ target: 'aarch64-pc-windows-msvc', runner: 'windows-11-vs2026-arm', backend: 'cargo' },
-	{ target: 'x86_64-unknown-linux-musl', runner: 'ubuntu-26.04', backend: 'cross' },
-	{ target: 'i686-unknown-linux-musl', runner: 'ubuntu-26.04', backend: 'cross' },
-	{ target: 'aarch64-unknown-linux-musl', runner: 'ubuntu-26.04', backend: 'cross' },
-	{ target: 'armv7-unknown-linux-musleabihf', runner: 'ubuntu-26.04', backend: 'cross' },
-	{ target: 'x86_64-apple-darwin', runner: 'macos-15-intel', backend: 'cargo' },
-	{ target: 'aarch64-apple-darwin', runner: 'macos-15', backend: 'cargo' },
-	{ target: 'x86_64-unknown-freebsd', runner: 'ubuntu-26.04', backend: 'cross' },
-	{ target: 'i686-unknown-freebsd', runner: 'ubuntu-26.04', backend: 'cross' },
-	{ target: 'aarch64-linux-android', runner: 'ubuntu-26.04', backend: 'android' },
-	{ target: 'armv7-linux-androideabi', runner: 'ubuntu-26.04', backend: 'android' },
-	{ target: 'x86_64-linux-android', runner: 'ubuntu-26.04', backend: 'android' },
-	{ target: 'i686-linux-android', runner: 'ubuntu-26.04', backend: 'android' },
-];
+const releaseBuildSettingsByTarget: Readonly<Record<ReleaseTargetTriple, ReleaseBuildSettings>> = {
+	'x86_64-pc-windows-msvc': { runner: 'windows-2025-vs2026', backend: 'cargo' },
+	'i686-pc-windows-msvc': { runner: 'windows-2025-vs2026', backend: 'cargo' },
+	'aarch64-pc-windows-msvc': { runner: 'windows-11-vs2026-arm', backend: 'cargo' },
+	'x86_64-unknown-linux-musl': { runner: 'ubuntu-26.04', backend: 'cross' },
+	'i686-unknown-linux-musl': { runner: 'ubuntu-26.04', backend: 'cross' },
+	'aarch64-unknown-linux-musl': { runner: 'ubuntu-26.04', backend: 'cross' },
+	'armv7-unknown-linux-musleabihf': { runner: 'ubuntu-26.04', backend: 'cross' },
+	'x86_64-apple-darwin': { runner: 'macos-15-intel', backend: 'cargo' },
+	'aarch64-apple-darwin': { runner: 'macos-15', backend: 'cargo' },
+	'x86_64-unknown-freebsd': { runner: 'ubuntu-26.04', backend: 'cross' },
+	'i686-unknown-freebsd': { runner: 'ubuntu-26.04', backend: 'cross' },
+	'aarch64-linux-android': { runner: 'ubuntu-26.04', backend: 'android' },
+	'armv7-linux-androideabi': { runner: 'ubuntu-26.04', backend: 'android' },
+	'x86_64-linux-android': { runner: 'ubuntu-26.04', backend: 'android' },
+	'i686-linux-android': { runner: 'ubuntu-26.04', backend: 'android' },
+};
+
+export interface ReleaseBuildTarget extends ReleaseBuildSettings {
+	readonly target: ReleaseTargetTriple;
+}
+
+export const releaseBuildTargets: readonly ReleaseBuildTarget[] = releaseTargetTriples.map((target) => ({
+	target,
+	...releaseBuildSettingsByTarget[target],
+}));
 
 export interface ReleaseSourceMetadata {
 	readonly version: string;
@@ -123,7 +153,7 @@ export function readReleaseCargoVersion(): string {
 	if (cliVersion === undefined || cliVersion !== libraryVersion) {
 		throw new Error('CLI and library versions must agree');
 	}
-	if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u.test(cliVersion)) {
+	if (!releaseLabelPattern.test(cliVersion)) {
 		throw new Error(`Unsupported release version: ${cliVersion}`);
 	}
 	return cliVersion;
@@ -179,18 +209,24 @@ function requireGoInstallerTagOnReleaseCommit(version: string, commit: string): 
 	}
 }
 
+export const releaseWorkflowEvents = ['push', 'pull_request', 'workflow_dispatch'] as const;
+export type ReleaseWorkflowEvent = (typeof releaseWorkflowEvents)[number];
+
 /** Resolves the version, commit, label and matrix once for every later job. */
 export function planRelease(
 	{ gitReference, eventName, existingRelease, repository }: {
 		readonly gitReference: string;
-		readonly eventName: string;
+		readonly eventName: ReleaseWorkflowEvent | undefined;
 		readonly existingRelease: string;
-		readonly repository: string;
+		readonly repository: string | undefined;
 	},
 ): Record<string, string | boolean | object> {
 	if (existingRelease !== '') {
 		if (eventName !== 'workflow_dispatch' || existingRelease !== releaseTagPrefix + readReleaseCargoVersion()) {
 			throw new Error('Existing release dispatch must match the package version');
+		}
+		if (repository === undefined) {
+			throw new Error('An existing release needs --repository or GITHUB_REPOSITORY');
 		}
 		const state = requireJsonObject(
 			parseJsonText(
@@ -450,16 +486,11 @@ function emulatedSmokeTestCommand(
 	];
 }
 
-function findReleaseBuildTarget(target: string): ReleaseBuildTarget {
-	const entry = releaseBuildTargets.find((candidate) => candidate.target === target);
-	if (entry === undefined) {
-		throw new CLIError(`Unknown release target ${target}`, { code: 'UNKNOWN_RELEASE_TARGET', exitCode: 2 });
-	}
-	return entry;
-}
-
-export function buildVerifyAndSmokeTestReleaseBinary(target: string, androidSdkDirectory: string): void {
-	const { backend } = findReleaseBuildTarget(target);
+export function buildVerifyAndSmokeTestReleaseBinary(
+	target: ReleaseTargetTriple,
+	androidSdkDirectory: string | undefined,
+): void {
+	const { backend } = releaseBuildSettingsByTarget[target];
 	const environment: Record<string, string | undefined> = { ...process.env };
 	const environmentKey = target.toUpperCase().replaceAll('-', '_');
 	if (backend === 'cross') {
@@ -467,6 +498,9 @@ export function buildVerifyAndSmokeTestReleaseBinary(target: string, androidSdkD
 		environment['CROSS_BUILD_ENV_PASSTHROUGH'] = 'RSHELLCHECK_BUILD_IDENTITY';
 	}
 	if (backend === 'android') {
+		if (androidSdkDirectory === undefined) {
+			throw new Error('An Android target needs --android-home or ANDROID_HOME');
+		}
 		const clangTarget = target.replace('armv7-linux-androideabi', 'armv7a-linux-androideabi');
 		const linker = path.join(
 			androidSdkDirectory,
@@ -623,8 +657,10 @@ export function requirePayloadManifestsFromReleaseSource(directory: string, mani
 	}
 }
 
-const releaseTargetFlag = flag.string().env('TARGET').describe('Release target triple').required();
-const releaseLabelFlag = flag.string().env('LABEL').describe('Release label: the version, or VERSION-dev.COMMIT')
+const releaseTargetFlag = flag.enum(releaseTargetTriples).env('TARGET').describe('Release target triple').required();
+const releaseLabelFlag = flag.string({ pattern: releaseLabelPattern }).env('LABEL').describe(
+	'Release label: the version, or VERSION-dev.COMMIT',
+)
 	.required();
 
 if (import.meta.main) {
@@ -634,7 +670,7 @@ if (import.meta.main) {
 			command('plan')
 				.description('Resolve the version, commit, label and build matrix for every later job')
 				.flag('ref', flag.string().env('GITHUB_REF').describe('Git reference of the workflow run').default(''))
-				.flag('event', flag.string().env('GITHUB_EVENT_NAME').describe('Event of the workflow run').default(''))
+				.flag('event', flag.enum(releaseWorkflowEvents).env('GITHUB_EVENT_NAME').describe('Event of the workflow run'))
 				.flag(
 					'publish-existing',
 					flag.string().env('PUBLISH_EXISTING').describe('Published release tag whose registries to publish')
@@ -642,9 +678,14 @@ if (import.meta.main) {
 				)
 				.flag(
 					'repository',
-					flag.string().env('GITHUB_REPOSITORY').describe('OWNER/NAME of the GitHub repository').default(''),
+					flag.string({ pattern: gitHubRepositoryPattern }).env('GITHUB_REPOSITORY').describe(
+						'OWNER/NAME of the GitHub repository',
+					),
 				)
-				.flag('output', flag.string().env('GITHUB_OUTPUT').describe('File that receives the plan as job outputs'))
+				.flag(
+					'output',
+					flag.path({ type: 'file' }).env('GITHUB_OUTPUT').describe('File that receives the plan as job outputs'),
+				)
 				.action(({ flags, out }) => {
 					const plan = planRelease({
 						gitReference: flags.ref,
@@ -669,7 +710,7 @@ if (import.meta.main) {
 				.flag('target', releaseTargetFlag)
 				.flag(
 					'android-home',
-					flag.string().env('ANDROID_HOME').describe('Android SDK directory with the pinned NDK').default(''),
+					flag.path().env('ANDROID_HOME').describe('Android SDK directory with the pinned NDK'),
 				)
 				.action(({ flags }) => buildVerifyAndSmokeTestReleaseBinary(flags.target, flags['android-home'])),
 		)
@@ -678,7 +719,7 @@ if (import.meta.main) {
 				.description('Check the header of a built binary and smoke-test it on this host')
 				.flag('target', releaseTargetFlag)
 				.action(({ flags }) => {
-					const binaryPath = builtReleaseBinaryPath(findReleaseBuildTarget(flags.target).target);
+					const binaryPath = builtReleaseBinaryPath(flags.target);
 					verifyBinaryMatchesReleaseTarget(readFileSync(binaryPath), flags.target);
 					smokeTestReleaseBinaryCommand([binaryPath], readReleaseCargoVersion());
 				}),
@@ -689,7 +730,7 @@ if (import.meta.main) {
 				.flag('target', releaseTargetFlag)
 				.flag('label', releaseLabelFlag)
 				.action(({ flags }) => {
-					packReleaseArchive(findReleaseBuildTarget(flags.target).target, flags.label);
+					packReleaseArchive(flags.target, flags.label);
 				}),
 		)
 		.command(
@@ -701,8 +742,11 @@ if (import.meta.main) {
 		.command(
 			command('verify-identity')
 				.description('Require each manifest to name the commit and version of the release source')
-				.flag('directory', flag.string().describe('Payload directory').required())
-				.arg('manifests', arg.string().describe('Manifest file name inside the directory').variadic())
+				.flag('directory', flag.path({ type: 'directory' }).describe('Payload directory').required())
+				.arg(
+					'manifests',
+					arg.string({ pattern: /\.json$/u }).describe('Manifest file name inside the directory').variadic(),
+				)
 				.action(({ flags, args }) => requirePayloadManifestsFromReleaseSource(flags.directory, args.manifests)),
 		)
 		.run();

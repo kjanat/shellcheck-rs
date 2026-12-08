@@ -27,6 +27,7 @@ import {
 	composeReleaseArchiveFileName,
 	readReleaseSourceMetadata,
 	releaseBinaryFileName,
+	releaseLabelPattern,
 	sha256HexDigest,
 } from './release-binary-build-and-packaging-pipeline.ts';
 import { readFilesOfReleaseArchive, requireArchiveMember } from './tar-gzip-and-zip-archive-formats.ts';
@@ -215,7 +216,7 @@ export function installAndRunNativeNpmLauncher(requestedDirectory: string): void
 	}
 }
 
-const payloadDirectoryArgument = arg.string().describe('Release payload directory');
+const payloadDirectoryArgument = arg.path({ type: 'directory' }).describe('Release payload directory');
 
 if (import.meta.main) {
 	await cli('native-cli-npm-platform-packages')
@@ -224,7 +225,13 @@ if (import.meta.main) {
 			command('build')
 				.description('Write one npm tarball per platform and the launcher tarball into the directory')
 				.arg('directory', payloadDirectoryArgument)
-				.flag('label', flag.string().env('LABEL').describe('Release label of the archives in the directory').required())
+				.flag(
+					'label',
+					flag.string({ pattern: releaseLabelPattern }).env('LABEL').describe(
+						'Release label of the archives in the directory',
+					)
+						.required(),
+				)
 				.action(({ args, flags }) => buildNativeNpmPackages(args.directory, flags.label)),
 		)
 		.command(
