@@ -600,9 +600,14 @@ mod source_tests {
 
     #[test]
     fn upstream_crash_inputs_do_not_crash_the_port() {
+        // Upstream v0.12.0 dies on the first two ("Prelude.chr: bad argument"
+        // and "Prelude.read: no parse"). The previous pin, 919d37c4, also died
+        // on the coproc in a command substitution. The surrogate escapes are
+        // regression inputs.
         for script in [
-            "x=$(coproc foo)",
             r"echo $'\U110000'",
+            "exit \"\"",
+            "x=$(coproc foo)",
             r"echo $'\uD800'",
             r"echo $'\uDFFF'",
         ] {
