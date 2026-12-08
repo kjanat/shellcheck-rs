@@ -9,7 +9,7 @@ Reproduce the whole set (deterministic, seed 0):
 
 ```sh
 cargo conformance-fuzz --max-findings 40
-# GATE_RESULT_PENDING
+# fuzz: 2000 inputs checked, 0 distinct divergences
 ```
 
 When the oracle dies on an input, fuzz adds an `oracle crashed on N input(s)`
@@ -23,13 +23,13 @@ about the next one. The wide runs this file has tracked are clean too:
 ```sh
 cargo run --release -p conformance -- fuzz --oracle .cache/shellcheck-oracle \
     --seed 1013 --iterations 4000 --max-findings 60
-# GATE_RESULT_PENDING
+# fuzz: 4000 inputs checked, 0 distinct divergences
 cargo run --release -p conformance -- fuzz --oracle .cache/shellcheck-oracle \
     --seed 148 --iterations 4000
-# GATE_RESULT_PENDING
+# fuzz: 4000 inputs checked, 0 distinct divergences
 cargo run --release -p conformance -- fuzz --oracle .cache/shellcheck-oracle \
     --seed 156 --iterations 4000
-# GATE_RESULT_PENDING
+# fuzz: 4000 inputs checked, 0 distinct divergences
 ```
 
 CI fuzzes with a fresh seed every run (`--seed $GITHUB_RUN_NUMBER --iterations
@@ -50,8 +50,8 @@ fuzzer. That is a weaker statement than "no upstream test covers them": the gate
 replays the *script* each property names through the whole pipeline, not the
 isolated helper (`verifyTree`, `verifyCodes`, …) the property originally called,
 and it only covers the properties whose script it can extract:
-GATE_RESULT_PENDING of GATE_RESULT_PENDING definitions, which the gate now
-prints on every run rather than leaving implied. The other GATE_RESULT_PENDING
+2251 of 2575 definitions, which the gate now
+prints on every run rather than leaving implied. The other 324
 test the Checker's IO, `ASTLib` helpers, the EditorConfig reader and the like,
 and have no shell snippet to replay.
 
@@ -143,6 +143,12 @@ share a name.
 
 Kept so a reader can tell a closed entry from a missed one.
 
+- `select x;;`. The port read the first `;` of the `;;` as the separator
+  after the variable and then asked for a `do` (SC1058 at 1:10). Upstream's
+  `g_Semi` refuses half of a `;;`, so `readSequentialSep` fails there and the
+  loop reports SC1072 at 1:11. Seed 1013 found it once the v0.12.0 corpus
+  changed the generated inputs. The `for` loop header reads its separator the
+  same way now.
 - `source /dev/null` under `-s dash` (was **E1**) — upstream gives SC3046 and
   SC3051, the second from the source-following path. The port gave SC3046 only
   until the source resolver landed (`6ae02a9f`).

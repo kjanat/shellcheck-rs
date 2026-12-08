@@ -952,7 +952,8 @@ impl Parser {
             Err(()) => {
                 // `optional readSequentialSep >> return []`
                 let m = self.mark();
-                if self.char(';').is_ok() {
+                // `g_Semi`: a `;;` is no separator here.
+                if self.g_semi().is_ok() {
                     self.line_break(stk).await;
                 } else {
                     self.reset(m);
@@ -1083,7 +1084,8 @@ impl Parser {
                 // `readSequentialSep >> return []`: required here, unlike the
                 // `for` loop's optional one.
                 let m = self.mark();
-                if self.char(';').is_ok() {
+                // `g_Semi`: a `;;` is no separator here.
+                if self.g_semi().is_ok() {
                     self.line_break(stk).await;
                 } else {
                     self.reset(m);
