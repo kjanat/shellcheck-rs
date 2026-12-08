@@ -690,7 +690,7 @@ jobs:
       - uses: *node
         with: { node-version: "26", registry-url: "https://registry.npmjs.org" }
       - run: npm install --global npm@latest
-      - *py
+      - *releaseToolingRuntime
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: *dockerLogin
         with: *dockerLoginOptions
@@ -705,4 +705,4 @@ jobs:
         run: sha256sum --check SHA256SUMS
       - name: Promote upstream aliases and verify their targets
         env: { GH_TOKEN: "${{ github.token }}" }
-        run: uv run --locked --no-dev --package rshellcheck-release python -m release_aliases dist
+        run: node .github/release/upstream-alias-promotion-after-stable-release.ts dist
