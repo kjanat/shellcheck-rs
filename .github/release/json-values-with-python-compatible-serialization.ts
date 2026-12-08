@@ -176,3 +176,10 @@ function orderedObjectEntries(
 	const entries = Object.entries(record);
 	return sortKeys ? entries.sort(([left], [right]) => comparePythonStringsByCodePoint(left, right)) : entries;
 }
+
+export function requireJsonObjectValue(value: JsonValue, description: string): JsonObject {
+	if (value === null || typeof value !== 'object' || isReadonlyJsonArray(value)) {
+		throw new TypeError(`${description} is not a JSON object`);
+	}
+	return value;
+}

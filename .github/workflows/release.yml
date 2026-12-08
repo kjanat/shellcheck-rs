@@ -234,9 +234,9 @@ jobs:
       - name: Verify all binding distributions and their source identity
         run: node .github/release/wasm-binding-npm-and-python-distributions.ts verify dist
       - name: Package native npm binaries and launcher
-        run: uv run --locked --no-dev --package rshellcheck-release python -m native_packages build dist --label "${LABEL}"
+        run: node .github/release/native-cli-npm-platform-packages.ts build dist --label "${LABEL}"
       - name: Test native npm installation without install scripts
-        run: uv run --locked --no-dev --package rshellcheck-release python -m native_packages test dist
+        run: node .github/release/native-cli-npm-platform-packages.ts test dist
       - name: Build and install native Python wheels
         run: |
           uv run --locked --no-dev --package rshellcheck-release python -m native_wheels build dist --label "${LABEL}"
@@ -301,7 +301,7 @@ jobs:
         run: |
           (cd dist && sha256sum --check SHA256SUMS)
           node .github/release/wasm-binding-npm-and-python-distributions.ts verify dist
-          uv run --locked --no-dev --package rshellcheck-release python -m native_packages verify dist
+          node .github/release/native-cli-npm-platform-packages.ts verify dist
           if [[ "${REGISTRY}" != npm ]]; then
             if [[ ! -f dist/native-wheels.json ]]; then
               uv run --locked --no-dev --package rshellcheck-release python -m native_wheels build dist
