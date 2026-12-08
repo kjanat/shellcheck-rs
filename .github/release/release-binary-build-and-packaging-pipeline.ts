@@ -2,14 +2,12 @@
  * Plan, build, smoke-test, package and assemble the rshellcheck release
  * binaries.
  *
- * Command line: `node release-binary-build-and-packaging-pipeline.ts
- * plan|build|smoke|pack|assemble|verify-identity [--target TRIPLE]
- * [--label LABEL] [--directory DIRECTORY] [MANIFEST...]`.
+ * Command line: `node release-binary-build-and-packaging-pipeline.ts --help`.
  */
+import { arg, cli, CLIError, command, flag } from '@kjanat/dreamcli';
 import { createHash } from 'node:crypto';
 import { appendFileSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { parseArgs } from 'node:util';
 import { parse as parseTomlDocument } from 'smol-toml';
 
 import {
@@ -449,7 +447,7 @@ function emulatedSmokeTestCommand(
 function findReleaseBuildTarget(target: string): ReleaseBuildTarget {
 	const entry = releaseBuildTargets.find((candidate) => candidate.target === target);
 	if (entry === undefined) {
-		throw new Error(`Unknown release target ${target}`);
+		throw new CLIError(`Unknown release target ${target}`, { code: 'UNKNOWN_RELEASE_TARGET', exitCode: 2 });
 	}
 	return entry;
 }
@@ -619,50 +617,66 @@ export function requirePayloadManifestsFromReleaseSource(directory: string, mani
 	}
 }
 
-function exitWithUsage(message: string): never {
-	process.stderr.write(
-		`usage: release-binary-build-and-packaging-pipeline.ts {plan,build,smoke,pack,assemble,verify-identity} [--target TARGET] [--label LABEL] [--directory DIRECTORY] [MANIFEST...]\nerror: ${message}\n`,
-	);
-	process.exit(2);
-}
+const releaseTargetFlag = flag.string().describe('Release target triple').required();
+const releaseLabelFlag = flag.string().describe('Release label: the version, or VERSION-dev.COMMIT').required();
 
 if (import.meta.main) {
-	const { values, positionals } = parseArgs({
-		options: { target: { type: 'string' }, label: { type: 'string' }, directory: { type: 'string' } },
-		allowPositionals: true,
-	});
-	const [command, ...manifests] = positionals;
-	const target = values.target;
-	if (target !== undefined && !releaseBuildTargets.some((entry) => entry.target === target)) {
-		exitWithUsage(`unknown target ${target}`);
-	}
-	if (command === 'plan') {
-		const plan = planRelease(process.env['GITHUB_REF'] ?? '', process.env['GITHUB_EVENT_NAME'] ?? '');
-		console.log(JSON.stringify(plan, null, 2));
-		const gitHubOutput = process.env['GITHUB_OUTPUT'] ?? '';
-		if (gitHubOutput !== '') {
-			appendFileSync(
-				gitHubOutput,
-				Object.entries(plan).map(([key, value]) =>
-					`${key}=${typeof value === 'string' ? value : JSON.stringify(value)}\n`
-				).join(''),
-			);
-		}
-	} else if (command === 'build' && target !== undefined) {
-		buildVerifyAndSmokeTestReleaseBinary(target);
-	} else if (command === 'smoke' && target !== undefined) {
-		const binaryPath = builtReleaseBinaryPath(target);
-		verifyBinaryMatchesReleaseTarget(readFileSync(binaryPath), target);
-		smokeTestReleaseBinaryCommand([binaryPath], readReleaseCargoVersion());
-	} else if (command === 'pack' && target !== undefined && values.label !== undefined) {
-		packReleaseArchive(target, values.label);
-	} else if (command === 'assemble' && values.label !== undefined) {
-		assembleReleasePayload(values.label);
-	} else if (command === 'verify-identity' && values.directory !== undefined && manifests.length > 0) {
-		requirePayloadManifestsFromReleaseSource(values.directory, manifests);
-	} else {
-		exitWithUsage(
-			'build and smoke need --target; pack needs --target and --label; assemble needs --label; verify-identity needs --directory and manifests',
-		);
-	}
+	await cli('release-binary-build-and-packaging-pipeline')
+		.description('Plan, build, smoke-test, package and assemble the rshellcheck release binaries')
+		.command(
+			command('plan')
+				.description('Resolve the version, commit, label and build matrix for every later job')
+				.action(({ out }) => {
+					const plan = planRelease(process.env['GITHUB_REF'] ?? '', process.env['GITHUB_EVENT_NAME'] ?? '');
+					out.log(JSON.stringify(plan, null, 2));
+					const gitHubOutput = process.env['GITHUB_OUTPUT'] ?? '';
+					if (gitHubOutput !== '') {
+						appendFileSync(
+							gitHubOutput,
+							Object.entries(plan).map(([key, value]) =>
+								`${key}=${typeof value === 'string' ? value : JSON.stringify(value)}\n`
+							).join(''),
+						);
+					}
+				}),
+		)
+		.command(
+			command('build')
+				.description('Build one target, check its binary header and smoke-test it')
+				.flag('target', releaseTargetFlag)
+				.action(({ flags }) => buildVerifyAndSmokeTestReleaseBinary(flags.target)),
+		)
+		.command(
+			command('smoke')
+				.description('Check the header of a built binary and smoke-test it on this host')
+				.flag('target', releaseTargetFlag)
+				.action(({ flags }) => {
+					const binaryPath = builtReleaseBinaryPath(findReleaseBuildTarget(flags.target).target);
+					verifyBinaryMatchesReleaseTarget(readFileSync(binaryPath), flags.target);
+					smokeTestReleaseBinaryCommand([binaryPath], readReleaseCargoVersion());
+				}),
+		)
+		.command(
+			command('pack')
+				.description('Write the release archive of one built target into dist')
+				.flag('target', releaseTargetFlag)
+				.flag('label', releaseLabelFlag)
+				.action(({ flags }) => {
+					packReleaseArchive(findReleaseBuildTarget(flags.target).target, flags.label);
+				}),
+		)
+		.command(
+			command('assemble')
+				.description('Require one archive per target in dist, then add the source archive and SHA256SUMS')
+				.flag('label', releaseLabelFlag)
+				.action(({ flags }) => assembleReleasePayload(flags.label)),
+		)
+		.command(
+			command('verify-identity')
+				.description('Require each manifest to name the commit and version of the release source')
+				.flag('directory', flag.string().describe('Payload directory').required())
+				.arg('manifests', arg.string().describe('Manifest file name inside the directory').variadic())
+				.action(({ flags, args }) => requirePayloadManifestsFromReleaseSource(flags.directory, args.manifests)),
+		)
+		.run();
 }

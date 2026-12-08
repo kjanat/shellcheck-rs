@@ -5,10 +5,10 @@
  * Command line: `node native-cli-npm-platform-packages.ts
  * build DIRECTORY --label LABEL | test DIRECTORY`.
  */
+import { arg, cli, command, flag } from '@kjanat/dreamcli';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { parseArgs } from 'node:util';
 
 import {
 	repositoryRootDirectory,
@@ -215,15 +215,23 @@ export function installAndRunNativeNpmLauncher(requestedDirectory: string): void
 	}
 }
 
+const payloadDirectoryArgument = arg.string().describe('Release payload directory');
+
 if (import.meta.main) {
-	const { values, positionals } = parseArgs({ options: { label: { type: 'string' } }, allowPositionals: true });
-	const [command, directory] = positionals;
-	if (command === 'build' && directory !== undefined && values.label !== undefined) {
-		buildNativeNpmPackages(directory, values.label);
-	} else if (command === 'test' && directory !== undefined) {
-		installAndRunNativeNpmLauncher(directory);
-	} else {
-		process.stderr.write('usage: native-cli-npm-platform-packages.ts {build --label LABEL,test} DIRECTORY\n');
-		process.exit(2);
-	}
+	await cli('native-cli-npm-platform-packages')
+		.description('Package the release binaries as npm platform packages plus the launcher')
+		.command(
+			command('build')
+				.description('Write one npm tarball per platform and the launcher tarball into the directory')
+				.arg('directory', payloadDirectoryArgument)
+				.flag('label', flag.string().describe('Release label of the archives in the directory').required())
+				.action(({ args, flags }) => buildNativeNpmPackages(args.directory, flags.label)),
+		)
+		.command(
+			command('test')
+				.description("Install the launcher and this host's platform package offline and run the CLI")
+				.arg('directory', payloadDirectoryArgument)
+				.action(({ args }) => installAndRunNativeNpmLauncher(args.directory)),
+		)
+		.run();
 }

@@ -5,11 +5,11 @@
  * Command line: `node native-cli-python-platform-wheels.ts
  * build DIRECTORY [--label LABEL] | test DIRECTORY`.
  */
+import { arg, cli, command, flag } from '@kjanat/dreamcli';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { parseArgs } from 'node:util';
 
 import {
 	repositoryRootDirectory,
@@ -220,15 +220,25 @@ export function installAndSmokeTestNativeWheel(requestedDirectory: string): void
 	}
 }
 
+const payloadDirectoryArgument = arg.string().describe('Release payload directory');
+
 if (import.meta.main) {
-	const { values, positionals } = parseArgs({ options: { label: { type: 'string' } }, allowPositionals: true });
-	const [command, directory] = positionals;
-	if (command === 'build' && directory !== undefined) {
-		buildNativeWheels(directory, values.label ?? readReleaseSourceMetadata().version);
-	} else if (command === 'test' && directory !== undefined) {
-		installAndSmokeTestNativeWheel(directory);
-	} else {
-		process.stderr.write('usage: native-cli-python-platform-wheels.ts {build [--label LABEL],test} DIRECTORY\n');
-		process.exit(2);
-	}
+	await cli('native-cli-python-platform-wheels')
+		.description('Package the release binaries as one Python wheel per platform')
+		.command(
+			command('build')
+				.description('Write one wheel per platform into the directory')
+				.arg('directory', payloadDirectoryArgument)
+				.flag('label', flag.string().describe('Release label of the archives; the Cargo version when absent'))
+				.action(({ args, flags }) =>
+					buildNativeWheels(args.directory, flags.label ?? readReleaseSourceMetadata().version)
+				),
+		)
+		.command(
+			command('test')
+				.description("Install this host's wheel without network and run the CLI")
+				.arg('directory', payloadDirectoryArgument)
+				.action(({ args }) => installAndSmokeTestNativeWheel(args.directory)),
+		)
+		.run();
 }

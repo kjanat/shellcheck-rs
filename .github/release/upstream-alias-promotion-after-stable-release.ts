@@ -4,7 +4,7 @@
  *
  * Command line: `node upstream-alias-promotion-after-stable-release.ts DIRECTORY`.
  */
-import { parseArgs } from 'node:util';
+import { arg, cli, command } from '@kjanat/dreamcli';
 import { parse as parseTomlDocument } from 'smol-toml';
 
 import {
@@ -228,11 +228,12 @@ export function promoteUpstreamAliasesToStableRelease(directory: string): void {
 }
 
 if (import.meta.main) {
-	const { positionals } = parseArgs({ allowPositionals: true });
-	const [directory] = positionals;
-	if (directory === undefined) {
-		process.stderr.write('usage: upstream-alias-promotion-after-stable-release.ts DIRECTORY\n');
-		process.exit(2);
-	}
-	promoteUpstreamAliasesToStableRelease(directory);
+	await cli('upstream-alias-promotion-after-stable-release')
+		.default(
+			command('promote')
+				.description('Move the upstream-VERSION aliases on npm, GHCR and Git to this stable release')
+				.arg('directory', arg.string().describe('Release payload directory'))
+				.action(({ args }) => promoteUpstreamAliasesToStableRelease(args.directory)),
+		)
+		.run();
 }

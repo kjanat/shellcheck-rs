@@ -6,10 +6,10 @@
  * Command line: `node npm-registry-publication.ts DIRECTORY --plan |
  * DIRECTORY --package NAME`.
  */
+import { arg, cli, CLIError, command, flag } from '@kjanat/dreamcli';
 import { createHash } from 'node:crypto';
 import { appendFileSync, readFileSync } from 'node:fs';
 import path from 'node:path';
-import { parseArgs } from 'node:util';
 
 import { runCommandAndCaptureOutput, runCommandWithInheritedOutput } from './external-process-execution.ts';
 import {
@@ -112,24 +112,33 @@ export function publishNpmPackageFromPayload(directory: string, packageName: str
 }
 
 if (import.meta.main) {
-	const { values, positionals } = parseArgs({
-		options: { package: { type: 'string' }, plan: { type: 'boolean', default: false } },
-		allowPositionals: true,
-	});
-	const [directory] = positionals;
-	if (directory !== undefined && values.plan) {
-		const plan = planMissingNpmPublications(directory);
-		const lines = Object.entries(plan).map(([key, value]) => `${key}=${value}\n`).join('');
-		const gitHubOutput = process.env['GITHUB_OUTPUT'] ?? '';
-		if (gitHubOutput === '') {
-			process.stdout.write(lines);
-		} else {
-			appendFileSync(gitHubOutput, lines);
-		}
-	} else if (directory !== undefined && values.package !== undefined) {
-		publishNpmPackageFromPayload(directory, values.package);
-	} else {
-		process.stderr.write('usage: npm-registry-publication.ts DIRECTORY {--plan,--package NAME}\n');
-		process.exit(2);
-	}
+	await cli('npm-registry-publication')
+		.default(
+			command('publish')
+				.description('Plan the npm tarballs the registry lacks, or publish one of them')
+				.arg('directory', arg.string().describe('Release payload directory'))
+				.flag('plan', flag.boolean().describe('Write the missing packages as job outputs'))
+				.flag('package', flag.string().describe('Name of the one package to publish'))
+				.action(({ args, flags }) => {
+					if (flags.plan === (flags.package !== undefined)) {
+						throw new CLIError('Pass exactly one of --plan and --package', {
+							code: 'INVALID_FLAG_COMBINATION',
+							exitCode: 2,
+						});
+					}
+					if (flags.package !== undefined) {
+						publishNpmPackageFromPayload(args.directory, flags.package);
+						return;
+					}
+					const plan = planMissingNpmPublications(args.directory);
+					const lines = Object.entries(plan).map(([key, value]) => `${key}=${value}\n`).join('');
+					const gitHubOutput = process.env['GITHUB_OUTPUT'] ?? '';
+					if (gitHubOutput === '') {
+						process.stdout.write(lines);
+					} else {
+						appendFileSync(gitHubOutput, lines);
+					}
+				}),
+		)
+		.run();
 }

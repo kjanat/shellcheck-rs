@@ -5,6 +5,7 @@
  * Command line: `node wasm-binding-npm-and-python-distributions.ts
  * build DIRECTORY [--wasm MODULE] | test DIRECTORY`.
  */
+import { arg, cli, command, flag } from '@kjanat/dreamcli';
 import {
 	appendFileSync,
 	copyFileSync,
@@ -20,7 +21,6 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { parseArgs } from 'node:util';
 
 import {
 	repositoryRootDirectory,
@@ -196,20 +196,28 @@ export function installAndRunWasmBindingDistributions(requestedDirectory: string
 	}
 }
 
+const distributionDirectoryArgument = arg.string().describe('Directory of the binding distributions');
+
 if (import.meta.main) {
-	const { values, positionals } = parseArgs({ options: { wasm: { type: 'string' } }, allowPositionals: true });
-	const [command, directory] = positionals;
-	if (command === 'build' && directory !== undefined) {
-		buildWasmBindingDistributions(
-			directory,
-			values.wasm ?? path.join(repositoryRootDirectory, 'target/wasm32-unknown-unknown/release/rshellcheck_wasm.wasm'),
-		);
-	} else if (command === 'test' && directory !== undefined) {
-		installAndRunWasmBindingDistributions(directory);
-	} else {
-		process.stderr.write(
-			'usage: wasm-binding-npm-and-python-distributions.ts {build [--wasm MODULE],test} DIRECTORY\n',
-		);
-		process.exit(2);
-	}
+	await cli('wasm-binding-npm-and-python-distributions')
+		.description('Build and test the npm tarball, Python wheel and Python source distribution of the WASM binding')
+		.command(
+			command('build')
+				.description('Write the three distributions and their manifest into the directory')
+				.arg('directory', distributionDirectoryArgument)
+				.flag(
+					'wasm',
+					flag.string().describe('WASM core module').default(
+						path.join(repositoryRootDirectory, 'target/wasm32-unknown-unknown/release/rshellcheck_wasm.wasm'),
+					),
+				)
+				.action(({ args, flags }) => buildWasmBindingDistributions(args.directory, flags.wasm)),
+		)
+		.command(
+			command('test')
+				.description('Install each distribution into its own environment and check two scripts')
+				.arg('directory', distributionDirectoryArgument)
+				.action(({ args }) => installAndRunWasmBindingDistributions(args.directory)),
+		)
+		.run();
 }

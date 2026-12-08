@@ -5,9 +5,9 @@
  * Command line: `node source-sbom-validation-and-release-payload-checksums.ts
  * DIRECTORY --lockfile CARGO_LOCK`.
  */
+import { arg, cli, command, flag } from '@kjanat/dreamcli';
 import { lstatSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { parseArgs } from 'node:util';
 import { parse as parseTomlDocument } from 'smol-toml';
 
 import { isJsonArray, isJsonObject, parseJsonText } from './parsed-json-guards.ts';
@@ -104,13 +104,13 @@ export function validateSourceSbomAndWritePayloadChecksums(directory: string, lo
 }
 
 if (import.meta.main) {
-	const { values, positionals } = parseArgs({ options: { lockfile: { type: 'string' } }, allowPositionals: true });
-	const [directory] = positionals;
-	if (directory === undefined || values.lockfile === undefined) {
-		process.stderr.write(
-			'usage: source-sbom-validation-and-release-payload-checksums.ts DIRECTORY --lockfile CARGO_LOCK\n',
-		);
-		process.exit(2);
-	}
-	validateSourceSbomAndWritePayloadChecksums(directory, values.lockfile);
+	await cli('source-sbom-validation-and-release-payload-checksums')
+		.default(
+			command('validate')
+				.description('Check the source SBOM against the lockfile and write SHA256SUMS of the payload')
+				.arg('directory', arg.string().describe('Release payload directory'))
+				.flag('lockfile', flag.string().describe('Cargo.lock of the released source').required())
+				.action(({ args, flags }) => validateSourceSbomAndWritePayloadChecksums(args.directory, flags.lockfile)),
+		)
+		.run();
 }
