@@ -1513,6 +1513,81 @@ mod source_tests {
     }
 
     #[test]
+    fn prop_warnsButIgnoresLeadingCommentWithFilename() {
+        assert_eq!(
+            check_file(
+                "file.sh",
+                "# /usr/bin/python is an interpreter\n/usr/bin/python \"$@\""
+            ),
+            vec![1113, 2148]
+        );
+    }
+
+    #[test]
+    fn prop_canIgnoreLeadingFormatWarning1() {
+        assert_eq!(
+            check_file(
+                "file.sh",
+                "# /usr/bin/python is an interpreter\n# shellcheck disable=SC1113\n/usr/bin/python \"$@\""
+            ),
+            vec![2148]
+        );
+    }
+
+    // This technically avoids the warning, but either way
+    #[test]
+    fn prop_canIgnoreLeadingFormatWarning2() {
+        assert_eq!(
+            check_file(
+                "file.sh",
+                "# shellcheck disable=SC1113\n# /usr/bin/python is an interpreter\n/usr/bin/python \"$@\""
+            ),
+            vec![2148]
+        );
+    }
+
+    #[test]
+    fn prop_canIgnoreLeadingFormatWarning3() {
+        assert_eq!(
+            check_file(
+                "file.sh",
+                "# /etc/profile -- Shell Initialization\n# shellcheck disable=SC1113 shell=sh\nVAR=VALUE\nexport VAR\n"
+            ),
+            Vec::<i64>::new()
+        );
+    }
+
+    #[test]
+    fn prop_onlyFirstLineCanTriggerMissingBangWarning() {
+        assert_eq!(
+            check_file(
+                "file.sh",
+                "# shell init file\n# /etc/profile is my name and init is my game\n echo 'Hello World' >&2\n"
+            ),
+            vec![2148]
+        );
+    }
+
+    #[test]
+    fn prop_bangInLeadingCommentIsNotShebang() {
+        assert_eq!(
+            check_file(
+                "file.bash",
+                "# Notes:\n#  ! python is needed for the helper\necho $1\n"
+            ),
+            vec![2086]
+        );
+    }
+
+    #[test]
+    fn prop_stillWarnsAboutSpacedShebangAfterComment() {
+        assert_eq!(
+            check_file("file.sh", "# Copyright\n#  !/bin/sh\necho b\n"),
+            vec![1115, 1128]
+        );
+    }
+
+    #[test]
     fn prop_canDisableAllWarnings() {
         assert_eq!(
             check_file(

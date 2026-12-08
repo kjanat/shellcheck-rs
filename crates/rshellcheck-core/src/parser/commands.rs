@@ -27,7 +27,7 @@ impl Parser {
     pub(super) fn read_shebang(&mut self) -> Option<Token> {
         let start = self.pos();
         let m = self.mark();
-        // `anyShebang <|> try readMissingBang <|> withHeader`
+        // `anyShebang <|> try readMissingBang <|> try withHeader`
         if !(self.any_shebang() || self.read_missing_bang() || self.shebang_with_header()) {
             self.reset(m);
             return None;
@@ -73,7 +73,8 @@ impl Parser {
         if self.char('#').is_ok() {
             let middle_pos = self.pos();
             let middle_spaces = self.skip_line_whitespace();
-            if self.char('!').is_ok() {
+            // Don't consider a comment like "#  ! Note" a shebang unless a path follows
+            if self.char('!').is_ok() && (!middle_spaces || self.ensure_path_ahead()) {
                 if start_spaces {
                     self.problem_at(
                         start_pos,
@@ -112,7 +113,8 @@ impl Parser {
         false
     }
 
-    /// `readMissingBang`: a `#` where a `#!` was meant, path and all.
+    /// `readMissingBang`: a `#` where a `#!` was meant, path and all. It
+    /// warns, but always fails: the problem outlives the backtrack.
     fn read_missing_bang(&mut self) -> bool {
         let m = self.mark();
         if self.char('#').is_ok() {
@@ -125,7 +127,7 @@ impl Parser {
                     1113,
                     "Use #!, not just #, for the shebang.",
                 );
-                return true;
+                // Emit a warning, but don't consider a leading comment a valid shebang
             }
         }
         self.reset(m);
@@ -3731,6 +3733,37 @@ mod tests {
     fn prop_readShebang7() {
         assert!(is_not_ok(
             "# Copyright \nfoo\n#!/bin/bash",
+            async |p, _stk| read_shebang(p)
+        ));
+    }
+    #[test]
+    fn prop_readShebang8() {
+        assert!(is_warning("#  !/bin/bash\n", async |p, _stk| read_shebang(
+            p
+        )));
+    }
+    #[test]
+    fn prop_readShebang9() {
+        assert!(is_not_ok("#  !   Grave\n", async |p, _stk| read_shebang(p)));
+    }
+    #[test]
+    fn prop_readShebang10() {
+        assert!(is_warning(
+            "# Copyright\n# ! /bin/bash\n",
+            async |p, _stk| read_shebang(p)
+        ));
+    }
+    #[test]
+    fn prop_readShebang11() {
+        assert!(is_not_ok(
+            "# Some of the accent codes:\n#  !   Grave\n",
+            async |p, _stk| read_shebang(p)
+        ));
+    }
+    #[test]
+    fn prop_readShebang12() {
+        assert!(is_warning(
+            "# Some of the accent codes:\n#  !   Grave\n#!/bin/bash\n",
             async |p, _stk| read_shebang(p)
         ));
     }

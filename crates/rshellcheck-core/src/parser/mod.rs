@@ -1862,6 +1862,11 @@ async fn parse_to_output_on(p: &mut Parser, stk: &mut Stk) -> ParseOutput {
     // Parse succeeded (we always return a tree in the slice); emit notes+problems.
     let mut notes = p.problems.clone();
     notes.extend(p.notes.clone());
+    // `isScriptLevelDisabled`: a script-level directive also covers what was
+    // reported before it was read, such as a problem with the shebang.
+    if let Some(r) = &root {
+        notes.retain(|n| !ast_lib::is_annotation_ignoring_code(n.code, r));
+    }
     let mut positions: BTreeMap<Id, (FilePosition, FilePosition)> =
         std::mem::take(&mut p.positions)
             .into_iter()
