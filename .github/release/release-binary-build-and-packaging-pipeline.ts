@@ -498,6 +498,7 @@ function exportBuildAssetsOfFinalCargoBuild(
 	}
 	const sidecar = {
 		binary_sha256: sha256HexDigest(binary),
+		build: { ...readReleaseSourceMetadata(), target },
 		files: requireJsonObject(parseJsonText(payload.toString('utf8')), 'build assets'),
 	};
 	writeFileSync(buildAssetsSidecarPath(binaryPath), `${JSON.stringify(sidecar)}\n`);
@@ -635,6 +636,12 @@ export function packReleaseArchive(target: string, label: string): string {
 	);
 	if (sidecar['binary_sha256'] !== buildJson.binary_sha256) {
 		throw new Error('Build assets belong to another binary than the one in target');
+	}
+	const sidecarBuild = requireJsonObject(sidecar['build'], 'build assets source identity');
+	for (const [key, value] of Object.entries({ ...metadata, target })) {
+		if (sidecarBuild[key] !== value) {
+			throw new Error(`Build assets come from another ${key} than this checkout: ${String(sidecarBuild[key])}`);
+		}
 	}
 	const assets = requireJsonObject(sidecar['files'], 'build assets');
 	for (const name of Object.keys(assets)) {
