@@ -4,9 +4,11 @@
  *
  * A checksum file the bundle does not attest, a certificate for another
  * commit, tag or workflow, and a file that differs from its checksum are
- * answers read from data: the release is downloaded again, and the command
- * fails after the third download. A failed download and a failed `gh` call
- * are repeated until GitHub answers.
+ * answers read from data. So is a bundle `gh` rejects while it can fetch and
+ * verify the Sigstore trusted root. On such an answer the release is
+ * downloaded again, and the command fails after the third download. A failed
+ * download, and a rejection while the trusted root is unreachable, are
+ * repeated until GitHub answers.
  *
  * Command line: `node published-release-download-and-attestation-verification.ts --help`.
  */
@@ -120,10 +122,13 @@ export function askGitHubForAttestationVerdict(
 		'json',
 	]);
 	if (completed.exitCode !== 0) {
-		return {
-			kind: 'unanswered',
-			output: completed.standardError.trim() || `gh exited with ${completed.exitCode ?? 'a signal'}`,
-		};
+		const refusal = completed.standardError.trim() || `gh exited with ${completed.exitCode ?? 'a signal'}`;
+		// With the bundle on disk, the Sigstore trusted root is all gh fetches to verify.
+		// When gh can fetch and verify that root, its refusal is about the bundle.
+		const trustedRoot = runCommandAndCaptureOutput(['gh', 'attestation', 'trusted-root', '--verify-only']);
+		return trustedRoot.exitCode === 0
+			? { kind: 'mismatch', reason: `gh rejects ${provenanceBundleFileName}: ${refusal}` }
+			: { kind: 'unanswered', output: `${refusal}; ${trustedRoot.standardError.trim()}` };
 	}
 	const results = parseJsonOrUndefined(completed.standardOutput);
 	if (!isJsonArray(results) || results.length === 0) {
