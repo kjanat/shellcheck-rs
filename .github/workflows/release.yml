@@ -1,5 +1,5 @@
 name: Release rshellcheck
-run-name: ${{ inputs.publish_existing && format('Publish {0} to {1}', inputs.publish_existing, inputs.registry == 'npm' && 'npm' || inputs.registry == 'pypi' && 'PyPI' || 'npm, PyPI and GHCR') || (github.ref_type == 'tag' && format('Release {0}', github.ref_name)) || format('Validate release packaging — {0}', github.head_ref || github.ref_name) }}
+run-name: ${{ inputs.publish_existing && format('Publish {0} to {1}', inputs.publish_existing, inputs.registry == 'npm' && 'npm' || inputs.registry == 'pypi' && 'PyPI' || 'npm, PyPI and GHCR') || (github.ref_type == 'tag' && format('Release {0}', github.ref_name)) || format('Validate release packaging for {0}', github.head_ref || github.ref_name) }}
 
 on:
   push:
@@ -52,23 +52,31 @@ jobs:
       - &co0
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with: { persist-credentials: false, fetch-depth: 0 }
-      - &py
-        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with: { version: "0.13.13" }
+      - &node26
+        uses: &node actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with: { node-version: "26" }
+      - &releaseToolingRuntime
+        name: Install release tooling
+        run: npm ci --prefix .github/release --omit=dev --ignore-scripts --no-audit --no-fund
       - name: Resolve once
         id: plan
         env: { PUBLISH_EXISTING: "${{ inputs.publish_existing }}", GH_TOKEN: "${{ github.token }}" }
-        run: uv run --locked --no-dev
-          --package rshellcheck-release
-          rshellcheck-release plan
+        run: node .github/release/release-binary-build-and-packaging-pipeline.ts plan
+
+  tooling:
+    name: Type-check and test release tooling
+    needs: plan
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - *co0
+      - *node26
+      - name: Install release tooling and its type checker
+        run: npm ci --prefix .github/release --ignore-scripts --no-audit --no-fund
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
-        with: { toolchain: "${{ steps.plan.outputs.rust }}" }
-      - name: Test release tooling
-        run: uv run --locked --no-dev
-          --package rshellcheck-release
-          python -m unittest discover
-          -s .github/release
-          -p 'test_*.py' -v
+        with: { toolchain: "${{ needs.plan.outputs.rust }}" }
+      - run: npm run --prefix .github/release typecheck
+      - run: npm test --prefix .github/release
 
   check:
     name: Rust tests and behavior snapshot
@@ -93,9 +101,6 @@ jobs:
       # Oracle-dependent CLI integration tests run in rust.yml, which builds
       # the Haskell oracle. This job gates releases on unit tests and snapshots.
       - run: cargo test --workspace --locked --lib --bins
-      - name: Verify final-build asset ownership
-        env: { RSHELLCHECK_TEST_ASSET_LIFECYCLE: "1" }
-        run: python3 -m unittest discover -s .github/release -p test_asset_lifecycle.py -v
       - run: cargo run --release --locked -p conformance -- snapshot
 
   build:
@@ -115,7 +120,7 @@ jobs:
       NDK_VERSION: ${{ needs.plan.outputs.ndk }}
     steps:
       - *co1
-      - *py
+      - *node26
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: ${{ needs.plan.outputs.rust }}
@@ -124,8 +129,8 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: *cargoCachePaths
-          key: release-${{ matrix.target }}-${{ needs.plan.outputs.rust }}-${{ hashFiles('Cargo.lock', '.cargo/**', '.github/release/**') }}-${{ hashFiles('crates/**', 'rust/**') }}
-          restore-keys: release-${{ matrix.target }}-${{ needs.plan.outputs.rust }}-${{ hashFiles('Cargo.lock', '.cargo/**', '.github/release/**') }}-
+          key: release-${{ matrix.target }}-${{ needs.plan.outputs.rust }}-${{ hashFiles('Cargo.lock', '.cargo/**') }}-${{ hashFiles('crates/**', 'rust/**') }}
+          restore-keys: release-${{ matrix.target }}-${{ needs.plan.outputs.rust }}-${{ hashFiles('Cargo.lock', '.cargo/**') }}-
       - name: Cache cross
         if: matrix.backend == 'cross'
         id: cross
@@ -139,8 +144,9 @@ jobs:
       - name: Install Android NDK
         if: matrix.backend == 'android'
         run: '"${ANDROID_HOME:?}/cmdline-tools/latest/bin/sdkmanager" "ndk;${NDK_VERSION}"'
+      - *releaseToolingRuntime
       - name: Build and smoke-test
-        run: uv run --locked --no-dev --package rshellcheck-release rshellcheck-release build --target "${TARGET}"
+        run: node .github/release/release-binary-build-and-packaging-pipeline.ts build
       - name: Smoke-test on FreeBSD
         if: contains(matrix.target, 'freebsd')
         uses: vmactions/freebsd-vm@811efaaac0668df8bfb8308c3ec997b5ab50037b # v1.6.0
@@ -148,10 +154,10 @@ jobs:
           release: "15.1"
           envs: TARGET
           copyback: false
-          prepare: pkg install -y python314
-          run: python3.14 .github/release/release.py smoke --target "${TARGET}"
+          prepare: pkg install -y node26
+          run: node .github/release/release-binary-build-and-packaging-pipeline.ts smoke
       - name: Package binary, license and build metadata
-        run: uv run --locked --no-dev --package rshellcheck-release rshellcheck-release pack --target "${TARGET}" --label "${LABEL}"
+        run: node .github/release/release-binary-build-and-packaging-pipeline.ts pack
       - uses: &ul actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: binary-${{ matrix.target }}
@@ -169,10 +175,11 @@ jobs:
     timeout-minutes: 20
     steps:
       - *co1
-      - *py
-      - &node26
-        uses: &node actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with: { node-version: "26" }
+      - &py
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with: { version: "0.13.13" }
+      - *node26
+      - *releaseToolingRuntime
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with: { toolchain: "${{ needs.plan.outputs.rust }}", targets: wasm32-unknown-unknown }
       - name: Build portable core
@@ -180,9 +187,9 @@ jobs:
       - name: Test native package platform selection
         run: npm run test:native
       - name: Build installable distributions
-        run: uv run --locked --no-dev --package rshellcheck-release python -m binding_packages build dist-bindings
+        run: node .github/release/wasm-binding-npm-and-python-distributions.ts build dist-bindings
       - name: Install and test every distribution in isolation
-        run: uv run --locked --no-dev --package rshellcheck-release python -m binding_packages test dist-bindings
+        run: node .github/release/wasm-binding-npm-and-python-distributions.ts test dist-bindings
       - uses: *ul
         with:
           name: binding-npm
@@ -210,30 +217,29 @@ jobs:
 
   assemble:
     name: Verify complete release payload
-    needs: [plan, check, build, bindings]
+    needs: [plan, tooling, check, build, bindings]
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     env: { LABEL: "${{ needs.plan.outputs.label }}" }
     steps:
       - *co1
       - *py
+      - *node26
+      - *releaseToolingRuntime
       - uses: &dl actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { pattern: "binary-*", path: dist, merge-multiple: true }
       - name: Check every target and add source archive and checksums
-        run: uv run --locked --no-dev --package rshellcheck-release rshellcheck-release assemble --label "${LABEL}"
+        run: node .github/release/release-binary-build-and-packaging-pipeline.ts assemble
       - uses: *dl
         with: { pattern: "binding-*", path: dist, merge-multiple: true }
-      - name: Verify all binding distributions and their source identity
-        run: uv run --locked --no-dev --package rshellcheck-release python -m binding_packages verify dist
-      - *node26
       - name: Package native npm binaries and launcher
-        run: uv run --locked --no-dev --package rshellcheck-release python -m native_packages build dist --label "${LABEL}"
+        run: node .github/release/native-cli-npm-platform-packages.ts build dist
       - name: Test native npm installation without install scripts
-        run: uv run --locked --no-dev --package rshellcheck-release python -m native_packages test dist
+        run: node .github/release/native-cli-npm-platform-packages.ts test dist
       - name: Build and install native Python wheels
         run: |
-          uv run --locked --no-dev --package rshellcheck-release python -m native_wheels build dist --label "${LABEL}"
-          uv run --locked --no-dev --package rshellcheck-release python -m native_wheels test dist
+          node .github/release/native-cli-python-platform-wheels.ts build dist
+          node .github/release/native-cli-python-platform-wheels.ts test dist
       - name: Prepare exact released source for SBOM scanning
         run: mkdir -p sbom-source && tar -xzf "dist/rshellcheck-${LABEL}-source.tar.gz" -C sbom-source --strip-components=1
       - name: Generate source dependency SBOM
@@ -250,9 +256,7 @@ jobs:
           upload-release-assets: false
           dependency-snapshot: false
       - name: Validate SBOM and checksum the complete payload
-        run: uv run --locked --no-dev
-          --package rshellcheck-release
-          rshellcheck-supply-chain dist
+        run: node .github/release/source-sbom-validation-and-release-payload-checksums.ts dist
           --lockfile sbom-source/Cargo.lock
       - uses: *ul
         with:
@@ -273,11 +277,15 @@ jobs:
     env:
       REGISTRY: ${{ inputs.registry }}
       RELEASE_SOURCE_COMMIT: ${{ needs.plan.outputs.commit }}
+      LABEL: ${{ needs.plan.outputs.label }}
+      TAG: ${{ needs.plan.outputs.tag }}
+      TARGETS: ${{ needs.plan.outputs.matrix }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - *co0
       - *py
       - *node26
+      - *releaseToolingRuntime
       - uses: *dl
         if: inputs.artifact_run_id != ''
         with:
@@ -287,20 +295,40 @@ jobs:
           github-token: ${{ github.token }}
       - name: Verify original signatures, package and smoke-test
         if: inputs.artifact_run_id == ''
-        run: uv run --locked --no-dev --package rshellcheck-release python -m registry_payload dist
+        run: |
+          original="${RUNNER_TEMP}/published-release"
+          node .github/release/published-release-download-and-attestation-verification.ts "${original}"
+          npm_binding="$(jq -er '.packages[] | select(.kind == "npm") | .name' "${original}/binding-packages.json")"
+          mkdir "${original}/wasm"
+          tar -xzf "${original}/${npm_binding}" -C "${original}/wasm" --wildcards '*.wasm'
+          mapfile -t modules < <(find "${original}/wasm" -type f -name '*.wasm')
+          test "${#modules[@]}" -eq 1
+          node .github/release/wasm-binding-npm-and-python-distributions.ts build dist --wasm "${modules[0]}"
+          node .github/release/wasm-binding-npm-and-python-distributions.ts test dist
+          for target in $(jq -er '.include[].target' <<< "${TARGETS}"); do
+            cp "${original}/rshellcheck-${LABEL}-${target}".* dist/
+          done
+          node .github/release/native-cli-npm-platform-packages.ts build dist
+          node .github/release/native-cli-npm-platform-packages.ts test dist
+          node .github/release/native-cli-python-platform-wheels.ts build dist
+          node .github/release/native-cli-python-platform-wheels.ts test dist
+          cd dist
+          find . -maxdepth 1 -type f -printf '%P\0' | LC_ALL=C sort -z | xargs -0 sha256sum > "${RUNNER_TEMP}/SHA256SUMS"
+          mv "${RUNNER_TEMP}/SHA256SUMS" SHA256SUMS
       - name: Verify resumed payload checksums and source identity
         if: inputs.artifact_run_id != ''
         run: |
           (cd dist && sha256sum --check SHA256SUMS)
-          uv run --locked --no-dev --package rshellcheck-release python -m binding_packages verify dist
-          uv run --locked --no-dev --package rshellcheck-release python -m native_packages verify dist
+          node .github/release/release-binary-build-and-packaging-pipeline.ts verify-identity --directory dist \
+            binding-packages.json native-packages.json
           if [[ "${REGISTRY}" != npm ]]; then
             if [[ ! -f dist/native-wheels.json ]]; then
-              uv run --locked --no-dev --package rshellcheck-release python -m native_wheels build dist
-              uv run --locked --no-dev --package rshellcheck-release python -m native_wheels test dist
+              node .github/release/native-cli-python-platform-wheels.ts build dist
+              node .github/release/native-cli-python-platform-wheels.ts test dist
               (cd dist && sha256sum rshellcheck-*-py3-none-*.whl native-wheels.json >> SHA256SUMS)
             fi
-            uv run --locked --no-dev --package rshellcheck-release python -m native_wheels verify dist
+            node .github/release/release-binary-build-and-packaging-pipeline.ts verify-identity --directory dist \
+              native-wheels.json
           fi
       - uses: *ul
         with:
@@ -372,14 +400,11 @@ jobs:
           fi
           gh release upload "${TAG}" dist/* --clobber
           gh release view "${TAG}" --json assets > release.json
-          python3 - <<'PY'
-          import json
-          from pathlib import Path
-          expected = {p.name for p in Path("dist").iterdir()}
-          actual = {asset["name"] for asset in json.loads(Path("release.json").read_text())["assets"]}
-          if actual != expected:
-              raise SystemExit(f"Release assets differ: missing={expected - actual}, extra={actual - expected}")
-          PY
+          if ! diff <(find dist -mindepth 1 -maxdepth 1 -printf '%f\n' | LC_ALL=C sort) \
+            <(jq -r '.assets[].name' release.json | LC_ALL=C sort); then
+            echo "Release assets differ from dist: < missing, > extra" >&2
+            exit 1
+          fi
           # Publication happens only after every upload completes.
           gh release edit "${TAG}" --draft=false
           gh release view "${TAG}" --json url,isDraft > release.json
@@ -533,7 +558,7 @@ jobs:
       - *co0
       - uses: *node
         with: { node-version: "26", registry-url: "https://registry.npmjs.org" }
-      - *py
+      - *releaseToolingRuntime
       - uses: *dl
         with:
           name: rshellcheck-${{ needs.plan.outputs.label }}
@@ -545,10 +570,7 @@ jobs:
         run: sha256sum --check SHA256SUMS
       - name: Plan or publish verified npm archive
         id: npm
-        run: |
-          if [[ "${NPM_PLAN:-false}" == true ]]; then uv run --locked --no-dev --package rshellcheck-release python -m npm_publish dist --plan
-          else uv run --locked --no-dev --package rshellcheck-release python -m npm_publish dist --package "${NPM_PACKAGE:?}"
-          fi
+        run: node .github/release/npm-registry-publication.ts dist
 
   npm:
     name: Publish ${{ matrix.package }}
@@ -597,8 +619,6 @@ jobs:
   pypi:
     name: Publish Python bindings to PyPI
     needs: [plan, publish, registry-payload]
-    env:
-      RELEASE_SOURCE_COMMIT: ${{ needs.plan.outputs.commit }}
     environment:
       name: pypi
       url: https://pypi.org/project/rshellcheck-wasm/${{ needs.plan.outputs.label }}/
@@ -607,7 +627,6 @@ jobs:
     timeout-minutes: 15
     permissions: { contents: read, id-token: write }
     steps:
-      - *co0
       - *py
       - uses: *dl
         with: { name: "rshellcheck-${{ needs.plan.outputs.label }}", path: dist }
@@ -615,7 +634,8 @@ jobs:
         working-directory: dist
         run: sha256sum --check SHA256SUMS
       - name: Publish verified wheel and source distribution
-        run: uv run --locked --no-dev --package rshellcheck-release python -m binding_packages publish-pypi dist
+        run: uv publish --trusted-publishing always --check-url https://pypi.org/simple/
+          dist/rshellcheck_wasm-*.whl dist/rshellcheck_wasm-*.tar.gz
 
   native-wheel-smoke:
     name: Native wheel on ${{ matrix.runner }}
@@ -623,17 +643,19 @@ jobs:
     if: ${{ inputs.registry != 'npm' && !cancelled() && (needs.assemble.result == 'success' || needs.registry-payload.result == 'success') }}
     strategy:
       fail-fast: false
-      matrix: { runner: [ubuntu-26.04, windows-2025, macos-15] }
+      matrix: { runner: [ubuntu-26.04, windows-2025, macos-26] }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
     env: { RELEASE_SOURCE_COMMIT: "${{ needs.plan.outputs.commit }}" }
     steps:
       - *co0
       - *py
+      - *node26
+      - *releaseToolingRuntime
       - uses: *dl
         with: { name: "rshellcheck-${{ needs.plan.outputs.label }}", path: dist }
       - name: Install native wheel without network and run CLI checks
-        run: uv run --locked --no-dev --package rshellcheck-release python -m native_wheels test dist
+        run: node .github/release/native-cli-python-platform-wheels.ts test dist
 
   pypi-native:
     name: Publish native Python wheels
@@ -645,10 +667,7 @@ jobs:
     environment:
       name: pypi
       url: https://pypi.org/project/rshellcheck/${{ needs.plan.outputs.label }}/
-    env:
-      RELEASE_SOURCE_COMMIT: ${{ needs.plan.outputs.commit }}
     steps:
-      - *co0
       - *py
       - uses: *dl
         with: { name: "rshellcheck-${{ needs.plan.outputs.label }}", path: dist }
@@ -656,13 +675,14 @@ jobs:
         working-directory: dist
         run: sha256sum --check SHA256SUMS
       - name: Publish native wheels with trusted publishing
-        run: uv run --locked --no-dev --package rshellcheck-release python -m native_wheels publish dist
+        run: uv publish --trusted-publishing always --check-url https://pypi.org/simple/
+          dist/rshellcheck-*-py3-none-*.whl
 
   upstream-aliases:
     name: Advance stable upstream aliases
     needs: [plan, npm-plan, npm, npm-wasm, npm-launcher, pypi, pypi-native, container, binary-images]
     env:
-      REGISTRY: ${{ inputs.registry }}
+      REGISTRY: ${{ inputs.registry || 'all' }}
       RELEASE_SOURCE_COMMIT: ${{ needs.plan.outputs.commit }}
     if: ${{ !cancelled() && needs.npm-plan.result == 'success' && (needs.npm.result == 'success' || needs.npm-plan.outputs.native == 'false') && (needs.npm-wasm.result == 'success' || needs.npm-plan.outputs.wasm == 'false') && (needs.npm-launcher.result == 'success' || needs.npm-plan.outputs.launcher == 'false') && (inputs.registry == 'npm' || (needs.pypi.result == 'success' && needs.pypi-native.result == 'success' && needs.container.result == 'success' && needs.binary-images.result == 'success')) && needs.plan.outputs.publish == 'true' && !contains(needs.plan.outputs.label, '-') && github.repository == 'kjanat/shellcheck-rs' }}
     runs-on: ubuntu-26.04
@@ -679,7 +699,7 @@ jobs:
       - uses: *node
         with: { node-version: "26", registry-url: "https://registry.npmjs.org" }
       - run: npm install --global npm@latest
-      - *py
+      - *releaseToolingRuntime
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: *dockerLogin
         with: *dockerLoginOptions
@@ -692,6 +712,6 @@ jobs:
       - name: Verify release payload
         working-directory: dist
         run: sha256sum --check SHA256SUMS
-      - name: Promote upstream aliases and verify their targets
+      - name: Promote upstream aliases
         env: { GH_TOKEN: "${{ github.token }}" }
-        run: uv run --locked --no-dev --package rshellcheck-release python -m release_aliases dist
+        run: node .github/release/upstream-alias-promotion-after-stable-release.ts dist

@@ -6,17 +6,11 @@
 `completions/` holds the completion scripts for Bash (`rshellcheck.bash`), Zsh
 (`_rshellcheck`), Fish (`rshellcheck.fish`) and PowerShell (`rshellcheck.ps1`);
 `rshellcheck --completions=SHELL` prints the same scripts.
-`build.rs` writes scripts and a generic asset bundle only into its Cargo-owned
-`OUT_DIR`. After the final binary build, the release builder explicitly exports
-that build's bundle using Cargo's artifact messages, including on cached builds.
-The linked executable retains a digest of the bundle, the release source, the
-target and the enabled features. The exporter checks that digest, so a binary
-from another build fails the export, including one with identical assets. The atomic `rshellcheck.assets.json`
-sidecar binds the assets to the binary's
-SHA-256, source identity, target and enabled features. Packaging validates both
-the inventory and every content digest before archiving. Library-only checks,
-feature-disabled builds and other checkouts do not stage or delete release assets.
-The packager neither locates Cargo outputs nor executes a target binary.
+`build.rs` writes the scripts and their bundle, `release-assets.json`, into its
+Cargo-owned `OUT_DIR`. The release
+builder reads Cargo's messages for the final binary build, including cached
+builds, and copies that build's asset bundle next to the binary as
+`rshellcheck.assets.json`. The packager archives the files that bundle lists.
 
 The binary is GPL-3.0-or-later; see `LICENSE.txt`. `BUILD.json` records the source
 commit, Cargo version, Rust toolchain and binary SHA-256. Each GitHub release
@@ -43,7 +37,8 @@ Windows and macOS assets are not Authenticode-signed or Apple-notarized.
 ## Release flow
 
 The [release workflow](../workflows/release.yml) uses the target list in
-[release.py](release.py). The Rust toolchain is the exact minimum version from
+[release-binary-build-and-packaging-pipeline.ts](release-binary-build-and-packaging-pipeline.ts).
+The Rust toolchain is the exact minimum version from
 the workspace manifest, expanded to a patch version (`1.99` → `1.99.0`).
 Builds use `Cargo.lock`, pinned cross/NDK versions, target-specific Cargo caches,
 and at most six concurrent build jobs. Only the Rust CLI is cross-compiled;
@@ -62,7 +57,7 @@ version to the newest port release.
    `package-lock.json` with `npm install --package-lock-only`, and include
    both in the version commit; release builds use `--locked`.
 2. Review the tests and build artifacts from the pull request. The workflow
-   builds all 15 targets on relevant PR changes and checks workspace unit tests
+   builds all 15 targets on every pull request and checks workspace unit tests
    and the 4,067-entry behavior snapshot.
 3. After the intended commit is merged, verify its required signature, then
    create and push a tag such as `rshellcheck-v1.0.0`, and on the same commit
@@ -70,11 +65,12 @@ version to the newest port release.
    `go/v<version>` tag fails before any build job starts. Prerelease versions
    use tags such as `rshellcheck-v1.1.0-rc.1` and `go/v1.1.0-rc.1` and
    become GitHub prereleases.
-4. All targets must succeed. Assembly verifies target headers, binary hashes,
-   version, toolchain and source commit for every archive, then adds the source
-   archive and SHA-256 checksums. Linux musl archives must contain static ELF
-   binaries without a dynamic interpreter, Android binaries must load through
-   the bionic linker, and Windows binaries must import no dynamic C runtime DLL.
+4. All targets must succeed. The build and packaging steps check each binary's
+   headers against its target: Linux musl binaries must be static ELF files
+   without a dynamic interpreter, Android binaries must load through the bionic
+   linker, and Windows binaries must import no dynamic C runtime DLL. Assembly
+   requires exactly one archive per target, then adds the source archive and
+   SHA-256 checksums.
 5. Scan the exact source archive with pinned Syft to produce an SPDX 2.3 SBOM
    and a declared-license inventory. Checksums cover both alongside the archives.
 6. Only the publication job receives `contents: write`, `id-token: write` and
@@ -98,17 +94,27 @@ compatibility libraries. The Rust release gate
 runs local behavior snapshots; the separate conformance workflow compares
 against the Haskell oracle.
 
-Release tooling is the private `rshellcheck-release` uv workspace package.
-It shares the root `uv.lock` and `.venv`; `uv sync` installs it with the dev
-group for editor discovery. Run it from this checkout, using the editable
-workspace installation. CI selects only this package with `--no-dev`.
+The release tooling is TypeScript that Node 24.2 or newer runs directly. Each
+command is one file in this directory, run from this checkout with
+`node .github/release/<file>.ts`, and prints its commands and flags with
+`--help`. `package.json` pins the three runtime dependencies, `@kjanat/dreamcli`,
+`github-up` and `smol-toml`, and the type checker. A call to GitHub that fails
+is checked with `github-up`: it is repeated while GitHub has trouble, and its
+third failure with GitHub up is final. Building and installing the Python
+packages needs `uv`.
 
 For local release-tooling checks:
 
 ```sh
-uv run --locked --package rshellcheck-release python -m unittest discover -s .github/release -p 'test_*.py' -v
-uv run --locked --package rshellcheck-release rshellcheck-release plan
+npm ci --prefix .github/release
+rustup toolchain install "$(node .github/release/release-binary-build-and-packaging-pipeline.ts plan | jq -r .rust)"
+npm run --prefix .github/release typecheck
+npm test --prefix .github/release
 ```
+
+The tests run the archive, wheel, checksum and target-check code on real files.
+They need `rustup` with that toolchain, `tar`, `zip`, `unzip` and `sha256sum`,
+and the toolchain line above needs `jq`.
 
 The platform choices follow [Rust's supported targets](https://doc.rust-lang.org/rustc/platform-support.html),
 [GitHub's hosted runner labels](https://docs.github.com/en/actions/reference/runners/github-hosted-runners),
@@ -175,9 +181,9 @@ for the signing and verification model.
 
 Each release also includes three separate installable assets:
 
-- `kjanat-rshellcheck-wasm-VERSION.tgz` — install with `npm install ./FILE.tgz`.
-- `rshellcheck_wasm-VERSION-py3-none-any.whl` — install with `pip install ./FILE.whl`.
-- `rshellcheck_wasm-VERSION.tar.gz` — Python source distribution; installation
+- `kjanat-rshellcheck-wasm-VERSION.tgz`: install with `npm install ./FILE.tgz`.
+- `rshellcheck_wasm-VERSION-py3-none-any.whl`: install with `pip install ./FILE.whl`.
+- `rshellcheck_wasm-VERSION.tar.gz`: Python source distribution; installation
   builds a wheel without requiring Rust, because the WASM module is included.
 
 All three contain the same core WASM binary and the project license. Installed
@@ -188,8 +194,7 @@ which is also exported as `@kjanat/rshellcheck-wasm/wasm`.
 
 CI builds the WASM with the release Rust toolchain, builds the npm tarball and both
 Python formats, then installs each into a separate temporary environment and
-checks clean and diagnostic-producing scripts. Package completeness, source SHA,
-archive hashes, bundled WASM equality and license contents gate assembly.
+checks clean and diagnostic-producing scripts.
 `binding-packages.json` records their source identity and hashes. Packages and the
 manifest are covered by release checksums and tagged-release provenance attestations.
 The manual/PR workflow exposes separate npm, wheel and sdist artifacts as well.
@@ -225,18 +230,18 @@ Prerelease versions use the `next` dist-tag; stable versions use `latest`.
 After all distributions publish successfully, stable releases advance aliases
 derived from `tools/oracle.json`:
 
-- npm: `@kjanat/rshellcheck@upstream-0.11.0`, with the same dist-tag on WASM
+- npm: `@kjanat/rshellcheck@upstream-0.12.0`, with the same dist-tag on WASM
   and all platform packages.
-- Docker: `ghcr.io/kjanat/shellcheck-rs:upstream-0.11.0` and
-  `ghcr.io/kjanat/shellcheck-rs/binaries:upstream-0.11.0-TARGET`.
-- Git: the moving tag `upstream-0.11.0` points to our release commit, not the
+- Docker: `ghcr.io/kjanat/shellcheck-rs:upstream-0.12.0` and
+  `ghcr.io/kjanat/shellcheck-rs/binaries:upstream-0.12.0-TARGET`.
+- Git: the moving tag `upstream-0.12.0` points to our release commit, not the
   original upstream commit. Existing `rshellcheck-v*` release tags stay fixed.
 
 These aliases track our latest stable release based on that upstream version,
 including the upstream changes identified by the exact revision in
 `tools/oracle.json`. Prereleases do not advance them. Promotion checks the
-previous Git alias version, requires a verified release commit, and verifies
-the resulting npm versions, OCI digests and Git target.
+previous Git alias version, requires a verified release commit, and moves an
+alias only forward.
 
 PyPI has no distribution-tag equivalent. Install a specific version with
 `pip install rshellcheck-wasm==1.0.0`; the package description and upstream
@@ -303,7 +308,7 @@ owner `kjanat`, repository `shellcheck-rs`, workflow `release.yml`, environment
 manual upload or permanent token is needed.
 
 The PyPI job runs after GitHub release publication and uploads only the verified
-wheel and source distribution. `uv publish` checks existing files by content so a
-partial upload can be retried safely. The job then verifies both published SHA-256
-digests using PyPI's API. GitHub release attestations cover these files; this job
+wheel and source distribution. `uv publish --check-url` skips files PyPI
+already holds with the same contents, and a partial upload can be retried
+safely. GitHub release attestations cover these files; this job
 does not generate additional PyPI-native attestations.

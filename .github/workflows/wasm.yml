@@ -57,7 +57,7 @@ jobs:
           cargo build --release --locked -p rshellcheck-wasm --target wasm32-unknown-unknown
           cargo build --release --locked -p rshellcheck-wasm --example check
           cargo test --locked -p rshellcheck-wasm
-          python bindings/wasm/fixtures.py
+          node bindings/wasm/generate-native-parity-fixtures.mjs
       - name: Install Node workspace
         run: npm ci --include=dev
       - name: Node ABI, reuse and native parity

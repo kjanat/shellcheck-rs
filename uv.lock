@@ -5,7 +5,6 @@ requires-python = ">=3.12"
 [manifest]
 members = [
     "rshellcheck",
-    "rshellcheck-release",
     "rshellcheck-wasm",
     "shellcheck-rs-workspace",
 ]
@@ -42,11 +41,6 @@ wheels = [
 name = "rshellcheck"
 version = "1.2.0"
 source = { editable = "bindings/native/python" }
-
-[[package]]
-name = "rshellcheck-release"
-version = "0.0.0"
-source = { editable = ".github/release" }
 
 [[package]]
 name = "rshellcheck-wasm"
@@ -95,7 +89,6 @@ dependencies = [
 [package.dev-dependencies]
 dev = [
     { name = "basedpyright" },
-    { name = "rshellcheck-release" },
     { name = "ruff" },
     { name = "ty" },
 ]
@@ -104,9 +97,6 @@ lint = [
     { name = "ruff" },
     { name = "ty" },
 ]
-workspace = [
-    { name = "rshellcheck-release" },
-]
 
 [package.metadata]
 requires-dist = [{ name = "rshellcheck-wasm", editable = "bindings/wasm/python" }]
@@ -114,7 +104,6 @@ requires-dist = [{ name = "rshellcheck-wasm", editable = "bindings/wasm/python" 
 [package.metadata.requires-dev]
 dev = [
     { name = "basedpyright", specifier = ">=1.40.2" },
-    { name = "rshellcheck-release", editable = ".github/release" },
     { name = "ruff", specifier = ">=0.17.0" },
     { name = "ty", specifier = ">=0.0.86" },
 ]
@@ -123,7 +112,6 @@ lint = [
     { name = "ruff", specifier = ">=0.17.0" },
     { name = "ty", specifier = ">=0.0.86" },
 ]
-workspace = [{ name = "rshellcheck-release", editable = ".github/release" }]
 
 [[package]]
 name = "ty"
