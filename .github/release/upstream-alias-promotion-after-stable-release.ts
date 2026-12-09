@@ -11,6 +11,7 @@ import {
 	runCommandAndCaptureOutput,
 	runCommandAndRequireSuccess,
 	runCommandWithInheritedOutput,
+	runGitHubCommandAndRequireSuccess,
 } from './external-process-execution.ts';
 import { npmPackageNameAndVersionOfTarball } from './native-cli-npm-platform-packages.ts';
 import { listVerifiedNpmTarballs, npmRegistryUrl } from './npm-registry-publication.ts';
@@ -56,7 +57,7 @@ export function stableVersionMayReplaceAliasTarget(current: string, previous: st
 }
 
 function requestGitHubApi(apiPath: string, ...gitHubArguments: string[]): unknown {
-	return parseJsonText(runCommandAndRequireSuccess(['gh', 'api', apiPath, ...gitHubArguments]));
+	return parseJsonText(runGitHubCommandAndRequireSuccess(['gh', 'api', apiPath, ...gitHubArguments]));
 }
 
 function readNpmDistributionTag(packageName: string, alias: string): string | undefined {
@@ -138,7 +139,7 @@ export function promoteUpstreamAliasesToStableRelease(
 			throw new Error('Same release version points at a different commit');
 		}
 	}
-	const verified = runCommandAndRequireSuccess([
+	const verified = runGitHubCommandAndRequireSuccess([
 		'gh',
 		'api',
 		`${endpoint}/commits/${metadata.commit}`,

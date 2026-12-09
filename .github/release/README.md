@@ -97,8 +97,10 @@ against the Haskell oracle.
 The release tooling is TypeScript that Node 24.2 or newer runs directly. Each
 command is one file in this directory, run from this checkout with
 `node .github/release/<file>.ts`, and prints its commands and flags with
-`--help`. `package.json` pins the two runtime dependencies, `@kjanat/dreamcli`
-and `smol-toml`, and the type checker. Building and installing the Python
+`--help`. `package.json` pins the three runtime dependencies, `@kjanat/dreamcli`,
+`github-up` and `smol-toml`, and the type checker. A call to GitHub that fails
+is checked with `github-up`: it is repeated while GitHub has trouble, and its
+third failure with GitHub up is final. Building and installing the Python
 packages needs `uv`.
 
 For local release-tooling checks:

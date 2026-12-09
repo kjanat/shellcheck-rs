@@ -15,6 +15,7 @@ import {
 	runCommandAndCaptureOutput,
 	runCommandAndRequireSuccess,
 	runCommandWithInheritedStandardErrorAndReturnStandardOutput,
+	runGitHubCommandAndRequireSuccess,
 } from './external-process-execution.ts';
 import {
 	isJsonArray,
@@ -195,7 +196,7 @@ export function readPinnedUpstreamShellCheckRelease(): { readonly version: strin
  */
 function requireGoInstallerTagOnReleaseCommit(version: string, commit: string): void {
 	const tag = `go/v${version}`;
-	const listing = runCommandAndRequireSuccess([
+	const listing = runGitHubCommandAndRequireSuccess([
 		'git',
 		'ls-remote',
 		'--tags',
@@ -236,7 +237,7 @@ export function planRelease(
 		}
 		const state = requireJsonObject(
 			parseJsonText(
-				runCommandAndRequireSuccess(['gh', 'release', 'view', existingRelease, '--json', 'isDraft,isImmutable']),
+				runGitHubCommandAndRequireSuccess(['gh', 'release', 'view', existingRelease, '--json', 'isDraft,isImmutable']),
 			),
 			'gh release view',
 		);
@@ -244,7 +245,7 @@ export function planRelease(
 			throw new Error('Registry publication requires an immutable published release');
 		}
 		const commit = runCommandAndRequireSuccess(['git', 'rev-parse', `refs/tags/${existingRelease}^{commit}`]);
-		const verified = runCommandAndRequireSuccess([
+		const verified = runGitHubCommandAndRequireSuccess([
 			'gh',
 			'api',
 			`repos/${repository}/commits/${commit}`,

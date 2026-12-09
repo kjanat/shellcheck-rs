@@ -52,6 +52,50 @@ export function runCommandAndRequireSuccess(
 	return completed.standardOutput.trim();
 }
 
+const secondsBetweenRepeatedGitHubCalls = 15;
+export const attemptsBeforeFailureWithGitHubUpIsFinal = 3;
+
+export function waitBeforeRepeatingGitHubCall(): void {
+	Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, secondsBetweenRepeatedGitHubCalls * 1000);
+}
+
+/** Whether `github-up` reports GitHub trouble or cannot tell: it exits 0 only when every source reports GitHub up. */
+export function gitHubReportsTroubleOrIsUnreachable(): boolean {
+	return runCommandAndCaptureOutput(['npx', '--no-install', 'github-up', '--quiet'], {
+		workingDirectory: import.meta.dirname,
+	}).exitCode !== 0;
+}
+
+/**
+ * Runs a command that talks to GitHub and returns its trimmed standard output.
+ * A failure while `github-up` reports GitHub trouble is repeated until the
+ * command succeeds. The third failure with GitHub up is the command's answer:
+ * the status sources can lag behind a short outage.
+ */
+export function runGitHubCommandAndRequireSuccess(commandArguments: readonly [string, ...string[]]): string {
+	for (let failuresWithGitHubUp = 0;;) {
+		const completed = runCommandAndCaptureOutput(commandArguments);
+		if (completed.exitCode === 0) {
+			return completed.standardOutput.trim();
+		}
+		process.stderr.write(completed.standardOutput);
+		process.stderr.write(completed.standardError);
+		if (gitHubReportsTroubleOrIsUnreachable()) {
+			console.error(`${commandArguments.join(' ')} failed during GitHub trouble and runs again`);
+		} else {
+			failuresWithGitHubUp += 1;
+			if (failuresWithGitHubUp === attemptsBeforeFailureWithGitHubUpIsFinal) {
+				throw new Error(
+					`${commandArguments.join(' ')} exited with ${
+						completed.exitCode ?? 'a signal'
+					} on ${failuresWithGitHubUp} attempts while GitHub is up`,
+				);
+			}
+		}
+		waitBeforeRepeatingGitHubCall();
+	}
+}
+
 /**
  * Runs a command with its standard error on this process's terminal, fails on
  * a non-zero exit, and returns its standard output.

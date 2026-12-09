@@ -6,9 +6,12 @@
  * commit, tag or workflow, and a file that differs from its checksum are
  * answers read from data. So is a bundle `gh` rejects while it can fetch and
  * verify the Sigstore trusted root. On such an answer the release is
- * downloaded again, and the command fails after the third download. A failed
- * download, and a rejection while the trusted root is unreachable, are
- * repeated until GitHub answers.
+ * downloaded again, and the command fails after the third download.
+ *
+ * A download `gh` fails is checked with `github-up`: while it reports GitHub
+ * trouble the download is repeated, and with GitHub up the failure is an
+ * answer too. A rejection while the trusted root is unreachable is repeated
+ * until `gh` answers.
  *
  * Command line: `node published-release-download-and-attestation-verification.ts --help`.
  */
@@ -16,7 +19,12 @@ import { arg, cli, CLIError, command, flag } from '@kjanat/dreamcli';
 import { readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 
-import { runCommandAndCaptureOutput } from './external-process-execution.ts';
+import {
+	attemptsBeforeFailureWithGitHubUpIsFinal,
+	gitHubReportsTroubleOrIsUnreachable,
+	runCommandAndCaptureOutput,
+	waitBeforeRepeatingGitHubCall,
+} from './external-process-execution.ts';
 import { isJsonArray, isJsonObject } from './parsed-json-guards.ts';
 import {
 	gitHubRepositoryPattern,
@@ -24,8 +32,6 @@ import {
 	sha256HexDigest,
 } from './release-binary-build-and-packaging-pipeline.ts';
 
-const maximumDownloadsOfMismatchingRelease = 3;
-const secondsBetweenUnansweredCalls = 15;
 const checksumsFileName = 'SHA256SUMS';
 const provenanceBundleFileName = 'provenance.sigstore.json';
 
@@ -40,8 +46,43 @@ export type DownloadedReleaseVerdict =
 	| { readonly kind: 'mismatch'; readonly reason: string }
 	| { readonly kind: 'unanswered'; readonly output: string };
 
-function waitBeforeRepeatingUnansweredCall(): void {
-	Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, secondsBetweenUnansweredCalls * 1000);
+/** Downloads every asset of the release into `directory`, over what is there. */
+export function downloadPublishedReleaseAssets(
+	directory: string,
+	{ tag, repository }: PublishedReleaseIdentity,
+): DownloadedReleaseVerdict {
+	const downloaded = runCommandAndCaptureOutput([
+		'gh',
+		'release',
+		'download',
+		tag,
+		'--repo',
+		repository,
+		'--dir',
+		directory,
+		'--clobber',
+	]);
+	if (downloaded.exitCode === 0) {
+		return { kind: 'verified' };
+	}
+	const failure = downloaded.standardError.trim() || `gh exited with ${downloaded.exitCode ?? 'a signal'}`;
+	return gitHubReportsTroubleOrIsUnreachable()
+		? { kind: 'unanswered', output: failure }
+		: { kind: 'mismatch', reason: `gh release download fails while GitHub is up: ${failure}` };
+}
+
+function repeatUntilAnswered(
+	description: string,
+	ask: () => DownloadedReleaseVerdict,
+): Exclude<DownloadedReleaseVerdict, { readonly kind: 'unanswered' }> {
+	for (;;) {
+		const verdict = ask();
+		if (verdict.kind !== 'unanswered') {
+			return verdict;
+		}
+		console.error(`${description} gave no answer: ${verdict.output}`);
+		waitBeforeRepeatingGitHubCall();
+	}
 }
 
 function fieldAtPath(value: unknown, keys: readonly string[]): unknown {
@@ -185,46 +226,31 @@ export function compareDownloadedFilesWithChecksums(directory: string): Download
 
 export function downloadPublishedReleaseAndVerifyIt(directory: string, identity: PublishedReleaseIdentity): void {
 	for (let download = 1;; download += 1) {
-		for (;;) {
-			const downloaded = runCommandAndCaptureOutput([
-				'gh',
-				'release',
-				'download',
-				identity.tag,
-				'--repo',
-				identity.repository,
-				'--dir',
-				directory,
-				'--clobber',
-			]);
-			if (downloaded.exitCode === 0) {
-				break;
-			}
-			console.error(`gh release download gave no release: ${downloaded.standardError.trim()}`);
-			waitBeforeRepeatingUnansweredCall();
-		}
-		let verdict = askGitHubForAttestationVerdict(directory, identity);
-		while (verdict.kind === 'unanswered') {
-			console.error(`gh attestation verify gave no verdict: ${verdict.output}`);
-			waitBeforeRepeatingUnansweredCall();
-			verdict = askGitHubForAttestationVerdict(directory, identity);
+		let verdict = repeatUntilAnswered(
+			'gh release download',
+			() => downloadPublishedReleaseAssets(directory, identity),
+		);
+		if (verdict.kind === 'verified') {
+			verdict = repeatUntilAnswered(
+				'gh attestation verify',
+				() => askGitHubForAttestationVerdict(directory, identity),
+			);
 		}
 		if (verdict.kind === 'verified') {
-			verdict = compareDownloadedFilesWithChecksums(directory);
+			verdict = repeatUntilAnswered('checksum comparison', () => compareDownloadedFilesWithChecksums(directory));
 		}
 		if (verdict.kind === 'verified') {
 			console.log(`${identity.tag}: attestation and checksums verified on download ${download}`);
 			return;
 		}
-		if (verdict.kind === 'mismatch') {
-			console.error(`${identity.tag}, download ${download}: ${verdict.reason}`);
-			if (download === maximumDownloadsOfMismatchingRelease) {
-				throw new CLIError(`${identity.tag} failed verification on ${download} downloads: ${verdict.reason}`, {
-					code: 'RELEASE_VERIFICATION_FAILED',
-					exitCode: 1,
-				});
-			}
+		console.error(`${identity.tag}, download ${download}: ${verdict.reason}`);
+		if (download === attemptsBeforeFailureWithGitHubUpIsFinal) {
+			throw new CLIError(`${identity.tag} failed verification on ${download} downloads: ${verdict.reason}`, {
+				code: 'RELEASE_VERIFICATION_FAILED',
+				exitCode: 1,
+			});
 		}
+		waitBeforeRepeatingGitHubCall();
 	}
 }
 
