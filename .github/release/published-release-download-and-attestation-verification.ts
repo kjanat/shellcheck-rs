@@ -2,10 +2,11 @@
  * Download every asset of a published release and verify the attestation and
  * checksums of the download.
  *
- * A wrong signature, source identity or checksum is an answer: the release is
- * downloaded again, and the command fails after the third download. A failed
- * download and a `gh` error that is no such answer are repeated until GitHub
- * answers.
+ * A checksum file the bundle does not attest, a certificate for another
+ * commit, tag or workflow, and a file that differs from its checksum are
+ * answers read from data: the release is downloaded again, and the command
+ * fails after the third download. A failed download and a failed `gh` call
+ * are repeated until GitHub answers.
  *
  * Command line: `node published-release-download-and-attestation-verification.ts --help`.
  */
@@ -58,11 +59,21 @@ function parseJsonOrUndefined(text: string): unknown {
 	}
 }
 
+/** Whether a statement's subjects list `SHA256SUMS` with this digest. */
+function statementListsChecksumsFile(subjects: unknown, checksumsDigest: string): boolean {
+	return isJsonArray(subjects)
+		&& subjects.some((subject) =>
+			fieldAtPath(subject, ['name']) === checksumsFileName
+			&& fieldAtPath(subject, ['digest', 'sha256']) === checksumsDigest
+		);
+}
+
 /**
- * Asks `gh attestation verify --format json` about the downloaded
- * `SHA256SUMS` and reads its answer: the verified certificate must name the
- * release commit, tag and workflow, and the signed statement must list the
- * digest of the file on disk.
+ * Decides from data whether the downloaded `SHA256SUMS` is the attested one.
+ * The bundle's own statement must list the digest of the file on disk, and
+ * the JSON of `gh attestation verify --format json` must show a verified
+ * certificate for the release commit, tag and workflow. `gh` receives the
+ * repository alone, so a differing commit, tag or workflow arrives as JSON.
  */
 export function askGitHubForAttestationVerdict(
 	directory: string,
@@ -75,6 +86,25 @@ export function askGitHubForAttestationVerdict(
 			return { kind: 'mismatch', reason: `the release has no ${path.basename(required)}` };
 		}
 	}
+	const checksumsDigest = sha256HexDigest(readFileSync(checksumsPath));
+	const bundledStatements = readFileSync(bundlePath, 'utf8').split('\n').filter((line) => line.trim() !== '').map(
+		(line) => {
+			const payload = fieldAtPath(parseJsonOrUndefined(line), ['dsseEnvelope', 'payload']);
+			return typeof payload === 'string'
+				? parseJsonOrUndefined(Buffer.from(payload, 'base64').toString('utf8'))
+				: undefined;
+		},
+	);
+	if (
+		!bundledStatements.some((statement) =>
+			statementListsChecksumsFile(fieldAtPath(statement, ['subject']), checksumsDigest)
+		)
+	) {
+		return {
+			kind: 'mismatch',
+			reason: `${provenanceBundleFileName} attests no ${checksumsFileName} with sha256 ${checksumsDigest}`,
+		};
+	}
 	const sourceReference = `refs/tags/${tag}`;
 	const signerWorkflow = `${repository}/.github/workflows/release.yml`;
 	const completed = runCommandAndCaptureOutput([
@@ -86,27 +116,19 @@ export function askGitHubForAttestationVerdict(
 		bundlePath,
 		'--repo',
 		repository,
-		'--signer-workflow',
-		signerWorkflow,
-		'--source-digest',
-		commit,
-		'--source-ref',
-		sourceReference,
 		'--format',
 		'json',
 	]);
-	const errorOutput = completed.standardError.trim();
 	if (completed.exitCode !== 0) {
-		// gh states a failed signature and a certificate field that differs from a flag in these two forms.
-		return /^Error: (?:verifying with issuer |expected \S+ to be )/mu.test(errorOutput)
-			? { kind: 'mismatch', reason: errorOutput }
-			: { kind: 'unanswered', output: errorOutput || `gh exited with ${completed.exitCode ?? 'a signal'}` };
+		return {
+			kind: 'unanswered',
+			output: completed.standardError.trim() || `gh exited with ${completed.exitCode ?? 'a signal'}`,
+		};
 	}
 	const results = parseJsonOrUndefined(completed.standardOutput);
 	if (!isJsonArray(results) || results.length === 0) {
 		return { kind: 'unanswered', output: 'gh attestation verify printed no verification result' };
 	}
-	const checksumsDigest = sha256HexDigest(readFileSync(checksumsPath));
 	const expectedCertificate: Readonly<Record<string, string>> = {
 		sourceRepositoryURI: `https://github.com/${repository}`,
 		sourceRepositoryDigest: commit,
@@ -120,11 +142,7 @@ export function askGitHubForAttestationVerdict(
 		const differing = Object.entries(expectedCertificate).filter(([key, expected]) =>
 			fieldAtPath(certificate, [key]) !== expected
 		);
-		const listsChecksumsFile = isJsonArray(subjects)
-			&& subjects.some((subject) =>
-				fieldAtPath(subject, ['name']) === checksumsFileName
-				&& fieldAtPath(subject, ['digest', 'sha256']) === checksumsDigest
-			);
+		const listsChecksumsFile = statementListsChecksumsFile(subjects, checksumsDigest);
 		if (differing.length === 0 && listsChecksumsFile) {
 			return { kind: 'verified' };
 		}
