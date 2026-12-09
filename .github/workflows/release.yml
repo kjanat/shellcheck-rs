@@ -297,12 +297,7 @@ jobs:
         if: inputs.artifact_run_id == ''
         run: |
           original="${RUNNER_TEMP}/published-release"
-          # Both calls reach the GitHub API; the job's timeout ends a call that keeps failing.
-          until gh release download "${TAG}" --dir "${original}" --clobber; do sleep 15; done
-          until gh attestation verify "${original}/SHA256SUMS" --bundle "${original}/provenance.sigstore.json" \
-            --repo "${GITHUB_REPOSITORY}" --signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/release.yml" \
-            --source-digest "${RELEASE_SOURCE_COMMIT}" --source-ref "refs/tags/${TAG}"; do sleep 15; done
-          (cd "${original}" && sha256sum --check --strict SHA256SUMS)
+          node .github/release/published-release-download-and-attestation-verification.ts "${original}"
           npm_binding="$(jq -er '.packages[] | select(.kind == "npm") | .name' "${original}/binding-packages.json")"
           mkdir "${original}/wasm"
           tar -xzf "${original}/${npm_binding}" -C "${original}/wasm" --wildcards '*.wasm'
