@@ -293,10 +293,12 @@ func (r *release) verify(data []byte) error {
 	if err := temp.Close(); err != nil {
 		return err
 	}
-	args := []string{"attestation", "verify", temp.Name(),
+	args := []string{
+		"attestation", "verify", temp.Name(),
 		"--repo", repository,
 		"--signer-workflow", signerWorkflow,
-		"--source-ref", "refs/tags/" + tagPrefix + r.label}
+		"--source-ref", "refs/tags/" + tagPrefix + r.label,
+	}
 	if r.proof != nil {
 		proofDir, err := os.MkdirTemp(r.dir, ".provenance-*")
 		if err != nil {
