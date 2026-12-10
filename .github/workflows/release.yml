@@ -73,7 +73,7 @@ jobs:
       - *node26
       - name: Install release tooling and its type checker
         run: npm ci --prefix .github/release --ignore-scripts --no-audit --no-fund
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with: { toolchain: "${{ needs.plan.outputs.rust }}" }
       - run: npm run --prefix .github/release typecheck
       - run: npm test --prefix .github/release
@@ -88,7 +88,7 @@ jobs:
       - &co1
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with: { persist-credentials: false }
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with: { toolchain: "${{ needs.plan.outputs.rust }}" }
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
@@ -121,7 +121,7 @@ jobs:
     steps:
       - *co1
       - *node26
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: ${{ needs.plan.outputs.rust }}
           targets: ${{ matrix.target }}
@@ -180,7 +180,7 @@ jobs:
         with: { version: "0.13.13" }
       - *node26
       - *releaseToolingRuntime
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with: { toolchain: "${{ needs.plan.outputs.rust }}", targets: wasm32-unknown-unknown }
       - name: Build portable core
         run: cargo build --release --locked -p rshellcheck-wasm --target wasm32-unknown-unknown
