@@ -229,8 +229,10 @@ func verifyOfflinePolicyFailures(t *testing.T, gh, archive string) {
 	for _, failure := range []string{"wrong-source", "bad-root", "bad-signature"} {
 		t.Run(failure, func(t *testing.T) {
 			dir := t.TempDir()
-			args, err := offlineArguments([]string{"attestation", "verify", archive, "--repo", repository,
-				"--signer-workflow", signerWorkflow, "--source-ref", "refs/tags/" + tagPrefix + bundledVersion}, dir)
+			args, err := offlineArguments([]string{
+				"attestation", "verify", archive, "--repo", repository,
+				"--signer-workflow", signerWorkflow, "--source-ref", "refs/tags/" + tagPrefix + bundledVersion,
+			}, dir)
 			if err != nil {
 				t.Fatal(err)
 			}
