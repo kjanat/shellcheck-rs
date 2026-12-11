@@ -23,11 +23,10 @@ permissions: {}
 jobs:
   start:
     runs-on: ubuntu-26.04
-    timeout-minutes: 10
     permissions:
       id-token: write
     steps:
-      - uses: kjanat/beepboop/actions/release@v1
+      - uses: kjanat/beepboop/actions/start@v1
         with:
           stream: ${{ inputs.stream }}
           version: ${{ inputs.version || inputs.bump }}
