@@ -358,11 +358,11 @@ jobs:
         run: sha256sum --check SHA256SUMS
       - name: Sign SLSA build provenance for every payload file
         id: provenance
-        uses: actions/attest@badbb428b0055a04f53d6ce00bda98cf1c04e56e # main
+        uses: actions/attest@883316c9a633211613c50ae9d2fc9d0aadbc7fb6 # main
         with: { subject-path: dist/* }
       - name: Attest the source dependency inventory
         id: sbom
-        uses: actions/attest@badbb428b0055a04f53d6ce00bda98cf1c04e56e # main
+        uses: actions/attest@883316c9a633211613c50ae9d2fc9d0aadbc7fb6 # main
         with:
           subject-path: dist/rshellcheck-${{ env.LABEL }}-source.tar.gz
           sbom-path: dist/source.spdx.json
@@ -471,7 +471,7 @@ jobs:
           echo "digest=${digest}" >> "${GITHUB_OUTPUT}"
       - name: Attest published image
         if: env.PUBLISH == 'true'
-        uses: actions/attest@badbb428b0055a04f53d6ce00bda98cf1c04e56e # main
+        uses: actions/attest@883316c9a633211613c50ae9d2fc9d0aadbc7fb6 # main
         with:
           subject-name: ghcr.io/kjanat/shellcheck-rs
           subject-digest: ${{ steps.image.outputs.digest }}

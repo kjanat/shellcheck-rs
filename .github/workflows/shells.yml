@@ -137,7 +137,7 @@ jobs:
 
       - name: Attest image SBOM
         if: github.event_name != 'pull_request'
-        uses: actions/attest@badbb428b0055a04f53d6ce00bda98cf1c04e56e # main
+        uses: actions/attest@883316c9a633211613c50ae9d2fc9d0aadbc7fb6 # main
         with:
           subject-name: "${{ steps.push.outputs.repository }}"
           subject-digest: "${{ steps.push.outputs.digest }}"
