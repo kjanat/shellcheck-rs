@@ -5,6 +5,21 @@
 	],
 	"packageRules": [
 		{
+			"description": "Leave anchored uses to the shared actions-anchors manager.",
+			"matchManagers": ["github-actions"],
+			"matchDepNames": ["/^&\\S+[ \\t]+/"],
+			"enabled": false
+		},
+		{
+			"description": "Track the GHCup-backed benchmark compiler in GHCup's catalog, not Conda.",
+			"matchManagers": ["mise"],
+			"matchDatasources": ["conda"],
+			"matchDepNames": ["ghc"],
+			"matchFileNames": ["mise.bench.toml", "mise.toml"],
+			"overrideDatasource": "custom.ghcup",
+			"versioning": "semver"
+		},
+		{
 			"matchDatasources": ["crate"],
 			"matchPackageNames": ["fujo", "fujo-*"],
 			"groupName": "fujo crates",
@@ -19,5 +34,14 @@
 	"baseBranchPatterns": [
 		"$default",
 		"bench"
-	]
+	],
+	"customDatasources": {
+		"ghcup": {
+			"defaultRegistryUrlTemplate": "https://raw.githubusercontent.com/haskell/ghcup-metadata/master/ghcup-0.0.9.yaml",
+			"format": "yaml",
+			"transformTemplates": [
+				"{\"releases\": [$each(ghcupDownloads.GHC, function($release, $version) { $match($version, /^[0-9]+\\.[0-9]+\\.[0-9]+$/) ? {\"version\": $version, \"releaseTimestamp\": $release.viReleaseDay ? $string($release.viReleaseDay)} })]}"
+			]
+		}
+	}
 }
