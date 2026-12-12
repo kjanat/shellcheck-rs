@@ -169,6 +169,12 @@ To install this Rust port from git:
 cargo install --locked --git 'https://github.com/kjanat/shellcheck-rs' 'rshellcheck' --bin 'rshellcheck'
 ```
 
+Go users can install the native binary as `shellcheck` through the [Go installer](go/README.md):
+
+```sh
+go install github.com/kjanat/shellcheck-rs/go/v2/cmd/shellcheck@v2.0.0
+```
+
 For GitHub Actions, use this repository's setup action to install `rshellcheck`:
 
 ```yaml

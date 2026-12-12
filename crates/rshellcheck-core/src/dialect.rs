@@ -135,8 +135,8 @@ impl Dialect {
         )
     }
 
-    /// The dialect a `--shell` value, a `shell=` directive or a shebang names:
-    /// every [`Dialect::name`], then upstream's `shellForExecutable` aliases.
+    /// Resolves the name in a `shell=` directive or a shebang. Accepts every
+    /// [`Dialect::name`] and upstream's `shellForExecutable` aliases.
     #[must_use]
     pub fn from_name(name: &str) -> Option<Self> {
         Some(match name {

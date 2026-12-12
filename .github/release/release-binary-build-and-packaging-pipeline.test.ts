@@ -6,6 +6,7 @@ import {
 	composeReleaseArchiveFileName,
 	readReleaseSourceMetadata,
 	releaseBuildTargets,
+	requireGoModuleTagsOnReleaseCommit,
 	verifyBinaryMatchesReleaseTarget,
 } from './release-binary-build-and-packaging-pipeline.ts';
 
@@ -20,6 +21,42 @@ test('every release target is a target of the pinned Rust toolchain and has its 
 	assert.equal(
 		new Set(releaseBuildTargets.map(({ target }) => composeReleaseArchiveFileName('7.7.7', target))).size,
 		15,
+	);
+});
+
+test('a v2 release requires both physical Go module tags on its commit', () => {
+	const commit = '1'.repeat(40);
+	const tagObject = '2'.repeat(40);
+	const installer = 'refs/tags/go/v2.0.0';
+	const binding = 'refs/tags/bindings/wasm/go/v2.0.0';
+	const installerTag = `${commit}\t${installer}`;
+	const bindingTag = `${tagObject}\t${binding}\n${commit}\t${binding}^{}`;
+	requireGoModuleTagsOnReleaseCommit('2.0.0', commit, (args) => {
+		assert.deepEqual(args, [
+			'git',
+			'ls-remote',
+			'--tags',
+			'origin',
+			installer,
+			`${installer}^{}`,
+			binding,
+			`${binding}^{}`,
+		]);
+		return `${installerTag}\n${bindingTag}`;
+	});
+	for (const [listing, missingTag] of [[installerTag, binding], [bindingTag, installer]] as const) {
+		assert.throws(
+			() => requireGoModuleTagsOnReleaseCommit('2.0.0', commit, () => listing),
+			{
+				message: `Tag ${missingTag.slice('refs/tags/'.length)} must point at the release commit ${
+					commit.slice(0, 12)
+				}, not nothing`,
+			},
+		);
+	}
+	assert.throws(
+		() => requireGoModuleTagsOnReleaseCommit('2.0.0', commit, () => `${installerTag}\n${tagObject}\t${binding}`),
+		/bindings\/wasm\/go\/v2\.0\.0 must point at the release commit/u,
 	);
 });
 

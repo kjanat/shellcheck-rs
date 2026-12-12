@@ -1,3 +1,3 @@
-module github.com/kjanat/shellcheck-rs/go
+module github.com/kjanat/shellcheck-rs/go/v2
 
-go 1.23.0
+go 1.27

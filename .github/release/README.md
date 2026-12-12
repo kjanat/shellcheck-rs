@@ -36,54 +36,49 @@ Windows and macOS assets are not Authenticode-signed or Apple-notarized.
 
 ## Release flow
 
-The [release workflow](../workflows/release.yml) uses the target list in
-[release-binary-build-and-packaging-pipeline.ts](release-binary-build-and-packaging-pipeline.ts).
-The Rust toolchain is the exact minimum version from
-the workspace manifest, expanded to a patch version (`1.99` → `1.99.0`).
-Builds use `Cargo.lock`, pinned cross/NDK versions, target-specific Cargo caches,
-and at most six concurrent build jobs. Only the Rust CLI is cross-compiled;
-no Haskell oracle or H2R compiler is built.
+rshellcheck follows its own semantic version. The 2.0.0 release changes CLI
+and Rust APIs and targets **ShellCheck 0.12.0**. `rshellcheck --version`
+reports both versions. The upstream pin in [tools/oracle.json](../../tools/oracle.json)
+selects the compatibility version and the moving aliases described below.
 
-Versions are the port's own, semver from 1.0.0: patch for port fixes, minor
-for a new upstream pin or new diagnostics, major for breaking CLI or API
-changes. `rshellcheck --version` prints the ported upstream ShellCheck version
-on its `upstream:` line, and the `upstream-<version>` aliases below map that
-version to the newest port release.
+1. After the readiness changes land on `master`, start the `rshellcheck` stream
+   with the port version:
 
-1. Set the same version in the `rshellcheck`, `rshellcheck-core` and
-   `rshellcheck-wasm` manifests, in the `rshellcheck` and `rshellcheck-core`
-   entries of `[workspace.dependencies]`, and in the four binding manifests
-   under `bindings/`. Refresh `Cargo.lock` with `cargo check -p rshellcheck` and
-   `package-lock.json` with `npm install --package-lock-only`, and include
-   both in the version commit; release builds use `--locked`.
-2. Review the tests and build artifacts from the pull request. The workflow
-   builds all 15 targets on every pull request and checks workspace unit tests
-   and the 4,067-entry behavior snapshot.
-3. After the intended commit is merged, verify its required signature, then
-   create and push a tag such as `rshellcheck-v1.0.0`, and on the same commit
-   the Go installer's tag `go/v1.0.0`. A mismatched version or a missing
-   `go/v<version>` tag fails before any build job starts. Prerelease versions
-   use tags such as `rshellcheck-v1.1.0-rc.1` and `go/v1.1.0-rc.1` and
-   become GitHub prereleases.
-4. All targets must succeed. The build and packaging steps check each binary's
-   headers against its target: Linux musl binaries must be static ELF files
-   without a dynamic interpreter, Android binaries must load through the bionic
-   linker, and Windows binaries must import no dynamic C runtime DLL. Assembly
-   requires exactly one archive per target, then adds the source archive and
-   SHA-256 checksums.
-5. Scan the exact source archive with pinned Syft to produce an SPDX 2.3 SBOM
-   and a declared-license inventory. Checksums cover both alongside the archives.
-6. Only the publication job receives `contents: write`, `id-token: write` and
-   `attestations: write`. GitHub OIDC issues short-lived Sigstore signing
-   credentials; no long-lived signing secret is configured. The job generates
-   SLSA provenance for every payload file and an SBOM attestation for the source
-   archive. It verifies signatures, repository, workflow, source SHA and tag
-   before uploading the complete set to a draft and publishing it. A rerun can recover an interrupted
-   draft, but refuses to replace an already-published release.
+   ```sh
+   gh workflow run start-release.yml --repo kjanat/shellcheck-rs --ref master -f stream=rshellcheck -f version=2.0.0
+   ```
 
-Manual **Run workflow** invocations only build downloadable artifacts, including
-when run on a tag; they never publish. PR/manual archive names include the commit
-SHA. They generate SBOMs but do not request signing credentials or attestations.
+2. Beepboop selects the source commit and dispatches [prepare-release.yml](../workflows/prepare-release.yml).
+   Its preparation action applies the stream version to the managed manifests.
+   The workflow refreshes the Cargo, npm and uv locks, runs the locked Rust
+   workspace tests and submits a version PR. Review the versions, dependency
+   pins, lockfiles and packaging checks in that PR before merging it.
+3. Merging the version PR starts [release-rshellcheck.yml](../workflows/release-rshellcheck.yml).
+   Beepboop creates the release refs from the approved version commit. For
+   2.0.0 the release tag is `rshellcheck-v2.0.0`, the installer module tag is
+   `go/v2.0.0` and the WASM binding tag is `bindings/wasm/go/v2.0.0`.
+4. The port tag triggers [release.yml](../workflows/release.yml).
+   The planner checks the port tag against the manifest versions and verifies
+   that both Go module tags point to the release commit. The workflow runs Rust tests
+   and the behavior snapshot, builds and smoke-tests the 15 [native targets](release-binary-build-and-packaging-pipeline.ts),
+   and tests the installable bindings. The builds use `Cargo.lock`, the
+   workspace minimum Rust version, pinned cross and Android toolchains, and at
+   most six concurrent target jobs.
+5. The workflow assembles the archives and distribution packages, scans the
+   source with Syft for its SPDX SBOM and license inventory, and generates
+   SHA-256 checksums. The publication job signs the payload with GitHub
+   artifact attestations, verifies its workflow identity and source commit,
+   and uploads it to a draft before publishing the GitHub release. The
+   registry jobs publish the npm packages, PyPI distributions and GHCR images.
+6. Beepboop observes the tagged workflow and dispatches [publish-crates.yml](../workflows/publish-crates.yml)
+   when the configured prerequisite jobs finish. The Cargo publisher sends
+   `rshellcheck-core` before `rshellcheck`. The [stream configuration](../beepboop.json)
+   records the required publications and their dependencies.
+
+Pull requests and manual runs of `release.yml` with a blank `publish_existing`
+build downloadable artifacts with the commit SHA in the archive names. Use
+`start-release.yml` to initiate a new release. For an existing immutable
+release, see [Resume registry publication](#resume-registry-publication).
 
 Every binary receives clean-script and diagnostic smoke tests, including version
 and exit status. Windows, macOS and x86 Linux binaries run natively. ARM Linux
@@ -121,9 +116,6 @@ The platform choices follow [Rust's supported targets](https://doc.rust-lang.org
 and the [Android NDK LTS](https://developer.android.com/ndk/downloads).
 
 ## Verify a release
-
-These guarantees apply to releases built with this workflow update; the original
-`rshellcheck-v0.11.0` assets have no attestations and remain unchanged.
 
 Download your archive, `SHA256SUMS`, and `provenance.sigstore.json`. Verify the
 archive against the release workflow identity (replace the example version):
@@ -179,7 +171,7 @@ for the signing and verification model.
 
 ## JavaScript and Python distributions
 
-Each release also includes three separate installable assets:
+The shared WASM core ships in three installable assets:
 
 - `kjanat-rshellcheck-wasm-VERSION.tgz`: install with `npm install ./FILE.tgz`.
 - `rshellcheck_wasm-VERSION-py3-none-any.whl`: install with `pip install ./FILE.whl`.
@@ -199,8 +191,13 @@ checks clean and diagnostic-producing scripts.
 manifest are covered by release checksums and tagged-release provenance attestations.
 The manual/PR workflow exposes separate npm, wheel and sdist artifacts as well.
 Tagged releases publish `@kjanat/rshellcheck-wasm` and the native CLI package
-`@kjanat/rshellcheck` to npm after GitHub release publication succeeds. The Python wheel and source distribution are published to PyPI as
-`rshellcheck-wasm` by a separate job.
+`@kjanat/rshellcheck` to npm after GitHub release publication succeeds. The WASM wheel and source distribution publish to PyPI as
+`rshellcheck-wasm` and require Python 3.12 or newer.
+
+The native Python CLI publishes separately as `rshellcheck` for Python 3.9
+or newer. Its wheels bundle the verified release binaries for Windows, macOS
+and Linux. The workflow smoke-tests an offline wheel install on each OS.
+`native-wheels.json` records the wheel filenames, targets and SHA-256 hashes.
 
 The native CLI has 15 optional platform packages containing the same verified
 binaries as the native release archives. Installation requires no scripts or
@@ -227,7 +224,7 @@ Prerelease versions use the `next` dist-tag; stable versions use `latest`.
 
 ## Follow an upstream version
 
-After all distributions publish successfully, stable releases advance aliases
+After the npm, PyPI and GHCR jobs succeed, a stable release advances aliases
 derived from `tools/oracle.json`:
 
 - npm: `@kjanat/rshellcheck@upstream-0.12.0`, with the same dist-tag on WASM
@@ -243,19 +240,21 @@ including the upstream changes identified by the exact revision in
 previous Git alias version, requires a verified release commit, and moves an
 alias only forward.
 
-PyPI has no distribution-tag equivalent. Install a specific version with
-`pip install rshellcheck-wasm==1.0.0`; the package description and upstream
-project link identify its upstream version and exact source revision.
+PyPI consumers pin the port version, for example
+`pip install rshellcheck==2.0.0` for the native CLI or
+`pip install rshellcheck-wasm==2.0.0` for the binding.
 
 ## Resume registry publication
 
 When a registry or alias job fails after the GitHub release is published,
 dispatch the workflow from a ref whose package version matches the release.
-The planner skips builds and every publication the registries already hold,
-then runs the remaining jobs with the payload of the original run:
+Set `release_tag` to the published tag (for example
+`rshellcheck-v2.0.0`) and `original_run_id` to the release workflow run that
+built its payload. The workflow reuses that payload and checks its integrity:
 
 ```sh
-gh workflow run release.yml --ref master -f publish_existing=rshellcheck-v1.0.0 -f registry=all -f artifact_run_id=38732195034
+gh workflow run release.yml --repo kjanat/shellcheck-rs --ref "$release_tag" \
+  -f publish_existing="$release_tag" -f registry=all -f artifact_run_id="$original_run_id"
 ```
 
 The release must be published and immutable, and its commit signature
@@ -302,13 +301,12 @@ COPY --from=ghcr.io/kjanat/shellcheck-rs/binaries:1.0.0-x86_64-unknown-linux-mus
 
 ## PyPI setup
 
-Register a pending trusted publisher for `rshellcheck-wasm` in your PyPI account:
+Register a trusted publisher for both `rshellcheck-wasm` and `rshellcheck` in PyPI:
 owner `kjanat`, repository `shellcheck-rs`, workflow `release.yml`, environment
 `pypi`. PyPI can create the project on the first OIDC publication; no initial
 manual upload or permanent token is needed.
 
-The PyPI job runs after GitHub release publication and uploads only the verified
-wheel and source distribution. `uv publish --check-url` skips files PyPI
-already holds with the same contents, and a partial upload can be retried
-safely. GitHub release attestations cover these files; this job
-does not generate additional PyPI-native attestations.
+The PyPI jobs run after GitHub release publication and upload the verified
+WASM wheel, source distribution and native wheels. A retry uses
+`uv publish --check-url` to skip files PyPI already holds with the same contents.
+GitHub release attestations cover these files.
