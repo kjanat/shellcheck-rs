@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"sync"
 
-	"github.com/tetratelabs/wazero"
-	"github.com/tetratelabs/wazero/api"
+	"github.com/kjanat/wazero"
+	"github.com/kjanat/wazero/api"
 )
 
 // Checker serializes calls to a reusable module instance. Create a pool for concurrency.

@@ -162,7 +162,7 @@ source files, options, parse errors and invalid requests. Additional tests cover
 repeated calls, memory growth, ABI misuse, cancellation and fuel exhaustion.
 
 Runtime references: [Rust target](https://doc.rust-lang.org/rustc/platform-support/wasm32-unknown-unknown.html),
-[wazero](https://pkg.go.dev/github.com/tetratelabs/wazero),
+[wazero](https://pkg.go.dev/github.com/kjanat/wazero),
 [Wasmtime Python](https://bytecodealliance.github.io/wasmtime-py/).
 
 ## Install release packages
