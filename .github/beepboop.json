@@ -12,6 +12,9 @@
         "pkg:golang/github.com/kjanat/shellcheck-rs/bindings/wasm/go/v2"
       ],
       "versionScope": "one-for-stream",
+      "versionFiles": [
+        { "path": "package.json", "format": "json", "key": ["version"] }
+      ],
       "mustPublish": [
         "pkg:npm/%40kjanat/rshellcheck",
         "pkg:npm/%40kjanat/rshellcheck-wasm",
