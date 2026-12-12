@@ -16,15 +16,24 @@ import (
 )
 
 func TestSourcePinnedWrapperUsesBundledRelease(t *testing.T) {
-	for _, version := range []string{"v0.0.0-20261013094512-67f912e61b5a", "v0.11.1-0.20261021094512-67f912e61b5a", "v0.11.0-wrapper.1.0.20261021094512-67f912e61b5a"} {
+	for _, version := range []string{
+		"v0.0.0-20261013094512-67f912e61b5a",
+		"v0.11.1-0.20261021094512-67f912e61b5a",
+		"v0.11.0-wrapper.1.0.20261021094512-67f912e61b5a",
+		"v2.0.0-20261013094512-67f912e61b5a",
+		"v2.0.1-0.20261021094512-67f912e61b5a",
+		"v2.0.0-wrapper.1.0.20261021094512-67f912e61b5a",
+	} {
 		rel, err := resolve(version, "linux", "amd64", releaseBase, t.TempDir())
 		if err != nil || rel.label != bundledVersion || rel.proof == nil {
 			t.Fatalf("%s: %+v %v", version, rel, err)
 		}
 	}
-	other, err := resolve("v0.12.0", "linux", "amd64", releaseBase, t.TempDir())
-	if err != nil || other.proof != nil || other.label != "0.12.0" {
-		t.Fatalf("%+v %v", other, err)
+	for _, label := range []string{"0.12.0", "2.0.0"} {
+		other, err := resolve("v"+label, "linux", "amd64", releaseBase, t.TempDir())
+		if err != nil || other.proof != nil || other.label != label || other.base != releaseBase+"/rshellcheck-v"+label {
+			t.Fatalf("%+v %v", other, err)
+		}
 	}
 }
 

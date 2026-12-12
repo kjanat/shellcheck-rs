@@ -190,19 +190,19 @@ export function readPinnedUpstreamShellCheckRelease(): { readonly version: strin
 	return { version, revision };
 }
 
-/**
- * Fails unless `go/v<version>` names `commit`: the Go installer at
- * go/cmd/shellcheck resolves that tag to the release `rshellcheck-v<version>`.
- */
-function requireGoInstallerTagOnReleaseCommit(version: string, commit: string): void {
-	const tag = `go/v${version}`;
-	const listing = runGitHubCommandAndRequireSuccess([
+/** Both Go module tags must resolve to the commit that supplies their native binary and WASM module. */
+export function requireGoModuleTagsOnReleaseCommit(
+	version: string,
+	commit: string,
+	listRemoteReferences = runGitHubCommandAndRequireSuccess,
+): void {
+	const moduleTags = [`go/v${version}`, `bindings/wasm/go/v${version}`];
+	const listing = listRemoteReferences([
 		'git',
 		'ls-remote',
 		'--tags',
 		'origin',
-		`refs/tags/${tag}`,
-		`refs/tags/${tag}^{}`,
+		...moduleTags.flatMap((tag) => [`refs/tags/${tag}`, `refs/tags/${tag}^{}`]),
 	]);
 	const objectByReference = new Map(
 		listing.split('\n').filter((line) => line !== '').map((line) => {
@@ -210,9 +210,14 @@ function requireGoInstallerTagOnReleaseCommit(version: string, commit: string): 
 			return [reference, sha] as const;
 		}),
 	);
-	const pointsAt = objectByReference.get(`refs/tags/${tag}^{}`) ?? objectByReference.get(`refs/tags/${tag}`);
-	if (pointsAt !== commit) {
-		throw new Error(`Tag ${tag} must point at the release commit ${commit.slice(0, 12)}, not ${pointsAt ?? 'nothing'}`);
+	for (const tag of moduleTags) {
+		const reference = `refs/tags/${tag}`;
+		const pointsAt = objectByReference.get(`${reference}^{}`) ?? objectByReference.get(reference);
+		if (pointsAt !== commit) {
+			throw new Error(
+				`Tag ${tag} must point at the release commit ${commit.slice(0, 12)}, not ${pointsAt ?? 'nothing'}`,
+			);
+		}
 	}
 }
 
@@ -264,7 +269,7 @@ export function planRelease(
 		if (gitReference !== `refs/tags/${tag}`) {
 			throw new Error(`Tag must be ${tag}, matching both Cargo package versions`);
 		}
-		requireGoInstallerTagOnReleaseCommit(metadata.version, metadata.commit);
+		requireGoModuleTagsOnReleaseCommit(metadata.version, metadata.commit);
 	}
 	return {
 		version: metadata.version,
