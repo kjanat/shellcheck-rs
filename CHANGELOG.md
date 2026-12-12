@@ -37,7 +37,7 @@ Upstream: ShellCheck 0.12.0 at `5e068a5700cf`.
   `go get github.com/kjanat/shellcheck-rs/bindings/wasm/go/v2@v2.0.0`
   and import `"github.com/kjanat/shellcheck-rs/bindings/wasm/go/v2"`. The
   package name remains `shellcheck`. The library now requires Go 1.27.0
-  and uses the `github.com/kjanat/wazero` fork. The installer requires Go 1.23.0.
+  and uses the `github.com/kjanat/wazero` fork. The installer requires Go 1.27.
 - **Cargo path dependencies.** In local paths, replace `crates/shellcheck-cli`,
   `crates/shellcheck-rs` and `crates/shellcheck-wasm` with `crates/rshellcheck`,
   `crates/rshellcheck-core` and `crates/rshellcheck-wasm`, respectively.
