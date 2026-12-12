@@ -52,6 +52,12 @@ Upstream: ShellCheck 0.12.0 at `5e068a5700cf`.
   status in dash and busybox. SC2340 and SC2341 explain shell-specific wrapping
   for `exit` and `return`, respectively.
 - SC1107 identifies unknown keys at their location in a shellcheckrc file.
+- Rust callers can parse CLI shell names with `rshellcheck::options::parse_shell_flag`
+  and analysis modes with `rshellcheck_core::parser::read_extended_analysis_value`.
+  In the core crate, `cfg_analysis::variable_must_be_declared_readonly` queries
+  readonly state. The `analyzer_lib` helpers `contains_pipefail`, `contains_lastpipe`,
+  `contains_execfail`, `contains_inherit_errexit` and `contains_posix`
+  detect the corresponding shell options in a parsed script.
 
 ### Changed
 
