@@ -43,9 +43,14 @@ the same `createChecker` function.
 
 ## Go (wazero, no CGO)
 
-The Go module is `github.com/kjanat/shellcheck-rs/bindings/wasm/go` and its package
-name is `shellcheck`. Until published on the default branch, use a local `replace`
-directive pointing to `bindings/wasm/go` or pin the integration commit.
+Install the v2 module:
+
+```sh
+go get github.com/kjanat/shellcheck-rs/bindings/wasm/go/v2@v2.0.0
+```
+
+Import `github.com/kjanat/shellcheck-rs/bindings/wasm/go/v2` as `shellcheck`.
+Pass the module bytes to the checker:
 
 ```go
 wasm, err := os.ReadFile("rshellcheck_wasm.wasm")
@@ -85,17 +90,17 @@ fuel or another WASM trap closes the instance; construct another to continue.
 
 `script` is required. Optional fields:
 
-| Field              | Default     | Meaning                                      |
-| ------------------ | ----------- | -------------------------------------------- |
-| `filename`         | `script.sh` | Diagnostic filename                          |
-| `shell`            | inferred    | `bash`, `sh`, `dash`, `ksh`, `busybox`       |
-| `files`            | `{}`        | Virtual source filename → content            |
-| `checkSourced`     | `false`     | Report diagnostics in supplied source files  |
-| `exclude`          | `[]`        | Diagnostic codes to omit                     |
-| `include`          | `null`      | Optional allowlist of diagnostic codes       |
-| `optionalChecks`   | `[]`        | Optional core check names                    |
-| `extendedAnalysis` | `null`      | Override extended analysis                   |
-| `severity`         | `style`     | Minimum: `error`, `warning`, `info`, `style` |
+| Field              | Default     | Meaning                                                                          |
+| ------------------ | ----------- | -------------------------------------------------------------------------------- |
+| `filename`         | `script.sh` | Diagnostic filename                                                              |
+| `shell`            | inferred    | A dialect listed in the [request schema](../../schemas/wasm-request.schema.json) |
+| `files`            | `{}`        | Virtual source filename → content                                                |
+| `checkSourced`     | `false`     | Report diagnostics in supplied source files                                      |
+| `exclude`          | `[]`        | Diagnostic codes to omit                                                         |
+| `include`          | `null`      | Optional allowlist of diagnostic codes                                           |
+| `optionalChecks`   | `[]`        | Optional core check names                                                        |
+| `extendedAnalysis` | `null`      | `"full"`, `"local"`, `"none"`, or a boolean (`true` for full, `false` for none)  |
+| `severity`         | `style`     | Minimum: `error`, `warning`, `info`, `style`                                     |
 
 Virtual filenames match the sourced name exactly (including `./` if present).
 There is no filesystem search, `source-path` resolution, rc-file or EditorConfig
@@ -135,8 +140,8 @@ only unsafe-code lint exception; the core's unsafe-code prohibition is unchanged
 
 ## Workspace setup
 
-Development uses Node 26, Go 1.27.2 and Python 3.14 (`mise install`).
-The Python pin also selects 3.14 for uv. Library minimum versions remain separate.
+Run `mise install` for the development versions of Node, Go and Python.
+The repository also pins the Python version for uv.
 
 Run `uv sync --locked` and `npm ci --include=dev` from the repository root.
 The Python binding is installed editably into the root `.venv`; select

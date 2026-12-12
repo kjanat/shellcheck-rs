@@ -36,7 +36,7 @@ jobs:
           context: ${{ steps.beepboop.outputs.context }}
       - uses: kjanat/mise-action@v6
       - name: Prepare and validate
-        run: (cd 'go' && go mod tidy -diff)
+        run: go -C go mod tidy -diff; go -C go mod tidy
       - uses: kjanat/beepboop/actions/prepare@v1
         with:
           mode: submit

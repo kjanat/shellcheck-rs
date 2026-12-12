@@ -1,4 +1,4 @@
-module github.com/kjanat/shellcheck-rs/bindings/wasm/go
+module github.com/kjanat/shellcheck-rs/bindings/wasm/go/v2
 
 go 1.27.0
 

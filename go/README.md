@@ -1,7 +1,7 @@
 # shellcheck: Go installer for the native rshellcheck binary
 
 ```sh
-go install github.com/kjanat/shellcheck-rs/go/cmd/shellcheck@v1.0.0
+go install github.com/kjanat/shellcheck-rs/go/v2/cmd/shellcheck@v2.0.0
 ```
 
 The command installs as `shellcheck`. On its first run it downloads the
@@ -21,7 +21,7 @@ need neither `gh` nor network access.
   hooks:
     - id: actionlint-shellcheck
       additional_dependencies:
-        - github.com/kjanat/shellcheck-rs/go/cmd/shellcheck@v1.0.0
+        - github.com/kjanat/shellcheck-rs/go/v2/cmd/shellcheck@v2.0.0
 ```
 
 actionlint looks for `shellcheck` on `PATH`, which is where `go install` puts
@@ -29,8 +29,8 @@ this command inside the hook environment.
 
 ## What the first run does
 
-1. Reads the module version from the build info. `v1.0.0` selects the GitHub
-   release tagged `rshellcheck-v1.0.0`. Source-pinned Go pseudo-versions select
+1. Reads the module version from the build info. `v2.0.0` selects the GitHub
+   release tagged `rshellcheck-v2.0.0`. Source-pinned Go pseudo-versions select
    the native version bundled with that wrapper source: currently `0.11.0`.
 2. Maps `GOOS/GOARCH` to a release target. Linux uses the static musl build.
    Supported: linux amd64, 386, arm64, arm; darwin amd64, arm64; windows
@@ -91,17 +91,17 @@ signed subjects; binary pins must come from those verified archives.
 
 ## Releasing
 
-Each release carries two tags on the same commit: `rshellcheck-v<version>`
-for the binaries and `go/v<version>` for this module. The release workflow's
-plan step fails when `go/v<version>` is absent or names another commit.
+Beepboop tags each port release and its Go modules on the same commit. For
+2.0.0 it creates `rshellcheck-v2.0.0` for the binaries, `go/v2.0.0` for
+this installer and `bindings/wasm/go/v2.0.0` for the WASM binding.
 
 A fix to this command alone ships as `go/v<version>-wrapper.<n>` on the fix
-commit, with `n` counting from 1, for a pre-release `go/v1.1.0-rc.1-wrapper.1`.
+commit, with `n` counting from 1, for a pre-release `go/v2.0.0-rc.1-wrapper.1`.
 That build runs the same `rshellcheck-v<version>` binaries. Go treats the tag
 as a pre-release, so users pin it explicitly:
 
 ```sh
-go install github.com/kjanat/shellcheck-rs/go/cmd/shellcheck@v1.0.0-wrapper.1
+go install github.com/kjanat/shellcheck-rs/go/v2/cmd/shellcheck@v2.0.0-wrapper.1
 ```
 
 ## Exit codes

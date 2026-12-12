@@ -456,8 +456,8 @@ pub fn parse_shell(s: &str) -> Option<Shell> {
     })
 }
 
-/// `shellForExecutable` over every [`Dialect`]. Used for `--shell`, rc
-/// `shell=`, and `# shellcheck shell=` directives.
+/// Resolves a dialect name or executable alias such as `ksh93`.
+/// Use [`parse_shell_flag`] for the CLI’s `--shell` option.
 #[must_use]
 pub fn parse_dialect(s: &str) -> Option<Dialect> {
     Dialect::from_name(s)

@@ -4,60 +4,100 @@
 
 Upstream: ShellCheck 0.12.0 at `5e068a5700cf`.
 
+### Breaking Changes
+
+- **CLI completions.** Replace `rshellcheck --generate-completions zsh` with
+  `rshellcheck --completions=zsh`. A bare `--completions` detects the shell
+  from `$SHELL`, with PowerShell as a fallback when `$PSModulePath` is set.
+  Spell out `--color` in scripts that used the now-ambiguous `--co`.
+- **CLI dialects.** Replace `--shell=ash` with `--shell=dash`, `bats` with
+  `bash`, `ksh88` or `ksh93` with `ksh`, and `busybox sh` or `busybox ash`
+  with `busybox`. These former flag values now exit 4. Shebang detection
+  still recognizes interpreter names.
+- **Rust analysis.** Import `rshellcheck_core::interface::ExtendedAnalysisMode`.
+  Replace `spec.extended_analysis = Some(true)` with
+  `spec.extended_analysis = Some(ExtendedAnalysisMode::Full)`, or use
+  `Some(ExtendedAnalysisMode::None)` for the old `Some(false)`. Leaving the
+  field as `None` lets configuration choose. Pass the same optional mode to
+  `analyzer_lib::make_parameters_as` and `make_parameters_ext`. The AST
+  constructor `Annotation::ExtendedAnalysis` takes the mode directly.
+- **Rust parser and analysis APIs.** Import `shell_from_filename` from
+  `rshellcheck_core::data` in place of `checker`. Supply the short flag to
+  `analyzer_lib::is_option_set`, e.g. `is_option_set("errexit", Some('e'), root)`
+  or `is_option_set("pipefail", None, root)`. Handle `InnerToken::T_KshCoprocess`
+  and `CFVariableProp::CFVPReadonly` in exhaustive matches. Set
+  `CFGParameters::cf_source_as_boundary` to `false` for the old whole-program
+  behavior. Use `..Default::default()` for the new rc diagnostic fields in
+  `RcDirectives`, `ParseSpec` and the CLI library's `rc::Config`.
+  With the CLI's `completions` feature, match `Outcome::Completions(Some(shell))`
+  for an explicit shell and `Outcome::Completions(None)` for automatic detection.
+- **Go installer and WASM binding.** Install the command with
+  `go install github.com/kjanat/shellcheck-rs/go/v2/cmd/shellcheck@v2.0.0`.
+  For the library, run
+  `go get github.com/kjanat/shellcheck-rs/bindings/wasm/go/v2@v2.0.0`
+  and import `"github.com/kjanat/shellcheck-rs/bindings/wasm/go/v2"`. The
+  package name remains `shellcheck`. The library now requires Go 1.27.0
+  and uses the `github.com/kjanat/wazero` fork. The installer requires Go 1.27.
+- **Cargo path dependencies.** In local paths, replace `crates/shellcheck-cli`,
+  `crates/shellcheck-rs` and `crates/shellcheck-wasm` with `crates/rshellcheck`,
+  `crates/rshellcheck-core` and `crates/rshellcheck-wasm`, respectively.
+
 ### Added
 
-- `-h` is `--help`
-- `--extended-analysis`, the `extended-analysis` rc key and directive take
-  `full`, `local` or `none`. `local` runs the dataflow analysis per file and
-  leaves sourced files out of it. `true` means `full` and `false` means `none`
-- SC3426: `exit` or `return` with a status outside 0-255 in POSIX sh
-- SC2339: a negative `exit` or `return` status in dash and busybox
-- SC2340: an `exit` status that wraps to 0-255
-- SC2341: a `return` status that wraps to 0-255 in bash and busybox
-- SC1107 for an unknown key in a shellcheckrc file
+- `-h` prints help. `--extended-analysis`, the rc key and the script directive
+  accept `full`, `local` and `none`. Use `local` to bound dataflow analysis at
+  source-file boundaries. The WASM request field `extendedAnalysis` accepts
+  the same modes in JavaScript, Python and Go. Existing boolean values work.
+- SC3426 reports a status outside 0–255 in POSIX sh. SC2339 reports a negative
+  status in dash and busybox. SC2340 and SC2341 explain shell-specific wrapping
+  for `exit` and `return`, respectively.
+- SC1107 identifies unknown keys at their location in a shellcheckrc file.
+- Rust callers can parse CLI shell names with `rshellcheck::options::parse_shell_flag`
+  and analysis modes with `rshellcheck_core::parser::read_extended_analysis_value`.
+  In the core crate, `cfg_analysis::variable_must_be_declared_readonly` queries
+  readonly state. The `analyzer_lib` helpers `contains_pipefail`, `contains_lastpipe`,
+  `contains_execfail`, `contains_inherit_errexit` and `contains_posix`
+  detect the corresponding shell options in a parsed script.
 
 ### Changed
 
-- `--generate-completions SHELL` is `--completions[=SHELL]`. Without a value it
-  writes the script for the shell `$SHELL` names, or for PowerShell when
-  `$PSModulePath` is set. `--co` no longer abbreviates `--color`, since it also
-  prefixes `--completions`
-- Zsh completion lists the spellings of one option on one line with its
-  description, and offers options only after `-`
-- `--enable` with an unknown check name prints
-  `Unrecognized optional checks: NAME` and exits 4
-- `--shell` takes dialect names. `ash`, `bats`, `ksh88`, `ksh93`, `busybox sh`
-  and `busybox ash` print `Unknown shell: NAME` and exit 4
-- A shellcheckrc file that exists and cannot be read makes the run exit 2
-- SC1072 for an invalid `disable=` value names the value
-- SC2114/SC2115 resolve `.` and `..` in the path, so `rm -rf /etc/../etc` and
-  `rm -rf /*/../etc` warn, and `rm /bin/*` warns without `-r`
-- SC2147 checks `PATH=` arguments of `export`, `declare`, `typeset` and `local`
-- SC2016 treats `yq` like `jq`
-- SC2337 for `grep -m` or `-L` fires only under errexit or in a condition
-- A leading `# /path` comment, or `#  !` with no path after it, is a comment
-  and no shebang. The warnings for `# /path` remain
+- Unknown names in `--enable` now exit 4. Use `--list-optional` for the accepted
+  names. An unreadable shellcheckrc now exits 2. Windows uses `%APPDATA%` for
+  default per-user configuration.
+- The native Python CLI now supports Python 3.9 and newer. The Python WASM
+  binding requires Python 3.12 or newer and now uses Wasmtime 51.
+- Zsh completion groups option spellings with their description and offers
+  options only after `-`.
+- SC2114 and SC2115 resolve `.` and `..` across path components and globs.
+  Removing `/bin/*` can now warn even without `-r`. SC2147 also checks
+  `PATH=` in `export`, `declare`, `typeset` and `local`.
+- SC2337 for `grep -m` or `-L` applies when errexit or a condition observes
+  the exit status. SC1072 identifies the invalid `disable=` value.
+- Maintainers start version preparation through Beepboop. The release tooling
+  runs on Node.js and ties packaged completions to the final executable build.
+  See the [release instructions](.github/release/README.md#release-flow).
 
 ### Fixed
 
-- In ksh, `cat |&` parses as a coprocess instead of failing with SC1072
-- SC2064 accepts a variable that is readonly on every path to the `trap`
-- SC2164 accepts `cd dir; return`, `cd dir; exit` and the `$?` forms at the end
-  of a function
-- SC2185 accepts `find -files0-from FILE` as a starting point
-- SC2317 accepts code after a `case` whose catch-all is followed by `;;&` and
-  a non-default final clause
-- SC2319 and SC2320 accept `$?` assigned to a variable, and SC2320 accepts
-  `echo` or `printf` with a redirection
-- SC2218 requires every definition of the function to follow the call
-- SC2154 treats `compgen -V NAME` as assigning the array `NAME`
-- SC2145 ignores a line continuation after a quoted array
-- `[ \! -e foo ]` and `[ '!' -e foo ]` are negations, and `[ '!' = "$x" ]` is
-  a comparison
-- `set -o NAME` and `shopt -s NAME` enable only the named option, so
-  `set -o vi` no longer counts as `pipefail`
-- `exit ""` gives SC2242, and `return ""` gives SC2152 in sh, bash and busybox,
-  where ShellCheck 0.12.0 crashes
+- A trailing `|&` starts a ksh coprocess. Quoted and escaped `!` work in
+  `[ ]` negations and comparisons. A leading `# /path`, or `#  !` without a
+  path, parses as a comment. A loop header rejects an invalid `;;` separator.
+- Nested command substitutions avoid repeated parser lookahead. Substitutions
+  containing sourced scripts or coprocesses complete without an internal error.
+- SC2064 recognizes variables that are readonly on every path to a trap.
+  SC2164 accepts a final `cd` followed by a bare or `$?` return or exit.
+  SC2317 handles fallthrough in `case` clauses ending with `;;&`.
+- SC2319 and SC2320 accept assignments from `$?`. SC2320 also accepts redirected
+  `echo` and `printf`. Dataflow tracks the exit status of builtins such as
+  `read` and `printf` at the command that produced it.
+- SC2016 recognizes `yq` scripts, SC2145 ignores continued lines after a
+  quoted array, SC2154 recognizes `compgen -V NAME` assignments, SC2185 accepts
+  `find -files0-from FILE`, and SC2218 checks all definitions before warning
+  about a function called before its definition.
+- Shell option detection checks the named option and distinguishes enabling
+  from disabling it. For example, `set -o vi` no longer implies `pipefail`.
+- `exit ""` gives SC2242. `return ""` gives SC2152 in sh, bash and busybox,
+  where ShellCheck 0.12.0 crashes.
 
 ## [1.2.0] - 2026-11-15
 

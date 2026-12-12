@@ -110,7 +110,7 @@ func resolve(version, goos, goarch, base, cache string) (*release, error) {
 		version = "v" + bundledVersion
 	}
 	if !taggedVersion.MatchString(version) {
-		return nil, fmt.Errorf("built from %q; install a tagged version, for example go install github.com/kjanat/shellcheck-rs/go/cmd/shellcheck@v1.0.0", version)
+		return nil, fmt.Errorf("built from %q; install a tagged version, for example go install github.com/kjanat/shellcheck-rs/go/v2/cmd/shellcheck@v2.0.0", version)
 	}
 	target, ok := targets[goos+"/"+goarch]
 	if !ok {
