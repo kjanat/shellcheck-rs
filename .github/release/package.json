@@ -15,7 +15,7 @@
 		"smol-toml": "1.9.1"
 	},
 	"devDependencies": {
-		"@tsrs/wasm": "7.1.0-rc.2",
+		"@tsrs/wasm": "7.1.0-rc.3",
 		"@types/node": "26.6.11"
 	},
 	"engines": {
