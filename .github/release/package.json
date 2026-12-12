@@ -10,7 +10,7 @@
 		"typecheck": "tsrs-wasm -p tsconfig.json"
 	},
 	"dependencies": {
-		"@kjanat/dreamcli": "5.7.0",
+		"@kjanat/dreamcli": "5.8.0",
 		"github-up": "0.1.4",
 		"smol-toml": "1.9.1"
 	},
