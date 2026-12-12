@@ -21,7 +21,7 @@
         "pkg:cargo/rshellcheck",
         "pkg:golang/github.com/kjanat/shellcheck-rs/bindings/wasm/go"
       ],
-      "needs": {
+      "publicationNeeds": {
         "pkg:npm/%40kjanat/rshellcheck": [
           "pkg:golang/github.com/kjanat/shellcheck-rs/bindings/wasm/go",
           "pkg:github/kjanat/shellcheck-rs"
@@ -58,9 +58,9 @@
             "pkg:cargo/rshellcheck-core",
             "pkg:cargo/rshellcheck"
           ],
-          "needs": ["release"],
+          "needs": ["observe-release"],
           "needsJobs": {
-            "release": [
+            "observe-release": [
               "plan",
               "check",
               "build",
@@ -76,7 +76,7 @@
             }
           }
         },
-        "release": {
+        "observe-release": {
           "file": "release.yml",
           "mode": "observe",
           "ref": "refs/tags/rshellcheck-v*",
@@ -87,7 +87,7 @@
             "pkg:pypi/rshellcheck",
             "pkg:github/kjanat/shellcheck-rs"
           ],
-          "needs": ["promote"]
+          "needs": ["release"]
         }
       },
       "prepare": {
@@ -102,7 +102,7 @@
         },
         "versionLands": "via-version-pr"
       },
-      "promote": {
+      "release": {
         "publishWhen": "version-pr-merged",
         "workflow": {
           "file": "release-rshellcheck.yml",
@@ -147,7 +147,7 @@
           }
         }
       },
-      "promote": {
+      "release": {
         "publishWhen": "approved-in-beepboop",
         "workflow": {
           "file": "release-go.yml",
