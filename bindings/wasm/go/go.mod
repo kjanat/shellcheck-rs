@@ -2,7 +2,7 @@ module github.com/kjanat/shellcheck-rs/bindings/wasm/go
 
 go 1.27.0
 
-toolchain go1.27.4
+toolchain go1.27.5
 
 require github.com/kjanat/wazero v1.12.2
 
