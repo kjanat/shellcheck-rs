@@ -430,6 +430,32 @@ tools = ["rust"]
         self.assertEqual(resolved["pin"], self.manifest()["pin"])
         self.assertNotEqual(self.git("rev-parse", "HEAD"), self.manifest()["pin"])
 
+    def test_saved_plan_rejects_binary_prepared_for_another_revision(self):
+        plan = self.root / "saved.json"
+        self.cli("prepare", *self.flags, "--resolve-only", "--plan", str(plan))
+        (self.source / "main.rs").write_text("another revision")
+        self.commit()
+        self.cli("prepare", *self.flags)
+        self.prepare("--verify")
+
+        verification = self.prepare("--verify", "--plan", str(plan), success=False)
+        self.assertIn(
+            "rshellcheck: prepared build differs from plan", verification.stderr
+        )
+        corpus = self.root / "corpus"
+        self.cli("corpus", "--out", str(corpus))
+        result = self.cli(
+            "run",
+            "--plan",
+            str(plan),
+            "--prepared",
+            str(self.prepared),
+            "--corpus",
+            str(corpus),
+            success=False,
+        )
+        self.assertIn("rshellcheck: prepared build differs from plan", result.stderr)
+
     def test_source_change_after_resolution_rejects_publication(self):
         plan = self.root / "plan.json"
         self.prepare(

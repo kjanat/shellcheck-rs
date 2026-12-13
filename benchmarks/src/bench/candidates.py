@@ -371,8 +371,12 @@ def resolve(
     return Plan(baseline=baseline, builds=builds, notes=notes)
 
 
-def read_manifest(directory: Path) -> Manifest:
+def read_manifest(directory: Path, *, expected_key: str | None = None) -> Manifest:
     manifest = Manifest.model_validate_json((directory / "manifest.json").read_text())
+    if expected_key is not None and manifest.build_key != expected_key:
+        raise ValueError(
+            f"{manifest.name}: prepared build differs from plan; run bench prepare with the same plan"
+        )
     path = Path(manifest.binary)
     path = path if path.is_absolute() else directory / path
     data = path.read_bytes()
@@ -746,10 +750,12 @@ def main(argv: list[str] | None = None) -> None:
     table = specs(args.config)
     state = args.state.resolve()
     if args.verify:
-        if args.plan:
-            table = plan_table(Plan.model_validate_json(args.plan.read_text()))
+        plan = Plan.model_validate_json(args.plan.read_text()) if args.plan else None
+        if plan:
+            table = plan_table(plan)
+        keys = {build.name: build.key for build in plan.builds} if plan else {}
         for name in selected(table, args.candidates):
-            manifest = read_manifest(args.prepared / name)
+            manifest = read_manifest(args.prepared / name, expected_key=keys.get(name))
             if manifest.name != name:
                 raise ValueError(f"manifest name differs: {name}")
             print(f"{name}: verified {manifest.binary_sha256[:12]}")

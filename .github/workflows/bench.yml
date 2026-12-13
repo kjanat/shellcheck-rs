@@ -10,7 +10,18 @@ on:
       scenarios: { description: Comma-separated workload subset, default: "" }
   pull_request:
     branches: [master]
-    paths: ["crates/**", "Cargo.toml", "Cargo.lock", ".cargo/**", "benchmarks/src/**", "benchmarks/tests/**", "benchmarks/pyproject.toml", "mise.toml", "mise.bench.toml", ".github/workflows/bench.yml"]
+    paths: [
+      "crates/**",
+      "Cargo.toml",
+      "Cargo.lock",
+      ".cargo/**",
+      "benchmarks/src/**",
+      "benchmarks/tests/**",
+      "benchmarks/pyproject.toml",
+      "mise.toml",
+      "mise.bench.toml",
+      ".github/workflows/bench.yml",
+    ]
 
 permissions:
   contents: read

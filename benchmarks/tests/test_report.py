@@ -232,6 +232,15 @@ class ReportTests(unittest.TestCase):
         self.assertNotIn("h2r", actions)
         self.assertIn("[diff](precheck/medium/h2r.diff)", row(report, "h2r"))
 
+    def test_same_repository_pr_surfaces_output_and_memory_regressions(self):
+        run, _ = _synthetic_run(True, SELFTEST_ORDERS)
+        for candidate in run.candidates:
+            candidate.repo = "https://github.com/kjanat/shellcheck-rs.git"
+        run.precheck["medium"]["h2r"].parity = "differs"
+        actions = where_to_look(rendered(run))
+        self.assertIn("[diff](precheck/medium/h2r.diff)", actions)
+        self.assertIn("Highest memory ratio", actions)
+
     def test_another_build_of_the_baseline_project_leaves_memory_to_the_table(self):
         run, _ = _synthetic_run(True, SELFTEST_ORDERS)
         for candidate in run.candidates:

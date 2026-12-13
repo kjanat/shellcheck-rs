@@ -241,9 +241,11 @@ def render(run: Run, summary: Summary, plot_paths: dict[str, str] | None = None)
         name = candidate.name
         if name == baseline:
             continue
-        # Another build of the baseline's project differs from it by upstream's
-        # own changes; its comparisons stay in the tables.
-        upstream = reference is not None and project(candidate) == reference
+        # Keep comparisons between upstream ShellCheck revisions in the tables,
+        # but surface regressions between revisions of this repository.
+        upstream = (
+            reference == project(candidate) == "https://github.com/koalaman/shellcheck"
+        )
         reliable: list[tuple[float, str]] = []
         memory: list[tuple[float, str, float]] = []
         differs: list[str] = []

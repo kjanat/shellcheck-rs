@@ -101,18 +101,22 @@ def load_candidates(
     from bench.candidates import Plan, plan_table, read_manifest, selected, specs
 
     notes: list[str] = []
+    keys: dict[str, str] = {}
     if plan:
         resolved = Plan.model_validate_json(plan.read_text())
         table = plan_table(resolved)
         baseline = resolved.baseline
         notes = resolved.notes
+        keys = {build.name: build.key for build in resolved.builds}
     else:
         table = specs(config)
         baseline = next(name for name, spec in table.items() if spec.baseline)
     names = selected(table, ",".join(only or []))
     if baseline not in names or len(names) < 2:
         raise ValueError(f"select {baseline} and at least one other candidate")
-    found = [read_manifest(prepared / name) for name in names]
+    found = [
+        read_manifest(prepared / name, expected_key=keys.get(name)) for name in names
+    ]
     if [manifest.name for manifest in found] != names:
         raise ValueError("prepared manifest names do not match candidate selection")
     return found, baseline, notes
