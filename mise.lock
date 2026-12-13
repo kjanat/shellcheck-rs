@@ -74,50 +74,50 @@ checksum = "sha256:94da902a2853b1de1df509d04da900a05258480759efdb4f654e66956b6f3
 url = "https://downloads.haskell.org/~ghcup/0.2.6.2/x86_64-mingw64-ghcup-0.2.6.2.exe"
 
 [[tools."github:kjanat/kprint"]]
-version = "0.65.0"
+version = "0.66.0"
 backend = "github:kjanat/kprint"
 specifiers = ["latest"]
 
 [tools."github:kjanat/kprint"."platforms.linux-arm64"]
-checksum = "sha256:ef5b32fc061a50568314e98fee92fade356a86b79e47f961c329a3df21dd9adc"
-url = "https://github.com/kjanat/kprint/releases/download/0.65.0/kprint-aarch64-unknown-linux-gnu.zip"
-url_api = "https://api.github.com/repos/kjanat/kprint/releases/assets/793922185"
+checksum = "sha256:0c2b2f591fcd037a65f2f66f8081fa1e35e321ac06cc7fa8ba8f20e0cefa14f3"
+url = "https://github.com/kjanat/kprint/releases/download/0.66.0/kprint-aarch64-unknown-linux-gnu.zip"
+url_api = "https://api.github.com/repos/kjanat/kprint/releases/assets/863815189"
 provenance = "github-attestations"
 
 [tools."github:kjanat/kprint"."platforms.linux-arm64-musl"]
-checksum = "sha256:5bf5831eaaf33fca83065ef3c28196fc75ffa2faa773a7b8e31bd2281cbf0336"
-url = "https://github.com/kjanat/kprint/releases/download/0.65.0/kprint-aarch64-unknown-linux-musl.zip"
-url_api = "https://api.github.com/repos/kjanat/kprint/releases/assets/793922192"
+checksum = "sha256:93452602351dbc2dd5da0c6c2c61299ccf16e14b013886e44c210be56d2a2be0"
+url = "https://github.com/kjanat/kprint/releases/download/0.66.0/kprint-aarch64-unknown-linux-musl.zip"
+url_api = "https://api.github.com/repos/kjanat/kprint/releases/assets/863815182"
 provenance = "github-attestations"
 
 [tools."github:kjanat/kprint"."platforms.linux-x64"]
-checksum = "sha256:0a2042fcc2a4eee9a2d77ec6929dd96f6b439409460998781dc98289c729146d"
-url = "https://github.com/kjanat/kprint/releases/download/0.65.0/kprint-x86_64-unknown-linux-gnu.zip"
-url_api = "https://api.github.com/repos/kjanat/kprint/releases/assets/793922315"
+checksum = "sha256:50296d5c5074a2d9622021e22e6bcaecbcc59937c746978ee14026a39b655072"
+url = "https://github.com/kjanat/kprint/releases/download/0.66.0/kprint-x86_64-unknown-linux-gnu.zip"
+url_api = "https://api.github.com/repos/kjanat/kprint/releases/assets/863815363"
 provenance = "github-attestations"
 
 [tools."github:kjanat/kprint"."platforms.linux-x64-musl"]
-checksum = "sha256:03d5f595ea786c101a25759e8665e18f06d2a3d803c5e27d8f47b5a849b06694"
-url = "https://github.com/kjanat/kprint/releases/download/0.65.0/kprint-x86_64-unknown-linux-musl.zip"
-url_api = "https://api.github.com/repos/kjanat/kprint/releases/assets/793922348"
+checksum = "sha256:a2cd73481ac8125121acca54584b01b1cd13b19bb0a84b7f03ea6b58b86a577b"
+url = "https://github.com/kjanat/kprint/releases/download/0.66.0/kprint-x86_64-unknown-linux-musl.zip"
+url_api = "https://api.github.com/repos/kjanat/kprint/releases/assets/863815364"
 provenance = "github-attestations"
 
 [tools."github:kjanat/kprint"."platforms.macos-arm64"]
-checksum = "sha256:b21a47c2757c4f681780a4312caa518c94c1b7f67af18e34c3de995161b09674"
-url = "https://github.com/kjanat/kprint/releases/download/0.65.0/kprint-aarch64-apple-darwin.zip"
-url_api = "https://api.github.com/repos/kjanat/kprint/releases/assets/793922187"
+checksum = "sha256:8e22f27f150e1f0c4d7df268c22e8184174073e042fcf17a5350fa4287be2e7a"
+url = "https://github.com/kjanat/kprint/releases/download/0.66.0/kprint-aarch64-apple-darwin.zip"
+url_api = "https://api.github.com/repos/kjanat/kprint/releases/assets/863815180"
 provenance = "github-attestations"
 
 [tools."github:kjanat/kprint"."platforms.macos-x64"]
-checksum = "sha256:708943a64a3915c5631435a1de5834e35fecda923d01b7003567893f7e9fcc55"
-url = "https://github.com/kjanat/kprint/releases/download/0.65.0/kprint-x86_64-apple-darwin.zip"
-url_api = "https://api.github.com/repos/kjanat/kprint/releases/assets/793922272"
+checksum = "sha256:c16d7ee334243b09fbb10c410b02be1143141578931afa27fb600b68e6fdb900"
+url = "https://github.com/kjanat/kprint/releases/download/0.66.0/kprint-x86_64-apple-darwin.zip"
+url_api = "https://api.github.com/repos/kjanat/kprint/releases/assets/863815299"
 provenance = "github-attestations"
 
 [tools."github:kjanat/kprint"."platforms.windows-x64"]
-checksum = "sha256:2b11352b944493a1dd66b622c65555f5974dab8e2052fc5576776908536babb4"
-url = "https://github.com/kjanat/kprint/releases/download/0.65.0/kprint-x86_64-pc-windows-msvc.zip"
-url_api = "https://api.github.com/repos/kjanat/kprint/releases/assets/793922309"
+checksum = "sha256:feb5b1854160e0e5ce5e9765101c7017386729be34f64fc2aed3aa8ec3cf6cf2"
+url = "https://github.com/kjanat/kprint/releases/download/0.66.0/kprint-x86_64-pc-windows-msvc.zip"
+url_api = "https://api.github.com/repos/kjanat/kprint/releases/assets/863815298"
 provenance = "github-attestations"
 
 [[tools."github:kjanat/runner"]]
