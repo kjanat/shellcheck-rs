@@ -8,12 +8,9 @@ on:
       warmup: { description: Warm-ups per round, default: "1" }
       max_run_seconds: { description: Repeat only workloads below this many seconds; slower workloads retain a complete sweep, default: "30" }
       scenarios: { description: Comma-separated workload subset, default: "" }
-  push:
-    branches: [bench]
-    paths: [src/**, tests/**, pyproject.toml, uv.lock, mise.toml, mise.lock, .github/workflows/bench.yml]
   pull_request:
     branches: [master]
-    paths: ["crates/**", "Cargo.toml", "Cargo.lock", ".cargo/**", "mise.toml", "mise.bench.toml", ".github/workflows/bench.yml"]
+    paths: ["crates/**", "Cargo.toml", "Cargo.lock", ".cargo/**", "benchmarks/src/**", "benchmarks/tests/**", "benchmarks/pyproject.toml", "mise.toml", "mise.bench.toml", ".github/workflows/bench.yml"]
 
 permissions:
   contents: read
@@ -36,16 +33,12 @@ jobs:
     timeout-minutes: 15
     outputs:
       candidates: ${{ steps.plan.outputs.candidates }}
-      harness: ${{ steps.harness.outputs.harness }}
     steps:
       - uses: actions/checkout@v7
       - uses: kjanat/mise-action@v6
-        with: { install_args: "python uv shellcheck" }
-      - name: Pin the harness revision
-        id: harness
-        run: |
-          read -r sha _ < <(git ls-remote origin refs/heads/bench)
-          echo "harness=git+${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}@${sha}" >> "${GITHUB_OUTPUT}"
+        with: { install_args: "python uv hyperfine shellcheck" }
+      - name: Test the benchmark suite
+        run: uv run --no-project --with-editable ./benchmarks python -m unittest discover -s benchmarks/tests -t benchmarks
       - name: Compare the pull request with its base branch
         id: pr
         if: github.event_name == 'pull_request'
@@ -74,8 +67,8 @@ jobs:
           EOF
           echo "config=.bench/pr-candidates.toml" >> "${GITHUB_OUTPUT}"
       - name: Prepare bench plan
-        run: uvx --from "${HARNESS}" bench prepare --resolve-only --plan .bench/plan.json ${CONFIG:+--config "${CONFIG}"}
-        env: { HARNESS: "${{ steps.harness.outputs.harness }}", CONFIG: "${{ steps.pr.outputs.config }}" }
+        run: uvx --from ./benchmarks bench prepare --resolve-only --plan .bench/plan.json ${CONFIG:+--config "${CONFIG}"}
+        env: { CONFIG: "${{ steps.pr.outputs.config }}" }
       - name: Resolve once
         id: plan
         run: |
@@ -132,8 +125,8 @@ jobs:
         if: matrix.cabal
         run: sudo apt-get update -qq && sudo apt-get install -y -qq libgmp-dev libnuma-dev zlib1g-dev pkg-config
       - name: Prepare or verify cached binary
-        run: uvx --from "${HARNESS}" bench prepare --plan .bench/plan.json --candidates "${CANDIDATE}"
-        env: { CANDIDATE: "${{ matrix.name }}", HARNESS: "${{ needs.resolve.outputs.harness }}" }
+        run: uvx --from ./benchmarks bench prepare --plan .bench/plan.json --candidates "${CANDIDATE}"
+        env: { CANDIDATE: "${{ matrix.name }}" }
       - name: Save completed binary
         if: ${{ steps.binary.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v6
@@ -162,7 +155,6 @@ jobs:
     needs: [resolve, prepare]
     runs-on: ubuntu-26.04
     timeout-minutes: 360
-    env: { HARNESS: "${{ needs.resolve.outputs.harness }}" }
     steps:
       - uses: actions/checkout@v7
         with: { persist-credentials: false }
@@ -180,17 +172,17 @@ jobs:
           for directory in .bench/artifacts/prepared-*; do mv "${directory}" ".bench/prepared/${directory##*/prepared-}"; done
           # Artifacts drop the executable bit of every published binary, the judge included.
           find .bench/prepared -mindepth 3 -maxdepth 3 -type f \( -name rshellcheck -o -name judge \) -exec chmod +x {} +
-          uvx --from "${HARNESS}" bench prepare --verify --plan .bench/plan.json
+          uvx --from ./benchmarks bench prepare --verify --plan .bench/plan.json
       - name: Read the pinned Omarchy revision
         id: omarchy
-        run: uvx --from "${HARNESS}" python -c 'from bench.omarchy import spec; print(f"pin={spec().pin}")' >> "${GITHUB_OUTPUT}"
+        run: uvx --from ./benchmarks python -c 'from bench.omarchy import spec; print(f"pin={spec().pin}")' >> "${GITHUB_OUTPUT}"
       - name: Restore pinned Omarchy source
         uses: actions/cache@v6
         with:
           path: .bench/corpora/omarchy-source
           key: bench-corpus-omarchy-${{ runner.os }}-${{ steps.omarchy.outputs.pin }}
       - name: Generate synthetic and pinned Omarchy workloads
-        run: uvx --from "${HARNESS}" bench corpus --omarchy --out .bench/corpus
+        run: uvx --from ./benchmarks bench corpus --omarchy --out .bench/corpus
         env: { GH_TOKEN: "${{ github.token }}" }
       - name: Measure
         env:
@@ -199,10 +191,10 @@ jobs:
           WARMUP: ${{ inputs.warmup || '1' }}
           MAX_RUN_SECONDS: ${{ inputs.max_run_seconds || (github.event_name == 'pull_request' && '5' || '30') }}
           SCENARIOS: ${{ inputs.scenarios }}
-        run: uvx --from "${HARNESS}" bench run --plan .bench/plan.json --rounds "${ROUNDS}" --runs "${RUNS}" --warmup "${WARMUP}" --max-run-seconds "${MAX_RUN_SECONDS}" --h2r-budget-seconds 600
+        run: uvx --from ./benchmarks bench run --plan .bench/plan.json --rounds "${ROUNDS}" --runs "${RUNS}" --warmup "${WARMUP}" --max-run-seconds "${MAX_RUN_SECONDS}" --h2r-budget-seconds 600
           ${SCENARIOS:+--scenarios "${SCENARIOS}"} --out .bench/results/ci
       - name: Report
-        run: uvx --from "${HARNESS}" bench report .bench/results/ci
+        run: uvx --from ./benchmarks bench report .bench/results/ci
       - uses: actions/upload-artifact@v7
         id: results
         if: ${{ !cancelled() }}
@@ -210,26 +202,31 @@ jobs:
       - name: Publish summary with evidence download links
         shell: bash
         env: { ARTIFACT_URL: "${{ steps.results.outputs.artifact-url }}" }
-        run: uvx --from "${HARNESS}" bench summary .bench/results/ci --artifact-url "${ARTIFACT_URL}" | kprint fmt --stdin md >> "${GITHUB_STEP_SUMMARY}"
+        run: uvx --from ./benchmarks bench summary .bench/results/ci --artifact-url "${ARTIFACT_URL}" | kprint fmt --stdin md >> "${GITHUB_STEP_SUMMARY}"
 
   comment:
     name: Comment the results on the pull request
-    needs: [resolve, measure]
+    needs: measure
     # A fork's token cannot write comments.
     if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     # The only job that can write, and it runs no candidate code.
     permissions: { contents: read, pull-requests: write }
-    env: { HARNESS: "${{ needs.resolve.outputs.harness }}" }
     steps:
       - uses: actions/checkout@v7
-        with: { persist-credentials: false }
+        # Use trusted code and config in the only job with a write token.
+        with: { ref: "${{ github.event.pull_request.base.sha }}", persist-credentials: false }
+      # The first migration PR has no package in its base yet; its artifact
+      # and job summary still contain the full report.
       - uses: kjanat/mise-action@v6
+        if: hashFiles('benchmarks/pyproject.toml') != ''
         with: { install_args: "python uv node kprint" }
       - uses: actions/download-artifact@v8
+        if: hashFiles('benchmarks/pyproject.toml') != ''
         with: { name: bench-results, path: .bench/results/ci }
       - name: Post the results on the pull request
+        if: hashFiles('benchmarks/pyproject.toml') != ''
         env:
           GH_TOKEN: ${{ github.token }}
           ARTIFACT_URL: ${{ needs.measure.outputs.artifact }}
@@ -244,7 +241,7 @@ jobs:
             jq -r --arg pr "${PR}" --slurpfile run "${results}/run.json" -f .github/scripts/bench-comment.jq "${results}/summary.json"
             echo "<details><summary>Full report</summary>"
             echo
-            uvx --from "${HARNESS}" bench summary "${results}" --artifact-url "${ARTIFACT_URL}" | kprint fmt --stdin md
+            uvx --from ./benchmarks bench summary "${results}" --artifact-url "${ARTIFACT_URL}" | kprint fmt --stdin md
             echo
             echo "</details>"
             echo
