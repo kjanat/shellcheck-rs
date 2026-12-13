@@ -6,7 +6,7 @@ min_version = "2026.10.0"
 
 [tools]
 cabal                        = "latest"
-ghc                          = "9.14.1"
+ghc                          = "9.14.2"
 ghcup                        = "latest"
 hyperfine                    = "2.0.0"
 ruff                         = "latest"
