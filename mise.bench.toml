@@ -29,8 +29,8 @@ description = "Resolve and prepare benchmark candidates"
 run         = "uvx --from ./benchmarks bench prepare"
 
 [tasks."bench:run"]
-description = "Measure prepared binaries"
-run         = "uvx --from ./benchmarks bench run"
+description = "Measure binaries from the prepared benchmark plan"
+run         = "uvx --from ./benchmarks bench run --plan .bench/plan.json"
 
 [tasks."bench:corpus"]
 description = "Generate the benchmark corpus"

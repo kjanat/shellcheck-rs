@@ -25,17 +25,16 @@ mise -E bench run bench
 ```sh
 mise -E bench run bench -- prepare                           # resolve exact revisions; reuse or build
 mise -E bench run bench -- corpus --out .bench/corpus         # generate repeatable workloads
-mise -E bench run bench -- run --plan .bench/plan.json        # measure prepared binaries; no compilation
+mise -E bench run bench:run                                  # measure prepared binaries; no compilation
 mise -E bench run bench -- report .bench/results/<run>        # report from recorded samples; no compilation
 ```
 
-`bench` composes those stages. `mise -E bench run bench` invokes the same command. Each stage has `--help`. `bench prepare` writes the resolved plan to `.bench/plan.json`; `bench run --plan` takes its candidates, baseline and notes from that plan, and without `--plan` from `candidates.toml`.
+`bench` composes those stages. `mise -E bench run bench` invokes the same command. Each stage has `--help`. `bench prepare` writes the resolved plan to `.bench/plan.json`; `bench:run` uses that plan for candidate identities, baseline and notes. To use another plan, pass `mise -E bench run bench:run -- --plan path/to/plan.json`.
 
 For a focused run:
 
 ```sh
-mise -E bench run bench -- run --plan .bench/plan.json --candidates upstream-head,rshellcheck \
-  --scenarios startup,small --rounds 5 --runs 10 --warmup 3 --pin 2
+mise -E bench run bench:run -- --scenarios startup,small --rounds 5 --runs 10 --warmup 3 --pin 2
 ```
 
 Prepare an already-built binary or a local checkout:
@@ -66,7 +65,7 @@ CI also runs [Omarchy](https://github.com/omacom/omarchy) at the exact commit in
 
 ```sh
 mise -E bench run bench -- corpus --omarchy --out .bench/corpus
-mise -E bench run bench -- run --scenarios omarchy-commands,omarchy-installation,omarchy-migrations
+mise -E bench run bench:run -- --scenarios omarchy-commands,omarchy-installation,omarchy-migrations
 mise -E bench run bench -- report .bench/results/<run>
 ```
 
