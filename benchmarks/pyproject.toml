@@ -1,0 +1,48 @@
+[project]
+name            = "shellcheck-bench"
+version         = "0.0.0"
+requires-python = ">= 3.14"
+license         = "MIT"
+dependencies    = [
+  "numpy>=2.5.3",
+  "pydantic>=2.13.5",
+  "scipy>=1.18.1",
+]
+
+[project.scripts]
+bench = "bench.cli:main"
+
+[project.optional-dependencies]
+plots = ["matplotlib>=3.11.2"]
+
+[dependency-groups]
+dev = [
+  "basedpyright>=1.40.1",
+  "ruff>=0.16.10",
+  "scipy-stubs>=1.18.1.1",
+  "ty>=0.0.84",
+]
+
+[build-system]
+requires      = ["uv_build>=0.13.7,<0.14"]
+build-backend = "uv_build"
+
+[tool.pyright]
+pythonVersion = "3.15"
+include       = ["src/**/*.py"]
+venvPath      = "."
+venv          = ".venv"
+
+[tool.ruff]
+target-version = "py314"
+include        = ["src/**/*.py", "tests/**/*.py"]
+preview        = true
+
+[tool.ty]
+environment.python-version = "3.15"
+src.respect-ignore-files   = true
+src.include                = ["src/**/*.py", "tests/**/*.py"]
+
+[tool.uv]
+build-backend.module-name = "bench"
+package                   = true

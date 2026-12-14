@@ -8,7 +8,9 @@ ShellCheck is a GPLv3 tool that gives warnings and suggestions for bash/sh shell
 [![rshellcheck-core on crates.io](https://img.shields.io/crates/v/rshellcheck-core?label=rshellcheck-core&logo=rust&labelColor=B7410E&color=black)][crates-rshellcheck-core]
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue)](#copyright)
 [![Rust conformance](https://github.com/kjanat/shellcheck-rs/actions/workflows/rust.yml/badge.svg)](https://github.com/kjanat/shellcheck-rs/actions/workflows/rust.yml)
-[![Bench](https://github.com/kjanat/shellcheck-rs/actions/workflows/bench.yml/badge.svg?branch=bench)](https://github.com/kjanat/shellcheck-rs/actions/workflows/bench.yml)
+[![Bench](https://github.com/kjanat/shellcheck-rs/actions/workflows/bench.yml/badge.svg?branch=master)](https://github.com/kjanat/shellcheck-rs/actions/workflows/bench.yml)
+
+See [benchmarks/](benchmarks/) for local runs, candidate setup, and historical reports.
 
 The goals of ShellCheck are
 
