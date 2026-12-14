@@ -293,6 +293,21 @@ class MetricsTests(unittest.TestCase):
         self.assertNotIn("🏆", rows["upstream"])
         self.assertNotIn("🏆", rows["h2r"])
 
+    def test_unrepresentable_rss_limit_does_not_create_run_output(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            output = path / "run"
+            with self.assertRaisesRegex(ValueError, "positive byte limit"):
+                main([
+                    "--corpus",
+                    str(path),
+                    "--out",
+                    str(output),
+                    "--max-rss-gib",
+                    "1e308",
+                ])
+            self.assertFalse(output.exists())
+
     def test_timeout_kills_candidate_and_fast_children_are_reaped_once(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
@@ -323,7 +338,7 @@ class MetricsTests(unittest.TestCase):
                 path / "out",
                 path / "err",
             )
-            self.assertIn("RSS exceeded", result.killed or "")
+            self.assertIn("process-tree RSS exceeded", result.killed or "")
             self.assertEqual(classify(result, max_run=5)[0], "failed")
             self.assertGreater(result.peak_rss_bytes, 32 * 2**20)
 

@@ -108,6 +108,13 @@ sys.exit({exit_code})
         self.assertEqual(check.parity, "differs")
         self.assertEqual(check.deviations, [])
 
+    def test_missing_or_duplicate_verdicts_cannot_sanction_a_difference(self):
+        first = {"path": "a.sh", "verdict": "identical", "deviations": []}
+        second = {"path": "b.sh", "verdict": "differs", "deviations": []}
+        for report in ([], [first, first], [first, second]):
+            with self.subTest(report=report):
+                self.assertEqual(self.exercise(report, 0).parity, "differs")
+
     def test_a_judge_that_fails_keeps_the_output_different(self):
         check = self.exercise([], 2)
         self.assertEqual(check.parity, "differs")

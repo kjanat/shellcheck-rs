@@ -306,10 +306,24 @@ def run_guarded(
             start_new_session=True,
         )
 
+        own_pid = os.getpid()
+        have_children = Path(f"/proc/{own_pid}/task/{own_pid}/children").is_file()
+
         def watchdog() -> None:
             while not done.is_set():
                 total = 0
-                pending = [proc.pid]
+                if have_children:
+                    pending = [proc.pid]
+                else:
+                    pending = []
+                    for stat in Path("/proc").glob("[0-9]*/stat"):
+                        try:
+                            fields = stat.read_text().rsplit(")", 1)[1].split()
+                            # After comm: state, ppid, pgrp.
+                            if int(fields[2]) == proc.pid:
+                                pending.append(int(stat.parent.name))
+                        except OSError, IndexError, ValueError:
+                            continue
                 seen: set[int] = set()
                 while pending:
                     pid = pending.pop()
@@ -322,12 +336,13 @@ def run_guarded(
                         ):
                             if line.startswith("VmRSS:"):
                                 total += int(line.split()[1]) * 1024
-                        pending.extend(
-                            int(child)
-                            for child in Path(f"/proc/{pid}/task/{pid}/children")
-                            .read_text()
-                            .split()
-                        )
+                        if have_children:
+                            pending.extend(
+                                int(child)
+                                for child in Path(f"/proc/{pid}/task/{pid}/children")
+                                .read_text()
+                                .split()
+                            )
                     except OSError:
                         pass
                 watch.peak_rss = max(watch.peak_rss, total)
@@ -511,17 +526,25 @@ def precheck(
             same = mine == base_out and r.exit == base.exit
             r.parity = "identical" if same else "differs"
             if not same and r.exit == base.exit and c.judge:
-                sanctioned = judged(
-                    c.judge,
-                    oracle,
-                    sc,
-                    corpus / sc.cwd,
-                    pdir / f"{c.name}.judge.json",
-                    timeout,
-                )
-                if sanctioned is not None:
-                    r.parity = "sanctioned"
-                    r.deviations = sanctioned
+                budget = budgets.get(c.name)
+                limit = min(timeout, budget.remaining) if budget else timeout
+                if limit > 0:
+                    started = time.perf_counter()
+                    try:
+                        sanctioned = judged(
+                            c.judge,
+                            oracle,
+                            sc,
+                            corpus / sc.cwd,
+                            pdir / f"{c.name}.judge.json",
+                            limit,
+                        )
+                    finally:
+                        if budget:
+                            budget.spent_s += time.perf_counter() - started
+                    if sanctioned is not None:
+                        r.parity = "sanctioned"
+                        r.deviations = sanctioned
             if not same:
                 diff = difflib.unified_diff(
                     base_out.decode(errors="replace").splitlines(),
@@ -617,6 +640,16 @@ def judged(
         verdicts = JudgeReport.model_validate_json(stdout)
     except ValueError:
         warn(f"judge returned invalid JSON; see {report}")
+        return None
+    expected = set(files)
+    paths = {file.path for file in verdicts.files}
+    if (
+        not expected
+        or paths != expected
+        or len(paths) != len(verdicts.files)
+        or any(file.verdict == "differs" for file in verdicts.files)
+    ):
+        warn(f"judge did not confirm every workload file; see {report}")
         return None
     return sorted({d for f in verdicts.files for d in f.deviations})
 
@@ -798,6 +831,11 @@ def measure(args: Args, resolved_plan: Plan | None = None) -> Path:
             pass
         max_rss_gib = max(1.0, total / 2**30 - 1) if total else 4.0
 
+    bytes_limit = max_rss_gib * 2**30
+    if not math.isfinite(bytes_limit) or bytes_limit < 1:
+        raise ValueError("--max-rss-gib must represent a finite positive byte limit")
+    max_rss_bytes = int(bytes_limit)
+
     corpus_manifest = args.corpus / "corpus.json"
     if not corpus_manifest.exists():
         sys.exit(f"bench: {corpus_manifest} missing; run `mise run bench:corpus` first")
@@ -851,7 +889,7 @@ def measure(args: Args, resolved_plan: Plan | None = None) -> Path:
         corpus,
         out,
         timeout,
-        int(max_rss_gib * 2**30),
+        max_rss_bytes,
         args.pin,
         args.max_run_seconds or 15.0,
         budgets,

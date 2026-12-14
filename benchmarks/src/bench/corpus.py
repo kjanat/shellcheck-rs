@@ -17,6 +17,7 @@ Writes startup.sh, small.sh, medium.sh, large.sh, many/NNN.sh and corpus.json
 import argparse
 import hashlib
 import random
+import shutil
 import tempfile
 from collections.abc import Callable
 from pathlib import Path
@@ -481,25 +482,62 @@ def main(argv: list[str] | None = None):
         publish(args, destination)
 
 
+def check_managed(destination: Path) -> None:
+    if not destination.exists():
+        return
+    if not destination.is_dir():
+        raise ValueError(f"not a benchmark corpus directory: {destination}")
+    if not any(destination.iterdir()):
+        return
+    manifest_path = destination / "corpus.json"
+    if manifest_path.is_symlink() or not manifest_path.is_file():
+        raise ValueError(f"not a benchmark corpus directory: {destination}")
+    previous = CorpusManifest.model_validate_json(manifest_path.read_text())
+    owned = {Path(name) for name in previous.files} | {Path("corpus.json")}
+    directories = {parent for path in owned for parent in path.parents}
+    for path in destination.rglob("*"):
+        relative = path.relative_to(destination)
+        if path.is_symlink() or not (
+            (path.is_file() and relative in owned)
+            or (path.is_dir() and relative in directories)
+        ):
+            raise ValueError(
+                f"refusing to replace corpus containing unrelated path: {path}"
+            )
+
+
 def publish(args: Args, destination: Path) -> None:
     """Replace a corpus only after the complete new snapshot is staged. Caller holds its lock."""
+    check_managed(destination)
     with tempfile.TemporaryDirectory(dir=destination.parent) as staging:
         temporary = Path(staging) / "corpus"
-        generate(args, temporary)
-        backup = Path(staging) / "previous"
-        if destination.exists():
-            if not destination.is_dir() or (
-                not (destination / "corpus.json").is_file()
-                and any(destination.iterdir())
-            ):
-                raise ValueError(f"not a benchmark corpus directory: {destination}")
-            destination.rename(backup)
+        manifest = generate(args, temporary)
+        check_managed(destination)
+        # Keep the backup outside the staging cleanup so it survives a failed rollback.
+        recovery = Path(
+            tempfile.mkdtemp(
+                prefix=f".{destination.name}-backup-", dir=destination.parent
+            )
+        )
+        backup = recovery / "previous"
+        installed = False
         try:
+            if destination.exists():
+                destination.rename(backup)
             temporary.rename(destination)
-        except OSError:
-            if backup.exists():
+            installed = True
+        except BaseException:
+            if backup.exists() and not destination.exists():
                 backup.rename(destination)
             raise
+        finally:
+            if installed or not backup.exists():
+                shutil.rmtree(recovery)
+    total = sum(entry.lines for entry in manifest.files.values())
+    print(
+        f"wrote {len(manifest.files)} files, {total} lines, "
+        f"corpus sha256 {manifest.sha256[:16]} to {destination}"
+    )
 
 
 def corpus_lock(path: Path):
@@ -507,7 +545,7 @@ def corpus_lock(path: Path):
     return locked(path.parent, f"corpus-{path.name}")
 
 
-def generate(args: Args, out: Path) -> None:
+def generate(args: Args, out: Path) -> CorpusManifest:
     rng = random.Random(args.seed)
     gen = Gen(rng)
     (out / "many").mkdir(parents=True, exist_ok=True)
@@ -546,10 +584,7 @@ def generate(args: Args, out: Path) -> None:
         sources=sources,
     )
     _ = (out / "corpus.json").write_text(manifest.model_dump_json(indent=2) + "\n")
-    total = sum(v.lines for v in entries.values())
-    print(
-        f"wrote {len(entries)} files, {total} lines, corpus sha256 {manifest.sha256[:16]} to {out}"
-    )
+    return manifest
 
 
 if __name__ == "__main__":

@@ -10,6 +10,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 from bench.analyze import analyze
+from bench.corpus import Args, publish
+from bench.corpus import main as corpus_main
 from bench.measure import load_scenarios, precheck
 from bench.omarchy import prepare, snapshot
 from bench.schema import CorpusManifest, CorpusSource, Manifest, Scenario
@@ -117,7 +119,7 @@ class OmarchyTests(unittest.TestCase):
         def clone(argv):
             self.assertEqual(argv[:3], ["gh", "repo", "clone"])
             subprocess.run(
-                ["git", "clone", "--no-checkout", str(self.source), str(cache)],
+                ["git", "clone", "--no-checkout", str(self.source), argv[4]],
                 check=True,
                 capture_output=True,
             )
@@ -145,6 +147,35 @@ class OmarchyTests(unittest.TestCase):
                 identity.pin,
             )
             self.assertEqual(self.git("branch", "--show-current"), "fixture")
+
+    def test_corpus_refresh_preserves_unrelated_results(self):
+        corpus_main(["--out", str(self.out)])
+        manifest = (self.out / "corpus.json").read_bytes()
+        results = self.out / "results"
+        results.mkdir()
+        run = results / "run.json"
+        run.write_text("evidence")
+        with self.assertRaisesRegex(ValueError, "unrelated path"):
+            corpus_main(["--out", str(self.out), "--seed", "18"])
+        self.assertEqual(run.read_text(), "evidence")
+        self.assertEqual((self.out / "corpus.json").read_bytes(), manifest)
+
+    def test_interrupt_during_corpus_install_restores_previous_snapshot(self):
+        corpus_main(["--out", str(self.out)])
+        manifest = (self.out / "corpus.json").read_bytes()
+        rename = Path.rename
+
+        def interrupt_staging(path, destination):
+            if path != self.out and path.name == "corpus":
+                raise KeyboardInterrupt
+            return rename(path, destination)
+
+        with (
+            patch.object(Path, "rename", interrupt_staging),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            publish(Args(seed=18), self.out)
+        self.assertEqual((self.out / "corpus.json").read_bytes(), manifest)
 
     def test_recursive_groups_use_only_recorded_inputs(self):
         manifest = self.import_corpus()

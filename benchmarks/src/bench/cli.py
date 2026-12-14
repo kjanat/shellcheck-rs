@@ -4,7 +4,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from bench import candidates, corpus, measure
+from bench import candidates, corpus, measure, omarchy
 
 
 class Args(measure.Args):
@@ -82,7 +82,8 @@ def main(argv: list[str] | None = None) -> None:
             if (
                 args.omarchy_source
                 or cached is None
-                or ("omarchy" in cached.sources) != args.omarchy
+                or cached.sources.get("omarchy")
+                != (omarchy.spec() if args.omarchy else None)
             ):
                 corpus.publish(
                     corpus.Args(

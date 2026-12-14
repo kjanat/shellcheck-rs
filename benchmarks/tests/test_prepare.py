@@ -339,6 +339,28 @@ tools = ["rust"]
         path.write_text("another edit")
         self.assertNotEqual(first, source_identity(self.source))
 
+    def test_relative_local_origin_survives_resolution_and_preparation(self):
+        self.config.write_text(
+            self.config.read_text().replace(json.dumps(str(self.source)), '"./source"')
+        )
+        self.prepare()
+        self.assertEqual(self.manifest()["pin"], self.git("rev-parse", "HEAD"))
+
+    def test_harness_backend_change_invalidates_both_keys(self):
+        (self.source / "mise.lock").unlink()
+        self.commit()
+        config = self.root / "mise.toml"
+        config.write_text('[tool_alias]\nrust = "github:owner/first"\n')
+        self.prepare()
+        saved = self.state / "plan.json"
+        first = json.loads(saved.read_text())["builds"][0]
+        config.write_text('[tool_alias]\nrust = "github:owner/second"\n')
+        self.prepare()
+        second = json.loads(saved.read_text())["builds"][0]
+        for key in ("key", "layers_key"):
+            self.assertNotEqual(first[key], second[key])
+        self.assertEqual(self.count(), 2)
+
     def test_head_past_release_tag_keeps_the_source_build_as_baseline(self):
         flags = self.upstream_config()
         self.git("tag", "-a", "vfixture", "-m", "release")

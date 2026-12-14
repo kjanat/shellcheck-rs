@@ -4,6 +4,7 @@ import hashlib
 import os
 import re
 import subprocess
+import tempfile
 import tomllib
 from pathlib import Path, PurePosixPath
 
@@ -74,6 +75,24 @@ def snapshot(source: Path, out: Path, identity: CorpusSource) -> dict[str, Corpu
     return entries
 
 
+def checkout_pin(checkout: Path, pin: str) -> None:
+    if subprocess.run(
+        [
+            "git",
+            "--no-replace-objects",
+            "-C",
+            str(checkout),
+            "cat-file",
+            "-e",
+            f"{pin}^{{commit}}",
+        ],
+        capture_output=True,
+        check=False,
+    ).returncode:
+        git(checkout, "fetch", "--no-tags", "origin", pin)
+    git(checkout, "checkout", "--detach", pin)
+
+
 def prepare(
     out: Path, source: Path | None = None
 ) -> tuple[dict[str, CorpusFile], CorpusSource]:
@@ -82,37 +101,27 @@ def prepare(
         checkout = source or CHECKOUT
         cached = checkout.exists()
         if source is None:
-            if not checkout.exists():
+            if not cached:
                 checkout.parent.mkdir(parents=True, exist_ok=True)
                 print(f"fetch Omarchy {identity.pin}", flush=True)
-                command([
-                    "gh",
-                    "repo",
-                    "clone",
-                    identity.repo,
-                    str(checkout),
-                    "--",
-                    "--no-checkout",
-                    "--filter=blob:none",
-                ])
-                git(checkout, "checkout", "--detach", identity.pin)
+                with tempfile.TemporaryDirectory(dir=checkout.parent) as staging:
+                    clone = Path(staging) / "checkout"
+                    command([
+                        "gh",
+                        "repo",
+                        "clone",
+                        identity.repo,
+                        str(clone),
+                        "--",
+                        "--no-checkout",
+                        "--filter=blob:none",
+                    ])
+                    checkout_pin(clone, identity.pin)
+                    clone.rename(checkout)
             elif git(checkout, "rev-parse", "HEAD") != identity.pin:
                 if git(checkout, "status", "--porcelain", "--untracked-files=all"):
                     raise ValueError("cached Omarchy source has local changes")
-                if subprocess.run(
-                    [
-                        "git",
-                        "-C",
-                        str(checkout),
-                        "cat-file",
-                        "-e",
-                        f"{identity.pin}^{{commit}}",
-                    ],
-                    capture_output=True,
-                    check=False,
-                ).returncode:
-                    git(checkout, "fetch", "--no-tags", "origin", identity.pin)
-                git(checkout, "checkout", "--detach", identity.pin)
+                checkout_pin(checkout, identity.pin)
         entries = snapshot(checkout, out, identity)
     print(
         f"Omarchy {identity.pin[:12]}: {len(entries):,} shell files, "

@@ -76,7 +76,10 @@ def git(source: Path, *args: str) -> str:
 
 def git_bytes(source: Path, *args: str) -> bytes:
     return subprocess.run(
-        ["git", "-C", str(source), *args], capture_output=True, check=True, timeout=120
+        ["git", "--no-replace-objects", "-C", str(source), *args],
+        capture_output=True,
+        check=True,
+        timeout=120,
     ).stdout
 
 
@@ -208,6 +211,13 @@ def source_identity(source: Path) -> tuple[str, bool, str]:
     return pin, dirty, identity(hashes)
 
 
+def local_origin(repo: str, base: Path = ROOT) -> str:
+    # Git treats a colon before the first slash as a transport prefix.
+    if ":" in repo.partition("/")[0]:
+        return repo
+    return str((base / repo).resolve())
+
+
 def checkout_revision(
     source: Path, repo: str, ref: str, *, exact: bool = False
 ) -> None:
@@ -239,8 +249,12 @@ def checkout_revision(
             raise ValueError(f"{directory}: expected {ref}, fetched {pin}")
         git(directory, "checkout", "--detach", pin)
 
+    repo = local_origin(repo)
     if source.exists():
-        if git(source, "config", "--get", "remote.origin.url") != repo:
+        if (
+            local_origin(git(source, "config", "--get", "remote.origin.url"), source)
+            != repo
+        ):
             raise ValueError(f"{source}: managed checkout origin differs from {repo}")
         if git(source, "status", "--porcelain", "--untracked-files=all"):
             raise ValueError(
@@ -301,7 +315,7 @@ def harness_versions(root: Path = ROOT) -> dict[str, str]:
     }
 
 
-def tool_inputs(source: Path, tools: list[str]) -> dict[str, object]:
+def mise_inputs(root: Path, tools: list[str]) -> dict[str, object]:
     config: dict[str, object] = {}
     active = [
         f"mise.{name}.toml"
@@ -309,7 +323,7 @@ def tool_inputs(source: Path, tools: list[str]) -> dict[str, object]:
         if name
     ]
     for filename in ("mise.toml", "mise.lock", *active):
-        path = source / filename
+        path = root / filename
         if path.exists():
             with path.open("rb") as file:
                 contents = tomllib.load(file)
@@ -322,15 +336,20 @@ def tool_inputs(source: Path, tools: list[str]) -> dict[str, object]:
                 "tool_alias": contents.get("tool_alias", {}),
                 "plugins": contents.get("plugins", {}),
             }
+    return config
+
+
+def tool_inputs(source: Path, tools: list[str]) -> dict[str, object]:
+    config = mise_inputs(source, tools)
     source_lock = {}
     if (source / "mise.lock").exists():
         with (source / "mise.lock").open("rb") as file:
             source_lock = tomllib.load(file).get("tools", {})
-    fallback = (
-        harness_versions(toolchain_root(source))
-        if any(not source_lock.get(t) for t in tools)
-        else {}
-    )
+    unlocked = [name for name in tools if not source_lock.get(name)]
+    root = toolchain_root(source)
+    fallback = harness_versions(root) if unlocked else {}
+    if unlocked and root != source:
+        config["harness"] = mise_inputs(root, unlocked)
     locked_tools: dict[str, object] = {}
     versions: dict[str, str] = {}
     for name in tools:
