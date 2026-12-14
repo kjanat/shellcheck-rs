@@ -3,14 +3,13 @@
 import hashlib
 import json
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-from bench.candidates import read_manifest
+from bench.candidates import read_manifest, source_identity
 
 
 class PreparationTests(unittest.TestCase):
@@ -137,7 +136,7 @@ tools = ["rust"]
 
     def commit(self):
         self.git("add", ".")
-        self.git("commit", "-m", "Fixture change")
+        self.git("-c", "commit.gpgsign=false", "commit", "-m", "Fixture change")
 
     def cli(self, *arguments, success=True):
         result = subprocess.run(
@@ -308,6 +307,38 @@ tools = ["rust"]
             report,
         )
 
+    def test_fresh_explicit_selection_accepts_automatic_deduplication(self):
+        flags = self.upstream_config()
+        self.git("tag", "vfixture")
+        self.cli(
+            "prepare",
+            *flags,
+            "--candidates",
+            "upstream-head,upstream-release,rshellcheck",
+        )
+        self.assertEqual(self.count(), 1)
+        self.cli("prepare", *flags[2:], "--verify")
+
+    def test_local_overrides_do_not_get_release_provenance_or_deduplicate(self):
+        flags = self.upstream_config()
+        self.git("tag", "vfixture")
+        self.cli("prepare", *flags, "--binary", f"upstream-release={self.binary}")
+        prepared = read_manifest(self.prepared / "upstream-release")
+        self.assertEqual(prepared.kind, "path")
+        self.assertEqual(self.count(), 2)
+        (self.source / "main.rs").write_text("locally modified")
+        self.cli("prepare", *flags, "--source", f"upstream-head={self.source}")
+        self.assertTrue(read_manifest(self.prepared / "upstream-head").dirty)
+
+    def test_fingerprints_preserve_names_with_leading_whitespace(self):
+        path = self.source / " leading"
+        path.write_text("initial")
+        self.commit()
+        path.write_text("first edit")
+        first = source_identity(self.source)
+        path.write_text("another edit")
+        self.assertNotEqual(first, source_identity(self.source))
+
     def test_head_past_release_tag_keeps_the_source_build_as_baseline(self):
         flags = self.upstream_config()
         self.git("tag", "-a", "vfixture", "-m", "release")
@@ -425,7 +456,8 @@ tools = ["rust"]
         resolved = json.loads(plan.read_text())["builds"][0]
         (self.source / "main.rs").write_text("branch moved")
         self.commit()
-        shutil.rmtree(Path(resolved["source"]))
+        self.prepare("--resolve-only", "--plan", str(self.root / "new.json"))
+        self.assertNotEqual(resolved["pin"], self.git("rev-parse", "HEAD"))
         self.prepare("--plan", str(plan))
         self.assertEqual(resolved["pin"], self.manifest()["pin"])
         self.assertNotEqual(self.git("rev-parse", "HEAD"), self.manifest()["pin"])

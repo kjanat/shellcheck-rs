@@ -56,7 +56,7 @@ def main(argv: list[str] | None = None) -> None:
             raise ValueError(
                 "the default command resolves its own plan; use bench run --plan"
             )
-        table = candidates.specs(args.config)
+        table = candidates.specs(args.config or candidates.DEFAULT_CONFIG)
         state = args.state.resolve()
         plan = candidates.resolve(
             table,
@@ -65,27 +65,32 @@ def main(argv: list[str] | None = None) -> None:
             candidates.overrides(args.source, table),
             state,
         )
-        args.plan = state / "plan.json"
-        candidates.write_model(args.plan, plan)
-        candidates.prepare(plan, state, args.prepared.resolve())
-        if args.omarchy or not (args.corpus / "corpus.json").exists():
-            corpus_arguments = ["--out", str(args.corpus)]
-            if args.omarchy:
-                corpus_arguments.append("--omarchy")
-            if args.omarchy_source:
-                corpus_arguments.extend(("--omarchy-source", str(args.omarchy_source)))
-            corpus.main(corpus_arguments)
-        run_flags = {
-            action.dest: action.option_strings[0]
-            for action in measure.parser()._actions
-            if action.option_strings and action.dest != "help"
-        }
-        run_arguments: list[str] = []
-        for name, flag in run_flags.items():
-            value = getattr(args, name)
-            if value is not None and value != "":
-                run_arguments.extend((flag, str(value)))
-        results = measure.main(run_arguments)
+        args.prepared = args.prepared.resolve() / candidates.identity(plan.model_dump())
+        candidates.prepare(plan, state, args.prepared)
+        args.config = None
+        args.candidates = ""
+        if args.omarchy and args.corpus == measure.Args.corpus:
+            args.corpus = args.corpus.with_name("corpus-omarchy")
+        args.corpus = args.corpus.resolve()
+        with corpus.corpus_lock(args.corpus):
+            manifest = args.corpus / "corpus.json"
+            cached = (
+                measure.CorpusManifest.model_validate_json(manifest.read_text())
+                if manifest.exists()
+                else None
+            )
+            if (
+                args.omarchy_source
+                or cached is None
+                or ("omarchy" in cached.sources) != args.omarchy
+            ):
+                corpus.publish(
+                    corpus.Args(
+                        omarchy=args.omarchy, omarchy_source=args.omarchy_source
+                    ),
+                    args.corpus,
+                )
+            results = measure.measure(args, plan)
         from bench.analyze import RESAMPLES, analyze
 
         analyze(results, plots=False, resamples=RESAMPLES)

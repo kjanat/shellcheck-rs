@@ -22,23 +22,23 @@ lockfile = false
 
 [tasks.bench]
 description = "Prepare, measure, and report on ShellCheck candidates"
-run         = "uvx --from ./benchmarks bench"
+run         = "uv run --no-project --with-editable ./benchmarks bench"
 
 [tasks."bench:prepare"]
 description = "Resolve and prepare benchmark candidates"
-run         = "uvx --from ./benchmarks bench prepare"
+run         = "uv run --no-project --with-editable ./benchmarks bench prepare"
 
 [tasks."bench:run"]
 description = "Measure binaries from the prepared benchmark plan"
-run         = "uvx --from ./benchmarks bench run --plan .bench/plan.json"
+run         = "uv run --no-project --with-editable ./benchmarks bench run --plan .bench/plan.json"
 
 [tasks."bench:corpus"]
 description = "Generate the benchmark corpus"
-run         = "uvx --from ./benchmarks bench corpus --out .bench/corpus"
+run         = "uv run --no-project --with-editable ./benchmarks bench corpus --out .bench/corpus"
 
 [tasks."bench:report"]
 description = "Regenerate a report from an existing benchmark run"
-run         = "uvx --from ./benchmarks bench report"
+run         = "uv run --no-project --with-editable ./benchmarks bench report"
 
 [tasks."bench:selftest"]
 description = "Test candidate preparation, measurement, and reporting"

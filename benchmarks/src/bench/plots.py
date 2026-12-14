@@ -91,7 +91,11 @@ def make_plots(results: Path, run: Run, names: list[str]) -> dict[str, str]:
     (results / "plots").mkdir(exist_ok=True)
     out: dict[str, str] = {}
     for s, sc in run.scenarios.items():
-        data = [(n, run.samples[s][n]) for n in names if run.samples[s][n].n]
+        data = [
+            (name, sample)
+            for name in names
+            if (sample := run.samples[s][name]).n and not sample.stop_reason
+        ]
         if not data:
             continue
         nrounds = max((r.round for _, e in data for r in e.rounds), default=1)

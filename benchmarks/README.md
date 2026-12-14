@@ -93,13 +93,13 @@ raw/           hyperfine exports
 precheck/      outputs, errors, and diffs
 ```
 
-`bench report` regenerates the report and statistics from `run.json`. For timing plots, use `uvx --from "./benchmarks[plots]" bench report <run> --plots`. Archive a complete run under `benchmarks/results/`. The historical `2026-09-28-local` archive has no raw `run.json` and remains a historical snapshot.
+`bench report` regenerates the report and statistics from `run.json`. For timing plots, use `uv run --no-project --with-editable "./benchmarks[plots]" bench report <run> --plots`. Archive a complete run under `benchmarks/results/`. The historical `2026-09-28-local` archive has no raw `run.json` and remains a historical snapshot.
 
 ## Expensive builds and caching
 
 Preparation resolves refs once and builds the exact revision. Completed binaries and manifests are cached by source identity, platform/ABI, locked toolchain, and preparation recipe. A valid binary cache hit skips compilation. Changing report code or workloads does not invalidate candidate builds.
 
-Tool versions come from the candidate's lockfile, with the harness lockfile supplying missing tools (upstream ShellCheck and the handwritten port have no lockfile). `upstream-release` is the mise-installed release binary and needs no build. A `build = "cabal"` candidate builds `<package>:exe:<binary>` with Cabal in the candidate's build directory and publishes the executable Cabal lists. Builds use two Cargo workers by default. Prepared binaries have content-addressed paths, so preparing a new revision preserves binaries referenced by earlier runs.
+Tool versions come from the candidate's lockfile, with the harness mise environment supplying unlocked tools (upstream ShellCheck and the handwritten port have no lockfile). `upstream-release` is the mise-installed release binary and needs no build. A `build = "cabal"` candidate builds `<package>:exe:<binary>` with Cabal in the candidate's build directory and publishes the executable Cabal lists. Builds use two Cargo workers by default. Prepared binaries have content-addressed paths, so preparing a new revision preserves binaries referenced by earlier runs.
 
 Candidate tools install with `mise install --locked` so setup preserves the recorded lockfile. Builds execute with explicit version pins outside locked mode, and toolchain hooks skip unrelated task auto-installs. Preparation checks source identity after toolchain setup, dependency preparation, and compilation; failures identify changed paths and publish no binary.
 
@@ -110,9 +110,9 @@ On pull requests that touch benchmark or relevant Rust inputs, CI compares the b
 ## Development
 
 ```sh
-uv run python -m unittest discover -s tests -v
-uv run ruff check src tests
-uv run ty check
+uv run --directory benchmarks --no-project --with-editable . python -m unittest discover -s tests -v
+uv run --directory benchmarks --no-project --with-editable . --with ruff ruff check src tests
+uv run --directory benchmarks --no-project --with-editable . --with ty ty check
 mise -E bench run bench:selftest
 kprint check
 ```

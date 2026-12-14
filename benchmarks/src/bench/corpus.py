@@ -17,10 +17,12 @@ Writes startup.sh, small.sh, medium.sh, large.sh, many/NNN.sh and corpus.json
 import argparse
 import hashlib
 import random
+import tempfile
 from collections.abc import Callable
 from pathlib import Path
 from typing import ClassVar, Literal
 
+from bench.candidates import locked
 from bench.schema import CorpusFile, CorpusManifest, CorpusSource
 
 SEED = 20260928
@@ -294,16 +296,16 @@ done
 
     def block_bad_test(self):
         v = self.ident()
-        return rf"""
+        return f"""
 {v}=$1
-if [ $\{{v}} == "yes" ]; then
+if [ ${v} == "yes" ]; then
     echo affirmative
 fi
-if [ -z $\{{v}} -o $\{{v}} = "no" ]; then
+if [ -z ${v} -o ${v} = "no" ]; then
     echo negative
 fi
 [ "${v}" -eq 1 ] && echo one || echo other
-""".replace("$\\{", "${")
+"""
 
     def block_useless_cat(self):
         v = self.ident()
@@ -474,9 +476,40 @@ def main(argv: list[str] | None = None):
     if args.omarchy_source and not args.omarchy:
         raise ValueError("--omarchy-source requires --omarchy")
 
+    destination = args.out.resolve()
+    with corpus_lock(destination):
+        publish(args, destination)
+
+
+def publish(args: Args, destination: Path) -> None:
+    """Replace a corpus only after the complete new snapshot is staged. Caller holds its lock."""
+    with tempfile.TemporaryDirectory(dir=destination.parent) as staging:
+        temporary = Path(staging) / "corpus"
+        generate(args, temporary)
+        backup = Path(staging) / "previous"
+        if destination.exists():
+            if not destination.is_dir() or (
+                not (destination / "corpus.json").is_file()
+                and any(destination.iterdir())
+            ):
+                raise ValueError(f"not a benchmark corpus directory: {destination}")
+            destination.rename(backup)
+        try:
+            temporary.rename(destination)
+        except OSError:
+            if backup.exists():
+                backup.rename(destination)
+            raise
+
+
+def corpus_lock(path: Path):
+    path = path.resolve()
+    return locked(path.parent, f"corpus-{path.name}")
+
+
+def generate(args: Args, out: Path) -> None:
     rng = random.Random(args.seed)
     gen = Gen(rng)
-    out = args.out
     (out / "many").mkdir(parents=True, exist_ok=True)
 
     files: dict[str, str] = {

@@ -1,13 +1,15 @@
 """Import the pinned Omarchy shell corpus without running its scripts."""
 
 import hashlib
+import os
 import re
+import subprocess
 import tomllib
 from pathlib import Path, PurePosixPath
 
 from pydantic import BaseModel
 
-from bench.candidates import STATE, command, git, locked
+from bench.candidates import STATE, command, git, git_bytes, locked
 from bench.schema import CorpusFile, CorpusSource
 
 CONFIG = Path(__file__).with_name("corpora.toml")
@@ -32,24 +34,28 @@ def snapshot(source: Path, out: Path, identity: CorpusSource) -> dict[str, Corpu
             "Omarchy source has local changes; use a clean pinned snapshot"
         )
     entries: dict[str, CorpusFile] = {}
-    for name in sorted(filter(None, git(source, "ls-files", "-z").split("\0"))):
-        path = source / name
-        if path.is_symlink() or not path.is_file():
+    tree = git_bytes(source, "ls-tree", "-r", "-z", identity.pin)
+    for entry in tree.split(b"\0"):
+        if not entry:
             continue
+        info, raw_name = entry.split(b"\t", 1)
+        mode, kind, blob = info.split()
+        if kind != b"blob" or mode not in (b"100644", b"100755"):
+            continue
+        name = os.fsdecode(raw_name)
         relative_path = PurePosixPath(name)
         if any(relative_path.full_match(pattern) for pattern in identity.exclude_globs):
             continue
-        with path.open("rb") as file:
-            header = file.readline(256)
+        data = git_bytes(source, "cat-file", "blob", blob.decode())
+        header = data[:256].partition(b"\n")[0]
         if (
-            path.suffix not in (".sh", ".bash", ".ksh", ".zsh")
+            relative_path.suffix not in (".sh", ".bash", ".ksh", ".zsh")
             and not re.match(rb"^#!.*\b(?:ba|da|k|z)?sh(?:\s|$)", header)
             and not any(
                 relative_path.full_match(pattern) for pattern in identity.shell_globs
             )
         ):
             continue
-        data = path.read_bytes()
         relative = f"{identity.prefix}/{name}"
         destination = out / relative
         destination.parent.mkdir(parents=True, exist_ok=True)
@@ -93,6 +99,19 @@ def prepare(
             elif git(checkout, "rev-parse", "HEAD") != identity.pin:
                 if git(checkout, "status", "--porcelain", "--untracked-files=all"):
                     raise ValueError("cached Omarchy source has local changes")
+                if subprocess.run(
+                    [
+                        "git",
+                        "-C",
+                        str(checkout),
+                        "cat-file",
+                        "-e",
+                        f"{identity.pin}^{{commit}}",
+                    ],
+                    capture_output=True,
+                    check=False,
+                ).returncode:
+                    git(checkout, "fetch", "--no-tags", "origin", identity.pin)
                 git(checkout, "checkout", "--detach", identity.pin)
         entries = snapshot(checkout, out, identity)
     print(

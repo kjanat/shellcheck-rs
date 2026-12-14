@@ -57,7 +57,7 @@ from pathlib import Path, PurePosixPath
 
 from pydantic import JsonValue, TypeAdapter
 
-from bench.candidates import STATE
+from bench.candidates import STATE, Plan
 from bench.schema import (
     Config,
     CorpusManifest,
@@ -95,21 +95,27 @@ def warn(msg: str) -> None:
 def load_candidates(
     prepared: Path,
     only: list[str] | None,
-    config: Path = HERE / "candidates.toml",
-    plan: Path | None = None,
+    config: Path | None = None,
+    plan: Path | Plan | None = None,
 ) -> tuple[list[Manifest], str, list[str]]:
-    from bench.candidates import Plan, plan_table, read_manifest, selected, specs
+    from bench.candidates import plan_table, read_manifest, selected, specs
 
     notes: list[str] = []
     keys: dict[str, str] = {}
     if plan:
-        resolved = Plan.model_validate_json(plan.read_text())
+        if config is not None:
+            raise ValueError("--config cannot be combined with --plan")
+        resolved = (
+            plan
+            if isinstance(plan, Plan)
+            else Plan.model_validate_json(plan.read_text())
+        )
         table = plan_table(resolved)
         baseline = resolved.baseline
         notes = resolved.notes
         keys = {build.name: build.key for build in resolved.builds}
     else:
-        table = specs(config)
+        table = specs(config or HERE / "candidates.toml")
         baseline = next(name for name, spec in table.items() if spec.baseline)
     names = selected(table, ",".join(only or []))
     if baseline not in names or len(names) < 2:
@@ -122,10 +128,15 @@ def load_candidates(
     return found, baseline, notes
 
 
-def load_scenarios(corpus: Path, only: list[str] | None) -> dict[str, Scenario]:
+def load_scenarios(
+    corpus: Path, only: list[str] | None, manifest: CorpusManifest | None = None
+) -> dict[str, Scenario]:
     with open(HERE / "scenarios.toml", "rb") as f:
         table = ScenariosFile.model_validate(tomllib.load(f)).scenarios
-    manifest = CorpusManifest.model_validate_json((corpus / "corpus.json").read_text())
+    if manifest is None:
+        manifest = CorpusManifest.model_validate_json(
+            (corpus / "corpus.json").read_text()
+        )
     if only and set(only) - table.keys():
         raise ValueError(
             "unknown scenarios: " + ", ".join(sorted(set(only) - table.keys()))
@@ -334,17 +345,30 @@ def run_guarded(
 
         thread = threading.Thread(target=watchdog, daemon=True)
         thread.start()
-        proc.wait()
-        done.set()
-        wall = time.perf_counter() - start
-        thread.join()
-    if watch.reason:
+        try:
+            proc.wait(timeout=max(0, timeout - (time.perf_counter() - start)))
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            proc.wait()
+        finally:
+            wall = time.perf_counter() - start
+            done.set()
+            thread.join()
+    if watch.reason or wall >= timeout:
         rss = watch.peak_rss
     else:
         value = memory.read_text().strip() if memory.is_file() else ""
         if not value.isdecimal():
             raise ValueError("GNU time did not record a valid peak RSS")
         rss = int(value) * 1024
+    if not watch.reason:
+        if wall >= timeout:
+            watch.reason = f"timeout after {timeout:g}s"
+        elif rss > max_rss:
+            watch.reason = f"recorded peak RSS exceeded {max_rss / 2**30:g} GiB"
     return Guarded(
         exit=proc.returncode if proc.returncode >= 0 else None,
         signal=-proc.returncode if proc.returncode < 0 else None,
@@ -486,13 +510,14 @@ def precheck(
             mine = canonical(sc.format, (pdir / f"{c.name}.stdout").read_bytes())
             same = mine == base_out and r.exit == base.exit
             r.parity = "identical" if same else "differs"
-            if not same and c.judge:
+            if not same and r.exit == base.exit and c.judge:
                 sanctioned = judged(
                     c.judge,
                     oracle,
                     sc,
                     corpus / sc.cwd,
                     pdir / f"{c.name}.judge.json",
+                    timeout,
                 )
                 if sanctioned is not None:
                     r.parity = "sanctioned"
@@ -542,7 +567,7 @@ def scenario_command(
 
 
 def judged(
-    judge: str, oracle: str, scenario: Scenario, cwd: Path, report: Path
+    judge: str, oracle: str, scenario: Scenario, cwd: Path, report: Path, timeout: float
 ) -> list[str] | None:
     """The sanctioned deviation ids when the judge finds every file of the
     scenario identical to the oracle or sanctioned, else None.
@@ -561,20 +586,38 @@ def judged(
     argv = [judge, "judge", "--oracle", oracle]
     if shell:
         argv += ["--shell", shell]
-    proc = subprocess.run(
+    with subprocess.Popen(
         argv,
         cwd=cwd,
-        input="\n".join(files) + "\n",
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    _ = report.write_text(proc.stdout + proc.stderr)
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        start_new_session=True,
+    ) as proc:
+        try:
+            stdout, stderr = proc.communicate(
+                ("\n".join(files) + "\n").encode(), timeout=timeout
+            )
+        except subprocess.TimeoutExpired as error:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            stdout = error.stdout or b""
+            stderr = error.stderr or b""
+            _ = report.write_bytes(stdout + stderr + b"\njudge timed out\n")
+            warn(f"judge timed out after {timeout:g}s; see {report}")
+            return None
+    _ = report.write_bytes(stdout + stderr)
     if proc.returncode != 0:
         if proc.returncode != 1:
             warn(f"judge exited {proc.returncode}; see {report}")
         return None
-    verdicts = JudgeReport.model_validate_json(proc.stdout)
+    try:
+        verdicts = JudgeReport.model_validate_json(stdout)
+    except ValueError:
+        warn(f"judge returned invalid JSON; see {report}")
+        return None
     return sorted({d for f in verdicts.files for d in f.deviations})
 
 
@@ -647,7 +690,7 @@ def hyperfine_one(
 
 
 class Args(argparse.Namespace):
-    config: Path = HERE / "candidates.toml"
+    config: Path | None = None
     plan: Path | None = None
     prepared: Path = BENCH / "prepared"
     corpus: Path = BENCH / "corpus"
@@ -715,14 +758,21 @@ def parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> Path:
     args = parser().parse_args(argv, namespace=Args())
+    from bench.corpus import corpus_lock
 
-    if (
-        args.warmup < 0
-        or (args.timeout is not None and args.timeout <= 0)
-        or (args.max_run_seconds is not None and args.max_run_seconds <= 0)
-        or (args.max_rss_gib is not None and args.max_rss_gib <= 0)
-        or not math.isfinite(args.h2r_budget_seconds)
-        or args.h2r_budget_seconds <= 0
+    with corpus_lock(args.corpus):
+        return measure(args)
+
+
+def measure(args: Args, resolved_plan: Plan | None = None) -> Path:
+    if args.warmup < 0 or any(
+        value is not None and (not math.isfinite(value) or value <= 0)
+        for value in (
+            args.timeout,
+            args.max_run_seconds,
+            args.max_rss_gib,
+            args.h2r_budget_seconds,
+        )
     ):
         raise ValueError(
             "warmup must be nonnegative and execution limits must be positive"
@@ -754,7 +804,7 @@ def main(argv: list[str] | None = None) -> Path:
     corpus_info = CorpusManifest.model_validate_json(corpus_manifest.read_text())
 
     out = (
-        args.out or BENCH / "results" / datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+        args.out or BENCH / "results" / datetime.now(UTC).strftime("%Y%m%dT%H%M%S.%fZ")
     ).resolve()
     corpus = args.corpus.resolve()
     if (out / "run.json").exists():
@@ -765,9 +815,9 @@ def main(argv: list[str] | None = None) -> Path:
     only_c = [s for s in args.candidates.split(",") if s] or None
     only_s = [s for s in args.scenarios.split(",") if s] or None
     candidates, baseline, notes = load_candidates(
-        args.prepared, only_c, args.config, args.plan
+        args.prepared, only_c, args.config, resolved_plan or args.plan
     )
-    scenarios = load_scenarios(corpus, only_s)
+    scenarios = load_scenarios(corpus, only_s, corpus_info)
     timeout = args.timeout or (
         1200.0 if any(scenario.cwd for scenario in scenarios.values()) else 600.0
     )

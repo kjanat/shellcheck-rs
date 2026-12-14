@@ -225,6 +225,13 @@ def selftest() -> int:
             "legacy raw/ exports alone, min over rounds",
             {n: min(legacy_round_medians(Path(d), "medium", n)) for n in TRUE_RSS},
         )
+        name = "upstream"
+        sample = run.samples["medium"][name]
+        pre = run.precheck["medium"][name]
+        pre.peak_rss_bytes *= 2
+        expected = min(legacy_round_medians(Path(d), "medium", name))
+        assert peak_rss(sample, pre, run.config, Path(d), "medium", name)[0] == expected
+        assert peak_rss(sample, pre, run.config)[0] == pre.peak_rss_bytes
 
     # 4. Old runner, flat run.json memory only and no raw/: pre-check value.
     run, _ = _synthetic_run(False, NEVER_FIRST_ORDERS, with_round_memory=False)

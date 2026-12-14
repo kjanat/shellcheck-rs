@@ -40,6 +40,16 @@ class SummaryTests(unittest.TestCase):
             self.assertIn("hover text names the file", rendered)
             self.assertEqual((root / "report.md").read_text(), report)
 
+    def test_code_spans_are_not_links_and_balanced_destinations_are_complete(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "case(1).txt").write_text("evidence")
+            (root / "report.md").write_text("`[x](y)` and [evidence](case(1).txt)")
+            artifact = "https://github.com/repo/artifacts/123"
+            report = actions_summary(root, artifact)
+            self.assertIn("`[x](y)`", report)
+            self.assertIn(f'[evidence]({artifact} "case(1).txt")', report)
+
     def test_missing_evidence_cannot_be_published_as_a_working_link(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

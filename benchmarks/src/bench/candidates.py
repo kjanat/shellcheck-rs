@@ -9,6 +9,7 @@ import platform
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import tomllib
 from collections.abc import Generator
@@ -23,7 +24,7 @@ from bench.schema import CandidatesFile, CandidateSpec, Manifest
 ROOT = Path.cwd()
 STATE = ROOT / ".bench"
 # Bump when the preparation recipe or its artifact contract changes.
-RECIPE = 5
+RECIPE = 6
 
 
 class Build(BaseModel):
@@ -36,6 +37,7 @@ class Build(BaseModel):
     binary: str | None = None
     binary_sha256: str | None = None
     managed: bool = False
+    supplied: bool = False
     key: str
     layers_key: str
 
@@ -72,6 +74,12 @@ def git(source: Path, *args: str) -> str:
     return command(["git", "-C", str(source), *args])
 
 
+def git_bytes(source: Path, *args: str) -> bytes:
+    return subprocess.run(
+        ["git", "-C", str(source), *args], capture_output=True, check=True, timeout=120
+    ).stdout
+
+
 def release_version(version_output: str) -> str:
     return next(
         (
@@ -106,9 +114,16 @@ def locked(state: Path, name: str) -> Generator[None]:
 
 def write_model(path: Path, value: BaseModel) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.with_suffix(".tmp")
-    temp.write_text(value.model_dump_json(indent=2) + "\n")
-    temp.replace(path)
+    with tempfile.NamedTemporaryFile(
+        mode="w", dir=path.parent, prefix=f".{path.name}.", delete=False
+    ) as file:
+        temp = Path(file.name)
+        try:
+            _ = file.write(value.model_dump_json(indent=2) + "\n")
+            file.close()
+            temp.replace(path)
+        finally:
+            temp.unlink(missing_ok=True)
 
 
 def specs(path: Path) -> dict[str, CandidateSpec]:
@@ -146,7 +161,12 @@ def source_identity(source: Path) -> tuple[str, bool, str]:
     pin = git(source, "rev-parse", "HEAD")
     dirty = bool(git(source, "status", "--porcelain", "--untracked-files=all"))
     # Include local additions and deletions, not just HEAD. Never print source contents.
-    names = git(source, "ls-files", "--cached", "--others", "--exclude-standard", "-z")
+    source = source.resolve()
+    names = os.fsdecode(
+        git_bytes(
+            source, "ls-files", "--cached", "--others", "--exclude-standard", "-z"
+        )
+    )
     hashes: list[tuple[str, str]] = []
     for name in sorted(set(names.split("\0")) - {""}):
         path = source / name
@@ -160,7 +180,25 @@ def source_identity(source: Path) -> tuple[str, bool, str]:
                 f"protected file in source inputs: {name}; exclude it from the build checkout"
             )
         if path.is_symlink():
-            value = digest(os.readlink(path).encode())
+            target = path.resolve()
+            if not target.is_relative_to(source):
+                raise ValueError(f"source symlink points outside checkout: {name}")
+            if not target.is_file():
+                raise ValueError(
+                    f"source symlink must resolve to a regular file: {name}"
+                )
+            if target.name.startswith(".env") or target.suffix.lower() in (
+                ".pem",
+                ".key",
+                ".p12",
+                ".pfx",
+            ):
+                raise ValueError(f"protected symlink target in source inputs: {name}")
+            value = identity([
+                os.readlink(path),
+                digest(target.read_bytes()),
+                target.stat().st_mode & 0o111,
+            ])
         elif path.is_file():
             value = digest(path.read_bytes())
         else:
@@ -170,26 +208,68 @@ def source_identity(source: Path) -> tuple[str, bool, str]:
     return pin, dirty, identity(hashes)
 
 
-def checkout(state: Path, name: str, spec: CandidateSpec) -> Path:
-    source = state / "checkouts" / name
-    fresh = not source.exists()
-    if fresh:
-        source.parent.mkdir(parents=True, exist_ok=True)
+def checkout_revision(
+    source: Path, repo: str, ref: str, *, exact: bool = False
+) -> None:
+    def update(directory: Path) -> None:
+        current = git(directory, "rev-parse", "HEAD")
+        if exact:
+            if current == ref:
+                return
+            if (
+                subprocess.run(
+                    [
+                        "git",
+                        "-C",
+                        str(directory),
+                        "cat-file",
+                        "-e",
+                        f"{ref}^{{commit}}",
+                    ],
+                    capture_output=True,
+                    check=False,
+                ).returncode
+                == 0
+            ):
+                git(directory, "checkout", "--detach", ref)
+                return
+        command(["git", "-C", str(directory), "fetch", "--no-tags", "origin", ref])
+        pin = git(directory, "rev-parse", "FETCH_HEAD")
+        if exact and pin != ref:
+            raise ValueError(f"{directory}: expected {ref}, fetched {pin}")
+        git(directory, "checkout", "--detach", pin)
+
+    if source.exists():
+        if git(source, "config", "--get", "remote.origin.url") != repo:
+            raise ValueError(f"{source}: managed checkout origin differs from {repo}")
+        if git(source, "status", "--porcelain", "--untracked-files=all"):
+            raise ValueError(
+                f"managed checkout {source} is dirty; use --source for local work"
+            )
+        update(source)
+        return
+
+    source.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=source.parent) as staging:
+        clone = Path(staging) / "checkout"
         command([
             "git",
             "clone",
             "--no-checkout",
             "--filter=blob:none",
-            str(spec.repo),
-            str(source),
+            repo,
+            str(clone),
         ])
-    if not fresh and git(source, "status", "--porcelain"):
-        raise ValueError(
-            f"managed checkout {source} is dirty; use --source for local work"
-        )
-    command(["git", "-C", str(source), "fetch", "--no-tags", "origin", spec.ref])
-    pin = git(source, "rev-parse", "FETCH_HEAD")
-    git(source, "checkout", "--detach", pin)
+        if exact and git(clone, "rev-parse", "HEAD") == ref:
+            git(clone, "checkout", "--detach", ref)
+        else:
+            update(clone)
+        clone.rename(source)
+
+
+def checkout(state: Path, name: str, spec: CandidateSpec) -> Path:
+    source = state / "checkouts" / name
+    checkout_revision(source, str(spec.repo), spec.ref)
     return source
 
 
@@ -223,7 +303,12 @@ def harness_versions(root: Path = ROOT) -> dict[str, str]:
 
 def tool_inputs(source: Path, tools: list[str]) -> dict[str, object]:
     config: dict[str, object] = {}
-    for filename in ("mise.toml", "mise.lock"):
+    active = [
+        f"mise.{name}.toml"
+        for name in os.environ.get("MISE_ENV", "").split(",")
+        if name
+    ]
+    for filename in ("mise.toml", "mise.lock", *active):
         path = source / filename
         if path.exists():
             with path.open("rb") as file:
@@ -264,7 +349,13 @@ def tool_inputs(source: Path, tools: list[str]) -> dict[str, object]:
 
 
 def cache_keys(
-    spec: CandidateSpec, source: Path | None, pin: str, sha: str, binary_sha: str | None
+    spec: CandidateSpec,
+    source: Path | None,
+    pin: str,
+    sha: str,
+    binary_sha: str | None,
+    *,
+    checked_tools: dict[str, object] | None = None,
 ) -> tuple[str, str]:
     host = f"{platform.system().lower()}-{platform.machine()}"
     abi: dict[str, object] = {"libc": platform.libc_ver()}
@@ -274,7 +365,13 @@ def cache_keys(
             for key, value in platform.freedesktop_os_release().items()
             if key in ("ID", "VERSION_ID")
         }
-    tools = tool_inputs(source, spec.tools) if source else {}
+    tools = (
+        checked_tools
+        if checked_tools is not None
+        else tool_inputs(source, spec.tools)
+        if source
+        else {}
+    )
     inputs = {
         "recipe": RECIPE,
         "spec": spec.model_dump(),
@@ -340,6 +437,7 @@ def resolve(
                     binary=str(binary) if binary else None,
                     binary_sha256=binary_sha,
                     managed=source is not None and name not in sources,
+                    supplied=name in binaries,
                     key=key,
                     layers_key=layers_key,
                 )
@@ -349,7 +447,7 @@ def resolve(
     by_name = {build.name: build for build in builds}
     for build in list(builds):
         release = by_name.get(build.spec.release or "")
-        if release is None:
+        if release is None or release.supplied or not build.managed or build.dirty:
             continue
         if release.binary is None or not build.spec.repo:
             raise ValueError(
@@ -417,28 +515,42 @@ def publish(
     binary: Path, build: Build, directory: Path, judge: Path | None = None
 ) -> Manifest:
     directory.mkdir(parents=True, exist_ok=True)
-    temp = directory / "rshellcheck.tmp"
-    shutil.copy2(binary, temp)
-    data = temp.read_bytes()
-    sha = digest(data)
-    if build.binary_sha256 and sha != build.binary_sha256:
-        temp.unlink()
-        raise ValueError(f"{build.name}: supplied binary changed during publication")
-    relative = Path(sha) / "rshellcheck"
-    destination = directory / relative
-    destination.parent.mkdir(exist_ok=True)
-    # A previously prepared revision stays executable while another is published.
-    temp.replace(destination)
     judge_relative: Path | None = None
     judge_sha: str | None = None
-    if judge:
-        judge_relative = Path(sha) / "judge"
-        staged = directory / "judge.tmp"
-        shutil.copy2(judge, staged)
-        judge_sha = digest(staged.read_bytes())
-        staged.replace(directory / judge_relative)
-    version = command([str(destination), "--version"])
-    kind = "git" if build.source else "path" if build.spec.repo else "release"
+    with tempfile.TemporaryDirectory(dir=directory) as staging:
+        staged = Path(staging) / "rshellcheck"
+        shutil.copy2(binary, staged)
+        data = staged.read_bytes()
+        sha = digest(data)
+        if build.binary_sha256 and sha != build.binary_sha256:
+            raise ValueError(
+                f"{build.name}: supplied binary changed during publication"
+            )
+        if not os.access(staged, os.X_OK):
+            raise ValueError(f"{build.name}: staged binary is not executable")
+        version = command([str(staged), "--version"])
+        relative = Path(sha) / "rshellcheck"
+        destination = directory / relative
+        if judge:
+            staged_judge = Path(staging) / "judge"
+            shutil.copy2(judge, staged_judge)
+            if not os.access(staged_judge, os.X_OK):
+                raise ValueError(f"{build.name}: staged judge is not executable")
+            judge_sha = digest(staged_judge.read_bytes())
+            judge_relative = Path(judge_sha) / "judge"
+            (directory / judge_relative).parent.mkdir(exist_ok=True)
+            staged_judge.replace(directory / judge_relative)
+        destination.parent.mkdir(exist_ok=True)
+        staged.replace(destination)
+    kind = (
+        "path"
+        if build.supplied
+        else "git"
+        if build.source
+        else "path"
+        if build.spec.repo
+        else "release"
+    )
     pin = release_version(version) if kind == "release" else build.pin
     manifest = Manifest(
         name=build.name,
@@ -466,7 +578,9 @@ def publish(
     return read_manifest(directory)
 
 
-def build_candidate(build: Build, state: Path) -> tuple[Path, Path | None]:
+def build_candidate(
+    build: Build, state: Path, checked_tools: dict[str, object]
+) -> tuple[Path, Path | None]:
     """The candidate's binary and, when its spec names one, its judge."""
     if build.binary:
         binary = Path(build.binary)
@@ -520,7 +634,7 @@ def build_candidate(build: Build, state: Path) -> tuple[Path, Path | None]:
         subprocess.run(argv, cwd=cwd, env=env, check=True)
 
     run(["mise", "trust", "-q"])
-    versions = tool_inputs(source, build.spec.tools)["versions"]
+    versions = checked_tools["versions"]
     assert isinstance(versions, dict)
     pinned = [f"{name}@{versions[name]}" for name in build.spec.tools]
     source_tools = {}
@@ -534,7 +648,7 @@ def build_candidate(build: Build, state: Path) -> tuple[Path, Path | None]:
             # match the lockfile's configured request (for example `latest`).
             run(["mise", "install", "--locked", name], source, read_candidate_lock=True)
         else:
-            run(["mise", "install", f"{name}@{versions[name]}"], ROOT)
+            run(["mise", "install", f"{name}@{versions[name]}"], toolchain_root(source))
     verify_source(build, "during toolchain setup")
     # A candidate's own `[deps]` (such as `uv sync`) needs tools the build
     # toolchain lacks, and the build needs none.
@@ -610,27 +724,10 @@ def prepare(plan: Plan, state: Path, prepared: Path, names: str = "") -> None:
         build = next(build for build in plan.builds if build.name == name)
         with locked(state, name):
             started = time.monotonic()
-            if build.managed and build.source and not Path(build.source).exists():
-                source = Path(build.source)
-                source.parent.mkdir(parents=True, exist_ok=True)
-                command([
-                    "git",
-                    "clone",
-                    "--no-checkout",
-                    "--filter=blob:none",
-                    str(build.spec.repo),
-                    str(source),
-                ])
-                command([
-                    "git",
-                    "-C",
-                    str(source),
-                    "fetch",
-                    "--no-tags",
-                    "origin",
-                    build.pin,
-                ])
-                git(source, "checkout", "--detach", build.pin)
+            if build.managed and build.source:
+                checkout_revision(
+                    Path(build.source), str(build.spec.repo), build.pin, exact=True
+                )
             if (
                 build.binary
                 and digest(Path(build.binary).read_bytes()) != build.binary_sha256
@@ -644,12 +741,18 @@ def prepare(plan: Plan, state: Path, prepared: Path, names: str = "") -> None:
                 raise ValueError(
                     f"{name}: source changed after resolution; resolve again"
                 )
+            checked_tools = (
+                tool_inputs(Path(build.source), build.spec.tools)
+                if build.source
+                else {}
+            )
             expected = cache_keys(
                 build.spec,
                 Path(build.source) if build.source else None,
                 build.pin,
                 build.source_sha256,
                 build.binary_sha256,
+                checked_tools=checked_tools,
             )
             if expected != (build.key, build.layers_key):
                 raise ValueError(
@@ -689,7 +792,13 @@ def prepare(plan: Plan, state: Path, prepared: Path, names: str = "") -> None:
                     file=sys.stderr,
                     flush=True,
                 )
-                binary, judge = build_candidate(build, state)
+                binary, judge = build_candidate(build, state, checked_tools)
+                if (
+                    build.source
+                    and tool_inputs(Path(build.source), build.spec.tools)
+                    != checked_tools
+                ):
+                    raise ValueError(f"{name}: toolchain changed during preparation")
                 verify_source(build, "during preparation")
                 publish(binary, build, cache, judge)
                 cached = read_manifest(cache)
@@ -706,10 +815,11 @@ def prepare(plan: Plan, state: Path, prepared: Path, names: str = "") -> None:
             )
 
 
+DEFAULT_CONFIG = Path(__file__).with_name("candidates.toml")
+
+
 def add_arguments(parser: argparse.ArgumentParser, *, selection: bool = True) -> None:
-    parser.add_argument(
-        "--config", type=Path, default=Path(__file__).with_name("candidates.toml")
-    )
+    parser.add_argument("--config", type=Path)
     parser.add_argument("--state", type=Path, default=STATE)
     parser.add_argument("--prepared", type=Path, default=STATE / "prepared")
     if selection:
@@ -747,10 +857,12 @@ def main(argv: list[str] | None = None) -> None:
         help="verify prepared checksums without resolving or compiling",
     )
     args = parser.parse_args(argv)
-    table = specs(args.config)
     state = args.state.resolve()
+    saved = state / "plan.json"
+    table = specs(args.config or DEFAULT_CONFIG)
     if args.verify:
-        plan = Plan.model_validate_json(args.plan.read_text()) if args.plan else None
+        plan_path = args.plan or (saved if not args.config and saved.exists() else None)
+        plan = Plan.model_validate_json(plan_path.read_text()) if plan_path else None
         if plan:
             table = plan_table(plan)
         keys = {build.name: build.key for build in plan.builds} if plan else {}
@@ -760,7 +872,8 @@ def main(argv: list[str] | None = None) -> None:
                 raise ValueError(f"manifest name differs: {name}")
             print(f"{name}: verified {manifest.binary_sha256[:12]}")
         return
-    if args.plan and not args.resolve_only:
+    reuse_plan = args.plan is not None and not args.resolve_only
+    if reuse_plan:
         if args.binary or args.source:
             raise ValueError("--plan cannot be combined with --binary or --source")
         plan = Plan.model_validate_json(args.plan.read_text())
@@ -774,4 +887,6 @@ def main(argv: list[str] | None = None) -> None:
         )
         write_model(args.plan or state / "plan.json", plan)
     if not args.resolve_only:
-        prepare(plan, state, args.prepared.resolve(), args.candidates)
+        prepare(
+            plan, state, args.prepared.resolve(), args.candidates if reuse_plan else ""
+        )

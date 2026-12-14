@@ -46,6 +46,7 @@ jobs:
       candidates: ${{ steps.plan.outputs.candidates }}
     steps:
       - uses: actions/checkout@v7
+        with: { persist-credentials: false }
       - uses: kjanat/mise-action@v6
         with: { install_args: "python uv hyperfine shellcheck" }
       - name: Test the benchmark suite
@@ -78,7 +79,7 @@ jobs:
           EOF
           echo "config=.bench/pr-candidates.toml" >> "${GITHUB_OUTPUT}"
       - name: Prepare bench plan
-        run: uvx --from ./benchmarks bench prepare --resolve-only --plan .bench/plan.json ${CONFIG:+--config "${CONFIG}"}
+        run: uv run --no-project --with-editable ./benchmarks bench prepare --resolve-only --plan .bench/plan.json ${CONFIG:+--config "${CONFIG}"}
         env: { CONFIG: "${{ steps.pr.outputs.config }}" }
       - name: Resolve once
         id: plan
@@ -100,6 +101,7 @@ jobs:
         include: ${{ fromJSON(needs.resolve.outputs.candidates) }}
     steps:
       - uses: actions/checkout@v7
+        with: { persist-credentials: false }
       - uses: kjanat/mise-action@v6
         with: { install_args: "python uv shellcheck" }
       - uses: actions/download-artifact@v8
@@ -136,7 +138,7 @@ jobs:
         if: matrix.cabal
         run: sudo apt-get update -qq && sudo apt-get install -y -qq libgmp-dev libnuma-dev zlib1g-dev pkg-config
       - name: Prepare or verify cached binary
-        run: uvx --from ./benchmarks bench prepare --plan .bench/plan.json --candidates "${CANDIDATE}"
+        run: uv run --no-project --with-editable ./benchmarks bench prepare --plan .bench/plan.json --candidates "${CANDIDATE}"
         env: { CANDIDATE: "${{ matrix.name }}" }
       - name: Save completed binary
         if: ${{ steps.binary.outputs.cache-hit != 'true' }}
@@ -183,17 +185,17 @@ jobs:
           for directory in .bench/artifacts/prepared-*; do mv "${directory}" ".bench/prepared/${directory##*/prepared-}"; done
           # Artifacts drop the executable bit of every published binary, the judge included.
           find .bench/prepared -mindepth 3 -maxdepth 3 -type f \( -name rshellcheck -o -name judge \) -exec chmod +x {} +
-          uvx --from ./benchmarks bench prepare --verify --plan .bench/plan.json
+          uv run --no-project --with-editable ./benchmarks bench prepare --verify --plan .bench/plan.json
       - name: Read the pinned Omarchy revision
         id: omarchy
-        run: uvx --from ./benchmarks python -c 'from bench.omarchy import spec; print(f"pin={spec().pin}")' >> "${GITHUB_OUTPUT}"
+        run: uv run --no-project --with-editable ./benchmarks python -c 'from bench.omarchy import spec; print(f"pin={spec().pin}")' >> "${GITHUB_OUTPUT}"
       - name: Restore pinned Omarchy source
         uses: actions/cache@v6
         with:
           path: .bench/corpora/omarchy-source
           key: bench-corpus-omarchy-${{ runner.os }}-${{ steps.omarchy.outputs.pin }}
       - name: Generate synthetic and pinned Omarchy workloads
-        run: uvx --from ./benchmarks bench corpus --omarchy --out .bench/corpus
+        run: uv run --no-project --with-editable ./benchmarks bench corpus --omarchy --out .bench/corpus
         env: { GH_TOKEN: "${{ github.token }}" }
       - name: Measure
         env:
@@ -202,10 +204,10 @@ jobs:
           WARMUP: ${{ inputs.warmup || '1' }}
           MAX_RUN_SECONDS: ${{ inputs.max_run_seconds || (github.event_name == 'pull_request' && '5' || '30') }}
           SCENARIOS: ${{ inputs.scenarios }}
-        run: uvx --from ./benchmarks bench run --plan .bench/plan.json --rounds "${ROUNDS}" --runs "${RUNS}" --warmup "${WARMUP}" --max-run-seconds "${MAX_RUN_SECONDS}" --h2r-budget-seconds 600
+        run: uv run --no-project --with-editable ./benchmarks bench run --plan .bench/plan.json --rounds "${ROUNDS}" --runs "${RUNS}" --warmup "${WARMUP}" --max-run-seconds "${MAX_RUN_SECONDS}" --h2r-budget-seconds 600
           ${SCENARIOS:+--scenarios "${SCENARIOS}"} --out .bench/results/ci
       - name: Report
-        run: uvx --from ./benchmarks bench report .bench/results/ci
+        run: uv run --no-project --with-editable ./benchmarks bench report .bench/results/ci
       - uses: actions/upload-artifact@v7
         id: results
         if: ${{ !cancelled() }}
@@ -213,7 +215,7 @@ jobs:
       - name: Publish summary with evidence download links
         shell: bash
         env: { ARTIFACT_URL: "${{ steps.results.outputs.artifact-url }}" }
-        run: uvx --from ./benchmarks bench summary .bench/results/ci --artifact-url "${ARTIFACT_URL}" | kprint fmt --stdin md >> "${GITHUB_STEP_SUMMARY}"
+        run: uv run --no-project --with-editable ./benchmarks bench summary .bench/results/ci --artifact-url "${ARTIFACT_URL}" | kprint fmt --stdin md >> "${GITHUB_STEP_SUMMARY}"
 
   comment:
     name: Comment the results on the pull request
@@ -252,7 +254,7 @@ jobs:
             jq -r --arg pr "${PR}" --slurpfile run "${results}/run.json" -f .github/scripts/bench-comment.jq "${results}/summary.json"
             echo "<details><summary>Full report</summary>"
             echo
-            uvx --from ./benchmarks bench summary "${results}" --artifact-url "${ARTIFACT_URL}" | kprint fmt --stdin md
+            uv run --no-project --with-editable ./benchmarks bench summary "${results}" --artifact-url "${ARTIFACT_URL}" | kprint fmt --stdin md
             echo
             echo "</details>"
             echo

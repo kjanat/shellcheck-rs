@@ -94,7 +94,12 @@ else:
                 self.assertIn(checks[scenario]["upstream"].status, ("ok", "slow"))
                 self.assertIn(checks[scenario]["rshellcheck"].status, ("ok", "slow"))
             proc = Path("/proc") / child_pid.read_text() / "stat"
-            self.assertTrue(not proc.exists() or proc.read_text().split()[2] == "Z")
+            try:
+                child_state = proc.read_text().split()[2]
+            except FileNotFoundError:
+                pass  # Already reaped.
+            else:
+                self.assertEqual(child_state, "Z")
             fixture.scenarios = scenarios
             fixture.precheck = checks
             fixture.config.candidate_budget_s = {"h2r": 1}

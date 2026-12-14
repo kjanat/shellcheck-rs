@@ -95,7 +95,7 @@ def reduce(stat: Stat, x: FloatArray, axis: int = -1) -> FloatArray:
 def ci(
     x: FloatArray, stat: Stat, rng: np.random.Generator, resamples: int
 ) -> tuple[float, float]:
-    if len(x) < 3 or np.ptp(x) == 0:
+    if len(x) < 2 or np.ptp(x) == 0:
         v = float(reduce(stat, x))
         return v, v
 
@@ -107,6 +107,7 @@ def ci(
             (x,),
             f,
             n_resamples=resamples,
+            batch=64,
             confidence_level=1 - ALPHA,
             method=method,
             rng=rng,
@@ -115,7 +116,7 @@ def ci(
         lo, hi = res.confidence_interval
         return float(lo), float(hi)
 
-    lo, hi = interval("BCa")
+    lo, hi = interval("percentile" if len(x) == 2 else "BCa")
     # scipy returns a NaN BCa interval (DegenerateDataWarning) and does not raise.
     if math.isnan(lo) or math.isnan(hi):
         return interval("percentile")
@@ -138,6 +139,7 @@ def ratio_ci(
         (a, b),
         f,
         n_resamples=resamples,
+        batch=64,
         confidence_level=1 - ALPHA,
         method="percentile",
         rng=rng,
@@ -283,7 +285,10 @@ def drift(rounds: list[Round]) -> tuple[float | None, float]:
     if len(groups) < 2 or np.ptp(np.concatenate(groups)) == 0:
         return None, 0.0
     medians = [float(np.median(g)) for g in groups]
-    spread = (max(medians) - min(medians)) / float(np.median(np.concatenate(groups)))
+    typical = float(np.median(np.concatenate(groups)))
+    if not typical:
+        return None, 0.0
+    spread = (max(medians) - min(medians)) / typical
     try:
         return float(stats.kruskal(*groups).pvalue), spread
     except ValueError:
@@ -452,7 +457,9 @@ def analyze(results: Path, plots: bool, resamples: int) -> None:
             if e.n and p.parity == "unknown":
                 fl.append("not comparable: output agreement is unknown")
             d: Descriptives | None = None
-            if e.n and not e.stop_reason:
+            if e.n and any(not math.isfinite(value) or value <= 0 for value in e.times):
+                fl.append("not comparable: nonpositive or nonfinite wall-clock samples")
+            elif e.n and not e.stop_reason:
                 d = describe(
                     e, peak_rss(e, p, run.config, results, s, n), rng, resamples
                 )

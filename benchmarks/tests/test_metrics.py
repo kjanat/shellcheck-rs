@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from bench.analyze import Summary, analyze
-from bench.measure import TimedRoundTimeout, main, run_guarded
+from bench.measure import TimedRoundTimeout, classify, main, run_guarded
 from bench.schema import CorpusManifest, HyperfineExport, HyperfineResult, Run
 from tests.test_memory import SELFTEST_ORDERS, _synthetic_run
 
@@ -324,7 +324,7 @@ class MetricsTests(unittest.TestCase):
                 path / "err",
             )
             self.assertIn("RSS exceeded", result.killed or "")
-            self.assertNotEqual(result.exit, 0)
+            self.assertEqual(classify(result, max_run=5)[0], "failed")
             self.assertGreater(result.peak_rss_bytes, 32 * 2**20)
 
 

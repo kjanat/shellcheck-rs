@@ -3,11 +3,11 @@
 import argparse
 import json
 import re
-import subprocess
+import shlex
 import tomllib
 from importlib import metadata
 from pathlib import Path
-from urllib.parse import unquote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 from bench.schema import Manifest, Precheck, Run, Summary
 
@@ -24,7 +24,7 @@ HARNESS_SUBDIRECTORY = "#subdirectory=benchmarks"
 
 
 def harness_source() -> str:
-    """The `uvx --from` source that reinstalls exactly this harness revision."""
+    """The recorded VCS source or local directory used to install the harness."""
     try:
         recorded = metadata.distribution("shellcheck-bench").read_text(
             "direct_url.json"
@@ -37,17 +37,8 @@ def harness_source() -> str:
     if commit:
         return f"git+{origin['url']}@{commit}{HARNESS_SUBDIRECTORY}"
     local = urlsplit(origin.get("url", ""))
-    directory = (
-        unquote(local.path) if local.scheme == "file" else str(Path(__file__).parent)
-    )
-    checkout = subprocess.run(
-        ["git", "-C", directory, "rev-parse", "HEAD"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if checkout.returncode == 0:
-        return f"git+{HARNESS_REPO}@{checkout.stdout.strip()}{HARNESS_SUBDIRECTORY}"
+    if local.scheme == "file":
+        return shlex.quote(unquote(local.path))
     return f"git+{HARNESS_REPO}{HARNESS_SUBDIRECTORY}"
 
 
@@ -58,15 +49,28 @@ def actions_summary(results: Path, artifact_url: str) -> str:
         raise ValueError("the artifact download URL must be an absolute HTTPS URL")
 
     def evidence(match: re.Match[str]) -> str:
-        label, target = match.groups()
+        label, target = (
+            match.group("label"),
+            match.group("angle") or match.group("target"),
+        )
+        if label is None or target is None:
+            return match.group()
+        target = unquote(target)
         if urlsplit(target).scheme or target.startswith(("#", "//")):
             return match.group()
         if not (results / target).is_file():
             raise ValueError(f"linked evidence is missing from the artifact: {target}")
-        return f'[{label}]({artifact_url} "{target}")'
+        title = target.replace("\\", "\\\\").replace('"', '\\"')
+        return f'[{label}]({artifact_url} "{title}")'
 
+    # Generated links use angle-bracket destinations for special characters.
+    # Preserve inline code and handle one level of parentheses in old reports.
     report = re.sub(
-        r"\[([^\]]+)\]\(([^)]+)\)", evidence, (results / "report.md").read_text()
+        r"(?P<ticks>(?<!`)`+)(?!`).*?(?<!`)(?P=ticks)(?!`)"
+        r"|\[(?P<label>[^\]]+)\]\((?:<(?P<angle>[^>]+)>|(?P<target>(?:[^()\n]|\([^()\n]*\))+))\)",
+        evidence,
+        (results / "report.md").read_text(),
+        flags=re.DOTALL,
     )
     return (
         f"📦 [Download benchmark evidence]({artifact_url}). "
@@ -259,7 +263,11 @@ def render(run: Run, summary: Summary, plot_paths: dict[str, str] | None = None)
             flags = summary.flags[scenario][name] + summary.flags[scenario][baseline]
             if check.parity == "differs" and not upstream:
                 differs.append(
-                    brief(run, scenario, f"[diff](precheck/{scenario}/{name}.diff)")
+                    brief(
+                        run,
+                        scenario,
+                        f"[diff]({quote(f'precheck/{scenario}/{name}.diff')})",
+                    )
                 )
             if check.status == "limited":
                 limited.append(brief(run, scenario))
@@ -286,7 +294,9 @@ def render(run: Run, summary: Summary, plot_paths: dict[str, str] | None = None)
             )
             if pair and pair.verdict == "slower" and not unstable and base.median:
                 reliable.append((cell.median / base.median, scenario))
-            if base.peak_rss_median:
+            if base.peak_rss_median and not any(
+                flag.startswith("not comparable") for flag in flags
+            ):
                 memory.append((
                     cell.peak_rss_median / base.peak_rss_median,
                     scenario,
@@ -369,6 +379,8 @@ def render(run: Run, summary: Summary, plot_paths: dict[str, str] | None = None)
             name: value
             for name in names
             if (value := observed(scenario, name)) is not None
+            and summary.descriptives[scenario][name] is not None
+            and not run.samples[scenario][name].stop_reason
             and run.precheck[scenario][name].status in ("ok", "slow")
             and run.precheck[scenario][name].parity in COMPARABLE
             and not any(
@@ -398,7 +410,7 @@ def render(run: Run, summary: Summary, plot_paths: dict[str, str] | None = None)
             flags = summary.flags[scenario][name]
             pair = comparisons.get((scenario, name))
             value = observed(scenario, name)
-            diff = f"[diff](precheck/{scenario}/{name}.diff)"
+            diff = f"[diff]({quote(f'precheck/{scenario}/{name}.diff')})"
             output = {
                 "baseline": "baseline",
                 "identical": "matches",

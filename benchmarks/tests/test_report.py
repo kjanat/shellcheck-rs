@@ -1,7 +1,7 @@
 import contextlib
 import io
 import json
-import subprocess
+import shlex
 import tempfile
 import unittest
 from importlib import metadata
@@ -68,13 +68,7 @@ class HarnessSourceTests(unittest.TestCase):
                 f"git+https://github.com/kjanat/shellcheck-rs@{'a' * 40}#subdirectory=benchmarks",
             )
 
-    def test_a_checkout_names_its_head_commit(self):
-        head = subprocess.run(
-            ["git", "-C", str(Path(__file__).parent), "rev-parse", "HEAD"],
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout.strip()
+    def test_an_editable_checkout_uses_its_local_path(self):
         editable = {
             "url": Path(__file__).resolve().parent.parent.as_uri(),
             "dir_info": {"editable": True},
@@ -83,17 +77,16 @@ class HarnessSourceTests(unittest.TestCase):
             "bench.report.metadata.distribution", return_value=Recorded(editable)
         ):
             self.assertEqual(
-                harness_source(), f"git+{HARNESS_REPO}@{head}#subdirectory=benchmarks"
+                harness_source(),
+                shlex.quote(str(Path(__file__).resolve().parent.parent)),
             )
 
-    def test_without_a_recorded_or_checked_out_commit_it_uses_the_default_branch(self):
-        failed = subprocess.CompletedProcess([], 128, "", "not a git repository")
+    def test_without_a_recorded_source_it_uses_the_default_branch(self):
         with (
             patch(
                 "bench.report.metadata.distribution",
                 side_effect=metadata.PackageNotFoundError("shellcheck-bench"),
             ),
-            patch("bench.report.subprocess.run", return_value=failed),
         ):
             self.assertEqual(
                 harness_source(), f"git+{HARNESS_REPO}#subdirectory=benchmarks"
