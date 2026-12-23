@@ -2629,7 +2629,11 @@ impl Parser {
         };
         let end_in_the_shell = without_the_quotes_of(&word, self.has_dollar_quotes());
         let (mut delim, mut quoted) = unquote_here_delim(&word);
+        // A replacement character stands for bytes that no line of this script can hold.
+        let can_be_a_line = word.contains(char::REPLACEMENT_CHARACTER)
+            || !end_in_the_shell.contains(char::REPLACEMENT_CHARACTER);
         if delim != end_in_the_shell
+            && can_be_a_line
             && self.reading_of_the_shell != ReadingOfTheShell::Refused
             && self.has_a_here_doc_end_ahead(&end_in_the_shell, dashed)
         {

@@ -700,22 +700,35 @@ impl Parser {
     /// reads the arithmetic.
     fn parentheses_close(&self, start: usize) -> bool {
         let mut depth = 0;
-        let mut quote = None;
-        let mut characters = self.input.iter().skip(start);
-        while let Some(character) = characters.next() {
-            match (quote, character) {
-                (None | Some('"'), '\\') => {
-                    characters.next();
-                }
-                (Some(open), _) if open == *character => quote = None,
-                (None, '\'' | '"') => quote = Some(*character),
-                (None, '(') => depth += 1,
-                (None, ')') if depth == 1 => return true,
-                (None, ')') => depth -= 1,
+        for character in self.unquoted_from(start) {
+            match character {
+                '(' => depth += 1,
+                ')' if depth == 1 => return true,
+                ')' => depth -= 1,
                 _ => {}
             }
         }
         false
+    }
+
+    /// The characters from an index on that stand outside quotes and have no backslash.
+    fn unquoted_from(&self, start: usize) -> impl Iterator<Item = char> {
+        let mut quote = None;
+        let mut characters = self.input[start..].iter().copied();
+        std::iter::from_fn(move || {
+            loop {
+                let character = characters.next()?;
+                match (quote, character) {
+                    (None | Some('"'), '\\') => {
+                        characters.next();
+                    }
+                    (Some(open), _) if open == character => quote = None,
+                    (Some(_), _) => {}
+                    (None, '\'' | '"') => quote = Some(character),
+                    (None, _) => return Some(character),
+                }
+            }
+        })
     }
 
     fn word_matches_exactly(&self, word: &str) -> bool {
@@ -785,7 +798,10 @@ impl Parser {
                 // The shell drops a backslash at the end of the script, and times nothing for
                 // `time -p`.
                 let is_complete_in_the_shell = matches!(kind, ErrorKind::Incomplete)
-                    && ["\\", "time"].contains(&self.text(blamed).as_str());
+                    && match self.text(blamed).as_str() {
+                        "\\" => self.is_blank_from(blamed.end),
+                        text => text == "time",
+                    };
                 !(is_complete_in_the_shell
                     || self.is_the_name_of_a_loop(kind, blamed, pending)
                     || self.goes_on_after_the_arithmetic(pending, nothing_left)
@@ -855,7 +871,7 @@ impl Parser {
         let is_the_whole_input = self.nested_text == Some(NestedText::ArrayIndex);
         let mut depth = 0;
         let mut before = None;
-        for character in &self.input[start..] {
+        for character in self.unquoted_from(start) {
             match character {
                 '(' if depth == 0 && before != Some('$') => return true,
                 '(' => depth += 1,
@@ -864,7 +880,7 @@ impl Parser {
                 ']' if depth == 0 && !is_the_whole_input => return false,
                 _ => {}
             }
-            before = Some(*character);
+            before = Some(character);
         }
         false
     }

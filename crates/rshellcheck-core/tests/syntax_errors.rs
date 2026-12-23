@@ -160,6 +160,16 @@ fn the_escapes_in_a_here_document_word_read_as_in_bash() {
     }
 }
 
+#[test]
+fn a_here_document_word_with_other_bytes_than_utf_8_matches_no_line() {
+    let script = "cat <<$'\\xff'\nbody\n\u{fffd}\necho after\n";
+    let error = syntax_error_in(script).unwrap();
+    assert!(matches!(
+        error.kind,
+        ErrorKind::UnterminatedHereDocument { .. }
+    ));
+}
+
 fn stops(shell: Shell, script: &str) -> bool {
     parse_script_detailed(&ParseSpec {
         script: script.to_string(),
@@ -209,6 +219,9 @@ fn an_error_in_nested_text_stops_the_shells_that_parse_it_with_the_script() {
         ("(( $(if a) ))\n", true, true, true),
         ("echo $(( `if a` ))\n", false, true, true),
         ("a[$(if a)]=1\n", true, true, true),
+        ("a['('+]=1\n", false, true, false),
+        ("a[\\(+]=1\n", false, true, false),
+        ("a[\"(\"+]=1\n", false, true, false),
         ("( echo $(( (1*)+1 )) )\n", false, false, false),
         ("echo $(echo $(( (1*)+1 )))\n", false, false, false),
         ("echo `echo $(( (1*)+1 ))`\n", false, false, false),
