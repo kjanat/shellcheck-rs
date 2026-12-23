@@ -520,3 +520,24 @@
 ---
   a || }b
 >   ^^ SC1072 MissingCommand { operator: "||" }, the shell goes on
+---
+  cat <<'a'${x}
+  $(fi)
+  a${x}
+> no error
+---
+  cat <<'a'$(echo 'b')
+  $(fi)
+  a$(echo b)
+> no error
+---
+  cat <<${x:-'q'}
+  $(fi)
+>   ^^ SC1072 Unopened { closing: "fi", openings: ["if"] }, the shell goes on
+  ${x:-'q'}
+---
+  echo $(cat <<EOF
+>            ^^ SC1120 UnterminatedHereDocument { end_token: "EOF", near_miss: Some(17..26) }, the shell goes on
+  EOF #near
+  after
+  EOF )

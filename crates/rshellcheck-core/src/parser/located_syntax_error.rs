@@ -23,8 +23,8 @@ pub(super) struct LocatedSyntaxError {
 
 /// Where the script has the text that a sub-parser reads.
 pub(super) enum TextInTheScript {
-    /// The start and end of each character.
-    Characters(Vec<(Position, Position)>),
+    /// The start and end of each character, and the end of the text.
+    Characters(Vec<(Position, Position)>, Position),
     /// The start and end of the word that holds the text in a form without a match per character.
     Word(Position, Position),
 }
@@ -51,16 +51,14 @@ impl Parser {
                 return position;
             }
             match text {
-                TextInTheScript::Characters(characters) => characters
+                TextInTheScript::Characters(characters, end) => characters
                     .get(self.index_of(position))
-                    .map(|(start, _)| *start)
-                    .or_else(|| characters.last().map(|(_, end)| *end))
-                    .unwrap_or(self.start),
+                    .map_or(*end, |(start, _)| *start),
                 TextInTheScript::Word(start, _) => *start,
             }
         };
         let end_of = |position: Position| match text {
-            TextInTheScript::Characters(characters) => self
+            TextInTheScript::Characters(characters, _) => self
                 .index_of(position)
                 .checked_sub(1)
                 .and_then(|last| characters.get(last))
@@ -82,11 +80,12 @@ impl Parser {
     }
 
     /// The characters of this script that a sub-parser reads, given as ranges of the text that
-    /// starts at `start`, in their order.
+    /// starts at `start`, in their order. That text ends after `length` characters.
     pub(super) fn characters_in_the_script(
         &self,
         start: Position,
         read: impl IntoIterator<Item = Range<usize>>,
+        length: usize,
     ) -> TextInTheScript {
         let mut here = start;
         let mut index = 0;
@@ -98,11 +97,11 @@ impl Parser {
             index = wanted;
             here
         };
-        TextInTheScript::Characters(
-            read.into_iter()
-                .map(|range| (position_at(range.start), position_at(range.end)))
-                .collect(),
-        )
+        let characters = read
+            .into_iter()
+            .map(|range| (position_at(range.start), position_at(range.end)))
+            .collect();
+        TextInTheScript::Characters(characters, position_at(length))
     }
 
     /// Where the word from `start` to `end` holds the characters of `text`, its text without
@@ -122,7 +121,8 @@ impl Parser {
                 .map(|(character, _)| *character)
                 .eq(text.chars())
         {
-            self.characters_in_the_script(start, read.into_iter().map(|(_, range)| range))
+            let length = read.last().map_or(0, |(_, range)| range.end);
+            self.characters_in_the_script(start, read.into_iter().map(|(_, range)| range), length)
         } else {
             TextInTheScript::Word(start, end)
         }

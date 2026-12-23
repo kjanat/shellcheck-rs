@@ -1027,7 +1027,7 @@ impl Parser {
         let cmds = self
             .subparse_commands(stk, &commands, &sub_start, |parser| {
                 let ranges = unescaped.into_iter().map(|(_, range)| range);
-                parser.characters_in_the_script(sub_start, ranges)
+                parser.characters_in_the_script(sub_start, ranges, raw.chars().count())
             })
             .await;
         let id = self.next_id_between(start, self.pos());

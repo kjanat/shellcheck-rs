@@ -154,10 +154,13 @@ impl Parser {
         end_token: &str,
         near_miss: Option<(Position, Position)>,
         contexts: &ContextStack,
+        body: &[String],
     ) {
         // The shell ends the document of `$(cat <<EOF` at a line `EOF)`.
-        let ends_with_the_substitution = near_miss.is_some_and(|(start, _)| {
-            self.starts_with(self.index_of(start), &format!("{end_token})"))
+        let ends_with_the_substitution = body.iter().any(|line| {
+            line.trim_start_matches('\t')
+                .strip_prefix(end_token)
+                .is_some_and(|rest| rest.trim_start().starts_with(')'))
         });
         let is_open = |start: Position| {
             !is_before(start, self.start) && self.open_starts.contains(&self.index_of(start))

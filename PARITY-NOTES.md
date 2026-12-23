@@ -404,7 +404,9 @@ bash: 0            # the shell removes the quotes, so the line `ab` ends the doc
 ends with the same one. The end token of `<<'a'b` stays `'a'b`, and no line
 matches it.
 
-**Port: fixed, not reproduced.** Deviation `upstream-false-parse-error`. Where a
+**Port: fixed, not reproduced.** Deviation `upstream-false-parse-error`. The
+harness asks the oracle about the same script with the word in one pair of quotes,
+and sanctions the difference only when all findings are equal. Where a
 line equals the word without its quotes, that line ends the document and the
 shell does not expand the body:
 

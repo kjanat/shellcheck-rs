@@ -2736,7 +2736,13 @@ impl Parser {
                     .contexts
                     .back()
                     .map_or(doc_start, |here_document| here_document.pos);
-                self.blame_here_document(start, &hd.end_in_the_shell, near_miss, &hd.contexts);
+                self.blame_here_document(
+                    start,
+                    &hd.end_in_the_shell,
+                    near_miss,
+                    &hd.contexts,
+                    &lines,
+                );
                 self.commit();
                 return r;
             }
@@ -3283,20 +3289,44 @@ fn strip_dynamic_prefix(word: &Token) -> Option<String> {
     Some(format!(".{str}"))
 }
 
-/// Whether the shell leaves the body of a here document with this word as it is. A
-/// line continuation in the word quotes nothing.
+/// Whether the word after `<<` has a quote outside its substitutions. The shell then
+/// removes each quote of the word, and leaves the body of the document as it is. A
+/// line continuation quotes nothing.
 fn is_quoted_for_the_shell(word: &str) -> bool {
-    word.replace("\\\n", "").contains(['\'', '"', '\\'])
+    let mut characters = word.chars().peekable();
+    let mut closings = Vec::new();
+    while let Some(character) = characters.next() {
+        let next = characters.peek().copied();
+        match (character, closings.last()) {
+            ('\\', innermost) => {
+                if innermost.is_none() && next != Some('\n') {
+                    return true;
+                }
+                characters.next();
+            }
+            ('\'' | '"', None) => return true,
+            (_, Some(closing)) if character == *closing => {
+                closings.pop();
+            }
+            ('`', _) => closings.push('`'),
+            ('\'' | '"', Some(_)) => {
+                characters.by_ref().find(|quoted| *quoted == character);
+            }
+            ('$', _) if matches!(next, Some('(' | '{')) => {
+                characters.next();
+                closings.push(if next == Some('(') { ')' } else { '}' });
+            }
+            ('(', Some(')')) => closings.push(')'),
+            _ => {}
+        }
+    }
+    false
 }
 
-/// The word after `<<` as the shell compares it with each line. The shell keeps
-/// the quotes inside a substitution.
+/// The word after `<<` as the shell compares it with each line.
 fn without_the_quotes_of(word: &str, has_dollar_quotes: bool) -> String {
-    if ["$(", "${", "`"]
-        .iter()
-        .any(|opening| word.contains(opening))
-    {
-        return unquote_here_delim(word).0;
+    if !is_quoted_for_the_shell(word) {
+        return word.replace("\\\n", "");
     }
     let word: Vec<char> = word.chars().collect();
     without_quotes(&word, has_dollar_quotes)

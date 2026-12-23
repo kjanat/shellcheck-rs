@@ -28,7 +28,7 @@ use crate::oracle::Oracle;
 /// reported, and no analysis happens.
 const FATAL_PARSE_CODES: [i64; 3] = [1073, 1009, 1072];
 
-/// SC1044 says that no line ends a here document. It comes with the fatal codes.
+/// SC1044 says that no line ends a here document.
 const UNTERMINATED_HERE_DOCUMENT: i64 = 1044;
 
 pub struct Deviation {
@@ -573,25 +573,80 @@ fn shell_accepts(script: &str, interpreter: &str) -> Option<bool> {
     Some(child.wait().ok()?.success())
 }
 
-/// Whether bash finds the end of each here document. An open one gives a warning and no failure.
-fn bash_ends_here_documents(script: &str) -> bool {
-    let Ok(mut child) = Command::new("bash")
-        .args(["--noprofile", "--norc", "-n"])
-        .env("LC_ALL", "C")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-    else {
-        return false;
-    };
-    let written = child
-        .stdin
-        .take()
-        .is_some_and(|mut input| input.write_all(script.as_bytes()).is_ok());
-    child.wait_with_output().is_ok_and(|out| {
-        written && !String::from_utf8_lossy(&out.stderr).contains("delimited by end-of-file")
-    })
+/// Whether the oracle misses the end of a here document only for the quotes in its word. The
+/// evidence is the oracle's own answer on the twin of the script, which must equal the port's.
+fn here_document_end(
+    script: &str,
+    filename: &str,
+    shell: Option<&str>,
+    port: &[CommentKey],
+    oracle: &[CommentKey],
+    ask_the_oracle: impl Fn(&str) -> Option<Vec<CommentKey>>,
+) -> bool {
+    [1072, UNTERMINATED_HERE_DOCUMENT]
+        .iter()
+        .all(|code| codes(oracle).contains(code))
+        && here_document_twin(script, filename, shell)
+            .and_then(|twin| ask_the_oracle(&twin))
+            .is_some_and(|keys| keys == port)
+}
+
+/// The script with the word of each here document in one pair of quotes, padded with spaces to
+/// the length of the word. `None` where no word changes, or where one can't keep its length.
+fn here_document_twin(script: &str, filename: &str, shell: Option<&str>) -> Option<String> {
+    use rshellcheck_core::ast::InnerToken;
+    let parsed = rshellcheck_core::parser::parse_script_with(
+        filename,
+        script,
+        shell.is_some(),
+        shell_hint(filename, shell),
+    );
+    let mut lines: Vec<Vec<char>> = script
+        .split('\n')
+        .map(|line| line.chars().collect())
+        .collect();
+    let mut words = Vec::new();
+    parsed.root?.visit_preorder(&mut |token| {
+        if let InnerToken::T_HereDoc { delim, .. } = &*token.inner {
+            words.push((token.id(), delim.clone()));
+        }
+    });
+    let mut is_changed = false;
+    for (id, end) in words {
+        let (from, to) = parsed.positions.get(&id)?;
+        let line = lines.get_mut(usize::try_from(from.line).ok()?.checked_sub(1)?)?;
+        let range = index_at_column(line, from.column)..index_at_column(line, to.column);
+        if from.line != to.line || line.get(range.clone())?.iter().copied().eq(end.chars()) {
+            continue;
+        }
+        let quoted = format!("'{end}'");
+        if end.contains('\'') || quoted.chars().count() > range.len() {
+            return None;
+        }
+        let twin: Vec<char> = format!("{quoted:<width$}", width = range.len())
+            .chars()
+            .collect();
+        is_changed |= line[range.clone()] != twin[..];
+        line.splice(range, twin);
+    }
+    let lines: Vec<String> = lines.iter().map(|line| line.iter().collect()).collect();
+    is_changed.then(|| lines.join("\n"))
+}
+
+/// The index of the character at a 1-based column, where a tab reaches to the next multiple of 8.
+fn index_at_column(line: &[char], column: i64) -> usize {
+    let mut here = 1;
+    line.iter()
+        .position(|character| {
+            let is_there = here >= column;
+            here += if *character == '\t' {
+                8 - (here - 1) % 8
+            } else {
+                1
+            };
+            is_there
+        })
+        .unwrap_or(line.len())
 }
 
 fn codes(keys: &[CommentKey]) -> Vec<i64> {
@@ -736,18 +791,19 @@ fn explain(
     if !enabled(&FALSE_PARSE_ERROR) {
         return None;
     }
+    if here_document_end(script, filename, shell, port, oracle, |twin| {
+        let (comments, _) = runner?.check_one(twin, shell).ok()?;
+        Some(crate::oracle_keys(&comments))
+    }) {
+        return Some(vec![&FALSE_PARSE_ERROR]);
+    }
     let port_codes = codes(port);
     let oracle_rejected = codes(oracle).contains(&1072)
-        && oracle.iter().all(|k| {
-            FATAL_PARSE_CODES.contains(&k.code)
-                || k.code == UNTERMINATED_HERE_DOCUMENT
-                || port.contains(k)
-        });
+        && oracle
+            .iter()
+            .all(|k| FATAL_PARSE_CODES.contains(&k.code) || port.contains(k));
     let port_parsed = !port_codes.iter().any(|c| FATAL_PARSE_CODES.contains(c));
     if !(oracle_rejected && port_parsed) {
-        return None;
-    }
-    if codes(oracle).contains(&UNTERMINATED_HERE_DOCUMENT) && !bash_ends_here_documents(script) {
         return None;
     }
     match shell_accepts(script, interpreter(script, filename, shell)) {
@@ -1360,12 +1416,53 @@ mod tests {
 
     #[test]
     fn a_here_document_that_only_the_oracle_leaves_open_is_sanctioned() {
+        let script = "\tcat <<'a'b >f\n$x\nab\necho $undefined\n";
         let oracle = [key(1009), key(1073), key(1044), key(1072)];
-        let ids_of = |script: &str| ids(&sanctioned(script, "-", Some("bash"), &[], &oracle, None));
-        assert_eq!(ids_of("cat <<'a'b\nab\n"), ["upstream-false-parse-error"]);
-        let none: [&str; 0] = [];
-        assert_eq!(ids_of("cat <<'a'b\n'a'b\n"), none);
-        assert_eq!(ids_of("cat <<EOF\n"), none);
+        let shell = Some("bash");
+        assert_eq!(
+            here_document_twin(script, "-", shell).as_deref(),
+            Some("\tcat <<'ab' >f\n$x\nab\necho $undefined\n")
+        );
+        // The port agrees with upstream on the twin, so it stands in for the oracle here.
+        let ask = |twin: &str| crate::port_keys(twin, "-", shell).ok();
+        let accepts =
+            |port: &[CommentKey]| here_document_end(script, "-", shell, port, &oracle, ask);
+        let port = crate::port_keys(script, "-", shell).expect("port");
+        assert!(accepts(&port));
+        let mut unrelated = port.clone();
+        unrelated.push(key(9999));
+        assert!(!accepts(&unrelated));
+        let mut shifted = port.clone();
+        shifted[0].line += 1;
+        assert!(!accepts(&shifted));
+        assert!(!here_document_end(
+            script,
+            "-",
+            shell,
+            &port,
+            &oracle,
+            |_| None
+        ));
+        assert!(!here_document_end(
+            script,
+            "-",
+            shell,
+            &port,
+            &oracle[..2],
+            ask
+        ));
+    }
+
+    #[test]
+    fn a_here_document_twin_keeps_the_columns_or_does_not_exist() {
+        let twin = |script: &str| here_document_twin(script, "-", Some("bash"));
+        assert_eq!(
+            twin("cat <<\"a\"'b' | wc\nab\n").as_deref(),
+            Some("cat <<'ab'   | wc\nab\n")
+        );
+        assert_eq!(twin("cat <<EOF\nEOF\n"), None);
+        assert_eq!(twin("cat <<'EOF'\nEOF\n"), None);
+        assert_eq!(twin("cat <<\"a'\"b\na'b\n"), None);
     }
 
     #[test]

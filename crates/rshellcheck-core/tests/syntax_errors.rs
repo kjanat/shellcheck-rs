@@ -106,6 +106,14 @@ fn the_open_constructs_and_the_stop_are_bytes_of_the_script() {
 }
 
 #[test]
+fn an_error_at_the_end_of_backticks_stops_at_the_closing_backtick() {
+    for script in ["echo `echo 'x`\n", "echo `echo 'x\\\n`\n"] {
+        let error = syntax_error_in(script).unwrap();
+        assert_eq!(error.stopped_at, script.rfind('`').unwrap(), "{script}");
+    }
+}
+
+#[test]
 fn a_here_document_names_the_line_that_nearly_ends_it() {
     let script = "cat <<\"END TEXT\"\nhello\n  END TEXT\necho after\n";
     let ErrorKind::UnterminatedHereDocument {
