@@ -44,6 +44,8 @@ struct Place {
     command: CommandPlace,
     /// The byte where the command substitution around the token starts.
     substitution: Option<usize>,
+    /// A directive disables the code here. The walk still learns which text is an array index.
+    is_disabled: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -76,17 +78,28 @@ pub fn refusals_of_bash(script: &str, parsed: &ParseOutput) -> Vec<Refusal> {
         Place {
             command: CommandPlace::Start,
             substitution: None,
+            is_disabled: false,
         },
     )];
-    while let Some((token, place)) = pending.pop() {
-        if is_left_out(token) {
+    while let Some((token, mut place)) = pending.pop() {
+        if is_parsed_apart(token) {
             continue;
         }
+        place.is_disabled |= is_annotation_ignoring_code(REFUSED_BY_BASH, token);
         let is_a_list_of_words = place.command == CommandPlace::Arguments
             && matches!(&*token.inner, InnerToken::T_Condition { .. });
         if is_a_list_of_words || text.is_something_else_in_bash(token) {
             let substitutions = text.substitutions_below(token).into_iter();
-            pending.extend(substitutions.map(|substitution| (substitution, place)));
+            pending.extend(substitutions.map(|(substitution, is_disabled)| {
+                let is_disabled = is_disabled || place.is_disabled;
+                (
+                    substitution,
+                    Place {
+                        is_disabled,
+                        ..place
+                    },
+                )
+            }));
             continue;
         }
         let found = text.refusals_at(token, place.command);
@@ -106,6 +119,7 @@ pub fn refusals_of_bash(script: &str, parsed: &ParseOutput) -> Vec<Refusal> {
                     Place {
                         command,
                         substitution,
+                        ..place
                     },
                 ));
             }
@@ -121,25 +135,21 @@ pub fn refusals_of_bash(script: &str, parsed: &ParseOutput) -> Vec<Refusal> {
                     .is_some_and(|start| word.contains(&start))
         })
     };
-    let mut refusals: Vec<Refusal> = refusals
-        .into_iter()
-        .filter(|(refusal, place)| !is_text_of_a_word(refusal, *place))
-        .map(|(refusal, _)| refusal)
-        .collect();
+    refusals.retain(|(refusal, place)| !is_text_of_a_word(refusal, *place));
     if let Some(misread) = text.first_misread_byte() {
-        refusals.retain(|refusal| refusal.error.byte_range.start <= misread);
+        refusals.retain(|(refusal, _)| refusal.error.byte_range.start <= misread);
     }
-    refusals.sort_by_key(|refusal| refusal.error.byte_range.start);
+    refusals.sort_by_key(|(refusal, _)| refusal.error.byte_range.start);
     let takes_the_rest =
-        |refusal: &Refusal| matches!(refusal.error.kind, ErrorKind::Unclosed { .. });
+        |(refusal, _): &(Refusal, Place)| matches!(refusal.error.kind, ErrorKind::Unclosed { .. });
     if let Some(last) = refusals.iter().position(takes_the_rest) {
         refusals.truncate(last + 1);
     }
     refusals
-}
-
-fn is_left_out(token: &Token) -> bool {
-    is_annotation_ignoring_code(REFUSED_BY_BASH, token) || is_parsed_apart(token)
+        .into_iter()
+        .filter(|(_, place)| !place.is_disabled)
+        .map(|(refusal, _)| refusal)
+        .collect()
 }
 
 fn is_parsed_apart(token: &Token) -> bool {
@@ -210,17 +220,19 @@ impl Text<'_> {
         spans
     }
 
-    /// The outermost command substitutions in a token. bash parses them wherever they stand.
-    fn substitutions_below<'t>(&self, token: &'t Token) -> Vec<&'t Token> {
+    /// The outermost command substitutions in a token, and whether a directive in the token disables
+    /// the code for them. bash parses them wherever they stand.
+    fn substitutions_below<'t>(&self, token: &'t Token) -> Vec<(&'t Token, bool)> {
         let mut found = Vec::new();
-        let mut parents = vec![token];
-        while let Some(parent) = parents.pop() {
+        let mut parents = vec![(token, false)];
+        while let Some((parent, is_disabled)) = parents.pop() {
+            let is_disabled = is_disabled || is_annotation_ignoring_code(REFUSED_BY_BASH, parent);
             parent.inner.for_each_child(|child| match &*child.inner {
-                _ if is_left_out(child) || self.is_in_single_quotes(parent, child) => {}
+                _ if is_parsed_apart(child) || self.is_in_single_quotes(parent, child) => {}
                 InnerToken::T_DollarExpansion(_) | InnerToken::T_ProcSub { .. } => {
-                    found.push(child);
+                    found.push((child, is_disabled));
                 }
-                _ => parents.push(child),
+                _ => parents.push((child, is_disabled)),
             });
         }
         found
@@ -281,26 +293,27 @@ impl Text<'_> {
     /// arithmetic, and `[[[ a ]]` and `!a`, whose first word is an ordinary command.
     fn is_something_else_in_bash(&self, token: &Token) -> bool {
         let starts_with = |opening: &str| {
-            self.span_of(token).filter(|(start, _)| {
-                self.read().0[*start..]
-                    .iter()
-                    .copied()
-                    .take(opening.len())
-                    .eq(opening.chars())
-            })
+            let (start, _) = self.span_of(token)?;
+            Some((start, self.end_of_unquoted(opening, start)?))
         };
         match &*token.inner {
             InnerToken::T_Subshell(_) => starts_with("((").is_some(),
             InnerToken::T_DollarExpansion(_) => starts_with("$((").is_some(),
+            // bash joins `$\<newline>(a)` into a command substitution.
+            InnerToken::T_Array(elements) => elements.iter().any(|element| {
+                matches!(&*element.inner, InnerToken::T_Array(_))
+                    && self.span_of(element).is_some_and(|(start, _)| {
+                        without_continuations_at_the_end(&self.read().0[..start]).ends_with(&['$'])
+                    })
+            }),
             InnerToken::T_Banged(_) => {
-                starts_with("!").is_some_and(|(start, _)| !self.ends_a_word(start + 1))
+                starts_with("!").is_some_and(|(_, end)| !self.ends_a_word(end))
             }
             InnerToken::T_Condition {
                 typ: ConditionType::DoubleBracket,
                 ..
-            } => starts_with("[[").is_some_and(|(start, _)| {
-                !self.stands_apart(start) || !self.ends_a_word(start + "[[".len())
-            }),
+            } => starts_with("[[")
+                .is_some_and(|(start, end)| !self.stands_apart(start) || !self.ends_a_word(end)),
             _ => false,
         }
     }
@@ -463,21 +476,26 @@ impl Text<'_> {
     }
 
     fn array_element(&self, element: &Token) -> Option<Refusal> {
+        let (start_of_the_element, end_of_the_element) = self.span_of(element)?;
+        let unclosed = |end_of_the_index: usize| {
+            self.unclosed_bracket(
+                start_of_the_element,
+                end_of_the_index,
+                "Bash can't read this script: `[` starts an array index without a closing `]`.",
+            )
+        };
         let nested = match &*element.inner {
             InnerToken::T_Array(_) => element,
             InnerToken::T_IndexedElement { value, .. }
                 if matches!(&*value.inner, InnerToken::T_Array(_)) =>
             {
+                let (start_of_the_value, _) = self.span_of(value)?;
+                if let Some(refusal) = unclosed(start_of_the_value) {
+                    return Some(refusal);
+                }
                 value
             }
-            _ => {
-                let (start, end) = self.span_of(element)?;
-                return self.unclosed_bracket(
-                    start,
-                    end,
-                    "Bash can't read this script: `[` starts an array index without a closing `]`.",
-                );
-            }
+            _ => return unclosed(end_of_the_element),
         };
         let (start, _) = self.span_of(nested)?;
         let kind = ErrorKind::Unexpected {
@@ -535,10 +553,11 @@ impl Text<'_> {
         } else {
             &["]]", "&&", "||", ")"]
         };
-        let rest = without_blanks_at_the_start(&self.read().0[end..]);
+        let characters = &self.read().0;
+        let next = characters.len() - without_blanks_at_the_start(&characters[end..]).len();
         !closings
             .iter()
-            .any(|closing| rest.iter().copied().take(closing.len()).eq(closing.chars()))
+            .any(|closing| self.end_of_unquoted(closing, next).is_some())
     }
 
     fn unknown_operator(&self, test: &Token, operator: &str) -> Option<Refusal> {
@@ -785,35 +804,29 @@ impl Text<'_> {
     /// Where a word ends that starts at an index, over the line continuations in and after it.
     fn end_of_unquoted(&self, word: &str, start: usize) -> Option<usize> {
         let characters = &self.read().0;
-        let after_continuations = |mut index: usize| {
-            while characters[index..].starts_with(&['\\', '\n']) {
-                index += 2;
-            }
-            index
-        };
         let mut index = start;
         for character in word.chars() {
-            index = after_continuations(index);
+            index = after_continuations(characters, index);
             if characters.get(index) != Some(&character) {
                 return None;
             }
             index += 1;
         }
-        Some(after_continuations(index))
+        Some(after_continuations(characters, index))
     }
 
     /// Whether a word starts at an index. The span of `\then` starts after the backslash, and that
     /// of `!then` after the `!`.
     fn stands_apart(&self, index: usize) -> bool {
         let before = without_continuations_at_the_end(&self.read().0[..index]);
-        before.is_empty() || self.ends_a_word(before.len() - 1)
+        before.last().is_none_or(|last| is_a_word_boundary(*last))
     }
 
     fn ends_a_word(&self, index: usize) -> bool {
-        self.read()
-            .0
-            .get(index)
-            .is_none_or(|character| character.is_whitespace() || "|&;()<>`".contains(*character))
+        let characters = &self.read().0;
+        characters
+            .get(after_continuations(characters, index))
+            .is_none_or(|character| is_a_word_boundary(*character))
     }
 
     fn file_position(&self, index: usize) -> FilePosition {
@@ -827,6 +840,20 @@ impl Text<'_> {
             .map_or_else(String::new, |start| start.file.clone());
         FilePosition { file, line, column }
     }
+}
+
+fn is_a_word_boundary(character: char) -> bool {
+    character.is_whitespace() || "|&;()<>`".contains(character)
+}
+
+fn after_continuations(text: &[char], mut index: usize) -> usize {
+    while text
+        .get(index..)
+        .is_some_and(|rest| rest.starts_with(&['\\', '\n']))
+    {
+        index += 2;
+    }
+    index
 }
 
 fn without_continuations_at_the_end(mut text: &[char]) -> &[char] {
@@ -894,12 +921,18 @@ fn end_of_the_index(
     let mut open: Vec<Opening> = Vec::new();
     let mut index = 0;
     let mut is_after_a_dollar = false;
-    while let Some(character) = text.get(index) {
-        let next = text.get(index + 1);
+    loop {
+        let at = after_continuations(text, index);
+        let Some(character) = text.get(at) else {
+            break;
+        };
+        let after_it = after_continuations(text, at + 1);
+        let next = text.get(after_it);
+        let after_next = || text.get(after_continuations(text, after_it + 1));
         let has_escapes = is_after_a_dollar;
         is_after_a_dollar = *character == '$' && !has_escapes;
         let innermost = open.last().copied();
-        index += 1;
+        index = at + 1;
         match (innermost, character, next) {
             (_, '\\', _) => index += 1,
             (Some(Backticks), '`', _) | (Some(DoubleQuotes), '"', _) => {
@@ -907,29 +940,29 @@ fn end_of_the_index(
             }
             // bash 5.3 reads `${ b; }` in arithmetic, and older versions read it as text.
             (Some(Arithmetic | Parentheses), '$', Some('{'))
-                if text.get(index + 1).is_some_and(|c| " \t\n|".contains(*c)) =>
+                if after_next().is_some_and(|c| " \t\n|".contains(*c)) =>
             {
                 return IndexEnd::Unclear;
             }
             (Some(Backticks), _, _) | (Some(Arithmetic | Parentheses), '$', Some('{')) => {}
-            (_, '$', Some('(' | '{' | '[')) if !has_escapes => {
+            (_, '$', Some(opening @ ('(' | '{' | '['))) if !has_escapes => {
                 is_after_a_dollar = false;
-                if text[index] == '(' && text.get(index + 1) != Some(&'(') {
-                    let Some(end) = end_of_a_substitution(index - 1) else {
+                if *opening == '(' && after_next() != Some(&'(') {
+                    let Some(end) = end_of_a_substitution(at) else {
                         return IndexEnd::Unclear;
                     };
                     index = end;
                     continue;
                 }
-                open.push(match text[index] {
+                open.push(match opening {
                     '(' => Parentheses,
                     '{' => Parameter,
                     _ => Arithmetic,
                 });
-                index += 1;
+                index = after_it + 1;
             }
             (Some(Index | Parameter), '<' | '>', Some('(')) => {
-                let Some(end) = end_of_a_substitution(index - 1) else {
+                let Some(end) = end_of_a_substitution(at) else {
                     return IndexEnd::Unclear;
                 };
                 index = end;

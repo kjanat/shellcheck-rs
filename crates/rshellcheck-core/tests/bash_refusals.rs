@@ -246,6 +246,13 @@ fn nothing_after_an_unclosed_index_gets_an_error() {
     assert_eq!(places("a | then\nb[1\nc[2\na | then\n"), [(1, 5), (2, 2)]);
     assert_eq!(places("a | then\na | fi\n"), [(1, 5), (2, 5)]);
     assert_eq!(places("a\\\nb[1"), [(2, 2)]);
+    assert_eq!(places("a[$\\\n{v:-[}"), [(1, 2)]);
+    assert_eq!(places("[[ -y == ]\\\n]"), [(1, 4)]);
+    assert_eq!(
+        places("x\n# shellcheck disable=SC9003\na | then\nb | then"),
+        [(4, 5)]
+    );
+    assert_eq!(places("x\n# shellcheck disable=SC9003\na[\nb | then"), []);
     assert_eq!(places("time -\\\np [[ -y b ]]"), [(2, 6)]);
     assert_eq!(places("echo `[[ a ]`\na | then"), [(2, 5)]);
     assert_eq!(
@@ -309,6 +316,13 @@ const ACCEPTED: &[&str] = &[
     "[[ (! ! -a b) ]]",
     "[[ ] >=\n]]",
     "x=1 >f y=2 a[",
+    "a=($\\\n(b))",
+    "a=($\\\n(( 1 )) [[ )",
+    "a=([[ ][2]=(3) ])",
+    "a[$\\\n{v:-[}]",
+    "[\\\n[[ -y b ]]",
+    "[[ -y\\\n=a ]]",
+    "true\n# shellcheck disable=SC9003\na[ ; b | then ]",
     "[[ a && ! # b\n! -a c ]]",
     "[[ a || ! ! ! -a b ]]",
     "a | th\\\\\nen",
