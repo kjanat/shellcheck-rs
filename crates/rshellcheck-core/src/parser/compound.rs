@@ -797,6 +797,8 @@ impl Parser {
         let commands = self.read_term(stk).await;
         if commands.is_none() && self.idx == before {
             self.blame_keyword(ErrorKind::EmptyBody { opening }, start, opening);
+        } else if commands.is_none() && self.holds_only_a_directive_from(before) {
+            self.blame_empty_body_after_all(start, opening);
         }
         commands.ok_or(())
     }

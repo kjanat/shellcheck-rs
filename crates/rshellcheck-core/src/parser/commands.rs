@@ -490,11 +490,18 @@ impl Parser {
                 "ShellCheck directives are only valid in front of complete compound commands, like 'if', not e.g. individual 'elif' branches.",
             );
         }
-        let left = self
+        let before = self.idx;
+        let Ok(left) = self
             .with_annotations(stk, &annotations, async |p, stk| {
                 p.read_and_or_chain(stk).await
             })
-            .await?;
+            .await
+        else {
+            if !annotations.is_empty() && self.idx == before {
+                self.blame_directive_without_a_command(ann_start);
+            }
+            return Err(());
+        };
         if annotations.is_empty() {
             Ok(left)
         } else {

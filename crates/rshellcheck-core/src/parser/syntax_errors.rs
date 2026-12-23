@@ -129,6 +129,69 @@ impl Parser {
         }
     }
 
+    /// A directive that stands right before the end of the script or of a construct.
+    pub(super) fn blame_directive_without_a_command(&mut self, directive: Position) {
+        use Construct::{
+            BraceGroup, CaseExpression, CommandSubstitution, ForLoop, IfExpression,
+            ProcessSubstitution, SelectLoop, Subshell, UntilLoop, WhileLoop,
+        };
+        let closed: &[Construct] = match openings_of(|closing| self.starts_with(self.idx, closing))
+        {
+            None if self.eof() => &[],
+            None => return,
+            Some((_, openings)) => match openings {
+                ["if"] => &[IfExpression],
+                ["case"] => &[CaseExpression],
+                ["{"] => &[BraceGroup],
+                ["("] => &[Subshell, CommandSubstitution, ProcessSubstitution],
+                _ => &[ForLoop, WhileLoop, UntilLoop, SelectLoop],
+            },
+        };
+        let closes_a_construct = self
+            .contexts
+            .iter()
+            .filter_map(|context| context.construct)
+            .any(|construct| closed.contains(&construct));
+        if closed.is_empty() || closes_a_construct {
+            let start = self.index_of(directive);
+            let end = self.position_at(self.without_blanks(start..self.line_end(start)).end);
+            self.blame(ErrorKind::DirectiveWithoutCommand, directive, end);
+        }
+    }
+
+    /// Whether the text from an index on holds nothing but comments, up to a directive that no
+    /// command follows.
+    pub(super) fn holds_only_a_directive_from(&self, from: usize) -> bool {
+        let blame = self
+            .failure
+            .as_ref()
+            .and_then(|failure| failure.blame.as_ref());
+        blame.is_some_and(|blame| {
+            blame.kind == ErrorKind::DirectiveWithoutCommand
+                && self
+                    .input
+                    .get(from..self.index_of(blame.start))
+                    .is_some_and(|before| {
+                        before.split(|character| *character == '\n').all(|line| {
+                            line.iter()
+                                .find(|character| !character.is_whitespace())
+                                .is_none_or(|first| *first == '#')
+                        })
+                    })
+        })
+    }
+
+    /// The shell reads the directive as a comment, so the body is empty for it.
+    pub(super) fn blame_empty_body_after_all(&mut self, start: Position, opening: &'static str) {
+        if let Some(failure) = &mut self.failure
+            && let Some(blame) = &mut failure.blame
+        {
+            blame.kind = ErrorKind::EmptyBody { opening };
+            blame.start = start;
+            blame.end = after(start, opening);
+        }
+    }
+
     pub(super) fn blame_function_without_a_body(&mut self, start: Position) {
         self.blame(ErrorKind::Missing { expected: "{" }, start, start);
     }
@@ -512,7 +575,9 @@ impl Parser {
                 .near_miss
                 .and_then(|(line, _)| self.near_miss_code(line))
                 .unwrap_or(1044),
-            ErrorKind::MissingCommand { .. } | ErrorKind::Unopened { .. } => 1072,
+            ErrorKind::MissingCommand { .. }
+            | ErrorKind::Unopened { .. }
+            | ErrorKind::DirectiveWithoutCommand => 1072,
             _ => 1073,
         };
         (blame.kind.clone(), place, code)
@@ -632,11 +697,18 @@ impl Parser {
     /// reads the arithmetic.
     fn parentheses_close(&self, start: usize) -> bool {
         let mut depth = 0;
-        for character in self.input.iter().skip(start) {
-            match character {
-                '(' => depth += 1,
-                ')' if depth == 1 => return true,
-                ')' => depth -= 1,
+        let mut quote = None;
+        let mut characters = self.input.iter().skip(start);
+        while let Some(character) = characters.next() {
+            match (quote, character) {
+                (None | Some('"'), '\\') => {
+                    characters.next();
+                }
+                (Some(open), _) if open == *character => quote = None,
+                (None, '\'' | '"') => quote = Some(*character),
+                (None, '(') => depth += 1,
+                (None, ')') if depth == 1 => return true,
+                (None, ')') => depth -= 1,
                 _ => {}
             }
         }
@@ -666,7 +738,9 @@ impl Parser {
                 .is_some_and(|next| !next.is_whitespace() && !"|&;<>()".contains(*next))
         };
         match kind {
-            ErrorKind::UnreadableDirective | ErrorKind::Unclosed { opening: "[", .. } => false,
+            ErrorKind::UnreadableDirective
+            | ErrorKind::DirectiveWithoutCommand
+            | ErrorKind::Unclosed { opening: "[", .. } => false,
             ErrorKind::Unclosed { opening: "[[", .. } => self.has_double_bracket_tests(),
             ErrorKind::UnterminatedHereDocument { .. } => pending
                 .blame
@@ -709,10 +783,28 @@ impl Parser {
                 let is_complete_in_the_shell = matches!(kind, ErrorKind::Incomplete)
                     && ["\\", "time"].contains(&self.text(blamed).as_str());
                 !(is_complete_in_the_shell
+                    || self.is_the_name_of_a_loop(kind, blamed, pending)
                     || is_evaluated_later && !nothing_left
                     || self.has_more_words_after_a_test(pending))
             }
         }
+    }
+
+    /// `for @f in a`, whose name bash refuses when it runs the loop. POSIX mode ends there.
+    fn is_the_name_of_a_loop(
+        &self,
+        kind: &ErrorKind,
+        blamed: &CharRange,
+        pending: &PendingSyntaxError,
+    ) -> bool {
+        let keyword = match self.innermost(pending) {
+            Some((Construct::ForLoop, start)) => start + "for".len(),
+            Some((Construct::SelectLoop, start)) => start + "select".len(),
+            _ => return false,
+        };
+        self.parse_shell_type == Shell::Bash
+            && matches!(kind, ErrorKind::Unexpected { text } if !text.starts_with(['(', ')']))
+            && self.after_blanks(keyword) == blamed.start
     }
 
     fn after_blanks(&self, index: usize) -> usize {

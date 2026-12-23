@@ -51,6 +51,9 @@ pub struct SyntaxError {
     /// Whether the shell refuses to run the script past this point. It is `false` where the shell
     /// only warns, where it drops one command with the list or compound command around it and goes
     /// on with the next line, and where this parser reads less than the shell.
+    ///
+    /// It judges this error alone. The parser stops here, so a later error in the script can still
+    /// stop the shell.
     pub stops_the_shell: bool,
 }
 
@@ -118,6 +121,9 @@ pub enum ErrorKind {
     },
     /// A `# shellcheck` directive that does not parse. The shell reads it as a comment.
     UnreadableDirective,
+    /// A `# shellcheck` directive that no command follows, such as one right before `fi`. The shell
+    /// reads it as a comment.
+    DirectiveWithoutCommand,
     /// A test that has its closing bracket and that this parser cannot read, such as
     /// `[ "$a" $operator "$b" ]`. The shell may accept it.
     UnreadableTest,
@@ -165,6 +171,7 @@ impl fmt::Display for ErrorKind {
                 write!(f, "missing here-document end `{end_token}`")
             }
             Self::UnreadableDirective => f.write_str("invalid ShellCheck directive"),
+            Self::DirectiveWithoutCommand => f.write_str("no command after this directive"),
             Self::UnreadableTest => f.write_str("unsupported test expression"),
             Self::Explained { message } => f.write_str(message),
             Self::Incomplete => f.write_str("incomplete command"),
