@@ -13,6 +13,7 @@ conformance-fuzz     = "run --release -p conformance -- fuzz --oracle .cache/she
 conformance-gate     = "run --release -p conformance -- gate --oracle .cache/shellcheck-oracle --repo .cache/upstream-shellcheck"
 conformance-shells   = "run --release -p conformance -- shells --iterations 300"
 conformance-snapshot = "run --release -q -p conformance -- snapshot"
+conformance-syntax   = "run --release -q -p conformance -- syntax-errors"
 fmt-check            = "fmt --check"
 install-bin          = "install --path=crates/rshellcheck --bin=rshellcheck --force"
 lint                 = "clippy --workspace --all-targets --all-features -- -D warnings -D clippy::all"

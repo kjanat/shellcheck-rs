@@ -621,6 +621,23 @@ Neither column gates anything yet. They are a baseline: the port must not drift
 above upstream in either, and `rejects-valid` is the list to mine for further
 sanctioned deviations.
 
+## Measuring the typed syntax errors: `conformance syntax-errors`
+
+`cargo conformance-syntax` compares `SyntaxError::stops_the_shell` with the host's
+`bash -n` on the property scripts and on generated shell. It lists each
+disagreement by kind, with the shortest scripts first and what bash says about
+them. "Bash stops, no error at all" is the list of syntax errors that a user is
+not told about.
+
+`--scripts DIR` adds the bash scripts below a directory. A script that bash
+accepts and the port says stops the shell fails the run:
+
+```sh
+cargo conformance-syntax --iterations 9000 --scripts /usr/bin --scripts /usr/share
+```
+
+`--seed`, `--iterations` and `--max-findings` work as for `fuzz`.
+
 ## Reporting upstream
 
 Items 5 and 10 are the ones to report first: both are crashes, both lose the
