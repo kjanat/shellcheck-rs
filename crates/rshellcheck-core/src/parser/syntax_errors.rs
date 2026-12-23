@@ -4,7 +4,7 @@
 //! which failure the parser reports, or its comments. The rest follows from the open constructs.
 
 use super::located_syntax_error::{LocatedSyntaxError, is_before};
-use super::{AnnContext, ContextStack, Ended, Failure, PResult, Parser, Position, Severity};
+use super::{AnnContext, ContextStack, Ended, Failure, PResult, Parser, Position, Severity, Shell};
 use crate::ast::Annotation;
 use crate::ast_lib;
 use crate::interface::NoExternalSources;
@@ -38,6 +38,13 @@ struct PendingSyntaxError {
     open: Vec<(Construct, Position)>,
     annotations: Vec<AnnContext>,
     ends_the_script: bool,
+}
+
+impl PendingSyntaxError {
+    /// SC1020, which also meets a word like `*\\]` before the closing bracket.
+    const fn asks_for_a_space_before_the_closing(&self) -> bool {
+        matches!(self.explanation, Some((1020, ..)))
+    }
 }
 
 /// The comments that repeat a failure, or that a [`Blame`] says better.
@@ -339,6 +346,13 @@ impl Parser {
             let place = self.without_blanks(line);
             return (ErrorKind::UnreadableDirective, place, 1072);
         }
+        if let Some((Construct::TestExpression, start)) = innermost
+            && pending.asks_for_a_space_before_the_closing()
+            && let (ErrorKind::UnreadableTest, place, code) =
+                self.unfinished_test(stk, start, false).await
+        {
+            return (ErrorKind::UnreadableTest, place, code);
+        }
         if let Some((code, message, start)) = &pending.explanation {
             let place = self.token_or_last_character(self.index_of(*start));
             let message = message.strip_suffix('.').unwrap_or(message).to_string();
@@ -407,6 +421,12 @@ impl Parser {
         let mut token = self.token_at(stop);
         if token.is_empty() {
             token = self.word_before(stop);
+        } else if !self.input[token.start..]
+            .first()
+            .copied()
+            .is_some_and(ends_a_word)
+        {
+            token.start -= self.length_of_the_word_before(token.start);
         }
         let text = self.text(&token);
         if nothing_left || ["\n", ")", "`"].contains(&text.as_str()) {
@@ -629,16 +649,19 @@ impl Parser {
         };
         match kind {
             ErrorKind::UnreadableDirective | ErrorKind::Unclosed { opening: "[", .. } => false,
+            ErrorKind::Unclosed { opening: "[[", .. } => self.has_double_bracket_tests(),
             ErrorKind::UnterminatedHereDocument { .. } => pending
                 .blame
                 .as_ref()
                 .is_some_and(|blame| blame.takes_a_closing),
             ErrorKind::UnreadableTest => {
-                self.starts_with(blamed.start, "[[")
+                self.has_double_bracket_tests()
+                    && self.starts_with(blamed.start, "[[")
+                    && !pending.asks_for_a_space_before_the_closing()
                     && !self.has_an_operator_after_a_line_continuation(stop)
             }
             ErrorKind::Explained { .. } => {
-                !self.is_in_a_single_bracket_test(pending) || self.starts_with(blamed.start, "(")
+                !self.is_in_a_test_command(pending) || self.starts_with(blamed.start, "(")
             }
             ErrorKind::Unclosed { opening: "{", .. } | ErrorKind::EmptyBody { opening: "{" } => {
                 !is_a_word("{")
@@ -656,9 +679,11 @@ impl Parser {
                             | Construct::AssociativeArrayIndex
                     )
                 });
-                let is_a_last_backslash =
-                    matches!(kind, ErrorKind::Incomplete) && self.starts_with(blamed.start, "\\");
-                !(is_a_last_backslash
+                // The shell drops a backslash at the end of the script, and times nothing for
+                // `time -p`.
+                let is_complete_in_the_shell = matches!(kind, ErrorKind::Incomplete)
+                    && ["\\", "time"].contains(&self.text(blamed).as_str());
+                !(is_complete_in_the_shell
                     || is_evaluated_later && !nothing_left
                     || self.has_more_words_after_a_test(pending))
             }
@@ -707,10 +732,16 @@ impl Parser {
                 .any(|operator| self.starts_with(index, operator))
     }
 
+    /// Whether `[[` is part of the grammar. It is an ordinary command elsewhere.
+    const fn has_double_bracket_tests(&self) -> bool {
+        matches!(self.parse_shell_type, Shell::Bash | Shell::Ksh)
+    }
+
     /// `[[` opens a test only as a word of its own.
-    fn is_in_a_single_bracket_test(&self, pending: &PendingSyntaxError) -> bool {
+    fn is_in_a_test_command(&self, pending: &PendingSyntaxError) -> bool {
         self.innermost(pending).is_some_and(|(construct, start)| {
-            let is_double = self.starts_with(start, "[[")
+            let is_double = self.has_double_bracket_tests()
+                && self.starts_with(start, "[[")
                 && self
                     .input
                     .get(start + 2)
@@ -767,15 +798,12 @@ impl Parser {
             "&>>", "<<<", "<<-", ";;&", "&&", "||", "|&", ";;", ";&", "&>", ">>", "<<", ">&", "<&",
             ">|", "<>", "((", "<", ">", "|", "&",
         ];
-        const PUNCTUATION: &str = "(){}[];'\"`\n";
         if let Some(operator) = OPERATORS
             .iter()
             .find(|operator| self.starts_with(start, operator))
         {
             return start..start + operator.len();
         }
-        let ends_a_word =
-            |c: &char| c.is_whitespace() || "&|<>".contains(*c) || PUNCTUATION.contains(*c);
         if self
             .input
             .get(start)
@@ -787,19 +815,30 @@ impl Parser {
             .input
             .iter()
             .skip(start)
-            .take_while(|c| !ends_a_word(c))
+            .take_while(|character| !ends_a_word(**character))
             .count();
         start..start + length
+    }
+
+    fn length_of_the_word_before(&self, end: usize) -> usize {
+        self.input[..end]
+            .iter()
+            .rev()
+            .take_while(|character| !ends_a_word(**character))
+            .count()
     }
 
     /// The word that ends before the blanks before an index.
     fn word_before(&self, index: usize) -> CharRange {
         let end = self.token_or_last_character(index).end;
-        let start = (0..end)
-            .rev()
-            .take_while(|start| self.token_at(*start).end == end)
-            .last()
-            .unwrap_or(end);
+        let word = self.length_of_the_word_before(end);
+        let start = if word > 0 {
+            end - word
+        } else {
+            (end.saturating_sub(3)..end)
+                .find(|start| self.token_at(*start).end == end)
+                .unwrap_or(end)
+        };
         start..end
     }
 
@@ -818,6 +857,12 @@ impl Parser {
             .rposition(|character| !character.is_whitespace())
             .map_or(index..index, |last| last..last + 1)
     }
+}
+
+const PUNCTUATION: &str = "(){}[];'\"`\n";
+
+fn ends_a_word(character: char) -> bool {
+    character.is_whitespace() || "&|<>".contains(character) || PUNCTUATION.contains(character)
 }
 
 /// The position after `text`, which holds no tab and no line feed.

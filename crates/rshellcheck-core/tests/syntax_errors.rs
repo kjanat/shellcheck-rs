@@ -107,6 +107,29 @@ fn a_here_document_names_the_line_that_nearly_ends_it() {
 }
 
 #[test]
+fn double_brackets_stop_only_a_shell_that_knows_them() {
+    let stops = |shell: Shell, script: &str| {
+        parse_script_detailed(&ParseSpec {
+            script: script.to_string(),
+            shell_flag_specified: true,
+            shell_hint: Some(shell),
+            ..ParseSpec::default()
+        })
+        .syntax_error
+        .unwrap()
+        .stops_the_shell
+    };
+    for script in ["[[ $a $operator $b ]]; echo c", "[[ $a\necho c"] {
+        for shell in [Shell::Bash, Shell::Ksh] {
+            assert!(stops(shell, script), "{shell:?} {script}");
+        }
+        for shell in [Shell::Sh, Shell::Dash, Shell::BusyboxSh] {
+            assert!(!stops(shell, script), "{shell:?} {script}");
+        }
+    }
+}
+
+#[test]
 fn a_syntax_error_reads_as_a_sentence() {
     let messages = [
         "echo \"a\n",

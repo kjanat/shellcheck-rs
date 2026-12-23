@@ -3271,8 +3271,15 @@ fn strip_dynamic_prefix(word: &Token) -> Option<String> {
     Some(format!(".{str}"))
 }
 
-/// The word after `<<` as the shell compares it with each line.
+/// The word after `<<` as the shell compares it with each line. The shell keeps
+/// the quotes inside a substitution.
 fn without_the_quotes_of(word: &str) -> String {
+    if ["$(", "${", "`"]
+        .iter()
+        .any(|opening| word.contains(opening))
+    {
+        return unquote_here_delim(word).0;
+    }
     let word: Vec<char> = word.chars().collect();
     without_quotes(&word)
         .into_iter()

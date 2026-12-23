@@ -455,3 +455,24 @@
   cat <<B
 >     ^^ SC1044 UnterminatedHereDocument { end_token: "B", near_miss: None }, the shell goes on
   x
+---
+  if [[ $a == \[ && $b == *\] ]]; then c; fi
+>    ^^ SC1072 UnreadableTest, the shell goes on
+---
+  cat <<$(echo 'EOF')
+  $(echo EOF)
+  $(fi)
+>   ^^ SC1072 Unopened { closing: "fi", openings: ["if"] }, the shell goes on
+  $(echo 'EOF')
+---
+  trap 'echo `fi`; if true; then echo x' EXIT
+>                  ^^ SC1046 Unclosed { opening: "if", closing: "fi" }, the shell goes on
+---
+  time -p
+> ^^^^ SC1073 Incomplete, the shell goes on
+---
+  a \
+> no error
+---
+  for x in a; do-it b; done
+>             ^^^^^ SC1072 Unexpected { text: "do-it" }

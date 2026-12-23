@@ -1654,10 +1654,12 @@ impl Parser {
             .unwrap_or_else(|| sub.contexts.clone());
         let failure = sub.failure.clone();
         let live = sub.contexts.clone();
-        let syntax_error = match sub.syntax_error.take() {
-            None if failed => sub.failure_as_syntax_error(stk).await,
-            found => found,
+        let ending = if failed {
+            sub.failure_as_syntax_error(stk).await
+        } else {
+            None
         };
+        let syntax_error = ending.or_else(|| sub.syntax_error.take());
         sub.syntax_error =
             syntax_error.map(|error| sub.located_in_the_script(error, &in_the_script(self)));
         self.merge_sub(sub);
