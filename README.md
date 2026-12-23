@@ -68,6 +68,18 @@ finds, and its [wiki](https://github.com/koalaman/shellcheck/wiki/Checks) explai
 The Go command installs as `shellcheck`. The [releases](https://github.com/kjanat/shellcheck-rs/releases) have binaries for
 Linux, macOS, Windows, FreeBSD and Android.
 
+### mise
+
+Add this to your `mise.toml`, or to `~/.config/mise/config.toml` for every project, and run `mise install`:
+
+```toml
+[tools]
+rshellcheck = "latest"
+
+[tool_alias]
+rshellcheck = "github:kjanat/shellcheck-rs[version_prefix='rshellcheck-v']"
+```
+
 ### GitHub Actions
 
 ```yaml
