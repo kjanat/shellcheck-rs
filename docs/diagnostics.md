@@ -83,6 +83,9 @@ shell of the [validity matrix](validity.md). bash 4.0 to 5.3 refuse all of them.
 The check reads scripts for bash only. It skips backticks and the text of a here document, which bash
 parses when the command runs.
 
+The check reports nothing when it can't tell how bash reads the text. `a[ # $(b | then) ]` is an
+example: the parser reads a comment, and bash reads a command substitution in an array index.
+
 ## RSC1001
 
 An invariant of the control flow graph or of its dataflow analysis did not hold.

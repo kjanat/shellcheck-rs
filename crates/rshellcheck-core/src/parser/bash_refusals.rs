@@ -136,7 +136,7 @@ pub fn refusals_of_bash(script: &str, parsed: &ParseOutput) -> Vec<Refusal> {
         })
     };
     refusals.retain(|(refusal, place)| !is_text_of_a_word(refusal, *place));
-    if let Some(misread) = text.first_misread_byte() {
+    if let Some(misread) = text.first_misread_byte(&words_of_bash) {
         refusals.retain(|(refusal, _)| refusal.error.byte_range.start <= misread);
     }
     refusals.sort_by_key(|(refusal, _)| refusal.error.byte_range.start);
@@ -175,7 +175,7 @@ struct Text<'a> {
 }
 
 impl Text<'_> {
-    fn first_misread_byte(&self) -> Option<usize> {
+    fn first_misread_byte(&self, words_of_bash: &[Range<usize>]) -> Option<usize> {
         let root = self.parsed.root.as_ref()?;
         let file = &self.start_of(root)?.file;
         let misread: Vec<usize> = self
@@ -189,14 +189,24 @@ impl Text<'_> {
             return None;
         }
         let parsed_apart = self.spans_parsed_apart(root);
+        let offsets = &self.read().1;
+        let is_text_of_a_word = |index: usize| {
+            words_of_bash.iter().any(|word| {
+                word.contains(&offsets.byte_at(index))
+                    && !self.ends_of_substitutions().iter().any(|(start, end)| {
+                        (*start..*end).contains(&index) && word.contains(&offsets.byte_at(*start))
+                    })
+            })
+        };
         let first = misread
             .into_iter()
             .filter(|index| {
                 let next = parsed_apart.partition_point(|span| span.start <= *index);
                 next == 0 || !parsed_apart[next - 1].contains(index)
             })
+            .filter(|index| !is_text_of_a_word(*index))
             .min()?;
-        Some(self.read().1.byte_at(first))
+        Some(offsets.byte_at(first))
     }
 
     /// Separate spans, in the order of the script.
@@ -250,8 +260,9 @@ impl Text<'_> {
                 .and_then(|command| self.time_without_a_command(command))
                 .into_iter()
                 .collect(),
-            InnerToken::T_Array(elements) => elements
-                .iter()
+            InnerToken::T_Array(elements) => self
+                .elements_of(elements)
+                .into_iter()
                 .filter_map(|element| self.array_element(element))
                 .collect(),
             InnerToken::TC_Binary {
@@ -299,13 +310,7 @@ impl Text<'_> {
         match &*token.inner {
             InnerToken::T_Subshell(_) => starts_with("((").is_some(),
             InnerToken::T_DollarExpansion(_) => starts_with("$((").is_some(),
-            // bash joins `$\<newline>(a)` into a command substitution.
-            InnerToken::T_Array(elements) => elements.iter().any(|element| {
-                matches!(&*element.inner, InnerToken::T_Array(_))
-                    && self.span_of(element).is_some_and(|(start, _)| {
-                        without_continuations_at_the_end(&self.read().0[..start]).ends_with(&['$'])
-                    })
-            }),
+            InnerToken::T_Array(_) => self.is_a_joined_substitution(token),
             InnerToken::T_Banged(_) => {
                 starts_with("!").is_some_and(|(_, end)| !self.ends_a_word(end))
             }
@@ -316,6 +321,39 @@ impl Text<'_> {
                 .is_some_and(|(start, end)| !self.stands_apart(start) || !self.ends_a_word(end)),
             _ => false,
         }
+    }
+
+    /// `$\<newline>(a)` in an array. bash joins the lines into a command substitution, and the parser
+    /// reads `$` and a nested array.
+    fn is_a_joined_substitution(&self, element: &Token) -> bool {
+        matches!(&*element.inner, InnerToken::T_Array(_))
+            && self.span_of(element).is_some_and(|(start, _)| {
+                let before = without_continuations_at_the_end(&self.read().0[..start]);
+                before
+                    .strip_suffix(&['$'])
+                    .is_some_and(|rest| !ends_with_an_escape(rest))
+            })
+    }
+
+    /// The elements that start a word of bash. In `$\<newline>(a)[1` the `[1` is text.
+    fn elements_of<'t>(&self, elements: &'t [Token]) -> Vec<&'t Token> {
+        let mut end_of_the_joined_word = None;
+        let mut found = Vec::new();
+        for element in elements {
+            let Some((start, end)) = self.span_of(element) else {
+                continue;
+            };
+            let characters = &self.read().0;
+            let is_joined = self.is_a_joined_substitution(element)
+                || end_of_the_joined_word
+                    .is_some_and(|last| after_continuations(characters, last) == start);
+            if is_joined {
+                end_of_the_joined_word = Some(end);
+            } else {
+                found.push(element);
+            }
+        }
+        found
     }
 
     /// `let 'a[$(b)]'`, whose argument the parser reads without its quotes, as bash does when the
@@ -856,10 +894,15 @@ fn after_continuations(text: &[char], mut index: usize) -> usize {
     index
 }
 
+/// Whether the text ends with a backslash that escapes the character after it.
+fn ends_with_an_escape(text: &[char]) -> bool {
+    let backslashes = text.iter().rev().take_while(|c| **c == '\\');
+    backslashes.count() % 2 == 1
+}
+
 fn without_continuations_at_the_end(mut text: &[char]) -> &[char] {
     while let [rest @ .., '\n'] = text {
-        let backslashes = rest.iter().rev().take_while(|c| **c == '\\').count();
-        if backslashes % 2 == 0 {
+        if !ends_with_an_escape(rest) {
             break;
         }
         text = &rest[..rest.len() - 1];
