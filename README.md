@@ -3,8 +3,8 @@
 [ShellCheck](https://www.shellcheck.net) in Rust. It finds the same bugs in your shell scripts, up to 33 times faster.
 
 [![rshellcheck on crates.io](https://img.shields.io/crates/v/rshellcheck?label=rshellcheck&logo=rust&labelColor=B7410E&color=black)][crates-rshellcheck]
-[![rshellcheck on npm](https://img.shields.io/npm/v/%40kjanat%2Frshellcheck?label=npm&logo=npm&labelColor=CB3837&color=black)][npm-rshellcheck]
-[![rshellcheck on PyPI](https://img.shields.io/pypi/v/rshellcheck?label=PyPI&logo=pypi&logoColor=white&labelColor=3775A9&color=black)][pypi-rshellcheck]
+[![rshellcheck on npm](https://img.shields.io/npm/v/@kjanat/rshellcheck?logo=npm&labelColor=CB3837&color=black)][npm-rshellcheck]
+[![rshellcheck on PyPI](https://img.shields.io/pypi/v/rshellcheck?logo=python&logoColor=white&labelColor=3776AB&color=black)][pypi-rshellcheck]
 [![Rust conformance](https://github.com/kjanat/shellcheck-rs/actions/workflows/rust.yml/badge.svg)](https://github.com/kjanat/shellcheck-rs/actions/workflows/rust.yml)
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue)](LICENSE)
 
@@ -128,8 +128,7 @@ ShellCheck's own tests. Of those 2,275 checks, 2,269 give the same output and 6 
 On the 1,228 Omarchy scripts, three findings differ. Each of them is a documented choice.
 [PARITY-NOTES.md](PARITY-NOTES.md) lists every deliberate difference and the reason for it.
 
-Did you find another difference? [Open an issue](https://github.com/kjanat/shellcheck-rs/issues/new) with the smallest script
-that shows it.
+Did you find another difference? [Report it](CONTRIBUTING.md#report-a-bug).
 
 ## What it adds
 
@@ -159,24 +158,9 @@ AI coding agents wrote most of the code. Kaj Kowalski directed the architecture 
 right answers first, so the port is tested against the original: ShellCheck's own test scripts, generated scripts, and real
 shells that show which scripts they accept.
 
-## Building
+## Contributing
 
-```sh
-cargo build --release --locked -p rshellcheck
-cargo test --workspace --locked --lib --bins
-cargo conformance-snapshot
-```
-
-The binary is `target/release/rshellcheck`. To compare your changes with ShellCheck itself you need GHC, Cabal and a signed-in
-`gh`:
-
-```sh
-tools/oracle.sh
-cargo conformance-gate
-cargo conformance-fuzz
-```
-
-[AGENTS.md](AGENTS.md) maps the source, and [UPSTREAM.md](UPSTREAM.md) names the exact ShellCheck revision.
+[CONTRIBUTING.md](CONTRIBUTING.md) explains how to report a bug, build and test the port, and open a pull request.
 
 ## Credit
 
