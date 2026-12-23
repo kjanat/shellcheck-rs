@@ -5,7 +5,8 @@
 
 use super::located_syntax_error::{LocatedSyntaxError, is_before};
 use super::{
-    AnnContext, ContextStack, Failure, FailureOrigin, PResult, Parser, Position, Severity, Shell,
+    AnnContext, ContextStack, Dashed, Failure, FailureOrigin, PResult, Parser, Position, Severity,
+    Shell,
 };
 use crate::ast::Annotation;
 use crate::ast_lib;
@@ -155,11 +156,15 @@ impl Parser {
         near_miss: Option<(Position, Position)>,
         contexts: &ContextStack,
         body: &[String],
+        dashed: Dashed,
     ) {
         // The shell ends the document of `$(cat <<EOF` at a line `EOF)`.
         let ends_with_the_substitution = body.iter().any(|line| {
-            line.trim_start_matches('\t')
-                .strip_prefix(end_token)
+            let line = match dashed {
+                Dashed::Dashed => line.trim_start_matches('\t'),
+                Dashed::Undashed => line,
+            };
+            line.strip_prefix(end_token)
                 .is_some_and(|rest| rest.trim_start().starts_with(')'))
         });
         let is_open = |start: Position| {
@@ -266,7 +271,7 @@ impl Parser {
         stk: &mut Stk,
     ) -> Option<LocatedSyntaxError> {
         let failure = self.failure.as_ref()?;
-        if let FailureOrigin::HereDocumentBody(error) = &failure.origin {
+        if let FailureOrigin::SubParse(error) = &failure.origin {
             return error.as_deref().cloned();
         }
         let stack = self.frozen_contexts.as_ref().unwrap_or(&self.contexts);

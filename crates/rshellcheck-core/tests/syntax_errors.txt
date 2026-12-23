@@ -541,3 +541,15 @@
   EOF #near
   after
   EOF )
+---
+  a[(]=1
+>   ^ SC1073 Incomplete, the shell goes on
+  echo after
+---
+  x=$(cat <<EOF
+>         ^^ SC1119 UnterminatedHereDocument { end_token: "EOF", near_miss: Some(15..19) }
+  	EOF)
+---
+  x=$(cat <<-EOF
+>         ^^^ SC1119 UnterminatedHereDocument { end_token: "EOF", near_miss: Some(16..20) }, the shell goes on
+  	EOF)

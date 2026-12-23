@@ -1806,7 +1806,13 @@ impl Parser {
                 .frozen_contexts
                 .clone()
                 .unwrap_or_else(|| sub.contexts.clone());
-            self.failure.clone_from(&sub.failure);
+            let syntax_error = sub.failure_as_syntax_error(stk).await;
+            self.failure = sub.failure.clone().map(|failure| Failure {
+                origin: FailureOrigin::SubParse(
+                    syntax_error.map(|error| Box::new(error.of_one_command())),
+                ),
+                ..failure
+            });
             self.committed = true;
             self.frozen_contexts = Some(contexts);
             self.merge_sub(sub);
@@ -2742,6 +2748,7 @@ impl Parser {
                     near_miss,
                     &hd.contexts,
                     &lines,
+                    hd.dashed,
                 );
                 self.commit();
                 return r;
@@ -2983,7 +2990,7 @@ impl Parser {
             // here document's own among them -- are what gets reported.
             self.contexts.clone_from(&contexts);
             self.failure = failure.map(|failure| Failure {
-                origin: FailureOrigin::HereDocumentBody(
+                origin: FailureOrigin::SubParse(
                     syntax_error.map(|error| Box::new(error.of_one_command())),
                 ),
                 ..failure

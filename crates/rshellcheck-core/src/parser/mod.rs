@@ -503,9 +503,9 @@ pub(super) struct Failure {
 #[derive(Debug, Clone)]
 enum FailureOrigin {
     ThisInput,
-    /// The body of a here document, which a sub-parser read. Holds what that parser
-    /// makes of the failure, or `None` where a directive hides it.
-    HereDocumentBody(Option<Box<LocatedSyntaxError>>),
+    /// The body of a here document or an array index, which a sub-parser read. Holds
+    /// what that parser makes of the failure, or `None` where a directive hides it.
+    SubParse(Option<Box<LocatedSyntaxError>>),
 }
 
 const DOUBLE_QUOTABLE: &str = "\\\"$`";
