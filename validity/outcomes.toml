@@ -19360,3 +19360,297 @@ code    = 3067
 shell   = "zsh-sh"
 version = "5.9"
 outcome = "absent"
+
+[[row]]
+code     = 9003
+shell    = "bash"
+version  = "3.2.57"
+outcome  = "differs"
+observed = 'reproduces for the first script, absent for "a=(1 [b)"'
+
+[[row]]
+code    = 9003
+shell   = "bash"
+version = "4.0"
+outcome = "reproduces"
+
+[[row]]
+code    = 9003
+shell   = "bash"
+version = "4.2.53"
+outcome = "reproduces"
+
+[[row]]
+code    = 9003
+shell   = "bash"
+version = "4.4.18"
+outcome = "reproduces"
+
+[[row]]
+code    = 9003
+shell   = "bash"
+version = "5.0"
+outcome = "reproduces"
+
+[[row]]
+code    = 9003
+shell   = "bash"
+version = "5.1.16"
+outcome = "reproduces"
+
+[[row]]
+code    = 9003
+shell   = "bash"
+version = "5.2.37"
+outcome = "reproduces"
+
+[[row]]
+code    = 9003
+shell   = "bash"
+version = "5.3"
+outcome = "reproduces"
+
+[[row]]
+code     = 9003
+shell    = "bosh"
+version  = "2024-03-21"
+outcome  = "differs"
+observed = 'absent for the first script, unparsable for "a=(1 [2]=(3 4))"'
+
+[[row]]
+code     = 9003
+shell    = "brush"
+version  = "0.4.0"
+outcome  = "differs"
+observed = 'absent for the first script, reproduces for "echo a | then cat"'
+
+[[row]]
+code     = 9003
+shell    = "busybox"
+version  = "1.30.1"
+outcome  = "differs"
+observed = 'absent for the first script, unparsable for "a=(1 [2]=(3 4))"'
+
+[[row]]
+code     = 9003
+shell    = "busybox"
+version  = "1.31.1"
+outcome  = "differs"
+observed = 'absent for the first script, unparsable for "a=(1 [2]=(3 4))"'
+
+[[row]]
+code     = 9003
+shell    = "busybox"
+version  = "1.32.1"
+outcome  = "differs"
+observed = 'absent for the first script, unparsable for "a=(1 [2]=(3 4))"'
+
+[[row]]
+code     = 9003
+shell    = "busybox"
+version  = "1.33.2"
+outcome  = "differs"
+observed = 'absent for the first script, unparsable for "a=(1 [2]=(3 4))"'
+
+[[row]]
+code     = 9003
+shell    = "busybox"
+version  = "1.34.1"
+outcome  = "differs"
+observed = 'absent for the first script, unparsable for "a=(1 [2]=(3 4))"'
+
+[[row]]
+code     = 9003
+shell    = "busybox"
+version  = "1.35.0"
+outcome  = "differs"
+observed = 'absent for the first script, unparsable for "a=(1 [2]=(3 4))"'
+
+[[row]]
+code     = 9003
+shell    = "busybox"
+version  = "1.36.1"
+outcome  = "differs"
+observed = 'absent for the first script, unparsable for "a=(1 [2]=(3 4))"'
+
+[[row]]
+code     = 9003
+shell    = "busybox"
+version  = "1.37.0"
+outcome  = "differs"
+observed = 'absent for the first script, unparsable for "a=(1 [2]=(3 4))"'
+
+[[row]]
+code     = 9003
+shell    = "dash"
+version  = "0.5.8"
+outcome  = "differs"
+observed = 'absent for the first script, unparsable for "a=(1 [2]=(3 4))"'
+
+[[row]]
+code     = 9003
+shell    = "dash"
+version  = "0.5.9.1"
+outcome  = "differs"
+observed = 'absent for the first script, unparsable for "a=(1 [2]=(3 4))"'
+
+[[row]]
+code     = 9003
+shell    = "dash"
+version  = "0.5.10.2"
+outcome  = "differs"
+observed = 'absent for the first script, unparsable for "a=(1 [2]=(3 4))"'
+
+[[row]]
+code     = 9003
+shell    = "dash"
+version  = "0.5.11.5"
+outcome  = "differs"
+observed = 'absent for the first script, unparsable for "a=(1 [2]=(3 4))"'
+
+[[row]]
+code     = 9003
+shell    = "dash"
+version  = "0.5.12"
+outcome  = "differs"
+observed = 'absent for the first script, unparsable for "a=(1 [2]=(3 4))"'
+
+[[row]]
+code     = 9003
+shell    = "dash"
+version  = "0.5.13"
+outcome  = "differs"
+observed = 'absent for the first script, unparsable for "a=(1 [2]=(3 4))"'
+
+[[row]]
+code     = 9003
+shell    = "freebsd-sh"
+version  = "14.5"
+outcome  = "differs"
+observed = 'absent for the first script, unparsable for "a=(1 [2]=(3 4))"'
+
+[[row]]
+code     = 9003
+shell    = "freebsd-sh"
+version  = "15.1"
+outcome  = "differs"
+observed = 'absent for the first script, unparsable for "a=(1 [2]=(3 4))"'
+
+[[row]]
+code     = 9003
+shell    = "ksh"
+version  = "1.0.0"
+outcome  = "differs"
+observed = 'reproduces for the first script, absent for "a=(1 [2]=(3 4))"'
+
+[[row]]
+code     = 9003
+shell    = "ksh"
+version  = "1.0.4"
+outcome  = "differs"
+observed = 'reproduces for the first script, absent for "a=(1 [2]=(3 4))"'
+
+[[row]]
+code     = 9003
+shell    = "ksh"
+version  = "1.0.8"
+outcome  = "differs"
+observed = 'reproduces for the first script, absent for "a=(1 [2]=(3 4))"'
+
+[[row]]
+code     = 9003
+shell    = "ksh"
+version  = "1.0.10"
+outcome  = "differs"
+observed = 'reproduces for the first script, absent for "a=(1 [2]=(3 4))"'
+
+[[row]]
+code     = 9003
+shell    = "loksh"
+version  = "7.9"
+outcome  = "differs"
+observed = 'absent for the first script, unparsable for "a=(1 [2]=(3 4))"'
+
+[[row]]
+code     = 9003
+shell    = "mksh"
+version  = "R59c"
+outcome  = "differs"
+observed = 'absent for the first script, reproduces for "echo a | then cat"'
+
+[[row]]
+code     = 9003
+shell    = "netbsd-sh"
+version  = "10.2"
+outcome  = "differs"
+observed = 'absent for the first script, unparsable for "a=(1 [2]=(3 4))"'
+
+[[row]]
+code     = 9003
+shell    = "netbsd-sh"
+version  = "11.0"
+outcome  = "differs"
+observed = 'absent for the first script, unparsable for "a=(1 [2]=(3 4))"'
+
+[[row]]
+code     = 9003
+shell    = "oksh"
+version  = "7.9"
+outcome  = "differs"
+observed = 'absent for the first script, unparsable for "a=(1 [2]=(3 4))"'
+
+[[row]]
+code     = 9003
+shell    = "osh"
+version  = "0.38.0"
+outcome  = "differs"
+observed = 'absent for the first script, reproduces for "echo a | then cat"'
+
+[[row]]
+code     = 9003
+shell    = "posh"
+version  = "0.14.1"
+outcome  = "differs"
+observed = 'absent for the first script, unparsable for "a=(1 [2]=(3 4))"'
+
+[[row]]
+code     = 9003
+shell    = "tcsh"
+version  = "6.24.16"
+outcome  = "differs"
+observed = 'absent for the first script, unparsable for "a=(1 [2]=(3 4))"'
+
+[[row]]
+code     = 9003
+shell    = "yash"
+version  = "2.59"
+outcome  = "differs"
+observed = 'absent for the first script, reproduces for "echo a | then cat"'
+
+[[row]]
+code     = 9003
+shell    = "zsh"
+version  = "5.8.1"
+outcome  = "differs"
+observed = 'absent for the first script, reproduces for "echo a | then cat"'
+
+[[row]]
+code     = 9003
+shell    = "zsh"
+version  = "5.9"
+outcome  = "differs"
+observed = 'absent for the first script, reproduces for "echo a | then cat"'
+
+[[row]]
+code     = 9003
+shell    = "zsh-sh"
+version  = "5.8.1"
+outcome  = "differs"
+observed = 'absent for the first script, reproduces for "echo a | then cat"'
+
+[[row]]
+code     = 9003
+shell    = "zsh-sh"
+version  = "5.9"
+outcome  = "differs"
+observed = 'absent for the first script, reproduces for "echo a | then cat"'

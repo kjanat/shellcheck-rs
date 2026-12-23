@@ -7,12 +7,12 @@ Most items here are reproduced by the port **on purpose**; an entry's **Port**
 line says when it is not. A fix that makes the port better than the oracle needs
 a *sanctioned deviation* — a class the conformance harness can justify from
 evidence it gathers while comparing, not a blessed list of scripts. Today there
-are eight classes: `upstream-false-parse-error` (the oracle rejects the file, the
+are nine classes: `upstream-false-parse-error` (the oracle rejects the file, the
 port does not, and `<shell> -n` agrees with the port), `interpreter-path-typo`,
 `upstream-function-tail-cd`, `completed-statement-notes`, `unclosed-test-quote`,
-`added-dialect`, `stable-trap-variables` and `signal-only-cleanup-trap`. See
-`crates/conformance/src/deviations.rs`; missing evidence means the difference
-counts as a divergence, so each class fails closed.
+`added-dialect`, `stable-trap-variables`, `signal-only-cleanup-trap` and
+`refused-by-bash`. See `crates/conformance/src/deviations.rs`; missing evidence
+means the difference counts as a divergence, so each class fails closed.
 
 Everything else is inherited on purpose, so a reader who spots one of these in
 the port's output and files it as a port bug would be wrong — and "fixing" it
@@ -870,6 +870,68 @@ reports a warning with the same span and message for the script. That
 function runs the port's own SC9002 check over the AST. The rest must equal the
 oracle's findings, or satisfy another class. An unparsable script counts as a
 divergence.
+
+## SC9003: scripts that bash refuses
+
+SC9003 is an additive diagnostic ([SC9003](docs/diagnostics.md)). Upstream's
+grammar accepts some text that ends a bash script with a syntax error:
+
+```sh
+printf 'a | then b\n' | shellcheck -s bash -f gcc -
+printf 'git[ "$a"\n' | shellcheck -s bash -f gcc -
+printf 'a=(1 (2 3))\n' | shellcheck -s bash -f gcc -
+```
+
+```
+-:1:5: warning: Use semicolon or linefeed before 'then' (or quote to make it literal). [SC1010]
+```
+
+```
+-:1:1: warning: This is interpreted as a command name ending with '['. Double check syntax. [SC2288]
+-:1:7: warning: a is referenced but not assigned. [SC2154]
+```
+
+```
+-:1:1: warning: a appears unused. Verify use (or export if used externally). [SC2034]
+```
+
+**What the shell does**
+
+```
+$ cat t1
+a | then b
+echo after
+$ bash t1
+t1: line 1: syntax error near unexpected token `then'
+t1: line 1: `a | then b'
+$ cat t2
+git[ "$a"
+echo after
+$ bash t2
+t2: line 1: unexpected EOF while looking for matching `]'
+$ cat t3
+a=(1 (2 3))
+echo after
+$ bash t3
+after
+t3: line 1: syntax error near unexpected token `('
+t3: line 1: `a=(1 (2 3))'
+```
+
+**Port: diverges.** Deviation `refused-by-bash`. The port adds
+
+```
+-:1:5: error: Bash can't read this script: `then` can't start a command. [SC9003]
+-:1:4: error: Bash can't read this script: `git[` starts an array index without a closing `]`. [SC9003]
+-:1:6: error: Bash refuses this assignment: an array can't hold another array. [SC9003]
+```
+
+The harness removes an SC9003 that the oracle lacks when a new check of the
+script gives the same finding and `bash -n` refuses the script. The rest must equal the oracle's findings, or
+satisfy another class. Without bash the difference counts as a divergence.
+
+`cargo conformance-syntax` lists the scripts that bash refuses and that get no
+error at all.
 
 ## Dialects beyond upstream
 

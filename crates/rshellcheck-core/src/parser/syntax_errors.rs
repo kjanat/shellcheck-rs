@@ -1129,7 +1129,7 @@ fn disables(context: &AnnContext, code: i64) -> bool {
     }
 }
 
-fn openings_of(
+pub(super) fn openings_of(
     is_the_closing: impl Fn(&str) -> bool,
 ) -> Option<(&'static str, &'static [&'static str])> {
     const LOOPS: &[&str] = &["for", "while", "until", "select"];

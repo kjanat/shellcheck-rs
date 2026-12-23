@@ -1,0 +1,506 @@
+//! SC9003: text that ShellCheck's grammar accepts and bash refuses, through the public API.
+
+use rshellcheck_core::syntax_error::ErrorKind;
+use rshellcheck_core::{CheckSpec, ParsedScript, Shell, SyntaxError, check_script};
+
+fn spec(script: &str) -> CheckSpec {
+    CheckSpec {
+        script: script.to_string(),
+        shell_type_override: Some(Shell::Bash),
+        ..CheckSpec::default()
+    }
+}
+
+fn refusals(spec: &CheckSpec) -> Vec<(i64, i64, String)> {
+    check_script(spec)
+        .comments
+        .into_iter()
+        .filter(|comment| comment.comment.code == 9003)
+        .map(|comment| {
+            (
+                comment.start.line,
+                comment.start.column,
+                comment.comment.message,
+            )
+        })
+        .collect()
+}
+
+fn syntax_error_in(script: &str) -> Option<SyntaxError> {
+    ParsedScript::parse(&spec(script)).syntax_error().cloned()
+}
+
+/// Scripts that bash refuses, with the column and the message of SC9003.
+const REFUSED: &[(&str, i64, &str)] = &[
+    (
+        "git[ \"$a\"",
+        4,
+        "Bash can't read this script: `git[` starts an array index without a closing `]`.",
+    ),
+    (
+        "x=1 a[1; b \"]\"",
+        6,
+        "Bash can't read this script: `a[` starts an array index without a closing `]`.",
+    ),
+    (
+        "a=(1 [b)",
+        6,
+        "Bash can't read this script: `[` starts an array index without a closing `]`.",
+    ),
+    (
+        "a=(1 [2]=(3 4))",
+        10,
+        "Bash refuses this assignment: an array can't hold another array.",
+    ),
+    (
+        "a=(1 (2 3))",
+        6,
+        "Bash refuses this assignment: an array can't hold another array.",
+    ),
+    (
+        "a |then b",
+        4,
+        "Bash can't read this script: `then` can't start a command.",
+    ),
+    (
+        "x=$(a | done)",
+        9,
+        "Bash can't read this script: `done` can't start a command.",
+    ),
+    (
+        "let x=$(a | then)",
+        13,
+        "Bash can't read this script: `then` can't start a command.",
+    ),
+    (
+        "let 'x=1' a[$(a | then)]",
+        19,
+        "Bash can't read this script: `then` can't start a command.",
+    ),
+    (
+        "let \"x=$(a | then)\"",
+        14,
+        "Bash can't read this script: `then` can't start a command.",
+    ),
+    (
+        "time time || a",
+        6,
+        "Bash can't read this script: `time` needs a command before `||`.",
+    ),
+    (
+        "time a | then",
+        10,
+        "Bash can't read this script: `then` can't start a command.",
+    ),
+    (
+        "a[ $(b | then) ]",
+        10,
+        "Bash can't read this script: `then` can't start a command.",
+    ),
+    (
+        "a[ | $(b | then) ]",
+        12,
+        "Bash can't read this script: `then` can't start a command.",
+    ),
+    (
+        "a | time b | then",
+        14,
+        "Bash can't read this script: `then` can't start a command.",
+    ),
+    (
+        "a | time [[ -y $(b | then) ]]",
+        22,
+        "Bash can't read this script: `then` can't start a command.",
+    ),
+    (
+        ">f x=1 a[",
+        9,
+        "Bash can't read this script: `a[` starts an array index without a closing `]`.",
+    ),
+    (
+        "x=(1) a[",
+        8,
+        "Bash can't read this script: `a[` starts an array index without a closing `]`.",
+    ),
+    (
+        "!let \"a[$(b | then)]\"",
+        15,
+        "Bash can't read this script: `then` can't start a command.",
+    ),
+    (
+        "a | th\\\nen",
+        5,
+        "Bash can't read this script: `then` can't start a command.",
+    ),
+    (
+        "ti\\\nme && a",
+        1,
+        "Bash can't read this script: `time` needs a command before `&&`.",
+    ),
+    (
+        "time -p -- [[ -y b ]]",
+        15,
+        "Bash can't read this script: `-y` is not an operator in `[[ .. ]]`.",
+    ),
+    (
+        "time [[ -y b ]]",
+        9,
+        "Bash can't read this script: `-y` is not an operator in `[[ .. ]]`.",
+    ),
+    (
+        "a | time b $(c | then)",
+        18,
+        "Bash can't read this script: `then` can't start a command.",
+    ),
+    (
+        "a[$((1+1))",
+        2,
+        "Bash can't read this script: `a[` starts an array index without a closing `]`.",
+    ),
+    (
+        "!a $(b | then)",
+        10,
+        "Bash can't read this script: `then` can't start a command.",
+    ),
+    (
+        "(( a[$i + $(b | then) ))",
+        17,
+        "Bash can't read this script: `then` can't start a command.",
+    ),
+    (
+        "[[[ -n $(a | then) ]]",
+        14,
+        "Bash can't read this script: `then` can't start a command.",
+    ),
+    (
+        "a[ $(case x in x) echo 1;; esac) ]; a | then",
+        41,
+        "Bash can't read this script: `then` can't start a command.",
+    ),
+    (
+        "a[$(case x in x) echo 1;; esac)",
+        2,
+        "Bash can't read this script: `a[` starts an array index without a closing `]`.",
+    ),
+    (
+        "[[ -y == ]]",
+        4,
+        "Bash can't read this script: `-y` is not an operator in `[[ .. ]]`.",
+    ),
+    (
+        "! fi",
+        3,
+        "Bash can't read this script: `fi` can't start a command.",
+    ),
+    (
+        "a | in",
+        5,
+        "Bash can't read this script: `in` can't start a command.",
+    ),
+    (
+        "[[ $a -xz b ]]",
+        7,
+        "Bash can't read this script: `-xz` is not an operator in `[[ .. ]]`.",
+    ),
+    (
+        "[[ -y $a ]]",
+        4,
+        "Bash can't read this script: `-y` is not an operator in `[[ .. ]]`.",
+    ),
+    (
+        "time || a",
+        1,
+        "Bash can't read this script: `time` needs a command before `||`.",
+    ),
+    (
+        "! time \\\n | a",
+        3,
+        "Bash can't read this script: `time` needs a command before `|`.",
+    ),
+    (
+        "x=$(time)",
+        5,
+        "Bash can't read this script: `time` needs a command before `)`.",
+    ),
+];
+
+#[test]
+fn each_form_that_bash_refuses_gets_one_error_at_its_text() {
+    for (script, column, message) in REFUSED {
+        assert_eq!(
+            refusals(&spec(script)),
+            [(1, *column, message.to_string())],
+            "{script}"
+        );
+    }
+}
+
+#[test]
+fn nothing_after_an_unclosed_index_gets_an_error() {
+    let places = |script: &str| -> Vec<(i64, i64)> {
+        refusals(&spec(script))
+            .into_iter()
+            .map(|(line, column, _)| (line, column))
+            .collect()
+    };
+    assert_eq!(places("a | then\nb[1\nc[2\na | then\n"), [(1, 5), (2, 2)]);
+    assert_eq!(places("a | then\na | fi\n"), [(1, 5), (2, 5)]);
+    assert_eq!(places("a\\\nb[1"), [(2, 2)]);
+    assert_eq!(places("a[ ; if:; ]\na | then"), [(2, 5)]);
+    assert_eq!(places("a[ $(if[[ b ]] then [[ -y c ]] fi) ]\na | then"), []);
+    assert_eq!(places("a=($\\\n(b) (1 2))"), [(2, 5)]);
+    assert_eq!(places("a=($\\\n(( 1 )) [[ )"), [(2, 9)]);
+    let error = syntax_error_in("a=(\\$(b))").unwrap();
+    assert_eq!((error.code, error.byte_range), (9003, 5..6));
+    assert_eq!(places("a[$\\\n{v:-[}"), [(1, 2)]);
+    assert_eq!(places("[[ -y == ]\\\n]"), [(1, 4)]);
+    assert_eq!(
+        places("x\n# shellcheck disable=SC9003\na | then\nb | then"),
+        [(4, 5)]
+    );
+    assert_eq!(places("x\n# shellcheck disable=SC9003\na[\nb | then"), []);
+    assert_eq!(places("time -\\\np [[ -y b ]]"), [(2, 6)]);
+    assert_eq!(places("echo `[[ a ]`\na | then"), [(2, 5)]);
+    assert_eq!(
+        places("cat <<E\n$(if[[ a ]]; then b; fi)\nE\na | then"),
+        [(4, 5)]
+    );
+    assert_eq!(places("[[ -y == # a\n]]"), [(1, 4)]);
+    assert_eq!(places("a \\\\\nb[1"), [(2, 2)]);
+    assert_eq!(
+        places("a[ # $(case x in x) b;; esac) ]\na | then\n"),
+        [(2, 5)]
+    );
+}
+
+const ACCEPTED: &[&str] = &[
+    "a[1]=2",
+    "a[1 + 2]",
+    "a[$(b \"]\" ')')]=1",
+    "a[$(case x in x) b;; esac)]=1",
+    "a[$(cat <<EOF\n)[\nEOF\n)]",
+    "a[$(# \"\nb)]",
+    "a[$(b; # ]\n)]",
+    "a[$(b#\"]\")]",
+    "a[<(echo [)]",
+    "a[>(echo ])]",
+    "a[b[1]]=1",
+    "let 'a[$(a | then)]'",
+    "let 'x=1' 'a[$(a | then)]'",
+    "let ' a[$(a | then)]'",
+    "let '1 + a[$(a | then)]'",
+    "let 'x=$(a | then)' 'y=1'",
+    "a['$(a | then)']=1",
+    "a[']']",
+    "a[1 # ]",
+    "echo a[1",
+    "declare a[1",
+    "1a[1",
+    "a-b[1",
+    "x=(b[1 c)",
+    "x=([1]=a [2]='(b c)')",
+    "case x in a[1) b;; esac",
+    "a | \\then",
+    "a | 'then'",
+    "a | \\time",
+    "\\a[1",
+    ">f then",
+    "x=1 then",
+    "echo then",
+    "time",
+    "time; a",
+    "time & a",
+    "time # || a",
+    "a | time || b",
+    "a | time time || b",
+    "a | time then",
+    "a | time ! time || b",
+    "a | time b[1",
+    "!let 'a[$(b | then)]'",
+    "[[ a && ! ! -a b ]]",
+    "[[ ( ! ! -a b ) ]]",
+    "[[ (! ! -a b) ]]",
+    "[[ ] >=\n]]",
+    "x=1 >f y=2 a[",
+    "a=($\\\n(b))",
+    "a=($\\\n(b)[[ )",
+    "a=($\\\n(( 1 )) [ ])",
+    "a=([[ ][2]=(3) ])",
+    "a[$\\\n{v:-[}]",
+    "[\\\n[[ -y b ]]",
+    "[[ -y\\\n=a ]]",
+    "true\n# shellcheck disable=SC9003\na[ ; b | then ]",
+    "[[ a && ! # b\n! -a c ]]",
+    "[[ a || ! ! ! -a b ]]",
+    "a | th\\\\\nen",
+    "a[ # $(cat <<E\n)]\nE\n) ]",
+    "a[$((a) b)]",
+    "[[ ! ! -y = b ]]",
+    "time -v [[ -y b ]]",
+    "time -p -p [[ -y b ]]",
+    "{[[ a ]] } [[ -y b ]]",
+    "if[[ a ]] then [[ -y b ]] fi",
+    "if a; then b; elif[[ c ]] then [[ -y d ]]; fi",
+    "[[ a &&! \\\n! -a b ]]",
+    "x=1 >f a[",
+    "x=(1)a[",
+    "x=(1)\\\na[",
+    "a | time [[ -y b ]] || c",
+    "x=1 time [[ -y b ]]",
+    "coproc time || b",
+    ">f | time coproc in b",
+    "a[$($${)]",
+    "[[ -y =~ ||a ]]",
+    "[[ ! ! -a b ]]",
+    "coproc time time || b",
+    "x=1 time time || b",
+    ">f time time || b",
+    "\\time time || b",
+    "[[ -y=a ]]",
+    "[[ -y == a ]]",
+    "[[ -abc == -abc ]]",
+    "a[$$((==2]",
+    "a[\n]]",
+    "a[ | }\n]",
+    "a[($((#));$((#))]",
+    "a[$(echo \\ #)]",
+    "a[(; a | then$[ case x in x) b;; esac${]]",
+    "a[ | $[ <( ]]",
+    "a[ | $[ $[ 1 ] ]]",
+    "a[ # $(echo \\ #)\n]",
+    "a[ # $(echo b\\\n#)\n]",
+    "a[(\n$((${b)))]",
+    "a[ )$(()${)b]",
+    "let \"x=$(echo \"'\" )\" 'a[$(a | then)]'",
+    "a=([ $(b)(1) ] 1)",
+    "a=([$'\\'' [2]=(3) ])",
+    "!! time && a",
+    "a=([\\$'\\'])",
+    "a[$$'\\']",
+    "!then",
+    "!a[ b",
+    "a | !fi",
+    "[[[ -x a ]]",
+    "[[+= -x a ]]",
+    "[[ $a >=$b ]]",
+    "[[ $a <=b ]]",
+    "echo $((a) b[)",
+    "time a || b",
+    "time >f || b",
+    "[ a -xz b ]",
+    "[[ ! -e a && a -nt b || -v c ]]",
+    "[[ -R a ]]",
+    "(( a[$i ))",
+    "echo `a | then`",
+    "cat <<EOF\n$(a | then)\nEOF",
+    "[[ ! ! -v b ]]",
+];
+
+#[test]
+fn text_after_a_keyword_without_a_space_gets_no_error() {
+    let script = "a | then\nif[[ a ]] then [[ -y b ]] fi\n";
+    let places: Vec<i64> = refusals(&spec(script))
+        .iter()
+        .map(|(line, ..)| *line)
+        .collect();
+    assert_eq!(places, [1]);
+}
+
+#[test]
+fn text_that_bash_accepts_gets_no_sc9003() {
+    for script in ACCEPTED {
+        assert_eq!(refusals(&spec(script)), [], "{script}");
+        let error = syntax_error_in(script);
+        assert_ne!(error.map(|error| error.code), Some(9003), "{script}");
+    }
+}
+
+#[test]
+fn only_a_bash_script_gets_sc9003() {
+    let script = "a=(1 [2]=(3 4))\n";
+    for shell in [Shell::Ksh, Shell::Dash, Shell::Sh, Shell::BusyboxSh] {
+        let spec = CheckSpec {
+            shell_type_override: Some(shell),
+            ..spec(script)
+        };
+        assert_eq!(refusals(&spec), [], "{shell:?}");
+    }
+    let without_a_shell = |script: &str| CheckSpec {
+        shell_type_override: None,
+        ..spec(script)
+    };
+    assert_eq!(refusals(&without_a_shell(script)).len(), 1);
+    assert_eq!(
+        refusals(&without_a_shell(&format!("#!/bin/zsh\n{script}"))),
+        []
+    );
+    assert_eq!(
+        refusals(&without_a_shell(&format!("#!/bin/bash\n{script}"))).len(),
+        1
+    );
+}
+
+#[test]
+fn a_directive_hides_the_comment_and_the_syntax_error() {
+    for script in [
+        "# shellcheck disable=SC9003\na | then\n",
+        "b\n# shellcheck disable=SC9003\na | then\n",
+    ] {
+        assert_eq!(refusals(&spec(script)), [], "{script}");
+        assert_eq!(syntax_error_in(script), None, "{script}");
+    }
+}
+
+#[test]
+fn another_error_on_the_same_operator_replaces_the_comment() {
+    let codes = |script: &str| -> Vec<i64> {
+        check_script(&spec(script))
+            .comments
+            .iter()
+            .map(|comment| comment.comment.code)
+            .collect()
+    };
+    for (script, code) in [
+        ("[[ $a -a $b ]]", 2108),
+        ("[[ $a == ! -a $b ]]", 2108),
+        ("[[ -n ! -o $b ]]", 2110),
+        ("[[ !\\\n! -a $b ]]", 2108),
+        ("[[ $a <= $b ]]", 2122),
+    ] {
+        let codes = codes(script);
+        assert!(codes.contains(&code), "{script} {codes:?}");
+        assert!(!codes.contains(&9003), "{script} {codes:?}");
+        assert_eq!(syntax_error_in(script).map(|error| error.code), Some(9003));
+    }
+}
+
+#[test]
+fn the_syntax_error_holds_the_kind_and_the_bytes() {
+    let error = syntax_error_in("é; git[ a\n").unwrap();
+    let bracket = ErrorKind::Unclosed {
+        opening: "[",
+        closing: "]",
+    };
+    assert_eq!(error.kind, bracket);
+    assert_eq!((error.byte_range, error.stopped_at), (7..8, 11));
+    assert!(error.stops_the_shell);
+
+    let error = syntax_error_in("a=(1 (2))\na | fi\n").unwrap();
+    assert_eq!(error.kind.to_string(), "unexpected `(`");
+    assert_eq!(error.byte_range, 5..6);
+    assert!(!error.stops_the_shell);
+
+    let error = syntax_error_in("a | fi\n").unwrap();
+    assert_eq!(error.kind.to_string(), "`fi` without a matching `if`");
+
+    let error = syntax_error_in("time && a\n").unwrap();
+    assert_eq!(error.kind.to_string(), "missing command after `time`");
+}
+
+#[test]
+fn the_first_of_two_syntax_errors_wins() {
+    let script = "a | then\n(`fi`)\n";
+    assert_eq!(syntax_error_in(script).unwrap().byte_range, 4..8);
+    let script = "(`fi`)\na | then\n";
+    assert_eq!(syntax_error_in(script).unwrap().byte_range, 2..4);
+}

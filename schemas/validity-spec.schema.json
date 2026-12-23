@@ -68,6 +68,29 @@
         }
       },
       "additionalProperties": false
+    },
+    "Variant": {
+      "type": "object",
+      "required": [
+        "fixed",
+        "snippet"
+      ],
+      "properties": {
+        "fixed": {
+          "type": "string"
+        },
+        "observe": {
+          "description": "What shows the claim here, in place of the observables of the spec.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Observe"
+          }
+        },
+        "snippet": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
     }
   },
   "title": "Validity spec",
@@ -105,6 +128,13 @@
     },
     "snippet": {
       "$ref": "#/$defs/Script"
+    },
+    "variant": {
+      "description": "More scripts that show the claim.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Variant"
+      }
     }
   },
   "additionalProperties": false

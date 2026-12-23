@@ -1,7 +1,7 @@
 # Additional diagnostics
 
-These checks extend upstream ShellCheck. Interpreter-path and signal-only cleanup warnings run by
-default. Clearer parser messages can be enabled explicitly or with `--enable=all`. Normal severity filters and `--exclude` apply.
+These checks extend upstream ShellCheck. Interpreter-path warnings, signal-only cleanup warnings and
+the errors for scripts that bash refuses run by default. Clearer parser messages can be enabled explicitly or with `--enable=all`. Normal severity filters and `--exclude` apply.
 
 ```sh
 rshellcheck script.sh
@@ -59,6 +59,32 @@ Functions, subshells, and command substitutions are treated separately. Arbitrar
 helper names, dynamically assembled actions, and resources without any cleanup
 trap remain outside its coverage. Suppress SC9002 when signal-only cleanup is
 intentional.
+
+## SC9003
+
+An error for a bash script that ShellCheck's grammar accepts and bash refuses:
+
+| Script            | What bash does                                                       |
+| ----------------- | -------------------------------------------------------------------- |
+| `git[ "$a"`       | Reads an array index from `git[` to the end of the script, and stops |
+| `a=(1 [b)`        | The same, from bash 4.0 on                                           |
+| `a=(1 (2 3))`     | Refuses the assignment, and goes on with the next line               |
+| `a \| then b`     | Stops at a keyword that can't start a command                        |
+| `[[ $a -xz $b ]]` | Stops at an operator it does not know, and at `-a` and `-o`          |
+| `time \|\| a`     | Stops at an operator after a `time` without a command                |
+
+The error stands at the text that bash refuses. Where another error covers the same text, such as
+SC2108 for `-a`, only that error appears. `ParsedScript::syntax_error` returns the refusal as data.
+
+[`validity/specs/SC9003.toml`](../validity/specs/SC9003.toml) runs one script of each kind in every
+shell of the [validity matrix](validity.md). bash 4.0 to 5.3 refuse all of them. bash 3.2 accepts
+`a=(1 [b)`.
+
+The check reads scripts for bash only. It skips backticks and the text of a here document, which bash
+parses when the command runs.
+
+The check reports nothing when it can't tell how bash reads the text. `a[ # $(b | then) ]` is an
+example: the parser reads a comment, and bash reads a command substitution in an array index.
 
 ## RSC1001
 

@@ -1,0 +1,50 @@
+#:schema ../../schemas/validity-spec.schema.json
+
+code  = 9003
+claim = "bash refuses to run a script that ShellCheck's grammar accepts"
+shell = "bash"
+
+[snippet]
+script = 'git[ "$a"'
+
+[fixed]
+script = '[ "$a" ]'
+
+[[variant]]
+snippet = "a=(1 [2]=(3 4))"
+fixed   = 'a=(1 [2]="3 4")'
+
+[[variant.observe]]
+kind    = "stderr-contains"
+snippet = "syntax error near unexpected token `('"
+fixed   = ""
+
+[[variant]]
+snippet = "a=(1 [b)"
+fixed   = "a=(1 '[b')"
+
+[[variant.observe]]
+kind    = "stderr-contains"
+snippet = "unexpected EOF while looking for matching `]'"
+fixed   = ""
+
+[[variant]]
+snippet = "echo a | then cat"
+fixed   = "echo a | cat"
+
+[[variant]]
+snippet = "[[ a -xz b ]]"
+fixed   = "[[ a -nt b ]]"
+
+[[variant]]
+snippet = "[[ -y a ]]"
+fixed   = "[[ -e a ]]"
+
+[[variant]]
+snippet = "time || echo a"
+fixed   = "time true || echo a"
+
+[[observe]]
+kind    = "parse"
+snippet = "rejected"
+fixed   = "accepted"

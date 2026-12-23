@@ -216,6 +216,7 @@ mod tests {
             fixed: Script {
                 script: String::new(),
             },
+            variant: Vec::new(),
             observe: vec![Observe {
                 kind: crate::validity::spec::Kind::Stdout,
                 snippet: String::new(),

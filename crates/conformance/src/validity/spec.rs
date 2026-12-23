@@ -11,7 +11,20 @@ pub struct Spec {
     pub shell: Option<String>,
     pub snippet: Script,
     pub fixed: Script,
+    /// More scripts that show the claim.
+    #[serde(default)]
+    pub variant: Vec<Variant>,
     #[schemars(length(min = 1))]
+    pub observe: Vec<Observe>,
+}
+
+#[derive(Deserialize, JsonSchema, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct Variant {
+    pub snippet: String,
+    pub fixed: String,
+    /// What shows the claim here, in place of the observables of the spec.
+    #[serde(default)]
     pub observe: Vec<Observe>,
 }
 
@@ -21,7 +34,7 @@ pub struct Script {
     pub script: String,
 }
 
-#[derive(Deserialize, JsonSchema, Debug)]
+#[derive(Deserialize, JsonSchema, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 #[schemars(extend(
     "if" = {
@@ -56,8 +69,38 @@ pub const PARSE_ACCEPTED: &str = "accepted";
 pub const PARSE_REJECTED: &str = "rejected";
 
 impl Spec {
-    pub fn observes_parse(&self) -> bool {
-        self.observe.iter().any(|o| o.kind == Kind::Parse)
+    /// The spec without its variants, and then one spec for each variant.
+    pub fn cases(&self) -> Vec<Self> {
+        let case = |snippet: &str, fixed: &str, observe: &[Observe]| Self {
+            code: self.code,
+            claim: self.claim.clone(),
+            shell: self.shell.clone(),
+            snippet: Script {
+                script: snippet.to_string(),
+            },
+            fixed: Script {
+                script: fixed.to_string(),
+            },
+            variant: Vec::new(),
+            observe: observe.to_vec(),
+        };
+        let first = case(&self.snippet.script, &self.fixed.script, &self.observe);
+        let variants = self.variant.iter().map(|variant| {
+            let observe = if variant.observe.is_empty() {
+                &self.observe
+            } else {
+                &variant.observe
+            };
+            case(&variant.snippet, &variant.fixed, observe)
+        });
+        std::iter::once(first).chain(variants).collect()
+    }
+
+    /// Whether an observable names what the shell says when it refuses the snippet.
+    pub fn observes_a_refusal(&self) -> bool {
+        self.observe
+            .iter()
+            .any(|o| matches!(o.kind, Kind::Parse | Kind::StderrContains))
     }
 
     pub fn observes_runtime(&self) -> bool {
@@ -95,6 +138,7 @@ pub fn load_from(dir: &Path, codes: &[i64]) -> Result<Vec<Spec>, String> {
         for value in spec
             .observe
             .iter()
+            .chain(spec.variant.iter().flat_map(|variant| &variant.observe))
             .filter(|o| o.kind == Kind::Parse)
             .flat_map(|o| [&o.snippet, &o.fixed])
         {
@@ -148,6 +192,50 @@ mod tests {
         let err = load_from(&dir, &[]).unwrap_err();
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(err.contains("does not match code 2"));
+    }
+
+    #[test]
+    fn a_variant_is_a_case_with_its_own_or_the_common_observables() {
+        let spec: Spec = toml::from_str(
+            r#"
+            code = 1
+            claim = "c"
+            [snippet]
+            script = "a"
+            [fixed]
+            script = "b"
+            [[variant]]
+            snippet = "c"
+            fixed = "d"
+            [[variant]]
+            snippet = "e"
+            fixed = "f"
+            [[variant.observe]]
+            kind = "stderr-contains"
+            snippet = "error"
+            fixed = ""
+            [[observe]]
+            kind = "parse"
+            snippet = "rejected"
+            fixed = "accepted"
+            "#,
+        )
+        .unwrap();
+        let cases: Vec<(String, String, Kind)> = spec
+            .cases()
+            .into_iter()
+            .map(|case| (case.snippet.script, case.fixed.script, case.observe[0].kind))
+            .collect();
+        let case = |snippet: &str, fixed: &str, kind| (snippet.into(), fixed.into(), kind);
+        assert_eq!(
+            cases,
+            [
+                case("a", "b", Kind::Parse),
+                case("c", "d", Kind::Parse),
+                case("e", "f", Kind::StderrContains),
+            ]
+        );
+        assert!(spec.observes_a_refusal());
     }
 
     #[test]

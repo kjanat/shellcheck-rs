@@ -130,6 +130,23 @@ snippet = "rejected"
 fixed   = "accepted"
 ```
 
+A diagnostic with more than one trigger has a `[[variant]]` for each other one, with the scripts as
+text. A `[[variant.observe]]` replaces the observables of the spec for that variant:
+
+```toml
+[[variant]]
+snippet = "a=(1 (2 3))"
+fixed   = 'a=(1 "(2 3)")'
+
+[[variant.observe]]
+kind    = "stderr-contains"
+snippet = "syntax error"
+fixed   = ""
+```
+
+A cell records one outcome per code: the common one, or `differs` with the first variant that has
+another outcome than the first script. Assertions 4 and 5 apply to a common outcome only.
+
 Filesystem: the root is read-only and `/tmp` is a 16 MiB tmpfs. Each run gets
 a fresh directory in `TMPDIR` and starts there. A spec that needs a missing
 path uses `$TMPDIR/missing`; one that needs files creates them under
@@ -139,8 +156,8 @@ the directory is discarded after the run.
 
 ## Assertions per spec per cell
 
-1. The shell parses the fixed script, and the snippet unless a `parse`
-   observe expects its rejection.
+1. The shell parses the fixed script, and the snippet unless a `parse` or
+   `stderr-contains` observe names its rejection.
 2. The snippet produces `observe.snippet`.
 3. The fixed script produces `observe.fixed`.
 4. During verification, a recognized port dialect reports `code` on a
@@ -157,7 +174,7 @@ the directory is discarded after the run.
 | `reproduces` | Assertions 1 to 3 hold. The claim is true on this shell and version. |
 | `absent`     | Both scripts produce the fixed observable. The shell lacks the bug.  |
 | `differs`    | Some other output. Recorded verbatim.                                |
-| `unparsable` | The shell rejects the fix, or the snippet without a `parse` observe. |
+| `unparsable` | The shell rejects the fix, or a snippet that assertion 1 needs.      |
 | `timeout`    | Exceeded the per-run limit.                                          |
 | `port-miss`  | Assertion 4 or 5 failed.                                             |
 

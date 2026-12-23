@@ -185,7 +185,7 @@ fn line_of(judged: &Judged<'_>) -> String {
 }
 
 /// What bash says about a script it refuses. An open here document gives a warning only.
-fn bash_refusal(script: &str) -> Result<Option<String>, String> {
+pub fn bash_refusal(script: &str) -> Result<Option<String>, String> {
     let mut child = Command::new("bash")
         .args(["--noprofile", "--norc", "-O", "extglob", "-n"])
         .env("LC_ALL", "C")
@@ -281,7 +281,7 @@ mod tests {
             Outcome::MissedStop("Unclosed".to_string())
         );
         assert_eq!(judge("a &; b", true), Outcome::ErrorFromAnotherCheck);
-        assert_eq!(judge("x=(1 [2]=(3 4))", true), Outcome::NoError);
+        assert_eq!(judge("?(){ foo; }", true), Outcome::NoError);
     }
 
     #[test]
