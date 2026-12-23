@@ -842,9 +842,10 @@ impl Parser {
 
     /// Bash continues a `[[ .. ]]` after a backslash and a line feed. This parser does not.
     fn has_an_operator_after_a_line_continuation(&self, stop: usize) -> bool {
-        const OPERATORS: [&str; 18] = [
-            "==", "=~", "=", "!=", "<", ">", "&&", "||", ")", "]]", "-eq", "-ne", "-lt", "-le",
-            "-gt", "-ge", "-nt", "-ot",
+        const PUNCTUATION: [&str; 5] = ["<", ">", "&&", "||", ")"];
+        const WORDS: [&str; 14] = [
+            "==", "=~", "=", "!=", "]]", "-eq", "-ne", "-lt", "-le", "-gt", "-ge", "-nt", "-ot",
+            "-ef",
         ];
         let gap = self.input[..stop]
             .iter()
@@ -868,9 +869,13 @@ impl Parser {
             }
         }
         is_continued
-            && OPERATORS
+            && (PUNCTUATION
                 .iter()
                 .any(|operator| self.starts_with(index, operator))
+                || WORDS.iter().any(|operator| {
+                    self.starts_with(index, operator)
+                        && !self.word_goes_on_at(index + operator.len())
+                }))
     }
 
     /// Whether `$'..'` and `$".."` are quotes. The dollar is text elsewhere.

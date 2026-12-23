@@ -597,3 +597,15 @@
   {\
   foo; }
 > ^^^ SC1072 Unexpected { text: "foo" }
+---
+  [[ a \
+> ^^ SC1072 UnreadableTest
+   -eqfoo b ]]
+---
+  [[ a \
+> ^^ SC1072 UnreadableTest
+   === b ]]
+---
+  [[ a \
+> ^^ SC1072 UnreadableTest, the shell goes on
+   -ef b ]]
