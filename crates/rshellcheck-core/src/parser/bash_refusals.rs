@@ -7,7 +7,7 @@
 //! bash parses backticks and the text of a here document when the command runs. A sourced file is
 //! another script. The walk skips all three.
 
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell};
 
 use super::located_syntax_error::Offsets;
 use super::syntax_errors::openings_of;
@@ -41,6 +41,7 @@ pub fn refusals_of_bash(script: &str, parsed: &ParseOutput) -> Vec<Refusal> {
         script,
         parsed,
         read: OnceCell::new(),
+        end: Cell::new(usize::MAX),
     };
     let mut refusals = Vec::new();
     let mut pending = vec![root];
@@ -53,13 +54,21 @@ pub fn refusals_of_bash(script: &str, parsed: &ParseOutput) -> Vec<Refusal> {
                     | InnerToken::T_Include(_)
             )
             || text.is_arithmetic_in_bash(token)
+            || text.is_a_quoted_let(token)
         {
             continue;
         }
         refusals.extend(text.refusals_at(token));
+        let children = pending.len();
         token.inner.for_each_child(|child| pending.push(child));
+        pending[children..].reverse();
     }
     refusals.sort_by_key(|refusal| refusal.error.byte_range.start);
+    let takes_the_rest =
+        |refusal: &Refusal| matches!(refusal.error.kind, ErrorKind::Unclosed { .. });
+    if let Some(last) = refusals.iter().position(takes_the_rest) {
+        refusals.truncate(last + 1);
+    }
     refusals
 }
 
@@ -68,6 +77,8 @@ struct Text<'a> {
     script: &'a str,
     parsed: &'a ParseOutput,
     read: OnceCell<(Vec<char>, Offsets)>,
+    /// Where bash starts to read an index without an end, which takes the rest of the script.
+    end: Cell<usize>,
 }
 
 impl Text<'_> {
@@ -118,7 +129,19 @@ impl Text<'_> {
         matches!(&*token.inner, InnerToken::T_Subshell(_))
             && self
                 .span_of(token)
-                .is_some_and(|(start, end)| self.slice(start, end).starts_with("(("))
+                .is_some_and(|(start, _)| self.read().0[start..].starts_with(&['(', '(']))
+    }
+
+    /// `let 'a[$(b)]'`, whose argument the parser reads without its quotes, as bash does when the
+    /// command runs.
+    fn is_a_quoted_let(&self, token: &Token) -> bool {
+        let InnerToken::T_SimpleCommand { words, .. } = &*token.inner else {
+            return false;
+        };
+        words.first().and_then(get_literal_string).as_deref() == Some("let")
+            && self
+                .span_of(token)
+                .is_none_or(|(start, end)| self.slice(start, end).contains(['\'', '"']))
     }
 
     fn command(&self, redirections: &[Token], command: &Token) -> Option<Refusal> {
@@ -183,9 +206,13 @@ impl Text<'_> {
 
     fn unclosed_bracket(&self, bracket: usize, message: &str) -> Option<Refusal> {
         let (characters, _) = self.read();
-        if characters.get(bracket) != Some(&'[') || closes_or_is_unclear(&characters[bracket..]) {
+        if bracket > self.end.get()
+            || characters.get(bracket) != Some(&'[')
+            || closes_or_is_unclear(&characters[bracket..])
+        {
             return None;
         }
+        self.end.set(bracket);
         let kind = ErrorKind::Unclosed {
             opening: "[",
             closing: "]",
@@ -366,8 +393,8 @@ fn is_a_unary_operator(operator: &str) -> bool {
 }
 
 /// Whether the `[` at the start of the text has its `]`, as `parse_matched_pair` of bash counts
-/// them. The patterns of a `case` in a command substitution hide which `)` closes it, so such a
-/// text counts as closed.
+/// them. The patterns of a `case` and the text of a here document hide which `)` closes a command
+/// substitution, so a text with one of them counts as closed.
 fn closes_or_is_unclear(text: &[char]) -> bool {
     let mut open = Vec::new();
     let mut index = 0;
@@ -405,7 +432,8 @@ fn closes_or_is_unclear(text: &[char]) -> bool {
             (Some('('), 'c', _) if text[index - 1..].starts_with(&['c', 'a', 's', 'e']) => {
                 return true;
             }
-            (Some('('), '#', _) if text[index - 2].is_whitespace() => {
+            (Some('('), '<', Some('<')) => return true,
+            (Some('('), '#', _) if " \t\n(;|&".contains(text[index - 2]) => {
                 index += text[index..]
                     .iter()
                     .take_while(|character| **character != '\n')

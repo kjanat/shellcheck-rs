@@ -69,6 +69,11 @@ fn each_form_that_bash_refuses_gets_one_error_at_its_text() {
             "Bash can't read this script: `done` can't start a command.",
         ),
         (
+            "let x=$(a | then)",
+            13,
+            "Bash can't read this script: `then` can't start a command.",
+        ),
+        (
             "a | in",
             5,
             "Bash can't read this script: `in` can't start a command.",
@@ -108,13 +113,32 @@ fn each_form_that_bash_refuses_gets_one_error_at_its_text() {
 }
 
 #[test]
+fn nothing_after_an_unclosed_index_gets_an_error() {
+    let places = |script: &str| -> Vec<(i64, i64)> {
+        refusals(&spec(script))
+            .into_iter()
+            .map(|(line, column, _)| (line, column))
+            .collect()
+    };
+    assert_eq!(places("a | then\nb[1\nc[2\na | then\n"), [(1, 5), (2, 2)]);
+    assert_eq!(places("a | then\na | fi\n"), [(1, 5), (2, 5)]);
+}
+
+#[test]
 fn text_that_bash_accepts_gets_no_sc9003() {
     for script in [
         "a[1]=2",
         "a[1 + 2]",
         "a[$(b \"]\" ')')]=1",
         "a[$(case x in x) b;; esac)]=1",
+        "a[$(cat <<EOF\n)[\nEOF\n)]",
+        "a[$(# \"\nb)]",
+        "a[$(b; # ]\n)]",
+        "a[$(b#\"]\")]",
         "a[b[1]]=1",
+        "let 'a[$(a | then)]'",
+        "let 'x=1' 'a[$(a | then)]'",
+        "a['$(a | then)']=1",
         "a[']']",
         "a[1 # ]",
         "echo a[1",

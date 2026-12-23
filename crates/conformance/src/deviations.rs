@@ -535,7 +535,8 @@ fn without_cleanup_traps(
     (rest.len() < port.len()).then_some(rest)
 }
 
-/// The port's findings without SC9003, where the oracle lacks it and bash refuses the script.
+/// The port's findings without SC9003, where the oracle lacks it, the port's own check finds it at
+/// that place, and bash refuses the script.
 fn without_refusals(
     script: &str,
     filename: &str,
@@ -543,13 +544,14 @@ fn without_refusals(
     port: &[CommentKey],
     oracle: &[CommentKey],
 ) -> Option<Vec<CommentKey>> {
-    let is_ours = |k: &CommentKey| k.code == 9003 && !oracle.contains(k);
+    if !port.iter().any(|k| k.code == 9003 && !oracle.contains(k)) {
+        return None;
+    }
+    let reported = crate::port_keys(script, filename, shell).ok()?;
+    let is_ours = |k: &CommentKey| k.code == 9003 && !oracle.contains(k) && reported.contains(k);
     let bash_refuses =
         || crate::syntax_errors::bash_refusal(script).is_ok_and(|refusal| refusal.is_some());
-    if !port.iter().any(is_ours)
-        || interpreter(script, filename, shell) != "bash"
-        || !bash_refuses()
-    {
+    if !port.iter().any(is_ours) || !bash_refuses() {
         return None;
     }
     Some(port.iter().filter(|k| !is_ours(k)).cloned().collect())
@@ -1321,15 +1323,37 @@ mod tests {
             ids(&sanctioned(script, "-", shell, &port, &oracle, None)),
             ["refused-by-bash"]
         );
-        let mut unrelated = port.clone();
-        unrelated.push(key(9999));
-        assert!(sanctioned(script, "-", shell, &unrelated, &oracle, None).is_empty());
+        for change in [
+            |keys: &mut Vec<CommentKey>| keys.push(key(9999)),
+            |keys: &mut Vec<CommentKey>| keys.push(key(9003)),
+            |keys: &mut Vec<CommentKey>| {
+                keys.iter_mut()
+                    .filter(|k| k.code == 9003)
+                    .for_each(|k| k.column += 1);
+            },
+        ] {
+            let mut changed = port.clone();
+            change(&mut changed);
+            assert!(sanctioned(script, "-", shell, &changed, &oracle, None).is_empty());
+        }
         assert!(sanctioned(script, "-", Some("ksh"), &port, &oracle, None).is_empty());
         let Some(runner) = crate::oracle::test_oracle() else {
             return;
         };
         let (comments, _) = runner.check_one(script, shell).expect("oracle runs");
         assert_eq!(crate::oracle_keys(&comments), oracle);
+    }
+
+    #[test]
+    fn a_shell_directive_selects_bash_for_a_refusal() {
+        let script = "#!/bin/sh\n# shellcheck shell=bash\na | then b\n";
+        let port = crate::port_keys(script, "-", None).expect("port");
+        let oracle: Vec<_> = port.iter().filter(|k| k.code != 9003).cloned().collect();
+        assert_ne!(port, oracle);
+        assert_eq!(
+            ids(&sanctioned(script, "-", None, &port, &oracle, None)),
+            ["refused-by-bash"]
+        );
     }
 
     #[test]

@@ -926,8 +926,8 @@ t3: line 1: `a=(1 (2 3))'
 -:1:6: error: Bash refuses this assignment: an array can't hold another array. [SC9003]
 ```
 
-The harness removes the SC9003 findings that the oracle lacks when the script is
-for bash and `bash -n` refuses it. The rest must equal the oracle's findings, or
+The harness removes an SC9003 that the oracle lacks when a new check of the
+script gives the same finding and `bash -n` refuses the script. The rest must equal the oracle's findings, or
 satisfy another class. Without bash the difference counts as a divergence.
 
 `cargo conformance-syntax` lists the scripts that bash refuses and that get no
