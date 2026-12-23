@@ -84,7 +84,8 @@ pub fn run(args: &Args) -> Result<bool, String> {
 
     for directory in &args.syntax_errors.scripts {
         let mut files = Vec::new();
-        bash_scripts_below(directory, &mut files);
+        bash_scripts_below(directory, &mut files)
+            .map_err(|error| format!("read {}: {error}", directory.display()))?;
         let texts: Vec<String> = files.iter().map(|(_, text)| text.clone()).collect();
         println!();
         let (judged, offsets_fit) = report(&directory.display().to_string(), &texts)?;
@@ -193,13 +194,15 @@ fn bash_refusal(script: &str) -> Result<Option<String>, String> {
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|error| format!("start bash: {error}"))?;
-    if let Some(mut input) = child.stdin.take() {
-        // Bash closes the pipe where it gives up on a long script.
-        let _ = input.write_all(script.as_bytes());
-    }
-    let output = child
-        .wait_with_output()
-        .map_err(|error| format!("wait for bash: {error}"))?;
+    let input = child.stdin.take();
+    let output = std::thread::scope(|scope| {
+        scope.spawn(move || {
+            // Bash closes the pipe where it gives up on a long script.
+            input.map(|mut input| input.write_all(script.as_bytes()))
+        });
+        child.wait_with_output()
+    })
+    .map_err(|error| format!("wait for bash: {error}"))?;
     let messages = String::from_utf8_lossy(&output.stderr);
     let refusal = messages
         .lines()
@@ -223,24 +226,22 @@ fn is_for_bash(script: &str) -> bool {
             .any(|text| script.contains(text))
 }
 
-fn bash_scripts_below(directory: &Path, found: &mut Vec<(PathBuf, String)>) {
-    let Ok(entries) = std::fs::read_dir(directory) else {
-        return;
-    };
-    let mut paths: Vec<_> = entries.flatten().collect();
-    paths.sort_by_key(std::fs::DirEntry::path);
-    for entry in paths {
+/// Collect the scripts below a directory. A directory further down that can't be read gets a line
+/// in the output.
+fn bash_scripts_below(directory: &Path, found: &mut Vec<(PathBuf, String)>) -> std::io::Result<()> {
+    let mut entries = std::fs::read_dir(directory)?.collect::<Result<Vec<_>, _>>()?;
+    entries.sort_by_key(std::fs::DirEntry::path);
+    for entry in entries {
         let path = entry.path();
-        let Ok(kind) = entry.file_type() else {
-            continue;
-        };
+        let kind = entry.file_type()?;
         if kind.is_dir() {
             let name = entry.file_name();
             if !["node_modules", "target", ".git"]
                 .iter()
                 .any(|skipped| name == *skipped)
             {
-                bash_scripts_below(&path, found);
+                bash_scripts_below(&path, found)
+                    .unwrap_or_else(|error| println!("skipped {}: {error}", path.display()));
             }
         } else if kind.is_file()
             && entry
@@ -260,6 +261,7 @@ fn bash_scripts_below(directory: &Path, found: &mut Vec<(PathBuf, String)>) {
             }
         }
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -291,6 +293,16 @@ mod tests {
     }
 
     #[test]
+    fn bash_can_say_more_than_a_pipe_holds_before_it_has_read_the_script() {
+        let script = format!(
+            "echo {} )\n{}",
+            "a".repeat(100_000),
+            "echo b\n".repeat(10_000)
+        );
+        assert!(bash_refusal(&script).is_ok_and(|refusal| refusal.is_some()));
+    }
+
+    #[test]
     fn a_directory_gives_its_bash_scripts() {
         let directory = std::env::temp_dir().join(format!("syntax-errors-{}", std::process::id()));
         let below = directory.join("below");
@@ -305,8 +317,9 @@ mod tests {
             std::fs::write(directory.join(name), text).expect("write a script");
         }
         let mut found = Vec::new();
-        bash_scripts_below(&directory, &mut found);
+        bash_scripts_below(&directory, &mut found).expect("read the directory");
         std::fs::remove_dir_all(&directory).expect("remove the directory");
+        assert!(bash_scripts_below(&directory, &mut Vec::new()).is_err());
         let names: Vec<_> = found
             .iter()
             .filter_map(|(path, _)| path.file_name()?.to_str())

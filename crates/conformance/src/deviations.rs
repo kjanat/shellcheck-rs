@@ -593,6 +593,7 @@ fn here_document_end(
 
 /// The script with the word of each here document in one pair of quotes, padded with spaces to
 /// the length of the word. `None` where no word changes, or where one can't keep its length.
+/// A tab in a word moves the columns after it.
 fn here_document_twin(script: &str, filename: &str, shell: Option<&str>) -> Option<String> {
     use rshellcheck_core::ast::InnerToken;
     let parsed = rshellcheck_core::parser::parse_script_with(
@@ -620,7 +621,8 @@ fn here_document_twin(script: &str, filename: &str, shell: Option<&str>) -> Opti
             continue;
         }
         let quoted = format!("'{end}'");
-        if end.contains('\'') || quoted.chars().count() > range.len() {
+        let moves_a_tab = line[range.clone()].contains(&'\t');
+        if moves_a_tab || end.contains('\'') || quoted.chars().count() > range.len() {
             return None;
         }
         let twin: Vec<char> = format!("{quoted:<width$}", width = range.len())
@@ -1463,6 +1465,7 @@ mod tests {
         assert_eq!(twin("cat <<EOF\nEOF\n"), None);
         assert_eq!(twin("cat <<'EOF'\nEOF\n"), None);
         assert_eq!(twin("cat <<\"a'\"b\na'b\n"), None);
+        assert_eq!(twin("cat <<'a'\"b\tc\"d; echo $z\nab\tcd\n"), None);
     }
 
     #[test]
