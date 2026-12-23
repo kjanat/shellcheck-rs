@@ -1,5 +1,5 @@
 //! Lists, pipelines, simple commands, redirections, here-docs and the script entry (`ShellCheck.Parser` readScript / readSimpleCommand family).
-use super::located_syntax_error::without_quotes;
+use super::located_syntax_error::{NestedText, without_quotes};
 use super::{
     Annotation, AssignmentMode, Dashed, Failure, FailureOrigin, Id, InnerToken, PResult, ParseNote,
     Parser, PendingHereDoc, Position, QUOTABLE_CHARS, Quoted, ReadingOfTheShell, Severity, Shell,
@@ -1422,7 +1422,7 @@ impl Parser {
             return;
         }
         let (start, end) = self.span_for(arg.id());
-        self.subparse_commands(stk, &str, &start, |parser| {
+        self.subparse_commands(stk, &str, &start, NestedText::TrapArgument, |parser| {
             parser.word_in_the_script(start, end, &str)
         })
         .await;
@@ -1795,6 +1795,7 @@ impl Parser {
         src: &str,
     ) -> Option<Token> {
         let mut sub = self.sub_parser(src, pos);
+        sub.nested_text = Some(NestedText::ArrayIndex);
         let r = sub
             .called(stk, Construct::ArithmeticArrayIndex, async |p, stk| {
                 let _ = p.one_of(" \t\n\r");
@@ -1815,9 +1816,9 @@ impl Parser {
                 .unwrap_or_else(|| sub.contexts.clone());
             let syntax_error = sub.failure_as_syntax_error(stk).await;
             self.failure = sub.failure.clone().map(|failure| Failure {
-                origin: FailureOrigin::SubParse(
-                    syntax_error.map(|error| Box::new(error.of_one_command())),
-                ),
+                origin: FailureOrigin::SubParse(syntax_error.map(|error| {
+                    Box::new(error.in_nested_text(sub.nested_text, self.parse_shell_type))
+                })),
                 ..failure
             });
             self.committed = true;
@@ -1837,6 +1838,7 @@ impl Parser {
         src: &str,
     ) -> Option<Token> {
         let mut sub = self.sub_parser(src, pos);
+        sub.nested_text = Some(NestedText::ArrayIndex);
         let start = sub.pos();
         let parts = sub
             .called(stk, Construct::AssociativeArrayIndex, async |p, stk| {
@@ -2973,6 +2975,7 @@ impl Parser {
         start: &Position,
     ) -> PResult<Vec<Token>> {
         let mut sub = self.sub_parser(body, start);
+        sub.nested_text = Some(NestedText::HereDocument);
         let r = sub.read_here_data_parts(stk).await;
         let failed = sub.has_committed_failure();
         // The stack the sub-parse reports from: the one it froze when it
@@ -2997,9 +3000,11 @@ impl Parser {
             // here document's own among them -- are what gets reported.
             self.contexts.clone_from(&contexts);
             self.failure = failure.map(|failure| Failure {
-                origin: FailureOrigin::SubParse(
-                    syntax_error.map(|error| Box::new(error.of_one_command())),
-                ),
+                origin: FailureOrigin::SubParse(syntax_error.map(|error| {
+                    Box::new(
+                        error.in_nested_text(Some(NestedText::HereDocument), self.parse_shell_type),
+                    )
+                })),
                 ..failure
             });
             self.commit();

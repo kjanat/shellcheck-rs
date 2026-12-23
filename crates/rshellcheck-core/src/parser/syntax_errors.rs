@@ -3,7 +3,7 @@
 //! The productions name the cause with [`Parser::blame`] where they fail. A cause never changes
 //! which failure the parser reports, or its comments. The rest follows from the open constructs.
 
-use super::located_syntax_error::{LocatedSyntaxError, is_before};
+use super::located_syntax_error::{LocatedSyntaxError, NestedText, is_before};
 use super::{
     AnnContext, ContextStack, Dashed, Failure, FailureOrigin, PResult, Parser, Position, Severity,
     Shell,
@@ -740,6 +740,13 @@ impl Parser {
         pending: &PendingSyntaxError,
     ) -> bool {
         let stop = self.index_of(pending.stop);
+        // dash and busybox skip what no command starts with between backticks.
+        if pending.unread_rest.is_some()
+            && self.nested_text == Some(NestedText::Backticks)
+            && !self.knows_double_brackets_and_parentheses()
+        {
+            return false;
+        }
         match kind {
             ErrorKind::UnreadableDirective
             | ErrorKind::DirectiveWithoutCommand
@@ -772,29 +779,91 @@ impl Parser {
             ErrorKind::Unclosed { .. } => true,
             _ => {
                 let nothing_left = pending.at_end || self.is_blank_from(stop);
-                // POSIX 2.8.1 ends the shell at an expansion error. Bash outside POSIX mode only
-                // drops the command.
-                let is_evaluated_later =
-                    pending.open.iter().any(|(construct, _)| match construct {
-                        Construct::ArithmeticExpansion => self.parse_shell_type == Shell::Bash,
-                        Construct::ArithmeticCommand => {
-                            self.knows_double_brackets_and_parentheses()
-                        }
-                        Construct::LegacyArithmeticExpansion
-                        | Construct::ArithmeticArrayIndex
-                        | Construct::AssociativeArrayIndex => true,
-                        _ => false,
-                    });
                 // The shell drops a backslash at the end of the script, and times nothing for
                 // `time -p`.
                 let is_complete_in_the_shell = matches!(kind, ErrorKind::Incomplete)
                     && ["\\", "time"].contains(&self.text(blamed).as_str());
                 !(is_complete_in_the_shell
                     || self.is_the_name_of_a_loop(kind, blamed, pending)
-                    || is_evaluated_later && !nothing_left
+                    || self.goes_on_after_the_arithmetic(pending, nothing_left)
                     || self.has_more_words_after_a_test(pending))
             }
         }
+    }
+
+    /// Whether the shell goes on after an error in arithmetic. POSIX 2.8.1 ends the shell at an
+    /// expansion error, which ends a subshell or command substitution around it alone. Bash outside
+    /// POSIX mode only drops the command.
+    fn goes_on_after_the_arithmetic(
+        &self,
+        pending: &PendingSyntaxError,
+        nothing_left: bool,
+    ) -> bool {
+        use Construct::{
+            ArithmeticArrayIndex, ArithmeticCommand, ArithmeticExpansion, AssociativeArrayIndex,
+            BacktickExpansion, CommandSubstitution, HereDocument, LegacyArithmeticExpansion,
+            ProcessSubstitution, Subshell,
+        };
+        let Some(innermost) = pending.open.iter().rposition(|(construct, _)| {
+            matches!(
+                construct,
+                ArithmeticArrayIndex
+                    | ArithmeticCommand
+                    | ArithmeticExpansion
+                    | AssociativeArrayIndex
+                    | LegacyArithmeticExpansion
+            )
+        }) else {
+            return false;
+        };
+        let (construct, start) = pending.open[innermost];
+        let has_its_own_process = |(construct, _): &(Construct, Position)| {
+            matches!(
+                construct,
+                BacktickExpansion
+                    | CommandSubstitution
+                    | HereDocument
+                    | ProcessSubstitution
+                    | Subshell
+            )
+        };
+        if pending.open[innermost + 1..]
+            .iter()
+            .any(has_its_own_process)
+        {
+            return false;
+        }
+        if self.parse_shell_type == Shell::Bash {
+            return !nothing_left;
+        }
+        let is_apart = pending.open[..innermost].iter().any(has_its_own_process);
+        let is_ksh = self.knows_double_brackets_and_parentheses();
+        match construct {
+            ArithmeticExpansion => is_apart && !nothing_left,
+            ArithmeticCommand => is_ksh && is_apart && !nothing_left,
+            ArithmeticArrayIndex if is_ksh && !is_apart => false,
+            _ => !self.has_a_bare_parenthesis(self.index_of(start)),
+        }
+    }
+
+    /// Whether `a[..]` or `$[..]` has a parenthesis that is no word in a shell that reads the text
+    /// as plain words.
+    fn has_a_bare_parenthesis(&self, start: usize) -> bool {
+        let is_the_whole_input = self.nested_text == Some(NestedText::ArrayIndex);
+        let mut depth = 0;
+        let mut before = None;
+        for character in &self.input[start..] {
+            match character {
+                '(' if depth == 0 && before != Some('$') => return true,
+                '(' => depth += 1,
+                ')' if depth == 0 => return true,
+                ')' => depth -= 1,
+                ']' if depth == 0 && !is_the_whole_input => return false,
+                _ => {}
+            }
+            before = Some(*character);
+        }
+        false
     }
 
     /// `for @f in a`, whose name bash refuses when it runs the loop. POSIX mode ends there.

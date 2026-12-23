@@ -17,7 +17,7 @@
 //!   *problems* are always emitted. (`ShellCheck.Parser.parseNote` vs
 //!   `parseProblem`.)
 
-use self::located_syntax_error::LocatedSyntaxError;
+use self::located_syntax_error::{LocatedSyntaxError, NestedText};
 use self::syntax_errors::Blame;
 use crate::ast::{
     Annotation, AssignmentMode, CaseClause, CaseType, ConditionType, Dashed, Id, IfClause,
@@ -418,6 +418,8 @@ pub struct Parser {
     syntax_error: Option<Box<LocatedSyntaxError>>,
     /// Where the input starts in the script.
     start: Position,
+    /// Which text of the script the input is, where the shell can read it later.
+    nested_text: Option<NestedText>,
     /// Where the last line started that opens with `|`, `||` or `&&`.
     bad_break: Option<(Position, &'static str)>,
     /// Where each double-quoted string started whose end looks like the start of
@@ -595,6 +597,7 @@ impl Parser {
             sources: Vec::new(),
             syntax_error: None,
             start: Position { line: 1, column: 1 },
+            nested_text: None,
             bad_break: None,
             suspect_quotes: Vec::new(),
             after_single_bracket_test: None,
@@ -1253,9 +1256,11 @@ impl Parser {
         // [`Parser::problem_at`].
         if !self.committed {
             self.problems.extend(sub.problems);
+            let nested = sub.nested_text;
+            let shell = self.parse_shell_type;
             self.syntax_error = self.syntax_error.take().or_else(|| {
                 sub.syntax_error
-                    .map(|error| Box::new(error.of_one_command()))
+                    .map(|error| Box::new(error.in_nested_text(nested, shell)))
             });
         }
     }

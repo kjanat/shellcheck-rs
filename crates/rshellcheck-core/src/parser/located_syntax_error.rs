@@ -6,6 +6,7 @@
 
 use super::{Parser, Position};
 use crate::ast_lib;
+use crate::interface::Shell;
 use crate::syntax_error::{Construct, ErrorKind, OpenConstruct, SyntaxError};
 use std::ops::Range;
 
@@ -29,11 +30,33 @@ pub(super) enum TextInTheScript {
     Word(Position, Position),
 }
 
+/// Text of the script that some shells parse when they run the command that holds it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum NestedText {
+    ArrayIndex,
+    Backticks,
+    HereDocument,
+    TrapArgument,
+}
+
+impl NestedText {
+    /// Whether an error in the text fails that one command. dash, busybox and ksh parse more of it
+    /// with the script than bash does.
+    const fn is_parsed_later(self, shell: Shell) -> bool {
+        match self {
+            Self::ArrayIndex | Self::Backticks => matches!(shell, Shell::Bash),
+            Self::HereDocument => matches!(shell, Shell::Bash | Shell::Ksh),
+            Self::TrapArgument => true,
+        }
+    }
+}
+
 impl LocatedSyntaxError {
-    /// The shell parses the text of a sub-parse when it runs the command that holds the text.
-    pub(super) fn of_one_command(self) -> Self {
+    /// The error as the script around the text has it.
+    pub(super) fn in_nested_text(self, text: Option<NestedText>, shell: Shell) -> Self {
+        let is_parsed_later = text.is_some_and(|text| text.is_parsed_later(shell));
         Self {
-            stops_the_shell: false,
+            stops_the_shell: self.stops_the_shell && !is_parsed_later,
             ..self
         }
     }

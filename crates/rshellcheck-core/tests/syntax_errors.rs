@@ -166,14 +166,51 @@ fn an_arithmetic_expansion_stops_each_shell_except_bash() {
     }
 }
 
+/// What bash 5.3, ksh 93u+m 1.0.10, dash 0.5.13 and busybox 1.37 do: `true` where the shell stops.
 #[test]
-fn an_arithmetic_command_is_two_subshells_in_a_shell_without_one() {
-    let script = "(( (1*)+1 ))\necho next\n";
-    for shell in [Shell::Bash, Shell::Ksh] {
-        assert!(!stops(shell, script), "{shell:?}");
-    }
-    for shell in [Shell::Sh, Shell::Dash, Shell::BusyboxSh] {
-        assert!(stops(shell, script), "{shell:?}");
+fn an_error_in_nested_text_stops_the_shells_that_parse_it_with_the_script() {
+    for (script, bash, ksh, dash) in [
+        ("cat <<EOF\n$(echo '\nEOF\n", false, false, true),
+        ("cat <<EOF\n$(if a)\nEOF\n", false, false, true),
+        ("cat <<EOF\n`if a`\nEOF\n", false, false, true),
+        ("cat <<EOF\n$(echo `if a`)\nEOF\n", false, false, true),
+        ("cat <<EOF\n${a\nEOF\n", false, false, true),
+        ("cat <<EOF\n$(( (1*)+1 ))\nEOF\n", false, false, false),
+        ("cat <<EOF\n$((1+)\nEOF\n", false, false, true),
+        ("echo `if a`\n", false, true, true),
+        ("echo `echo \"a`\n", false, true, true),
+        ("echo `a |`\n", false, true, true),
+        ("echo `fi`\n", false, true, false),
+        ("echo `a; fi; b`\n", false, true, false),
+        ("echo `cat <<EOF\n$(if a)\nEOF\n`\n", false, false, true),
+        ("trap 'if a' EXIT\n", false, false, false),
+        ("a[(]=1\n", false, true, true),
+        ("a[1 + (2]=1\n", false, true, true),
+        ("a[1+]=1\n", false, true, false),
+        ("echo $[1+]\n", false, false, false),
+        ("echo $[(1+]\n", false, true, true),
+        ("echo $(( (1*)+1 ))\n", false, true, true),
+        ("echo $(( $(if a) ))\n", true, true, true),
+        ("echo $[ $(if a) ]\n", true, true, true),
+        ("(( $(if a) ))\n", true, true, true),
+        ("echo $(( `if a` ))\n", false, true, true),
+        ("a[$(if a)]=1\n", true, true, true),
+        ("( echo $(( (1*)+1 )) )\n", false, false, false),
+        ("echo $(echo $(( (1*)+1 )))\n", false, false, false),
+        ("echo `echo $(( (1*)+1 ))`\n", false, false, false),
+        ("(( (1*)+1 ))\n", false, true, true),
+        ("( (( (1*)+1 )) )\n", false, false, true),
+    ] {
+        let script = format!("{script}echo after\n");
+        let verdicts = [
+            Shell::Bash,
+            Shell::Ksh,
+            Shell::Sh,
+            Shell::Dash,
+            Shell::BusyboxSh,
+        ]
+        .map(|shell| stops(shell, &script));
+        assert_eq!(verdicts, [bash, ksh, dash, dash, dash], "{script}");
     }
 }
 

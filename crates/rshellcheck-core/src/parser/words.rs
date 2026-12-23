@@ -7,7 +7,7 @@ use super::{
 use crate::syntax_error::Construct;
 use reblessive::Stk;
 
-use super::located_syntax_error::TextInTheScript;
+use super::located_syntax_error::{NestedText, TextInTheScript};
 
 impl Parser {
     // words
@@ -1025,10 +1025,16 @@ impl Parser {
         let unescaped = unescape_backtick(&raw, quoted);
         let commands: String = unescaped.iter().map(|(character, _)| character).collect();
         let cmds = self
-            .subparse_commands(stk, &commands, &sub_start, |parser| {
-                let ranges = unescaped.into_iter().map(|(_, range)| range);
-                parser.characters_in_the_script(sub_start, ranges, raw.chars().count())
-            })
+            .subparse_commands(
+                stk,
+                &commands,
+                &sub_start,
+                NestedText::Backticks,
+                |parser| {
+                    let ranges = unescaped.into_iter().map(|(_, range)| range);
+                    parser.characters_in_the_script(sub_start, ranges, raw.chars().count())
+                },
+            )
             .await;
         let id = self.next_id_between(start, self.pos());
         Ok(Token::new(id, InnerToken::T_Backticked(cmds)))
@@ -1635,9 +1641,11 @@ impl Parser {
         stk: &mut Stk,
         raw: &str,
         start: &Position,
+        nested_text: NestedText,
         in_the_script: impl FnOnce(&Self) -> TextInTheScript,
     ) -> Vec<Token> {
         let mut sub = self.sub_parser(raw, start);
+        sub.nested_text = Some(nested_text);
         // `subParser = readCompoundListOrEmpty >> verifyEof`, and `verifyEof`
         // reports rather than fails, so the only way this fails is a consuming
         // failure inside the commands.
