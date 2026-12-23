@@ -1659,9 +1659,9 @@ impl Parser {
         } else {
             None
         };
-        let syntax_error = ending.or_else(|| sub.syntax_error.take());
-        sub.syntax_error =
-            syntax_error.map(|error| sub.located_in_the_script(error, &in_the_script(self)));
+        let syntax_error = ending.or_else(|| sub.syntax_error.take().map(|error| *error));
+        sub.syntax_error = syntax_error
+            .map(|error| Box::new(sub.located_in_the_script(error, &in_the_script(self))));
         self.merge_sub(sub);
         if failed {
             // `tryWithErrors .. <|> return []`: the error and the contexts it

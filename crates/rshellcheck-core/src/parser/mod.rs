@@ -415,7 +415,7 @@ pub struct Parser {
     sources: Vec<String>,
     /// The first syntax error of a sub-parse or past the last command. An error
     /// that ends the parse outranks it.
-    syntax_error: Option<LocatedSyntaxError>,
+    syntax_error: Option<Box<LocatedSyntaxError>>,
     /// Where the input starts in the script.
     start: Position,
     /// Where the last line started that opens with `|`, `||` or `&&`.
@@ -495,7 +495,7 @@ pub(super) struct Failure {
     /// Whether the parser had read all of its input.
     at_end: bool,
     /// What the production that failed blames. It stays out of the ranking.
-    blame: Option<Blame>,
+    blame: Option<Box<Blame>>,
     origin: FailureOrigin,
 }
 
@@ -1253,10 +1253,10 @@ impl Parser {
         // [`Parser::problem_at`].
         if !self.committed {
             self.problems.extend(sub.problems);
-            self.syntax_error = self
-                .syntax_error
-                .take()
-                .or_else(|| sub.syntax_error.map(LocatedSyntaxError::of_one_command));
+            self.syntax_error = self.syntax_error.take().or_else(|| {
+                sub.syntax_error
+                    .map(|error| Box::new(error.of_one_command()))
+            });
         }
     }
 
@@ -2011,7 +2011,7 @@ async fn parse_to_output_on(p: &mut Parser, stk: &mut Stk) -> DetailedParse {
     for (id, span) in std::mem::take(&mut p.sourced_positions) {
         positions.entry(id).or_insert(span);
     }
-    let syntax_error = p.syntax_error.take().map(|error| p.published(error));
+    let syntax_error = p.syntax_error.take().map(|error| p.published(*error));
     DetailedParse {
         output: ParseOutput {
             root,

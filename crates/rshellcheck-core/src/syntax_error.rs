@@ -114,7 +114,8 @@ pub enum ErrorKind {
     ElseIf,
     /// A here document that no line ends. The shell takes the rest of the script as its text.
     UnterminatedHereDocument {
-        /// The line that would end it, without the quotes of the `<<` word.
+        /// The line that would end it, without the quotes of the `<<` word. In a script with CRLF
+        /// lines it ends with the carriage return.
         end_token: String,
         /// The first line that resembles the end, as bytes of the script.
         near_miss: Option<Range<usize>>,
@@ -168,7 +169,11 @@ impl fmt::Display for ErrorKind {
             }
             Self::ElseIf => f.write_str("missing `fi` for the `if` that `else if` opens"),
             Self::UnterminatedHereDocument { end_token, .. } => {
-                write!(f, "missing here-document end `{end_token}`")
+                write!(
+                    f,
+                    "missing here-document end `{}`",
+                    end_token.replace('\r', "\\r")
+                )
             }
             Self::UnreadableDirective => f.write_str("invalid ShellCheck directive"),
             Self::DirectiveWithoutCommand => f.write_str("no command after this directive"),

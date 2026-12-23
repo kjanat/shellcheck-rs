@@ -587,3 +587,13 @@
   echo $(( (1*) + "(" ))
 >      ^^^ SC1073 Incomplete, the shell goes on
   echo after
+---
+  }\
+> ^ SC1089 Unopened { closing: "}", openings: ["{"] }
+---
+  a || }\
+>   ^^ SC1072 MissingCommand { operator: "||" }
+---
+  {\
+  foo; }
+> ^^^ SC1072 Unexpected { text: "foo" }

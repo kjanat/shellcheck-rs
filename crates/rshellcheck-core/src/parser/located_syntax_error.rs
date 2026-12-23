@@ -209,7 +209,7 @@ const fn past(position: Position, character: char) -> Position {
 
 /// The characters of a word that remain without its quotes and escapes, with the range that writes
 /// each of them. The first character of a `$'..'` with escapes has the range of the whole text, and
-/// the others have an empty one.
+/// the others have an empty one. A NUL ends that text, as in bash.
 pub(super) fn without_quotes(word: &[char], has_dollar_quotes: bool) -> Vec<(char, Range<usize>)> {
     let mut read = Vec::new();
     let mut quote = None;
@@ -223,7 +223,8 @@ pub(super) fn without_quotes(word: &[char], has_dollar_quotes: bool) -> Vec<(cha
                 let text: String = word[start..end].iter().collect();
                 if text.contains('\\') {
                     let ranges = std::iter::once(start..end).chain(std::iter::repeat(end..end));
-                    read.extend(ast_lib::decode_escapes(&text).chars().zip(ranges));
+                    let decoded = ast_lib::decode_escapes(&text);
+                    read.extend(decoded.chars().take_while(|read| *read != '\0').zip(ranges));
                 } else {
                     read.extend(text.chars().zip((start..end).map(|at| at..at + 1)));
                 }

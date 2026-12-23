@@ -3084,7 +3084,7 @@ impl Parser {
         };
         self.problem_at(p, p, Severity::ErrorC, code, message);
         if self.syntax_error.is_none() && !self.committed {
-            self.syntax_error = self.unread_rest(stk, code).await;
+            self.syntax_error = self.unread_rest(stk, code).await.map(Box::new);
         }
     }
 

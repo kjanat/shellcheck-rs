@@ -30,7 +30,7 @@ pub(super) struct Blame {
 
 /// What the parser knows about a failure before it reads the text around it.
 struct PendingSyntaxError {
-    blame: Option<Blame>,
+    blame: Option<Box<Blame>>,
     leading_operator: Option<(Position, &'static str)>,
     /// The code and text of the first comment on the construct that failed.
     explanation: Option<(i64, String, Position)>,
@@ -99,7 +99,7 @@ impl Parser {
                 .as_ref()
                 .is_none_or(|blame| matches!(blame.kind, ErrorKind::Unopened { .. }))
         {
-            failure.blame = Some(cause);
+            failure.blame = Some(Box::new(cause));
         }
     }
 
@@ -256,7 +256,7 @@ impl Parser {
         });
         self.blame_with(Blame {
             kind: ErrorKind::UnterminatedHereDocument {
-                end_token: end_token.trim_end_matches('\r').to_string(),
+                end_token: end_token.to_string(),
                 near_miss: None,
             },
             start,
@@ -716,11 +716,19 @@ impl Parser {
     }
 
     fn word_matches_exactly(&self, word: &str) -> bool {
-        self.starts_with(self.idx, word)
-            && self
-                .input
-                .get(self.idx + word.len())
-                .is_none_or(|next| next.is_whitespace() || ";&|()".contains(*next))
+        self.starts_with(self.idx, word) && !self.word_goes_on_at(self.idx + word.len())
+    }
+
+    /// Whether the character at an index belongs to the word before it. The shell removes a
+    /// backslash and the line feed after it first.
+    fn word_goes_on_at(&self, index: usize) -> bool {
+        let mut index = index;
+        while self.starts_with(index, "\\\n") {
+            index += 2;
+        }
+        self.input
+            .get(index)
+            .is_some_and(|next| !next.is_whitespace() && !"|&;<>()".contains(*next))
     }
 
     /// Whether the shell reports this error when it reads the script. It reads some of the text
@@ -732,22 +740,19 @@ impl Parser {
         pending: &PendingSyntaxError,
     ) -> bool {
         let stop = self.index_of(pending.stop);
-        let is_a_word = |opening: &str| {
-            self.input
-                .get(blamed.start + opening.len())
-                .is_some_and(|next| !next.is_whitespace() && !"|&;<>()".contains(*next))
-        };
         match kind {
             ErrorKind::UnreadableDirective
             | ErrorKind::DirectiveWithoutCommand
             | ErrorKind::Unclosed { opening: "[", .. } => false,
-            ErrorKind::Unclosed { opening: "[[", .. } => self.has_double_bracket_tests(),
+            ErrorKind::Unclosed { opening: "[[", .. } => {
+                self.knows_double_brackets_and_parentheses()
+            }
             ErrorKind::UnterminatedHereDocument { .. } => pending
                 .blame
                 .as_ref()
                 .is_some_and(|blame| blame.takes_a_closing),
             ErrorKind::UnreadableTest => {
-                self.has_double_bracket_tests()
+                self.knows_double_brackets_and_parentheses()
                     && self.starts_with(blamed.start, "[[")
                     && !pending.asks_for_a_space_before_the_closing()
                     && !self.has_an_operator_after_a_line_continuation(stop)
@@ -756,7 +761,7 @@ impl Parser {
                 !self.is_in_a_test_command(pending) || self.starts_with(blamed.start, "(")
             }
             ErrorKind::Unclosed { opening: "{", .. } | ErrorKind::EmptyBody { opening: "{" } => {
-                !is_a_word("{")
+                !self.word_goes_on_at(blamed.start + "{".len())
             }
             ErrorKind::Unopened { .. } if self.starts_a_longer_word(blamed.start) => false,
             ErrorKind::MissingCommand { .. }
@@ -772,8 +777,10 @@ impl Parser {
                 let is_evaluated_later =
                     pending.open.iter().any(|(construct, _)| match construct {
                         Construct::ArithmeticExpansion => self.parse_shell_type == Shell::Bash,
-                        Construct::ArithmeticCommand
-                        | Construct::LegacyArithmeticExpansion
+                        Construct::ArithmeticCommand => {
+                            self.knows_double_brackets_and_parentheses()
+                        }
+                        Construct::LegacyArithmeticExpansion
                         | Construct::ArithmeticArrayIndex
                         | Construct::AssociativeArrayIndex => true,
                         _ => false,
@@ -820,13 +827,7 @@ impl Parser {
     /// or `}` only as a word of its own.
     fn starts_a_longer_word(&self, index: usize) -> bool {
         openings_of(|closing| closing != ")" && self.starts_with(index, closing)).is_some_and(
-            |(closing, _)| {
-                !closing.starts_with(';')
-                    && self
-                        .input
-                        .get(index + closing.len())
-                        .is_some_and(|next| !next.is_whitespace() && !"|&;<>()".contains(*next))
-            },
+            |(closing, _)| !closing.starts_with(';') && self.word_goes_on_at(index + closing.len()),
         )
     }
 
@@ -878,14 +879,14 @@ impl Parser {
     }
 
     /// Whether `[[` is part of the grammar. It is an ordinary command elsewhere.
-    const fn has_double_bracket_tests(&self) -> bool {
+    const fn knows_double_brackets_and_parentheses(&self) -> bool {
         matches!(self.parse_shell_type, Shell::Bash | Shell::Ksh)
     }
 
     /// `[[` opens a test only as a word of its own.
     fn is_in_a_test_command(&self, pending: &PendingSyntaxError) -> bool {
         self.innermost(pending).is_some_and(|(construct, start)| {
-            let is_double = self.has_double_bracket_tests()
+            let is_double = self.knows_double_brackets_and_parentheses()
                 && self.starts_with(start, "[[")
                 && self
                     .input

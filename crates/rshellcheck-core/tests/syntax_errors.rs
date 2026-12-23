@@ -129,6 +129,23 @@ fn a_here_document_names_the_line_that_nearly_ends_it() {
     assert_eq!(near_miss, Some(line_start + 2..line_start + 10));
 }
 
+#[test]
+fn a_here_document_ends_at_its_word_with_the_carriage_return() {
+    let error = syntax_error_in("cat <<EOF\r\nbody\n").unwrap();
+    assert!(
+        matches!(&error.kind, ErrorKind::UnterminatedHereDocument { end_token, .. } if end_token == "EOF\r")
+    );
+    assert_eq!(error.to_string(), "missing here-document end `EOF\\r`");
+}
+
+#[test]
+fn a_nul_ends_the_quoted_part_of_a_here_document_word() {
+    for (word, end) in [("$'E\\x00F'", "E"), ("$'a\\0b'c", "ac")] {
+        let script = format!("cat <<{word}\nbody\n{end}\necho after\n");
+        assert_eq!(syntax_error_in(&script), None, "{word}");
+    }
+}
+
 fn stops(shell: Shell, script: &str) -> bool {
     parse_script_detailed(&ParseSpec {
         script: script.to_string(),
@@ -145,6 +162,17 @@ fn an_arithmetic_expansion_stops_each_shell_except_bash() {
     let script = "echo $(( (1*)+1 ))\necho next\n";
     assert!(!stops(Shell::Bash, script));
     for shell in [Shell::Sh, Shell::Dash, Shell::Ksh, Shell::BusyboxSh] {
+        assert!(stops(shell, script), "{shell:?}");
+    }
+}
+
+#[test]
+fn an_arithmetic_command_is_two_subshells_in_a_shell_without_one() {
+    let script = "(( (1*)+1 ))\necho next\n";
+    for shell in [Shell::Bash, Shell::Ksh] {
+        assert!(!stops(shell, script), "{shell:?}");
+    }
+    for shell in [Shell::Sh, Shell::Dash, Shell::BusyboxSh] {
         assert!(stops(shell, script), "{shell:?}");
     }
 }
