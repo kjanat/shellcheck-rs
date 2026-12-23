@@ -70,7 +70,13 @@ Linux, macOS, Windows, FreeBSD and Android.
 
 ### mise
 
-Add this to your `mise.toml`, or to `~/.config/mise/config.toml` for every project, and run `mise install`:
+One command installs it for every project:
+
+```sh
+mise use --global 'github:kjanat/shellcheck-rs[version_prefix=rshellcheck-v]'
+```
+
+To give it a short name in one project, add this to `mise.toml` and run `mise install`:
 
 ```toml
 [tools]
