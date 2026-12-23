@@ -5,7 +5,6 @@
 //! positions back to the characters of the script.
 
 use super::{Parser, Position};
-use crate::ast_lib;
 use crate::interface::Shell;
 use crate::syntax_error::{Construct, ErrorKind, OpenConstruct, SyntaxError};
 use std::ops::Range;
@@ -69,19 +68,20 @@ impl Parser {
         error: LocatedSyntaxError,
         text: &TextInTheScript,
     ) -> LocatedSyntaxError {
+        let offsets = self.offsets();
         let start_of = |position: Position| {
             if is_before(position, self.start) {
                 return position;
             }
             match text {
                 TextInTheScript::Characters(characters, end) => characters
-                    .get(self.index_of(position))
+                    .get(offsets.index_of(position))
                     .map_or(*end, |(start, _)| *start),
                 TextInTheScript::Word(start, _) => *start,
             }
         };
         let end_of = |position: Position| match text {
-            TextInTheScript::Characters(characters, _) => self
+            TextInTheScript::Characters(characters, _) => offsets
                 .index_of(position)
                 .checked_sub(1)
                 .and_then(|last| characters.get(last))
@@ -152,7 +152,8 @@ impl Parser {
     }
 
     pub(super) fn published(&self, error: LocatedSyntaxError) -> SyntaxError {
-        let byte = |position: Position| self.byte_offset(self.index_of(position));
+        let offsets = self.offsets();
+        let byte = |position: Position| offsets.bytes[offsets.index_of(position)];
         let byte_range = |(start, end): (Position, Position)| byte(start)..byte(end);
         SyntaxError {
             kind: match error.kind {
@@ -199,12 +200,34 @@ impl Parser {
             .fold(self.start, |here, character| past(here, *character))
     }
 
-    fn byte_offset(&self, index: usize) -> usize {
-        self.input
-            .iter()
-            .take(index)
-            .map(|character| character.len_utf8())
-            .sum()
+    pub(super) fn offsets(&self) -> Offsets {
+        let mut positions = Vec::with_capacity(self.input.len());
+        let mut bytes = Vec::with_capacity(self.input.len() + 1);
+        let mut here = self.start;
+        let mut byte = 0;
+        for character in &self.input {
+            positions.push(here);
+            bytes.push(byte);
+            here = past(here, *character);
+            byte += character.len_utf8();
+        }
+        bytes.push(byte);
+        Offsets { positions, bytes }
+    }
+}
+
+/// The position and the byte offset of each character, for more than a few lookups.
+pub(super) struct Offsets {
+    positions: Vec<Position>,
+    /// One more than there are characters: the last is the length of the text.
+    bytes: Vec<usize>,
+}
+
+impl Offsets {
+    /// The index of the character at a position.
+    pub(super) fn index_of(&self, position: Position) -> usize {
+        self.positions
+            .partition_point(|here| is_before(*here, position))
     }
 }
 
@@ -232,7 +255,7 @@ const fn past(position: Position, character: char) -> Position {
 
 /// The characters of a word that remain without its quotes and escapes, with the range that writes
 /// each of them. The first character of a `$'..'` with escapes has the range of the whole text, and
-/// the others have an empty one. A NUL ends that text, as in bash.
+/// the others have an empty one.
 pub(super) fn without_quotes(word: &[char], has_dollar_quotes: bool) -> Vec<(char, Range<usize>)> {
     let mut read = Vec::new();
     let mut quote = None;
@@ -246,8 +269,7 @@ pub(super) fn without_quotes(word: &[char], has_dollar_quotes: bool) -> Vec<(cha
                 let text: String = word[start..end].iter().collect();
                 if text.contains('\\') {
                     let ranges = std::iter::once(start..end).chain(std::iter::repeat(end..end));
-                    let decoded = ast_lib::decode_escapes(&text);
-                    read.extend(decoded.chars().take_while(|read| *read != '\0').zip(ranges));
+                    read.extend(ansi_c_text(&text).chars().zip(ranges));
                 } else {
                     read.extend(text.chars().zip((start..end).map(|at| at..at + 1)));
                 }
@@ -278,6 +300,97 @@ pub(super) fn without_quotes(word: &[char], has_dollar_quotes: bool) -> Vec<(cha
         index += 1;
     }
     read
+}
+
+/// The text of a `$'..'` as `ansicstr` of bash decodes it. A NUL ends it.
+fn ansi_c_text(text: &str) -> String {
+    let mut rest = text.as_bytes();
+    let mut decoded = Vec::new();
+    while let Some((byte, after)) = rest.split_first() {
+        rest = after;
+        let (true, Some((escape, after))) = (*byte == b'\\', rest.split_first()) else {
+            decoded.push(*byte);
+            continue;
+        };
+        rest = after;
+        let value = match escape {
+            b'a' => 0x07,
+            b'b' => 0x08,
+            b'e' | b'E' => 0x1B,
+            b'f' => 0x0C,
+            b'n' => b'\n',
+            b'r' => b'\r',
+            b't' => b'\t',
+            b'v' => 0x0B,
+            b'\\' | b'\'' | b'"' | b'?' => *escape,
+            b'0'..=b'7' => {
+                rest = &text.as_bytes()[text.len() - rest.len() - 1..];
+                low_byte(take_number(&mut rest, 8, 3).unwrap_or_default())
+            }
+            b'x' if rest.first() == Some(&b'{') => {
+                rest = &rest[1..];
+                let value = take_number(&mut rest, 16, usize::MAX).unwrap_or_default();
+                rest = rest.strip_prefix(b"}").unwrap_or(rest);
+                low_byte(value)
+            }
+            b'x' | b'u' | b'U' => {
+                let most_digits = match escape {
+                    b'x' => 2,
+                    b'u' => 4,
+                    _ => 8,
+                };
+                match take_number(&mut rest, 16, most_digits) {
+                    None => {
+                        decoded.extend([b'\\', *escape]);
+                        continue;
+                    }
+                    Some(value) if *escape == b'x' || value < 0x80 => low_byte(value),
+                    Some(value) => {
+                        let character =
+                            char::from_u32(value).unwrap_or(char::REPLACEMENT_CHARACTER);
+                        decoded.extend(character.encode_utf8(&mut [0; 4]).bytes());
+                        continue;
+                    }
+                }
+            }
+            b'c' if !rest.is_empty() => {
+                let control = rest[0];
+                let length = if rest.starts_with(b"\\\\") { 2 } else { 1 };
+                rest = &rest[length..];
+                match control {
+                    b'?' => 0x7F,
+                    _ => control.to_ascii_uppercase() & 0x1F,
+                }
+            }
+            _ => {
+                decoded.extend([b'\\', *escape]);
+                continue;
+            }
+        };
+        if value == 0 {
+            break;
+        }
+        decoded.push(value);
+    }
+    String::from_utf8_lossy(&decoded).into_owned()
+}
+
+const fn low_byte(value: u32) -> u8 {
+    value.to_le_bytes()[0]
+}
+
+/// Read a number of at most so many digits. The high bits of a longer one drop out.
+fn take_number(text: &mut &[u8], radix: u32, most_digits: usize) -> Option<u32> {
+    let digits = text
+        .iter()
+        .take(most_digits)
+        .map_while(|digit| char::from(*digit).to_digit(radix));
+    let length = digits.clone().count();
+    let value = digits.fold(0_u32, |value, digit| {
+        value.wrapping_mul(radix).wrapping_add(digit)
+    });
+    *text = &text[length..];
+    (length > 0).then_some(value)
 }
 
 /// The index of the quote that ends a `$'..'`, or the end of the word.

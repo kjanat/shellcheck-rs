@@ -1662,12 +1662,14 @@ impl Parser {
             .unwrap_or_else(|| sub.contexts.clone());
         let failure = sub.failure.clone();
         let live = sub.contexts.clone();
-        let ending = if failed {
-            sub.failure_as_syntax_error(stk).await
-        } else {
+        let found = sub.syntax_error.take().map(|error| *error);
+        let syntax_error = if self.committed || self.syntax_error.is_some() {
             None
+        } else if failed {
+            sub.failure_as_syntax_error(stk).await.or(found)
+        } else {
+            found
         };
-        let syntax_error = ending.or_else(|| sub.syntax_error.take().map(|error| *error));
         sub.syntax_error = syntax_error
             .map(|error| Box::new(sub.located_in_the_script(error, &in_the_script(self))));
         self.merge_sub(sub);

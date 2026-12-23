@@ -139,8 +139,22 @@ fn a_here_document_ends_at_its_word_with_the_carriage_return() {
 }
 
 #[test]
-fn a_nul_ends_the_quoted_part_of_a_here_document_word() {
-    for (word, end) in [("$'E\\x00F'", "E"), ("$'a\\0b'c", "ac")] {
+fn the_escapes_in_a_here_document_word_read_as_in_bash() {
+    for (word, end) in [
+        (r"$'E\x00F'", "E"),
+        (r"$'a\0b'c", "ac"),
+        (r"$'\uZZZZ\UZ\xZ'", r"\uZZZZ\UZ\xZ"),
+        (r"$'\u41\u00e9\U0001F600'", "A\u{e9}\u{1F600}"),
+        (r"$'\x41\x414\x{41}\x{4142}z'", "AA4ABz"),
+        (r"$'\xc3\xa9'", "\u{e9}"),
+        (r"$'\1012\502'", "A2B"),
+        (r"$'\q\8\c'", r"\q\8\c"),
+        (r"$'\cA\c?\c\\x'", "\u{1}\u{7f}\u{1c}x"),
+        (
+            r#"$'\a\b\e\E\f\t\v\\\'\"\?'"#,
+            "\u{7}\u{8}\u{1b}\u{1b}\u{c}\t\u{b}\\'\"?",
+        ),
+    ] {
         let script = format!("cat <<{word}\nbody\n{end}\necho after\n");
         assert_eq!(syntax_error_in(&script), None, "{word}");
     }

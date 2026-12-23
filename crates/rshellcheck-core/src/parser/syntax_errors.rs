@@ -13,6 +13,7 @@ use crate::ast_lib;
 use crate::interface::NoExternalSources;
 use crate::syntax_error::{Construct, ErrorKind, SyntaxError};
 use reblessive::Stk;
+use std::collections::HashSet;
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -230,8 +231,10 @@ impl Parser {
             line.strip_prefix(end_token)
                 .is_some_and(|rest| rest.trim_start().starts_with(')'))
         });
+        let offsets = self.offsets();
+        let open_starts: HashSet<usize> = self.open_starts.iter().copied().collect();
         let is_open = |start: Position| {
-            !is_before(start, self.start) && self.open_starts.contains(&self.index_of(start))
+            !is_before(start, self.start) && open_starts.contains(&offsets.index_of(start))
         };
         let mut open_constructs = contexts
             .iter()
