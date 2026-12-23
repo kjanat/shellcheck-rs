@@ -26,6 +26,9 @@ analyzeUnannotatedFunctions = true
 [tool.ruff]
 cache-dir = ".venv/cache/ruff"
 
+[tool.ty.src]
+include = ["bindings"]
+
 [tool.uv]
 package = false
 
