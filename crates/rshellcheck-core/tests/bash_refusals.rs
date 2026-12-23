@@ -128,6 +128,11 @@ const REFUSED: &[(&str, i64, &str)] = &[
         "Bash can't read this script: `then` can't start a command.",
     ),
     (
+        "time -p -- [[ -y b ]]",
+        15,
+        "Bash can't read this script: `-y` is not an operator in `[[ .. ]]`.",
+    ),
+    (
         "time [[ -y b ]]",
         9,
         "Bash can't read this script: `-y` is not an operator in `[[ .. ]]`.",
@@ -278,6 +283,16 @@ const ACCEPTED: &[&str] = &[
     "!let 'a[$(b | then)]'",
     "[[ a && ! ! -a b ]]",
     "[[ ( ! ! -a b ) ]]",
+    "[[ (! ! -a b) ]]",
+    "[[ ] >=\n]]",
+    "x=1 >f y=2 a[",
+    "[[ ! ! -y = b ]]",
+    "time -v [[ -y b ]]",
+    "time -p -p [[ -y b ]]",
+    "{[[ a ]] } [[ -y b ]]",
+    "if[[ a ]] then [[ -y b ]] fi",
+    "if a; then b; elif[[ c ]] then [[ -y d ]]; fi",
+    "[[ a &&! \\\n! -a b ]]",
     "x=1 >f a[",
     "x=(1)a[",
     "x=(1)\\\na[",
@@ -331,6 +346,16 @@ const ACCEPTED: &[&str] = &[
     "cat <<EOF\n$(a | then)\nEOF",
     "[[ ! ! -v b ]]",
 ];
+
+#[test]
+fn text_after_a_keyword_without_a_space_gets_no_error() {
+    let script = "a | then\nif[[ a ]] then [[ -y b ]] fi\n";
+    let places: Vec<i64> = refusals(&spec(script))
+        .iter()
+        .map(|(line, ..)| *line)
+        .collect();
+    assert_eq!(places, [1]);
+}
 
 #[test]
 fn text_that_bash_accepts_gets_no_sc9003() {

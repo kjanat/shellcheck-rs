@@ -21,6 +21,10 @@ use crate::syntax_error::{ErrorKind, SyntaxError};
 
 const REFUSED_BY_BASH: i64 = 9003;
 
+/// `[[ a ]`, `{a`, and `if[`, `if#`, `if!` and `if:`. The parser reads the test or the
+/// keyword that the author meant, and bash reads other commands from there on.
+const READ_AS_MEANT: [i64; 6] = [1033, 1054, 1069, 1099, 1129, 1130];
+
 const BINARY_OPERATORS: [&str; 15] = [
     "=", "==", "!=", "=~", "<", ">", "-eq", "-ne", "-lt", "-le", "-gt", "-ge", "-nt", "-ot", "-ef",
 ];
@@ -121,6 +125,9 @@ pub fn refusals_of_bash(script: &str, parsed: &ParseOutput) -> Vec<Refusal> {
         .filter(|(refusal, place)| !is_text_of_a_word(refusal, *place))
         .map(|(refusal, _)| refusal)
         .collect();
+    if let Some(misread) = text.first_misread_byte() {
+        refusals.retain(|refusal| refusal.error.byte_range.start <= misread);
+    }
     refusals.sort_by_key(|refusal| refusal.error.byte_range.start);
     let takes_the_rest =
         |refusal: &Refusal| matches!(refusal.error.kind, ErrorKind::Unclosed { .. });
@@ -155,6 +162,19 @@ struct Text<'a> {
 }
 
 impl Text<'_> {
+    fn first_misread_byte(&self) -> Option<usize> {
+        let file = &self.start_of(self.parsed.root.as_ref()?)?.file;
+        let notes = self.parsed.notes.iter();
+        let misread =
+            notes.filter(|note| READ_AS_MEANT.contains(&note.code) && note.start.file == *file);
+        misread
+            .map(|note| {
+                let (_, offsets) = self.read();
+                offsets.byte_at(offsets.index_of(Parser::local_pos(&note.start)))
+            })
+            .min()
+    }
+
     /// The outermost command substitutions in a token. bash parses them wherever they stand.
     fn substitutions_below<'t>(&self, token: &'t Token) -> Vec<&'t Token> {
         let mut found = Vec::new();
@@ -190,9 +210,10 @@ impl Text<'_> {
             InnerToken::TC_Binary {
                 typ: ConditionType::DoubleBracket,
                 op,
+                rhs,
                 ..
             } if !BINARY_OPERATORS.contains(&op.as_str())
-                && !self.is_unary_after_a_negation(op, token) =>
+                && !self.is_a_negated_expression(token, op, rhs) =>
             {
                 self.unknown_operator(token, op).into_iter().collect()
             }
@@ -200,7 +221,7 @@ impl Text<'_> {
                 typ: ConditionType::DoubleBracket,
                 op,
                 token: operand,
-            } if op != "!" && !is_a_unary_operator(op) && !self.compares_with(operand) => {
+            } if op != "!" && !self.starts_an_expression(op, operand) => {
                 self.unknown_operator(token, op).into_iter().collect()
             }
             InnerToken::TC_And {
@@ -212,7 +233,7 @@ impl Text<'_> {
                 typ: ConditionType::DoubleBracket,
                 op,
                 ..
-            } if op.starts_with('-') && !self.is_unary_after_a_negation(op, token) => {
+            } if op.starts_with('-') && !self.follows_a_negation(token) => {
                 self.unknown_operator(token, op).into_iter().collect()
             }
             _ => Vec::new(),
@@ -325,18 +346,18 @@ impl Text<'_> {
 
     /// Whether bash reads `a[` as the start of an index. In `x=1 >f a[` and `x=(1)a[` it is text.
     fn can_be_an_index(&self, assignments: &[Token], redirections: &[Token], name: &Token) -> bool {
-        let Some(last) = assignments.last() else {
+        let Some(first) = assignments.first() else {
             return true;
         };
-        let (Some((start_of_the_last, _)), Some((start_of_the_name, _))) =
-            (self.span_of(last), self.span_of(name))
+        let (Some((start_of_the_first, _)), Some((start_of_the_name, _))) =
+            (self.span_of(first), self.span_of(name))
         else {
             return false;
         };
         let has_a_redirection_between = redirections
             .iter()
             .filter_map(|redirection| self.span_of(redirection))
-            .any(|(start, _)| (start_of_the_last..start_of_the_name).contains(&start));
+            .any(|(start, _)| (start_of_the_first..start_of_the_name).contains(&start));
         let mut before = &self.read().0[..start_of_the_name];
         while let Some(joined) = before.strip_suffix(&['\\', '\n']) {
             before = joined;
@@ -434,21 +455,35 @@ impl Text<'_> {
     }
 
     /// `[[ ! ! -a b ]]`, where `-a` is a unary operator. In `[[ a == ! -a b ]]` the `!` is a word.
-    fn is_unary_after_a_negation(&self, operator: &str, token: &Token) -> bool {
-        if !is_a_unary_operator(operator) {
+    fn follows_a_negation(&self, token: &Token) -> bool {
+        let Some((start, _)) = self.span_of(token) else {
+            return false;
+        };
+        let mut before = without_blanks_at_the_end(&self.read().0[..start]);
+        if !before.ends_with(&['!']) {
             return false;
         }
-        self.span_of(token).is_some_and(|(start, _)| {
-            let is_a_negation = |word: &&[char]| **word == ['!'];
-            let mut words = self.read().0[..start]
-                .rsplit(|character| character.is_whitespace())
-                .filter(|word| !word.is_empty());
-            words.next().as_ref().is_some_and(is_a_negation)
-                && words.find(|word| !is_a_negation(word)).is_some_and(|word| {
-                    word.ends_with(&['('])
-                        || ['[', '&', '|'].iter().any(|c| word.ends_with(&[*c, *c]))
-                })
-        })
+        while let Some(rest) = before.strip_suffix(&['!']) {
+            let is_a_word = rest
+                .last()
+                .is_some_and(|last| last.is_whitespace() || "(&|".contains(*last));
+            if !is_a_word {
+                return false;
+            }
+            before = without_blanks_at_the_end(rest);
+        }
+        [&['('][..], &['[', '['], &['&', '&'], &['|', '|']]
+            .iter()
+            .any(|opening| before.ends_with(opening))
+    }
+
+    /// `[[ ! ! -v a ]]`, which the parser reads as `!`, an operator `-v` and `a`.
+    fn is_a_negated_expression(&self, token: &Token, word: &str, next: &Token) -> bool {
+        self.follows_a_negation(token) && self.starts_an_expression(word, next)
+    }
+
+    fn starts_an_expression(&self, word: &str, next: &Token) -> bool {
+        is_a_unary_operator(word) || self.compares_with(next)
     }
 
     /// Whether a word is an operator with an operand after it, as in `[[ -y == a ]]`, which compares
@@ -541,7 +576,7 @@ impl Text<'_> {
                     InnerToken::T_Pipeline { .. } | InnerToken::T_Banged(_)
                 ) =>
             {
-                if place == CommandPlace::Start && self.starts_with_the_keyword_time(token) {
+                if place == CommandPlace::Start && self.times_a_pipeline(token) {
                     CommandPlace::Start
                 } else {
                     CommandPlace::Arguments
@@ -556,15 +591,23 @@ impl Text<'_> {
         Some(self.read().1.byte_at(start))
     }
 
-    fn starts_with_the_keyword_time(&self, command: &Token) -> bool {
+    /// `time a`, `time -p a`, `time -- a` and `time -p -- a`. In `time -v a` bash runs a program
+    /// named `-v`.
+    fn times_a_pipeline(&self, command: &Token) -> bool {
         let InnerToken::T_SimpleCommand { assignments, words } = &*command.inner else {
             return false;
         };
-        assignments.is_empty()
-            && words.first().is_some_and(|name| {
-                get_literal_string(name).as_deref() == Some("time")
-                    && self.unquoted_span_of(name, "time").is_some()
-            })
+        let [name, options @ .., _] = words.as_slice() else {
+            return false;
+        };
+        let is = |word: &Token, text: &str| self.unquoted_span_of(word, text).is_some();
+        let has_options_of_bash = match options {
+            [] => true,
+            [option] => is(option, "-p") || is(option, "--"),
+            [first, second] => is(first, "-p") && is(second, "--"),
+            _ => false,
+        };
+        assignments.is_empty() && is(name, "time") && has_options_of_bash
     }
 
     /// `time || a`. A line feed, `;` or `&` may follow a `time` without a command.
@@ -722,6 +765,17 @@ impl Text<'_> {
             .and_then(|root| self.start_of(root))
             .map_or_else(String::new, |start| start.file.clone());
         FilePosition { file, line, column }
+    }
+}
+
+/// The text without its last blanks and line continuations.
+const fn without_blanks_at_the_end(mut text: &[char]) -> &[char] {
+    loop {
+        text = match text {
+            [rest @ .., '\\', '\n'] => rest,
+            [rest @ .., last] if last.is_whitespace() => rest,
+            _ => return text,
+        };
     }
 }
 
