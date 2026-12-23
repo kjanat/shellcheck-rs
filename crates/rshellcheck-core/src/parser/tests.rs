@@ -1524,6 +1524,8 @@ mod coproc_glob_dollar_tests {
             assert_eq!(codes(script), [2154, 2086], "{script:?}");
         }
         assert_eq!(codes("cat <<'EOF'\r\n$x\nEOF\r"), [1017, 2154, 2086]);
+        // A line continuation in the word leaves the body unquoted.
+        assert_eq!(codes("cat <<E\\\nOF\n$x\nEOF"), [2154, 2154, 2086]);
         // Upstream's end token still ends a document that the shell leaves open.
         assert_eq!(codes("cat <<'a'b\nx\n'a'b"), [2154, 2086]);
     }

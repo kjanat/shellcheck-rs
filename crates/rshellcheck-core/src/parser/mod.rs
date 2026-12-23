@@ -496,15 +496,16 @@ pub(super) struct Failure {
     at_end: bool,
     /// What the production that failed blames. It stays out of the ranking.
     blame: Option<Blame>,
-    ends: Ended,
+    origin: FailureOrigin,
 }
 
-/// What the shell gives up at a failure.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Ended {
-    Script,
-    /// The shell reads the body of a here document when it runs the command.
-    Command,
+/// Which text a failure comes from.
+#[derive(Debug, Clone)]
+enum FailureOrigin {
+    ThisInput,
+    /// The body of a here document, which a sub-parser read. Holds what that parser
+    /// makes of the failure, or `None` where a directive hides it.
+    HereDocumentBody(Option<Box<LocatedSyntaxError>>),
 }
 
 const DOUBLE_QUOTABLE: &str = "\\\"$`";
@@ -1320,7 +1321,7 @@ impl Parser {
                 explicit,
                 at_end: self.eof(),
                 blame: None,
-                ends: Ended::Script,
+                origin: FailureOrigin::ThisInput,
             });
         }
     }

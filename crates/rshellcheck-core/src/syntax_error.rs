@@ -4,7 +4,8 @@
 //! same failure as values, so that a language server, a linter or a formatter can write its own
 //! message, place it, and point at related text.
 //!
-//! [`parse_script_detailed`] returns it next to the tree and the parse notes.
+//! [`parse_script_detailed`] returns it next to the tree and the parse notes, and
+//! [`ParsedScript`](crate::ParsedScript) also checks the script.
 //!
 //! ```
 //! use rshellcheck_core::syntax_error::ErrorKind;

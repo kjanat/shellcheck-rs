@@ -9,7 +9,7 @@ use crate::syntax_error::{Construct, ErrorKind, OpenConstruct, SyntaxError};
 use std::ops::Range;
 
 /// A syntax error that is ready to publish, except for its byte offsets.
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub(super) struct LocatedSyntaxError {
     pub(super) kind: ErrorKind,
     pub(super) blamed: (Position, Position),

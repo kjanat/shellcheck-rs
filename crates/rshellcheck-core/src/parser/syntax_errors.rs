@@ -4,7 +4,9 @@
 //! which failure the parser reports, or its comments. The rest follows from the open constructs.
 
 use super::located_syntax_error::{LocatedSyntaxError, is_before};
-use super::{AnnContext, ContextStack, Ended, Failure, PResult, Parser, Position, Severity, Shell};
+use super::{
+    AnnContext, ContextStack, Failure, FailureOrigin, PResult, Parser, Position, Severity, Shell,
+};
 use crate::ast::Annotation;
 use crate::ast_lib;
 use crate::interface::NoExternalSources;
@@ -37,7 +39,6 @@ struct PendingSyntaxError {
     at_end: bool,
     open: Vec<(Construct, Position)>,
     annotations: Vec<AnnContext>,
-    ends_the_script: bool,
 }
 
 impl PendingSyntaxError {
@@ -214,7 +215,6 @@ impl Parser {
         };
         let pending = PendingSyntaxError {
             blame: failure.blame.clone(),
-            ends_the_script: failure.ends == Ended::Script,
             ..self.pending(stop, failure.at_end, stack)
         };
         (!self.code_is_disabled(1072)).then_some(pending)
@@ -254,7 +254,6 @@ impl Parser {
             at_end,
             open,
             annotations: self.ann_contexts.clone(),
-            ends_the_script: true,
         }
     }
 
@@ -263,8 +262,12 @@ impl Parser {
         &self,
         stk: &mut Stk,
     ) -> Option<LocatedSyntaxError> {
+        let failure = self.failure.as_ref()?;
+        if let FailureOrigin::HereDocumentBody(error) = &failure.origin {
+            return error.as_deref().cloned();
+        }
         let stack = self.frozen_contexts.as_ref().unwrap_or(&self.contexts);
-        let pending = self.pending_syntax_error(self.failure.as_ref()?, stack)?;
+        let pending = self.pending_syntax_error(failure, stack)?;
         stk.run(|stk| self.located(stk, pending)).await
     }
 
@@ -290,8 +293,7 @@ impl Parser {
         let positions_of =
             |range: CharRange| (self.position_at(range.start), self.position_at(range.end));
         Some(LocatedSyntaxError {
-            stops_the_shell: pending.ends_the_script
-                && self.shell_refuses(&kind, &blamed, &pending),
+            stops_the_shell: self.shell_refuses(&kind, &blamed, &pending),
             kind,
             blamed: positions_of(blamed),
             near_miss: pending

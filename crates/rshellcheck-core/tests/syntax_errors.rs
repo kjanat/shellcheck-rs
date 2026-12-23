@@ -2,7 +2,7 @@
 
 use rshellcheck_core::parser::{ParseSpec, parse_script_detailed};
 use rshellcheck_core::syntax_error::{Construct, ErrorKind};
-use rshellcheck_core::{Shell, SyntaxError};
+use rshellcheck_core::{CheckSpec, ParsedScript, Shell, SyntaxError, check_script};
 
 /// Scripts apart by a line `---`. A script line starts with two spaces, and a line that starts with
 /// `>` holds the error of the line above it.
@@ -65,6 +65,21 @@ fn a_syntax_error_blames_the_opening_or_the_token_that_breaks_the_script() {
         .collect();
     let actual = actual.join("---\n");
     assert_eq!(actual, SCRIPTS_WITH_THEIR_ERRORS);
+}
+
+#[test]
+fn a_parsed_script_gives_the_error_and_then_the_comments_of_one_parse() {
+    for script in ["echo $a\n", "echo $a\nfi\n", "if a; then\n"] {
+        let spec = CheckSpec {
+            script: script.to_string(),
+            shell_type_override: Some(Shell::Bash),
+            ..CheckSpec::default()
+        };
+        let parsed = ParsedScript::parse(&spec);
+        assert_eq!(parsed.syntax_error(), syntax_error_in(script).as_ref());
+        assert_eq!(parsed.output().root.is_some(), script.starts_with("echo"));
+        assert_eq!(parsed.check(), check_script(&spec));
+    }
 }
 
 #[test]

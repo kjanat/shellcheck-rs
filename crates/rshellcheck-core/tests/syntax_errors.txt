@@ -355,6 +355,18 @@
 > ^^ SC1073 Unclosed { opening: "$(", closing: ")" }, the shell goes on
   EOF
 ---
+  cat <<EOF
+  $([[ a
+>   ^^ SC1073 Unclosed { opening: "[[", closing: "]]" }, the shell goes on
+  EOF
+  ]]
+---
+  cat <<E\
+  OF
+  $(fi)
+>   ^^ SC1072 Unopened { closing: "fi", openings: ["if"] }, the shell goes on
+  EOF
+---
   cat <<"EOF
 >       ^ SC1073 Unclosed { opening: "\"", closing: "\"" }
   hello

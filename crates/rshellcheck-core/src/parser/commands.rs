@@ -1,9 +1,9 @@
 //! Lists, pipelines, simple commands, redirections, here-docs and the script entry (`ShellCheck.Parser` readScript / readSimpleCommand family).
 use super::located_syntax_error::without_quotes;
 use super::{
-    Annotation, AssignmentMode, Dashed, Ended, Failure, Id, InnerToken, PResult, ParseNote, Parser,
-    PendingHereDoc, Position, QUOTABLE_CHARS, Quoted, ReadingOfTheShell, Severity, Shell, Token,
-    ast_lib, columns,
+    Annotation, AssignmentMode, Dashed, Failure, FailureOrigin, Id, InnerToken, PResult, ParseNote,
+    Parser, PendingHereDoc, Position, QUOTABLE_CHARS, Quoted, ReadingOfTheShell, Severity, Shell,
+    Token, ast_lib, columns,
 };
 use crate::interface::ErrorMessage;
 use crate::syntax_error::{Construct, ErrorKind};
@@ -2620,7 +2620,11 @@ impl Parser {
         {
             self.reading_of_the_shell = ReadingOfTheShell::Taken;
             delim.clone_from(&end_in_the_shell);
-            quoted = Quoted::Quoted;
+            quoted = if is_quoted_for_the_shell(&word) {
+                Quoted::Quoted
+            } else {
+                Quoted::Unquoted
+            };
         }
         // Body is read lazily at next newline; for the slice, capture nothing now
         // and register a pending heredoc.
@@ -2957,9 +2961,15 @@ impl Parser {
             .frozen_contexts
             .clone()
             .unwrap_or_else(|| sub.contexts.clone());
+        let result = if failed { Err(()) } else { r };
         let failure = sub.failure.clone();
+        let syntax_error = if result.is_err() {
+            sub.failure_as_syntax_error(stk).await
+        } else {
+            None
+        };
         self.merge_sub(sub);
-        if let Ok(parts) = if failed { Err(()) } else { r } {
+        if let Ok(parts) = result {
             Ok(parts)
         } else {
             // A plain `subParse`, not `tryWithErrors`: the failure comes
@@ -2967,7 +2977,9 @@ impl Parser {
             // here document's own among them -- are what gets reported.
             self.contexts.clone_from(&contexts);
             self.failure = failure.map(|failure| Failure {
-                ends: Ended::Command,
+                origin: FailureOrigin::HereDocumentBody(
+                    syntax_error.map(|error| Box::new(error.of_one_command())),
+                ),
                 ..failure
             });
             self.commit();
@@ -3269,6 +3281,12 @@ fn strip_dynamic_prefix(word: &Token) -> Option<String> {
         return None;
     }
     Some(format!(".{str}"))
+}
+
+/// Whether the shell leaves the body of a here document with this word as it is. A
+/// line continuation in the word quotes nothing.
+fn is_quoted_for_the_shell(word: &str) -> bool {
+    word.replace("\\\n", "").contains(['\'', '"', '\\'])
 }
 
 /// The word after `<<` as the shell compares it with each line. The shell keeps

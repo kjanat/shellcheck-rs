@@ -8,6 +8,8 @@
   error of a script as one `SyntaxError` value: its kind, the bytes to blame,
   where the parser stopped, the constructs that were open, and whether the shell
   stops there too. A here document names the first line that resembles its end.
+- `rshellcheck_core::ParsedScript` parses a script once and gives its syntax error,
+  its tree and, through `check`, the comments of `check_script`.
 
 ### Fixed
 

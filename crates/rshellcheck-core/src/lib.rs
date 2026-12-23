@@ -57,9 +57,8 @@ mod test_support;
 struct ReadmeDoctests;
 
 pub use analytics::optional_checks::{OptionalCheck, optional_checks};
-pub use checker::check_script;
+pub use checker::{ParsedScript, check_script};
 pub use dialect::Dialect;
-
 pub use syntax_error::SyntaxError;
 
 pub use interface::{

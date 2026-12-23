@@ -56,25 +56,33 @@ runs in WebAssembly as well.
 ### Syntax errors
 
 ShellCheck describes one syntax error in up to six SC1xxx comments.
-`parser::parse_script_detailed` returns the same failure as one value: what is wrong, the bytes to blame, where the parser stopped, the
-constructs that were open, and whether the shell stops there too.
+`ParsedScript::syntax_error` returns the same failure as one value: what is wrong,
+the bytes to blame, where the parser stopped, the constructs that were open, and
+whether the shell stops there too.
 
 ```rust
 use rshellcheck_core::syntax_error::ErrorKind;
-use rshellcheck_core::parser::{ParseSpec, parse_script_detailed};
+use rshellcheck_core::{CheckSpec, ParsedScript};
 
-let script = "echo start\necho \"Publishing\n";
-let parsed = parse_script_detailed(&ParseSpec {
-    script: script.to_string(),
-    ..ParseSpec::default()
-});
-let error = parsed.syntax_error.unwrap();
+let spec = CheckSpec {
+    script: "echo start\necho \"Publishing\n".to_string(),
+    ..CheckSpec::default()
+};
+let parsed = ParsedScript::parse(&spec);
+let error = parsed.syntax_error().unwrap();
 
 assert_eq!(error.kind, ErrorKind::Unclosed { opening: "\"", closing: "\"" });
 assert_eq!(error.byte_range, 16..17);
-assert_eq!(error.stopped_at, script.len());
+assert_eq!(error.stopped_at, spec.script.len());
 assert!(error.stops_the_shell);
+
+let result = parsed.check();
+assert!(result.comments.iter().any(|c| c.comment.code == 1073));
 ```
+
+`check` uses the tree of that parse, so the script is parsed once. `output` gives
+the tree, the parse notes and the token positions before the checks run. A caller
+that needs no checks uses `parser::parse_script_detailed`.
 
 ## Versions
 
