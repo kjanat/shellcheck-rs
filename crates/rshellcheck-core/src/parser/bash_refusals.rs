@@ -53,14 +53,17 @@ pub fn refusals_of_bash(script: &str, parsed: &ParseOutput) -> Vec<Refusal> {
                     | InnerToken::T_HereDoc { .. }
                     | InnerToken::T_Include(_)
             )
-            || text.is_arithmetic_in_bash(token)
-            || text.is_a_quoted_let(token)
+            || text.is_something_else_in_bash(token)
         {
             continue;
         }
         refusals.extend(text.refusals_at(token));
         let children = pending.len();
-        token.inner.for_each_child(|child| pending.push(child));
+        token.inner.for_each_child(|child| {
+            if !text.is_a_single_quoted_let_argument(token, child) {
+                pending.push(child);
+            }
+        });
         pending[children..].reverse();
     }
     refusals.sort_by_key(|refusal| refusal.error.byte_range.start);
@@ -124,24 +127,56 @@ impl Text<'_> {
         }
     }
 
-    /// `(( a[$i ))`, which this parser reads as two subshells when the arithmetic fails.
-    fn is_arithmetic_in_bash(&self, token: &Token) -> bool {
-        matches!(&*token.inner, InnerToken::T_Subshell(_))
-            && self
-                .span_of(token)
-                .is_some_and(|(start, _)| self.read().0[start..].starts_with(&['(', '(']))
+    /// `(( a[$i ))` and `$((a) b)`, which this parser reads as subshells where bash reads
+    /// arithmetic, and `[[[ a ]]`, whose first word is an ordinary command.
+    fn is_something_else_in_bash(&self, token: &Token) -> bool {
+        let starts_with = |opening: &str| {
+            self.span_of(token).filter(|(start, _)| {
+                self.read().0[*start..]
+                    .iter()
+                    .copied()
+                    .take(opening.len())
+                    .eq(opening.chars())
+            })
+        };
+        match &*token.inner {
+            InnerToken::T_Subshell(_) => starts_with("((").is_some(),
+            InnerToken::T_DollarExpansion(_) => starts_with("$((").is_some(),
+            InnerToken::T_Condition {
+                typ: ConditionType::DoubleBracket,
+                ..
+            } => starts_with("[[").is_some_and(|(start, _)| {
+                !self.stands_apart(start) || !self.ends_a_word(start + "[[".len())
+            }),
+            _ => false,
+        }
     }
 
     /// `let 'a[$(b)]'`, whose argument the parser reads without its quotes, as bash does when the
-    /// command runs.
-    fn is_a_quoted_let(&self, token: &Token) -> bool {
-        let InnerToken::T_SimpleCommand { words, .. } = &*token.inner else {
+    /// command runs. bash reads a command substitution in double quotes with the script.
+    fn is_a_single_quoted_let_argument(&self, command: &Token, argument: &Token) -> bool {
+        let is_an_expression = matches!(&*command.inner, InnerToken::T_SimpleCommand { .. })
+            && matches!(&*argument.inner, InnerToken::TA_Sequence(_));
+        let (true, Some((from, _)), Some((to, _))) = (
+            is_an_expression,
+            self.span_of(command),
+            self.span_of(argument),
+        ) else {
             return false;
         };
-        words.first().and_then(get_literal_string).as_deref() == Some("let")
-            && self
-                .span_of(token)
-                .is_none_or(|(start, end)| self.slice(start, end).contains(['\'', '"']))
+        let mut quote = None;
+        let mut characters = self.read().0[from..to].iter();
+        while let Some(character) = characters.next() {
+            match (quote, character) {
+                (None | Some('"'), '\\') => {
+                    characters.next();
+                }
+                (Some(open), _) if open == *character => quote = None,
+                (None, '\'' | '"') => quote = Some(*character),
+                _ => {}
+            }
+        }
+        quote == Some('\'')
     }
 
     fn command(&self, redirections: &[Token], command: &Token) -> Option<Refusal> {
@@ -193,7 +228,7 @@ impl Text<'_> {
             return None;
         }
         let (start, _) = self.span_of(word)?;
-        if self.follows_a_backslash(start) {
+        if !self.stands_apart(start) {
             return None;
         }
         let bracket = start + name_length;
@@ -252,6 +287,10 @@ impl Text<'_> {
 
     fn unknown_operator(&self, test: &Token, operator: &str) -> Option<Refusal> {
         let (start, end) = self.span_of(test)?;
+        // bash reads `>=b` as `>` and the word `=b`.
+        if operator.starts_with(['<', '>']) && !self.ends_a_word(end) {
+            return None;
+        }
         let kind = ErrorKind::Unexpected {
             text: operator.to_string(),
         };
@@ -363,14 +402,21 @@ impl Text<'_> {
     /// The span of a word that the script writes without quotes or a backslash.
     fn unquoted_span_of(&self, token: &Token, word: &str) -> Option<(usize, usize)> {
         let (start, end) = self.span_of(token)?;
-        let is_unquoted = !self.follows_a_backslash(start) && self.slice(start, end) == word;
+        let is_unquoted = self.stands_apart(start) && self.slice(start, end) == word;
         is_unquoted.then_some((start, end))
     }
 
-    /// The span of a command name such as `\then` starts after the backslash.
-    fn follows_a_backslash(&self, index: usize) -> bool {
-        let (characters, _) = self.read();
-        index > 0 && characters[index - 1] == '\\'
+    /// Whether a word starts at an index. The span of `\then` starts after the backslash, and that
+    /// of `!then` after the `!`.
+    fn stands_apart(&self, index: usize) -> bool {
+        index == 0 || self.ends_a_word(index - 1)
+    }
+
+    fn ends_a_word(&self, index: usize) -> bool {
+        self.read()
+            .0
+            .get(index)
+            .is_none_or(|character| character.is_whitespace() || "|&;()<>`".contains(*character))
     }
 
     fn file_position(&self, index: usize) -> FilePosition {
@@ -408,7 +454,7 @@ fn closes_or_is_unclear(text: &[char]) -> bool {
                 open.pop();
             }
             (Some('`'), _, _) => {}
-            (_, '$', Some('(' | '{' | '[')) => {
+            (_, '$', Some('(' | '{' | '[')) | (Some('[' | '(' | '{'), '<' | '>', Some('(')) => {
                 open.push(text[index]);
                 index += 1;
             }
