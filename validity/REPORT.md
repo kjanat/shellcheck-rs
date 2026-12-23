@@ -854,3 +854,46 @@ Claim: sh's test has no -O: the test errors and the else branch runs.
 - absent: bash 3.2.57, bash 4.0, bash 4.2.53, bash 4.4.18, bash 5.0, bash 5.1.16, bash 5.2.37, bash 5.3, bosh 2024-03-21, brush 0.4.0, busybox 1.30.1, busybox 1.31.1, busybox 1.32.1, busybox 1.33.2, busybox 1.34.1, busybox 1.35.0, busybox 1.36.1, busybox 1.37.0, dash 0.5.8, dash 0.5.9.1, dash 0.5.10.2, dash 0.5.11.5, dash 0.5.12, dash 0.5.13, freebsd-sh 14.5, freebsd-sh 15.1, ksh 1.0.0, ksh 1.0.4, ksh 1.0.8, ksh 1.0.10, loksh 7.9, mksh R59c, netbsd-sh 10.2, netbsd-sh 11.0, oksh 7.9, osh 0.38.0, yash 2.59, zsh 5.8.1, zsh 5.9, zsh-sh 5.8.1, zsh-sh 5.9
 - unparsable: tcsh 6.24.16
   - tcsh 6.24.16: `: No such file or directory.`
+
+## SC9003
+
+Claim: bash refuses to run a script that ShellCheck's grammar accepts.
+
+- reproduces: bash 4.0, bash 4.2.53, bash 4.4.18, bash 5.0, bash 5.1.16, bash 5.2.37, bash 5.3
+- differs: bash 3.2.57, bosh 2024-03-21, brush 0.4.0, busybox 1.30.1, busybox 1.31.1, busybox 1.32.1, busybox 1.33.2, busybox 1.34.1, busybox 1.35.0, busybox 1.36.1, busybox 1.37.0, dash 0.5.8, dash 0.5.9.1, dash 0.5.10.2, dash 0.5.11.5, dash 0.5.12, dash 0.5.13, freebsd-sh 14.5, freebsd-sh 15.1, ksh 1.0.0, ksh 1.0.4, ksh 1.0.8, ksh 1.0.10, loksh 7.9, mksh R59c, netbsd-sh 10.2, netbsd-sh 11.0, oksh 7.9, osh 0.38.0, posh 0.14.1, tcsh 6.24.16, yash 2.59, zsh 5.8.1, zsh 5.9, zsh-sh 5.8.1, zsh-sh 5.9
+  - bash 3.2.57: `reproduces for the first script, absent for "a=(1 [b)"`
+  - bosh 2024-03-21: `absent for the first script, unparsable for "a=(1 [2]=(3 4))"`
+  - brush 0.4.0: `absent for the first script, reproduces for "echo a | then cat"`
+  - busybox 1.30.1: `absent for the first script, unparsable for "a=(1 [2]=(3 4))"`
+  - busybox 1.31.1: `absent for the first script, unparsable for "a=(1 [2]=(3 4))"`
+  - busybox 1.32.1: `absent for the first script, unparsable for "a=(1 [2]=(3 4))"`
+  - busybox 1.33.2: `absent for the first script, unparsable for "a=(1 [2]=(3 4))"`
+  - busybox 1.34.1: `absent for the first script, unparsable for "a=(1 [2]=(3 4))"`
+  - busybox 1.35.0: `absent for the first script, unparsable for "a=(1 [2]=(3 4))"`
+  - busybox 1.36.1: `absent for the first script, unparsable for "a=(1 [2]=(3 4))"`
+  - busybox 1.37.0: `absent for the first script, unparsable for "a=(1 [2]=(3 4))"`
+  - dash 0.5.8: `absent for the first script, unparsable for "a=(1 [2]=(3 4))"`
+  - dash 0.5.9.1: `absent for the first script, unparsable for "a=(1 [2]=(3 4))"`
+  - dash 0.5.10.2: `absent for the first script, unparsable for "a=(1 [2]=(3 4))"`
+  - dash 0.5.11.5: `absent for the first script, unparsable for "a=(1 [2]=(3 4))"`
+  - dash 0.5.12: `absent for the first script, unparsable for "a=(1 [2]=(3 4))"`
+  - dash 0.5.13: `absent for the first script, unparsable for "a=(1 [2]=(3 4))"`
+  - freebsd-sh 14.5: `absent for the first script, unparsable for "a=(1 [2]=(3 4))"`
+  - freebsd-sh 15.1: `absent for the first script, unparsable for "a=(1 [2]=(3 4))"`
+  - ksh 1.0.0: `reproduces for the first script, absent for "a=(1 [2]=(3 4))"`
+  - ksh 1.0.4: `reproduces for the first script, absent for "a=(1 [2]=(3 4))"`
+  - ksh 1.0.8: `reproduces for the first script, absent for "a=(1 [2]=(3 4))"`
+  - ksh 1.0.10: `reproduces for the first script, absent for "a=(1 [2]=(3 4))"`
+  - loksh 7.9: `absent for the first script, unparsable for "a=(1 [2]=(3 4))"`
+  - mksh R59c: `absent for the first script, reproduces for "echo a | then cat"`
+  - netbsd-sh 10.2: `absent for the first script, unparsable for "a=(1 [2]=(3 4))"`
+  - netbsd-sh 11.0: `absent for the first script, unparsable for "a=(1 [2]=(3 4))"`
+  - oksh 7.9: `absent for the first script, unparsable for "a=(1 [2]=(3 4))"`
+  - osh 0.38.0: `absent for the first script, reproduces for "echo a | then cat"`
+  - posh 0.14.1: `absent for the first script, unparsable for "a=(1 [2]=(3 4))"`
+  - tcsh 6.24.16: `absent for the first script, unparsable for "a=(1 [2]=(3 4))"`
+  - yash 2.59: `absent for the first script, reproduces for "echo a | then cat"`
+  - zsh 5.8.1: `absent for the first script, reproduces for "echo a | then cat"`
+  - zsh 5.9: `absent for the first script, reproduces for "echo a | then cat"`
+  - zsh-sh 5.8.1: `absent for the first script, reproduces for "echo a | then cat"`
+  - zsh-sh 5.9: `absent for the first script, reproduces for "echo a | then cat"`

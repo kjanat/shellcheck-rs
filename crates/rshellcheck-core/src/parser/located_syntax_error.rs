@@ -153,7 +153,7 @@ impl Parser {
 
     pub(super) fn published(&self, error: LocatedSyntaxError) -> SyntaxError {
         let offsets = self.offsets();
-        let byte = |position: Position| offsets.bytes[offsets.index_of(position)];
+        let byte = |position: Position| offsets.byte_at(offsets.index_of(position));
         let byte_range = |(start, end): (Position, Position)| byte(start)..byte(end);
         SyntaxError {
             kind: match error.kind {
@@ -201,33 +201,47 @@ impl Parser {
     }
 
     pub(super) fn offsets(&self) -> Offsets {
-        let mut positions = Vec::with_capacity(self.input.len());
-        let mut bytes = Vec::with_capacity(self.input.len() + 1);
-        let mut here = self.start;
-        let mut byte = 0;
-        for character in &self.input {
-            positions.push(here);
-            bytes.push(byte);
-            here = past(here, *character);
-            byte += character.len_utf8();
-        }
-        bytes.push(byte);
-        Offsets { positions, bytes }
+        Offsets::of(&self.input, self.start)
     }
 }
 
 /// The position and the byte offset of each character, for more than a few lookups.
 pub(super) struct Offsets {
+    /// Both have one more entry than there are characters, for the end of the text.
     positions: Vec<Position>,
-    /// One more than there are characters: the last is the length of the text.
     bytes: Vec<usize>,
 }
 
 impl Offsets {
+    pub(super) fn of(text: &[char], start: Position) -> Self {
+        let mut positions = Vec::with_capacity(text.len() + 1);
+        let mut bytes = Vec::with_capacity(text.len() + 1);
+        let mut here = start;
+        let mut byte = 0;
+        for character in text {
+            positions.push(here);
+            bytes.push(byte);
+            here = past(here, *character);
+            byte += character.len_utf8();
+        }
+        positions.push(here);
+        bytes.push(byte);
+        Self { positions, bytes }
+    }
+
     /// The index of the character at a position.
     pub(super) fn index_of(&self, position: Position) -> usize {
         self.positions
             .partition_point(|here| is_before(*here, position))
+            .min(self.bytes.len() - 1)
+    }
+
+    pub(super) fn position_at(&self, index: usize) -> Position {
+        self.positions[index]
+    }
+
+    pub(super) fn byte_at(&self, index: usize) -> usize {
+        self.bytes[index]
     }
 }
 

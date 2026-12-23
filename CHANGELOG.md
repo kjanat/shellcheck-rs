@@ -10,6 +10,9 @@
   stops there too. A here document names the first line that resembles its end.
 - `rshellcheck_core::ParsedScript` parses a script once and gives its syntax error,
   its tree and, through `check`, the comments of `check_script`.
+- SC9003, an error for a bash script that ShellCheck accepts and bash refuses,
+  such as `git[ "$a"`, `a | then b`, `a=(1 (2 3))` and `[[ $a -xz $b ]]`.
+  `ParsedScript::syntax_error` returns it too.
 
 ### Fixed
 

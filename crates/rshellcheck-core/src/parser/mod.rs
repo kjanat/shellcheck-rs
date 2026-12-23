@@ -17,6 +17,7 @@
 //!   *problems* are always emitted. (`ShellCheck.Parser.parseNote` vs
 //!   `parseProblem`.)
 
+pub(crate) use self::bash_refusals::refusals_of_bash;
 use self::located_syntax_error::{LocatedSyntaxError, NestedText};
 use self::syntax_errors::Blame;
 use crate::ast::{
@@ -33,6 +34,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 mod arithmetic;
+mod bash_refusals;
 mod commands;
 mod compound;
 mod conditions;

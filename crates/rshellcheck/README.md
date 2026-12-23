@@ -58,6 +58,8 @@ read or check.
 - SC9001 suggests a fix for a misspelled interpreter path such as
   `#!/usr/bni/env bash`, and SC9002 warns about a cleanup `trap` set for INT,
   TERM or HUP and not for EXIT.
+- SC9003 reports a bash script that ShellCheck accepts and bash refuses, such as
+  `git[ "$a"` or `a | then b`.
 - `--enable=clarify-parse-errors` rewords some fatal parser messages.
 - The json1 document lists the sourced files the run read, in `sources`.
 - Scripts nested thousands of levels deep check in linear time and do not

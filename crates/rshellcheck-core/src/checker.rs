@@ -62,7 +62,7 @@ impl<'spec> ParsedScript<'spec> {
 
     /// Parse as [`check_script_as`] does.
     pub fn parse_as(sys: Rc<dyn System>, spec: &'spec CheckSpec, dialect: Option<Dialect>) -> Self {
-        let parsed = parser::parse_script_detailed(&parser::ParseSpec {
+        let mut parsed = parser::parse_script_detailed(&parser::ParseSpec {
             filename: spec.filename.clone(),
             script: spec.script.clone(),
             check_sourced: spec.check_sourced,
@@ -84,6 +84,21 @@ impl<'spec> ParsedScript<'spec> {
             }),
             sys,
         });
+        let is_for_bash = parsed.output.root.as_ref().is_some_and(|root| {
+            let fallback = shell_from_filename(&spec.filename);
+            dialect.unwrap_or_else(|| analyzer_lib::determine_dialect(fallback, root))
+                == Dialect::Bash
+        });
+        if is_for_bash {
+            let mut errors = Vec::from_iter(parsed.syntax_error.take());
+            for refusal in parser::refusals_of_bash(&spec.script, &parsed.output) {
+                parsed.output.notes.push(refusal.note);
+                errors.push(refusal.error);
+            }
+            parsed.syntax_error = errors
+                .into_iter()
+                .min_by_key(|error| error.byte_range.start);
+        }
         Self {
             spec,
             dialect,
@@ -91,7 +106,8 @@ impl<'spec> ParsedScript<'spec> {
         }
     }
 
-    /// The syntax error that stopped the parser.
+    /// The first syntax error: the one that stopped the parser, or for a bash script the text that
+    /// the parser accepts and bash refuses (SC9003).
     #[must_use]
     pub const fn syntax_error(&self) -> Option<&SyntaxError> {
         self.parsed.syntax_error.as_ref()
@@ -170,6 +186,7 @@ impl<'spec> ParsedScript<'spec> {
 
         // Filter by severity / include / exclude.
         positioned.retain(|pc| should_include(pc, spec));
+        withhold_refusals_with_another_error(&mut positioned);
 
         // Sort by (file, line, column, severity, code, message), then nub away
         // exact duplicates and preserve the first occurrence. Upstream nubs
@@ -185,6 +202,26 @@ impl<'spec> ParsedScript<'spec> {
             sources: parse.sources,
         }
     }
+}
+
+/// Drop an SC9003 where another error already covers its text. SC2148 stands at the start of any
+/// script without a shebang.
+fn withhold_refusals_with_another_error(comments: &mut Vec<PositionedComment>) {
+    let errors: Vec<(Position, Position)> = comments
+        .iter()
+        .filter(|other| {
+            other.comment.severity == Severity::ErrorC
+                && other.comment.code != 9003
+                && other.comment.code != 2148
+        })
+        .map(|other| (other.start.clone(), other.end.clone()))
+        .collect();
+    comments.retain(|refusal| {
+        refusal.comment.code != 9003
+            || !errors
+                .iter()
+                .any(|(start, end)| *start <= refusal.start && refusal.start <= *end)
+    });
 }
 
 /// Improve presentation only: diagnostic positions and parsing decisions stay
