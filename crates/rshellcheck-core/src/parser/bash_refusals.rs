@@ -66,6 +66,7 @@ pub fn refusals_of_bash(script: &str, parsed: &ParseOutput) -> Vec<Refusal> {
         parsed,
         read: OnceCell::new(),
         ends_of_substitutions: OnceCell::new(),
+        parser: RefCell::new(None),
         end: Cell::new(usize::MAX),
         words_of_bash: RefCell::new(Vec::new()),
     };
@@ -153,8 +154,10 @@ struct Text<'a> {
     script: &'a str,
     parsed: &'a ParseOutput,
     read: OnceCell<(Vec<char>, Offsets)>,
-    /// The end of each `$(..)`, `$((..))` and `<(..)` in the tree, by its start.
+    /// The end of each `$(..)` and `<(..)` in the tree, by its start.
     ends_of_substitutions: OnceCell<HashMap<usize, usize>>,
+    /// Reads the substitutions that the tree does not have, as in `a[ # $(b) ]`.
+    parser: RefCell<Option<Parser>>,
     /// Where bash starts to read an index without an end, which takes the rest of the script.
     end: Cell<usize>,
     /// The bytes that bash reads as an array index and this parser as more than one word.
@@ -163,16 +166,48 @@ struct Text<'a> {
 
 impl Text<'_> {
     fn first_misread_byte(&self) -> Option<usize> {
-        let file = &self.start_of(self.parsed.root.as_ref()?)?.file;
-        let notes = self.parsed.notes.iter();
-        let misread =
-            notes.filter(|note| READ_AS_MEANT.contains(&note.code) && note.start.file == *file);
-        misread
-            .map(|note| {
-                let (_, offsets) = self.read();
-                offsets.byte_at(offsets.index_of(Parser::local_pos(&note.start)))
+        let root = self.parsed.root.as_ref()?;
+        let file = &self.start_of(root)?.file;
+        let misread: Vec<usize> = self
+            .parsed
+            .notes
+            .iter()
+            .filter(|note| READ_AS_MEANT.contains(&note.code) && note.start.file == *file)
+            .map(|note| self.read().1.index_of(Parser::local_pos(&note.start)))
+            .collect();
+        if misread.is_empty() {
+            return None;
+        }
+        let parsed_apart = self.spans_parsed_apart(root);
+        let first = misread
+            .into_iter()
+            .filter(|index| {
+                let next = parsed_apart.partition_point(|span| span.start <= *index);
+                next == 0 || !parsed_apart[next - 1].contains(index)
             })
-            .min()
+            .min()?;
+        Some(self.read().1.byte_at(first))
+    }
+
+    /// Separate spans, in the order of the script.
+    fn spans_parsed_apart(&self, root: &Token) -> Vec<Range<usize>> {
+        let mut spans = Vec::new();
+        let mut pending = vec![root];
+        while let Some(token) = pending.pop() {
+            match &*token.inner {
+                InnerToken::T_Backticked(_) => {
+                    spans.extend(self.span_of(token).map(|(start, end)| start..end));
+                }
+                InnerToken::T_HereDoc { body, .. } => {
+                    let parts = body.iter().filter_map(|part| self.span_of(part));
+                    spans.extend(parts.map(|(start, end)| start..end));
+                }
+                InnerToken::T_Include(_) => {}
+                _ => token.inner.for_each_child(|child| pending.push(child)),
+            }
+        }
+        spans.sort_by_key(|span| span.start);
+        spans
     }
 
     /// The outermost command substitutions in a token. bash parses them wherever they stand.
@@ -210,10 +245,10 @@ impl Text<'_> {
             InnerToken::TC_Binary {
                 typ: ConditionType::DoubleBracket,
                 op,
+                lhs,
                 rhs,
-                ..
             } if !BINARY_OPERATORS.contains(&op.as_str())
-                && !self.is_a_negated_expression(token, op, rhs) =>
+                && !self.is_a_negated_expression(lhs, op, rhs) =>
             {
                 self.unknown_operator(token, op).into_iter().collect()
             }
@@ -227,13 +262,15 @@ impl Text<'_> {
             InnerToken::TC_And {
                 typ: ConditionType::DoubleBracket,
                 op,
+                lhs,
                 ..
             }
             | InnerToken::TC_Or {
                 typ: ConditionType::DoubleBracket,
                 op,
+                lhs,
                 ..
-            } if op.starts_with('-') && !self.follows_a_negation(token) => {
+            } if op.starts_with('-') && !self.ends_in_a_negation(lhs) => {
                 self.unknown_operator(token, op).into_iter().collect()
             }
             _ => Vec::new(),
@@ -358,10 +395,7 @@ impl Text<'_> {
             .iter()
             .filter_map(|redirection| self.span_of(redirection))
             .any(|(start, _)| (start_of_the_first..start_of_the_name).contains(&start));
-        let mut before = &self.read().0[..start_of_the_name];
-        while let Some(joined) = before.strip_suffix(&['\\', '\n']) {
-            before = joined;
-        }
+        let before = without_continuations_at_the_end(&self.read().0[..start_of_the_name]);
         !before.ends_with(&[')']) && !has_a_redirection_between
     }
 
@@ -379,8 +413,8 @@ impl Text<'_> {
         if !self.stands_apart(start) {
             return None;
         }
-        let bracket = start + name_length;
         let name = &start_of_the_word[..name_length];
+        let bracket = self.end_of_unquoted(name, start)?;
         self.unclosed_bracket(
             bracket,
             end,
@@ -399,13 +433,18 @@ impl Text<'_> {
             return None;
         }
         let end_of_a_substitution = |start: usize| {
-            let end = self.ends_of_substitutions().get(&(bracket + start))?;
+            let start = bracket + start;
+            let in_the_tree = self.ends_of_substitutions().get(&start).copied();
+            let end = in_the_tree.or_else(|| self.end_of_a_hidden_substitution(start))?;
             Some(end - bracket)
         };
         let end = match end_of_the_index(&characters[bracket..], end_of_a_substitution) {
             IndexEnd::At(length) => Some(bracket + length),
             IndexEnd::Unclear if characters[..end_of_the_word].ends_with(&[']']) => return None,
-            IndexEnd::Unclear => Some(characters.len()),
+            IndexEnd::Unclear => {
+                self.end.set(bracket);
+                Some(characters.len())
+            }
             IndexEnd::Never => None,
         };
         if let Some(end) = end {
@@ -454,32 +493,26 @@ impl Text<'_> {
         Some(refusal)
     }
 
-    /// `[[ ! ! -a b ]]`, where `-a` is a unary operator. In `[[ a == ! -a b ]]` the `!` is a word.
-    fn follows_a_negation(&self, token: &Token) -> bool {
-        let Some((start, _)) = self.span_of(token) else {
-            return false;
-        };
-        let mut before = without_blanks_at_the_end(&self.read().0[..start]);
-        if !before.ends_with(&['!']) {
-            return false;
+    /// `[[ ! ! -a b ]]`, where `-a` is a unary operator and the parser reads `! !` as the left side
+    /// of a binary one. In `[[ a == ! -a b ]]` the `!` is a word.
+    fn ends_in_a_negation(&self, mut expression: &Token) -> bool {
+        loop {
+            expression = match &*expression.inner {
+                InnerToken::TC_And { rhs, .. } | InnerToken::TC_Or { rhs, .. } => rhs,
+                InnerToken::TC_Unary { op, token, .. } if op == "!" => token,
+                InnerToken::TC_Nullary { token, .. } => return self.is_a_negation(token),
+                _ => return false,
+            };
         }
-        while let Some(rest) = before.strip_suffix(&['!']) {
-            let is_a_word = rest
-                .last()
-                .is_some_and(|last| last.is_whitespace() || "(&|".contains(*last));
-            if !is_a_word {
-                return false;
-            }
-            before = without_blanks_at_the_end(rest);
-        }
-        [&['('][..], &['[', '['], &['&', '&'], &['|', '|']]
-            .iter()
-            .any(|opening| before.ends_with(opening))
+    }
+
+    fn is_a_negation(&self, word: &Token) -> bool {
+        self.unquoted_span_of(word, "!").is_some()
     }
 
     /// `[[ ! ! -v a ]]`, which the parser reads as `!`, an operator `-v` and `a`.
-    fn is_a_negated_expression(&self, token: &Token, word: &str, next: &Token) -> bool {
-        self.follows_a_negation(token) && self.starts_an_expression(word, next)
+    fn is_a_negated_expression(&self, first: &Token, word: &str, next: &Token) -> bool {
+        self.is_a_negation(first) && self.starts_an_expression(word, next)
     }
 
     fn starts_an_expression(&self, word: &str, next: &Token) -> bool {
@@ -502,19 +535,10 @@ impl Text<'_> {
         } else {
             &["]]", "&&", "||", ")"]
         };
-        let rest = &self.read().0[end..];
-        let blanks = rest
+        let rest = without_blanks_at_the_start(&self.read().0[end..]);
+        !closings
             .iter()
-            .take_while(|character| character.is_whitespace())
-            .count();
-        let ends_the_test = closings.iter().any(|closing| {
-            rest[blanks..]
-                .iter()
-                .copied()
-                .take(closing.len())
-                .eq(closing.chars())
-        });
-        !ends_the_test
+            .any(|closing| rest.iter().copied().take(closing.len()).eq(closing.chars()))
     }
 
     fn unknown_operator(&self, test: &Token, operator: &str) -> Option<Refusal> {
@@ -699,7 +723,7 @@ impl Text<'_> {
                 }
                 let is_a_substitution = match &*token.inner {
                     InnerToken::T_DollarExpansion(_) => !self.is_something_else_in_bash(token),
-                    InnerToken::T_DollarArithmetic(_) | InnerToken::T_ProcSub { .. } => true,
+                    InnerToken::T_ProcSub { .. } => true,
                     _ => false,
                 };
                 if is_a_substitution
@@ -716,9 +740,24 @@ impl Text<'_> {
         })
     }
 
-    fn slice(&self, start: usize, end: usize) -> String {
-        let (characters, _) = self.read();
-        characters[start..end].iter().collect()
+    fn end_of_a_hidden_substitution(&self, start: usize) -> Option<usize> {
+        let mut cached = self.parser.borrow_mut();
+        let mut parser = cached.take().unwrap_or_else(|| {
+            Parser::with_shell_flag("", self.script, true, Some(crate::Shell::Bash))
+        });
+        parser.idx = start;
+        let read = reblessive::Stack::new()
+            .enter(async |stk| match parser.peek() {
+                Some('$') => parser.read_dollar_expansion(stk).await,
+                _ => parser.read_proc_sub(stk).await,
+            })
+            .finish();
+        if read.is_err() || parser.has_committed_failure() || !parser.pending_heredocs.is_empty() {
+            return None;
+        }
+        let end = parser.idx;
+        *cached = Some(parser);
+        Some(end)
     }
 
     fn start_of(&self, token: &Token) -> Option<&FilePosition> {
@@ -738,14 +777,36 @@ impl Text<'_> {
     /// The span of a word that the script writes without quotes or a backslash.
     fn unquoted_span_of(&self, token: &Token, word: &str) -> Option<(usize, usize)> {
         let (start, end) = self.span_of(token)?;
-        let is_unquoted = self.stands_apart(start) && self.slice(start, end) == word;
+        let is_unquoted =
+            self.stands_apart(start) && self.end_of_unquoted(word, start) == Some(end);
         is_unquoted.then_some((start, end))
+    }
+
+    /// Where a word ends that starts at an index, over the line continuations in and after it.
+    fn end_of_unquoted(&self, word: &str, start: usize) -> Option<usize> {
+        let characters = &self.read().0;
+        let after_continuations = |mut index: usize| {
+            while characters[index..].starts_with(&['\\', '\n']) {
+                index += 2;
+            }
+            index
+        };
+        let mut index = start;
+        for character in word.chars() {
+            index = after_continuations(index);
+            if characters.get(index) != Some(&character) {
+                return None;
+            }
+            index += 1;
+        }
+        Some(after_continuations(index))
     }
 
     /// Whether a word starts at an index. The span of `\then` starts after the backslash, and that
     /// of `!then` after the `!`.
     fn stands_apart(&self, index: usize) -> bool {
-        index == 0 || self.ends_a_word(index - 1)
+        let before = without_continuations_at_the_end(&self.read().0[..index]);
+        before.is_empty() || self.ends_a_word(before.len() - 1)
     }
 
     fn ends_a_word(&self, index: usize) -> bool {
@@ -768,12 +829,27 @@ impl Text<'_> {
     }
 }
 
-/// The text without its last blanks and line continuations.
-const fn without_blanks_at_the_end(mut text: &[char]) -> &[char] {
+fn without_continuations_at_the_end(mut text: &[char]) -> &[char] {
+    while let [rest @ .., '\n'] = text {
+        let backslashes = rest.iter().rev().take_while(|c| **c == '\\').count();
+        if backslashes % 2 == 0 {
+            break;
+        }
+        text = &rest[..rest.len() - 1];
+    }
+    text
+}
+
+/// The text after its first blanks, line continuations and comments.
+fn without_blanks_at_the_start(mut text: &[char]) -> &[char] {
     loop {
         text = match text {
-            [rest @ .., '\\', '\n'] => rest,
-            [rest @ .., last] if last.is_whitespace() => rest,
+            ['\\', '\n', rest @ ..] => rest,
+            ['#', rest @ ..] => {
+                let length = rest.iter().take_while(|c| **c != '\n').count();
+                &rest[length..]
+            }
+            [first, rest @ ..] if first.is_whitespace() => rest,
             _ => return text,
         };
     }
@@ -790,8 +866,7 @@ enum IndexEnd {
     /// The length of the text up to and with the `]`.
     At(usize),
     Never,
-    /// The patterns of a `case` and the text of a here document hide which `)` closes a command
-    /// substitution, and `((` can start arithmetic or two subshells.
+    /// The parser can't read a command substitution in the index, or versions of bash differ.
     Unclear,
 }
 
@@ -802,8 +877,8 @@ enum Opening {
     Index,
     /// `$[`, and each `[` in it. bash reads `${` and `<(` in it as text.
     Arithmetic,
-    /// `$(`, `<(` or `>(`, and each `(` in it.
-    Substitution,
+    /// `$((`, and each `(` in it, which is arithmetic too.
+    Parentheses,
     /// `${`.
     Parameter,
     DoubleQuotes,
@@ -811,66 +886,53 @@ enum Opening {
 }
 
 /// The `]` for the `[` at the start of the text, as `parse_matched_pair` of bash counts them.
-/// The scan reads a substitution itself only where the parser saw none, as in `a[ # $(b)`.
 fn end_of_the_index(
     text: &[char],
     end_of_a_substitution: impl Fn(usize) -> Option<usize>,
 ) -> IndexEnd {
-    use Opening::{Arithmetic, Backticks, DoubleQuotes, Index, Parameter, Substitution};
+    use Opening::{Arithmetic, Backticks, DoubleQuotes, Index, Parameter, Parentheses};
     let mut open: Vec<Opening> = Vec::new();
     let mut index = 0;
     let mut is_after_a_dollar = false;
-    let mut has_arithmetic = false;
-    let mut before = None;
     while let Some(character) = text.get(index) {
         let next = text.get(index + 1);
         let has_escapes = is_after_a_dollar;
         is_after_a_dollar = *character == '$' && !has_escapes;
         let innermost = open.last().copied();
         index += 1;
-        let previous = before.replace(*character);
         match (innermost, character, next) {
-            (_, '\\', _) => {
-                index += 1;
-                if next == Some(&'\n') {
-                    before = previous;
-                }
-            }
+            (_, '\\', _) => index += 1,
             (Some(Backticks), '`', _) | (Some(DoubleQuotes), '"', _) => {
                 open.pop();
             }
             // bash 5.3 reads `${ b; }` in arithmetic, and older versions read it as text.
-            (Some(Arithmetic), '$', Some('{'))
+            (Some(Arithmetic | Parentheses), '$', Some('{'))
                 if text.get(index + 1).is_some_and(|c| " \t\n|".contains(*c)) =>
             {
                 return IndexEnd::Unclear;
             }
-            (Some(Backticks), _, _) | (Some(Arithmetic), '$', Some('{')) => {}
+            (Some(Backticks), _, _) | (Some(Arithmetic | Parentheses), '$', Some('{')) => {}
             (_, '$', Some('(' | '{' | '[')) if !has_escapes => {
                 is_after_a_dollar = false;
-                if let Some(end) = end_of_a_substitution(index - 1) {
+                if text[index] == '(' && text.get(index + 1) != Some(&'(') {
+                    let Some(end) = end_of_a_substitution(index - 1) else {
+                        return IndexEnd::Unclear;
+                    };
                     index = end;
-                    before = Some(')');
                     continue;
                 }
-                has_arithmetic |= text[index..].starts_with(&['(', '(']);
-                before = Some(text[index]);
                 open.push(match text[index] {
-                    '(' => Substitution,
+                    '(' => Parentheses,
                     '{' => Parameter,
                     _ => Arithmetic,
                 });
                 index += 1;
             }
-            (Some(Index | Substitution | Parameter), '<' | '>', Some('(')) => {
-                if let Some(end) = end_of_a_substitution(index - 1) {
-                    index = end;
-                    before = Some(')');
-                    continue;
-                }
-                before = Some('(');
-                open.push(Substitution);
-                index += 1;
+            (Some(Index | Parameter), '<' | '>', Some('(')) => {
+                let Some(end) = end_of_a_substitution(index - 1) else {
+                    return IndexEnd::Unclear;
+                };
+                index = end;
             }
             (_, '`', _) => open.push(Backticks),
             (Some(DoubleQuotes), _, _) => {}
@@ -882,7 +944,7 @@ fn end_of_the_index(
                 index = end + 1;
             }
             (Some(Index | Arithmetic), ']', _)
-            | (Some(Substitution), ')', _)
+            | (Some(Parentheses), ')', _)
             | (Some(Parameter), '}', _) => {
                 open.pop();
                 if open.is_empty() {
@@ -890,28 +952,13 @@ fn end_of_the_index(
                 }
             }
             (None, '[', _) => open.push(Index),
-            (Some(kind @ (Index | Arithmetic)), '[', _) | (Some(kind @ Substitution), '(', _) => {
+            (Some(kind @ (Index | Arithmetic)), '[', _) | (Some(kind @ Parentheses), '(', _) => {
                 open.push(kind);
-            }
-            (Some(Substitution), 'c', _)
-                if text[index - 1..].starts_with(&['c', 'a', 's', 'e']) =>
-            {
-                return IndexEnd::Unclear;
-            }
-            (Some(Substitution), '<', Some('<')) => return IndexEnd::Unclear,
-            (Some(Substitution), '#', _) if text[..index - 1].ends_with(&['(', '(']) => {
-                return IndexEnd::Unclear;
-            }
-            (Some(Substitution), '#', _) if previous.is_some_and(|c| " \t\n(;|&".contains(c)) => {
-                index += text[index..]
-                    .iter()
-                    .take_while(|character| **character != '\n')
-                    .count();
             }
             _ => {}
         }
     }
-    if has_arithmetic && open.contains(&Substitution) {
+    if open.contains(&Parentheses) {
         IndexEnd::Unclear
     } else {
         IndexEnd::Never

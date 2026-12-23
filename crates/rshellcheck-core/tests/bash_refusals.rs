@@ -128,6 +128,16 @@ const REFUSED: &[(&str, i64, &str)] = &[
         "Bash can't read this script: `then` can't start a command.",
     ),
     (
+        "a | th\\\nen",
+        5,
+        "Bash can't read this script: `then` can't start a command.",
+    ),
+    (
+        "ti\\\nme && a",
+        1,
+        "Bash can't read this script: `time` needs a command before `&&`.",
+    ),
+    (
         "time -p -- [[ -y b ]]",
         15,
         "Bash can't read this script: `-y` is not an operator in `[[ .. ]]`.",
@@ -235,6 +245,19 @@ fn nothing_after_an_unclosed_index_gets_an_error() {
     };
     assert_eq!(places("a | then\nb[1\nc[2\na | then\n"), [(1, 5), (2, 2)]);
     assert_eq!(places("a | then\na | fi\n"), [(1, 5), (2, 5)]);
+    assert_eq!(places("a\\\nb[1"), [(2, 2)]);
+    assert_eq!(places("time -\\\np [[ -y b ]]"), [(2, 6)]);
+    assert_eq!(places("echo `[[ a ]`\na | then"), [(2, 5)]);
+    assert_eq!(
+        places("cat <<E\n$(if[[ a ]]; then b; fi)\nE\na | then"),
+        [(4, 5)]
+    );
+    assert_eq!(places("[[ -y == # a\n]]"), [(1, 4)]);
+    assert_eq!(places("a \\\\\nb[1"), [(2, 2)]);
+    assert_eq!(
+        places("a[ # $(case x in x) b;; esac) ]\na | then\n"),
+        [(2, 5)]
+    );
 }
 
 const ACCEPTED: &[&str] = &[
@@ -286,6 +309,11 @@ const ACCEPTED: &[&str] = &[
     "[[ (! ! -a b) ]]",
     "[[ ] >=\n]]",
     "x=1 >f y=2 a[",
+    "[[ a && ! # b\n! -a c ]]",
+    "[[ a || ! ! ! -a b ]]",
+    "a | th\\\\\nen",
+    "a[ # $(cat <<E\n)]\nE\n) ]",
+    "a[$((a) b)]",
     "[[ ! ! -y = b ]]",
     "time -v [[ -y b ]]",
     "time -p -p [[ -y b ]]",
@@ -415,6 +443,7 @@ fn another_error_on_the_same_operator_replaces_the_comment() {
         ("[[ $a -a $b ]]", 2108),
         ("[[ $a == ! -a $b ]]", 2108),
         ("[[ -n ! -o $b ]]", 2110),
+        ("[[ !\\\n! -a $b ]]", 2108),
         ("[[ $a <= $b ]]", 2122),
     ] {
         let codes = codes(script);
