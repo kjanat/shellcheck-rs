@@ -2,6 +2,22 @@
 
 ## [Unreleased]
 
+### Added
+
+- `rshellcheck_core::parser::parse_script_detailed` also returns the syntax
+  error of a script as one `SyntaxError` value: its kind, the bytes to blame,
+  where the parser stopped, the constructs that were open, and whether the shell
+  stops there too. A here document names the first line that resembles its end.
+- `rshellcheck_core::ParsedScript` parses a script once and gives its syntax error,
+  its tree and, through `check`, the comments of `check_script`.
+
+### Fixed
+
+- A here document with a partly quoted word, such as `<<'a'b`, ends at the line
+  `ab`, as in the shell. ShellCheck 0.12.0 reads it as unterminated.
+
+## [2.0.0] - 2026-12-12
+
 Upstream: ShellCheck 0.12.0 at `5e068a5700cf`.
 
 ### Breaking Changes

@@ -11,7 +11,8 @@ use crate::interface::{
     CheckResult, CheckSpec, Code, Comment, NoExternalSources, Position, PositionedComment,
     RcParseNote, RcParseProblem, Severity, System, TokenComment,
 };
-use crate::parser::{self, ParseNote};
+use crate::parser::{self, DetailedParse, ParseNote, ParseOutput};
+use crate::syntax_error::SyntaxError;
 use std::rc::Rc;
 
 /// `checkScript` with the default interface: no sourced file is ever read, and
@@ -37,97 +38,152 @@ pub fn check_script_as(
     spec: &CheckSpec,
     dialect: Option<Dialect>,
 ) -> CheckResult {
-    let mut parse = parser::parse_script_spec(&parser::ParseSpec {
-        filename: spec.filename.clone(),
-        script: spec.script.clone(),
-        check_sourced: spec.check_sourced,
-        shell_flag_specified: dialect.is_some(),
-        shell_hint: dialect
-            .map(Dialect::floor)
-            .or_else(|| shell_from_filename(&spec.filename)),
-        rc_annotations: spec.rc.as_ref().map_or_default(|rc| rc.annotations.clone()),
-        rc_notes: spec
-            .rc
-            .as_ref()
-            .map_or_default(|rc| rc.parse_notes.iter().map(rc_parse_note).collect()),
-        rc_problems: spec.rc.as_ref().map_or_default(|rc| {
-            rc.parse_problems
-                .iter()
-                .map(rc_parse_note)
-                .chain(rc.parse_problem.as_ref().map(rc_problem_note))
-                .collect()
-        }),
-        sys,
-    });
+    ParsedScript::parse_as(sys, spec, dialect).check()
+}
 
-    // Keep upstream-compatible wording by default; callers can opt into more
-    // useful fatal-error context without changing diagnostic codes or spans.
-    let clarify = analytics::optional_checks::clarify_parse_errors_enabled;
-    let clarify_enabled = spec.optional_checks.iter().any(|name| clarify(name))
-        || spec.rc.as_ref().is_some_and(|rc| {
-            rc.annotations
-                .iter()
-                .any(|a| matches!(a, crate::ast::Annotation::EnableComment(name) if clarify(name)))
-        });
-    if clarify_enabled {
-        clarify_parse_errors(&mut parse.notes);
+/// A parsed script, ready for [`check`](Self::check).
+///
+/// It serves a caller that wants the syntax error or the tree as well as the
+/// comments: the script is parsed once. [`check_script`] is the shorthand for a
+/// caller that wants only the comments.
+pub struct ParsedScript<'spec> {
+    spec: &'spec CheckSpec,
+    dialect: Option<Dialect>,
+    parsed: DetailedParse,
+}
+
+impl<'spec> ParsedScript<'spec> {
+    /// Parse as [`check_script`] does.
+    #[must_use]
+    pub fn parse(spec: &'spec CheckSpec) -> Self {
+        let dialect = spec.shell_type_override.map(Dialect::from);
+        Self::parse_as(Rc::new(NoExternalSources), spec, dialect)
     }
 
-    // Parse comments (SC1xxx): already positioned.
-    let mut positioned: Vec<PositionedComment> =
-        parse.notes.iter().map(note_to_positioned).collect();
-
-    // Analysis comments (SC2xxx/SC3xxx): resolved from ids via the position map.
-    let dataflow_error = if let Some(root) = parse.root {
-        // `asOptionalChecks = getEnableDirectives root ++ csOptionalChecks spec`
-        let mut optional = analyzer_lib::get_enable_directives(&root);
-        optional.extend(spec.optional_checks.iter().cloned());
-        let fallback = shell_from_filename(&spec.filename);
-        let checked_as =
-            dialect.unwrap_or_else(|| analyzer_lib::determine_dialect(fallback, &root));
-        let params = analyzer_lib::make_parameters_as(
-            root,
-            parse.positions,
+    /// Parse as [`check_script_as`] does.
+    pub fn parse_as(sys: Rc<dyn System>, spec: &'spec CheckSpec, dialect: Option<Dialect>) -> Self {
+        let parsed = parser::parse_script_detailed(&parser::ParseSpec {
+            filename: spec.filename.clone(),
+            script: spec.script.clone(),
+            check_sourced: spec.check_sourced,
+            shell_flag_specified: dialect.is_some(),
+            shell_hint: dialect
+                .map(Dialect::floor)
+                .or_else(|| shell_from_filename(&spec.filename)),
+            rc_annotations: spec.rc.as_ref().map_or_default(|rc| rc.annotations.clone()),
+            rc_notes: spec
+                .rc
+                .as_ref()
+                .map_or_default(|rc| rc.parse_notes.iter().map(rc_parse_note).collect()),
+            rc_problems: spec.rc.as_ref().map_or_default(|rc| {
+                rc.parse_problems
+                    .iter()
+                    .map(rc_parse_note)
+                    .chain(rc.parse_problem.as_ref().map(rc_problem_note))
+                    .collect()
+            }),
+            sys,
+        });
+        Self {
+            spec,
             dialect,
-            fallback,
-            spec.extended_analysis,
-        );
-        let analysis = analytics::analyze_with(&params, &optional);
-        let policy = dialect_policy::Policy::of(checked_as, &params.root);
-        let mut silencers = Silencers::default();
-        for tc in analysis {
-            if annotation_ignores(
-                &params,
-                &mut silencers,
-                tc.id,
-                tc.comment.code,
-                spec.check_sourced,
-            ) || !policy.keeps(tc.comment.code)
-            {
-                continue;
-            }
-            positioned.push(token_to_position(&tc, &params.token_positions));
+            parsed,
         }
-        params.dataflow_error
-    } else {
-        None
-    };
+    }
 
-    // Filter by severity / include / exclude.
-    positioned.retain(|pc| should_include(pc, spec));
+    /// The syntax error that stopped the parser.
+    #[must_use]
+    pub const fn syntax_error(&self) -> Option<&SyntaxError> {
+        self.parsed.syntax_error.as_ref()
+    }
 
-    // Sort by (file, line, column, severity, code, message), then nub away
-    // exact duplicates and preserve the first occurrence. Upstream nubs
-    // first, with the same result. Duplicates share a key, and the stable
-    // sort leaves each run of one key in its original order.
-    positioned.sort_by(|a, b| order_key(a).cmp(&order_key(b)));
-    positioned = nub_sorted(positioned);
+    /// The tree, the parse notes and the token positions.
+    #[must_use]
+    pub const fn output(&self) -> &ParseOutput {
+        &self.parsed.output
+    }
 
-    CheckResult {
-        filename: spec.filename.clone(),
-        comments: positioned,
-        dataflow_error,
-        sources: parse.sources,
+    /// Run the checks on the tree, and collect the comments of the parse and of the
+    /// checks.
+    #[must_use]
+    pub fn check(self) -> CheckResult {
+        let Self {
+            spec,
+            dialect,
+            parsed: DetailedParse {
+                output: mut parse, ..
+            },
+        } = self;
+
+        // Keep upstream-compatible wording by default; callers can opt into more
+        // useful fatal-error context without changing diagnostic codes or spans.
+        let clarify = analytics::optional_checks::clarify_parse_errors_enabled;
+        let clarify_enabled = spec.optional_checks.iter().any(|name| clarify(name))
+            || spec.rc.as_ref().is_some_and(|rc| {
+                rc.annotations.iter().any(
+                    |a| matches!(a, crate::ast::Annotation::EnableComment(name) if clarify(name)),
+                )
+            });
+        if clarify_enabled {
+            clarify_parse_errors(&mut parse.notes);
+        }
+
+        // Parse comments (SC1xxx): already positioned.
+        let mut positioned: Vec<PositionedComment> =
+            parse.notes.iter().map(note_to_positioned).collect();
+
+        // Analysis comments (SC2xxx/SC3xxx): resolved from ids via the position map.
+        let dataflow_error = if let Some(root) = parse.root {
+            // `asOptionalChecks = getEnableDirectives root ++ csOptionalChecks spec`
+            let mut optional = analyzer_lib::get_enable_directives(&root);
+            optional.extend(spec.optional_checks.iter().cloned());
+            let fallback = shell_from_filename(&spec.filename);
+            let checked_as =
+                dialect.unwrap_or_else(|| analyzer_lib::determine_dialect(fallback, &root));
+            let params = analyzer_lib::make_parameters_as(
+                root,
+                parse.positions,
+                dialect,
+                fallback,
+                spec.extended_analysis,
+            );
+            let analysis = analytics::analyze_with(&params, &optional);
+            let policy = dialect_policy::Policy::of(checked_as, &params.root);
+            let mut silencers = Silencers::default();
+            for tc in analysis {
+                if annotation_ignores(
+                    &params,
+                    &mut silencers,
+                    tc.id,
+                    tc.comment.code,
+                    spec.check_sourced,
+                ) || !policy.keeps(tc.comment.code)
+                {
+                    continue;
+                }
+                positioned.push(token_to_position(&tc, &params.token_positions));
+            }
+            params.dataflow_error
+        } else {
+            None
+        };
+
+        // Filter by severity / include / exclude.
+        positioned.retain(|pc| should_include(pc, spec));
+
+        // Sort by (file, line, column, severity, code, message), then nub away
+        // exact duplicates and preserve the first occurrence. Upstream nubs
+        // first, with the same result. Duplicates share a key, and the stable
+        // sort leaves each run of one key in its original order.
+        positioned.sort_by(|a, b| order_key(a).cmp(&order_key(b)));
+        positioned = nub_sorted(positioned);
+
+        CheckResult {
+            filename: spec.filename.clone(),
+            comments: positioned,
+            dataflow_error,
+            sources: parse.sources,
+        }
     }
 }
 

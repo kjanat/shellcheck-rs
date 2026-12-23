@@ -4,7 +4,10 @@ use super::{
     PResult, Parser, Piped, Position, QUOTABLE_CHARS, Severity, Token, UNICODE_DOUBLE_QUOTES,
     UNICODE_SINGLE_QUOTES, ast_lib, is_glob_class_terminator, unescape_backtick,
 };
+use crate::syntax_error::Construct;
 use reblessive::Stk;
+
+use super::located_syntax_error::{NestedText, TextInTheScript};
 
 impl Parser {
     // words
@@ -156,7 +159,7 @@ impl Parser {
     }
 
     pub(super) async fn read_single_quoted(&mut self, stk: &mut Stk) -> PResult<Token> {
-        self.called(stk, "single quoted string", async |p, _stk| {
+        self.called(stk, Construct::SingleQuotedString, async |p, _stk| {
             p.read_single_quoted_body()
         })
         .await
@@ -239,7 +242,7 @@ impl Parser {
     }
 
     pub(super) async fn read_double_quoted(&mut self, stk: &mut Stk) -> PResult<Token> {
-        self.called(stk, "double quoted string", async |p, stk| {
+        self.called(stk, Construct::DoubleQuotedString, async |p, stk| {
             p.read_double_quoted_body(stk).await
         })
         .await
@@ -430,7 +433,7 @@ impl Parser {
     /// literal text it stands for — empty for a line continuation, since the
     /// shell splices the lines together.
     pub(super) async fn read_normal_escaped(&mut self, stk: &mut Stk) -> PResult<String> {
-        self.called(stk, "escaped char", async |p, _stk| {
+        self.called(stk, Construct::EscapedCharacter, async |p, _stk| {
             p.read_normal_escaped_body()
         })
         .await
@@ -820,7 +823,7 @@ impl Parser {
     }
 
     pub(super) async fn read_proc_sub(&mut self, stk: &mut Stk) -> PResult<Token> {
-        self.called(stk, "process substitution", async |p, stk| {
+        self.called(stk, Construct::ProcessSubstitution, async |p, stk| {
             p.read_proc_sub_body(stk).await
         })
         .await
@@ -855,7 +858,7 @@ impl Parser {
     }
 
     pub(super) async fn read_extglob(&mut self, stk: &mut Stk) -> PResult<Token> {
-        self.called(stk, "extglob", async |p, stk| {
+        self.called(stk, Construct::ExtendedGlob, async |p, stk| {
             p.read_extglob_body(stk).await
         })
         .await
@@ -976,7 +979,7 @@ impl Parser {
     }
 
     pub(super) async fn read_backticked(&mut self, stk: &mut Stk, quoted: bool) -> PResult<Token> {
-        self.called(stk, "backtick expansion", async |p, stk| {
+        self.called(stk, Construct::BacktickExpansion, async |p, stk| {
             p.read_backticked_body(stk, quoted).await
         })
         .await
@@ -1020,7 +1023,19 @@ impl Parser {
         // `unEscape`: process backtick escapes (`\$` `` \` `` `\\`, line splices,
         // and `\"`->`"` when inside double quotes) before sub-parsing.
         let unescaped = unescape_backtick(&raw, quoted);
-        let cmds = self.subparse_commands(stk, &unescaped, &sub_start).await;
+        let commands: String = unescaped.iter().map(|(character, _)| character).collect();
+        let cmds = self
+            .subparse_commands(
+                stk,
+                &commands,
+                &sub_start,
+                NestedText::Backticks,
+                |parser| {
+                    let ranges = unescaped.into_iter().map(|(_, range)| range);
+                    parser.characters_in_the_script(sub_start, ranges, raw.chars().count())
+                },
+            )
+            .await;
         let id = self.next_id_between(start, self.pos());
         Ok(Token::new(id, InnerToken::T_Backticked(cmds)))
     }
@@ -1175,7 +1190,7 @@ impl Parser {
     }
 
     pub(super) async fn read_dollar_arithmetic(&mut self, stk: &mut Stk) -> PResult<Token> {
-        self.called(stk, "$((..)) expression", async |p, stk| {
+        self.called(stk, Construct::ArithmeticExpansion, async |p, stk| {
             p.read_dollar_arithmetic_body(stk).await
         })
         .await
@@ -1187,7 +1202,9 @@ impl Parser {
         let c = self.read_arithmetic_contents(stk).await?;
         self.char(')')?;
         if self.char(')').is_err() {
-            return self.fail_with("Expected a double )) to end the $((..))");
+            let r = self.fail_with("Expected a double )) to end the $((..))");
+            self.blame_unclosed(start, "$((", "))");
+            return r;
         }
         let id = self.next_id_between(start, self.pos());
         Ok(Token::new(id, InnerToken::T_DollarArithmetic(c)))
@@ -1199,7 +1216,7 @@ impl Parser {
     ) -> PResult<Token> {
         self.called(
             stk,
-            "ksh-style ${ ..; } command expansion",
+            Construct::CommandSubstitutionInBraces,
             async |p, stk| p.read_dollar_brace_command_expansion_body(stk).await,
         )
         .await
@@ -1237,7 +1254,7 @@ impl Parser {
     }
 
     pub(super) async fn read_dollar_bracket(&mut self, stk: &mut Stk) -> PResult<Token> {
-        self.called(stk, "$[..] expression", async |p, stk| {
+        self.called(stk, Construct::LegacyArithmeticExpansion, async |p, stk| {
             p.read_dollar_bracket_body(stk).await
         })
         .await
@@ -1253,7 +1270,7 @@ impl Parser {
     }
 
     pub(super) async fn read_dollar_expansion(&mut self, stk: &mut Stk) -> PResult<Token> {
-        self.called(stk, "command expansion", async |p, stk| {
+        self.called(stk, Construct::CommandSubstitution, async |p, stk| {
             p.read_dollar_expansion_body(stk).await
         })
         .await
@@ -1274,7 +1291,7 @@ impl Parser {
     }
 
     pub(super) async fn read_dollar_braced(&mut self, stk: &mut Stk) -> PResult<Token> {
-        self.called(stk, "parameter expansion", async |p, stk| {
+        self.called(stk, Construct::ParameterExpansion, async |p, stk| {
             p.read_dollar_braced_body(stk).await
         })
         .await
@@ -1447,7 +1464,7 @@ impl Parser {
     }
 
     pub(super) async fn read_dollar_single_quote(&mut self, stk: &mut Stk) -> PResult<Token> {
-        self.called(stk, "$'..' expression", async |p, _stk| {
+        self.called(stk, Construct::AnsiCQuotedString, async |p, _stk| {
             p.read_dollar_single_quote_body()
         })
         .await
@@ -1624,8 +1641,11 @@ impl Parser {
         stk: &mut Stk,
         raw: &str,
         start: &Position,
+        nested_text: NestedText,
+        in_the_script: impl FnOnce(&Self) -> TextInTheScript,
     ) -> Vec<Token> {
         let mut sub = self.sub_parser(raw, start);
+        sub.nested_text = Some(nested_text);
         // `subParser = readCompoundListOrEmpty >> verifyEof`, and `verifyEof`
         // reports rather than fails, so the only way this fails is a consuming
         // failure inside the commands.
@@ -1642,6 +1662,16 @@ impl Parser {
             .unwrap_or_else(|| sub.contexts.clone());
         let failure = sub.failure.clone();
         let live = sub.contexts.clone();
+        let found = sub.syntax_error.take().map(|error| *error);
+        let syntax_error = if self.committed || self.syntax_error.is_some() {
+            None
+        } else if failed {
+            sub.failure_as_syntax_error(stk).await.or(found)
+        } else {
+            found
+        };
+        sub.syntax_error = syntax_error
+            .map(|error| Box::new(sub.located_in_the_script(error, &in_the_script(self))));
         self.merge_sub(sub);
         if failed {
             // `tryWithErrors .. <|> return []`: the error and the contexts it

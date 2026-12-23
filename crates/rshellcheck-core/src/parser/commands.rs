@@ -1,9 +1,12 @@
 //! Lists, pipelines, simple commands, redirections, here-docs and the script entry (`ShellCheck.Parser` readScript / readSimpleCommand family).
+use super::located_syntax_error::{NestedText, without_quotes};
 use super::{
-    Annotation, AssignmentMode, Dashed, Id, InnerToken, PResult, ParseNote, Parser, PendingHereDoc,
-    Position, QUOTABLE_CHARS, Quoted, Severity, Shell, Token, ast_lib, columns,
+    Annotation, AssignmentMode, Dashed, Failure, FailureOrigin, Id, InnerToken, PResult, ParseNote,
+    Parser, PendingHereDoc, Position, QUOTABLE_CHARS, Quoted, ReadingOfTheShell, Severity, Shell,
+    Token, ast_lib, columns,
 };
 use crate::interface::ErrorMessage;
+use crate::syntax_error::{Construct, ErrorKind};
 use reblessive::Stk;
 
 /// Which `readCmdSuffix` variant a command's arguments get: the plain one,
@@ -487,11 +490,18 @@ impl Parser {
                 "ShellCheck directives are only valid in front of complete compound commands, like 'if', not e.g. individual 'elif' branches.",
             );
         }
-        let left = self
+        let before = self.idx;
+        let Ok(left) = self
             .with_annotations(stk, &annotations, async |p, stk| {
                 p.read_and_or_chain(stk).await
             })
-            .await?;
+            .await
+        else {
+            if !annotations.is_empty() && self.idx == before {
+                self.blame_directive_without_a_command(ann_start);
+            }
+            return Err(());
+        };
         if annotations.is_empty() {
             Ok(left)
         } else {
@@ -531,7 +541,14 @@ impl Parser {
                 // the node land on the `&&` / `||`.
                 let op_end = self.pos();
                 self.line_break(stk).await;
-                let right = self.read_pipeline(stk).await?;
+                let after_operator = self.idx;
+                let Ok(right) = self.read_pipeline(stk).await else {
+                    if self.idx == after_operator {
+                        let operator = if is_and { "&&" } else { "||" };
+                        self.blame(ErrorKind::MissingCommand { operator }, op_start, op_end);
+                    }
+                    return Err(());
+                };
                 let id = self.next_id_between(op_start, op_end);
                 left = if is_and {
                     Token::new(
@@ -577,6 +594,7 @@ impl Parser {
             }
             let r = self.fail_recoverable("Unexpected keyword/token");
             self.reset(m);
+            self.blame_unopened_closing();
             return r;
         }
         self.read_banged(stk).await
@@ -700,13 +718,17 @@ impl Parser {
                 return Ok(Token::new(bang_id, InnerToken::T_Banged(inner)));
             }
             if self.idx != m.idx || self.has_committed_failure() || !self.empty_negation_ok() {
+                if self.idx == m.idx {
+                    let (start, end) = self.span_for(bang_id);
+                    self.blame(ErrorKind::MissingCommand { operator: "!" }, start, end);
+                }
                 return Err(());
             }
             // A deliberate deviation from upstream, which rejects this
             // for every dialect and so throws away the whole file's
             // analysis over a line bash runs. See PARITY-NOTES.md,
             // `upstream-false-parse-error`.
-            self.empty_negation = super::EmptyNegation::Taken;
+            self.reading_of_the_shell = ReadingOfTheShell::Taken;
             let here = self.pos();
             let id = self.next_id_between(here, here);
             let nothing = Token::new(
@@ -732,7 +754,7 @@ impl Parser {
     /// word, so `!#` is one word and every shell treats it as a command name.
     /// That keeps upstream's reading, and its error.
     fn empty_negation_ok(&self) -> bool {
-        if self.empty_negation == super::EmptyNegation::Refused
+        if self.reading_of_the_shell == ReadingOfTheShell::Refused
             || self.parse_shell_type != Shell::Bash
         {
             return false;
@@ -781,13 +803,22 @@ impl Parser {
                 if self.char('&').is_ok() {
                     op.push('&');
                 }
-                let pid = self.next_id_between(pstart, self.pos());
+                let operator = if op == "|" { "|" } else { "|&" };
+                let pend = self.pos();
+                let pid = self.next_id_between(pstart, pend);
                 pipes.push(Token::new(pid, InnerToken::T_Pipe(op)));
                 self.spacing();
                 self.line_break(stk).await;
                 // `chainl1`: the separator has consumed, so a command that
                 // fails after it takes the pipeline down with it (`d|`).
-                cmds.push(self.read_banged_command(stk).await?);
+                let after_operator = self.idx;
+                let Ok(command) = self.read_banged_command(stk).await else {
+                    if self.idx == after_operator {
+                        self.blame(ErrorKind::MissingCommand { operator }, pstart, pend);
+                    }
+                    return Err(());
+                };
+                cmds.push(command);
             } else {
                 self.reset(m);
                 break;
@@ -854,8 +885,10 @@ impl Parser {
     /// a compound form (optional name word + compound command body) or a simple
     /// form (a simple-command body). The body is wrapped in `T_CoProcBody`.
     pub(super) async fn read_coproc(&mut self, stk: &mut Stk) -> PResult<Token> {
-        self.called(stk, "coproc", async |p, stk| p.read_coproc_inner(stk).await)
-            .await
+        self.called(stk, Construct::Coprocess, async |p, stk| {
+            p.read_coproc_inner(stk).await
+        })
+        .await
     }
 
     async fn read_coproc_inner(&mut self, stk: &mut Stk) -> PResult<Token> {
@@ -951,7 +984,7 @@ impl Parser {
     // compound commands
 
     pub(super) async fn read_arithmetic_command(&mut self, stk: &mut Stk) -> PResult<Token> {
-        self.called(stk, "((..)) command", async |p, stk| {
+        self.called(stk, Construct::ArithmeticCommand, async |p, stk| {
             p.read_arithmetic_command_body(stk).await
         })
         .await
@@ -972,7 +1005,7 @@ impl Parser {
     // simple command
 
     pub(super) async fn read_simple_command(&mut self, stk: &mut Stk) -> PResult<Token> {
-        self.called(stk, "simple command", async |p, stk| {
+        self.called(stk, Construct::SimpleCommand, async |p, stk| {
             p.read_simple_command_body(stk).await
         })
         .await
@@ -1249,7 +1282,7 @@ impl Parser {
             // sourced file's name (`prop_sourcedFileUsesOriginalShellExtension`).
             self.shell_hint,
         );
-        sub.empty_negation = self.empty_negation.for_sub_parse();
+        sub.reading_of_the_shell = self.reading_of_the_shell.for_sub_parse();
         sub.parse_shell_type = self.parse_shell_type;
         sub.script_file = super::ScriptFile::Sourced;
         sub.next_id = self.next_id;
@@ -1388,8 +1421,11 @@ impl Parser {
         if str.starts_with('-') {
             return;
         }
-        let (start, _) = self.span_for(arg.id());
-        self.subparse_commands(stk, &str, &start).await;
+        let (start, end) = self.span_for(arg.id());
+        self.subparse_commands(stk, &str, &start, NestedText::TrapArgument, |parser| {
+            parser.word_in_the_script(start, end, &str)
+        })
+        .await;
     }
 
     /// `readTimeSuffix`: `time [-p ...] <pipeline>`. Reads optional flag words
@@ -1759,8 +1795,9 @@ impl Parser {
         src: &str,
     ) -> Option<Token> {
         let mut sub = self.sub_parser(src, pos);
+        sub.nested_text = Some(NestedText::ArrayIndex);
         let r = sub
-            .called(stk, "arithmetic array index expression", async |p, stk| {
+            .called(stk, Construct::ArithmeticArrayIndex, async |p, stk| {
                 let _ = p.one_of(" \t\n\r");
                 p.read_arithmetic_contents(stk).await
             })
@@ -1777,7 +1814,13 @@ impl Parser {
                 .frozen_contexts
                 .clone()
                 .unwrap_or_else(|| sub.contexts.clone());
-            self.failure.clone_from(&sub.failure);
+            let syntax_error = sub.failure_as_syntax_error(stk).await;
+            self.failure = sub.failure.clone().map(|failure| Failure {
+                origin: FailureOrigin::SubParse(syntax_error.map(|error| {
+                    Box::new(error.in_nested_text(sub.nested_text, self.parse_shell_type))
+                })),
+                ..failure
+            });
             self.committed = true;
             self.frozen_contexts = Some(contexts);
             self.merge_sub(sub);
@@ -1795,9 +1838,10 @@ impl Parser {
         src: &str,
     ) -> Option<Token> {
         let mut sub = self.sub_parser(src, pos);
+        sub.nested_text = Some(NestedText::ArrayIndex);
         let start = sub.pos();
         let parts = sub
-            .called(stk, "associative array index", async |p, stk| {
+            .called(stk, Construct::AssociativeArrayIndex, async |p, stk| {
                 p.read_index_span(stk).await
             })
             .await
@@ -2015,7 +2059,7 @@ impl Parser {
     /// `readAssignmentWord = readAssignmentWordExt True`: lenient, so a
     /// leading `$` is read and reported (SC1066) before the word is rejected.
     pub(super) async fn read_assignment_word(&mut self, stk: &mut Stk) -> PResult<Token> {
-        self.called(stk, "variable assignment", async |p, stk| {
+        self.called(stk, Construct::VariableAssignment, async |p, stk| {
             p.read_assignment_word_body(stk, true).await
         })
         .await
@@ -2024,7 +2068,7 @@ impl Parser {
     /// `readWellFormedAssignment = readAssignmentWordExt False`, what a
     /// modifier command's arguments are read with.
     pub(super) async fn read_well_formed_assignment(&mut self, stk: &mut Stk) -> PResult<Token> {
-        self.called(stk, "variable assignment", async |p, stk| {
+        self.called(stk, Construct::VariableAssignment, async |p, stk| {
             p.read_assignment_word_body(stk, false).await
         })
         .await
@@ -2191,7 +2235,7 @@ impl Parser {
     }
 
     pub(super) async fn read_array(&mut self, stk: &mut Stk) -> PResult<Token> {
-        self.called(stk, "array assignment", async |p, stk| {
+        self.called(stk, Construct::ArrayAssignment, async |p, stk| {
             p.read_array_body(stk).await
         })
         .await
@@ -2367,7 +2411,7 @@ impl Parser {
         let (os, fdc, st) = (op_start, fd, start);
         let om = self.mark();
         let r = self
-            .called(stk, "redirection", async move |p, stk| {
+            .called(stk, Construct::Redirection, async move |p, stk| {
                 let op_tok = p.read_io_file_op(os).ok_or(())?;
                 p.spacing();
                 let file = p.read_normal_word(stk).await?;
@@ -2522,12 +2566,12 @@ impl Parser {
         }
         if self.string_peek("<<<") {
             return self
-                .called(stk, "here string", async |p, stk| {
+                .called(stk, Construct::HereString, async |p, stk| {
                     p.read_here_string(stk, start, op_start, fd).await
                 })
                 .await;
         }
-        self.called(stk, "here document", async |p, stk| {
+        self.called(stk, Construct::HereDocument, async |p, stk| {
             p.read_here_doc(stk, start, op_start, fd).await
         })
         .await
@@ -2579,7 +2623,28 @@ impl Parser {
         // delimiter (may be quoted). `readHereDoc` captures `startSpan` here,
         // *after* `<<`/`-`/spacing, so T_HereDoc spans only the end token.
         let delim_start = self.pos();
-        let (delim, quoted) = self.read_heredoc_delim(stk).await?;
+        let Ok(word) = self.read_heredoc_delim(stk).await else {
+            self.blame_quote_in_a_here_document_word();
+            return Err(());
+        };
+        let end_in_the_shell = without_the_quotes_of(&word, self.has_dollar_quotes());
+        let (mut delim, mut quoted) = unquote_here_delim(&word);
+        // A replacement character stands for bytes that no line of this script can hold.
+        let can_be_a_line = word.contains(char::REPLACEMENT_CHARACTER)
+            || !end_in_the_shell.contains(char::REPLACEMENT_CHARACTER);
+        if delim != end_in_the_shell
+            && can_be_a_line
+            && self.reading_of_the_shell != ReadingOfTheShell::Refused
+            && self.has_a_here_doc_end_ahead(&end_in_the_shell, dashed)
+        {
+            self.reading_of_the_shell = ReadingOfTheShell::Taken;
+            delim.clone_from(&end_in_the_shell);
+            quoted = if is_quoted_for_the_shell(&word) {
+                Quoted::Quoted
+            } else {
+                Quoted::Unquoted
+            };
+        }
         // Body is read lazily at next newline; for the slice, capture nothing now
         // and register a pending heredoc.
         let hd_id = self.next_id_between(delim_start, self.pos());
@@ -2587,6 +2652,7 @@ impl Parser {
             dashed,
             quoted,
             delim: delim.clone(),
+            end_in_the_shell,
             id: hd_id,
             contexts: self.contexts.clone(),
             ann_contexts: self.ann_contexts.clone(),
@@ -2608,7 +2674,7 @@ impl Parser {
     /// accepts, with its diagnostics forgotten, plus a trailing CR if there is
     /// one -- a here document really does work with CRLF, because the CR ends
     /// up part of the token.
-    pub(super) async fn read_heredoc_delim(&mut self, stk: &mut Stk) -> PResult<(String, Quoted)> {
+    pub(super) async fn read_heredoc_delim(&mut self, stk: &mut Stk) -> PResult<String> {
         let mut str = self
             .read_string_for_parser(stk, async |p, stk| {
                 p.read_normal_word(stk).await.map(|_| ())
@@ -2617,7 +2683,21 @@ impl Parser {
         if self.carriage_return().is_ok() {
             str.push('\r');
         }
-        Ok(unquote_here_delim(&str))
+        Ok(str)
+    }
+
+    /// Whether a line after this one is `end`. The end token of upstream keeps the quotes of a word
+    /// like `'a'b`, which the shell removes. See PARITY-NOTES.md, `upstream-false-parse-error`.
+    fn has_a_here_doc_end_ahead(&self, end: &str, dashed: Dashed) -> bool {
+        self.input[self.idx..]
+            .split(|character| *character == '\n')
+            .skip(1)
+            .any(|line| {
+                line.iter()
+                    .copied()
+                    .skip_while(|character| dashed == Dashed::Dashed && *character == '\t')
+                    .eq(end.chars())
+            })
     }
 
     pub(super) async fn read_pending_heredocs(&mut self, stk: &mut Stk) -> PResult<()> {
@@ -2657,7 +2737,7 @@ impl Parser {
             // `docStartPos`: the position of the first byte of the body (this is
             // invoked right after the `<<EOF` line's newline).
             let doc_start = self.pos();
-            let (terminated, was_warned, lines) = self.read_doc_lines(hd);
+            let (terminated, was_warned, lines, near_miss) = self.read_doc_lines(hd);
             let doc_end = self.pos();
             let body: String = lines.iter().flat_map(|l| [l.as_str(), "\n"]).collect();
             if !terminated {
@@ -2671,6 +2751,18 @@ impl Parser {
                 // makes it the last word, so it must not suppress its own
                 // message.
                 let r: PResult<()> = self.fail_with("Here document was not correctly terminated");
+                let start = hd
+                    .contexts
+                    .back()
+                    .map_or(doc_start, |here_document| here_document.pos);
+                self.blame_here_document(
+                    start,
+                    &hd.end_in_the_shell,
+                    near_miss,
+                    &hd.contexts,
+                    &lines,
+                    hd.dashed,
+                );
                 self.commit();
                 return r;
             }
@@ -2692,9 +2784,14 @@ impl Parser {
 
     /// `readDocLines`: the body lines up to the end token, with whether it was
     /// found and whether a near-miss was already explained.
-    fn read_doc_lines(&mut self, hd: &PendingHereDoc) -> (bool, bool, Vec<String>) {
+    /// The last value is the first near-miss.
+    fn read_doc_lines(
+        &mut self,
+        hd: &PendingHereDoc,
+    ) -> (bool, bool, Vec<String>, Option<(Position, Position)>) {
         let mut lines = Vec::new();
         let mut warned = false;
+        let mut near_miss = None;
         loop {
             let line_pos = self.pos();
             let mut line = String::new();
@@ -2705,6 +2802,7 @@ impl Parser {
                 self.bump();
                 line.push(c);
             }
+            let line_end = self.pos();
             // `rawLine` takes the line feed with the line, and `isEof` is asked
             // afterwards: the empty remainder past the last line feed is not a
             // line of its own, so a `<<""` whose body ends with one is still
@@ -2714,11 +2812,14 @@ impl Parser {
             let (is_end, was_warned) = self.check_here_doc_end(hd, &line, &line_pos);
             warned = warned || was_warned;
             if is_end {
-                return (true, warned, lines);
+                return (true, warned, lines, near_miss);
+            }
+            if was_warned {
+                near_miss.get_or_insert((line_pos, line_end));
             }
             lines.push(line);
             if at_eof {
-                return (false, warned, lines);
+                return (false, warned, lines, near_miss);
             }
         }
     }
@@ -2878,6 +2979,7 @@ impl Parser {
         start: &Position,
     ) -> PResult<Vec<Token>> {
         let mut sub = self.sub_parser(body, start);
+        sub.nested_text = Some(NestedText::HereDocument);
         let r = sub.read_here_data_parts(stk).await;
         let failed = sub.has_committed_failure();
         // The stack the sub-parse reports from: the one it froze when it
@@ -2886,16 +2988,29 @@ impl Parser {
             .frozen_contexts
             .clone()
             .unwrap_or_else(|| sub.contexts.clone());
+        let result = if failed { Err(()) } else { r };
         let failure = sub.failure.clone();
+        let syntax_error = if result.is_err() {
+            sub.failure_as_syntax_error(stk).await
+        } else {
+            None
+        };
         self.merge_sub(sub);
-        if let Ok(parts) = if failed { Err(()) } else { r } {
+        if let Ok(parts) = result {
             Ok(parts)
         } else {
             // A plain `subParse`, not `tryWithErrors`: the failure comes
             // straight back out, and the contexts it was left in -- the
             // here document's own among them -- are what gets reported.
             self.contexts.clone_from(&contexts);
-            self.failure = failure;
+            self.failure = failure.map(|failure| Failure {
+                origin: FailureOrigin::SubParse(syntax_error.map(|error| {
+                    Box::new(
+                        error.in_nested_text(Some(NestedText::HereDocument), self.parse_shell_type),
+                    )
+                })),
+                ..failure
+            });
             self.commit();
             self.frozen_contexts = Some(contexts);
             Err(())
@@ -2977,6 +3092,9 @@ impl Parser {
             )
         };
         self.problem_at(p, p, Severity::ErrorC, code, message);
+        if self.syntax_error.is_none() && !self.committed {
+            self.syntax_error = self.unread_rest(stk, code).await.map(Box::new);
+        }
     }
 
     /// `readKeyword`: the tokens that close a compound command.
@@ -3192,6 +3310,52 @@ fn strip_dynamic_prefix(word: &Token) -> Option<String> {
         return None;
     }
     Some(format!(".{str}"))
+}
+
+/// Whether the word after `<<` has a quote outside its substitutions. The shell then
+/// removes each quote of the word, and leaves the body of the document as it is. A
+/// line continuation quotes nothing.
+fn is_quoted_for_the_shell(word: &str) -> bool {
+    let mut characters = word.chars().peekable();
+    let mut closings = Vec::new();
+    while let Some(character) = characters.next() {
+        let next = characters.peek().copied();
+        match (character, closings.last()) {
+            ('\\', innermost) => {
+                if innermost.is_none() && next != Some('\n') {
+                    return true;
+                }
+                characters.next();
+            }
+            ('\'' | '"', None) => return true,
+            (_, Some(closing)) if character == *closing => {
+                closings.pop();
+            }
+            ('`', _) => closings.push('`'),
+            ('\'' | '"', Some(_)) => {
+                characters.by_ref().find(|quoted| *quoted == character);
+            }
+            ('$', _) if matches!(next, Some('(' | '{')) => {
+                characters.next();
+                closings.push(if next == Some('(') { ')' } else { '}' });
+            }
+            ('(', Some(')')) => closings.push(')'),
+            _ => {}
+        }
+    }
+    false
+}
+
+/// The word after `<<` as the shell compares it with each line.
+fn without_the_quotes_of(word: &str, has_dollar_quotes: bool) -> String {
+    if !is_quoted_for_the_shell(word) {
+        return word.replace("\\\n", "");
+    }
+    let word: Vec<char> = word.chars().collect();
+    without_quotes(&word, has_dollar_quotes)
+        .into_iter()
+        .map(|(character, _)| character)
+        .collect()
 }
 
 /// `unquote`: a delimiter wrapped in matching quotes is quoted and loses them;

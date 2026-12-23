@@ -3,6 +3,7 @@ use super::{
     COMMON_COMMANDS, ConditionType, InnerToken, PResult, Parser, Position, Severity, Token,
     ast_lib, columns,
 };
+use crate::syntax_error::Construct;
 use reblessive::Stk;
 
 impl Parser {
@@ -93,7 +94,7 @@ impl Parser {
     }
 
     pub(super) async fn read_condition(&mut self, stk: &mut Stk) -> PResult<Token> {
-        self.called(stk, "test expression", async |p, stk| {
+        self.called(stk, Construct::TestExpression, async |p, stk| {
             p.read_condition_body(stk).await
         })
         .await
@@ -217,6 +218,9 @@ impl Parser {
         // `endSpan` before the trailing `spacing`, so the span ends at the
         // closing bracket.
         self.spacing();
+        if single {
+            self.after_single_bracket_test = Some(self.pos());
+        }
         Ok(Token::new(
             id,
             InnerToken::T_Condition { typ, close, token },
@@ -953,8 +957,10 @@ impl Parser {
     /// unquoted `]]`/`)` inside a `( .. )` group does not terminate the
     /// condition, while unquoted whitespace outside a group ends the regex.
     pub(super) async fn read_regex(&mut self, stk: &mut Stk) -> PResult<Token> {
-        self.called(stk, "regex", async |p, stk| p.read_regex_body(stk).await)
-            .await
+        self.called(stk, Construct::RegularExpression, async |p, stk| {
+            p.read_regex_body(stk).await
+        })
+        .await
     }
 
     async fn read_regex_body(&mut self, stk: &mut Stk) -> PResult<Token> {
@@ -1055,7 +1061,7 @@ impl Parser {
     /// `readGroup`: `( .. )` inside a regex. Inside, `readRegexLiteral` swallows
     /// runs of chars (including spaces and `]]`) until a `` '"$`() `` boundary.
     pub(super) async fn read_regex_group(&mut self, stk: &mut Stk) -> PResult<Token> {
-        self.called(stk, "regex grouping", async |p, stk| {
+        self.called(stk, Construct::RegularExpressionGroup, async |p, stk| {
             p.read_regex_group_body(stk).await
         })
         .await

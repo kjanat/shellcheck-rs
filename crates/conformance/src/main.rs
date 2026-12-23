@@ -33,6 +33,7 @@ mod oracle;
 mod schemas;
 mod shells;
 mod snapshot;
+mod syntax_errors;
 mod validity;
 
 use std::process::ExitCode;
@@ -524,6 +525,8 @@ pub enum Command {
     Fuzz,
     /// External validity: both tools against the shells, not against each other.
     Shells,
+    /// The typed syntax errors against bash: does a script stop where they say?
+    SyntaxErrors,
     /// List the property corpus the gate replays.
     Extract,
     /// Where the port rewinds over a commitment instead of using a `try`.
@@ -599,6 +602,10 @@ pub struct Args {
     #[command(flatten)]
     pub fuzzing: Fuzzing,
 
+    /// The options of the syntax errors.
+    #[command(flatten)]
+    pub syntax_errors: SyntaxErrorArgs,
+
     /// The snapshot's options.
     #[command(flatten)]
     pub snapshot: SnapshotArgs,
@@ -640,6 +647,14 @@ pub struct Fuzzing {
     /// Check every dialect rather than one per script.
     #[arg(long, env = "ALL_SHELLS", help_heading = "Fuzzing")]
     pub all_shells: bool,
+}
+
+/// The options under the "Syntax errors" heading.
+#[derive(clap::Args)]
+pub struct SyntaxErrorArgs {
+    /// Also judge the bash scripts below this directory. Repeatable.
+    #[arg(long, value_name = "DIR", help_heading = "Syntax errors")]
+    pub scripts: Vec<std::path::PathBuf>,
 }
 
 /// The options under the "Snapshot" heading.
@@ -736,6 +751,7 @@ fn main() -> ExitCode {
         Command::Gate => gate(&args),
         Command::Fuzz => fuzz::run(&args),
         Command::Shells => shells::run(&args),
+        Command::SyntaxErrors => syntax_errors::run(&args),
         Command::Audit => audit(&args),
         Command::Snapshot => snapshot::run(&args),
         Command::Bench => bench::run(&args),

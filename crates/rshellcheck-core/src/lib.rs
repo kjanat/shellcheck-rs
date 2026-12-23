@@ -46,6 +46,7 @@ mod env_split;
 pub mod idhash;
 pub mod parser;
 pub mod regex_lib;
+pub mod syntax_error;
 pub mod tdfa;
 #[cfg(test)]
 mod test_support;
@@ -56,8 +57,9 @@ mod test_support;
 struct ReadmeDoctests;
 
 pub use analytics::optional_checks::{OptionalCheck, optional_checks};
-pub use checker::check_script;
+pub use checker::{ParsedScript, check_script};
 pub use dialect::Dialect;
+pub use syntax_error::SyntaxError;
 
 pub use interface::{
     CheckResult, CheckSpec, Code, ColorOption, Comment, ErrorMessage, ExecutionMode, Fix,
