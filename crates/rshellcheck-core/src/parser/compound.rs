@@ -1,8 +1,10 @@
 //! Compound commands: subshells, groups, if/while/until/for/select/case and function definitions.
+use super::syntax_errors::{after, keyword_before};
 use super::{
     ALMOST_SPACE_CHARS, CaseClause, CaseType, IfClause, InnerToken, PResult, Parser, Position,
     Severity, Token, columns,
 };
+use crate::syntax_error::{Construct, ErrorKind};
 use reblessive::Stk;
 
 impl Parser {
@@ -362,7 +364,7 @@ impl Parser {
     }
 
     pub(super) async fn read_subshell(&mut self, stk: &mut Stk) -> PResult<Token> {
-        self.called(stk, "explicit subshell", async |p, stk| {
+        self.called(stk, Construct::Subshell, async |p, stk| {
             p.read_subshell_body(stk).await
         })
         .await
@@ -390,7 +392,7 @@ impl Parser {
     }
 
     pub(super) async fn read_brace_group(&mut self, stk: &mut Stk) -> PResult<Token> {
-        self.called(stk, "brace group", async |p, stk| {
+        self.called(stk, Construct::BraceGroup, async |p, stk| {
             p.read_brace_group_body(stk).await
         })
         .await
@@ -431,7 +433,7 @@ impl Parser {
                 "You need at least one command here. Use 'true;' as a no-op.",
             );
         }
-        let list = self.read_term(stk).await.ok_or(())?;
+        let list = self.read_body(stk, start, "{").await?;
         self.allspacing(stk).await;
         if self.has_committed_failure() {
             return Err(());
@@ -445,7 +447,9 @@ impl Parser {
                 1056,
                 "Expected a '}'. If you have one, try a ; or \\n in front of it.",
             );
-            return self.fail_with("Missing '}'");
+            let r = self.fail_with("Missing '}'");
+            self.blame_unclosed(start, "{", "}");
+            return r;
         }
         let id = self.next_id_between(start, self.pos());
         // Trailing `spacing` after `endSpan`, as in `readSubshell`.
@@ -527,7 +531,13 @@ impl Parser {
         if self.consume_keyword(stk, "do").await.is_err() {
             let here = self.pos();
             self.problem_at(here, here, Severity::ErrorC, 1058, "Expected 'do'.");
-            return self.fail_with("Expected 'do'");
+            let r = self.fail_with("Expected 'do'");
+            // More text on the line of the loop keyword is the mistake itself,
+            // as in `for x of a b; do`.
+            if here.line != kw.0.line || self.eof() {
+                self.blame(ErrorKind::Missing { expected: "do" }, kw.0, kw.1);
+            }
+            return r;
         }
         // `parseProblemAtId (getId doKw)`: the span is the `do` token itself.
         let do_end = self.pos();
@@ -546,7 +556,7 @@ impl Parser {
                 "Can't have empty do clauses (use 'true' as a no-op).",
             );
         }
-        let commands = self.read_term(stk).await.ok_or(())?;
+        let commands = self.read_body(stk, do_pos, "do").await?;
         self.allspacing(stk).await;
         if self.has_committed_failure() {
             // Something inside gave up for good; that failure is the report.
@@ -568,7 +578,9 @@ impl Parser {
                 1062,
                 "Expected 'done' matching previously mentioned 'do'.",
             );
-            return self.fail_with("Expected 'done'");
+            let r = self.fail_with("Expected 'done'");
+            self.blame_unclosed(do_pos, "do", "done");
+            return r;
         }
         // `g_Done` is `tryWordToken "done" .. `thenSkip` spacing`, so the loop's
         // span extends over the line-whitespace after `done` and a trailing
@@ -588,7 +600,7 @@ impl Parser {
     }
 
     pub(super) async fn read_if_clause(&mut self, stk: &mut Stk) -> PResult<Token> {
-        self.called(stk, "if expression", async |p, stk| {
+        self.called(stk, Construct::IfExpression, async |p, stk| {
             p.read_if_clause_body(stk).await
         })
         .await
@@ -625,7 +637,8 @@ impl Parser {
         }
         self.allspacing(stk).await;
         let m = self.mark();
-        let elses = if let Ok(e) = self.read_else_part(stk).await {
+        let mut else_if = None;
+        let elses = if let Ok(e) = self.read_else_part(stk, &mut else_if).await {
             e
         } else {
             if self.idx != m.idx {
@@ -654,7 +667,13 @@ impl Parser {
                 1047,
                 "Expected 'fi' matching previously mentioned 'if'.",
             );
-            return self.fail_with("Expected 'fi'");
+            let r = self.fail_with("Expected 'fi'");
+            if let Some((start, end)) = else_if {
+                self.blame(ErrorKind::ElseIf, start, end);
+            } else {
+                self.blame_unclosed(pos, "if", "fi");
+            }
+            return r;
         }
         // `g_Fi` is `tryWordToken "fi" .. `thenSkip` spacing`, so the span
         // extends over the line-whitespace after `fi`, and whatever follows
@@ -681,7 +700,7 @@ impl Parser {
                 "Did you forget the 'then' for this 'if'?",
             );
         }
-        self.called(stk, "then clause", async |p, stk| {
+        self.called(stk, Construct::ThenClause, async |p, stk| {
             p.allspacing(stk).await;
             if p.has_committed_failure() {
                 return Err(());
@@ -689,19 +708,22 @@ impl Parser {
             if p.consume_keyword(stk, "then").await.is_err() {
                 let here = p.pos();
                 p.problem_at(here, here, Severity::ErrorC, 1050, "Expected 'then'.");
-                return p.fail_with("Expected 'then'");
+                let r = p.fail_with("Expected 'then'");
+                p.blame_keyword(ErrorKind::Missing { expected: "then" }, pos, "if");
+                return r;
             }
+            let then = keyword_before(p.pos(), "then");
             p.accept_but_warn_semi(1051, "then");
             p.allspacing(stk).await;
             p.verify_not_empty_if(stk, "then").await;
-            let action = p.read_term(stk).await.ok_or(())?;
+            let action = p.read_body(stk, then, "then").await?;
             Ok((condition, action))
         })
         .await
     }
 
     async fn read_elif_part(&mut self, stk: &mut Stk) -> PResult<IfClause> {
-        self.called(stk, "elif clause", async |p, stk| {
+        self.called(stk, Construct::ElifClause, async |p, stk| {
             let pos = p.pos();
             p.consume_keyword(stk, "elif").await?;
             p.allspacing(stk).await;
@@ -716,18 +738,26 @@ impl Parser {
                 );
             }
             p.allspacing(stk).await;
-            p.consume_keyword(stk, "then").await?;
+            if p.consume_keyword(stk, "then").await.is_err() {
+                p.blame_keyword(ErrorKind::Missing { expected: "then" }, pos, "elif");
+                return Err(());
+            }
+            let then = keyword_before(p.pos(), "then");
             p.accept_but_warn_semi(1052, "then");
             p.allspacing(stk).await;
             p.verify_not_empty_if(stk, "then").await;
-            let action = p.read_term(stk).await.ok_or(())?;
+            let action = p.read_body(stk, then, "then").await?;
             Ok((condition, action))
         })
         .await
     }
 
-    async fn read_else_part(&mut self, stk: &mut Stk) -> PResult<Vec<Token>> {
-        self.called(stk, "else clause", async |p, stk| {
+    async fn read_else_part(
+        &mut self,
+        stk: &mut Stk,
+        else_if: &mut Option<(Position, Position)>,
+    ) -> PResult<Vec<Token>> {
+        self.called(stk, Construct::ElseClause, async |p, stk| {
             let pos = p.pos();
             p.consume_keyword(stk, "else").await?;
             // `else if` is a nested `if` needing its own `fi`, which is almost
@@ -735,8 +765,10 @@ impl Parser {
             let m = p.mark();
             p.spacing();
             let nested_if = p.keyword_ahead(stk, "if").await;
+            let nested_if_end = after(p.pos(), "if");
             p.reset(m);
             if nested_if {
+                *else_if = Some((pos, nested_if_end));
                 p.problem_at(
                     pos,
                     pos,
@@ -748,9 +780,25 @@ impl Parser {
             p.accept_but_warn_semi(1053, "else");
             p.allspacing(stk).await;
             p.verify_not_empty_if(stk, "else").await;
-            p.read_term(stk).await.ok_or(())
+            p.read_body(stk, pos, "else").await
         })
         .await
+    }
+
+    /// The commands after an opening that starts at `start`. Without a first command, the opening
+    /// is to blame.
+    async fn read_body(
+        &mut self,
+        stk: &mut Stk,
+        start: Position,
+        opening: &'static str,
+    ) -> PResult<Vec<Token>> {
+        let before = self.idx;
+        let commands = self.read_term(stk).await;
+        if commands.is_none() && self.idx == before {
+            self.blame_keyword(ErrorKind::EmptyBody { opening }, start, opening);
+        }
+        commands.ok_or(())
     }
 
     /// `ifNextToken (g_Fi <|> g_Elif <|> g_Else)`, whose `try . lookAhead` is
@@ -817,7 +865,7 @@ impl Parser {
     }
 
     pub(super) async fn read_while_clause(&mut self, stk: &mut Stk) -> PResult<Token> {
-        self.called(stk, "while loop", async |p, stk| {
+        self.called(stk, Construct::WhileLoop, async |p, stk| {
             p.read_while_clause_body(stk).await
         })
         .await
@@ -842,7 +890,7 @@ impl Parser {
     }
 
     pub(super) async fn read_until_clause(&mut self, stk: &mut Stk) -> PResult<Token> {
-        self.called(stk, "until loop", async |p, stk| {
+        self.called(stk, Construct::UntilLoop, async |p, stk| {
             p.read_until_clause_body(stk).await
         })
         .await
@@ -866,7 +914,7 @@ impl Parser {
     }
 
     pub(super) async fn read_for_clause(&mut self, stk: &mut Stk) -> PResult<Token> {
-        self.called(stk, "for loop", async |p, stk| {
+        self.called(stk, Construct::ForLoop, async |p, stk| {
             p.read_for_clause_body(stk).await
         })
         .await
@@ -884,7 +932,7 @@ impl Parser {
         if self.peek() == Some('(') {
             let id_span = (start, for_end);
             return self
-                .called(stk, "arithmetic for condition", async |p, stk| {
+                .called(stk, Construct::ArithmeticForCondition, async |p, stk| {
                     p.read_arithmetic_delimiter(
                         '(',
                         "Missing second '(' to start arithmetic for ((;;)) loop",
@@ -1031,7 +1079,7 @@ impl Parser {
     /// `readBatsTest`: `@test <name> { ... }`, where <name> is everything on the
     /// line up to the last ` {`.
     pub(super) async fn read_bats_test(&mut self, stk: &mut Stk) -> PResult<Token> {
-        self.called(stk, "bats @test", async |p, stk| {
+        self.called(stk, Construct::BatsTest, async |p, stk| {
             p.read_bats_test_body(stk).await
         })
         .await
@@ -1060,7 +1108,7 @@ impl Parser {
     }
 
     pub(super) async fn read_select_clause(&mut self, stk: &mut Stk) -> PResult<Token> {
-        self.called(stk, "select loop", async |p, stk| {
+        self.called(stk, Construct::SelectLoop, async |p, stk| {
             p.read_select_clause_body(stk).await
         })
         .await
@@ -1103,7 +1151,7 @@ impl Parser {
     }
 
     pub(super) async fn read_case_clause(&mut self, stk: &mut Stk) -> PResult<Token> {
-        self.called(stk, "case expression", async |p, stk| {
+        self.called(stk, Construct::CaseExpression, async |p, stk| {
             p.read_case_clause_body(stk).await
         })
         .await
@@ -1150,7 +1198,9 @@ impl Parser {
             return Err(());
         }
         if self.consume_keyword(stk, "esac").await.is_err() {
-            return self.fail_with("Expected 'esac' to close the case statement");
+            let r = self.fail_with("Expected 'esac' to close the case statement");
+            self.blame_unclosed(start, "case", "esac");
+            return r;
         }
         // `g_Esac` is a `tryWordToken` too: skip the spacing after it, as `fi`
         // and `done` do.
@@ -1160,7 +1210,7 @@ impl Parser {
     }
 
     async fn read_case_item(&mut self, stk: &mut Stk) -> PResult<CaseClause> {
-        self.called(stk, "case item", async |p, stk| {
+        self.called(stk, Construct::CaseItem, async |p, stk| {
             // g_Esac reports glued punctuation even when the keyword is rejected.
             if p.word_matches("esac") {
                 p.warn_keyword_needs_space("esac");
@@ -1204,7 +1254,9 @@ impl Parser {
                     1085,
                     "Did you forget to move the ;; after extending this case item?",
                 );
-                return p.fail_with("Expected ) to open a new case item");
+                let r = p.fail_with("Expected ) to open a new case item");
+                p.blame(ErrorKind::Missing { expected: ")" }, pos, pos);
+                return r;
             }
             let body = p.read_case_body(stk).await?;
             // `readCaseSeparator`: the `;;` arm and the no-separator-before-esac
@@ -1222,7 +1274,8 @@ impl Parser {
                 // item ran straight into the next one.
                 let m = p.mark();
                 let pos = p.pos();
-                if p.peek() == Some(')') {
+                let runs_into_the_next_item = p.peek() == Some(')');
+                if runs_into_the_next_item {
                     p.problem_at(
                         pos,
                         pos,
@@ -1239,6 +1292,9 @@ impl Parser {
                 let at_esac = p.keyword_ahead(stk, "esac").await;
                 if !at_esac {
                     p.fail_implicitly();
+                    if runs_into_the_next_item {
+                        p.blame(ErrorKind::Missing { expected: ";;" }, pos, pos);
+                    }
                     p.reset(m);
                     return Err(());
                 }
@@ -1315,7 +1371,7 @@ impl Parser {
     /// Both this and the `function` keyword form are one `called "function"`
     /// production in Haskell, so both name the function in SC1073/SC1009.
     pub(super) async fn read_posix_function(&mut self, stk: &mut Stk) -> PResult<Token> {
-        self.called(stk, "function", async |p, stk| {
+        self.called(stk, Construct::Function, async |p, stk| {
             p.read_posix_function_body(stk).await
         })
         .await
@@ -1354,6 +1410,7 @@ impl Parser {
                 1064,
                 "Expected a { to open the function definition.",
             );
+            self.blame_function_without_a_body(start);
             return Err(());
         };
         let id = self.next_id_between(start, self.pos());
@@ -1391,7 +1448,7 @@ impl Parser {
     }
 
     pub(super) async fn read_function_def(&mut self, stk: &mut Stk) -> PResult<Token> {
-        self.called(stk, "function", async |p, stk| {
+        self.called(stk, Construct::Function, async |p, stk| {
             p.read_function_def_body(stk).await
         })
         .await
@@ -1465,6 +1522,7 @@ impl Parser {
                 1064,
                 "Expected a { to open the function definition.",
             );
+            self.blame_function_without_a_body(start);
             return Err(());
         };
         let id = self.next_id_between(start, self.pos());

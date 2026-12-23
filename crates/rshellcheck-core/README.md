@@ -53,6 +53,30 @@ The parser and the dataflow analysis keep their recursion on the heap, so a
 script nested thousands of levels deep needs no large thread stack. The crate
 runs in WebAssembly as well.
 
+### Syntax errors
+
+ShellCheck describes one syntax error in up to six SC1xxx comments.
+`CheckResult::syntax_error` and `ParseOutput::syntax_error` hold the same failure
+as one value: what is wrong, the bytes to blame, where the parser stopped, the
+constructs that were open, and whether the shell stops there too.
+
+```rust
+use rshellcheck_core::syntax_error::ErrorKind;
+use rshellcheck_core::{CheckSpec, check_script};
+
+let script = "echo start\necho \"Publishing\n";
+let result = check_script(&CheckSpec {
+    script: script.to_string(),
+    ..CheckSpec::default()
+});
+let error = result.syntax_error.unwrap();
+
+assert_eq!(error.kind, ErrorKind::Unclosed { opening: "\"", closing: "\"" });
+assert_eq!(error.byte_range, 16..17);
+assert_eq!(error.stopped_at, script.len());
+assert!(error.stops_the_shell);
+```
+
 ## Versions
 
 Versions follow semver from 1.0.0. A patch release fixes the port, a minor

@@ -4,6 +4,7 @@ use super::{
     Position, QUOTABLE_CHARS, Quoted, Severity, Shell, Token, ast_lib, columns,
 };
 use crate::interface::ErrorMessage;
+use crate::syntax_error::{Construct, ErrorKind};
 use reblessive::Stk;
 
 /// Which `readCmdSuffix` variant a command's arguments get: the plain one,
@@ -531,7 +532,14 @@ impl Parser {
                 // the node land on the `&&` / `||`.
                 let op_end = self.pos();
                 self.line_break(stk).await;
-                let right = self.read_pipeline(stk).await?;
+                let after_operator = self.idx;
+                let Ok(right) = self.read_pipeline(stk).await else {
+                    if self.idx == after_operator {
+                        let operator = if is_and { "&&" } else { "||" };
+                        self.blame(ErrorKind::MissingCommand { operator }, op_start, op_end);
+                    }
+                    return Err(());
+                };
                 let id = self.next_id_between(op_start, op_end);
                 left = if is_and {
                     Token::new(
@@ -577,6 +585,7 @@ impl Parser {
             }
             let r = self.fail_recoverable("Unexpected keyword/token");
             self.reset(m);
+            self.blame_unopened_closing();
             return r;
         }
         self.read_banged(stk).await
@@ -700,6 +709,10 @@ impl Parser {
                 return Ok(Token::new(bang_id, InnerToken::T_Banged(inner)));
             }
             if self.idx != m.idx || self.has_committed_failure() || !self.empty_negation_ok() {
+                if self.idx == m.idx {
+                    let (start, end) = self.span_for(bang_id);
+                    self.blame(ErrorKind::MissingCommand { operator: "!" }, start, end);
+                }
                 return Err(());
             }
             // A deliberate deviation from upstream, which rejects this
@@ -781,13 +794,22 @@ impl Parser {
                 if self.char('&').is_ok() {
                     op.push('&');
                 }
-                let pid = self.next_id_between(pstart, self.pos());
+                let operator = if op == "|" { "|" } else { "|&" };
+                let pend = self.pos();
+                let pid = self.next_id_between(pstart, pend);
                 pipes.push(Token::new(pid, InnerToken::T_Pipe(op)));
                 self.spacing();
                 self.line_break(stk).await;
                 // `chainl1`: the separator has consumed, so a command that
                 // fails after it takes the pipeline down with it (`d|`).
-                cmds.push(self.read_banged_command(stk).await?);
+                let after_operator = self.idx;
+                let Ok(command) = self.read_banged_command(stk).await else {
+                    if self.idx == after_operator {
+                        self.blame(ErrorKind::MissingCommand { operator }, pstart, pend);
+                    }
+                    return Err(());
+                };
+                cmds.push(command);
             } else {
                 self.reset(m);
                 break;
@@ -854,8 +876,10 @@ impl Parser {
     /// a compound form (optional name word + compound command body) or a simple
     /// form (a simple-command body). The body is wrapped in `T_CoProcBody`.
     pub(super) async fn read_coproc(&mut self, stk: &mut Stk) -> PResult<Token> {
-        self.called(stk, "coproc", async |p, stk| p.read_coproc_inner(stk).await)
-            .await
+        self.called(stk, Construct::Coprocess, async |p, stk| {
+            p.read_coproc_inner(stk).await
+        })
+        .await
     }
 
     async fn read_coproc_inner(&mut self, stk: &mut Stk) -> PResult<Token> {
@@ -951,7 +975,7 @@ impl Parser {
     // compound commands
 
     pub(super) async fn read_arithmetic_command(&mut self, stk: &mut Stk) -> PResult<Token> {
-        self.called(stk, "((..)) command", async |p, stk| {
+        self.called(stk, Construct::ArithmeticCommand, async |p, stk| {
             p.read_arithmetic_command_body(stk).await
         })
         .await
@@ -972,7 +996,7 @@ impl Parser {
     // simple command
 
     pub(super) async fn read_simple_command(&mut self, stk: &mut Stk) -> PResult<Token> {
-        self.called(stk, "simple command", async |p, stk| {
+        self.called(stk, Construct::SimpleCommand, async |p, stk| {
             p.read_simple_command_body(stk).await
         })
         .await
@@ -1760,7 +1784,7 @@ impl Parser {
     ) -> Option<Token> {
         let mut sub = self.sub_parser(src, pos);
         let r = sub
-            .called(stk, "arithmetic array index expression", async |p, stk| {
+            .called(stk, Construct::ArithmeticArrayIndex, async |p, stk| {
                 let _ = p.one_of(" \t\n\r");
                 p.read_arithmetic_contents(stk).await
             })
@@ -1797,7 +1821,7 @@ impl Parser {
         let mut sub = self.sub_parser(src, pos);
         let start = sub.pos();
         let parts = sub
-            .called(stk, "associative array index", async |p, stk| {
+            .called(stk, Construct::AssociativeArrayIndex, async |p, stk| {
                 p.read_index_span(stk).await
             })
             .await
@@ -2015,7 +2039,7 @@ impl Parser {
     /// `readAssignmentWord = readAssignmentWordExt True`: lenient, so a
     /// leading `$` is read and reported (SC1066) before the word is rejected.
     pub(super) async fn read_assignment_word(&mut self, stk: &mut Stk) -> PResult<Token> {
-        self.called(stk, "variable assignment", async |p, stk| {
+        self.called(stk, Construct::VariableAssignment, async |p, stk| {
             p.read_assignment_word_body(stk, true).await
         })
         .await
@@ -2024,7 +2048,7 @@ impl Parser {
     /// `readWellFormedAssignment = readAssignmentWordExt False`, what a
     /// modifier command's arguments are read with.
     pub(super) async fn read_well_formed_assignment(&mut self, stk: &mut Stk) -> PResult<Token> {
-        self.called(stk, "variable assignment", async |p, stk| {
+        self.called(stk, Construct::VariableAssignment, async |p, stk| {
             p.read_assignment_word_body(stk, false).await
         })
         .await
@@ -2191,7 +2215,7 @@ impl Parser {
     }
 
     pub(super) async fn read_array(&mut self, stk: &mut Stk) -> PResult<Token> {
-        self.called(stk, "array assignment", async |p, stk| {
+        self.called(stk, Construct::ArrayAssignment, async |p, stk| {
             p.read_array_body(stk).await
         })
         .await
@@ -2367,7 +2391,7 @@ impl Parser {
         let (os, fdc, st) = (op_start, fd, start);
         let om = self.mark();
         let r = self
-            .called(stk, "redirection", async move |p, stk| {
+            .called(stk, Construct::Redirection, async move |p, stk| {
                 let op_tok = p.read_io_file_op(os).ok_or(())?;
                 p.spacing();
                 let file = p.read_normal_word(stk).await?;
@@ -2522,12 +2546,12 @@ impl Parser {
         }
         if self.string_peek("<<<") {
             return self
-                .called(stk, "here string", async |p, stk| {
+                .called(stk, Construct::HereString, async |p, stk| {
                     p.read_here_string(stk, start, op_start, fd).await
                 })
                 .await;
         }
-        self.called(stk, "here document", async |p, stk| {
+        self.called(stk, Construct::HereDocument, async |p, stk| {
             p.read_here_doc(stk, start, op_start, fd).await
         })
         .await
@@ -2657,7 +2681,7 @@ impl Parser {
             // `docStartPos`: the position of the first byte of the body (this is
             // invoked right after the `<<EOF` line's newline).
             let doc_start = self.pos();
-            let (terminated, was_warned, lines) = self.read_doc_lines(hd);
+            let (terminated, was_warned, lines, near_miss) = self.read_doc_lines(hd);
             let doc_end = self.pos();
             let body: String = lines.iter().flat_map(|l| [l.as_str(), "\n"]).collect();
             if !terminated {
@@ -2671,6 +2695,11 @@ impl Parser {
                 // makes it the last word, so it must not suppress its own
                 // message.
                 let r: PResult<()> = self.fail_with("Here document was not correctly terminated");
+                let start = hd
+                    .contexts
+                    .back()
+                    .map_or(doc_start, |here_document| here_document.pos);
+                self.blame_here_document(start, &hd.delim, near_miss);
                 self.commit();
                 return r;
             }
@@ -2692,9 +2721,14 @@ impl Parser {
 
     /// `readDocLines`: the body lines up to the end token, with whether it was
     /// found and whether a near-miss was already explained.
-    fn read_doc_lines(&mut self, hd: &PendingHereDoc) -> (bool, bool, Vec<String>) {
+    /// The last value is the first near-miss.
+    fn read_doc_lines(
+        &mut self,
+        hd: &PendingHereDoc,
+    ) -> (bool, bool, Vec<String>, Option<(Position, Position)>) {
         let mut lines = Vec::new();
         let mut warned = false;
+        let mut near_miss = None;
         loop {
             let line_pos = self.pos();
             let mut line = String::new();
@@ -2705,6 +2739,7 @@ impl Parser {
                 self.bump();
                 line.push(c);
             }
+            let line_end = self.pos();
             // `rawLine` takes the line feed with the line, and `isEof` is asked
             // afterwards: the empty remainder past the last line feed is not a
             // line of its own, so a `<<""` whose body ends with one is still
@@ -2714,11 +2749,14 @@ impl Parser {
             let (is_end, was_warned) = self.check_here_doc_end(hd, &line, &line_pos);
             warned = warned || was_warned;
             if is_end {
-                return (true, warned, lines);
+                return (true, warned, lines, near_miss);
+            }
+            if was_warned {
+                near_miss.get_or_insert((line_pos, line_end));
             }
             lines.push(line);
             if at_eof {
-                return (false, warned, lines);
+                return (false, warned, lines, near_miss);
             }
         }
     }
@@ -2977,6 +3015,9 @@ impl Parser {
             )
         };
         self.problem_at(p, p, Severity::ErrorC, code, message);
+        if self.syntax_error.is_none() && !self.committed {
+            self.syntax_error = Some(self.unread_rest(code));
+        }
     }
 
     /// `readKeyword`: the tokens that close a compound command.

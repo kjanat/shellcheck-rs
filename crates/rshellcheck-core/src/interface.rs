@@ -539,6 +539,7 @@ impl Default for CheckSpec {
 
 /// `ShellCheck.Interface.CheckResult`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct CheckResult {
     /// `crFilename`.
     pub filename: String,
@@ -551,6 +552,9 @@ pub struct CheckResult {
     /// order they were first read. A file that was refused, missing or
     /// recursively sourced is not in it.
     pub sources: Vec<String>,
+    /// The syntax error that stopped the parser, as data. A `disable=` directive
+    /// for its parse comments hides it, and [`CheckSpec`]'s filters do not.
+    pub syntax_error: Option<crate::syntax_error::SyntaxError>,
 }
 
 /// Position span map: token id -> (start, end).

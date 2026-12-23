@@ -97,14 +97,14 @@ mod spacing_tests {
 fn lookahead_restores_context_frames_even_when_the_prefix_was_replaced() {
     let mut parser = Parser::new("-", "echo hello");
     for _ in 0..200 {
-        parser.push_ctx("outer");
+        parser.push_ctx(Some(Construct::Subshell));
     }
     let before = parser.contexts.clone();
     let answer = reblessive::Stack::new()
         .enter(|stk| {
             parser.peek_ahead(stk, async |p, _stk| {
                 p.contexts.truncate(10);
-                p.push_ctx("replacement");
+                p.push_ctx(Some(Construct::BraceGroup));
                 p.commit();
                 Err::<(), ()>(())
             })

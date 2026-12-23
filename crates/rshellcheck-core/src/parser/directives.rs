@@ -1,6 +1,7 @@
 //! ShellCheck directive annotations (`# shellcheck ...`).
 use super::{ALMOST_SPACE_CHARS, Annotation, PResult, Parser, Position, Severity};
 use crate::interface::ExtendedAnalysisMode;
+use crate::syntax_error::Construct;
 use reblessive::Stk;
 
 impl Parser {
@@ -30,7 +31,7 @@ impl Parser {
     /// A single `# shellcheck <keys>` directive. A line that is not one fails
     /// without consuming; one that is, but is malformed, is a parse error.
     pub(super) async fn read_annotation(&mut self, stk: &mut Stk) -> PResult<Vec<Annotation>> {
-        self.called(stk, "shellcheck directive", async |p, _stk| {
+        self.called(stk, Construct::ShellCheckDirective, async |p, _stk| {
             p.read_annotation_body()
         })
         .await

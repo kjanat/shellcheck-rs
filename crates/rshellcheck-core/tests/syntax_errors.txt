@@ -1,0 +1,326 @@
+  echo a
+  echo "b
+>      ^ SC1073 Unclosed { opening: "\"", closing: "\"" }
+  echo c
+---
+  echo "one
+>      ^ SC1073 Unclosed { opening: "\"", closing: "\"" }
+  echo "two"
+---
+  echo 'b
+>      ^ SC1073 Unclosed { opening: "'", closing: "'" }
+  echo c
+---
+  echo Can't stop
+>         ^ SC1073 Unclosed { opening: "'", closing: "'" }
+---
+  echo `date
+>      ^ SC1073 Unclosed { opening: "`", closing: "`" }
+  echo b
+---
+  x=$(echo a
+>   ^^ SC1073 Unclosed { opening: "$(", closing: ")" }
+  echo b
+---
+  echo ${x
+>      ^^ SC1073 Unclosed { opening: "${", closing: "}" }
+  echo b
+---
+  echo $((1 + 2)
+>      ^^^ SC1073 Unclosed { opening: "$((", closing: "))" }
+  echo b
+---
+  diff <(ls a b
+>      ^^ SC1073 Unclosed { opening: "<(", closing: ")" }
+---
+  x=(a b
+>   ^ SC1073 Unclosed { opening: "(", closing: ")" }
+  echo c
+---
+  echo $'a
+>      ^^ SC1073 Unclosed { opening: "$'", closing: "'" }
+---
+  f() {
+>     ^ SC1056 Unclosed { opening: "{", closing: "}" }
+    echo a
+---
+  f() { echo a }
+>     ^ SC1056 Unclosed { opening: "{", closing: "}" }
+---
+  if [[ -n $x
+>    ^^ SC1073 Unclosed { opening: "[[", closing: "]]" }
+  then echo a; fi
+---
+  if [[ -n "$x"
+>    ^^ SC1073 Unclosed { opening: "[[", closing: "]]" }
+  # ]]
+  then echo a; fi
+---
+  if [[ -n $x && "a ]]" != b
+>    ^^ SC1073 Unclosed { opening: "[[", closing: "]]" }
+  then echo a; fi
+---
+  if [ -n $x; then echo a; fi
+>    ^ SC1073 Unclosed { opening: "[", closing: "]" }, the shell goes on
+---
+  [ "$a" $operator "$b" ]
+> ^ SC1072 UnreadableTest, the shell goes on
+---
+  [ "$a" \
+> ^ SC1072 UnreadableTest, the shell goes on
+    $operator "$b" ]&& echo a
+---
+  [ "$a" $operator "$b" ']' && [ "$a" $operator "$b" \]
+> ^ SC1072 UnreadableTest, the shell goes on
+---
+  [ "$a" $operator "$b" "]"
+> ^ SC1072 UnreadableTest, the shell goes on
+---
+  if [[ $a \
+>    ^^ SC1072 UnreadableTest, the shell goes on
+      != $b ]]; then echo a; fi
+---
+  if [ -z $a]; then echo a; fi
+>            ^ SC1020 Explained { message: "You need a space before the ]" }, the shell goes on
+---
+  if true; then
+> ^^ SC1046 Unclosed { opening: "if", closing: "fi" }
+    echo a
+---
+  if true
+> ^^ SC1049 Missing { expected: "then" }
+    echo a
+  fi
+---
+  if a; then b
+  elif c
+> ^^^^ SC1049 Missing { expected: "then" }
+    d
+  fi
+---
+  if a; then b
+  else if c; then d
+> ^^^^^^^ SC1075 ElseIf
+  fi
+---
+  for x in a; do
+>             ^^ SC1061 Unclosed { opening: "do", closing: "done" }
+    echo b
+---
+  for x in a b
+> ^^^ SC1058 Missing { expected: "do" }
+    echo $x
+  done
+---
+  while read -r x
+> ^^^^^ SC1058 Missing { expected: "do" }
+    echo $x
+  done
+---
+  for x of a b; do echo $x; done
+>       ^^ SC1072 Unexpected { text: "of" }
+---
+  case $x in
+> ^^^^ SC1073 Unclosed { opening: "case", closing: "esac" }
+    a) echo a ;;
+  echo b
+---
+  case $x in
+> ^^^^ SC1073 Unclosed { opening: "case", closing: "esac" }
+    a) echo "esac" ;; # esac
+---
+  case $x in
+    a) echo a
+    b) echo b ;;
+>    ^ SC1074 Missing { expected: ";;" }
+  esac
+---
+  case $x in
+    a) echo a ;;
+    echo b ;;
+>        ^ SC1085 Missing { expected: ")" }
+  esac
+---
+  if true; then
+>          ^^^^ SC1048 EmptyBody { opening: "then" }
+  fi
+---
+  if a; then b; else
+>               ^^^^ SC1048 EmptyBody { opening: "else" }
+  fi
+---
+  for x in a; do
+>             ^^ SC1060 EmptyBody { opening: "do" }
+  done
+---
+  f() {
+>     ^ SC1055 EmptyBody { opening: "{" }
+  }
+---
+  foo() echo a
+> ^^^ SC1064 Missing { expected: "{" }
+---
+  x=$(if true; then)
+>              ^^^^ SC1048 EmptyBody { opening: "then" }
+---
+  echo a
+  fi
+> ^^ SC1089 Unopened { closing: "fi", openings: ["if"] }
+---
+  echo a
+  done
+> ^^^^ SC1089 Unopened { closing: "done", openings: ["for", "while", "until", "select"] }
+---
+  echo a
+  }
+> ^ SC1089 Unopened { closing: "}", openings: ["{"] }
+---
+  echo a )
+>        ^ SC1089 Unopened { closing: ")", openings: ["("] }
+---
+  x=$(echo a; fi)
+>             ^^ SC1072 Unopened { closing: "fi", openings: ["if"] }
+---
+  echo a;; echo b
+>       ^^ SC1089 Unopened { closing: ";;", openings: ["case"] }
+---
+  echo a
+  && echo b
+> ^^ SC1133 LeadingOperator { operator: "&&" }
+---
+  echo a (b)
+>        ^ SC1088 Unexpected { text: "(" }
+---
+  echo a |
+>        ^ SC1072 MissingCommand { operator: "|" }
+---
+  make &&
+>      ^^ SC1072 MissingCommand { operator: "&&" }
+---
+  echo a >
+>        ^ SC1073 MissingRedirectionTarget { operator: ">" }
+---
+  cat <<EOF
+>     ^^ SC1044 UnterminatedHereDocument { end_token: "EOF", near_miss: None }, the shell goes on
+  hello
+---
+  cat <<'EOF' > f
+>     ^^ SC1039 UnterminatedHereDocument { end_token: "EOF", near_miss: Some(24..27) }, the shell goes on
+  hello
+    EOF
+  echo after
+---
+  cat <<END
+>     ^^ SC1121 UnterminatedHereDocument { end_token: "END", near_miss: Some(16..28) }, the shell goes on
+  hello
+  END ; echo x
+  echo after
+---
+  cat <<"END (a) TEXT" | wc
+>     ^^ SC1044 UnterminatedHereDocument { end_token: "END (a) TEXT", near_miss: None }, the shell goes on
+  hello
+---
+  cat <<--EOF
+>     ^^^ SC1044 UnterminatedHereDocument { end_token: "-EOF", near_miss: None }, the shell goes on
+  hello
+---
+  cat <<END\ TEXT | wc
+>     ^^ SC1044 UnterminatedHereDocument { end_token: "END TEXT", near_miss: None }, the shell goes on
+  hello
+---
+  # shellcheck disable=foo bar
+> ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ SC1072 UnreadableDirective, the shell goes on
+  echo a
+---
+  # shellcheck disable=SC1072,SC1073
+  echo "a
+> no error
+---
+  [ "$a" $operator "\"]" ]
+> ^ SC1072 UnreadableTest, the shell goes on
+---
+  [[ "$a" $operator "$b" ]]
+> ^^ SC1072 UnreadableTest, the shell goes on
+---
+  echo `if`
+>       ^^ SC1073 Incomplete, the shell goes on
+---
+  if a
+> ^^ SC1049 Missing { expected: "then" }
+  && b; then c; fi
+---
+  if a; then b; done
+> ^^ SC1046 Unclosed { opening: "if", closing: "fi" }
+---
+  ! &
+> ^ SC1072 MissingCommand { operator: "!" }
+---
+  a | | b
+>   ^ SC1072 MissingCommand { operator: "|" }
+---
+  a && || b
+>   ^^ SC1072 MissingCommand { operator: "&&" }
+---
+  for ((i=0; i<3; i++)
+>                    ^ SC1137 Explained { message: "Missing second ')' to terminate 'for ((;;))' loop condition" }
+  do a; done
+---
+  select x in a b
+> ^^^^^^ SC1058 Missing { expected: "do" }
+    b
+  done
+---
+  until a; do
+>          ^^ SC1061 Unclosed { opening: "do", closing: "done" }
+    b
+---
+  a 2> 
+>    ^ SC1073 MissingRedirectionTarget { operator: ">" }
+---
+  cat <<EOF)
+>     ^^ SC1119 UnterminatedHereDocument { end_token: "EOF", near_miss: Some(17..21) }, the shell goes on
+  hello
+  EOF)
+---
+  echo ${ a
+>      ^^ SC1073 Unclosed { opening: "${", closing: "}" }
+---
+  shopt -s extglob; echo @(a|b
+>                        ^^ SC1073 Unclosed { opening: "@(", closing: ")" }
+---
+  if [[ a =~ (b ]]; then c; fi
+>            ^ SC1073 Unclosed { opening: "(", closing: ")" }
+---
+  a() { b; } }
+>            ^ SC1089 Unopened { closing: "}", openings: ["{"] }
+---
+  while a; do b; done done
+>                     ^^^^ SC1089 Unopened { closing: "done", openings: ["for", "while", "until", "select"] }
+---
+  case a in b) c;; esac esac
+>                       ^^^^ SC1089 Unopened { closing: "esac", openings: ["case"] }
+---
+  	echo é "a
+>          ^ SC1073 Unclosed { opening: "\"", closing: "\"" }
+---
+  x=$(case a in b) c;; esac
+>   ^^ SC1073 Unclosed { opening: "$(", closing: ")" }
+---
+  if a; then b; elif c; then
+>                       ^^^^ SC1048 EmptyBody { opening: "then" }
+  fi
+---
+  elif a
+> ^^^^ SC1089 Unopened { closing: "elif", openings: ["if"] }
+---
+  a &;
+> no error
+---
+  a && # b
+>   ^^ SC1072 MissingCommand { operator: "&&" }
+---
+  { a
+> ^ SC1056 Unclosed { opening: "{", closing: "}" }
+---
+  time {
+>      ^ SC1055 EmptyBody { opening: "{" }

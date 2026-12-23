@@ -17,6 +17,7 @@
 //!   *problems* are always emitted. (`ShellCheck.Parser.parseNote` vs
 //!   `parseProblem`.)
 
+use self::syntax_errors::{Blame, PendingSyntaxError};
 use crate::ast::{
     Annotation, AssignmentMode, CaseClause, CaseType, ConditionType, Dashed, Id, IfClause,
     InnerToken, Piped, Quoted, Token,
@@ -25,6 +26,7 @@ use crate::ast_lib;
 use crate::interface::{
     NoExternalSources, Position as FilePosition, Severity, Shell, System, columns,
 };
+use crate::syntax_error::{Construct, SyntaxError};
 use reblessive::Stk;
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -34,6 +36,7 @@ mod commands;
 mod compound;
 mod conditions;
 mod directives;
+mod syntax_errors;
 #[cfg(test)]
 mod tests;
 mod words;
@@ -240,6 +243,7 @@ pub struct ParseNote {
 }
 
 /// Result of parsing a script.
+#[non_exhaustive]
 pub struct ParseOutput {
     /// `prRoot`: the script's root token, if the parse succeeded.
     pub root: Option<Token>,
@@ -250,6 +254,9 @@ pub struct ParseOutput {
     /// The sourced files that were read, by resolved name, each once, in the
     /// order they were first read.
     pub sources: Vec<String>,
+    /// The syntax error that stopped the parser, as data. `root` can be there
+    /// next to it: ShellCheck keeps the commands before an unmatched keyword.
+    pub syntax_error: Option<SyntaxError>,
 }
 
 /// Cursor snapshot for backtracking.
@@ -396,6 +403,14 @@ pub struct Parser {
     /// not to whichever file the `source` was written in.
     root_filename: String,
     sources: Vec<String>,
+    /// The first syntax error of a sub-parse or past the last command. An error
+    /// that ends the parse outranks it.
+    syntax_error: Option<PendingSyntaxError>,
+    /// Where the last line started that opens with `|`, `||` or `&&`.
+    bad_break: Option<(Position, &'static str)>,
+    /// Where the first double-quoted string started whose end looks like the
+    /// start of another one (SC1078).
+    suspect_quote: Option<Position>,
 }
 
 /// The `sourced` argument of `readScriptFile`.
@@ -431,7 +446,8 @@ impl EmptyNegation {
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Context {
     pos: Position,
-    name: &'static str,
+    /// `None` for an annotation frame.
+    construct: Option<Construct>,
     /// Identifies this entry into the production, so a frame kept in a
     /// failure snapshot can be told apart from a later one at the same depth.
     serial: u64,
@@ -460,6 +476,10 @@ pub(super) struct Failure {
     /// True when the production failed deliberately (`fail_with`) rather than
     /// being backtracked out of by an enclosing alternative.
     explicit: bool,
+    /// Whether the parser had read all of its input.
+    at_end: bool,
+    /// What the production that failed blames. It stays out of the ranking.
+    blame: Option<Blame>,
 }
 
 const DOUBLE_QUOTABLE: &str = "\\\"$`";
@@ -547,6 +567,9 @@ impl Parser {
             check_sourced: false,
             root_filename: filename.to_string(),
             sources: Vec::new(),
+            syntax_error: None,
+            bad_break: None,
+            suspect_quote: None,
             input: script.chars().collect(),
             idx: 0,
             line: 1,
@@ -689,13 +712,13 @@ impl Parser {
     /// Enter a named production, Haskell `called "name"`. Every `push_ctx`
     /// must be matched by a `pop_ctx` on both the success and failure path;
     /// [`Parser::called`] does that for a whole production body.
-    fn push_ctx(&mut self, name: &'static str) {
+    fn push_ctx(&mut self, construct: Option<Construct>) {
         let pos = self.pos();
         self.next_serial += 1;
         let serial = self.next_serial;
         self.contexts.push_back(Rc::new(Context {
             pos,
-            name,
+            construct,
             serial,
             annotation_depth: None,
         }));
@@ -714,12 +737,12 @@ impl Parser {
     async fn called<T>(
         &mut self,
         stk: &mut Stk,
-        name: &'static str,
+        construct: Construct,
         body: impl AsyncFnOnce(&mut Self, &mut Stk) -> PResult<T>,
     ) -> PResult<T> {
         let start_idx = self.idx;
         let committed = self.committed;
-        self.push_ctx(name);
+        self.push_ctx(Some(construct));
         let serial = self.contexts.back().map_or(0, |c| c.serial);
         self.open_starts.push(start_idx);
         let r = body(self, stk).await;
@@ -1012,7 +1035,7 @@ impl Parser {
         // one. That shift is the whole difference a directive in front of a
         // command makes to what SC1073 names.
         if !anns.is_empty() {
-            self.push_ctx("");
+            self.push_ctx(None);
             if let Some(context) = self.contexts.back_mut() {
                 Rc::make_mut(context).annotation_depth = Some(from);
             }
@@ -1052,23 +1075,26 @@ impl Parser {
         // `[(pos, str) | ContextName pos str <- list]`: an annotation frame
         // occupies a place on the stack -- and takes a pop with it -- but is
         // not a production anything can be said to be inside of.
-        let mut inner = stack.iter().rev().filter(|c| !c.name.is_empty());
-        if let Some(c) = inner.next() {
+        let mut inner = stack
+            .iter()
+            .rev()
+            .filter_map(|c| Some((c.pos, c.construct?.name())));
+        if let Some((start, name)) = inner.next() {
             out.push(ParseNote {
-                start: self.file_pos(c.pos),
-                end: self.file_pos(c.pos),
+                start: self.file_pos(start),
+                end: self.file_pos(start),
                 severity: Severity::ErrorC,
                 code: 1073,
-                message: format!("Couldn't parse this {}. Fix to allow more checks.", c.name),
+                message: format!("Couldn't parse this {name}. Fix to allow more checks."),
             });
         }
-        if let Some(c) = inner.next() {
+        if let Some((start, name)) = inner.next() {
             out.push(ParseNote {
-                start: self.file_pos(c.pos),
-                end: self.file_pos(c.pos),
+                start: self.file_pos(start),
+                end: self.file_pos(start),
                 severity: Severity::InfoC,
                 code: 1009,
-                message: format!("The mentioned syntax error was in this {}.", c.name),
+                message: format!("The mentioned syntax error was in this {name}."),
             });
         }
         // `getStringFromParsec`: the explicit message, then the fixed tail.
@@ -1189,6 +1215,8 @@ impl Parser {
         // [`Parser::problem_at`].
         if !self.committed {
             self.problems.extend(sub.problems);
+            self.syntax_error = self.syntax_error.take().or(sub.syntax_error);
+            self.suspect_quote = self.suspect_quote.or(sub.suspect_quote);
         }
     }
 
@@ -1203,6 +1231,13 @@ impl Parser {
         }
         // The sub-parse reports against its own stack, which is the one it
         // froze when it committed.
+        if self.syntax_error.is_none()
+            && let Some(failure) = &failure
+        {
+            self.syntax_error = self
+                .pending_syntax_error(failure, &contexts)
+                .map(PendingSyntaxError::of_one_command);
+        }
         let outer = self.frozen_contexts.replace(contexts);
         let saved = std::mem::replace(&mut self.failure, failure);
         let notes = self.failure_notes();
@@ -1251,6 +1286,8 @@ impl Parser {
                 contexts: self.contexts.clone(),
                 consumed,
                 explicit,
+                at_end: self.eof(),
+                blame: None,
             });
         }
     }
@@ -1422,6 +1459,9 @@ impl Parser {
         end: &Position,
         name: &str,
     ) {
+        if name == Construct::DoubleQuotedString.name() && !self.committed {
+            self.suspect_quote.get_or_insert(*start);
+        }
         self.problem_at(
             *start,
             *start,
@@ -1694,12 +1734,19 @@ impl Parser {
     /// previous line. `&>`/`&>>` is a redirection, not an operator, so it is
     /// excluded (`notFollowedBy2 (string "&>")`).
     pub(super) fn check_bad_break(&mut self) {
-        match self.peek() {
-            Some('|') => {}
-            Some('&') if self.peek_at(1) != Some('>') => {}
+        let operator = match (self.peek(), self.peek_at(1)) {
+            (Some('|'), Some('|')) => "||",
+            (Some('|'), Some('&')) => "|&",
+            (Some('|'), _) => "|",
+            (Some('&'), Some('&')) => "&&",
+            (Some('&'), Some('>')) => return,
+            (Some('&'), _) => "&",
             _ => return,
-        }
+        };
         let pos = self.pos();
+        if !self.committed {
+            self.bad_break = Some((pos, operator));
+        }
         self.problem_at(
             pos,
             pos,
@@ -1863,11 +1910,13 @@ async fn parse_to_output_on(p: &mut Parser, stk: &mut Stk) -> ParseOutput {
         let mut notes = p.problems.clone();
         notes.extend(p.notes.iter().take(p.completed_notes).cloned());
         notes.extend(p.failure_notes());
+        let syntax_error = p.fatal_syntax_error(stk).await;
         return ParseOutput {
             root: None,
             notes,
             positions: BTreeMap::new(),
             sources: std::mem::take(&mut p.sources),
+            syntax_error,
         };
     }
     // Reattach here-doc bodies collected during parsing.
@@ -1886,11 +1935,13 @@ async fn parse_to_output_on(p: &mut Parser, stk: &mut Stk) -> ParseOutput {
     if p.has_committed_failure() {
         let mut notes = p.problems.clone();
         notes.extend(p.failure_notes());
+        let syntax_error = p.fatal_syntax_error(stk).await;
         return ParseOutput {
             root: None,
             notes,
             positions: BTreeMap::new(),
             sources: std::mem::take(&mut p.sources),
+            syntax_error,
         };
     }
     // Parse succeeded (we always return a tree in the slice); emit notes+problems.
@@ -1910,11 +1961,13 @@ async fn parse_to_output_on(p: &mut Parser, stk: &mut Stk) -> ParseOutput {
     for (id, span) in std::mem::take(&mut p.sourced_positions) {
         positions.entry(id).or_insert(span);
     }
+    let syntax_error = p.surviving_syntax_error(stk).await;
     ParseOutput {
         root,
         notes,
         positions,
         sources: std::mem::take(&mut p.sources),
+        syntax_error,
     }
 }
 

@@ -29,6 +29,8 @@ Upstream: ShellCheck 0.12.0 at `5e068a5700cf`.
   `CFGParameters::cf_source_as_boundary` to `false` for the old whole-program
   behavior. Use `..Default::default()` for the new rc diagnostic fields in
   `RcDirectives`, `ParseSpec` and the CLI library's `rc::Config`.
+  `ParseOutput` and `CheckResult` gained `syntax_error` and are non-exhaustive:
+  add `..` to patterns, and take values from `parse_script` and `check_script`.
   With the CLI's `completions` feature, match `Outcome::Completions(Some(shell))`
   for an explicit shell and `Outcome::Completions(None)` for automatic detection.
 - **Go installer and WASM binding.** Install the command with
@@ -52,6 +54,10 @@ Upstream: ShellCheck 0.12.0 at `5e068a5700cf`.
   status in dash and busybox. SC2340 and SC2341 explain shell-specific wrapping
   for `exit` and `return`, respectively.
 - SC1107 identifies unknown keys at their location in a shellcheckrc file.
+- `ParseOutput::syntax_error` and `CheckResult::syntax_error` describe the syntax
+  error of a script as one `SyntaxError` value: its kind, the bytes to blame,
+  where the parser stopped, the constructs that were open, and whether the shell
+  stops there too. A here document names the first line that resembles its end.
 - Rust callers can parse CLI shell names with `rshellcheck::options::parse_shell_flag`
   and analysis modes with `rshellcheck_core::parser::read_extended_analysis_value`.
   In the core crate, `cfg_analysis::variable_must_be_declared_readonly` queries

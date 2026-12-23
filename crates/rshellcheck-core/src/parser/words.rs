@@ -4,6 +4,7 @@ use super::{
     PResult, Parser, Piped, Position, QUOTABLE_CHARS, Severity, Token, UNICODE_DOUBLE_QUOTES,
     UNICODE_SINGLE_QUOTES, ast_lib, is_glob_class_terminator, unescape_backtick,
 };
+use crate::syntax_error::Construct;
 use reblessive::Stk;
 
 impl Parser {
@@ -156,7 +157,7 @@ impl Parser {
     }
 
     pub(super) async fn read_single_quoted(&mut self, stk: &mut Stk) -> PResult<Token> {
-        self.called(stk, "single quoted string", async |p, _stk| {
+        self.called(stk, Construct::SingleQuotedString, async |p, _stk| {
             p.read_single_quoted_body()
         })
         .await
@@ -239,7 +240,7 @@ impl Parser {
     }
 
     pub(super) async fn read_double_quoted(&mut self, stk: &mut Stk) -> PResult<Token> {
-        self.called(stk, "double quoted string", async |p, stk| {
+        self.called(stk, Construct::DoubleQuotedString, async |p, stk| {
             p.read_double_quoted_body(stk).await
         })
         .await
@@ -430,7 +431,7 @@ impl Parser {
     /// literal text it stands for — empty for a line continuation, since the
     /// shell splices the lines together.
     pub(super) async fn read_normal_escaped(&mut self, stk: &mut Stk) -> PResult<String> {
-        self.called(stk, "escaped char", async |p, _stk| {
+        self.called(stk, Construct::EscapedCharacter, async |p, _stk| {
             p.read_normal_escaped_body()
         })
         .await
@@ -820,7 +821,7 @@ impl Parser {
     }
 
     pub(super) async fn read_proc_sub(&mut self, stk: &mut Stk) -> PResult<Token> {
-        self.called(stk, "process substitution", async |p, stk| {
+        self.called(stk, Construct::ProcessSubstitution, async |p, stk| {
             p.read_proc_sub_body(stk).await
         })
         .await
@@ -855,7 +856,7 @@ impl Parser {
     }
 
     pub(super) async fn read_extglob(&mut self, stk: &mut Stk) -> PResult<Token> {
-        self.called(stk, "extglob", async |p, stk| {
+        self.called(stk, Construct::ExtendedGlob, async |p, stk| {
             p.read_extglob_body(stk).await
         })
         .await
@@ -976,7 +977,7 @@ impl Parser {
     }
 
     pub(super) async fn read_backticked(&mut self, stk: &mut Stk, quoted: bool) -> PResult<Token> {
-        self.called(stk, "backtick expansion", async |p, stk| {
+        self.called(stk, Construct::BacktickExpansion, async |p, stk| {
             p.read_backticked_body(stk, quoted).await
         })
         .await
@@ -1175,7 +1176,7 @@ impl Parser {
     }
 
     pub(super) async fn read_dollar_arithmetic(&mut self, stk: &mut Stk) -> PResult<Token> {
-        self.called(stk, "$((..)) expression", async |p, stk| {
+        self.called(stk, Construct::ArithmeticExpansion, async |p, stk| {
             p.read_dollar_arithmetic_body(stk).await
         })
         .await
@@ -1187,7 +1188,9 @@ impl Parser {
         let c = self.read_arithmetic_contents(stk).await?;
         self.char(')')?;
         if self.char(')').is_err() {
-            return self.fail_with("Expected a double )) to end the $((..))");
+            let r = self.fail_with("Expected a double )) to end the $((..))");
+            self.blame_unclosed(start, "$((", "))");
+            return r;
         }
         let id = self.next_id_between(start, self.pos());
         Ok(Token::new(id, InnerToken::T_DollarArithmetic(c)))
@@ -1199,7 +1202,7 @@ impl Parser {
     ) -> PResult<Token> {
         self.called(
             stk,
-            "ksh-style ${ ..; } command expansion",
+            Construct::CommandSubstitutionInBraces,
             async |p, stk| p.read_dollar_brace_command_expansion_body(stk).await,
         )
         .await
@@ -1237,7 +1240,7 @@ impl Parser {
     }
 
     pub(super) async fn read_dollar_bracket(&mut self, stk: &mut Stk) -> PResult<Token> {
-        self.called(stk, "$[..] expression", async |p, stk| {
+        self.called(stk, Construct::LegacyArithmeticExpansion, async |p, stk| {
             p.read_dollar_bracket_body(stk).await
         })
         .await
@@ -1253,7 +1256,7 @@ impl Parser {
     }
 
     pub(super) async fn read_dollar_expansion(&mut self, stk: &mut Stk) -> PResult<Token> {
-        self.called(stk, "command expansion", async |p, stk| {
+        self.called(stk, Construct::CommandSubstitution, async |p, stk| {
             p.read_dollar_expansion_body(stk).await
         })
         .await
@@ -1274,7 +1277,7 @@ impl Parser {
     }
 
     pub(super) async fn read_dollar_braced(&mut self, stk: &mut Stk) -> PResult<Token> {
-        self.called(stk, "parameter expansion", async |p, stk| {
+        self.called(stk, Construct::ParameterExpansion, async |p, stk| {
             p.read_dollar_braced_body(stk).await
         })
         .await
@@ -1447,7 +1450,7 @@ impl Parser {
     }
 
     pub(super) async fn read_dollar_single_quote(&mut self, stk: &mut Stk) -> PResult<Token> {
-        self.called(stk, "$'..' expression", async |p, _stk| {
+        self.called(stk, Construct::AnsiCQuotedString, async |p, _stk| {
             p.read_dollar_single_quote_body()
         })
         .await

@@ -1,0 +1,133 @@
+//! The syntax errors of [`rshellcheck_core::syntax_error`], through the public API.
+
+use rshellcheck_core::syntax_error::{Construct, ErrorKind};
+use rshellcheck_core::{CheckSpec, Shell, SyntaxError, check_script};
+
+/// Scripts apart by a line `---`. A script line starts with two spaces, and a line that starts with
+/// `>` holds the error of the line above it.
+const SCRIPTS_WITH_THEIR_ERRORS: &str = include_str!("syntax_errors.txt");
+
+fn syntax_error_in(script: &str) -> Option<SyntaxError> {
+    check_script(&CheckSpec {
+        script: script.to_string(),
+        shell_type_override: Some(Shell::Bash),
+        ..CheckSpec::default()
+    })
+    .syntax_error
+}
+
+fn with_its_error(script: &str) -> String {
+    let error = syntax_error_in(script);
+    let mut shown = String::new();
+    let mut line_start = 0;
+    for line in script.split_inclusive('\n') {
+        shown.push_str("  ");
+        shown.push_str(line);
+        let line_end = line_start + line.len();
+        if let Some(error) = &error
+            && (line_start..line_end).contains(&error.byte_range.start)
+        {
+            let marker = format!(
+                "> {}{} SC{} {:?}{}\n",
+                " ".repeat(error.byte_range.start - line_start),
+                "^".repeat(error.byte_range.len()),
+                error.code,
+                error.kind,
+                if error.stops_the_shell {
+                    ""
+                } else {
+                    ", the shell goes on"
+                },
+            );
+            shown.push_str(&marker);
+        }
+        line_start = line_end;
+    }
+    if error.is_none() {
+        shown.push_str("> no error\n");
+    }
+    shown
+}
+
+#[test]
+fn a_syntax_error_blames_the_opening_or_the_token_that_breaks_the_script() {
+    let actual: Vec<String> = SCRIPTS_WITH_THEIR_ERRORS
+        .split("---\n")
+        .map(|described| {
+            let script: String = described
+                .split_inclusive('\n')
+                .filter_map(|line| line.strip_prefix("  "))
+                .collect();
+            with_its_error(&script)
+        })
+        .collect();
+    let actual = actual.join("---\n");
+    assert_eq!(actual, SCRIPTS_WITH_THEIR_ERRORS);
+}
+
+#[test]
+fn the_open_constructs_and_the_stop_are_bytes_of_the_script() {
+    let script = "é=1\nif a; then\n\techo \"$(b\n";
+    let error = syntax_error_in(script).unwrap();
+    let open: Vec<(Construct, &str)> = error
+        .open_constructs
+        .iter()
+        .map(|open| (open.construct, script[open.start..].lines().next().unwrap()))
+        .collect();
+    assert_eq!(
+        open,
+        [
+            (Construct::IfExpression, "if a; then"),
+            (Construct::ThenClause, "then"),
+            (Construct::SimpleCommand, "echo \"$(b"),
+            (Construct::DoubleQuotedString, "\"$(b"),
+            (Construct::CommandSubstitution, "$(b"),
+        ]
+    );
+    assert_eq!(&script[error.byte_range], "$(");
+    assert_eq!(error.stopped_at, script.len());
+}
+
+#[test]
+fn a_here_document_names_the_line_that_nearly_ends_it() {
+    let script = "cat <<\"END TEXT\"\nhello\n  END TEXT\necho after\n";
+    let ErrorKind::UnterminatedHereDocument {
+        end_token,
+        near_miss,
+        ..
+    } = syntax_error_in(script).unwrap().kind
+    else {
+        panic!("another kind of error");
+    };
+    assert_eq!(end_token, "END TEXT");
+    let line_start = script.find("  END TEXT").unwrap();
+    assert_eq!(near_miss, Some(line_start + 2..line_start + 10));
+}
+
+#[test]
+fn a_syntax_error_reads_as_a_sentence() {
+    let messages = [
+        "echo \"a\n",
+        "fi\n",
+        "if a\nfi\n",
+        "if a; then\nfi\n",
+        "a |\n",
+        "a >\n",
+        "a\n&& b\n",
+        "echo a (b)\n",
+    ]
+    .map(|script| syntax_error_in(script).unwrap().to_string());
+    assert_eq!(
+        messages,
+        [
+            "missing `\"` to close this `\"`",
+            "`fi` without a matching `if`",
+            "missing `then`",
+            "missing command after `then`",
+            "missing command after `|`",
+            "missing file name after `>`",
+            "`&&` at the start of a line",
+            "unexpected `(`",
+        ]
+    );
+}
