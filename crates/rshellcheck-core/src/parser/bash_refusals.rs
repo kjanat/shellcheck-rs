@@ -8,6 +8,7 @@
 //! another script. The walk skips all three.
 
 use std::cell::{Cell, OnceCell, RefCell};
+use std::collections::HashMap;
 use std::ops::Range;
 
 use super::located_syntax_error::Offsets;
@@ -60,6 +61,7 @@ pub fn refusals_of_bash(script: &str, parsed: &ParseOutput) -> Vec<Refusal> {
         script,
         parsed,
         read: OnceCell::new(),
+        ends_of_substitutions: OnceCell::new(),
         end: Cell::new(usize::MAX),
         words_of_bash: RefCell::new(Vec::new()),
     };
@@ -130,11 +132,14 @@ pub fn refusals_of_bash(script: &str, parsed: &ParseOutput) -> Vec<Refusal> {
 }
 
 fn is_left_out(token: &Token) -> bool {
-    is_annotation_ignoring_code(REFUSED_BY_BASH, token)
-        || matches!(
-            &*token.inner,
-            InnerToken::T_Backticked(_) | InnerToken::T_HereDoc { .. } | InnerToken::T_Include(_)
-        )
+    is_annotation_ignoring_code(REFUSED_BY_BASH, token) || is_parsed_apart(token)
+}
+
+fn is_parsed_apart(token: &Token) -> bool {
+    matches!(
+        &*token.inner,
+        InnerToken::T_Backticked(_) | InnerToken::T_HereDoc { .. } | InnerToken::T_Include(_)
+    )
 }
 
 /// The outermost command substitutions in a token. bash parses them wherever they stand.
@@ -157,6 +162,8 @@ struct Text<'a> {
     script: &'a str,
     parsed: &'a ParseOutput,
     read: OnceCell<(Vec<char>, Offsets)>,
+    /// The end of each `$(..)`, `$((..))` and `<(..)` in the tree, by its start.
+    ends_of_substitutions: OnceCell<HashMap<usize, usize>>,
     /// Where bash starts to read an index without an end, which takes the rest of the script.
     end: Cell<usize>,
     /// The bytes that bash reads as an array index and this parser as more than one word.
@@ -343,7 +350,11 @@ impl Text<'_> {
         if bracket > self.end.get() || characters.get(bracket) != Some(&'[') {
             return None;
         }
-        let end = match end_of_the_index(&characters[bracket..]) {
+        let end_of_a_substitution = |start: usize| {
+            let end = self.ends_of_substitutions().get(&(bracket + start))?;
+            Some(end - bracket)
+        };
+        let end = match end_of_the_index(&characters[bracket..], end_of_a_substitution) {
             IndexEnd::At(length) => Some(bracket + length),
             IndexEnd::Unclear if characters[..end_of_the_word].ends_with(&[']']) => return None,
             IndexEnd::Unclear => Some(characters.len()),
@@ -600,6 +611,34 @@ impl Text<'_> {
         })
     }
 
+    fn ends_of_substitutions(&self) -> &HashMap<usize, usize> {
+        self.ends_of_substitutions.get_or_init(|| {
+            let characters = &self.read().0;
+            let mut ends = HashMap::new();
+            let mut pending: Vec<&Token> = self.parsed.root.iter().collect();
+            while let Some(token) = pending.pop() {
+                if is_parsed_apart(token) {
+                    continue;
+                }
+                let is_a_substitution = match &*token.inner {
+                    InnerToken::T_DollarExpansion(_) => !self.is_something_else_in_bash(token),
+                    InnerToken::T_DollarArithmetic(_) | InnerToken::T_ProcSub { .. } => true,
+                    _ => false,
+                };
+                if is_a_substitution
+                    && let Some((start, end)) = self.span_of(token)
+                    && start + 2 < end
+                    && characters.get(start + 1) == Some(&'(')
+                    && characters.get(end - 1) == Some(&')')
+                {
+                    ends.insert(start, end);
+                }
+                token.inner.for_each_child(|child| pending.push(child));
+            }
+            ends
+        })
+    }
+
     fn slice(&self, start: usize, end: usize) -> String {
         let (characters, _) = self.read();
         characters[start..end].iter().collect()
@@ -668,58 +707,114 @@ enum IndexEnd {
     Unclear,
 }
 
+/// What `parse_matched_pair` of bash is inside of. Each kind opens other kinds.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Opening {
+    /// `a[`, and each `[` in it.
+    Index,
+    /// `$[`, and each `[` in it. bash reads `${` and `<(` in it as text.
+    Arithmetic,
+    /// `$(`, `<(` or `>(`, and each `(` in it.
+    Substitution,
+    /// `${`.
+    Parameter,
+    DoubleQuotes,
+    Backticks,
+}
+
 /// The `]` for the `[` at the start of the text, as `parse_matched_pair` of bash counts them.
-fn end_of_the_index(text: &[char]) -> IndexEnd {
-    let mut open: Vec<char> = Vec::new();
+/// The scan reads a substitution itself only where the parser saw none, as in `a[ # $(b)`.
+fn end_of_the_index(
+    text: &[char],
+    end_of_a_substitution: impl Fn(usize) -> Option<usize>,
+) -> IndexEnd {
+    use Opening::{Arithmetic, Backticks, DoubleQuotes, Index, Parameter, Substitution};
+    let mut open: Vec<Opening> = Vec::new();
     let mut index = 0;
     let mut is_after_a_dollar = false;
     let mut has_arithmetic = false;
+    let mut before = None;
     while let Some(character) = text.get(index) {
         let next = text.get(index + 1);
         let has_escapes = is_after_a_dollar;
         is_after_a_dollar = *character == '$' && !has_escapes;
         let innermost = open.last().copied();
         index += 1;
+        let previous = before.replace(*character);
         match (innermost, character, next) {
-            (_, '\\', _) => index += 1,
-            (Some('`'), '`', _) | (Some('"'), '"', _) => {
+            (_, '\\', _) => {
+                index += 1;
+                if next == Some(&'\n') {
+                    before = previous;
+                }
+            }
+            (Some(Backticks), '`', _) | (Some(DoubleQuotes), '"', _) => {
                 open.pop();
             }
-            (Some('`'), _, _) => {}
+            // bash 5.3 reads `${ b; }` in arithmetic, and older versions read it as text.
+            (Some(Arithmetic), '$', Some('{'))
+                if text.get(index + 1).is_some_and(|c| " \t\n|".contains(*c)) =>
+            {
+                return IndexEnd::Unclear;
+            }
+            (Some(Backticks), _, _) | (Some(Arithmetic), '$', Some('{')) => {}
             (_, '$', Some('(' | '{' | '[')) if !has_escapes => {
                 is_after_a_dollar = false;
+                if let Some(end) = end_of_a_substitution(index - 1) {
+                    index = end;
+                    before = Some(')');
+                    continue;
+                }
                 has_arithmetic |= text[index..].starts_with(&['(', '(']);
-                open.push(text[index]);
+                before = Some(text[index]);
+                open.push(match text[index] {
+                    '(' => Substitution,
+                    '{' => Parameter,
+                    _ => Arithmetic,
+                });
                 index += 1;
             }
-            (Some('[' | '(' | '{'), '<' | '>', Some('(')) => {
-                open.push(text[index]);
+            (Some(Index | Substitution | Parameter), '<' | '>', Some('(')) => {
+                if let Some(end) = end_of_a_substitution(index - 1) {
+                    index = end;
+                    before = Some(')');
+                    continue;
+                }
+                before = Some('(');
+                open.push(Substitution);
                 index += 1;
             }
-            (_, '`', _) => open.push('`'),
-            (Some('"'), _, _) => {}
-            (_, '"', _) => open.push('"'),
+            (_, '`', _) => open.push(Backticks),
+            (Some(DoubleQuotes), _, _) => {}
+            (_, '"', _) => open.push(DoubleQuotes),
             (_, '\'', _) => {
                 let Some(end) = end_of_single_quotes(text, index, has_escapes) else {
                     return IndexEnd::Never;
                 };
                 index = end + 1;
             }
-            (Some('['), ']', _) | (Some('('), ')', _) | (Some('{'), '}', _) => {
+            (Some(Index | Arithmetic), ']', _)
+            | (Some(Substitution), ')', _)
+            | (Some(Parameter), '}', _) => {
                 open.pop();
                 if open.is_empty() {
                     return IndexEnd::At(index);
                 }
             }
-            (None | Some('['), '[', _) | (Some('('), '(', _) => open.push(*character),
-            (Some('('), 'c', _) if text[index - 1..].starts_with(&['c', 'a', 's', 'e']) => {
+            (None, '[', _) => open.push(Index),
+            (Some(kind @ (Index | Arithmetic)), '[', _) | (Some(kind @ Substitution), '(', _) => {
+                open.push(kind);
+            }
+            (Some(Substitution), 'c', _)
+                if text[index - 1..].starts_with(&['c', 'a', 's', 'e']) =>
+            {
                 return IndexEnd::Unclear;
             }
-            (Some('('), '<', Some('<')) => return IndexEnd::Unclear,
-            (Some('('), '#', _) if text[..index - 1].ends_with(&['(', '(']) => {
+            (Some(Substitution), '<', Some('<')) => return IndexEnd::Unclear,
+            (Some(Substitution), '#', _) if text[..index - 1].ends_with(&['(', '(']) => {
                 return IndexEnd::Unclear;
             }
-            (Some('('), '#', _) if " \t\n(;|&".contains(text[index - 2]) => {
+            (Some(Substitution), '#', _) if previous.is_some_and(|c| " \t\n(;|&".contains(c)) => {
                 index += text[index..]
                     .iter()
                     .take_while(|character| **character != '\n')
@@ -728,7 +823,7 @@ fn end_of_the_index(text: &[char]) -> IndexEnd {
             _ => {}
         }
     }
-    if has_arithmetic && open.contains(&'(') {
+    if has_arithmetic && open.contains(&Substitution) {
         IndexEnd::Unclear
     } else {
         IndexEnd::Never
