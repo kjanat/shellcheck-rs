@@ -33,7 +33,6 @@ struct PendingSyntaxError {
     explanation: Option<(i64, String, Position)>,
     /// The code for input past the last command, from `verifyEof`.
     unread_rest: Option<i64>,
-    near_miss_code: Option<i64>,
     stop: Position,
     at_end: bool,
     open: Vec<(Construct, Position)>,
@@ -244,11 +243,6 @@ impl Parser {
             leading_operator: self.bad_break.filter(|(start, _)| *start == stop),
             explanation,
             unread_rest: None,
-            near_miss_code: self
-                .problems
-                .iter()
-                .map(|note| note.code)
-                .find(|code| NEAR_MISSES_OF_A_HERE_DOCUMENT_END.contains(code)),
             stop,
             at_end,
             open,
@@ -476,11 +470,23 @@ impl Parser {
             ErrorKind::EmptyBody { opening: "{" } => 1055,
             ErrorKind::EmptyBody { .. } => 1048,
             ErrorKind::ElseIf => 1075,
-            ErrorKind::UnterminatedHereDocument { .. } => pending.near_miss_code.unwrap_or(1044),
+            ErrorKind::UnterminatedHereDocument { .. } => blame
+                .near_miss
+                .and_then(|(line, _)| self.near_miss_code(line))
+                .unwrap_or(1044),
             ErrorKind::MissingCommand { .. } | ErrorKind::Unopened { .. } => 1072,
             _ => 1073,
         };
         (blame.kind.clone(), place, code)
+    }
+
+    /// The code of the comment on a line that nearly ends a here document.
+    fn near_miss_code(&self, near_miss: Position) -> Option<i64> {
+        self.problems
+            .iter()
+            .filter(|note| note.start.line == near_miss.line)
+            .map(|note| note.code)
+            .find(|code| NEAR_MISSES_OF_A_HERE_DOCUMENT_END.contains(code))
     }
 
     /// `[ .. ]` and `[[ .. ]]` that the parser gave up on. Whether the closing bracket is there
@@ -629,7 +635,7 @@ impl Parser {
                 .is_some_and(|blame| blame.takes_a_closing),
             ErrorKind::UnreadableTest => {
                 self.starts_with(blamed.start, "[[")
-                    && !self.has_a_line_continuation(blamed.start..stop + 2)
+                    && !self.has_an_operator_after_a_line_continuation(stop)
             }
             ErrorKind::Explained { .. } => {
                 !self.is_in_a_single_bracket_test(pending) || self.starts_with(blamed.start, "(")
@@ -668,10 +674,37 @@ impl Parser {
                 .is_some_and(|next| !next.is_whitespace() && !"|&;<>()#".contains(*next))
     }
 
-    fn has_a_line_continuation(&self, range: CharRange) -> bool {
-        range
-            .into_iter()
-            .any(|index| self.starts_with(index, "\\\n"))
+    /// Bash continues a `[[ .. ]]` after a backslash and a line feed. This parser does not.
+    fn has_an_operator_after_a_line_continuation(&self, stop: usize) -> bool {
+        const OPERATORS: [&str; 18] = [
+            "==", "=~", "=", "!=", "<", ">", "&&", "||", ")", "]]", "-eq", "-ne", "-lt", "-le",
+            "-gt", "-ge", "-nt", "-ot",
+        ];
+        let gap = self.input[..stop]
+            .iter()
+            .rev()
+            .take_while(|before| " \t\\\n".contains(**before))
+            .count();
+        let mut index = stop - gap;
+        let mut is_continued = false;
+        loop {
+            if self.starts_with(index, "\\\n") {
+                is_continued = true;
+                index += 2;
+            } else if self
+                .input
+                .get(index)
+                .is_some_and(|next| " \t".contains(*next))
+            {
+                index += 1;
+            } else {
+                break;
+            }
+        }
+        is_continued
+            && OPERATORS
+                .iter()
+                .any(|operator| self.starts_with(index, operator))
     }
 
     /// `[[` opens a test only as a word of its own.

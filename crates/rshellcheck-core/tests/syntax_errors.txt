@@ -228,6 +228,16 @@
 >     ^^ SC1044 UnterminatedHereDocument { end_token: "END TEXT", near_miss: None }, the shell goes on
   hello
 ---
+  cat <<'a'"b\$\c" | wc
+>     ^^ SC1044 UnterminatedHereDocument { end_token: "ab$\\c", near_miss: None }, the shell goes on
+  hello
+---
+  cat <<'a'b
+  $(fi)
+  ab
+  echo after
+> no error
+---
   # shellcheck disable=foo bar
 > ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ SC1072 UnreadableDirective, the shell goes on
   echo a
@@ -434,3 +444,14 @@
     a) echo a; b | c) echo b ;;
 >              ^^^^^^ SC1074 Missing { expected: ";;" }
   esac
+---
+  if [[ $a \
+>    ^^ SC1072 UnreadableTest
+   $operator "$b" ]]; then echo a; fi
+---
+  cat <<A
+   A
+  A
+  cat <<B
+>     ^^ SC1044 UnterminatedHereDocument { end_token: "B", near_miss: None }, the shell goes on
+  x

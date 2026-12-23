@@ -1504,6 +1504,42 @@ mod coproc_glob_dollar_tests {
     }
 
     #[test]
+    fn a_here_document_ends_where_the_shell_ends_it() {
+        let codes = |script: &str| -> Vec<i64> {
+            let spec = crate::interface::CheckSpec {
+                script: format!("#!/bin/bash\n{script}\necho $undefined\n"),
+                ..crate::interface::CheckSpec::default()
+            };
+            crate::check_script(&spec)
+                .comments
+                .iter()
+                .map(|comment| comment.comment.code)
+                .collect()
+        };
+        for script in [
+            "cat <<'a'b\n$x\nab",
+            "cat <<\"a\"'b'\n$x\nab",
+            "cat <<-\"a \"\\$b\n$x\n\ta $b",
+        ] {
+            assert_eq!(codes(script), [2154, 2086], "{script:?}");
+        }
+        assert_eq!(codes("cat <<'EOF'\r\n$x\nEOF\r"), [1017, 2154, 2086]);
+        // Upstream's end token still ends a document that the shell leaves open.
+        assert_eq!(codes("cat <<'a'b\nx\n'a'b"), [2154, 2086]);
+    }
+
+    #[test]
+    fn a_script_that_fails_after_a_partly_quoted_word_reports_upstreams_error() {
+        let parsed = parse_script_detailed(&ParseSpec {
+            script: "cat <<'a'b\nab\nif".to_string(),
+            ..ParseSpec::default()
+        });
+        let is_reported = |code: i64| parsed.output.notes.iter().any(|note| note.code == code);
+        assert!(is_reported(1044) && !is_reported(1049));
+        assert_eq!(parsed.syntax_error.unwrap().byte_range, 14..16);
+    }
+
+    #[test]
     fn sub_parses_know_the_dialect() {
         let rejects = |shell: Shell, script: &str| {
             parse_script_with("-", script, true, Some(shell))

@@ -81,21 +81,25 @@ impl Parser {
     }
 
     /// The characters of this script that a sub-parser reads, given as ranges of the text that
-    /// starts at `start`.
+    /// starts at `start`, in their order.
     pub(super) fn characters_in_the_script(
         &self,
         start: Position,
         read: impl IntoIterator<Item = Range<usize>>,
     ) -> TextInTheScript {
-        let first = self.index_of(start);
+        let mut here = start;
+        let mut index = 0;
+        let mut rest = self.input[self.index_of(start)..].iter();
+        let mut position_at = |wanted: usize| {
+            for character in rest.by_ref().take(wanted - index) {
+                here = past(here, *character);
+            }
+            index = wanted;
+            here
+        };
         TextInTheScript::Characters(
             read.into_iter()
-                .map(|range| {
-                    (
-                        self.position_at(first + range.start),
-                        self.position_at(first + range.end),
-                    )
-                })
+                .map(|range| (position_at(range.start), position_at(range.end)))
                 .collect(),
         )
     }
@@ -202,7 +206,7 @@ const fn past(position: Position, character: char) -> Position {
 
 /// The characters of a word that remain without its quotes and escapes, with the range that writes
 /// each of them.
-fn without_quotes(word: &[char]) -> Vec<(char, Range<usize>)> {
+pub(super) fn without_quotes(word: &[char]) -> Vec<(char, Range<usize>)> {
     let mut read = Vec::new();
     let mut quote = None;
     let mut index = 0;

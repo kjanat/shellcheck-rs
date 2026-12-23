@@ -9,6 +9,11 @@
   where the parser stopped, the constructs that were open, and whether the shell
   stops there too. A here document names the first line that resembles its end.
 
+### Fixed
+
+- A here document with a partly quoted word, such as `<<'a'b`, ends at the line
+  `ab`, as in the shell. ShellCheck 0.12.0 reads it as unterminated.
+
 ## [2.0.0] - 2026-12-12
 
 Upstream: ShellCheck 0.12.0 at `5e068a5700cf`.

@@ -28,6 +28,9 @@ use crate::oracle::Oracle;
 /// reported, and no analysis happens.
 const FATAL_PARSE_CODES: [i64; 3] = [1073, 1009, 1072];
 
+/// SC1044 says that no line ends a here document. It comes with the fatal codes.
+const UNTERMINATED_HERE_DOCUMENT: i64 = 1044;
+
 pub struct Deviation {
     /// Stable id, quoted in gate/fuzz output and in `PARITY-NOTES.md`.
     pub id: &'static str,
@@ -570,6 +573,27 @@ fn shell_accepts(script: &str, interpreter: &str) -> Option<bool> {
     Some(child.wait().ok()?.success())
 }
 
+/// Whether bash finds the end of each here document. An open one gives a warning and no failure.
+fn bash_ends_here_documents(script: &str) -> bool {
+    let Ok(mut child) = Command::new("bash")
+        .args(["--noprofile", "--norc", "-n"])
+        .env("LC_ALL", "C")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+    else {
+        return false;
+    };
+    let written = child
+        .stdin
+        .take()
+        .is_some_and(|mut input| input.write_all(script.as_bytes()).is_ok());
+    child.wait_with_output().is_ok_and(|out| {
+        written && !String::from_utf8_lossy(&out.stderr).contains("delimited by end-of-file")
+    })
+}
+
 fn codes(keys: &[CommentKey]) -> Vec<i64> {
     keys.iter().map(|k| k.code).collect()
 }
@@ -714,11 +738,16 @@ fn explain(
     }
     let port_codes = codes(port);
     let oracle_rejected = codes(oracle).contains(&1072)
-        && oracle
-            .iter()
-            .all(|k| FATAL_PARSE_CODES.contains(&k.code) || port.contains(k));
+        && oracle.iter().all(|k| {
+            FATAL_PARSE_CODES.contains(&k.code)
+                || k.code == UNTERMINATED_HERE_DOCUMENT
+                || port.contains(k)
+        });
     let port_parsed = !port_codes.iter().any(|c| FATAL_PARSE_CODES.contains(c));
     if !(oracle_rejected && port_parsed) {
+        return None;
+    }
+    if codes(oracle).contains(&UNTERMINATED_HERE_DOCUMENT) && !bash_ends_here_documents(script) {
         return None;
     }
     match shell_accepts(script, interpreter(script, filename, shell)) {
@@ -1327,6 +1356,16 @@ mod tests {
             ids(&sanctioned("! # c", "-", Some("bash"), &[], &oracle, None)),
             ["upstream-false-parse-error"]
         );
+    }
+
+    #[test]
+    fn a_here_document_that_only_the_oracle_leaves_open_is_sanctioned() {
+        let oracle = [key(1009), key(1073), key(1044), key(1072)];
+        let ids_of = |script: &str| ids(&sanctioned(script, "-", Some("bash"), &[], &oracle, None));
+        assert_eq!(ids_of("cat <<'a'b\nab\n"), ["upstream-false-parse-error"]);
+        let none: [&str; 0] = [];
+        assert_eq!(ids_of("cat <<'a'b\n'a'b\n"), none);
+        assert_eq!(ids_of("cat <<EOF\n"), none);
     }
 
     #[test]

@@ -1,7 +1,9 @@
 //! Lists, pipelines, simple commands, redirections, here-docs and the script entry (`ShellCheck.Parser` readScript / readSimpleCommand family).
+use super::located_syntax_error::without_quotes;
 use super::{
     Annotation, AssignmentMode, Dashed, Ended, Failure, Id, InnerToken, PResult, ParseNote, Parser,
-    PendingHereDoc, Position, QUOTABLE_CHARS, Quoted, Severity, Shell, Token, ast_lib, columns,
+    PendingHereDoc, Position, QUOTABLE_CHARS, Quoted, ReadingOfTheShell, Severity, Shell, Token,
+    ast_lib, columns,
 };
 use crate::interface::ErrorMessage;
 use crate::syntax_error::{Construct, ErrorKind};
@@ -719,7 +721,7 @@ impl Parser {
             // for every dialect and so throws away the whole file's
             // analysis over a line bash runs. See PARITY-NOTES.md,
             // `upstream-false-parse-error`.
-            self.empty_negation = super::EmptyNegation::Taken;
+            self.reading_of_the_shell = ReadingOfTheShell::Taken;
             let here = self.pos();
             let id = self.next_id_between(here, here);
             let nothing = Token::new(
@@ -745,7 +747,7 @@ impl Parser {
     /// word, so `!#` is one word and every shell treats it as a command name.
     /// That keeps upstream's reading, and its error.
     fn empty_negation_ok(&self) -> bool {
-        if self.empty_negation == super::EmptyNegation::Refused
+        if self.reading_of_the_shell == ReadingOfTheShell::Refused
             || self.parse_shell_type != Shell::Bash
         {
             return false;
@@ -1273,7 +1275,7 @@ impl Parser {
             // sourced file's name (`prop_sourcedFileUsesOriginalShellExtension`).
             self.shell_hint,
         );
-        sub.empty_negation = self.empty_negation.for_sub_parse();
+        sub.reading_of_the_shell = self.reading_of_the_shell.for_sub_parse();
         sub.parse_shell_type = self.parse_shell_type;
         sub.script_file = super::ScriptFile::Sourced;
         sub.next_id = self.next_id;
@@ -2606,10 +2608,20 @@ impl Parser {
         // delimiter (may be quoted). `readHereDoc` captures `startSpan` here,
         // *after* `<<`/`-`/spacing, so T_HereDoc spans only the end token.
         let delim_start = self.pos();
-        let Ok((delim, quoted)) = self.read_heredoc_delim(stk).await else {
+        let Ok(word) = self.read_heredoc_delim(stk).await else {
             self.blame_quote_in_a_here_document_word();
             return Err(());
         };
+        let end_in_the_shell = without_the_quotes_of(&word);
+        let (mut delim, mut quoted) = unquote_here_delim(&word);
+        if delim != end_in_the_shell
+            && self.reading_of_the_shell != ReadingOfTheShell::Refused
+            && self.has_a_here_doc_end_ahead(&end_in_the_shell, dashed)
+        {
+            self.reading_of_the_shell = ReadingOfTheShell::Taken;
+            delim.clone_from(&end_in_the_shell);
+            quoted = Quoted::Quoted;
+        }
         // Body is read lazily at next newline; for the slice, capture nothing now
         // and register a pending heredoc.
         let hd_id = self.next_id_between(delim_start, self.pos());
@@ -2617,6 +2629,7 @@ impl Parser {
             dashed,
             quoted,
             delim: delim.clone(),
+            end_in_the_shell,
             id: hd_id,
             contexts: self.contexts.clone(),
             ann_contexts: self.ann_contexts.clone(),
@@ -2638,7 +2651,7 @@ impl Parser {
     /// accepts, with its diagnostics forgotten, plus a trailing CR if there is
     /// one -- a here document really does work with CRLF, because the CR ends
     /// up part of the token.
-    pub(super) async fn read_heredoc_delim(&mut self, stk: &mut Stk) -> PResult<(String, Quoted)> {
+    pub(super) async fn read_heredoc_delim(&mut self, stk: &mut Stk) -> PResult<String> {
         let mut str = self
             .read_string_for_parser(stk, async |p, stk| {
                 p.read_normal_word(stk).await.map(|_| ())
@@ -2647,7 +2660,21 @@ impl Parser {
         if self.carriage_return().is_ok() {
             str.push('\r');
         }
-        Ok(unquote_here_delim(&str))
+        Ok(str)
+    }
+
+    /// Whether a line after this one is `end`. The end token of upstream keeps the quotes of a word
+    /// like `'a'b`, which the shell removes. See PARITY-NOTES.md, `upstream-false-parse-error`.
+    fn has_a_here_doc_end_ahead(&self, end: &str, dashed: Dashed) -> bool {
+        self.input[self.idx..]
+            .split(|character| *character == '\n')
+            .skip(1)
+            .any(|line| {
+                line.iter()
+                    .copied()
+                    .skip_while(|character| dashed == Dashed::Dashed && *character == '\t')
+                    .eq(end.chars())
+            })
     }
 
     pub(super) async fn read_pending_heredocs(&mut self, stk: &mut Stk) -> PResult<()> {
@@ -2705,7 +2732,7 @@ impl Parser {
                     .contexts
                     .back()
                     .map_or(doc_start, |here_document| here_document.pos);
-                self.blame_here_document(start, &hd.delim, near_miss, &hd.contexts);
+                self.blame_here_document(start, &hd.end_in_the_shell, near_miss, &hd.contexts);
                 self.commit();
                 return r;
             }
@@ -3242,6 +3269,15 @@ fn strip_dynamic_prefix(word: &Token) -> Option<String> {
         return None;
     }
     Some(format!(".{str}"))
+}
+
+/// The word after `<<` as the shell compares it with each line.
+fn without_the_quotes_of(word: &str) -> String {
+    let word: Vec<char> = word.chars().collect();
+    without_quotes(&word)
+        .into_iter()
+        .map(|(character, _)| character)
+        .collect()
 }
 
 /// `unquote`: a delimiter wrapped in matching quotes is quoted and loses them;

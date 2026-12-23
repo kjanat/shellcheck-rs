@@ -374,6 +374,50 @@ input(s)`, as for item 5.
 
 ---
 
+### 11. A here document with a partly quoted word never ends
+
+**Reproduce**
+
+```sh
+printf "cat <<'a'b\nhello\nab\necho \$undefined\n" | bash; echo "bash: $?"
+printf "cat <<'a'b\nhello\nab\necho \$undefined\n" | shellcheck -s bash -
+```
+
+**What the shell does**
+
+```
+hello
+
+bash: 0            # the shell removes the quotes, so the line `ab` ends the document
+```
+
+**You get**
+
+```
+-:1:1: note: The mentioned syntax error was in this simple command. [SC1009]
+-:1:5: error: Couldn't parse this here document. Fix to allow more checks. [SC1073]
+-:1:7: error: Couldn't find end token `'a'b' in the here document. [SC1044]
+-:5:1: error: Here document was not correctly terminated. Fix any mentioned problems and try again. [SC1072]
+```
+
+**Why.** `unquote` in `readHereDoc` removes quotes only when the word starts and
+ends with the same one. The end token of `<<'a'b` stays `'a'b`, and no line
+matches it.
+
+**Port: fixed, not reproduced.** Deviation `upstream-false-parse-error`. Where a
+line equals the word without its quotes, that line ends the document and the
+shell does not expand the body:
+
+```
+-:4:6: warning: undefined is referenced but not assigned. [SC2154]
+-:4:6: note: Double quote to prevent globbing and word splitting. [SC2086]
+```
+
+Without such a line, upstream's end token still counts. A script that still does
+not parse gets upstream's comments, as in item 2.
+
+---
+
 ## Consistent but surprising
 
 ### 6. An error positioned inside quotes that were never quotes

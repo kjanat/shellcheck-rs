@@ -294,6 +294,7 @@ struct PendingHereDoc {
     dashed: Dashed,
     quoted: Quoted,
     delim: String,
+    end_in_the_shell: String,
     // id of the T_HereDoc token to fill in once the body is read
     id: Id,
     /// The context stack as it stood at the `<<`. `readPendingHereDocs` runs
@@ -396,7 +397,7 @@ pub struct Parser {
     /// (`readScriptFile sourced`).
     script_file: ScriptFile,
     /// What this parse does with a `!` that has nothing to negate.
-    empty_negation: EmptyNegation,
+    reading_of_the_shell: ReadingOfTheShell,
     /// `rcAnnotations`, which only the top-level `readScriptFile` reads.
     rc_annotations: Vec<Annotation>,
     /// The parse notes `readConfigFile` added from the rc file. Like every
@@ -436,18 +437,19 @@ enum ScriptFile {
     Sourced,
 }
 
-/// Whether a `!` with nothing to negate parses, for bash.
+/// Whether the parser reads what the shell reads and upstream refuses: a `!` with
+/// nothing to negate, for bash, and a here document whose word is partly quoted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum EmptyNegation {
-    /// It may, and no `!` has needed it yet.
+enum ReadingOfTheShell {
+    /// It may, and nothing has needed it yet.
     Allowed,
-    /// It may, and one did.
+    /// It may, and something did.
     Taken,
     /// It may not, as upstream has it.
     Refused,
 }
 
-impl EmptyNegation {
+impl ReadingOfTheShell {
     const fn for_sub_parse(self) -> Self {
         match self {
             Self::Refused => Self::Refused,
@@ -583,7 +585,7 @@ impl Parser {
             shell_flag_specified,
             parse_shell_type: Shell::Bash,
             script_file: ScriptFile::Checked,
-            empty_negation: EmptyNegation::Allowed,
+            reading_of_the_shell: ReadingOfTheShell::Allowed,
             rc_annotations: Vec::new(),
             rc_notes: Vec::new(),
             sys: Rc::new(NoExternalSources),
@@ -1211,7 +1213,7 @@ impl Parser {
             self.shell_flag_specified,
             self.shell_hint,
         );
-        sub.empty_negation = self.empty_negation.for_sub_parse();
+        sub.reading_of_the_shell = self.reading_of_the_shell.for_sub_parse();
         sub.parse_shell_type = self.parse_shell_type;
         sub.script_file = self.script_file;
         sub.line = start.line;
@@ -1231,8 +1233,8 @@ impl Parser {
     pub(super) fn merge_sub(&mut self, sub: Self) {
         self.next_id = sub.next_id;
         self.next_serial = sub.next_serial;
-        if sub.empty_negation == EmptyNegation::Taken {
-            self.empty_negation = EmptyNegation::Taken;
+        if sub.reading_of_the_shell == ReadingOfTheShell::Taken {
+            self.reading_of_the_shell = ReadingOfTheShell::Taken;
         }
         for (k, v) in sub.positions {
             self.positions.entry(k).or_insert(v);
@@ -1902,12 +1904,13 @@ pub fn parse_script_with(
 /// The codes that say the parse failed or stopped short of the end.
 const STOPPED_PARSE_CODES: [i64; 6] = [1009, 1070, 1072, 1073, 1088, 1089];
 
-/// Parse with the empty negation allowed, and again without it when the script
-/// still does not parse. See PARITY-NOTES.md, `upstream-false-parse-error`.
+/// Parse as the shell reads, and again as upstream reads when the script still
+/// does not parse. The typed error stays that of the first parse. See
+/// PARITY-NOTES.md, `upstream-false-parse-error`.
 fn finish_parse(parser: impl Fn() -> Parser) -> DetailedParse {
     let mut lenient = parser();
     let parsed = parse_to_output(&mut lenient);
-    if lenient.empty_negation == EmptyNegation::Taken
+    if lenient.reading_of_the_shell == ReadingOfTheShell::Taken
         && parsed
             .output
             .notes
@@ -1915,9 +1918,12 @@ fn finish_parse(parser: impl Fn() -> Parser) -> DetailedParse {
             .any(|n| STOPPED_PARSE_CODES.contains(&n.code))
     {
         let mut strict = parser();
-        strict.empty_negation = EmptyNegation::Refused;
+        strict.reading_of_the_shell = ReadingOfTheShell::Refused;
         strict.sources = parsed.output.sources;
-        return parse_to_output(&mut strict);
+        return DetailedParse {
+            output: parse_to_output(&mut strict).output,
+            syntax_error: parsed.syntax_error,
+        };
     }
     parsed
 }
