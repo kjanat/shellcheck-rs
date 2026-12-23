@@ -30,98 +30,111 @@ fn syntax_error_in(script: &str) -> Option<SyntaxError> {
     ParsedScript::parse(&spec(script)).syntax_error().cloned()
 }
 
+/// Scripts that bash refuses, with the column and the message of SC9003.
+const REFUSED: &[(&str, i64, &str)] = &[
+    (
+        "git[ \"$a\"",
+        4,
+        "Bash can't read this script: `git[` starts an array index without a closing `]`.",
+    ),
+    (
+        "x=1 a[1; b \"]\"",
+        6,
+        "Bash can't read this script: `a[` starts an array index without a closing `]`.",
+    ),
+    (
+        "a=(1 [b)",
+        6,
+        "Bash can't read this script: `[` starts an array index without a closing `]`.",
+    ),
+    (
+        "a=(1 [2]=(3 4))",
+        10,
+        "Bash refuses this assignment: an array can't hold another array.",
+    ),
+    (
+        "a=(1 (2 3))",
+        6,
+        "Bash refuses this assignment: an array can't hold another array.",
+    ),
+    (
+        "a |then b",
+        4,
+        "Bash can't read this script: `then` can't start a command.",
+    ),
+    (
+        "x=$(a | done)",
+        9,
+        "Bash can't read this script: `done` can't start a command.",
+    ),
+    (
+        "let x=$(a | then)",
+        13,
+        "Bash can't read this script: `then` can't start a command.",
+    ),
+    (
+        "let 'x=1' a[$(a | then)]",
+        19,
+        "Bash can't read this script: `then` can't start a command.",
+    ),
+    (
+        "let \"x=$(a | then)\"",
+        14,
+        "Bash can't read this script: `then` can't start a command.",
+    ),
+    (
+        "time time || a",
+        6,
+        "Bash can't read this script: `time` needs a command before `||`.",
+    ),
+    (
+        "time a | then",
+        10,
+        "Bash can't read this script: `then` can't start a command.",
+    ),
+    (
+        "! fi",
+        3,
+        "Bash can't read this script: `fi` can't start a command.",
+    ),
+    (
+        "a | in",
+        5,
+        "Bash can't read this script: `in` can't start a command.",
+    ),
+    (
+        "[[ $a -xz b ]]",
+        7,
+        "Bash can't read this script: `-xz` is not an operator in `[[ .. ]]`.",
+    ),
+    (
+        "[[ -y $a ]]",
+        4,
+        "Bash can't read this script: `-y` is not an operator in `[[ .. ]]`.",
+    ),
+    (
+        "time || a",
+        1,
+        "Bash can't read this script: `time` needs a command before `||`.",
+    ),
+    (
+        "! time \\\n | a",
+        3,
+        "Bash can't read this script: `time` needs a command before `|`.",
+    ),
+    (
+        "x=$(time)",
+        5,
+        "Bash can't read this script: `time` needs a command before `)`.",
+    ),
+];
+
 #[test]
 fn each_form_that_bash_refuses_gets_one_error_at_its_text() {
-    for (script, column, message) in [
-        (
-            "git[ \"$a\"",
-            4,
-            "Bash can't read this script: `git[` starts an array index without a closing `]`.",
-        ),
-        (
-            "x=1 a[1; b \"]\"",
-            6,
-            "Bash can't read this script: `a[` starts an array index without a closing `]`.",
-        ),
-        (
-            "a=(1 [b)",
-            6,
-            "Bash can't read this script: `[` starts an array index without a closing `]`.",
-        ),
-        (
-            "a=(1 [2]=(3 4))",
-            10,
-            "Bash refuses this assignment: an array can't hold another array.",
-        ),
-        (
-            "a=(1 (2 3))",
-            6,
-            "Bash refuses this assignment: an array can't hold another array.",
-        ),
-        (
-            "a |then b",
-            4,
-            "Bash can't read this script: `then` can't start a command.",
-        ),
-        (
-            "x=$(a | done)",
-            9,
-            "Bash can't read this script: `done` can't start a command.",
-        ),
-        (
-            "let x=$(a | then)",
-            13,
-            "Bash can't read this script: `then` can't start a command.",
-        ),
-        (
-            "let 'x=1' a[$(a | then)]",
-            19,
-            "Bash can't read this script: `then` can't start a command.",
-        ),
-        (
-            "let \"x=$(a | then)\"",
-            14,
-            "Bash can't read this script: `then` can't start a command.",
-        ),
-        (
-            "! fi",
-            3,
-            "Bash can't read this script: `fi` can't start a command.",
-        ),
-        (
-            "a | in",
-            5,
-            "Bash can't read this script: `in` can't start a command.",
-        ),
-        (
-            "[[ $a -xz b ]]",
-            7,
-            "Bash can't read this script: `-xz` is not an operator in `[[ .. ]]`.",
-        ),
-        (
-            "[[ -y $a ]]",
-            4,
-            "Bash can't read this script: `-y` is not an operator in `[[ .. ]]`.",
-        ),
-        (
-            "time || a",
-            1,
-            "Bash can't read this script: `time` needs a command before `||`.",
-        ),
-        (
-            "! time \\\n | a",
-            3,
-            "Bash can't read this script: `time` needs a command before `|`.",
-        ),
-        (
-            "x=$(time)",
-            5,
-            "Bash can't read this script: `time` needs a command before `)`.",
-        ),
-    ] {
+    for (script, column, message) in REFUSED {
         assert_eq!(
             refusals(&spec(script)),
-            [(1, column, message.to_string())],
+            [(1, *column, message.to_string())],
             "{script}"
         );
     }
@@ -180,6 +193,23 @@ fn text_that_bash_accepts_gets_no_sc9003() {
         "time & a",
         "time # || a",
         "a | time || b",
+        "a | time time || b",
+        "a | time then",
+        "x=1 time time || b",
+        ">f time time || b",
+        "\\time time || b",
+        "[[ -y=a ]]",
+        "[[ -y == a ]]",
+        "[[ -abc == -abc ]]",
+        "a[$$((==2]",
+        "a[\n]]",
+        "a[ | }\n]",
+        "a[($((#));$((#))]",
+        "a=([ $(b)(1) ] 1)",
+        "a=([$'\\'' [2]=(3) ])",
+        "!! time && a",
+        "a=([\\$'\\'])",
+        "a[$$'\\']",
         "!then",
         "!a[ b",
         "a | !fi",

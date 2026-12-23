@@ -7,12 +7,14 @@
 //! bash parses backticks and the text of a here document when the command runs. A sourced file is
 //! another script. The walk skips all three.
 
-use std::cell::{Cell, OnceCell};
+use std::cell::{Cell, OnceCell, RefCell};
+use std::collections::HashSet;
+use std::ops::Range;
 
 use super::located_syntax_error::Offsets;
 use super::syntax_errors::openings_of;
 use super::{ParseNote, ParseOutput, Parser, Position};
-use crate::ast::{ConditionType, InnerToken, Token};
+use crate::ast::{ConditionType, Id, InnerToken, Token};
 use crate::ast_lib::{get_literal_string, is_annotation_ignoring_code};
 use crate::interface::{Position as FilePosition, Severity};
 use crate::syntax_error::{ErrorKind, SyntaxError};
@@ -42,8 +44,10 @@ pub fn refusals_of_bash(script: &str, parsed: &ParseOutput) -> Vec<Refusal> {
         parsed,
         read: OnceCell::new(),
         end: Cell::new(usize::MAX),
+        words_of_bash: RefCell::new(Vec::new()),
     };
     let mut refusals = Vec::new();
+    let mut names_a_program = HashSet::new();
     let mut pending = vec![root];
     while let Some(token) = pending.pop() {
         if is_annotation_ignoring_code(REFUSED_BY_BASH, token)
@@ -58,14 +62,30 @@ pub fn refusals_of_bash(script: &str, parsed: &ParseOutput) -> Vec<Refusal> {
             continue;
         }
         refusals.extend(text.refusals_at(token));
+        names_a_program.extend(text.commands_after_the_start(token));
+        let is_the_name_of_a_program = names_a_program.contains(&token.id());
         let children = pending.len();
         token.inner.for_each_child(|child| {
-            if !text.is_a_single_quoted_let_argument(token, child) {
+            let is_read_apart = match (&*token.inner, &*child.inner) {
+                (InnerToken::T_SimpleCommand { .. }, InnerToken::T_Pipeline { .. }) => {
+                    is_the_name_of_a_program || !text.starts_with_the_keyword_time(token)
+                }
+                (InnerToken::T_SimpleCommand { .. }, InnerToken::TA_Sequence(_)) => {
+                    text.is_in_single_quotes(token, child)
+                }
+                _ => false,
+            };
+            if !is_read_apart {
                 pending.push(child);
             }
         });
         pending[children..].reverse();
     }
+    let words_of_bash = text.words_of_bash.take();
+    refusals.retain(|refusal| {
+        let start = refusal.error.byte_range.start;
+        !words_of_bash.iter().any(|word| word.contains(&start))
+    });
     refusals.sort_by_key(|refusal| refusal.error.byte_range.start);
     let takes_the_rest =
         |refusal: &Refusal| matches!(refusal.error.kind, ErrorKind::Unclosed { .. });
@@ -82,6 +102,8 @@ struct Text<'a> {
     read: OnceCell<(Vec<char>, Offsets)>,
     /// Where bash starts to read an index without an end, which takes the rest of the script.
     end: Cell<usize>,
+    /// The bytes that bash reads as an array index and this parser as more than one word.
+    words_of_bash: RefCell<Vec<Range<usize>>>,
 }
 
 impl Text<'_> {
@@ -109,8 +131,8 @@ impl Text<'_> {
             InnerToken::TC_Unary {
                 typ: ConditionType::DoubleBracket,
                 op,
-                ..
-            } if op != "!" && !is_a_unary_operator(op) => {
+                token: operand,
+            } if op != "!" && !is_a_unary_operator(op) && !is_a_binary_operator(operand) => {
                 self.unknown_operator(token, op).into_iter().collect()
             }
             InnerToken::TC_And {
@@ -128,7 +150,7 @@ impl Text<'_> {
     }
 
     /// `(( a[$i ))` and `$((a) b)`, which this parser reads as subshells where bash reads
-    /// arithmetic, and `[[[ a ]]`, whose first word is an ordinary command.
+    /// arithmetic, and `[[[ a ]]` and `!a`, whose first word is an ordinary command.
     fn is_something_else_in_bash(&self, token: &Token) -> bool {
         let starts_with = |opening: &str| {
             self.span_of(token).filter(|(start, _)| {
@@ -142,6 +164,9 @@ impl Text<'_> {
         match &*token.inner {
             InnerToken::T_Subshell(_) => starts_with("((").is_some(),
             InnerToken::T_DollarExpansion(_) => starts_with("$((").is_some(),
+            InnerToken::T_Banged(_) => {
+                starts_with("!").is_some_and(|(start, _)| !self.ends_a_word(start + 1))
+            }
             InnerToken::T_Condition {
                 typ: ConditionType::DoubleBracket,
                 ..
@@ -154,14 +179,9 @@ impl Text<'_> {
 
     /// `let 'a[$(b)]'`, whose argument the parser reads without its quotes, as bash does when the
     /// command runs. bash reads a command substitution in double quotes with the script.
-    fn is_a_single_quoted_let_argument(&self, command: &Token, argument: &Token) -> bool {
-        let is_an_expression = matches!(&*command.inner, InnerToken::T_SimpleCommand { .. })
-            && matches!(&*argument.inner, InnerToken::TA_Sequence(_));
-        let (true, Some((from, _)), Some((to, _))) = (
-            is_an_expression,
-            self.span_of(command),
-            self.span_of(argument),
-        ) else {
+    fn is_in_single_quotes(&self, command: &Token, argument: &Token) -> bool {
+        let (Some((from, _)), Some((to, _))) = (self.span_of(command), self.span_of(argument))
+        else {
             return false;
         };
         let mut quote = None;
@@ -227,7 +247,7 @@ impl Text<'_> {
         if !is_a_name {
             return None;
         }
-        let (start, _) = self.span_of(word)?;
+        let (start, end) = self.span_of(word)?;
         if !self.stands_apart(start) {
             return None;
         }
@@ -235,16 +255,32 @@ impl Text<'_> {
         let name = &start_of_the_word[..name_length];
         self.unclosed_bracket(
             bracket,
+            end,
             &format!("Bash can't read this script: `{name}[` starts an array index without a closing `]`."),
         )
     }
 
-    fn unclosed_bracket(&self, bracket: usize, message: &str) -> Option<Refusal> {
-        let (characters, _) = self.read();
-        if bracket > self.end.get()
-            || characters.get(bracket) != Some(&'[')
-            || closes_or_is_unclear(&characters[bracket..])
-        {
+    fn unclosed_bracket(
+        &self,
+        bracket: usize,
+        end_of_the_word: usize,
+        message: &str,
+    ) -> Option<Refusal> {
+        let (characters, offsets) = self.read();
+        if bracket > self.end.get() || characters.get(bracket) != Some(&'[') {
+            return None;
+        }
+        let end = match end_of_the_index(&characters[bracket..]) {
+            IndexEnd::At(length) => Some(bracket + length),
+            IndexEnd::Unclear if characters[..end_of_the_word].ends_with(&[']']) => return None,
+            IndexEnd::Unclear => Some(characters.len()),
+            IndexEnd::Never => None,
+        };
+        if let Some(end) = end {
+            if end > end_of_the_word {
+                let word = offsets.byte_at(bracket)..offsets.byte_at(end);
+                self.words_of_bash.borrow_mut().push(word);
+            }
             return None;
         }
         self.end.set(bracket);
@@ -264,9 +300,10 @@ impl Text<'_> {
                 value
             }
             _ => {
-                let (start, _) = self.span_of(element)?;
+                let (start, end) = self.span_of(element)?;
                 return self.unclosed_bracket(
                     start,
+                    end,
                     "Bash can't read this script: `[` starts an array index without a closing `]`.",
                 );
             }
@@ -287,8 +324,8 @@ impl Text<'_> {
 
     fn unknown_operator(&self, test: &Token, operator: &str) -> Option<Refusal> {
         let (start, end) = self.span_of(test)?;
-        // bash reads `>=b` as `>` and the word `=b`.
-        if operator.starts_with(['<', '>']) && !self.ends_a_word(end) {
+        // bash reads `>=b` as `>` and the word `=b`, and `-y=a` as one word.
+        if !self.ends_a_word(end) {
             return None;
         }
         let kind = ErrorKind::Unexpected {
@@ -300,6 +337,46 @@ impl Text<'_> {
             start,
             &format!("Bash can't read this script: `{operator}` is not an operator in `[[ .. ]]`."),
         ))
+    }
+
+    /// The simple commands after a `|` or a redirection. bash reads `time` there as the name of a
+    /// program, and the parser reads what follows it as a pipeline all the same.
+    fn commands_after_the_start(&self, token: &Token) -> Vec<Id> {
+        let simple_command = |command: &Token| match &*command.inner {
+            InnerToken::T_Redirecting { cmd, .. } => Some(cmd.id()),
+            _ => None,
+        };
+        match &*token.inner {
+            InnerToken::T_Pipeline { commands, .. } => {
+                commands.iter().skip(1).filter_map(simple_command).collect()
+            }
+            InnerToken::T_Redirecting { redirs, cmd } => {
+                let name = match &*cmd.inner {
+                    InnerToken::T_SimpleCommand { words, .. } => words.first(),
+                    _ => None,
+                };
+                name.filter(|name| {
+                    redirs
+                        .iter()
+                        .any(|redirection| self.start_of(redirection) < self.start_of(name))
+                })
+                .map(|_| cmd.id())
+                .into_iter()
+                .collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn starts_with_the_keyword_time(&self, command: &Token) -> bool {
+        let InnerToken::T_SimpleCommand { assignments, words } = &*command.inner else {
+            return false;
+        };
+        assignments.is_empty()
+            && words.first().is_some_and(|name| {
+                get_literal_string(name).as_deref() == Some("time")
+                    && self.unquoted_span_of(name, "time").is_some()
+            })
     }
 
     /// `time || a`. A line feed, `;` or `&` may follow a `time` without a command.
@@ -432,20 +509,36 @@ impl Text<'_> {
     }
 }
 
+/// `[[ -y == a ]]` compares the word `-y`.
+fn is_a_binary_operator(word: &Token) -> bool {
+    get_literal_string(word).is_some_and(|word| BINARY_OPERATORS.contains(&word.as_str()))
+}
+
 fn is_a_unary_operator(operator: &str) -> bool {
     operator
         .strip_prefix('-')
         .is_some_and(|letter| letter.len() == 1 && UNARY_OPERATORS.contains(letter))
 }
 
-/// Whether the `[` at the start of the text has its `]`, as `parse_matched_pair` of bash counts
-/// them. The patterns of a `case` and the text of a here document hide which `)` closes a command
-/// substitution, so a text with one of them counts as closed.
-fn closes_or_is_unclear(text: &[char]) -> bool {
+/// Where the `]` of an array index stands.
+enum IndexEnd {
+    /// The length of the text up to and with the `]`.
+    At(usize),
+    Never,
+    /// The patterns of a `case` and the text of a here document hide which `)` closes a command
+    /// substitution, and `((` can start arithmetic or two subshells.
+    Unclear,
+}
+
+/// The `]` for the `[` at the start of the text, as `parse_matched_pair` of bash counts them.
+fn end_of_the_index(text: &[char]) -> IndexEnd {
     let mut open = Vec::new();
     let mut index = 0;
+    let mut is_after_a_dollar = false;
     while let Some(character) = text.get(index) {
         let next = text.get(index + 1);
+        let has_escapes = is_after_a_dollar;
+        is_after_a_dollar = *character == '$' && !has_escapes;
         let innermost = open.last().copied();
         index += 1;
         match (innermost, character, next) {
@@ -454,7 +547,11 @@ fn closes_or_is_unclear(text: &[char]) -> bool {
                 open.pop();
             }
             (Some('`'), _, _) => {}
-            (_, '$', Some('(' | '{' | '[')) | (Some('[' | '(' | '{'), '<' | '>', Some('(')) => {
+            (_, '$', Some('(' | '{' | '[')) if !has_escapes => {
+                open.push(text[index]);
+                index += 1;
+            }
+            (Some('[' | '(' | '{'), '<' | '>', Some('(')) => {
                 open.push(text[index]);
                 index += 1;
             }
@@ -462,23 +559,25 @@ fn closes_or_is_unclear(text: &[char]) -> bool {
             (Some('"'), _, _) => {}
             (_, '"', _) => open.push('"'),
             (_, '\'', _) => {
-                let has_escapes = index >= 2 && text[index - 2] == '$';
                 let Some(end) = end_of_single_quotes(text, index, has_escapes) else {
-                    return false;
+                    return IndexEnd::Never;
                 };
                 index = end + 1;
             }
             (Some('['), ']', _) | (Some('('), ')', _) | (Some('{'), '}', _) => {
                 open.pop();
                 if open.is_empty() {
-                    return true;
+                    return IndexEnd::At(index);
                 }
             }
             (None | Some('['), '[', _) | (Some('('), '(', _) => open.push(*character),
             (Some('('), 'c', _) if text[index - 1..].starts_with(&['c', 'a', 's', 'e']) => {
-                return true;
+                return IndexEnd::Unclear;
             }
-            (Some('('), '<', Some('<')) => return true,
+            (Some('('), '<', Some('<')) => return IndexEnd::Unclear,
+            (Some('('), '#', _) if text[..index - 1].ends_with(&['(', '(']) => {
+                return IndexEnd::Unclear;
+            }
             (Some('('), '#', _) if " \t\n(;|&".contains(text[index - 2]) => {
                 index += text[index..]
                     .iter()
@@ -488,7 +587,7 @@ fn closes_or_is_unclear(text: &[char]) -> bool {
             _ => {}
         }
     }
-    false
+    IndexEnd::Never
 }
 
 fn end_of_single_quotes(text: &[char], start: usize, has_escapes: bool) -> Option<usize> {
