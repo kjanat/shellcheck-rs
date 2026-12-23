@@ -8,13 +8,12 @@
 //! another script. The walk skips all three.
 
 use std::cell::{Cell, OnceCell, RefCell};
-use std::collections::HashSet;
 use std::ops::Range;
 
 use super::located_syntax_error::Offsets;
 use super::syntax_errors::openings_of;
 use super::{ParseNote, ParseOutput, Parser, Position};
-use crate::ast::{ConditionType, Id, InnerToken, Token};
+use crate::ast::{ConditionType, InnerToken, Token};
 use crate::ast_lib::{get_literal_string, is_annotation_ignoring_code};
 use crate::interface::{Position as FilePosition, Severity};
 use crate::syntax_error::{ErrorKind, SyntaxError};
@@ -34,6 +33,24 @@ pub struct Refusal {
     pub error: SyntaxError,
 }
 
+/// Where a token stands, as far as it changes how bash reads it.
+#[derive(Clone, Copy)]
+struct Place {
+    command: CommandPlace,
+    /// The byte where the command substitution around the token starts.
+    substitution: Option<usize>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CommandPlace {
+    /// `time` is a keyword.
+    Start,
+    /// After a `|`, a redirection or `coproc`, where `time` is the name of a program.
+    Later,
+    /// The parser reads a command after each `time`. After the program it is a list of words.
+    Arguments,
+}
+
 /// What bash refuses in a script that this parser accepts, in the order of the script.
 pub fn refusals_of_bash(script: &str, parsed: &ParseOutput) -> Vec<Refusal> {
     let Some(root) = &parsed.root else {
@@ -47,45 +64,62 @@ pub fn refusals_of_bash(script: &str, parsed: &ParseOutput) -> Vec<Refusal> {
         words_of_bash: RefCell::new(Vec::new()),
     };
     let mut refusals = Vec::new();
-    let mut names_a_program = HashSet::new();
-    let mut pending = vec![root];
-    while let Some(token) = pending.pop() {
-        if is_annotation_ignoring_code(REFUSED_BY_BASH, token)
-            || matches!(
-                &*token.inner,
-                InnerToken::T_Backticked(_)
-                    | InnerToken::T_HereDoc { .. }
-                    | InnerToken::T_Include(_)
-            )
-            || text.is_something_else_in_bash(token)
-        {
+    let mut pending = vec![(
+        root,
+        Place {
+            command: CommandPlace::Start,
+            substitution: None,
+        },
+    )];
+    while let Some((token, place)) = pending.pop() {
+        if is_left_out(token) {
             continue;
         }
-        refusals.extend(text.refusals_at(token));
-        names_a_program.extend(text.commands_after_the_start(token));
-        let is_the_name_of_a_program = names_a_program.contains(&token.id());
+        if text.is_something_else_in_bash(token) {
+            let substitutions = substitutions_below(token).into_iter();
+            pending.extend(substitutions.map(|substitution| (substitution, place)));
+            continue;
+        }
+        let found = text.refusals_at(token, place.command);
+        refusals.extend(found.into_iter().map(|refusal| (refusal, place)));
+        let substitution = match &*token.inner {
+            InnerToken::T_DollarExpansion(_) | InnerToken::T_ProcSub { .. } => {
+                text.first_byte_of(token)
+            }
+            _ => place.substitution,
+        };
         let children = pending.len();
         token.inner.for_each_child(|child| {
-            let is_read_apart = match (&*token.inner, &*child.inner) {
-                (InnerToken::T_SimpleCommand { .. }, InnerToken::T_Pipeline { .. }) => {
-                    is_the_name_of_a_program || !text.starts_with_the_keyword_time(token)
-                }
-                (InnerToken::T_SimpleCommand { .. }, InnerToken::TA_Sequence(_)) => {
-                    text.is_in_single_quotes(token, child)
-                }
-                _ => false,
-            };
-            if !is_read_apart {
-                pending.push(child);
+            let is_read_later = matches!(&*token.inner, InnerToken::T_SimpleCommand { .. })
+                && matches!(&*child.inner, InnerToken::TA_Sequence(_))
+                && text.is_in_single_quotes(token, child);
+            if !is_read_later {
+                let command = text.place_of_a_child(token, place.command, child);
+                pending.push((
+                    child,
+                    Place {
+                        command,
+                        substitution,
+                    },
+                ));
             }
         });
         pending[children..].reverse();
     }
     let words_of_bash = text.words_of_bash.take();
-    refusals.retain(|refusal| {
-        let start = refusal.error.byte_range.start;
-        !words_of_bash.iter().any(|word| word.contains(&start))
-    });
+    let is_text_of_a_word = |refusal: &Refusal, place: Place| {
+        words_of_bash.iter().any(|word| {
+            word.contains(&refusal.error.byte_range.start)
+                && !place
+                    .substitution
+                    .is_some_and(|start| word.contains(&start))
+        })
+    };
+    let mut refusals: Vec<Refusal> = refusals
+        .into_iter()
+        .filter(|(refusal, place)| !is_text_of_a_word(refusal, *place))
+        .map(|(refusal, _)| refusal)
+        .collect();
     refusals.sort_by_key(|refusal| refusal.error.byte_range.start);
     let takes_the_rest =
         |refusal: &Refusal| matches!(refusal.error.kind, ErrorKind::Unclosed { .. });
@@ -93,6 +127,29 @@ pub fn refusals_of_bash(script: &str, parsed: &ParseOutput) -> Vec<Refusal> {
         refusals.truncate(last + 1);
     }
     refusals
+}
+
+fn is_left_out(token: &Token) -> bool {
+    is_annotation_ignoring_code(REFUSED_BY_BASH, token)
+        || matches!(
+            &*token.inner,
+            InnerToken::T_Backticked(_) | InnerToken::T_HereDoc { .. } | InnerToken::T_Include(_)
+        )
+}
+
+/// The outermost command substitutions in a token. bash parses them wherever they stand.
+fn substitutions_below(token: &Token) -> Vec<&Token> {
+    let mut found = Vec::new();
+    let mut pending = Vec::new();
+    token.inner.for_each_child(|child| pending.push(child));
+    while let Some(token) = pending.pop() {
+        match &*token.inner {
+            InnerToken::T_DollarExpansion(_) | InnerToken::T_ProcSub { .. } => found.push(token),
+            _ if is_left_out(token) => {}
+            _ => token.inner.for_each_child(|child| pending.push(child)),
+        }
+    }
+    found
 }
 
 /// The script with its characters and offsets, which the walk needs only for a suspect.
@@ -107,8 +164,10 @@ struct Text<'a> {
 }
 
 impl Text<'_> {
-    fn refusals_at(&self, token: &Token) -> Vec<Refusal> {
+    fn refusals_at(&self, token: &Token, place: CommandPlace) -> Vec<Refusal> {
         match &*token.inner {
+            InnerToken::T_Redirecting { .. } if place == CommandPlace::Arguments => Vec::new(),
+            InnerToken::T_Pipeline { .. } if place != CommandPlace::Start => Vec::new(),
             InnerToken::T_Redirecting { redirs, cmd } => {
                 self.command(redirs, cmd).into_iter().collect()
             }
@@ -132,7 +191,7 @@ impl Text<'_> {
                 typ: ConditionType::DoubleBracket,
                 op,
                 token: operand,
-            } if op != "!" && !is_a_unary_operator(op) && !is_a_binary_operator(operand) => {
+            } if op != "!" && !is_a_unary_operator(op) && !self.compares_with(operand) => {
                 self.unknown_operator(token, op).into_iter().collect()
             }
             InnerToken::TC_And {
@@ -144,7 +203,9 @@ impl Text<'_> {
                 typ: ConditionType::DoubleBracket,
                 op,
                 ..
-            } if op.starts_with('-') => self.unknown_operator(token, op).into_iter().collect(),
+            } if op.starts_with('-') && !self.follows_a_negation(token) => {
+                self.unknown_operator(token, op).into_iter().collect()
+            }
             _ => Vec::new(),
         }
     }
@@ -180,10 +241,22 @@ impl Text<'_> {
     /// `let 'a[$(b)]'`, whose argument the parser reads without its quotes, as bash does when the
     /// command runs. bash reads a command substitution in double quotes with the script.
     fn is_in_single_quotes(&self, command: &Token, argument: &Token) -> bool {
-        let (Some((from, _)), Some((to, _))) = (self.span_of(command), self.span_of(argument))
-        else {
+        let InnerToken::T_SimpleCommand { words, .. } = &*command.inner else {
             return false;
         };
+        let before = words
+            .iter()
+            .take_while(|word| word.id() != argument.id())
+            .last();
+        let (Some((_, from)), Some((to, _))) = (
+            before.and_then(|word| self.span_of(word)),
+            self.span_of(argument),
+        ) else {
+            return false;
+        };
+        if from > to {
+            return false;
+        }
         let mut quote = None;
         let mut characters = self.read().0[from..to].iter();
         while let Some(character) = characters.next() {
@@ -322,6 +395,48 @@ impl Text<'_> {
         Some(refusal)
     }
 
+    /// `[[ ! ! -a b ]]`, where `-a` is a unary operator.
+    fn follows_a_negation(&self, operator: &Token) -> bool {
+        self.span_of(operator).is_some_and(|(start, _)| {
+            let mut before = self.read().0[..start]
+                .iter()
+                .rev()
+                .skip_while(|character| character.is_whitespace());
+            before.next() == Some(&'!') && before.next().is_some_and(|c| c.is_whitespace())
+        })
+    }
+
+    /// Whether a word is an operator with an operand after it, as in `[[ -y == a ]]`, which compares
+    /// the word `-y`.
+    fn compares_with(&self, word: &Token) -> bool {
+        let (Some(operator), Some((_, end))) = (get_literal_string(word), self.span_of(word))
+        else {
+            return false;
+        };
+        if !BINARY_OPERATORS.contains(&operator.as_str()) {
+            return false;
+        }
+        // bash reads `||` and `(` after `=~` as the expression.
+        let closings: &[&str] = if operator == "=~" {
+            &["]]"]
+        } else {
+            &["]]", "&&", "||", ")"]
+        };
+        let rest = &self.read().0[end..];
+        let blanks = rest
+            .iter()
+            .take_while(|character| character.is_whitespace())
+            .count();
+        let ends_the_test = closings.iter().any(|closing| {
+            rest[blanks..]
+                .iter()
+                .copied()
+                .take(closing.len())
+                .eq(closing.chars())
+        });
+        !ends_the_test
+    }
+
     fn unknown_operator(&self, test: &Token, operator: &str) -> Option<Refusal> {
         let (start, end) = self.span_of(test)?;
         // bash reads `>=b` as `>` and the word `=b`, and `-y=a` as one word.
@@ -339,33 +454,61 @@ impl Text<'_> {
         ))
     }
 
-    /// The simple commands after a `|` or a redirection. bash reads `time` there as the name of a
-    /// program, and the parser reads what follows it as a pipeline all the same.
-    fn commands_after_the_start(&self, token: &Token) -> Vec<Id> {
-        let simple_command = |command: &Token| match &*command.inner {
-            InnerToken::T_Redirecting { cmd, .. } => Some(cmd.id()),
-            _ => None,
-        };
+    fn place_of_a_child(&self, token: &Token, place: CommandPlace, child: &Token) -> CommandPlace {
         match &*token.inner {
             InnerToken::T_Pipeline { commands, .. } => {
-                commands.iter().skip(1).filter_map(simple_command).collect()
+                if commands
+                    .first()
+                    .is_some_and(|first| first.id() == child.id())
+                {
+                    place
+                } else {
+                    CommandPlace::Later
+                }
             }
-            InnerToken::T_Redirecting { redirs, cmd } => {
+            InnerToken::T_Banged(_) => place,
+            InnerToken::T_CoProc { .. } | InnerToken::T_CoProcBody(_) => {
+                if place == CommandPlace::Arguments {
+                    place
+                } else {
+                    CommandPlace::Later
+                }
+            }
+            InnerToken::T_Redirecting { redirs, cmd } if cmd.id() == child.id() => {
                 let name = match &*cmd.inner {
                     InnerToken::T_SimpleCommand { words, .. } => words.first(),
-                    _ => None,
+                    _ => return place,
                 };
-                name.filter(|name| {
+                let follows_a_redirection = name.is_some_and(|name| {
                     redirs
                         .iter()
                         .any(|redirection| self.start_of(redirection) < self.start_of(name))
-                })
-                .map(|_| cmd.id())
-                .into_iter()
-                .collect()
+                });
+                if follows_a_redirection {
+                    CommandPlace::Later
+                } else {
+                    place
+                }
             }
-            _ => Vec::new(),
+            InnerToken::T_SimpleCommand { .. }
+                if matches!(
+                    &*child.inner,
+                    InnerToken::T_Pipeline { .. } | InnerToken::T_Banged(_)
+                ) =>
+            {
+                if place == CommandPlace::Start && self.starts_with_the_keyword_time(token) {
+                    CommandPlace::Start
+                } else {
+                    CommandPlace::Arguments
+                }
+            }
+            _ => CommandPlace::Start,
         }
+    }
+
+    fn first_byte_of(&self, token: &Token) -> Option<usize> {
+        let (start, _) = self.span_of(token)?;
+        Some(self.read().1.byte_at(start))
     }
 
     fn starts_with_the_keyword_time(&self, command: &Token) -> bool {
@@ -509,11 +652,6 @@ impl Text<'_> {
     }
 }
 
-/// `[[ -y == a ]]` compares the word `-y`.
-fn is_a_binary_operator(word: &Token) -> bool {
-    get_literal_string(word).is_some_and(|word| BINARY_OPERATORS.contains(&word.as_str()))
-}
-
 fn is_a_unary_operator(operator: &str) -> bool {
     operator
         .strip_prefix('-')
@@ -532,9 +670,10 @@ enum IndexEnd {
 
 /// The `]` for the `[` at the start of the text, as `parse_matched_pair` of bash counts them.
 fn end_of_the_index(text: &[char]) -> IndexEnd {
-    let mut open = Vec::new();
+    let mut open: Vec<char> = Vec::new();
     let mut index = 0;
     let mut is_after_a_dollar = false;
+    let mut has_arithmetic = false;
     while let Some(character) = text.get(index) {
         let next = text.get(index + 1);
         let has_escapes = is_after_a_dollar;
@@ -548,6 +687,8 @@ fn end_of_the_index(text: &[char]) -> IndexEnd {
             }
             (Some('`'), _, _) => {}
             (_, '$', Some('(' | '{' | '[')) if !has_escapes => {
+                is_after_a_dollar = false;
+                has_arithmetic |= text[index..].starts_with(&['(', '(']);
                 open.push(text[index]);
                 index += 1;
             }
@@ -587,7 +728,11 @@ fn end_of_the_index(text: &[char]) -> IndexEnd {
             _ => {}
         }
     }
-    IndexEnd::Never
+    if has_arithmetic && open.contains(&'(') {
+        IndexEnd::Unclear
+    } else {
+        IndexEnd::Never
+    }
 }
 
 fn end_of_single_quotes(text: &[char], start: usize, has_escapes: bool) -> Option<usize> {
