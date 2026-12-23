@@ -2612,7 +2612,7 @@ impl Parser {
             self.blame_quote_in_a_here_document_word();
             return Err(());
         };
-        let end_in_the_shell = without_the_quotes_of(&word);
+        let end_in_the_shell = without_the_quotes_of(&word, self.has_dollar_quotes());
         let (mut delim, mut quoted) = unquote_here_delim(&word);
         if delim != end_in_the_shell
             && self.reading_of_the_shell != ReadingOfTheShell::Refused
@@ -3291,7 +3291,7 @@ fn is_quoted_for_the_shell(word: &str) -> bool {
 
 /// The word after `<<` as the shell compares it with each line. The shell keeps
 /// the quotes inside a substitution.
-fn without_the_quotes_of(word: &str) -> String {
+fn without_the_quotes_of(word: &str, has_dollar_quotes: bool) -> String {
     if ["$(", "${", "`"]
         .iter()
         .any(|opening| word.contains(opening))
@@ -3299,7 +3299,7 @@ fn without_the_quotes_of(word: &str) -> String {
         return unquote_here_delim(word).0;
     }
     let word: Vec<char> = word.chars().collect();
-    without_quotes(&word)
+    without_quotes(&word, has_dollar_quotes)
         .into_iter()
         .map(|(character, _)| character)
         .collect()

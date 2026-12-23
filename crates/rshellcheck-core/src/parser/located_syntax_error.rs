@@ -5,6 +5,7 @@
 //! positions back to the characters of the script.
 
 use super::{Parser, Position};
+use crate::ast_lib;
 use crate::syntax_error::{Construct, ErrorKind, OpenConstruct, SyntaxError};
 use std::ops::Range;
 
@@ -113,11 +114,13 @@ impl Parser {
         text: &str,
     ) -> TextInTheScript {
         let word = &self.input[self.index_of(start)..self.index_of(end)];
-        let read = without_quotes(word);
-        if read
-            .iter()
-            .map(|(character, _)| *character)
-            .eq(text.chars())
+        let read = without_quotes(word, self.has_dollar_quotes());
+        let has_a_range_per_character = read.iter().all(|(_, range)| !range.is_empty());
+        if has_a_range_per_character
+            && read
+                .iter()
+                .map(|(character, _)| *character)
+                .eq(text.chars())
         {
             self.characters_in_the_script(start, read.into_iter().map(|(_, range)| range))
         } else {
@@ -205,13 +208,33 @@ const fn past(position: Position, character: char) -> Position {
 }
 
 /// The characters of a word that remain without its quotes and escapes, with the range that writes
-/// each of them.
-pub(super) fn without_quotes(word: &[char]) -> Vec<(char, Range<usize>)> {
+/// each of them. The first character of a `$'..'` with escapes has the range of the whole text, and
+/// the others have an empty one.
+pub(super) fn without_quotes(word: &[char], has_dollar_quotes: bool) -> Vec<(char, Range<usize>)> {
     let mut read = Vec::new();
     let mut quote = None;
     let mut index = 0;
     while let Some(character) = word.get(index) {
         let next = word.get(index + 1);
+        if quote.is_none() && has_dollar_quotes && *character == '$' {
+            if next == Some(&'\'') {
+                let start = index + 2;
+                let end = end_of_the_ansi_c_text(word, start);
+                let text: String = word[start..end].iter().collect();
+                if text.contains('\\') {
+                    let ranges = std::iter::once(start..end).chain(std::iter::repeat(end..end));
+                    read.extend(ast_lib::decode_escapes(&text).chars().zip(ranges));
+                } else {
+                    read.extend(text.chars().zip((start..end).map(|at| at..at + 1)));
+                }
+                index = end + 1;
+                continue;
+            }
+            if next == Some(&'"') {
+                index += 1;
+                continue;
+            }
+        }
         let escaped = next.filter(|next| match quote {
             None => true,
             Some('"') => "\"\\$`\n".contains(**next),
@@ -231,4 +254,17 @@ pub(super) fn without_quotes(word: &[char]) -> Vec<(char, Range<usize>)> {
         index += 1;
     }
     read
+}
+
+/// The index of the quote that ends a `$'..'`, or the end of the word.
+fn end_of_the_ansi_c_text(word: &[char], start: usize) -> usize {
+    let mut index = start;
+    while let Some(character) = word.get(index) {
+        match character {
+            '\'' => return index,
+            '\\' => index += 2,
+            _ => index += 1,
+        }
+    }
+    word.len()
 }

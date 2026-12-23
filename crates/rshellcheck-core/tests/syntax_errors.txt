@@ -500,3 +500,23 @@
 >                 ^ SC1073 Unclosed { opening: "\"", closing: "\"" }
   echo "four"
   fi
+---
+  cat <<$'EOF'
+>     ^^ SC1044 UnterminatedHereDocument { end_token: "EOF", near_miss: None }, the shell goes on
+  hello
+---
+  cat <<$'E\x4fF'$"x"
+  $EOF
+  $(fi)
+  EOFx
+> no error
+---
+  echo before
+  }foo
+> ^ SC1089 Unopened { closing: "}", openings: ["{"] }, the shell goes on
+---
+  fi[ a ]
+> ^^ SC1089 Unopened { closing: "fi", openings: ["if"] }, the shell goes on
+---
+  a || }b
+>   ^^ SC1072 MissingCommand { operator: "||" }, the shell goes on

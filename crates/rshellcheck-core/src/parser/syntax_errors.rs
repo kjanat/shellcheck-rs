@@ -676,6 +676,12 @@ impl Parser {
             ErrorKind::Unclosed { opening: "{", .. } | ErrorKind::EmptyBody { opening: "{" } => {
                 !is_a_word("{")
             }
+            ErrorKind::Unopened { .. } if self.starts_a_longer_word(blamed.start) => false,
+            ErrorKind::MissingCommand { .. }
+                if self.starts_a_longer_word(self.after_blanks(blamed.end)) =>
+            {
+                false
+            }
             ErrorKind::Unclosed { .. } => true,
             _ => {
                 let nothing_left = pending.at_end || self.is_blank_from(stop);
@@ -699,6 +705,29 @@ impl Parser {
                     || self.has_more_words_after_a_test(pending))
             }
         }
+    }
+
+    fn after_blanks(&self, index: usize) -> usize {
+        let blanks = self
+            .input
+            .iter()
+            .skip(index)
+            .take_while(|character| character.is_whitespace());
+        index + blanks.count()
+    }
+
+    /// Whether a word like `}foo` or `fi[0]` stands at an index. The shell reads a closing keyword
+    /// or `}` only as a word of its own.
+    fn starts_a_longer_word(&self, index: usize) -> bool {
+        openings_of(|closing| closing != ")" && self.starts_with(index, closing)).is_some_and(
+            |(closing, _)| {
+                !closing.starts_with(';')
+                    && self
+                        .input
+                        .get(index + closing.len())
+                        .is_some_and(|next| !next.is_whitespace() && !"|&;<>()".contains(*next))
+            },
+        )
     }
 
     /// `[ a ] b`, where the shell passes `]` and `b` to `[` as arguments.
@@ -741,6 +770,11 @@ impl Parser {
             && OPERATORS
                 .iter()
                 .any(|operator| self.starts_with(index, operator))
+    }
+
+    /// Whether `$'..'` and `$".."` are quotes. The dollar is text elsewhere.
+    pub(super) const fn has_dollar_quotes(&self) -> bool {
+        matches!(self.parse_shell_type, Shell::Bash | Shell::Ksh)
     }
 
     /// Whether `[[` is part of the grammar. It is an ordinary command elsewhere.
