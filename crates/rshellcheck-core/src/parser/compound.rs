@@ -1293,7 +1293,12 @@ impl Parser {
                 if !at_esac {
                     p.fail_implicitly();
                     if runs_into_the_next_item {
-                        p.blame(ErrorKind::Missing { expected: ";;" }, pos, pos);
+                        let next_item = body.last().map_or(pos, |last| p.span_for(last.id()).0);
+                        p.blame(
+                            ErrorKind::Missing { expected: ";;" },
+                            next_item,
+                            after(pos, ")"),
+                        );
                     }
                     p.reset(m);
                     return Err(());

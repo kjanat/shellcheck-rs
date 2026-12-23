@@ -132,7 +132,7 @@
   case $x in
     a) echo a
     b) echo b ;;
->    ^ SC1074 Missing { expected: ";;" }
+>   ^^ SC1074 Missing { expected: ";;" }
   esac
 ---
   case $x in
@@ -429,3 +429,8 @@
 ---
   [ "$a" $operator "$(source helper)" ]
 > ^ SC1072 UnreadableTest, the shell goes on
+---
+  case $x in
+    a) echo a; b | c) echo b ;;
+>              ^^^^^^ SC1074 Missing { expected: ";;" }
+  esac
