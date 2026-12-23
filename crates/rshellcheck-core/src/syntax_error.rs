@@ -49,7 +49,8 @@ pub struct SyntaxError {
     /// The ShellCheck code that names the problem most precisely.
     pub code: Code,
     /// Whether the shell refuses to run the script past this point. It is `false` where the shell
-    /// only warns or fails the one command, and where this parser reads less than the shell.
+    /// only warns, where it drops one command with the list or compound command around it and goes
+    /// on with the next line, and where this parser reads less than the shell.
     pub stops_the_shell: bool,
 }
 

@@ -121,19 +121,28 @@ fn a_here_document_names_the_line_that_nearly_ends_it() {
     assert_eq!(near_miss, Some(line_start + 2..line_start + 10));
 }
 
+fn stops(shell: Shell, script: &str) -> bool {
+    parse_script_detailed(&ParseSpec {
+        script: script.to_string(),
+        shell_flag_specified: true,
+        shell_hint: Some(shell),
+        ..ParseSpec::default()
+    })
+    .syntax_error
+    .is_some_and(|error| error.stops_the_shell)
+}
+
+#[test]
+fn an_arithmetic_expansion_stops_each_shell_except_bash() {
+    let script = "echo $(( (1*)+1 ))\necho next\n";
+    assert!(!stops(Shell::Bash, script));
+    for shell in [Shell::Sh, Shell::Dash, Shell::Ksh, Shell::BusyboxSh] {
+        assert!(stops(shell, script), "{shell:?}");
+    }
+}
+
 #[test]
 fn double_brackets_stop_only_a_shell_that_knows_them() {
-    let stops = |shell: Shell, script: &str| {
-        parse_script_detailed(&ParseSpec {
-            script: script.to_string(),
-            shell_flag_specified: true,
-            shell_hint: Some(shell),
-            ..ParseSpec::default()
-        })
-        .syntax_error
-        .unwrap()
-        .stops_the_shell
-    };
     for script in ["[[ $a $operator $b ]]; echo c", "[[ $a\necho c"] {
         for shell in [Shell::Bash, Shell::Ksh] {
             assert!(stops(shell, script), "{shell:?} {script}");

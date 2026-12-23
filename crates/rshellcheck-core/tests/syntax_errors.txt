@@ -488,3 +488,15 @@
 ---
   for x in a; do-it b; done
 >             ^^^^^ SC1072 Unexpected { text: "do-it" }
+---
+  echo "one
+  two"x
+  echo "unfinished
+>      ^ SC1073 Unclosed { opening: "\"", closing: "\"" }
+---
+  echo "one
+  two"x
+  if a; then echo "three
+>                 ^ SC1073 Unclosed { opening: "\"", closing: "\"" }
+  echo "four"
+  fi

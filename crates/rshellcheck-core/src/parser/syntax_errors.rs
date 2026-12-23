@@ -387,6 +387,15 @@ impl Parser {
         self.cut_off_or_unexpected(pending, innermost)
     }
 
+    /// The first suspect quote of the command that holds the innermost construct.
+    fn first_suspect_quote(&self, pending: &PendingSyntaxError) -> Option<usize> {
+        let (_, around) = pending.open.iter().rev().nth(1)?;
+        self.suspect_quotes
+            .iter()
+            .find(|quote| !is_before(**quote, *around))
+            .map(|quote| self.index_of(*quote))
+    }
+
     /// A construct that the end of the script cuts off, or else the text where the parser stopped.
     fn cut_off_or_unexpected(
         &self,
@@ -402,8 +411,7 @@ impl Parser {
                 .find(|(opening, _)| self.starts_with(start, opening))
         {
             let start = if construct == Construct::DoubleQuotedString {
-                self.suspect_quote
-                    .map_or(start, |quote| self.index_of(quote))
+                self.first_suspect_quote(pending).unwrap_or(start)
             } else {
                 start
             };
@@ -671,16 +679,17 @@ impl Parser {
             ErrorKind::Unclosed { .. } => true,
             _ => {
                 let nothing_left = pending.at_end || self.is_blank_from(stop);
-                let is_evaluated_later = pending.open.iter().any(|(construct, _)| {
-                    matches!(
-                        construct,
-                        Construct::ArithmeticExpansion
-                            | Construct::ArithmeticCommand
-                            | Construct::LegacyArithmeticExpansion
-                            | Construct::ArithmeticArrayIndex
-                            | Construct::AssociativeArrayIndex
-                    )
-                });
+                // POSIX 2.8.1 ends the shell at an expansion error. Bash outside POSIX mode only
+                // drops the command.
+                let is_evaluated_later =
+                    pending.open.iter().any(|(construct, _)| match construct {
+                        Construct::ArithmeticExpansion => self.parse_shell_type == Shell::Bash,
+                        Construct::ArithmeticCommand
+                        | Construct::LegacyArithmeticExpansion
+                        | Construct::ArithmeticArrayIndex
+                        | Construct::AssociativeArrayIndex => true,
+                        _ => false,
+                    });
                 // The shell drops a backslash at the end of the script, and times nothing for
                 // `time -p`.
                 let is_complete_in_the_shell = matches!(kind, ErrorKind::Incomplete)

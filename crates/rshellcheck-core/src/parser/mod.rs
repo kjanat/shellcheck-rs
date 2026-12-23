@@ -420,9 +420,9 @@ pub struct Parser {
     start: Position,
     /// Where the last line started that opens with `|`, `||` or `&&`.
     bad_break: Option<(Position, &'static str)>,
-    /// Where the first double-quoted string started whose end looks like the
-    /// start of another one (SC1078).
-    suspect_quote: Option<Position>,
+    /// Where each double-quoted string started whose end looks like the start of
+    /// another one (SC1078).
+    suspect_quotes: Vec<Position>,
     /// Where the text after the last `[ .. ]` starts. The shell passes that text
     /// to `[` as arguments.
     after_single_bracket_test: Option<Position>,
@@ -596,7 +596,7 @@ impl Parser {
             syntax_error: None,
             start: Position { line: 1, column: 1 },
             bad_break: None,
-            suspect_quote: None,
+            suspect_quotes: Vec::new(),
             after_single_bracket_test: None,
             input: script.chars().collect(),
             idx: 0,
@@ -1494,7 +1494,7 @@ impl Parser {
         name: &str,
     ) {
         if name == Construct::DoubleQuotedString.name() && !self.committed {
-            self.suspect_quote.get_or_insert(*start);
+            self.suspect_quotes.push(*start);
         }
         self.problem_at(
             *start,
