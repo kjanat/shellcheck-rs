@@ -164,34 +164,50 @@ fn run_cell(
     let Some(reference) = docker::locate(cell) else {
         return Ok(CellRun::Missing);
     };
-    let plans: Vec<Plan> = specs
+    let plans: Vec<(Spec, Plan)> = specs
         .iter()
+        .flat_map(Spec::cases)
         .enumerate()
-        .map(|(n, spec)| Plan::new(cell, spec, n))
+        .map(|(n, spec)| {
+            let plan = Plan::new(cell, &spec, n);
+            (spec, plan)
+        })
         .collect();
-    let dirs: Vec<String> = plans.iter().flat_map(|p| p.dirs.clone()).collect();
-    let requests: Vec<Request> = plans.iter().flat_map(Plan::requests).collect();
+    let dirs: Vec<String> = plans.iter().flat_map(|(_, p)| p.dirs.clone()).collect();
+    let requests: Vec<Request> = plans.iter().flat_map(|(_, p)| p.requests()).collect();
     let container = Container::start(cell, &reference)?;
     let runs = container.run_all(&dirs, &requests);
     container.stop();
     let mut runs = runs?.into_iter();
-    let mut rows = Vec::with_capacity(specs.len());
-    for (plan, s) in plans.iter().zip(specs) {
+    let mut cases = Vec::with_capacity(plans.len());
+    for (s, plan) in &plans {
         let parsed = [next_run(&mut runs)?, next_run(&mut runs)?];
         let ran = if plan.runtime {
             Some([next_run(&mut runs)?, next_run(&mut runs)?])
         } else {
             None
         };
-        let (outcome, observed) = decide(cell, s, plan, &parsed, ran, baseline, recorded)?;
-        rows.push(Row {
-            code: s.code,
-            shell: cell.shell.clone(),
-            version: cell.version.clone(),
-            outcome,
-            observed,
-        });
+        let judge = |baseline| decide(cell, s, plan, &parsed, ran.clone(), baseline, recorded);
+        let case = Case {
+            snippet: &plan.snippet,
+            shell: judge(Baseline::Record)?,
+            port: judge(baseline)?,
+        };
+        cases.push((s.code, case));
     }
+    let rows: Vec<Row> = cases
+        .chunk_by(|(code, _), (next, _)| code == next)
+        .map(|cases_of_one_spec| {
+            let (outcome, observed) = outcome_of(cases_of_one_spec.iter().map(|(_, case)| case));
+            Row {
+                code: cases_of_one_spec[0].0,
+                shell: cell.shell.clone(),
+                version: cell.version.clone(),
+                outcome,
+                observed,
+            }
+        })
+        .collect();
     for row in &rows {
         println!(
             "{:<10} {:<20} SC{}",
@@ -201,6 +217,38 @@ fn run_cell(
         );
     }
     Ok(CellRun::Ran(rows))
+}
+
+/// One script of a spec in one cell.
+struct Case<'a> {
+    snippet: &'a str,
+    /// What the shell shows.
+    shell: (Outcome, String),
+    /// The same, or a port miss.
+    port: (Outcome, String),
+}
+
+/// The outcome that all scripts of a spec share, else `differs` with the first script that has
+/// another one. The port answers only for a claim that holds for each script.
+fn outcome_of<'a>(cases: impl Iterator<Item = &'a Case<'a>> + Clone) -> (Outcome, String) {
+    let mut others = cases.clone();
+    let Some(first) = others.next() else {
+        return (Outcome::Differs, String::new());
+    };
+    if let Some(other) = others.find(|case| case.shell.0 != first.shell.0) {
+        let observed = format!(
+            "{} for the first script, {} for {:?}",
+            first.shell.0.label(),
+            other.shell.0.label(),
+            other.snippet.trim_end()
+        );
+        return (Outcome::Differs, observed);
+    }
+    let mut verdicts = cases.map(|case| &case.port);
+    verdicts
+        .find(|(outcome, _)| *outcome == Outcome::PortMiss)
+        .unwrap_or(&first.shell)
+        .clone()
 }
 
 fn in_parallel<T: Sync, R: Send>(
@@ -381,7 +429,7 @@ fn parse_verdict(spec: &Spec, parsed: &[Run; 2]) -> Option<(Outcome, String)> {
     if parsed.iter().any(|r| r.timed_out) {
         return Some((Outcome::Timeout, "parse".to_string()));
     }
-    if parsed[0].status != 0 && !spec.observes_parse() {
+    if parsed[0].status != 0 && !spec.observes_a_refusal() {
         return Some((Outcome::Unparsable, first_line(&parsed[0].stderr)));
     }
     if parsed[1].status != 0 {
@@ -522,6 +570,7 @@ mod tests {
             fixed: spec::Script {
                 script: fixed.to_string(),
             },
+            variant: Vec::new(),
             observe: vec![],
         }
     }
@@ -652,6 +701,7 @@ mod tests {
             fixed: spec::Script {
                 script: "echo hi | cat".to_string(),
             },
+            variant: Vec::new(),
             observe: vec![spec::Observe {
                 kind,
                 snippet: snippet.to_string(),
@@ -662,6 +712,37 @@ mod tests {
 
     fn parse_spec() -> Spec {
         spec_with(Kind::Parse, "rejected", "accepted")
+    }
+
+    #[test]
+    fn the_scripts_of_a_spec_give_one_outcome() {
+        use Outcome::{Absent, Differs, PortMiss, Reproduces};
+        let combined = |outcomes: &[(Outcome, Outcome)]| {
+            let snippets = ["s0\n", "s1\n", "s2\n"];
+            let cases: Vec<Case> = snippets
+                .iter()
+                .zip(outcomes)
+                .map(|(snippet, (shell, port))| Case {
+                    snippet,
+                    shell: (*shell, String::new()),
+                    port: (*port, format!("port on {}", snippet.trim_end())),
+                })
+                .collect();
+            outcome_of(cases.iter())
+        };
+        let holds = (Reproduces, Reproduces);
+        assert_eq!(combined(&[holds, holds]), (Reproduces, String::new()));
+        assert_eq!(
+            combined(&[holds, (Reproduces, PortMiss)]),
+            (PortMiss, "port on s1".to_string())
+        );
+        assert_eq!(
+            combined(&[(Reproduces, PortMiss), (Absent, Absent), holds]),
+            (
+                Differs,
+                "reproduces for the first script, absent for \"s1\"".to_string()
+            )
+        );
     }
 
     #[test]
@@ -868,6 +949,7 @@ mod tests {
             fixed: spec::Script {
                 script: String::new(),
             },
+            variant: Vec::new(),
             observe: vec![],
         };
         let snippet = "x=\"a b\"; printf '<%s>' $x\n";
@@ -1155,6 +1237,7 @@ mod tests {
             fixed: spec::Script {
                 script: String::new(),
             },
+            variant: Vec::new(),
             observe: vec![],
         };
         let bashism = spec("[[ -n $1 ]]\n");
@@ -1199,6 +1282,7 @@ mod tests {
             fixed: spec::Script {
                 script: String::new(),
             },
+            variant: Vec::new(),
             observe: vec![],
         };
         let dash = cell("dash", Some("sh"));
