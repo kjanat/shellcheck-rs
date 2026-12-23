@@ -56,20 +56,19 @@ runs in WebAssembly as well.
 ### Syntax errors
 
 ShellCheck describes one syntax error in up to six SC1xxx comments.
-`CheckResult::syntax_error` and `ParseOutput::syntax_error` hold the same failure
-as one value: what is wrong, the bytes to blame, where the parser stopped, the
+`parser::parse_script_detailed` returns the same failure as one value: what is wrong, the bytes to blame, where the parser stopped, the
 constructs that were open, and whether the shell stops there too.
 
 ```rust
 use rshellcheck_core::syntax_error::ErrorKind;
-use rshellcheck_core::{CheckSpec, check_script};
+use rshellcheck_core::parser::{ParseSpec, parse_script_detailed};
 
 let script = "echo start\necho \"Publishing\n";
-let result = check_script(&CheckSpec {
+let parsed = parse_script_detailed(&ParseSpec {
     script: script.to_string(),
-    ..CheckSpec::default()
+    ..ParseSpec::default()
 });
-let error = result.syntax_error.unwrap();
+let error = parsed.syntax_error.unwrap();
 
 assert_eq!(error.kind, ErrorKind::Unclosed { opening: "\"", closing: "\"" });
 assert_eq!(error.byte_range, 16..17);

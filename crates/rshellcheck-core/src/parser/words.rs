@@ -7,6 +7,8 @@ use super::{
 use crate::syntax_error::Construct;
 use reblessive::Stk;
 
+use super::located_syntax_error::TextInTheScript;
+
 impl Parser {
     // words
 
@@ -1021,7 +1023,13 @@ impl Parser {
         // `unEscape`: process backtick escapes (`\$` `` \` `` `\\`, line splices,
         // and `\"`->`"` when inside double quotes) before sub-parsing.
         let unescaped = unescape_backtick(&raw, quoted);
-        let cmds = self.subparse_commands(stk, &unescaped, &sub_start).await;
+        let commands: String = unescaped.iter().map(|(character, _)| character).collect();
+        let cmds = self
+            .subparse_commands(stk, &commands, &sub_start, |parser| {
+                let ranges = unescaped.into_iter().map(|(_, range)| range);
+                parser.characters_in_the_script(sub_start, ranges)
+            })
+            .await;
         let id = self.next_id_between(start, self.pos());
         Ok(Token::new(id, InnerToken::T_Backticked(cmds)))
     }
@@ -1627,6 +1635,7 @@ impl Parser {
         stk: &mut Stk,
         raw: &str,
         start: &Position,
+        in_the_script: impl FnOnce(&Self) -> TextInTheScript,
     ) -> Vec<Token> {
         let mut sub = self.sub_parser(raw, start);
         // `subParser = readCompoundListOrEmpty >> verifyEof`, and `verifyEof`
@@ -1645,6 +1654,12 @@ impl Parser {
             .unwrap_or_else(|| sub.contexts.clone());
         let failure = sub.failure.clone();
         let live = sub.contexts.clone();
+        let syntax_error = match sub.syntax_error.take() {
+            None if failed => sub.failure_as_syntax_error(stk).await,
+            found => found,
+        };
+        sub.syntax_error =
+            syntax_error.map(|error| sub.located_in_the_script(error, &in_the_script(self)));
         self.merge_sub(sub);
         if failed {
             // `tryWithErrors .. <|> return []`: the error and the contexts it

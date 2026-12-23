@@ -240,7 +240,7 @@
 > ^ SC1072 UnreadableTest, the shell goes on
 ---
   [[ "$a" $operator "$b" ]]
-> ^^ SC1072 UnreadableTest, the shell goes on
+> ^^ SC1072 UnreadableTest
 ---
   echo `if`
 >       ^^ SC1073 Incomplete, the shell goes on
@@ -324,3 +324,108 @@
 ---
   time {
 >      ^ SC1055 EmptyBody { opening: "{" }
+---
+  echo before; echo `fi`; echo after
+>                    ^^ SC1089 Unopened { closing: "fi", openings: ["if"] }, the shell goes on
+---
+  echo before
+  echo `cat <<EOF
+>           ^^ SC1039 UnterminatedHereDocument { end_token: "EOF", near_miss: Some(32..35) }, the shell goes on
+  hi
+   EOF
+  `
+---
+  cat <<EOF
+  $(echo a; fi)
+>           ^^ SC1072 Unopened { closing: "fi", openings: ["if"] }, the shell goes on
+  EOF
+---
+  cat <<EOF
+  $(echo a
+> ^^ SC1073 Unclosed { opening: "$(", closing: ")" }, the shell goes on
+  EOF
+---
+  cat <<"EOF
+>       ^ SC1073 Unclosed { opening: "\"", closing: "\"" }
+  hello
+---
+  cat << 'EOF
+>        ^ SC1073 Unclosed { opening: "'", closing: "'" }
+  hello
+---
+  cat <<
+>     ^^ SC1073 MissingRedirectionTarget { operator: "<<" }
+  echo after
+---
+  cat <<<
+>     ^^^ SC1073 MissingRedirectionTarget { operator: "<<<" }
+  echo after
+---
+  f() {
+    cat <<EOF
+>       ^^ SC1039 UnterminatedHereDocument { end_token: "EOF", near_miss: Some(28..31) }
+    hello
+    EOF
+  }
+---
+  { cat <<EOF; }
+>       ^^ SC1044 UnterminatedHereDocument { end_token: "EOF", near_miss: None }, the shell goes on
+  hello
+---
+  x=$(cat <<EOF
+>         ^^ SC1119 UnterminatedHereDocument { end_token: "EOF", near_miss: Some(14..18) }, the shell goes on
+  EOF)
+---
+  x=$(cat <<EOF
+>         ^^ SC1039 UnterminatedHereDocument { end_token: "EOF", near_miss: Some(16..19) }
+    EOF
+  )
+---
+  for x in a; d b; done
+>             ^ SC1072 Unexpected { text: "d" }
+---
+  [ a = 'b ]
+>       ^ SC1073 Unclosed { opening: "'", closing: "'" }
+---
+  [ -z a b) ]
+>         ^ SC1072 Unexpected { text: ")" }
+---
+  if [ a ] [ b ]; then c; fi
+>          ^ SC1072 Unexpected { text: "[" }, the shell goes on
+---
+  {echo a;
+> ^ SC1056 Unclosed { opening: "{", closing: "}" }, the shell goes on
+---
+  echo $(( (1*)+1 ))
+>      ^^^ SC1073 Incomplete, the shell goes on
+---
+  (( a && b )
+> ^^ SC1073 Unclosed { opening: "((", closing: "))" }
+  echo c
+---
+  ( [ a )
+>   ^ SC1073 Unclosed { opening: "[", closing: "]" }, the shell goes on
+---
+  [ a '< b ]
+>     ^ SC1073 Unclosed { opening: "'", closing: "'" }
+---
+  echo a
+  trap 'if true; then echo x' EXIT
+>       ^^ SC1046 Unclosed { opening: "if", closing: "fi" }, the shell goes on
+---
+  trap "echo \"\$a\""'; fi' EXIT
+>                       ^^ SC1089 Unopened { closing: "fi", openings: ["if"] }, the shell goes on
+---
+  trap $'echo \x41; fi' EXIT
+>      ^^^^^^^^^^^^^^^^ SC1089 Unopened { closing: "fi", openings: ["if"] }, the shell goes on
+---
+  echo `echo \$x \$y; fi`
+>                     ^^ SC1089 Unopened { closing: "fi", openings: ["if"] }, the shell goes on
+---
+  cat <<`if`
+  hello
+  `if`
+> no error
+---
+  [ "$a" $operator "$(source helper)" ]
+> ^ SC1072 UnreadableTest, the shell goes on

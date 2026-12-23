@@ -128,7 +128,6 @@ pub fn check_script_as(
         comments: positioned,
         dataflow_error,
         sources: parse.sources,
-        syntax_error: parse.syntax_error,
     }
 }
 

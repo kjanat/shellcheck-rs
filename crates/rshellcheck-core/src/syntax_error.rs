@@ -4,16 +4,16 @@
 //! same failure as values, so that a language server, a linter or a formatter can write its own
 //! message, place it, and point at related text.
 //!
-//! [`ParseOutput::syntax_error`] and [`CheckResult::syntax_error`] carry it.
+//! [`parse_script_detailed`] returns it next to the tree and the parse notes.
 //!
 //! ```
 //! use rshellcheck_core::syntax_error::ErrorKind;
-//! use rshellcheck_core::{CheckSpec, check_script};
+//! use rshellcheck_core::parser::{ParseSpec, parse_script_detailed};
 //!
 //! let script = "if true; then\n  echo hi\n";
-//! let error = check_script(&CheckSpec {
+//! let error = parse_script_detailed(&ParseSpec {
 //!     script: script.to_string(),
-//!     ..CheckSpec::default()
+//!     ..ParseSpec::default()
 //! })
 //! .syntax_error
 //! .unwrap();
@@ -25,8 +25,7 @@
 //! assert_eq!(&script[error.byte_range], "if");
 //! ```
 //!
-//! [`ParseOutput::syntax_error`]: crate::parser::ParseOutput::syntax_error
-//! [`CheckResult::syntax_error`]: crate::interface::CheckResult::syntax_error
+//! [`parse_script_detailed`]: crate::parser::parse_script_detailed
 
 use std::fmt;
 use std::ops::Range;
@@ -96,7 +95,7 @@ pub enum ErrorKind {
         /// The operator.
         operator: &'static str,
     },
-    /// A redirection without a file.
+    /// A redirection without the file name or word that belongs after it.
     MissingRedirectionTarget {
         /// The redirection operator, as the script writes it.
         operator: String,
@@ -150,6 +149,9 @@ impl fmt::Display for ErrorKind {
             Self::Missing { expected } => write!(f, "missing `{expected}`"),
             Self::EmptyBody { opening } => write!(f, "missing command after `{opening}`"),
             Self::MissingCommand { operator } => write!(f, "missing command after `{operator}`"),
+            Self::MissingRedirectionTarget { operator } if operator.starts_with("<<") => {
+                write!(f, "missing word after `{operator}`")
+            }
             Self::MissingRedirectionTarget { operator } => {
                 write!(f, "missing file name after `{operator}`")
             }

@@ -1,7 +1,7 @@
 //! Lists, pipelines, simple commands, redirections, here-docs and the script entry (`ShellCheck.Parser` readScript / readSimpleCommand family).
 use super::{
-    Annotation, AssignmentMode, Dashed, Id, InnerToken, PResult, ParseNote, Parser, PendingHereDoc,
-    Position, QUOTABLE_CHARS, Quoted, Severity, Shell, Token, ast_lib, columns,
+    Annotation, AssignmentMode, Dashed, Ended, Failure, Id, InnerToken, PResult, ParseNote, Parser,
+    PendingHereDoc, Position, QUOTABLE_CHARS, Quoted, Severity, Shell, Token, ast_lib, columns,
 };
 use crate::interface::ErrorMessage;
 use crate::syntax_error::{Construct, ErrorKind};
@@ -1412,8 +1412,11 @@ impl Parser {
         if str.starts_with('-') {
             return;
         }
-        let (start, _) = self.span_for(arg.id());
-        self.subparse_commands(stk, &str, &start).await;
+        let (start, end) = self.span_for(arg.id());
+        self.subparse_commands(stk, &str, &start, |parser| {
+            parser.word_in_the_script(start, end, &str)
+        })
+        .await;
     }
 
     /// `readTimeSuffix`: `time [-p ...] <pipeline>`. Reads optional flag words
@@ -2603,7 +2606,10 @@ impl Parser {
         // delimiter (may be quoted). `readHereDoc` captures `startSpan` here,
         // *after* `<<`/`-`/spacing, so T_HereDoc spans only the end token.
         let delim_start = self.pos();
-        let (delim, quoted) = self.read_heredoc_delim(stk).await?;
+        let Ok((delim, quoted)) = self.read_heredoc_delim(stk).await else {
+            self.blame_quote_in_a_here_document_word();
+            return Err(());
+        };
         // Body is read lazily at next newline; for the slice, capture nothing now
         // and register a pending heredoc.
         let hd_id = self.next_id_between(delim_start, self.pos());
@@ -2699,7 +2705,7 @@ impl Parser {
                     .contexts
                     .back()
                     .map_or(doc_start, |here_document| here_document.pos);
-                self.blame_here_document(start, &hd.delim, near_miss);
+                self.blame_here_document(start, &hd.delim, near_miss, &hd.contexts);
                 self.commit();
                 return r;
             }
@@ -2933,7 +2939,10 @@ impl Parser {
             // straight back out, and the contexts it was left in -- the
             // here document's own among them -- are what gets reported.
             self.contexts.clone_from(&contexts);
-            self.failure = failure;
+            self.failure = failure.map(|failure| Failure {
+                ends: Ended::Command,
+                ..failure
+            });
             self.commit();
             self.frozen_contexts = Some(contexts);
             Err(())
@@ -3016,7 +3025,7 @@ impl Parser {
         };
         self.problem_at(p, p, Severity::ErrorC, code, message);
         if self.syntax_error.is_none() && !self.committed {
-            self.syntax_error = Some(self.unread_rest(code));
+            self.syntax_error = self.unread_rest(stk, code).await;
         }
     }
 

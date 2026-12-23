@@ -1,17 +1,19 @@
 //! The syntax errors of [`rshellcheck_core::syntax_error`], through the public API.
 
+use rshellcheck_core::parser::{ParseSpec, parse_script_detailed};
 use rshellcheck_core::syntax_error::{Construct, ErrorKind};
-use rshellcheck_core::{CheckSpec, Shell, SyntaxError, check_script};
+use rshellcheck_core::{Shell, SyntaxError};
 
 /// Scripts apart by a line `---`. A script line starts with two spaces, and a line that starts with
 /// `>` holds the error of the line above it.
 const SCRIPTS_WITH_THEIR_ERRORS: &str = include_str!("syntax_errors.txt");
 
 fn syntax_error_in(script: &str) -> Option<SyntaxError> {
-    check_script(&CheckSpec {
+    parse_script_detailed(&ParseSpec {
         script: script.to_string(),
-        shell_type_override: Some(Shell::Bash),
-        ..CheckSpec::default()
+        shell_flag_specified: true,
+        shell_hint: Some(Shell::Bash),
+        ..ParseSpec::default()
     })
     .syntax_error
 }
@@ -113,6 +115,7 @@ fn a_syntax_error_reads_as_a_sentence() {
         "if a; then\nfi\n",
         "a |\n",
         "a >\n",
+        "a <<\n",
         "a\n&& b\n",
         "echo a (b)\n",
     ]
@@ -126,6 +129,7 @@ fn a_syntax_error_reads_as_a_sentence() {
             "missing command after `then`",
             "missing command after `|`",
             "missing file name after `>`",
+            "missing word after `<<`",
             "`&&` at the start of a line",
             "unexpected `(`",
         ]

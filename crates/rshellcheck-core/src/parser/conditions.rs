@@ -218,6 +218,9 @@ impl Parser {
         // `endSpan` before the trailing `spacing`, so the span ends at the
         // closing bracket.
         self.spacing();
+        if single {
+            self.after_single_bracket_test = Some(self.pos());
+        }
         Ok(Token::new(
             id,
             InnerToken::T_Condition { typ, close, token },

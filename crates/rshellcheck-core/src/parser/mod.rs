@@ -17,7 +17,8 @@
 //!   *problems* are always emitted. (`ShellCheck.Parser.parseNote` vs
 //!   `parseProblem`.)
 
-use self::syntax_errors::{Blame, PendingSyntaxError};
+use self::located_syntax_error::LocatedSyntaxError;
+use self::syntax_errors::Blame;
 use crate::ast::{
     Annotation, AssignmentMode, CaseClause, CaseType, ConditionType, Dashed, Id, IfClause,
     InnerToken, Piped, Quoted, Token,
@@ -36,6 +37,7 @@ mod commands;
 mod compound;
 mod conditions;
 mod directives;
+mod located_syntax_error;
 mod syntax_errors;
 #[cfg(test)]
 mod tests;
@@ -243,7 +245,6 @@ pub struct ParseNote {
 }
 
 /// Result of parsing a script.
-#[non_exhaustive]
 pub struct ParseOutput {
     /// `prRoot`: the script's root token, if the parse succeeded.
     pub root: Option<Token>,
@@ -254,8 +255,16 @@ pub struct ParseOutput {
     /// The sourced files that were read, by resolved name, each once, in the
     /// order they were first read.
     pub sources: Vec<String>,
-    /// The syntax error that stopped the parser, as data. `root` can be there
-    /// next to it: ShellCheck keeps the commands before an unmatched keyword.
+}
+
+/// Result of [`parse_script_detailed`].
+#[non_exhaustive]
+pub struct DetailedParse {
+    /// What [`parse_script_spec`] returns for the same script.
+    pub output: ParseOutput,
+    /// The syntax error that stopped the parser. `output.root` can be there next
+    /// to it: ShellCheck keeps the commands before an unmatched keyword. A
+    /// `disable=` directive for the comments on the error hides it.
     pub syntax_error: Option<SyntaxError>,
 }
 
@@ -405,12 +414,17 @@ pub struct Parser {
     sources: Vec<String>,
     /// The first syntax error of a sub-parse or past the last command. An error
     /// that ends the parse outranks it.
-    syntax_error: Option<PendingSyntaxError>,
+    syntax_error: Option<LocatedSyntaxError>,
+    /// Where the input starts in the script.
+    start: Position,
     /// Where the last line started that opens with `|`, `||` or `&&`.
     bad_break: Option<(Position, &'static str)>,
     /// Where the first double-quoted string started whose end looks like the
     /// start of another one (SC1078).
     suspect_quote: Option<Position>,
+    /// Where the text after the last `[ .. ]` starts. The shell passes that text
+    /// to `[` as arguments.
+    after_single_bracket_test: Option<Position>,
 }
 
 /// The `sourced` argument of `readScriptFile`.
@@ -480,6 +494,15 @@ pub(super) struct Failure {
     at_end: bool,
     /// What the production that failed blames. It stays out of the ranking.
     blame: Option<Blame>,
+    ends: Ended,
+}
+
+/// What the shell gives up at a failure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ended {
+    Script,
+    /// The shell reads the body of a here document when it runs the command.
+    Command,
 }
 
 const DOUBLE_QUOTABLE: &str = "\\\"$`";
@@ -568,8 +591,10 @@ impl Parser {
             root_filename: filename.to_string(),
             sources: Vec::new(),
             syntax_error: None,
+            start: Position { line: 1, column: 1 },
             bad_break: None,
             suspect_quote: None,
+            after_single_bracket_test: None,
             input: script.chars().collect(),
             idx: 0,
             line: 1,
@@ -795,6 +820,7 @@ impl Parser {
         // `try` rewinds Parsec's own state, which holds the buffered notes.
         let notes = self.notes.len();
         let failure = self.failure.clone();
+        let syntax_error = self.syntax_error.clone();
         // Both attempts sit behind `try`, so a consuming failure in either is
         // caught rather than propagated: the parse is not over.
         let committed = self.committed;
@@ -807,6 +833,7 @@ impl Parser {
         self.committed = committed;
         self.reset(m);
         self.notes.truncate(notes);
+        self.syntax_error.clone_from(&syntax_error);
         self.frozen_contexts.clone_from(&frozen);
         // Problems and contexts live outside Parsec, so the first attempt's
         // survive: `forgetOnFailure` only rewinds what the *alternative* adds.
@@ -826,6 +853,7 @@ impl Parser {
         // Both attempts sat behind `try`, so neither error escapes; the last
         // run consumes input and its error alone is what Parsec propagates.
         self.failure = failure;
+        self.syntax_error = syntax_error;
         self.committed = committed;
         self.frozen_contexts = frozen;
         self.reset(m);
@@ -941,6 +969,7 @@ impl Parser {
     ) -> PResult<T> {
         let m = self.mark();
         let notes = self.notes.len();
+        let syntax_error = self.syntax_error.clone();
         let committed = self.committed;
         let frozen = self.frozen_contexts.clone();
         let pending = self.pending_heredocs.clone();
@@ -953,6 +982,7 @@ impl Parser {
             self.committed = committed;
             self.reset(m);
             self.notes.truncate(notes);
+            self.syntax_error = syntax_error;
             self.frozen_contexts = frozen;
             self.pending_heredocs = pending;
             self.heredoc_bodies = bodies;
@@ -985,6 +1015,7 @@ impl Parser {
         let failure = self.failure.clone();
         let pending = self.pending_heredocs.clone();
         let bodies = self.heredoc_bodies.clone();
+        let syntax_error = self.syntax_error.clone();
         let out = f(self, stk).await.ok();
         if out.is_some() {
             self.failure = failure;
@@ -998,6 +1029,7 @@ impl Parser {
         self.frozen_contexts = frozen;
         self.pending_heredocs = pending;
         self.heredoc_bodies = bodies;
+        self.syntax_error = syntax_error;
         out
     }
 
@@ -1135,10 +1167,12 @@ impl Parser {
         let failure = self.failure.clone();
         let committed = self.committed;
         let frozen = self.frozen_contexts.clone();
+        let syntax_error = self.syntax_error.clone();
         let r = f(self, stk).await;
         let failed = r.is_err() || self.committed != committed;
         let end = self.idx;
         self.reset(m);
+        self.syntax_error = syntax_error;
         self.notes.truncate(notes);
         self.problems.truncate(problems);
         self.contexts = contexts;
@@ -1182,6 +1216,7 @@ impl Parser {
         sub.script_file = self.script_file;
         sub.line = start.line;
         sub.col = start.column;
+        sub.start = *start;
         sub.next_id = self.next_id;
         sub.contexts.clone_from(&self.contexts);
         sub.next_serial = self.next_serial;
@@ -1215,8 +1250,10 @@ impl Parser {
         // [`Parser::problem_at`].
         if !self.committed {
             self.problems.extend(sub.problems);
-            self.syntax_error = self.syntax_error.take().or(sub.syntax_error);
-            self.suspect_quote = self.suspect_quote.or(sub.suspect_quote);
+            self.syntax_error = self
+                .syntax_error
+                .take()
+                .or_else(|| sub.syntax_error.map(LocatedSyntaxError::of_one_command));
         }
     }
 
@@ -1231,13 +1268,6 @@ impl Parser {
         }
         // The sub-parse reports against its own stack, which is the one it
         // froze when it committed.
-        if self.syntax_error.is_none()
-            && let Some(failure) = &failure
-        {
-            self.syntax_error = self
-                .pending_syntax_error(failure, &contexts)
-                .map(PendingSyntaxError::of_one_command);
-        }
         let outer = self.frozen_contexts.replace(contexts);
         let saved = std::mem::replace(&mut self.failure, failure);
         let notes = self.failure_notes();
@@ -1288,6 +1318,7 @@ impl Parser {
                 explicit,
                 at_end: self.eof(),
                 blame: None,
+                ends: Ended::Script,
             });
         }
     }
@@ -1832,6 +1863,12 @@ impl Default for ParseSpec {
 /// `parseScript`: the full entry point, including source following.
 #[must_use]
 pub fn parse_script_spec(spec: &ParseSpec) -> ParseOutput {
+    parse_script_detailed(spec).output
+}
+
+/// [`parse_script_spec`] with the syntax error as data.
+#[must_use]
+pub fn parse_script_detailed(spec: &ParseSpec) -> DetailedParse {
     finish_parse(|| {
         let mut p = Parser::with_shell_flag(
             &spec.filename,
@@ -1859,6 +1896,7 @@ pub fn parse_script_with(
     shell_hint: Option<Shell>,
 ) -> ParseOutput {
     finish_parse(|| Parser::with_shell_flag(filename, script, shell_flag_specified, shell_hint))
+        .output
 }
 
 /// The codes that say the parse failed or stopped short of the end.
@@ -1866,24 +1904,25 @@ const STOPPED_PARSE_CODES: [i64; 6] = [1009, 1070, 1072, 1073, 1088, 1089];
 
 /// Parse with the empty negation allowed, and again without it when the script
 /// still does not parse. See PARITY-NOTES.md, `upstream-false-parse-error`.
-fn finish_parse(parser: impl Fn() -> Parser) -> ParseOutput {
+fn finish_parse(parser: impl Fn() -> Parser) -> DetailedParse {
     let mut lenient = parser();
-    let out = parse_to_output(&mut lenient);
+    let parsed = parse_to_output(&mut lenient);
     if lenient.empty_negation == EmptyNegation::Taken
-        && out
+        && parsed
+            .output
             .notes
             .iter()
             .any(|n| STOPPED_PARSE_CODES.contains(&n.code))
     {
         let mut strict = parser();
         strict.empty_negation = EmptyNegation::Refused;
-        strict.sources = out.sources;
+        strict.sources = parsed.output.sources;
         return parse_to_output(&mut strict);
     }
-    out
+    parsed
 }
 
-fn parse_to_output(p: &mut Parser) -> ParseOutput {
+fn parse_to_output(p: &mut Parser) -> DetailedParse {
     // The parser recurses as deep as the script nests. It runs on a heap
     // stack, where that depth costs memory.
     reblessive::Stack::new()
@@ -1892,7 +1931,7 @@ fn parse_to_output(p: &mut Parser) -> ParseOutput {
 }
 
 /// [`parse_to_output`], on the heap stack `stk`.
-async fn parse_to_output_on(p: &mut Parser, stk: &mut Stk) -> ParseOutput {
+async fn parse_to_output_on(p: &mut Parser, stk: &mut Stk) -> DetailedParse {
     let root = p.read_script_file(stk).await;
     // A production that failed after consuming input means the script does not
     // parse, even if backtracking found some other way to read the rest of it:
@@ -1911,11 +1950,13 @@ async fn parse_to_output_on(p: &mut Parser, stk: &mut Stk) -> ParseOutput {
         notes.extend(p.notes.iter().take(p.completed_notes).cloned());
         notes.extend(p.failure_notes());
         let syntax_error = p.fatal_syntax_error(stk).await;
-        return ParseOutput {
-            root: None,
-            notes,
-            positions: BTreeMap::new(),
-            sources: std::mem::take(&mut p.sources),
+        return DetailedParse {
+            output: ParseOutput {
+                root: None,
+                notes,
+                positions: BTreeMap::new(),
+                sources: std::mem::take(&mut p.sources),
+            },
             syntax_error,
         };
     }
@@ -1936,11 +1977,13 @@ async fn parse_to_output_on(p: &mut Parser, stk: &mut Stk) -> ParseOutput {
         let mut notes = p.problems.clone();
         notes.extend(p.failure_notes());
         let syntax_error = p.fatal_syntax_error(stk).await;
-        return ParseOutput {
-            root: None,
-            notes,
-            positions: BTreeMap::new(),
-            sources: std::mem::take(&mut p.sources),
+        return DetailedParse {
+            output: ParseOutput {
+                root: None,
+                notes,
+                positions: BTreeMap::new(),
+                sources: std::mem::take(&mut p.sources),
+            },
             syntax_error,
         };
     }
@@ -1961,12 +2004,14 @@ async fn parse_to_output_on(p: &mut Parser, stk: &mut Stk) -> ParseOutput {
     for (id, span) in std::mem::take(&mut p.sourced_positions) {
         positions.entry(id).or_insert(span);
     }
-    let syntax_error = p.surviving_syntax_error(stk).await;
-    ParseOutput {
-        root,
-        notes,
-        positions,
-        sources: std::mem::take(&mut p.sources),
+    let syntax_error = p.syntax_error.take().map(|error| p.published(error));
+    DetailedParse {
+        output: ParseOutput {
+            root,
+            notes,
+            positions,
+            sources: std::mem::take(&mut p.sources),
+        },
         syntax_error,
     }
 }
@@ -2032,21 +2077,22 @@ fn get_associative_arrays(root: &Token) -> std::collections::HashSet<String> {
 
 /// `unEscape` from `readBackTicked`: process backslash escapes in backtick
 /// command-substitution content before sub-parsing.
-fn unescape_backtick(raw: &str, quoted: bool) -> String {
+/// Each character comes with the range of `raw` that writes it.
+fn unescape_backtick(raw: &str, quoted: bool) -> Vec<(char, std::ops::Range<usize>)> {
     let chars: Vec<char> = raw.chars().collect();
-    let mut out = String::new();
+    let mut out = Vec::new();
     let mut i = 0;
     while i < chars.len() {
         let c = chars[i];
         if c == '\\' && i + 1 < chars.len() {
             let x = chars[i + 1];
             if quoted && x == '"' {
-                out.push('"');
+                out.push(('"', i..i + 2));
                 i += 2;
                 continue;
             }
             if x == '$' || x == '`' || x == '\\' {
-                out.push(x);
+                out.push((x, i..i + 2));
                 i += 2;
                 continue;
             }
@@ -2055,11 +2101,11 @@ fn unescape_backtick(raw: &str, quoted: bool) -> String {
                 continue;
             }
             // Other escapes keep the backslash (process the next char normally).
-            out.push('\\');
+            out.push(('\\', i..i + 1));
             i += 1;
             continue;
         }
-        out.push(c);
+        out.push((c, i..i + 1));
         i += 1;
     }
     out

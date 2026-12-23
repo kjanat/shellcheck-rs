@@ -1,0 +1,230 @@
+//! A syntax error in the positions of the parser that found it.
+//!
+//! A sub-parser may read text that the script writes in another way: the text between backticks
+//! without its escapes, or the argument of `trap` without its quotes. [`TextInTheScript`] leads its
+//! positions back to the characters of the script.
+
+use super::{Parser, Position};
+use crate::syntax_error::{Construct, ErrorKind, OpenConstruct, SyntaxError};
+use std::ops::Range;
+
+/// A syntax error that is ready to publish, except for its byte offsets.
+#[derive(Clone)]
+pub(super) struct LocatedSyntaxError {
+    pub(super) kind: ErrorKind,
+    pub(super) blamed: (Position, Position),
+    pub(super) near_miss: Option<(Position, Position)>,
+    pub(super) stop: Position,
+    pub(super) open: Vec<(Construct, Position)>,
+    pub(super) code: i64,
+    pub(super) stops_the_shell: bool,
+}
+
+/// Where the script has the text that a sub-parser reads.
+pub(super) enum TextInTheScript {
+    /// The start and end of each character.
+    Characters(Vec<(Position, Position)>),
+    /// The start and end of the word that holds the text in a form without a match per character.
+    Word(Position, Position),
+}
+
+impl LocatedSyntaxError {
+    /// The shell parses the text of a sub-parse when it runs the command that holds the text.
+    pub(super) fn of_one_command(self) -> Self {
+        Self {
+            stops_the_shell: false,
+            ..self
+        }
+    }
+}
+
+impl Parser {
+    /// An error of this sub-parser in the positions of the script that `text` was read from.
+    pub(super) fn located_in_the_script(
+        &self,
+        error: LocatedSyntaxError,
+        text: &TextInTheScript,
+    ) -> LocatedSyntaxError {
+        let start_of = |position: Position| {
+            if is_before(position, self.start) {
+                return position;
+            }
+            match text {
+                TextInTheScript::Characters(characters) => characters
+                    .get(self.index_of(position))
+                    .map(|(start, _)| *start)
+                    .or_else(|| characters.last().map(|(_, end)| *end))
+                    .unwrap_or(self.start),
+                TextInTheScript::Word(start, _) => *start,
+            }
+        };
+        let end_of = |position: Position| match text {
+            TextInTheScript::Characters(characters) => self
+                .index_of(position)
+                .checked_sub(1)
+                .and_then(|last| characters.get(last))
+                .map_or_else(|| start_of(position), |(_, end)| *end),
+            TextInTheScript::Word(_, end) => *end,
+        };
+        let range_of = |(start, end): (Position, Position)| (start_of(start), end_of(end));
+        LocatedSyntaxError {
+            blamed: range_of(error.blamed),
+            near_miss: error.near_miss.map(range_of),
+            stop: start_of(error.stop),
+            open: error
+                .open
+                .into_iter()
+                .map(|(construct, start)| (construct, start_of(start)))
+                .collect(),
+            ..error
+        }
+    }
+
+    /// The characters of this script that a sub-parser reads, given as ranges of the text that
+    /// starts at `start`.
+    pub(super) fn characters_in_the_script(
+        &self,
+        start: Position,
+        read: impl IntoIterator<Item = Range<usize>>,
+    ) -> TextInTheScript {
+        let first = self.index_of(start);
+        TextInTheScript::Characters(
+            read.into_iter()
+                .map(|range| {
+                    (
+                        self.position_at(first + range.start),
+                        self.position_at(first + range.end),
+                    )
+                })
+                .collect(),
+        )
+    }
+
+    /// Where the word from `start` to `end` holds the characters of `text`, its text without
+    /// quotes.
+    pub(super) fn word_in_the_script(
+        &self,
+        start: Position,
+        end: Position,
+        text: &str,
+    ) -> TextInTheScript {
+        let word = &self.input[self.index_of(start)..self.index_of(end)];
+        let read = without_quotes(word);
+        if read
+            .iter()
+            .map(|(character, _)| *character)
+            .eq(text.chars())
+        {
+            self.characters_in_the_script(start, read.into_iter().map(|(_, range)| range))
+        } else {
+            TextInTheScript::Word(start, end)
+        }
+    }
+
+    pub(super) fn published(&self, error: LocatedSyntaxError) -> SyntaxError {
+        let byte = |position: Position| self.byte_offset(self.index_of(position));
+        let byte_range = |(start, end): (Position, Position)| byte(start)..byte(end);
+        SyntaxError {
+            kind: match error.kind {
+                ErrorKind::UnterminatedHereDocument { end_token, .. } => {
+                    ErrorKind::UnterminatedHereDocument {
+                        end_token,
+                        near_miss: error.near_miss.map(byte_range),
+                    }
+                }
+                kind => kind,
+            },
+            byte_range: byte_range(error.blamed),
+            stopped_at: byte(error.stop),
+            open_constructs: error
+                .open
+                .iter()
+                .map(|(construct, start)| OpenConstruct {
+                    construct: *construct,
+                    start: byte(*start),
+                })
+                .collect(),
+            code: error.code,
+            stops_the_shell: error.stops_the_shell,
+        }
+    }
+
+    /// The index of the character at a position.
+    pub(super) fn index_of(&self, position: Position) -> usize {
+        let mut here = self.start;
+        self.input
+            .iter()
+            .position(|character| {
+                let is_there = !is_before(here, position);
+                here = past(here, *character);
+                is_there
+            })
+            .unwrap_or(self.input.len())
+    }
+
+    pub(super) fn position_at(&self, index: usize) -> Position {
+        self.input
+            .iter()
+            .take(index)
+            .fold(self.start, |here, character| past(here, *character))
+    }
+
+    fn byte_offset(&self, index: usize) -> usize {
+        self.input
+            .iter()
+            .take(index)
+            .map(|character| character.len_utf8())
+            .sum()
+    }
+}
+
+pub(super) fn is_before(position: Position, other: Position) -> bool {
+    (position.line, position.column) < (other.line, other.column)
+}
+
+/// The position after a character. A tab reaches to the next multiple of 8.
+const fn past(position: Position, character: char) -> Position {
+    match character {
+        '\n' => Position {
+            line: position.line + 1,
+            column: 1,
+        },
+        '\t' => Position {
+            line: position.line,
+            column: position.column + 8 - (position.column - 1) % 8,
+        },
+        _ => Position {
+            line: position.line,
+            column: position.column + 1,
+        },
+    }
+}
+
+/// The characters of a word that remain without its quotes and escapes, with the range that writes
+/// each of them.
+fn without_quotes(word: &[char]) -> Vec<(char, Range<usize>)> {
+    let mut read = Vec::new();
+    let mut quote = None;
+    let mut index = 0;
+    while let Some(character) = word.get(index) {
+        let next = word.get(index + 1);
+        let escaped = next.filter(|next| match quote {
+            None => true,
+            Some('"') => "\"\\$`\n".contains(**next),
+            Some(_) => false,
+        });
+        match (quote, character, escaped) {
+            (_, '\\', Some(escaped)) => {
+                if *escaped != '\n' {
+                    read.push((*escaped, index..index + 2));
+                }
+                index += 1;
+            }
+            (Some(open), _, _) if open == *character => quote = None,
+            (None, '\'' | '"', _) => quote = Some(*character),
+            _ => read.push((*character, index..index + 1)),
+        }
+        index += 1;
+    }
+    read
+}
