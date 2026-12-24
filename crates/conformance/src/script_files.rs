@@ -20,7 +20,7 @@ pub struct Selection {
     pub with_nul: Vec<PathBuf>,
     /// The links. None is followed, so what a link names is not read here.
     pub links: usize,
-    /// The directories that hold no source: `.git`, `node_modules` and `target`.
+    /// The directories that hold no source: `.git`, `node_modules`, and what Cargo built.
     pub directories: usize,
 }
 
@@ -48,7 +48,7 @@ impl Selection {
         }
         lines.push(format!("  left out: {} links", self.links));
         lines.push(format!(
-            "  left out: {} directories named .git, node_modules or target",
+            "  left out: {} directories named .git or node_modules, or built by Cargo",
             self.directories
         ));
         lines
@@ -81,10 +81,7 @@ fn collect(
             found.links += 1;
         } else if kind.is_dir() {
             let name = entry.file_name();
-            if ["node_modules", "target", ".git"]
-                .iter()
-                .any(|skipped| name == *skipped)
-            {
+            if name == ".git" || name == "node_modules" || built_by_cargo(&path) {
                 found.directories += 1;
             } else {
                 collect(&path, is_script, found)?;
@@ -116,6 +113,14 @@ fn collect(
     Ok(())
 }
 
+/// Whether `directory` is a `target` that Cargo built: Cargo tags each one as a cache. Any other
+/// directory of that name holds source, as the one in the openwrt repository does.
+fn built_by_cargo(directory: &Path) -> bool {
+    directory.file_name().is_some_and(|name| name == "target")
+        && std::fs::read(directory.join("CACHEDIR.TAG"))
+            .is_ok_and(|tag| tag.starts_with(b"Signature: 8a477f597d28d172789f06886806bc55"))
+}
+
 /// The first line of a file that is too large to read as a whole.
 fn first_line(path: &Path) -> std::io::Result<String> {
     let mut start = Vec::new();
@@ -134,9 +139,10 @@ mod tests {
     #[test]
     fn a_directory_gives_its_scripts_and_skips_what_is_not_source() {
         let scratch = Scratch::new("script-files");
-        for directory in ["below", "node_modules", ".git"] {
+        for directory in ["below", "node_modules", ".git", "target", "built/target"] {
             std::fs::create_dir_all(scratch.path().join(directory)).expect("create a directory");
         }
+        let tag = b"Signature: 8a477f597d28d172789f06886806bc55\n# Cargo wrote this.\n";
         for (name, text) in [
             ("a.sh", b"echo a\n".as_slice()),
             ("b.sh", b"echo caf\xe9\n"),
@@ -145,6 +151,12 @@ mod tests {
             ("below/e.sh", b"echo e\n"),
             ("node_modules/f.sh", b"echo f\n"),
             (".git/g.sh", b"echo g\n"),
+            ("target/i.sh", b"echo i\n"),
+            ("target/CACHEDIR.TAG", b"Signature: another\n"),
+            ("built/target/j.sh", b"echo j\n"),
+            ("built/target/CACHEDIR.TAG", tag),
+            ("built/CACHEDIR.TAG", tag),
+            ("built/k.sh", b"echo k\n"),
         ] {
             std::fs::write(scratch.path().join(name), text).expect("write a script");
         }
@@ -158,7 +170,8 @@ mod tests {
             .iter()
             .filter_map(|(path, _)| path.file_name()?.to_str())
             .collect();
-        assert_eq!(names, ["a.sh", "b.sh", "e.sh"]);
+        assert_eq!(names, ["a.sh", "b.sh", "e.sh", "k.sh", "i.sh"]);
+        assert_eq!(found.directories, 3);
         assert!(below(&scratch.path().join("absent"), is_script).is_err());
     }
 
@@ -249,7 +262,7 @@ mod tests {
   left out: 1 scripts with a NUL byte
     /nul.sh
   left out: 3 links
-  left out: 2 directories named .git, node_modules or target",
+  left out: 2 directories named .git or node_modules, or built by Cargo",
                 large + 10
             )
         );
