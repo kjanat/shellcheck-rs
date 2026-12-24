@@ -425,6 +425,29 @@ mod redirect_heredoc_tests {
         assert_eq!(variables("x=`cat <<'E'\n$a\nE`\n"), 0);
     }
 
+    /// A column counts a tab as 8, and a report counts it as 1. ShellCheck reports the five
+    /// places below as columns 6, 5, 5, 6 and 5 of line 2, and the last one as column 5.
+    #[test]
+    fn a_note_on_an_end_line_counts_the_tabs_before_it() {
+        let place = |script: &str| -> Vec<(i64, i64, i64)> {
+            let mut places: Vec<_> = parse_script("-", script)
+                .notes
+                .iter()
+                .filter(|note| (1118..=1122).contains(&note.code))
+                .map(|note| (note.code, note.start.line, note.start.column))
+                .collect();
+            places.dedup();
+            places
+        };
+        assert_eq!(place("cat <<-EOF\n\tEOF x\n\tEOF\n"), [(1122, 2, 13)]);
+        assert_eq!(place("cat <<-EOF\n\tEOF \n"), [(1118, 2, 12)]);
+        assert_eq!(place("cat <<-EOF\n\tEOF)\n\tEOF\n"), [(1119, 2, 12)]);
+        assert_eq!(place("cat <<-EOF\n\tEOF #x\n\tEOF\n"), [(1120, 2, 13)]);
+        assert_eq!(place("cat <<-EOF\n\tEOF;\n\tEOF\n"), [(1121, 2, 12)]);
+        assert_eq!(place("cat <<EOF\nEOF\tx\nEOF\n"), [(1122, 2, 9)]);
+        assert_eq!(place("cat <<EOF\nEOF x\nEOF\n"), [(1122, 2, 5)]);
+    }
+
     /// dash and bash print 1 for the first script, so `KEY` is used.
     #[test]
     fn a_here_document_in_backticks_is_analysed() {

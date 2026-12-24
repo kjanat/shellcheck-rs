@@ -18,8 +18,8 @@ use super::Severity;
 use super::Shell;
 use super::Token;
 use super::ast_lib;
-use super::columns;
 use super::located_syntax_error::NestedText;
+use super::located_syntax_error::past;
 use super::located_syntax_error::without_quotes;
 use crate::interface::ErrorMessage;
 use crate::syntax_error::Construct;
@@ -2860,10 +2860,8 @@ impl Parser {
             return (true, false);
         }
 
-        let col = |offset: usize| Position {
-            line: line_pos.line,
-            column: line_pos.column + columns(offset),
-        };
+        // A tab in front of the place takes its columns, as in Parsec.
+        let col = |offset: usize| line.chars().take(offset).fold(*line_pos, past);
         let trailing_pos = col(leading.len() + hd.delim.chars().count());
         let trailer_pos = col(leading.len() + hd.delim.chars().count() + trailing.len());
         let mut ppt = |pos: Position, code: i64, msg: &str| {

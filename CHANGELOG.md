@@ -46,6 +46,9 @@
 - The body of a here document inside backticks is analysed, as in
   ``x=`cat <<EOF`` with the line `$KEY` below it. The body was dropped, so `KEY`
   got SC2034 ("appears unused") and a variable without a value got no SC2154.
+- SC1118 to SC1122, the notes on a line that almost ends a here document, stand
+  where ShellCheck puts them when a tab comes first. For the line `<tab>EOF x`
+  under `<<-EOF`, SC1122 was reported at column 1. It is now at column 6, the `x`.
 
 ## [2.0.0] - 2026-12-12
 
