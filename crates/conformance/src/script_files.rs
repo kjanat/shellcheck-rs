@@ -56,11 +56,11 @@ impl Selection {
 }
 
 /// What `directory` holds, where a script is a file that `is_script` accepts by its path and
-/// first line. A directory further down that can't be read gets a line in the output.
+/// first line. A file or a directory that can't be read is an error: it may be a script, or hold
+/// some, and nothing would say that they were not read.
 pub fn below(directory: &Path, is_script: fn(&Path, &str) -> bool) -> Result<Selection, String> {
     let mut found = Selection::default();
-    collect(directory, is_script, &mut found)
-        .map_err(|error| format!("read {}: {error}", directory.display()))?;
+    collect(directory, is_script, &mut found)?;
     Ok(found)
 }
 
@@ -68,12 +68,15 @@ fn collect(
     directory: &Path,
     is_script: fn(&Path, &str) -> bool,
     found: &mut Selection,
-) -> std::io::Result<()> {
-    let mut entries = std::fs::read_dir(directory)?.collect::<Result<Vec<_>, _>>()?;
+) -> Result<(), String> {
+    let unread = |path: &Path, error: std::io::Error| format!("read {}: {error}", path.display());
+    let mut entries = std::fs::read_dir(directory)
+        .and_then(Iterator::collect::<Result<Vec<_>, _>>)
+        .map_err(|error| unread(directory, error))?;
     entries.sort_by_key(std::fs::DirEntry::path);
     for entry in entries {
         let path = entry.path();
-        let kind = entry.file_type()?;
+        let kind = entry.file_type().map_err(|error| unread(&path, error))?;
         if kind.is_symlink() {
             found.links += 1;
         } else if kind.is_dir() {
@@ -84,26 +87,29 @@ fn collect(
             {
                 found.directories += 1;
             } else {
-                collect(&path, is_script, found)
-                    .unwrap_or_else(|error| println!("skipped {}: {error}", path.display()));
+                collect(&path, is_script, found)?;
             }
-        } else if kind.is_file()
-            && let Ok(metadata) = entry.metadata()
-        {
-            if metadata.len() > LARGEST_SCRIPT {
-                if first_line(&path).is_ok_and(|line| is_script(&path, &line)) {
-                    found.too_large.push((path, metadata.len()));
+        } else if kind.is_file() {
+            let size = entry
+                .metadata()
+                .map_err(|error| unread(&path, error))?
+                .len();
+            if size > LARGEST_SCRIPT {
+                let line = first_line(&path).map_err(|error| unread(&path, error))?;
+                if is_script(&path, &line) {
+                    found.too_large.push((path, size));
                 }
-            } else if let Ok(bytes) = std::fs::read(&path) {
-                let text = decode_bytes(&bytes);
-                if !is_script(&path, text.lines().next().unwrap_or_default()) {
-                    continue;
-                }
-                if bytes.contains(&0) {
-                    found.with_nul.push(path);
-                } else {
-                    found.scripts.push((path, text));
-                }
+                continue;
+            }
+            let bytes = std::fs::read(&path).map_err(|error| unread(&path, error))?;
+            let text = decode_bytes(&bytes);
+            if !is_script(&path, text.lines().next().unwrap_or_default()) {
+                continue;
+            }
+            if bytes.contains(&0) {
+                found.with_nul.push(path);
+            } else {
+                found.scripts.push((path, text));
             }
         }
     }
@@ -154,6 +160,48 @@ mod tests {
             .collect();
         assert_eq!(names, ["a.sh", "b.sh", "e.sh"]);
         assert!(below(&scratch.path().join("absent"), is_script).is_err());
+    }
+
+    /// Whether this user reads a file whatever its mode says, as root does. The tests below can't
+    /// build a file that is not to be read then.
+    #[cfg(unix)]
+    fn reads_any_file(scratch: &Path) -> bool {
+        let probe = scratch.join("probe");
+        std::fs::write(&probe, "").expect("write a file");
+        set_mode(&probe, 0o000);
+        std::fs::read(&probe).is_ok()
+    }
+
+    #[cfg(unix)]
+    fn set_mode(path: &Path, mode: u32) {
+        std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(mode))
+            .expect("set the mode");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_or_a_directory_that_cannot_be_read_is_an_error() {
+        let is_script: fn(&Path, &str) -> bool = |_, _| true;
+        let scratch = Scratch::new("script-files-unread");
+        if reads_any_file(scratch.path()) {
+            return;
+        }
+        for (kind, unread) in [("file", "a/b.sh"), ("directory", "a/c")] {
+            let root = scratch.path().join(kind);
+            std::fs::create_dir_all(root.join("a/c")).expect("create a directory");
+            std::fs::write(root.join("a/b.sh"), "echo b\n").expect("write a script");
+            std::fs::write(root.join("a/c/d.sh"), "echo d\n").expect("write a script");
+            assert_eq!(
+                below(&root, is_script).map(|found| found.scripts.len()),
+                Ok(2)
+            );
+            set_mode(&root.join(unread), 0o000);
+            let error = below(&root, is_script).map(|found| found.scripts.len());
+            set_mode(&root.join(unread), 0o700);
+            let error = error.expect_err("something was not read");
+            let expected = format!("read {}: ", root.join(unread).display());
+            assert!(error.starts_with(&expected), "{error}");
+        }
     }
 
     #[cfg(unix)]
