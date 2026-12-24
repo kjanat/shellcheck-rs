@@ -15,7 +15,8 @@ gate covers 2,251 upstream properties and 24 optional-check examples: 2,274
 agree, none diverge, and one has the sanctioned added-dialect difference.
 `cargo conformance-fuzz` reports `2000 inputs checked, 0 distinct
 divergences`. The full property extractor skips 324 properties without a
-replayable script.
+replayable script. `PINNED` in `crates/conformance/src/corpus.rs` records
+these counts, and the gate stops on a tree that gives others.
 
 | Commit                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | Upstream behavioral change                                                                                                                                                                                                                    |
 | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
