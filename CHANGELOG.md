@@ -53,6 +53,10 @@
   ``x=`cat <<EOF` ``, has the lines after it as its body, as ShellCheck and
   `$(cat <<EOF)` have. With no end line below it the script gets SC1044. The
   port read the document as empty and reported nothing.
+- A `disable` directive on one command no longer hides the syntax error inside
+  its backticks, as in ``x=`'` `` under `# shellcheck disable=SC1072`.
+  ShellCheck reports SC1072, SC1073 and SC1009 there, and so does the port now.
+  A directive for the whole script still hides them.
 
 ## [2.0.0] - 2026-12-12
 

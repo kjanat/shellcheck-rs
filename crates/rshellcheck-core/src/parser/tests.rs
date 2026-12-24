@@ -1193,6 +1193,36 @@ mod coproc_glob_dollar_tests {
         assert!(outside.notes.iter().any(|note| note.code == 1072));
     }
 
+    /// `tryWithErrors` reports with `addParseProblem`, which asks no directive. One for the
+    /// whole script silences the report at the end, and only if the script parses.
+    #[test]
+    fn a_directive_on_a_command_does_not_silence_a_failed_sub_parse() {
+        let codes = |script: &str| -> Vec<(i64, i64)> {
+            let mut codes: Vec<_> = fatal_notes(script)
+                .iter()
+                .map(|(code, column, _)| (*code, *column))
+                .collect();
+            codes.sort_unstable();
+            codes.dedup();
+            codes
+        };
+        let reported = [(1009, 4), (1072, 5), (1073, 4)];
+        assert_eq!(
+            codes("echo hi\n# shellcheck disable=all\nx=`'`\n"),
+            reported
+        );
+        assert_eq!(
+            codes("f() {\n# shellcheck disable=SC1072\nx=`'`\n}\n"),
+            reported
+        );
+        assert_eq!(codes("# shellcheck disable=all\necho hi\nx=`'`\n"), []);
+        // The second pair of backticks never closes, so the script does not parse.
+        assert_eq!(
+            codes("#shellcheck disable=all\n`'``"),
+            [(1009, 2), (1072, 3), (1073, 2)]
+        );
+    }
+
     fn fatal_notes(script: &str) -> Vec<(i64, i64, String)> {
         parse_script("-", script)
             .notes

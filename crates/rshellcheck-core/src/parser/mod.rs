@@ -1113,6 +1113,14 @@ impl Parser {
     /// productions as SC1073 / SC1009, and the failure itself as SC1072.
     /// Mirrors `notesForContext ++ [makeErrorFor err]`.
     fn failure_notes(&self) -> Vec<ParseNote> {
+        let mut out = self.unfiltered_failure_notes();
+        // `isIgnored`: a `disable=` directive in scope silences these too.
+        out.retain(|n| !self.code_is_disabled(n.code));
+        out
+    }
+
+    /// [`Parser::failure_notes`] before any directive has its say.
+    fn unfiltered_failure_notes(&self) -> Vec<ParseNote> {
         let Some(f) = &self.failure else {
             return Vec::new();
         };
@@ -1167,8 +1175,6 @@ impl Parser {
             code: 1072,
             message: format!("{detail} Fix any mentioned problems and try again."),
         });
-        // `isIgnored`: a `disable=` directive in scope silences these too.
-        out.retain(|n| !self.code_is_disabled(n.code));
         out
     }
 
@@ -1300,11 +1306,12 @@ impl Parser {
         // froze when it committed.
         let outer = self.frozen_contexts.replace(contexts);
         let saved = std::mem::replace(&mut self.failure, failure);
-        let notes = self.failure_notes();
+        let notes = self.unfiltered_failure_notes();
         self.frozen_contexts = outer;
         self.failure = saved;
         // `addParseProblem (makeErrorFor err)` then `notesForContext`, so the
-        // error comes first.
+        // error comes first. `addParseProblem` asks no directive, so only one
+        // for the whole script silences these, and only if the script parses.
         if let Some(err) = notes.iter().find(|n| n.code == 1072) {
             self.problems.push(err.clone());
         }
