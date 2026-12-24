@@ -1,7 +1,9 @@
 //! The `System.FilePath.Posix` and `System.Directory` behaviour the driver
 //! relies on, on path strings.
 
-use std::path::{Component, Path, PathBuf};
+use std::path::Component;
+use std::path::Path;
+use std::path::PathBuf;
 
 /// `System.FilePath.combine` (`</>`).
 #[must_use]

@@ -1,6 +1,7 @@
 //! The scripts below a directory, for the modes that read real ones.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
+use std::path::PathBuf;
 
 use rshellcheck_core::interface::decode_bytes;
 

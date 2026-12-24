@@ -13,9 +13,12 @@
 //!
 //! Columns and lines are 1-based, matching the Haskell `Position`.
 
-use rshellcheck_core::interface::{
-    Fix, InsertionPoint, Position, PositionedComment, Replacement, columns,
-};
+use rshellcheck_core::interface::Fix;
+use rshellcheck_core::interface::InsertionPoint;
+use rshellcheck_core::interface::Position;
+use rshellcheck_core::interface::PositionedComment;
+use rshellcheck_core::interface::Replacement;
+use rshellcheck_core::interface::columns;
 
 /// Haskell `Data.List.lines`: split on `'\n'` only (no `\r` handling), no
 /// trailing empty element for a final newline, `""` -> `[]`.
@@ -303,7 +306,9 @@ impl PSTree {
                     right,
                     cumulative,
                 } => {
-                    use std::cmp::Ordering::{Equal, Greater, Less};
+                    use std::cmp::Ordering::Equal;
+                    use std::cmp::Ordering::Greater;
+                    use std::cmp::Ordering::Less;
                     match target.cmp(pivot) {
                         Less => node = left,
                         Greater => {
@@ -340,7 +345,9 @@ impl PSTree {
                     right,
                     cumulative,
                 } => {
-                    use std::cmp::Ordering::{Equal, Greater, Less};
+                    use std::cmp::Ordering::Equal;
+                    use std::cmp::Ordering::Greater;
+                    use std::cmp::Ordering::Less;
                     match key.cmp(pivot) {
                         Less => {
                             *cumulative += value;
@@ -486,7 +493,8 @@ pub fn apply_fix(fix: &Fix, file_lines: &[String]) -> Vec<String> {
 #[allow(non_snake_case)]
 mod tests {
     use super::*;
-    use rshellcheck_core::interface::{InsertionPoint, Position};
+    use rshellcheck_core::interface::InsertionPoint;
+    use rshellcheck_core::interface::Position;
 
     fn pos(line: i64, col: i64) -> Position {
         Position {

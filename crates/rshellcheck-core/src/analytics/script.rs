@@ -1,14 +1,27 @@
 //! Script-structure checks (shebang, functions, aliases, reachability) from `ShellCheck.Analytics`.
+use crate::analyzer_lib::Out;
+use crate::analyzer_lib::Parameters;
+use crate::analyzer_lib::StackData;
+use crate::analyzer_lib::err;
+use crate::analyzer_lib::err_with_fix;
+use crate::analyzer_lib::fix_with;
 use crate::analyzer_lib::get_closest_command;
 use crate::analyzer_lib::get_command;
+use crate::analyzer_lib::get_command_basename;
+use crate::analyzer_lib::get_command_name;
+use crate::analyzer_lib::get_command_token_or_this;
+use crate::analyzer_lib::info;
 use crate::analyzer_lib::is_sourced;
 use crate::analyzer_lib::is_unqualified_command;
-use crate::analyzer_lib::{
-    Out, Parameters, StackData, err, err_with_fix, fix_with, get_command_basename,
-    get_command_name, get_command_token_or_this, info, path_iter, replace_start,
-    should_ignore_code, token_variable_flow, warn,
-};
-use crate::ast::{Annotation, Id, InnerToken, Token};
+use crate::analyzer_lib::path_iter;
+use crate::analyzer_lib::replace_start;
+use crate::analyzer_lib::should_ignore_code;
+use crate::analyzer_lib::token_variable_flow;
+use crate::analyzer_lib::warn;
+use crate::ast::Annotation;
+use crate::ast::Id;
+use crate::ast::InnerToken;
+use crate::ast::Token;
 use crate::ast_lib;
 use crate::ast_lib::basename;
 use crate::ast_lib::e4m;
@@ -21,7 +34,8 @@ use crate::cfg::is_variable_name;
 use crate::interface::Shell;
 use crate::regex_lib::mk_regex;
 use std::collections::BTreeMap;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+use std::collections::HashSet;
 
 pub(super) fn check_shebang_parameters(_params: &Parameters, t: &Token, out: &mut Out) {
     use std::sync::OnceLock;

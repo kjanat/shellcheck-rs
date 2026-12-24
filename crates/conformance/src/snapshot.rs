@@ -21,7 +21,8 @@ use std::fmt::Write as _;
 
 use rshellcheck_core::Dialect;
 
-use crate::{Args, port_keys};
+use crate::Args;
+use crate::port_keys;
 
 /// The corpus a snapshot covers, as (label, script) pairs.
 ///

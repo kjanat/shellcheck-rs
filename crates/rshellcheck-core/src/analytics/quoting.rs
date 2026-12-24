@@ -1,19 +1,37 @@
 //! Quoting and word-splitting checks from `ShellCheck.Analytics`.
 use super::common::surround_with;
+use crate::analyzer_lib::DataSource;
+use crate::analyzer_lib::DataType;
+use crate::analyzer_lib::Out;
+use crate::analyzer_lib::Parameters;
+use crate::analyzer_lib::StackData;
 use crate::analyzer_lib::assignment_is_quoting;
+use crate::analyzer_lib::err;
+use crate::analyzer_lib::fix_with;
 use crate::analyzer_lib::get_closest_command;
 use crate::analyzer_lib::get_command_basename;
 use crate::analyzer_lib::get_command_name;
+use crate::analyzer_lib::get_path;
+use crate::analyzer_lib::info;
+use crate::analyzer_lib::info_with_fix;
 use crate::analyzer_lib::is_array_expansion;
+use crate::analyzer_lib::is_counting_reference;
+use crate::analyzer_lib::is_param_to;
 use crate::analyzer_lib::is_quote_free;
 use crate::analyzer_lib::is_quote_free_element;
+use crate::analyzer_lib::is_quoted_alternative_reference;
+use crate::analyzer_lib::replace_end;
+use crate::analyzer_lib::replace_start;
 use crate::analyzer_lib::simple_command_words;
-use crate::analyzer_lib::{
-    DataSource, DataType, Out, Parameters, StackData, err, fix_with, get_path, info, info_with_fix,
-    is_counting_reference, is_param_to, is_quoted_alternative_reference, replace_end,
-    replace_start, style_with_fix, used_as_command_name, warn, warn_with_fix,
-};
-use crate::ast::{AssignmentMode, ConditionType, Id, InnerToken, Token};
+use crate::analyzer_lib::style_with_fix;
+use crate::analyzer_lib::used_as_command_name;
+use crate::analyzer_lib::warn;
+use crate::analyzer_lib::warn_with_fix;
+use crate::ast::AssignmentMode;
+use crate::ast::ConditionType;
+use crate::ast::Id;
+use crate::ast::InnerToken;
+use crate::ast::Token;
 use crate::ast_lib;
 use crate::ast_lib::get_word_parts;
 use crate::ast_lib::oversimplify;
@@ -208,7 +226,9 @@ pub(super) fn check_spurious_expansion(_params: &Parameters, t: &Token, out: &mu
 }
 
 pub(super) fn check_unquoted_expansions(p: &Parameters, t: &Token, out: &mut Out) {
-    use InnerToken::{T_Backticked, T_DollarBraceCommandExpansion, T_DollarExpansion};
+    use InnerToken::T_Backticked;
+    use InnerToken::T_DollarBraceCommandExpansion;
+    use InnerToken::T_DollarExpansion;
     let contents: &[Token] = match &*t.inner {
         T_DollarExpansion(c) | T_Backticked(c) | T_DollarBraceCommandExpansion { list: c, .. } => c,
         _ => return,
@@ -626,7 +646,10 @@ const SC2016_COMMONLY_QUOTED: &[&str] = &["PS1", "PS2", "PS3", "PS4", "PROMPT_CO
 
 /// `getCommandNameFromExpansion`: if a substitution is a single command, its name.
 fn get_command_name_from_expansion(t: &Token) -> Option<String> {
-    use InnerToken::{T_Backticked, T_DollarBraceCommandExpansion, T_DollarExpansion, T_Pipeline};
+    use InnerToken::T_Backticked;
+    use InnerToken::T_DollarBraceCommandExpansion;
+    use InnerToken::T_DollarExpansion;
+    use InnerToken::T_Pipeline;
     let list: &[Token] = match &*t.inner {
         T_DollarExpansion(l) | T_Backticked(l) | T_DollarBraceCommandExpansion { list: l, .. }
             if l.len() == 1 =>

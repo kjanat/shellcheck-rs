@@ -7,11 +7,13 @@
 //! `{TX}`, message-escaped paths as `{TM}`/`{TMX}`, and the first 15
 //! characters of the message-escaped root as `{T15}`.
 
-use std::io::{self, Write};
+use std::io;
+use std::io::Write;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Command;
+use std::process::Stdio;
 
 const SCRIPT: &str = "#!/bin/sh\necho $x\n";
 

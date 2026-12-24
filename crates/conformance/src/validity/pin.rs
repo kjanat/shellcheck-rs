@@ -1,12 +1,19 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
 use std::thread;
 
-use super::matrix::{self, Cell, Matrix, SourcePin};
-use super::sources::{self, Kind, Source};
-use super::{DOCKERFILES, REGISTRY};
+use super::DOCKERFILES;
+use super::REGISTRY;
+use super::matrix;
+use super::matrix::Cell;
+use super::matrix::Matrix;
+use super::matrix::SourcePin;
+use super::sources;
+use super::sources::Kind;
+use super::sources::Source;
 
 pub fn run(refresh: bool, cells: &[String]) -> Result<(), String> {
     let sources = sources::load()?;

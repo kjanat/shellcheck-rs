@@ -17,20 +17,86 @@
 //!
 //! Public entry point: [`build_graph`] (Haskell `buildGraph`).
 
-use crate::analyzer_lib::{is_array_expansion, is_closing_file_op};
-use crate::ast::{
-    AssignmentMode, CaseClause, CaseType, ConditionType, Id, IfClause, InnerToken, Token,
-};
+use crate::analyzer_lib::is_array_expansion;
+use crate::analyzer_lib::is_closing_file_op;
+use crate::ast::AssignmentMode;
+use crate::ast::CaseClause;
+use crate::ast::CaseType;
+use crate::ast::ConditionType;
+use crate::ast::Id;
+use crate::ast::IfClause;
+use crate::ast::InnerToken;
+use crate::ast::Token;
 use crate::ast_lib::get_literal_string;
+use crate::ast_lib::get_literal_string_def;
+use crate::ast_lib::oversimplify_concat;
 use crate::ast_lib::will_split;
-use crate::ast_lib::{get_literal_string_def, oversimplify_concat};
-use crate::data::{FLAGS_FOR_MAPFILE, FLAGS_FOR_READ};
-use crate::idhash::{IdMap, IdSet};
-use crate::pseudo_glob::{PseudoGlob, pseudo_glob_is_superset_of, word_to_exact_pseudo_glob};
+use crate::data::FLAGS_FOR_MAPFILE;
+use crate::data::FLAGS_FOR_READ;
+use crate::idhash::IdMap;
+use crate::idhash::IdSet;
+use crate::pseudo_glob::PseudoGlob;
+use crate::pseudo_glob::pseudo_glob_is_superset_of;
+use crate::pseudo_glob::word_to_exact_pseudo_glob;
 use crate::regex_lib::mk_regex;
 use std::cell::OnceCell;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
+use std::collections::HashMap;
 
+use crate::ast::InnerToken::T_AndIf;
+use crate::ast::InnerToken::T_Annotation;
+use crate::ast::InnerToken::T_Arithmetic;
+use crate::ast::InnerToken::T_Array;
+use crate::ast::InnerToken::T_Assignment;
+use crate::ast::InnerToken::T_Backgrounded;
+use crate::ast::InnerToken::T_Backticked;
+use crate::ast::InnerToken::T_Banged;
+use crate::ast::InnerToken::T_BatsTest;
+use crate::ast::InnerToken::T_BraceExpansion;
+use crate::ast::InnerToken::T_BraceGroup;
+use crate::ast::InnerToken::T_CaseExpression;
+use crate::ast::InnerToken::T_CoProc;
+use crate::ast::InnerToken::T_CoProcBody;
+use crate::ast::InnerToken::T_Condition;
+use crate::ast::InnerToken::T_DollarArithmetic;
+use crate::ast::InnerToken::T_DollarBraceCommandExpansion;
+use crate::ast::InnerToken::T_DollarBraced;
+use crate::ast::InnerToken::T_DollarBracket;
+use crate::ast::InnerToken::T_DollarDoubleQuoted;
+use crate::ast::InnerToken::T_DollarExpansion;
+use crate::ast::InnerToken::T_DoubleQuoted;
+use crate::ast::InnerToken::T_Extglob;
+use crate::ast::InnerToken::T_FdRedirect;
+use crate::ast::InnerToken::T_ForArithmetic;
+use crate::ast::InnerToken::T_ForIn;
+use crate::ast::InnerToken::T_Function;
+use crate::ast::InnerToken::T_HereDoc;
+use crate::ast::InnerToken::T_HereString;
+use crate::ast::InnerToken::T_IfExpression;
+use crate::ast::InnerToken::T_Include;
+use crate::ast::InnerToken::T_IndexedElement;
+use crate::ast::InnerToken::T_IoDuplicate;
+use crate::ast::InnerToken::T_IoFile;
+use crate::ast::InnerToken::T_KshCoprocess;
+use crate::ast::InnerToken::T_NormalWord;
+use crate::ast::InnerToken::T_OrIf;
+use crate::ast::InnerToken::T_Pipeline;
+use crate::ast::InnerToken::T_ProcSub;
+use crate::ast::InnerToken::T_Redirecting;
+use crate::ast::InnerToken::T_Script;
+use crate::ast::InnerToken::T_SelectIn;
+use crate::ast::InnerToken::T_SimpleCommand;
+use crate::ast::InnerToken::T_SourceCommand;
+use crate::ast::InnerToken::T_Subshell;
+use crate::ast::InnerToken::T_UntilExpression;
+use crate::ast::InnerToken::T_WhileExpression;
+use crate::ast::InnerToken::TC_And;
+use crate::ast::InnerToken::TC_Binary;
+use crate::ast::InnerToken::TC_Empty;
+use crate::ast::InnerToken::TC_Group;
+use crate::ast::InnerToken::TC_Nullary;
+use crate::ast::InnerToken::TC_Or;
+use crate::ast::InnerToken::TC_Unary;
 use reblessive::Stk;
 use regex::Regex;
 
@@ -687,17 +753,6 @@ impl Builder {
     }
 
     async fn build_prime(&mut self, stk: &mut Stk, t: &Token) -> Range {
-        use InnerToken::{
-            T_AndIf, T_Annotation, T_Arithmetic, T_Array, T_Assignment, T_Backgrounded,
-            T_Backticked, T_Banged, T_BatsTest, T_BraceExpansion, T_BraceGroup, T_CaseExpression,
-            T_CoProc, T_CoProcBody, T_Condition, T_DollarArithmetic, T_DollarBraceCommandExpansion,
-            T_DollarBraced, T_DollarBracket, T_DollarDoubleQuoted, T_DollarExpansion,
-            T_DoubleQuoted, T_Extglob, T_FdRedirect, T_ForArithmetic, T_ForIn, T_Function,
-            T_HereDoc, T_HereString, T_IfExpression, T_Include, T_IndexedElement, T_IoDuplicate,
-            T_IoFile, T_KshCoprocess, T_NormalWord, T_OrIf, T_Pipeline, T_ProcSub, T_Redirecting,
-            T_Script, T_SelectIn, T_SimpleCommand, T_SourceCommand, T_Subshell, T_UntilExpression,
-            T_WhileExpression, TC_And, TC_Binary, TC_Empty, TC_Group, TC_Nullary, TC_Or, TC_Unary,
-        };
         if let Some(range) = self.build_arithmetic(stk, t).await {
             return range;
         }
@@ -804,10 +859,14 @@ impl Builder {
 
     /// `build'` for the arithmetic tokens, or `None` for any other token.
     async fn build_arithmetic(&mut self, stk: &mut Stk, t: &Token) -> Option<Range> {
-        use InnerToken::{
-            TA_Assignment, TA_Binary, TA_Expansion, TA_Parenthesis, TA_Sequence, TA_Trinary,
-            TA_Unary, TA_Variable,
-        };
+        use InnerToken::TA_Assignment;
+        use InnerToken::TA_Binary;
+        use InnerToken::TA_Expansion;
+        use InnerToken::TA_Parenthesis;
+        use InnerToken::TA_Sequence;
+        use InnerToken::TA_Trinary;
+        use InnerToken::TA_Unary;
+        use InnerToken::TA_Variable;
         let id = t.id;
         Some(match &*t.inner {
             // (( var[x=1] = ... ))
@@ -2705,10 +2764,13 @@ pub(crate) fn is_unmodified_parameter_expansion(t: &Token) -> bool {
 
 /// `tokenToParts`.
 fn token_to_parts(t: &Token) -> Vec<CFStringPart> {
-    use InnerToken::{
-        T_DollarArithmetic, T_DollarBraced, T_DollarBracket, T_DoubleQuoted, T_Literal,
-        T_NormalWord, T_SingleQuoted,
-    };
+    use InnerToken::T_DollarArithmetic;
+    use InnerToken::T_DollarBraced;
+    use InnerToken::T_DollarBracket;
+    use InnerToken::T_DoubleQuoted;
+    use InnerToken::T_Literal;
+    use InnerToken::T_NormalWord;
+    use InnerToken::T_SingleQuoted;
     let mut out = Vec::new();
     let mut pending = vec![t];
     while let Some(t) = pending.pop() {
@@ -2746,7 +2808,10 @@ fn assignment_value(id: Id, mode: AssignmentMode, var: &str, value: &Token) -> C
 }
 
 pub(crate) fn will_become_multiple_args(t: &Token) -> bool {
-    use InnerToken::{T_BraceExpansion, T_Extglob, T_Glob, T_NormalWord};
+    use InnerToken::T_BraceExpansion;
+    use InnerToken::T_Extglob;
+    use InnerToken::T_Glob;
+    use InnerToken::T_NormalWord;
     let mut pending = vec![t];
     while let Some(t) = pending.pop() {
         if will_concat_in_assignment(t) {
@@ -2762,7 +2827,9 @@ pub(crate) fn will_become_multiple_args(t: &Token) -> bool {
 }
 
 pub(crate) fn will_concat_in_assignment(t: &Token) -> bool {
-    use InnerToken::{T_DollarBraced, T_DoubleQuoted, T_NormalWord};
+    use InnerToken::T_DollarBraced;
+    use InnerToken::T_DoubleQuoted;
+    use InnerToken::T_NormalWord;
     let mut pending = vec![t];
     while let Some(t) = pending.pop() {
         match &*t.inner {
@@ -2943,7 +3010,9 @@ pub(crate) fn may_become_multiple_args(t: &Token) -> bool {
 }
 
 pub(crate) fn mbma_f(quoted: bool, t: &Token) -> bool {
-    use InnerToken::{T_DollarBraced, T_DoubleQuoted, T_NormalWord};
+    use InnerToken::T_DollarBraced;
+    use InnerToken::T_DoubleQuoted;
+    use InnerToken::T_NormalWord;
     let mut pending = vec![(quoted, t)];
     while let Some((quoted, t)) = pending.pop() {
         match &*t.inner {

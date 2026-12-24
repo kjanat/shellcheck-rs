@@ -11,19 +11,32 @@
 #![allow(dead_code)]
 
 use crate::idhash::IdMap;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
+use im_rc::OrdMap;
+use im_rc::OrdSet;
 use im_rc::ordmap::DiffItem;
-use im_rc::{OrdMap, OrdSet};
 use reblessive::Stk;
 
-use crate::ast::{Id, Token};
-use crate::cfg::{
-    CFEdge, CFEffect, CFGParameters, CFGraph, CFNode, CFStringPart, CFValue, CFVariableProp,
-    InternalError, Node, Scope, build_graph,
-};
-use crate::data::{INTERNAL_VARIABLES, SPECIAL_INTEGER_VARIABLES, VARIABLES_WITHOUT_SPACES};
+use crate::ast::Id;
+use crate::ast::Token;
+use crate::cfg::CFEdge;
+use crate::cfg::CFEffect;
+use crate::cfg::CFGParameters;
+use crate::cfg::CFGraph;
+use crate::cfg::CFNode;
+use crate::cfg::CFStringPart;
+use crate::cfg::CFValue;
+use crate::cfg::CFVariableProp;
+use crate::cfg::InternalError;
+use crate::cfg::Node;
+use crate::cfg::Scope;
+use crate::cfg::build_graph;
+use crate::data::INTERNAL_VARIABLES;
+use crate::data::SPECIAL_INTEGER_VARIABLES;
+use crate::data::VARIABLES_WITHOUT_SPACES;
 
 // The number of iterations for DFA to stabilize
 const ITERATION_COUNT: i64 = 1_000_000;
@@ -573,7 +586,9 @@ fn remove_properties(props: &BTreeSet<CFVariableProp>, state: &VariableState) ->
 }
 
 const fn merge_space_status(a: SpaceStatus, b: SpaceStatus) -> SpaceStatus {
-    use SpaceStatus::{SpaceStatusClean, SpaceStatusDirty, SpaceStatusEmpty};
+    use SpaceStatus::SpaceStatusClean;
+    use SpaceStatus::SpaceStatusDirty;
+    use SpaceStatus::SpaceStatusEmpty;
     match (a, b) {
         (SpaceStatusEmpty, y) => y,
         (x, SpaceStatusEmpty) => x,
@@ -582,10 +597,10 @@ const fn merge_space_status(a: SpaceStatus, b: SpaceStatus) -> SpaceStatus {
     }
 }
 const fn merge_numerical_status(a: NumericalStatus, b: NumericalStatus) -> NumericalStatus {
-    use NumericalStatus::{
-        NumericalStatusDefinitely, NumericalStatusEmpty, NumericalStatusMaybe,
-        NumericalStatusUnknown,
-    };
+    use NumericalStatus::NumericalStatusDefinitely;
+    use NumericalStatus::NumericalStatusEmpty;
+    use NumericalStatus::NumericalStatusMaybe;
+    use NumericalStatus::NumericalStatusUnknown;
     match (a, b) {
         (NumericalStatusDefinitely, NumericalStatusDefinitely) => NumericalStatusDefinitely,
         (NumericalStatusDefinitely | NumericalStatusMaybe, _)
@@ -617,10 +632,10 @@ fn merge_variable_state(a: &VariableState, b: &VariableState) -> VariableState {
 }
 
 const fn append_numerical_status(a: NumericalStatus, b: NumericalStatus) -> NumericalStatus {
-    use NumericalStatus::{
-        NumericalStatusDefinitely, NumericalStatusEmpty, NumericalStatusMaybe,
-        NumericalStatusUnknown,
-    };
+    use NumericalStatus::NumericalStatusDefinitely;
+    use NumericalStatus::NumericalStatusEmpty;
+    use NumericalStatus::NumericalStatusMaybe;
+    use NumericalStatus::NumericalStatusUnknown;
     match (a, b) {
         (NumericalStatusEmpty, x) | (x, NumericalStatusEmpty) => x,
         (NumericalStatusDefinitely, NumericalStatusDefinitely) => NumericalStatusDefinitely,
@@ -848,7 +863,9 @@ impl CallSites {
 
 impl Ord for CallSites {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        use std::cmp::Ordering::{Equal, Greater, Less};
+        use std::cmp::Ordering::Equal;
+        use std::cmp::Ordering::Greater;
+        use std::cmp::Ordering::Less;
         let (mut a, mut b) = (self.0.as_deref(), other.0.as_deref());
         loop {
             match (a, b) {

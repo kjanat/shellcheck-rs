@@ -1,7 +1,11 @@
 //! SC9003: text that ShellCheck's grammar accepts and bash refuses, through the public API.
 
+use rshellcheck_core::CheckSpec;
+use rshellcheck_core::ParsedScript;
+use rshellcheck_core::Shell;
+use rshellcheck_core::SyntaxError;
+use rshellcheck_core::check_script;
 use rshellcheck_core::syntax_error::ErrorKind;
-use rshellcheck_core::{CheckSpec, ParsedScript, Shell, SyntaxError, check_script};
 
 fn spec(script: &str) -> CheckSpec {
     CheckSpec {

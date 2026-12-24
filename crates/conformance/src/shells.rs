@@ -42,16 +42,22 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::io::Write;
-use std::process::{Command, Stdio};
+use std::process::Command;
+use std::process::Stdio;
 
 use rshellcheck_core::Dialect;
 
+use crate::Args;
 use crate::corpus;
-use crate::fuzz::{Rng, generate};
+use crate::fuzz::Rng;
+use crate::fuzz::generate;
 use crate::oracle::Oracle;
-use crate::validity::docker::{self, Container};
-use crate::validity::matrix::{self, Cell, version_cmp};
-use crate::{Args, port_keys};
+use crate::port_keys;
+use crate::validity::docker;
+use crate::validity::docker::Container;
+use crate::validity::matrix;
+use crate::validity::matrix::Cell;
+use crate::validity::matrix::version_cmp;
 
 /// ShellCheck's dialects, and the interpreter that speaks each one.
 ///

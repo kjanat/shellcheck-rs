@@ -1,14 +1,27 @@
 //! Checks on how commands are invoked, from `ShellCheck.Analytics`.
+use crate::analyzer_lib::Out;
+use crate::analyzer_lib::Parameters;
+use crate::analyzer_lib::err;
+use crate::analyzer_lib::err_with_fix;
+use crate::analyzer_lib::fix_with;
 use crate::analyzer_lib::get_all_flags;
 use crate::analyzer_lib::get_command_name;
 use crate::analyzer_lib::in_condition;
+use crate::analyzer_lib::info;
 use crate::analyzer_lib::is_command;
 use crate::analyzer_lib::is_unqualified_command;
-use crate::analyzer_lib::{
-    Out, Parameters, err, err_with_fix, fix_with, info, replace_end, replace_start, replace_token,
-    style, style_with_fix, token_is_just_command_output, warn, warn_with_fix,
-};
-use crate::ast::{CaseType, Id, InnerToken, Token};
+use crate::analyzer_lib::replace_end;
+use crate::analyzer_lib::replace_start;
+use crate::analyzer_lib::replace_token;
+use crate::analyzer_lib::style;
+use crate::analyzer_lib::style_with_fix;
+use crate::analyzer_lib::token_is_just_command_output;
+use crate::analyzer_lib::warn;
+use crate::analyzer_lib::warn_with_fix;
+use crate::ast::CaseType;
+use crate::ast::Id;
+use crate::ast::InnerToken;
+use crate::ast::Token;
 use crate::ast_lib::get_command_sequences;
 use crate::ast_lib::get_literal_string_def;
 use crate::ast_lib::is_assignment;

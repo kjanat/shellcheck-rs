@@ -1,6 +1,8 @@
 //! Port of selected `ShellCheck.ASTLib` helpers (grown as checks need them).
 
-use crate::ast::{Annotation, InnerToken, Token};
+use crate::ast::Annotation;
+use crate::ast::InnerToken;
+use crate::ast::Token;
 use crate::regex_lib::mk_regex;
 
 /// `getLiteralString`: the literal string of a word, or None if any part is
@@ -193,12 +195,23 @@ fn push_code_point(out: &mut String, n: Option<u32>) {
 /// This is the single implementation in the crate; `cfg::oversimplify`
 /// delegates here.
 pub fn oversimplify(t: &Token) -> Vec<String> {
-    use InnerToken::{
-        T_Annotation, T_Backticked, T_DollarArithmetic, T_DollarBraced, T_DollarExpansion,
-        T_DollarSingleQuoted, T_DoubleQuoted, T_Glob, T_Literal, T_NormalWord,
-        T_ParamSubSpecialChar, T_Pipeline, T_Redirecting, T_SimpleCommand, T_SingleQuoted,
-        TA_Expansion, TA_Sequence,
-    };
+    use InnerToken::T_Annotation;
+    use InnerToken::T_Backticked;
+    use InnerToken::T_DollarArithmetic;
+    use InnerToken::T_DollarBraced;
+    use InnerToken::T_DollarExpansion;
+    use InnerToken::T_DollarSingleQuoted;
+    use InnerToken::T_DoubleQuoted;
+    use InnerToken::T_Glob;
+    use InnerToken::T_Literal;
+    use InnerToken::T_NormalWord;
+    use InnerToken::T_ParamSubSpecialChar;
+    use InnerToken::T_Pipeline;
+    use InnerToken::T_Redirecting;
+    use InnerToken::T_SimpleCommand;
+    use InnerToken::T_SingleQuoted;
+    use InnerToken::TA_Expansion;
+    use InnerToken::TA_Sequence;
     /// Evaluate a token, or fold everything produced since `start` into one
     /// string (`[concat $ concatMap oversimplify l]`).
     enum Step<'a> {
@@ -429,7 +442,9 @@ fn from_env_args(args: &[&str]) -> String {
 
 /// `getWordParts`.
 pub(crate) fn get_word_parts(t: &Token) -> Vec<&Token> {
-    use InnerToken::{T_DoubleQuoted, T_NormalWord, TA_Expansion};
+    use InnerToken::T_DoubleQuoted;
+    use InnerToken::T_NormalWord;
+    use InnerToken::TA_Expansion;
     let mut out = Vec::new();
     let mut pending = vec![t];
     while let Some(t) = pending.pop() {
@@ -454,7 +469,9 @@ pub(crate) fn has_split_range(l: &[Token]) -> bool {
 
 /// Faithful port of `ShellCheck.ASTLib.isGlob`.
 pub(crate) fn is_glob(t: &Token) -> bool {
-    use InnerToken::{T_Extglob, T_Glob, T_NormalWord};
+    use InnerToken::T_Extglob;
+    use InnerToken::T_Glob;
+    use InnerToken::T_NormalWord;
     let mut pending = vec![t];
     while let Some(t) = pending.pop() {
         match &*t.inner {
@@ -476,7 +493,10 @@ pub(crate) fn is_flag(t: &Token) -> bool {
 
 /// Faithful port of `ShellCheck.ASTLib.isConstant`.
 pub(crate) fn is_constant(token: &Token) -> bool {
-    use InnerToken::{T_DoubleQuoted, T_Literal, T_NormalWord, T_SingleQuoted};
+    use InnerToken::T_DoubleQuoted;
+    use InnerToken::T_Literal;
+    use InnerToken::T_NormalWord;
+    use InnerToken::T_SingleQuoted;
     let mut pending = vec![token];
     while let Some(token) = pending.pop() {
         match &*token.inner {
@@ -623,11 +643,18 @@ pub(crate) fn is_command_substitution(t: &Token) -> bool {
 
 /// `getCommandSequences`.
 pub(crate) fn get_command_sequences(mut t: &Token) -> Vec<&[Token]> {
-    use InnerToken::{
-        T_Annotation, T_Backticked, T_BraceGroup, T_DollarBraceCommandExpansion, T_DollarExpansion,
-        T_ForArithmetic, T_ForIn, T_IfExpression, T_Script, T_Subshell, T_UntilExpression,
-        T_WhileExpression,
-    };
+    use InnerToken::T_Annotation;
+    use InnerToken::T_Backticked;
+    use InnerToken::T_BraceGroup;
+    use InnerToken::T_DollarBraceCommandExpansion;
+    use InnerToken::T_DollarExpansion;
+    use InnerToken::T_ForArithmetic;
+    use InnerToken::T_ForIn;
+    use InnerToken::T_IfExpression;
+    use InnerToken::T_Script;
+    use InnerToken::T_Subshell;
+    use InnerToken::T_UntilExpression;
+    use InnerToken::T_WhileExpression;
     while let T_Annotation { token, .. } = &*t.inner {
         t = token;
     }
@@ -661,10 +688,14 @@ pub(crate) fn get_literal_string_def(def: &str, t: &Token) -> String {
 
 /// `willSplit`.
 pub(crate) fn will_split(t: &Token) -> bool {
-    use InnerToken::{
-        T_Backticked, T_BraceExpansion, T_DollarBraced, T_DollarExpansion, T_DoubleQuoted,
-        T_Extglob, T_Glob, T_NormalWord,
-    };
+    use InnerToken::T_Backticked;
+    use InnerToken::T_BraceExpansion;
+    use InnerToken::T_DollarBraced;
+    use InnerToken::T_DollarExpansion;
+    use InnerToken::T_DoubleQuoted;
+    use InnerToken::T_Extglob;
+    use InnerToken::T_Glob;
+    use InnerToken::T_NormalWord;
     let mut pending = vec![t];
     while let Some(t) = pending.pop() {
         match &*t.inner {
@@ -699,12 +730,23 @@ pub(crate) fn oversimplify_concat(t: &Token) -> String {
 /// Appends `concat $ oversimplify t` to `out`. The walk descends `budget`
 /// levels on the call stack and hands deeper tokens to [`oversimplify`].
 fn oversimplify_into(t: &Token, out: &mut String, budget: usize) {
-    use InnerToken::{
-        T_Annotation, T_Backticked, T_DollarArithmetic, T_DollarBraced, T_DollarExpansion,
-        T_DollarSingleQuoted, T_DoubleQuoted, T_Glob, T_Literal, T_NormalWord,
-        T_ParamSubSpecialChar, T_Pipeline, T_Redirecting, T_SimpleCommand, T_SingleQuoted,
-        TA_Expansion, TA_Sequence,
-    };
+    use InnerToken::T_Annotation;
+    use InnerToken::T_Backticked;
+    use InnerToken::T_DollarArithmetic;
+    use InnerToken::T_DollarBraced;
+    use InnerToken::T_DollarExpansion;
+    use InnerToken::T_DollarSingleQuoted;
+    use InnerToken::T_DoubleQuoted;
+    use InnerToken::T_Glob;
+    use InnerToken::T_Literal;
+    use InnerToken::T_NormalWord;
+    use InnerToken::T_ParamSubSpecialChar;
+    use InnerToken::T_Pipeline;
+    use InnerToken::T_Redirecting;
+    use InnerToken::T_SimpleCommand;
+    use InnerToken::T_SingleQuoted;
+    use InnerToken::TA_Expansion;
+    use InnerToken::TA_Sequence;
     let Some(budget) = budget.checked_sub(1) else {
         out.extend(oversimplify(t));
         return;
@@ -762,11 +804,14 @@ pub fn get_trailing_unquoted_literal(t: &Token) -> Option<&Token> {
 #[allow(non_snake_case)]
 mod tests {
     use super::*;
-    use crate::ast::{Id, InnerToken, Token};
-    use crate::cfg::{
-        get_braced_modifier, get_braced_reference, get_index_references, get_offset_references,
-        is_variable_name,
-    };
+    use crate::ast::Id;
+    use crate::ast::InnerToken;
+    use crate::ast::Token;
+    use crate::cfg::get_braced_modifier;
+    use crate::cfg::get_braced_reference;
+    use crate::cfg::get_index_references;
+    use crate::cfg::get_offset_references;
+    use crate::cfg::is_variable_name;
 
     fn lit(s: &str) -> Token {
         Token::new(Id(0), InnerToken::T_Literal(s.to_string()))

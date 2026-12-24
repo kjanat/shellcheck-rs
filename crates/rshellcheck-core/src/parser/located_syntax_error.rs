@@ -4,9 +4,13 @@
 //! without its escapes, or the argument of `trap` without its quotes. [`TextInTheScript`] leads its
 //! positions back to the characters of the script.
 
-use super::{Parser, Position};
+use super::Parser;
+use super::Position;
 use crate::interface::Shell;
-use crate::syntax_error::{Construct, ErrorKind, OpenConstruct, SyntaxError};
+use crate::syntax_error::Construct;
+use crate::syntax_error::ErrorKind;
+use crate::syntax_error::OpenConstruct;
+use crate::syntax_error::SyntaxError;
 use std::ops::Range;
 
 /// A syntax error that is ready to publish, except for its byte offsets.

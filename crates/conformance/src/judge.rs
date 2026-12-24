@@ -18,13 +18,20 @@
 //!
 //! Exit codes: 0 = no file differs, 1 = at least one does, 2 = harness error.
 
-use std::io::{BufRead, Write};
+use std::io::BufRead;
+use std::io::Write;
 use std::path::Path;
 
 use rshellcheck_core::interface::decode_bytes;
 use serde::Serialize;
 
-use crate::{Args, CommentKey, deviations, keys_match, oracle, oracle_keys, port_keys};
+use crate::Args;
+use crate::CommentKey;
+use crate::deviations;
+use crate::keys_match;
+use crate::oracle;
+use crate::oracle_keys;
+use crate::port_keys;
 
 /// One file's verdict.
 #[derive(Debug, Serialize, PartialEq, Eq)]

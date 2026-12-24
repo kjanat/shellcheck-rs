@@ -6,7 +6,8 @@
 //! must match exactly. `sources` is the port's: the sourced files that were
 //! read.
 
-use rshellcheck_core::interface::{InsertionPoint, PositionedComment};
+use rshellcheck_core::interface::InsertionPoint;
+use rshellcheck_core::interface::PositionedComment;
 use serde::Serialize;
 
 /// The json1 document: `{"comments": [...], "sources": [...]}`.

@@ -3,10 +3,15 @@ use std::fmt::Write as _;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Command;
+use std::process::Stdio;
 
-use super::matrix::{self, Cell};
-use super::{DOCKERFILES, SOURCE_URL, ValidityArgs, pin};
+use super::DOCKERFILES;
+use super::SOURCE_URL;
+use super::ValidityArgs;
+use super::matrix;
+use super::matrix::Cell;
+use super::pin;
 
 pub const TIMEOUT_SECONDS: &str = "5";
 const TIMEOUT_STATUS: i32 = 124;
@@ -415,11 +420,19 @@ fn parse_runs(output: &[u8], count: usize) -> Result<Vec<Run>, String> {
 #[cfg(test)]
 mod tests {
     use super::super::matrix::SourcePin;
-    use super::{
-        Cell, Container, Request, Run, build_command, driver, feed, in_actions, parse_runs, pick,
-        write_step_output,
-    };
-    use std::process::{Command, Stdio};
+    use super::Cell;
+    use super::Container;
+    use super::Request;
+    use super::Run;
+    use super::build_command;
+    use super::driver;
+    use super::feed;
+    use super::in_actions;
+    use super::parse_runs;
+    use super::pick;
+    use super::write_step_output;
+    use std::process::Command;
+    use std::process::Stdio;
 
     fn drive(prefix: &[&str], vm: bool, dirs: &[String], requests: &[Request]) -> Vec<Run> {
         let child = Command::new("sh")

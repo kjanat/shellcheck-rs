@@ -1,8 +1,10 @@
 //! Which codes an added dialect keeps, decided by what the validity matrix
 //! recorded for it in `dialect_rules.rs`.
 
-use crate::ast::{InnerToken, Token};
-use crate::ast_lib::{basename, oversimplify};
+use crate::ast::InnerToken;
+use crate::ast::Token;
+use crate::ast_lib::basename;
+use crate::ast_lib::oversimplify;
 use crate::dialect::Dialect;
 use crate::dialect_rules::RULES;
 

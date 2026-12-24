@@ -1,21 +1,39 @@
 //! `[ ]` / `[[ ]]` / `case` condition checks from `ShellCheck.Analytics`.
 use crate::Dialect;
+use crate::analyzer_lib::Out;
+use crate::analyzer_lib::Parameters;
+use crate::analyzer_lib::StackData;
+use crate::analyzer_lib::err;
+use crate::analyzer_lib::err_with_fix;
+use crate::analyzer_lib::fix_with;
 use crate::analyzer_lib::get_closest_command;
 use crate::analyzer_lib::get_command_basename;
+use crate::analyzer_lib::get_path;
+use crate::analyzer_lib::has_floating_point;
 use crate::analyzer_lib::head_id;
 use crate::analyzer_lib::in_condition;
+use crate::analyzer_lib::info;
+use crate::analyzer_lib::info_with_fix;
+use crate::analyzer_lib::is_array_expansion;
 use crate::analyzer_lib::is_command;
 use crate::analyzer_lib::is_command_match;
 use crate::analyzer_lib::is_confused_glob_regex;
 use crate::analyzer_lib::is_function_body;
 use crate::analyzer_lib::is_test_command;
+use crate::analyzer_lib::make_comment;
 use crate::analyzer_lib::named_dialect;
-use crate::analyzer_lib::{
-    Out, Parameters, StackData, err, err_with_fix, fix_with, get_path, has_floating_point, info,
-    info_with_fix, is_array_expansion, make_comment, replace_end, replace_start, style,
-    style_with_fix, warn, warn_with_fix, word_parts,
-};
-use crate::ast::{CaseType, ConditionType, Id, InnerToken, Token};
+use crate::analyzer_lib::replace_end;
+use crate::analyzer_lib::replace_start;
+use crate::analyzer_lib::style;
+use crate::analyzer_lib::style_with_fix;
+use crate::analyzer_lib::warn;
+use crate::analyzer_lib::warn_with_fix;
+use crate::analyzer_lib::word_parts;
+use crate::ast::CaseType;
+use crate::ast::ConditionType;
+use crate::ast::Id;
+use crate::ast::InnerToken;
+use crate::ast::Token;
 use crate::ast_lib;
 use crate::ast_lib::get_leading_unquoted_string;
 use crate::ast_lib::get_literal_string;
@@ -28,16 +46,19 @@ use crate::ast_lib::is_literal;
 use crate::ast_lib::is_quoteable_expansion;
 use crate::ast_lib::is_quotes;
 use crate::ast_lib::oversimplify;
-use crate::cfg::{get_braced_reference, is_variable_name};
+use crate::cfg::get_braced_reference;
+use crate::cfg::is_variable_name;
 use crate::cfg_analysis::NumericalStatus;
 use crate::data::ARITHMETIC_BINARY_TEST_OPS;
 use crate::interface::Replacement;
+use crate::interface::Severity;
 use crate::interface::Shell;
-use crate::interface::{Severity, TokenComment};
-use crate::pseudo_glob::{
-    PseudoGlob, pseudo_glob_is_superset_of, pseudo_globs_can_overlap, word_to_exact_pseudo_glob,
-    word_to_pseudo_glob,
-};
+use crate::interface::TokenComment;
+use crate::pseudo_glob::PseudoGlob;
+use crate::pseudo_glob::pseudo_glob_is_superset_of;
+use crate::pseudo_glob::pseudo_globs_can_overlap;
+use crate::pseudo_glob::word_to_exact_pseudo_glob;
+use crate::pseudo_glob::word_to_pseudo_glob;
 
 pub(super) fn check_shorthand_if(params: &Parameters, x: &Token, out: &mut Out) {
     // x@(T_OrIf _ (T_AndIf id _ b) (T_Pipeline _ _ t))
@@ -271,8 +292,11 @@ pub(super) fn check_constant_nullary(_params: &Parameters, t: &Token, out: &mut 
 
 /// SC2053 / SC2081 / SC2330 — `checkComparisonAgainstGlob`.
 pub(super) fn check_comparison_against_glob(params: &Parameters, t: &Token, out: &mut Out) {
-    use ConditionType::{DoubleBracket, SingleBracket};
-    use InnerToken::{T_DollarBraced, T_NormalWord, TC_Binary};
+    use ConditionType::DoubleBracket;
+    use ConditionType::SingleBracket;
+    use InnerToken::T_DollarBraced;
+    use InnerToken::T_NormalWord;
+    use InnerToken::TC_Binary;
     if let TC_Binary { typ, op, rhs, .. } = &*t.inner {
         let op_is_eq = matches!(op.as_str(), "=" | "==" | "!=");
         // Clause 1: [[ x == $unquoted ]] where rhs is a lone T_DollarBraced word.
@@ -363,7 +387,10 @@ pub(super) fn withheld_equal_constants(params: &Parameters, t: &Token, out: &mut
 
 /// Two tests with `!=`, joined by "or".
 fn two_different_constants(params: &Parameters, t: &Token) -> Option<TwoConstants> {
-    use InnerToken::{T_OrIf, TA_Binary, TC_Binary, TC_Or};
+    use InnerToken::T_OrIf;
+    use InnerToken::TA_Binary;
+    use InnerToken::TC_Binary;
+    use InnerToken::TC_Or;
     let found = |code, connective: &str, op: &str, first, second| {
         let message = format!("You probably wanted {connective} here, otherwise it's always true.");
         Some(TwoConstants {
@@ -456,7 +483,10 @@ fn two_different_constants(params: &Parameters, t: &Token) -> Option<TwoConstant
 
 /// Two tests with `=`, joined by "and".
 fn two_equal_constants(params: &Parameters, t: &Token) -> Option<TwoConstants> {
-    use InnerToken::{T_AndIf, TA_Binary, TC_And, TC_Binary};
+    use InnerToken::T_AndIf;
+    use InnerToken::TA_Binary;
+    use InnerToken::TC_And;
+    use InnerToken::TC_Binary;
     let found = |code, connective: &str, op: &str, first, second| {
         let message =
             format!("You probably wanted {connective} here, otherwise it's always false.");
@@ -745,8 +775,10 @@ pub(super) fn check_char_range_glob(params: &Parameters, t: &Token, out: &mut Ou
 
 /// SC2107/2108/2109/2110/2166 — `checkConditionalAndOrs`.
 pub(super) fn check_conditional_and_ors(_params: &Parameters, t: &Token, out: &mut Out) {
-    use ConditionType::{DoubleBracket, SingleBracket};
-    use InnerToken::{TC_And, TC_Or};
+    use ConditionType::DoubleBracket;
+    use ConditionType::SingleBracket;
+    use InnerToken::TC_And;
+    use InnerToken::TC_Or;
     match &*t.inner {
         TC_And {
             typ: SingleBracket,
@@ -900,7 +932,10 @@ pub(super) fn check_trailing_bracket(_params: &Parameters, t: &Token, out: &mut 
 }
 
 pub(super) fn check_return_against_zero(params: &Parameters, t: &Token, out: &mut Out) {
-    use InnerToken::{TA_Binary, TA_Sequence, TA_Unary, TC_Binary};
+    use InnerToken::TA_Binary;
+    use InnerToken::TA_Sequence;
+    use InnerToken::TA_Unary;
+    use InnerToken::TC_Binary;
     match &*t.inner {
         TC_Binary { op, lhs, rhs, .. } => rz_check(params, t, op, lhs, rhs, out),
         TA_Binary { op, lhs, rhs }
@@ -1127,7 +1162,8 @@ pub(super) fn check_useless_bang(params: &Parameters, t: &Token, out: &mut Out) 
 
 /// SC2265 / SC2266 — `checkBadTestAndOr`.
 pub(super) fn check_bad_test_and_or(params: &Parameters, t: &Token, out: &mut Out) {
-    use InnerToken::{T_Backgrounded, T_Pipeline};
+    use InnerToken::T_Backgrounded;
+    use InnerToken::T_Pipeline;
     match &*t.inner {
         T_Pipeline {
             separators,
@@ -1270,10 +1306,15 @@ fn is_only_test_in_command(params: &Parameters, t: &Token) -> bool {
 }
 
 fn get_first_command_in_function(mut t: &Token) -> &Token {
-    use InnerToken::{
-        T_AndIf, T_Annotation, T_BraceGroup, T_Function, T_IfExpression, T_OrIf, T_Pipeline,
-        T_Redirecting, T_Subshell,
-    };
+    use InnerToken::T_AndIf;
+    use InnerToken::T_Annotation;
+    use InnerToken::T_BraceGroup;
+    use InnerToken::T_Function;
+    use InnerToken::T_IfExpression;
+    use InnerToken::T_OrIf;
+    use InnerToken::T_Pipeline;
+    use InnerToken::T_Redirecting;
+    use InnerToken::T_Subshell;
     loop {
         t = match &*t.inner {
             T_Function { body, .. } => body,
@@ -1903,7 +1944,10 @@ fn cmd_level_get_expr(
     mut x: &Token,
     list_lhs: fn(&InnerToken) -> Option<&Token>,
 ) -> Option<TestAgainstConstant> {
-    use InnerToken::{T_Condition, T_Pipeline, T_Redirecting, TC_Binary};
+    use InnerToken::T_Condition;
+    use InnerToken::T_Pipeline;
+    use InnerToken::T_Redirecting;
+    use InnerToken::TC_Binary;
     loop {
         if let Some(lhs) = list_lhs(&x.inner) {
             x = lhs;
@@ -1946,7 +1990,12 @@ fn check_and_eq_operands(op: &str, rhs1: &Token, rhs2: &Token) -> bool {
 }
 
 fn subshell_check(id: Id, mut t: &Token, out: &mut Out) {
-    use InnerToken::{T_AndIf, T_Banged, T_OrIf, T_Pipeline, T_Redirecting, T_SimpleCommand};
+    use InnerToken::T_AndIf;
+    use InnerToken::T_Banged;
+    use InnerToken::T_OrIf;
+    use InnerToken::T_Pipeline;
+    use InnerToken::T_Redirecting;
+    use InnerToken::T_SimpleCommand;
     loop {
         t = match &*t.inner {
             T_Banged(w) => w,
@@ -2002,7 +2051,9 @@ fn check_pipe(params: &Parameters, sep: &Token, out: &mut Out) {
 }
 
 fn check_ands(params: &Parameters, id: Id, mut t: &Token, out: &mut Out) {
-    use InnerToken::{T_AndIf, T_OrIf, T_Pipeline};
+    use InnerToken::T_AndIf;
+    use InnerToken::T_OrIf;
+    use InnerToken::T_Pipeline;
     // Follow the right-hand sides and last pipeline elements down to a command.
     while let Some(next) = match &*t.inner {
         T_AndIf { rhs, .. } | T_OrIf { rhs, .. } => Some(rhs),
@@ -2079,7 +2130,9 @@ fn is_ignored_command(params: &Parameters, t: &Token) -> bool {
 }
 
 fn is_dereferenced(params: &Parameters, t: &Token) -> bool {
-    use InnerToken::{T_SimpleCommand, TC_Binary, TC_Unary};
+    use InnerToken::T_SimpleCommand;
+    use InnerToken::TC_Binary;
+    use InnerToken::TC_Unary;
     for node in get_path(params, t) {
         match &*node.inner {
             TC_Binary {

@@ -26,7 +26,8 @@
 //! against seconds of work, but it is there.
 
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use std::time::Instant;
 
 use rshellcheck_core::analytics;
 use rshellcheck_core::analyzer_lib;
@@ -198,7 +199,8 @@ fn time_port(script: &str, filename: &str) -> Result<Split, String> {
 /// could not be run.
 fn time_oracle(oracle: &str, script: &str) -> Result<Duration, String> {
     use std::io::Write;
-    use std::process::{Command, Stdio};
+    use std::process::Command;
+    use std::process::Stdio;
 
     let t = Instant::now();
     let mut child = Command::new(oracle)

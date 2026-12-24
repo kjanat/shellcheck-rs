@@ -1,13 +1,26 @@
 //! Generates the completion scripts from the option table. The build script
 //! compiles this file and writes the scripts the binary embeds.
 
-use fujo_complete::{CompletionOptions, generate_with_config};
-use fujo_core::command::{CommandSchema, ProgramSchema};
+use fujo_complete::CompletionOptions;
+use fujo_complete::generate_with_config;
+use fujo_core::command::CommandSchema;
+use fujo_core::command::ProgramSchema;
 use fujo_core::parse::ParseOptions;
-use fujo_core::schema::{Flag, InputSchema, arg, flag, value};
-use rshellcheck_core::{Dialect, optional_checks};
+use fujo_core::schema::Flag;
+use fujo_core::schema::InputSchema;
+use fujo_core::schema::arg;
+use fujo_core::schema::flag;
+use fujo_core::schema::value;
+use rshellcheck_core::Dialect;
+use rshellcheck_core::optional_checks;
 
-use crate::option_table::{ArgKind, COLORS, OPTS, OptDef, SEVERITIES, SUPPORTED_FORMATS, Shell};
+use crate::option_table::ArgKind;
+use crate::option_table::COLORS;
+use crate::option_table::OPTS;
+use crate::option_table::OptDef;
+use crate::option_table::SEVERITIES;
+use crate::option_table::SUPPORTED_FORMATS;
+use crate::option_table::Shell;
 
 const NAME: &str = "rshellcheck";
 

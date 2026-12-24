@@ -1,6 +1,8 @@
 //! Scripts where the port and ShellCheck 0.12.0 gave a wrong or a missing warning.
 
-use rshellcheck_core::{CheckSpec, Shell, check_script};
+use rshellcheck_core::CheckSpec;
+use rshellcheck_core::Shell;
+use rshellcheck_core::check_script;
 
 fn codes(shell: Shell, script: &str) -> Vec<i64> {
     check_script(&CheckSpec {

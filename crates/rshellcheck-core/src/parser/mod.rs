@@ -18,17 +18,30 @@
 //!   `parseProblem`.)
 
 pub(crate) use self::bash_refusals::refusals_of_bash;
-use self::located_syntax_error::{LocatedSyntaxError, NestedText};
+use self::located_syntax_error::LocatedSyntaxError;
+use self::located_syntax_error::NestedText;
 use self::syntax_errors::Blame;
-use crate::ast::{
-    Annotation, AssignmentMode, CaseClause, CaseType, ConditionType, Dashed, Id, IfClause,
-    InnerToken, Piped, Quoted, Token,
-};
+use crate::ast::Annotation;
+use crate::ast::AssignmentMode;
+use crate::ast::CaseClause;
+use crate::ast::CaseType;
+use crate::ast::ConditionType;
+use crate::ast::Dashed;
+use crate::ast::Id;
+use crate::ast::IfClause;
+use crate::ast::InnerToken;
+use crate::ast::Piped;
+use crate::ast::Quoted;
+use crate::ast::Token;
 use crate::ast_lib;
-use crate::interface::{
-    NoExternalSources, Position as FilePosition, Severity, Shell, System, columns,
-};
-use crate::syntax_error::{Construct, SyntaxError};
+use crate::interface::NoExternalSources;
+use crate::interface::Position as FilePosition;
+use crate::interface::Severity;
+use crate::interface::Shell;
+use crate::interface::System;
+use crate::interface::columns;
+use crate::syntax_error::Construct;
+use crate::syntax_error::SyntaxError;
 use reblessive::Stk;
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -45,9 +58,9 @@ mod syntax_errors;
 mod tests;
 mod words;
 
-pub use directives::{
-    read_disable_list, read_extended_analysis_value, unknown_disable_value_message,
-};
+pub use directives::read_disable_list;
+pub use directives::read_extended_analysis_value;
+pub use directives::unknown_disable_value_message;
 
 /// `ShellCheck.Data.commonCommands` — used by the SC1014 parser note to detect
 /// a command mistakenly used as a `[ .. ]`/`[[ .. ]]` test operand.

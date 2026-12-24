@@ -1,5 +1,10 @@
 //! Arithmetic contents `$((..))` / `((..))` (`ShellCheck.Parser` readArithmeticContents family).
-use super::{Id, InnerToken, PResult, Parser, Severity, Token};
+use super::Id;
+use super::InnerToken;
+use super::PResult;
+use super::Parser;
+use super::Severity;
+use super::Token;
 use reblessive::Stk;
 
 impl Parser {

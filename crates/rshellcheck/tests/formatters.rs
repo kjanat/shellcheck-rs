@@ -8,10 +8,19 @@
 //!
 //! which yields SC2046 (warning), SC2005 (style), SC2006 (style, with a fix).
 
-use rshellcheck::formatter::{checkstyle, diff, gcc, json, json1, tty};
-use rshellcheck_core::interface::{
-    Comment, Fix, InsertionPoint, Position, PositionedComment, Replacement, Severity,
-};
+use rshellcheck::formatter::checkstyle;
+use rshellcheck::formatter::diff;
+use rshellcheck::formatter::gcc;
+use rshellcheck::formatter::json;
+use rshellcheck::formatter::json1;
+use rshellcheck::formatter::tty;
+use rshellcheck_core::interface::Comment;
+use rshellcheck_core::interface::Fix;
+use rshellcheck_core::interface::InsertionPoint;
+use rshellcheck_core::interface::Position;
+use rshellcheck_core::interface::PositionedComment;
+use rshellcheck_core::interface::Replacement;
+use rshellcheck_core::interface::Severity;
 
 const CONTENTS: &str = "#!/bin/bash\necho `date`\n";
 

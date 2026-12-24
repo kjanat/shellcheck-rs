@@ -4,9 +4,16 @@
 //! checker applies.
 #![cfg(test)]
 
-use crate::analyzer_lib::{Check, Out, Parameters, get_path, make_parameters};
-use crate::ast::{Annotation, InnerToken, Token};
-use crate::interface::{Code, Shell};
+use crate::analyzer_lib::Check;
+use crate::analyzer_lib::Out;
+use crate::analyzer_lib::Parameters;
+use crate::analyzer_lib::get_path;
+use crate::analyzer_lib::make_parameters;
+use crate::ast::Annotation;
+use crate::ast::InnerToken;
+use crate::ast::Token;
+use crate::interface::Code;
+use crate::interface::Shell;
 use crate::parser::parse_script;
 
 /// The message of the first `code` that the whole pipeline reports on `script`.

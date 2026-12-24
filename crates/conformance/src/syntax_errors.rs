@@ -13,12 +13,19 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Command;
+use std::process::Stdio;
 
-use rshellcheck_core::{CheckSpec, ParsedScript, Severity, Shell, SyntaxError};
+use rshellcheck_core::CheckSpec;
+use rshellcheck_core::ParsedScript;
+use rshellcheck_core::Severity;
+use rshellcheck_core::Shell;
+use rshellcheck_core::SyntaxError;
 
+use crate::Args;
+use crate::corpus;
 use crate::fuzz::sample_scripts;
-use crate::{Args, corpus, script_files};
+use crate::script_files;
 
 /// How bash and the port judge one script.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]

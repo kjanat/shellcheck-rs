@@ -1,16 +1,29 @@
 //! Checks on shell builtins, from `ShellCheck.Checks.Commands`.
+use super::CommandCheck;
+use super::CommandName::Exactly;
 use super::common::word_args;
-use super::{CommandCheck, CommandName::Exactly};
+use crate::analyzer_lib::Out;
+use crate::analyzer_lib::Parameters;
+use crate::analyzer_lib::StackData;
 use crate::analyzer_lib::arguments;
+use crate::analyzer_lib::err;
 use crate::analyzer_lib::get_all_flags;
 use crate::analyzer_lib::get_command_name;
+use crate::analyzer_lib::get_command_token_or_this;
+use crate::analyzer_lib::get_path;
+use crate::analyzer_lib::get_printf_formats;
+use crate::analyzer_lib::get_variable_flow;
+use crate::analyzer_lib::head_id;
+use crate::analyzer_lib::info;
 use crate::analyzer_lib::is_array_expansion;
 use crate::analyzer_lib::is_true_assignment_source;
-use crate::analyzer_lib::{
-    Out, Parameters, StackData, err, get_command_token_or_this, get_path, get_printf_formats,
-    get_variable_flow, head_id, info, simple_command_words, style, warn,
-};
-use crate::ast::{CaseClause, Id, InnerToken, Token};
+use crate::analyzer_lib::simple_command_words;
+use crate::analyzer_lib::style;
+use crate::analyzer_lib::warn;
+use crate::ast::CaseClause;
+use crate::ast::Id;
+use crate::ast::InnerToken;
+use crate::ast::Token;
 use crate::ast_lib;
 use crate::ast_lib::e4m;
 use crate::ast_lib::get_literal_string;
@@ -21,13 +34,19 @@ use crate::ast_lib::is_glob;
 use crate::ast_lib::is_literal;
 use crate::ast_lib::oversimplify_concat;
 
+use crate::cfg::get_braced_modifier;
+use crate::cfg::get_braced_reference;
+use crate::cfg::get_gnu_opts;
+use crate::cfg::get_unquoted_literal;
+use crate::cfg::is_variable_name;
 use crate::cfg::may_become_multiple_args;
-use crate::cfg::{
-    get_braced_modifier, get_braced_reference, get_gnu_opts, get_unquoted_literal, is_variable_name,
-};
-use crate::data::{DECLARING_COMMANDS, FLAGS_FOR_READ};
+use crate::data::DECLARING_COMMANDS;
+use crate::data::FLAGS_FOR_READ;
 use crate::interface::Shell;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::collections::HashMap;
+use std::collections::HashSet;
 
 // Suppress only plain variable expansions whose lifetime is visibly stable.
 // Unknown shell execution and scopes fail closed: this is not a general proof

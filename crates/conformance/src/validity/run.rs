@@ -1,8 +1,17 @@
 use super::ValidityArgs;
-use super::docker::{self, Container, Request, Run};
-use super::matrix::{self, Cell};
-use super::outcomes::{self, Outcome, Outcomes, Row};
-use super::spec::{self, Kind, Spec};
+use super::docker;
+use super::docker::Container;
+use super::docker::Request;
+use super::docker::Run;
+use super::matrix;
+use super::matrix::Cell;
+use super::outcomes;
+use super::outcomes::Outcome;
+use super::outcomes::Outcomes;
+use super::outcomes::Row;
+use super::spec;
+use super::spec::Kind;
+use super::spec::Spec;
 use crate::port_keys;
 use rshellcheck_core::Dialect;
 use rshellcheck_core::dialect_policy::Policy;
@@ -716,7 +725,10 @@ mod tests {
 
     #[test]
     fn the_scripts_of_a_spec_give_one_outcome() {
-        use Outcome::{Absent, Differs, PortMiss, Reproduces};
+        use Outcome::Absent;
+        use Outcome::Differs;
+        use Outcome::PortMiss;
+        use Outcome::Reproduces;
         let combined = |outcomes: &[(Outcome, Outcome)]| {
             let snippets = ["s0\n", "s1\n", "s2\n"];
             let cases: Vec<Case> = snippets

@@ -1,29 +1,43 @@
 //! Loop checks from `ShellCheck.Analytics`.
+use crate::analyzer_lib::Out;
+use crate::analyzer_lib::Parameters;
+use crate::analyzer_lib::Scope;
 use crate::analyzer_lib::arguments;
+use crate::analyzer_lib::err;
+use crate::analyzer_lib::fix_with;
 use crate::analyzer_lib::get_all_flags;
+use crate::analyzer_lib::get_command;
+use crate::analyzer_lib::get_command_basename;
 use crate::analyzer_lib::get_command_name;
+use crate::analyzer_lib::get_command_token_or_this;
+use crate::analyzer_lib::get_path;
+use crate::analyzer_lib::info;
 use crate::analyzer_lib::is_command;
 use crate::analyzer_lib::is_unqualified_command;
-use crate::analyzer_lib::{
-    Out, Parameters, err, fix_with, get_command, get_command_basename, get_command_token_or_this,
-    get_path, info, replace_end, warn, warn_with_fix,
-};
-use crate::analyzer_lib::{Scope, lead_type};
-use crate::ast::{Id, InnerToken, Token};
+use crate::analyzer_lib::lead_type;
+use crate::analyzer_lib::replace_end;
+use crate::analyzer_lib::warn;
+use crate::analyzer_lib::warn_with_fix;
+use crate::ast::Id;
+use crate::ast::InnerToken;
+use crate::ast::Token;
 
 use crate::ast_lib;
 use crate::ast_lib::get_command_sequences;
 use crate::ast_lib::get_literal_string;
 use crate::ast_lib::is_function;
 use crate::ast_lib::is_glob;
+use crate::ast_lib::is_quoteable_expansion;
 use crate::ast_lib::oversimplify;
-use crate::ast_lib::{is_quoteable_expansion, will_split};
+use crate::ast_lib::will_split;
 use crate::cfg::get_gnu_opts;
 use crate::cfg::get_unquoted_literal;
 use crate::cfg::may_become_multiple_args;
 use crate::data::FLAGS_FOR_READ;
 use crate::interface::Fix;
-use crate::pseudo_glob::{PseudoGlob, pseudo_glob_is_superset_of, word_to_exact_pseudo_glob};
+use crate::pseudo_glob::PseudoGlob;
+use crate::pseudo_glob::pseudo_glob_is_superset_of;
+use crate::pseudo_glob::word_to_exact_pseudo_glob;
 
 pub(super) fn check_for_in_quoted(params: &Parameters, t: &Token, out: &mut Out) {
     let InnerToken::T_ForIn { items, .. } = &*t.inner else {

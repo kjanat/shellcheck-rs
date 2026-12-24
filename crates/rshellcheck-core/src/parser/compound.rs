@@ -1,10 +1,19 @@
 //! Compound commands: subshells, groups, if/while/until/for/select/case and function definitions.
-use super::syntax_errors::{after, keyword_before};
-use super::{
-    ALMOST_SPACE_CHARS, CaseClause, CaseType, IfClause, InnerToken, PResult, Parser, Position,
-    Severity, Token, columns,
-};
-use crate::syntax_error::{Construct, ErrorKind};
+use super::ALMOST_SPACE_CHARS;
+use super::CaseClause;
+use super::CaseType;
+use super::IfClause;
+use super::InnerToken;
+use super::PResult;
+use super::Parser;
+use super::Position;
+use super::Severity;
+use super::Token;
+use super::columns;
+use super::syntax_errors::after;
+use super::syntax_errors::keyword_before;
+use crate::syntax_error::Construct;
+use crate::syntax_error::ErrorKind;
 use reblessive::Stk;
 
 impl Parser {
@@ -1581,7 +1590,9 @@ impl Parser {
 #[cfg(test)]
 #[allow(non_snake_case)]
 mod tests {
-    use super::super::tests::{is_not_ok, is_ok, is_warning};
+    use super::super::tests::is_not_ok;
+    use super::super::tests::is_ok;
+    use super::super::tests::is_warning;
     use super::*;
 
     #[test]

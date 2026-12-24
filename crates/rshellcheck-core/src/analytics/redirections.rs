@@ -1,12 +1,23 @@
 //! Redirection and pipeline checks from `ShellCheck.Analytics`.
+use crate::analyzer_lib::Out;
+use crate::analyzer_lib::Parameters;
+use crate::analyzer_lib::err;
 use crate::analyzer_lib::get_all_flags;
 use crate::analyzer_lib::get_closest_command;
+use crate::analyzer_lib::get_command;
 use crate::analyzer_lib::get_command_basename;
-use crate::analyzer_lib::{
-    Out, Parameters, err, get_command, get_command_token_or_this, get_path, has_flag, info,
-    is_command, simple_command_words, style, warn,
-};
-use crate::ast::{Id, InnerToken, Quoted, Token};
+use crate::analyzer_lib::get_command_token_or_this;
+use crate::analyzer_lib::get_path;
+use crate::analyzer_lib::has_flag;
+use crate::analyzer_lib::info;
+use crate::analyzer_lib::is_command;
+use crate::analyzer_lib::simple_command_words;
+use crate::analyzer_lib::style;
+use crate::analyzer_lib::warn;
+use crate::ast::Id;
+use crate::ast::InnerToken;
+use crate::ast::Quoted;
+use crate::ast::Token;
 use crate::ast_lib;
 use crate::ast_lib::get_command_sequences;
 use crate::ast_lib::is_assignment;

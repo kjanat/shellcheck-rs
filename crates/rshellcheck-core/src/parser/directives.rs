@@ -1,5 +1,10 @@
 //! ShellCheck directive annotations (`# shellcheck ...`).
-use super::{ALMOST_SPACE_CHARS, Annotation, PResult, Parser, Position, Severity};
+use super::ALMOST_SPACE_CHARS;
+use super::Annotation;
+use super::PResult;
+use super::Parser;
+use super::Position;
+use super::Severity;
 use crate::interface::ExtendedAnalysisMode;
 use crate::syntax_error::Construct;
 use reblessive::Stk;
@@ -441,7 +446,9 @@ fn read_disable_code(code: &str) -> Option<i64> {
 #[cfg(test)]
 #[allow(non_snake_case)]
 mod tests {
-    use super::super::tests::{is_not_ok, is_ok, is_warning};
+    use super::super::tests::is_not_ok;
+    use super::super::tests::is_ok;
+    use super::super::tests::is_warning;
     use super::*;
 
     #[test]

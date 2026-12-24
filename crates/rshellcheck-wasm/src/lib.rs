@@ -1,11 +1,18 @@
 //! Core-only JSON API shared by native parity tests and an import-free WASM ABI.
 
-use rshellcheck_core::interface::{ExtendedAnalysisMode, InsertionPoint, System};
+use rshellcheck_core::CheckSpec;
+use rshellcheck_core::Dialect;
+use rshellcheck_core::Severity;
+use rshellcheck_core::interface::ExtendedAnalysisMode;
+use rshellcheck_core::interface::InsertionPoint;
+use rshellcheck_core::interface::System;
 use rshellcheck_core::parser::read_extended_analysis_value;
-use rshellcheck_core::{CheckSpec, Dialect, Severity};
-use serde::{Deserialize, Deserializer};
-use serde_json::{Value, json};
-use std::{collections::BTreeMap, rc::Rc};
+use serde::Deserialize;
+use serde::Deserializer;
+use serde_json::Value;
+use serde_json::json;
+use std::collections::BTreeMap;
+use std::rc::Rc;
 
 /// Maximum serialized request size, including virtual source files.
 pub const MAX_REQUEST_BYTES: usize = 16 * 1024 * 1024;

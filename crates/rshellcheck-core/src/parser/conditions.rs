@@ -1,8 +1,14 @@
 //! Test conditions `[ .. ]` and `[[ .. ]]` (`ShellCheck.Parser.readCondition`).
-use super::{
-    COMMON_COMMANDS, ConditionType, InnerToken, PResult, Parser, Position, Severity, Token,
-    ast_lib, columns,
-};
+use super::COMMON_COMMANDS;
+use super::ConditionType;
+use super::InnerToken;
+use super::PResult;
+use super::Parser;
+use super::Position;
+use super::Severity;
+use super::Token;
+use super::ast_lib;
+use super::columns;
 use crate::syntax_error::Construct;
 use reblessive::Stk;
 
@@ -1146,7 +1152,8 @@ impl Parser {
 #[cfg(test)]
 #[allow(non_snake_case)]
 mod tests {
-    use super::super::tests::{is_ok, is_warning};
+    use super::super::tests::is_ok;
+    use super::super::tests::is_warning;
     use super::*;
 
     #[test]

@@ -1,15 +1,37 @@
 //! Data-flow checks (CFG based) from `ShellCheck.Analytics`.
-use crate::analyzer_lib::{
-    Out, Parameters, StackData, dist, fix_with, get_all_flags, get_command, get_command_basename,
-    get_path, info, info_with_fix, is_array_expansion, is_counting_reference, is_param_to,
-    is_quote_free, is_quoted_alternative_reference, replace_end, replace_start, style_with_fix,
-    used_as_command_name, warn,
-};
-use crate::ast::{Id, InnerToken, Token};
+use crate::analyzer_lib::Out;
+use crate::analyzer_lib::Parameters;
+use crate::analyzer_lib::StackData;
+use crate::analyzer_lib::dist;
+use crate::analyzer_lib::fix_with;
+use crate::analyzer_lib::get_all_flags;
+use crate::analyzer_lib::get_command;
+use crate::analyzer_lib::get_command_basename;
+use crate::analyzer_lib::get_path;
+use crate::analyzer_lib::info;
+use crate::analyzer_lib::info_with_fix;
+use crate::analyzer_lib::is_array_expansion;
+use crate::analyzer_lib::is_counting_reference;
+use crate::analyzer_lib::is_param_to;
+use crate::analyzer_lib::is_quote_free;
+use crate::analyzer_lib::is_quoted_alternative_reference;
+use crate::analyzer_lib::replace_end;
+use crate::analyzer_lib::replace_start;
+use crate::analyzer_lib::style_with_fix;
+use crate::analyzer_lib::used_as_command_name;
+use crate::analyzer_lib::warn;
+use crate::ast::Id;
+use crate::ast::InnerToken;
+use crate::ast::Token;
 use crate::ast_lib::oversimplify_concat;
-use crate::cfg::{CFVariableProp, get_braced_modifier, get_braced_reference, is_variable_char};
+use crate::cfg::CFVariableProp;
+use crate::cfg::get_braced_modifier;
+use crate::cfg::get_braced_reference;
+use crate::cfg::is_variable_char;
 use crate::cfg_analysis::SpaceStatus;
-use crate::data::{COMMON_COMMANDS, INTERNAL_VARIABLES, SPECIAL_VARIABLES_WITHOUT_SPACES};
+use crate::data::COMMON_COMMANDS;
+use crate::data::INTERNAL_VARIABLES;
+use crate::data::SPECIAL_VARIABLES_WITHOUT_SPACES;
 use std::collections::BTreeMap;
 
 pub(super) fn check_unused_assignments(params: &Parameters, _root: &Token, out: &mut Out) {

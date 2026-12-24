@@ -1,7 +1,8 @@
 //! Exposes the upstream ShellCheck pin from `upstream.json` to the CLI and
 //! generates the completion scripts it embeds.
 
-use sha2::{Digest, Sha256};
+use sha2::Digest;
+use sha2::Sha256;
 use std::error::Error;
 use std::fmt::Write as _;
 use std::path::PathBuf;

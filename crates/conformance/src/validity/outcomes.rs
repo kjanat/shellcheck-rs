@@ -3,9 +3,11 @@ use std::fmt::Write;
 use std::path::Path;
 
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
+use serde::Serialize;
 
-use super::matrix::{Matrix, version_cmp};
+use super::matrix::Matrix;
+use super::matrix::version_cmp;
 use super::spec::Spec;
 
 #[derive(Serialize, Deserialize, JsonSchema, Default)]
@@ -166,7 +168,8 @@ fn code_span(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::validity::spec::{Observe, Script};
+    use crate::validity::spec::Observe;
+    use crate::validity::spec::Script;
 
     fn row(code: i64, shell: &str, version: &str, outcome: Outcome) -> Row {
         Row {

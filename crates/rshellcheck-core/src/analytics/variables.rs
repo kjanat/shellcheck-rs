@@ -1,11 +1,24 @@
 //! Variable and array checks from `ShellCheck.Analytics`.
 use super::common::surround_with;
+use crate::analyzer_lib::DataSource;
+use crate::analyzer_lib::DataType;
+use crate::analyzer_lib::Out;
+use crate::analyzer_lib::Parameters;
+use crate::analyzer_lib::Scope;
+use crate::analyzer_lib::StackData;
+use crate::analyzer_lib::err;
+use crate::analyzer_lib::get_associative_arrays;
+use crate::analyzer_lib::get_path;
+use crate::analyzer_lib::info;
 use crate::analyzer_lib::is_true_assignment_source;
-use crate::analyzer_lib::{
-    DataSource, DataType, Out, Parameters, Scope, StackData, err, get_associative_arrays, get_path,
-    info, style, warn, warn_with_fix, word_parts,
-};
-use crate::ast::{AssignmentMode, Id, InnerToken, Token};
+use crate::analyzer_lib::style;
+use crate::analyzer_lib::warn;
+use crate::analyzer_lib::warn_with_fix;
+use crate::analyzer_lib::word_parts;
+use crate::ast::AssignmentMode;
+use crate::ast::Id;
+use crate::ast::InnerToken;
+use crate::ast::Token;
 use crate::ast_lib;
 use crate::ast_lib::get_word_parts;
 use crate::ast_lib::is_command_substitution;
@@ -519,7 +532,9 @@ fn is_indexed(expr: &Token) -> bool {
 }
 
 fn commarray_literal(t: &Token) -> String {
-    use InnerToken::{T_IndexedElement, T_Literal, T_NormalWord};
+    use InnerToken::T_IndexedElement;
+    use InnerToken::T_Literal;
+    use InnerToken::T_NormalWord;
     let mut out = String::new();
     let mut pending = vec![t];
     while let Some(t) = pending.pop() {

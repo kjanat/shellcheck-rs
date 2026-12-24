@@ -5,12 +5,17 @@
 //! [`crate::deviations`] sanctions it.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+use std::path::PathBuf;
 
 use actions_rs::Annotation;
 
-use crate::judge::{Comparison, compare};
-use crate::{Args, CommentKey, oracle, script_files};
+use crate::Args;
+use crate::CommentKey;
+use crate::judge::Comparison;
+use crate::judge::compare;
+use crate::oracle;
+use crate::script_files;
 
 /// A parse error in one tool can hide hundreds of findings in it.
 const SHOWN_PER_SCRIPT: usize = 10;
@@ -161,7 +166,9 @@ fn difference(path: &str, port: &[CommentKey], oracle: &[CommentKey]) -> String 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::oracle::testing::{DIRTY_ORACLE, Scratch, fake_oracle};
+    use crate::oracle::testing::DIRTY_ORACLE;
+    use crate::oracle::testing::Scratch;
+    use crate::oracle::testing::fake_oracle;
     use clap::Parser;
 
     #[test]

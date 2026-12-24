@@ -41,11 +41,20 @@ mod validity;
 use std::process::ExitCode;
 use std::rc::Rc;
 
-use actions_rs::{Annotation, Cell, Summary, log, output};
-use clap::{ArgAction, Parser, ValueEnum};
-use rshellcheck::formatter::{fixer, json1};
+use actions_rs::Annotation;
+use actions_rs::Cell;
+use actions_rs::Summary;
+use actions_rs::log;
+use actions_rs::output;
+use clap::ArgAction;
+use clap::Parser;
+use clap::ValueEnum;
+use rshellcheck::formatter::fixer;
+use rshellcheck::formatter::json1;
 use rshellcheck::options::parse_dialect;
-use rshellcheck_core::interface::{CheckSpec, NoExternalSources, PositionedComment};
+use rshellcheck_core::interface::CheckSpec;
+use rshellcheck_core::interface::NoExternalSources;
+use rshellcheck_core::interface::PositionedComment;
 use serde_json::Value;
 
 // Comparison keys

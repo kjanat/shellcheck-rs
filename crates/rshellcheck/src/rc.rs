@@ -20,25 +20,32 @@
 //! SC1103, SC1107, SC1125, SC1145, SC1146) to the script's, positioned in the
 //! rc file. Its parse problems (SC1017) stand even when the rc file fails.
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
+use std::cell::RefCell;
 use std::path::Path;
 
 use rshellcheck_core::Dialect;
 use rshellcheck_core::ast::Annotation;
-use rshellcheck_core::editor_config::{
-    invalid_root_lines, is_editor_config_root, is_rejection, rejected_root,
-};
-use rshellcheck_core::interface::{
-    CheckSpec, RcDirectives, RcParseNote, RcParseProblem, Severity, decode_bytes,
-};
-use rshellcheck_core::parser::{
-    ALMOST_SPACE_CHARS, read_disable_list, read_extended_analysis_value,
-    unknown_disable_value_message,
-};
+use rshellcheck_core::editor_config::invalid_root_lines;
+use rshellcheck_core::editor_config::is_editor_config_root;
+use rshellcheck_core::editor_config::is_rejection;
+use rshellcheck_core::editor_config::rejected_root;
+use rshellcheck_core::interface::CheckSpec;
+use rshellcheck_core::interface::RcDirectives;
+use rshellcheck_core::interface::RcParseNote;
+use rshellcheck_core::interface::RcParseProblem;
+use rshellcheck_core::interface::Severity;
+use rshellcheck_core::interface::decode_bytes;
+use rshellcheck_core::parser::ALMOST_SPACE_CHARS;
+use rshellcheck_core::parser::read_disable_list;
+use rshellcheck_core::parser::read_extended_analysis_value;
+use rshellcheck_core::parser::unknown_disable_value_message;
 
-use crate::paths::{
-    app_user_data_directory, does_file_exist, io_error_message, normalize_path, xdg_config_file,
-};
+use crate::paths::app_user_data_directory;
+use crate::paths::does_file_exist;
+use crate::paths::io_error_message;
+use crate::paths::normalize_path;
+use crate::paths::xdg_config_file;
 
 /// The directives of one rc file.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

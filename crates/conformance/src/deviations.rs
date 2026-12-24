@@ -15,11 +15,13 @@
 //! port pinning the better behaviour.
 
 use std::io::Write;
-use std::process::{Command, Stdio};
+use std::process::Command;
+use std::process::Stdio;
 
+use rshellcheck_core::Dialect;
+use rshellcheck_core::Shell;
 use rshellcheck_core::data::shell_from_filename;
 use rshellcheck_core::interface::Position;
-use rshellcheck_core::{Dialect, Shell};
 
 use crate::CommentKey;
 use crate::oracle::Oracle;
@@ -124,7 +126,8 @@ fn parsed_root(script: &str, filename: &str) -> Option<rshellcheck_core::ast::To
 }
 
 fn upstream_refuses_body(root: &rshellcheck_core::ast::Token) -> bool {
-    use rshellcheck_core::ast::{Annotation, InnerToken};
+    use rshellcheck_core::ast::Annotation;
+    use rshellcheck_core::ast::InnerToken;
     let InnerToken::T_Annotation { annotations, token } = &*root.inner else {
         return false;
     };

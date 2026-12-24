@@ -17,9 +17,13 @@ use std::collections::HashSet;
 
 use actions_rs::Annotation;
 
+use crate::Args;
+use crate::CommentKey;
 use crate::corpus;
+use crate::keys_match;
 use crate::oracle::Oracle;
-use crate::{Args, CommentKey, keys_match, port_keys, render_keys};
+use crate::port_keys;
+use crate::render_keys;
 
 /// A divergence as the search records it: signature, dialect, the input that
 /// produced it, and both sides' answers.

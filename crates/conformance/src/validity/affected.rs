@@ -6,11 +6,13 @@
 //! therefore disappear). Cells without a resolved OCI digest are always
 //! selected.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::process::Command;
 
-use toml::{Table, Value};
+use toml::Table;
+use toml::Value;
 
 /// Fields which change the image build; the digest and runtime metadata do
 /// not.
@@ -192,7 +194,8 @@ pub fn affected(base: Option<&str>, dir: &Path) -> Result<Vec<String>, String> {
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::atomic::AtomicU64;
+    use std::sync::atomic::Ordering;
 
     use super::*;
 
