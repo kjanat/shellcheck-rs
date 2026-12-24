@@ -17,29 +17,15 @@ changes are intentional. Preserve Rust regression tests when updating upstream.
 
 ## Source map
 
-Where the code of each upstream Haskell module is now. The Rust layout is free
-to change: move code when another layout works better, and update this table.
-Port functions keep the Haskell name in snake_case and carry every Haskell
-comment.
+Ported Rust files name the ShellCheck module they come from. This prints the
+current map:
 
-| Upstream                | Rust                                                    |
-| ----------------------- | ------------------------------------------------------- |
-| `AnalyzerLib.hs`        | `crates/rshellcheck-core/src/analyzer_lib.rs`           |
-| `Analytics.hs`          | `crates/rshellcheck-core/src/analytics/<theme>.rs`      |
-| `Checks/*.hs`           | `crates/rshellcheck-core/src/checks/`                   |
-| `Data.hs`               | `crates/rshellcheck-core/src/data.rs`                   |
-| `Parser.hs`             | `crates/rshellcheck-core/src/parser/`                   |
-| `CFG.hs`, `CFGAnalysis` | `crates/rshellcheck-core/src/cfg.rs`, `cfg_analysis.rs` |
-| `Checker.hs`            | `crates/rshellcheck-core/src/checker.rs`                |
-| CLI, formatters         | `crates/rshellcheck`                                    |
-| WASM bindings           | `crates/rshellcheck-wasm`                               |
-| differential harness    | `crates/conformance`                                    |
+```sh
+rg --max-count 1 '^//! .*ShellCheck\.' crates
+```
 
-Analytics themes: `variables.rs` holds scope and subshell checks,
-`flow.rs` holds variable-flow checks (SC2034, errexit), `commands.rs`,
-`quoting.rs`, `conditions.rs`, `arithmetic.rs`, `loops.rs`,
-`redirections.rs`, `script.rs`. `extensions.rs` holds SC9001
-and SC9002, and `parser/bash_refusals.rs` holds SC9003.
+Ported functions mostly have the Haskell name in snake_case, so you can search
+for it. Put code where it fits best: the map only shows where it is today.
 
 ## Tests
 

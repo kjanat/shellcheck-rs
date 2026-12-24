@@ -6,9 +6,6 @@
 //! It is intended to be embedded directly (e.g. by a language server);
 //! the CLI and text formatters live in a separate crate.
 //!
-//! Module layout mirrors the Haskell `ShellCheck.*` hierarchy so the port can
-//! be verified module-by-module against the original.
-//!
 //! Pipeline (see [`checker`]):
 //! 1. [`parser`] : source -> AST + id/position map + SC1xxx parse comments
 //! 2. [`analyzer_lib`] + [`analytics`] / [`checks`] : AST -> `TokenComment`s
