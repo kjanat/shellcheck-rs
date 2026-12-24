@@ -49,8 +49,8 @@
   false when `b` equals `c`. ShellCheck warns there.
 - SC2333 and SC2334 ("always false") stay silent for
   `[ "$a" -eq 10 ] && [[ "$a" -eq 010 ]]`, which is true for `a=010`, for a number
-  past 18 digits, which can wrap around to the other one, and in bash for
-  `$'\cA'` and `$'\x01'`, which are the same character.
+  past 2^63 - 1 in `[[ ]]` or `(( ))`, which can wrap around to the other one, and
+  in bash for `$'\cA'` and `$'\x01'`, which are the same character.
 - SC2016 also finds a command in backticks that starts on the line after the
   backtick, with or without an indent. It stays silent for a Markdown code fence
   in a quoted text, such as ` ```sh ` before the lines of an example.

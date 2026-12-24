@@ -670,31 +670,49 @@ fn can_equal_both(
     let SecondValue::Step(step) = second_value(value) else {
         return true;
     };
-    // Bash reads `$'\cA'` as the byte 1. The other shells were not asked.
-    let control_characters = params.dialect == Dialect::Bash;
-    let (Some(first), Some(second)) = (
-        ast_lib::comparable_literal_string(constant1, control_characters),
-        ast_lib::comparable_literal_string(constant2, control_characters),
-    ) else {
-        return true;
-    };
     if !are_numbers {
-        return first == second;
+        // Bash reads `$'\cA'` as the byte 1. The other shells were not asked.
+        let control_characters = params.dialect == Dialect::Bash;
+        return match (
+            ast_lib::comparable_literal_string(constant1, control_characters),
+            ast_lib::comparable_literal_string(constant2, control_characters),
+        ) {
+            (Some(first), Some(second)) => first == second,
+            _ => true,
+        };
     }
-    // The shell computes any other number: `b` is a variable, `0x10` is 16 and `1+1` is 2. Past
-    // 18 digits a number can wrap around.
-    let is_written_out = |constant: &str| {
-        constant.bytes().all(|b| b.is_ascii_digit()) && constant.trim_start_matches('0').len() <= 18
-    };
-    if !is_written_out(&first) || !is_written_out(&second) {
+    // The shell computes any other number: `b` is a variable, `0x10` is 16 and `1+1` is 2.
+    let (Some((negative1, digits1)), Some((negative2, digits2))) =
+        (written_number(constant1), written_number(constant2))
+    else {
         return true;
-    }
-    let (Some(first), Some(second)) = (
-        reader1.number(params.dialect, &first),
-        reader2.number(params.dialect, &second),
-    ) else {
+    };
+    // `[ ]` refuses a number past 2^63 - 1 in bash and dash. `[[ ]]` and `(( ))` wrap around
+    // in bash, so two such numbers can be the same one. The other shells were not asked.
+    let refuses_a_large_one = |reader: Reader| {
+        matches!(reader, Reader::Test(ConditionType::SingleBracket))
+            && matches!(params.dialect, Dialect::Bash | Dialect::Dash)
+    };
+    let read = |reader: Reader, digits: &str| {
+        // 2^63 - 1 has 21 digits in octal.
+        if digits.trim_start_matches('0').len() > 21 {
+            return (!refuses_a_large_one(reader)).then_some(None);
+        }
+        let number = reader.number(params.dialect, digits)?;
+        if number.is_empty() || number.parse::<i64>().is_ok() {
+            Some(Some(number))
+        } else {
+            (!refuses_a_large_one(reader)).then_some(None)
+        }
+    };
+    let (Some(first), Some(second)) = (read(reader1, &digits1), read(reader2, &digits2)) else {
         return when_refused;
     };
+    let (Some(first), Some(second)) = (first, second) else {
+        return true;
+    };
+    // `-0` is 0.
+    let same_sign = (negative1 && !first.is_empty()) == (negative2 && !second.is_empty());
     let octal = |reader: Reader| reader.reads_octal(params.dialect);
     if octal(reader1) != octal(reader2) {
         // `[ $a -eq 10 ] && [[ $a -eq 010 ]]` holds for `a=010`: one test reads it as 10 and
@@ -705,18 +723,42 @@ fn can_equal_both(
             (&second, &first)
         };
         let with_a_zero = u128::from_str_radix(decimal, 8).map(|value| value.to_string());
-        return step != 0 || first == second || with_a_zero.as_ref() == Ok(as_octal);
+        return step != 0
+            || (same_sign && (first == second || with_a_zero.as_ref() == Ok(as_octal)));
     }
     if step == 0 {
-        return first == second;
+        return same_sign && first == second;
     }
-    let value_of = |digits: &str| match digits {
-        "" => Some(0),
-        _ => digits.parse::<i128>().ok(),
+    let value_of = |negative: bool, digits: &str| {
+        let value = match digits {
+            "" => Some(0),
+            _ => digits.parse::<i128>().ok(),
+        };
+        value.map(|value| if negative { -value } else { value })
     };
-    value_of(&first)
+    value_of(negative1, &first)
         .and_then(|first| first.checked_add(step.into()))
-        .is_some_and(|next| value_of(&second) == Some(next))
+        .is_some_and(|next| value_of(negative2, &second) == Some(next))
+}
+
+/// A number that the script writes out: whether a `-` stands before it, and its digits. `None`
+/// for anything the shell has to compute, and for an escape that shells read differently.
+fn written_number(constant: &Token) -> Option<(bool, String)> {
+    let (sign, number) = match &*constant.inner {
+        // `(( a != -1 ))` has the sign as an operator.
+        InnerToken::TA_Unary { op, operand } if op == "-" || op == "+" => {
+            (Some(op.as_str()), operand)
+        }
+        _ => (None, constant),
+    };
+    let text = ast_lib::comparable_literal_string(number, false)?;
+    let (sign, digits) = match (sign, text.strip_prefix(['-', '+'])) {
+        (None, Some(digits)) => (Some(&text[..1]), digits),
+        _ => (sign, text.as_str()),
+    };
+    let is_written_out =
+        digits.bytes().all(|b| b.is_ascii_digit()) && !(sign.is_some() && digits.is_empty());
+    is_written_out.then(|| (sign == Some("-"), digits.to_string()))
 }
 
 /// SC2050 / SC2193 — `checkConstantIfs`.

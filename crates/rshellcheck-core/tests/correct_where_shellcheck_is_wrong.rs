@@ -76,6 +76,62 @@ fn two_tests_against_the_same_value_are_not_always_true() {
     }
 }
 
+/// A sign belongs to a number that the script writes out. Bash gives true for every value of `a`
+/// in the first list, and false for `a=-1`, `a=1`, `a=0` and `a=-010` in the second one.
+#[test]
+fn a_number_with_a_sign_is_a_known_number() {
+    for (script, code) in [
+        ("[[ $a -ne -1 || $a -ne -2 ]]", 2055),
+        ("[[ $a -ne +1 || $a -ne 2 ]]", 2055),
+        ("[[ $a -ne -1 || $a -ne 1 ]]", 2055),
+        ("[[ $a -ne -010 || $a -ne -10 ]]", 2055),
+        ("[ $x -ne 0 ] || [ $x -ne -1 ]", 2252),
+        ("[ \"$a\" -ne -010 ] || [ \"$a\" -ne -8 ]", 2252),
+        ("(( a != -1 || a != 1 ))", 2056),
+        ("(( a != - 1 || a != -2 ))", 2056),
+        ("[[ $a -ne 1 || $a -ne 1000000000000000000 ]]", 2055),
+        ("[[ $a -ne 1 || $a -ne 9223372036854775807 ]]", 2055),
+    ] {
+        let codes = codes(Shell::Bash, script);
+        assert!(codes.contains(&code), "{script}: {codes:?}");
+    }
+    for script in [
+        "a=-1; [[ $a -ne -1 || $a -ne -01 ]] || echo",
+        "a=1; [[ $a -ne +1 || $a -ne 1 ]] || echo",
+        "a=0; [[ $a -ne -0 || $a -ne 0 ]] || echo",
+        "a=-8; [[ $a -ne -010 || $a -ne -8 ]] || echo",
+        "a=-1; (( a != -1 || a != -01 )) || echo",
+        "a=-1; [ \"$a\" -ne -1 ] || [ \"$a\" -ne -01 ] || echo",
+        "a=0; [ \"$a\" -ne -0 -o \"$a\" -ne 0 ] || echo",
+        "a=-010; [ \"$a\" -ne -10 ] || [[ \"$a\" -ne -010 ]] || echo",
+    ] {
+        let codes = codes(Shell::Bash, script);
+        for code in [2055, 2056, 2252] {
+            assert!(!codes.contains(&code), "{script}: {codes:?}");
+        }
+    }
+}
+
+/// `[ ]` refuses a number past 2^63 - 1 in bash and dash, so the test with it fails for every
+/// value. `[[ ]]` wraps around in bash: 2^64 + 1 is 1 there.
+#[test]
+fn a_number_past_the_range_is_refused_by_the_test_command() {
+    let large = "[ \"$a\" -eq 1 ] && [ \"$a\" -eq 18446744073709551617 ]";
+    for dialect in [Dialect::Bash, Dialect::Dash] {
+        assert!(codes_as(Some(dialect), large).contains(&2333), "{dialect:?}");
+    }
+    for script in [
+        "a=1; [ \"$a\" -ne 1 ] || [ \"$a\" -ne 9223372036854775808 ] || echo",
+        "a=1; [[ $a -ne 1 || $a -ne 18446744073709551617 ]] || echo",
+        "a=1; [[ $a -eq 1 && $a -eq 18446744073709551617 ]] && echo",
+    ] {
+        let codes = codes(Shell::Bash, script);
+        for code in [2055, 2252, 2333] {
+            assert!(!codes.contains(&code), "{script}: {codes:?}");
+        }
+    }
+}
+
 /// The test is false in each of these, so bash runs `|| echo`. What the value is compared with
 /// is only known when the script runs.
 #[test]

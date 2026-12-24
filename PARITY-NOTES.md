@@ -883,9 +883,12 @@ true
 ```
 
 The port gives no warning where a constant is an expansion, where a number is
-not written in digits (a variable name, `0x10`, `-01`, `1+1`) or has more than
-18 digits, and where `[ ]` and `[[ ]]` read one text with a leading zero as the
-two numbers. The second and third script are ShellCheck's own
+not written in digits with at most one sign before them (a variable name,
+`0x10`, `1+1`), where `[[ ]]` or `(( ))` gets a number past 2^63 - 1, and where
+`[ ]` and `[[ ]]` read one text with a leading zero as the two numbers. A sign
+is part of the number: `-1` and `-01` are one number, `-1` and `-2` are two.
+`[ ]` refuses a number past 2^63 - 1 in bash and dash, so a test with one fails
+for every value there. The second and third script are ShellCheck's own
 `prop_checkOrNeq2` and `prop_checkOrNeq1`.
 
 ShellCheck also warns about `(( a++ == 1 && a++ == 2 ))`, which is true for `a=1`.
