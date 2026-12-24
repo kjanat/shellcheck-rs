@@ -32,7 +32,7 @@ cd build
 rm $1
 ```
 
-```text
+```console
 $ rshellcheck clean.sh
 
 In clean.sh line 2:
