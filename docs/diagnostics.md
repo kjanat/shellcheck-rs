@@ -161,6 +161,8 @@ or `typeset`, `declare` and `readonly` with `-f` and `-u`/`-U`) also keep floor
 codes. Plain `functions`/`typeset` listings and ordinary variable attributes do not trigger this guard.
 GNU `env -S` quoting, escapes and comments are decoded when identifying the
 interpreter and checking its flags. Dynamic expansions or unsupported `env` arguments keep floor codes.
+A text that `env` can't split into a first word, such as `-S 'zsh` or `-S '' zsh`, names no
+interpreter and gets SC1008.
 Upstream dialects
 never consult the table. `tcsh` is not a dialect: its grammar is unrelated and
 its shebang still draws SC1071.

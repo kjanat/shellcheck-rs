@@ -48,6 +48,9 @@
 - `echo ${ a | then b; }` gets no SC9003. Bash 5.2 reads `${ ..; }` as the text
   of an expansion, and `bash -n` accepts it. A `$(..)` in that text is still
   checked.
+- `#!/usr/bin/env -S 'bash` and `#!/usr/bin/env -S '' bash` get SC1008, as in
+  ShellCheck. `env` starts no shell for a text with an open quote or an empty
+  first word. Such a line got no warning.
 
 ## [2.0.0] - 2026-12-12
 
