@@ -21,6 +21,9 @@
 //! The port runs in-process (`rshellcheck_core::check_script`); only the oracle
 //! costs a process, and those are batched.
 //!
+//! A script that ShellCheck gives no answer for was not compared, and it fails
+//! either run with a harness error (see [`unanswered`]).
+//!
 //! Exit codes: 0 = agreement, 1 = at least one divergence, 2 = harness error.
 
 mod bench;
@@ -36,6 +39,7 @@ mod script_files;
 mod shells;
 mod snapshot;
 mod syntax_errors;
+mod unanswered;
 mod validity;
 
 use std::process::ExitCode;
@@ -265,36 +269,6 @@ pub fn job_summary(headline: &str, stats: &[(&str, &dyn std::fmt::Display)]) {
     }
 }
 
-/// Report the inputs the oracle died on, separately from divergences.
-///
-/// There is no comparison to make for these — the reference implementation
-/// produced no answer — so they are neither agreement nor divergence. They are
-/// still the most interesting thing a run can find, so they are printed, and
-/// the count is returned for the caller's summary line.
-fn report_crashes(oracle: &oracle::Oracle, max: usize, quiet: bool) -> usize {
-    let crashes = oracle.crashes();
-    if crashes.is_empty() {
-        return 0;
-    }
-    if !quiet {
-        for (script, why) in crashes.iter().take(max) {
-            println!("ORACLE CRASH ({why})");
-            println!("  script: {script:?}");
-            if actions_rs::env::is_github_actions() {
-                log::warning(format!("Oracle crashed: {why}\nscript: {script:?}"));
-            }
-        }
-        if crashes.len() > max {
-            println!("... and {} more", crashes.len() - max);
-        }
-    }
-    println!(
-        "oracle crashed on {} input(s) -- an upstream defect, not a divergence",
-        crashes.len()
-    );
-    crashes.len()
-}
-
 // gate: ShellCheck's own prop_ properties
 
 fn gate(args: &Args) -> Result<bool, String> {
@@ -333,13 +307,16 @@ fn gate(args: &Args) -> Result<bool, String> {
         .iter()
         .map(|e| (oracle.name(), e.script.clone()))
         .collect();
-    let by_name = oracle.check(&named, shell)?;
+    let (by_name, mut reasons) = unanswered::check(&oracle, &named, shell, None)?;
 
+    let mut unanswered = unanswered::Unanswered::default();
     let mut divergent: Vec<(String, Vec<CommentKey>, Vec<CommentKey>)> = Vec::new();
     let mut deviations: Vec<(String, Vec<&'static deviations::Deviation>)> = Vec::new();
     let mut compared = 0usize;
     for (entry, (name, script)) in entries.iter().zip(&named) {
         let Some(ocomments) = by_name.get(name) else {
+            let why = reasons.of(script);
+            unanswered.record(&oracle, &entry.id, script, shell, None, why);
             continue;
         };
         compared += 1;
@@ -358,33 +335,9 @@ fn gate(args: &Args) -> Result<bool, String> {
         }
     }
 
-    // The optional checks, which nothing above can reach: a property's script
-    // runs with the default set, so a `--enable` check that does nothing agrees
-    // with the oracle everywhere. Both of upstream's examples per check, with
-    // that check enabled on both sides.
-    let mut optional_checked = 0usize;
-    for ex in corpus::optional_examples(&src)? {
-        for (kind, script) in [("positive", &ex.positive), ("negative", &ex.negative)] {
-            let name = oracle.name();
-            let named = [(name.clone(), script.clone())];
-            let by_name = oracle.check_with(&named, shell, Some(&ex.name))?;
-            let Some(ocomments) = by_name.get(&name) else {
-                continue;
-            };
-            optional_checked += 1;
-            let path = oracle.dir().join(&name);
-            let ok = oracle_keys(ocomments);
-            let pk = port_keys_with(
-                script,
-                &path.to_string_lossy(),
-                shell,
-                std::slice::from_ref(&ex.name),
-            )?;
-            if !keys_match(&pk, &ok) {
-                divergent.push((format!("--enable={} ({kind})", ex.name), pk, ok));
-            }
-        }
-    }
+    let optional = corpus::optional_examples(&src)?;
+    let optional_checked =
+        compare_optional(&oracle, &optional, shell, &mut divergent, &mut unanswered)?;
 
     if !args.quiet {
         print_divergences(
@@ -394,7 +347,7 @@ fn gate(args: &Args) -> Result<bool, String> {
             args.fuzzing.max_findings,
         );
     }
-    let crashes = report_crashes(&oracle, args.fuzzing.max_findings, args.quiet);
+    unanswered.report(args.fuzzing.max_findings, args.quiet);
     let agree = compared + optional_checked - divergent.len() - deviations.len();
     let line = format!(
         "gate: {compared} properties + {optional_checked} optional-check examples, \
@@ -411,11 +364,55 @@ fn gate(args: &Args) -> Result<bool, String> {
             ("agree", &agree),
             ("divergences", &divergent.len()),
             ("deviations", &deviations.len()),
-            ("oracle_crashes", &crashes),
+            ("oracle_crashes", &unanswered.known()),
+            ("unanswered", &unanswered.unexplained()),
             ("unreplayable_properties", &coverage_skipped),
         ],
     );
+    unanswered.verdict(args.oracle(), entries.len() + 2 * optional.len())?;
     Ok(divergent.is_empty())
+}
+
+/// Compare the optional checks, which the properties cannot reach: a
+/// property's script runs with the default set, so a `--enable` check that
+/// does nothing agrees with the oracle everywhere. Both of upstream's examples
+/// per check, with that check enabled on both sides. Returns how many examples
+/// the oracle answered for.
+fn compare_optional(
+    oracle: &oracle::Oracle,
+    optional: &[corpus::OptionalExample],
+    shell: Option<&str>,
+    divergent: &mut Vec<(String, Vec<CommentKey>, Vec<CommentKey>)>,
+    unanswered: &mut unanswered::Unanswered,
+) -> Result<usize, String> {
+    let mut optional_checked = 0usize;
+    for ex in optional {
+        for (kind, script) in [("positive", &ex.positive), ("negative", &ex.negative)] {
+            let name = oracle.name();
+            let named = [(name.clone(), script.clone())];
+            let enable = Some(ex.name.as_str());
+            let (by_name, mut reasons) = unanswered::check(oracle, &named, shell, enable)?;
+            let Some(ocomments) = by_name.get(&name) else {
+                let example = format!("--enable={} ({kind})", ex.name);
+                let why = reasons.of(script);
+                unanswered.record(oracle, &example, script, shell, enable, why);
+                continue;
+            };
+            optional_checked += 1;
+            let path = oracle.dir().join(&name);
+            let ok = oracle_keys(ocomments);
+            let pk = port_keys_with(
+                script,
+                &path.to_string_lossy(),
+                shell,
+                std::slice::from_ref(&ex.name),
+            )?;
+            if !keys_match(&pk, &ok) {
+                divergent.push((format!("--enable={} ({kind})", ex.name), pk, ok));
+            }
+        }
+    }
+    Ok(optional_checked)
 }
 
 /// The gate's divergences and sanctioned deviations, at most `max` of each,
@@ -926,5 +923,92 @@ mod tests {
     fn command_definition_is_well_formed() {
         use clap::CommandFactory;
         Args::command().debug_assert();
+    }
+
+    /// `conformance <command>` with `flags`, against an upstream tree that holds a property for
+    /// each of `scripts` and an optional check for each pair in `optional`, with `oracle` as the
+    /// body of the oracle.
+    #[cfg(unix)]
+    fn status_of(
+        command: &str,
+        flags: &[&str],
+        oracle: &str,
+        scripts: &[&str],
+        optional: &[(&str, &str)],
+    ) -> u8 {
+        static RUNS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let run = RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let scratch = oracle::testing::Scratch::new(&format!("status-of-{command}-{run}"));
+        drop(oracle::testing::fake_oracle(scratch.path(), oracle));
+        corpus::testing::upstream_tree(scratch.path(), scripts, optional);
+        let (oracle, repo) = (scratch.path().join("oracle"), scratch.path());
+        let fixed = [
+            "conformance".as_ref(),
+            command.as_ref(),
+            "--quiet".as_ref(),
+            "--oracle".as_ref(),
+            oracle.as_os_str(),
+            "--repo".as_ref(),
+            repo.as_os_str(),
+        ];
+        let flags = flags.iter().map(std::ffi::OsStr::new);
+        let args = Args::try_parse_from(fixed.into_iter().chain(flags)).expect("args");
+        status(&match args.cmd {
+            Command::Gate => gate(&args),
+            Command::Fuzz => fuzz::run(&args),
+            _ => unreachable!("{command} is not a command these tests run"),
+        })
+    }
+
+    #[cfg(unix)]
+    const CLEAN: &str = "#!/bin/sh\ntrue";
+
+    #[cfg(unix)]
+    #[test]
+    fn a_property_without_an_answer_fails_the_gate_with_an_error() {
+        let mute = unanswered::testing::dies_on("mute", 3);
+        assert_eq!(status_of("gate", &[], &mute, &[CLEAN], &[]), 0);
+        assert_eq!(
+            status_of("gate", &[], &mute, &[CLEAN, "#!/bin/sh\n# mute"], &[]),
+            2
+        );
+        assert_eq!(status_of("gate", &[], "exit 2", &[CLEAN], &[]), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_optional_example_without_an_answer_fails_the_gate_with_an_error() {
+        let mute = unanswered::testing::dies_on("mute", 3);
+        assert_eq!(
+            status_of("gate", &[], &mute, &[CLEAN], &[(CLEAN, CLEAN)]),
+            0
+        );
+        for optional in [("#!/bin/sh\n# mute", CLEAN), (CLEAN, "#!/bin/sh\n# mute")] {
+            assert_eq!(status_of("gate", &[], &mute, &[CLEAN], &[optional]), 2);
+        }
+    }
+
+    /// A property that a recorded crash of ShellCheck leaves without an answer is counted, and
+    /// the gate passes on the others. The same property fails the gate when ShellCheck ends
+    /// another way than a crash does.
+    #[cfg(unix)]
+    #[test]
+    fn a_known_crash_of_shellcheck_does_not_fail_the_gate() {
+        let empty_status = "#!/bin/sh\nexit \"\"";
+        let dies = |status| unanswered::testing::dies_on("exit \"\"", status);
+        assert_eq!(
+            status_of("gate", &[], &dies(1), &[CLEAN, empty_status], &[]),
+            0
+        );
+        assert_eq!(
+            status_of("gate", &[], &dies(3), &[CLEAN, empty_status], &[]),
+            2
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn inputs_without_an_answer_fail_the_fuzzer_with_an_error() {
+        assert_eq!(status_of("fuzz", &[], "exit 2", &[CLEAN], &[]), 2);
     }
 }

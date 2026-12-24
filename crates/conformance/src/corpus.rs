@@ -500,6 +500,34 @@ pub fn coverage(src_dir: &Path) -> Result<Coverage, String> {
     })
 }
 
+/// Fixtures the tests of this crate share.
+#[cfg(test)]
+pub mod testing {
+    use super::*;
+
+    /// Write an upstream tree at `root` whose version is `fake`: one property for each of
+    /// `scripts`, and one optional check for each pair of a positive and a negative example.
+    pub fn upstream_tree(root: &Path, scripts: &[&str], optional: &[(&str, &str)]) {
+        let src = root.join("src/ShellCheck");
+        std::fs::create_dir_all(src.join("Checks")).expect("create the tree");
+        std::fs::write(root.join("ShellCheck.cabal"), "Version: fake\n").expect("write the tree");
+        let properties: Vec<String> = (1..)
+            .zip(scripts)
+            .map(|(n, script)| format!("prop_checkFake{n} = verify checkFake {script:?}\n"))
+            .collect();
+        std::fs::write(src.join("Analytics.hs"), properties.concat()).expect("write the tree");
+        let checks: Vec<String> = (1..)
+            .zip(optional)
+            .map(|(n, (positive, negative))| {
+                format!(
+                    "    cdName = \"fake-{n}\",\n    cdPositive = {positive:?},\n    cdNegative = {negative:?}\n"
+                )
+            })
+            .collect();
+        std::fs::write(src.join("Checks/Commands.hs"), checks.concat()).expect("write the tree");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

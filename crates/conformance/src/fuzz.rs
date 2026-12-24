@@ -24,6 +24,7 @@ use crate::keys_match;
 use crate::oracle::Oracle;
 use crate::port_keys;
 use crate::render_keys;
+use crate::unanswered::Unanswered;
 
 /// A divergence as the search records it: signature, dialect, the input that
 /// produced it, and both sides' answers.
@@ -589,7 +590,8 @@ pub fn run(args: &Args) -> Result<bool, String> {
     // than for every generated spelling of it.
     let mut sanctioned: HashSet<&'static str> = HashSet::new();
     let mut found: Vec<Finding> = Vec::new();
-    let mut checked = 0usize;
+    let mut unanswered = Unanswered::default();
+    let (mut generated, mut checked) = (0usize, 0usize);
 
     let rounds = args.fuzzing.iterations.div_ceil(ROUND);
     'outer: for _ in 0..rounds {
@@ -607,12 +609,20 @@ pub fn run(args: &Args) -> Result<bool, String> {
             sources.push(s);
         }
 
-        let by_name = oracle.check(&batch, shell.as_deref())?;
+        generated += batch.len();
+        let (by_name, mut reasons) =
+            crate::unanswered::check(&oracle, &batch, shell.as_deref(), None)?;
         for ((name, _), source) in batch.iter().zip(&sources) {
-            checked += 1;
             let Some(ocomments) = by_name.get(name) else {
+                let input = shell.as_deref().map_or_else(
+                    || "a script".to_string(),
+                    |shell| format!("a script with --shell={shell}"),
+                );
+                let why = reasons.of(source);
+                unanswered.record(&oracle, &input, source, shell.as_deref(), None, why);
                 continue;
             };
+            checked += 1;
             let ok = crate::oracle_keys(ocomments);
             let path = oracle.dir().join(name).to_string_lossy().into_owned();
             let pk = port_keys(source, &path, shell.as_deref())?;
@@ -657,16 +667,18 @@ pub fn run(args: &Args) -> Result<bool, String> {
     );
     println!("\n{summary_line}");
     report_findings(&oracle, &found)?;
-    let crashes = crate::report_crashes(&oracle, args.fuzzing.max_findings, args.quiet);
+    unanswered.report(args.fuzzing.max_findings, args.quiet);
     crate::job_summary(
         &summary_line,
         &[
             ("inputs", &checked),
             ("divergences", &found.len()),
-            ("oracle_crashes", &crashes),
+            ("oracle_crashes", &unanswered.known()),
+            ("unanswered", &unanswered.unexplained()),
             ("seed", &args.fuzzing.seed),
         ],
     );
+    unanswered.verdict(args.oracle(), generated)?;
     Ok(found.is_empty())
 }
 
