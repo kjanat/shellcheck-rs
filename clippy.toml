@@ -2,3 +2,9 @@ allow-expect-in-tests = true
 allow-panic-in-tests  = true
 allow-unwrap-in-tests = true
 doc-valid-idents      = ["CheckStyle", "EditorConfig", "SC1xxx", "SC2xxx", "ShellCheck", ".."]
+
+# A test runs the conformance commands inside the CI job that tests them. Asked directly, it would
+# write annotations and step outputs into that job.
+disallowed-methods = [
+  { path = "actions_rs::env::is_github_actions", reason = "ask `reports_to_ci`, which is false in a test" },
+]
