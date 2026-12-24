@@ -648,7 +648,7 @@ fn where_bash_stops<'key>(
         .iter()
         .filter_map(|k| Some((place(k)?, *k)))
         .collect();
-    let mut confirmed = first_errors_in(script, &places.commands, located.clone());
+    let mut confirmed = first_errors_in(script, places, located.clone());
     for word in &places.assigned_words {
         let is_open = |(at, k): &(std::ops::Range<usize>, &CommentKey)| {
             word.start <= at.start && at.end <= word.end && !confirmed.contains(k)
@@ -659,7 +659,7 @@ fn where_bash_stops<'key>(
         }
         let alone = with_spaces_for(script, &(word.end..script.len()));
         let alone = with_spaces_for(&alone, &(0..word.start));
-        confirmed.extend(first_errors_in(&alone, &places.commands, inside));
+        confirmed.extend(first_errors_in(&alone, places, inside));
     }
     confirmed
 }
@@ -674,9 +674,10 @@ fn where_bash_stops<'key>(
 /// An error that is no finding's goes the same way, with the smallest command around it.
 fn first_errors_in<'key>(
     script: &str,
-    commands: &[std::ops::Range<usize>],
+    places: &Places,
     mut pending: Vec<(std::ops::Range<usize>, &'key CommentKey)>,
 ) -> Vec<&'key CommentKey> {
+    let commands = &places.commands;
     pending.sort_by_key(|(at, _)| (at.start, at.end));
     let around = |at: &std::ops::Range<usize>| {
         let mut around: Vec<_> = commands
@@ -726,8 +727,13 @@ fn first_errors_in<'key>(
             confirmed.push(finding);
             let command = around(&at).into_iter().next();
             let end = command.map_or(text.len(), |c| c.end);
-            let refused = closing_parenthesis(&text, at.start, end)
-                .map_or_else(|| at.clone(), |to| at.start..to);
+            // The finding is at the `(` of an array inside another. Bash refuses all of it.
+            let whole = |array: &&std::ops::Range<usize>| array.start == at.start;
+            let array = places.arrays.iter().find(whole);
+            let refused = array
+                .filter(|array| array.end <= end)
+                .unwrap_or(&at)
+                .clone();
             // What bash says next must not come from what is left of the refused text.
             let repaired = with_a_colon_for(&text, &refused);
             let next = pending.iter().map(|(next, _)| next.start);
@@ -785,47 +791,6 @@ fn command_of_the_error<'command>(
         .find(|c| first_error(&text[..c.start]).as_ref() != Some(error))
 }
 
-/// The end of the parentheses that open at `open`, before `end`. `None` where none opens there,
-/// or where they do not close. A parenthesis that is quoted or escaped is text to the shell and
-/// counts for nothing.
-fn closing_parenthesis(text: &str, open: usize, end: usize) -> Option<usize> {
-    // Every byte that matters is ASCII, and no byte of a longer character is.
-    let bytes = text.get(open..end)?.as_bytes();
-    if bytes.first() != Some(&b'(') {
-        return None;
-    }
-    // The quote that closes the text from `from` on, where a backslash can escape it.
-    let closing_quote = |from: usize, quote: u8, escapes: bool| {
-        let mut at = from;
-        while let Some(&byte) = bytes.get(at) {
-            match byte {
-                b'\\' if escapes => at += 1,
-                _ if byte == quote => return Some(at),
-                _ => {}
-            }
-            at += 1;
-        }
-        None
-    };
-    let mut depth = 0_usize;
-    let mut at = 0;
-    while let Some(&byte) = bytes.get(at) {
-        match byte {
-            b'(' => depth += 1,
-            b')' if depth == 1 => return Some(open + at + 1),
-            b')' => depth -= 1,
-            b'\\' => at += 1,
-            b'"' => at = closing_quote(at + 1, b'"', true)?,
-            // `$'…'` takes a backslash before a quote, `'…'` does not.
-            b'$' if bytes.get(at + 1) == Some(&b'\'') => at = closing_quote(at + 2, b'\'', true)?,
-            b'\'' => at = closing_quote(at + 1, b'\'', false)?,
-            _ => {}
-        }
-        at += 1;
-    }
-    None
-}
-
 /// The text with spaces in place of a part of it. Each character keeps its bytes and each line
 /// its number.
 fn with_spaces_for(text: &str, part: &std::ops::Range<usize>) -> String {
@@ -859,6 +824,9 @@ struct Places {
     commands: Vec<std::ops::Range<usize>>,
     /// Each assignment that is a word of a command, as after `declare`.
     assigned_words: Vec<std::ops::Range<usize>>,
+    /// Each array, from its `(` to its `)`, as the port read it: with what is quoted, substituted
+    /// or commented inside it.
+    arrays: Vec<std::ops::Range<usize>>,
 }
 
 fn places_of(script: &str, filename: &str, shell: Option<&str>) -> Places {
@@ -903,6 +871,9 @@ fn places_of(script: &str, filename: &str, shell: Option<&str>) -> Places {
             if let Some(outer) = open.last_mut() {
                 let so_far = outer.get_or_insert(span.clone());
                 *so_far = so_far.start.min(span.start)..so_far.end.max(span.end);
+            }
+            if matches!(&*token.inner, InnerToken::T_Array(_)) && !span.is_empty() {
+                places.arrays.push(span.clone());
             }
             let is_a_command = matches!(
                 &*token.inner,
@@ -2325,7 +2296,10 @@ mod tests {
     #[test]
     fn a_quoted_parenthesis_does_not_end_a_nested_array() {
         let shell = Some("bash");
-        for first in ["(')')", "('(')", r#"(")")"#, r"(\))", r"(\()", r"($'\')')"] {
+        let quoted = ["(')')", "('(')", r#"(")")"#, r"(\))", r"(\()", r"($'\')')"];
+        // A substitution inside a quote, and a comment that ends at the line.
+        let read_by_the_parser = [r#"( "$(echo ")")" )"#, "(1 # )\n)", "(`echo ')'`)"];
+        for first in quoted.into_iter().chain(read_by_the_parser) {
             let script = format!("a=( {first} (2) )\n");
             let port = crate::port_keys(&script, "-", shell).expect("port");
             let refusals = port.iter().filter(|k| k.code == 9003).count();
@@ -2340,20 +2314,19 @@ mod tests {
     }
 
     #[test]
-    fn the_closing_parenthesis_is_the_one_that_the_shell_reads() {
-        let end_of = |text: &str| closing_parenthesis(text, 0, text.len());
-        assert_eq!(end_of("(1 2) x"), Some(5));
-        assert_eq!(end_of("((1) (2)) x"), Some(9));
-        assert_eq!(end_of("(')') x"), Some(5));
-        assert_eq!(end_of(r#"("a)b" c) x"#), Some(9));
-        assert_eq!(end_of(r#"("a\")b") x"#), Some(9));
-        assert_eq!(end_of(r"(\)) x"), Some(4));
-        assert_eq!(end_of(r"($'\')') x"), Some(8));
-        // The `$` is escaped, so the quote after it is a plain one.
-        assert_eq!(end_of(r"(\$')') x"), Some(7));
-        assert_eq!(end_of("x (1)"), None);
-        assert_eq!(end_of("(1 2"), None);
-        assert_eq!(end_of("(')"), None);
+    fn an_array_ends_where_the_port_read_its_end() {
+        let script = "a=( (')') (\"$(echo \")\")\" 2) (3 # )\n) )\n";
+        let arrays = places_of(script, "-", Some("bash")).arrays;
+        let texts: Vec<_> = arrays.iter().map(|array| &script[array.clone()]).collect();
+        assert_eq!(
+            texts,
+            [
+                "(')')",
+                "(\"$(echo \")\")\" 2)",
+                "(3 # )\n)",
+                &script[2..script.len() - 1]
+            ]
+        );
     }
 
     #[test]
