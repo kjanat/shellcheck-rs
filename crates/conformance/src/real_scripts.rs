@@ -36,7 +36,7 @@ pub fn run(args: &Args) -> Result<bool, String> {
     let mut paths: Vec<PathBuf> = Vec::new();
     for directory in &args.script_files.scripts {
         let found = script_files::below(directory, is_shell_script)?;
-        println!("{}: {} scripts", directory.display(), found.len());
+        println!("{}", found_line(directory, found.len()));
         paths.extend(found.into_iter().map(|(path, _)| path));
     }
     if paths.is_empty() {
@@ -220,9 +220,17 @@ fn is_shell_script(path: &Path, first_line: &str) -> bool {
         .is_some_and(|extension| crate::parse_dialect(extension).is_some())
 }
 
+/// The line that says how many scripts were found below `directory`. Like the path of each script,
+/// it starts with what `--scripts` named.
+fn found_line(directory: &Path, scripts: usize) -> String {
+    format!("{}: {scripts} scripts", path_on_one_line(directory))
+}
+
 /// `text` with an escape for each character that ends a line or steers a terminal, and for each
 /// backslash, so that two file names never print as the same text. A file name may hold a line
-/// break, and GitHub Actions reads a line that starts with `::` as a command.
+/// break, and GitHub Actions reads a line that starts with `::` as a command. It drops the white
+/// space before the `::`, and a path starts with a directory of any name, so the first colon of
+/// such a start has an escape too.
 fn on_one_line(text: &str) -> String {
     bytes_on_one_line(text.as_bytes())
 }
@@ -247,6 +255,10 @@ fn bytes_on_one_line(bytes: &[u8]) -> String {
         for byte in chunk.invalid() {
             let _ = write!(shown, "\\x{byte:02x}");
         }
+    }
+    let start = shown.len() - shown.trim_start().len();
+    if shown[start..].starts_with("::") {
+        shown.replace_range(start..=start, "\\u{3a}");
     }
     without_command(&shown)
 }
@@ -492,6 +504,29 @@ mod tests {
         assert_eq!(report.lines().count(), 1 + 1 + port.len(), "{report}");
         assert!(report.contains("Not following: a##\\u{5b}error]b was"));
         assert!(!report.contains("##["), "{report}");
+    }
+
+    /// The directory of `--scripts` starts each path, and GitHub Actions drops the white space
+    /// before the `::` of a command.
+    #[test]
+    fn a_path_that_starts_with_two_colons_is_no_command() {
+        assert_eq!(on_one_line("::error::x/a.sh"), "\\u{3a}:error::x/a.sh");
+        assert_eq!(on_one_line(" \u{a0}::error::x"), " \u{a0}\\u{3a}:error::x");
+        assert_eq!(on_one_line("\t::error::x"), "\\t::error::x");
+        assert_eq!(on_one_line("a::error::x :b"), "a::error::x :b");
+        assert_ne!(on_one_line("::a"), on_one_line("\\u{3a}:a"));
+        let port = crate::port_keys("echo $x\n", "-", Some("sh")).expect("port");
+        for directory in ["::error::x", "  ::warning title=a::x"] {
+            let report = difference(&on_one_line(&format!("{directory}/a.sh")), &port, &[]);
+            assert_eq!(report.lines().count(), 1 + port.len(), "{report}");
+            let commands = report.lines().map(str::trim_start);
+            assert_eq!(commands.filter(|line| line.starts_with("::")).count(), 0);
+        }
+        assert_eq!(
+            found_line(Path::new("::error::x\n::error::y"), 3),
+            "\\u{3a}:error::x\\n::error::y: 3 scripts"
+        );
+        assert_eq!(found_line(Path::new("x"), 0), "x: 0 scripts");
     }
 
     /// The escape of a line break is not what a file name with a backslash and an `n` prints as.
