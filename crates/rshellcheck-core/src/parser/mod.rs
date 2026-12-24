@@ -1262,6 +1262,9 @@ impl Parser {
             self.sourced_positions.entry(k).or_insert(v);
         }
         self.notes.extend(sub.notes);
+        // `hereDocMap` is in the state that `subParse` shares, so a here
+        // document read inside backticks gets its body back like any other.
+        self.heredoc_bodies.extend(sub.heredoc_bodies);
         for name in sub.sources {
             self.record_source(&name);
         }

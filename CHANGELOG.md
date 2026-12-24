@@ -43,6 +43,9 @@
   `IFS=$'\x1\n'` as `\x1` and a line feed. ShellCheck finds a backslash there.
 - A here document with a partly quoted word, such as `<<'a'b`, ends at the line
   `ab`, as in the shell. ShellCheck 0.12.0 reads it as unterminated.
+- The body of a here document inside backticks is analysed, as in
+  ``x=`cat <<EOF`` with the line `$KEY` below it. The body was dropped, so `KEY`
+  got SC2034 ("appears unused") and a variable without a value got no SC2154.
 
 ## [2.0.0] - 2026-12-12
 

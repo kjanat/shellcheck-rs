@@ -414,6 +414,34 @@ mod redirect_heredoc_tests {
         // spurious problem (e.g. SC1044 unterminated).
         assert!(!has_problem("cat << EOF\n$(date)\nEOF\n", 1044));
     }
+
+    #[test]
+    fn a_here_document_in_backticks_keeps_its_body() {
+        let variables = |script: &str| {
+            spans_of(script, |i| matches!(i, InnerToken::T_DollarBraced { .. })).len()
+        };
+        assert_eq!(variables("x=`cat <<E\n$a $b\nE`\n"), 2);
+        assert_eq!(variables("x=`cat <<E; cat <<F\n$a\nE\n$b\nF`\n"), 2);
+        assert_eq!(variables("x=`cat <<'E'\n$a\nE`\n"), 0);
+    }
+
+    /// dash and bash print 1 for the first script, so `KEY` is used.
+    #[test]
+    fn a_here_document_in_backticks_is_analysed() {
+        let codes = |script: &str| -> Vec<i64> {
+            let spec = crate::interface::CheckSpec {
+                script: format!("#!/bin/sh\n{script}\necho \"${{x}}\"\n"),
+                ..crate::interface::CheckSpec::default()
+            };
+            crate::check_script(&spec)
+                .comments
+                .iter()
+                .map(|comment| comment.comment.code)
+                .collect()
+        };
+        assert_eq!(codes("KEY=1\nx=`cat << EOD\n\"$KEY\"\nEOD`"), [2006]);
+        assert_eq!(codes("x=`cat << EOD\n$undefined\nEOD`"), [2006, 2154]);
+    }
 }
 
 #[cfg(test)]
