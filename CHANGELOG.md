@@ -13,6 +13,16 @@
 - SC9003, an error for a bash script that ShellCheck accepts and bash refuses,
   such as `git[ "$a"`, `a | then b`, `a=(1 (2 3))` and `[[ $a -xz $b ]]`.
   `ParsedScript::syntax_error` returns it too.
+- The Go installer has the command `rshellcheck`:
+  `go install github.com/kjanat/shellcheck-rs/go/v2/cmd/rshellcheck@latest`.
+  `cmd/shellcheck` still installs it as `shellcheck`.
+- The Go WASM binding has the package `rshellcheck`:
+  `github.com/kjanat/shellcheck-rs/bindings/wasm/go/v2/rshellcheck`.
+
+### Deprecated
+
+- Package `shellcheck` in the root of the Go WASM binding. It still works. Import
+  package `rshellcheck` instead.
 
 ### Fixed
 

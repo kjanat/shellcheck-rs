@@ -1,4 +1,4 @@
-package main
+package nativebinary
 
 // Reviewed archive subjects and hashes of their verified native members.
 var reviewedAssets = map[string]assetProof{

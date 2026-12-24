@@ -1,10 +1,11 @@
-# shellcheck: Go installer for the native rshellcheck binary
+# rshellcheck: Go installer for the native binary
 
 ```sh
-go install github.com/kjanat/shellcheck-rs/go/v2/cmd/shellcheck@v2.0.0
+go install github.com/kjanat/shellcheck-rs/go/v2/cmd/rshellcheck@latest
 ```
 
-The command installs as `shellcheck`. On its first run it downloads the
+`cmd/shellcheck` is the same command under the name `shellcheck`, for tools that
+look for that name on `PATH`. On its first run the command downloads the
 rshellcheck release that matches its own module version, verifies it and runs
 it. Every later run starts the native binary directly, with the same arguments,
 standard streams and exit code.
@@ -54,7 +55,7 @@ this command inside the hook environment.
 
    A failed verification aborts the install. For these other versions only,
    without `gh`, or with `gh` signed out, the install goes on and prints one
-   `shellcheck: <archive>: provenance not verified, ...` line on stderr.
+   `rshellcheck: <archive>: provenance not verified, ...` line on stderr.
 5. Unpacks `rshellcheck` into `<user cache dir>/rshellcheck/<version>/<target>/`.
    For `0.11.0`, checks the extracted binary against its independent embedded
    SHA-256 pin before installation and on every cache hit. Corrupt cache files
@@ -77,7 +78,7 @@ fails; it has no module identity.
 
 ### Updating bundled evidence
 
-`cmd/shellcheck/proofs/0.11.0/provenance.sigstore.json` is the published
+`internal/nativebinary/proofs/0.11.0/provenance.sigstore.json` is the published
 [`rshellcheck-v0.11.0` provenance bundle](https://github.com/kjanat/shellcheck-rs/releases/download/rshellcheck-v0.11.0/provenance.sigstore.json).
 It authenticates all 15 native archives. `trusted-root.jsonl` contains the
 reviewed GitHub/Sigstore trust roots. The exact release source is
@@ -101,13 +102,13 @@ That build runs the same `rshellcheck-v<version>` binaries. Go treats the tag
 as a pre-release, so users pin it explicitly:
 
 ```sh
-go install github.com/kjanat/shellcheck-rs/go/v2/cmd/shellcheck@v2.0.0-wrapper.1
+go install github.com/kjanat/shellcheck-rs/go/v2/cmd/rshellcheck@v2.1.0-wrapper.1
 ```
 
 ## Exit codes
 
 rshellcheck's exit code passes through unchanged. The command exits 69 with a
-`shellcheck: ...` line on stderr when it cannot resolve, download, verify or
+`rshellcheck: ...` line on stderr when it cannot resolve, download, verify or
 start the binary. ShellCheck itself never exits 69, so a CI log separates the
 two failures.
 
@@ -121,7 +122,7 @@ To verify every real release archive with network blocked for `gh`, first
 download all 15 native archives from the pinned release into one directory:
 
 ```sh
-RSHELLCHECK_RELEASE_ARCHIVES=/path/to/archives go test -count=1 -run TestPublishedReleaseOfflineVerification ./cmd/shellcheck
+RSHELLCHECK_RELEASE_ARCHIVES=/path/to/archives go test -count=1 -run TestPublishedReleaseOfflineVerification ./internal/nativebinary
 ```
 
 This tests cold installation, actual offline signature verification, warm

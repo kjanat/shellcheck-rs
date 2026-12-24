@@ -1,4 +1,4 @@
-package main
+package nativebinary
 
 import (
 	"archive/tar"
@@ -65,7 +65,7 @@ func TestMain(m *testing.M) {
 func TestResolveCoversEveryReleaseTarget(t *testing.T) {
 	for platform, target := range targets {
 		goos, goarch, _ := strings.Cut(platform, "/")
-		rel, err := resolve("v0.11.0", goos, goarch, "https://example.test/d", "/cache")
+		rel, err := resolve("rshellcheck", "v0.11.0", goos, goarch, "https://example.test/d", "/cache")
 		if err != nil {
 			t.Fatalf("%s: %v", platform, err)
 		}
@@ -85,14 +85,14 @@ func TestResolveCoversEveryReleaseTarget(t *testing.T) {
 }
 
 func TestResolveNamesArchivesLikeTheRelease(t *testing.T) {
-	linux, _ := resolve("v0.11.0", "linux", "amd64", "b", "c")
+	linux, _ := resolve("rshellcheck", "v0.11.0", "linux", "amd64", "b", "c")
 	if linux.archive() != "rshellcheck-0.11.0-x86_64-unknown-linux-musl.tar.gz" {
 		t.Fatal(linux.archive())
 	}
 	if linux.member() != "rshellcheck-0.11.0-x86_64-unknown-linux-musl/rshellcheck" {
 		t.Fatal(linux.member())
 	}
-	windows, _ := resolve("v0.12.0-rc.1", "windows", "arm64", "b", "c")
+	windows, _ := resolve("rshellcheck", "v0.12.0-rc.1", "windows", "arm64", "b", "c")
 	if windows.archive() != "rshellcheck-0.12.0-rc.1-aarch64-pc-windows-msvc.zip" {
 		t.Fatal(windows.archive())
 	}
@@ -122,7 +122,7 @@ func TestWrapperRevisionsShareTheirRelease(t *testing.T) {
 			t.Errorf("%s: %s", version, got)
 		}
 	}
-	rel, err := resolve("v0.11.0-wrapper.1", "linux", "amd64", "https://example.test/d", "/cache")
+	rel, err := resolve("rshellcheck", "v0.11.0-wrapper.1", "linux", "amd64", "https://example.test/d", "/cache")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +132,7 @@ func TestWrapperRevisionsShareTheirRelease(t *testing.T) {
 	if rel.dir != filepath.Join("/cache", "rshellcheck", "0.11.0", "x86_64-unknown-linux-musl") {
 		t.Fatal(rel.dir)
 	}
-	pre, err := resolve("v0.12.0-rc.1-wrapper.2", "windows", "amd64", "https://example.test/d", "/cache")
+	pre, err := resolve("rshellcheck", "v0.12.0-rc.1-wrapper.2", "windows", "amd64", "https://example.test/d", "/cache")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,11 +143,11 @@ func TestWrapperRevisionsShareTheirRelease(t *testing.T) {
 
 func TestResolveRejectsUntaggedBuildsAndUnknownPlatforms(t *testing.T) {
 	for _, version := range []string{"", "(devel)", "v0.11.0+dirty", "0.11.0"} {
-		if _, err := resolve(version, "linux", "amd64", "b", "c"); err == nil {
+		if _, err := resolve("rshellcheck", version, "linux", "amd64", "b", "c"); err == nil {
 			t.Fatalf("%q resolved", version)
 		}
 	}
-	if _, err := resolve("v0.11.0", "linux", "riscv64", "b", "c"); err == nil {
+	if _, err := resolve("rshellcheck", "v0.11.0", "linux", "riscv64", "b", "c"); err == nil {
 		t.Fatal("riscv64 resolved")
 	}
 }
@@ -243,7 +243,7 @@ func sumsFor(archive string, data []byte) []byte {
 // Synthetic archives exercise the existing online path for releases without
 // embedded evidence. Reviewed real archives have separate verification tests.
 func fixtureRelease(version, goos, goarch, base, cache string) (*release, error) {
-	rel, err := resolve(version, goos, goarch, base, cache)
+	rel, err := resolve("rshellcheck", version, goos, goarch, base, cache)
 	if err == nil {
 		rel.proof = nil
 	}
@@ -255,7 +255,7 @@ func TestEnsureDownloadsVerifiesAndCaches(t *testing.T) {
 	var log bytes.Buffer
 	rel.log = &log
 	defer func() {
-		if log.String() != "shellcheck: rshellcheck-0.11.0-x86_64-unknown-linux-musl.tar.gz: provenance not verified, gh is not installed\n" {
+		if log.String() != "rshellcheck: rshellcheck-0.11.0-x86_64-unknown-linux-musl.tar.gz: provenance not verified, gh is not installed\n" {
 			t.Errorf("log %q", log.String())
 		}
 	}()
@@ -382,7 +382,7 @@ func TestInstallSkipsVerificationWhenGhIsSignedOut(t *testing.T) {
 	if _, err := os.Stat(binary); err != nil {
 		t.Fatal(err)
 	}
-	if log.String() != "shellcheck: rshellcheck-0.11.0-x86_64-unknown-linux-musl.tar.gz: provenance not verified, gh is not signed in\n" {
+	if log.String() != "rshellcheck: rshellcheck-0.11.0-x86_64-unknown-linux-musl.tar.gz: provenance not verified, gh is not signed in\n" {
 		t.Fatalf("log %q", log.String())
 	}
 }
@@ -520,7 +520,7 @@ func TestEnsureBreaksAStaleLock(t *testing.T) {
 func TestExecutePassesThroughArgumentsStreamsAndExitCode(t *testing.T) {
 	t.Setenv(helperEnv, "1")
 	var stdout, stderr bytes.Buffer
-	code := execute(os.Args[0], []string{"--", "--norc", "-f", "json1", "-"}, strings.NewReader("echo $x\n"), &stdout, &stderr)
+	code := execute("rshellcheck", os.Args[0], []string{"--", "--norc", "-f", "json1", "-"}, strings.NewReader("echo $x\n"), &stdout, &stderr)
 	if code != 3 {
 		t.Fatalf("exit %d, stderr %q", code, stderr.String())
 	}
@@ -534,8 +534,22 @@ func TestExecutePassesThroughArgumentsStreamsAndExitCode(t *testing.T) {
 
 func TestExecuteReportsAMissingBinary(t *testing.T) {
 	var stderr bytes.Buffer
-	code := execute(filepath.Join(t.TempDir(), "absent"), nil, strings.NewReader(""), io.Discard, &stderr)
-	if code != wrapperFailure || !strings.HasPrefix(stderr.String(), "shellcheck: ") {
+	code := execute("rshellcheck", filepath.Join(t.TempDir(), "absent"), nil, strings.NewReader(""), io.Discard, &stderr)
+	if code != wrapperFailure || !strings.HasPrefix(stderr.String(), "rshellcheck: ") {
 		t.Fatal(code, stderr.String())
+	}
+}
+
+func TestMessagesStartWithTheNameOfTheCommand(t *testing.T) {
+	for _, command := range []string{"rshellcheck", "shellcheck"} {
+		var stderr bytes.Buffer
+		code := run(command, nil, strings.NewReader(""), io.Discard, &stderr)
+		if code != wrapperFailure {
+			t.Fatalf("exit %d", code)
+		}
+		message := stderr.String()
+		if !strings.HasPrefix(message, command+": built from ") || !strings.Contains(message, "/go/v2/cmd/"+command+"@latest") {
+			t.Errorf("%s: %q", command, message)
+		}
 	}
 }
