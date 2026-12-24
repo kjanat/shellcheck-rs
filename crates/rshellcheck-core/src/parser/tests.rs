@@ -451,6 +451,34 @@ mod redirect_heredoc_tests {
         assert_eq!(codes("x=`cat <<E`\n$body\n"), [1009, 1044, 1072, 1073]);
     }
 
+    /// ShellCheck tries `$((` as arithmetic, then as `$( (`, then as arithmetic again for the
+    /// error. `try` puts the here documents still to read back each time, so each attempt
+    /// reads them at the line feed, and the body starts inside the parentheses.
+    #[test]
+    fn each_attempt_at_an_ambiguous_paren_reads_the_open_here_document() {
+        let failure = |script: &str| -> Vec<String> {
+            let mut messages: Vec<_> = parse_script("-", script)
+                .notes
+                .iter()
+                .filter(|note| [1072, 1102].contains(&note.code))
+                .map(|note| format!("{} {}", note.code, note.message))
+                .collect();
+            messages.dedup();
+            messages
+        };
+        let unterminated = [
+            "1072 Here document was not correctly terminated. Fix any mentioned problems and try again.",
+        ];
+        assert_eq!(failure("cat <<E $((\n"), unterminated);
+        assert_eq!(failure("cat <<E; ((\n"), unterminated);
+        // ` 2 ))` is the body, and nothing closes the `$((`.
+        assert_eq!(
+            failure("cat <<E $(( 1 +\n 2 ))\nE\n"),
+            ["1072  Fix any mentioned problems and try again."]
+        );
+        assert_eq!(failure("cat <<E $((1+1))\n$((2\n+2))\nE\n"), [""; 0]);
+    }
+
     /// A column counts a tab as 8, and a report counts it as 1. ShellCheck reports the five
     /// places below as columns 6, 5, 5, 6 and 5 of line 2, and the last one as column 5.
     #[test]

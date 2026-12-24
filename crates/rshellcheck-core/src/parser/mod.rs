@@ -846,6 +846,10 @@ impl Parser {
         // caught rather than propagated: the parse is not over.
         let committed = self.committed;
         let frozen = self.frozen_contexts.clone();
+        // The here documents still to read are in Parsec's state too, so each
+        // attempt that crosses a line feed reads them again.
+        let pending = self.pending_heredocs.clone();
+        let bodies = self.heredoc_bodies.clone();
         if let Ok(t) = expected(self, stk).await
             && self.committed == committed
         {
@@ -853,6 +857,8 @@ impl Parser {
         }
         self.committed = committed;
         self.reset(m);
+        self.pending_heredocs.clone_from(&pending);
+        self.heredoc_bodies.clone_from(&bodies);
         self.notes.truncate(notes);
         self.syntax_error.clone_from(&syntax_error);
         self.frozen_contexts.clone_from(&frozen);
@@ -878,6 +884,8 @@ impl Parser {
         self.committed = committed;
         self.frozen_contexts = frozen;
         self.reset(m);
+        self.pending_heredocs = pending;
+        self.heredoc_bodies = bodies;
         expected(self, stk).await
     }
 
