@@ -48,14 +48,16 @@ for repository in "${!revisions[@]}"; do
 	if [[ "$(git -C "${source}" rev-parse --verify --quiet HEAD 2>/dev/null)" != "${revision}" ]]; then
 		git init --quiet "${source}"
 		git -C "${source}" fetch --quiet --depth=1 "https://github.com/${repository}.git" "${revision}"
-		git -C "${source}" checkout --quiet --detach FETCH_HEAD
+		git -C "${source}" checkout --quiet --force --detach FETCH_HEAD
 	fi
 	# A sparse checkout holds a part of the revision, and the commands below leave it a part.
 	if [[ "$(git -C "${source}" config --get core.sparseCheckout)" == true ]]; then
 		git -C "${source}" sparse-checkout disable
 	fi
 	# The comparison reads the revision in `.git/HEAD`, which names a branch in a clone made by hand.
-	git -C "${source}" checkout --quiet --detach
+	# Forced, because git refuses to leave an index with unresolved entries, as a stash that did not
+	# apply leaves it, and the reset below would never run.
+	git -C "${source}" checkout --quiet --force --detach
 	# A changed or added file is no part of the revision, and it would be compared as well.
 	git -C "${source}" reset --quiet --hard "${revision}"
 	git -C "${source}" clean --quiet -ffdx
