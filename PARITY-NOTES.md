@@ -145,11 +145,14 @@ error at the `!`. This is the port's only dialect-aware
 parse decision; the parser learns the dialect from `--shell`, else a file-wide
 `shell=` directive, else the shebang, else bash.
 
-The harness sanctions the difference only when the shell accepts the script. It
-then asks the oracle about the same script with ` :` after each such `!`, which
-has the same exit status. The port's findings on that twin must be its findings
-on the script, two columns further on behind each `!`, and the oracle's
-findings on the twin must equal them or satisfy another class.
+The harness asks the shell that the port checks the script as, so a `shell=`
+directive counts, and sanctions the difference only when that shell accepts the
+script. It then asks the oracle about the same script with ` :` after each such
+`!`, which has the same exit status. The port's findings on that twin must be
+its findings on the script, two columns further on behind each `!`, and the
+oracle's findings on the twin must equal them or satisfy another class. For a
+dialect beyond upstream's, such as zsh, the harness has no shell to ask, and the
+difference counts as a divergence.
 
 **Why.** The code is `void spacing1 <|> parseProblemAt pos ErrorC 1035 ...`.
 `spacing` consumes a trailing comment while returning no whitespace, so

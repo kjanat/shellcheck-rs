@@ -776,30 +776,21 @@ fn on_one_line(script: &str, finding: &CommentKey) -> Option<(String, CommentKey
     Some((twin, moved))
 }
 
-/// The interpreter to check a script against: what `--shell` said, else what the
-/// shebang says, else what the file name's extension implies, else bash — the
-/// dialect ShellCheck itself assumes.
-fn interpreter(script: &str, filename: &str, shell: Option<&str>) -> &'static str {
-    let named = shell
-        .map(str::to_string)
-        .or_else(|| {
-            let first = script.lines().next()?.strip_prefix("#!")?.trim();
-            let last = first.rsplit('/').next()?;
-            // `#!/usr/bin/env bash`
-            let word = last.split_whitespace().next()?;
-            Some(if word == "env" {
-                last.split_whitespace().nth(1)?.to_string()
-            } else {
-                word.to_string()
-            })
-        })
-        .or_else(|| shell_from_filename(filename).map(|sh| Dialect::from(sh).name().to_string()));
-    match named.as_deref() {
-        Some("sh" | "dash") => "dash",
-        Some("ksh") => "ksh",
-        Some("busybox") => "busybox",
-        _ => "bash",
+/// The interpreter to ask about a script: the one for the shell that the port checks it as, so
+/// that `--shell`, a `shell=` directive, the shebang and the extension count as they do there.
+/// `None` for a dialect beyond upstream's, whose shell this harness does not ask, and for a script
+/// that the port can't parse.
+fn interpreter(script: &str, filename: &str, shell: Option<&str>) -> Option<&'static str> {
+    let parameters = port_parameters(script, filename, shell)?;
+    if parameters.dialect.is_added() {
+        return None;
     }
+    Some(match parameters.shell {
+        Shell::Bash => "bash",
+        Shell::Sh | Shell::Dash => "dash",
+        Shell::Ksh => "ksh",
+        Shell::BusyboxSh => "busybox",
+    })
 }
 
 /// Does `interpreter` consider `script` syntactically valid? `-n` reads and
@@ -1200,7 +1191,7 @@ fn nothing_to_negate(
     let (twin, keys) = twin_with_commands(script, filename, shell, port, oracle)?;
     // Otherwise the shell rejects it too (so the oracle was right), or there is
     // no shell to ask (so nothing is established).
-    if shell_accepts(script, interpreter(script, filename, shell)) != Some(true) {
+    if shell_accepts(script, interpreter(script, filename, shell)?) != Some(true) {
         return None;
     }
     let answer = oracle_on_a_twin(runner?, &twin, filename, shell)?;
@@ -2091,23 +2082,76 @@ mod tests {
 
     #[test]
     fn interpreter_comes_from_shell_then_shebang_then_bash() {
-        assert_eq!(interpreter("echo hi", "-", Some("dash")), "dash");
-        assert_eq!(interpreter("#!/bin/sh\necho hi", "-", None), "dash");
+        assert_eq!(interpreter("echo hi", "-", Some("dash")), Some("dash"));
+        assert_eq!(interpreter("#!/bin/sh\necho hi", "-", None), Some("dash"));
         assert_eq!(
             interpreter("#!/usr/bin/env bash\necho hi", "-", None),
-            "bash"
+            Some("bash")
         );
-        assert_eq!(interpreter("echo hi", "-", None), "bash");
+        assert_eq!(interpreter("echo hi", "-", None), Some("bash"));
+    }
+
+    #[test]
+    fn a_shell_directive_selects_the_interpreter_before_the_shebang() {
+        let script = "#!/bin/sh\n# shellcheck shell=bash\n! # c\n";
+        assert_eq!(interpreter(script, "-", None), Some("bash"));
+        assert_eq!(
+            interpreter("#!/bin/bash\n# shellcheck shell=dash\necho hi", "-", None),
+            Some("dash")
+        );
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        let port = crate::port_keys(script, "-", None).expect("port");
+        let (comments, _) = runner.check_one(script, None).expect("oracle runs");
+        let oracle = crate::oracle_keys(&comments);
+        assert_eq!(codes(&oracle), [1072]);
+        assert_eq!(
+            ids(&sanctioned(
+                script,
+                "-",
+                None,
+                &port,
+                &oracle,
+                Some(&runner)
+            )),
+            ["upstream-false-parse-error"]
+        );
+    }
+
+    /// Bash accepts `! # c`. That says nothing about a shell beyond upstream's.
+    #[test]
+    fn no_interpreter_answers_for_a_dialect_beyond_upstreams() {
+        assert_eq!(interpreter("echo hi", "-", Some("zsh")), None);
+        let runner = crate::oracle::test_oracle();
+        for name in ["zsh", "osh", "brush"] {
+            let script = format!("#!/bin/{name}\n! # c\n");
+            assert_eq!(interpreter(&script, "-", None), None, "{name}");
+            let Some(runner) = &runner else {
+                continue;
+            };
+            let port = crate::port_keys(&script, "-", None).expect("port");
+            let (comments, _) = runner.check_one(&script, None).expect("oracle runs");
+            let oracle = crate::oracle_keys(&comments);
+            assert_ne!(port, oracle, "{name}");
+            assert!(
+                sanctioned(&script, "-", None, &port, &oracle, Some(runner)).is_empty(),
+                "{name}"
+            );
+        }
     }
 
     #[test]
     fn an_extension_picks_the_interpreter_after_the_shell_and_the_shebang() {
-        assert_eq!(interpreter("echo hi", "dir/x.ksh", None), "ksh");
+        assert_eq!(interpreter("echo hi", "dir/x.ksh", None), Some("ksh"));
         assert_eq!(
             interpreter("#!/bin/bash\necho hi", "dir/x.ksh", None),
-            "bash"
+            Some("bash")
         );
-        assert_eq!(interpreter("echo hi", "dir/x.ksh", Some("dash")), "dash");
+        assert_eq!(
+            interpreter("echo hi", "dir/x.ksh", Some("dash")),
+            Some("dash")
+        );
     }
 
     /// A `.ksh` file without a shebang is judged the way `--shell=ksh` judges
