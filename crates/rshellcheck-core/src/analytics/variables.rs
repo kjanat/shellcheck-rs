@@ -374,7 +374,7 @@ pub(super) fn check_suspicious_ifs(params: &Parameters, t: &Token, out: &mut Out
     if var != "IFS" || !indices.is_empty() {
         return;
     }
-    let Some(v) = decoded_literal_string(value) else {
+    let Some(v) = ast_lib::get_literal_string(value) else {
         return;
     };
     let has_dollar_single = params.shell == Shell::Bash || params.shell == Shell::Ksh;
@@ -533,18 +533,6 @@ fn commarray_literal(t: &Token) -> String {
     out
 }
 
-/// `ShellCheck.ASTLib.isUnmodifiedParameterExpansion`.
-fn is_unmodified_parameter_expansion(t: &Token) -> bool {
-    match &*t.inner {
-        InnerToken::T_DollarBraced { braced: false, .. } => true,
-        InnerToken::T_DollarBraced { op, .. } => {
-            let str = ast_lib::oversimplify_concat(op);
-            cfg::get_braced_reference(&str) == str
-        }
-        _ => false,
-    }
-}
-
 fn bps_is_indirection_part(t: &Token) -> Option<bool> {
     match &*t.inner {
         InnerToken::T_DollarExpansion(_)
@@ -613,7 +601,9 @@ fn bps_check_first(first: &Token, out: &mut Out) {
                 "Double quotes must be outside ${}: ${\"invalid\"} vs \"${valid}\".",
             );
         }
-        InnerToken::T_DollarBraced { braced, .. } if is_unmodified_parameter_expansion(first) => {
+        InnerToken::T_DollarBraced { braced, .. }
+            if cfg::is_unmodified_parameter_expansion(first) =>
+        {
             let msg = if *braced {
                 "${${x}} is invalid. For expansion, use ${x}. For indirection, use arrays, ${!x} or (for sh) eval."
             } else {
@@ -845,111 +835,6 @@ fn avi_get_array_if_used_as_index<'a>(
         }
         _ => None,
     }
-}
-
-/// `decodeEscapes` for `$'..'` contents (ANSI-C), matching `ASTLib`.
-fn decode_escapes(s: &str) -> String {
-    let chars: Vec<char> = s.chars().collect();
-    let mut out = String::new();
-    let mut i = 0;
-    while i < chars.len() {
-        if chars[i] == '\\' && i + 1 < chars.len() {
-            let c = chars[i + 1];
-            let simple = match c {
-                'a' => Some('\u{07}'),
-                'b' => Some('\u{08}'),
-                'e' | 'E' => Some('\u{1B}'),
-                'f' => Some('\u{0C}'),
-                'n' => Some('\n'),
-                'r' => Some('\r'),
-                't' => Some('\t'),
-                'v' => Some('\u{0B}'),
-                '\\' => Some('\\'),
-                '\'' => Some('\''),
-                '"' => Some('"'),
-                '?' => Some('?'),
-                _ => None,
-            };
-            if let Some(ch) = simple {
-                out.push(ch);
-                i += 2;
-                continue;
-            }
-            match c {
-                'x' => {
-                    let hex: String = chars[i + 2..].iter().take(2).collect();
-                    match u32::from_str_radix(&hex, 16) {
-                        Ok(n) if !hex.is_empty() => {
-                            if let Some(ch) = char::from_u32(n) {
-                                out.push(ch);
-                            }
-                            i += 2 + hex.len();
-                        }
-                        _ => {
-                            out.push('\\');
-                            out.push('x');
-                            i += 2;
-                        }
-                    }
-                }
-                'u' | 'U' => {
-                    let width = if c == 'u' { 4 } else { 8 };
-                    let hex: String = chars[i + 2..].iter().take(width).collect();
-                    match u32::from_str_radix(&hex, 16) {
-                        Ok(n) if !hex.is_empty() => {
-                            if let Some(ch) = char::from_u32(n) {
-                                out.push(ch);
-                            }
-                            i += 2 + hex.len();
-                        }
-                        _ => {
-                            out.push('\\');
-                            out.push('x');
-                            i += 2;
-                        }
-                    }
-                }
-                _ => {
-                    let oct: String = chars[i + 1..].iter().take(3).collect();
-                    if let Ok(n) = u32::from_str_radix(&oct, 8) {
-                        if let Some(ch) = char::from_u32(n % 256) {
-                            out.push(ch);
-                        }
-                        i += 1 + oct.len();
-                    } else {
-                        out.push('\\');
-                        out.push(c);
-                        i += 2;
-                    }
-                }
-            }
-        } else {
-            out.push(chars[i]);
-            i += 1;
-        }
-    }
-    out
-}
-
-/// `getLiteralString` mirroring `ASTLib` (decodes `$'..'`).
-fn decoded_literal_string(t: &Token) -> Option<String> {
-    use InnerToken::{
-        T_DollarDoubleQuoted, T_DollarSingleQuoted, T_DoubleQuoted, T_Literal, T_NormalWord,
-        T_ParamSubSpecialChar, T_SingleQuoted, TA_Expansion,
-    };
-    let mut out = String::new();
-    let mut pending = vec![t];
-    while let Some(t) = pending.pop() {
-        match &*t.inner {
-            T_Literal(s) | T_SingleQuoted(s) | T_ParamSubSpecialChar(s) => out.push_str(s),
-            T_DollarSingleQuoted(s) => out.push_str(&decode_escapes(s)),
-            T_DoubleQuoted(l) | T_DollarDoubleQuoted(l) | T_NormalWord(l) | TA_Expansion(l) => {
-                pending.extend(l.iter().rev());
-            }
-            _ => return None,
-        }
-    }
-    Some(out)
 }
 
 #[cfg(test)]
@@ -1461,25 +1346,22 @@ mod tests {
 
     #[test]
     fn prop_checkBadParameterSubstitution1() {
-        assert!(node_emits(check_bad_parameter_substitution, "${foo$n}"));
+        assert!(emits(check_bad_parameter_substitution, "${foo$n}"));
     }
 
     #[test]
     fn prop_checkBadParameterSubstitution2() {
-        assert!(!node_emits(
-            check_bad_parameter_substitution,
-            "${foo//$n/lol}"
-        ));
+        assert!(!emits(check_bad_parameter_substitution, "${foo//$n/lol}"));
     }
 
     #[test]
     fn prop_checkBadParameterSubstitution3() {
-        assert!(node_emits(check_bad_parameter_substitution, "${$#}"));
+        assert!(emits(check_bad_parameter_substitution, "${$#}"));
     }
 
     #[test]
     fn prop_checkBadParameterSubstitution4() {
-        assert!(node_emits(
+        assert!(emits(
             check_bad_parameter_substitution,
             "${var${n}_$((i%2))}"
         ));
@@ -1487,27 +1369,27 @@ mod tests {
 
     #[test]
     fn prop_checkBadParameterSubstitution5() {
-        assert!(!node_emits(check_bad_parameter_substitution, "${bar}"));
+        assert!(!emits(check_bad_parameter_substitution, "${bar}"));
     }
 
     #[test]
     fn prop_checkBadParameterSubstitution6() {
-        assert!(node_emits(check_bad_parameter_substitution, "${\"bar\"}"));
+        assert!(emits(check_bad_parameter_substitution, "${\"bar\"}"));
     }
 
     #[test]
     fn prop_checkBadParameterSubstitution7() {
-        assert!(node_emits(check_bad_parameter_substitution, "${{var}"));
+        assert!(emits(check_bad_parameter_substitution, "${{var}"));
     }
 
     #[test]
     fn prop_checkBadParameterSubstitution8() {
-        assert!(node_emits(check_bad_parameter_substitution, "${$(x)//x/y}"));
+        assert!(emits(check_bad_parameter_substitution, "${$(x)//x/y}"));
     }
 
     #[test]
     fn prop_checkBadParameterSubstitution9() {
-        assert!(!node_emits(
+        assert!(!emits(
             check_bad_parameter_substitution,
             "$# ${#} $! ${!} ${!#} ${#!}"
         ));
@@ -1515,27 +1397,24 @@ mod tests {
 
     #[test]
     fn prop_checkBadParameterSubstitution10() {
-        assert!(node_emits(check_bad_parameter_substitution, "${'foo'}"));
+        assert!(emits(check_bad_parameter_substitution, "${'foo'}"));
     }
 
     #[test]
     fn prop_checkBadParameterSubstitution11() {
-        assert!(node_emits(
-            check_bad_parameter_substitution,
-            "${${x%.*}##*/}"
-        ));
+        assert!(emits(check_bad_parameter_substitution, "${${x%.*}##*/}"));
     }
 
     // SC2088 checkTildeInQuotes
 
     #[test]
     fn prop_checkDollarBrackets1() {
-        assert!(node_emits(check_dollar_brackets, "echo $[1+2]"));
+        assert!(emits(check_dollar_brackets, "echo $[1+2]"));
     }
 
     #[test]
     fn prop_checkDollarBrackets2() {
-        assert!(!node_emits(check_dollar_brackets, "echo $((1+2))"));
+        assert!(!emits(check_dollar_brackets, "echo $((1+2))"));
     }
 
     // SC2087 checkSshHereDoc
@@ -1829,6 +1708,21 @@ mod tests {
     #[test]
     fn prop_checkSuspiciousIFS3() {
         assert!(emits(check_suspicious_ifs, "IFS=' \\t\\n'"));
+    }
+
+    #[test]
+    fn an_escape_in_ifs_ends_before_the_first_character_that_is_no_digit() {
+        for script in ["IFS=$'\\1n'", "IFS=$'\\x5n'"] {
+            let comments = collect(check_suspicious_ifs, script);
+            assert!(
+                comments[0]
+                    .comment
+                    .message
+                    .contains("the literal letter 'n'"),
+                "{script}: {}",
+                comments[0].comment.message
+            );
+        }
     }
 
     // checkShouldUseGrepQ

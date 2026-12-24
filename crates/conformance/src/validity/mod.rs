@@ -75,6 +75,15 @@ pub struct ValidityArgs {
     pub code: Vec<i64>,
 }
 
+/// A TOML file that this tool writes. It is empty until the first run.
+fn read_generated<T: serde::de::DeserializeOwned + Default>(path: &Path) -> Result<T, String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => toml::from_str(&text).map_err(|e| format!("{}: {e}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
 pub fn formatted(path: &Path, text: &str) -> Result<String, String> {
     let path = std::path::absolute(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {

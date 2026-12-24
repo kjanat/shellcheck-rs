@@ -10,6 +10,7 @@ use crate::analyzer_lib::get_all_flags;
 use crate::analyzer_lib::get_closest_command;
 use crate::analyzer_lib::in_condition;
 use crate::analyzer_lib::is_confused_glob_regex;
+use crate::analyzer_lib::path_iter;
 use crate::analyzer_lib::{
     Out, Parameters, err, get_command_token_or_this, info, simple_command_words, style,
     token_is_just_command_output, warn,
@@ -226,16 +227,13 @@ pub(super) fn check_interactive_su() -> CommandCheck {
         let Some(words) = simple_command_words(t) else {
             return;
         };
-        if word_args(words).len() <= 1 {
-            let path = get_path(params, t);
-            if path.iter().all(|n| su_undirected(n)) {
-                info(
-                    out,
-                    t.id(),
-                    2117,
-                    "To run commands as another user, use su -c or sudo.",
-                );
-            }
+        if word_args(words).len() <= 1 && path_iter(params, t).all(su_undirected) {
+            info(
+                out,
+                t.id(),
+                2117,
+                "To run commands as another user, use su -c or sudo.",
+            );
         }
     })
 }
@@ -443,8 +441,8 @@ fn check_grep_sends_pipefail_impl(params: &Parameters, cmd: &Token, out: &mut Ou
     if !is_early_exit {
         return;
     }
-    let path = get_path(params, cmd);
-    let [_, redirecting, parent, ..] = path.as_slice() else {
+    let mut ancestors = path_iter(params, cmd).skip(1);
+    let (Some(redirecting), Some(parent)) = (ancestors.next(), ancestors.next()) else {
         return;
     };
     let InnerToken::T_Pipeline { commands, .. } = &*parent.inner else {
@@ -813,17 +811,6 @@ fn has_e_flag(args: &[Token]) -> bool {
         }
     }
     false
-}
-
-/// `getPath`: `t` followed by its ancestors up to the root.
-fn get_path<'a>(params: &'a Parameters, t: &'a Token) -> Vec<&'a Token> {
-    let mut out = vec![t];
-    let mut cur = t;
-    while let Some(p) = params.parent(cur) {
-        out.push(p);
-        cur = p;
-    }
-    out
 }
 
 fn when_shell(p: &Parameters, shells: &[Shell]) -> bool {
@@ -1669,27 +1656,27 @@ mod tests {
 
     #[test]
     fn prop_checkExpr() {
-        assert!(produces(check_expr(), "foo=$(expr 3 + 2)"));
+        assert!(emits(check_expr(), "foo=$(expr 3 + 2)"));
     }
 
     #[test]
     fn prop_checkExpr2() {
-        assert!(produces(check_expr(), "foo=`echo \\`expr 3 + 2\\``"));
+        assert!(emits(check_expr(), "foo=`echo \\`expr 3 + 2\\``"));
     }
 
     #[test]
     fn prop_checkExpr3() {
-        assert!(!produces(check_expr(), "foo=$(expr foo : regex)"));
+        assert!(!emits(check_expr(), "foo=$(expr foo : regex)"));
     }
 
     #[test]
     fn prop_checkExpr4() {
-        assert!(!produces(check_expr(), "foo=$(expr foo \\< regex)"));
+        assert!(!emits(check_expr(), "foo=$(expr foo \\< regex)"));
     }
 
     #[test]
     fn prop_checkExpr5() {
-        assert!(produces(
+        assert!(emits(
             check_expr(),
             "# shellcheck disable=SC2003\nexpr match foo bar"
         ));
@@ -1697,7 +1684,7 @@ mod tests {
 
     #[test]
     fn prop_checkExpr6() {
-        assert!(produces(
+        assert!(emits(
             check_expr(),
             "# shellcheck disable=SC2003\nexpr foo : fo*"
         ));
@@ -1705,7 +1692,7 @@ mod tests {
 
     #[test]
     fn prop_checkExpr7() {
-        assert!(produces(
+        assert!(emits(
             check_expr(),
             "# shellcheck disable=SC2003\nexpr 5 -3"
         ));
@@ -1713,7 +1700,7 @@ mod tests {
 
     #[test]
     fn prop_checkExpr8() {
-        assert!(!produces(
+        assert!(!emits(
             check_expr(),
             "# shellcheck disable=SC2003\nexpr \"$@\""
         ));
@@ -1721,7 +1708,7 @@ mod tests {
 
     #[test]
     fn prop_checkExpr9() {
-        assert!(!produces(
+        assert!(!emits(
             check_expr(),
             "# shellcheck disable=SC2003\nexpr 5 $rest"
         ));
@@ -1729,7 +1716,7 @@ mod tests {
 
     #[test]
     fn prop_checkExpr10() {
-        assert!(produces(
+        assert!(emits(
             check_expr(),
             "# shellcheck disable=SC2003\nexpr length \"$var\""
         ));
@@ -1737,7 +1724,7 @@ mod tests {
 
     #[test]
     fn prop_checkExpr11() {
-        assert!(produces(
+        assert!(emits(
             check_expr(),
             "# shellcheck disable=SC2003\nexpr foo > bar"
         ));
@@ -1745,7 +1732,7 @@ mod tests {
 
     #[test]
     fn prop_checkExpr12() {
-        assert!(produces(
+        assert!(emits(
             check_expr(),
             "# shellcheck disable=SC2003\nexpr 1 | 2"
         ));
@@ -1753,7 +1740,7 @@ mod tests {
 
     #[test]
     fn prop_checkExpr13() {
-        assert!(produces(
+        assert!(emits(
             check_expr(),
             "# shellcheck disable=SC2003\nexpr 1 * 2"
         ));
@@ -1761,7 +1748,7 @@ mod tests {
 
     #[test]
     fn prop_checkExpr14() {
-        assert!(produces(
+        assert!(emits(
             check_expr(),
             "# shellcheck disable=SC2003\nexpr \"$x\" >=  \"$y\""
         ));
@@ -1771,53 +1758,44 @@ mod tests {
 
     #[test]
     fn prop_checkSshCmdStr1() {
-        assert!(produces(
-            check_ssh_command_string(),
-            "ssh host \"echo $PS1\""
-        ));
+        assert!(emits(check_ssh_command_string(), "ssh host \"echo $PS1\""));
     }
 
     #[test]
     fn prop_checkSshCmdStr2() {
-        assert!(!produces(check_ssh_command_string(), "ssh host \"ls foo\""));
+        assert!(!emits(check_ssh_command_string(), "ssh host \"ls foo\""));
     }
 
     #[test]
     fn prop_checkSshCmdStr3() {
-        assert!(!produces(check_ssh_command_string(), "ssh \"$host\""));
+        assert!(!emits(check_ssh_command_string(), "ssh \"$host\""));
     }
 
     #[test]
     fn prop_checkSshCmdStr4() {
-        assert!(!produces(
-            check_ssh_command_string(),
-            "ssh -i key \"$host\""
-        ));
+        assert!(!emits(check_ssh_command_string(), "ssh -i key \"$host\""));
     }
 
     // checkUnquotedEchoSpaces
 
     #[test]
     fn prop_checkUnquotedEchoSpaces1() {
-        assert!(produces(
-            check_unquoted_echo_spaces(),
-            "echo foo         bar"
-        ));
+        assert!(emits(check_unquoted_echo_spaces(), "echo foo         bar"));
     }
 
     #[test]
     fn prop_checkUnquotedEchoSpaces2() {
-        assert!(!produces(check_unquoted_echo_spaces(), "echo       foo"));
+        assert!(!emits(check_unquoted_echo_spaces(), "echo       foo"));
     }
 
     #[test]
     fn prop_checkUnquotedEchoSpaces3() {
-        assert!(!produces(check_unquoted_echo_spaces(), "echo foo  bar"));
+        assert!(!emits(check_unquoted_echo_spaces(), "echo foo  bar"));
     }
 
     #[test]
     fn prop_checkUnquotedEchoSpaces4() {
-        assert!(!produces(
+        assert!(!emits(
             check_unquoted_echo_spaces(),
             "echo 'foo          bar'"
         ));
@@ -1825,7 +1803,7 @@ mod tests {
 
     #[test]
     fn prop_checkUnquotedEchoSpaces5() {
-        assert!(!produces(
+        assert!(!emits(
             check_unquoted_echo_spaces(),
             "echo a > myfile.txt b"
         ));
@@ -1833,7 +1811,7 @@ mod tests {
 
     #[test]
     fn prop_checkUnquotedEchoSpaces6() {
-        assert!(!produces(
+        assert!(!emits(
             check_unquoted_echo_spaces(),
             "        echo foo\\\n        bar"
         ));
@@ -1843,32 +1821,32 @@ mod tests {
 
     #[test]
     fn prop_checkMvArguments1() {
-        assert!(produces(check_mv_arguments(), "mv 'foo bar'"));
+        assert!(emits(check_mv_arguments(), "mv 'foo bar'"));
     }
 
     #[test]
     fn prop_checkMvArguments2() {
-        assert!(!produces(check_mv_arguments(), "mv foo bar"));
+        assert!(!emits(check_mv_arguments(), "mv foo bar"));
     }
 
     #[test]
     fn prop_checkMvArguments3() {
-        assert!(!produces(check_mv_arguments(), "mv 'foo bar'{,bak}"));
+        assert!(!emits(check_mv_arguments(), "mv 'foo bar'{,bak}"));
     }
 
     #[test]
     fn prop_checkMvArguments4() {
-        assert!(!produces(check_mv_arguments(), "mv \"$@\""));
+        assert!(!emits(check_mv_arguments(), "mv \"$@\""));
     }
 
     #[test]
     fn prop_checkMvArguments5() {
-        assert!(!produces(check_mv_arguments(), "mv -t foo bar"));
+        assert!(!emits(check_mv_arguments(), "mv -t foo bar"));
     }
 
     #[test]
     fn prop_checkMvArguments6() {
-        assert!(!produces(
+        assert!(!emits(
             check_mv_arguments(),
             "mv --target-directory=foo bar"
         ));
@@ -1876,17 +1854,17 @@ mod tests {
 
     #[test]
     fn prop_checkMvArguments7() {
-        assert!(!produces(check_mv_arguments(), "mv --target-direc=foo bar"));
+        assert!(!emits(check_mv_arguments(), "mv --target-direc=foo bar"));
     }
 
     #[test]
     fn prop_checkMvArguments8() {
-        assert!(!produces(check_mv_arguments(), "mv --version"));
+        assert!(!emits(check_mv_arguments(), "mv --version"));
     }
 
     #[test]
     fn prop_checkMvArguments9() {
-        assert!(!produces(check_mv_arguments(), "mv \"${!var}\""));
+        assert!(!emits(check_mv_arguments(), "mv \"${!var}\""));
     }
 
     #[test]

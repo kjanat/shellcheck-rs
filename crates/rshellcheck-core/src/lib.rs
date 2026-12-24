@@ -42,6 +42,7 @@ pub mod editor_config;
 mod env_split;
 pub mod idhash;
 pub mod parser;
+mod pseudo_glob;
 pub mod regex_lib;
 pub mod syntax_error;
 pub mod tdfa;

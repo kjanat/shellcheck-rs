@@ -96,7 +96,7 @@ type AskOracle<'a> = &'a dyn Fn(&str, &[String]) -> Result<OracleCodes, String>;
 
 /// Ask a shell whether a script parses. `None` when the shell cannot be run at
 /// all, which the caller reports rather than silently treating as agreement.
-fn shell_parses(program: &str, args: &[&str], script: &str) -> Option<bool> {
+pub fn shell_parses(program: &str, args: &[&str], script: &str) -> Option<bool> {
     let mut child = Command::new(program)
         .args(args)
         .stdin(Stdio::piped())

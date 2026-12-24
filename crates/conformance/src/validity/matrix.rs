@@ -134,11 +134,7 @@ pub fn load() -> Result<Matrix, String> {
 }
 
 pub fn load_from(path: &Path) -> Result<Matrix, String> {
-    match std::fs::read_to_string(path) {
-        Ok(text) => toml::from_str(&text).map_err(|e| format!("{}: {e}", path.display())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Matrix::default()),
-        Err(e) => Err(format!("{}: {e}", path.display())),
-    }
+    super::read_generated(path)
 }
 
 pub fn save(matrix: &Matrix) -> Result<(), String> {

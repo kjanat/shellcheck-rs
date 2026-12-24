@@ -446,14 +446,7 @@ fn parse_codes(value: Option<&str>) -> ControlFlow<Outcome, Vec<i64>> {
 /// the established aliases, to one of upstream's five shells.
 #[must_use]
 pub fn parse_shell(s: &str) -> Option<Shell> {
-    Some(match s {
-        "sh" => Shell::Sh,
-        "bash" | "bats" => Shell::Bash,
-        "busybox" | "busybox sh" | "busybox ash" => Shell::BusyboxSh,
-        "dash" | "ash" => Shell::Dash,
-        "ksh" | "ksh88" | "ksh93" | "oksh" => Shell::Ksh,
-        _ => return None,
-    })
+    rshellcheck_core::data::shell_for_executable(s)
 }
 
 /// Resolves a dialect name or executable alias such as `ksh93`.

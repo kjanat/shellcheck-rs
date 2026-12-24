@@ -157,34 +157,9 @@ fn warn_msg(out: &mut Out, p: &Parameters, id: Id, code: i64, s: &str) {
     }
 }
 
-/// Faithful `getLiteralStringExt (const Nothing)` — unlike the crate's
-/// `ast_lib::get_literal_string`, this one also flattens `TA_Expansion`
-/// (needed by `checkForDecimals`).
-fn lit_string(t: &Token) -> Option<String> {
-    use InnerToken::{
-        T_DollarDoubleQuoted, T_DollarSingleQuoted, T_DoubleQuoted, T_Literal, T_NormalWord,
-        T_ParamSubSpecialChar, T_SingleQuoted, TA_Expansion,
-    };
-    let mut out = String::new();
-    let mut pending = vec![t];
-    while let Some(t) = pending.pop() {
-        match &*t.inner {
-            T_Literal(s)
-            | T_SingleQuoted(s)
-            | T_DollarSingleQuoted(s)
-            | T_ParamSubSpecialChar(s) => out.push_str(s),
-            T_NormalWord(l) | T_DoubleQuoted(l) | T_DollarDoubleQuoted(l) | TA_Expansion(l) => {
-                pending.extend(l.iter().rev());
-            }
-            _ => return None,
-        }
-    }
-    Some(out)
-}
-
 fn for_decimals(_p: &Parameters, t: &Token, out: &mut Out) {
     if let InnerToken::TA_Expansion(_) = &*t.inner
-        && let Some(s) = lit_string(t)
+        && let Some(s) = crate::ast_lib::get_literal_string(t)
     {
         let mut chars = s.chars();
         if let Some(first) = chars.next() {
@@ -230,27 +205,14 @@ fn brace_expansion_vars(p: &Parameters, t: &Token, out: &mut Out) {
 /// `toString`: `getLiteralStringExt literalExt` where `literalExt` yields "$"
 /// for `$`-expansions and "-" for anything else non-literal.
 fn brace_element_to_string(t: &Token) -> String {
-    use InnerToken::{
-        T_DollarArithmetic, T_DollarBraced, T_DollarDoubleQuoted, T_DollarExpansion,
-        T_DollarSingleQuoted, T_DoubleQuoted, T_Literal, T_NormalWord, T_ParamSubSpecialChar,
-        T_SingleQuoted, TA_Expansion,
-    };
-    let mut out = String::new();
-    let mut pending = vec![t];
-    while let Some(t) = pending.pop() {
-        match &*t.inner {
-            T_Literal(s)
-            | T_SingleQuoted(s)
-            | T_DollarSingleQuoted(s)
-            | T_ParamSubSpecialChar(s) => out.push_str(s),
-            T_NormalWord(l) | T_DoubleQuoted(l) | T_DollarDoubleQuoted(l) | TA_Expansion(l) => {
-                pending.extend(l.iter().rev());
-            }
-            T_DollarBraced { .. } | T_DollarExpansion(_) | T_DollarArithmetic(_) => out.push('$'),
-            _ => out.push('-'),
-        }
-    }
-    out
+    use InnerToken::{T_DollarArithmetic, T_DollarBraced, T_DollarExpansion};
+    crate::ast_lib::get_literal_string_ext(t, &|part| {
+        Some(match part {
+            T_DollarBraced { .. } | T_DollarExpansion(_) | T_DollarArithmetic(_) => "$".to_string(),
+            _ => "-".to_string(),
+        })
+    })
+    .unwrap_or_default()
 }
 
 /// `isEvaled`: the closest enclosing command is an unqualified `eval`.

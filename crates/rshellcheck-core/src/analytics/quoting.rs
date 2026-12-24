@@ -9,9 +9,9 @@ use crate::analyzer_lib::is_quote_free;
 use crate::analyzer_lib::is_quote_free_element;
 use crate::analyzer_lib::simple_command_words;
 use crate::analyzer_lib::{
-    DataSource, DataType, Out, Parameters, StackData, err, fix_with, get_command_token_or_this,
-    get_path, info, info_with_fix, is_counting_reference, is_param_to, replace_end, replace_start,
-    style_with_fix, warn, warn_with_fix,
+    DataSource, DataType, Out, Parameters, StackData, err, fix_with, get_path, info, info_with_fix,
+    is_counting_reference, is_param_to, is_quoted_alternative_reference, replace_end,
+    replace_start, style_with_fix, used_as_command_name, warn, warn_with_fix,
 };
 use crate::ast::{AssignmentMode, ConditionType, Id, InnerToken, Token};
 use crate::ast_lib;
@@ -490,39 +490,6 @@ pub(super) fn check_unquoted_parameter_expansion_pattern(
     }
 }
 
-/// `isQuotedAlternativeReference`: matches the regex `(^|\])​:?\+` on the modifier.
-fn is_quoted_alternative_reference(t: &Token) -> bool {
-    match &*t.inner {
-        InnerToken::T_DollarBraced { op, .. } => {
-            let modifier = get_braced_modifier(&oversimplify(op).concat());
-            matches_alternative_regex(&modifier)
-        }
-        _ => false,
-    }
-}
-
-/// Search for `(^|\])​:?\+`: at start or after a `]`, an optional `:` then `+`.
-fn matches_alternative_regex(m: &str) -> bool {
-    // `^:?\+`
-    if m.starts_with('+') || m.starts_with(":+") {
-        return true;
-    }
-    // `\]:?\+`
-    let bytes = m.as_bytes();
-    for i in 0..bytes.len() {
-        if bytes[i] == b']' {
-            let mut j = i + 1;
-            if j < bytes.len() && bytes[j] == b':' {
-                j += 1;
-            }
-            if j < bytes.len() && bytes[j] == b'+' {
-                return true;
-            }
-        }
-    }
-    false
-}
-
 /// `isQuoteFreeContext` with `strict = True` (so for/select contexts are NOT
 /// treated as quoting).
 fn is_quote_free_context_strict(params: &Parameters, t: &Token) -> Option<bool> {
@@ -694,31 +661,6 @@ fn get_command_name_from_expansion(t: &Token) -> Option<String> {
         T_Pipeline { commands, .. } if commands.len() == 1 => get_command_name(&commands[0]),
         _ => None,
     }
-}
-
-/// `usedAsCommandName`: is the token the first word of a `T_SimpleCommand`?
-fn used_as_command_name(p: &Parameters, token: &Token) -> bool {
-    use InnerToken::{T_DoubleQuoted, T_NormalWord, T_SimpleCommand};
-    let mut current_id = token.id();
-    let mut node = p.parent(token);
-    while let Some(t) = node {
-        match &*t.inner {
-            T_NormalWord(list) if list.len() == 1 && list[0].id() == current_id => {
-                current_id = t.id();
-                node = p.parent(t);
-            }
-            T_DoubleQuoted(list) if list.len() == 1 && list[0].id() == current_id => {
-                current_id = t.id();
-                node = p.parent(t);
-            }
-            T_SimpleCommand { words, .. } if !words.is_empty() => {
-                return words[0].id() == current_id
-                    || get_command_token_or_this(t).id() == current_id;
-            }
-            _ => return false,
-        }
-    }
-    false
 }
 
 fn should_be_split(t: &Token) -> bool {
@@ -1744,47 +1686,44 @@ mod tests {
 
     #[test]
     fn prop_checkTildeInQuotes1() {
-        assert!(node_emits(check_tilde_in_quotes, "var=\"~/out.txt\""));
+        assert!(emits(check_tilde_in_quotes, "var=\"~/out.txt\""));
     }
 
     #[test]
     fn prop_checkTildeInQuotes2() {
-        assert!(node_emits(check_tilde_in_quotes, "foo > '~/dir'"));
+        assert!(emits(check_tilde_in_quotes, "foo > '~/dir'"));
     }
 
     #[test]
     fn prop_checkTildeInQuotes4() {
-        assert!(!node_emits(check_tilde_in_quotes, "~/file"));
+        assert!(!emits(check_tilde_in_quotes, "~/file"));
     }
 
     #[test]
     fn prop_checkTildeInQuotes5() {
-        assert!(!node_emits(check_tilde_in_quotes, "echo '/~foo/cow'"));
+        assert!(!emits(check_tilde_in_quotes, "echo '/~foo/cow'"));
     }
 
     #[test]
     fn prop_checkTildeInQuotes6() {
-        assert!(!node_emits(check_tilde_in_quotes, "awk '$0 ~ /foo/'"));
+        assert!(!emits(check_tilde_in_quotes, "awk '$0 ~ /foo/'"));
     }
 
     // SC2026/2027/2140 checkInexplicablyUnquoted
 
     #[test]
     fn prop_checkInexplicablyUnquoted1() {
-        assert!(node_emits(
-            check_inexplicably_unquoted,
-            "echo 'var='value';'"
-        ));
+        assert!(emits(check_inexplicably_unquoted, "echo 'var='value';'"));
     }
 
     #[test]
     fn prop_checkInexplicablyUnquoted2() {
-        assert!(!node_emits(check_inexplicably_unquoted, "'foo'*"));
+        assert!(!emits(check_inexplicably_unquoted, "'foo'*"));
     }
 
     #[test]
     fn prop_checkInexplicablyUnquoted3() {
-        assert!(!node_emits(
+        assert!(!emits(
             check_inexplicably_unquoted,
             "wget --user-agent='something'"
         ));
@@ -1792,7 +1731,7 @@ mod tests {
 
     #[test]
     fn prop_checkInexplicablyUnquoted4() {
-        assert!(node_emits(
+        assert!(emits(
             check_inexplicably_unquoted,
             "echo \"VALUES (\"id\")\""
         ));
@@ -1800,15 +1739,12 @@ mod tests {
 
     #[test]
     fn prop_checkInexplicablyUnquoted5() {
-        assert!(!node_emits(
-            check_inexplicably_unquoted,
-            "\"$dir\"/\"$file\""
-        ));
+        assert!(!emits(check_inexplicably_unquoted, "\"$dir\"/\"$file\""));
     }
 
     #[test]
     fn prop_checkInexplicablyUnquoted6() {
-        assert!(!node_emits(
+        assert!(!emits(
             check_inexplicably_unquoted,
             "\"$dir\"some_stuff\"$file\""
         ));
@@ -1816,7 +1752,7 @@ mod tests {
 
     #[test]
     fn prop_checkInexplicablyUnquoted7() {
-        assert!(!node_emits(
+        assert!(!emits(
             check_inexplicably_unquoted,
             "${dir/\"foo\"/\"bar\"}"
         ));
@@ -1824,15 +1760,12 @@ mod tests {
 
     #[test]
     fn prop_checkInexplicablyUnquoted8() {
-        assert!(!node_emits(
-            check_inexplicably_unquoted,
-            "  'foo'\\\n  'bar'"
-        ));
+        assert!(!emits(check_inexplicably_unquoted, "  'foo'\\\n  'bar'"));
     }
 
     #[test]
     fn prop_checkInexplicablyUnquoted9() {
-        assert!(!node_emits(
+        assert!(!emits(
             check_inexplicably_unquoted,
             "[[ $x =~ \"foo\"(\"bar\"|\"baz\") ]]"
         ));
@@ -1840,7 +1773,7 @@ mod tests {
 
     #[test]
     fn prop_checkInexplicablyUnquoted10() {
-        assert!(!node_emits(
+        assert!(!emits(
             check_inexplicably_unquoted,
             "cmd ${x+--name=\"$x\" --output=\"$x.out\"}"
         ));
@@ -1848,15 +1781,12 @@ mod tests {
 
     #[test]
     fn prop_checkInexplicablyUnquoted11() {
-        assert!(!node_emits(
-            check_inexplicably_unquoted,
-            "echo \"foo\"/\"bar\""
-        ));
+        assert!(!emits(check_inexplicably_unquoted, "echo \"foo\"/\"bar\""));
     }
 
     #[test]
     fn prop_checkInexplicablyUnquoted12() {
-        assert!(!node_emits(
+        assert!(!emits(
             check_inexplicably_unquoted,
             "declare \"foo\"=\"bar\""
         ));
@@ -1866,60 +1796,54 @@ mod tests {
 
     #[test]
     fn prop_checkSpuriousExpansion1() {
-        assert!(node_emits(
-            check_spurious_expansion,
-            "if $(true); then true; fi"
-        ));
+        assert!(emits(check_spurious_expansion, "if $(true); then true; fi"));
     }
 
     #[test]
     fn prop_checkSpuriousExpansion3() {
-        assert!(!node_emits(
-            check_spurious_expansion,
-            "$(cmd) --flag1 --flag2"
-        ));
+        assert!(!emits(check_spurious_expansion, "$(cmd) --flag1 --flag2"));
     }
 
     #[test]
     fn prop_checkSpuriousExpansion4() {
-        assert!(node_emits(check_spurious_expansion, "$((i++))"));
+        assert!(emits(check_spurious_expansion, "$((i++))"));
     }
 
     #[test]
     fn an_expansion_run_as_the_command_after_an_assignment_is_still_spurious() {
         // The pattern `T_SimpleCommand _ _ [T_NormalWord _ [word]]` ignores
         // the assignments, so `r= $()` fires like `$()` on its own.
-        assert!(node_emits(check_spurious_expansion, "r= $()"));
-        assert!(node_emits(check_spurious_expansion, "r[]=x $()"));
+        assert!(emits(check_spurious_expansion, "r= $()"));
+        assert!(emits(check_spurious_expansion, "r[]=x $()"));
     }
 
     // SC2007 checkDollarBrackets
 
     #[test]
     fn prop_checkDollarQuoteParen1() {
-        assert!(node_emits(check_dollar_quote_paren, "$\"(foo)\""));
+        assert!(emits(check_dollar_quote_paren, "$\"(foo)\""));
     }
 
     #[test]
     fn prop_checkDollarQuoteParen2() {
-        assert!(node_emits(check_dollar_quote_paren, "$\"{foo}\""));
+        assert!(emits(check_dollar_quote_paren, "$\"{foo}\""));
     }
 
     #[test]
     fn prop_checkDollarQuoteParen3() {
-        assert!(!node_emits(check_dollar_quote_paren, "\"$(foo)\""));
+        assert!(!emits(check_dollar_quote_paren, "\"$(foo)\""));
     }
 
     #[test]
     fn prop_checkDollarQuoteParen4() {
-        assert!(!node_emits(check_dollar_quote_paren, "$\"..\""));
+        assert!(!emits(check_dollar_quote_paren, "$\"..\""));
     }
 
     // SC2256 checkTranslatedStringVariable
 
     #[test]
     fn prop_checkTranslatedStringVariable1() {
-        assert!(node_emits(
+        assert!(emits(
             check_translated_string_variable,
             "foo_bar2=val; $\"foo_bar2\""
         ));
@@ -1927,20 +1851,17 @@ mod tests {
 
     #[test]
     fn prop_checkTranslatedStringVariable2() {
-        assert!(!node_emits(
-            check_translated_string_variable,
-            "$\"foo_bar2\""
-        ));
+        assert!(!emits(check_translated_string_variable, "$\"foo_bar2\""));
     }
 
     #[test]
     fn prop_checkTranslatedStringVariable3() {
-        assert!(!node_emits(check_translated_string_variable, "$\"..\""));
+        assert!(!emits(check_translated_string_variable, "$\"..\""));
     }
 
     #[test]
     fn prop_checkTranslatedStringVariable4() {
-        assert!(!node_emits(
+        assert!(!emits(
             check_translated_string_variable,
             "var=val; $\"$var\""
         ));
@@ -1948,7 +1869,7 @@ mod tests {
 
     #[test]
     fn prop_checkTranslatedStringVariable5() {
-        assert!(!node_emits(
+        assert!(!emits(
             check_translated_string_variable,
             "foo=var; bar=val2; $\"foo bar\""
         ));
@@ -1958,7 +1879,7 @@ mod tests {
 
     #[test]
     fn prop_checkUnquotedParameterExpansionPattern1() {
-        assert!(node_emits(
+        assert!(emits(
             check_unquoted_parameter_expansion_pattern,
             "echo \"${var#$x}\""
         ));
@@ -1966,7 +1887,7 @@ mod tests {
 
     #[test]
     fn prop_checkUnquotedParameterExpansionPattern2() {
-        assert!(node_emits(
+        assert!(emits(
             check_unquoted_parameter_expansion_pattern,
             "echo \"${var%%$(x)}\""
         ));
@@ -1974,7 +1895,7 @@ mod tests {
 
     #[test]
     fn prop_checkUnquotedParameterExpansionPattern3() {
-        assert!(!node_emits(
+        assert!(!emits(
             check_unquoted_parameter_expansion_pattern,
             "echo \"${var[#$x]}\""
         ));
@@ -1982,7 +1903,7 @@ mod tests {
 
     #[test]
     fn prop_checkUnquotedParameterExpansionPattern4() {
-        assert!(!node_emits(
+        assert!(!emits(
             check_unquoted_parameter_expansion_pattern,
             "echo \"${var%\"$x\"}\""
         ));
@@ -2037,30 +1958,27 @@ mod tests {
 
     #[test]
     fn prop_checkUnquotedN() {
-        assert!(produces(
-            check_unquoted_n,
-            "if [ -n $foo ]; then echo cow; fi"
-        ));
+        assert!(emits(check_unquoted_n, "if [ -n $foo ]; then echo cow; fi"));
     }
 
     #[test]
     fn prop_checkUnquotedN2() {
-        assert!(produces(check_unquoted_n, "[ -n $cow ]"));
+        assert!(emits(check_unquoted_n, "[ -n $cow ]"));
     }
 
     #[test]
     fn prop_checkUnquotedN3() {
-        assert!(!produces(check_unquoted_n, "[[ -n $foo ]] && echo cow"));
+        assert!(!emits(check_unquoted_n, "[[ -n $foo ]] && echo cow"));
     }
 
     #[test]
     fn prop_checkUnquotedN4() {
-        assert!(produces(check_unquoted_n, "[ -n $cow -o -t 1 ]"));
+        assert!(emits(check_unquoted_n, "[ -n $cow -o -t 1 ]"));
     }
 
     #[test]
     fn prop_checkUnquotedN5() {
-        assert!(!produces(check_unquoted_n, "[ -n \"$@\" ]"));
+        assert!(!emits(check_unquoted_n, "[ -n \"$@\" ]"));
     }
 
     // checkSourceArgs (SC2240)

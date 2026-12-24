@@ -1476,37 +1476,37 @@ $ENGINE stop "$CONTAINER_ID""#,
 
     #[test]
     fn prop_checkReturn1() {
-        assert!(!produces(check_return(), "return"));
+        assert!(!emits(check_return(), "return"));
     }
 
     #[test]
     fn prop_checkReturn2() {
-        assert!(!produces(check_return(), "return 1"));
+        assert!(!emits(check_return(), "return 1"));
     }
 
     #[test]
     fn prop_checkReturn3() {
-        assert!(!produces(check_return(), "return $var"));
+        assert!(!emits(check_return(), "return $var"));
     }
 
     #[test]
     fn prop_checkReturn4() {
-        assert!(!produces(check_return(), "return $((a|b))"));
+        assert!(!emits(check_return(), "return $((a|b))"));
     }
 
     #[test]
     fn prop_checkReturn5() {
-        assert!(produces(check_return(), "return -1"));
+        assert!(emits(check_return(), "return -1"));
     }
 
     #[test]
     fn prop_checkReturn6() {
-        assert!(produces(check_return(), "return 1000"));
+        assert!(emits(check_return(), "return 1000"));
     }
 
     #[test]
     fn prop_checkReturn7() {
-        assert!(produces(check_return(), "return 'hello world'"));
+        assert!(emits(check_return(), "return 'hello world'"));
     }
 
     // Return a safe value.
@@ -1711,37 +1711,37 @@ $ENGINE stop "$CONTAINER_ID""#,
 
     #[test]
     fn prop_checkExit1() {
-        assert!(!produces(check_exit(), "exit"));
+        assert!(!emits(check_exit(), "exit"));
     }
 
     #[test]
     fn prop_checkExit2() {
-        assert!(!produces(check_exit(), "exit 1"));
+        assert!(!emits(check_exit(), "exit 1"));
     }
 
     #[test]
     fn prop_checkExit3() {
-        assert!(!produces(check_exit(), "exit $var"));
+        assert!(!emits(check_exit(), "exit $var"));
     }
 
     #[test]
     fn prop_checkExit4() {
-        assert!(!produces(check_exit(), "exit $((a|b))"));
+        assert!(!emits(check_exit(), "exit $((a|b))"));
     }
 
     #[test]
     fn prop_checkExit5() {
-        assert!(produces(check_exit(), "exit -1"));
+        assert!(emits(check_exit(), "exit -1"));
     }
 
     #[test]
     fn prop_checkExit6() {
-        assert!(produces(check_exit(), "exit 1000"));
+        assert!(emits(check_exit(), "exit 1000"));
     }
 
     #[test]
     fn prop_checkExit7() {
-        assert!(produces(check_exit(), "exit 'hello world'"));
+        assert!(emits(check_exit(), "exit 'hello world'"));
     }
 
     // Exit with a safe value.
@@ -1870,81 +1870,78 @@ $ENGINE stop "$CONTAINER_ID""#,
 
     #[test]
     fn prop_checkSetAssignment1() {
-        assert!(produces(check_set_assignment(), "set foo 42"));
+        assert!(emits(check_set_assignment(), "set foo 42"));
     }
 
     #[test]
     fn prop_checkSetAssignment2() {
-        assert!(produces(check_set_assignment(), "set foo = 42"));
+        assert!(emits(check_set_assignment(), "set foo = 42"));
     }
 
     #[test]
     fn prop_checkSetAssignment3() {
-        assert!(produces(check_set_assignment(), "set foo=42"));
+        assert!(emits(check_set_assignment(), "set foo=42"));
     }
 
     #[test]
     fn prop_checkSetAssignment4() {
-        assert!(!produces(check_set_assignment(), "set -- if=/dev/null"));
+        assert!(!emits(check_set_assignment(), "set -- if=/dev/null"));
     }
 
     #[test]
     fn prop_checkSetAssignment5() {
-        assert!(!produces(check_set_assignment(), "set 'a=5'"));
+        assert!(!emits(check_set_assignment(), "set 'a=5'"));
     }
 
     #[test]
     fn prop_checkSetAssignment6() {
-        assert!(!produces(check_set_assignment(), "set"));
+        assert!(!emits(check_set_assignment(), "set"));
     }
 
     // checkExportedExpansions
 
     #[test]
     fn prop_checkExportedExpansions1() {
-        assert!(produces(check_exported_expansions(), "export $foo"));
+        assert!(emits(check_exported_expansions(), "export $foo"));
     }
 
     #[test]
     fn prop_checkExportedExpansions2() {
-        assert!(produces(check_exported_expansions(), "export \"$foo\""));
+        assert!(emits(check_exported_expansions(), "export \"$foo\""));
     }
 
     #[test]
     fn prop_checkExportedExpansions3() {
-        assert!(!produces(check_exported_expansions(), "export foo"));
+        assert!(!emits(check_exported_expansions(), "export foo"));
     }
 
     #[test]
     fn prop_checkExportedExpansions4() {
-        assert!(!produces(check_exported_expansions(), "export ${foo?}"));
+        assert!(!emits(check_exported_expansions(), "export ${foo?}"));
     }
 
     // checkAliasesUsesArgs
 
     #[test]
     fn prop_checkAliasesUsesArgs1() {
-        assert!(produces(check_aliases_uses_args(), "alias a='cp $1 /a'"));
+        assert!(emits(check_aliases_uses_args(), "alias a='cp $1 /a'"));
     }
 
     #[test]
     fn prop_checkAliasesUsesArgs2() {
-        assert!(!produces(check_aliases_uses_args(), "alias $1='foo'"));
+        assert!(!emits(check_aliases_uses_args(), "alias $1='foo'"));
     }
 
     #[test]
     fn prop_checkAliasesUsesArgs3() {
-        assert!(produces(
-            check_aliases_uses_args(),
-            "alias a=\"echo \\${@}\""
-        ));
+        assert!(emits(check_aliases_uses_args(), "alias a=\"echo \\${@}\""));
     }
 
     // checkAliasesExpandEarly
 
     #[test]
     fn prop_checkAliasesExpandEarly1() {
-        assert!(produces(
+        assert!(emits(
             check_aliases_expand_early(),
             "alias foo=\"echo $PWD\""
         ));
@@ -1952,12 +1949,12 @@ $ENGINE stop "$CONTAINER_ID""#,
 
     #[test]
     fn prop_checkAliasesExpandEarly2() {
-        assert!(!produces(check_aliases_expand_early(), "alias -p"));
+        assert!(!emits(check_aliases_expand_early(), "alias -p"));
     }
 
     #[test]
     fn prop_checkAliasesExpandEarly3() {
-        assert!(!produces(
+        assert!(!emits(
             check_aliases_expand_early(),
             "alias foo='echo {1..10}'"
         ));
@@ -1967,46 +1964,46 @@ $ENGINE stop "$CONTAINER_ID""#,
 
     #[test]
     fn prop_checkUnsetGlobs1() {
-        assert!(produces(check_unset_globs(), "unset foo[1]"));
+        assert!(emits(check_unset_globs(), "unset foo[1]"));
     }
 
     #[test]
     fn prop_checkUnsetGlobs2() {
-        assert!(!produces(check_unset_globs(), "unset foo"));
+        assert!(!emits(check_unset_globs(), "unset foo"));
     }
 
     #[test]
     fn prop_checkUnsetGlobs3() {
-        assert!(produces(check_unset_globs(), "unset foo[$i]"));
+        assert!(emits(check_unset_globs(), "unset foo[$i]"));
     }
 
     #[test]
     fn prop_checkUnsetGlobs4() {
-        assert!(produces(check_unset_globs(), "unset foo[x${i}y]"));
+        assert!(emits(check_unset_globs(), "unset foo[x${i}y]"));
     }
 
     #[test]
     fn prop_checkUnsetGlobs5() {
-        assert!(!produces(check_unset_globs(), "unset foo]["));
+        assert!(!emits(check_unset_globs(), "unset foo]["));
     }
 
     // checkLocalScope
 
     #[test]
     fn prop_checkLocalScope1() {
-        assert!(produces(check_local_scope(), "local foo=3"));
+        assert!(emits(check_local_scope(), "local foo=3"));
     }
 
     #[test]
     fn prop_checkLocalScope2() {
-        assert!(!produces(check_local_scope(), "f() { local foo=3; }"));
+        assert!(!emits(check_local_scope(), "f() { local foo=3; }"));
     }
 
     // checkMaskedReturns
 
     #[test]
     fn prop_checkMaskedReturns1() {
-        assert!(produces(
+        assert!(emits(
             check_masked_returns("local"),
             "f() { local a=$(false); }"
         ));
@@ -2014,15 +2011,12 @@ $ENGINE stop "$CONTAINER_ID""#,
 
     #[test]
     fn prop_checkMaskedReturns2() {
-        assert!(produces(
-            check_masked_returns("declare"),
-            "declare a=$(false)"
-        ));
+        assert!(emits(check_masked_returns("declare"), "declare a=$(false)"));
     }
 
     #[test]
     fn prop_checkMaskedReturns3() {
-        assert!(produces(
+        assert!(emits(
             check_masked_returns("declare"),
             "declare a=\"`false`\""
         ));
@@ -2030,7 +2024,7 @@ $ENGINE stop "$CONTAINER_ID""#,
 
     #[test]
     fn prop_checkMaskedReturns4() {
-        assert!(produces(
+        assert!(emits(
             check_masked_returns("readonly"),
             "readonly a=$(false)"
         ));
@@ -2038,7 +2032,7 @@ $ENGINE stop "$CONTAINER_ID""#,
 
     #[test]
     fn prop_checkMaskedReturns5() {
-        assert!(produces(
+        assert!(emits(
             check_masked_returns("readonly"),
             "readonly a=\"`false`\""
         ));
@@ -2046,7 +2040,7 @@ $ENGINE stop "$CONTAINER_ID""#,
 
     #[test]
     fn prop_checkMaskedReturns6() {
-        assert!(!produces(
+        assert!(!emits(
             check_masked_returns("declare"),
             "declare a; a=$(false)"
         ));
@@ -2054,7 +2048,7 @@ $ENGINE stop "$CONTAINER_ID""#,
 
     #[test]
     fn prop_checkMaskedReturns7() {
-        assert!(!produces(
+        assert!(!emits(
             check_masked_returns("local"),
             "f() { local -r a=$(false); }"
         ));
@@ -2062,7 +2056,7 @@ $ENGINE stop "$CONTAINER_ID""#,
 
     #[test]
     fn prop_checkMaskedReturns8() {
-        assert!(!produces(
+        assert!(!emits(
             check_masked_returns("readonly"),
             "a=$(false); readonly a"
         ));
@@ -2070,7 +2064,7 @@ $ENGINE stop "$CONTAINER_ID""#,
 
     #[test]
     fn prop_checkMaskedReturns9() {
-        assert!(produces(
+        assert!(emits(
             check_masked_returns("typeset"),
             "#!/bin/ksh\n f() { typeset -r x=$(false); }"
         ));
@@ -2078,7 +2072,7 @@ $ENGINE stop "$CONTAINER_ID""#,
 
     #[test]
     fn prop_checkMaskedReturns10() {
-        assert!(!produces(
+        assert!(!emits(
             check_masked_returns("typeset"),
             "#!/bin/ksh\n function f { typeset -r x=$(false); }"
         ));
@@ -2086,7 +2080,7 @@ $ENGINE stop "$CONTAINER_ID""#,
 
     #[test]
     fn prop_checkMaskedReturns11() {
-        assert!(!produces(
+        assert!(!emits(
             check_masked_returns("typeset"),
             "#!/bin/bash\n f() { typeset -r x=$(false); }"
         ));
@@ -2094,7 +2088,7 @@ $ENGINE stop "$CONTAINER_ID""#,
 
     #[test]
     fn prop_checkMaskedReturns12() {
-        assert!(produces(
+        assert!(emits(
             check_masked_returns("typeset"),
             "typeset -r x=$(false);"
         ));
@@ -2102,7 +2096,7 @@ $ENGINE stop "$CONTAINER_ID""#,
 
     #[test]
     fn prop_checkMaskedReturns13() {
-        assert!(produces(
+        assert!(emits(
             check_masked_returns("typeset"),
             "f() { typeset -g x=$(false); }"
         ));
@@ -2110,7 +2104,7 @@ $ENGINE stop "$CONTAINER_ID""#,
 
     #[test]
     fn prop_checkMaskedReturns14() {
-        assert!(produces(
+        assert!(emits(
             check_masked_returns("declare"),
             "declare x=${ false; }"
         ));
@@ -2118,7 +2112,7 @@ $ENGINE stop "$CONTAINER_ID""#,
 
     #[test]
     fn prop_checkMaskedReturns15() {
-        assert!(produces(
+        assert!(emits(
             check_masked_returns("declare"),
             "f() { declare x=$(false); }"
         ));
@@ -2128,42 +2122,42 @@ $ENGINE stop "$CONTAINER_ID""#,
 
     #[test]
     fn prop_checkPrintfVar1() {
-        assert!(produces(check_printf_var(), "printf \"Lol: $s\""));
+        assert!(emits(check_printf_var(), "printf \"Lol: $s\""));
     }
 
     #[test]
     fn prop_checkPrintfVar2() {
-        assert!(!produces(check_printf_var(), "printf 'Lol: $s'"));
+        assert!(!emits(check_printf_var(), "printf 'Lol: $s'"));
     }
 
     #[test]
     fn prop_checkPrintfVar3() {
-        assert!(produces(check_printf_var(), "printf -v cow $(cmd)"));
+        assert!(emits(check_printf_var(), "printf -v cow $(cmd)"));
     }
 
     #[test]
     fn prop_checkPrintfVar4() {
-        assert!(!produces(check_printf_var(), "printf \"%${count}s\" var"));
+        assert!(!emits(check_printf_var(), "printf \"%${count}s\" var"));
     }
 
     #[test]
     fn prop_checkPrintfVar5() {
-        assert!(produces(check_printf_var(), "printf '%s %s %s' foo bar"));
+        assert!(emits(check_printf_var(), "printf '%s %s %s' foo bar"));
     }
 
     #[test]
     fn prop_checkPrintfVar6() {
-        assert!(produces(check_printf_var(), "printf foo bar baz"));
+        assert!(emits(check_printf_var(), "printf foo bar baz"));
     }
 
     #[test]
     fn prop_checkPrintfVar7() {
-        assert!(produces(check_printf_var(), "printf -- foo bar baz"));
+        assert!(emits(check_printf_var(), "printf -- foo bar baz"));
     }
 
     #[test]
     fn prop_checkPrintfVar8() {
-        assert!(!produces(
+        assert!(!emits(
             check_printf_var(),
             "printf '%s %s %s' \"${var[@]}\""
         ));
@@ -2171,75 +2165,72 @@ $ENGINE stop "$CONTAINER_ID""#,
 
     #[test]
     fn prop_checkPrintfVar9() {
-        assert!(!produces(check_printf_var(), "printf '%s %s %s\\n' *.png"));
+        assert!(!emits(check_printf_var(), "printf '%s %s %s\\n' *.png"));
     }
 
     #[test]
     fn prop_checkPrintfVar10() {
-        assert!(!produces(
-            check_printf_var(),
-            "printf '%s %s %s' foo bar baz"
-        ));
+        assert!(!emits(check_printf_var(), "printf '%s %s %s' foo bar baz"));
     }
 
     #[test]
     fn prop_checkPrintfVar11() {
-        assert!(!produces(check_printf_var(), "printf '%(%s%s)T' -1"));
+        assert!(!emits(check_printf_var(), "printf '%(%s%s)T' -1"));
     }
 
     #[test]
     fn prop_checkPrintfVar12() {
-        assert!(produces(check_printf_var(), "printf '%s %s\\n' 1 2 3"));
+        assert!(emits(check_printf_var(), "printf '%s %s\\n' 1 2 3"));
     }
 
     #[test]
     fn prop_checkPrintfVar13() {
-        assert!(!produces(check_printf_var(), "printf '%s %s\\n' 1 2 3 4"));
+        assert!(!emits(check_printf_var(), "printf '%s %s\\n' 1 2 3 4"));
     }
 
     #[test]
     fn prop_checkPrintfVar14() {
-        assert!(produces(check_printf_var(), "printf '%*s\\n' 1"));
+        assert!(emits(check_printf_var(), "printf '%*s\\n' 1"));
     }
 
     #[test]
     fn prop_checkPrintfVar15() {
-        assert!(!produces(check_printf_var(), "printf '%*s\\n' 1 2"));
+        assert!(!emits(check_printf_var(), "printf '%*s\\n' 1 2"));
     }
 
     #[test]
     fn prop_checkPrintfVar16() {
-        assert!(!produces(check_printf_var(), "printf $'string'"));
+        assert!(!emits(check_printf_var(), "printf $'string'"));
     }
 
     #[test]
     fn prop_checkPrintfVar17() {
-        assert!(produces(check_printf_var(), "printf '%-*s\\n' 1"));
+        assert!(emits(check_printf_var(), "printf '%-*s\\n' 1"));
     }
 
     #[test]
     fn prop_checkPrintfVar18() {
-        assert!(!produces(check_printf_var(), "printf '%-*s\\n' 1 2"));
+        assert!(!emits(check_printf_var(), "printf '%-*s\\n' 1 2"));
     }
 
     #[test]
     fn prop_checkPrintfVar19() {
-        assert!(!produces(check_printf_var(), "printf '%(%s)T'"));
+        assert!(!emits(check_printf_var(), "printf '%(%s)T'"));
     }
 
     #[test]
     fn prop_checkPrintfVar20() {
-        assert!(!produces(check_printf_var(), "printf '%d %(%s)T' 42"));
+        assert!(!emits(check_printf_var(), "printf '%d %(%s)T' 42"));
     }
 
     #[test]
     fn prop_checkPrintfVar21() {
-        assert!(produces(check_printf_var(), "printf '%d %(%s)T'"));
+        assert!(emits(check_printf_var(), "printf '%d %(%s)T'"));
     }
 
     #[test]
     fn prop_checkPrintfVar22() {
-        assert!(produces(
+        assert!(emits(
             check_printf_var(),
             "printf '%s
 %s' foo"
@@ -2248,81 +2239,78 @@ $ENGINE stop "$CONTAINER_ID""#,
 
     #[test]
     fn prop_checkPrintfVar23() {
-        assert!(!produces(check_printf_var(), "printf -vTODAY '%(%Y)T'"));
+        assert!(!emits(check_printf_var(), "printf -vTODAY '%(%Y)T'"));
     }
 
     // checkSshCommandString
 
     #[test]
     fn prop_checkEvalArray1() {
-        assert!(produces(check_eval_array(), "eval $@"));
+        assert!(emits(check_eval_array(), "eval $@"));
     }
 
     #[test]
     fn prop_checkEvalArray2() {
-        assert!(produces(check_eval_array(), "eval \"${args[@]}\""));
+        assert!(emits(check_eval_array(), "eval \"${args[@]}\""));
     }
 
     #[test]
     fn prop_checkEvalArray3() {
-        assert!(produces(check_eval_array(), "eval \"${args[@]@Q}\""));
+        assert!(emits(check_eval_array(), "eval \"${args[@]@Q}\""));
     }
 
     #[test]
     fn prop_checkEvalArray4() {
-        assert!(!produces(check_eval_array(), "eval \"${args[*]@Q}\""));
+        assert!(!emits(check_eval_array(), "eval \"${args[*]@Q}\""));
     }
 
     #[test]
     fn prop_checkEvalArray5() {
-        assert!(!produces(check_eval_array(), "eval \"$*\""));
+        assert!(!emits(check_eval_array(), "eval \"$*\""));
     }
 
     // checkMvArguments
 
     #[test]
     fn prop_checkArgComparison1() {
-        assert!(produces(check_arg_comparison("declare"), "declare a = b"));
+        assert!(emits(check_arg_comparison("declare"), "declare a = b"));
     }
 
     #[test]
     fn prop_checkArgComparison2() {
-        assert!(produces(check_arg_comparison("declare"), "declare a =b"));
+        assert!(emits(check_arg_comparison("declare"), "declare a =b"));
     }
 
     #[test]
     fn prop_checkArgComparison3() {
-        assert!(!produces(check_arg_comparison("declare"), "declare a=b"));
+        assert!(!emits(check_arg_comparison("declare"), "declare a=b"));
     }
 
     #[test]
     fn prop_checkArgComparison4() {
-        assert!(produces(check_arg_comparison("export"), "export a +=b"));
+        assert!(emits(check_arg_comparison("export"), "export a +=b"));
     }
 
     #[test]
     fn prop_checkArgComparison7() {
-        assert!(!produces(
-            check_arg_comparison("declare"),
-            "declare -a +i foo"
-        ));
+        assert!(!emits(check_arg_comparison("declare"), "declare -a +i foo"));
     }
 
     #[test]
     fn prop_checkArgComparison8() {
-        assert!(produces(check_arg_comparison("let"), "let x = 0"));
+        assert!(emits(check_arg_comparison("let"), "let x = 0"));
     }
 
     #[test]
     fn prop_checkArgComparison9() {
-        assert!(produces(check_arg_comparison("alias"), "alias x =0"));
+        assert!(emits(check_arg_comparison("alias"), "alias x =0"));
     }
 
     // checkMultipleDeclaring
 
     #[test]
     fn prop_checkMultipleDeclaring1() {
-        assert!(produces(
+        assert!(emits(
             check_multiple_declaring("local"),
             "q() { local readonly var=1; }"
         ));
@@ -2330,7 +2318,7 @@ $ENGINE stop "$CONTAINER_ID""#,
 
     #[test]
     fn prop_checkMultipleDeclaring2() {
-        assert!(!produces(
+        assert!(!emits(
             check_multiple_declaring("local"),
             "q() { local var=1; }"
         ));
@@ -2338,7 +2326,7 @@ $ENGINE stop "$CONTAINER_ID""#,
 
     #[test]
     fn prop_checkMultipleDeclaring3() {
-        assert!(produces(
+        assert!(emits(
             check_multiple_declaring("readonly"),
             "readonly local foo=5"
         ));
@@ -2346,7 +2334,7 @@ $ENGINE stop "$CONTAINER_ID""#,
 
     #[test]
     fn prop_checkMultipleDeclaring4() {
-        assert!(produces(
+        assert!(emits(
             check_multiple_declaring("export"),
             "export readonly foo=5"
         ));
@@ -2354,7 +2342,7 @@ $ENGINE stop "$CONTAINER_ID""#,
 
     #[test]
     fn prop_checkMultipleDeclaring5() {
-        assert!(!produces(
+        assert!(!emits(
             check_multiple_declaring("local"),
             "f() { local -r foo=5; }"
         ));
@@ -2362,7 +2350,7 @@ $ENGINE stop "$CONTAINER_ID""#,
 
     #[test]
     fn prop_checkMultipleDeclaring6() {
-        assert!(!produces(
+        assert!(!emits(
             check_multiple_declaring("declare"),
             "declare -rx foo=5"
         ));
@@ -2370,7 +2358,7 @@ $ENGINE stop "$CONTAINER_ID""#,
 
     #[test]
     fn prop_checkMultipleDeclaring7() {
-        assert!(!produces(
+        assert!(!emits(
             check_multiple_declaring("readonly"),
             "readonly 'local' foo=5"
         ));
@@ -2380,7 +2368,7 @@ $ENGINE stop "$CONTAINER_ID""#,
 
     #[test]
     fn prop_checkBackreferencingDeclaration1() {
-        assert!(produces(
+        assert!(emits(
             check_backreferencing_declaration("declare"),
             "declare x=1 y=foo$x"
         ));
@@ -2388,7 +2376,7 @@ $ENGINE stop "$CONTAINER_ID""#,
 
     #[test]
     fn prop_checkBackreferencingDeclaration2() {
-        assert!(produces(
+        assert!(emits(
             check_backreferencing_declaration("readonly"),
             "readonly x=1 y=$((1+x))"
         ));
@@ -2396,7 +2384,7 @@ $ENGINE stop "$CONTAINER_ID""#,
 
     #[test]
     fn prop_checkBackreferencingDeclaration3() {
-        assert!(produces(
+        assert!(emits(
             check_backreferencing_declaration("local"),
             "local x=1 y=$(echo $x)"
         ));
@@ -2404,7 +2392,7 @@ $ENGINE stop "$CONTAINER_ID""#,
 
     #[test]
     fn prop_checkBackreferencingDeclaration4() {
-        assert!(produces(
+        assert!(emits(
             check_backreferencing_declaration("local"),
             "local x=1 y[$x]=z"
         ));
@@ -2412,7 +2400,7 @@ $ENGINE stop "$CONTAINER_ID""#,
 
     #[test]
     fn prop_checkBackreferencingDeclaration5() {
-        assert!(produces(
+        assert!(emits(
             check_backreferencing_declaration("declare"),
             "declare x=var $x=1"
         ));
@@ -2420,7 +2408,7 @@ $ENGINE stop "$CONTAINER_ID""#,
 
     #[test]
     fn prop_checkBackreferencingDeclaration6() {
-        assert!(produces(
+        assert!(emits(
             check_backreferencing_declaration("declare"),
             "declare x=var $x=1"
         ));
@@ -2428,7 +2416,7 @@ $ENGINE stop "$CONTAINER_ID""#,
 
     #[test]
     fn prop_checkBackreferencingDeclaration7() {
-        assert!(produces(
+        assert!(emits(
             check_backreferencing_declaration("declare"),
             "declare x=var $k=$x"
         ));
@@ -2438,7 +2426,7 @@ $ENGINE stop "$CONTAINER_ID""#,
 
     #[test]
     fn prop_checkWhileGetoptsCase1() {
-        assert!(produces(
+        assert!(emits(
             check_while_getopts_case(),
             "while getopts 'a:b' x; do case $x in a) foo;; esac; done"
         ));
@@ -2446,7 +2434,7 @@ $ENGINE stop "$CONTAINER_ID""#,
 
     #[test]
     fn prop_checkWhileGetoptsCase2() {
-        assert!(produces(
+        assert!(emits(
             check_while_getopts_case(),
             "while getopts 'a:' x; do case $x in a) foo;; b) bar;; esac; done"
         ));
@@ -2454,7 +2442,7 @@ $ENGINE stop "$CONTAINER_ID""#,
 
     #[test]
     fn prop_checkWhileGetoptsCase3() {
-        assert!(!produces(
+        assert!(!emits(
             check_while_getopts_case(),
             "while getopts 'a:b' x; do case $x in a) foo;; b) bar;; *) :;esac; done"
         ));
@@ -2462,7 +2450,7 @@ $ENGINE stop "$CONTAINER_ID""#,
 
     #[test]
     fn prop_checkWhileGetoptsCase4() {
-        assert!(!produces(
+        assert!(!emits(
             check_while_getopts_case(),
             "while getopts 'a:123' x; do case $x in a) foo;; [0-9]) bar;; esac; done"
         ));
@@ -2470,7 +2458,7 @@ $ENGINE stop "$CONTAINER_ID""#,
 
     #[test]
     fn prop_checkWhileGetoptsCase5() {
-        assert!(!produces(
+        assert!(!emits(
             check_while_getopts_case(),
             "while getopts 'a:' x; do case $x in a) foo;; \\?) bar;; *) baz;; esac; done"
         ));
@@ -2478,7 +2466,7 @@ $ENGINE stop "$CONTAINER_ID""#,
 
     #[test]
     fn prop_checkWhileGetoptsCase6() {
-        assert!(!produces(
+        assert!(!emits(
             check_while_getopts_case(),
             "while getopts 'a:b' x; do case $y in a) foo;; esac; done"
         ));
@@ -2486,7 +2474,7 @@ $ENGINE stop "$CONTAINER_ID""#,
 
     #[test]
     fn prop_checkWhileGetoptsCase7() {
-        assert!(!produces(
+        assert!(!emits(
             check_while_getopts_case(),
             "while getopts 'a:b' x; do case x$x in xa) foo;; xb) foo;; esac; done"
         ));
@@ -2494,7 +2482,7 @@ $ENGINE stop "$CONTAINER_ID""#,
 
     #[test]
     fn prop_checkWhileGetoptsCase8() {
-        assert!(!produces(
+        assert!(!emits(
             check_while_getopts_case(),
             "while getopts 'a:b' x; do x=a; case $x in a) foo;; esac; done"
         ));
@@ -2504,62 +2492,62 @@ $ENGINE stop "$CONTAINER_ID""#,
 
     #[test]
     fn prop_checkReadExpansions1() {
-        assert!(produces(check_read_expansions(), "read $var"));
+        assert!(emits(check_read_expansions(), "read $var"));
     }
 
     #[test]
     fn prop_checkReadExpansions2() {
-        assert!(produces(check_read_expansions(), "read -r $var"));
+        assert!(emits(check_read_expansions(), "read -r $var"));
     }
 
     #[test]
     fn prop_checkReadExpansions3() {
-        assert!(!produces(check_read_expansions(), "read -p $var"));
+        assert!(!emits(check_read_expansions(), "read -p $var"));
     }
 
     #[test]
     fn prop_checkReadExpansions4() {
-        assert!(!produces(check_read_expansions(), "read -rd $delim name"));
+        assert!(!emits(check_read_expansions(), "read -rd $delim name"));
     }
 
     #[test]
     fn prop_checkReadExpansions5() {
-        assert!(produces(check_read_expansions(), "read \"$var\""));
+        assert!(emits(check_read_expansions(), "read \"$var\""));
     }
 
     #[test]
     fn prop_checkReadExpansions6() {
-        assert!(produces(check_read_expansions(), "read -a $var"));
+        assert!(emits(check_read_expansions(), "read -a $var"));
     }
 
     #[test]
     fn prop_checkReadExpansions7() {
-        assert!(!produces(check_read_expansions(), "read $1"));
+        assert!(!emits(check_read_expansions(), "read $1"));
     }
 
     #[test]
     fn prop_checkReadExpansions8() {
-        assert!(!produces(check_read_expansions(), "read ${var?}"));
+        assert!(!emits(check_read_expansions(), "read ${var?}"));
     }
 
     #[test]
     fn prop_checkReadExpansions9() {
-        assert!(produces(check_read_expansions(), "read arr[val]"));
+        assert!(emits(check_read_expansions(), "read arr[val]"));
     }
 
     #[test]
     fn prop_checkSourceArgs1() {
-        assert!(produces(check_source_args(), "#!/bin/sh\n. script arg"));
+        assert!(emits(check_source_args(), "#!/bin/sh\n. script arg"));
     }
 
     #[test]
     fn prop_checkSourceArgs2() {
-        assert!(!produces(check_source_args(), "#!/bin/sh\n. script"));
+        assert!(!emits(check_source_args(), "#!/bin/sh\n. script"));
     }
 
     #[test]
     fn prop_checkSourceArgs3() {
-        assert!(!produces(check_source_args(), "#!/bin/bash\n. script arg"));
+        assert!(!emits(check_source_args(), "#!/bin/bash\n. script arg"));
     }
 
     // readSource: SC1090 (non-constant) / SC1091 (constant, not followed).
