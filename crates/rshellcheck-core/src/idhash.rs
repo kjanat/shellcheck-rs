@@ -11,8 +11,10 @@
 //! (it is deterministic but arbitrary, as it was with `RandomState`);
 //! anything observable goes through a sort or a `BTreeMap`.
 
-use std::collections::{HashMap, HashSet};
-use std::hash::{BuildHasherDefault, Hasher};
+use std::collections::HashMap;
+use std::collections::HashSet;
+use std::hash::BuildHasherDefault;
+use std::hash::Hasher;
 
 /// Multiplier of `FxHash` (rustc-hash 2): an odd constant with well mixed bits.
 const K: u64 = 0xf135_7aea_2e62_a9c5;
@@ -95,7 +97,8 @@ pub type IdSet<K> = HashSet<K, IdBuild>;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::hash::{BuildHasher, Hash};
+    use std::hash::BuildHasher;
+    use std::hash::Hash;
 
     fn hash_of<T: Hash>(x: T) -> u64 {
         IdBuild::default().hash_one(x)

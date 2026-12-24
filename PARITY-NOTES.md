@@ -3,22 +3,17 @@
 Findings about **ShellCheck v0.12.0's own diagnostics**, collected while building
 a faithful port and gating it against the Haskell binary as an oracle.
 
-Most items here are reproduced by the port **on purpose**; an entry's **Port**
-line says when it is not. A fix that makes the port better than the oracle needs
-a *sanctioned deviation* — a class the conformance harness can justify from
-evidence it gathers while comparing, not a blessed list of scripts. Today there
-are nine classes: `upstream-false-parse-error` (the oracle rejects the file, the
-port does not, and `<shell> -n` agrees with the port), `interpreter-path-typo`,
+Correct output comes first. An entry's **Port** line says whether the port
+already differs. An entry that the port still reproduces is a bug to fix here.
+A difference needs a *sanctioned deviation*, a class that the conformance
+harness proves from evidence it gathers while comparing. Today there are eleven
+classes: `upstream-false-parse-error` (the oracle rejects the file, the port
+does not, and `<shell> -n` agrees with the port), `interpreter-path-typo`,
 `upstream-function-tail-cd`, `completed-statement-notes`, `unclosed-test-quote`,
-`added-dialect`, `stable-trap-variables`, `signal-only-cleanup-trap` and
-`refused-by-bash`. See `crates/conformance/src/deviations.rs`; missing evidence
-means the difference counts as a divergence, so each class fails closed.
-
-Everything else is inherited on purpose, so a reader who spots one of these in
-the port's output and files it as a port bug would be wrong — and "fixing" it
-would show up as a conformance divergence. That is what this file is for: to say
-which oddities are inherited, which are not, what a user actually experiences,
-and why upstream behaves that way.
+`added-dialect`, `stable-trap-variables`, `equal-constants`,
+`backticks-over-lines`, `signal-only-cleanup-trap` and `refused-by-bash`. See
+`crates/conformance/src/deviations.rs`; missing evidence means the difference
+counts as a divergence, so each class fails closed.
 
 Each entry is runnable. `shellcheck` below is the Haskell binary; every output
 block is verbatim from v0.12.0 with no shebang in the input, so the SC2148 line
@@ -812,6 +807,81 @@ reports a warning with the same span and message for the script. That
 function runs the port's own stability analysis. The rest must equal the port's
 findings, or satisfy another class. An unparsable script counts as a
 divergence.
+
+## SC2055, SC2056, SC2252, SC2333 and SC2334: two tests for the same value
+
+ShellCheck compares how two constants are written, so `1` and `"1"` count as
+different. The condition is then "always false", or "always true" with `!=`:
+
+```sh
+printf '%s\n' 'a=1; [[ $a -eq 1 && $a -eq "1" ]] && echo true' | shellcheck -f gcc -s bash -
+```
+
+```
+-:1:18: warning: You probably wanted || here, otherwise it's always false. [SC2333]
+```
+
+**What the shell does**
+
+```
+$ bash -c 'a=1; [[ $a -eq 1 && $a -eq "1" ]] && echo true'
+true
+$ bash -c 'a=8; [[ $a -eq 8 && $a -eq 010 ]] && echo true'
+true
+$ bash -c 'a=x; [ "$a" = x ] && [ "$a" = "x" ] && echo true'
+true
+```
+
+**Port: diverges.** Deviation `equal-constants`. The port compares the values. It
+reads `010` as each shell does. It is 8 in arithmetic, except in ksh, mksh and zsh.
+It is 10 in `[ ]`, except in posh, and in `[[ ]]`, except in bash, osh and brush.
+The harness removes one of these from the oracle's
+findings when `withheld_equal_constant_warnings` in
+`crates/rshellcheck-core/src/analytics/mod.rs` reports the same one.
+
+A string with an escape that shells read differently, such as `$'\cA'`, only
+equals the same text. An empty number is 0 in `[ ]` in ksh, mksh, oksh,
+loksh and zsh, and in `[[ ]]` outside yash and busybox. The others refuse it.
+
+ShellCheck also warns about `(( a++ == 1 && a++ == 2 ))`, which is true for `a=1`.
+The port adds the step to the first constant. It gives no warning for a value with
+an assignment, or with a counter inside a larger expression or an index.
+
+## SC2016: a command in backticks over several lines
+
+```sh
+printf '%s\n' "echo '\`printf hello" "\`'" | shellcheck -f gcc -s bash -
+```
+
+ShellCheck gives nothing. With `printf hello` on one line it gives SC2016.
+
+**Port: diverges.** Deviation `backticks-over-lines`. The port gives SC2016 at 1:6
+for both. Backticks on different lines count when they come in pairs, a command
+name follows the first one, and it is not in a comment. So a drawing of a
+tree with `` `-- `` stays silent.
+The harness puts the text on one line and asks ShellCheck again. It must give
+SC2016 at the same place.
+
+## SC2141: an escape after a short one
+
+```sh
+printf '%s\n' "IFS=$'\x1\n'" | shellcheck -f gcc -s bash -
+```
+
+```
+-:1:5: warning: This IFS value contains a literal backslash. For tabs/linefeeds/escapes, use $'..', literal, or printf. [SC2141]
+```
+
+**What the shell does**
+
+```
+$ bash -c "printf '%s' $'\x1\n' | od -An -tx1"
+ 01 0a
+```
+
+**Port: diverges.** `decodeEscapes` in `ASTLib.hs` takes two characters after
+`\x` and copies the one that is no digit, here the backslash of `\n`. The port
+goes on right after the digits, for `\x`, `\u`, `\U` and octal escapes.
 
 ## SC9002: signal-only cleanup traps
 

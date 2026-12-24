@@ -2,10 +2,17 @@
 //! order of the Haskell `commandChecks` list.
 use std::collections::HashMap;
 
-use crate::analyzer_lib::{Check, Checker, Out, Parameters};
-use crate::ast::{InnerToken, Token};
-use crate::ast_lib::{basename, get_literal_string, only_literal_string};
-use crate::data::{DECLARING_COMMANDS, PRIVILEGE_ELEVATION_COMMANDS};
+use crate::analyzer_lib::Check;
+use crate::analyzer_lib::Checker;
+use crate::analyzer_lib::Out;
+use crate::analyzer_lib::Parameters;
+use crate::ast::InnerToken;
+use crate::ast::Token;
+use crate::ast_lib::basename;
+use crate::ast_lib::get_literal_string;
+use crate::ast_lib::only_literal_string;
+use crate::data::DECLARING_COMMANDS;
+use crate::data::PRIVILEGE_ELEVATION_COMMANDS;
 use crate::interface::PositionedComment;
 
 pub(crate) mod builtins;
@@ -14,7 +21,8 @@ pub(crate) mod coreutils;
 pub(crate) mod find;
 pub(crate) mod sudo;
 
-use CommandName::{Basename, Exactly};
+use CommandName::Basename;
+use CommandName::Exactly;
 
 /// `CommandName`: how a command check is keyed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -254,9 +262,11 @@ pub fn register(c: &mut Checker) {
 #[allow(non_snake_case)]
 mod tests {
     use super::*;
-    use crate::analyzer_lib::{Out, style};
+    use crate::analyzer_lib::Out;
+    use crate::analyzer_lib::style;
     use crate::ast::Id;
-    use crate::cfg::{get_generic_opts, get_opts};
+    use crate::cfg::get_generic_opts;
+    use crate::cfg::get_opts;
     use crate::test_support::collect;
 
     type Opts = Vec<(String, (Token, Token))>;

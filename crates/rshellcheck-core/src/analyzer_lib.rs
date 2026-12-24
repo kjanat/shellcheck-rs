@@ -6,17 +6,30 @@
 //! node-checks (run on every node pre-order); each is a boxed closure that
 //! pushes diagnostics into an output vector.
 
-use crate::ast::{Annotation, AssignmentMode, ConditionType, Id, InnerToken, Token};
+use crate::ast::Annotation;
+use crate::ast::AssignmentMode;
+use crate::ast::ConditionType;
+use crate::ast::Id;
+use crate::ast::InnerToken;
+use crate::ast::Token;
 use crate::ast_lib;
+use crate::ast_lib::get_literal_string_def;
 use crate::ast_lib::is_annotation_ignoring_code;
-use crate::ast_lib::{get_literal_string_def, oversimplify_concat};
-use crate::cfg::{CFGParameters, InternalError};
-use crate::cfg_analysis::{self, CFGAnalysis};
+use crate::ast_lib::oversimplify_concat;
+use crate::cfg::CFGParameters;
+use crate::cfg::InternalError;
+use crate::cfg_analysis;
+use crate::cfg_analysis::CFGAnalysis;
 use crate::dialect::Dialect;
 use crate::idhash::IdMap;
-use crate::interface::{
-    Code, Comment, ExtendedAnalysisMode, Fix, PositionMap, Severity, Shell, TokenComment,
-};
+use crate::interface::Code;
+use crate::interface::Comment;
+use crate::interface::ExtendedAnalysisMode;
+use crate::interface::Fix;
+use crate::interface::PositionMap;
+use crate::interface::Severity;
+use crate::interface::Shell;
+use crate::interface::TokenComment;
 use crate::regex_lib::mk_regex;
 
 /// Precomputed analysis context (`ShellCheck.AnalyzerLib.Parameters`).
@@ -26,6 +39,8 @@ use crate::regex_lib::mk_regex;
 pub struct Parameters {
     /// `shellType`: the shell type, such as Bash or Ksh.
     pub shell: Shell,
+    /// The dialect whose floor `shell` is.
+    pub dialect: Dialect,
     /// `shellTypeSpecified`: true if the shell type was forced via flags.
     pub shell_type_specified: bool,
     /// `rootNode`: the root node of the AST.
@@ -380,7 +395,9 @@ pub fn style_with_fix(out: &mut Out, id: Id, code: Code, note: &str, fix: Fix) {
 
 // fix construction (from ShellCheck.Analytics)
 
-use crate::interface::{InsertionPoint, Position, Replacement};
+use crate::interface::InsertionPoint;
+use crate::interface::Position;
+use crate::interface::Replacement;
 
 /// Precedence = length of the parent path (getPath) from the token to the root,
 /// counting the token itself. Higher precedence is applied first.
@@ -859,9 +876,8 @@ pub fn make_parameters_as(
     fallback_shell: Option<Shell>,
     extended_analysis_override: Option<ExtendedAnalysisMode>,
 ) -> Parameters {
-    let shell = dialect_override
-        .unwrap_or_else(|| determine_dialect(fallback_shell, &root))
-        .floor();
+    let dialect = dialect_override.unwrap_or_else(|| determine_dialect(fallback_shell, &root));
+    let shell = dialect.floor();
     let shell_type_specified = dialect_override.is_some() || fallback_shell.is_some();
     let (parent_map, id_map) = build_maps(&root);
     let has_set_e = contains_set_e(&root);
@@ -914,6 +930,7 @@ pub fn make_parameters_as(
 
     Parameters {
         shell,
+        dialect,
         shell_type_specified,
         root,
         token_positions,
@@ -985,11 +1002,15 @@ fn get_extended_analysis_directive(root: &Token) -> Option<ExtendedAnalysisMode>
 // Shared AST helpers for the dataflow checks (SC2154/SC2034/SC2086)
 // Ported from ShellCheck.ASTLib / ShellCheck.AnalyzerLib / ShellCheck.Data.
 
-use crate::cfg::{
-    get_braced_modifier, get_braced_reference, get_bsd_opts as cfg_get_bsd_opts,
-    get_generic_opts as cfg_get_generic_opts, get_gnu_opts as cfg_get_gnu_opts,
-    get_index_references, get_offset_references, is_variable_char, is_variable_name,
-};
+use crate::cfg::get_braced_modifier;
+use crate::cfg::get_braced_reference;
+use crate::cfg::get_bsd_opts as cfg_get_bsd_opts;
+use crate::cfg::get_generic_opts as cfg_get_generic_opts;
+use crate::cfg::get_gnu_opts as cfg_get_gnu_opts;
+use crate::cfg::get_index_references;
+use crate::cfg::get_offset_references;
+use crate::cfg::is_variable_char;
+use crate::cfg::is_variable_name;
 
 /// `getPrintfFormats` from `ShellCheck.Checks.Commands`: the format string's
 /// conversions as a string of type characters, `*` for each argument-consuming
@@ -1298,7 +1319,9 @@ pub(crate) fn is_quoted_alternative_reference(t: &Token) -> bool {
 
 /// `usedAsCommandName`.
 pub(crate) fn used_as_command_name(params: &Parameters, token: &Token) -> bool {
-    use InnerToken::{T_DoubleQuoted, T_NormalWord, T_SimpleCommand};
+    use InnerToken::T_DoubleQuoted;
+    use InnerToken::T_NormalWord;
+    use InnerToken::T_SimpleCommand;
     let mut current_id = token.id();
     let mut node = params.parent(token);
     while let Some(t) = node {
@@ -1360,11 +1383,21 @@ pub(crate) fn is_quote_free_element(params: &Parameters, t: &Token) -> bool {
 }
 
 pub(crate) fn is_quote_free_context(params: &Parameters, t: &Token) -> Option<bool> {
-    use InnerToken::{
-        T_Arithmetic, T_Assignment, T_CaseExpression, T_DollarArithmetic, T_DollarBraced,
-        T_DollarDoubleQuoted, T_DoubleQuoted, T_ForIn, T_HereDoc, T_Redirecting, T_SelectIn,
-        TA_Sequence, TC_Binary, TC_Nullary, TC_Unary,
-    };
+    use InnerToken::T_Arithmetic;
+    use InnerToken::T_Assignment;
+    use InnerToken::T_CaseExpression;
+    use InnerToken::T_DollarArithmetic;
+    use InnerToken::T_DollarBraced;
+    use InnerToken::T_DollarDoubleQuoted;
+    use InnerToken::T_DoubleQuoted;
+    use InnerToken::T_ForIn;
+    use InnerToken::T_HereDoc;
+    use InnerToken::T_Redirecting;
+    use InnerToken::T_SelectIn;
+    use InnerToken::TA_Sequence;
+    use InnerToken::TC_Binary;
+    use InnerToken::TC_Nullary;
+    use InnerToken::TC_Unary;
     match &*t.inner {
         TC_Nullary {
             typ: ConditionType::DoubleBracket,
@@ -1609,10 +1642,14 @@ pub(crate) fn lead_type<'a>(
     has_lastpipe: bool,
     t: &Token,
 ) -> Scope {
-    use InnerToken::{
-        T_Backgrounded, T_Backticked, T_BatsTest, T_CoProcBody, T_DollarExpansion, T_KshCoprocess,
-        T_Redirecting, T_Subshell,
-    };
+    use InnerToken::T_Backgrounded;
+    use InnerToken::T_Backticked;
+    use InnerToken::T_BatsTest;
+    use InnerToken::T_CoProcBody;
+    use InnerToken::T_DollarExpansion;
+    use InnerToken::T_KshCoprocess;
+    use InnerToken::T_Redirecting;
+    use InnerToken::T_Subshell;
     let s = |x: &str| Scope::SubshellScope(x.to_string());
     match &*t.inner {
         T_DollarExpansion(_) => s("$(..) expansion"),
@@ -1690,12 +1727,24 @@ fn mark_as_checked(place: &Token, token: &Token) -> Vec<(Token, Token, String, D
 }
 
 fn get_modified_variables(t: &Token) -> Vec<(Token, Token, String, DataType)> {
-    use DataSource::{SourceChecked, SourceExternal, SourceFrom, SourceInteger};
-    use DataType::{DataArray, DataString};
-    use InnerToken::{
-        T_Assignment, T_BatsTest, T_CoProc, T_DollarBraced, T_FdRedirect, T_ForIn, T_SelectIn,
-        T_SimpleCommand, TA_Assignment, TA_Unary, TC_Nullary, TC_Unary,
-    };
+    use DataSource::SourceChecked;
+    use DataSource::SourceExternal;
+    use DataSource::SourceFrom;
+    use DataSource::SourceInteger;
+    use DataType::DataArray;
+    use DataType::DataString;
+    use InnerToken::T_Assignment;
+    use InnerToken::T_BatsTest;
+    use InnerToken::T_CoProc;
+    use InnerToken::T_DollarBraced;
+    use InnerToken::T_FdRedirect;
+    use InnerToken::T_ForIn;
+    use InnerToken::T_SelectIn;
+    use InnerToken::T_SimpleCommand;
+    use InnerToken::TA_Assignment;
+    use InnerToken::TA_Unary;
+    use InnerToken::TC_Nullary;
+    use InnerToken::TC_Unary;
     let own = |name: String, dt: DataType| (t.clone(), t.clone(), name, dt);
     match &*t.inner {
         T_SimpleCommand { assignments, words } if words.is_empty() => assignments
@@ -1771,7 +1820,9 @@ fn get_modified_variables(t: &Token) -> Vec<(Token, Token, String, DataType)> {
 
 /// The `TA_Unary` and `TA_Assignment` cases of `getModifiedVariables`.
 fn get_modified_arithmetic_variable(t: &Token) -> Vec<(Token, Token, String, DataType)> {
-    use InnerToken::{TA_Assignment, TA_Unary, TA_Variable};
+    use InnerToken::TA_Assignment;
+    use InnerToken::TA_Unary;
+    use InnerToken::TA_Variable;
     match &*t.inner {
         TA_Unary { op, operand } if op.contains("++") || op.contains("--") => {
             match &*operand.inner {
@@ -2086,8 +2137,10 @@ fn get_read_variables(base: &Token, rest: &[Token]) -> Vec<(Token, Token, String
 
 /// Variables populated by Bats' `run`, with options ending at the command or `--`.
 fn get_bats_run_variables(args: &[Token]) -> Vec<(&'static str, DataType)> {
-    use DataSource::{SourceExternal, SourceInteger};
-    use DataType::{DataArray, DataString};
+    use DataSource::SourceExternal;
+    use DataSource::SourceInteger;
+    use DataType::DataArray;
+    use DataType::DataString;
     let mut variables = vec![
         ("status", DataString(SourceInteger)),
         ("output", DataString(SourceExternal)),
@@ -2222,9 +2275,12 @@ fn special_references(name: &str, base: &Token, word: &Token) -> Vec<(Token, Tok
 }
 
 fn get_referenced_variables(ctx: &FlowCtx, t: &Token) -> Vec<(Token, Token, String)> {
-    use InnerToken::{
-        T_Assignment, T_DollarBraced, T_FdRedirect, TA_Variable, TC_Binary, TC_Unary,
-    };
+    use InnerToken::T_Assignment;
+    use InnerToken::T_DollarBraced;
+    use InnerToken::T_FdRedirect;
+    use InnerToken::TA_Variable;
+    use InnerToken::TC_Binary;
+    use InnerToken::TC_Unary;
     match &*t.inner {
         T_DollarBraced { op, .. } => {
             let str = oversimplify_concat(op);
@@ -2451,7 +2507,11 @@ pub(crate) fn in_condition(params: &Parameters, t: &Token) -> bool {
 
 /// `isTestCommand`.
 pub(crate) fn is_test_command(mut t: &Token) -> bool {
-    use InnerToken::{T_Annotation, T_Condition, T_Pipeline, T_Redirecting, T_SimpleCommand};
+    use InnerToken::T_Annotation;
+    use InnerToken::T_Condition;
+    use InnerToken::T_Pipeline;
+    use InnerToken::T_Redirecting;
+    use InnerToken::T_SimpleCommand;
     loop {
         t = match &*t.inner {
             T_Condition { .. } => return true,
@@ -2672,10 +2732,12 @@ mod printf_format_tests {
 #[cfg(test)]
 #[allow(non_snake_case)]
 mod tests {
-    use super::{
-        determine_shell, fix_depth, get_variables_from_literal, is_quote_free,
-        is_quote_free_context, is_quote_free_element,
-    };
+    use super::determine_shell;
+    use super::fix_depth;
+    use super::get_variables_from_literal;
+    use super::is_quote_free;
+    use super::is_quote_free_context;
+    use super::is_quote_free_element;
     use crate::dialect::Dialect;
     use crate::interface::Shell;
 
@@ -2768,7 +2830,9 @@ mod tests {
 
     #[test]
     fn bats_run_variable_flow() {
-        use super::{DataSource, DataType, StackData};
+        use super::DataSource;
+        use super::DataType;
+        use super::StackData;
         for (command, stderr) in [
             ("run true", false),
             ("run -1 --separate-stderr false", true),
@@ -2871,8 +2935,13 @@ mod tests {
 
     #[test]
     fn filtered_and_generic_checks_keep_order_after_merge() {
-        use super::{Checker, Out, Parameters, info, run_checker};
-        use crate::ast::{InnerToken, Token};
+        use super::Checker;
+        use super::Out;
+        use super::Parameters;
+        use super::info;
+        use super::run_checker;
+        use crate::ast::InnerToken;
+        use crate::ast::Token;
         let params = crate::test_support::params_for("echo first second\n");
         let check = |code| {
             move |_: &Parameters, t: &Token, out: &mut Out| {

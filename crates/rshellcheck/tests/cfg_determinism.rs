@@ -1,7 +1,8 @@
 //! Invocation-state merges must produce the same diagnostics in fresh processes.
 
 use std::io::Write;
-use std::process::{Command, Stdio};
+use std::process::Command;
+use std::process::Stdio;
 
 #[test]
 fn multiple_call_sites_and_nested_invocations_have_stable_output() {

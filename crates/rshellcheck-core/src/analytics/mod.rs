@@ -4,7 +4,10 @@
 //! `checker` registers them in the order of the Haskell `treeChecks` /
 //! `nodeChecks` lists (a check missing from the port would show up here as a
 //! `not ported` line, generated from those lists).
-use crate::analyzer_lib::{Checker, Out, Parameters, run_checker};
+use crate::analyzer_lib::Checker;
+use crate::analyzer_lib::Out;
+use crate::analyzer_lib::Parameters;
+use crate::analyzer_lib::run_checker;
 
 pub(crate) mod arithmetic;
 pub(crate) mod commands;
@@ -24,6 +27,21 @@ pub(crate) mod variables;
 pub fn cleanup_trap_warnings(params: &Parameters) -> Vec<crate::interface::PositionedComment> {
     let mut out = Out::new();
     extensions::check_cleanup_traps(params, &params.root, &mut out);
+    out.iter()
+        .map(|tc| crate::checker::token_to_position(tc, &params.token_positions))
+        .collect()
+}
+
+/// The warnings "always true" and "always false" that the port withholds because both constants are
+/// the same value.
+#[must_use]
+pub fn withheld_equal_constant_warnings(
+    params: &Parameters,
+) -> Vec<crate::interface::PositionedComment> {
+    let mut out = Out::new();
+    params
+        .root
+        .visit_preorder(&mut |t| conditions::withheld_equal_constants(params, t, &mut out));
     out.iter()
         .map(|tc| crate::checker::token_to_position(tc, &params.token_positions))
         .collect()

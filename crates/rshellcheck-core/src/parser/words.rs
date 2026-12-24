@@ -1,13 +1,26 @@
 //! Words: literals, quotes, globs, brace expansion and `$`-expansions (`ShellCheck.Parser` readNormalWord family).
-use super::{
-    ALMOST_SPACE_CHARS, BRACED_QUOTABLE, DOUBLE_QUOTABLE, InnerToken, PARAM_SUB_SPECIAL_CHARS,
-    PResult, Parser, Piped, Position, QUOTABLE_CHARS, Severity, Token, UNICODE_DOUBLE_QUOTES,
-    UNICODE_SINGLE_QUOTES, ast_lib, is_glob_class_terminator, unescape_backtick,
-};
+use super::ALMOST_SPACE_CHARS;
+use super::BRACED_QUOTABLE;
+use super::DOUBLE_QUOTABLE;
+use super::InnerToken;
+use super::PARAM_SUB_SPECIAL_CHARS;
+use super::PResult;
+use super::Parser;
+use super::Piped;
+use super::Position;
+use super::QUOTABLE_CHARS;
+use super::Severity;
+use super::Token;
+use super::UNICODE_DOUBLE_QUOTES;
+use super::UNICODE_SINGLE_QUOTES;
+use super::ast_lib;
+use super::is_glob_class_terminator;
+use super::unescape_backtick;
 use crate::syntax_error::Construct;
 use reblessive::Stk;
 
-use super::located_syntax_error::{NestedText, TextInTheScript};
+use super::located_syntax_error::NestedText;
+use super::located_syntax_error::TextInTheScript;
 
 impl Parser {
     // words
@@ -1689,7 +1702,9 @@ impl Parser {
 #[cfg(test)]
 #[allow(non_snake_case)]
 mod tests {
-    use super::super::tests::{is_not_ok, is_ok, is_warning};
+    use super::super::tests::is_not_ok;
+    use super::super::tests::is_ok;
+    use super::super::tests::is_warning;
     use super::*;
 
     #[test]

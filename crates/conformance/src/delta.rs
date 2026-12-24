@@ -1,11 +1,15 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::Path;
 
 use rshellcheck_core::Dialect;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
+use serde::Serialize;
 
-use crate::{Args, CommentKey, port_keys};
+use crate::Args;
+use crate::CommentKey;
+use crate::port_keys;
 
 /// GitHub refuses a pull request body longer than 65536 characters.
 const BUDGET: usize = 60_000;

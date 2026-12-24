@@ -2,7 +2,8 @@
 
 use std::fmt::Write;
 
-use rshellcheck_core::interface::{PositionedComment, Severity};
+use rshellcheck_core::interface::PositionedComment;
+use rshellcheck_core::interface::Severity;
 
 use super::fixer::make_non_virtual;
 

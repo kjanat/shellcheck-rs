@@ -1,12 +1,20 @@
 //! `find` checks from `ShellCheck.Checks.Commands`.
-use super::common::{word_args, word_flags};
-use super::{CommandCheck, CommandName::Basename};
+use super::CommandCheck;
+use super::CommandName::Basename;
+use super::common::word_args;
+use super::common::word_flags;
+use crate::analyzer_lib::Out;
 use crate::analyzer_lib::get_closest_command;
-use crate::analyzer_lib::{Out, info, simple_command_words, warn};
-use crate::ast::{Id, InnerToken, Token};
+use crate::analyzer_lib::info;
+use crate::analyzer_lib::simple_command_words;
+use crate::analyzer_lib::warn;
+use crate::ast::Id;
+use crate::ast::InnerToken;
+use crate::ast::Token;
+use crate::ast_lib::get_literal_string;
 use crate::ast_lib::get_literal_string_def;
 use crate::ast_lib::is_glob;
-use crate::ast_lib::{get_literal_string, only_literal_string};
+use crate::ast_lib::only_literal_string;
 
 pub(super) fn check_find_name_glob() -> CommandCheck {
     CommandCheck::new(Basename("find"), |_p, t, out| {

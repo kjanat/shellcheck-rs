@@ -1,9 +1,20 @@
 //! Arithmetic-context checks from `ShellCheck.Analytics`.
-use crate::analyzer_lib::{
-    Out, Parameters, StackData, err, fix_with, has_floating_point, info, replace_end,
-    replace_start, style, style_with_fix, warn,
-};
-use crate::ast::{AssignmentMode, Id, InnerToken, Token};
+use crate::analyzer_lib::Out;
+use crate::analyzer_lib::Parameters;
+use crate::analyzer_lib::StackData;
+use crate::analyzer_lib::err;
+use crate::analyzer_lib::fix_with;
+use crate::analyzer_lib::has_floating_point;
+use crate::analyzer_lib::info;
+use crate::analyzer_lib::replace_end;
+use crate::analyzer_lib::replace_start;
+use crate::analyzer_lib::style;
+use crate::analyzer_lib::style_with_fix;
+use crate::analyzer_lib::warn;
+use crate::ast::AssignmentMode;
+use crate::ast::Id;
+use crate::ast::InnerToken;
+use crate::ast::Token;
 use crate::ast_lib;
 use crate::ast_lib::get_word_parts;
 use crate::ast_lib::oversimplify_concat;

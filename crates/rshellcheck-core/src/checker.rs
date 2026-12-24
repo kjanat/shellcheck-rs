@@ -7,11 +7,22 @@ use crate::ast::Id;
 use crate::data::shell_from_filename;
 use crate::dialect::Dialect;
 use crate::dialect_policy;
-use crate::interface::{
-    CheckResult, CheckSpec, Code, Comment, NoExternalSources, Position, PositionedComment,
-    RcParseNote, RcParseProblem, Severity, System, TokenComment,
-};
-use crate::parser::{self, DetailedParse, ParseNote, ParseOutput};
+use crate::interface::CheckResult;
+use crate::interface::CheckSpec;
+use crate::interface::Code;
+use crate::interface::Comment;
+use crate::interface::NoExternalSources;
+use crate::interface::Position;
+use crate::interface::PositionedComment;
+use crate::interface::RcParseNote;
+use crate::interface::RcParseProblem;
+use crate::interface::Severity;
+use crate::interface::System;
+use crate::interface::TokenComment;
+use crate::parser;
+use crate::parser::DetailedParse;
+use crate::parser::ParseNote;
+use crate::parser::ParseOutput;
 use crate::syntax_error::SyntaxError;
 use std::rc::Rc;
 
@@ -267,7 +278,8 @@ fn annotation_ignores(
     code: Code,
     check_sourced: bool,
 ) -> bool {
-    use crate::ast::{Annotation, InnerToken};
+    use crate::ast::Annotation;
+    use crate::ast::InnerToken;
     // Walk from the comment's token up to the root via the parent map, checking
     // each ancestor token (getPath semantics). Only annotations and includes
     // can decide, and the walk visits only those.
@@ -450,7 +462,10 @@ mod source_tests {
     //! `mockedSystemInterface`. The ones that read an rc file are in
     //! `rshellcheck::rc`, where this port reads it.
     use super::*;
-    use crate::interface::{ErrorMessage, ExtendedAnalysisMode, MockSystem, Shell};
+    use crate::interface::ErrorMessage;
+    use crate::interface::ExtendedAnalysisMode;
+    use crate::interface::MockSystem;
+    use crate::interface::Shell;
     use std::cell::RefCell;
 
     /// `getErrors`: the codes, sorted.
@@ -1963,7 +1978,8 @@ mod tests {
 
     #[test]
     fn annotation_ignores_equals_the_plain_climb() {
-        use crate::ast::{Annotation, InnerToken};
+        use crate::ast::Annotation;
+        use crate::ast::InnerToken;
         let params = crate::test_support::params_for(
             "# shellcheck disable=SC2034\n\
              f() {\n\
@@ -2128,7 +2144,8 @@ mod tests {
     }
 
     use crate::ast::Annotation;
-    use crate::interface::{RcDirectives, RcParseProblem};
+    use crate::interface::RcDirectives;
+    use crate::interface::RcParseProblem;
 
     fn spec(script: &str) -> CheckSpec {
         CheckSpec {

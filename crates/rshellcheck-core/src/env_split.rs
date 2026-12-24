@@ -108,7 +108,8 @@ const fn decode_escape(ch: char) -> Option<char> {
 
 #[cfg(test)]
 mod tests {
-    use super::{split, split_prefix};
+    use super::split;
+    use super::split_prefix;
 
     fn assert_words(input: &str, expected: &[&str]) {
         assert_eq!(

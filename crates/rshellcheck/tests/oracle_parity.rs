@@ -1,11 +1,14 @@
 //! Each case runs through the oracle at `.cache/shellcheck-oracle` and through
 //! `rshellcheck`, and both must print the same stdout and stderr and exit alike.
 
-use std::io::{self, Write};
+use std::io;
+use std::io::Write;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::path::Path;
+use std::path::PathBuf;
+use std::process::Command;
+use std::process::Stdio;
 
 struct Case {
     args: &'static [&'static str],

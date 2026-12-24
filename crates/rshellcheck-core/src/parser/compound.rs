@@ -1,10 +1,19 @@
 //! Compound commands: subshells, groups, if/while/until/for/select/case and function definitions.
-use super::syntax_errors::{after, keyword_before};
-use super::{
-    ALMOST_SPACE_CHARS, CaseClause, CaseType, IfClause, InnerToken, PResult, Parser, Position,
-    Severity, Token, columns,
-};
-use crate::syntax_error::{Construct, ErrorKind};
+use super::ALMOST_SPACE_CHARS;
+use super::CaseClause;
+use super::CaseType;
+use super::IfClause;
+use super::InnerToken;
+use super::PResult;
+use super::Parser;
+use super::Position;
+use super::Severity;
+use super::Token;
+use super::columns;
+use super::syntax_errors::after;
+use super::syntax_errors::keyword_before;
+use crate::syntax_error::Construct;
+use crate::syntax_error::ErrorKind;
 use reblessive::Stk;
 
 impl Parser {
@@ -1091,7 +1100,9 @@ impl Parser {
         let start = self.pos();
         self.string("@test ")?;
         self.spacing();
-        // name = current line up to the last " {"
+        // name = current line up to the last " {". Without a name bats runs
+        // `@test` as a command, so the failure here is right and upstream's
+        // empty name is not.
         let mut j = self.idx;
         while matches!(self.input.get(j), Some(&c) if c != '\n') {
             j += 1;
@@ -1139,10 +1150,10 @@ impl Parser {
                     self.line_break(stk).await;
                 } else {
                     self.reset(m);
-                    if self.linefeed_or_carriage_return(stk).await.is_err() {
+                    if !matches!(self.peek(), Some('\n' | '\r')) {
                         return Err(());
                     }
-                    self.allspacing(stk).await;
+                    self.newline_list(stk).await;
                 }
                 Vec::new()
             }
@@ -1170,13 +1181,12 @@ impl Parser {
         }
         self.spacing();
         self.skip_annotation_and_warn();
-        self.allspacing(stk).await;
+        self.line_break(stk).await;
         // `many readCaseItem`: an item that failed after consuming input is the
         // case expression's failure, not the end of the list.
         let mut cases: Vec<CaseClause> = Vec::new();
         let mut after_success = false;
         loop {
-            self.allspacing(stk).await;
             let m = self.mark();
             let r = if after_success {
                 self.many_attempt(stk, async |p, stk| p.read_case_item(stk).await)
@@ -1195,7 +1205,6 @@ impl Parser {
                 break;
             }
         }
-        self.allspacing(stk).await;
         if self.has_committed_failure() {
             return Err(());
         }
@@ -1290,7 +1299,7 @@ impl Parser {
                 // `esac` ends the item without one. Anything else is a failure
                 // Parsec records where the `lookAhead` gave up, past the line
                 // break it read.
-                p.allspacing(stk).await;
+                p.line_break(stk).await;
                 let at_esac = p.keyword_ahead(stk, "esac").await;
                 if !at_esac {
                     p.fail_implicitly();
@@ -1308,6 +1317,7 @@ impl Parser {
                 p.reset(m);
                 CaseType::CaseBreak
             };
+            p.line_break(stk).await;
             Ok((ctype, pats, body))
         }).await
     }
@@ -1325,7 +1335,7 @@ impl Parser {
     /// `case` item whose last command is followed by nothing reports the
     /// "Expected a command" that ended the term rather than an empty message.
     pub(super) async fn read_case_body(&mut self, stk: &mut Stk) -> PResult<Vec<Token>> {
-        self.allspacing(stk).await;
+        self.line_break(stk).await;
         if self.keyword_ahead(stk, "esac").await || self.at_case_terminator() {
             return Ok(Vec::new());
         }
@@ -1580,7 +1590,9 @@ impl Parser {
 #[cfg(test)]
 #[allow(non_snake_case)]
 mod tests {
-    use super::super::tests::{is_not_ok, is_ok, is_warning};
+    use super::super::tests::is_not_ok;
+    use super::super::tests::is_ok;
+    use super::super::tests::is_warning;
     use super::*;
 
     #[test]

@@ -13,7 +13,8 @@ pub mod spec;
 
 use std::io::Write;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Command;
+use std::process::Stdio;
 
 use clap::ValueEnum;
 

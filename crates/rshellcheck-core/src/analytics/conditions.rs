@@ -1,19 +1,38 @@
 //! `[ ]` / `[[ ]]` / `case` condition checks from `ShellCheck.Analytics`.
+use crate::Dialect;
+use crate::analyzer_lib::Out;
+use crate::analyzer_lib::Parameters;
+use crate::analyzer_lib::StackData;
+use crate::analyzer_lib::err;
+use crate::analyzer_lib::err_with_fix;
+use crate::analyzer_lib::fix_with;
 use crate::analyzer_lib::get_closest_command;
 use crate::analyzer_lib::get_command_basename;
+use crate::analyzer_lib::get_path;
+use crate::analyzer_lib::has_floating_point;
 use crate::analyzer_lib::head_id;
 use crate::analyzer_lib::in_condition;
+use crate::analyzer_lib::info;
+use crate::analyzer_lib::info_with_fix;
+use crate::analyzer_lib::is_array_expansion;
 use crate::analyzer_lib::is_command;
 use crate::analyzer_lib::is_command_match;
 use crate::analyzer_lib::is_confused_glob_regex;
 use crate::analyzer_lib::is_function_body;
 use crate::analyzer_lib::is_test_command;
-use crate::analyzer_lib::{
-    Out, Parameters, StackData, err, err_with_fix, fix_with, get_path, has_floating_point, info,
-    info_with_fix, is_array_expansion, replace_end, replace_start, style, style_with_fix, warn,
-    warn_with_fix, word_parts,
-};
-use crate::ast::{CaseType, ConditionType, Id, InnerToken, Token};
+use crate::analyzer_lib::make_comment;
+use crate::analyzer_lib::replace_end;
+use crate::analyzer_lib::replace_start;
+use crate::analyzer_lib::style;
+use crate::analyzer_lib::style_with_fix;
+use crate::analyzer_lib::warn;
+use crate::analyzer_lib::warn_with_fix;
+use crate::analyzer_lib::word_parts;
+use crate::ast::CaseType;
+use crate::ast::ConditionType;
+use crate::ast::Id;
+use crate::ast::InnerToken;
+use crate::ast::Token;
 use crate::ast_lib;
 use crate::ast_lib::get_leading_unquoted_string;
 use crate::ast_lib::get_literal_string;
@@ -26,15 +45,19 @@ use crate::ast_lib::is_literal;
 use crate::ast_lib::is_quoteable_expansion;
 use crate::ast_lib::is_quotes;
 use crate::ast_lib::oversimplify;
-use crate::cfg::{get_braced_reference, is_variable_name};
+use crate::cfg::get_braced_reference;
+use crate::cfg::is_variable_name;
 use crate::cfg_analysis::NumericalStatus;
 use crate::data::ARITHMETIC_BINARY_TEST_OPS;
 use crate::interface::Replacement;
+use crate::interface::Severity;
 use crate::interface::Shell;
-use crate::pseudo_glob::{
-    PseudoGlob, pseudo_glob_is_superset_of, pseudo_globs_can_overlap, word_to_exact_pseudo_glob,
-    word_to_pseudo_glob,
-};
+use crate::interface::TokenComment;
+use crate::pseudo_glob::PseudoGlob;
+use crate::pseudo_glob::pseudo_glob_is_superset_of;
+use crate::pseudo_glob::pseudo_globs_can_overlap;
+use crate::pseudo_glob::word_to_exact_pseudo_glob;
+use crate::pseudo_glob::word_to_pseudo_glob;
 
 pub(super) fn check_shorthand_if(params: &Parameters, x: &Token, out: &mut Out) {
     // x@(T_OrIf _ (T_AndIf id _ b) (T_Pipeline _ _ t))
@@ -268,8 +291,11 @@ pub(super) fn check_constant_nullary(_params: &Parameters, t: &Token, out: &mut 
 
 /// SC2053 / SC2081 / SC2330 — `checkComparisonAgainstGlob`.
 pub(super) fn check_comparison_against_glob(params: &Parameters, t: &Token, out: &mut Out) {
-    use ConditionType::{DoubleBracket, SingleBracket};
-    use InnerToken::{T_DollarBraced, T_NormalWord, TC_Binary};
+    use ConditionType::DoubleBracket;
+    use ConditionType::SingleBracket;
+    use InnerToken::T_DollarBraced;
+    use InnerToken::T_NormalWord;
+    use InnerToken::TC_Binary;
     if let TC_Binary { typ, op, rhs, .. } = &*t.inner {
         let op_is_eq = matches!(op.as_str(), "=" | "==" | "!=");
         // Clause 1: [[ x == $unquoted ]] where rhs is a lone T_DollarBraced word.
@@ -330,9 +356,46 @@ pub(super) fn check_case_against_glob(_params: &Parameters, t: &Token, out: &mut
     }
 }
 
-/// SC2055 / SC2056 / SC2252 — `checkOrNeq`.
+/// Two tests of one value against two constants.
+struct TwoConstants {
+    warning: TokenComment,
+    /// The value can equal both constants, such as `1` and `"1"`, or `1` and `2` for `a++`.
+    can_equal_both: bool,
+}
+
+/// SC2055 / SC2056 / SC2252 — `checkOrNeq`. ShellCheck also warns where the value can equal both.
 pub(super) fn check_or_neq(params: &Parameters, t: &Token, out: &mut Out) {
-    use InnerToken::{T_OrIf, TA_Binary, TC_Binary, TC_Or};
+    let found = two_different_constants(params, t).filter(|found| !found.can_equal_both);
+    out.extend(found.map(|found| found.warning));
+}
+
+/// SC2333 / SC2334 — `checkAndEq`. ShellCheck also warns where the value can equal both.
+pub(super) fn check_and_eq(params: &Parameters, t: &Token, out: &mut Out) {
+    let found = two_equal_constants(params, t).filter(|found| !found.can_equal_both);
+    out.extend(found.map(|found| found.warning));
+}
+
+/// The warnings that `check_or_neq` and `check_and_eq` withhold.
+pub(super) fn withheld_equal_constants(params: &Parameters, t: &Token, out: &mut Out) {
+    let found = two_different_constants(params, t)
+        .or_else(|| two_equal_constants(params, t))
+        .filter(|found| found.can_equal_both);
+    out.extend(found.map(|found| found.warning));
+}
+
+/// Two tests with `!=`, joined by "or".
+fn two_different_constants(params: &Parameters, t: &Token) -> Option<TwoConstants> {
+    use InnerToken::T_OrIf;
+    use InnerToken::TA_Binary;
+    use InnerToken::TC_Binary;
+    use InnerToken::TC_Or;
+    let found = |code, connective: &str, op: &str, value, first, second| {
+        let message = format!("You probably wanted {connective} here, otherwise it's always true.");
+        Some(TwoConstants {
+            warning: make_comment(Severity::WarningC, t.id(), code, &message),
+            can_equal_both: can_equal_both(params, op == "-ne", value, first, second),
+        })
+    };
     match &*t.inner {
         // Test-level "or": [ x != y -o x != z ]
         TC_Or { typ, lhs, rhs, .. } => {
@@ -357,39 +420,35 @@ pub(super) fn check_or_neq(params: &Parameters, t: &Token, out: &mut Out) {
                 && !is_glob(rhs1)
                 && !is_glob(rhs2)
             {
-                let conj = if *typ == ConditionType::SingleBracket {
+                let connective = if *typ == ConditionType::SingleBracket {
                     "-a"
                 } else {
                     "&&"
                 };
-                warn(
-                    out,
-                    t.id(),
-                    2055,
-                    &format!("You probably wanted {conj} here, otherwise it's always true."),
-                );
+                let reader = Reader::Test(*typ);
+                return found(2055, connective, op1, lhs1, (reader, rhs1), (reader, rhs2));
             }
         }
         // Arithmetic "or"
         TA_Binary { op, lhs, rhs } if op == "||" => {
             if let (
                 TA_Binary {
-                    op: o1, lhs: w1, ..
+                    op: o1,
+                    lhs: w1,
+                    rhs: rhs1,
                 },
                 TA_Binary {
-                    op: o2, lhs: w2, ..
+                    op: o2,
+                    lhs: w2,
+                    rhs: rhs2,
                 },
             ) = (&*lhs.inner, &*rhs.inner)
                 && o1 == "!="
                 && o2 == "!="
                 && w1 == w2
             {
-                warn(
-                    out,
-                    t.id(),
-                    2056,
-                    "You probably wanted && here, otherwise it's always true.",
-                );
+                let reader = Reader::Arithmetic;
+                return found(2056, "&&", "-ne", w1, (reader, rhs1), (reader, rhs2));
             }
         }
         // Command-level "or": [ x != y ] || [ x != z ]
@@ -397,30 +456,44 @@ pub(super) fn check_or_neq(params: &Parameters, t: &Token, out: &mut Out) {
             // Both lookups are pure, and their order does not change the result.
             // The right side is a single command. It goes first, and a chain whose
             // right side is no test skips the walk down its left side.
-            if let Some((lhs2, op2, rhs2)) = or_get_expr(params, rhs)
-                && let Some((lhs1, op1, rhs1)) = or_get_expr(params, lhs)
-                && op1 == op2
-                && (op1 == "-ne" || op1 == "!=")
-                && lhs1 == lhs2
-                && rhs1 != rhs2
-                && !is_glob(&rhs1)
-                && !is_glob(&rhs2)
+            if let Some(second) = or_get_expr(params, rhs)
+                && let Some(first) = or_get_expr(params, lhs)
+                && first.op == second.op
+                && (first.op == "-ne" || first.op == "!=")
+                && first.value == second.value
+                && first.constant != second.constant
+                && !is_glob(&first.constant)
+                && !is_glob(&second.constant)
             {
-                warn(
-                    out,
-                    t.id(),
+                return found(
                     2252,
-                    "You probably wanted && here, otherwise it's always true.",
+                    "&&",
+                    &first.op,
+                    &first.value,
+                    (Reader::Test(first.typ), &first.constant),
+                    (Reader::Test(second.typ), &second.constant),
                 );
             }
         }
         _ => {}
     }
+    None
 }
 
-/// SC2333 / SC2334 — `checkAndEq`.
-pub(super) fn check_and_eq(params: &Parameters, t: &Token, out: &mut Out) {
-    use InnerToken::{T_AndIf, TA_Binary, TC_And, TC_Binary};
+/// Two tests with `=`, joined by "and".
+fn two_equal_constants(params: &Parameters, t: &Token) -> Option<TwoConstants> {
+    use InnerToken::T_AndIf;
+    use InnerToken::TA_Binary;
+    use InnerToken::TC_And;
+    use InnerToken::TC_Binary;
+    let found = |code, connective: &str, op: &str, value, first, second| {
+        let message =
+            format!("You probably wanted {connective} here, otherwise it's always false.");
+        Some(TwoConstants {
+            warning: make_comment(Severity::WarningC, t.id(), code, &message),
+            can_equal_both: can_equal_both(params, op == "-eq", value, first, second),
+        })
+    };
     match &*t.inner {
         // Test-level "and": [ x = y -a x = z ]
         TC_And { typ, lhs, rhs, .. } => {
@@ -443,17 +516,13 @@ pub(super) fn check_and_eq(params: &Parameters, t: &Token, out: &mut Out) {
                 && rhs1 != rhs2
                 && check_and_eq_operands(op1, rhs1, rhs2)
             {
-                let conj = if *typ == ConditionType::SingleBracket {
+                let connective = if *typ == ConditionType::SingleBracket {
                     "-o"
                 } else {
                     "||"
                 };
-                warn(
-                    out,
-                    t.id(),
-                    2333,
-                    &format!("You probably wanted {conj} here, otherwise it's always false."),
-                );
+                let reader = Reader::Test(*typ);
+                return found(2333, connective, op1, lhs1, (reader, rhs1), (reader, rhs2));
             }
         }
         // Arithmetic "and"
@@ -476,12 +545,8 @@ pub(super) fn check_and_eq(params: &Parameters, t: &Token, out: &mut Out) {
                 && is_literal_number(rhs1)
                 && is_literal_number(rhs2)
             {
-                warn(
-                    out,
-                    t.id(),
-                    2334,
-                    "You probably wanted || here, otherwise it's always false.",
-                );
+                let reader = Reader::Arithmetic;
+                return found(2334, "||", "-eq", lhs1, (reader, rhs1), (reader, rhs2));
             }
         }
         // Command-level "and": [ x = y ] && [ x = z ]
@@ -489,23 +554,144 @@ pub(super) fn check_and_eq(params: &Parameters, t: &Token, out: &mut Out) {
             // Both lookups are pure, and their order does not change the result.
             // The right side is a single command. It goes first, and a chain whose
             // right side is no test skips the walk down its left side.
-            if let Some((lhs2, op2, rhs2)) = and_get_expr(params, rhs)
-                && let Some((lhs1, op1, rhs1)) = and_get_expr(params, lhs)
-                && op1 == op2
-                && lhs1 == lhs2
-                && rhs1 != rhs2
-                && check_and_eq_operands(&op1, &rhs1, &rhs2)
+            if let Some(second) = and_get_expr(params, rhs)
+                && let Some(first) = and_get_expr(params, lhs)
+                && first.op == second.op
+                && first.value == second.value
+                && first.constant != second.constant
+                && check_and_eq_operands(&first.op, &first.constant, &second.constant)
             {
-                warn(
-                    out,
-                    t.id(),
+                return found(
                     2333,
-                    "You probably wanted || here, otherwise it's always false.",
+                    "||",
+                    &first.op,
+                    &first.value,
+                    (Reader::Test(first.typ), &first.constant),
+                    (Reader::Test(second.typ), &second.constant),
                 );
             }
         }
         _ => {}
     }
+    None
+}
+
+/// What reads a constant.
+#[derive(Clone, Copy)]
+enum Reader {
+    Test(ConditionType),
+    Arithmetic,
+}
+
+impl Reader {
+    /// Whether `010` is 8 here, as each shell answered.
+    const fn reads_octal(self, dialect: Dialect) -> bool {
+        match self {
+            Self::Test(ConditionType::SingleBracket) => matches!(dialect, Dialect::Posh),
+            Self::Test(ConditionType::DoubleBracket) => {
+                matches!(dialect, Dialect::Bash | Dialect::Osh | Dialect::Brush)
+            }
+            Self::Arithmetic => !matches!(dialect, Dialect::Ksh | Dialect::Mksh | Dialect::Zsh),
+        }
+    }
+
+    /// Whether an empty text is 0 here, as each shell answered. The others refuse it.
+    const fn reads_empty_as_zero(self, dialect: Dialect) -> bool {
+        match self {
+            Self::Test(ConditionType::SingleBracket) => matches!(
+                dialect,
+                Dialect::Ksh | Dialect::Mksh | Dialect::Oksh | Dialect::Loksh | Dialect::Zsh
+            ),
+            Self::Test(ConditionType::DoubleBracket) => {
+                !matches!(dialect, Dialect::BusyboxSh | Dialect::Yash)
+            }
+            Self::Arithmetic => true,
+        }
+    }
+
+    /// The digits of the number without leading zeros. `None` where the shell reads no number.
+    fn number(self, dialect: Dialect, constant: &str) -> Option<String> {
+        if constant.is_empty() && !self.reads_empty_as_zero(dialect) {
+            return None;
+        }
+        let digits = constant.trim_start_matches('0');
+        if digits.is_empty() || digits.len() == constant.len() || !self.reads_octal(dialect) {
+            return Some(digits.to_string());
+        }
+        let value = u128::from_str_radix(digits, 8).ok()?;
+        Some(value.to_string())
+    }
+}
+
+/// What a second evaluation of a value gives.
+enum SecondValue {
+    /// The first value plus this step.
+    Step(i8),
+    Unknown,
+}
+
+fn second_value(value: &Token) -> SecondValue {
+    let mut counters = 0;
+    let mut assignments = 0;
+    value.visit_preorder(&mut |t| match &*t.inner {
+        InnerToken::TA_Unary { op, .. } if op.contains("++") || op.contains("--") => counters += 1,
+        InnerToken::TA_Assignment { .. } => assignments += 1,
+        InnerToken::T_DollarBraced { op, .. } if counts_in_an_index(op) => assignments += 1,
+        _ => {}
+    });
+    match (&*value.inner, counters, assignments) {
+        (_, 0, 0) => SecondValue::Step(0),
+        (InnerToken::TA_Unary { op, .. }, 1, 0) if op.contains("++") => SecondValue::Step(1),
+        (InnerToken::TA_Unary { op, .. }, 1, 0) if op.contains("--") => SecondValue::Step(-1),
+        _ => SecondValue::Unknown,
+    }
+}
+
+/// Whether the text in `${..}` has an index such as `i++`. The parser leaves it as text.
+fn counts_in_an_index(braced: &Token) -> bool {
+    let text = ast_lib::oversimplify_concat(braced);
+    text.split_once('[')
+        .and_then(|(_, rest)| rest.split_once(']'))
+        .is_some_and(|(index, _)| index.contains("++") || index.contains("--"))
+}
+
+/// Whether `value` can equal the first constant and then the second one. It can't where a constant
+/// is unknown.
+fn can_equal_both(
+    params: &Parameters,
+    are_numbers: bool,
+    value: &Token,
+    (reader1, constant1): (Reader, &Token),
+    (reader2, constant2): (Reader, &Token),
+) -> bool {
+    let SecondValue::Step(step) = second_value(value) else {
+        return true;
+    };
+    let (Some(first), Some(second)) = (
+        ast_lib::comparable_literal_string(constant1),
+        ast_lib::comparable_literal_string(constant2),
+    ) else {
+        return false;
+    };
+    if !are_numbers {
+        return first == second;
+    }
+    let (Some(first), Some(second)) = (
+        reader1.number(params.dialect, &first),
+        reader2.number(params.dialect, &second),
+    ) else {
+        return false;
+    };
+    if step == 0 {
+        return first == second;
+    }
+    let value_of = |digits: &str| match digits {
+        "" => Some(0),
+        _ => digits.parse::<i128>().ok(),
+    };
+    value_of(&first)
+        .and_then(|first| first.checked_add(step.into()))
+        .is_some_and(|next| value_of(&second) == Some(next))
 }
 
 /// SC2050 / SC2193 — `checkConstantIfs`.
@@ -655,8 +841,10 @@ pub(super) fn check_char_range_glob(params: &Parameters, t: &Token, out: &mut Ou
 
 /// SC2107/2108/2109/2110/2166 — `checkConditionalAndOrs`.
 pub(super) fn check_conditional_and_ors(_params: &Parameters, t: &Token, out: &mut Out) {
-    use ConditionType::{DoubleBracket, SingleBracket};
-    use InnerToken::{TC_And, TC_Or};
+    use ConditionType::DoubleBracket;
+    use ConditionType::SingleBracket;
+    use InnerToken::TC_And;
+    use InnerToken::TC_Or;
     match &*t.inner {
         TC_And {
             typ: SingleBracket,
@@ -810,7 +998,10 @@ pub(super) fn check_trailing_bracket(_params: &Parameters, t: &Token, out: &mut 
 }
 
 pub(super) fn check_return_against_zero(params: &Parameters, t: &Token, out: &mut Out) {
-    use InnerToken::{TA_Binary, TA_Sequence, TA_Unary, TC_Binary};
+    use InnerToken::TA_Binary;
+    use InnerToken::TA_Sequence;
+    use InnerToken::TA_Unary;
+    use InnerToken::TC_Binary;
     match &*t.inner {
         TC_Binary { op, lhs, rhs, .. } => rz_check(params, t, op, lhs, rhs, out),
         TA_Binary { op, lhs, rhs }
@@ -1037,7 +1228,8 @@ pub(super) fn check_useless_bang(params: &Parameters, t: &Token, out: &mut Out) 
 
 /// SC2265 / SC2266 — `checkBadTestAndOr`.
 pub(super) fn check_bad_test_and_or(params: &Parameters, t: &Token, out: &mut Out) {
-    use InnerToken::{T_Backgrounded, T_Pipeline};
+    use InnerToken::T_Backgrounded;
+    use InnerToken::T_Pipeline;
     match &*t.inner {
         T_Pipeline {
             separators,
@@ -1180,10 +1372,15 @@ fn is_only_test_in_command(params: &Parameters, t: &Token) -> bool {
 }
 
 fn get_first_command_in_function(mut t: &Token) -> &Token {
-    use InnerToken::{
-        T_AndIf, T_Annotation, T_BraceGroup, T_Function, T_IfExpression, T_OrIf, T_Pipeline,
-        T_Redirecting, T_Subshell,
-    };
+    use InnerToken::T_AndIf;
+    use InnerToken::T_Annotation;
+    use InnerToken::T_BraceGroup;
+    use InnerToken::T_Function;
+    use InnerToken::T_IfExpression;
+    use InnerToken::T_OrIf;
+    use InnerToken::T_Pipeline;
+    use InnerToken::T_Redirecting;
+    use InnerToken::T_Subshell;
     loop {
         t = match &*t.inner {
             T_Function { body, .. } => body,
@@ -1773,8 +1970,16 @@ fn words_can_be_equal(x: &Token, y: &Token) -> bool {
     pseudo_globs_can_overlap(&word_to_pseudo_glob(x), &word_to_pseudo_glob(y))
 }
 
+/// A test such as `[ $x = y ]`.
+struct TestAgainstConstant {
+    typ: ConditionType,
+    value: Token,
+    op: String,
+    constant: Token,
+}
+
 /// `getExpr` of `checkOrNeq`. It fetches x and y in `T_OrIf x (T_OrIf y z)`.
-fn or_get_expr(params: &Parameters, x: &Token) -> Option<(Token, String, Token)> {
+fn or_get_expr(params: &Parameters, x: &Token) -> Option<TestAgainstConstant> {
     let x = match &*x.inner {
         InnerToken::T_OrIf { .. } => params.list_head(x),
         _ => x.clone(),
@@ -1787,7 +1992,7 @@ fn or_get_expr(params: &Parameters, x: &Token) -> Option<(Token, String, Token)>
 
 /// `getExpr` of `checkAndEq`. It fetches x and y in
 /// `T_AndIf x (T_AndIf y z)`.
-fn and_get_expr(params: &Parameters, x: &Token) -> Option<(Token, String, Token)> {
+fn and_get_expr(params: &Parameters, x: &Token) -> Option<TestAgainstConstant> {
     let x = match &*x.inner {
         InnerToken::T_AndIf { .. } => params.list_head(x),
         _ => x.clone(),
@@ -1804,8 +2009,11 @@ fn and_get_expr(params: &Parameters, x: &Token) -> Option<(Token, String, Token)
 fn cmd_level_get_expr(
     mut x: &Token,
     list_lhs: fn(&InnerToken) -> Option<&Token>,
-) -> Option<(Token, String, Token)> {
-    use InnerToken::{T_Condition, T_Pipeline, T_Redirecting, TC_Binary};
+) -> Option<TestAgainstConstant> {
+    use InnerToken::T_Condition;
+    use InnerToken::T_Pipeline;
+    use InnerToken::T_Redirecting;
+    use InnerToken::TC_Binary;
     loop {
         if let Some(lhs) = list_lhs(&x.inner) {
             x = lhs;
@@ -1815,7 +2023,15 @@ fn cmd_level_get_expr(
             T_Pipeline { commands, .. } if commands.len() == 1 => &commands[0],
             T_Redirecting { cmd, .. } => cmd,
             T_Condition { token, .. } => token,
-            TC_Binary { op, lhs, rhs, .. } => return orient(lhs, op, rhs),
+            TC_Binary { typ, op, lhs, rhs } => {
+                let (value, op, constant) = orient(lhs, op, rhs)?;
+                return Some(TestAgainstConstant {
+                    typ: *typ,
+                    value,
+                    op,
+                    constant,
+                });
+            }
             _ => return None,
         };
     }
@@ -1840,7 +2056,12 @@ fn check_and_eq_operands(op: &str, rhs1: &Token, rhs2: &Token) -> bool {
 }
 
 fn subshell_check(id: Id, mut t: &Token, out: &mut Out) {
-    use InnerToken::{T_AndIf, T_Banged, T_OrIf, T_Pipeline, T_Redirecting, T_SimpleCommand};
+    use InnerToken::T_AndIf;
+    use InnerToken::T_Banged;
+    use InnerToken::T_OrIf;
+    use InnerToken::T_Pipeline;
+    use InnerToken::T_Redirecting;
+    use InnerToken::T_SimpleCommand;
     loop {
         t = match &*t.inner {
             T_Banged(w) => w,
@@ -1896,7 +2117,9 @@ fn check_pipe(params: &Parameters, sep: &Token, out: &mut Out) {
 }
 
 fn check_ands(params: &Parameters, id: Id, mut t: &Token, out: &mut Out) {
-    use InnerToken::{T_AndIf, T_OrIf, T_Pipeline};
+    use InnerToken::T_AndIf;
+    use InnerToken::T_OrIf;
+    use InnerToken::T_Pipeline;
     // Follow the right-hand sides and last pipeline elements down to a command.
     while let Some(next) = match &*t.inner {
         T_AndIf { rhs, .. } | T_OrIf { rhs, .. } => Some(rhs),
@@ -1973,7 +2196,9 @@ fn is_ignored_command(params: &Parameters, t: &Token) -> bool {
 }
 
 fn is_dereferenced(params: &Parameters, t: &Token) -> bool {
-    use InnerToken::{T_SimpleCommand, TC_Binary, TC_Unary};
+    use InnerToken::T_SimpleCommand;
+    use InnerToken::TC_Binary;
+    use InnerToken::TC_Unary;
     for node in get_path(params, t) {
         match &*node.inner {
             TC_Binary {

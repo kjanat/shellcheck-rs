@@ -1,6 +1,10 @@
 //! Authoritative optional-check catalogue shared by the engine and embedders.
 
-use super::{conditions, flow, loops, quoting, redirections};
+use super::conditions;
+use super::flow;
+use super::loops;
+use super::quoting;
+use super::redirections;
 use crate::analyzer_lib::Checker;
 use crate::interface::Code;
 
@@ -189,7 +193,8 @@ const OPTIONAL_CHECKS: &[OptionalCheck] = &[
 #[cfg(test)]
 mod tests {
     use super::optional_checks;
-    use crate::{CheckSpec, check_script};
+    use crate::CheckSpec;
+    use crate::check_script;
     use std::collections::HashSet;
 
     #[test]
@@ -205,7 +210,8 @@ mod tests {
 
     #[test]
     fn catalogue_examples_emit_exact_declared_codes() {
-        use crate::analyzer_lib::{Checker, run_checker};
+        use crate::analyzer_lib::Checker;
+        use crate::analyzer_lib::run_checker;
         use crate::test_support::params_for;
 
         for check in optional_checks() {

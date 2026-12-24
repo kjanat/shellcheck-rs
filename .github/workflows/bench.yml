@@ -39,7 +39,7 @@ env:
 
 jobs:
   resolve:
-    name: Resolve exact candidate identities
+    name: Resolve candidates
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     outputs:
@@ -51,7 +51,7 @@ jobs:
         with: { install_args: "python uv hyperfine shellcheck" }
       - name: Test the benchmark suite
         run: uv run --no-project --with-editable ./benchmarks python -m unittest discover -s benchmarks/tests -t benchmarks
-      - name: Compare the pull request with its base branch
+      - name: Compare with the base branch
         id: pr
         if: github.event_name == 'pull_request'
         env: { BASE: "${{ github.event.pull_request.base.sha }}", MERGE: "${{ github.sha }}" }
@@ -111,13 +111,13 @@ jobs:
         with: { install_args: "python uv shellcheck" }
       - uses: actions/download-artifact@v8
         with: { name: candidate-plan, path: .bench }
-      - name: Restore completed binary and provenance
+      - name: Restore binary
         id: binary
         uses: actions/cache/restore@v6
         with: &BinaryCache
           path: .bench/cache/${{ matrix.name }}/${{ matrix.key }}
           key: bench-binary-${{ matrix.name }}-${{ matrix.key }}
-      - name: Restore compatible build layers
+      - name: Restore build layers
         id: layers
         if: steps.binary.outputs.cache-hit != 'true' && matrix.build != 'binary'
         uses: actions/cache/restore@v6
@@ -131,7 +131,7 @@ jobs:
             ~/.rustup/toolchains
           key: bench-layers-${{ matrix.name }}-${{ matrix.layers_key }}-${{ matrix.key }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: bench-layers-${{ matrix.name }}-${{ matrix.layers_key }}-
-      - name: Restore Rust dependency downloads
+      - name: Restore dependencies
         id: dependencies
         if: steps.binary.outputs.cache-hit != 'true' && matrix.build == 'cargo'
         uses: actions/cache/restore@v6
@@ -142,20 +142,20 @@ jobs:
       - name: Install GHC system libraries
         if: matrix.cabal
         run: sudo apt-get update -qq && sudo apt-get install -y -qq libgmp-dev libnuma-dev zlib1g-dev pkg-config
-      - name: Prepare or verify cached binary
+      - name: Prepare binary
         run: uv run --no-project --with-editable ./benchmarks bench prepare --plan .bench/plan.json --candidates "${CANDIDATE}"
         env: { CANDIDATE: "${{ matrix.name }}" }
       - name: Save completed binary
         if: ${{ steps.binary.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v6
         with: *BinaryCache
-      - name: Preserve build layers, including recoverable partial builds
+      - name: Save build layers
         if: ${{ !cancelled() && steps.layers.outcome == 'success' && steps.layers.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v6
         with:
           path: *BuildLayers
           key: ${{ steps.layers.outputs.cache-primary-key }}
-      - name: Preserve downloaded dependencies
+      - name: Save dependencies
         if: ${{ !cancelled() && steps.dependencies.outcome == 'success' && steps.dependencies.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v6
         with:
@@ -168,7 +168,7 @@ jobs:
           include-hidden-files: true
 
   measure:
-    name: Measure all candidates together
+    name: Measure candidates
     outputs: { artifact: "${{ steps.results.outputs.artifact-url }}" }
     needs: [resolve, prepare]
     runs-on: ubuntu-26.04
@@ -178,20 +178,20 @@ jobs:
         with: { persist-credentials: false }
       - uses: kjanat/mise-action@v6
         with: { install_args: "python uv hyperfine node kprint" }
-      - name: Install measurement runtime dependencies
+      - name: Install runtime libraries
         run: sudo apt-get update -qq && sudo apt-get install -y -qq time libgmp10 libnuma1
       - uses: actions/download-artifact@v8
         with: { name: candidate-plan, path: .bench }
       - uses: actions/download-artifact@v8
         with: { pattern: prepared-*, path: .bench/artifacts }
-      - name: Assemble and verify prepared artifacts
+      - name: Verify artifacts
         run: |
           mkdir -p .bench/prepared
           for directory in .bench/artifacts/prepared-*; do mv "${directory}" ".bench/prepared/${directory##*/prepared-}"; done
           # Artifacts drop the executable bit of every published binary, the judge included.
           find .bench/prepared -mindepth 3 -maxdepth 3 -type f \( -name rshellcheck -o -name judge \) -exec chmod +x {} +
           uv run --no-project --with-editable ./benchmarks bench prepare --verify --plan .bench/plan.json
-      - name: Read the pinned Omarchy revision
+      - name: Read the Omarchy revision
         id: omarchy
         run: uv run --no-project --with-editable ./benchmarks python
           -c 'from bench.omarchy import spec; print(f"pin={spec().pin}")' >>"${GITHUB_OUTPUT}"
@@ -200,7 +200,7 @@ jobs:
         with:
           path: .bench/corpora/omarchy-source
           key: bench-corpus-omarchy-${{ runner.os }}-${{ steps.omarchy.outputs.pin }}
-      - name: Generate synthetic and pinned Omarchy workloads
+      - name: Generate workloads
         run: uv run --no-project --with-editable ./benchmarks bench corpus --omarchy --out .bench/corpus
         env: { GH_TOKEN: "${{ github.token }}" }
       - name: Measure
@@ -225,7 +225,7 @@ jobs:
         id: results
         if: ${{ !cancelled() }}
         with: { name: bench-results, path: .bench/results/ci, include-hidden-files: true, retention-days: 90 }
-      - name: Publish summary with evidence download links
+      - name: Publish summary
         shell: bash
         env: { ARTIFACT_URL: "${{ steps.results.outputs.artifact-url }}" }
         run: uv run --no-project --with-editable ./benchmarks bench summary .bench/results/ci
@@ -233,7 +233,7 @@ jobs:
           | kprint fmt --stdin md >>"${GITHUB_STEP_SUMMARY}"
 
   comment:
-    name: Comment the results on the pull request
+    name: Comment results
     needs: measure
     # A fork's token cannot write comments.
     if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
@@ -253,7 +253,7 @@ jobs:
       - uses: actions/download-artifact@v8
         if: hashFiles('benchmarks/pyproject.toml') != ''
         with: { name: bench-results, path: .bench/results/ci }
-      - name: Post the results on the pull request
+      - name: Post results
         if: hashFiles('benchmarks/pyproject.toml') != ''
         env:
           GH_TOKEN: ${{ github.token }}

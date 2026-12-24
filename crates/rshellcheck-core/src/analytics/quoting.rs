@@ -1,19 +1,37 @@
 //! Quoting and word-splitting checks from `ShellCheck.Analytics`.
 use super::common::surround_with;
+use crate::analyzer_lib::DataSource;
+use crate::analyzer_lib::DataType;
+use crate::analyzer_lib::Out;
+use crate::analyzer_lib::Parameters;
+use crate::analyzer_lib::StackData;
 use crate::analyzer_lib::assignment_is_quoting;
+use crate::analyzer_lib::err;
+use crate::analyzer_lib::fix_with;
 use crate::analyzer_lib::get_closest_command;
 use crate::analyzer_lib::get_command_basename;
 use crate::analyzer_lib::get_command_name;
+use crate::analyzer_lib::get_path;
+use crate::analyzer_lib::info;
+use crate::analyzer_lib::info_with_fix;
 use crate::analyzer_lib::is_array_expansion;
+use crate::analyzer_lib::is_counting_reference;
+use crate::analyzer_lib::is_param_to;
 use crate::analyzer_lib::is_quote_free;
 use crate::analyzer_lib::is_quote_free_element;
+use crate::analyzer_lib::is_quoted_alternative_reference;
+use crate::analyzer_lib::replace_end;
+use crate::analyzer_lib::replace_start;
 use crate::analyzer_lib::simple_command_words;
-use crate::analyzer_lib::{
-    DataSource, DataType, Out, Parameters, StackData, err, fix_with, get_path, info, info_with_fix,
-    is_counting_reference, is_param_to, is_quoted_alternative_reference, replace_end,
-    replace_start, style_with_fix, used_as_command_name, warn, warn_with_fix,
-};
-use crate::ast::{AssignmentMode, ConditionType, Id, InnerToken, Token};
+use crate::analyzer_lib::style_with_fix;
+use crate::analyzer_lib::used_as_command_name;
+use crate::analyzer_lib::warn;
+use crate::analyzer_lib::warn_with_fix;
+use crate::ast::AssignmentMode;
+use crate::ast::ConditionType;
+use crate::ast::Id;
+use crate::ast::InnerToken;
+use crate::ast::Token;
 use crate::ast_lib;
 use crate::ast_lib::get_word_parts;
 use crate::ast_lib::oversimplify;
@@ -25,7 +43,9 @@ use crate::cfg::will_become_multiple_args;
 use crate::cfg::will_concat_in_assignment;
 use crate::data::VARIABLES_WITHOUT_SPACES;
 use crate::interface::Shell;
+use crate::regex_lib::mk_regex;
 use std::collections::HashMap;
+use std::sync::LazyLock;
 
 pub(super) fn check_quotes_in_literals(params: &Parameters, _root: &Token, out: &mut Out) {
     let suggestion = if supports_arrays(params.shell) {
@@ -206,7 +226,9 @@ pub(super) fn check_spurious_expansion(_params: &Parameters, t: &Token, out: &mu
 }
 
 pub(super) fn check_unquoted_expansions(p: &Parameters, t: &Token, out: &mut Out) {
-    use InnerToken::{T_Backticked, T_DollarBraceCommandExpansion, T_DollarExpansion};
+    use InnerToken::T_Backticked;
+    use InnerToken::T_DollarBraceCommandExpansion;
+    use InnerToken::T_DollarExpansion;
     let contents: &[Token] = match &*t.inner {
         T_DollarExpansion(c) | T_Backticked(c) | T_DollarBraceCommandExpansion { list: c, .. } => c,
         _ => return,
@@ -528,41 +550,50 @@ fn is_strictly_quote_free(params: &Parameters, t: &Token) -> bool {
         })
 }
 
-/// `` re = \$[{(0-9a-zA-Z_]|`[^`]+` ``
+/// Text that expands in double quotes.
 fn matches_expansion_re(s: &str) -> bool {
-    let bytes = s.as_bytes();
-    for i in 0..bytes.len() {
-        if bytes[i] == b'$'
-            && let Some(&c) = bytes.get(i + 1)
-        {
-            let ch = c as char;
-            if ch == '{' || ch == '(' || ch.is_ascii_alphanumeric() || ch == '_' {
-                return true;
-            }
+    static RE: LazyLock<regex::Regex> = LazyLock::new(|| mk_regex(r"\$[{(0-9a-zA-Z_]|`[^`]+`"));
+    RE.is_match(s) || has_backticked_command_on_several_lines(s)
+}
+
+/// Text over several lines can hold backticks that belong to no command, as in the drawing of a
+/// tree with `` `-- ``. So the backticks must come in pairs, and the text between them must start with
+/// a command name.
+fn has_backticked_command_on_several_lines(s: &str) -> bool {
+    let mut backticks = Vec::new();
+    let mut escaped = false;
+    for (at, c) in s.char_indices() {
+        if c == '`' && !escaped {
+            backticks.push(at);
         }
-        if bytes[i] == b'`' {
-            // `[^`]+`
-            let mut j = i + 1;
-            let mut count = 0;
-            while j < bytes.len() && bytes[j] != b'`' {
-                j += 1;
-                count += 1;
-            }
-            if count > 0 && j < bytes.len() && bytes[j] == b'`' {
-                return true;
-            }
-        }
+        escaped = c == '\\' && !escaped;
     }
-    false
+    backticks.len().is_multiple_of(2)
+        && backticks.as_chunks::<2>().0.iter().any(|&[open, close]| {
+            let command = &s[open + 1..close];
+            command.contains('\n')
+                && starts_with_a_command_name(command)
+                && !is_in_a_comment(&s[..open])
+        })
+}
+
+/// Whether what follows `before` is in a comment of a quoted script.
+fn is_in_a_comment(before: &str) -> bool {
+    let line = before.rsplit('\n').next().unwrap_or_default();
+    line.starts_with('#') || line.contains(" #") || line.contains("\t#")
+}
+
+fn starts_with_a_command_name(text: &str) -> bool {
+    static NAME: LazyLock<regex::Regex> =
+        LazyLock::new(|| mk_regex(r"^\.{0,2}/?[0-9a-zA-Z_][-+./0-9a-zA-Z_]*([[:space:];|&<>]|$)"));
+    text.lines().next().is_some_and(|line| NAME.is_match(line))
 }
 
 /// Upstream's sed address/command exceptions to SC2016.
 fn matches_sed_contra(s: &str) -> bool {
     static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     RE.get_or_init(|| {
-        crate::regex_lib::mk_regex(
-            r"\$[acdgGilpPsxy]($|[^a-zA-Z])|\$\{[[:space:]]*($|/|[acdgGilpPsxy]($|[^a-zA-Z]))",
-        )
+        mk_regex(r"\$[acdgGilpPsxy]($|[^a-zA-Z])|\$\{[[:space:]]*($|/|[acdgGilpPsxy]($|[^a-zA-Z]))")
     })
     .is_match(s)
 }
@@ -648,7 +679,10 @@ const SC2016_COMMONLY_QUOTED: &[&str] = &["PS1", "PS2", "PS3", "PS4", "PROMPT_CO
 
 /// `getCommandNameFromExpansion`: if a substitution is a single command, its name.
 fn get_command_name_from_expansion(t: &Token) -> Option<String> {
-    use InnerToken::{T_Backticked, T_DollarBraceCommandExpansion, T_DollarExpansion, T_Pipeline};
+    use InnerToken::T_Backticked;
+    use InnerToken::T_DollarBraceCommandExpansion;
+    use InnerToken::T_DollarExpansion;
+    use InnerToken::T_Pipeline;
     let list: &[Token] = match &*t.inner {
         T_DollarExpansion(l) | T_Backticked(l) | T_DollarBraceCommandExpansion { list: l, .. }
             if l.len() == 1 =>
@@ -675,25 +709,10 @@ const fn supports_arrays(shell: Shell) -> bool {
     matches!(shell, Shell::Bash | Shell::Ksh)
 }
 
-/// `containsQuotes s`: regex `"|([/= ]|^)'|'( |$)|\\ `.
+/// `containsQuotes`.
 fn contains_quotes(s: &str) -> bool {
-    let b: Vec<char> = s.chars().collect();
-    if b.contains(&'"') {
-        return true;
-    }
-    for (i, &c) in b.iter().enumerate() {
-        if c == '\'' {
-            let prev_ok = i == 0 || matches!(b[i - 1], '/' | '=' | ' ');
-            let next_ok = i + 1 == b.len() || b[i + 1] == ' ';
-            if prev_ok || next_ok {
-                return true;
-            }
-        }
-        if c == '\\' && i + 1 < b.len() && b[i + 1] == ' ' {
-            return true;
-        }
-    }
-    false
+    static RE: LazyLock<regex::Regex> = LazyLock::new(|| mk_regex("\"|([/= ]|^)'|'( |$)|\\\\ "));
+    RE.is_match(s)
 }
 
 /// `forToken quoteMap t`.

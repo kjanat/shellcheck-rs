@@ -3,7 +3,8 @@ use std::path::Path;
 
 use rshellcheck_core::Dialect;
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
+use serde::Serialize;
 
 #[derive(Serialize, Deserialize, JsonSchema, Default)]
 pub struct Matrix {

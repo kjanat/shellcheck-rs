@@ -54,12 +54,25 @@ mod test_support;
 #[doc = include_str!("../README.md")]
 struct ReadmeDoctests;
 
-pub use analytics::optional_checks::{OptionalCheck, optional_checks};
-pub use checker::{ParsedScript, check_script};
+pub use analytics::optional_checks::OptionalCheck;
+pub use analytics::optional_checks::optional_checks;
+pub use checker::ParsedScript;
+pub use checker::check_script;
 pub use dialect::Dialect;
 pub use syntax_error::SyntaxError;
 
-pub use interface::{
-    CheckResult, CheckSpec, Code, ColorOption, Comment, ErrorMessage, ExecutionMode, Fix,
-    InsertionPoint, Position, PositionedComment, Replacement, Severity, Shell, TokenComment,
-};
+pub use interface::CheckResult;
+pub use interface::CheckSpec;
+pub use interface::Code;
+pub use interface::ColorOption;
+pub use interface::Comment;
+pub use interface::ErrorMessage;
+pub use interface::ExecutionMode;
+pub use interface::Fix;
+pub use interface::InsertionPoint;
+pub use interface::Position;
+pub use interface::PositionedComment;
+pub use interface::Replacement;
+pub use interface::Severity;
+pub use interface::Shell;
+pub use interface::TokenComment;

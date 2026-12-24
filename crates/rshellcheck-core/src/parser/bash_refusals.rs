@@ -7,17 +7,27 @@
 //! bash parses backticks and the text of a here document when the command runs. A sourced file is
 //! another script. The walk skips all three.
 
-use std::cell::{Cell, OnceCell, RefCell};
+use std::cell::Cell;
+use std::cell::OnceCell;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ops::Range;
 
+use super::ParseNote;
+use super::ParseOutput;
+use super::Parser;
+use super::Position;
 use super::located_syntax_error::Offsets;
 use super::syntax_errors::openings_of;
-use super::{ParseNote, ParseOutput, Parser, Position};
-use crate::ast::{ConditionType, InnerToken, Token};
-use crate::ast_lib::{get_literal_string, is_annotation_ignoring_code};
-use crate::interface::{Position as FilePosition, Severity};
-use crate::syntax_error::{ErrorKind, SyntaxError};
+use crate::ast::ConditionType;
+use crate::ast::InnerToken;
+use crate::ast::Token;
+use crate::ast_lib::get_literal_string;
+use crate::ast_lib::is_annotation_ignoring_code;
+use crate::interface::Position as FilePosition;
+use crate::interface::Severity;
+use crate::syntax_error::ErrorKind;
+use crate::syntax_error::SyntaxError;
 
 const REFUSED_BY_BASH: i64 = 9003;
 
@@ -960,7 +970,12 @@ fn end_of_the_index(
     text: &[char],
     end_of_a_substitution: impl Fn(usize) -> Option<usize>,
 ) -> IndexEnd {
-    use Opening::{Arithmetic, Backticks, DoubleQuotes, Index, Parameter, Parentheses};
+    use Opening::Arithmetic;
+    use Opening::Backticks;
+    use Opening::DoubleQuotes;
+    use Opening::Index;
+    use Opening::Parameter;
+    use Opening::Parentheses;
     let mut open: Vec<Opening> = Vec::new();
     let mut index = 0;
     let mut is_after_a_dollar = false;

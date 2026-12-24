@@ -6,22 +6,43 @@
 //! Output formatting mirrors `ShellCheck.Formatter.*`: tty (default), gcc,
 //! checkstyle, json, json1, quiet, and diff.
 
-use std::collections::{HashMap, HashSet};
-use std::io::{IsTerminal, Read, Write};
-use std::path::{Path, PathBuf};
+use std::collections::HashMap;
+use std::collections::HashSet;
+use std::io::IsTerminal;
+use std::io::Read;
+use std::io::Write;
+use std::path::Path;
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::sync::Mutex;
 
-use rshellcheck::formatter::{self, checkstyle, diff, fixer, gcc, json, json1, tty};
-use rshellcheck::options::{self, Outcome, RunConfig};
-use rshellcheck::paths::{combine, drop_file_name, io_error_message, normalize_path};
-use rshellcheck::rc::{self, ConfigLookup};
+use rshellcheck::formatter;
+use rshellcheck::formatter::checkstyle;
+use rshellcheck::formatter::diff;
+use rshellcheck::formatter::fixer;
+use rshellcheck::formatter::gcc;
+use rshellcheck::formatter::json;
+use rshellcheck::formatter::json1;
+use rshellcheck::formatter::tty;
+use rshellcheck::options;
+use rshellcheck::options::Outcome;
+use rshellcheck::options::RunConfig;
+use rshellcheck::paths::combine;
+use rshellcheck::paths::drop_file_name;
+use rshellcheck::paths::io_error_message;
+use rshellcheck::paths::normalize_path;
+use rshellcheck::rc;
+use rshellcheck::rc::ConfigLookup;
 use rshellcheck_core::Dialect;
 use rshellcheck_core::cfg::InternalError;
-use rshellcheck_core::interface::{
-    CheckSpec, ErrorMessage, PositionedComment, RSC_DATAFLOW_SKIPPED, System, decode_bytes,
-};
+use rshellcheck_core::interface::CheckSpec;
+use rshellcheck_core::interface::ErrorMessage;
+use rshellcheck_core::interface::PositionedComment;
+use rshellcheck_core::interface::RSC_DATAFLOW_SKIPPED;
+use rshellcheck_core::interface::System;
+use rshellcheck_core::interface::decode_bytes;
 
 // Recursive parsing needs the same stack budget for serial and parallel work.
 const ANALYSIS_STACK_SIZE: usize = 8 * 1024 * 1024;
@@ -787,7 +808,9 @@ fn write_tty(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rshellcheck_core::interface::{Comment, Position, Severity};
+    use rshellcheck_core::interface::Comment;
+    use rshellcheck_core::interface::Position;
+    use rshellcheck_core::interface::Severity;
 
     fn comment_in(file: &str, line: i64) -> PositionedComment {
         let pos = Position {

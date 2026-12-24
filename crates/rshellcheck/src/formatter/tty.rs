@@ -7,10 +7,15 @@
 
 use std::fmt::Write;
 
-use rshellcheck_core::interface::{PositionedComment, Severity};
+use rshellcheck_core::interface::PositionedComment;
+use rshellcheck_core::interface::Severity;
 
 use super::ColorFunc;
-use super::fixer::{apply_fix, fix_mconcat, lines as hs_lines, map_positions, unlines};
+use super::fixer::apply_fix;
+use super::fixer::fix_mconcat;
+use super::fixer::lines as hs_lines;
+use super::fixer::map_positions;
+use super::fixer::unlines;
 
 pub(crate) const WIKI_LINK: &str = "https://www.shellcheck.net/wiki/";
 const DOCS_LINK: &str = "https://github.com/kjanat/shellcheck-rs/blob/master/docs/diagnostics.md";

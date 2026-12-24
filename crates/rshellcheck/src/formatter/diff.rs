@@ -5,9 +5,13 @@
 //! `git`-style unified diff. A `no-newline-at-end-of-file` marker is emitted
 //! when the last hunk covers a final line that lacked a trailing newline.
 
-use rshellcheck_core::interface::{Fix, PositionedComment};
+use rshellcheck_core::interface::Fix;
+use rshellcheck_core::interface::PositionedComment;
 
-use super::fixer::{apply_fix, fix_mconcat, lines as hs_lines, unlines};
+use super::fixer::apply_fix;
+use super::fixer::fix_mconcat;
+use super::fixer::lines as hs_lines;
+use super::fixer::unlines;
 
 const CONTEXT: usize = 3;
 

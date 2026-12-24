@@ -1,5 +1,6 @@
 //! `PseudoGlob` of `ShellCheck.ASTLib`: which strings a word can match.
-use crate::ast::{InnerToken, Token};
+use crate::ast::InnerToken;
+use crate::ast::Token;
 use crate::ast_lib::get_word_parts;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -24,7 +25,8 @@ fn word_to_pseudo_glob_impl(exact: bool, word: &Token) -> Option<Vec<PseudoGlob>
 }
 
 fn to_glob(exact: bool, word: &Token) -> Option<Vec<PseudoGlob>> {
-    use InnerToken::{T_Literal, T_NormalWord};
+    use InnerToken::T_Literal;
+    use InnerToken::T_NormalWord;
     // Special-case: T_NormalWord starting with a literal `~...`.
     if let T_NormalWord(list) = &*word.inner
         && let Some((first, rest)) = list.split_first()
@@ -56,7 +58,9 @@ fn to_glob(exact: bool, word: &Token) -> Option<Vec<PseudoGlob>> {
 }
 
 fn glob_part(exact: bool, x: &Token) -> Option<Vec<PseudoGlob>> {
-    use InnerToken::{T_Glob, T_Literal, T_SingleQuoted};
+    use InnerToken::T_Glob;
+    use InnerToken::T_Literal;
+    use InnerToken::T_SingleQuoted;
     match &*x.inner {
         T_Literal(s) | T_SingleQuoted(s) => Some(s.chars().map(PseudoGlob::Char).collect()),
         T_Glob(g) if g == "?" => Some(vec![PseudoGlob::Any]),
@@ -201,7 +205,8 @@ mod tests {
 
     #[test]
     fn pseudo_glob_searches_equal_the_haskell_equations() {
-        use PseudoGlob::{Any, Many};
+        use PseudoGlob::Any;
+        use PseudoGlob::Many;
         fn overlap(x: &[PseudoGlob], y: &[PseudoGlob]) -> bool {
             match (x.first(), y.first()) {
                 (Some(xf), Some(yf)) => match (xf, yf) {

@@ -728,24 +728,109 @@ pub enum InnerToken {
 
 macro_rules! children_of {
     ($inner:expr, $visit:ident) => {{
-        use InnerToken::{
-            T_AND_IF, T_AndIf, T_Annotation, T_Arithmetic, T_Array, T_Assignment, T_Backgrounded,
-            T_Backticked, T_Bang, T_Banged, T_BatsTest, T_BraceExpansion, T_BraceGroup, T_CLOBBER,
-            T_Case, T_CaseExpression, T_CoProc, T_CoProcBody, T_Condition, T_DGREAT, T_DLESS,
-            T_DLESSDASH, T_DSEMI, T_Do, T_DollarArithmetic, T_DollarBraceCommandExpansion,
-            T_DollarBraced, T_DollarBracket, T_DollarDoubleQuoted, T_DollarExpansion,
-            T_DollarSingleQuoted, T_Done, T_DoubleQuoted, T_EOF, T_Elif, T_Else, T_Esac, T_Extglob,
-            T_FdRedirect, T_Fi, T_For, T_ForArithmetic, T_ForIn, T_Function, T_GREATAND, T_Glob,
-            T_Greater, T_HereDoc, T_HereString, T_If, T_IfExpression, T_In, T_Include,
-            T_IndexedElement, T_IoDuplicate, T_IoFile, T_KshCoprocess, T_LESSAND, T_LESSGREAT,
-            T_Lbrace, T_Less, T_Literal, T_Lparen, T_NEWLINE, T_NormalWord, T_OR_IF, T_OrIf,
-            T_ParamSubSpecialChar, T_Pipe, T_Pipeline, T_ProcSub, T_Rbrace, T_Redirecting,
-            T_Rparen, T_Script, T_Select, T_SelectIn, T_Semi, T_SimpleCommand, T_SingleQuoted,
-            T_SourceCommand, T_Subshell, T_Then, T_UnparsedIndex, T_Until, T_UntilExpression,
-            T_While, T_WhileExpression, TA_Assignment, TA_Binary, TA_Expansion, TA_Parenthesis,
-            TA_Sequence, TA_Trinary, TA_Unary, TA_Variable, TC_And, TC_Binary, TC_Empty, TC_Group,
-            TC_Nullary, TC_Or, TC_Unary,
-        };
+        use InnerToken::T_AND_IF;
+        use InnerToken::T_AndIf;
+        use InnerToken::T_Annotation;
+        use InnerToken::T_Arithmetic;
+        use InnerToken::T_Array;
+        use InnerToken::T_Assignment;
+        use InnerToken::T_Backgrounded;
+        use InnerToken::T_Backticked;
+        use InnerToken::T_Bang;
+        use InnerToken::T_Banged;
+        use InnerToken::T_BatsTest;
+        use InnerToken::T_BraceExpansion;
+        use InnerToken::T_BraceGroup;
+        use InnerToken::T_CLOBBER;
+        use InnerToken::T_Case;
+        use InnerToken::T_CaseExpression;
+        use InnerToken::T_CoProc;
+        use InnerToken::T_CoProcBody;
+        use InnerToken::T_Condition;
+        use InnerToken::T_DGREAT;
+        use InnerToken::T_DLESS;
+        use InnerToken::T_DLESSDASH;
+        use InnerToken::T_DSEMI;
+        use InnerToken::T_Do;
+        use InnerToken::T_DollarArithmetic;
+        use InnerToken::T_DollarBraceCommandExpansion;
+        use InnerToken::T_DollarBraced;
+        use InnerToken::T_DollarBracket;
+        use InnerToken::T_DollarDoubleQuoted;
+        use InnerToken::T_DollarExpansion;
+        use InnerToken::T_DollarSingleQuoted;
+        use InnerToken::T_Done;
+        use InnerToken::T_DoubleQuoted;
+        use InnerToken::T_EOF;
+        use InnerToken::T_Elif;
+        use InnerToken::T_Else;
+        use InnerToken::T_Esac;
+        use InnerToken::T_Extglob;
+        use InnerToken::T_FdRedirect;
+        use InnerToken::T_Fi;
+        use InnerToken::T_For;
+        use InnerToken::T_ForArithmetic;
+        use InnerToken::T_ForIn;
+        use InnerToken::T_Function;
+        use InnerToken::T_GREATAND;
+        use InnerToken::T_Glob;
+        use InnerToken::T_Greater;
+        use InnerToken::T_HereDoc;
+        use InnerToken::T_HereString;
+        use InnerToken::T_If;
+        use InnerToken::T_IfExpression;
+        use InnerToken::T_In;
+        use InnerToken::T_Include;
+        use InnerToken::T_IndexedElement;
+        use InnerToken::T_IoDuplicate;
+        use InnerToken::T_IoFile;
+        use InnerToken::T_KshCoprocess;
+        use InnerToken::T_LESSAND;
+        use InnerToken::T_LESSGREAT;
+        use InnerToken::T_Lbrace;
+        use InnerToken::T_Less;
+        use InnerToken::T_Literal;
+        use InnerToken::T_Lparen;
+        use InnerToken::T_NEWLINE;
+        use InnerToken::T_NormalWord;
+        use InnerToken::T_OR_IF;
+        use InnerToken::T_OrIf;
+        use InnerToken::T_ParamSubSpecialChar;
+        use InnerToken::T_Pipe;
+        use InnerToken::T_Pipeline;
+        use InnerToken::T_ProcSub;
+        use InnerToken::T_Rbrace;
+        use InnerToken::T_Redirecting;
+        use InnerToken::T_Rparen;
+        use InnerToken::T_Script;
+        use InnerToken::T_Select;
+        use InnerToken::T_SelectIn;
+        use InnerToken::T_Semi;
+        use InnerToken::T_SimpleCommand;
+        use InnerToken::T_SingleQuoted;
+        use InnerToken::T_SourceCommand;
+        use InnerToken::T_Subshell;
+        use InnerToken::T_Then;
+        use InnerToken::T_UnparsedIndex;
+        use InnerToken::T_Until;
+        use InnerToken::T_UntilExpression;
+        use InnerToken::T_While;
+        use InnerToken::T_WhileExpression;
+        use InnerToken::TA_Assignment;
+        use InnerToken::TA_Binary;
+        use InnerToken::TA_Expansion;
+        use InnerToken::TA_Parenthesis;
+        use InnerToken::TA_Sequence;
+        use InnerToken::TA_Trinary;
+        use InnerToken::TA_Unary;
+        use InnerToken::TA_Variable;
+        use InnerToken::TC_And;
+        use InnerToken::TC_Binary;
+        use InnerToken::TC_Empty;
+        use InnerToken::TC_Group;
+        use InnerToken::TC_Nullary;
+        use InnerToken::TC_Or;
+        use InnerToken::TC_Unary;
         match $inner {
             TA_Binary { lhs, rhs, .. }
             | TA_Assignment { lhs, rhs, .. }

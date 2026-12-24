@@ -1,36 +1,46 @@
 //! Checks on external commands, from `ShellCheck.Checks.Commands`.
-use super::common::{word_args, word_flags};
-use super::{
-    CommandCheck,
-    CommandName::{Basename, Exactly},
-};
+use super::CommandCheck;
+use super::CommandName::Basename;
+use super::CommandName::Exactly;
+use super::common::word_args;
+use super::common::word_flags;
+use crate::analyzer_lib::Out;
+use crate::analyzer_lib::Parameters;
 use crate::analyzer_lib::arguments;
+use crate::analyzer_lib::err;
 use crate::analyzer_lib::find_grep_regex;
 use crate::analyzer_lib::get_all_flags;
 use crate::analyzer_lib::get_closest_command;
+use crate::analyzer_lib::get_command_token_or_this;
 use crate::analyzer_lib::in_condition;
+use crate::analyzer_lib::info;
 use crate::analyzer_lib::is_confused_glob_regex;
 use crate::analyzer_lib::path_iter;
-use crate::analyzer_lib::{
-    Out, Parameters, err, get_command_token_or_this, info, simple_command_words, style,
-    token_is_just_command_output, warn,
-};
-use crate::ast::{Id, InnerToken, Token};
+use crate::analyzer_lib::simple_command_words;
+use crate::analyzer_lib::style;
+use crate::analyzer_lib::token_is_just_command_output;
+use crate::analyzer_lib::warn;
+use crate::ast::Id;
+use crate::ast::InnerToken;
+use crate::ast::Token;
+use crate::ast_lib::get_literal_string;
+use crate::ast_lib::get_literal_string_ext;
 use crate::ast_lib::get_word_parts;
 use crate::ast_lib::is_constant;
 use crate::ast_lib::is_glob;
 use crate::ast_lib::only_literal_string;
 use crate::ast_lib::oversimplify_concat;
 use crate::ast_lib::will_split;
-use crate::ast_lib::{get_literal_string, get_literal_string_ext};
 
 use crate::ast_lib;
 
+use crate::cfg::get_bsd_opts;
+use crate::cfg::get_opts;
 use crate::cfg::may_become_multiple_args;
-use crate::cfg::{get_bsd_opts, get_opts};
 use crate::data::SAMPLE_WORDS;
 use crate::interface::Shell;
 use crate::regex_lib::mk_regex;
+use std::sync::LazyLock;
 use std::sync::OnceLock;
 
 pub(super) fn check_tr() -> CommandCheck {
@@ -906,29 +916,17 @@ fn get_suspicious_regex_wildcard(s: &str) -> Option<char> {
         }
     }
     let c = found?;
-    if grep_matches_contra(&cs) {
+    if grep_matches_contra(s) {
         None
     } else {
         Some(c)
     }
 }
 
-/// `contra = "[^a-zA-Z1-9]\\*|[][^$+\\\\]"`: a non-`[a-zA-Z1-9]` char before a
-/// `*`, or any of the chars `][^$+\`.
-fn grep_matches_contra(cs: &[char]) -> bool {
-    for &c in cs {
-        if matches!(c, ']' | '[' | '^' | '$' | '+' | '\\') {
-            return true;
-        }
-    }
-    for i in 0..cs.len().saturating_sub(1) {
-        let c = cs[i];
-        let is_alnum19 = c.is_ascii_alphabetic() || ('1'..='9').contains(&c);
-        if !is_alnum19 && cs[i + 1] == '*' {
-            return true;
-        }
-    }
-    false
+/// `contra`: a sign that the string is a regex.
+fn grep_matches_contra(s: &str) -> bool {
+    static RE: LazyLock<regex::Regex> = LazyLock::new(|| mk_regex(r"[^a-zA-Z1-9]\*|[][^$+\\]"));
+    RE.is_match(s)
 }
 
 fn word_starting_with(c: char) -> String {

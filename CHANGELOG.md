@@ -30,7 +30,17 @@
   `!= $b ]]`, is valid. The parser refused it.
 - `builtin declare -A map` and `command declare -A map` declare an associative
   array, so its keys no longer get SC2154.
-- SC2141 reads a short escape such as `IFS=$'\x5n'` as `\x5` and `n`.
+- SC1133 also reports a line in a `case` expression, or after `select x`, that starts
+  with `|`, `||`, `&&` or `&`.
+- SC2333 and SC2334 ("always false") and SC2055, SC2056 and SC2252 ("always true") stay
+  silent when both tests compare with the same value, such as
+  `[[ $a -eq 1 && $a -eq "1" ]]`, and when the value changes in between, such as
+  `(( a++ == 1 && a++ == 2 ))`. ShellCheck warns there.
+- SC2016 reads two backticks on different lines of a quoted text as a command only
+  when a command name follows the first one. SC2022 looks at each line of a `grep`
+  pattern, and SC2089 also reports a quote before a line break.
+- SC2141 reads a short escape such as `IFS=$'\x5n'` as `\x5` and `n`, and
+  `IFS=$'\x1\n'` as `\x1` and a line feed. ShellCheck finds a backslash there.
 - A here document with a partly quoted word, such as `<<'a'b`, ends at the line
   `ab`, as in the shell. ShellCheck 0.12.0 reads it as unterminated.
 

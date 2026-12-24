@@ -29,17 +29,26 @@
 use std::ffi::OsString;
 use std::fmt::Write;
 use std::ops::ControlFlow;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+use std::path::PathBuf;
 
+use rshellcheck_core::Dialect;
 use rshellcheck_core::data::SUPPORTED_SHELL_DIALECTS;
-use rshellcheck_core::interface::{CheckSpec, ColorOption, Severity, Shell};
+use rshellcheck_core::interface::CheckSpec;
+use rshellcheck_core::interface::ColorOption;
+use rshellcheck_core::interface::Severity;
+use rshellcheck_core::interface::Shell;
+use rshellcheck_core::optional_checks;
 use rshellcheck_core::parser::read_extended_analysis_value;
-use rshellcheck_core::{Dialect, optional_checks};
 
 #[cfg(feature = "completions")]
 use crate::completions;
+use crate::option_table::ArgKind;
+use crate::option_table::COLORS;
+use crate::option_table::OPTS;
+use crate::option_table::OptDef;
+use crate::option_table::SEVERITIES;
 pub use crate::option_table::SUPPORTED_FORMATS;
-use crate::option_table::{ArgKind, COLORS, OPTS, OptDef, SEVERITIES};
 
 /// What the caller should do after parsing.
 #[derive(Debug, Clone, PartialEq, Eq)]

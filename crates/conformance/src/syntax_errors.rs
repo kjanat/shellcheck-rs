@@ -12,16 +12,20 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io::Write as _;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::path::Path;
+use std::process::Command;
+use std::process::Stdio;
 
-use rshellcheck_core::{CheckSpec, ParsedScript, Severity, Shell, SyntaxError};
+use rshellcheck_core::CheckSpec;
+use rshellcheck_core::ParsedScript;
+use rshellcheck_core::Severity;
+use rshellcheck_core::Shell;
+use rshellcheck_core::SyntaxError;
 
+use crate::Args;
+use crate::corpus;
 use crate::fuzz::sample_scripts;
-use crate::{Args, corpus};
-
-/// A file above this size is generated shell more often than a script.
-const LARGEST_SCRIPT: u64 = 300_000;
+use crate::script_files;
 
 /// How bash and the port judge one script.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -82,10 +86,8 @@ pub fn run(args: &Args) -> Result<bool, String> {
         }
     }
 
-    for directory in &args.syntax_errors.scripts {
-        let mut files = Vec::new();
-        bash_scripts_below(directory, &mut files)
-            .map_err(|error| format!("read {}: {error}", directory.display()))?;
+    for directory in &args.script_files.scripts {
+        let files = script_files::below(directory, is_bash_script)?;
         let texts: Vec<String> = files.iter().map(|(_, text)| text.clone()).collect();
         println!();
         let (judged, offsets_fit) = report(&directory.display().to_string(), &texts)?;
@@ -226,42 +228,13 @@ fn is_for_bash(script: &str) -> bool {
             .any(|text| script.contains(text))
 }
 
-/// Collect the scripts below a directory. A directory further down that can't be read gets a line
-/// in the output.
-fn bash_scripts_below(directory: &Path, found: &mut Vec<(PathBuf, String)>) -> std::io::Result<()> {
-    let mut entries = std::fs::read_dir(directory)?.collect::<Result<Vec<_>, _>>()?;
-    entries.sort_by_key(std::fs::DirEntry::path);
-    for entry in entries {
-        let path = entry.path();
-        let kind = entry.file_type()?;
-        if kind.is_dir() {
-            let name = entry.file_name();
-            if !["node_modules", "target", ".git"]
-                .iter()
-                .any(|skipped| name == *skipped)
-            {
-                bash_scripts_below(&path, found)
-                    .unwrap_or_else(|error| println!("skipped {}: {error}", path.display()));
-            }
-        } else if kind.is_file()
-            && entry
-                .metadata()
-                .is_ok_and(|metadata| metadata.len() <= LARGEST_SCRIPT)
-            && let Ok(text) = std::fs::read_to_string(&path)
-            && !text.contains('\0')
-        {
-            let first = text.lines().next().unwrap_or_default();
-            let names_bash = first.starts_with("#!") && first.contains("bash");
-            let is_named_as_one = path
-                .extension()
-                .is_some_and(|extension| extension == "bash" || extension == "sh")
-                && !first.starts_with("#!");
-            if names_bash || is_named_as_one {
-                found.push((path, text));
-            }
-        }
+/// Whether a file is a bash script, by its first line or else its extension.
+fn is_bash_script(path: &Path, first_line: &str) -> bool {
+    if first_line.starts_with("#!") {
+        return first_line.contains("bash");
     }
-    Ok(())
+    path.extension()
+        .is_some_and(|extension| extension == "bash" || extension == "sh")
 }
 
 #[cfg(test)]
@@ -303,27 +276,19 @@ mod tests {
     }
 
     #[test]
-    fn a_directory_gives_its_bash_scripts() {
-        let directory = std::env::temp_dir().join(format!("syntax-errors-{}", std::process::id()));
-        let below = directory.join("below");
-        std::fs::create_dir_all(&below).expect("create the directory");
-        for (name, text) in [
-            ("a", "#!/usr/bin/env bash\necho a\n"),
-            ("b.sh", "echo b\n"),
-            ("c.sh", "#!/bin/dash\necho c\n"),
-            ("d.txt", "echo d\n"),
-            ("below/e.bash", "echo e\n"),
+    fn a_shebang_decides_before_the_extension() {
+        for (name, first_line, expected) in [
+            ("a", "#!/usr/bin/env bash", true),
+            ("b.sh", "echo b", true),
+            ("c.sh", "#!/bin/dash", false),
+            ("d.txt", "echo d", false),
+            ("e.bash", "echo e", true),
         ] {
-            std::fs::write(directory.join(name), text).expect("write a script");
+            assert_eq!(
+                is_bash_script(Path::new(name), first_line),
+                expected,
+                "{name}"
+            );
         }
-        let mut found = Vec::new();
-        bash_scripts_below(&directory, &mut found).expect("read the directory");
-        std::fs::remove_dir_all(&directory).expect("remove the directory");
-        assert!(bash_scripts_below(&directory, &mut Vec::new()).is_err());
-        let names: Vec<_> = found
-            .iter()
-            .filter_map(|(path, _)| path.file_name()?.to_str())
-            .collect();
-        assert_eq!(names, ["a", "b.sh", "e.bash"]);
     }
 }

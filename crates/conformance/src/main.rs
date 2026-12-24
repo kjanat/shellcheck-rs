@@ -30,7 +30,9 @@ mod deviations;
 mod fuzz;
 mod judge;
 mod oracle;
+mod real_scripts;
 mod schemas;
+mod script_files;
 mod shells;
 mod snapshot;
 mod syntax_errors;
@@ -39,11 +41,20 @@ mod validity;
 use std::process::ExitCode;
 use std::rc::Rc;
 
-use actions_rs::{Annotation, Cell, Summary, log, output};
-use clap::{ArgAction, Parser, ValueEnum};
-use rshellcheck::formatter::{fixer, json1};
+use actions_rs::Annotation;
+use actions_rs::Cell;
+use actions_rs::Summary;
+use actions_rs::log;
+use actions_rs::output;
+use clap::ArgAction;
+use clap::Parser;
+use clap::ValueEnum;
+use rshellcheck::formatter::fixer;
+use rshellcheck::formatter::json1;
 use rshellcheck::options::parse_dialect;
-use rshellcheck_core::interface::{CheckSpec, NoExternalSources, PositionedComment};
+use rshellcheck_core::interface::CheckSpec;
+use rshellcheck_core::interface::NoExternalSources;
+use rshellcheck_core::interface::PositionedComment;
 use serde_json::Value;
 
 // Comparison keys
@@ -541,6 +552,8 @@ pub enum Command {
     Schemas,
     /// Classify files named on standard input: identical, sanctioned or differs.
     Judge,
+    /// Both tools on the scripts below each `--scripts` directory.
+    RealScripts,
 }
 
 #[derive(Parser)]
@@ -602,9 +615,9 @@ pub struct Args {
     #[command(flatten)]
     pub fuzzing: Fuzzing,
 
-    /// The options of the syntax errors.
+    /// Where the modes that read real scripts find them.
     #[command(flatten)]
-    pub syntax_errors: SyntaxErrorArgs,
+    pub script_files: ScriptFileArgs,
 
     /// The snapshot's options.
     #[command(flatten)]
@@ -649,11 +662,11 @@ pub struct Fuzzing {
     pub all_shells: bool,
 }
 
-/// The options under the "Syntax errors" heading.
+/// The options under the "Real scripts" heading.
 #[derive(clap::Args)]
-pub struct SyntaxErrorArgs {
-    /// Also judge the bash scripts below this directory. Repeatable.
-    #[arg(long, value_name = "DIR", help_heading = "Syntax errors")]
+pub struct ScriptFileArgs {
+    /// Read the scripts below this directory. Repeatable.
+    #[arg(long, value_name = "DIR", help_heading = "Real scripts")]
     pub scripts: Vec<std::path::PathBuf>,
 }
 
@@ -758,6 +771,7 @@ fn main() -> ExitCode {
         Command::Validity => validity::run(args.step, &args.validity),
         Command::Schemas => schemas::run(),
         Command::Judge => judge::run(&args),
+        Command::RealScripts => real_scripts::run(&args),
         Command::Extract => {
             let src = std::path::Path::new(&args.repo).join("src/ShellCheck");
             corpus::coverage(&src).and_then(|coverage| {

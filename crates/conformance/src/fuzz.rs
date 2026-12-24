@@ -17,9 +17,13 @@ use std::collections::HashSet;
 
 use actions_rs::Annotation;
 
+use crate::Args;
+use crate::CommentKey;
 use crate::corpus;
+use crate::keys_match;
 use crate::oracle::Oracle;
-use crate::{Args, CommentKey, keys_match, port_keys, render_keys};
+use crate::port_keys;
+use crate::render_keys;
 
 /// A divergence as the search records it: signature, dialect, the input that
 /// produced it, and both sides' answers.
@@ -80,6 +84,9 @@ const SHELLS: [Option<&str>; 6] = [
 const WORDS: [&str; 9] = [
     "foo", "bar", "$var", "\"$var\"", "'lit'", "*.txt", "$(cmd)", "`cmd`", "--",
 ];
+
+/// Texts for quotes with a line feed that a pattern of a check must not cross.
+const TEXTS_OVER_LINES: [&str; 4] = ["a\nb", "a `b\nc` d", "a*\n*", "a'\nb"];
 
 const EXPANSIONS: [&str; 24] = [
     "$var",
@@ -147,9 +154,13 @@ const SHEBANGS: [&str; 7] = [
     "#!/bin/zsh",
 ];
 
-const INSERTS: [&str; 33] = [
+/// What can stand between two parts of a `case`. An operator at the start of a line is an error.
+const BREAKS: [&str; 8] = [" ", " ", " ", "\n", " # a\n", "\n\n", "\n| ", "\n&>f "];
+
+const INSERTS: [&str; 34] = [
     "\"", "'", "`", "$", "\\", "{", "}", "(", ")", "[", "]", ";", "|", "&", "<", ">", "#", "\n",
     " ", "\t", "$(", "${", "$((", "[[", "]]", "done", "fi", "esac", "!", "*", "@", "+=", "--",
+    " \\\n ",
 ];
 
 // Generation
@@ -162,7 +173,9 @@ fn word(r: &mut Rng, depth: usize) -> String {
             r.pick(&EXPANSIONS),
             r.pick(&["", " x", "/y", "=z"])
         ),
-        75..=81 => format!("'{}'", r.pick(&["a b", "$novar", "*"])),
+        75..=79 => format!("'{}'", r.pick(&["a b", "$novar", "*"])),
+        80 => format!("'{}'", r.pick(&TEXTS_OVER_LINES)),
+        81 => format!("\"{}\"", r.pick(&TEXTS_OVER_LINES)),
         82..=87 => r
             .pick(&["{a,b}", "{1..3}", "[ab]*", "!(x)", "?(y)", "*"])
             .to_string(),
@@ -175,9 +188,10 @@ fn word(r: &mut Rng, depth: usize) -> String {
 
 fn condition(r: &mut Rng, depth: usize) -> String {
     let style = *r.pick(&["[", "[[", "test"]);
+    let space = if r.chance(10) { " \\\n  " } else { " " };
     let body = match r.below(100) {
         0..=39 => format!(
-            " {} {} {}",
+            " {}{space}{}{space}{}",
             word(r, depth),
             r.pick(&TEST_OPS),
             word(r, depth)
@@ -185,7 +199,7 @@ fn condition(r: &mut Rng, depth: usize) -> String {
         40..=69 => format!(" {} {}", r.pick(&UNARY_OPS), word(r, depth)),
         70..=84 => format!(" {}", word(r, depth)),
         _ => format!(
-            " {} {} {} {} {} {}",
+            " {} {}{space}{} {}{space}{} {}",
             r.pick(&UNARY_OPS),
             word(r, depth),
             r.pick(&["-a", "-o", "&&", "||"]),
@@ -210,6 +224,13 @@ fn assignment(r: &mut Rng, depth: usize) -> String {
         35..=44 => format!(
             "{} {v}={}",
             r.pick(&["local", "declare", "export", "readonly", "typeset"]),
+            word(r, depth)
+        ),
+        45..=54 => format!(
+            "{}{} -A {v}; {v}=([{}]={})",
+            r.pick(&["", "builtin ", "command "]),
+            r.pick(&["local", "declare", "typeset"]),
+            r.pick(&["0", "$i", "key"]),
             word(r, depth)
         ),
         _ => format!("{v}={}", word(r, depth)),
@@ -267,9 +288,12 @@ fn compound(r: &mut Rng, depth: usize) -> String {
         }
         "forc" => format!("for ((i=0; i<{}; i++)); do {body}; done", r.range(1, 9)),
         "case" => format!(
-            "case {} in {}) {body};; esac",
+            "case {} in{}{}){}{body};;{}esac",
             word(r, depth),
-            r.pick(&["a", "*", "[ab]", "$x"])
+            r.pick(&BREAKS),
+            r.pick(&["a", "*", "[ab]", "$x"]),
+            r.pick(&BREAKS),
+            r.pick(&BREAKS)
         ),
         "func" => {
             let name = *r.pick(&["f", "foo-bar", "my_func", "a.b"]);
@@ -281,6 +305,7 @@ fn compound(r: &mut Rng, depth: usize) -> String {
         }
         "sub" => format!("( {body} )"),
         "group" => format!("{{ {body}; }}"),
+        "select" if r.chance(20) => format!("select x{}do {body}; done", r.pick(&BREAKS)),
         "select" => format!("select x in {}; do {body}; done", word(r, depth)),
         "arith" => r
             .pick(&[

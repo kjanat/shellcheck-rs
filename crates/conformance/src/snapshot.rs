@@ -21,7 +21,8 @@ use std::fmt::Write as _;
 
 use rshellcheck_core::Dialect;
 
-use crate::{Args, port_keys};
+use crate::Args;
+use crate::port_keys;
 
 /// The corpus a snapshot covers, as (label, script) pairs.
 ///
@@ -278,7 +279,8 @@ mod tests {
             let policy = rshellcheck_core::dialect_policy::Policy::of(dialect, &root);
             let kept: Vec<_> = floor
                 .iter()
-                .filter(|k| policy.keeps(k.code))
+                // SC9003 is about bash itself, and the dialect is another shell.
+                .filter(|k| k.code != 9003 && policy.keeps(k.code))
                 .cloned()
                 .collect();
             assert_eq!(checked, kept, "{script:?}");

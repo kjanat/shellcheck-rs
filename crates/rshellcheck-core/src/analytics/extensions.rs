@@ -1,7 +1,12 @@
 //! Diagnostics beyond the upstream rule set (SC9001–SC9002).
-use crate::analyzer_lib::{Out, Parameters, get_command_name, warn};
-use crate::ast::{InnerToken, Token};
-use crate::ast_lib::{get_literal_string, get_literal_string_ext};
+use crate::analyzer_lib::Out;
+use crate::analyzer_lib::Parameters;
+use crate::analyzer_lib::get_command_name;
+use crate::analyzer_lib::warn;
+use crate::ast::InnerToken;
+use crate::ast::Token;
+use crate::ast_lib::get_literal_string;
+use crate::ast_lib::get_literal_string_ext;
 
 /// Exactly one insertion, deletion, substitution, or adjacent transposition.
 /// Directory separators must stay intact: compare components, not path bytes.
@@ -222,7 +227,8 @@ pub(super) fn check_cleanup_traps(_params: &Parameters, root: &Token, out: &mut 
 
 #[cfg(test)]
 mod tests {
-    use crate::{check_script, interface::CheckSpec};
+    use crate::check_script;
+    use crate::interface::CheckSpec;
     fn codes(script: &str, enable: &[&str]) -> Vec<i64> {
         check_script(&CheckSpec {
             filename: "test.bash".into(),

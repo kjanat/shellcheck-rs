@@ -1,12 +1,29 @@
 //! Lists, pipelines, simple commands, redirections, here-docs and the script entry (`ShellCheck.Parser` readScript / readSimpleCommand family).
-use super::located_syntax_error::{NestedText, without_quotes};
-use super::{
-    Annotation, AssignmentMode, Dashed, Failure, FailureOrigin, Id, InnerToken, PResult, ParseNote,
-    Parser, PendingHereDoc, Position, QUOTABLE_CHARS, Quoted, ReadingOfTheShell, Severity, Shell,
-    Token, ast_lib, columns,
-};
+use super::Annotation;
+use super::AssignmentMode;
+use super::Dashed;
+use super::Failure;
+use super::FailureOrigin;
+use super::Id;
+use super::InnerToken;
+use super::PResult;
+use super::ParseNote;
+use super::Parser;
+use super::PendingHereDoc;
+use super::Position;
+use super::QUOTABLE_CHARS;
+use super::Quoted;
+use super::ReadingOfTheShell;
+use super::Severity;
+use super::Shell;
+use super::Token;
+use super::ast_lib;
+use super::columns;
+use super::located_syntax_error::NestedText;
+use super::located_syntax_error::without_quotes;
 use crate::interface::ErrorMessage;
-use crate::syntax_error::{Construct, ErrorKind};
+use crate::syntax_error::Construct;
+use crate::syntax_error::ErrorKind;
 use reblessive::Stk;
 
 /// Which `readCmdSuffix` variant a command's arguments get: the plain one,
@@ -3422,7 +3439,9 @@ fn haskell_lines(s: &str) -> impl Iterator<Item = &str> {
 #[cfg(test)]
 #[allow(non_snake_case)]
 mod tests {
-    use super::super::tests::{is_not_ok, is_ok, is_warning};
+    use super::super::tests::is_not_ok;
+    use super::super::tests::is_ok;
+    use super::super::tests::is_warning;
     use super::*;
 
     async fn read_script(p: &mut Parser, stk: &mut Stk) -> PResult<Token> {

@@ -1,9 +1,13 @@
 //! Privilege-elevation checks (sudo/doas/run0) from `ShellCheck.Checks.Commands`.
-use super::{CommandCheck, CommandName::Basename};
+use super::CommandCheck;
+use super::CommandName::Basename;
+use crate::analyzer_lib::Out;
 use crate::analyzer_lib::arguments;
 use crate::analyzer_lib::get_closest_command;
-use crate::analyzer_lib::{Out, info, warn};
-use crate::ast::{InnerToken, Token};
+use crate::analyzer_lib::info;
+use crate::analyzer_lib::warn;
+use crate::ast::InnerToken;
+use crate::ast::Token;
 use crate::ast_lib;
 use crate::ast_lib::oversimplify_concat;
 use crate::cfg::get_bsd_opts;
@@ -53,7 +57,11 @@ const SUDO_BUILTINS: [&str; 25] = [
 ];
 
 fn sudo_redirect_warn_about(redir: &Token, out: &mut Out) {
-    use InnerToken::{T_DGREAT, T_FdRedirect, T_Greater, T_IoFile, T_Less};
+    use InnerToken::T_DGREAT;
+    use InnerToken::T_FdRedirect;
+    use InnerToken::T_Greater;
+    use InnerToken::T_IoFile;
+    use InnerToken::T_Less;
     let T_FdRedirect { fd, target } = &*redir.inner else {
         return;
     };

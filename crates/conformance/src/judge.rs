@@ -18,13 +18,20 @@
 //!
 //! Exit codes: 0 = no file differs, 1 = at least one does, 2 = harness error.
 
-use std::io::{BufRead, Write};
+use std::io::BufRead;
+use std::io::Write;
 use std::path::Path;
 
 use rshellcheck_core::interface::decode_bytes;
 use serde::Serialize;
 
-use crate::{Args, deviations, keys_match, oracle, oracle_keys, port_keys};
+use crate::Args;
+use crate::CommentKey;
+use crate::deviations;
+use crate::keys_match;
+use crate::oracle;
+use crate::oracle_keys;
+use crate::port_keys;
 
 /// One file's verdict.
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -67,60 +74,104 @@ fn run_on(args: &Args, input: impl BufRead, out: &mut impl Write) -> Result<bool
     Ok(files.iter().all(|f| f.verdict != Verdict::Differs))
 }
 
+/// What both tools found in one file.
+pub enum Comparison {
+    Identical,
+    /// They differ by deviations of these classes only, outermost first.
+    Sanctioned(Vec<&'static str>),
+    Differs {
+        port: Vec<CommentKey>,
+        oracle: Vec<CommentKey>,
+    },
+    /// The oracle printed nothing parseable for the file.
+    NoOracleAnswer,
+}
+
+impl From<(String, Comparison)> for Judgement {
+    fn from((path, comparison): (String, Comparison)) -> Self {
+        let (verdict, deviations) = match comparison {
+            Comparison::Identical => (Verdict::Identical, Vec::new()),
+            Comparison::Sanctioned(ids) => (Verdict::Sanctioned, ids),
+            Comparison::Differs { .. } | Comparison::NoOracleAnswer => {
+                (Verdict::Differs, Vec::new())
+            }
+        };
+        Self {
+            path,
+            verdict,
+            deviations,
+        }
+    }
+}
+
 /// The verdict for each of `paths`, in order.
 pub fn judge(
     oracle: &oracle::Oracle,
     paths: &[String],
     shell: Option<&str>,
 ) -> Result<Vec<Judgement>, String> {
+    let comparisons = compare(oracle, paths, shell)?;
+    Ok(paths
+        .iter()
+        .cloned()
+        .zip(comparisons)
+        .map(Judgement::from)
+        .collect())
+}
+
+/// Check each of `paths` with both tools, in order.
+pub fn compare(
+    oracle: &oracle::Oracle,
+    paths: &[impl AsRef<Path>],
+    shell: Option<&str>,
+) -> Result<Vec<Comparison>, String> {
     let mut named = Vec::with_capacity(paths.len());
     for path in paths {
-        let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+        let path = path.as_ref();
+        let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
         // Upstream's lenient decoding, as the CLI reads a file.
         let script = decode_bytes(&bytes);
         // Both tools infer a dialect from a recognised extension, so the copy
         // the oracle reads keeps the file's own name, in a directory of its
         // own: a prefix could push a valid name past the length limit.
-        let base = Path::new(path)
+        // A name that isn't UTF-8 gets longer when it is decoded, so only its extension stays.
+        let base = path
             .file_name()
-            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+            .and_then(std::ffi::OsStr::to_str)
+            .map_or_else(
+                || {
+                    let extension = path.extension().and_then(std::ffi::OsStr::to_str);
+                    extension.map_or_else(|| "x".to_string(), |extension| format!("x.{extension}"))
+                },
+                str::to_string,
+            );
         named.push((format!("{}/{base}", oracle.name()), script));
     }
     let by_name = oracle.check(&named, shell)?;
     named
         .iter()
-        .zip(paths)
-        .map(|((name, script), path)| {
+        .map(|(name, script)| {
             let Some(comments) = by_name.get(name) else {
-                return Ok(Judgement {
-                    path: path.clone(),
-                    verdict: Verdict::Differs,
-                    deviations: Vec::new(),
-                });
+                return Ok(Comparison::NoOracleAnswer);
             };
             let ok = oracle_keys(comments);
             let filename = oracle.dir().join(name).to_string_lossy().into_owned();
             let pk = port_keys(script, &filename, shell)?;
             if keys_match(&pk, &ok) {
-                return Ok(Judgement {
-                    path: path.clone(),
-                    verdict: Verdict::Identical,
-                    deviations: Vec::new(),
-                });
+                return Ok(Comparison::Identical);
             }
             let ids: Vec<&'static str> =
                 deviations::sanctioned(script, &filename, shell, &pk, &ok, Some(oracle))
                     .iter()
                     .map(|d| d.id)
                     .collect();
-            Ok(Judgement {
-                path: path.clone(),
-                verdict: if ids.is_empty() {
-                    Verdict::Differs
-                } else {
-                    Verdict::Sanctioned
-                },
-                deviations: ids,
+            Ok(if ids.is_empty() {
+                Comparison::Differs {
+                    port: pk,
+                    oracle: ok,
+                }
+            } else {
+                Comparison::Sanctioned(ids)
             })
         })
         .collect()

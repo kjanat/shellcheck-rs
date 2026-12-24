@@ -3,15 +3,25 @@
 //! The productions name the cause with [`Parser::blame`] where they fail. A cause never changes
 //! which failure the parser reports, or its comments. The rest follows from the open constructs.
 
-use super::located_syntax_error::{LocatedSyntaxError, NestedText, is_before};
-use super::{
-    AnnContext, ContextStack, Dashed, Failure, FailureOrigin, PResult, Parser, Position, Severity,
-    Shell,
-};
+use super::AnnContext;
+use super::ContextStack;
+use super::Dashed;
+use super::Failure;
+use super::FailureOrigin;
+use super::PResult;
+use super::Parser;
+use super::Position;
+use super::Severity;
+use super::Shell;
+use super::located_syntax_error::LocatedSyntaxError;
+use super::located_syntax_error::NestedText;
+use super::located_syntax_error::is_before;
 use crate::ast::Annotation;
 use crate::ast_lib;
 use crate::interface::NoExternalSources;
-use crate::syntax_error::{Construct, ErrorKind, SyntaxError};
+use crate::syntax_error::Construct;
+use crate::syntax_error::ErrorKind;
+use crate::syntax_error::SyntaxError;
 use reblessive::Stk;
 use std::collections::HashSet;
 use std::ops::Range;
@@ -132,10 +142,16 @@ impl Parser {
 
     /// A directive that stands right before the end of the script or of a construct.
     pub(super) fn blame_directive_without_a_command(&mut self, directive: Position) {
-        use Construct::{
-            BraceGroup, CaseExpression, CommandSubstitution, ForLoop, IfExpression,
-            ProcessSubstitution, SelectLoop, Subshell, UntilLoop, WhileLoop,
-        };
+        use Construct::BraceGroup;
+        use Construct::CaseExpression;
+        use Construct::CommandSubstitution;
+        use Construct::ForLoop;
+        use Construct::IfExpression;
+        use Construct::ProcessSubstitution;
+        use Construct::SelectLoop;
+        use Construct::Subshell;
+        use Construct::UntilLoop;
+        use Construct::WhileLoop;
         let closed: &[Construct] = match openings_of(|closing| self.starts_with(self.idx, closing))
         {
             None if self.eof() => &[],
@@ -818,11 +834,16 @@ impl Parser {
         pending: &PendingSyntaxError,
         nothing_left: bool,
     ) -> bool {
-        use Construct::{
-            ArithmeticArrayIndex, ArithmeticCommand, ArithmeticExpansion, AssociativeArrayIndex,
-            BacktickExpansion, CommandSubstitution, HereDocument, LegacyArithmeticExpansion,
-            ProcessSubstitution, Subshell,
-        };
+        use Construct::ArithmeticArrayIndex;
+        use Construct::ArithmeticCommand;
+        use Construct::ArithmeticExpansion;
+        use Construct::AssociativeArrayIndex;
+        use Construct::BacktickExpansion;
+        use Construct::CommandSubstitution;
+        use Construct::HereDocument;
+        use Construct::LegacyArithmeticExpansion;
+        use Construct::ProcessSubstitution;
+        use Construct::Subshell;
         let Some(innermost) = pending.open.iter().rposition(|(construct, _)| {
             matches!(
                 construct,

@@ -2,7 +2,9 @@
 //! They apply fixes with `formatter::fixer`, which only this crate has.
 #![allow(non_snake_case)]
 
-use rshellcheck::formatter::fixer::{apply_fix, fix_mconcat, lines};
+use rshellcheck::formatter::fixer::apply_fix;
+use rshellcheck::formatter::fixer::fix_mconcat;
+use rshellcheck::formatter::fixer::lines;
 use rshellcheck_core::interface::CheckSpec;
 
 fn verify_tree_fix(optional: &str, script: &str, expected: &str) -> bool {

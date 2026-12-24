@@ -1,6 +1,8 @@
 //! Port of selected `ShellCheck.ASTLib` helpers (grown as checks need them).
 
-use crate::ast::{Annotation, InnerToken, Token};
+use crate::ast::Annotation;
+use crate::ast::InnerToken;
+use crate::ast::Token;
 use crate::regex_lib::mk_regex;
 
 /// `getLiteralString`: the literal string of a word, or None if any part is
@@ -16,16 +18,28 @@ pub fn get_literal_string_ext(
     t: &Token,
     fallback: &dyn Fn(&InnerToken) -> Option<String>,
 ) -> Option<String> {
+    literal_string(
+        t,
+        &PartReaders {
+            fallback,
+            ansi_c: &decode_escapes,
+        },
+    )
+}
+
+/// How to read the parts of a word that `literal_string` can't take as they are.
+struct PartReaders<'a> {
+    fallback: &'a dyn Fn(&InnerToken) -> Option<String>,
+    /// Reads the text between the quotes of `$'..'`.
+    ansi_c: &'a dyn Fn(&str) -> String,
+}
+
+fn literal_string(t: &Token, readers: &PartReaders<'_>) -> Option<String> {
     // The walk visits the word's parts depth-first, left to right. When the
     // fallback declines a part, the whole string is `Nothing`.
-    fn go(
-        t: &Token,
-        fb: &dyn Fn(&InnerToken) -> Option<String>,
-        out: &mut String,
-        budget: usize,
-    ) -> Option<()> {
+    fn go(t: &Token, readers: &PartReaders<'_>, out: &mut String, budget: usize) -> Option<()> {
         let Some(budget) = budget.checked_sub(1) else {
-            return listed(t, fb, out);
+            return listed(t, readers, out);
         };
         match &*t.inner {
             InnerToken::T_NormalWord(parts)
@@ -33,19 +47,15 @@ pub fn get_literal_string_ext(
             | InnerToken::T_DollarDoubleQuoted(parts)
             | InnerToken::TA_Expansion(parts) => {
                 for p in parts {
-                    go(p, fb, out, budget)?;
+                    go(p, readers, out, budget)?;
                 }
                 Some(())
             }
-            other => part(other, fb, out),
+            other => part(other, readers, out),
         }
     }
     // The same walk with every pending part on a work list.
-    fn listed(
-        t: &Token,
-        fb: &dyn Fn(&InnerToken) -> Option<String>,
-        out: &mut String,
-    ) -> Option<()> {
+    fn listed(t: &Token, readers: &PartReaders<'_>, out: &mut String) -> Option<()> {
         let mut pending = vec![t];
         while let Some(t) = pending.pop() {
             match &*t.inner {
@@ -53,136 +63,130 @@ pub fn get_literal_string_ext(
                 | InnerToken::T_DoubleQuoted(parts)
                 | InnerToken::T_DollarDoubleQuoted(parts)
                 | InnerToken::TA_Expansion(parts) => pending.extend(parts.iter().rev()),
-                other => part(other, fb, out)?,
+                other => part(other, readers, out)?,
             }
         }
         Some(())
     }
     // A part that holds no other parts.
-    fn part(
-        t: &InnerToken,
-        fb: &dyn Fn(&InnerToken) -> Option<String>,
-        out: &mut String,
-    ) -> Option<()> {
+    fn part(t: &InnerToken, readers: &PartReaders<'_>, out: &mut String) -> Option<()> {
         match t {
             InnerToken::T_Literal(s)
             | InnerToken::T_SingleQuoted(s)
             | InnerToken::T_ParamSubSpecialChar(s) => out.push_str(s),
-            InnerToken::T_DollarSingleQuoted(s) => out.push_str(&decode_escapes(s)),
-            other => out.push_str(&fb(other)?),
+            InnerToken::T_DollarSingleQuoted(s) => out.push_str(&(readers.ansi_c)(s)),
+            other => out.push_str(&(readers.fallback)(other)?),
         }
         Some(())
     }
     let mut out = String::new();
-    go(t, fallback, &mut out, crate::ast::RECURSION_BUDGET)?;
+    go(t, readers, &mut out, crate::ast::RECURSION_BUDGET)?;
     Some(out)
 }
 
-/// `decodeEscapes` from `getLiteralStringExt`: bash style `$'..'` decoding.
+/// The value of a word without expansions, to compare with another one from the same script.
 ///
-/// Faithful to the Haskell, including its quirks:
-///
-/// * `\x` reads up to 2 hex digits, `\u` up to 4, `\U` up to 8, all with
-///   Haskell's `readHex` semantics: it consumes the hex digit prefix of that
-///   window, emits the character, then emits the *rest of the window verbatim*
-///   (undecoded) before continuing after the window. So `$'\x1y'` is `\x01y`.
-/// * an unrecognised escape falls back to `readOct` over `\<c><2 more chars>`,
-///   with the value taken modulo 256.
-/// * when no digits can be read at all, `\x` yields a literal `\x`, and so do
-///   `\u` and `\U` (upstream emits `'\\':'x':` in all three branches);
-///   any other unreadable escape yields a literal backslash plus the char.
-///
-/// There is no `\c` (control char) case: upstream has none, so `$'\cA'` falls
-/// into the octal branch, fails to parse, and stays `\cA`.
+/// Shells read some escapes in `$'..'` differently, such as `\cA`. A string with one stays as it
+/// is written, between two NULs, so it only equals the same text.
 #[must_use]
-pub fn decode_escapes(s: &str) -> String {
-    let cs: Vec<char> = s.chars().collect();
-    let mut out = String::new();
-    let mut i = 0;
-    while i < cs.len() {
-        if cs[i] != '\\' || i + 1 >= cs.len() {
-            out.push(cs[i]);
-            i += 1;
-            continue;
+pub(crate) fn comparable_literal_string(t: &Token) -> Option<String> {
+    let ansi_c = |s: &str| {
+        let decoded = decode(s);
+        if decoded.shells_agree {
+            decoded.text
+        } else {
+            format!("\0{s}\0")
         }
-        let c = cs[i + 1];
-        let rest = &cs[i + 2..];
-        // The simple one-character escapes.
-        let simple = match c {
-            'a' => Some('\u{07}'),
-            'b' => Some('\u{08}'),
-            'e' | 'E' => Some('\u{1B}'),
-            'f' => Some('\u{0C}'),
-            'n' => Some('\n'),
-            'r' => Some('\r'),
-            't' => Some('\t'),
-            'v' => Some('\u{0B}'),
-            '\\' => Some('\\'),
-            '\'' => Some('\''),
-            '"' => Some('"'),
-            '?' => Some('?'),
-            _ => None,
-        };
-        if let Some(ch) = simple {
-            out.push(ch);
-            i += 2;
-            continue;
-        }
-        match c {
-            'x' | 'u' | 'U' => {
-                let width = match c {
-                    'x' => 2,
-                    'u' => 4,
-                    _ => 8,
-                };
-                let window = &rest[..width.min(rest.len())];
-                let digits = window.iter().take_while(|c| c.is_ascii_hexdigit()).count();
-                if digits == 0 {
-                    // `readHex` read nothing: upstream emits a literal "\x" in
-                    // the \x, \u and \U branches alike.
-                    out.push_str("\\x");
-                    i += 2;
-                    continue;
-                }
-                let value: String = window[..digits].iter().collect();
-                push_code_point(&mut out, u32::from_str_radix(&value, 16).ok());
-                out.extend(&window[digits..]);
-                i += 2 + window.len();
-            }
-            _ => {
-                // `readOct (c : take 2 cs)`, so the window includes `c` itself.
-                let mut window = vec![c];
-                window.extend(rest.iter().take(2));
-                let digits = window
-                    .iter()
-                    .take_while(|c| ('0'..='7').contains(c))
-                    .count();
-                if digits == 0 {
-                    out.push('\\');
-                    out.push(c);
-                    i += 2;
-                    continue;
-                }
-                let value: String = window[..digits].iter().collect();
-                push_code_point(
-                    &mut out,
-                    u32::from_str_radix(&value, 8).ok().map(|n| n % 256),
-                );
-                out.extend(&window[digits..]);
-                i += 2 + rest.len().min(2);
-            }
-        }
-    }
-    out
+    };
+    literal_string(
+        t,
+        &PartReaders {
+            fallback: &|_| None,
+            ansi_c: &ansi_c,
+        },
+    )
 }
 
-/// Append the character for a decoded escape's code point, if there is one.
-/// Haskell's `chr` accepts values Rust's `char` cannot hold (surrogates, and
-/// anything past U+10FFFF errors there); such an escape contributes nothing.
-fn push_code_point(out: &mut String, n: Option<u32>) {
-    if let Some(ch) = n.and_then(char::from_u32) {
-        out.push(ch);
+/// `$'..'` decoding, after `decodeEscapes` from `getLiteralStringExt`.
+///
+/// `\x` reads up to 2 hex digits, `\u` up to 4 and `\U` up to 8. An octal escape reads up to 3
+/// digits, modulo 256. Other escapes, and those without digits, stay as they are written.
+/// There is no `\c` (control char) case.
+#[must_use]
+pub fn decode_escapes(s: &str) -> String {
+    decode(s).text
+}
+
+struct Decoded {
+    text: String,
+    /// Whether bash, ksh, mksh and zsh all read the string as `text`.
+    shells_agree: bool,
+}
+
+fn decode(s: &str) -> Decoded {
+    let mut text = String::new();
+    let mut shells_agree = true;
+    let mut rest = s;
+    while let Some(at) = rest.find('\\') {
+        text.push_str(&rest[..at]);
+        rest = &rest[at + 1..];
+        let Some(c) = rest.chars().next() else {
+            text.push('\\');
+            shells_agree = false;
+            break;
+        };
+        let after = &rest[c.len_utf8()..];
+        if let Some(simple) = simple_escape(c) {
+            text.push(simple);
+            rest = after;
+            continue;
+        }
+        let (digits, radix, width) = match c {
+            'x' => (after, 16, 2),
+            'u' => (after, 16, 4),
+            'U' => (after, 16, 8),
+            _ => (rest, 8, 3),
+        };
+        let count = digits
+            .chars()
+            .take(width)
+            .take_while(|digit| digit.is_digit(radix))
+            .count();
+        let Ok(value) = u32::from_str_radix(&digits[..count], radix) else {
+            text.push('\\');
+            text.push(c);
+            shells_agree = false;
+            rest = after;
+            continue;
+        };
+        rest = &digits[count..];
+        let highest_shared = if matches!(c, 'u' | 'U') { 0xFFFF } else { 0x7F };
+        // ksh93 and mksh read every hex digit after `\x`.
+        let goes_on = c == 'x' && rest.starts_with(|next: char| next.is_ascii_hexdigit());
+        shells_agree &= (1..=highest_shared).contains(&value) && !goes_on;
+        // Haskell's `chr` accepts surrogates and fails past U+10FFFF. Both contribute nothing here.
+        match char::from_u32(if radix == 8 { value % 256 } else { value }) {
+            Some(decoded) => text.push(decoded),
+            None => shells_agree = false,
+        }
     }
+    text.push_str(rest);
+    Decoded { text, shells_agree }
+}
+
+const fn simple_escape(c: char) -> Option<char> {
+    Some(match c {
+        'a' => '\u{07}',
+        'b' => '\u{08}',
+        'e' | 'E' => '\u{1B}',
+        'f' => '\u{0C}',
+        'n' => '\n',
+        'r' => '\r',
+        't' => '\t',
+        'v' => '\u{0B}',
+        '\\' | '\'' | '"' | '?' => c,
+        _ => return None,
+    })
 }
 
 /// `oversimplify`: flatten a token to its most literal string forms.
@@ -193,12 +197,23 @@ fn push_code_point(out: &mut String, n: Option<u32>) {
 /// This is the single implementation in the crate; `cfg::oversimplify`
 /// delegates here.
 pub fn oversimplify(t: &Token) -> Vec<String> {
-    use InnerToken::{
-        T_Annotation, T_Backticked, T_DollarArithmetic, T_DollarBraced, T_DollarExpansion,
-        T_DollarSingleQuoted, T_DoubleQuoted, T_Glob, T_Literal, T_NormalWord,
-        T_ParamSubSpecialChar, T_Pipeline, T_Redirecting, T_SimpleCommand, T_SingleQuoted,
-        TA_Expansion, TA_Sequence,
-    };
+    use InnerToken::T_Annotation;
+    use InnerToken::T_Backticked;
+    use InnerToken::T_DollarArithmetic;
+    use InnerToken::T_DollarBraced;
+    use InnerToken::T_DollarExpansion;
+    use InnerToken::T_DollarSingleQuoted;
+    use InnerToken::T_DoubleQuoted;
+    use InnerToken::T_Glob;
+    use InnerToken::T_Literal;
+    use InnerToken::T_NormalWord;
+    use InnerToken::T_ParamSubSpecialChar;
+    use InnerToken::T_Pipeline;
+    use InnerToken::T_Redirecting;
+    use InnerToken::T_SimpleCommand;
+    use InnerToken::T_SingleQuoted;
+    use InnerToken::TA_Expansion;
+    use InnerToken::TA_Sequence;
     /// Evaluate a token, or fold everything produced since `start` into one
     /// string (`[concat $ concatMap oversimplify l]`).
     enum Step<'a> {
@@ -429,7 +444,9 @@ fn from_env_args(args: &[&str]) -> String {
 
 /// `getWordParts`.
 pub(crate) fn get_word_parts(t: &Token) -> Vec<&Token> {
-    use InnerToken::{T_DoubleQuoted, T_NormalWord, TA_Expansion};
+    use InnerToken::T_DoubleQuoted;
+    use InnerToken::T_NormalWord;
+    use InnerToken::TA_Expansion;
     let mut out = Vec::new();
     let mut pending = vec![t];
     while let Some(t) = pending.pop() {
@@ -454,7 +471,9 @@ pub(crate) fn has_split_range(l: &[Token]) -> bool {
 
 /// Faithful port of `ShellCheck.ASTLib.isGlob`.
 pub(crate) fn is_glob(t: &Token) -> bool {
-    use InnerToken::{T_Extglob, T_Glob, T_NormalWord};
+    use InnerToken::T_Extglob;
+    use InnerToken::T_Glob;
+    use InnerToken::T_NormalWord;
     let mut pending = vec![t];
     while let Some(t) = pending.pop() {
         match &*t.inner {
@@ -476,7 +495,10 @@ pub(crate) fn is_flag(t: &Token) -> bool {
 
 /// Faithful port of `ShellCheck.ASTLib.isConstant`.
 pub(crate) fn is_constant(token: &Token) -> bool {
-    use InnerToken::{T_DoubleQuoted, T_Literal, T_NormalWord, T_SingleQuoted};
+    use InnerToken::T_DoubleQuoted;
+    use InnerToken::T_Literal;
+    use InnerToken::T_NormalWord;
+    use InnerToken::T_SingleQuoted;
     let mut pending = vec![token];
     while let Some(token) = pending.pop() {
         match &*token.inner {
@@ -623,11 +645,18 @@ pub(crate) fn is_command_substitution(t: &Token) -> bool {
 
 /// `getCommandSequences`.
 pub(crate) fn get_command_sequences(mut t: &Token) -> Vec<&[Token]> {
-    use InnerToken::{
-        T_Annotation, T_Backticked, T_BraceGroup, T_DollarBraceCommandExpansion, T_DollarExpansion,
-        T_ForArithmetic, T_ForIn, T_IfExpression, T_Script, T_Subshell, T_UntilExpression,
-        T_WhileExpression,
-    };
+    use InnerToken::T_Annotation;
+    use InnerToken::T_Backticked;
+    use InnerToken::T_BraceGroup;
+    use InnerToken::T_DollarBraceCommandExpansion;
+    use InnerToken::T_DollarExpansion;
+    use InnerToken::T_ForArithmetic;
+    use InnerToken::T_ForIn;
+    use InnerToken::T_IfExpression;
+    use InnerToken::T_Script;
+    use InnerToken::T_Subshell;
+    use InnerToken::T_UntilExpression;
+    use InnerToken::T_WhileExpression;
     while let T_Annotation { token, .. } = &*t.inner {
         t = token;
     }
@@ -661,10 +690,14 @@ pub(crate) fn get_literal_string_def(def: &str, t: &Token) -> String {
 
 /// `willSplit`.
 pub(crate) fn will_split(t: &Token) -> bool {
-    use InnerToken::{
-        T_Backticked, T_BraceExpansion, T_DollarBraced, T_DollarExpansion, T_DoubleQuoted,
-        T_Extglob, T_Glob, T_NormalWord,
-    };
+    use InnerToken::T_Backticked;
+    use InnerToken::T_BraceExpansion;
+    use InnerToken::T_DollarBraced;
+    use InnerToken::T_DollarExpansion;
+    use InnerToken::T_DoubleQuoted;
+    use InnerToken::T_Extglob;
+    use InnerToken::T_Glob;
+    use InnerToken::T_NormalWord;
     let mut pending = vec![t];
     while let Some(t) = pending.pop() {
         match &*t.inner {
@@ -699,12 +732,23 @@ pub(crate) fn oversimplify_concat(t: &Token) -> String {
 /// Appends `concat $ oversimplify t` to `out`. The walk descends `budget`
 /// levels on the call stack and hands deeper tokens to [`oversimplify`].
 fn oversimplify_into(t: &Token, out: &mut String, budget: usize) {
-    use InnerToken::{
-        T_Annotation, T_Backticked, T_DollarArithmetic, T_DollarBraced, T_DollarExpansion,
-        T_DollarSingleQuoted, T_DoubleQuoted, T_Glob, T_Literal, T_NormalWord,
-        T_ParamSubSpecialChar, T_Pipeline, T_Redirecting, T_SimpleCommand, T_SingleQuoted,
-        TA_Expansion, TA_Sequence,
-    };
+    use InnerToken::T_Annotation;
+    use InnerToken::T_Backticked;
+    use InnerToken::T_DollarArithmetic;
+    use InnerToken::T_DollarBraced;
+    use InnerToken::T_DollarExpansion;
+    use InnerToken::T_DollarSingleQuoted;
+    use InnerToken::T_DoubleQuoted;
+    use InnerToken::T_Glob;
+    use InnerToken::T_Literal;
+    use InnerToken::T_NormalWord;
+    use InnerToken::T_ParamSubSpecialChar;
+    use InnerToken::T_Pipeline;
+    use InnerToken::T_Redirecting;
+    use InnerToken::T_SimpleCommand;
+    use InnerToken::T_SingleQuoted;
+    use InnerToken::TA_Expansion;
+    use InnerToken::TA_Sequence;
     let Some(budget) = budget.checked_sub(1) else {
         out.extend(oversimplify(t));
         return;
@@ -762,11 +806,14 @@ pub fn get_trailing_unquoted_literal(t: &Token) -> Option<&Token> {
 #[allow(non_snake_case)]
 mod tests {
     use super::*;
-    use crate::ast::{Id, InnerToken, Token};
-    use crate::cfg::{
-        get_braced_modifier, get_braced_reference, get_index_references, get_offset_references,
-        is_variable_name,
-    };
+    use crate::ast::Id;
+    use crate::ast::InnerToken;
+    use crate::ast::Token;
+    use crate::cfg::get_braced_modifier;
+    use crate::cfg::get_braced_reference;
+    use crate::cfg::get_index_references;
+    use crate::cfg::get_offset_references;
+    use crate::cfg::is_variable_name;
 
     fn lit(s: &str) -> Token {
         Token::new(Id(0), InnerToken::T_Literal(s.to_string()))
@@ -935,6 +982,44 @@ mod tests {
     }
 
     // The decoded value is what a surrounding word reports, too.
+    #[test]
+    fn an_escape_after_a_short_one_is_decoded() {
+        for (escaped, decoded) in [
+            ("\\x1\\n", "\u{1}\n"),
+            ("\\1\\n", "\u{1}\n"),
+            ("\\u41\\t", "A\t"),
+            ("\\u", "\\u"),
+            ("\\Uz", "\\Uz"),
+            ("\\U110000z", "z"),
+            ("\\é", "\\é"),
+        ] {
+            assert_eq!(decode_escapes(escaped), decoded, "{escaped}");
+        }
+    }
+
+    #[test]
+    fn only_the_same_text_equals_an_escape_that_shells_read_differently() {
+        for escaped in [
+            "\\cA", "\\x", "\\z", "\\0", "\\400", "\\x80", "\\x414", "\\U1F600", "\\uD800",
+        ] {
+            assert_eq!(
+                comparable_literal_string(&dsq(escaped)),
+                Some(format!("\0{escaped}\0"))
+            );
+        }
+        for (escaped, decoded) in [
+            ("\\x41z", "Az"),
+            ("\\1012", "A2"),
+            ("\\u00e9", "é"),
+            ("\\e", "\u{1b}"),
+        ] {
+            assert_eq!(
+                comparable_literal_string(&dsq(escaped)).as_deref(),
+                Some(decoded)
+            );
+        }
+    }
+
     #[test]
     fn dollar_single_quoted_decodes_inside_words() {
         let word = Token::new(

@@ -27,7 +27,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: &CO actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Checkout repository
+        uses: &CO actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with: { persist-credentials: false }
       - parallel:
           - name: actionlint (preview action)
@@ -80,13 +81,15 @@ jobs:
           - name: Remove shellcheck from runner
             run: sudo apt-get remove -y shellcheck 2>/dev/null || true
 
-      - name: Install Rust stable
+      - name: Install Rust
         id: rust
-        uses: &rust dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        run: |
+          rustup install stable --profile minimal --default
+          echo "release=$(rustc --version --verbose | awk '/^release:/ { print $2 }')" >> "${GITHUB_OUTPUT}"
 
       - name: Cache cargo
         uses: &CA actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        env: { CACHE_PREFIX: "${{ format('{0}-{1}-cargo-{2}', runner.os, runner.arch, steps.rust.outputs.cachekey) }}" }
+        env: { CACHE_PREFIX: "${{ format('{0}-{1}-cargo-{2}', runner.os, runner.arch, steps.rust.outputs.release) }}" }
         with:
           path: |
             ~/.cargo/registry
@@ -138,7 +141,7 @@ jobs:
       - name: Test rshellcheck-core
         run: cargo test -p rshellcheck-core
 
-      - name: Install the shells the completion tests load
+      - name: Install zsh and fish
         run: sudo apt-get install -y --no-install-recommends zsh fish
 
       - name: Test rshellcheck
@@ -154,6 +157,12 @@ jobs:
         env: { "${{ insert }}": "${{ fromJSON(vars.FUZZ) }}" }
         run: cargo conformance-fuzz
 
+      - name: Fetch real scripts
+        run: tools/real-scripts.sh
+
+      - name: Compare real scripts
+        run: cargo conformance-real
+
   package:
     name: Package crates
     runs-on: ubuntu-latest
@@ -163,13 +172,14 @@ jobs:
         uses: *CO
         with: { persist-credentials: false }
 
-      - name: Install Rust stable
-        uses: *rust
+      - &installRust
+        name: Install Rust
+        run: rustup install stable --profile minimal --default
 
-      - name: Package the core and the CLI built against it
+      - name: Package core and CLI
         run: cargo package --locked --package rshellcheck-core --package rshellcheck
 
-      - name: Run the core doctests from its package
+      - name: Test core docs
         run: |
           tar -xzf target/package/rshellcheck-core-*.crate -C "${RUNNER_TEMP}"
           cargo test --doc --locked --manifest-path "${RUNNER_TEMP}"/rshellcheck-core-*/Cargo.toml
@@ -183,8 +193,7 @@ jobs:
         uses: *CO
         with: { persist-credentials: false }
 
-      - name: Install Rust stable
-        uses: *rust
+      - *installRust
 
       - name: Build two cells
         run: cargo validity build --cell bash:5.3 --cell dash:0.5.13

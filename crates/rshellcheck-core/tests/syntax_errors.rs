@@ -1,8 +1,14 @@
 //! The syntax errors of [`rshellcheck_core::syntax_error`], through the public API.
 
-use rshellcheck_core::parser::{ParseSpec, parse_script_detailed};
-use rshellcheck_core::syntax_error::{Construct, ErrorKind};
-use rshellcheck_core::{CheckSpec, ParsedScript, Shell, SyntaxError, check_script};
+use rshellcheck_core::CheckSpec;
+use rshellcheck_core::ParsedScript;
+use rshellcheck_core::Shell;
+use rshellcheck_core::SyntaxError;
+use rshellcheck_core::check_script;
+use rshellcheck_core::parser::ParseSpec;
+use rshellcheck_core::parser::parse_script_detailed;
+use rshellcheck_core::syntax_error::Construct;
+use rshellcheck_core::syntax_error::ErrorKind;
 
 /// Scripts apart by a line `---`. A script line starts with two spaces, and a line that starts with
 /// `>` holds the error of the line above it.

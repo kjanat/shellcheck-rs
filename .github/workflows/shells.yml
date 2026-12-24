@@ -35,8 +35,9 @@ jobs:
         uses: &CO actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with: { fetch-depth: 0, persist-credentials: false }
 
-      - name: Install Rust stable
-        uses: &RUST dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - &installRust
+        name: Install Rust
+        run: rustup install stable --profile minimal --default
 
       - name: Pin sources
         run: cargo validity pin
@@ -82,8 +83,7 @@ jobs:
         uses: *CO
         with: { persist-credentials: false }
 
-      - name: Install Rust stable
-        uses: *RUST
+      - *installRust
 
       - name: Download matrix
         uses: &DL actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -175,8 +175,7 @@ jobs:
         uses: *CO
         with: { persist-credentials: false }
 
-      - name: Install Rust stable
-        uses: *RUST
+      - *installRust
 
       - name: Download matrix
         uses: *DL
@@ -192,7 +191,7 @@ jobs:
           sudo udevadm control --reload-rules;
           sudo udevadm trigger --name-match=kvm
 
-      - name: Record the added dialects' findings under the current rules
+      - name: Record current findings
         run: cargo conformance-snapshot --findings "${RUNNER_TEMP}/findings-before.json"
 
       - name: Pin rebuilt image digests
@@ -207,7 +206,7 @@ jobs:
         run: cargo validity --record
 
       - &CHECK
-        name: Check the port against the recorded outcomes
+        name: Check recorded outcomes
         shell: bash -o pipefail {0}
         env: { status: "0" }
         run: |
@@ -238,7 +237,7 @@ jobs:
             ${{ runner.temp }}/findings-after.json
             ${{ runner.temp }}/delta.md
 
-      - name: Obtain the Beepboop App identity and repository token
+      - name: Get App token
         uses: kjanat/beepboop/actions/token@v1
         id: beepboop
         with:
@@ -305,7 +304,7 @@ jobs:
         run: cargo test --workspace --locked --lib --bins
 
   drift:
-    name: Check the drift against the shells
+    name: Check drift
     if: github.event_name == 'pull_request' && github.head_ref == 'validity/drift'
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -315,8 +314,7 @@ jobs:
         uses: *CO
         with: { persist-credentials: false }
 
-      - name: Install Rust stable
-        uses: *RUST
+      - *installRust
 
       - name: Log in to GHCR
         uses: *LOGIN

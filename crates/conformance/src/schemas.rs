@@ -2,11 +2,15 @@ use std::path::Path;
 
 use rshellcheck::formatter::json1;
 use rshellcheck::oracle::UpstreamPin;
+use schemars::JsonSchema;
+use schemars::Schema;
 use schemars::generate::SchemaSettings;
-use schemars::{JsonSchema, Schema};
 use serde_json::Value;
 
-use crate::validity::{matrix, outcomes, sources, spec};
+use crate::validity::matrix;
+use crate::validity::outcomes;
+use crate::validity::sources;
+use crate::validity::spec;
 
 pub const DIR: &str = "schemas";
 const BASE: &str = "https://raw.githubusercontent.com/kjanat/shellcheck-rs/master/schemas";
@@ -190,9 +194,13 @@ mod tests {
 
     #[test]
     fn json1_output_constrains_severities_and_insertion_points() {
-        use rshellcheck_core::interface::{
-            Comment, Fix, InsertionPoint, Position, PositionedComment, Replacement, Severity,
-        };
+        use rshellcheck_core::interface::Comment;
+        use rshellcheck_core::interface::Fix;
+        use rshellcheck_core::interface::InsertionPoint;
+        use rshellcheck_core::interface::Position;
+        use rshellcheck_core::interface::PositionedComment;
+        use rshellcheck_core::interface::Replacement;
+        use rshellcheck_core::interface::Severity;
 
         let schema = Value::from(output::<json1::Output>());
         let levels = schema["$defs"]["Comment"]["properties"]["level"]["enum"]

@@ -949,6 +949,14 @@ mod coproc_glob_dollar_tests {
         assert!(!has_note("[ -n x ]", 1019));
     }
 
+    #[test]
+    fn a_bats_test_needs_a_name_on_its_line() {
+        for script in ["@test { a; }\n", "@test {\na\n}\n", "@test a\n{\nb\n}\n"] {
+            assert!(has_note(script, 1072), "{script:?}");
+        }
+        assert!(!has_note("@test a { b; }\n", 1072));
+    }
+
     // SC1133: a line starting with |/||/&&
 
     #[test]
@@ -966,6 +974,38 @@ mod coproc_glob_dollar_tests {
             (2, 1),
             "SC1133 points at the start of the offending line"
         );
+    }
+
+    #[test]
+    fn sc1133_in_a_case_expression_and_a_select_loop() {
+        for script in [
+            "case x in\n| a) b;; esac\n",
+            "case x in a)\n| b;; esac\n",
+            "case x in a)\n# c\n&& b;; esac\n",
+            "case x in a) b;;\n|| c) d;; esac\n",
+            "case x in a)\n&",
+            "select x\n| do b; done\n",
+        ] {
+            assert!(has_note(script, 1133), "SC1133 must fire on {script:?}");
+        }
+        for script in [
+            "case x in\na) b;;\n\nc) d;; # e\nesac\n",
+            "case x in a) b\nesac\n",
+            "select x\ndo b; done\n",
+            "select x # c\n\ndo b; done\n",
+        ] {
+            assert!(!has_note(script, 1133), "{script:?}");
+        }
+    }
+
+    /// `notFollowedBy2 (string "&>")` leaves the furthest error behind the `&>`.
+    #[test]
+    fn a_redirection_at_the_start_of_a_line_moves_the_parse_error_past_it() {
+        for script in ["case x in\n&>f a) b;; esac\n", "select x\n&>f do b; done\n"] {
+            let notes = parse_script("-", script).notes;
+            let end = notes.iter().find(|note| note.code == 1072).expect("SC1072");
+            assert_eq!((end.start.line, end.start.column), (2, 3), "{script:?}");
+        }
     }
 
     #[test]

@@ -1,15 +1,59 @@
 //! Port of `ShellCheck.Checks.ShellSupport`: dialect-specific checks ([`ForShell`]).
+use crate::analyzer_lib::Check;
+use crate::analyzer_lib::Checker;
+use crate::analyzer_lib::Out;
+use crate::analyzer_lib::Parameters;
+use crate::analyzer_lib::StackData;
 use crate::analyzer_lib::arguments;
+use crate::analyzer_lib::err;
 use crate::analyzer_lib::get_closest_command;
 use crate::analyzer_lib::get_leading_flags;
-use crate::analyzer_lib::{Check, Checker, Out, Parameters, StackData, err, style, warn};
-use crate::ast::{AssignmentMode, ConditionType, Id, InnerToken, Token};
+use crate::analyzer_lib::style;
+use crate::analyzer_lib::warn;
+use crate::ast::AssignmentMode;
+use crate::ast::ConditionType;
+use crate::ast::Id;
+use crate::ast::InnerToken;
+use crate::ast::InnerToken::T_Arithmetic;
+use crate::ast::InnerToken::T_Array;
+use crate::ast::InnerToken::T_Assignment;
+use crate::ast::InnerToken::T_Backticked;
+use crate::ast::InnerToken::T_BraceExpansion;
+use crate::ast::InnerToken::T_CoProc;
+use crate::ast::InnerToken::T_Condition;
+use crate::ast::InnerToken::T_DollarBraced;
+use crate::ast::InnerToken::T_DollarBracket;
+use crate::ast::InnerToken::T_DollarDoubleQuoted;
+use crate::ast::InnerToken::T_DollarExpansion;
+use crate::ast::InnerToken::T_Extglob;
+use crate::ast::InnerToken::T_FdRedirect;
+use crate::ast::InnerToken::T_ForArithmetic;
+use crate::ast::InnerToken::T_Function;
+use crate::ast::InnerToken::T_Glob;
+use crate::ast::InnerToken::T_HereString;
+use crate::ast::InnerToken::T_IoFile;
+use crate::ast::InnerToken::T_Literal;
+use crate::ast::InnerToken::T_Pipe;
+use crate::ast::InnerToken::T_ProcSub;
+use crate::ast::InnerToken::T_SelectIn;
+use crate::ast::InnerToken::T_SimpleCommand;
+use crate::ast::InnerToken::T_SourceCommand;
+use crate::ast::InnerToken::TA_Binary;
+use crate::ast::InnerToken::TA_Expansion;
+use crate::ast::InnerToken::TA_Unary;
+use crate::ast::InnerToken::TA_Variable;
+use crate::ast::InnerToken::TC_Binary;
+use crate::ast::InnerToken::TC_Unary;
+use crate::ast::Token;
+use crate::ast_lib::get_literal_string;
 use crate::ast_lib::is_flag;
 use crate::ast_lib::is_glob;
 use crate::ast_lib::is_only_redirection;
+use crate::ast_lib::only_literal_string;
 use crate::ast_lib::oversimplify_concat;
-use crate::ast_lib::{get_literal_string, only_literal_string};
-use crate::cfg::{get_braced_modifier, get_braced_reference, is_variable_name};
+use crate::cfg::get_braced_modifier;
+use crate::cfg::get_braced_reference;
+use crate::cfg::is_variable_name;
 use crate::interface::Shell;
 
 /// `ForShell shells f`: runs `f` only when the script's dialect is one of
@@ -205,7 +249,9 @@ fn brace_expansion_vars(p: &Parameters, t: &Token, out: &mut Out) {
 /// `toString`: `getLiteralStringExt literalExt` where `literalExt` yields "$"
 /// for `$`-expansions and "-" for anything else non-literal.
 fn brace_element_to_string(t: &Token) -> String {
-    use InnerToken::{T_DollarArithmetic, T_DollarBraced, T_DollarExpansion};
+    use InnerToken::T_DollarArithmetic;
+    use InnerToken::T_DollarBraced;
+    use InnerToken::T_DollarExpansion;
     crate::ast_lib::get_literal_string_ext(t, &|part| {
         Some(match part {
             T_DollarBraced { .. } | T_DollarExpansion(_) | T_DollarArithmetic(_) => "$".to_string(),
@@ -561,13 +607,6 @@ fn matches_radix(s: &str) -> bool {
 }
 
 fn bashism(p: &Parameters, t: &Token, out: &mut Out) {
-    use InnerToken::{
-        T_Arithmetic, T_Array, T_Assignment, T_Backticked, T_BraceExpansion, T_CoProc, T_Condition,
-        T_DollarBraced, T_DollarBracket, T_DollarDoubleQuoted, T_DollarExpansion, T_Extglob,
-        T_FdRedirect, T_ForArithmetic, T_Function, T_Glob, T_HereString, T_IoFile, T_Pipe,
-        T_ProcSub, T_SelectIn, T_SimpleCommand, T_SourceCommand, TA_Binary, TA_Expansion, TA_Unary,
-        TA_Variable, TC_Binary, TC_Unary,
-    };
     let id = t.id();
     match &*t.inner {
         T_ProcSub { .. } => {
@@ -661,7 +700,7 @@ fn bashism(p: &Parameters, t: &Token, out: &mut Out) {
 
         TA_Expansion(pieces) => {
             if let Some(first) = pieces.first()
-                && let InnerToken::T_Literal(s) = &*first.inner
+                && let T_Literal(s) = &*first.inner
                 && matches_radix(s)
             {
                 warn_msg(out, p, first.id(), 3052, "arithmetic base conversion is");
