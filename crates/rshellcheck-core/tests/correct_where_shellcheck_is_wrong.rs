@@ -299,13 +299,17 @@ fn a_here_document_ends_where_its_backticks_close() {
     }
 }
 
-/// dash and bash print `hi`: they read `$((` to its `))` before the body of the here document.
-/// bash reads `((` so too. ShellCheck starts the body at the line feed inside and finds no `))`.
+/// dash and bash read `$((` to its `))` before the body of the here document: for the second
+/// script both print `hi` and `3`, and for the first `cat` looks for a file `3`. bash reads `((`
+/// so too, and prints `hi` and `3` for the last script. ShellCheck starts the body at the line
+/// feed inside and finds no `))`.
 #[test]
 fn a_here_document_starts_after_the_line_that_ends_the_arithmetic() {
     let expansion = "cat <<E $(( 1 +\n 2 ))\nhi\nE\necho \"$1\"";
+    let after_the_command = "cat <<E; echo $(( 1 +\n 2 ))\nhi\nE\n";
     for shell in [Shell::Dash, Shell::Bash] {
         assert_eq!(codes(shell, expansion), [0; 0], "{shell:?}");
+        assert_eq!(codes(shell, after_the_command), [0; 0], "{shell:?}");
     }
     let command = "cat <<E; (( x = 1 +\n 2 ))\nhi\nE\necho \"$x\"";
     assert_eq!(codes(Shell::Bash, command), [0; 0]);
