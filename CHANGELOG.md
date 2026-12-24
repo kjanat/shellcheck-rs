@@ -38,7 +38,8 @@
 - SC2016 no longer reads two backticks on different lines of a quoted text as a
   command. SC2022 looks at each line of a `grep` pattern, and SC2089 also reports a
   quote before a line break.
-- SC2141 reads a short escape such as `IFS=$'\x5n'` as `\x5` and `n`.
+- SC2141 reads a short escape such as `IFS=$'\x5n'` as `\x5` and `n`, and
+  `IFS=$'\x1\n'` as `\x1` and a line feed. ShellCheck finds a backslash there.
 - A here document with a partly quoted word, such as `<<'a'b`, ends at the line
   `ab`, as in the shell. ShellCheck 0.12.0 reads it as unterminated.
 

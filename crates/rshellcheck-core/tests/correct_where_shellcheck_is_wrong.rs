@@ -27,6 +27,8 @@ fn two_tests_for_the_same_value_are_not_always_false() {
         "a=1; [[ $a -eq $'\\061' && $a -eq 1 ]] && echo",
         "a=0; [[ $a -eq 0 && $a -eq 00 ]] && echo",
         "a=x; [[ $a == x && $a == \"x\" ]] && echo",
+        "a=$'\\n'; [[ $a == $'\\n' && $a == $'\\x0a' ]] && echo",
+        "a=$'\\cA'; [[ $a == $'\\cA' && $a == \"\"$'\\cA' ]] && echo",
         "a=x; [ \"$a\" = x ] && [ \"$a\" = 'x' ] && echo",
         "a=x; [ \"$a\" = x -a \"$a\" = 'x' ] && echo",
         "a=1; (( a == 1 && a == 01 )) && echo",
@@ -61,6 +63,7 @@ fn two_tests_against_the_same_value_are_not_always_true() {
         ("[[ $a != $b || $a != $c ]]", 2055),
         ("(( a != b || a != c ))", 2056),
         ("[[ $a -ne 10 || $a -ne 010 ]]", 2055),
+        ("[[ $a != $'\\cA' || $a != '\\cA' ]]", 2055),
     ] {
         let codes = codes(Shell::Bash, script);
         assert!(codes.contains(&code), "{script}: {codes:?}");
@@ -90,6 +93,8 @@ fn two_tests_for_different_values_are_always_false() {
         ("[[ $a -eq 8 && $a -eq 08 ]]", 2333),
         ("[ $a -eq 8 ] && [ $a -eq 010 ]", 2333),
         ("[[ $a -eq 10 ]] && [[ $a -eq 010 ]]", 2333),
+        ("[[ $a == $'\\cA' && $a == '\\cA' ]]", 2333),
+        ("[[ $a == $'\\x80' && $a == $'\\u0080' ]]", 2333),
         ("(( a == 10 && a == 010 ))", 2334),
         ("(( a == 1 && a == 2 ))", 2334),
     ] {
@@ -113,6 +118,15 @@ fn each_line_of_a_grep_pattern_is_a_pattern_of_its_own() {
 fn a_quote_before_a_line_feed_is_a_quote_at_the_end_of_a_word() {
     assert!(codes(Shell::Bash, "p=\"'a b'\nc\"; rm $p").contains(&2089));
     assert!(codes(Shell::Bash, "p=\"x'\nb\"; rm $p").contains(&2089));
+}
+
+/// ShellCheck takes two characters after `\x`, also when the second one starts the next escape.
+#[test]
+fn an_escape_after_a_short_one_leaves_no_backslash() {
+    for escaped in ["\\x1\\n", "\\1\\n", "\\u1\\n"] {
+        assert!(!codes(Shell::Bash, &format!("IFS=$'{escaped}'")).contains(&2141));
+    }
+    assert!(codes(Shell::Bash, "IFS='\\n'").contains(&2141));
 }
 
 /// An argument is one text. A line inside it is no flag, number or path by itself.

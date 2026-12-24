@@ -615,8 +615,8 @@ fn are_the_same_value(
     (reader2, constant2): (Reader, &Token),
 ) -> bool {
     let (Some(first), Some(second)) = (
-        ast_lib::get_literal_string(constant1),
-        ast_lib::get_literal_string(constant2),
+        ast_lib::comparable_literal_string(constant1),
+        ast_lib::comparable_literal_string(constant2),
     ) else {
         return false;
     };

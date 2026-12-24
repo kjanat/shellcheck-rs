@@ -839,6 +839,30 @@ The harness removes one of these from the oracle's
 findings when `withheld_equal_constant_warnings` in
 `crates/rshellcheck-core/src/analytics/mod.rs` reports the same one.
 
+A string with an escape that shells read differently, such as `$'\cA'`, only
+equals the same text.
+
+## SC2141: an escape after a short one
+
+```sh
+printf '%s\n' "IFS=$'\x1\n'" | shellcheck -f gcc -s bash -
+```
+
+```
+-:1:5: warning: This IFS value contains a literal backslash. For tabs/linefeeds/escapes, use $'..', literal, or printf. [SC2141]
+```
+
+**What the shell does**
+
+```
+$ bash -c "printf '%s' $'\x1\n' | od -An -tx1"
+ 01 0a
+```
+
+**Port: diverges.** `decodeEscapes` in `ASTLib.hs` takes two characters after
+`\x` and copies the one that is no digit, here the backslash of `\n`. The port
+goes on right after the digits, for `\x`, `\u`, `\U` and octal escapes.
+
 ## SC9002: signal-only cleanup traps
 
 SC9002 is an additive diagnostic ([SC9002](docs/diagnostics.md)). Upstream has
