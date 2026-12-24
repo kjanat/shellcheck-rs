@@ -3,7 +3,8 @@
 //! The gate and the fuzzer replay property scripts and generated shell. Scripts that people wrote
 //! hold spellings neither contains. A finding that only one tool gives fails the run, unless
 //! [`crate::deviations`] sanctions it. A script that ShellCheck gives no answer for was not
-//! compared, and it fails the run with an error.
+//! compared, and it fails the run with an error. So does a script that ShellCheck was not asked
+//! about, because a worker gave up on it first.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -22,6 +23,12 @@ use crate::script_files;
 const SHOWN_PER_SCRIPT: usize = 10;
 
 pub fn run(args: &Args) -> Result<bool, String> {
+    let workers = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    run_with(args, workers, &|| oracle::Oracle::new(args.oracle()))
+}
+
+/// [`run`] with `workers` workers, each with an oracle that `new_oracle` makes.
+fn run_with(args: &Args, workers: usize, new_oracle: &NewOracle) -> Result<bool, String> {
     let mut paths: Vec<PathBuf> = Vec::new();
     for directory in &args.script_files.scripts {
         let found = script_files::below(directory, is_shell_script)?;
@@ -31,11 +38,11 @@ pub fn run(args: &Args) -> Result<bool, String> {
     if paths.is_empty() {
         return Err("no scripts to compare: name a directory with --scripts".to_string());
     }
-    let workers = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
-    let compared = compare_in_parallel(args.oracle(), &paths, args.shell.as_deref(), workers)?;
+    let compared = compare_each(new_oracle, &paths, args.shell.as_deref(), workers)?;
 
     let (mut identical, mut sanctioned, mut differing) = (0usize, 0usize, 0usize);
     let mut unanswered = 0usize;
+    let mut not_asked: BTreeMap<String, usize> = BTreeMap::new();
     let mut classes: BTreeMap<&'static str, usize> = BTreeMap::new();
     for (path, comparison) in compared {
         let path = path.display();
@@ -66,6 +73,20 @@ pub fn run(args: &Args) -> Result<bool, String> {
                         .error(why);
                 }
             }
+            Comparison::NotAsked(why) => {
+                unanswered += 1;
+                *not_asked.entry(why).or_default() += 1;
+            }
+        }
+    }
+    // A worker that gives up on its oracle leaves the rest of its share, which can be a quarter
+    // of the scripts. They have one reason, so they are counted and not listed.
+    for (why, scripts) in &not_asked {
+        println!("\n{scripts} scripts were not given to ShellCheck: {why}");
+        if crate::reports_to_ci() {
+            Annotation::new()
+                .title(format!("{scripts} scripts not given to ShellCheck"))
+                .error(why);
         }
     }
     println!();
@@ -97,10 +118,24 @@ pub fn run(args: &Args) -> Result<bool, String> {
     Ok(differing == 0)
 }
 
-/// Each path with its comparison, in order. A worker takes every `workers`th path and has an oracle
-/// of its own.
+/// What makes the oracle of one worker.
+type NewOracle<'a> = dyn Fn() -> Result<oracle::Oracle, String> + Sync + 'a;
+
+/// [`compare_each`] with the oracle that a path names, for the tests.
+#[cfg(test)]
 fn compare_in_parallel<'path>(
     oracle: &str,
+    paths: &'path [PathBuf],
+    shell: Option<&str>,
+    workers: usize,
+) -> Result<Vec<(&'path Path, Comparison)>, String> {
+    compare_each(&|| oracle::Oracle::new(oracle), paths, shell, workers)
+}
+
+/// Each path with its comparison, in order. A worker takes every `workers`th path and has an oracle
+/// of its own.
+fn compare_each<'path>(
+    new_oracle: &NewOracle,
     paths: &'path [PathBuf],
     shell: Option<&str>,
     workers: usize,
@@ -115,7 +150,7 @@ fn compare_in_parallel<'path>(
                     .step_by(workers)
                     .cloned()
                     .collect();
-                compare(&oracle::Oracle::new(oracle)?, &share, shell)
+                compare(&new_oracle()?, &share, shell)
             }));
         }
         running
@@ -315,6 +350,51 @@ mod tests {
         };
         assert!(first.ends_with("/a.sh"), "{first}");
         assert!(second.ends_with("/b.sh"), "{second}");
+    }
+
+    /// An oracle that never answers once a script of the run contains `hang`.
+    #[cfg(unix)]
+    const HANGING_ORACLE: &str = r#"for f; do
+      case $f in --*) continue ;; esac
+      case $(cat "$f") in *hang*) exec sleep 30 ;; esac
+    done
+    printf '{"comments":[]}\n'"#;
+
+    /// A worker gives up on its oracle after three scripts in a row without an answer. The
+    /// scripts it had not asked about fail the run as those without an answer do, and the error
+    /// counts them.
+    #[cfg(unix)]
+    #[test]
+    fn scripts_that_the_oracle_was_not_asked_about_fail_the_run() {
+        use std::time::Duration;
+        let scratch = Scratch::new("real-not-asked");
+        drop(fake_oracle(scratch.path(), HANGING_ORACLE));
+        let directory = scratch.path().join("scripts");
+        std::fs::create_dir_all(&directory).expect("create the directory");
+        let texts = ["true", "# hang", "# hang", "# hang", "true"];
+        for (index, text) in texts.iter().enumerate() {
+            let script = format!("#!/bin/sh\n{text}\n");
+            std::fs::write(directory.join(format!("{index}.sh")), script).expect("write a script");
+        }
+        let oracle = scratch.path().join("oracle");
+        let args = Args::try_parse_from([
+            "conformance".as_ref(),
+            "real-scripts".as_ref(),
+            "--oracle".as_ref(),
+            oracle.as_os_str(),
+            "--scripts".as_ref(),
+            directory.as_os_str(),
+        ])
+        .expect("args");
+        let quick = || {
+            let oracle = oracle::Oracle::new(&oracle.to_string_lossy())?;
+            Ok(oracle.with_allowance(Duration::from_millis(100), Duration::ZERO))
+        };
+        let error = run_with(&args, 1, &quick).expect_err("a script was not compared");
+        assert!(
+            error.ends_with("gives no answer for 4 of 5 scripts, so they were not compared"),
+            "{error}"
+        );
     }
 
     /// `conformance real-scripts` over the scripts in `scratch/scripts`, with `oracle` as the body

@@ -74,6 +74,18 @@ impl Allowance {
 /// How many scripts to check per oracle invocation.
 pub const BATCH: usize = 200;
 
+/// The diagnostics of each script the oracle answered for, by the script's name.
+type Answers = HashMap<String, Vec<Value>>;
+
+/// An oracle that was given up on before it was asked about every script.
+#[derive(Debug)]
+pub struct GaveUp {
+    /// How many of the scripts it was asked about, from the first on.
+    pub asked: usize,
+    /// Why it counts as broken.
+    pub why: String,
+}
+
 /// Resolve an oracle spec to the file that will actually be run.
 ///
 /// A spec with a path separator (or a leading `.`) is a path and is used as
@@ -256,7 +268,7 @@ impl Oracle {
     /// This oracle with `base` and `per_script` as its allowance, so a test
     /// reaches the deadline without waiting a minute.
     #[cfg(test)]
-    const fn with_allowance(mut self, base: Duration, per_script: Duration) -> Self {
+    pub const fn with_allowance(mut self, base: Duration, per_script: Duration) -> Self {
         self.allowance = Allowance { base, per_script };
         self
     }
@@ -295,6 +307,20 @@ impl Oracle {
         shell: Option<&str>,
         enable: Option<&str>,
     ) -> Result<HashMap<String, Vec<Value>>, String> {
+        let (out, gave_up) = self.check_while_answering(scripts, shell, enable)?;
+        gave_up.map_or(Ok(out), |gave_up| Err(gave_up.why))
+    }
+
+    /// As [`Oracle::check_with`], but an oracle that counts as broken ends the
+    /// run without an error: the answers it gave before stay, with how far it
+    /// got. A caller with a result for each script keeps those it has.
+    pub fn check_while_answering(
+        &self,
+        scripts: &[(String, String)],
+        shell: Option<&str>,
+        enable: Option<&str>,
+    ) -> Result<(Answers, Option<GaveUp>), String> {
+        let recorded = self.crashes.borrow().len();
         let mut out: HashMap<String, Vec<Value>> = HashMap::new();
         let mut hung = 0;
         for chunk in scripts.chunks(BATCH) {
@@ -336,14 +362,17 @@ impl Oracle {
                 };
                 self.crashes.borrow_mut().push((body.clone(), why.clone()));
                 if hung == HUNG_IN_A_ROW {
-                    return Err(format!(
+                    let why = format!(
                         "{}: {HUNG_IN_A_ROW} scripts in a row got no answer, the last: {why}",
                         self.binary.display()
-                    ));
+                    );
+                    // Each script so far has an answer or a recorded reason.
+                    let asked = out.len() + self.crashes.borrow().len() - recorded;
+                    return Ok((out, Some(GaveUp { asked, why })));
                 }
             }
         }
-        Ok(out)
+        Ok((out, None))
     }
 
     /// Write `body` under `name` in the scratch directory, creating the

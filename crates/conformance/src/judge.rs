@@ -89,6 +89,8 @@ pub enum Comparison {
     },
     /// The oracle printed nothing parseable for the file, with its reason.
     NoOracleAnswer(String),
+    /// The oracle was given up on before this file's turn, with the reason.
+    NotAsked(String),
 }
 
 impl From<(String, Comparison)> for Judgement {
@@ -96,9 +98,9 @@ impl From<(String, Comparison)> for Judgement {
         let (verdict, deviations) = match comparison {
             Comparison::Identical => (Verdict::Identical, Vec::new()),
             Comparison::Sanctioned(ids) => (Verdict::Sanctioned, ids),
-            Comparison::Differs { .. } | Comparison::NoOracleAnswer(_) => {
-                (Verdict::Differs, Vec::new())
-            }
+            Comparison::Differs { .. }
+            | Comparison::NoOracleAnswer(_)
+            | Comparison::NotAsked(_) => (Verdict::Differs, Vec::new()),
         };
         Self {
             path,
@@ -115,6 +117,13 @@ pub fn judge(
     shell: Option<&str>,
 ) -> Result<Vec<Judgement>, String> {
     let comparisons = compare(oracle, paths, shell)?;
+    // The report has no verdict for a file that the oracle was never asked about.
+    if let Some(why) = comparisons.iter().find_map(|comparison| match comparison {
+        Comparison::NotAsked(why) => Some(why),
+        _ => None,
+    }) {
+        return Err(why.clone());
+    }
     Ok(paths
         .iter()
         .cloned()
@@ -152,13 +161,18 @@ pub fn compare(
         named.push((format!("{}/{base}", oracle.name()), script));
     }
     let recorded = oracle.crashes().len();
-    let by_name = oracle.check(&named, shell)?;
+    // An oracle that is given up on keeps its answers, and each script it answered for is compared.
+    let (by_name, gave_up) = oracle.check_while_answering(&named, shell, None)?;
     // The oracle records a reason for each script without an answer, in the order of the scripts.
     let mut reasons = oracle.crashes().into_iter().skip(recorded);
     named
         .iter()
-        .map(|(name, script)| {
+        .enumerate()
+        .map(|(index, (name, script))| {
             let Some(comments) = by_name.get(name) else {
+                if let Some(gave_up) = gave_up.as_ref().filter(|gave_up| index >= gave_up.asked) {
+                    return Ok(Comparison::NotAsked(gave_up.why.clone()));
+                }
                 let why = reasons.find(|(body, _)| body == script);
                 let why = why.map_or_else(|| "it gave no reason".to_string(), |(_, why)| why);
                 return Ok(Comparison::NoOracleAnswer(why));
@@ -360,6 +374,47 @@ mod tests {
                 },
             ]
         );
+    }
+
+    /// Three scripts in a row without an answer end the questions to the
+    /// oracle. Each script it answered for before is still compared, each
+    /// script it hung on has its reason, and the rest are marked as not asked.
+    #[cfg(unix)]
+    #[test]
+    fn an_oracle_that_is_given_up_on_keeps_the_answers_it_gave() {
+        use std::time::Duration;
+        let dir = Scratch::new("gave-up");
+        let hangs = r#"for f; do
+          case $f in --*) continue ;; esac
+          case $(cat "$f") in *hang*) exec sleep 30 ;; esac
+        done"#;
+        let body = format!("{hangs}\n{}", oracle::testing::DIRTY_ORACLE);
+        let oracle = oracle::testing::fake_oracle(dir.path(), &body)
+            .with_allowance(Duration::from_millis(100), Duration::ZERO);
+        let texts = ["true", "# dirty", "# hang", "# hang", "# hang", "true"];
+        let paths: Vec<String> = texts
+            .iter()
+            .enumerate()
+            .map(|(index, text)| {
+                let script = format!("#!/bin/sh\n{text}\n");
+                write(dir.path(), &format!("{index}.sh"), &script)
+            })
+            .collect();
+        let compared = compare(&oracle, &paths, None).expect("the answers it gave");
+        let [
+            Comparison::Identical,
+            Comparison::Differs { .. },
+            Comparison::NoOracleAnswer(first),
+            Comparison::NoOracleAnswer(_),
+            Comparison::NoOracleAnswer(_),
+            Comparison::NotAsked(why),
+        ] = &compared[..]
+        else {
+            panic!("another result for a script");
+        };
+        assert!(first.starts_with("no answer within 100ms: "), "{first}");
+        assert!(why.contains("3 scripts in a row got no answer"), "{why}");
+        assert_eq!(judge(&oracle, &paths, None).as_ref(), Err(why));
     }
 
     /// `conformance judge` as the benchmark runs it: `flags` after the command
