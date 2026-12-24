@@ -43,6 +43,14 @@
   `IFS=$'\x1\n'` as `\x1` and a line feed. ShellCheck finds a backslash there.
 - A here document with a partly quoted word, such as `<<'a'b`, ends at the line
   `ab`, as in the shell. ShellCheck 0.12.0 reads it as unterminated.
+- SC2055, SC2056 and SC2252 ("always true") stay silent when the value is compared
+  with something that the script only knows when it runs, such as
+  `(( a != b || a != c ))` and `[[ $a != "$b" || $a != "$c" ]]`. Both tests are
+  false when `b` equals `c`. ShellCheck warns there.
+- SC2333 and SC2334 ("always false") stay silent for
+  `[ "$a" -eq 10 ] && [[ "$a" -eq 010 ]]`, which is true for `a=010`, for a number
+  past 18 digits, which can wrap around to the other one, and in bash for
+  `$'\cA'` and `$'\x01'`, which are the same character.
 - SC2164 stays silent for a `cd` whose status a function returns through an
   assignment, such as `f() { x=$(cd "$dir"); }`. The port warned there, and
   ShellCheck does not.

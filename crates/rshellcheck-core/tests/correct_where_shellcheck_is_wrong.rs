@@ -50,15 +50,15 @@ fn two_tests_for_the_same_value_are_not_always_false() {
     }
 }
 
-/// Bash doesn't run `|| echo` in each of these.
+/// The test is false in each of these, so bash runs `|| echo`.
 #[test]
 fn two_tests_against_the_same_value_are_not_always_true() {
     for script in [
-        "a=1; [[ $a -ne 1 || $a -ne \"1\" ]]",
-        "a=1; [[ $a -ne 1 || $a -ne 01 ]]",
-        "a=x; [ \"$a\" != x ] || [ \"$a\" != 'x' ]",
-        "a=x; [ \"$a\" != x -o \"$a\" != 'x' ]",
-        "a=1; (( a != 1 || a != 01 ))",
+        "a=1; [[ $a -ne 1 || $a -ne \"1\" ]] || echo",
+        "a=1; [[ $a -ne 1 || $a -ne 01 ]] || echo",
+        "a=x; [ \"$a\" != x ] || [ \"$a\" != 'x' ] || echo",
+        "a=x; [ \"$a\" != x -o \"$a\" != 'x' ] || echo",
+        "a=1; (( a != 1 || a != 01 )) || echo",
     ] {
         let codes = codes(Shell::Bash, script);
         for code in [2055, 2056, 2252] {
@@ -68,13 +68,69 @@ fn two_tests_against_the_same_value_are_not_always_true() {
     for (script, code) in [
         ("[[ $a -ne 1 || $a -ne 2 ]]", 2055),
         ("[ $a != x ] || [ $a != y ]", 2252),
-        ("[[ $a != $b || $a != $c ]]", 2055),
-        ("(( a != b || a != c ))", 2056),
         ("[[ $a -ne 10 || $a -ne 010 ]]", 2055),
         ("[[ $a != $'\\cA' || $a != '\\cA' ]]", 2055),
     ] {
         let codes = codes(Shell::Bash, script);
         assert!(codes.contains(&code), "{script}: {codes:?}");
+    }
+}
+
+/// The test is false in each of these, so bash runs `|| echo`. What the value is compared with
+/// is only known when the script runs.
+#[test]
+fn two_tests_against_unknown_values_are_not_always_true() {
+    for script in [
+        "a=1 b=1 c=1; [[ $a != $b || $a != $c ]] || echo",
+        "a=1 b=1 c=1; [[ $a != \"$b\" || $a != \"$c\" ]] || echo",
+        "a=1 b=1 c=1; [ \"$a\" != \"$b\" -o \"$a\" != \"$c\" ] || echo",
+        "a=1 b=1 c=1; (( a != b || a != c )) || echo",
+        "a=1 b=1; (( a != 1 || a != b )) || echo",
+        "a=1 b=1; [[ $a != 1 || $a != $b ]] || echo",
+        "a=1 b=1 c=1; [[ $a -ne $b || $a -ne $c ]] || echo",
+        "lol=0; [[ $lol -ne cow || $lol -ne foo ]] || echo",
+        "a=0; (( a!=lol || a!=foo )) || echo",
+        "a=16; [[ $a -ne 16 || $a -ne 0x10 ]] || echo",
+        "a=-1; [[ $a -ne -1 || $a -ne -01 ]] || echo",
+        "a=1; [[ $a -ne 1 || $a -ne 18446744073709551617 ]] || echo",
+        "a=8; [[ $a -ne 8 || $a -ne 08 ]] || echo",
+        "a=0; [ \"$a\" -ne 0 ] || [ \"$a\" -ne '' ] || echo",
+        "a=1; [ $a -ne lol ] || [ $a -ne foo ] || echo",
+        "a=010; [ \"$a\" -ne 10 ] || [[ \"$a\" -ne 010 ]] || echo",
+    ] {
+        let codes = codes(Shell::Bash, script);
+        for code in [2055, 2056, 2252] {
+            assert!(!codes.contains(&code), "{script}: {codes:?}");
+        }
+    }
+}
+
+/// Bash runs `&& echo` in each of these.
+#[test]
+fn a_value_can_equal_two_numbers_that_the_shell_reads_as_one() {
+    for script in [
+        "a=1; [[ $a -eq 1 && $a -eq 18446744073709551617 ]] && echo",
+        "a=1; (( a == 1 && a == 18446744073709551617 )) && echo",
+        "a=010; [ \"$a\" -eq 10 ] && [[ \"$a\" -eq 010 ]] && echo",
+        "a=010; [[ \"$a\" -eq 8 ]] && [ \"$a\" -eq 10 ] && echo",
+        "a=010; [[ \"$a\" -eq 8 ]] && [ \"$a\" -eq 010 ] && echo",
+        "a=$'\\x01'; [[ $a == $'\\cA' && $a == $'\\x01' ]] && echo",
+        "a=$'\\x01'; [[ $a == $'\\ca' && $a == $'\\001' ]] && echo",
+    ] {
+        let codes = codes(Shell::Bash, script);
+        assert!(
+            !codes.contains(&2333) && !codes.contains(&2334),
+            "{script}: {codes:?}"
+        );
+    }
+    // No value is 1 for `[ ]` and 2 for `[[ ]]`, with or without a leading zero.
+    for script in [
+        "[ \"$a\" -eq 1 ] && [[ \"$a\" -eq 2 ]]",
+        "[[ \"$a\" -eq 8 ]] && [ \"$a\" -eq 11 ]",
+        "[[ $a == $'\\cA' && $a == $'\\x02' ]]",
+    ] {
+        let codes = codes(Shell::Bash, script);
+        assert!(codes.contains(&2333), "{script}: {codes:?}");
     }
 }
 

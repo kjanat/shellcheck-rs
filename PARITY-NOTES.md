@@ -854,8 +854,39 @@ findings when `withheld_equal_constant_warnings` in
 `crates/rshellcheck-core/src/analytics/mod.rs` reports the same one.
 
 A string with an escape that shells read differently, such as `$'\cA'`, only
-equals the same text. An empty number is 0 in `[ ]` in ksh, mksh, oksh,
+equals the same text. For bash the port reads `\c` and a letter as bash does, so
+`$'\cA'` equals `$'\x01'` there. An empty number is 0 in `[ ]` in ksh, mksh, oksh,
 loksh and zsh, and in `[[ ]]` outside yash and busybox. The others refuse it.
+With `!=` a test that the shell refuses fails, so the other test decides and
+the port gives no "always true".
+
+ShellCheck also warns where the script doesn't say what the value is compared
+with, and where the shell reads two numbers as one:
+
+```sh
+printf '%s\n' 'a=1 b=1 c=1; (( a != b || a != c )) || echo false' | shellcheck -f gcc -s bash -
+```
+
+```
+-:1:24: warning: You probably wanted && here, otherwise it's always true. [SC2056]
+```
+
+```
+$ bash -c 'a=1 b=1 c=1; (( a != b || a != c )) || echo false'
+false
+$ bash -c 'lol=0; [[ $lol -ne cow || $lol -ne foo ]] || echo false'
+false
+$ bash -c 'a=1; [[ $a -eq 1 && $a -eq 18446744073709551617 ]] && echo true'
+true
+$ bash -c 'a=010; [ "$a" -eq 10 ] && [[ "$a" -eq 010 ]] && echo true'
+true
+```
+
+The port gives no warning where a constant is an expansion, where a number is
+not written in digits (a variable name, `0x10`, `-01`, `1+1`) or has more than
+18 digits, and where `[ ]` and `[[ ]]` read one text with a leading zero as the
+two numbers. The second and third script are ShellCheck's own
+`prop_checkOrNeq2` and `prop_checkOrNeq1`.
 
 ShellCheck also warns about `(( a++ == 1 && a++ == 2 ))`, which is true for `a=1`.
 The port adds the step to the first constant. It gives no warning for a value with

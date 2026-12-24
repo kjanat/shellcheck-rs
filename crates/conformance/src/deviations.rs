@@ -1442,6 +1442,10 @@ mod tests {
             "#!/bin/bash\na=x; [ \"$a\" != x ] || [ \"$a\" != 'x' ]\n",
             "#!/bin/bash\na=1; (( a != 1 || a != 01 ))\n",
             "#!/bin/bash\na=1; (( a++ == 1 && a++ == 2 ))\n",
+            "#!/bin/bash\na=1 b=1 c=1; (( a != b || a != c ))\n",
+            "#!/bin/bash\na=1 b=1 c=1; [[ $a != \"$b\" || $a != \"$c\" ]]\n",
+            "#!/bin/bash\na=010; [ \"$a\" -eq 10 ] && [[ \"$a\" -eq 010 ]]\n",
+            "#!/bin/bash\na=1; [[ $a -eq 1 && $a -eq 18446744073709551617 ]]\n",
         ] {
             let port = crate::port_keys(script, "-", None).expect("port");
             assert_eq!(port, [], "{script}");

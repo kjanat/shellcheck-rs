@@ -393,7 +393,8 @@ fn two_different_constants(params: &Parameters, t: &Token) -> Option<TwoConstant
         let message = format!("You probably wanted {connective} here, otherwise it's always true.");
         Some(TwoConstants {
             warning: make_comment(Severity::WarningC, t.id(), code, &message),
-            can_equal_both: can_equal_both(params, op == "-ne", value, first, second),
+            // A test with a number that the shell refuses fails, so the other one decides.
+            can_equal_both: can_equal_both(params, op == "-ne", true, value, first, second),
         })
     };
     match &*t.inner {
@@ -491,7 +492,7 @@ fn two_equal_constants(params: &Parameters, t: &Token) -> Option<TwoConstants> {
             format!("You probably wanted {connective} here, otherwise it's always false.");
         Some(TwoConstants {
             warning: make_comment(Severity::WarningC, t.id(), code, &message),
-            can_equal_both: can_equal_both(params, op == "-eq", value, first, second),
+            can_equal_both: can_equal_both(params, op == "-eq", false, value, first, second),
         })
     };
     match &*t.inner {
@@ -655,11 +656,13 @@ fn counts_in_an_index(braced: &Token) -> bool {
         .is_some_and(|(index, _)| index.contains("++") || index.contains("--"))
 }
 
-/// Whether `value` can equal the first constant and then the second one. It can't where a constant
-/// is unknown.
+/// Whether `value` can equal the first constant and then the second one. It can where the script
+/// doesn't say what a constant is, as in `$a != $b || $a != $c`. `when_refused` is the answer
+/// where the shell reads no number from a constant.
 fn can_equal_both(
     params: &Parameters,
     are_numbers: bool,
+    when_refused: bool,
     value: &Token,
     (reader1, constant1): (Reader, &Token),
     (reader2, constant2): (Reader, &Token),
@@ -667,21 +670,43 @@ fn can_equal_both(
     let SecondValue::Step(step) = second_value(value) else {
         return true;
     };
+    // Bash reads `$'\cA'` as the byte 1. The other shells were not asked.
+    let control_characters = params.dialect == Dialect::Bash;
     let (Some(first), Some(second)) = (
-        ast_lib::comparable_literal_string(constant1),
-        ast_lib::comparable_literal_string(constant2),
+        ast_lib::comparable_literal_string(constant1, control_characters),
+        ast_lib::comparable_literal_string(constant2, control_characters),
     ) else {
-        return false;
+        return true;
     };
     if !are_numbers {
         return first == second;
+    }
+    // The shell computes any other number: `b` is a variable, `0x10` is 16 and `1+1` is 2. Past
+    // 18 digits a number can wrap around.
+    let is_written_out = |constant: &str| {
+        constant.bytes().all(|b| b.is_ascii_digit()) && constant.trim_start_matches('0').len() <= 18
+    };
+    if !is_written_out(&first) || !is_written_out(&second) {
+        return true;
     }
     let (Some(first), Some(second)) = (
         reader1.number(params.dialect, &first),
         reader2.number(params.dialect, &second),
     ) else {
-        return false;
+        return when_refused;
     };
+    let octal = |reader: Reader| reader.reads_octal(params.dialect);
+    if octal(reader1) != octal(reader2) {
+        // `[ $a -eq 10 ] && [[ $a -eq 010 ]]` holds for `a=010`: one test reads it as 10 and
+        // the other one as 8.
+        let (decimal, as_octal) = if octal(reader2) {
+            (&first, &second)
+        } else {
+            (&second, &first)
+        };
+        let with_a_zero = u128::from_str_radix(decimal, 8).map(|value| value.to_string());
+        return step != 0 || first == second || with_a_zero.as_ref() == Ok(as_octal);
+    }
     if step == 0 {
         return first == second;
     }
@@ -3761,9 +3786,11 @@ mod tests {
 
     // SC2055/2056/2252 checkOrNeq
 
+    // ShellCheck verifies the first two. Bash reads `cow`, `foo` and `lol` as variables there,
+    // and with `lol=0` or `a=0` both tests are false.
     #[test]
     fn prop_checkOrNeq1() {
-        assert!(emits(
+        assert!(!emits(
             check_or_neq,
             "if [[ $lol -ne cow || $lol -ne foo ]]; then echo foo; fi"
         ));
@@ -3771,7 +3798,7 @@ mod tests {
 
     #[test]
     fn prop_checkOrNeq2() {
-        assert!(emits(check_or_neq, "(( a!=lol || a!=foo ))"));
+        assert!(!emits(check_or_neq, "(( a!=lol || a!=foo ))"));
     }
 
     #[test]
