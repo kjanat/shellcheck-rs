@@ -550,10 +550,38 @@ fn is_strictly_quote_free(params: &Parameters, t: &Token) -> bool {
         })
 }
 
-/// Text that expands in double quotes. The command in backticks is on one line.
+/// Text that expands in double quotes.
 fn matches_expansion_re(s: &str) -> bool {
     static RE: LazyLock<regex::Regex> = LazyLock::new(|| mk_regex(r"\$[{(0-9a-zA-Z_]|`[^`]+`"));
-    RE.is_match(s)
+    RE.is_match(s) || has_backticked_command_on_several_lines(s)
+}
+
+/// Text over several lines can hold backticks that belong to no command, as in the drawing of a
+/// tree with `` `-- ``. So the backticks must come in pairs, and the text between them must start with
+/// a command name.
+fn has_backticked_command_on_several_lines(s: &str) -> bool {
+    let mut backticks = Vec::new();
+    let mut escaped = false;
+    for (at, c) in s.char_indices() {
+        if c == '`' && !escaped {
+            backticks.push(at);
+        }
+        escaped = c == '\\' && !escaped;
+    }
+    backticks.len().is_multiple_of(2)
+        && backticks.as_chunks::<2>().0.iter().any(|&[open, close]| {
+            let command = &s[open + 1..close];
+            command.contains('\n') && starts_with_a_command_name(command)
+        })
+}
+
+/// A later line that starts with `#` shows that the text is a comment in a quoted script.
+fn starts_with_a_command_name(text: &str) -> bool {
+    static NAME: LazyLock<regex::Regex> =
+        LazyLock::new(|| mk_regex(r"^\.{0,2}/?[0-9a-zA-Z_][-+./0-9a-zA-Z_]*([[:space:];|&<>]|$)"));
+    let mut lines = text.lines();
+    lines.next().is_some_and(|first| NAME.is_match(first))
+        && !lines.any(|line| line.trim_start().starts_with('#'))
 }
 
 /// Upstream's sed address/command exceptions to SC2016.

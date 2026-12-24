@@ -35,9 +35,9 @@
 - SC2333 and SC2334 ("always false") and SC2055, SC2056 and SC2252 ("always true") stay
   silent when both tests compare with the same value, such as
   `[[ $a -eq 1 && $a -eq "1" ]]`. ShellCheck warns there.
-- SC2016 no longer reads two backticks on different lines of a quoted text as a
-  command. SC2022 looks at each line of a `grep` pattern, and SC2089 also reports a
-  quote before a line break.
+- SC2016 reads two backticks on different lines of a quoted text as a command only
+  when a command name follows the first one. SC2022 looks at each line of a `grep`
+  pattern, and SC2089 also reports a quote before a line break.
 - SC2141 reads a short escape such as `IFS=$'\x5n'` as `\x5` and `n`, and
   `IFS=$'\x1\n'` as `\x1` and a line feed. ShellCheck finds a backslash there.
 - A here document with a partly quoted word, such as `<<'a'b`, ends at the line

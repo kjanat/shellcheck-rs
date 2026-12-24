@@ -107,6 +107,21 @@ fn two_tests_for_different_values_are_always_false() {
 fn text_with_backticks_on_two_lines_is_not_an_expansion() {
     assert!(!codes(Shell::Bash, "echo '|-- a\n`-- b\n`-- c'").contains(&2016));
     assert!(codes(Shell::Bash, "echo 'a\n`b` c'").contains(&2016));
+    assert!(!codes(Shell::Bash, "f '\n# the `git\n# log` command\n'").contains(&2016));
+    assert!(!codes(Shell::Bash, "echo 'a `b\nc'").contains(&2016));
+    assert!(!codes(Shell::Bash, "echo 'a \\`b\nc\\`'").contains(&2016));
+}
+
+/// ShellCheck only finds a command in backticks on one line.
+#[test]
+fn a_command_in_backticks_on_two_lines_is_an_expansion() {
+    for script in [
+        "echo '`printf hello\n`'",
+        "echo '`./list\n--all`'",
+        "echo 'a `b |\nc` d'",
+    ] {
+        assert!(codes(Shell::Bash, script).contains(&2016), "{script:?}");
+    }
 }
 
 #[test]

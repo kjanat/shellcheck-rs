@@ -6,12 +6,12 @@ a faithful port and gating it against the Haskell binary as an oracle.
 Correct output comes first. An entry's **Port** line says whether the port
 already differs. An entry that the port still reproduces is a bug to fix here.
 A difference needs a *sanctioned deviation*, a class that the conformance
-harness proves from evidence it gathers while comparing. Today there are ten
+harness proves from evidence it gathers while comparing. Today there are eleven
 classes: `upstream-false-parse-error` (the oracle rejects the file, the port
 does not, and `<shell> -n` agrees with the port), `interpreter-path-typo`,
 `upstream-function-tail-cd`, `completed-statement-notes`, `unclosed-test-quote`,
 `added-dialect`, `stable-trap-variables`, `equal-constants`,
-`signal-only-cleanup-trap` and `refused-by-bash`. See
+`backticks-over-lines`, `signal-only-cleanup-trap` and `refused-by-bash`. See
 `crates/conformance/src/deviations.rs`; missing evidence means the difference
 counts as a divergence, so each class fails closed.
 
@@ -841,6 +841,21 @@ findings when `withheld_equal_constant_warnings` in
 
 A string with an escape that shells read differently, such as `$'\cA'`, only
 equals the same text.
+
+## SC2016: a command in backticks over several lines
+
+```sh
+printf '%s\n' "echo '\`printf hello" "\`'" | shellcheck -f gcc -s bash -
+```
+
+ShellCheck gives nothing. With `printf hello` on one line it gives SC2016.
+
+**Port: diverges.** Deviation `backticks-over-lines`. The port gives SC2016 at 1:6
+for both. Backticks on different lines count when they come in pairs, a command
+name follows the first one, and no later line starts with `#`. So a drawing of a
+tree with `` `-- `` stays silent.
+The harness puts the text on one line and asks ShellCheck again. It must give
+SC2016 at the same place.
 
 ## SC2141: an escape after a short one
 
