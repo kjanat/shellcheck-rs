@@ -49,6 +49,10 @@
 - SC1118 to SC1122, the notes on a line that almost ends a here document, stand
   where ShellCheck puts them when a tab comes first. For the line `<tab>EOF x`
   under `<<-EOF`, SC1122 was reported at column 1. It is now at column 6, the `x`.
+- A here document whose backticks close on the line of its word, as in
+  ``x=`cat <<EOF` ``, has the lines after it as its body, as ShellCheck and
+  `$(cat <<EOF)` have. With no end line below it the script gets SC1044. The
+  port read the document as empty and reported nothing.
 
 ## [2.0.0] - 2026-12-12
 

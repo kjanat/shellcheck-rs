@@ -425,6 +425,32 @@ mod redirect_heredoc_tests {
         assert_eq!(variables("x=`cat <<'E'\n$a\nE`\n"), 0);
     }
 
+    /// ShellCheck reads a here document at the next line feed of the script, also where the
+    /// backticks that hold its word close first. `$(..)` has always been read this way.
+    #[test]
+    fn a_here_document_that_backticks_leave_open_is_read_after_the_line() {
+        let commands = |script: &str| {
+            spans_of(script, |i| matches!(i, InnerToken::T_SimpleCommand { .. })).len()
+        };
+        // `x=..`, `cat` and `echo`: the two lines between are the body.
+        assert_eq!(commands("x=`cat <<E`\n$body\nE\necho \"$x\"\n"), 3);
+        assert_eq!(commands("x=\"`cat <<-E`\"\n\t$body\n\tE\necho \"$x\"\n"), 3);
+        // An index is read ahead and parsed at the end, and reading ahead leaves nothing open.
+        assert_eq!(commands("a[`cat <<E`]=1\n$body\nE\n"), 4);
+        let codes = |script: &str| -> Vec<i64> {
+            let mut codes: Vec<_> = parse_script("-", script)
+                .notes
+                .iter()
+                .map(|n| n.code)
+                .collect();
+            codes.sort_unstable();
+            codes.dedup();
+            codes
+        };
+        assert_eq!(codes("x=`cat <<E`"), [1044, 1072]);
+        assert_eq!(codes("x=`cat <<E`\n$body\n"), [1009, 1044, 1072, 1073]);
+    }
+
     /// A column counts a tab as 8, and a report counts it as 1. ShellCheck reports the five
     /// places below as columns 6, 5, 5, 6 and 5 of line 2, and the last one as column 5.
     #[test]
