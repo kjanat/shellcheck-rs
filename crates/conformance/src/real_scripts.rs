@@ -201,26 +201,54 @@ fn git(repository: &Path) -> Command {
     git
 }
 
+/// What git prints for `arguments` in `repository`, or why it prints nothing.
+fn git_says(repository: &Path, arguments: &[&str]) -> Result<String, String> {
+    let said = git(repository)
+        .args(arguments)
+        .output()
+        .map_err(|error| format!("git does not start: {error}"))?;
+    if !said.status.success() {
+        return Err(format!(
+            "{}: {}",
+            said.status,
+            String::from_utf8_lossy(&said.stderr).trim()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&said.stdout).into_owned())
+}
+
 /// One line of `git status` for each file in `repository` that is not as its revision has it:
 /// changed, removed or added, also when the repository ignores it. The fetcher leaves none.
+///
+/// Git has no line for a file that the index marks as one it is not to look at, whatever the text
+/// of the file is: `git update-index --assume-unchanged` and `--skip-worktree` set such a mark.
+/// So a mark is an error when git lists no file. `git ls-files -v` gives `H` to an entry without
+/// a mark, and every other letter is taken for one.
 fn changed_files(repository: &Path) -> Result<String, String> {
-    let status = git(repository)
-        .args([
+    let changed = git_says(
+        repository,
+        &[
             "status",
             "--porcelain",
             "--untracked-files=all",
             "--ignored",
-        ])
-        .output()
-        .map_err(|error| format!("git does not start: {error}"))?;
-    if !status.status.success() {
-        return Err(format!(
-            "{}: {}",
-            status.status,
-            String::from_utf8_lossy(&status.stderr).trim()
-        ));
+        ],
+    )?;
+    if !changed.is_empty() {
+        return Ok(changed);
     }
-    Ok(String::from_utf8_lossy(&status.stdout).into_owned())
+    let entries = git_says(repository, &["ls-files", "-v", "-z"])?;
+    let marked: Vec<&str> = entries
+        .split('\0')
+        .filter(|entry| !entry.is_empty() && !entry.starts_with("H "))
+        .collect();
+    match marked.first() {
+        Some(first) => Err(format!(
+            "its index keeps git from looking at {} files, the first in git ls-files -v: {first}",
+            marked.len()
+        )),
+        None => Ok(changed),
+    }
 }
 
 /// One line for each of the `pinned` repositories below `directory`, with its number of
@@ -728,22 +756,26 @@ mod tests {
         );
     }
 
+    /// Git with `arguments` for the repository in `directory`. The settings of the user who runs
+    /// the tests are no part of that repository.
+    #[cfg(unix)]
+    fn run_git(directory: &Path, arguments: &[&str]) {
+        let output = git(directory)
+            .args(["-c", "user.name=a", "-c", "user.email=a@example.com"])
+            .args(arguments)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .expect("run git");
+        assert!(output.status.success(), "git {arguments:?}: {output:?}");
+    }
+
     /// A repository in `directory` that holds `x.sh` in its one revision and ignores `*.log`,
     /// checked out without a branch as the fetcher does. It gives the revision.
     #[cfg(unix)]
     fn checkout(directory: &Path) -> String {
         std::fs::create_dir_all(directory).expect("create a directory");
-        let run = |arguments: &[&str]| {
-            // The settings of the user who runs the tests are no part of this repository.
-            let output = git(directory)
-                .args(["-c", "user.name=a", "-c", "user.email=a@example.com"])
-                .args(arguments)
-                .env("GIT_CONFIG_GLOBAL", "/dev/null")
-                .env("GIT_CONFIG_NOSYSTEM", "1")
-                .output()
-                .expect("run git");
-            assert!(output.status.success(), "git {arguments:?}: {output:?}");
-        };
+        let run = |arguments: &[&str]| run_git(directory, arguments);
         run(&["init", "--quiet"]);
         // [`changed_files`] asks git with the settings of that user, and the names that the user
         // ignores in every repository are among them. This repository ignores `*.log` alone.
@@ -797,6 +829,30 @@ mod tests {
         );
         std::fs::remove_file(repository.join("a.log")).expect("remove a file");
         assert_eq!(said(), as_pinned);
+
+        // The index can mark a file as one that git is not to look at. Git then has no line for
+        // the file, with the text of the revision or with another one.
+        for (mark, letter) in [("skip-worktree", 'S'), ("assume-unchanged", 'h')] {
+            let unseen = [format!(
+                "a/b has no answer from git on its changed files: its index keeps git from \
+                 looking at 1 files, the first in git ls-files -v: {letter} x.sh"
+            )];
+            run_git(&repository, &["update-index", &format!("--{mark}"), "x.sh"]);
+            assert_eq!(wrong(), unseen, "{mark}");
+            std::fs::write(repository.join("x.sh"), "echo another\n").expect("change the script");
+            assert_eq!(wrong(), unseen, "{mark}");
+            run_git(
+                &repository,
+                &["update-index", &format!("--no-{mark}"), "x.sh"],
+            );
+            assert_eq!(
+                wrong(),
+                ["a/b has 1 changed files, the first in git status: M x.sh"],
+                "{mark}"
+            );
+            std::fs::write(repository.join("x.sh"), "echo x\n").expect("write the script again");
+            assert_eq!(said(), as_pinned, "{mark}");
+        }
 
         // What git can't answer for is not unchanged.
         std::fs::remove_dir_all(repository.join(".git/objects")).expect("break the repository");

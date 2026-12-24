@@ -59,6 +59,11 @@ for repository in "${!revisions[@]}"; do
 	# Forced, because git refuses to leave an index with unresolved entries, as a stash that did not
 	# apply leaves it, and the reset below would never run.
 	git -C "${source}" checkout --quiet --force --detach
+	# The index can mark a file as one that git is not to look at, and the reset below then leaves
+	# the file as it is. One call drops one kind of mark: git heeds only one of two in a call.
+	for mark in --no-skip-worktree --no-assume-unchanged; do
+		git -C "${source}" ls-files -z | git -C "${source}" update-index -z "${mark}" --stdin
+	done
 	# A changed or added file is no part of the revision, and it would be compared as well.
 	git -C "${source}" reset --quiet --hard "${revision}"
 	git -C "${source}" clean --quiet -ffdx
