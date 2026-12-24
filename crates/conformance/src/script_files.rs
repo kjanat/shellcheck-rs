@@ -6,8 +6,10 @@ use std::path::PathBuf;
 
 use rshellcheck_core::interface::decode_bytes;
 
-/// A file above this size is generated shell more often than a script.
-const LARGEST_SCRIPT: u64 = 300_000;
+/// The comparison's own work on a script grows faster than the script does. The largest script
+/// of the fetched repositories that gets a verdict has 378,421 bytes and takes under a minute. The
+/// next one, of 426,135 bytes, has none after fifteen minutes.
+const LARGEST_SCRIPT: u64 = 400_000;
 
 /// What a directory holds for a mode that reads real scripts: the scripts, and what it leaves out.
 #[derive(Default)]
@@ -162,6 +164,8 @@ mod tests {
         }
         let large = "a".repeat(usize::try_from(LARGEST_SCRIPT).expect("fits") + 1);
         std::fs::write(scratch.path().join("h.sh"), large).expect("write a script");
+        // The size of `lib/core-complete.sh` in ble.sh, which a person wrote.
+        std::fs::write(scratch.path().join("m.sh"), "a".repeat(378_421)).expect("write a script");
         let is_script: fn(&Path, &str) -> bool =
             |path, _| path.extension().is_some_and(|extension| extension == "sh");
         let found = below(scratch.path(), is_script).expect("read the directory");
@@ -170,7 +174,7 @@ mod tests {
             .iter()
             .filter_map(|(path, _)| path.file_name()?.to_str())
             .collect();
-        assert_eq!(names, ["a.sh", "b.sh", "e.sh", "k.sh", "i.sh"]);
+        assert_eq!(names, ["a.sh", "b.sh", "e.sh", "k.sh", "m.sh", "i.sh"]);
         assert_eq!(found.directories, 3);
         assert!(below(&scratch.path().join("absent"), is_script).is_err());
     }
