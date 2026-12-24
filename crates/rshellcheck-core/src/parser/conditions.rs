@@ -942,14 +942,8 @@ impl Parser {
             );
             return self.fail_with("Missing space before )");
         }
-        self.cond_spacing_line();
+        self.spacing();
         Ok(w)
-    }
-
-    /// Line-spacing only (used after a cond word so we don't cross newlines
-    /// unexpectedly in `[ ]`).
-    pub(super) fn cond_spacing_line(&mut self) {
-        while self.line_whitespace().is_ok() {}
     }
 
     /// `readRegex`: the RHS of `=~`. `many1 readPart`, then trailing spacing.

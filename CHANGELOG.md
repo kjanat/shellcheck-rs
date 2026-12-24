@@ -26,6 +26,10 @@
 
 ### Fixed
 
+- A test that goes on after a backslash and a line break, such as `[[ $a \` and
+  `!= $b ]]`, is valid. The parser refused it.
+- `builtin declare -A map` and `command declare -A map` declare an associative
+  array, so its keys no longer get SC2154.
 - A here document with a partly quoted word, such as `<<'a'b`, ends at the line
   `ab`, as in the shell. ShellCheck 0.12.0 reads it as unterminated.
 

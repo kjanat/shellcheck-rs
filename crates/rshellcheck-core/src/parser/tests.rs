@@ -1130,6 +1130,20 @@ mod coproc_glob_dollar_tests {
     }
 
     #[test]
+    fn a_test_continues_on_the_next_line_after_a_backslash() {
+        for script in [
+            "[[ $a \\\n  != b ]]",
+            "[ \"$a\" \\\n = b ]",
+            "[[ $a -nt \\\n b ]]",
+            "[[ -n $a \\\n && $b \\\n || $c \\\n ]]",
+            "[ -n \"$a\" \\\n -a \"$b\" ]",
+            "[[ $a =~ b \\\n ]]",
+        ] {
+            assert_eq!(fatal_notes(script), [], "{script}");
+        }
+    }
+
+    #[test]
     fn a_test_with_only_space_fails_before_asking_for_its_bracket() {
         // `readConditionContents .. <|> (guard ..; lookAhead (string "]"); ..)`:
         // with nothing where the bracket belongs, `condition <-` itself fails,

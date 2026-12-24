@@ -1312,7 +1312,7 @@ impl Parser {
         let root = root.map(|r| super::reattach_heredocs(r, &sub.heredoc_bodies));
         let root = match root {
             Some(r) => {
-                let assoc = super::get_associative_arrays(&r);
+                let assoc = crate::analyzer_lib::get_associative_arrays(&r);
                 Some(sub.reparse_indices_root(stk, r, &assoc).await)
             }
             None => None,

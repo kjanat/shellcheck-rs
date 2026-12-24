@@ -1979,7 +1979,7 @@ async fn parse_to_output_on(p: &mut Parser, stk: &mut Stk) -> DetailedParse {
     // Reparse array indices as arithmetic / index words (reparseIndices).
     let root = match root {
         Some(r) => {
-            let assoc = get_associative_arrays(&r);
+            let assoc = crate::analyzer_lib::get_associative_arrays(&r);
             Some(p.reparse_indices_root(stk, r, &assoc).await)
         }
         None => None,
@@ -2028,65 +2028,6 @@ async fn parse_to_output_on(p: &mut Parser, stk: &mut Stk) -> DetailedParse {
         },
         syntax_error,
     }
-}
-
-/// `getAssociativeArrays`: names declared with `declare/local/typeset -A`.
-fn get_associative_arrays(root: &Token) -> std::collections::HashSet<String> {
-    let mut out = std::collections::HashSet::new();
-    root.visit_preorder(&mut |t| {
-        if let InnerToken::T_SimpleCommand { words, .. } = &*t.inner {
-            if words.is_empty() {
-                return;
-            }
-            let name = match &*words[0].inner {
-                InnerToken::T_NormalWord(parts) if parts.len() == 1 => match &*parts[0].inner {
-                    InnerToken::T_Literal(s) => Some(s.clone()),
-                    _ => None,
-                },
-                _ => None,
-            };
-            if !matches!(name.as_deref(), Some("declare" | "local" | "typeset")) {
-                return;
-            }
-            let args = &words[1..];
-            // Collect flag chars (getAllFlags).
-            let mut has_a = false;
-            for a in args {
-                if let Some(s) = crate::ast_lib::get_literal_string(a) {
-                    if let Some(rest) = s.strip_prefix("--") {
-                        let _ = rest;
-                    } else if let Some(chars) = s.strip_prefix('-')
-                        && chars.contains('A')
-                    {
-                        has_a = true;
-                    }
-                }
-            }
-            if !has_a {
-                return;
-            }
-            for a in args {
-                // non-flag args only
-                let lit = crate::ast_lib::get_literal_string(a);
-                if let Some(ref s) = lit
-                    && s.starts_with('-')
-                {
-                    continue;
-                }
-                match &*a.inner {
-                    InnerToken::T_Assignment { var, .. } => {
-                        out.insert(var.clone());
-                    }
-                    _ => {
-                        if let Some(s) = lit {
-                            out.insert(s);
-                        }
-                    }
-                }
-            }
-        }
-    });
-    out
 }
 
 /// `unEscape` from `readBackTicked`: process backslash escapes in backtick

@@ -776,6 +776,35 @@ pub(crate) fn get_all_flags(t: &Token) -> Vec<(&Token, String)> {
     get_flags_until(&|s| s == "--", t)
 }
 
+/// `getAssociativeArrays`: the names that `declare`, `local` or `typeset` gets
+/// with `-A`, also behind `builtin` and `command`.
+pub(crate) fn get_associative_arrays(root: &Token) -> std::collections::HashSet<String> {
+    let mut names = std::collections::HashSet::new();
+    root.visit_preorder(&mut |t| {
+        if !matches!(&*t.inner, InnerToken::T_SimpleCommand { .. })
+            || !matches!(
+                command_name_and_token(false, t).0.as_deref(),
+                Some("declare" | "local" | "typeset")
+            )
+        {
+            return;
+        }
+        let flags = get_all_flags(t);
+        if !flags.iter().any(|(_, flag)| flag == "A") {
+            return;
+        }
+        names.extend(flags.iter().filter(|(_, flag)| flag.is_empty()).filter_map(
+            |(argument, _)| {
+                ast_lib::get_literal_string_ext(argument, &|part| match part {
+                    InnerToken::T_Assignment { var, .. } => Some(var.clone()),
+                    _ => None,
+                })
+            },
+        ));
+    });
+    names
+}
+
 /// `containsErrexit`: does the script enable errexit anywhere?
 #[must_use]
 pub fn contains_set_e(root: &Token) -> bool {
