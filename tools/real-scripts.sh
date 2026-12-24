@@ -17,8 +17,25 @@ declare -A revisions=(
 	["scop/bash-completion"]=dc94fc006f368b9f520c05e586c67a108f96abb6
 )
 
+# Git sets these for a hook, and they would point the commands below at another repository.
+# Settings that the environment gives stay.
+mapfile -t inherited < <(git rev-parse --local-env-vars | grep -v '^GIT_CONFIG')
+unset "${inherited[@]}"
+
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 target="${root}/.cache/real-scripts"
+
+# The comparison reads every script below the directory, and each checkout loses what is no part
+# of its revision. So only the pinned checkouts may be there, and none through a link.
+mkdir -p "${target}"
+while IFS= read -r -d '' entry; do
+	name="${entry#"${target}/"}"
+	if [[ ! -L "${entry}" && -d "${entry}" ]]; then
+		[[ "${name}" == */* && -z "${revisions[${name}]:-}" ]] || continue
+	fi
+	echo "real-scripts: ${entry} is no checkout of a pinned repository; remove it" >&2
+	exit 1
+done < <(find "${target}" -mindepth 1 -maxdepth 2 -print0)
 
 for repository in "${!revisions[@]}"; do
 	revision="${revisions[${repository}]}"
@@ -33,15 +50,3 @@ for repository in "${!revisions[@]}"; do
 	git -C "${source}" clean --quiet -ffdx
 	echo "Scripts: ${source} at ${revision}"
 done
-
-# The comparison reads every script below the directory, so only the checkouts may be there.
-while IFS= read -r -d '' entry; do
-	name="${entry#"${target}/"}"
-	if [[ "${name}" == */* ]]; then
-		[[ -z "${revisions[${name}]:-}" ]] || continue
-	elif [[ -d "${entry}" && ! -L "${entry}" ]]; then
-		continue
-	fi
-	echo "real-scripts: ${entry} is no pinned repository; remove it" >&2
-	exit 1
-done < <(find "${target}" -mindepth 1 -maxdepth 2 -print0)
