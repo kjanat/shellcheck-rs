@@ -1469,7 +1469,7 @@ fn nothing_to_negate(
     if !oracle_rejected || port.iter().any(is_fatal) {
         return None;
     }
-    let (twin, keys) = twin_with_commands(script, filename, shell, port, oracle)?;
+    let (twin, keys) = twin_with_commands(script, filename, shell, port, oracle, runner)?;
     // Otherwise the shell rejects it too (so the oracle was right), or there is
     // no shell to ask (so nothing is established).
     if shell_accepts(script, interpreter(script, filename, shell)?) != Some(true) {
@@ -1499,59 +1499,83 @@ fn oracle_on_a_twin(
 /// status of `! :` is that of `!` alone. `None` where the script has no such `!`, or where the
 /// port's findings on the twin are not those on the script, two columns further on behind a `!`.
 /// The twin has a space after each `!`, so it lacks the SC1035 that both tools give for a missing
-/// one.
+/// one. The oracle stops at the first `!` of the script, so its SC1035 for a later one is in its
+/// answer on the script with a command after every other `!`. Without that answer the port gives
+/// the note alone, and there is no twin.
 fn twin_with_commands(
     script: &str,
     filename: &str,
     shell: Option<&str>,
     port: &[CommentKey],
     oracle: &[CommentKey],
+    runner: Option<&Oracle>,
 ) -> Option<(String, Vec<CommentKey>)> {
     let bangs = empty_negations(script, filename, shell);
     if bangs.is_empty() {
         return None;
     }
-    let mut twin = script.to_string();
+    let twin = with_commands_after(script, &bangs)?;
+    let keys = crate::port_keys(&twin, filename, shell).ok()?;
+    let times = |keys: &[CommentKey], k: &CommentKey| keys.iter().filter(|o| *o == k).count();
+    let oracle_gives = |k: &CommentKey| {
+        let is_another = |bang: &(i64, i64)| *bang != (k.line, k.column - 1);
+        let others: Vec<_> = bangs.iter().copied().filter(is_another).collect();
+        // With no other `!`, the oracle has answered for this text.
+        let answer = (!others.is_empty())
+            .then(|| with_commands_after(script, &others))
+            .flatten()
+            .and_then(|twin| oracle_on_a_twin(runner?, &twin, filename, shell));
+        answer.is_some_and(|keys| times(&keys, &in_the_twin(&others, k)) == times(port, k))
+    };
+    let is_the_missing_space = |k: &&CommentKey| {
+        k.code == 1035
+            && bangs.contains(&(k.line, k.column - 1))
+            && (oracle.contains(k) || oracle_gives(k))
+    };
+    let expected = port
+        .iter()
+        .filter(|k| !is_the_missing_space(k))
+        .map(|k| in_the_twin(&bangs, k));
+    expected.eq(keys.iter().cloned()).then_some((twin, keys))
+}
+
+/// The script with ` :` after each `!` of `bangs`. `None` where one of them is not at a `!`.
+fn with_commands_after(script: &str, bangs: &[(i64, i64)]) -> Option<String> {
     let end_of = |&(line, column): &(i64, i64)| {
         let start = byte_at(script, line, column)?;
         script[start..].starts_with('!').then_some(start + 1)
     };
     let mut ends: Vec<usize> = bangs.iter().map(end_of).collect::<Option<_>>()?;
     ends.sort_unstable();
+    let mut twin = script.to_string();
     for end in ends.into_iter().rev() {
         twin.insert_str(end, " :");
     }
-    let keys = crate::port_keys(&twin, filename, shell).ok()?;
-    let is_the_missing_space = |k: &&CommentKey| {
-        k.code == 1035 && oracle.contains(k) && bangs.contains(&(k.line, k.column - 1))
-    };
-    let in_the_twin = |k: &CommentKey| {
-        let (column, end_column) =
-            columns_in_the_twin(&bangs, (k.line, k.column), (k.end_line, k.end_column));
-        let fix = k.fix.as_ref().map(|replacements| {
-            let moved = |r: &crate::ReplacementKey| {
-                let (column, end_column) =
-                    columns_in_the_twin(&bangs, (r.line, r.column), (r.end_line, r.end_column));
-                crate::ReplacementKey {
-                    column,
-                    end_column,
-                    ..r.clone()
-                }
-            };
-            replacements.iter().map(moved).collect()
-        });
-        CommentKey {
-            column,
-            end_column,
-            fix,
-            ..k.clone()
-        }
-    };
-    let expected = port
-        .iter()
-        .filter(|k| !is_the_missing_space(k))
-        .map(in_the_twin);
-    expected.eq(keys.iter().cloned()).then_some((twin, keys))
+    Some(twin)
+}
+
+/// A finding and its fix at their place in the twin that has ` :` after each `!` of `bangs`.
+fn in_the_twin(bangs: &[(i64, i64)], k: &CommentKey) -> CommentKey {
+    let (column, end_column) =
+        columns_in_the_twin(bangs, (k.line, k.column), (k.end_line, k.end_column));
+    let fix = k.fix.as_ref().map(|replacements| {
+        let moved = |r: &crate::ReplacementKey| {
+            let (column, end_column) =
+                columns_in_the_twin(bangs, (r.line, r.column), (r.end_line, r.end_column));
+            crate::ReplacementKey {
+                column,
+                end_column,
+                ..r.clone()
+            }
+        };
+        replacements.iter().map(moved).collect()
+    });
+    CommentKey {
+        column,
+        end_column,
+        fix,
+        ..k.clone()
+    }
 }
 
 /// The start and end column of a range in the twin, which has two more characters after each `!`
@@ -2907,7 +2931,8 @@ mod tests {
         // Both tools say that the last `!` lacks a space.
         let oracle: Vec<_> = port.iter().filter(|k| k.code == 1035).cloned().collect();
         assert_eq!(oracle.len(), 1);
-        let twin = |port: &[CommentKey]| twin_with_commands(script, "-", shell, port, &oracle);
+        let twin =
+            |port: &[CommentKey]| twin_with_commands(script, "-", shell, port, &oracle, None);
         let (text, keys) = twin(&port).expect("twin");
         assert_eq!(
             text,
@@ -2928,13 +2953,138 @@ mod tests {
         shifted.last_mut().unwrap().column += 1;
         assert_eq!(twin(&shifted), None);
         // The port reports the missing space alone.
-        assert_eq!(twin_with_commands(script, "-", shell, &port, &[]), None);
-        assert_eq!(twin_with_commands("! true\n", "-", shell, &[], &[]), None);
-        // Only bash takes a `!` without a command.
         assert_eq!(
-            twin_with_commands("! # c", "-", Some("dash"), &[], &[]),
+            twin_with_commands(script, "-", shell, &port, &[], None),
             None
         );
+        assert_eq!(
+            twin_with_commands("! true\n", "-", shell, &[], &[], None),
+            None
+        );
+        // Only bash takes a `!` without a command.
+        assert_eq!(
+            twin_with_commands("! # c", "-", Some("dash"), &[], &[], None),
+            None
+        );
+    }
+
+    /// The oracle stops at the first `!` and never reaches a later one that lacks its space. It
+    /// gives the SC1035 once every other `!` has a command.
+    #[test]
+    fn a_missing_space_after_a_later_negation_of_nothing_needs_the_oracles_answer_there() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        let shell = Some("bash");
+        for (script, places, stop) in [
+            ("! # c\n!;true\n", vec![(2, 2)], (1, 6)),
+            // Another `!` on the line moves the note in the twin.
+            ("! # c\n! ; !;true\n", vec![(2, 6)], (1, 6)),
+            // The oracle gives the first note itself, and stops there.
+            ("!;true\n! # c\n!;false\n", vec![(1, 2), (3, 2)], (1, 2)),
+        ] {
+            assert_eq!(shell_accepts(script, "bash"), Some(true), "{script}");
+            let port = crate::port_keys(script, "-", shell).expect("port");
+            assert_eq!(codes(&port), vec![1035; places.len()], "{script}");
+            let noted: Vec<_> = port.iter().map(|k| (k.line, k.column)).collect();
+            assert_eq!(noted, places, "{script}");
+            let (comments, _) = runner.check_one(script, shell).expect("oracle runs");
+            let oracle = crate::oracle_keys(&comments);
+            let stops: Vec<_> = oracle.iter().filter(|k| k.code == 1072).collect();
+            assert_eq!(stops.len(), 1, "{script}");
+            assert_eq!((stops[0].line, stops[0].column), stop, "{script}");
+            let last = port.last().expect("a note");
+            assert!(!oracle.contains(last), "{script}");
+            let sanctions = |port: &[CommentKey], runner: Option<&Oracle>| {
+                ids(&sanctioned(script, "-", shell, port, &oracle, runner))
+            };
+            assert_eq!(
+                sanctions(&port, Some(&runner)),
+                ["upstream-false-parse-error"],
+                "{script}"
+            );
+            // Without the oracle's answer, nothing is established.
+            assert_eq!(sanctions(&port, None), [""; 0], "{script}");
+            let changes: [fn(&mut Vec<CommentKey>); 6] = [
+                |keys| keys.push(key(9999)),
+                // The oracle gives the note once.
+                |keys| keys.extend(keys.last().cloned()),
+                |keys| keys.last_mut().unwrap().column += 1,
+                |keys| keys.last_mut().unwrap().end_column += 1,
+                |keys| keys.last_mut().unwrap().message.push('!'),
+                |keys| keys.last_mut().unwrap().level = "warning".to_string(),
+            ];
+            for change in changes {
+                let mut other = port.clone();
+                change(&mut other);
+                assert_eq!(sanctions(&other, Some(&runner)), [""; 0], "{script}");
+            }
+        }
+    }
+
+    /// The answer for a later `!` is the oracle's own: the note at that place, from a run whose
+    /// exit status fits its report.
+    #[cfg(unix)]
+    #[test]
+    fn a_missing_space_that_the_oracle_does_not_give_at_its_place_is_a_divergence() {
+        use crate::oracle::testing::Scratch;
+        use crate::oracle::testing::fake_oracle;
+        let script = "! # c\n!;true\n";
+        let shell = Some("bash");
+        if shell_accepts(script, "bash") != Some(true) {
+            return;
+        }
+        let port = crate::port_keys(script, "-", shell).expect("port");
+        assert_eq!(codes(&port), [1035]);
+        assert_eq!((port[0].line, port[0].column), (2, 2));
+        let stop = CommentKey {
+            column: 6,
+            end_column: 6,
+            ..key(1072)
+        };
+        // An oracle that gives SC1035 for a file with `!;` in it, at a column and with an exit
+        // status of the test's choice.
+        let sanctions = |test: &str, column: i64, status: &str| {
+            let scratch = Scratch::new(test);
+            let body = format!(
+                r#"found=0
+                printf '{{"comments":['
+                for f; do
+                  case $f in --*) continue ;; esac
+                  case $(cat "$f") in
+                    *'!;'*)
+                      printf '{{"file":"%s","line":2,"endLine":2,"column":{column},"endColumn":{column},"level":"error","code":1035,"message":"You are missing a required space after the !.","fix":null}}' "$f"
+                      found=1
+                      ;;
+                  esac
+                done
+                printf ']}}\n'
+                exit {status}"#
+            );
+            let runner = fake_oracle(scratch.path(), &body);
+            let oracle = std::slice::from_ref(&stop);
+            ids(&sanctioned(
+                script,
+                "-",
+                shell,
+                &port,
+                oracle,
+                Some(&runner),
+            ))
+        };
+        assert_eq!(
+            sanctions("missing-space-given", 2, "$found"),
+            ["upstream-false-parse-error"]
+        );
+        // The note is at another place.
+        assert_eq!(sanctions("missing-space-moved", 3, "$found"), [""; 0]);
+        // A report with findings and the exit status 0 is no answer.
+        assert_eq!(sanctions("missing-space-status", 2, "0"), [""; 0]);
+        // The oracle gives no note for the `!`.
+        let scratch = Scratch::new("missing-space-absent");
+        let runner = fake_oracle(scratch.path(), r#"printf '{"comments":[]}\n'"#);
+        let oracle = std::slice::from_ref(&stop);
+        assert!(sanctioned(script, "-", shell, &port, oracle, Some(&runner)).is_empty());
     }
 
     /// ShellCheck takes `#` in a name before `()`, and stops at it after `function`.

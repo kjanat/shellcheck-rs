@@ -150,7 +150,12 @@ directive counts, and sanctions the difference only when that shell accepts the
 script. It then asks the oracle about the same script with ` :` after each such
 `!`, which has the same exit status. The port's findings on that twin must be
 its findings on the script, two columns further on behind each `!`, and the
-oracle's findings on the twin must equal them or satisfy another class. For a
+oracle's findings on the twin must equal them or satisfy another class. The
+twin has a space after each `!`, so it lacks an SC1035 for a missing one. That
+note must be the oracle's too. The oracle stops at the first such `!`, as in
+`! # c` followed by `!;true`, so for the note at a later one the harness asks it
+about the script with ` :` after every other `!`, and the answer must hold the
+note at its place. For a
 dialect beyond upstream's, such as zsh, the harness has no shell to ask, and the
 difference counts as a divergence.
 
