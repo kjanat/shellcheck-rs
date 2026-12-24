@@ -615,12 +615,13 @@ impl Search {
     ) -> Result<bool, String> {
         let (by_name, mut reasons) = crate::unanswered::check(oracle, batch, shell, None)?;
         let mut more = true;
+        // A generated script has no name of its own.
+        let input = shell.map_or_else(
+            || "a script".to_string(),
+            |shell| format!("a script with --shell={shell}"),
+        );
         for (name, source) in batch {
             let Some(ocomments) = by_name.get(name) else {
-                let input = shell.map_or_else(
-                    || "a script".to_string(),
-                    |shell| format!("a script with --shell={shell}"),
-                );
                 let why = reasons.of(source);
                 self.unanswered
                     .record(oracle, &input, source, shell, None, why);
@@ -638,8 +639,16 @@ impl Search {
             }
             // A difference the port is entitled to (see `deviations`) is not a
             // finding, however the generator spelled it.
-            let sanction =
-                crate::deviations::sanctioned(source, &path, shell, &pk, &ok, Some(oracle));
+            let sanction = match crate::deviations::decided(source, &path, shell, &pk, &ok, oracle)
+            {
+                Ok(sanction) => sanction,
+                Err(why) => {
+                    self.checked -= 1;
+                    self.unanswered
+                        .record(oracle, &input, source, shell, None, why);
+                    continue;
+                }
+            };
             if !sanction.is_empty() {
                 for d in sanction {
                     let inputs = self.sanctioned.entry(d.id).or_default();
@@ -861,6 +870,31 @@ mod tests {
             "the script after the stop is not compared"
         );
         assert_eq!(search.unanswered.unexplained(), 1);
+    }
+
+    /// A deviation class asks the oracle about a twin of the script. Without an answer the
+    /// script was not compared: it is no finding, and it does not count as checked.
+    #[cfg(unix)]
+    #[test]
+    fn a_class_question_without_an_answer_is_recorded_as_no_answer() {
+        use crate::oracle::testing::BACKTICKS_OVER_LINES;
+        use crate::oracle::testing::asked_about_the_twin;
+        use clap::Parser as _;
+
+        let args = Args::try_parse_from(["conformance", "fuzz", "--quiet"]).expect("args");
+        let round = |oracle: &str| {
+            let scratch = crate::oracle::testing::Scratch::new("fuzz-class-question");
+            let oracle = crate::oracle::testing::fake_oracle(scratch.path(), oracle);
+            let batch = [(oracle.name(), BACKTICKS_OVER_LINES.to_string())];
+            let mut search = Search::default();
+            assert_eq!(search.round(&oracle, &batch, None, &args), Ok(true));
+            let sanctioned: usize = search.sanctioned.values().sum();
+            let unanswered = search.unanswered.unexplained();
+            (search.checked, sanctioned, search.found.len(), unanswered)
+        };
+        assert_eq!(round(&asked_about_the_twin(true, "exit 1")), (1, 1, 0, 0));
+        assert_eq!(round(&asked_about_the_twin(false, "exit 3")), (0, 0, 0, 1));
+        assert_eq!(round(&asked_about_the_twin(true, "exit 2")), (0, 0, 0, 1));
     }
 
     #[test]

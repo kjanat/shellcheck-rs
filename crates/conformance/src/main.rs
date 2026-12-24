@@ -385,11 +385,14 @@ fn gate_on(args: &Args, pinned: &corpus::Extent) -> Result<bool, String> {
             continue;
         }
         // A difference the port is entitled to is not a divergence.
-        let sanction = deviations::sanctioned(script, &path, shell, &pk, &ok, Some(&oracle));
-        if sanction.is_empty() {
-            divergent.push((entry.id.clone(), pk, ok));
-        } else {
-            deviations.push((entry.id.clone(), sanction));
+        match deviations::decided(script, &path, shell, &pk, &ok, &oracle) {
+            Ok(sanction) if sanction.is_empty() => divergent.push((entry.id.clone(), pk, ok)),
+            Ok(sanction) => deviations.push((entry.id.clone(), sanction)),
+            // The oracle left a question of a class without an answer, which decides nothing.
+            Err(why) => {
+                compared -= 1;
+                unanswered.record(&oracle, &entry.id, script, shell, None, why);
+            }
         }
     }
 
@@ -1091,6 +1094,21 @@ mod tests {
             status_of("gate", &[], &dies(3), &[CLEAN, empty_status], &[]),
             2
         );
+    }
+
+    /// A deviation class asks the oracle about a twin of the property's script. Without an
+    /// answer the property was not compared, which is an error and no divergence.
+    #[cfg(unix)]
+    #[test]
+    fn a_class_question_without_an_answer_fails_the_gate_with_an_error() {
+        use oracle::testing::BACKTICKS_OVER_LINES;
+        use oracle::testing::asked_about_the_twin;
+        let gate = |oracle: &str| status_of("gate", &[], oracle, &[BACKTICKS_OVER_LINES], &[]);
+        assert_eq!(gate(&asked_about_the_twin(true, "exit 1")), 0);
+        let refused = asked_about_the_twin(false, "printf '{\"comments\":[]}\\n'; exit 0");
+        assert_eq!(gate(&refused), 1);
+        assert_eq!(gate(&asked_about_the_twin(false, "exit 3")), 2);
+        assert_eq!(gate(&asked_about_the_twin(true, "exit 2")), 2);
     }
 
     #[cfg(unix)]
