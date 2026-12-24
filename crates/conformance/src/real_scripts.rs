@@ -68,9 +68,15 @@ fn pinned() -> Result<Vec<Pinned<'static>>, String> {
 }
 
 pub fn run(args: &Args) -> Result<bool, String> {
-    let any_version = args.any_oracle_version();
+    run_with(args, args.any_oracle_version())
+}
+
+/// [`run`], which takes an oracle of another version than the pinned one when `any_version` is
+/// set. The pin is the one this binary was built with: the mode reads nothing below `--repo`, so
+/// it runs in any directory.
+fn run_with(args: &Args, any_version: bool) -> Result<bool, String> {
     let named = oracle::Oracle::new(args.oracle())?;
-    println!("{}", oracle::verify(&named, &args.repo, any_version)?);
+    println!("{}", oracle::verify_pinned(&named, any_version)?);
     drop(named);
     println!("{}", crate::shells::evidence());
     let pinned = pinned()?;
@@ -441,13 +447,14 @@ mod tests {
     fn status_for(test: &str, oracle: &str, scripts: &[(&str, &str)]) -> u8 {
         let scratch = Scratch::new(test);
         drop(fake_oracle(scratch.path(), oracle));
-        status_in(&scratch, scripts, &[])
+        status_in(&scratch, scripts, false)
     }
 
-    /// `conformance real-scripts` with `flags` over the scripts in `scratch/scripts`, with the
-    /// oracle that `scratch` holds.
+    /// `conformance real-scripts` over the scripts in `scratch/scripts`, with the oracle that
+    /// `scratch` holds, of any version when `any_version` is set. The tests run in the directory
+    /// of this crate, which is not the root of the repository, and name no `--repo`.
     #[cfg(unix)]
-    fn status_in(scratch: &Scratch, scripts: &[(&str, &str)], flags: &[&str]) -> u8 {
+    fn status_in(scratch: &Scratch, scripts: &[(&str, &str)], any_version: bool) -> u8 {
         let directory = scratch.path().join("scripts");
         for (name, text) in scripts {
             let script = directory.join(name);
@@ -455,20 +462,16 @@ mod tests {
             std::fs::write(script, text).expect("write a script");
         }
         let oracle = scratch.path().join("oracle");
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let args = [
+        let args = Args::try_parse_from([
             "conformance".as_ref(),
             "real-scripts".as_ref(),
             "--oracle".as_ref(),
             oracle.as_os_str(),
-            "--repo".as_ref(),
-            root.as_os_str(),
             "--scripts".as_ref(),
             directory.as_os_str(),
-        ];
-        let flags = flags.iter().map(std::ffi::OsStr::new);
-        let args = Args::try_parse_from(args.into_iter().chain(flags)).expect("args");
-        crate::status(&run(&args))
+        ])
+        .expect("args");
+        crate::status(&run_with(&args, any_version))
     }
 
     #[test]
@@ -574,10 +577,10 @@ mod tests {
         let scratch = Scratch::new("real-pinned");
         drop(fake_oracle(scratch.path(), DIRTY_ORACLE));
         let files = [(head.0.as_str(), head.1.as_str()), (&script.0, &script.1)];
-        assert_eq!(status_in(&scratch, &files, &[]), 2);
+        assert_eq!(status_in(&scratch, &files, false), 2);
         let scratch = Scratch::new("real-not-pinned");
         drop(fake_oracle(scratch.path(), DIRTY_ORACLE));
-        assert_eq!(status_in(&scratch, &[("other/clean.sh", clean)], &[]), 0);
+        assert_eq!(status_in(&scratch, &[("other/clean.sh", clean)], false), 0);
     }
 
     #[cfg(unix)]
@@ -586,10 +589,10 @@ mod tests {
         let clean = ("clean.sh", "#!/bin/sh\ntrue\n");
         let scratch = Scratch::new("real-version");
         drop(fake_oracle_of(scratch.path(), "0.9.0", DIRTY_ORACLE));
-        assert_eq!(status_in(&scratch, &[clean], &[]), 2);
-        assert_eq!(status_in(&scratch, &[clean], &["--any-oracle-version"]), 0);
+        assert_eq!(status_in(&scratch, &[clean], false), 2);
+        assert_eq!(status_in(&scratch, &[clean], true), 0);
         drop(fake_oracle(scratch.path(), DIRTY_ORACLE));
-        assert_eq!(status_in(&scratch, &[clean], &[]), 0);
+        assert_eq!(status_in(&scratch, &[clean], false), 0);
     }
 
     #[cfg(unix)]

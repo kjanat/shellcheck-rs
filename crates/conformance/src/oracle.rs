@@ -541,16 +541,18 @@ impl Oracle {
 /// differently-versioned binary usable, but says so in the banner every time.
 pub fn verify(oracle: &Oracle, repo: &str, allow_mismatch: bool) -> Result<String, String> {
     let cabal_path = std::path::Path::new(repo).join("ShellCheck.cabal");
-    let cabal = if cabal_path.is_file() {
-        std::fs::read_to_string(&cabal_path)
-            .map_err(|e| format!("{}: {e}", cabal_path.display()))?
+    // The file that holds the version, which the messages below name.
+    let (source, cabal) = if cabal_path.is_file() {
+        let cabal = std::fs::read_to_string(&cabal_path)
+            .map_err(|e| format!("{}: {e}", cabal_path.display()))?;
+        (cabal_path, cabal)
     } else {
         let path = std::path::Path::new(repo).join("tools/oracle.json");
         let pin: rshellcheck::oracle::UpstreamPin = serde_json::from_str(
             &std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?,
         )
         .map_err(|e| e.to_string())?;
-        format!("Version: {}", pin.version)
+        (path, format!("Version: {}", pin.version))
     };
     let expected = cabal
         .lines()
@@ -561,21 +563,47 @@ pub fn verify(oracle: &Oracle, repo: &str, allow_mismatch: bool) -> Result<Strin
                 .or_else(|| l.strip_prefix("version:"))?;
             Some(rest.trim().to_string())
         })
-        .ok_or_else(|| format!("{}: no Version: field", cabal_path.display()))?;
+        .ok_or_else(|| format!("{}: no Version: field", source.display()))?;
+    verify_version(
+        oracle,
+        &expected,
+        &source.display().to_string(),
+        allow_mismatch,
+    )
+}
+
+/// [`verify`] for a mode that reads no upstream sources: the version is the one that
+/// `tools/oracle.json` pinned when this binary was built. Such a mode runs in any directory, so
+/// it can't look for the file.
+pub fn verify_pinned(oracle: &Oracle, allow_mismatch: bool) -> Result<String, String> {
+    verify_version(
+        oracle,
+        &pinned_version()?,
+        "tools/oracle.json",
+        allow_mismatch,
+    )
+}
+
+/// The banner of an oracle that reports the version `expected`, which `source` holds.
+fn verify_version(
+    oracle: &Oracle,
+    expected: &str,
+    source: &str,
+    allow_mismatch: bool,
+) -> Result<String, String> {
     let actual = oracle.version()?;
     let mismatch = if actual == expected {
         String::new()
     } else if allow_mismatch {
         // Said out loud on every run: the results describe the binary that
         // answered, which is no longer the ShellCheck of this tree.
-        format!(" -- MISMATCH: {} says {expected}", cabal_path.display())
+        format!(" -- MISMATCH: {source} says {expected}")
     } else {
         return Err(format!(
-            "oracle is version {actual}, but {} says {expected}.\n  \
+            "oracle is version {actual}, but {source} says {expected}.\n  \
              Build the pinned upstream oracle:\n    \
              tools/oracle.sh\n  \
-             To compare against this binary anyway, pass --any-oracle-version.",
-            cabal_path.display()
+             To compare against this binary anyway, pass --any-oracle-version."
         ));
     };
     Ok(format!(
@@ -1032,6 +1060,36 @@ echo '{"comments":[]}'"#,
             "{}",
             describe(&mute)
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_mismatch_names_the_file_that_holds_the_version() {
+        let dir = Scratch::new("verify-source");
+        let pinned = pinned_version().expect("the pin");
+        let old = fake_oracle_of(dir.path(), "0.9.0", "true");
+        // The compiled-in pin, for a mode that runs in any directory.
+        let refused = verify_pinned(&old, false).expect_err("another version");
+        let said = format!("oracle is version 0.9.0, but tools/oracle.json says {pinned}.");
+        assert!(refused.starts_with(&said), "{refused}");
+        let note = format!(" -- MISMATCH: tools/oracle.json says {pinned}");
+        let allowed = verify_pinned(&old, true).expect("allowed");
+        assert!(allowed.ends_with(&note), "{allowed}");
+        // This repository has no cabal file, so the pin file is the one that was read.
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let refused = verify(&old, &root.to_string_lossy(), false).expect_err("another version");
+        let file = root.join("tools/oracle.json");
+        let said = format!("but {} says {pinned}.", file.display());
+        assert!(refused.contains(&said), "{refused}");
+        // A checkout of the upstream sources has one, and it wins.
+        let cabal = dir.path().join("ShellCheck.cabal");
+        std::fs::write(&cabal, "Name: ShellCheck\nVersion: 0.8.0\n").expect("write the file");
+        let refused = verify(&old, &dir.path().to_string_lossy(), false).expect_err("another");
+        let said = format!("but {} says 0.8.0.", cabal.display());
+        assert!(refused.contains(&said), "{refused}");
+        let same = fake_oracle(dir.path(), "true");
+        let banner = verify_pinned(&same, false).expect("the pinned version");
+        assert!(!banner.contains("MISMATCH"), "{banner}");
     }
 
     /// The published `rshellcheck` package cannot reach `tools/oracle.json`, so
