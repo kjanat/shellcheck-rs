@@ -154,10 +154,12 @@ fn is_program(file: &std::path::Path) -> bool {
     metadata.is_file() && runs
 }
 
-/// Whether this process may start `file`. The right to do so can be another user's alone, and a
-/// start by the name then goes on to the next directory, so the line would name a shell that gave
-/// no answer. Nothing but a start says whose the right is: the shell gets no script to read.
+/// Whether a start by the name stops at `file`. It goes on to the next directory when this process
+/// may not start the file, as when the right is another user's alone, and when the file names a
+/// program to run it that is not there. The line would then name a shell that gave no answer.
+/// Nothing but a start says which it is: the shell gets no script to read.
 fn starts(file: &std::path::Path) -> bool {
+    use std::io::ErrorKind;
     let started = Command::new(file)
         .arg("-n")
         .env_remove("BASH_ENV")
@@ -165,7 +167,12 @@ fn starts(file: &std::path::Path) -> bool {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
-    !started.is_err_and(|error| error.kind() == std::io::ErrorKind::PermissionDenied)
+    !started.is_err_and(|error| {
+        matches!(
+            error.kind(),
+            ErrorKind::PermissionDenied | ErrorKind::NotFound | ErrorKind::NotADirectory
+        )
+    })
 }
 
 fn bash_version(bash: &std::path::Path) -> Option<String> {
@@ -517,6 +524,49 @@ mod tests {
         assert_eq!(
             evidence_on(std::ffi::OsStr::new("")),
             "shells: no bash, no dash, no ksh, no busybox"
+        );
+    }
+
+    /// A file can have the name of a shell and every right, and name a program to run it that is
+    /// not there. A start by the name goes on to the next directory then, and so does the line.
+    #[cfg(unix)]
+    #[test]
+    fn the_evidence_line_passes_a_file_that_a_start_by_the_name_passes() {
+        use std::os::unix::fs::PermissionsExt;
+        let scratch = crate::oracle::testing::Scratch::new("shells-passed");
+        let (first, second) = (scratch.path().join("first"), scratch.path().join("second"));
+        for directory in [&first, &second] {
+            std::fs::create_dir_all(directory).expect("create a directory");
+        }
+        // The program is missing for the first, and below a file for the second.
+        for (shell, program) in [("dash", "/absent/shell"), ("ksh", "/dev/null/shell")] {
+            for (file, text) in [
+                (first.join(shell), format!("#!{program}\n")),
+                (second.join(shell), "#!/bin/sh\necho second\n".to_string()),
+            ] {
+                std::fs::write(&file, text).expect("write a file");
+                std::fs::set_permissions(&file, PermissionsExt::from_mode(0o755))
+                    .expect("set the mode");
+            }
+        }
+        let path = std::env::join_paths([&first, &second]).expect("a path");
+        for shell in ["dash", "ksh"] {
+            let started = Command::new(shell)
+                .env("PATH", &path)
+                .output()
+                .expect("a start by the name");
+            assert_eq!(
+                String::from_utf8_lossy(&started.stdout),
+                "second\n",
+                "{shell}"
+            );
+        }
+        assert_eq!(
+            evidence_on(&path),
+            format!(
+                "shells: no bash, dash at {0}/dash, ksh at {0}/ksh, no busybox",
+                second.display()
+            )
         );
     }
 
