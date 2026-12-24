@@ -151,19 +151,19 @@ Kept so a reader can tell a closed entry from a missed one.
   same way now.
 - `source /dev/null` under `-s dash` (was **E1**) — upstream gives SC3046 and
   SC3051, the second from the source-following path. The port gave SC3046 only
-  until the source resolver landed (`6ae02a9f`).
+  until the source resolver landed ([kjanat/shellcheck-rs@<tt>6ae02a9</tt>](https://github.com/kjanat/shellcheck-rs/commit/6ae02a9fd0bf0f38cf76a4c73d5bf67129d599c7)).
 - `t<<foo\n$((\nfoo` and `t<<foo\n$(\nfoo` — the port recovered inside a here
   document body where `many doubleQuotedPart` must fail. Fixed by making the
-  three hand-rolled `many doubleQuotedPart` loops a real alternation (`84bd3ad`).
+  three hand-rolled `many doubleQuotedPart` loops a real alternation ([kjanat/shellcheck-rs@<tt>84bd3ad</tt>](https://github.com/kjanat/shellcheck-rs/commit/84bd3adef33671c0054c9421df863be8ece399de)).
 - `''\n!#` — a spurious SC1035, because `void spacing1 <|> …` is unreachable
-  once the comment is consumed (`df11df5`).
+  once the comment is consumed ([kjanat/shellcheck-rs@<tt>df11df5</tt>](https://github.com/kjanat/shellcheck-rs/commit/df11df5841be20e06be9223e07f0674aa0433494)).
 - `(function -{(e)} )`, `while 2;do(-(){""``;} )done`, `[[$(()) =0 ] ` — spans
   a character too wide, from `endSpan` running after the trailing `spacing`
-  rather than before it (`df11df5`).
+  rather than before it ([kjanat/shellcheck-rs@<tt>df11df5</tt>](https://github.com/kjanat/shellcheck-rs/commit/df11df5841be20e06be9223e07f0674aa0433494)).
 - `((())` — column of a failed `string "))"`, which Parsec reports where the
-  string started (`df11df5`).
+  string started ([kjanat/shellcheck-rs@<tt>df11df5</tt>](https://github.com/kjanat/shellcheck-rs/commit/df11df5841be20e06be9223e07f0674aa0433494)).
 - `[* '` — the "Expected comparison operator" message was never recorded, so a
-  weaker failure won (`df11df5`).
+  weaker failure won ([kjanat/shellcheck-rs@<tt>df11df5</tt>](https://github.com/kjanat/shellcheck-rs/commit/df11df5841be20e06be9223e07f0674aa0433494)).
 - `! &` — `readIoSource` consumes the `&` before its `lookAhead` turns the
   source down, and that error outlives the `try`, so the reported position is
   past the `&` (fixed in the commit that added this file).

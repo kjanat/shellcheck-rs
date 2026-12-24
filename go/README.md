@@ -82,7 +82,7 @@ fails; it has no module identity.
 [`rshellcheck-v0.11.0` provenance bundle](https://github.com/kjanat/shellcheck-rs/releases/download/rshellcheck-v0.11.0/provenance.sigstore.json).
 It authenticates all 15 native archives. `trusted-root.jsonl` contains the
 reviewed GitHub/Sigstore trust roots. The exact release source is
-`e0f0d77845e0bccfccf7ef2e46b50e968e534328`.
+[kjanat/shellcheck-rs@<tt>e0f0d77</tt>](https://github.com/kjanat/shellcheck-rs/commit/e0f0d77845e0bccfccf7ef2e46b50e968e534328).
 
 For a new bundled release, review the roots and workflow identity, verify
 every archive against the bundle offline, then record each archive's SHA-256

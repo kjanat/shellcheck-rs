@@ -24,7 +24,7 @@ For more information:
 ```
 
 The port follows ShellCheck at upstream commit
-[`5e068a5700cf`](https://github.com/koalaman/shellcheck/commit/5e068a5700cfc7e21db525029ec393626d36fbd4),
+[koalaman/shellcheck@<tt>5e068a5</tt>](https://github.com/koalaman/shellcheck/commit/5e068a5700cfc7e21db525029ec393626d36fbd4),
 the ShellCheck v0.12.0 release.
 It reports the same codes, messages, positions and order as that build of
 ShellCheck. A differential harness in the repository compares the two in CI.

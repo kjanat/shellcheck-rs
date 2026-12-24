@@ -31,7 +31,7 @@
 
 ## [2.0.0] - 2026-12-12
 
-Upstream: ShellCheck 0.12.0 at `5e068a5700cf`.
+Upstream: ShellCheck 0.12.0 at [koalaman/shellcheck@<tt>5e068a5</tt>](https://github.com/koalaman/shellcheck/commit/5e068a5700cfc7e21db525029ec393626d36fbd4).
 
 ### Breaking Changes
 
@@ -130,7 +130,7 @@ Upstream: ShellCheck 0.12.0 at `5e068a5700cf`.
 
 ## [1.2.0] - 2026-11-15
 
-Upstream: ShellCheck 0.11.0 at `919d37c4d77a`.
+Upstream: ShellCheck 0.11.0 at [koalaman/shellcheck@<tt>919d37c</tt>](https://github.com/koalaman/shellcheck/commit/919d37c4d77a7ce16cfc76ebdd781dd6e8081fa5).
 
 ### Added
 
@@ -152,7 +152,7 @@ Upstream: ShellCheck 0.11.0 at `919d37c4d77a`.
 
 ## [1.1.0] - 2026-11-10
 
-Upstream: ShellCheck 0.11.0 at `919d37c4d77a`.
+Upstream: ShellCheck 0.11.0 at [koalaman/shellcheck@<tt>919d37c</tt>](https://github.com/koalaman/shellcheck/commit/919d37c4d77a7ce16cfc76ebdd781dd6e8081fa5).
 
 ### Added
 
@@ -213,7 +213,7 @@ Upstream: ShellCheck 0.11.0 at `919d37c4d77a`.
 
 ## [1.0.0] - 2026-10-15
 
-Upstream: ShellCheck 0.11.0 at `98deabe126a2`.
+Upstream: ShellCheck 0.11.0 at [koalaman/shellcheck@<tt>98deabe</tt>](https://github.com/koalaman/shellcheck/commit/98deabe126a26861fb02aa2b431eaf31e39e6abe).
 
 ### Added
 
@@ -233,7 +233,7 @@ Upstream: ShellCheck 0.11.0 at `98deabe126a2`.
 
 ## [0.11.0] - 2026-10-12
 
-Upstream: ShellCheck 0.11.0 at `98deabe126a2`, including these changes after
+Upstream: ShellCheck 0.11.0 at [koalaman/shellcheck@<tt>98deabe</tt>](https://github.com/koalaman/shellcheck/commit/98deabe126a26861fb02aa2b431eaf31e39e6abe), including these changes after
 the upstream 0.11.0 release:
 
 ### Added
@@ -252,7 +252,8 @@ the upstream 0.11.0 release:
 
 - SC3003: removed since ANSI C string is specified in POSIX.1-2024
 
-[Unreleased]: https://github.com/kjanat/shellcheck-rs/compare/rshellcheck-v1.2.0...HEAD
+[Unreleased]: https://github.com/kjanat/shellcheck-rs/compare/rshellcheck-v2.0.0...HEAD
+[2.0.0]: https://github.com/kjanat/shellcheck-rs/compare/rshellcheck-v1.2.0...rshellcheck-v2.0.0
 [1.2.0]: https://github.com/kjanat/shellcheck-rs/compare/rshellcheck-v1.1.0...rshellcheck-v1.2.0
 [1.1.0]: https://github.com/kjanat/shellcheck-rs/compare/rshellcheck-v1.0.0...rshellcheck-v1.1.0
 [1.0.0]: https://github.com/kjanat/shellcheck-rs/compare/rshellcheck-v0.11.0...rshellcheck-v1.0.0
