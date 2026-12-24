@@ -994,7 +994,11 @@ t3: line 1: `a=(1 (2 3))'
 ```
 
 The harness removes an SC9003 that the oracle lacks when a new check of the
-script gives the same finding and `bash -n` refuses the script. The rest must equal the oracle's findings, or
+script gives the same finding and the first error of `bash -n` is on the lines
+of that finding. Bash stops at its first error, so the harness reads the script
+again with `:` in place of the command around each confirmed finding, to reach
+the next one. Bash names a line and no column, so findings in one command on one
+line share its error. The rest must equal the oracle's findings, or
 satisfy another class. Without bash the difference counts as a divergence.
 
 `cargo conformance-syntax` lists the scripts that bash refuses and that get no

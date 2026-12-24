@@ -581,8 +581,8 @@ fn without_cleanup_traps(
     (rest.len() < port.len()).then_some(rest)
 }
 
-/// The port's findings without SC9003, where the oracle lacks it, the port's own check finds it at
-/// that place, and bash refuses the script.
+/// The port's findings without each SC9003 that the oracle lacks, that the port's own check finds
+/// at that place, and that bash confirms there. `None` where none qualifies.
 fn without_refusals(
     script: &str,
     filename: &str,
@@ -595,13 +595,127 @@ fn without_refusals(
         return None;
     }
     let reported = crate::port_keys(script, filename, shell).ok()?;
-    let is_ours = |k: &CommentKey| k.code == 9003 && !oracle.contains(k) && reported.contains(k);
-    let bash_refuses =
-        || crate::syntax_errors::bash_refusal(script).is_ok_and(|refusal| refusal.is_some());
-    if !port.iter().any(is_ours) || !bash_refuses() {
-        return None;
+    let is_added = |k: &&CommentKey| k.code == 9003 && !oracle.contains(k) && reported.contains(k);
+    let added: Vec<_> = port.iter().filter(is_added).collect();
+    let ours = where_bash_stops(script, &commands_of(script, filename, shell), &added);
+    let rest: Vec<_> = port.iter().filter(|k| !ours.contains(k)).cloned().collect();
+    (rest.len() < port.len()).then_some(rest)
+}
+
+/// The findings on whose lines bash gives its first error. Bash stops there, so to reach the next
+/// finding it reads the script again with `:` for the command around each finding that it has
+/// confirmed. Bash names a line and no column: findings in one command share its error.
+fn where_bash_stops<'key>(
+    script: &str,
+    commands: &[std::ops::Range<usize>],
+    findings: &[&'key CommentKey],
+) -> Vec<&'key CommentKey> {
+    let command_around = |finding: &CommentKey| {
+        let start = byte_at(script, finding.line, finding.column)?;
+        let end = byte_at(script, finding.end_line, finding.end_column)?;
+        let around =
+            |command: &&std::ops::Range<usize>| command.start <= start && end <= command.end;
+        commands
+            .iter()
+            .filter(around)
+            .min_by_key(|command| command.len())
+    };
+    let mut pending: Vec<_> = findings.iter().map(|k| (command_around(k), *k)).collect();
+    pending.sort_by_key(|(_, k)| (k.line, k.column));
+    let mut text = script.to_string();
+    let mut confirmed = Vec::new();
+    while let Some(&(command, _)) = pending.first() {
+        let together = pending
+            .iter()
+            .take_while(|(other, _)| *other == command)
+            .count();
+        let line_of_bash = crate::syntax_errors::bash_refusal(&text)
+            .ok()
+            .flatten()
+            .and_then(|message| {
+                let (line, _) = message.strip_prefix("bash: line ")?.split_once(':')?;
+                line.parse::<i64>().ok()
+            });
+        let before = confirmed.len();
+        for (_, finding) in pending.drain(..together) {
+            if line_of_bash.is_some_and(|line| (finding.line..=finding.end_line).contains(&line)) {
+                confirmed.push(finding);
+            }
+        }
+        if let Some(command) = command.filter(|_| confirmed.len() > before) {
+            // Each character keeps its bytes and each line its number.
+            let blank = |c: char| {
+                if c == '\n' {
+                    "\n".to_string()
+                } else {
+                    " ".repeat(c.len_utf8())
+                }
+            };
+            let mut blanked: String = script[command.clone()].chars().map(blank).collect();
+            blanked.replace_range(..1, ":");
+            text.replace_range(command.clone(), &blanked);
+        }
     }
-    Some(port.iter().filter(|k| !is_ours(k)).cloned().collect())
+    confirmed
+}
+
+/// Where each command of a list stands in the script, as the port reads it: a pipeline with what
+/// negates it, joins it to others with `&&` and `||`, or puts it in the background.
+fn commands_of(script: &str, filename: &str, shell: Option<&str>) -> Vec<std::ops::Range<usize>> {
+    use rshellcheck_core::ast::InnerToken;
+    let parsed = rshellcheck_core::parser::parse_script_with(
+        filename,
+        script,
+        shell.is_some(),
+        shell_hint(filename, shell),
+    );
+    let place = |position| {
+        let (line, column) = reported_place(script, position)?;
+        byte_at(script, line, column)
+    };
+    let mut commands = Vec::new();
+    let Some(root) = &parsed.root else {
+        return commands;
+    };
+    root.visit_preorder(&mut |token| {
+        let is_a_command = matches!(
+            &*token.inner,
+            InnerToken::T_Pipeline { .. }
+                | InnerToken::T_Banged(_)
+                | InnerToken::T_AndIf { .. }
+                | InnerToken::T_OrIf { .. }
+                | InnerToken::T_Backgrounded(_)
+        );
+        if !is_a_command {
+            return;
+        }
+        // The position of `a && b` is that of its `&&`.
+        let mut span: Option<std::ops::Range<usize>> = None;
+        token.visit_preorder(&mut |part| {
+            if let Some((from, to)) = parsed.positions.get(&part.id())
+                && let (Some(start), Some(end)) = (place(from), place(to))
+            {
+                let so_far = span.get_or_insert(start..end);
+                *so_far = so_far.start.min(start)..so_far.end.max(end);
+            }
+        });
+        commands.extend(span.filter(|span| !span.is_empty()));
+    });
+    commands
+}
+
+/// The byte of the script at a line and a column of a report. A column past the end of its line
+/// is the end of that line.
+fn byte_at(script: &str, line: i64, column: i64) -> Option<usize> {
+    let line = usize::try_from(line).ok()?.checked_sub(1)?;
+    let column = usize::try_from(column).ok()?.checked_sub(1)?;
+    let start: usize = script.split_inclusive('\n').take(line).map(str::len).sum();
+    let text = script[start..].split('\n').next()?;
+    let in_the_line = text
+        .char_indices()
+        .nth(column)
+        .map_or(text.len(), |(at, _)| at);
+    Some(start + in_the_line)
 }
 
 /// The port's findings without each SC2016 on a text of several lines that the oracle lacks, and
@@ -1681,6 +1795,56 @@ mod tests {
         };
         let (comments, _) = runner.check_one(script, shell).expect("oracle runs");
         assert_eq!(crate::oracle_keys(&comments), oracle);
+    }
+
+    #[test]
+    fn an_sc9003_needs_an_error_of_bash_at_its_place() {
+        let shell = Some("bash");
+        // Bash reads the first line and refuses the second.
+        let script = "a | b\nx=( (1 2) )\ny | then\n";
+        let message = crate::syntax_errors::bash_refusal(script).expect("bash runs");
+        assert!(message.is_some_and(|message| message.starts_with("bash: line 2: ")));
+        let port = crate::port_keys(script, "-", shell).expect("port");
+        let refusals: Vec<_> = port.iter().filter(|k| k.code == 9003).collect();
+        assert_eq!(refusals.iter().map(|k| k.line).collect::<Vec<_>>(), [2, 3]);
+        let commands = commands_of(script, "-", shell);
+        assert_eq!(where_bash_stops(script, &commands, &refusals), refusals);
+        // The same finding on the line that bash reads.
+        let elsewhere = CommentKey {
+            line: 1,
+            end_line: 1,
+            ..refusals[0].clone()
+        };
+        let none = [&elsewhere; 0];
+        assert_eq!(where_bash_stops(script, &commands, &[&elsewhere]), none);
+        let all = [&elsewhere, refusals[0], refusals[1]];
+        assert_eq!(where_bash_stops(script, &commands, &all), refusals);
+        // Bash gives no error for the first line alone.
+        let message = crate::syntax_errors::bash_refusal("a | b\n").expect("bash runs");
+        assert_eq!(message, None);
+        let commands = commands_of("a | b\n", "-", shell);
+        assert_eq!(where_bash_stops("a | b\n", &commands, &[&elsewhere]), none);
+    }
+
+    #[test]
+    fn each_sc9003_of_a_function_has_the_error_of_its_own_command() {
+        let script = "f() {\n  a | then b\n  c | done\n}\n";
+        let shell = Some("bash");
+        // Bash stops at the first of the two.
+        let message = crate::syntax_errors::bash_refusal(script).expect("bash runs");
+        assert!(message.is_some_and(|message| message.starts_with("bash: line 2: ")));
+        let port = crate::port_keys(script, "-", shell).expect("port");
+        let lines: Vec<_> = port
+            .iter()
+            .filter(|k| k.code == 9003)
+            .map(|k| k.line)
+            .collect();
+        assert_eq!(lines, [2, 3]);
+        let oracle: Vec<_> = port.iter().filter(|k| k.code != 9003).cloned().collect();
+        assert_eq!(
+            ids(&sanctioned(script, "-", shell, &port, &oracle, None)),
+            ["refused-by-bash"]
+        );
     }
 
     #[test]
