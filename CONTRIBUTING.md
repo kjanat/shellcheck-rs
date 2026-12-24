@@ -71,6 +71,9 @@ cargo conformance-real
 whose scripts `cargo conformance-real` reads, and undoes each change that you made in them. The `cargo` commands run both tools
 on the same scripts and print each difference. Each also fails when ShellCheck gives no answer for a script.
 
+`cargo conformance-real` prints how many scripts each deviation class sanctioned. To see which scripts, and the findings that
+only one tool gives in them, add `--sanctioned-report FILE`. CI keeps that file as the artifact `sanctioned-real-scripts`.
+
 ### Find your way
 
 To find the Rust file for a ShellCheck module, see the [source map](AGENTS.md#source-map).

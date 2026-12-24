@@ -4,6 +4,11 @@
 //! hold spellings neither contains. A finding that only one tool gives fails the run, unless
 //! [`crate::deviations`] sanctions it. A script that ShellCheck gives no answer for was not
 //! compared, and it fails the run with an error.
+//!
+//! A sanction is where the comparison trusts the port. The run prints, for each class, how many
+//! scripts it sanctioned and how many findings only one tool gives in them. `--sanctioned-report`
+//! writes each of those scripts with its classes and those findings to a file, for a reader to
+//! check them.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -36,16 +41,25 @@ pub fn run(args: &Args) -> Result<bool, String> {
 
     let (mut identical, mut sanctioned, mut differing) = (0usize, 0usize, 0usize);
     let mut unanswered = 0usize;
-    let mut classes: BTreeMap<&'static str, usize> = BTreeMap::new();
+    let mut classes: BTreeMap<&'static str, Excused> = BTreeMap::new();
+    let mut report = String::new();
     for (path, comparison) in compared {
         let path = on_one_line(&path.display().to_string());
         match comparison {
             Comparison::Identical => identical += 1,
-            Comparison::Sanctioned(ids) => {
+            Comparison::Sanctioned {
+                classes: ids,
+                port,
+                oracle,
+            } => {
                 sanctioned += 1;
-                for id in ids {
-                    *classes.entry(id).or_default() += 1;
+                let findings = one_sided(&port, &oracle);
+                for id in &ids {
+                    let excused = classes.entry(id).or_default();
+                    excused.scripts += 1;
+                    excused.findings += findings.len();
                 }
+                report.push_str(&sanction(&path, &ids, findings));
             }
             Comparison::Differs { port, oracle } => {
                 differing += 1;
@@ -70,8 +84,16 @@ pub fn run(args: &Args) -> Result<bool, String> {
         }
     }
     println!();
-    for (id, scripts) in &classes {
-        println!("sanctioned deviation [{id}]: {scripts} scripts");
+    for line in sanctioned_lines(&classes) {
+        println!("{line}");
+    }
+    if let Some(file) = &args.script_files.sanctioned_report {
+        std::fs::write(file, report)
+            .map_err(|error| format!("write {}: {error}", file.display()))?;
+        println!(
+            "each sanctioned script and what was excused: {}",
+            file.display()
+        );
     }
     let summary = format!(
         "real scripts: {} scripts, {identical} identical, {sanctioned} sanctioned, {differing} differ, {unanswered} without an answer from ShellCheck",
@@ -173,7 +195,7 @@ fn beyond<'key>(given: &'key [CommentKey], other: &[CommentKey]) -> Vec<&'key Co
 }
 
 /// One line for each finding that only one of the tools gives.
-fn difference(path: &str, port: &[CommentKey], oracle: &[CommentKey]) -> String {
+fn one_sided(port: &[CommentKey], oracle: &[CommentKey]) -> Vec<String> {
     let only = |tool: &str, these: &[CommentKey], those: &[CommentKey]| -> Vec<String> {
         beyond(these, those)
             .into_iter()
@@ -187,9 +209,52 @@ fn difference(path: &str, port: &[CommentKey], oracle: &[CommentKey]) -> String 
     };
     let mut lines = only("ShellCheck", oracle, port);
     lines.extend(only("rshellcheck", port, oracle));
+    lines
+}
+
+/// The lines of [`one_sided`], or the one line that says there are none.
+fn or_another_order(mut lines: Vec<String>) -> Vec<String> {
     if lines.is_empty() {
         lines.push("  the same findings in another order".to_string());
     }
+    lines
+}
+
+/// What the classes of [`crate::deviations`] excused: the scripts that a class sanctioned, and
+/// the findings in them that only one tool gives. A script that several classes sanction counts
+/// for each of them, with all its findings.
+#[derive(Default)]
+struct Excused {
+    scripts: usize,
+    findings: usize,
+}
+
+/// One line for each deviation class with what it excused.
+fn sanctioned_lines(classes: &BTreeMap<&'static str, Excused>) -> Vec<String> {
+    classes
+        .iter()
+        .map(|(id, excused)| {
+            format!(
+                "sanctioned deviation [{id}]: {} scripts, with {} findings that only one tool gives",
+                excused.scripts, excused.findings
+            )
+        })
+        .collect()
+}
+
+/// A sanctioned script for the report: its path, its classes with the outermost first, and every
+/// line of `findings`.
+fn sanction(path: &str, classes: &[&'static str], findings: Vec<String>) -> String {
+    format!(
+        "{path}\n  sanctioned by {}\n{}\n",
+        classes.join(", "),
+        or_another_order(findings).join("\n")
+    )
+}
+
+/// The path of a script that differs, and up to [`SHOWN_PER_SCRIPT`] lines of [`one_sided`].
+fn difference(path: &str, port: &[CommentKey], oracle: &[CommentKey]) -> String {
+    let mut lines = or_another_order(one_sided(port, oracle));
     let hidden = lines.len().saturating_sub(SHOWN_PER_SCRIPT);
     if hidden > 0 {
         lines.truncate(SHOWN_PER_SCRIPT);
@@ -423,6 +488,109 @@ mod tests {
         assert_eq!(status_for("real-dirty", DIRTY_ORACLE, &[clean, dirty]), 1);
         let notes = ("notes.txt", "dirty\n");
         assert_eq!(status_for("real-none", DIRTY_ORACLE, &[notes]), 2);
+    }
+
+    #[test]
+    fn each_deviation_class_has_what_it_excused() {
+        let excused = |scripts, findings| Excused { scripts, findings };
+        let classes = BTreeMap::from([
+            ("stable-trap-variables", excused(3, 4)),
+            ("added-dialect", excused(1, 120)),
+        ]);
+        assert_eq!(
+            sanctioned_lines(&classes),
+            [
+                "sanctioned deviation [added-dialect]: 1 scripts, with 120 findings that only one \
+                 tool gives",
+                "sanctioned deviation [stable-trap-variables]: 3 scripts, with 4 findings that \
+                 only one tool gives"
+            ]
+        );
+        assert_eq!(sanctioned_lines(&BTreeMap::new()), Vec::<String>::new());
+    }
+
+    /// An oracle that finds nothing in any script.
+    #[cfg(unix)]
+    const SILENT_ORACLE: &str = r#"printf '{"comments":[]}\n'"#;
+
+    /// A script that only the port has a finding for, which `signal-only-cleanup-trap` sanctions.
+    #[cfg(unix)]
+    const CLEANUP_TRAP: &str = "#!/bin/sh\ntrap 'rm -f /tmp/x' INT TERM\n";
+
+    /// `conformance real-scripts` with `--sanctioned-report`, over `scripts` in `scratch/scripts`
+    /// and with the oracle that `scratch` holds. Returns the exit status and the report.
+    #[cfg(unix)]
+    fn report_for(scratch: &Scratch, scripts: &[(&str, &str)], report: &Path) -> (u8, String) {
+        let directory = scratch.path().join("scripts");
+        std::fs::create_dir_all(&directory).expect("create the directory");
+        for (name, text) in scripts {
+            std::fs::write(directory.join(name), text).expect("write a script");
+        }
+        let oracle = scratch.path().join("oracle");
+        let args = Args::try_parse_from([
+            "conformance".as_ref(),
+            "real-scripts".as_ref(),
+            "--oracle".as_ref(),
+            oracle.as_os_str(),
+            "--scripts".as_ref(),
+            directory.as_os_str(),
+            "--sanctioned-report".as_ref(),
+            report.as_os_str(),
+        ])
+        .expect("args");
+        let status = crate::status(&run(&args));
+        (status, std::fs::read_to_string(report).unwrap_or_default())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_report_names_each_sanctioned_script_and_what_was_excused() {
+        let scratch = Scratch::new("real-report");
+        drop(fake_oracle(scratch.path(), SILENT_ORACLE));
+        let file = scratch.path().join("sanctioned.txt");
+        let scripts = [
+            ("clean.sh", "#!/bin/sh\ntrue\n"),
+            ("trap.sh", CLEANUP_TRAP),
+            (
+                "x\n::error title=injected::from a file name.sh",
+                CLEANUP_TRAP,
+            ),
+        ];
+        let (status, report) = report_for(&scratch, &scripts, &file);
+        assert_eq!(status, 0, "{report}");
+        let excused = "  sanctioned by signal-only-cleanup-trap\n  only rshellcheck: [SC9002 \
+                       warning 2:1-2:29 \"This cleanup trap only handles signals. Consider EXIT \
+                       to also clean up after errors, end of input, and normal exit.\" -]\n";
+        let directory = scratch.path().join("scripts");
+        let directory = directory.display();
+        assert_eq!(
+            report,
+            format!(
+                "{directory}/trap.sh\n{excused}{directory}/x\\n::error title=injected::from a \
+                 file name.sh\n{excused}"
+            )
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_run_without_a_sanction_writes_an_empty_report() {
+        let scratch = Scratch::new("real-report-empty");
+        drop(fake_oracle(scratch.path(), SILENT_ORACLE));
+        let file = scratch.path().join("sanctioned.txt");
+        std::fs::write(&file, "of an earlier run\n").expect("write a report");
+        let clean = ("clean.sh", "#!/bin/sh\ntrue\n");
+        assert_eq!(report_for(&scratch, &[clean], &file), (0, String::new()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_report_that_cannot_be_written_fails_the_run_with_an_error() {
+        let scratch = Scratch::new("real-report-unwritable");
+        drop(fake_oracle(scratch.path(), SILENT_ORACLE));
+        let file = scratch.path().join("absent/sanctioned.txt");
+        let scripts = [("trap.sh", CLEANUP_TRAP)];
+        assert_eq!(report_for(&scratch, &scripts, &file), (2, String::new()));
     }
 
     #[cfg(unix)]

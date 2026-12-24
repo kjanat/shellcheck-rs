@@ -161,7 +161,16 @@ jobs:
         run: tools/real-scripts.sh
 
       - name: Compare real scripts
-        run: cargo conformance-real
+        run: cargo conformance-real --sanctioned-report "${RUNNER_TEMP}/sanctioned-real-scripts.txt"
+
+      # Each sanctioned script, its deviation classes and what they excused, for a reader to check.
+      - name: Keep the sanctioned real scripts
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sanctioned-real-scripts
+          path: ${{ runner.temp }}/sanctioned-real-scripts.txt
+          if-no-files-found: ignore
 
   package:
     name: Package crates
