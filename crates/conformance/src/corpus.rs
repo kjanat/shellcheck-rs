@@ -324,13 +324,19 @@ struct Property {
     id: String,
     /// 1-based line the definition starts on.
     line: usize,
-    /// What follows the `=`, up to the `where` block if there is one.
+    /// What follows the `=`, up to the `where` block if there is one. With
+    /// `head`, what follows the name.
     body: String,
     /// The `where` block, or nothing.
     local: String,
+    /// True if something stands between the name and its `=`: a parameter, a
+    /// guard, or a type. Such a property gives no entry, since its script can
+    /// depend on what stands there.
+    head: bool,
 }
 
-/// Every `prop_` definition in `text` that has a body.
+/// Every `prop_` definition in `text`, one for each line [`property_names`]
+/// takes a name from.
 fn properties(text: &str) -> Vec<Property> {
     let lines: Vec<&str> = text.lines().collect();
     let mut out = Vec::new();
@@ -363,14 +369,14 @@ fn properties(text: &str) -> Vec<Property> {
         let name_len = body
             .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '\''))
             .unwrap_or(body.len());
-        let Some(rest) = body[name_len..].trim_start().strip_prefix('=') else {
-            continue;
-        };
+        let after_name = body[name_len..].trim_start();
+        let plain = after_name.strip_prefix('=');
         out.push(Property {
             id: body[..name_len].to_string(),
             line: defined_at,
-            body: rest.to_string(),
+            body: plain.unwrap_or(after_name).to_string(),
             local,
+            head: plain.is_none(),
         });
     }
     out
@@ -413,6 +419,10 @@ fn first_argument(arguments: &str) -> &str {
 
 /// The helper a property states itself with, its check and its script.
 fn replayable(property: &Property) -> Option<Replay> {
+    // `unreadable` reports one that carries a script.
+    if property.head {
+        return None;
+    }
     let body = pieces(&property.body);
     // The helper is the leading identifier of the body.
     let leading = match body.first() {
@@ -1119,6 +1129,22 @@ mod tests {
             unreadable(text),
             ["prop_both", "prop_and", "prop_twice", "prop_negated"]
         );
+    }
+
+    // A parameter or a guard can decide the script, so such a property gives
+    // no entry. It is named like any other that carries a script.
+    #[test]
+    fn a_property_with_a_parameter_or_a_guard_is_named() {
+        let text = "prop_param a = verify checkFoo \"arg\"\n\
+                    prop_guard\n    | True = verify checkFoo \"guarded\"\n\
+                    prop_unit () = check \"echo $1\" == [2086]\n\
+                    prop_pure kvs targets =\n  smart kvs targets == dumb kvs targets\n\
+                    prop_typed :: Bool\n\
+                    prop_plain = verify checkFoo \"fine\"\n";
+        let entries = extract_text("X.hs", text);
+        let ids: Vec<_> = entries.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, ["prop_plain"]);
+        assert_eq!(unreadable(text), ["prop_param", "prop_guard", "prop_unit"]);
     }
 
     #[test]
