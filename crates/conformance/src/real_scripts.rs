@@ -745,6 +745,9 @@ mod tests {
             assert!(output.status.success(), "git {arguments:?}: {output:?}");
         };
         run(&["init", "--quiet"]);
+        // [`changed_files`] asks git with the settings of that user, and the names that the user
+        // ignores in every repository are among them. This repository ignores `*.log` alone.
+        run(&["config", "core.excludesFile", "/dev/null"]);
         std::fs::write(directory.join("x.sh"), "echo x\n").expect("write a script");
         std::fs::write(directory.join(".gitignore"), "*.log\n").expect("write the ignored names");
         run(&["add", "x.sh", ".gitignore"]);
