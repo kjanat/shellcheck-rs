@@ -33,7 +33,7 @@ const PINNED_SCRIPTS: [(&str, usize); 10] = [
     ("akinomyoga/ble.sh", 158),
     ("community-scripts/ProxmoxVE", 1591),
     ("dokku/dokku", 680),
-    ("git/git", 1355),
+    ("git/git", 1356),
     ("ko1nksm/shellspec", 286),
     ("omacom/omarchy", 1807),
     ("openwrt/openwrt", 562),

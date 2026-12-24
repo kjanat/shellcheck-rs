@@ -6,10 +6,11 @@ use std::path::PathBuf;
 
 use rshellcheck_core::interface::decode_bytes;
 
-/// The comparison's own work on a script grows faster than the script does. The largest script
-/// of the fetched repositories that gets a verdict has 378,421 bytes and takes under a minute. The
-/// next one, of 426,135 bytes, has none after fifteen minutes.
-const LARGEST_SCRIPT: u64 = 400_000;
+/// The comparison's own work on a script can grow faster than the script does. In the fetched
+/// repositories every script of up to 408,017 bytes gets a verdict, the slowest in under a minute.
+/// The one script above that, `src/edit.sh` of ble.sh with 426,135 bytes, has none after fifteen
+/// minutes. The limit lies between the two.
+const LARGEST_SCRIPT: u64 = 420_000;
 
 /// What a directory holds for a mode that reads real scripts: the scripts, and what it leaves out.
 #[derive(Default)]
