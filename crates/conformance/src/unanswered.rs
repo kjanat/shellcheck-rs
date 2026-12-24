@@ -10,6 +10,9 @@
 //! * ShellCheck answers for the script once only that spelling is replaced.
 //!
 //! A script in a class was still not compared. The run counts it and names its class.
+//!
+//! Each class is asked alone. A script that holds the spellings of two classes still crashes
+//! after either replacement, so it is in neither class and fails the run.
 
 use std::collections::BTreeMap;
 use std::collections::HashMap;
@@ -158,11 +161,14 @@ impl Reasons {
     }
 }
 
+/// A script of a run: what it is, and its text.
+type Input = (String, String);
+
 /// The scripts of one run that ShellCheck gave no answer for.
 #[derive(Default)]
 pub struct Unanswered {
     /// The scripts of each known crash, by the id of its class.
-    known: BTreeMap<&'static str, (&'static KnownCrash, Vec<String>)>,
+    known: BTreeMap<&'static str, (&'static KnownCrash, Vec<Input>)>,
     /// Every other script: what it is, its text and ShellCheck's reason.
     unexplained: Vec<(String, String, String)>,
 }
@@ -181,7 +187,7 @@ impl Unanswered {
         match known_crash(oracle, script, shell, enable, &why) {
             Some(crash) => {
                 let (_, scripts) = self.known.entry(crash.id).or_insert((crash, Vec::new()));
-                scripts.push(script.to_string());
+                scripts.push((name.to_string(), script.to_string()));
             }
             None => self
                 .unexplained
@@ -217,8 +223,8 @@ impl Unanswered {
                 println!("... and {} more", self.unexplained.len() - max);
             }
             for (crash, scripts) in self.known.values() {
-                for script in scripts.iter().take(max) {
-                    println!("KNOWN CRASH [{}]", crash.id);
+                for (name, script) in scripts.iter().take(max) {
+                    println!("KNOWN CRASH [{}] for {name}", crash.id);
                     println!("  script: {script:?}");
                 }
                 if scripts.len() > max {
@@ -241,13 +247,15 @@ impl Unanswered {
     }
 
     /// The error that ends a run of `inputs` inputs when a script has no answer and no known
-    /// crash explains it.
+    /// crash explains it. It names the first such script with ShellCheck's reason, so that a run
+    /// with `--quiet` says why it failed too.
     pub fn verdict(&self, oracle: &str, inputs: usize) -> Result<(), String> {
-        if self.unexplained.is_empty() {
+        let Some((name, _, why)) = self.unexplained.first() else {
             return Ok(());
-        }
+        };
         Err(format!(
-            "{oracle} gives no answer for {} of {inputs} inputs, so they were not compared",
+            "{oracle} gives no answer for {} of {inputs} inputs, so they were not compared. \
+             The first is {name} ({why})",
             self.unexplained.len()
         ))
     }
@@ -418,6 +426,53 @@ mod tests {
         );
         assert!(why.starts_with("exit 1: "), "{why}");
         assert_eq!(known, None);
+    }
+
+    /// Each class is asked alone, so a script with the spellings of both is in neither.
+    #[cfg(unix)]
+    #[test]
+    fn a_script_with_the_spellings_of_two_classes_is_not_known() {
+        let dies_on_either = r#"for f; do
+              case $f in --*) continue ;; esac
+              case $(cat "$f") in *'exit ""'*|*'\U110000'*) echo died >&2; exit 1 ;; esac
+            done
+            printf '{"comments":[]}\n'"#;
+        for (test, script, class) in [
+            ("crash-first", "exit \"\"\n", Some(EMPTY_EXIT_STATUS.id)),
+            (
+                "crash-second",
+                "echo $'\\U110000'\n",
+                Some(ESCAPE_ABOVE_UNICODE.id),
+            ),
+            ("crash-both", "echo $'\\U110000'\nexit \"\"\n", None),
+        ] {
+            let (why, known) = judged(test, dies_on_either, script);
+            assert_eq!(why, "exit 1: died", "{script}");
+            assert_eq!(known, class, "{script}");
+        }
+    }
+
+    #[test]
+    fn the_error_names_the_first_script_without_an_answer_and_its_reason() {
+        let mut unanswered = Unanswered::default();
+        assert_eq!(unanswered.verdict("shellcheck", 3), Ok(()));
+        for (name, why) in [
+            ("prop_first", "exit 3: died"),
+            ("prop_second", "exit 4: no"),
+        ] {
+            let script = "true\n".to_string();
+            unanswered
+                .unexplained
+                .push((name.to_string(), script, why.to_string()));
+        }
+        assert_eq!(
+            unanswered.verdict("shellcheck", 3),
+            Err(
+                "shellcheck gives no answer for 2 of 3 inputs, so they were not compared. The \
+                 first is prop_first (exit 3: died)"
+                    .to_string()
+            )
+        );
     }
 
     #[cfg(unix)]
