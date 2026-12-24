@@ -16,8 +16,10 @@ changes are intentional. Preserve Rust regression tests when updating upstream.
 
 ## Source map
 
-Upstream Haskell module to Rust location. Port functions keep the Haskell
-name in snake_case and carry every Haskell comment.
+Where the code of each upstream Haskell module is now. The Rust layout is free
+to change: move code when another layout works better, and update this table.
+Port functions keep the Haskell name in snake_case and carry every Haskell
+comment.
 
 | Upstream                | Rust                                                    |
 | ----------------------- | ------------------------------------------------------- |
@@ -121,7 +123,7 @@ We never diverge on:
 1. Move the pin in `UPSTREAM.md`, `tools/oracle.json` and
    `crates/rshellcheck/upstream.json`, and add one table row per imported
    commit.
-2. Port each commit with its `prop_` tests in the matching Rust module.
+2. Port each commit with its `prop_` tests.
 3. Rebuild the oracle with `tools/oracle.sh`.
 4. Run `cargo conformance-snapshot`, review the diff, commit it with the port.
 5. Run `cargo conformance-gate` and `cargo conformance-fuzz`.
