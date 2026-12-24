@@ -146,12 +146,22 @@ fn is_shell_script(path: &Path, first_line: &str) -> bool {
         .is_some_and(|extension| crate::parse_dialect(extension).is_some())
 }
 
+/// The findings of `given` that `other` lacks. A finding that `given` holds more often is there
+/// once for each copy that `other` lacks.
+fn beyond<'key>(given: &'key [CommentKey], other: &[CommentKey]) -> Vec<&'key CommentKey> {
+    let mut unmatched: Vec<&CommentKey> = other.iter().collect();
+    let has_no_match = |key: &&CommentKey| {
+        let matched = unmatched.iter().position(|candidate| candidate == key);
+        matched.map(|at| unmatched.swap_remove(at)).is_none()
+    };
+    given.iter().filter(has_no_match).collect()
+}
+
 /// One line for each finding that only one of the tools gives.
 fn difference(path: &str, port: &[CommentKey], oracle: &[CommentKey]) -> String {
     let only = |tool: &str, these: &[CommentKey], those: &[CommentKey]| -> Vec<String> {
-        these
-            .iter()
-            .filter(|key| !those.contains(key))
+        beyond(these, those)
+            .into_iter()
             .map(|key| {
                 format!(
                     "  only {tool}: {}",
@@ -224,6 +234,36 @@ mod tests {
         let many = difference("a.sh", &vec![first.clone(); SHOWN_PER_SCRIPT + 2], &[]);
         assert_eq!(many.lines().count(), SHOWN_PER_SCRIPT + 2, "{many}");
         assert!(many.ends_with("\n  and 2 more"), "{many}");
+    }
+
+    /// ShellCheck gives a finding once. A tool that gave it twice would differ by the second copy.
+    #[test]
+    fn a_difference_counts_each_copy_of_a_finding() {
+        let port = crate::port_keys("echo $x\n", "-", Some("sh")).expect("port");
+        let twice = [port.clone(), port.clone()].concat();
+        let more = difference("a.sh", &twice, &port);
+        assert_eq!(more.lines().count(), 1 + port.len(), "{more}");
+        assert!(
+            more.lines()
+                .skip(1)
+                .all(|line| line.starts_with("  only rshellcheck: ")),
+            "{more}"
+        );
+        let fewer = difference("a.sh", &port, &twice);
+        assert_eq!(fewer.lines().count(), 1 + port.len(), "{fewer}");
+        assert!(
+            fewer
+                .lines()
+                .skip(1)
+                .all(|line| line.starts_with("  only ShellCheck: ")),
+            "{fewer}"
+        );
+        let [first, second, ..] = port.as_slice() else {
+            panic!("fewer than two findings");
+        };
+        let these = [first.clone(), second.clone(), first.clone()];
+        assert_eq!(beyond(&these, &port[..2]), [first]);
+        assert_eq!(beyond(&these, &these), Vec::<&CommentKey>::new());
     }
 
     #[cfg(unix)]
