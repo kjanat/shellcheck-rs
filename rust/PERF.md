@@ -104,7 +104,7 @@ Validation: 2,135 workspace tests; Clippy with warnings denied; rustfmt and dpri
 
 Local evidence (not published artifacts): `.cache/optimize-c0e72e70/comparison.json`, `rss.json`, `*.callgrind`, `*.metrics.json`, and verification logs. The comparison driver records exact arguments, input/output hashes, binary hashes, run order and all samples. The after binary SHA-256 is `1bc5368695c5a3a9990da52c80db69a6d1a34f4fd6ac8dfa85cbc9b2f736c767`.
 
-## Where the time goes (measured, `5d3fe06`)
+## Where the time goes (measured, [kjanat/shellcheck-rs@5d3fe06](https://github.com/kjanat/shellcheck-rs/commit/5d3fe06964ee0bea47505e28de8a2dddbe281088))
 
 Benchmark corpus `.bench/corpus` (seed 20260928), GHC ShellCheck 0.11.0 as the oracle.
 
@@ -175,7 +175,7 @@ Acceptance addition (startup): `valgrind --tool=callgrind` on `.bench/corpus/sta
 - `merge_maps_var`/`merge_maps_func` walk `OrdMap::diff(a, b)` instead of the union of all keys. A key with an equal value on both sides merges to that value (`merge_variable_state(x, x) == x`, set union is idempotent), so skipping it changes nothing, and the reader fallback is called for exactly the keys that exist on one side only, as before. This is what keeps joins O(diff) instead of O(vars).
 - `create_environment_state` builds the global map in one pass (later lists win, as the successive inserts did) with one shared `Rc` per kind of variable; empty maps share one thread-local allocation (`OrdMap::new` allocates a ~2 KB node, and there are four empty maps in most states: that alone was 68 % of the peak heap in the first version); the unreachable placeholder for nodes the analysis never reached is built once and cloned.
 
-Before (`5d3fe06`, this container) and after, `conformance bench --input`, three repeats, the bench is noisy here so ranges are over several runs:
+Before ([kjanat/shellcheck-rs@5d3fe06](https://github.com/kjanat/shellcheck-rs/commit/5d3fe06964ee0bea47505e28de8a2dddbe281088), this container) and after, `conformance bench --input`, three repeats, the bench is noisy here so ranges are over several runs:
 
 | phase        | medium before |   medium after |  large before |    large after |
 | ------------ | ------------: | -------------: | ------------: | -------------: |
@@ -195,22 +195,22 @@ What did not help or was a trap: the first version (persistent maps, no shared e
 
 ### Landed (end-to-end, this container, `hyperfine` 10 runs with warmup, GHC 0.11.0 oracle)
 
-| scenario           | before `5d3fe06` | after `cdf4a1c` |  oracle | after vs oracle | after vs before |
-| ------------------ | ---------------: | --------------: | ------: | --------------: | --------------: |
-| startup (`-f gcc`) |           5.9 ms |          3.1 ms | 12.4 ms |            3.9× |            1.9× |
-| small              |          72.8 ms |         23.4 ms |  104 ms |            4.4× |            3.1× |
-| medium             |           2.87 s |          297 ms |  1.58 s |            5.3× |            9.7× |
-| large              |           31.0 s |          1.30 s |  5.75 s |            4.4× |           23.8× |
-| many (120 files)   |           1.92 s |          693 ms |  3.75 s |            5.4× |            2.8× |
-| peak RSS medium    |        1 374 MiB |         131 MiB | 251 MiB |                 |                 |
-| peak RSS large     |        8 731 MiB |         526 MiB | 1.2 GiB |                 |                 |
+| scenario           | before [kjanat/shellcheck-rs@5d3fe06] | after [kjanat/shellcheck-rs@cdf4a1c] |  oracle | after vs oracle | after vs before |
+| ------------------ | ------------------------------------: | -----------------------------------: | ------: | --------------: | --------------: |
+| startup (`-f gcc`) |                                5.9 ms |                               3.1 ms | 12.4 ms |            3.9× |            1.9× |
+| small              |                               72.8 ms |                              23.4 ms |  104 ms |            4.4× |            3.1× |
+| medium             |                                2.87 s |                               297 ms |  1.58 s |            5.3× |            9.7× |
+| large              |                                31.0 s |                               1.30 s |  5.75 s |            4.4× |           23.8× |
+| many (120 files)   |                                1.92 s |                               693 ms |  3.75 s |            5.4× |            2.8× |
+| peak RSS medium    |                             1 374 MiB |                              131 MiB | 251 MiB |                 |                 |
+| peak RSS large     |                             8 731 MiB |                              526 MiB | 1.2 GiB |                 |                 |
 
 Both the oracle and the port were measured in the same session, so these ratios are what the bench on CI should show up to its 2.4× faster machine. Parity after WP-R1: `-f gcc` and `-f json1` byte-identical to the oracle on all four corpus scripts, gate 2 048 agree / 0 diverge, fuzz seed 0 ×2000 clean.
 
-- **WP-R1** (`cdf4a1c`): the structural-sharing change above.
-- **WP-R0** (`a8266e6`, correctness, found by CI's seed roulette: `conformance fuzz --seed "$GITHUB_RUN_NUMBER"`, seed 156): a `time` flag word that fails after consuming input commits the parse and fails, as Parsec's `many readFlag` does; `children()`/`children_mut()` of `T_CoProc` yield only the body, as `Inner_T_CoProc (Maybe Token) t` does not traverse the name. Verified: 1 617 tests, gate 2 048 / 0, fuzz seed 156 ×4000 and seed 0 ×2000 clean, clippy/fmt/dprint clean. Recorded in `DIVERGENCES.md` (seed 156 now in the clean list).
+- **WP-R1** ([kjanat/shellcheck-rs@cdf4a1c](https://github.com/kjanat/shellcheck-rs/commit/cdf4a1c40d41288359c7842f19afbb5352a72601)): the structural-sharing change above.
+- **WP-R0** ([kjanat/shellcheck-rs@a8266e6](https://github.com/kjanat/shellcheck-rs/commit/a8266e6fc8a6f187f7d71963c8a86b7027393d7b), correctness, found by CI's seed roulette: `conformance fuzz --seed "$GITHUB_RUN_NUMBER"`, seed 156): a `time` flag word that fails after consuming input commits the parse and fails, as Parsec's `many readFlag` does; `children()`/`children_mut()` of `T_CoProc` yield only the body, as `Inner_T_CoProc (Maybe Token) t` does not traverse the name. Verified: 1 617 tests, gate 2 048 / 0, fuzz seed 156 ×4000 and seed 0 ×2000 clean, clippy/fmt/dprint clean. Recorded in `DIVERGENCES.md` (seed 156 now in the clean list).
 
-## Round 2: where the time goes after WP-R1 (measured, `02af506`)
+## Round 2: where the time goes after WP-R1 (measured, [kjanat/shellcheck-rs@02af506](https://github.com/kjanat/shellcheck-rs/commit/02af506de87afdc46e4eac275a4d180716acd7e6))
 
 `valgrind --tool=callgrind rshellcheck -f gcc .bench/corpus/large.sh`: **4.53 G instructions** (the port's wall time on large is 1.30 s here; the oracle's 5.75 s). Inclusive costs; the recursive frames (`'2`) are not usable in `callgrind_annotate --inclusive`, so the numbers below are from the non-recursive callers:
 
@@ -236,7 +236,7 @@ In `analyze_control_flow`, stop materialising `patch_state(&base, a)` for every 
 
 Acceptance: `cargo test -p shellcheck-rs` all pass; gate 0 divergences; fuzz seed 0 ×2000 and seed 156 ×4000 0 divergences; snapshot unchanged; `-f gcc`/`-f json1` byte-identical to the oracle on the four corpus scripts; callgrind on `large.sh` down by ≥ 1.3 G instructions (from 4.53 G); the `conformance bench` cfg phase on large ≤ 350 ms (from 624 ms). Report callgrind totals before/after on medium and large.
 
-**As built** (`32690b5`). `ProgramState`'s three scope maps are `ScopeValues { top: VMap, base: Option<VMap> }`: the node's own map over the invocation's dependency base, resolved at lookup (top, then base), then prefix > local > global as before. `analyze_control_flow` counts how many invocations each node occurs in; a node in exactly one gets `patched_to_external(&base, a)` in O(1), which takes the same cases as `patch_state`/`vm_patch` in the same order (diff version 0 → base; base version 0 or quick-equal → diff; per map an empty or version-equal side collapses to one layer; only the left-biased union stays two layers), so its answers are those of `internal_to_external(&patch_state(&base, a))` by construction. Nodes in two or more invocations take the old path (`patch_state`, then `merge_states_nonempty`, ascending node order), so their states and the merges the version counter sees are unchanged. `deps_to_state` is built once per invocation and shared by O(1) `OrdMap` clones; the invocation map is `mem::take`n out of the `Ctx`; `node_to_data` is filled directly with unreachable placeholders only for nodes nobody reached. A unit test compares every `ProgramState` accessor of the layered state against the materialised patch (overlapping keys in all scopes, exit codes, unreachability, empty sides) and fails if the layer order is flipped. Callgrind large 4.53 G → 2.67 G on its own (−41 %), `patch_state` 1.58 G → 70 M, `drop_glue::<Parameters>` 180 M → 61 M; peak RSS medium 132 → 53 MiB, large 530 → 122 MiB.
+**As built** ([kjanat/shellcheck-rs@32690b5](https://github.com/kjanat/shellcheck-rs/commit/32690b5a0b0d1e6c14f5d011147fe5102bdf5ef9)). `ProgramState`'s three scope maps are `ScopeValues { top: VMap, base: Option<VMap> }`: the node's own map over the invocation's dependency base, resolved at lookup (top, then base), then prefix > local > global as before. `analyze_control_flow` counts how many invocations each node occurs in; a node in exactly one gets `patched_to_external(&base, a)` in O(1), which takes the same cases as `patch_state`/`vm_patch` in the same order (diff version 0 → base; base version 0 or quick-equal → diff; per map an empty or version-equal side collapses to one layer; only the left-biased union stays two layers), so its answers are those of `internal_to_external(&patch_state(&base, a))` by construction. Nodes in two or more invocations take the old path (`patch_state`, then `merge_states_nonempty`, ascending node order), so their states and the merges the version counter sees are unchanged. `deps_to_state` is built once per invocation and shared by O(1) `OrdMap` clones; the invocation map is `mem::take`n out of the `Ctx`; `node_to_data` is filled directly with unreachable placeholders only for nodes nobody reached. A unit test compares every `ProgramState` accessor of the layered state against the materialised patch (overlapping keys in all scopes, exit codes, unreachability, empty sides) and fails if the layer order is flipped. Callgrind large 4.53 G → 2.67 G on its own (−41 %), `patch_state` 1.58 G → 70 M, `drop_glue::<Parameters>` 180 M → 61 M; peak RSS medium 132 → 53 MiB, large 530 → 122 MiB.
 
 ### WP-R3 A hasher for integer keys
 
@@ -244,7 +244,7 @@ Every `HashMap`/`HashSet` keyed by `Node` (`usize`) or `Id` (`i32`) in `cfg.rs` 
 
 Acceptance: tests, gate, fuzz seed 0 ×2000, snapshot unchanged; callgrind on large down ≥ 300 M instructions; no `RandomState` map keyed by `Node` or `Id` left in `cfg.rs`/`cfg_analysis.rs`.
 
-**As built** (`9e8fcb1`). `idhash.rs` holds `IdHasher`, a multiply-and-rotate hasher for small integer keys (the finish rotates by 26 bits because hashbrown takes the low bits for the bucket and the top 7 for the tag), `IdBuild = BuildHasherDefault<IdHasher>`, `IdMap<K, V>` and `IdSet<K>`. Every `HashMap`/`HashSet` keyed by `Node` or `Id` in `cfg.rs` and `cfg_analysis.rs` uses them (`cf_id_to_range`/`cf_id_to_nodes`, `MutGraph`'s maps, the remap/renumber helpers, degree and candidate sets in `remove_unnecessary_structural_nodes`, `topsort`'s and the dominator DFS's `visited`, `Ctx::cache`/`labels`/`pred_flow`/`succ_all`, `token_to_*`, `node_to_data`). Every iteration over those maps was checked: each is sorted, reduced with `max`, or feeds another set, so no order reached output. Left on `RandomState` on purpose: `Ctx::invocations`, keyed by `Vec<Node>` and iterated into the merge order (see WP-R5). Callgrind large −382 M (−8.4 %), medium −138 M (−10.8 %); no `hash_one`/`Sip13Rounds` left near the top, hashbrown is 0.7 % of instructions.
+**As built** ([kjanat/shellcheck-rs@9e8fcb1](https://github.com/kjanat/shellcheck-rs/commit/9e8fcb126b43db409a5febd426075501bfe59e5d)). `idhash.rs` holds `IdHasher`, a multiply-and-rotate hasher for small integer keys (the finish rotates by 26 bits because hashbrown takes the low bits for the bucket and the top 7 for the tag), `IdBuild = BuildHasherDefault<IdHasher>`, `IdMap<K, V>` and `IdSet<K>`. Every `HashMap`/`HashSet` keyed by `Node` or `Id` in `cfg.rs` and `cfg_analysis.rs` uses them (`cf_id_to_range`/`cf_id_to_nodes`, `MutGraph`'s maps, the remap/renumber helpers, degree and candidate sets in `remove_unnecessary_structural_nodes`, `topsort`'s and the dominator DFS's `visited`, `Ctx::cache`/`labels`/`pred_flow`/`succ_all`, `token_to_*`, `node_to_data`). Every iteration over those maps was checked: each is sorted, reduced with `max`, or feeds another set, so no order reached output. Left on `RandomState` on purpose: `Ctx::invocations`, keyed by `Vec<Node>` and iterated into the merge order (see WP-R5). Callgrind large −382 M (−8.4 %), medium −138 M (−10.8 %); no `hash_one`/`Sip13Rounds` left near the top, hashbrown is 0.7 % of instructions.
 
 ### WP-R4 Dispatch command checks by name once per command
 
@@ -252,24 +252,24 @@ Acceptance: tests, gate, fuzz seed 0 ×2000, snapshot unchanged; callgrind on la
 
 Acceptance: tests, gate, fuzz seed 0 ×2000, snapshot unchanged, byte-identical output on the corpus; `CommandCheck::run`-equivalent cost on large ≤ 20 M instructions.
 
-**As built** (`8f5525e`). `checks::commands::register` adds one node check, `CommandTable`, owning a `HashMap<&'static str, Vec<CommandCheck>>` keyed by the check's name string; `all_checks()` builds the list in the old registration order. Per node, `route(t)` returns `None` unless the node is a `T_SimpleCommand` with a literal first word, computes that literal once and applies `checkCommand`'s rules (`/path/cmd` → `Basename` only; `builtin x ..` → `Exactly x` on the rewritten command; otherwise `Exactly name` and `Basename name`), then runs that name's checks in registration order, skipping those whose key kind the route does not select. `dispatch` is replaced by `route` plus `CommandName::matches`, shared with the single-check path, so the optional `deprecate-which` check still registers as its own node check and its emission order is unchanged. Two tests: interleaving/route cases, and the table against the 73 checks run separately on 16 scripts. `ForShell` (8 checks per node, ~5.5 M) is a dialect gate, not a name table, and was left alone. Found, not changed: for two checks on one `CommandName` the port runs them in registration order (older first) with `Exactly`/`Basename` interleaved, whereas Haskell's `insertWith composeAnalyzers` runs the later-registered first and all `Exactly` before all `Basename`; it is unobservable because the comment list is sorted, and the gate/fuzz/snapshot agree. Callgrind large −125 M, medium −61 M.
+**As built** ([kjanat/shellcheck-rs@8f5525e](https://github.com/kjanat/shellcheck-rs/commit/8f5525e5b1020c872c24c1451e441a059c7a87db)). `checks::commands::register` adds one node check, `CommandTable`, owning a `HashMap<&'static str, Vec<CommandCheck>>` keyed by the check's name string; `all_checks()` builds the list in the old registration order. Per node, `route(t)` returns `None` unless the node is a `T_SimpleCommand` with a literal first word, computes that literal once and applies `checkCommand`'s rules (`/path/cmd` → `Basename` only; `builtin x ..` → `Exactly x` on the rewritten command; otherwise `Exactly name` and `Basename name`), then runs that name's checks in registration order, skipping those whose key kind the route does not select. `dispatch` is replaced by `route` plus `CommandName::matches`, shared with the single-check path, so the optional `deprecate-which` check still registers as its own node check and its emission order is unchanged. Two tests: interleaving/route cases, and the table against the 73 checks run separately on 16 scripts. `ForShell` (8 checks per node, ~5.5 M) is a dialect gate, not a name table, and was left alone. Found, not changed: for two checks on one `CommandName` the port runs them in registration order (older first) with `Exactly`/`Basename` interleaved, whereas Haskell's `insertWith composeAnalyzers` runs the later-registered first and all `Exactly` before all `Basename`; it is unobservable because the comment list is sorted, and the gate/fuzz/snapshot agree. Callgrind large −125 M, medium −61 M.
 
 ### Round 2 landed (end-to-end, this container, `hyperfine` 10 runs, GHC 0.11.0 oracle)
 
-Combined head `32690b5` = WP-R3 + WP-R4 + WP-R2, verified once as a whole: 1 524 tests pass; gate 2 048 agree / 0 diverge; fuzz seed 0 ×2000 and seed 156 ×4000 clean; snapshot 4 026 entries unchanged; `-f gcc` and `-f json1` byte-identical to the oracle on startup, small, medium, large and the 120 `many` scripts; clippy, fmt and dprint clean.
+Combined head [kjanat/shellcheck-rs@32690b5](https://github.com/kjanat/shellcheck-rs/commit/32690b5a0b0d1e6c14f5d011147fe5102bdf5ef9) = WP-R3 + WP-R4 + WP-R2, verified once as a whole: 1 524 tests pass; gate 2 048 agree / 0 diverge; fuzz seed 0 ×2000 and seed 156 ×4000 clean; snapshot 4 026 entries unchanged; `-f gcc` and `-f json1` byte-identical to the oracle on startup, small, medium, large and the 120 `many` scripts; clippy, fmt and dprint clean.
 
-| scenario             | after WP-R1 (`02af506`) | after round 2 (`32690b5`) |  oracle | round 2 vs oracle |
-| -------------------- | ----------------------: | ------------------------: | ------: | ----------------: |
-| startup (`-f gcc`)   |                  3.0 ms |     3.6 ms (σ 1.0; noise) | 13.5 ms |              3.8× |
-| small                |                 26.6 ms |                   17.7 ms |  115 ms |              6.5× |
-| medium               |                  314 ms |                    166 ms |  1.40 s |              8.4× |
-| large                |                  1.32 s |                    475 ms |  6.22 s |             13.1× |
-| many (120 files)     |                  676 ms |                    575 ms |  3.84 s |              6.7× |
-| peak RSS medium      |                 131 MiB |                    53 MiB | 251 MiB |                   |
-| peak RSS large       |                 526 MiB |                   122 MiB | 1.2 GiB |                   |
-| instructions startup |                  3.17 M |                    3.05 M |         |                   |
-| instructions medium  |                 1.277 G |             739 M (−42 %) |         |                   |
-| instructions large   |                 4.535 G |           2.155 G (−52 %) |         |                   |
+| scenario             | after WP-R1 ([kjanat/shellcheck-rs@02af506]) | after round 2 ([kjanat/shellcheck-rs@32690b5]) |  oracle | round 2 vs oracle |
+| -------------------- | -------------------------------------------: | ---------------------------------------------: | ------: | ----------------: |
+| startup (`-f gcc`)   |                                       3.0 ms |                          3.6 ms (σ 1.0; noise) | 13.5 ms |              3.8× |
+| small                |                                      26.6 ms |                                        17.7 ms |  115 ms |              6.5× |
+| medium               |                                       314 ms |                                         166 ms |  1.40 s |              8.4× |
+| large                |                                       1.32 s |                                         475 ms |  6.22 s |             13.1× |
+| many (120 files)     |                                       676 ms |                                         575 ms |  3.84 s |              6.7× |
+| peak RSS medium      |                                      131 MiB |                                         53 MiB | 251 MiB |                   |
+| peak RSS large       |                                      526 MiB |                                        122 MiB | 1.2 GiB |                   |
+| instructions startup |                                       3.17 M |                                         3.05 M |         |                   |
+| instructions medium  |                                      1.277 G |                                  739 M (−42 %) |         |                   |
+| instructions large   |                                      4.535 G |                                2.155 G (−52 %) |         |                   |
 
 Per phase after round 2 (`conformance bench --input`): medium total 131 ms = parse 25 / cfg 52 / checks 34; large total 438 ms = parse 100 / cfg 174 / checks 117. The CFG analysis is no longer the single dominant phase; the next round has to work on three fronts at once.
 
@@ -282,3 +282,8 @@ Per phase after round 2 (`conformance bench --input`): medium total 131 ms = par
 - Parser (23 % of large now): `Vec<Context>::clone` 176 M (`try_parse`, `sub_parser`, `read_pending_heredocs`): restore the context stack by truncating to its saved length where the attempt is balanced; `pending_heredocs`/`heredoc_bodies` are cloned per `try_parse` too. `read_term_more`/`read_and_or` self costs next.
 - CFG (40 %): `build_graph` 0.67 G, of which `remove_unnecessary_structural_nodes` 0.30 G and 498 479 `BTreeSet<Node>` inserts for `id_to_nodes` (a sorted `Vec<Node>` per id built once is cheaper); `memcmp` on `Rc<str>` keys inside `OrdMap` (9 %).
 - Checks (27 %): `caai_get_associative_arrays` (104 M, walks the tree per call?), `check_pipe_to_nowhere` 46 M, `check_redirect_to_same` 32 M, `check_number_comparisons` 29 M; `ForShell` as one check resolving the shell once.
+
+[kjanat/shellcheck-rs@5d3fe06]: https://github.com/kjanat/shellcheck-rs/commit/5d3fe06964ee0bea47505e28de8a2dddbe281088
+[kjanat/shellcheck-rs@cdf4a1c]: https://github.com/kjanat/shellcheck-rs/commit/cdf4a1c40d41288359c7842f19afbb5352a72601
+[kjanat/shellcheck-rs@02af506]: https://github.com/kjanat/shellcheck-rs/commit/02af506de87afdc46e4eac275a4d180716acd7e6
+[kjanat/shellcheck-rs@32690b5]: https://github.com/kjanat/shellcheck-rs/commit/32690b5a0b0d1e6c14f5d011147fe5102bdf5ef9

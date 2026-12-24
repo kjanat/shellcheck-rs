@@ -1,13 +1,13 @@
 # Upstream source baseline
 
 The upstream source baseline and oracle are pinned to
-[`5e068a5700cf`](https://github.com/koalaman/shellcheck/commit/5e068a5700cfc7e21db525029ec393626d36fbd4)
+[koalaman/shellcheck@5e068a5](https://github.com/koalaman/shellcheck/commit/5e068a5700cfc7e21db525029ec393626d36fbd4)
 (2026-12-02), the ShellCheck
 [v0.12.0](https://github.com/koalaman/shellcheck/releases/tag/v0.12.0) release.
 rshellcheck's own version number is independent of the upstream version;
 `rshellcheck --version` prints both, the upstream one from `tools/oracle.json`.
 
-The December sync reviews [all changes after `919d37c4d77a`](https://github.com/koalaman/shellcheck/compare/919d37c4d77a7ce16cfc76ebdd781dd6e8081fa5...v0.12.0):
+The December sync reviews [all changes after 919d37c](https://github.com/koalaman/shellcheck/compare/919d37c4d77a7ce16cfc76ebdd781dd6e8081fa5...v0.12.0):
 72 ordinary commits and 43 merge commits. The 50 behavioral commits listed
 below are implemented in Rust with their `prop_` tests. The frozen snapshot was
 regenerated against the unchanged 4,067 inputs: 205 rows changed. The oracle
@@ -59,15 +59,23 @@ sh, bash and busybox. The port reports SC2242 and SC2152 there
 
 The remaining 22 ordinary commits are documentation and Haskell build updates:
 
-- Four manpage commits, `8962d003`, `4318daa9`, `32056346` and `c21eeb54`,
+- Four manpage commits,
+  [koalaman/shellcheck@8962d00](https://github.com/koalaman/shellcheck/commit/8962d003d537c70534844e936f2eb42bd1692f55),
+  [koalaman/shellcheck@4318daa](https://github.com/koalaman/shellcheck/commit/4318daa9bedc8fffaa6581235369c0c823514a66),
+  [koalaman/shellcheck@3205634](https://github.com/koalaman/shellcheck/commit/32056346d0b034d8d6a44bf841c4a0f2659c181c) and
+  [koalaman/shellcheck@c21eeb5](https://github.com/koalaman/shellcheck/commit/c21eeb541eff22aae512a09d738c0a23554f1bc7),
   document the default shellcheckrc paths, the `source-path` directive behind
   `--source-path`, every `--format=json1` field and `-C` for diff output.
-  `5e068a57` is the v0.12.0 release: version 0.12.0 in the Cabal file and the
+  [koalaman/shellcheck@5e068a5](https://github.com/koalaman/shellcheck/commit/5e068a5700cfc7e21db525029ec393626d36fbd4)
+  is the v0.12.0 release: version 0.12.0 in the Cabal file and the
   CHANGELOG, and the 2026 copyright in the manpage. `shellcheck.1.md` carries
   these changes and the `--extended-analysis=full/local/none` text of
-  `8ef590a8` and `2d323d4f`.
-- `7de9817f` corrects two README gallery lines that no longer warn.
-- `12ac0a27` updates upstream's CHANGELOG; `CHANGELOG.md` here carries the
+  [koalaman/shellcheck@8ef590a](https://github.com/koalaman/shellcheck/commit/8ef590a822538051c03de1d17eb455e7f4cc8b52) and
+  [koalaman/shellcheck@2d323d4](https://github.com/koalaman/shellcheck/commit/2d323d4f75887c21176f209e62c725649e1ab6b7).
+- [koalaman/shellcheck@7de9817](https://github.com/koalaman/shellcheck/commit/7de9817ffe6c06e7e02b11007b3c96d344586669)
+  corrects two README gallery lines that no longer warn.
+- [koalaman/shellcheck@12ac0a2](https://github.com/koalaman/shellcheck/commit/12ac0a27be0a02e5ada356e379923d93878a1173)
+  updates upstream's CHANGELOG; `CHANGELOG.md` here carries the
   port's own entry.
 - Fifteen commits change the Haskell build: new Linux x86_64, aarch64
   (Ubuntu 26.04, GHC 9.14.1), armv6hf (cross-compiled), riscv64, Windows
@@ -76,7 +84,7 @@ The remaining 22 ordinary commits are documentation and Haskell build updates:
   version bound, the Snapcraft build and builder documentation. The Rust build
   and release workflow stay as they are.
 
-The November 2 sync reviews [all changes after `c36c85a05ed3`](https://github.com/koalaman/shellcheck/compare/c36c85a05ed3a1560e31bf7d89db040f84ef4556...919d37c4d77a7ce16cfc76ebdd781dd6e8081fa5):
+The November 2 sync reviews [all changes after c36c85a](https://github.com/koalaman/shellcheck/compare/c36c85a05ed3a1560e31bf7d89db040f84ef4556...919d37c4d77a7ce16cfc76ebdd781dd6e8081fa5):
 24 ordinary commits and 21 merge commits. The behavioral changes listed below
 are implemented in Rust, including Bats variable-flow and control-flow handling.
 The frozen snapshot was regenerated against the unchanged 4,067 inputs: four
@@ -114,14 +122,14 @@ The remaining 13 ordinary commits are documentation and infrastructure updates:
   tests move into a GitHub Actions workflow. These upstream Haskell build
   changes do not alter the Rust build or release workflow.
 
-The October 15 integration imports the changes after `98deabe1`: one ordinary
+The October 15 integration imports the changes after [koalaman/shellcheck@98deabe](https://github.com/koalaman/shellcheck/commit/98deabe126a26861fb02aa2b431eaf31e39e6abe): one ordinary
 commit and its merge commit.
 
 | Commit                                                             | Change                                                                                       |
 | ------------------------------------------------------------------ | -------------------------------------------------------------------------------------------- |
 | [814a2d24](https://github.com/koalaman/shellcheck/commit/814a2d24) | SC2292 fix adds no `]` when the test was closed with `]]`; `T_Condition` records the closer. |
 
-The October 11 integration imports the changes after `6dce0df7`: nine ordinary
+The October 11 integration imports the changes after [koalaman/shellcheck@6dce0df](https://github.com/koalaman/shellcheck/commit/6dce0df7c535dd7157af8bd98d2f0ad302148bf5): nine ordinary
 commits and three merge commits. The Rust SC2164 function-tail correction is preserved. The oracle now uses
 pristine upstream source, so it does not contain that local correction.
 
@@ -152,7 +160,7 @@ binary SHA-256. `--verify-only` checks that record without rebuilding.
 No Haskell compiler is installed by the ordinary project mise configuration.
 
 `rust/conformance-corpus.json` preserves the 2,067 extracted scripts and skipped
-property metadata from this repository at `c488d7fb`, before source removal.
+property metadata from this repository at [kjanat/shellcheck-rs@c488d7f](https://github.com/kjanat/shellcheck-rs/commit/c488d7fb9c25aa008c2799651efa0d00fcce7e41), before source removal.
 It includes nine local SC2164 regressions alongside upstream properties. This
 keeps all 4,067 snapshot inputs unchanged and lets snapshots run offline with
 Rust alone. Source paths and line numbers in this corpus refer to that historical
