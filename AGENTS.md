@@ -17,8 +17,29 @@ changes are intentional. Preserve Rust regression tests when updating upstream.
 
 ## Source map
 
-[CONTRIBUTING.md](CONTRIBUTING.md#find-your-way) maps each ShellCheck module to its Rust file. Port functions keep the Haskell
-name in snake_case and carry every Haskell comment. A check lives in the file matching its upstream neighbours.
+Where the code of each upstream Haskell module is now. The Rust layout is free
+to change: move code when another layout works better, and update this table.
+Port functions keep the Haskell name in snake_case and carry every Haskell
+comment.
+
+| Upstream                | Rust                                                    |
+| ----------------------- | ------------------------------------------------------- |
+| `AnalyzerLib.hs`        | `crates/rshellcheck-core/src/analyzer_lib.rs`           |
+| `Analytics.hs`          | `crates/rshellcheck-core/src/analytics/<theme>.rs`      |
+| `Checks/*.hs`           | `crates/rshellcheck-core/src/checks/`                   |
+| `Data.hs`               | `crates/rshellcheck-core/src/data.rs`                   |
+| `Parser.hs`             | `crates/rshellcheck-core/src/parser/`                   |
+| `CFG.hs`, `CFGAnalysis` | `crates/rshellcheck-core/src/cfg.rs`, `cfg_analysis.rs` |
+| `Checker.hs`            | `crates/rshellcheck-core/src/checker.rs`                |
+| CLI, formatters         | `crates/rshellcheck`                                    |
+| WASM bindings           | `crates/rshellcheck-wasm`                               |
+| differential harness    | `crates/conformance`                                    |
+
+Analytics themes: `variables.rs` holds scope and subshell checks,
+`flow.rs` holds variable-flow checks (SC2034, errexit), `commands.rs`,
+`quoting.rs`, `conditions.rs`, `arithmetic.rs`, `loops.rs`,
+`redirections.rs`, `script.rs`. `extensions.rs` holds SC9001
+and SC9002, and `parser/bash_refusals.rs` holds SC9003.
 
 ## Tests
 
@@ -101,7 +122,7 @@ We never diverge on:
 1. Move the pin in `UPSTREAM.md`, `tools/oracle.json` and
    `crates/rshellcheck/upstream.json`, and add one table row per imported
    commit.
-2. Port each commit with its `prop_` tests in the matching Rust module.
+2. Port each commit with its `prop_` tests.
 3. Rebuild the oracle with `tools/oracle.sh`.
 4. Run `cargo conformance-snapshot`, review the diff, commit it with the port.
 5. Run `cargo conformance-gate` and `cargo conformance-fuzz`.
