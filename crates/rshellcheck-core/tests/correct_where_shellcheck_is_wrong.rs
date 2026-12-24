@@ -326,6 +326,16 @@ fn text_with_backticks_on_two_lines_is_not_an_expansion() {
     assert!(!codes(Shell::Bash, "echo 'a \\`b\nc\\`'").contains(&2016));
     assert!(!codes(Shell::Bash, "echo 'The quotes are ` and \".\nUse ` here.'").contains(&2016));
     assert!(!codes(Shell::Bash, "echo '`\n-- a\n`'").contains(&2016));
+    // A line break after the backtick, inside other text. In double quotes bash would run
+    // `hello world` of the first one as a command.
+    for script in [
+        "node -e '\nconst s = `\n  hello world\n`;\nconsole.log(s)'",
+        "psql -c '\nSELECT `\n  name\n` FROM t'",
+        "git commit -m 'Fix the `\n  foo bar\n` thing'",
+        "echo 'Quote chars are \" and `\nuse them wisely, like ` here'",
+    ] {
+        assert!(!codes(Shell::Bash, script).contains(&2016), "{script:?}");
+    }
 }
 
 /// ShellCheck only finds a command in backticks on one line.

@@ -947,7 +947,11 @@ ShellCheck gives nothing. With `printf hello` on one line it gives SC2016.
 for both. Backticks on different lines count when they come in pairs, a command
 name follows the first one, and it is not in a comment. So a drawing of a
 tree with `` `-- `` stays silent. The name can stand on a later line with an
-indent, when nothing follows the backtick on its own line. A backtick next to
+indent, when nothing follows the backtick on its own line and the backticks
+hold the whole quoted text. Inside other text a line break after the backtick
+also opens a template literal of JavaScript or a name in SQL. The port stays
+silent there, and so misses a command that starts on the next line inside
+other text. A backtick next to
 another one counts for nothing: it is a code fence of Markdown, such as
 ` ```sh `, and in double quotes bash would run the lines of the fence.
 The harness puts the text on one line and asks ShellCheck again. It must give
