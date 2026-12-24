@@ -255,8 +255,17 @@ fn completed_statement_notes(
 }
 
 fn unclosed_test_quote(script: &str, port: &[CommentKey], oracle: &[CommentKey]) -> bool {
-    let removed: Vec<_> = oracle.iter().filter(|k| !port.contains(k)).collect();
-    let added: Vec<_> = port.iter().filter(|k| !oracle.contains(k)).collect();
+    let is_the_stop = |k: &&CommentKey| k.code == 1072;
+    let removed: Vec<_> = oracle
+        .iter()
+        .filter(is_the_stop)
+        .filter(|k| !port.contains(k))
+        .collect();
+    let added: Vec<_> = port
+        .iter()
+        .filter(is_the_stop)
+        .filter(|k| !oracle.contains(k))
+        .collect();
     if removed.len() != 1 || added.len() != 1 {
         return false;
     }
@@ -279,10 +288,6 @@ fn unclosed_test_quote(script: &str, port: &[CommentKey], oracle: &[CommentKey])
         || !oracle
             .iter()
             .any(|k| k.code == 1073 && k.message.contains("test expression"))
-        || !port
-            .iter()
-            .filter(|k| *k != new)
-            .eq(oracle.iter().filter(|k| *k != old))
     {
         return false;
     }
@@ -319,6 +324,16 @@ fn unclosed_test_quote(script: &str, port: &[CommentKey], oracle: &[CommentKey])
             && String::from_utf8_lossy(&out.stderr)
                 .contains("unexpected EOF while looking for matching")
     })
+}
+
+/// The oracle's findings with the port's SC1072 in place of its own, for what else differs.
+fn with_the_stop_of(port: &[CommentKey], oracle: &[CommentKey]) -> Vec<CommentKey> {
+    let stop = port.iter().find(|k| k.code == 1072 && !oracle.contains(k));
+    let replaced = |k: &CommentKey| match stop {
+        Some(stop) if k.code == 1072 && !port.contains(k) => stop.clone(),
+        _ => k.clone(),
+    };
+    oracle.iter().map(replaced).collect()
 }
 
 /// Upstream's second function-body exemption: `child` is followed by exactly
@@ -1135,7 +1150,9 @@ fn explain(
         return Some(vec![&COMPLETED_PARSE_NOTES]);
     }
     if enabled(&UNCLOSED_TEST_QUOTE) && unclosed_test_quote(script, port, oracle) {
-        return Some(vec![&UNCLOSED_TEST_QUOTE]);
+        let rest = with_the_stop_of(port, oracle);
+        let others = agree_or_explain(classes, script, filename, shell, port, &rest, runner);
+        return with(&UNCLOSED_TEST_QUOTE, others);
     }
     if enabled(&FUNCTION_TAIL_CD) && function_tail_cd(script, filename, shell, port, oracle) {
         return Some(vec![&FUNCTION_TAIL_CD]);
@@ -1397,9 +1414,45 @@ mod tests {
         }
         assert!(unclosed_test_quote(script, &port, &oracle));
         assert!(!unclosed_test_quote("echo ok", &port, &oracle));
-        let mut shifted = port;
+        let mut shifted = port.clone();
         shifted.iter_mut().find(|k| k.code == 1072).unwrap().column += 1;
         assert!(!unclosed_test_quote(script, &shifted, &oracle));
+        let sanctions =
+            |port: &[CommentKey]| ids(&sanctioned(script, "-", Some("bash"), port, &oracle, None));
+        assert_eq!(sanctions(&port), ["unclosed-test-quote"]);
+        assert_eq!(sanctions(&shifted), [""; 0]);
+        let mut unrelated = port;
+        unrelated.push(key(9999));
+        assert_eq!(sanctions(&unrelated), [""; 0]);
+    }
+
+    #[test]
+    fn an_unclosed_test_quote_after_a_completed_note_needs_both_classes() {
+        if Command::new("bash").arg("--version").output().is_err() {
+            return;
+        }
+        let script = "echo $10\n[* '";
+        let shell = Some("bash");
+        let port = crate::port_keys(script, "-", shell).expect("port");
+        let mut oracle: Vec<_> = port.iter().filter(|k| k.code != 1037).cloned().collect();
+        assert_ne!(oracle, port);
+        oracle.iter_mut().find(|k| k.code == 1072).unwrap().message =
+            "Expected comparison operator (don't wrap commands in []/[[]]). Fix any mentioned problems and try again.".into();
+        assert_eq!(
+            ids(&sanctioned(script, "-", shell, &port, &oracle, None)),
+            ["unclosed-test-quote", "completed-statement-notes"]
+        );
+        for excluded in [&UNCLOSED_TEST_QUOTE, &COMPLETED_PARSE_NOTES] {
+            let classes = without(&[excluded]);
+            assert!(
+                explain(&classes, script, "-", shell, &port, &oracle, None).is_none(),
+                "{}",
+                excluded.id
+            );
+        }
+        let mut unrelated = port;
+        unrelated.push(key(9999));
+        assert!(sanctioned(script, "-", shell, &unrelated, &oracle, None).is_empty());
     }
 
     #[test]
