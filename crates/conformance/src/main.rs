@@ -244,9 +244,25 @@ fn oracle_keys(comments: &[Value]) -> Vec<CommentKey> {
     comments.iter().map(key_from_value).collect()
 }
 
+/// Whether this run reports to a GitHub Actions job: annotations, step outputs and the job
+/// summary.
+///
+/// A test runs the commands inside the job that tests them, and it leaves that job alone. What a
+/// test finds is no finding of the job, and tests run side by side: two that write step outputs
+/// at once break the file that GitHub reads them from, and the step fails with every test
+/// passing.
+pub(crate) fn reports_to_ci() -> bool {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the one place that asks; see clippy.toml"
+    )]
+    let in_a_job = actions_rs::env::is_github_actions();
+    in_a_job && !cfg!(test)
+}
+
 /// Publish a run's numbers as step outputs and a job-summary table.
 pub fn job_summary(headline: &str, stats: &[(&str, &dyn std::fmt::Display)]) {
-    if !actions_rs::env::is_github_actions() {
+    if !reports_to_ci() {
         return;
     }
     for (name, value) in stats {
@@ -465,7 +481,7 @@ fn print_divergences(
     where_of: &std::collections::HashMap<String, (String, usize)>,
     max: usize,
 ) {
-    let ci = actions_rs::env::is_github_actions();
+    let ci = reports_to_ci();
     let report = || {
         for (id, port, oracle) in divergent.iter().take(max) {
             println!("DIVERGE {id}");
@@ -857,6 +873,12 @@ const fn status(res: &Result<bool, String>) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The CI job runs this test too, and there the answer must still be no.
+    #[test]
+    fn a_test_never_reports_to_the_ci_job() {
+        assert!(!reports_to_ci());
+    }
 
     fn ck(code: i64, msg: &str) -> CommentKey {
         CommentKey {
