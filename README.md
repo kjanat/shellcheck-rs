@@ -133,7 +133,7 @@ Did you find another difference? [Report it](CONTRIBUTING.md#report-a-bug).
 
 ## What it adds
 
-- **More shells:** zsh, mksh, oksh, loksh, yash, posh, bosh, osh, brush, FreeBSD sh and NetBSD sh.
+- **11 more shells**, each with [its own rules](#shells).
 - **SC9001:** a typo in the path of the interpreter, such as `#!/usr/bni/env bash`.
 - **SC9002:** a cleanup `trap` that runs on signals and not on a normal exit.
 - **SC9003:** a script that ShellCheck accepts and bash can't read, such as `a | then b`.
@@ -149,6 +149,32 @@ Did you find another difference? [Report it](CONTRIBUTING.md#report-a-bug).
   the way bash does.
 - **zsh:** no SC2086 for an unquoted variable, which zsh doesn't split.
 - **Crashes:** ShellCheck stops without a result on `exit ""` and `$'\U110000'`. `rshellcheck` checks the whole script.
+
+## Shells
+
+| Shells                                            | Rules start from |
+| ------------------------------------------------- | ---------------- |
+| `sh`, `bash`, `dash`, `ksh`, `busybox`            | ShellCheck       |
+| `zsh`, `osh`, `brush`                             | `bash`           |
+| `mksh`, `oksh`, `loksh`                           | `ksh`            |
+| `yash`, `posh`, `bosh`, `freebsd-sh`, `netbsd-sh` | `sh`             |
+
+`rshellcheck` reads the shell from the shebang. You can also set it with `--shell zsh`, with `# shellcheck shell=zsh` in the script, or
+with `shell=zsh` in `.shellcheckrc`.
+
+An extra shell doesn't get a warning that [tests in the real shell](#tested-in-real-shells) show to be wrong for it. FreeBSD's `sh`
+has `local`, so `--shell freebsd-sh` leaves out SC3043 ("In POSIX sh, 'local' is undefined"). In zsh `$array` gives every element, so
+`--shell zsh` leaves out SC2128.
+
+## Tested in real shells
+
+A warning makes a claim, such as "an unquoted expansion word-splits". The validity tests check that claim. Each check in
+[validity/specs](validity/specs) has a small script with the bug and a fixed one. Both scripts run in every shell above, in old and new
+versions such as bash 3.2 and bash 5.3. Each version runs in its own container, and FreeBSD and NetBSD run in a virtual machine.
+
+The results decide which warnings the extra shells don't get. CI runs everything again each week and opens a pull request when a result
+changes. [The report](validity/REPORT.md) shows per check in which versions the bug happens, and
+[docs/validity.md](docs/validity.md) explains the tests.
 
 ## As a library
 
