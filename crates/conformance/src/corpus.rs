@@ -20,6 +20,23 @@
 //! last string literal on the (possibly continued) property line, unescaped
 //! per the Haskell report — `\n`, `\\`, `\"`, `\x41`, `\o17`, `\123`, ASCII
 //! mnemonics like `\NUL`, and string gaps (`\   \`).
+//!
+//! Checker.hs states its properties about the codes of a whole run instead:
+//!
+//! ```haskell
+//! prop_findsParseIssue = check "echo \"$12\"" == [1037]
+//! prop_commentDisablesParseIssue1 =
+//!     null $ check "#shellcheck disable=SC1037\necho \"$12\""
+//! prop_hereDocsAreParsedWithoutTrailingLinefeed = 1044 `elem` result
+//!   where
+//!     result = check "cat << eof"
+//! ```
+//!
+//! There the script is the literal that `check` is applied to.
+//!
+//! A property that names one of these helpers and holds a string literal, and
+//! still gives no script, stops the extraction: its form is one this module
+//! has to learn, and passing it over would take it out of the gate unseen.
 
 use std::path::Path;
 
@@ -38,16 +55,18 @@ pub struct Entry {
     /// name (it is what an id is qualified with), which is not a path: three
     /// of the modules live under `Checks/`.
     pub path: String,
-    /// `verify`, `verifyNot`, `verifyTree`, `verifyNotTree`, `verifyCodes`, or
-    /// one of Parser.hs's `isOk`, `isWarning` and `isNotOk`.
+    /// `verify`, `verifyNot`, `verifyTree`, `verifyNotTree`, `verifyTreeFix`,
+    /// `verifyCodes`, one of Parser.hs's `isOk`, `isWarning` and `isNotOk`, or
+    /// Checker.hs's `check`.
     pub helper: String,
     /// The shell script under test, with Haskell escapes resolved.
     pub script: String,
 }
 
-const HELPERS: [&str; 8] = [
+const HELPERS: [&str; 9] = [
     "verifyNotTree",
     "verifyNot",
+    "verifyTreeFix",
     "verifyTree",
     "verifyCodes",
     "verify",
@@ -57,6 +76,10 @@ const HELPERS: [&str; 8] = [
     "isWarning",
     "isOk",
 ];
+
+/// Checker.hs's helper. It runs the whole checker on its argument, and a
+/// property compares the codes it returns: `check "echo $1" == [2086]`.
+const CHECK: &str = "check";
 
 /// ASCII mnemonic escapes, longest first so `\SOH` wins over `\SO`.
 const MNEMONICS: [(&str, char); 24] = [
@@ -181,11 +204,20 @@ fn unescape(body: &str) -> String {
     out
 }
 
-/// Every top-level string literal in `text`, as unescaped bodies, skipping
-/// anything inside a `--` line comment.
-fn string_literals(text: &str) -> Vec<String> {
+/// A stretch of Haskell source: code, or one string literal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Piece {
+    /// Code between two literals, without its `--` line comments.
+    Code(String),
+    /// The unescaped body of a string literal.
+    Literal(String),
+}
+
+/// `text` as code and string literals in source order.
+fn pieces(text: &str) -> Vec<Piece> {
     let c: Vec<char> = text.chars().collect();
     let mut out = Vec::new();
+    let mut code = String::new();
     let mut i = 0;
     while i < c.len() {
         // A Haskell line comment runs to end of line.
@@ -207,11 +239,13 @@ fn string_literals(text: &str) -> Vec<String> {
                 n += 1;
             }
             if j < c.len() && c[j] == '\'' && n > 0 {
+                code.extend(&c[i..=j]);
                 i = j + 1;
                 continue;
             }
         }
         if c[i] != '"' {
+            code.push(c[i]);
             i += 1;
             continue;
         }
@@ -231,14 +265,68 @@ fn string_literals(text: &str) -> Vec<String> {
             break; // unterminated
         }
         let body: String = c[start..j.min(c.len())].iter().collect();
-        out.push(unescape(&body));
+        out.push(Piece::Code(std::mem::take(&mut code)));
+        out.push(Piece::Literal(unescape(&body)));
         i = j + 1;
     }
+    out.push(Piece::Code(code));
     out
 }
 
-/// Extract every property from one Haskell source file's text.
-fn extract_text(file: &str, text: &str) -> Vec<Entry> {
+/// Every top-level string literal in `text`, as unescaped bodies, skipping
+/// anything inside a `--` line comment.
+fn string_literals(text: &str) -> Vec<String> {
+    pieces(text)
+        .into_iter()
+        .filter_map(|piece| match piece {
+            Piece::Literal(body) => Some(body),
+            Piece::Code(_) => None,
+        })
+        .collect()
+}
+
+/// How often `pieces` name a helper the gate replays, outside the literals.
+fn helper_uses(pieces: &[Piece]) -> usize {
+    pieces
+        .iter()
+        .filter_map(|piece| match piece {
+            Piece::Code(code) => Some(code),
+            Piece::Literal(_) => None,
+        })
+        .flat_map(|code| code.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '\'')))
+        .filter(|identifier| HELPERS.contains(identifier) || *identifier == CHECK)
+        .count()
+}
+
+/// The literals `check` is applied to: each one that follows the word
+/// directly.
+fn checked_literals(pieces: &[Piece]) -> Vec<&str> {
+    pieces
+        .windows(2)
+        .filter_map(|pair| match pair {
+            [Piece::Code(code), Piece::Literal(script)] => {
+                let before = code.trim_end().strip_suffix(CHECK)?;
+                let whole = !before.ends_with(|c: char| c.is_alphanumeric() || c == '_');
+                whole.then_some(script.as_str())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// One `prop_` definition as the source spells it.
+struct Property {
+    id: String,
+    /// 1-based line the definition starts on.
+    line: usize,
+    /// What follows the `=`, up to the `where` block if there is one.
+    body: String,
+    /// The `where` block, or nothing.
+    local: String,
+}
+
+/// Every `prop_` definition in `text` that has a body.
+fn properties(text: &str) -> Vec<Property> {
     let lines: Vec<&str> = text.lines().collect();
     let mut out = Vec::new();
     let mut i = 0;
@@ -249,52 +337,123 @@ fn extract_text(file: &str, text: &str) -> Vec<Entry> {
             continue;
         }
         let defined_at = i + 1;
-        // Haskell layout: a property may continue on following indented lines.
-        let mut joined = line.to_string();
+        // Haskell layout: a property continues on the indented lines below
+        // it. The lines keep their ends, so that a comment ends with its own.
+        let mut body = line.to_string();
+        let mut local = String::new();
+        let mut in_where = false;
         let mut j = i + 1;
-        while j < lines.len()
-            && !lines[j].is_empty()
-            && lines[j].starts_with(char::is_whitespace)
-            && !lines[j].trim_start().starts_with("where")
-        {
-            joined.push(' ');
-            joined.push_str(lines[j].trim_start());
+        while j < lines.len() && !lines[j].is_empty() && lines[j].starts_with(char::is_whitespace) {
+            in_where |= lines[j].trim_start().starts_with("where");
+            let part = if in_where { &mut local } else { &mut body };
+            part.push('\n');
+            part.push_str(lines[j].trim_start());
             j += 1;
         }
         i = j;
 
-        let Some(eq) = joined.find(" = ") else {
+        // The name ends where the identifier does. The `=` follows with or
+        // without spaces around it: upstream writes `prop_a =verify` and
+        // `prop_b= verify` too.
+        let name_len = body
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '\''))
+            .unwrap_or(body.len());
+        let Some(rest) = body[name_len..].trim_start().strip_prefix('=') else {
             continue;
         };
-        let id = joined[..eq].trim().to_string();
-        let body = joined[eq + 3..].trim_start();
-        let body = body
-            .strip_prefix("not $ isOk")
-            .map_or_else(|| body.to_string(), |rest| format!("isNotOk{rest}"));
-        let body = body.as_str();
-        // The helper is the leading identifier of the body.
-        let Some(helper) = HELPERS.iter().find(|h| {
-            body.starts_with(**h) && !body[h.len()..].starts_with(|c: char| c.is_alphanumeric())
-        }) else {
-            continue;
-        };
-        // The script is the last string literal on the line: a parenthesised
-        // target like `(checkSudoArgs "sudo")` contributes an earlier one.
-        let Some(script) = string_literals(body).pop() else {
-            continue;
-        };
-        out.push(Entry {
-            id,
-            file: file.to_string(),
+        out.push(Property {
+            id: body[..name_len].to_string(),
             line: defined_at,
-            // Filled in by `coverage`, which is the only caller that knows
-            // where the file sits in the tree.
-            path: String::new(),
-            helper: (*helper).to_string(),
-            script,
+            body: rest.to_string(),
+            local,
         });
     }
     out
+}
+
+/// The helper a property states itself with, and the script it is about.
+fn replayable(property: &Property) -> Option<(&'static str, String)> {
+    let body = pieces(&property.body);
+    // The helper is the leading identifier of the body.
+    let leading = match body.first() {
+        Some(Piece::Code(code)) => code.trim_start(),
+        _ => "",
+    };
+    let leading = leading
+        .strip_prefix("not $ isOk")
+        .map_or_else(|| leading.to_string(), |rest| format!("isNotOk{rest}"));
+    let helper = HELPERS.iter().find(|h| {
+        leading.starts_with(**h) && !leading[h.len()..].starts_with(|c: char| c.is_alphanumeric())
+    });
+    let literals: Vec<&str> = body
+        .iter()
+        .filter_map(|piece| match piece {
+            Piece::Literal(literal) => Some(literal.as_str()),
+            Piece::Code(_) => None,
+        })
+        .collect();
+    // Two helpers in one property are two scripts, and one entry would lose
+    // the other. No property has them, and `unreadable` reports one that
+    // does.
+    if helper_uses(&body) > 1 {
+        return None;
+    }
+    match helper {
+        // `verifyTreeFix check script expected`: the last literal is the
+        // script after its fixes, and the one before it is the script.
+        Some(&"verifyTreeFix") => {
+            let script = literals.len().checked_sub(2).map(|at| literals[at])?;
+            Some(("verifyTreeFix", script.to_string()))
+        }
+        // The script is the last string literal on the line: a parenthesised
+        // target like `(checkSudoArgs "sudo")` contributes an earlier one.
+        Some(helper) => Some((*helper, (*literals.last()?).to_string())),
+        None => {
+            let local = pieces(&property.local);
+            let mut checked = checked_literals(&body);
+            checked.extend(checked_literals(&local));
+            let [script] = checked[..] else {
+                return None;
+            };
+            Some((CHECK, script.to_string()))
+        }
+    }
+}
+
+/// True if `property` names a helper the gate replays and holds a string
+/// literal: it carries a script, whatever [`replayable`] made of it.
+fn carries_a_script(property: &Property) -> bool {
+    let all = pieces(&format!("{}\n{}", property.body, property.local));
+    helper_uses(&all) > 0 && all.iter().any(|piece| matches!(piece, Piece::Literal(_)))
+}
+
+/// The properties of one source file that carry a script and gave none.
+fn unreadable(text: &str) -> Vec<String> {
+    properties(text)
+        .into_iter()
+        .filter(|property| replayable(property).is_none() && carries_a_script(property))
+        .map(|property| property.id)
+        .collect()
+}
+
+/// Extract every property from one Haskell source file's text.
+fn extract_text(file: &str, text: &str) -> Vec<Entry> {
+    properties(text)
+        .into_iter()
+        .filter_map(|property| {
+            let (helper, script) = replayable(&property)?;
+            Some(Entry {
+                id: property.id,
+                file: file.to_string(),
+                line: property.line,
+                // Filled in by `coverage`, which is the only caller that knows
+                // where the file sits in the tree.
+                path: String::new(),
+                helper: helper.to_string(),
+                script,
+            })
+        })
+        .collect()
 }
 
 /// One optional check, as its `CheckDescription` declares it: the `--enable`
@@ -426,8 +585,8 @@ pub struct Extent {
 /// the pin, so a tree that gives other numbers is not the pinned one, or the
 /// extraction no longer reads it.
 pub const PINNED: Extent = Extent {
-    replayable: 2251,
-    unreplayable: 324,
+    replayable: 2287,
+    unreplayable: 288,
     optional_checks: 12,
 };
 
@@ -500,6 +659,7 @@ pub fn coverage(src_dir: &Path) -> Result<Coverage, String> {
     files.sort();
     let mut out = Vec::new();
     let mut skipped = Vec::new();
+    let mut unread = Vec::new();
     for f in &files {
         let text = std::fs::read_to_string(f).map_err(|e| format!("{}: {e}", f.display()))?;
         let name = f
@@ -516,6 +676,11 @@ pub fn coverage(src_dir: &Path) -> Result<Coverage, String> {
         for e in &mut entries {
             e.path.clone_from(&rel);
         }
+        unread.extend(
+            unreadable(&text)
+                .into_iter()
+                .map(|id| format!("{rel} {id}")),
+        );
         // Every property the file defines, so the ones with no script to
         // replay are counted rather than passed over in silence.
         let extracted: std::collections::HashSet<&str> =
@@ -526,6 +691,15 @@ pub fn coverage(src_dir: &Path) -> Result<Coverage, String> {
             }
         }
         out.extend(entries);
+    }
+    if !unread.is_empty() {
+        return Err(format!(
+            "{} properties name a helper the gate replays and hold a string literal, but \
+             gave no script. Teach `replayable` in crates/conformance/src/corpus.rs their \
+             form:\n  {}",
+            unread.len(),
+            unread.join("\n  ")
+        ));
     }
     out.sort_by(|a, b| a.id.cmp(&b.id));
     // Two modules can define the same property name -- Analytics.hs and
@@ -670,7 +844,7 @@ mod tests {
                 "{refused}"
             );
             assert!(
-                refused.contains("the pinned tree holds 2251 properties with a script, 324 without and 12 optional checks"),
+                refused.contains("the pinned tree holds 2287 properties with a script, 288 without and 12 optional checks"),
                 "{refused}"
             );
         }
@@ -714,6 +888,129 @@ mod tests {
         );
         assert_eq!(e[0].helper, "isNotOk");
         assert_eq!(e[0].script, "[[ x ]] foo");
+    }
+
+    #[test]
+    fn the_equals_sign_needs_no_spaces() {
+        let e = extract_text(
+            "X.hs",
+            "prop_a =verifyNotTree checkFoo \"one\"\n\
+             prop_b= verify checkFoo \"two\"\n\
+             prop_c=verify checkFoo \"three\"\n",
+        );
+        let found: Vec<_> = e
+            .iter()
+            .map(|x| (x.id.as_str(), x.helper.as_str(), x.script.as_str()))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("prop_a", "verifyNotTree", "one"),
+                ("prop_b", "verify", "two"),
+                ("prop_c", "verify", "three"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_fix_property_names_the_script_before_its_fixed_text() {
+        let e = extract_text(
+            "X.hs",
+            r#"prop_x = verifyTreeFix checkFoo "[ -x foo ]" "[[ -x foo ]]""#,
+        );
+        assert_eq!(e[0].helper, "verifyTreeFix");
+        assert_eq!(e[0].script, "[ -x foo ]");
+        let e = extract_text("X.hs", r#"prop_x = verifyTreeFix checkFoo "only""#);
+        assert_eq!(e, Vec::<Entry>::new());
+    }
+
+    #[test]
+    fn a_comment_line_ends_with_its_line() {
+        let e = extract_text(
+            "X.hs",
+            "prop_x =\n    -- expects \"this\" to pass\n    verify checkFoo \"script\"\n",
+        );
+        assert_eq!(e.len(), 1);
+        assert_eq!(e[0].script, "script");
+    }
+
+    #[test]
+    fn a_checker_property_names_the_script_check_is_applied_to() {
+        let text = "prop_a = check \"echo \\\"$12\\\"\" == [1037]\n\
+                    prop_b =\n    null $ check \"true\"\n\
+                    prop_c = [2086] == check \"echo $1\"\n\
+                    prop_d = null $\n    check \"#!/bin/sh\\ntrue\"\n";
+        let found: Vec<_> = extract_text("Checker.hs", text)
+            .into_iter()
+            .map(|x| (x.id, x.helper, x.script))
+            .collect();
+        let entry =
+            |id: &str, script: &str| (id.to_string(), "check".to_string(), script.to_string());
+        assert_eq!(
+            found,
+            [
+                entry("prop_a", "echo \"$12\""),
+                entry("prop_b", "true"),
+                entry("prop_c", "echo $1"),
+                entry("prop_d", "#!/bin/sh\ntrue"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_checker_property_can_name_its_script_in_a_where_block() {
+        let text = "prop_a = 1044 `elem` result\n  where\n    result = check \"cat << eof\"\n\
+                    prop_b = verify checkFoo \"next\"\n";
+        let e = extract_text("Checker.hs", text);
+        assert_eq!(e.len(), 2);
+        assert_eq!((e[0].id.as_str(), e[0].line), ("prop_a", 1));
+        assert_eq!(e[0].script, "cat << eof");
+        assert_eq!((e[1].id.as_str(), e[1].line), ("prop_b", 4));
+    }
+
+    // These run the checker with other files, another file name or an rc
+    // file. One script does not replay them, and no entry is the honest
+    // answer.
+    #[test]
+    fn a_checker_property_with_more_than_a_script_gives_no_entry() {
+        let text = "prop_a =\n    null $ checkWithIncludes [(\"lib\", \"bar=1\")] \"source lib\"\n\
+                    prop_b = null result\n  where\n    result = checkWithSpec [] emptyCheckSpec {\n        \
+                    csFilename = \"file.ksh\",\n        csScript = \"(( 3.14 ))\"\n    }\n\
+                    prop_c = all check optionalTreeChecks\n  where\n    check (desc, check) =\n        \
+                    verifyNotTree check (cdNegative desc)\n";
+        assert_eq!(extract_text("Checker.hs", text), Vec::<Entry>::new());
+        assert_eq!(unreadable(text), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_property_with_a_script_and_no_entry_is_named() {
+        let text = "prop_plain = verify checkFoo \"fine\"\n\
+                    prop_both = and [verify checkFoo \"a\", verifyNot checkFoo \"b\"]\n\
+                    prop_and = verify checkFoo \"a\" && verifyNot checkFoo \"b\"\n\
+                    prop_twice = check \"a\" == check \"b\"\n\
+                    prop_negated = not (isOk readFoo \"x\")\n\
+                    prop_pure = groupByLink (==) \"ab\" == [\"a\", \"b\"]\n";
+        assert_eq!(
+            unreadable(text),
+            ["prop_both", "prop_and", "prop_twice", "prop_negated"]
+        );
+    }
+
+    #[test]
+    fn extraction_stops_at_a_property_it_cannot_read() {
+        let scratch = crate::oracle::testing::Scratch::new("corpus-unreadable");
+        let src = scratch.path().join("src/ShellCheck");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("X.hs"), "prop_a = verify checkFoo \"one\"\n").unwrap();
+        assert_eq!(coverage(&src).map(|c| c.entries.len()), Ok(1));
+
+        std::fs::write(
+            src.join("X.hs"),
+            "prop_a = verify checkFoo \"one\"\nprop_b = id $ verify checkFoo \"two\"\n",
+        )
+        .unwrap();
+        let refused = coverage(&src).map(|c| c.entries.len()).unwrap_err();
+        assert!(refused.contains("src/ShellCheck/X.hs prop_b"), "{refused}");
     }
 
     #[test]
