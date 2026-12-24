@@ -459,9 +459,12 @@ fn function_tail_cd(
                                     && body.iter().any(|t| t.id() == child.id()))
                         });
                     }
-                    InnerToken::T_DollarExpansion(_)
-                    | InnerToken::T_Backticked(_)
-                    | InnerToken::T_Banged(_)
+                    InnerToken::T_DollarExpansion(commands)
+                    | InnerToken::T_Backticked(commands) => {
+                        overwritten |= follows(commands)
+                            || !assignment_returns_status_of(parent, &parents, &tokens);
+                    }
+                    InnerToken::T_Banged(_)
                     | InnerToken::T_Backgrounded(_)
                     | InnerToken::T_KshCoprocess(_)
                     | InnerToken::T_CoProc { .. }
@@ -478,6 +481,54 @@ fn function_tail_cd(
             false
         })
     })
+}
+
+/// Whether the status of `substitution` is the status of its command: `x=$(cd dir)` and no
+/// more. The substitution is the whole value of the only assignment, and no command name
+/// follows. Bash and dash return the status of the `cd` there, so an SC2164 for it corrects
+/// nothing.
+fn assignment_returns_status_of(
+    substitution: &rshellcheck_core::ast::Token,
+    parents: &rshellcheck_core::idhash::IdMap<rshellcheck_core::ast::Id, rshellcheck_core::ast::Id>,
+    tokens: &rshellcheck_core::idhash::IdMap<
+        rshellcheck_core::ast::Id,
+        rshellcheck_core::ast::Token,
+    >,
+) -> bool {
+    use rshellcheck_core::ast::InnerToken;
+    use rshellcheck_core::ast::Token;
+    let parent = |t: &Token| parents.get(&t.id()).and_then(|id| tokens.get(id));
+    let only = |parts: &[Token], part: &Token| matches!(parts, [one] if one.id() == part.id());
+    let mut part = substitution;
+    let mut up = parent(part);
+    if let Some(quoted) = up
+        && let InnerToken::T_DoubleQuoted(parts) = &*quoted.inner
+    {
+        if !only(parts, part) {
+            return false;
+        }
+        part = quoted;
+        up = parent(quoted);
+    }
+    let Some(word) = up else {
+        return false;
+    };
+    let (Some(assignment), InnerToken::T_NormalWord(parts)) = (parent(word), &*word.inner) else {
+        return false;
+    };
+    let (Some(command), InnerToken::T_Assignment { indices, value, .. }) =
+        (parent(assignment), &*assignment.inner)
+    else {
+        return false;
+    };
+    only(parts, part)
+        && indices.is_empty()
+        && value.id() == word.id()
+        && matches!(
+            &*command.inner,
+            InnerToken::T_SimpleCommand { assignments, words }
+                if words.is_empty() && only(assignments, assignment)
+        )
 }
 
 fn port_parameters(
@@ -1196,6 +1247,9 @@ mod tests {
             "!/zsh\nf(){coproc select x in `` do cd<'';done }",
             "r(){coproc N select x in `` do cd<'';done;}",
             "f() { echo $(cd /missing); }",
+            "f() { x=$(cd /missing; pwd); }",
+            "f() { local x=$(cd /missing); }",
+            "f() { x=$(cd /missing) true; }",
             "f() { coproc { cd /missing; }; }",
             "f() { cd /missing & }",
             "f() { case x in x) cd /missing; echo continued;; esac; }",
@@ -1246,6 +1300,29 @@ mod tests {
             assert!(
                 !function_tail_cd(script, "-", Some("bash"), &port, &oracle),
                 "{script}"
+            );
+        }
+    }
+
+    /// Bash and dash return the status of the `cd` from `f` in the first script of each pair. The
+    /// second one loses it, and gives the same SC2164 at the same place.
+    #[test]
+    fn a_cd_whose_status_an_assignment_returns_is_not_sanctioned() {
+        for (returned, lost) in [
+            ("f() { x=$(cd /missing); }", "f() { : $(cd /missing); }"),
+            ("f() { x=`cd /missing`; }", "f() { : `cd /missing`; }"),
+            (
+                "f() { x=\"$(cd /missing)\"; }",
+                "f() { : \"$(cd /missing)\"; }",
+            ),
+        ] {
+            let port = crate::port_keys(lost, "-", Some("bash")).expect("port");
+            assert!(port.iter().any(|k| k.code == 2164), "{lost}: {port:?}");
+            let oracle: Vec<_> = port.iter().filter(|k| k.code != 2164).cloned().collect();
+            assert!(function_tail_cd(lost, "-", Some("bash"), &port, &oracle));
+            assert!(
+                !function_tail_cd(returned, "-", Some("bash"), &port, &oracle),
+                "{returned}"
             );
         }
     }

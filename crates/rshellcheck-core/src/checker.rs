@@ -608,6 +608,19 @@ mod source_tests {
             "if true; then if true; then cd /missing; fi; echo continued; fi",
             "if true; then cd /missing; echo continued; fi; return",
             "if true; then cd /missing; echo continued; fi; exit $?",
+            "x=$(cd /missing; pwd)",
+            "x=$(cd /missing)$(true)",
+            "x=$(cd /missing) y=$(true)",
+            "x=$(cd /missing)${y:-$(true)}",
+            "x=$(cd /missing)$((1 + $(echo 1)))",
+            "x=($(cd /missing) $(true))",
+            "x[$(true)]=$(cd /missing)",
+            "local x=$(cd /missing)",
+            "export x=$(cd /missing)",
+            "x=$(cd /missing) true",
+            "echo $(cd /missing)",
+            "x=$(cd /missing | cat)",
+            "x=$(! cd /missing)",
         ] {
             let script = format!("#!/bin/bash\nf() {{ {body}; }}\n");
             assert!(check(&script).contains(&2164), "{script}");
@@ -630,6 +643,21 @@ mod source_tests {
             "set -o pipefail; printf x | cd /missing",
             "cd /missing || return 1; echo continued",
             "if cd /missing; then echo succeeded; fi",
+            // An assignment without a command returns the status of its last command
+            // substitution: 1 in bash and 2 in dash for each of these.
+            "x=$(cd /missing)",
+            "x=`cd /missing`",
+            "x=\"$(cd /missing)\"",
+            "x=a$(cd /missing)b",
+            "x=$(true)$(cd /missing)",
+            "x=$(true) y=$(cd /missing)",
+            "x=$(cd /missing) y=1",
+            "x=$(echo a; cd /missing)",
+            "x=$( (cd /missing) )",
+            "x=$(if true; then cd /missing; fi)",
+            "x=$(cd /missing) >/dev/null",
+            "x=$(x=$(cd /missing))",
+            "if true; then x=$(cd /missing); fi",
         ] {
             let script = format!("#!/bin/bash\nf() {{ {body}; }}\n");
             assert!(!check(&script).contains(&2164), "{script}");

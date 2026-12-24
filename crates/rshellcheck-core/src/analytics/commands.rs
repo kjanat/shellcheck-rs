@@ -797,6 +797,16 @@ fn is_last_command_in_function(params: &Parameters, t: &Token) -> bool {
         commands.last().is_some_and(|last| last.id() == child.id())
     };
     while let Some(parent) = params.parent(cur) {
+        if let InnerToken::T_DollarExpansion(commands) | InnerToken::T_Backticked(commands) =
+            &*parent.inner
+        {
+            // `x=$(cd dir)` returns the status of the `cd`.
+            match assignment_with_the_status_of(params, parent) {
+                Some(assignment) if ends_with(commands, cur) => cur = assignment,
+                _ => return false,
+            }
+            continue;
+        }
         // Each ancestor must preserve this command's return status. Being
         // somewhere inside the final compound statement is insufficient.
         let propagates = match &*parent.inner {
@@ -838,6 +848,51 @@ fn is_last_command_in_function(params: &Parameters, t: &Token) -> bool {
         cur = parent;
     }
     false
+}
+
+/// The command that returns the status of `substitution`. It has assignments and no command
+/// name, and `substitution` is the last command substitution it runs, in the value of a plain
+/// `name=word`. Bash and dash agree on this. `None` for any other place, and where an index or a
+/// process substitution makes the order uncertain.
+fn assignment_with_the_status_of<'a>(
+    params: &'a Parameters,
+    substitution: &Token,
+) -> Option<&'a Token> {
+    let mut word = params.parent(substitution)?;
+    if matches!(&*word.inner, InnerToken::T_DoubleQuoted(_)) {
+        word = params.parent(word)?;
+    }
+    let assignment = params.parent(word)?;
+    let command = params.parent(assignment)?;
+    let (InnerToken::T_NormalWord(_), InnerToken::T_Assignment { value, .. }) =
+        (&*word.inner, &*assignment.inner)
+    else {
+        return None;
+    };
+    let InnerToken::T_SimpleCommand { assignments, words } = &*command.inner else {
+        return None;
+    };
+    if value.id() != word.id() || !words.is_empty() {
+        return None;
+    }
+    // The substitutions the command itself runs, in the order of the script.
+    let mut last = None;
+    let mut pending: Vec<&Token> = assignments.iter().rev().collect();
+    while let Some(t) = pending.pop() {
+        match &*t.inner {
+            InnerToken::T_Assignment { indices, .. } if !indices.is_empty() => return None,
+            InnerToken::T_ProcSub { .. } | InnerToken::T_DollarBraceCommandExpansion { .. } => {
+                return None;
+            }
+            InnerToken::T_DollarExpansion(_) | InnerToken::T_Backticked(_) => last = Some(t.id()),
+            _ => {
+                let first = pending.len();
+                t.inner.for_each_child(|c| pending.push(c));
+                pending[first..].reverse();
+            }
+        }
+    }
+    (last == Some(substitution.id())).then_some(command)
 }
 
 /// Upstream's second `checkUncheckedCdPushdPopd` function-body case: `child`

@@ -692,7 +692,20 @@ two scripts give
 ```
 
 `f() { cd /missing; return; }` and a final `cd` in a status-preserving branch
-stay exempt, as upstream has them.
+stay exempt, as upstream has them. So does a `cd` that ends the last command
+substitution of a command with assignments only, because that command returns
+the status of the substitution:
+
+```
+$ bash -c 'f() { x=$(cd /missing); }; f; echo "status $?"'
+environment: line 1: cd: /missing: No such file or directory
+status 1
+$ bash -c 'f() { x=$(cd /missing; pwd); }; f; echo "status $?"'
+environment: line 1: cd: /missing: No such file or directory
+status 0
+```
+
+Dash gives status 2 and 0. The second one gets SC2164.
 
 The external oracle is pristine upstream. Rust unit tests and the frozen
 snapshot corpus preserve the correction. The differential harness sanctions
@@ -702,7 +715,8 @@ statement before a closing `return` or `exit`) and a subsequent command, loop
 iteration (including `select`), non-final pipeline position, negation,
 asynchronous execution, command substitution, or case fallthrough. A final
 pipeline command propagates its failure and does not earn an extra SC2164
-warning. All remaining diagnostics must agree exactly; other SC2164 differences
+warning. Neither does a command substitution that is the whole value of a lone
+assignment, as in `f() { x=$(cd /missing); }`. All remaining diagnostics must agree exactly; other SC2164 differences
 still fail.
 
 ## Follow-up diagnostics
