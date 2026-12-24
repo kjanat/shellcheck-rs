@@ -56,11 +56,16 @@ them idempotent, or have the signal handler exit and leave cleanup to EXIT.
 
 This is a focused heuristic, not resource-lifetime or trap-reachability analysis.
 An EXIT trap of the same scope with a recognized cleanup counts, whatever it
-cleans up. A trap that also names RETURN or ERR is left alone: bash runs it when
-the function returns or a command fails, so it is not signal-only. An `exit`
-inside the function still skips a RETURN trap. The check does
+cleans up. A trap that also names ERR, or RETURN inside a function, is left
+alone: bash runs it when a command fails or the function returns, so it is not
+signal-only. An `exit` inside the function still skips a RETURN trap. Outside a
+function a RETURN trap only runs when a sourced file ends, so it does not count.
+The check does
 not prove that registration executes, remains installed, or releases a resource.
-Functions, subshells, and command substitutions are treated separately. Arbitrary
+A function runs in the shell that calls it: an EXIT trap of the scope that
+defines the function covers a signal trap set inside it. An EXIT trap set inside
+a function covers nothing outside, because the function may never be called.
+Subshells and command substitutions are treated separately. Arbitrary
 helper names, dynamically assembled actions, and resources without any cleanup
 trap remain outside its coverage. Suppress SC9002 when signal-only cleanup is
 intentional.

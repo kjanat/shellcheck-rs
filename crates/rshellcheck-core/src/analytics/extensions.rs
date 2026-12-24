@@ -181,6 +181,11 @@ pub(super) fn check_cleanup_traps(_params: &Parameters, root: &Token, out: &mut 
     struct Scope<'a> {
         traps: Vec<(&'a Token, String, Vec<String>)>,
         pending: Vec<&'a Token>,
+        /// A function runs in the shell that calls it, so an EXIT trap of the scope around it
+        /// covers a signal trap that the function sets.
+        is_function: bool,
+        /// The signal traps of functions defined here that found no cleanup at exit there.
+        from_functions: Vec<&'a Token>,
     }
     impl<'a> Scope<'a> {
         fn new(root: &'a Token) -> Self {
@@ -190,6 +195,8 @@ pub(super) fn check_cleanup_traps(_params: &Parameters, root: &Token, out: &mut 
             Self {
                 traps: Vec::new(),
                 pending,
+                is_function: matches!(&*root.inner, InnerToken::T_Function { .. }),
+                from_functions: Vec::new(),
             }
         }
     }
@@ -198,8 +205,9 @@ pub(super) fn check_cleanup_traps(_params: &Parameters, root: &Token, out: &mut 
     let mut scopes = vec![Scope::new(root)];
     while let Some(scope) = scopes.last_mut() {
         if let Some(token) = scope.pending.pop() {
-            // A trap in a function/subshell/substitution cannot establish an
-            // EXIT handler in the enclosing execution scope.
+            // A trap in a subshell or a substitution cannot establish an EXIT
+            // handler in the enclosing execution scope. One in a function does
+            // so only when the function is called.
             if matches!(
                 &*token.inner,
                 InnerToken::T_Function { .. }
@@ -218,9 +226,16 @@ pub(super) fn check_cleanup_traps(_params: &Parameters, root: &Token, out: &mut 
             scope.pending[first..].reverse();
             continue;
         }
-        let Some(Scope { traps, .. }) = scopes.pop() else {
+        let Some(Scope {
+            traps,
+            is_function,
+            from_functions,
+            ..
+        }) = scopes.pop()
+        else {
             break;
         };
+        let in_a_function = is_function || scopes.iter().any(|scope| scope.is_function);
         let exit = |s: &String| matches!(s.as_str(), "EXIT" | "0");
         // Whether a trap of this scope cleans up at exit. Parsed once, and only when asked.
         let cleans_up_at_exit = std::cell::LazyCell::new(|| {
@@ -228,10 +243,13 @@ pub(super) fn check_cleanup_traps(_params: &Parameters, root: &Token, out: &mut 
                 .iter()
                 .any(|(_, action, signals)| signals.iter().any(exit) && cleans_up(action))
         });
+        let mut uncovered = from_functions;
         for (token, action, signals) in &traps {
             // RETURN and ERR are no signals: the trap also runs when a function returns or a
-            // command fails.
-            let no_signal = |s: &String| exit(s) || matches!(s.as_str(), "RETURN" | "ERR");
+            // command fails. Outside a function a RETURN trap only runs in a sourced file.
+            let no_signal = |s: &String| {
+                exit(s) || s == "ERR" || (in_a_function && s == "RETURN")
+            };
             if signals.iter().any(no_signal)
                 || !signals.iter().any(|s| {
                     matches!(
@@ -242,14 +260,24 @@ pub(super) fn check_cleanup_traps(_params: &Parameters, root: &Token, out: &mut 
             {
                 continue;
             }
-            if cleans_up(action) && !*cleans_up_at_exit {
-                warn(
-                    out,
-                    token.id(),
-                    9002,
-                    "This cleanup trap only handles signals. Consider EXIT to also clean up after errors, end of input, and normal exit.",
-                );
+            if cleans_up(action) {
+                uncovered.push(token);
             }
+        }
+        if uncovered.is_empty() || *cleans_up_at_exit {
+            continue;
+        }
+        if is_function && let Some(outer) = scopes.last_mut() {
+            outer.from_functions.extend(uncovered);
+            continue;
+        }
+        for token in uncovered {
+            warn(
+                out,
+                token.id(),
+                9002,
+                "This cleanup trap only handles signals. Consider EXIT to also clean up after errors, end of input, and normal exit.",
+            );
         }
     }
 }
@@ -350,7 +378,8 @@ ${ENGINE} stop "${CONTAINER_ID}" 2>/dev/null || true
             "trap -- 'rm -f \"$tmp\"' 2 15",
             "trap 'cleanup' TERM; f() { trap 'cleanup' EXIT; }",
             "trap 'cleanup' INT; (trap 'cleanup' EXIT)",
-            "f() { trap 'cleanup' INT; }; trap 'cleanup' EXIT",
+            "(trap 'cleanup' INT); trap 'cleanup' EXIT",
+            "f() { (trap 'cleanup' INT); }; trap 'cleanup' EXIT",
             "trap 'cleanup' INT; trap 'echo done' EXIT",
         ] {
             assert!(codes(script, &[]).contains(&9002), "{script}");
@@ -392,9 +421,43 @@ ${ENGINE} stop "${CONTAINER_ID}" 2>/dev/null || true
             "trap 'kill -INT $$ \"$child\"' INT",
             "trap 'kill 0' INT",
             "trap 'kill -INT $$' EXIT; trap 'rm -f \"$tmp\"' INT",
-            "f() { trap 'rm -f \"$tmp\"' INT; }; trap 'rm -f \"$tmp\"' EXIT",
         ] {
             assert!(codes(script, &[]).contains(&9002), "{script}");
         }
+    }
+
+    /// A function runs in the shell that calls it. Bash and dash remove the file at a normal
+    /// exit in the first list, whether `f` is called or not. In the second list the EXIT trap
+    /// is only set when `f` is called, so bash leaves the file without the call.
+    #[test]
+    fn an_exit_trap_around_a_function_covers_the_traps_it_sets() {
+        for script in [
+            "f() { trap 'rm -f \"$tmp\"; exit 130' INT; }; trap 'rm -f \"$tmp\"' EXIT; f",
+            "f() { trap 'cleanup' INT; }; trap 'cleanup' EXIT",
+            "trap 'cleanup' EXIT; f() { g() { trap 'cleanup' TERM; }; }",
+            "(f() { trap 'cleanup' INT; }; trap 'cleanup' EXIT)",
+        ] {
+            assert!(!codes(script, &[]).contains(&9002), "{script}");
+        }
+        for script in [
+            "trap 'cleanup' TERM; f() { trap 'cleanup' EXIT; }",
+            "f() { trap 'cleanup' INT; }; g() { trap 'cleanup' EXIT; }",
+            "f() { trap 'cleanup' INT; }",
+            "(f() { trap 'cleanup' INT; }); trap 'cleanup' EXIT",
+        ] {
+            assert_eq!(
+                codes(script, &[]).iter().filter(|&&c| c == 9002).count(),
+                1,
+                "{script}"
+            );
+        }
+    }
+
+    /// Bash leaves the file at a normal exit: a RETURN trap outside a function runs when a
+    /// sourced file ends, and not when a script does.
+    #[test]
+    fn a_return_trap_outside_a_function_is_no_cleanup_at_exit() {
+        assert!(codes("trap 'rm -f \"$tmp\"' RETURN INT TERM", &[]).contains(&9002));
+        assert!(!codes("f() { trap 'rm -f \"$tmp\"' RETURN INT TERM; }", &[]).contains(&9002));
     }
 }
