@@ -8,7 +8,8 @@
 //! A sanction is where the comparison trusts the port. The run prints, for each class, how many
 //! scripts it sanctioned and how many findings only one tool gives in them. `--sanctioned-report`
 //! writes each of those scripts with its classes and those findings to a file, for a reader to
-//! check them.
+//! check them. The file is there only when the run compared every script and wrote all of it, so
+//! an empty file says that the run sanctioned nothing.
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -29,10 +30,8 @@ use crate::script_files;
 const SHOWN_PER_SCRIPT: usize = 10;
 
 pub fn run(args: &Args) -> Result<bool, String> {
-    // A run that stops early leaves no report of an earlier run behind, and a file that cannot be
-    // written stops the run before the scripts are compared.
     if let Some(file) = &args.script_files.sanctioned_report {
-        write_report(file, "")?;
+        clear_report(file)?;
     }
     let mut paths: Vec<PathBuf> = Vec::new();
     for directory in &args.script_files.scripts {
@@ -119,8 +118,57 @@ pub fn run(args: &Args) -> Result<bool, String> {
     Ok(differing == 0)
 }
 
+/// The file beside `file` that holds its report until all of it is written.
+fn unfinished(file: &Path) -> PathBuf {
+    let mut name = file.as_os_str().to_owned();
+    name.push(".partial");
+    PathBuf::from(name)
+}
+
+/// Write `text` to a new file at `file`, in place of what an earlier run left there.
+fn write_new(file: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write as _;
+    match std::fs::remove_file(file) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    let mut new = std::fs::File::create_new(file)?;
+    new.write_all(text.as_bytes())
+}
+
+/// Leave no report at `file` before the scripts are compared, so that a run that stops early has
+/// none: not the report of an earlier run, and not an empty one.
+///
+/// A path that takes no report fails here, before the comparison and not after it. The file
+/// beside it, which [`write_report`] writes first, is written with a line and removed again: an
+/// empty write would pass where no content fits. `file` has to be the path of a regular file,
+/// there or not: a report that is put in place would replace a device such as `/dev/null`, or the
+/// link that `/dev/stdout` is.
+fn clear_report(file: &Path) -> Result<(), String> {
+    let failed = |error: std::io::Error| format!("write {}: {error}", file.display());
+    match std::fs::symlink_metadata(file) {
+        Ok(found) if found.is_file() => std::fs::remove_file(file).map_err(failed)?,
+        Ok(_) => return Err(format!("write {}: not a regular file", file.display())),
+        Err(error)
+            if error.kind() == std::io::ErrorKind::NotFound && file.file_name().is_some() => {}
+        Err(error) => return Err(failed(error)),
+    }
+    let partial = unfinished(file);
+    write_new(&partial, "\n")
+        .and_then(|()| std::fs::remove_file(&partial))
+        .map_err(failed)
+}
+
+/// Put `report` at `file` once all of it is written: a write that fails leaves no file there, and
+/// none beside it.
 fn write_report(file: &Path, report: &str) -> Result<(), String> {
-    std::fs::write(file, report).map_err(|error| format!("write {}: {error}", file.display()))
+    let partial = unfinished(file);
+    write_new(&partial, report)
+        .and_then(|()| std::fs::rename(&partial, file))
+        .map_err(|error| {
+            let _ = std::fs::remove_file(&partial);
+            format!("write {}: {error}", file.display())
+        })
 }
 
 /// Each path with its comparison, in order. A worker takes every `workers`th path and has an oracle
@@ -635,9 +683,14 @@ mod tests {
     const CLEANUP_TRAP: &str = "#!/bin/sh\ntrap 'rm -f /tmp/x' INT TERM\n";
 
     /// `conformance real-scripts` with `--sanctioned-report`, over `scripts` in `scratch/scripts`
-    /// and with the oracle that `scratch` holds. Returns the exit status and the report.
+    /// and with the oracle that `scratch` holds. Returns the exit status, and the report when the
+    /// run left one.
     #[cfg(unix)]
-    fn report_for(scratch: &Scratch, scripts: &[(&str, &str)], report: &Path) -> (u8, String) {
+    fn report_for(
+        scratch: &Scratch,
+        scripts: &[(&str, &str)],
+        report: &Path,
+    ) -> (u8, Option<String>) {
         let directory = scratch.path().join("scripts");
         std::fs::create_dir_all(&directory).expect("create the directory");
         for (name, text) in scripts {
@@ -656,7 +709,8 @@ mod tests {
         ])
         .expect("args");
         let status = crate::status(&run(&args));
-        (status, std::fs::read_to_string(report).unwrap_or_default())
+        let left = report.is_file().then(|| std::fs::read_to_string(report));
+        (status, left.map(|text| text.expect("read the report")))
     }
 
     #[cfg(unix)]
@@ -674,6 +728,7 @@ mod tests {
             ),
         ];
         let (status, report) = report_for(&scratch, &scripts, &file);
+        let report = report.expect("a report");
         assert_eq!(status, 0, "{report}");
         let port = crate::port_keys(CLEANUP_TRAP, "-", None).expect("port");
         assert_eq!(port.iter().map(|key| key.code).collect::<Vec<_>>(), [9002]);
@@ -700,19 +755,39 @@ mod tests {
         let file = scratch.path().join("sanctioned.txt");
         std::fs::write(&file, "of an earlier run\n").expect("write a report");
         let clean = ("clean.sh", "#!/bin/sh\ntrue\n");
-        assert_eq!(report_for(&scratch, &[clean], &file), (0, String::new()));
+        let empty = Some(String::new());
+        assert_eq!(report_for(&scratch, &[clean], &file), (0, empty));
     }
 
-    /// The file is emptied before anything else, so a run that ends early has no report.
+    /// An empty report says that the run sanctioned nothing, so a run that stops early leaves no
+    /// file at all: not the report of an earlier run, and not an empty one.
     #[cfg(unix)]
     #[test]
-    fn a_run_that_stops_early_leaves_no_report_of_an_earlier_run() {
+    fn a_run_that_stops_early_leaves_no_report() {
         let scratch = Scratch::new("real-report-stale");
         drop(fake_oracle(scratch.path(), SILENT_ORACLE));
         let file = scratch.path().join("sanctioned.txt");
         std::fs::write(&file, "of an earlier run\n").expect("write a report");
         let notes = ("notes.txt", "no script\n");
-        assert_eq!(report_for(&scratch, &[notes], &file), (2, String::new()));
+        assert_eq!(report_for(&scratch, &[notes], &file), (2, None));
+        assert_eq!(files_in(scratch.path()), ["oracle", "scripts"]);
+    }
+
+    /// The names of the files and directories in `directory`, sorted.
+    #[cfg(unix)]
+    fn files_in(directory: &Path) -> Vec<String> {
+        let entries = std::fs::read_dir(directory).expect("read the directory");
+        let mut names: Vec<String> = entries
+            .map(|entry| {
+                entry
+                    .expect("an entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        names.sort();
+        names
     }
 
     /// An oracle that finds nothing, and leaves a file behind when it is asked about a script.
@@ -727,11 +802,70 @@ mod tests {
         let asked = scratch.path().join("oracle.asked");
         let scripts = [("trap.sh", CLEANUP_TRAP)];
         let file = scratch.path().join("absent/sanctioned.txt");
-        assert_eq!(report_for(&scratch, &scripts, &file), (2, String::new()));
+        assert_eq!(report_for(&scratch, &scripts, &file), (2, None));
         assert!(!asked.exists(), "the oracle was asked about a script");
         let file = scratch.path().join("sanctioned.txt");
         assert_eq!(report_for(&scratch, &scripts, &file).0, 0);
         assert!(asked.exists(), "the oracle was not asked about a script");
+        assert_eq!(
+            files_in(scratch.path()),
+            ["oracle", "oracle.asked", "sanctioned.txt", "scripts"]
+        );
+    }
+
+    /// `/dev/full` takes an empty file and no report. A report that is put in place when it is
+    /// complete would replace `/dev/null`, or the link that `/dev/stdout` is, so a path that names
+    /// anything but a regular file is refused.
+    #[cfg(unix)]
+    #[test]
+    fn a_report_that_is_no_regular_file_fails_the_run_before_it_compares() {
+        let scratch = Scratch::new("real-report-device");
+        drop(fake_oracle(scratch.path(), ASKED_ORACLE));
+        let asked = scratch.path().join("oracle.asked");
+        let scripts = [("trap.sh", CLEANUP_TRAP)];
+        let linked = scratch.path().join("linked.txt");
+        std::fs::write(&linked, "of an earlier run\n").expect("write a report");
+        let link = scratch.path().join("link.txt");
+        std::os::unix::fs::symlink(&linked, &link).expect("link the report");
+        let devices = ["/dev/full", "/dev/null"].map(Path::new);
+        let devices = devices.into_iter().filter(|device| device.exists());
+        for file in devices.chain([scratch.path(), &link]) {
+            let kind = std::fs::symlink_metadata(file)
+                .expect("the file")
+                .file_type();
+            assert_eq!(report_for(&scratch, &scripts, file).0, 2, "{file:?}");
+            assert!(!asked.exists(), "the oracle was asked with {file:?}");
+            let left = std::fs::symlink_metadata(file)
+                .expect("the file")
+                .file_type();
+            assert_eq!(left, kind, "{file:?}");
+        }
+        let left = std::fs::read_to_string(&linked).expect("read the report");
+        assert_eq!(left, "of an earlier run\n");
+        assert_eq!(
+            files_in(scratch.path()),
+            ["link.txt", "linked.txt", "oracle", "scripts"]
+        );
+    }
+
+    /// An oracle that finds nothing, and puts a directory where the report of the run goes.
+    #[cfg(unix)]
+    const IN_THE_WAY_ORACLE: &str =
+        "mkdir -p \"${0%/*}/sanctioned.txt\"\nprintf '{\"comments\":[]}\\n'";
+
+    #[cfg(unix)]
+    #[test]
+    fn a_report_that_cannot_be_put_in_place_fails_the_run_and_leaves_no_part_of_it() {
+        let scratch = Scratch::new("real-report-in-the-way");
+        drop(fake_oracle(scratch.path(), IN_THE_WAY_ORACLE));
+        let file = scratch.path().join("sanctioned.txt");
+        let scripts = [("trap.sh", CLEANUP_TRAP)];
+        assert_eq!(report_for(&scratch, &scripts, &file), (2, None));
+        assert!(file.is_dir(), "the oracle was not asked about a script");
+        assert_eq!(
+            files_in(scratch.path()),
+            ["oracle", "sanctioned.txt", "scripts"]
+        );
     }
 
     #[cfg(unix)]
