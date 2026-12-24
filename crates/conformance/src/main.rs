@@ -277,6 +277,25 @@ fn compared_something(run: &str, compared: usize) -> Result<(), String> {
     Ok(())
 }
 
+/// Stop unless the oracle answers in the dialect that `--shell` names.
+///
+/// The port has dialects that ShellCheck lacks, such as mksh and zsh.
+/// ShellCheck answers nothing for those, so nothing would be compared.
+fn oracle_has_dialect(oracle: &oracle::Oracle, shell: Option<&str>) -> Result<(), String> {
+    let Some(shell) = shell else {
+        return Ok(());
+    };
+    oracle
+        .check_one("true\n", Some(shell))
+        .map(drop)
+        .map_err(|why| {
+            format!(
+                "ShellCheck gives no answer with --shell={shell} ({why}), so the port has nothing \
+                 to be compared with in that dialect"
+            )
+        })
+}
+
 // gate: ShellCheck's own prop_ properties
 
 fn gate(args: &Args) -> Result<bool, String> {
@@ -321,6 +340,7 @@ fn gate_on(args: &Args, pinned: &corpus::Extent) -> Result<bool, String> {
         "{}",
         oracle::verify(&oracle, &args.repo, args.any_oracle_version())?
     );
+    oracle_has_dialect(&oracle, shell)?;
     // Name each script after its property so a divergence names itself.
     let named: Vec<(String, String)> = entries
         .iter()
@@ -1098,6 +1118,39 @@ mod tests {
         let args = args_in(&scratch, ("fuzz", &[]), &finds_nothing, &[], &[]);
         let refused = fuzz::run(&args).expect_err("no seeds");
         assert!(refused.ends_with("to mutate"), "{refused}");
+    }
+
+    /// The gate stops at a dialect ShellCheck lacks before it replays a property.
+    #[cfg(unix)]
+    #[test]
+    fn a_dialect_the_oracle_lacks_is_refused_before_the_gate_runs() {
+        let lacks_mksh = r#"echo run >> "${0%/*}/runs"
+            case " $* " in *" --shell=mksh "*) echo 'Unknown shell: mksh' >&2; exit 4 ;; esac
+            printf '{"comments":[]}\n'"#;
+        let pinned = corpus::Extent {
+            replayable: 2,
+            unreplayable: 0,
+            optional_checks: 0,
+        };
+        let gate_as = |shell: &str| {
+            let scratch = oracle::testing::Scratch::new(&format!("gate-as-{shell}"));
+            let flags: &[&str] = &["--shell", shell];
+            let args = args_in(&scratch, ("gate", flags), lacks_mksh, &[CLEAN, CLEAN], &[]);
+            let outcome = gate_on(&args, &pinned);
+            let runs = std::fs::read_to_string(scratch.path().join("runs")).expect("the log");
+            (outcome, runs.lines().count())
+        };
+        // One run to ask for the dialect and one for the properties.
+        assert_eq!(gate_as("dash"), (Ok(true), 2));
+        let (refused, runs) = gate_as("mksh");
+        let refused = refused.expect_err("a dialect the oracle lacks");
+        assert!(
+            refused.starts_with(
+                "ShellCheck gives no answer with --shell=mksh (exit 4: Unknown shell: mksh)"
+            ),
+            "{refused}"
+        );
+        assert_eq!(runs, 1);
     }
 
     /// A variable left in the environment must not shorten the gate.
