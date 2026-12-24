@@ -187,8 +187,12 @@ fn pinned_repositories(
             wrong.push(format!("{name} is missing"));
             continue;
         }
-        // The fetcher checks a revision out without a branch, so `HEAD` holds the revision.
-        let head = std::fs::read_to_string(repository.join(".git/HEAD")).unwrap_or_default();
+        // The fetcher checks a revision out without a branch, so `HEAD` holds the revision. When
+        // it can't be read, the line says why: a directory that is no checkout is one reason, and
+        // a file that this user may not read is another.
+        let head = repository.join(".git/HEAD");
+        let head = std::fs::read_to_string(&head)
+            .unwrap_or_else(|error| format!("no revision (read {}: {error})", head.display()));
         if head.trim() != *revision {
             let head = head.lines().next().unwrap_or("no revision");
             wrong.push(format!("{name} is at {head}, and {revision} is pinned"));
@@ -565,6 +569,31 @@ mod tests {
         );
         let more = [("a/b", "1f", 2), ("c/d", "2e", 1), ("e/f", "4c", 3)];
         assert_eq!(wrong("pinned-missing", &more, &names), ["e/f is missing"]);
+    }
+
+    #[test]
+    fn a_repository_whose_revision_is_not_read_has_the_reason() {
+        let scratch = Scratch::new("pinned-unread");
+        let git = scratch.path().join("a/b/.git");
+        let pinned = [("a/b", "1f", 0)];
+        let wrong = || -> String {
+            let error = pinned_repositories(&pinned, scratch.path(), &[]).expect_err("no revision");
+            let line = error.lines().nth(1).expect("a reason");
+            line.replace(&scratch.path().display().to_string(), "DIR")
+        };
+        // A directory that is no checkout: the system says why there is nothing to read.
+        std::fs::create_dir_all(git.parent().expect("a repository")).expect("create a directory");
+        let (start, end) = (
+            "  a/b is at no revision (read DIR/a/b/.git/HEAD: ",
+            "), and 1f is pinned",
+        );
+        let line = wrong();
+        assert!(line.starts_with(start) && line.ends_with(end), "{line}");
+        assert!(line.len() > start.len() + end.len(), "{line}");
+        // A checkout whose `HEAD` is a file without a revision.
+        std::fs::create_dir_all(&git).expect("create a repository");
+        std::fs::write(git.join("HEAD"), "").expect("write no revision");
+        assert_eq!(wrong(), "  a/b is at no revision, and 1f is pinned");
     }
 
     #[cfg(unix)]
