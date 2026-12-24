@@ -943,6 +943,12 @@ mod tests {
         let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.cache/upstream-shellcheck");
         let src = src.join("src/ShellCheck");
         if !src.is_dir() {
+            assert!(
+                !crate::oracle::oracle_required(),
+                "CONFORMANCE_REQUIRE_ORACLE is set and there is no upstream tree at {} \
+                 (fetch it: tools/oracle.sh --fetch-only)",
+                src.display()
+            );
             println!("skipped: no upstream tree at {}", src.display());
             return;
         }

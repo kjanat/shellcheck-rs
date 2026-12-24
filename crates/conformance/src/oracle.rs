@@ -650,9 +650,15 @@ pub fn test_oracle() -> Option<Oracle> {
             .to_string_lossy()
             .into_owned()
     });
-    let required = std::env::var("CONFORMANCE_REQUIRE_ORACLE")
-        .is_ok_and(|v| !matches!(v.as_str(), "" | "0" | "false"));
-    oracle_for_tests(&spec, required)
+    oracle_for_tests(&spec, oracle_required())
+}
+
+/// True if `CONFORMANCE_REQUIRE_ORACLE` says that the oracle and the upstream
+/// tree it was built from are there, so a test must not skip for want of one.
+#[cfg(test)]
+pub fn oracle_required() -> bool {
+    std::env::var("CONFORMANCE_REQUIRE_ORACLE")
+        .is_ok_and(|v| !matches!(v.as_str(), "" | "0" | "false"))
 }
 
 /// The oracle at `spec`, or `None` when there is none and none is `required`.
