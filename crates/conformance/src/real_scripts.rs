@@ -49,7 +49,7 @@ pub fn run(args: &Args) -> Result<bool, String> {
     let mut unanswered = 0usize;
     let mut excused = Sanctions::default();
     for (path, comparison) in compared {
-        let path = on_one_line(&path.display().to_string());
+        let path = path_on_one_line(path);
         match comparison {
             Comparison::Identical => identical += 1,
             Comparison::Sanctioned {
@@ -224,12 +224,28 @@ fn is_shell_script(path: &Path, first_line: &str) -> bool {
 /// backslash, so that two file names never print as the same text. A file name may hold a line
 /// break, and GitHub Actions reads a line that starts with `::` as a command.
 fn on_one_line(text: &str) -> String {
-    let mut shown = String::with_capacity(text.len());
-    for character in text.chars() {
-        if character.is_control() || matches!(character, '\\' | '\u{2028}' | '\u{2029}') {
-            shown.extend(character.escape_default());
-        } else {
-            shown.push(character);
+    bytes_on_one_line(text.as_bytes())
+}
+
+/// `path` as [`on_one_line`] gives text. A file name need not be UTF-8, and [`Path::display`]
+/// gives U+FFFD for each byte that is not, as it does for a name that holds that character.
+fn path_on_one_line(path: &Path) -> String {
+    bytes_on_one_line(path.as_os_str().as_encoded_bytes())
+}
+
+/// What [`on_one_line`] gives, with `\x` and two digits for each byte that is not UTF-8.
+fn bytes_on_one_line(bytes: &[u8]) -> String {
+    let mut shown = String::with_capacity(bytes.len());
+    for chunk in bytes.utf8_chunks() {
+        for character in chunk.valid().chars() {
+            if character.is_control() || matches!(character, '\\' | '\u{2028}' | '\u{2029}') {
+                shown.extend(character.escape_default());
+            } else {
+                shown.push(character);
+            }
+        }
+        for byte in chunk.invalid() {
+            let _ = write!(shown, "\\x{byte:02x}");
         }
     }
     without_command(&shown)
@@ -744,6 +760,42 @@ mod tests {
                 "{directory}/trap.sh\n{excused}{directory}/x\\n::error title=injected::from a \
                  file name.sh\n{excused}"
             )
+        );
+    }
+
+    /// `Path::display` gives U+FFFD for each byte that is not UTF-8, and a file name can hold that
+    /// character too.
+    #[cfg(unix)]
+    #[test]
+    fn two_file_names_that_differ_in_a_byte_that_is_not_utf_8_print_differently() {
+        use std::os::unix::ffi::OsStrExt;
+        let scratch = Scratch::new("real-report-bytes");
+        drop(fake_oracle(scratch.path(), SILENT_ORACLE));
+        let directory = scratch.path().join("scripts");
+        std::fs::create_dir_all(&directory).expect("create the directory");
+        for name in [&b"caf\xe9.sh"[..], "caf\u{fffd}.sh".as_bytes()] {
+            let path = directory.join(std::ffi::OsStr::from_bytes(name));
+            std::fs::write(path, CLEANUP_TRAP).expect("write a script");
+        }
+        let shown = |name: &[u8]| path_on_one_line(Path::new(std::ffi::OsStr::from_bytes(name)));
+        assert_eq!(
+            shown(b"\xff\n\xe2\x82/\xe2\x82\xac"),
+            "\\xff\\n\\xe2\\x82/\u{20ac}"
+        );
+        assert_eq!(shown(b"\\xff"), "\\\\xff");
+        assert_eq!(shown(b"##\xff[a]##[b]"), "##\\xff[a]##\\u{5b}b]");
+        let file = scratch.path().join("sanctioned.txt");
+        let (status, report) = report_for(&scratch, &[], &file);
+        let report = report.expect("a report");
+        assert_eq!(status, 0, "{report}");
+        let names = report.lines().filter(|line| !line.starts_with(' '));
+        let directory = directory.display();
+        assert_eq!(
+            names.collect::<Vec<_>>(),
+            [
+                format!("{directory}/caf\\xe9.sh"),
+                format!("{directory}/caf\u{fffd}.sh")
+            ]
         );
     }
 
