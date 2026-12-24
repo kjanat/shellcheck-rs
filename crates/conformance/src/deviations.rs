@@ -1252,6 +1252,32 @@ fn hash_in_a_function_name(
     agree_or_explain(classes, &twin, filename, shell, &keys, &answer, runner)
 }
 
+/// The oracle's answer for a twin of a script. The oracle refuses a dialect that upstream lacks, and
+/// the answer that [`added_dialect`] puts in its place for the script is the one for the twin too:
+/// that of the dialect's floor, without the codes the dialect drops.
+fn answer_for_a_twin(
+    twin: &str,
+    filename: &str,
+    shell: Option<&str>,
+    runner: &Oracle,
+) -> Option<Vec<CommentKey>> {
+    let answer = |shell: Option<&str>| {
+        let (comments, _) = runner.check_one(twin, shell).ok()?;
+        Some(crate::oracle_keys(&comments))
+    };
+    let root = parsed_root(twin, filename).filter(|_| shell.is_none());
+    let added = root.as_ref().and_then(|root| {
+        rshellcheck_core::analyzer_lib::named_dialect(root).filter(|dialect| dialect.is_added())
+    });
+    let (Some(root), Some(dialect)) = (root, added) else {
+        return answer(shell);
+    };
+    let policy = rshellcheck_core::dialect_policy::Policy::of(dialect, &root);
+    let mut floor = answer(Some(Dialect::from(dialect.floor()).name()))?;
+    floor.retain(|key| key.code != 1103 && policy.keeps(key.code));
+    Some(floor)
+}
+
 /// The parse-error class of [`sanctioned`].
 fn false_parse_error(
     script: &str,
@@ -1261,10 +1287,7 @@ fn false_parse_error(
     oracle: &[CommentKey],
     runner: Option<&Oracle>,
 ) -> bool {
-    let ask_the_oracle = |twin: &str| {
-        let (comments, _) = runner?.check_one(twin, shell).ok()?;
-        Some(crate::oracle_keys(&comments))
-    };
+    let ask_the_oracle = |twin: &str| answer_for_a_twin(twin, filename, shell, runner?);
     if here_document_end(script, filename, shell, port, oracle, ask_the_oracle) {
         return true;
     }
@@ -1472,6 +1495,29 @@ mod tests {
         );
         assert!(sanctioned(script, "-", None, &port, &oracle, None).is_empty());
         assert!(sanctioned(script, "-", Some("bash"), &port, &oracle, Some(&runner)).is_empty());
+    }
+
+    #[test]
+    fn a_twin_of_a_zsh_script_is_checked_as_bash_too() {
+        let script = "#!/bin/zsh\ncat <<'a'b\nx\nab\necho $x\n";
+        let port = crate::port_keys(script, "-", None).expect("port");
+        assert!(port.iter().any(|k| k.code == 2154), "{port:?}");
+        let oracle = [unsupported(1071, SC1071)];
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        let classes =
+            |port: &[CommentKey]| ids(&sanctioned(script, "-", None, port, &oracle, Some(&runner)));
+        assert_eq!(
+            classes(&port),
+            ["added-dialect", "upstream-false-parse-error"]
+        );
+        let mut unrelated = port.clone();
+        unrelated.push(key(9999));
+        assert_eq!(classes(&unrelated), [""; 0]);
+        let mut shifted = port;
+        shifted[0].column += 1;
+        assert_eq!(classes(&shifted), [""; 0]);
     }
 
     #[test]
