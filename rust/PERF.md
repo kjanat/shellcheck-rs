@@ -131,7 +131,7 @@ Callgrind on medium (9.67 G instructions): `analyze_control_flow` 87 %; inside i
 
 ## Invariants
 
-1. **Output parity.** `conformance gate --oracle <ghc shellcheck>` must report 0 divergences; `conformance fuzz --seed 0 --iterations 2000` likewise; `-f gcc` and `-f json1` output on the corpus scripts byte-identical to the oracle. `PARITY-NOTES.md` lists the upstream quirks reproduced on purpose; `DIVERGENCES.md` the open ones (none).
+1. **Output parity.** `conformance gate --oracle <ghc shellcheck>` must report 0 divergences; `conformance fuzz --seed 0 --iterations 2000` likewise; `-f gcc` and `-f json1` output on the corpus scripts byte-identical to the oracle. `PARITY-NOTES.md` lists the upstream quirks reproduced on purpose.
 2. **The CFG analysis is a port of `CFGAnalysis.hs`**: keep its structure (versions, cache, invocation paths, merge/patch semantics, iteration order of maps where it is observable) so the fuzzer keeps agreeing; change representations, not the algorithm.
 3. **Snapshot.** `cargo conformance-snapshot` (see `mise.toml`) must still pass or be regenerated with a reason.
 
@@ -208,7 +208,7 @@ What did not help or was a trap: the first version (persistent maps, no shared e
 Both the oracle and the port were measured in the same session, so these ratios are what the bench on CI should show up to its 2.4× faster machine. Parity after WP-R1: `-f gcc` and `-f json1` byte-identical to the oracle on all four corpus scripts, gate 2 048 agree / 0 diverge, fuzz seed 0 ×2000 clean.
 
 - **WP-R1** ([kjanat/shellcheck-rs@<tt>cdf4a1c</tt>](https://github.com/kjanat/shellcheck-rs/commit/cdf4a1c40d41288359c7842f19afbb5352a72601)): the structural-sharing change above.
-- **WP-R0** ([kjanat/shellcheck-rs@<tt>a8266e6</tt>](https://github.com/kjanat/shellcheck-rs/commit/a8266e6fc8a6f187f7d71963c8a86b7027393d7b), correctness, found by CI's seed roulette: `conformance fuzz --seed "$GITHUB_RUN_NUMBER"`, seed 156): a `time` flag word that fails after consuming input commits the parse and fails, as Parsec's `many readFlag` does; `children()`/`children_mut()` of `T_CoProc` yield only the body, as `Inner_T_CoProc (Maybe Token) t` does not traverse the name. Verified: 1 617 tests, gate 2 048 / 0, fuzz seed 156 ×4000 and seed 0 ×2000 clean, clippy/fmt/dprint clean. Recorded in `DIVERGENCES.md` (seed 156 now in the clean list).
+- **WP-R0** ([kjanat/shellcheck-rs@<tt>a8266e6</tt>](https://github.com/kjanat/shellcheck-rs/commit/a8266e6fc8a6f187f7d71963c8a86b7027393d7b), correctness, found by CI's seed roulette: `conformance fuzz --seed "$GITHUB_RUN_NUMBER"`, seed 156): a `time` flag word that fails after consuming input commits the parse and fails, as Parsec's `many readFlag` does; `children()`/`children_mut()` of `T_CoProc` yield only the body, as `Inner_T_CoProc (Maybe Token) t` does not traverse the name. Verified: 1 617 tests, gate 2 048 / 0, fuzz seed 156 ×4000 and seed 0 ×2000 clean, clippy/fmt/dprint clean.
 
 ## Round 2: where the time goes after WP-R1 (measured, [kjanat/shellcheck-rs@<tt>02af506</tt>](https://github.com/kjanat/shellcheck-rs/commit/02af506de87afdc46e4eac275a4d180716acd7e6))
 

@@ -48,26 +48,24 @@ A check lives in the file matching its upstream neighbours.
 
 ## Documents
 
-| File                                   | Holds                                                                                        |
-| -------------------------------------- | -------------------------------------------------------------------------------------------- |
-| `UPSTREAM.md`                          | Pinned upstream revision, commit table of each imported change, corpus provenance.           |
-| `PARITY-NOTES.md`                      | Upstream oddities reproduced on purpose, and every sanctioned deviation class with evidence. |
-| `DIVERGENCES.md`                       | Open port defects from the last fuzz run, and the fixed ledger.                              |
-| `docs/diagnostics.md`                  | Every SC9xxx code: trigger, message, how to enable.                                          |
-| `docs/validity.md`                     | Validity matrix design: cells, specs, outcomes, gate, images, automation.                    |
-| `validity/sources.toml`                | Hand-written: per shell, how to fetch and which versions. `cargo validity pin` resolves it.  |
-| `validity/`                            | Generated `matrix.toml`, `outcomes.toml`, `REPORT.md`; hand-written `specs/SC<code>.toml`.   |
-| `rust/snapshot.txt`                    | Frozen behaviour over `rust/conformance-corpus.json`.                                        |
-| `rust/PERF.md`                         | Benchmark method and numbers.                                                                |
-| `CHANGELOG.md`                         | User-facing release notes.                                                                   |
-| `crates/conformance/src/deviations.rs` | Module header states the fail-closed rule and the three-part procedure.                      |
+| File                                   | Holds                                                                                           |
+| -------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `UPSTREAM.md`                          | Pinned upstream revision, commit table of each imported change, corpus provenance.              |
+| `PARITY-NOTES.md`                      | Upstream oddities, reproduced on purpose or not, and every deliberate difference with evidence. |
+| `docs/diagnostics.md`                  | Every SC9xxx code: trigger, message, how to enable.                                             |
+| `docs/validity.md`                     | Validity matrix design: cells, specs, outcomes, gate, images, automation.                       |
+| `validity/sources.toml`                | Hand-written: per shell, how to fetch and which versions. `cargo validity pin` resolves it.     |
+| `validity/`                            | Generated `matrix.toml`, `outcomes.toml`, `REPORT.md`; hand-written `specs/SC<code>.toml`.      |
+| `rust/snapshot.txt`                    | Frozen behaviour over `rust/conformance-corpus.json`.                                           |
+| `rust/PERF.md`                         | Benchmark method and numbers.                                                                   |
+| `CHANGELOG.md`                         | User-facing release notes.                                                                      |
+| `crates/conformance/src/deviations.rs` | Module header states the fail-closed rule and the three-part procedure.                         |
 
 Rules:
 
 - The PARITY-NOTES header lists every class id in `deviations.rs`. Adding a
   class updates the header and adds a section.
-- DIVERGENCES entries are port bugs. A fixed entry moves to the fixed ledger
-  in the same commit as the fix.
+- A port bug gets a GitHub issue.
 - A snapshot change ships in the same commit as the behaviour change, with
   one sentence in the commit body naming the codes that moved.
 - Haskell source stays in `.cache/`. Never vendor it.
