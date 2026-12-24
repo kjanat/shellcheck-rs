@@ -54,7 +54,8 @@ const INTERPRETER_PATH_TYPO: Deviation = Deviation {
 
 const FUNCTION_TAIL_CD: Deviation = Deviation {
     id: "upstream-function-tail-cd",
-    what: "upstream suppresses unchecked directory changes inside a final compound statement",
+    what: "upstream exempts a directory change by its place in a function, the port by \
+           whether its status reaches the end",
 };
 
 const COMPLETED_PARSE_NOTES: Deviation = Deviation {
@@ -378,6 +379,9 @@ fn precedes_status_passthrough(
 
 // Recognize the upstream predicate AND an ancestor that can overwrite the
 // command's status. Match the precise diagnostic span; never waive SC2164 by code.
+//
+// The other way round, an SC2164 that only the oracle gives must stand at a command whose
+// status a function with a subshell as its body returns, as in `f() ( cd dir )`.
 fn function_tail_cd(
     script: &str,
     filename: &str,
@@ -387,13 +391,20 @@ fn function_tail_cd(
 ) -> bool {
     use rshellcheck_core::ast::InnerToken;
     let extra: Vec<_> = port.iter().filter(|k| !oracle.contains(k)).collect();
-    if extra.is_empty() || extra.iter().any(|k| k.code != 2164) {
+    let missing: Vec<_> = oracle.iter().filter(|k| !port.contains(k)).collect();
+    if (extra.is_empty() && missing.is_empty())
+        || extra.iter().chain(&missing).any(|k| k.code != 2164)
+    {
         return false;
     }
-    let remaining: Vec<_> = port.iter().filter(|k| !extra.contains(k)).collect();
-    if !remaining.iter().copied().eq(oracle.iter()) {
+    let remaining = port.iter().filter(|k| !extra.contains(k));
+    if !remaining.eq(oracle.iter().filter(|k| !missing.contains(k))) {
         return false;
     }
+    // Dash returns the status of the `cd` from `x=$(cd dir) >$(cmd)`, and bash the one of `cmd`.
+    let dash = std::cell::LazyCell::new(|| {
+        port_parameters(script, filename, shell).is_some_and(|p| p.dialect == Dialect::Dash)
+    });
     let parsed = rshellcheck_core::parser::parse_script_with(
         filename,
         script,
@@ -404,7 +415,7 @@ fn function_tail_cd(
         return false;
     };
     let (parents, tokens) = rshellcheck_core::analyzer_lib::build_maps(&root);
-    extra.iter().all(|finding| {
+    extra.iter().chain(&missing).all(|finding| {
         tokens.values().any(|command| {
             if !matches!(&*command.inner, InnerToken::T_SimpleCommand { .. })
                 || !(match &*command.inner {
@@ -424,6 +435,9 @@ fn function_tail_cd(
                 || reported_place(script, end) != Some((finding.end_line, finding.end_column))
             {
                 return false;
+            }
+            if missing.contains(finding) {
+                return ends_a_subshell_function(command, &parents, &tokens, *dash);
             }
             let mut child = command;
             let mut overwritten = false;
@@ -462,7 +476,8 @@ fn function_tail_cd(
                     InnerToken::T_DollarExpansion(commands)
                     | InnerToken::T_Backticked(commands) => {
                         overwritten |= follows(commands)
-                            || !assignment_returns_status_of(parent, &parents, &tokens);
+                            || assignment_with_the_status_of(parent, &parents, &tokens, *dash)
+                                .is_none();
                     }
                     InnerToken::T_Banged(_)
                     | InnerToken::T_Backgrounded(_)
@@ -483,18 +498,22 @@ fn function_tail_cd(
     })
 }
 
-/// Whether the status of `substitution` is the status of its command: `x=$(cd dir)` and no
-/// more. The substitution is the whole value of the only assignment, and no command name
-/// follows. Bash and dash return the status of the `cd` there, so an SC2164 for it corrects
-/// nothing.
-fn assignment_returns_status_of(
+/// The command whose status is the status of `substitution`: `x=$(cd dir)` and no more. The
+/// substitution is the whole value of the only assignment, and no command name follows. Bash
+/// and dash return the status of the `cd` there, so an SC2164 for it corrects nothing. A
+/// redirection that runs a command takes the status in bash, so only `dash` passes with one.
+///
+/// The port follows more shapes, such as `x=a$(cd dir)b` and `x=$(true) y=$(cd dir)`. Its unit
+/// tests hold those: an SC2164 for one of them would be sanctioned here.
+fn assignment_with_the_status_of<'a>(
     substitution: &rshellcheck_core::ast::Token,
     parents: &rshellcheck_core::idhash::IdMap<rshellcheck_core::ast::Id, rshellcheck_core::ast::Id>,
-    tokens: &rshellcheck_core::idhash::IdMap<
+    tokens: &'a rshellcheck_core::idhash::IdMap<
         rshellcheck_core::ast::Id,
         rshellcheck_core::ast::Token,
     >,
-) -> bool {
+    dash: bool,
+) -> Option<&'a rshellcheck_core::ast::Token> {
     use rshellcheck_core::ast::InnerToken;
     use rshellcheck_core::ast::Token;
     let parent = |t: &Token| parents.get(&t.id()).and_then(|id| tokens.get(id));
@@ -505,30 +524,107 @@ fn assignment_returns_status_of(
         && let InnerToken::T_DoubleQuoted(parts) = &*quoted.inner
     {
         if !only(parts, part) {
-            return false;
+            return None;
         }
         part = quoted;
         up = parent(quoted);
     }
-    let Some(word) = up else {
-        return false;
-    };
+    let word = up?;
     let (Some(assignment), InnerToken::T_NormalWord(parts)) = (parent(word), &*word.inner) else {
-        return false;
+        return None;
     };
     let (Some(command), InnerToken::T_Assignment { indices, value, .. }) =
         (parent(assignment), &*assignment.inner)
     else {
-        return false;
+        return None;
     };
-    only(parts, part)
+    let runs_a_command = |redirection: &Token| {
+        let mut found = false;
+        redirection.visit_preorder(&mut |t| {
+            found |= matches!(
+                &*t.inner,
+                InnerToken::T_DollarExpansion(_)
+                    | InnerToken::T_Backticked(_)
+                    | InnerToken::T_ProcSub { .. }
+                    | InnerToken::T_DollarBraceCommandExpansion { .. }
+            );
+        });
+        found
+    };
+    let status_is_taken = !dash
+        && parent(command).is_some_and(|redirecting| {
+            matches!(
+                &*redirecting.inner,
+                InnerToken::T_Redirecting { redirs, .. } if redirs.iter().any(runs_a_command)
+            )
+        });
+    let returned = only(parts, part)
         && indices.is_empty()
         && value.id() == word.id()
+        && !status_is_taken
         && matches!(
             &*command.inner,
             InnerToken::T_SimpleCommand { assignments, words }
                 if words.is_empty() && only(assignments, assignment)
-        )
+        );
+    returned.then_some(command)
+}
+
+/// Whether the status of `command` is the status of a function whose body is a subshell, as
+/// in `f() ( cd dir )`. ShellCheck exempts the last `cd` of a body in braces only. Every
+/// construct on the way up must hand the status on, and any other one refuses.
+fn ends_a_subshell_function(
+    command: &rshellcheck_core::ast::Token,
+    parents: &rshellcheck_core::idhash::IdMap<rshellcheck_core::ast::Id, rshellcheck_core::ast::Id>,
+    tokens: &rshellcheck_core::idhash::IdMap<
+        rshellcheck_core::ast::Id,
+        rshellcheck_core::ast::Token,
+    >,
+    dash: bool,
+) -> bool {
+    use rshellcheck_core::ast::InnerToken;
+    use rshellcheck_core::ast::Token;
+    let mut child = command;
+    while let Some(parent) = parents.get(&child.id()).and_then(|id| tokens.get(id)) {
+        let last = |commands: &[Token]| commands.last().is_some_and(|t| t.id() == child.id());
+        let hands_on = match &*parent.inner {
+            InnerToken::T_Function { body, .. } => {
+                let group = match &*child.inner {
+                    InnerToken::T_Redirecting { cmd, .. } => cmd,
+                    _ => child,
+                };
+                return body.id() == child.id()
+                    && matches!(&*group.inner, InnerToken::T_Subshell(_));
+            }
+            InnerToken::T_Redirecting { cmd, .. } => cmd.id() == child.id(),
+            InnerToken::T_Pipeline { commands, .. } => commands.len() == 1,
+            InnerToken::T_Subshell(commands) | InnerToken::T_BraceGroup(commands) => {
+                last(commands)
+            }
+            InnerToken::T_IfExpression { clauses, elses } => {
+                clauses.iter().any(|(_, body)| last(body)) || last(elses)
+            }
+            InnerToken::T_AndIf { rhs, .. } | InnerToken::T_OrIf { rhs, .. } => {
+                rhs.id() == child.id()
+            }
+            InnerToken::T_DollarExpansion(commands) | InnerToken::T_Backticked(commands) => {
+                let returned = assignment_with_the_status_of(parent, parents, tokens, dash);
+                match returned.filter(|_| last(commands)) {
+                    Some(assignment) => {
+                        child = assignment;
+                        continue;
+                    }
+                    None => false,
+                }
+            }
+            _ => false,
+        };
+        if !hands_on {
+            return false;
+        }
+        child = parent;
+    }
+    false
 }
 
 fn port_parameters(
@@ -1250,6 +1346,8 @@ mod tests {
             "f() { x=$(cd /missing; pwd); }",
             "f() { local x=$(cd /missing); }",
             "f() { x=$(cd /missing) true; }",
+            "f() { x=$(cd /missing) >$(echo /dev/null); }",
+            "f() { x=$(cd /missing) <<<\"$(true)\"; }",
             "f() { coproc { cd /missing; }; }",
             "f() { cd /missing & }",
             "f() { case x in x) cd /missing; echo continued;; esac; }",
@@ -1325,6 +1423,88 @@ mod tests {
                 "{returned}"
             );
         }
+    }
+
+    /// Bash and dash return the status of the `cd` from `f` in the first script of each pair,
+    /// and ShellCheck gives SC2164 for it. The second script loses the status, and gives the
+    /// port the same SC2164 at the same place.
+    #[test]
+    fn only_a_cd_that_ends_a_subshell_function_may_lack_its_warning() {
+        let with_the_warning_of = |script: &str, twin: &str| {
+            let port = crate::port_keys(script, "-", Some("bash")).expect("port");
+            assert!(port.iter().all(|k| k.code != 2164), "{script}: {port:?}");
+            let twin = crate::port_keys(twin, "-", Some("bash")).expect("port");
+            let mut oracle = port.clone();
+            oracle.extend(twin.into_iter().filter(|k| k.code == 2164));
+            assert_eq!(oracle.len(), port.len() + 1, "{script}");
+            (port, oracle)
+        };
+        for (script, twin) in [
+            ("f() ( cd /missing )", "f() ( cd /missing; a)"),
+            ("f() ( pushd /missing )", "f() ( pushd /missing; a)"),
+            ("f() ( true; cd /missing )", "f() ( true; cd /missing; a)"),
+            ("f() ( { cd /missing; } )", "f() ( { cd /missing; a; } )"),
+            ("f() ( (cd /missing) )", "f() ( (cd /missing; a) )"),
+            (
+                "f() ( if true; then cd /missing; fi )",
+                "f() ( if true; then cd /missing; a; fi )",
+            ),
+            ("f() ( true && cd /missing )", "f() ( true && cd /missing; a)"),
+            ("f() ( false || cd /missing )", "f() ( false || cd /missing; a)"),
+            ("f() ( x=$(cd /missing) )", "f() ( x=$(cd /missing; a) )"),
+            ("f() ( x=`cd /missing` )", "f() ( x=`cd /missing; a` )"),
+            ("f() ( cd /missing >/dev/null )", "f() ( cd /missing >/dev/null; a)"),
+            ("f() ( cd /missing ) >/dev/null", "f() ( cd /missing; a) >/dev/null"),
+        ] {
+            let (port, oracle) = with_the_warning_of(script, twin);
+            assert!(
+                function_tail_cd(script, "-", Some("bash"), &port, &oracle),
+                "{script}"
+            );
+            let mut unrelated = port.clone();
+            unrelated.push(key(9999));
+            assert!(
+                !function_tail_cd(script, "-", Some("bash"), &unrelated, &oracle),
+                "{script}"
+            );
+            let mut shifted = oracle;
+            shifted
+                .iter_mut()
+                .filter(|k| k.code == 2164)
+                .for_each(|k| k.column += 1);
+            assert!(
+                !function_tail_cd(script, "-", Some("bash"), &port, &shifted),
+                "{script}"
+            );
+        }
+        // A body in braces, and a construct that the harness does not follow.
+        for (script, twin) in [
+            ("f() { cd /missing; }", "f() { cd /missing; a; }"),
+            ("f() { ( cd /missing ); }", "f() { ( cd /missing; a); }"),
+            (
+                "f() ( case x in x) cd /missing;; esac )",
+                "f() ( case x in x) cd /missing; a;; esac )",
+            ),
+        ] {
+            let (port, oracle) = with_the_warning_of(script, twin);
+            assert!(
+                !function_tail_cd(script, "-", Some("bash"), &port, &oracle),
+                "{script}"
+            );
+        }
+    }
+
+    /// Bash returns 0 from `f` and dash 2: only bash lets the redirection take the status.
+    #[test]
+    fn a_redirection_that_runs_a_command_takes_the_status_in_bash_only() {
+        let script = "f() { x=$(cd /missing) >$(echo /dev/null); }";
+        let port = crate::port_keys(script, "-", Some("bash")).expect("port");
+        assert!(port.iter().any(|k| k.code == 2164), "{port:?}");
+        let oracle: Vec<_> = port.iter().filter(|k| k.code != 2164).cloned().collect();
+        assert!(function_tail_cd(script, "-", Some("bash"), &port, &oracle));
+        assert!(!function_tail_cd(script, "-", Some("dash"), &port, &oracle));
+        let in_dash = crate::port_keys(script, "-", Some("dash")).expect("port");
+        assert!(in_dash.iter().all(|k| k.code != 2164), "{in_dash:?}");
     }
 
     fn unsupported(code: i64, message: &str) -> CommentKey {

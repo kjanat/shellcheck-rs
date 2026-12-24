@@ -35,6 +35,7 @@ use crate::ast_lib;
 use crate::cfg::get_unquoted_literal;
 use crate::cfg::will_become_multiple_args;
 use crate::data::COMMON_COMMANDS;
+use crate::dialect::Dialect;
 use crate::interface::Fix;
 use crate::interface::Shell;
 
@@ -854,6 +855,10 @@ fn is_last_command_in_function(params: &Parameters, t: &Token) -> bool {
 /// name, and `substitution` is the last command substitution it runs, in the value of a plain
 /// `name=word`. Bash and dash agree on this. `None` for any other place, and where an index or a
 /// process substitution makes the order uncertain.
+///
+/// Bash runs the substitutions of the command's redirections after the ones of the values, so
+/// `x=$(cd dir) >$(cmd)` returns the status of `cmd` there. Dash returns the one of the `cd`.
+/// The other shells were not asked and are read as bash.
 fn assignment_with_the_status_of<'a>(
     params: &'a Parameters,
     substitution: &Token,
@@ -875,6 +880,13 @@ fn assignment_with_the_status_of<'a>(
     if value.id() != word.id() || !words.is_empty() {
         return None;
     }
+    if params.dialect != Dialect::Dash
+        && let Some(redirecting) = params.parent(command)
+        && let InnerToken::T_Redirecting { redirs, .. } = &*redirecting.inner
+        && redirs.iter().any(runs_a_command)
+    {
+        return None;
+    }
     // The substitutions the command itself runs, in the order of the script.
     let mut last = None;
     let mut pending: Vec<&Token> = assignments.iter().rev().collect();
@@ -893,6 +905,21 @@ fn assignment_with_the_status_of<'a>(
         }
     }
     (last == Some(substitution.id())).then_some(command)
+}
+
+/// Whether expanding `t` runs a command, as `>$(cmd)` and `< <(cmd)` do.
+fn runs_a_command(t: &Token) -> bool {
+    let mut found = false;
+    t.visit_preorder(&mut |part| {
+        found |= matches!(
+            &*part.inner,
+            InnerToken::T_DollarExpansion(_)
+                | InnerToken::T_Backticked(_)
+                | InnerToken::T_ProcSub { .. }
+                | InnerToken::T_DollarBraceCommandExpansion { .. }
+        );
+    });
+    found
 }
 
 /// Upstream's second `checkUncheckedCdPushdPopd` function-body case: `child`

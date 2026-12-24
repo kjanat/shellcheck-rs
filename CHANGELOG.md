@@ -56,7 +56,8 @@
   in a quoted text, such as ` ```sh ` before the lines of an example.
 - SC2164 stays silent for a `cd` whose status a function returns through an
   assignment, such as `f() { x=$(cd "$dir"); }`. The port warned there, and
-  ShellCheck does not.
+  ShellCheck does not. It still warns for `x=$(cd "$dir") >"$(mktemp)"` outside
+  dash: bash returns the status of `mktemp` there.
 - SC9002 stays silent when another trap of the same scope cleans up at EXIT, such
   as `trap 'rm -f "$tmp"' EXIT` before `trap 'rm -f "$tmp"; exit 1' INT`, and when
   the trap also names RETURN or ERR. A handler that only sends the signal again,

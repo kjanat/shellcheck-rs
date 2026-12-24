@@ -707,6 +707,40 @@ status 0
 
 Dash gives status 2 and 0. The second one gets SC2164.
 
+A redirection that runs a command takes the status in bash, so the port warns
+there. Dash returns the status of the `cd`, and the port is silent for dash:
+
+```
+$ bash -c 'f() { x=$(cd /missing) >$(echo /dev/null); }; f; echo "status $?"'
+environment: line 1: cd: /missing: No such file or directory
+status 0
+$ dash -c 'f() { x=$(cd /missing) >$(echo /dev/null); }; f; echo "status $?"'
+dash: 1: cd: can't cd to /missing
+status 2
+```
+
+Upstream's exemption asks for a body in braces. A subshell as the body returns
+the status of its last command in the same way, and upstream warns:
+
+```sh
+printf '%s\n' 'f() ( cd /missing )' | shellcheck -s bash -f gcc -
+```
+
+```
+-:1:7: warning: Use 'cd ... || exit' or 'cd ... || return' in case cd fails. [SC2164]
+```
+
+```
+$ bash -c 'f() ( cd /missing ); f; echo "status $?"'
+environment: line 1: cd: /missing: No such file or directory
+status 1
+$ dash -c 'f() ( cd /missing ); f; echo "status $?"'
+dash: 1: cd: can't cd to /missing
+status 2
+```
+
+The port gives nothing there, as for `f() { cd /missing; }`.
+
 The external oracle is pristine upstream. Rust unit tests and the frozen
 snapshot corpus preserve the correction. The differential harness sanctions
 only additional SC2164 findings at exact directory-command spans where the AST
@@ -716,7 +750,13 @@ iteration (including `select`), non-final pipeline position, negation,
 asynchronous execution, command substitution, or case fallthrough. A final
 pipeline command propagates its failure and does not earn an extra SC2164
 warning. Neither does a command substitution that is the whole value of a lone
-assignment, as in `f() { x=$(cd /missing); }`. All remaining diagnostics must agree exactly; other SC2164 differences
+assignment, as in `f() { x=$(cd /missing); }`, unless a redirection of that
+command runs a command and the script is not for dash. The other way round, an
+SC2164 that only upstream gives is sanctioned at the exact span of a directory
+command whose status a function with a subshell as its body returns: every
+construct between the command and the body is a last list item, the only
+command of a pipeline, a branch end of `if`, the right side of `&&` or `||`, a
+redirected command, or the lone assignment above. All remaining diagnostics must agree exactly; other SC2164 differences
 still fail.
 
 ## Follow-up diagnostics

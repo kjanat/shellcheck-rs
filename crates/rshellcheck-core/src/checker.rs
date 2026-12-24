@@ -664,6 +664,74 @@ mod source_tests {
         }
     }
 
+    /// Bash runs the substitution of a redirection last and returns its status, 0, from `f`.
+    /// Dash returns 2, the status of the `cd`, for the ones it can read.
+    #[test]
+    fn a_redirection_that_runs_a_command_loses_the_status_of_an_assignment() {
+        for (function, dash_reads_it) in [
+            ("f() { x=$(cd /missing) >$(echo /dev/null); }", true),
+            ("f() { x=$(cd /missing) 2>`echo /dev/null`; }", true),
+            ("f() { x=$(cd /missing) > \"${f:-$(mktemp)}\"; }", true),
+            ("f() { x=$(cd /missing) <<EOF\n$(true)\nEOF\n}", true),
+            ("f() { x=$(cd /missing) <<<$(true); }", false),
+            ("f() { x=$(cd /missing) <<<\"$(true)\"; }", false),
+            ("f() { x=$(cd /missing) < <(true); }", false),
+        ] {
+            assert!(
+                check(&format!("#!/bin/bash\n{function}\n")).contains(&2164),
+                "{function}"
+            );
+            if dash_reads_it {
+                assert!(
+                    !check(&format!("#!/bin/dash\n{function}\n")).contains(&2164),
+                    "{function}"
+                );
+            }
+        }
+        // No command runs for these, and bash returns 1.
+        for function in [
+            "f() { x=$(cd /missing) >/dev/null 2>&1; }",
+            "f() { x=$(cd /missing) >\"${nul:-/dev/null}\"; }",
+            "f() { x=$(cd /missing) <<EOF\nplain\nEOF\n}",
+            "f() { { x=$(cd /missing); } >$(echo /dev/null); }",
+        ] {
+            assert!(
+                !check(&format!("#!/bin/bash\n{function}\n")).contains(&2164),
+                "{function}"
+            );
+        }
+    }
+
+    /// A subshell as the body returns the status of its last command as braces do: 1 in bash
+    /// and 2 in dash for each of the first list. ShellCheck gives SC2164 for them.
+    #[test]
+    fn a_subshell_as_the_function_body_returns_the_status_of_its_last_cd() {
+        for function in [
+            "f() ( cd /missing )",
+            "f() ( true; cd /missing )",
+            "f() ( { cd /missing; } )",
+            "f() ( if true; then cd /missing; fi )",
+            "f() ( false || cd /missing )",
+            "f() ( x=$(cd /missing) )",
+            "f() ( cd /missing ) >/dev/null",
+        ] {
+            assert!(
+                !check(&format!("#!/bin/bash\n{function}\n")).contains(&2164),
+                "{function}"
+            );
+        }
+        for function in [
+            "f() ( cd /missing; echo continued )",
+            "f() ( cd /missing | cat )",
+            "f() ( x=$(cd /missing) >$(echo /dev/null) )",
+        ] {
+            assert!(
+                check(&format!("#!/bin/bash\n{function}\n")).contains(&2164),
+                "{function}"
+            );
+        }
+    }
+
     #[test]
     fn completed_statement_notes_survive_later_failures() {
         for script in ["echo $10\nif\n", "echo $10; if", "echo $arr[0]\nif\n"] {
