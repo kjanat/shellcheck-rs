@@ -849,7 +849,7 @@ impl Parser {
         // The here documents still to read are in Parsec's state too, so each
         // attempt that crosses a line feed reads them again.
         let pending = self.pending_heredocs.clone();
-        let bodies = self.heredoc_bodies.clone();
+        let bodies = self.bodies_of_waiting_heredocs();
         if let Ok(t) = expected(self, stk).await
             && self.committed == committed
         {
@@ -858,7 +858,7 @@ impl Parser {
         self.committed = committed;
         self.reset(m);
         self.pending_heredocs.clone_from(&pending);
-        self.heredoc_bodies.clone_from(&bodies);
+        self.put_back(bodies.clone());
         self.notes.truncate(notes);
         self.syntax_error.clone_from(&syntax_error);
         self.frozen_contexts.clone_from(&frozen);
@@ -885,8 +885,21 @@ impl Parser {
         self.frozen_contexts = frozen;
         self.reset(m);
         self.pending_heredocs = pending;
-        self.heredoc_bodies = bodies;
+        self.put_back(bodies);
         expected(self, stk).await
+    }
+
+    /// The bodies read so far, to put back after an attempt that may read the here documents
+    /// that wait. `None` where none waits: the attempt can then only read a document that it
+    /// opens itself, under an id that no later token has.
+    fn bodies_of_waiting_heredocs(&self) -> Option<BTreeMap<Id, Vec<Token>>> {
+        (!self.pending_heredocs.is_empty()).then(|| self.heredoc_bodies.clone())
+    }
+
+    fn put_back(&mut self, bodies: Option<BTreeMap<Id, Vec<Token>>>) {
+        if let Some(bodies) = bodies {
+            self.heredoc_bodies = bodies;
+        }
     }
 
     /// Fail the current production outright, Haskell `fail "msg"`. The message
