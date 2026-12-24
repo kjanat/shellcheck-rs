@@ -32,8 +32,9 @@
   array, so its keys no longer get SC2154.
 - SC1133 also reports a line in a `case` expression, or after `select x`, that starts
   with `|`, `||`, `&&` or `&`.
-- SC2333 and SC2334 stay silent when both tests compare with the same value, such as
-  `[[ $a -eq 1 && $a -eq "1" ]]`. ShellCheck calls that always false.
+- SC2333 and SC2334 ("always false") and SC2055, SC2056 and SC2252 ("always true") stay
+  silent when both tests compare with the same value, such as
+  `[[ $a -eq 1 && $a -eq "1" ]]`. ShellCheck warns there.
 - SC2016 no longer reads two backticks on different lines of a quoted text as a
   command. SC2022 looks at each line of a `grep` pattern, and SC2089 also reports a
   quote before a line break.

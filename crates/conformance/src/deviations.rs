@@ -88,7 +88,8 @@ const STABLE_TRAP_VARIABLES: Deviation = Deviation {
 
 const EQUAL_CONSTANTS: Deviation = Deviation {
     id: "equal-constants",
-    what: "the port withholds SC2333 and SC2334 where both tests compare with the same value",
+    what: "the port withholds \"always true\" and \"always false\" where both tests compare with \
+           the same value",
 };
 
 /// The codes upstream emits for an unknown interpreter: SC1071 for a shell on
@@ -505,8 +506,8 @@ const WITHHELD: [(&Deviation, &[i64], WithheldWarnings); 2] = [
     ),
     (
         &EQUAL_CONSTANTS,
-        &[2333, 2334],
-        rshellcheck_core::analytics::withheld_and_eq_warnings,
+        &[2055, 2056, 2252, 2333, 2334],
+        rshellcheck_core::analytics::withheld_equal_constant_warnings,
     ),
 ];
 
@@ -969,6 +970,10 @@ fn hash_in_a_function_name(
     }
     let (answer, _) = runner?.check_one(&twin, shell).ok()?;
     let answer = crate::oracle_keys(&answer);
+    // The names stand in a comment or a text, and the difference has another cause.
+    if answer == oracle {
+        return None;
+    }
     agree_or_explain(classes, &twin, filename, shell, &keys, &answer, runner)
 }
 
@@ -1272,6 +1277,9 @@ mod tests {
             "#!/bin/bash\na=1; [[ $a -eq 1 && $a -eq \"1\" ]]\n",
             "#!/bin/bash\na=x; [ \"$a\" = x ] && [ \"$a\" = 'x' ]\n",
             "#!/bin/bash\na=1; (( a == 1 && a == 01 ))\n",
+            "#!/bin/bash\na=1; [[ $a -ne 1 || $a -ne \"1\" ]]\n",
+            "#!/bin/bash\na=x; [ \"$a\" != x ] || [ \"$a\" != 'x' ]\n",
+            "#!/bin/bash\na=1; (( a != 1 || a != 01 ))\n",
         ] {
             let port = crate::port_keys(script, "-", None).expect("port");
             assert_eq!(port, [], "{script}");
@@ -1760,6 +1768,28 @@ mod tests {
                 assert!(sanctioned(script, "-", None, &extra, &oracle, Some(&runner)).is_empty());
             }
         }
+    }
+
+    #[test]
+    fn a_name_with_a_hash_in_a_comment_explains_nothing() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        let script = "#!/bin/bash\n# function a#b\nENGINE=podman; trap \"$ENGINE rm -f x\" EXIT\n";
+        let port = crate::port_keys(script, "-", None).expect("port");
+        let (comments, _) = runner.check_one(script, None).expect("oracle runs");
+        let oracle = crate::oracle_keys(&comments);
+        assert_eq!(
+            ids(&sanctioned(
+                script,
+                "-",
+                None,
+                &port,
+                &oracle,
+                Some(&runner)
+            )),
+            ["stable-trap-variables"]
+        );
     }
 
     #[test]

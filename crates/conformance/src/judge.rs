@@ -115,18 +115,19 @@ pub fn judge(
 /// Check each of `paths` with both tools, in order.
 pub fn compare(
     oracle: &oracle::Oracle,
-    paths: &[String],
+    paths: &[impl AsRef<Path>],
     shell: Option<&str>,
 ) -> Result<Vec<Comparison>, String> {
     let mut named = Vec::with_capacity(paths.len());
     for path in paths {
-        let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+        let path = path.as_ref();
+        let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
         // Upstream's lenient decoding, as the CLI reads a file.
         let script = decode_bytes(&bytes);
         // Both tools infer a dialect from a recognised extension, so the copy
         // the oracle reads keeps the file's own name, in a directory of its
         // own: a prefix could push a valid name past the length limit.
-        let base = Path::new(path)
+        let base = path
             .file_name()
             .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
         named.push((format!("{}/{base}", oracle.name()), script));

@@ -1,4 +1,5 @@
 //! `[ ]` / `[[ ]]` / `case` condition checks from `ShellCheck.Analytics`.
+use crate::Dialect;
 use crate::analyzer_lib::get_closest_command;
 use crate::analyzer_lib::get_command_basename;
 use crate::analyzer_lib::head_id;
@@ -8,6 +9,7 @@ use crate::analyzer_lib::is_command_match;
 use crate::analyzer_lib::is_confused_glob_regex;
 use crate::analyzer_lib::is_function_body;
 use crate::analyzer_lib::is_test_command;
+use crate::analyzer_lib::named_dialect;
 use crate::analyzer_lib::{
     Out, Parameters, StackData, err, err_with_fix, fix_with, get_path, has_floating_point, info,
     info_with_fix, is_array_expansion, make_comment, replace_end, replace_start, style,
@@ -331,9 +333,44 @@ pub(super) fn check_case_against_glob(_params: &Parameters, t: &Token, out: &mut
     }
 }
 
-/// SC2055 / SC2056 / SC2252 — `checkOrNeq`.
+/// Two tests of one value against two constants.
+struct TwoConstants {
+    warning: TokenComment,
+    /// The constants are the same value, such as `1` and `"1"`, so the tests don't exclude each
+    /// other.
+    same_value: bool,
+}
+
+/// SC2055 / SC2056 / SC2252 — `checkOrNeq`. ShellCheck also warns about two equal constants.
 pub(super) fn check_or_neq(params: &Parameters, t: &Token, out: &mut Out) {
+    let found = two_different_constants(params, t).filter(|found| !found.same_value);
+    out.extend(found.map(|found| found.warning));
+}
+
+/// SC2333 / SC2334 — `checkAndEq`. ShellCheck also warns about two equal constants.
+pub(super) fn check_and_eq(params: &Parameters, t: &Token, out: &mut Out) {
+    let found = two_equal_constants(params, t).filter(|found| !found.same_value);
+    out.extend(found.map(|found| found.warning));
+}
+
+/// The warnings about two equal constants that `check_or_neq` and `check_and_eq` withhold.
+pub(super) fn withheld_equal_constants(params: &Parameters, t: &Token, out: &mut Out) {
+    let found = two_different_constants(params, t)
+        .or_else(|| two_equal_constants(params, t))
+        .filter(|found| found.same_value);
+    out.extend(found.map(|found| found.warning));
+}
+
+/// Two tests with `!=`, joined by "or".
+fn two_different_constants(params: &Parameters, t: &Token) -> Option<TwoConstants> {
     use InnerToken::{T_OrIf, TA_Binary, TC_Binary, TC_Or};
+    let found = |code, connective: &str, op: &str, first, second| {
+        let message = format!("You probably wanted {connective} here, otherwise it's always true.");
+        Some(TwoConstants {
+            warning: make_comment(Severity::WarningC, t.id(), code, &message),
+            same_value: are_the_same_value(params, op == "-ne", first, second),
+        })
+    };
     match &*t.inner {
         // Test-level "or": [ x != y -o x != z ]
         TC_Or { typ, lhs, rhs, .. } => {
@@ -358,39 +395,35 @@ pub(super) fn check_or_neq(params: &Parameters, t: &Token, out: &mut Out) {
                 && !is_glob(rhs1)
                 && !is_glob(rhs2)
             {
-                let conj = if *typ == ConditionType::SingleBracket {
+                let connective = if *typ == ConditionType::SingleBracket {
                     "-a"
                 } else {
                     "&&"
                 };
-                warn(
-                    out,
-                    t.id(),
-                    2055,
-                    &format!("You probably wanted {conj} here, otherwise it's always true."),
-                );
+                let reader = Reader::Test(*typ);
+                return found(2055, connective, op1, (reader, rhs1), (reader, rhs2));
             }
         }
         // Arithmetic "or"
         TA_Binary { op, lhs, rhs } if op == "||" => {
             if let (
                 TA_Binary {
-                    op: o1, lhs: w1, ..
+                    op: o1,
+                    lhs: w1,
+                    rhs: rhs1,
                 },
                 TA_Binary {
-                    op: o2, lhs: w2, ..
+                    op: o2,
+                    lhs: w2,
+                    rhs: rhs2,
                 },
             ) = (&*lhs.inner, &*rhs.inner)
                 && o1 == "!="
                 && o2 == "!="
                 && w1 == w2
             {
-                warn(
-                    out,
-                    t.id(),
-                    2056,
-                    "You probably wanted && here, otherwise it's always true.",
-                );
+                let reader = Reader::Arithmetic;
+                return found(2056, "&&", "-ne", (reader, rhs1), (reader, rhs2));
             }
         }
         // Command-level "or": [ x != y ] || [ x != z ]
@@ -398,61 +431,38 @@ pub(super) fn check_or_neq(params: &Parameters, t: &Token, out: &mut Out) {
             // Both lookups are pure, and their order does not change the result.
             // The right side is a single command. It goes first, and a chain whose
             // right side is no test skips the walk down its left side.
-            if let Some((lhs2, op2, rhs2)) = or_get_expr(params, rhs)
-                && let Some((lhs1, op1, rhs1)) = or_get_expr(params, lhs)
-                && op1 == op2
-                && (op1 == "-ne" || op1 == "!=")
-                && lhs1 == lhs2
-                && rhs1 != rhs2
-                && !is_glob(&rhs1)
-                && !is_glob(&rhs2)
+            if let Some(second) = or_get_expr(params, rhs)
+                && let Some(first) = or_get_expr(params, lhs)
+                && first.op == second.op
+                && (first.op == "-ne" || first.op == "!=")
+                && first.value == second.value
+                && first.constant != second.constant
+                && !is_glob(&first.constant)
+                && !is_glob(&second.constant)
             {
-                warn(
-                    out,
-                    t.id(),
+                return found(
                     2252,
-                    "You probably wanted && here, otherwise it's always true.",
+                    "&&",
+                    &first.op,
+                    (Reader::Test(first.typ), &first.constant),
+                    (Reader::Test(second.typ), &second.constant),
                 );
             }
         }
         _ => {}
     }
+    None
 }
 
-/// SC2333 / SC2334 — `checkAndEq`.
-/// Two tests of one value against two constants, joined by "and".
-struct TwoConstants {
-    warning: TokenComment,
-    /// The constants are the same value, such as `1` and `"1"`, so both tests can hold.
-    can_both_hold: bool,
-}
-
-/// SC2333 / SC2334 — `checkAndEq`. ShellCheck also warns where both tests can hold.
-pub(super) fn check_and_eq(params: &Parameters, t: &Token, out: &mut Out) {
-    out.extend(
-        two_constants(params, t)
-            .filter(|found| !found.can_both_hold)
-            .map(|found| found.warning),
-    );
-}
-
-/// The warnings that `check_and_eq` withholds and ShellCheck gives.
-pub(super) fn withheld_and_eq(params: &Parameters, t: &Token, out: &mut Out) {
-    out.extend(
-        two_constants(params, t)
-            .filter(|found| found.can_both_hold)
-            .map(|found| found.warning),
-    );
-}
-
-fn two_constants(params: &Parameters, t: &Token) -> Option<TwoConstants> {
+/// Two tests with `=`, joined by "and".
+fn two_equal_constants(params: &Parameters, t: &Token) -> Option<TwoConstants> {
     use InnerToken::{T_AndIf, TA_Binary, TC_And, TC_Binary};
-    let found = |code, connective: &str, op: &str, rhs1: &Token, rhs2: &Token| {
+    let found = |code, connective: &str, op: &str, first, second| {
         let message =
             format!("You probably wanted {connective} here, otherwise it's always false.");
         Some(TwoConstants {
             warning: make_comment(Severity::WarningC, t.id(), code, &message),
-            can_both_hold: constants_can_be_equal(op, rhs1, rhs2),
+            same_value: are_the_same_value(params, op == "-eq", first, second),
         })
     };
     match &*t.inner {
@@ -482,7 +492,8 @@ fn two_constants(params: &Parameters, t: &Token) -> Option<TwoConstants> {
                 } else {
                     "||"
                 };
-                return found(2333, connective, op1, rhs1, rhs2);
+                let reader = Reader::Test(*typ);
+                return found(2333, connective, op1, (reader, rhs1), (reader, rhs2));
             }
         }
         // Arithmetic "and"
@@ -505,7 +516,8 @@ fn two_constants(params: &Parameters, t: &Token) -> Option<TwoConstants> {
                 && is_literal_number(rhs1)
                 && is_literal_number(rhs2)
             {
-                return found(2334, "||", "-eq", rhs1, rhs2);
+                let reader = Reader::Arithmetic;
+                return found(2334, "||", "-eq", (reader, rhs1), (reader, rhs2));
             }
         }
         // Command-level "and": [ x = y ] && [ x = z ]
@@ -513,14 +525,20 @@ fn two_constants(params: &Parameters, t: &Token) -> Option<TwoConstants> {
             // Both lookups are pure, and their order does not change the result.
             // The right side is a single command. It goes first, and a chain whose
             // right side is no test skips the walk down its left side.
-            if let Some((lhs2, op2, rhs2)) = and_get_expr(params, rhs)
-                && let Some((lhs1, op1, rhs1)) = and_get_expr(params, lhs)
-                && op1 == op2
-                && lhs1 == lhs2
-                && rhs1 != rhs2
-                && check_and_eq_operands(&op1, &rhs1, &rhs2)
+            if let Some(second) = and_get_expr(params, rhs)
+                && let Some(first) = and_get_expr(params, lhs)
+                && first.op == second.op
+                && first.value == second.value
+                && first.constant != second.constant
+                && check_and_eq_operands(&first.op, &first.constant, &second.constant)
             {
-                return found(2333, "||", &op1, &rhs1, &rhs2);
+                return found(
+                    2333,
+                    "||",
+                    &first.op,
+                    (Reader::Test(first.typ), &first.constant),
+                    (Reader::Test(second.typ), &second.constant),
+                );
             }
         }
         _ => {}
@@ -528,25 +546,56 @@ fn two_constants(params: &Parameters, t: &Token) -> Option<TwoConstants> {
     None
 }
 
-/// Whether one value can equal both constants. `[[ ]]` and `(( ))` read `010` as 8 and `[ ]` reads
-/// it as 10, so numbers count as equal when either reading makes them so.
-fn constants_can_be_equal(op: &str, rhs1: &Token, rhs2: &Token) -> bool {
+/// What reads a constant.
+#[derive(Clone, Copy)]
+enum Reader {
+    Test(ConditionType),
+    Arithmetic,
+}
+
+impl Reader {
+    /// Whether `010` is 8. Bash reads it so in `[[ ]]` and `(( ))`, and sh, dash and busybox do in
+    /// `$(( ))`. It is 10 in `[ ]`, and everywhere in ksh, mksh and zsh.
+    fn reads_octal(self, params: &Parameters) -> bool {
+        let is_added = || named_dialect(&params.root).is_some_and(Dialect::is_added);
+        match (params.shell, self) {
+            (_, Self::Test(ConditionType::SingleBracket)) | (Shell::Ksh, _) => false,
+            (Shell::Bash, _) => !is_added(),
+            (_, Self::Test(ConditionType::DoubleBracket)) => false,
+            (_, Self::Arithmetic) => true,
+        }
+    }
+
+    /// The digits of the number without leading zeros. `None` where the shell reads no number.
+    fn number(self, params: &Parameters, constant: &str) -> Option<String> {
+        let digits = constant.trim_start_matches('0');
+        if digits.is_empty() || digits.len() == constant.len() || !self.reads_octal(params) {
+            return Some(digits.to_string());
+        }
+        let value = u128::from_str_radix(digits, 8).ok()?;
+        Some(value.to_string())
+    }
+}
+
+/// Whether both constants are known and the shell reads them as the same value.
+fn are_the_same_value(
+    params: &Parameters,
+    are_numbers: bool,
+    (reader1, constant1): (Reader, &Token),
+    (reader2, constant2): (Reader, &Token),
+) -> bool {
     let (Some(first), Some(second)) = (
-        ast_lib::get_literal_string(rhs1),
-        ast_lib::get_literal_string(rhs2),
+        ast_lib::get_literal_string(constant1),
+        ast_lib::get_literal_string(constant2),
     ) else {
-        return true;
+        return false;
     };
-    if op != "-eq" {
+    if !are_numbers {
         return first == second;
     }
-    let decimal = |number: &str| number.trim_start_matches('0').to_string();
-    let as_in_c = |number: &str| match number.strip_prefix('0') {
-        Some(octal) if !octal.is_empty() => u128::from_str_radix(octal, 8).ok(),
-        _ => number.parse().ok(),
-    };
-    decimal(&first) == decimal(&second)
-        || as_in_c(&first).is_some_and(|value| as_in_c(&second) == Some(value))
+    reader1
+        .number(params, &first)
+        .is_some_and(|number| reader2.number(params, &second) == Some(number))
 }
 
 /// SC2050 / SC2193 — `checkConstantIfs`.
@@ -1814,8 +1863,16 @@ fn words_can_be_equal(x: &Token, y: &Token) -> bool {
     pseudo_globs_can_overlap(&word_to_pseudo_glob(x), &word_to_pseudo_glob(y))
 }
 
+/// A test such as `[ $x = y ]`.
+struct TestAgainstConstant {
+    typ: ConditionType,
+    value: Token,
+    op: String,
+    constant: Token,
+}
+
 /// `getExpr` of `checkOrNeq`. It fetches x and y in `T_OrIf x (T_OrIf y z)`.
-fn or_get_expr(params: &Parameters, x: &Token) -> Option<(Token, String, Token)> {
+fn or_get_expr(params: &Parameters, x: &Token) -> Option<TestAgainstConstant> {
     let x = match &*x.inner {
         InnerToken::T_OrIf { .. } => params.list_head(x),
         _ => x.clone(),
@@ -1828,7 +1885,7 @@ fn or_get_expr(params: &Parameters, x: &Token) -> Option<(Token, String, Token)>
 
 /// `getExpr` of `checkAndEq`. It fetches x and y in
 /// `T_AndIf x (T_AndIf y z)`.
-fn and_get_expr(params: &Parameters, x: &Token) -> Option<(Token, String, Token)> {
+fn and_get_expr(params: &Parameters, x: &Token) -> Option<TestAgainstConstant> {
     let x = match &*x.inner {
         InnerToken::T_AndIf { .. } => params.list_head(x),
         _ => x.clone(),
@@ -1845,7 +1902,7 @@ fn and_get_expr(params: &Parameters, x: &Token) -> Option<(Token, String, Token)
 fn cmd_level_get_expr(
     mut x: &Token,
     list_lhs: fn(&InnerToken) -> Option<&Token>,
-) -> Option<(Token, String, Token)> {
+) -> Option<TestAgainstConstant> {
     use InnerToken::{T_Condition, T_Pipeline, T_Redirecting, TC_Binary};
     loop {
         if let Some(lhs) = list_lhs(&x.inner) {
@@ -1856,7 +1913,15 @@ fn cmd_level_get_expr(
             T_Pipeline { commands, .. } if commands.len() == 1 => &commands[0],
             T_Redirecting { cmd, .. } => cmd,
             T_Condition { token, .. } => token,
-            TC_Binary { op, lhs, rhs, .. } => return orient(lhs, op, rhs),
+            TC_Binary { typ, op, lhs, rhs } => {
+                let (value, op, constant) = orient(lhs, op, rhs)?;
+                return Some(TestAgainstConstant {
+                    typ: *typ,
+                    value,
+                    op,
+                    constant,
+                });
+            }
             _ => return None,
         };
     }

@@ -38,6 +38,45 @@ fn two_tests_for_the_same_value_are_not_always_false() {
     }
 }
 
+/// Bash doesn't run `|| echo` in each of these.
+#[test]
+fn two_tests_against_the_same_value_are_not_always_true() {
+    for script in [
+        "a=1; [[ $a -ne 1 || $a -ne \"1\" ]]",
+        "a=1; [[ $a -ne 1 || $a -ne 01 ]]",
+        "a=x; [ \"$a\" != x ] || [ \"$a\" != 'x' ]",
+        "a=x; [ \"$a\" != x -o \"$a\" != 'x' ]",
+        "a=1; (( a != 1 || a != 01 ))",
+    ] {
+        let codes = codes(Shell::Bash, script);
+        for code in [2055, 2056, 2252] {
+            assert!(!codes.contains(&code), "{script}: {codes:?}");
+        }
+    }
+    for (script, code) in [
+        ("[[ $a -ne 1 || $a -ne 2 ]]", 2055),
+        ("[ $a != x ] || [ $a != y ]", 2252),
+        ("[[ $a != $b || $a != $c ]]", 2055),
+        ("(( a != b || a != c ))", 2056),
+        ("[[ $a -ne 10 || $a -ne 010 ]]", 2055),
+    ] {
+        let codes = codes(Shell::Bash, script);
+        assert!(codes.contains(&code), "{script}: {codes:?}");
+    }
+}
+
+/// `010` is 10 in ksh and zsh, and 8 in bash.
+#[test]
+fn a_leading_zero_is_read_as_the_shell_reads_it() {
+    let script = "[[ $a -eq 10 && $a -eq 010 ]]";
+    assert!(codes(Shell::Bash, script).contains(&2333));
+    assert!(!codes(Shell::Ksh, script).contains(&2333));
+    assert!(!codes(Shell::Bash, &format!("#!/bin/zsh\n{script}")).contains(&2333));
+    let script = "echo $((a == 8 && a == 010))";
+    assert!(!codes(Shell::Dash, script).contains(&2334));
+    assert!(codes(Shell::Ksh, script).contains(&2334));
+}
+
 #[test]
 fn two_tests_for_different_values_are_always_false() {
     for (script, code) in [
@@ -45,6 +84,11 @@ fn two_tests_for_different_values_are_always_false() {
         ("[[ $a -eq 1 && $a -eq 11 ]]", 2333),
         ("[[ $a == yes && $a == auto ]]", 2333),
         ("[ $a = 1 ] && [ $a = 01 ]", 2333),
+        ("[[ $a -eq 10 && $a -eq 010 ]]", 2333),
+        ("[[ $a -eq 8 && $a -eq 08 ]]", 2333),
+        ("[ $a -eq 8 ] && [ $a -eq 010 ]", 2333),
+        ("[[ $a -eq 10 ]] && [[ $a -eq 010 ]]", 2333),
+        ("(( a == 10 && a == 010 ))", 2334),
         ("(( a == 1 && a == 2 ))", 2334),
     ] {
         let codes = codes(Shell::Bash, script);

@@ -808,10 +808,10 @@ function runs the port's own stability analysis. The rest must equal the port's
 findings, or satisfy another class. An unparsable script counts as a
 divergence.
 
-## SC2333 and SC2334: two tests for the same value
+## SC2055, SC2056, SC2252, SC2333 and SC2334: two tests for the same value
 
 ShellCheck compares how two constants are written, so `1` and `"1"` count as
-different and the condition as "always false":
+different. The condition is then "always false", or "always true" with `!=`:
 
 ```sh
 printf '%s\n' 'a=1; [[ $a -eq 1 && $a -eq "1" ]] && echo true' | shellcheck -f gcc -s bash -
@@ -832,10 +832,11 @@ $ bash -c 'a=x; [ "$a" = x ] && [ "$a" = "x" ] && echo true'
 true
 ```
 
-**Port: diverges.** Deviation `equal-constants`. The port compares the values. A
-number with a leading zero counts as decimal and as octal, since `[ ]` and
-`[[ ]]` read it differently. The harness removes an SC2333 or SC2334 from the
-oracle's findings when `withheld_and_eq_warnings` in
+**Port: diverges.** Deviation `equal-constants`. The port compares the values. It
+reads `010` as the shell does: 8 in `[[ ]]` and `(( ))` in bash and in `$(( ))`
+in sh, dash and busybox, and 10 in `[ ]` and everywhere in ksh, mksh and zsh.
+The harness removes one of these from the oracle's
+findings when `withheld_equal_constant_warnings` in
 `crates/rshellcheck-core/src/analytics/mod.rs` reports the same one.
 
 ## SC9002: signal-only cleanup traps

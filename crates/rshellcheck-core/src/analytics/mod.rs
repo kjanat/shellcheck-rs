@@ -29,13 +29,16 @@ pub fn cleanup_trap_warnings(params: &Parameters) -> Vec<crate::interface::Posit
         .collect()
 }
 
-/// The SC2333 and SC2334 warnings the port withholds because both constants are the same value.
+/// The warnings "always true" and "always false" that the port withholds because both constants are
+/// the same value.
 #[must_use]
-pub fn withheld_and_eq_warnings(params: &Parameters) -> Vec<crate::interface::PositionedComment> {
+pub fn withheld_equal_constant_warnings(
+    params: &Parameters,
+) -> Vec<crate::interface::PositionedComment> {
     let mut out = Out::new();
     params
         .root
-        .visit_preorder(&mut |t| conditions::withheld_and_eq(params, t, &mut out));
+        .visit_preorder(&mut |t| conditions::withheld_equal_constants(params, t, &mut out));
     out.iter()
         .map(|tc| crate::checker::token_to_position(tc, &params.token_positions))
         .collect()
