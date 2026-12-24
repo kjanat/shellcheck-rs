@@ -574,6 +574,78 @@ fn sample(rng: &mut Rng, seeds: &[String]) -> String {
 /// Inputs per oracle call.
 const ROUND: usize = crate::oracle::BATCH;
 
+/// What a run has found so far.
+#[derive(Default)]
+struct Search {
+    /// The signatures found, so one root cause is reported once.
+    seen: HashSet<String>,
+    /// Deviation ids already announced, so one class is reported once rather
+    /// than for every generated spelling of it.
+    sanctioned: HashSet<&'static str>,
+    found: Vec<Finding>,
+    unanswered: Unanswered,
+    /// How many inputs both tools answered for.
+    checked: usize,
+}
+
+impl Search {
+    /// Check the scripts of `batch`, each with its name, in `shell` with both
+    /// tools. False once the run has `--max-findings` divergences.
+    fn round(
+        &mut self,
+        oracle: &Oracle,
+        batch: &[(String, String)],
+        shell: Option<&str>,
+        args: &Args,
+    ) -> Result<bool, String> {
+        let (by_name, mut reasons) = crate::unanswered::check(oracle, batch, shell, None)?;
+        for (name, source) in batch {
+            let Some(ocomments) = by_name.get(name) else {
+                let input = shell.map_or_else(
+                    || "a script".to_string(),
+                    |shell| format!("a script with --shell={shell}"),
+                );
+                let why = reasons.of(source);
+                self.unanswered
+                    .record(oracle, &input, source, shell, None, why);
+                continue;
+            };
+            self.checked += 1;
+            let ok = crate::oracle_keys(ocomments);
+            let path = oracle.dir().join(name).to_string_lossy().into_owned();
+            let pk = port_keys(source, &path, shell)?;
+            if keys_match(&pk, &ok) {
+                continue;
+            }
+            // A difference the port is entitled to (see `deviations`) is not a
+            // finding, however the generator spelled it.
+            let sanction =
+                crate::deviations::sanctioned(source, &path, shell, &pk, &ok, Some(oracle));
+            if !sanction.is_empty() {
+                for d in sanction {
+                    if self.sanctioned.insert(d.id) && !args.quiet {
+                        println!("sanctioned deviation [{}]: {}", d.id, d.what);
+                    }
+                }
+                continue;
+            }
+            let sig = signature(&pk, &ok, shell);
+            if !self.seen.insert(sig.clone()) {
+                continue;
+            }
+            if !args.quiet {
+                println!("found divergence {} ({sig})", self.found.len() + 1);
+            }
+            let shell = shell.map(str::to_string);
+            self.found.push((sig, shell, source.clone(), pk, ok));
+            if self.found.len() >= args.fuzzing.max_findings {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+}
+
 pub fn run(args: &Args) -> Result<bool, String> {
     let src = std::path::Path::new(&args.repo).join("src/ShellCheck");
     let seeds: Vec<String> =
@@ -585,81 +657,32 @@ pub fn run(args: &Args) -> Result<bool, String> {
     );
     let mut rng = Rng::new(args.fuzzing.seed.wrapping_add(1));
 
-    let mut seen: HashSet<String> = HashSet::new();
-    // Deviation ids already announced, so one class is reported once rather
-    // than for every generated spelling of it.
-    let mut sanctioned: HashSet<&'static str> = HashSet::new();
-    let mut found: Vec<Finding> = Vec::new();
-    let mut unanswered = Unanswered::default();
-    let (mut generated, mut checked) = (0usize, 0usize);
+    let mut search = Search::default();
+    let mut generated = 0usize;
 
     let rounds = args.fuzzing.iterations.div_ceil(ROUND);
-    'outer: for _ in 0..rounds {
+    for _ in 0..rounds {
         // Build a round of inputs, each with the dialect it will be checked in.
         let shell: Option<String> = if args.fuzzing.all_shells {
             None
         } else {
             rng.pick(&SHELLS).map(str::to_string)
         };
-        let mut batch: Vec<(String, String)> = Vec::with_capacity(ROUND);
-        let mut sources: Vec<String> = Vec::with_capacity(ROUND);
-        for _ in 0..ROUND {
-            let s = sample(&mut rng, &seeds);
-            batch.push((oracle.name(), s.clone()));
-            sources.push(s);
-        }
+        let batch: Vec<(String, String)> = (0..ROUND)
+            .map(|_| (oracle.name(), sample(&mut rng, &seeds)))
+            .collect();
 
         generated += batch.len();
-        let (by_name, mut reasons) =
-            crate::unanswered::check(&oracle, &batch, shell.as_deref(), None)?;
-        for ((name, _), source) in batch.iter().zip(&sources) {
-            let Some(ocomments) = by_name.get(name) else {
-                let input = shell.as_deref().map_or_else(
-                    || "a script".to_string(),
-                    |shell| format!("a script with --shell={shell}"),
-                );
-                let why = reasons.of(source);
-                unanswered.record(&oracle, &input, source, shell.as_deref(), None, why);
-                continue;
-            };
-            checked += 1;
-            let ok = crate::oracle_keys(ocomments);
-            let path = oracle.dir().join(name).to_string_lossy().into_owned();
-            let pk = port_keys(source, &path, shell.as_deref())?;
-            if keys_match(&pk, &ok) {
-                continue;
-            }
-            // A difference the port is entitled to (see `deviations`) is not a
-            // finding, however the generator spelled it.
-            let sanction = crate::deviations::sanctioned(
-                source,
-                &path,
-                shell.as_deref(),
-                &pk,
-                &ok,
-                Some(&oracle),
-            );
-            if !sanction.is_empty() {
-                for d in sanction {
-                    if sanctioned.insert(d.id) && !args.quiet {
-                        println!("sanctioned deviation [{}]: {}", d.id, d.what);
-                    }
-                }
-                continue;
-            }
-            let sig = signature(&pk, &ok, shell.as_deref());
-            if !seen.insert(sig.clone()) {
-                continue;
-            }
-            if !args.quiet {
-                println!("found divergence {} ({sig})", found.len() + 1);
-            }
-            found.push((sig, shell.clone(), source.clone(), pk, ok));
-            if found.len() >= args.fuzzing.max_findings {
-                break 'outer;
-            }
+        if !search.round(&oracle, &batch, shell.as_deref(), args)? {
+            break;
         }
     }
+    let Search {
+        found,
+        unanswered,
+        checked,
+        ..
+    } = search;
 
     let summary_line = format!(
         "fuzz: {checked} inputs checked, {} distinct divergences",
