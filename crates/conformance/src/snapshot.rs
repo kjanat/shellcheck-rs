@@ -239,6 +239,13 @@ pub fn run(args: &Args) -> Result<bool, String> {
              one a line for an input the corpus does not have: re-freeze with \
              --write when the corpus was meant to move)"
         );
+        // `ITERATIONS` and `SEED` left over from a fuzz run move the generated
+        // inputs, and the file is frozen with the defaults.
+        println!(
+            "  (the generated inputs are those of --iterations {} and --seed {}, \
+             which ITERATIONS and SEED in the environment set too)",
+            args.fuzzing.iterations, args.fuzzing.seed
+        );
     }
     Ok(changed.is_empty() && added.is_empty() && removed.is_empty())
 }
