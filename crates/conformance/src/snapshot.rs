@@ -2,8 +2,8 @@
 //! changes it says so.
 //!
 //! `gate` and `fuzz` ask whether the port agrees with the oracle. During a
-//! refactor that is the wrong question: the port does not agree with the oracle
-//! everywhere yet (`DIVERGENCES.md`), so "still diverges the same way" is
+//! refactor that is the wrong question: the port differs from the oracle on
+//! purpose in places (`PARITY-NOTES.md`), so "still diverges the same way" is
 //! success and a comparison against the oracle cannot express it. The question
 //! a refactor needs answered is narrower and stricter: *did any observable
 //! behaviour change at all?*

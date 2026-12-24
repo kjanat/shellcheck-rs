@@ -1229,8 +1229,8 @@ mod source_tests {
 
     #[test]
     fn a_sourced_dev_null_is_still_a_source_command() {
-        // DIVERGENCES.md E1: SC3051 matches `T_SourceCommand`, so it can only
-        // fire once /dev/null is actually followed.
+        // SC3051 matches `T_SourceCommand`, so it can only fire once /dev/null
+        // is actually followed.
         let codes = errors(
             Rc::new(MockSystem::new(&[])),
             &CheckSpec {

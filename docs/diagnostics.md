@@ -97,7 +97,7 @@ file: RSC1001: ShellCheck internal error, please report: <detail>. The checks th
 ```
 
 on stderr, or on stdout for checkstyle. The run exits 2, and `--quiet` exits 1.
-DIVERGENCES.md Z7 holds the evidence.
+[PARITY-NOTES.md](../PARITY-NOTES.md#an-internal-error-in-the-dataflow-analysis) compares this with upstream.
 
 ## Sourced files in json1
 

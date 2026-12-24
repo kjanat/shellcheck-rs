@@ -92,10 +92,7 @@ when the production succeeded, or failed *without consuming input*. A production
 that gives up part-way leaves its frame on the stack, and `notesForContext` then
 reports that residue as if it were live nesting.
 
-**Port.** `((())` matches. `${ ` does **not** yet: the port names "parameter
-expansion" in SC1073 and the `${ ..; }` expansion in SC1009, i.e. it leaves a
-different pair of frames behind in the historical results below. This parity
-gap was subsequently fixed (DIVERGENCES C1). For clearer messages, opt into
+**Port.** Both match. For clearer messages, opt into
 `clarify-parse-errors`; see [additional diagnostics](docs/diagnostics.md).
 
 ---
@@ -932,6 +929,41 @@ satisfy another class. Without bash the difference counts as a divergence.
 
 `cargo conformance-syntax` lists the scripts that bash refuses and that get no
 error at all.
+
+## A filename that starts with `-`
+
+`rshellcheck -.sh` checks the file `-.sh` when it exists. Upstream's `getOpt`
+reads every argument that starts with `-` as options, so it stops at `.` with
+``unrecognized option `-.'`` and exit 3. The port reads such an argument as a
+filename when it does not read as valid options (`-.sh`, `-h`, `--bogus`,
+`-fope.sh`, `-xZ`) and a file by that name exists. Without the file it keeps
+upstream's error and usage, exit 3. A valid option such as `-x` stays an option
+whatever the directory holds, and every argument after `--` is a filename. [POSIX Utility Syntax Guideline 14][g14]
+asks only that arguments identifiable as options be treated as options.
+
+[g14]: https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/V1_chap12.html#tag_12_02
+
+## An EditorConfig glob that is not a regex
+
+A section such as `[[z-a]]` ends upstream with regex-tdfa's
+`parseRegex ... failed` error and no output, for every input under that
+`.editorconfig`. The port reports SC1134 at the section header and exits 4, as
+for any other rejected EditorConfig file. Its globs compile through
+`crates/rshellcheck-core/src/tdfa.rs`, which accepts and rejects exactly what
+regex-tdfa's parser does, so this applies only to the globs upstream dies on.
+
+## An internal error in the dataflow analysis
+
+Where an invariant of the control flow graph or of its dataflow analysis does
+not hold, upstream ends with `ShellCheck internal error, please report: ...`
+and no output. The port drops the dataflow analysis for that file, as
+`--extended-analysis=false` would, and runs every other check. The library
+returns the error in `CheckResult::dataflow_error`, apart from the comments, so
+no include, exclude, severity or disable filter can remove it. The CLI prints
+the file's comments, then reports it as it reports an unreadable input:
+`file: RSC1001: ShellCheck internal error, please report: ...` on stderr, or on
+stdout for checkstyle. The run exits 2, and quiet mode exits 1. `RSC` codes are
+the port's own and never appear in a comment.
 
 ## Dialects beyond upstream
 
