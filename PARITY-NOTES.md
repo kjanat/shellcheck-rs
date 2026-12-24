@@ -412,6 +412,89 @@ not parse gets upstream's comments, as in item 2.
 
 ---
 
+### 12. A here document whose word has an escaped backslash or a line continuation never ends
+
+**Reproduce**
+
+```sh
+printf 'cat <<\\\\EOF\nhello\n\\EOF\necho $undefined\n' | bash; echo "bash: $?"
+printf 'cat <<\\\\EOF\nhello\n\\EOF\necho $undefined\n' | shellcheck -s bash -
+printf 'cat <<EO\\\nF\nhello\nEOF\necho $undefined\n' | bash; echo "bash: $?"
+printf 'cat <<EO\\\nF\nhello\nEOF\necho $undefined\n' | shellcheck -s bash -
+printf 'cat <<EOF\\\n | tr a-z A-Z\nhello\nEOF\necho $undefined\n' | bash; echo "bash: $?"
+printf 'cat <<EOF\\\n | tr a-z A-Z\nhello\nEOF\necho $undefined\n' | shellcheck -s bash -
+```
+
+The three scripts are `cat <<\\EOF` with the end line `\EOF`, `cat <<EO\` with `F` on
+the next line, and `cat <<EOF\` with ` | tr a-z A-Z` on the next line.
+
+**What the shell does**
+
+```
+hello
+
+bash: 0            # `\\` is one backslash, so the line `\EOF` ends the document
+hello
+
+bash: 0            # the shell joins the two lines, so the word is `EOF`
+HELLO
+
+bash: 0            # the line continuation is no part of the word
+```
+
+dash prints the same.
+
+**You get**
+
+```
+-:1:1: note: The mentioned syntax error was in this simple command. [SC1009]
+-:1:5: error: Couldn't parse this here document. Fix to allow more checks. [SC1073]
+-:1:7: error: Found 'EOF' further down, but not on a separate line. [SC1041]
+-:1:7: error: Close matches include '\\EOF' (!= 'EOF'). [SC1042]
+-:5:1: error: Here document was not correctly terminated. Fix any mentioned problems and try again. [SC1072]
+```
+
+```
+-:1:1: note: The mentioned syntax error was in this simple command. [SC1009]
+-:1:5: error: Couldn't parse this here document. Fix to allow more checks. [SC1073]
+-:1:7: error: Couldn't find end token `EO\nF' in the here document. [SC1044]
+-:6:1: error: Here document was not correctly terminated. Fix any mentioned problems and try again. [SC1072]
+```
+
+```
+-:1:1: note: The mentioned syntax error was in this simple command. [SC1009]
+-:1:5: error: Couldn't parse this here document. Fix to allow more checks. [SC1073]
+-:1:7: error: Found 'EOF\n' further down, but not on a separate line. [SC1041]
+-:6:1: error: Here document was not correctly terminated. Fix any mentioned problems and try again. [SC1072]
+```
+
+**Why.** `unquote` in `readHereDoc` takes every backslash out of a word that is
+not in one pair of quotes, so `\\EOF` becomes `EOF`. A line continuation in the
+word, or right after it, is part of what `readNormalWord` reads. `unquote` removes
+its backslash and keeps the line feed, and no line holds a line feed.
+
+**Port: fixed, not reproduced.** Deviation `upstream-false-parse-error`, with a
+twin of the script as in item 11. An escaped backslash leaves no room for the
+quotes, so the twin has the end token without its backslashes, in the word and
+on the line that ends the document: `cat <<'EOF'` and `EOF`. The twin of a word
+with a line continuation has the two lines as one, and the harness puts each
+finding of the oracle back where it stands in the script before it compares.
+The port gives, for the first script and for the other two:
+
+```
+-:4:6: warning: undefined is referenced but not assigned. [SC2154]
+-:4:6: note: Double quote to prevent globbing and word splitting. [SC2086]
+```
+
+```
+-:5:6: warning: undefined is referenced but not assigned. [SC2154]
+-:5:6: note: Double quote to prevent globbing and word splitting. [SC2086]
+```
+
+The third script also gets SC2018 and SC2019 for `tr a-z A-Z`.
+
+---
+
 ## Consistent but surprising
 
 ### 6. An error positioned inside quotes that were never quotes

@@ -31,8 +31,9 @@ use crate::oracle::Oracle;
 /// reported, and no analysis happens.
 const FATAL_PARSE_CODES: [i64; 3] = [1073, 1009, 1072];
 
-/// SC1044 says that no line ends a here document.
-const UNTERMINATED_HERE_DOCUMENT: i64 = 1044;
+/// What ShellCheck says of a here document that no line ends: SC1044 where no line holds the end
+/// token, SC1041 and SC1042 where one holds it with something else.
+const UNTERMINATED_HERE_DOCUMENT: [i64; 3] = [1044, 1041, 1042];
 
 pub struct Deviation {
     /// Stable id, quoted in gate/fuzz output and in `PARITY-NOTES.md`.
@@ -702,7 +703,8 @@ fn shell_accepts(script: &str, interpreter: &str) -> Option<bool> {
     crate::shells::shell_parses(interpreter, args, script)
 }
 
-/// Whether the oracle misses the end of a here document only for the quotes in its word. The
+/// Whether the oracle misses the end of a here document only for the spelling of its word: quotes
+/// around a part of it, an escaped backslash, or a line continuation in it or right after it. The
 /// evidence is the oracle's own answer on the twin of the script, which must equal the port's.
 /// What else the oracle finds in the script itself, the port must find too.
 fn here_document_end(
@@ -714,61 +716,250 @@ fn here_document_end(
     ask_the_oracle: impl Fn(&str) -> Option<Vec<CommentKey>>,
 ) -> bool {
     let is_the_refusal = |key: &CommentKey| {
-        key.code == UNTERMINATED_HERE_DOCUMENT || FATAL_PARSE_CODES.contains(&key.code)
+        UNTERMINATED_HERE_DOCUMENT.contains(&key.code) || FATAL_PARSE_CODES.contains(&key.code)
     };
-    [1072, UNTERMINATED_HERE_DOCUMENT]
-        .iter()
-        .all(|code| codes(oracle).contains(code))
+    let found = codes(oracle);
+    let answer = || {
+        let (joined, joins) = without_continued_words(script, filename, shell)?;
+        let twin = here_document_twin(&joined, filename, shell)
+            .or_else(|| (!joins.is_empty()).then_some(joined))?;
+        let keys = ask_the_oracle(&twin)?;
+        Some(
+            keys.into_iter()
+                .map(|key| in_the_script(key, &joins))
+                .collect::<Vec<_>>(),
+        )
+    };
+    found.contains(&1072)
+        && (found.contains(&1044) || found.contains(&1041))
         && oracle
             .iter()
             .all(|key| is_the_refusal(key) || port.contains(key))
-        && here_document_twin(script, filename, shell)
-            .and_then(|twin| ask_the_oracle(&twin))
-            .is_some_and(|keys| keys == port)
+        && answer().is_some_and(|keys| keys == port)
 }
 
-/// The script with the word of each here document in one pair of quotes, padded with spaces to
-/// the length of the word. `None` where no word changes, or where one can't keep its length.
-/// A tab in a word moves the columns after it.
-fn here_document_twin(script: &str, filename: &str, shell: Option<&str>) -> Option<String> {
+/// A here-document word that upstream reads differently than the shell: where it stands, the end
+/// token of the shell, whether the shell leaves the body as it is, and the text of that body.
+struct MisreadWord {
+    lines: std::ops::RangeInclusive<usize>,
+    start: usize,
+    stop: usize,
+    end: String,
+    is_quoted: bool,
+    is_dashed: bool,
+    body: Option<(Position, Position)>,
+}
+
+/// The here-document words of a script that upstream reads differently than the shell. The port
+/// has upstream's end token where no line ends the document for the shell, and such a word is none
+/// of them.
+fn misread_words(
+    script: &str,
+    filename: &str,
+    shell: Option<&str>,
+    lines: &[Vec<char>],
+) -> Option<Vec<MisreadWord>> {
+    use rshellcheck_core::ast::Dashed;
     use rshellcheck_core::ast::InnerToken;
+    use rshellcheck_core::ast::Quoted;
     let parsed = rshellcheck_core::parser::parse_script_with(
         filename,
         script,
         shell.is_some(),
         shell_hint(filename, shell),
     );
+    let mut documents = Vec::new();
+    parsed.root?.visit_preorder(&mut |token| {
+        if let InnerToken::T_HereDoc { .. } = &*token.inner {
+            documents.push(token.clone());
+        }
+    });
+    let mut words = Vec::new();
+    for document in documents {
+        let InnerToken::T_HereDoc {
+            dashed,
+            quoted,
+            delim,
+            body,
+        } = &*document.inner
+        else {
+            continue;
+        };
+        let (from, to) = parsed.positions.get(&document.id())?;
+        let first = usize::try_from(from.line).ok()?.checked_sub(1)?;
+        let last = usize::try_from(to.line).ok()?.checked_sub(1)?;
+        let start = index_at_column(lines.get(first)?, from.column);
+        let stop = index_at_column(lines.get(last)?, to.column);
+        let spelled: String = if first == last {
+            lines[first].get(start..stop)?.iter().collect()
+        } else {
+            let mut pieces = vec![lines[first].get(start..)?];
+            pieces.extend(lines[first + 1..last].iter().map(Vec::as_slice));
+            pieces.push(lines[last].get(..stop)?);
+            pieces.join(&'\n').into_iter().collect()
+        };
+        let is_quoted = *quoted == Quoted::Quoted;
+        if delim.contains('\n') || upstream_end_token(&spelled) == (delim.clone(), is_quoted) {
+            continue;
+        }
+        words.push(MisreadWord {
+            lines: first..=last,
+            start,
+            stop,
+            end: delim.clone(),
+            is_quoted,
+            is_dashed: *dashed == Dashed::Dashed,
+            body: body
+                .first()
+                .and_then(|text| parsed.positions.get(&text.id()).cloned()),
+        });
+    }
+    Some(words)
+}
+
+/// The script without the line continuations in and right after the here-document words that
+/// upstream misreads, and the place of each backslash that went, as a report gives it. `None`
+/// where a line of such a word ends in something else than a backslash.
+fn without_continued_words(
+    script: &str,
+    filename: &str,
+    shell: Option<&str>,
+) -> Option<(String, Vec<(i64, i64)>)> {
+    let lines: Vec<Vec<char>> = script
+        .split('\n')
+        .map(|line| line.chars().collect())
+        .collect();
+    let mut continued = Vec::new();
+    for word in misread_words(script, filename, shell, &lines)? {
+        continued.extend(*word.lines.start()..*word.lines.end());
+    }
+    let mut joined = String::new();
+    let mut joins = Vec::new();
+    for (index, line) in lines.iter().enumerate() {
+        let text: String = line.iter().collect();
+        if continued.contains(&index) {
+            joined.push_str(text.strip_suffix('\\')?);
+            joins.push((
+                i64::try_from(index).ok()? + 1,
+                i64::try_from(line.len()).ok()?,
+            ));
+        } else {
+            joined.push_str(&text);
+            if index + 1 < lines.len() {
+                joined.push('\n');
+            }
+        }
+    }
+    Some((joined, joins))
+}
+
+/// A finding on a script without the line continuations at `joins`, at its place in the script
+/// with them. What followed a backslash stands on the next line.
+fn in_the_script(mut key: CommentKey, joins: &[(i64, i64)]) -> CommentKey {
+    let place = |line: &mut i64, column: &mut i64| {
+        for (joined, backslash) in joins {
+            if *line == *joined && *column >= *backslash {
+                *column -= backslash - 1;
+                *line += 1;
+            } else if *line > *joined {
+                *line += 1;
+            }
+        }
+    };
+    place(&mut key.line, &mut key.column);
+    place(&mut key.end_line, &mut key.end_column);
+    for replacement in key.fix.iter_mut().flatten() {
+        place(&mut replacement.line, &mut replacement.column);
+        place(&mut replacement.end_line, &mut replacement.end_column);
+    }
+    key
+}
+
+/// The script with each here-document word that upstream misreads spelled as upstream reads it
+/// right: in one pair of quotes, padded with spaces to the length of the word. Where an escaped
+/// backslash leaves no room for the quotes, the twin has the end token without its backslashes,
+/// in the word and on the line that ends the document. `None` where no word changes, or where one
+/// can't keep its length. A tab in a word moves the columns after it.
+fn here_document_twin(script: &str, filename: &str, shell: Option<&str>) -> Option<String> {
     let mut lines: Vec<Vec<char>> = script
         .split('\n')
         .map(|line| line.chars().collect())
         .collect();
-    let mut words = Vec::new();
-    parsed.root?.visit_preorder(&mut |token| {
-        if let InnerToken::T_HereDoc { delim, .. } = &*token.inner {
-            words.push((token.id(), delim.clone()));
-        }
-    });
     let mut is_changed = false;
-    for (id, end) in words {
-        let (from, to) = parsed.positions.get(&id)?;
-        let line = lines.get_mut(usize::try_from(from.line).ok()?.checked_sub(1)?)?;
-        let range = index_at_column(line, from.column)..index_at_column(line, to.column);
-        if from.line != to.line || line.get(range.clone())?.iter().copied().eq(end.chars()) {
-            continue;
-        }
-        let quoted = format!("'{end}'");
-        let moves_a_tab = line[range.clone()].contains(&'\t');
-        if moves_a_tab || end.contains('\'') || quoted.chars().count() > range.len() {
+    for word in misread_words(script, filename, shell, &lines)? {
+        let (line, range) = (*word.lines.start(), word.start..word.stop);
+        // The shell expands the body after a word without quotes, and only a line continuation
+        // makes upstream misread such a word.
+        let is_on_one_line =
+            line == *word.lines.end() && !lines[line][range.clone()].contains(&'\t');
+        if !is_on_one_line || !word.is_quoted {
             return None;
         }
-        let twin: Vec<char> = format!("{quoted:<width$}", width = range.len())
-            .chars()
-            .collect();
-        is_changed |= line[range.clone()] != twin[..];
-        line.splice(range, twin);
+        let mut end = word.end.clone();
+        if end.chars().count() + 2 > range.len() {
+            end = end.replace('\\', "");
+            end_with(&mut lines, &word.body?, word.is_dashed, &word.end, &end)?;
+        }
+        let mut twin: Vec<char> = format!("'{end}'").chars().collect();
+        if end.contains('\'') || twin.len() > range.len() {
+            return None;
+        }
+        twin.resize(range.len(), ' ');
+        is_changed |= lines[line][range.clone()] != twin[..];
+        lines[line].splice(range, twin);
     }
     let lines: Vec<String> = lines.iter().map(|line| line.iter().collect()).collect();
     is_changed.then(|| lines.join("\n"))
+}
+
+/// Gives the here document with the text at `body` the end token `renamed` in place of `end`, on
+/// the line that ends it. `None` where that line is not the end token alone, where the new token is
+/// empty, or where a line of the body is the new token and would end the document before.
+fn end_with(
+    lines: &mut [Vec<char>],
+    body: &(Position, Position),
+    is_dashed: bool,
+    end: &str,
+    renamed: &str,
+) -> Option<()> {
+    let (from, to) = body;
+    let first = usize::try_from(from.line).ok()?.checked_sub(1)?;
+    // The text reaches past the line feed of its last line, or to the end of the script.
+    let after = usize::try_from(to.line).ok()?.checked_sub(1)?;
+    let last = if to.column == 1 {
+        after.checked_sub(1)?
+    } else {
+        after
+    };
+    let token = |line: &[char]| -> usize {
+        let tabs = line.iter().take_while(|character| **character == '\t');
+        if is_dashed { tabs.count() } else { 0 }
+    };
+    let is = |line: &[char], text: &str| line[token(line)..].iter().copied().eq(text.chars());
+    let is_free = lines
+        .get(first..last)?
+        .iter()
+        .all(|line| !is(line, renamed));
+    if renamed.is_empty() || !is_free || !is(lines.get(last)?, end) {
+        return None;
+    }
+    let line = &mut lines[last];
+    line.splice(token(line).., renamed.chars());
+    Some(())
+}
+
+/// The end token that upstream's `unquote` makes of the word after `<<`, and whether it reads the
+/// word as quoted: without its quotes where it starts and ends with the same one, else without its
+/// backslashes.
+fn upstream_end_token(word: &str) -> (String, bool) {
+    let characters: Vec<char> = word.chars().collect();
+    match characters[..] {
+        [first, ref inner @ .., last] if first == last && "\"'".contains(first) => {
+            (inner.iter().collect(), true)
+        }
+        _ if word.contains('\\') => (word.replace('\\', ""), true),
+        _ => (word.to_string(), false),
+    }
 }
 
 /// The oracle ends the name after `function` at a `#`. This is the script with `@` for `#` in those
@@ -1981,6 +2172,50 @@ mod tests {
     }
 
     #[test]
+    fn a_here_document_word_that_only_the_oracle_misreads_is_sanctioned() {
+        let shell = Some("bash");
+        let refusal = |notes: &[i64]| -> Vec<CommentKey> {
+            let codes = [&[1009, 1073], notes, &[1072]].concat();
+            codes.into_iter().map(key).collect()
+        };
+        for (script, oracle) in [
+            // An escaped backslash, a line continuation in the word, and one after it.
+            (
+                "cat <<\\\\EOF\nhi\n\\EOF\necho $1\n",
+                refusal(&[1041, 1042]),
+            ),
+            ("cat << EO\\\nF\nhi\nEOF\necho $1\n", refusal(&[1044])),
+            ("cat << EOF\\\n | wc\nhi\nEOF\necho $1\n", refusal(&[1041])),
+        ] {
+            // The port agrees with upstream on the twin, so it stands in for the oracle here.
+            let ask = |twin: &str| crate::port_keys(twin, "-", shell).ok();
+            let accepts = |port: &[CommentKey], oracle: &[CommentKey]| {
+                here_document_end(script, "-", shell, port, oracle, ask)
+            };
+            let port = crate::port_keys(script, "-", shell).expect("port");
+            assert_eq!(codes(&port), [2086], "{script:?}");
+            assert!(accepts(&port, &oracle), "{script:?}");
+            let mut unrelated = port.clone();
+            unrelated.push(key(9999));
+            assert!(!accepts(&unrelated, &oracle), "{script:?}");
+            let mut shifted = port.clone();
+            shifted[0].column += 1;
+            assert!(!accepts(&shifted, &oracle), "{script:?}");
+            // A refusal without a note on the here document has another cause.
+            assert!(!accepts(&port, &refusal(&[])), "{script:?}");
+            assert!(!accepts(&port, &refusal(&[1044, 9999])), "{script:?}");
+            assert!(!here_document_end(
+                script,
+                "-",
+                shell,
+                &port,
+                &oracle,
+                |_| None
+            ));
+        }
+    }
+
+    #[test]
     fn a_here_document_twin_keeps_the_columns_or_does_not_exist() {
         let twin = |script: &str| here_document_twin(script, "-", Some("bash"));
         assert_eq!(
@@ -1991,6 +2226,97 @@ mod tests {
         assert_eq!(twin("cat <<'EOF'\nEOF\n"), None);
         assert_eq!(twin("cat <<\"a'\"b\na'b\n"), None);
         assert_eq!(twin("cat <<'a'\"b\tc\"d; echo $z\nab\tcd\n"), None);
+        // An escaped backslash leaves no room for the quotes, so the end token loses it.
+        assert_eq!(
+            twin("cat <<\\\\EOF | wc\n$x\n\\EOF\n").as_deref(),
+            Some("cat <<'EOF' | wc\n$x\nEOF\n")
+        );
+        assert_eq!(
+            twin("cat <<-E\\\\OF\n\t$x\n\t\tE\\OF").as_deref(),
+            Some("cat <<-'EOF'\n\t$x\n\t\tEOF")
+        );
+        assert_eq!(twin("cat <<\\\\EOF\nEOF\n\\EOF\n"), None);
+        assert_eq!(twin("cat <<-\\\\EOF\n\tEOF\n\\EOF\n"), None);
+        assert_eq!(twin("cat <<\\\\\n$x\n\\\n"), None);
+        assert_eq!(
+            twin("cat <<\\\\\\\\E | wc\n$x\n\\\\E\n").as_deref(),
+            Some("cat <<'\\\\E' | wc\n$x\n\\\\E\n")
+        );
+        // A word that upstream reads as the shell does stays, whatever its length.
+        assert_eq!(
+            twin("cat <<\\A; cat <<'b'c\nA\nbc\n").as_deref(),
+            Some("cat <<\\A; cat <<'bc'\nA\nbc\n")
+        );
+        // No line ends this for the shell, and the port has upstream's end token.
+        assert_eq!(twin("cat <<\\\\EOF\n$x\nEOF\n"), None);
+    }
+
+    #[test]
+    fn a_continued_here_document_word_is_joined() {
+        let joined = |script: &str| without_continued_words(script, "-", Some("bash"));
+        let is = |script: &str, joins: &[(i64, i64)]| Some((script.to_string(), joins.to_vec()));
+        assert_eq!(
+            joined("cat << EO\\\nF | wc\n$x\nEOF\n"),
+            is("cat << EOF | wc\n$x\nEOF\n", &[(1, 10)])
+        );
+        assert_eq!(
+            joined("cat <<E\\\nO\\\nF\n$x\nEOF\n"),
+            is("cat <<EOF\n$x\nEOF\n", &[(1, 8), (2, 2)])
+        );
+        assert_eq!(
+            joined("cat <<EOF\\\n | wc\n$x\nEOF\n"),
+            is("cat <<EOF | wc\n$x\nEOF\n", &[(1, 10)])
+        );
+        // The quotes of this word are for the twin to change.
+        assert_eq!(
+            joined("cat <<\"E\"O\\\nF\n$x\nEOF\n"),
+            is("cat <<\"E\"OF\n$x\nEOF\n", &[(1, 11)])
+        );
+        // Other line continuations stay. A script that does not parse has no words to join.
+        let script = "cat \\\n<<EOF\n$x\nEOF\n";
+        assert_eq!(joined(script), is(script, &[]));
+        assert_eq!(joined("cat <<EO\\\nF\n$x\n"), None);
+    }
+
+    #[test]
+    fn a_finding_on_a_joined_script_has_its_place_in_the_script() {
+        let at = |line, column, end_line, end_column| CommentKey {
+            line,
+            column,
+            end_line,
+            end_column,
+            ..key(2086)
+        };
+        // `cat <<E\`, `O\` and `F | wc`, joined to `cat <<EOF | wc`.
+        let joins = [(1, 8), (2, 2)];
+        let places = [
+            (at(1, 1, 1, 4), at(1, 1, 1, 4)),
+            (at(1, 7, 1, 10), at(1, 7, 3, 2)),
+            (at(1, 8, 1, 9), at(2, 1, 3, 1)),
+            (at(1, 11, 1, 15), at(3, 3, 3, 7)),
+            (at(2, 1, 3, 4), at(4, 1, 5, 4)),
+        ];
+        for (joined, script) in places {
+            let replacement = |key: &CommentKey| crate::ReplacementKey {
+                line: key.line,
+                column: key.column,
+                end_line: key.end_line,
+                end_column: key.end_column,
+                insertion_point: String::new(),
+                precedence: 1,
+                replacement: String::new(),
+            };
+            let with_a_fix = |key: &CommentKey| CommentKey {
+                fix: Some(vec![replacement(key)]),
+                ..key.clone()
+            };
+            assert_eq!(in_the_script(joined.clone(), &joins), script);
+            assert_eq!(
+                in_the_script(with_a_fix(&joined), &joins),
+                with_a_fix(&script)
+            );
+            assert_eq!(in_the_script(joined.clone(), &[]), joined);
+        }
     }
 
     #[test]

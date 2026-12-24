@@ -1625,12 +1625,16 @@ mod coproc_glob_dollar_tests {
             "cat <<'a'b\n$x\nab",
             "cat <<\"a\"'b'\n$x\nab",
             "cat <<-\"a \"\\$b\n$x\n\ta $b",
+            // An escaped backslash is a backslash in the end token.
+            "cat <<\\\\EOF\n$x\n\\EOF",
+            "cat <<-E\\\\OF\n$x\n\tE\\OF",
         ] {
             assert_eq!(codes(script), [2154, 2086], "{script:?}");
         }
         assert_eq!(codes("cat <<'EOF'\r\n$x\nEOF\r"), [1017, 2154, 2086]);
         // A line continuation in the word leaves the body unquoted.
         assert_eq!(codes("cat <<E\\\nOF\n$x\nEOF"), [2154, 2154, 2086]);
+        assert_eq!(codes("cat <<EOF\\\n\n$x\nEOF"), [2154, 2154, 2086]);
         // Upstream's end token still ends a document that the shell leaves open.
         assert_eq!(codes("cat <<'a'b\nx\n'a'b"), [2154, 2086]);
     }

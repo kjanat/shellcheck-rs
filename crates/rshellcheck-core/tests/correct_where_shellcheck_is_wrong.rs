@@ -266,3 +266,19 @@ fn a_pattern_for_a_whole_argument_does_not_match_one_of_its_lines() {
         assert!(codes(Shell::Bash, script).contains(&code), "{script:?}");
     }
 }
+
+/// dash and bash print `hi` and the first argument for each of these. ShellCheck finds no end of
+/// the here document: it takes both backslashes out of `\\EOF`, and keeps the line feed of a line
+/// continuation in the word.
+#[test]
+fn a_here_document_word_with_a_backslash_ends_where_the_shell_ends_it() {
+    for script in [
+        "cat <<\\\\EOF\nhi\n\\EOF\necho $1",
+        "cat << EO\\\nF\nhi\nEOF\necho $1",
+        "cat << EOF\\\n | tr a b\nhi\nEOF\necho $1",
+    ] {
+        for shell in [Shell::Dash, Shell::Bash] {
+            assert_eq!(codes(shell, script), [2086], "{script}");
+        }
+    }
+}
