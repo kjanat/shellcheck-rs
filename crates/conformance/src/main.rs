@@ -349,7 +349,7 @@ fn gate_on(args: &Args, pinned: &corpus::Extent) -> Result<bool, String> {
         .iter()
         .map(|e| (oracle.name(), e.script.clone()))
         .collect();
-    let (by_name, mut reasons) = unanswered::check(&oracle, &named, shell, None)?;
+    let (by_name, mut reasons) = oracle_answers(&oracle, &entries, &named, shell)?;
 
     let mut unanswered = unanswered::Unanswered::default();
     let mut divergent: Vec<(String, Vec<CommentKey>, Vec<CommentKey>)> = Vec::new();
@@ -357,14 +357,16 @@ fn gate_on(args: &Args, pinned: &corpus::Extent) -> Result<bool, String> {
     let mut compared = 0usize;
     for (entry, (name, script)) in entries.iter().zip(&named) {
         let Some(ocomments) = by_name.get(name) else {
-            let why = reasons.of(script);
-            unanswered.record(&oracle, &entry.id, script, shell, None, why);
+            let enable = entry.enable.as_deref();
+            let why = reasons.get_mut(&enable).map(|why| why.of(script));
+            let why = why.unwrap_or_default();
+            unanswered.record(&oracle, &entry.id, script, shell, enable, why);
             continue;
         };
         compared += 1;
         let path = oracle.dir().join(name).to_string_lossy().into_owned();
         let ok = oracle_keys(ocomments);
-        let pk = port_keys(script, &path, shell)?;
+        let pk = port_keys_with(script, &path, shell, entry.enable.as_slice())?;
         if keys_match(&pk, &ok) {
             continue;
         }
@@ -415,11 +417,11 @@ fn gate_on(args: &Args, pinned: &corpus::Extent) -> Result<bool, String> {
     Ok(divergent.is_empty())
 }
 
-/// Compare the optional checks, which the properties cannot reach: a
-/// property's script runs with the default set, so a `--enable` check that
-/// does nothing agrees with the oracle everywhere. Both of upstream's examples
-/// per check, with that check enabled on both sides. Returns how many examples
-/// the oracle answered for.
+/// Compare the examples of the optional checks, which no property spells out:
+/// `prop_verifyOptionalExamples` reads them from the table. Both of upstream's
+/// examples per check, with that check enabled on both sides, as the
+/// properties about such a check run. Returns how many examples the oracle
+/// answered for.
 fn compare_optional(
     oracle: &oracle::Oracle,
     optional: &[corpus::OptionalExample],
@@ -455,6 +457,42 @@ fn compare_optional(
         }
     }
     Ok(optional_checked)
+}
+
+/// ShellCheck's comments on each script that it answered for, by file name.
+type Answers = std::collections::HashMap<String, Vec<Value>>;
+
+/// ShellCheck's reasons for the scripts without an answer, by the optional
+/// check they ran with.
+type ReasonsByCheck<'a> = std::collections::BTreeMap<Option<&'a str>, unanswered::Reasons>;
+
+/// ShellCheck's answers for `named`, the scripts of `entries` in the same
+/// order, and its reasons for the scripts without one, by the optional check
+/// they ran with.
+///
+/// A property about an optional check runs with that check on, as the port
+/// does for it. The others run in one batch with the default checks.
+fn oracle_answers<'a>(
+    oracle: &oracle::Oracle,
+    entries: &'a [corpus::Entry],
+    named: &[(String, String)],
+    shell: Option<&str>,
+) -> Result<(Answers, ReasonsByCheck<'a>), String> {
+    // The batch without a check sorts first.
+    let mut batches: std::collections::BTreeMap<Option<&str>, Vec<(String, String)>> =
+        std::collections::BTreeMap::new();
+    for (entry, script) in entries.iter().zip(named) {
+        let batch = batches.entry(entry.enable.as_deref()).or_default();
+        batch.push(script.clone());
+    }
+    let mut answers = std::collections::HashMap::new();
+    let mut reasons = std::collections::BTreeMap::new();
+    for (enable, scripts) in &batches {
+        let (by_name, why) = unanswered::check(oracle, scripts, shell, *enable)?;
+        answers.extend(by_name);
+        reasons.insert(*enable, why);
+    }
+    Ok((answers, reasons))
 }
 
 /// The gate's divergences and sanctioned deviations, at most `max` of each,
@@ -964,6 +1002,72 @@ mod tests {
         ));
     }
 
+    /// ShellCheck gets the optional check of a property, and only for that
+    /// property. The fake oracle writes down what it was asked.
+    #[cfg(unix)]
+    #[test]
+    fn a_property_about_an_optional_check_reaches_the_oracle_with_it_on() {
+        use oracle::testing::Scratch;
+        use oracle::testing::fake_oracle;
+
+        let scratch = Scratch::new("gate-optional");
+        let log = scratch.path().join("asked");
+        let oracle = fake_oracle(
+            scratch.path(),
+            &format!(
+                r#"enable=default
+                for a; do case $a in --enable=*) enable=${{a#--enable=}} ;; esac; done
+                for f; do
+                  case $f in --*) continue ;; esac
+                  printf '%s: %s\n' "$enable" "$(cat "$f")" >> '{}'
+                done
+                printf '{{"comments":[]}}\n'"#,
+                log.display()
+            ),
+        );
+        let entry = |id: &str, script: &str, enable: Option<&str>| corpus::Entry {
+            id: id.to_string(),
+            file: "Analytics.hs".to_string(),
+            line: 1,
+            path: "src/ShellCheck/Analytics.hs".to_string(),
+            helper: "verify".to_string(),
+            script: script.to_string(),
+            enable: enable.map(str::to_string),
+        };
+        let entries = [
+            entry("prop_checkFoo1", "echo a", None),
+            entry(
+                "prop_checkUuoc1",
+                "cat foo | grep bar",
+                Some("useless-use-of-cat"),
+            ),
+            entry("prop_checkFoo2", "echo b", None),
+        ];
+        let named: Vec<(String, String)> = entries
+            .iter()
+            .map(|e| (oracle.name(), e.script.clone()))
+            .collect();
+        let (answers, _) = oracle_answers(&oracle, &entries, &named, None).unwrap();
+        assert!(named.iter().all(|(name, _)| answers.contains_key(name)));
+        assert_eq!(
+            std::fs::read_to_string(&log).unwrap(),
+            "default: echo a\ndefault: echo b\nuseless-use-of-cat: cat foo | grep bar\n"
+        );
+
+        // The port finds SC2002 only with what the entry names.
+        let uuoc = &entries[1];
+        let script = format!("#!/bin/sh\n{}\n", uuoc.script);
+        let codes = |optional: &[String]| -> Vec<i64> {
+            port_keys_with(&script, "-", None, optional)
+                .unwrap()
+                .iter()
+                .map(|k| k.code)
+                .collect()
+        };
+        assert_eq!(codes(&[]), Vec::<i64>::new());
+        assert_eq!(codes(uuoc.enable.as_slice()), [2002]);
+    }
+
     /// clap validates the definition itself: conflicting flags, a bad default,
     /// a duplicated long name.
     #[test]
@@ -1017,6 +1121,7 @@ mod tests {
             replayable: scripts.len(),
             unreplayable: 0,
             optional_checks: optional.len(),
+            about_optional: 0,
         };
         status(&match args.cmd {
             Command::Gate => gate_on(&args, &pinned),
@@ -1071,6 +1176,36 @@ mod tests {
         );
     }
 
+    /// A property about an optional check keeps ShellCheck's reason when it has no answer: the
+    /// recorded crash is counted with that check on, and another end fails the gate.
+    #[cfg(unix)]
+    #[test]
+    fn a_property_about_an_optional_check_without_an_answer_keeps_its_reason() {
+        let empty_status = "#!/bin/sh\nexit \"\"";
+        let gate_when_shellcheck_ends_with = |status_of_oracle: u8| {
+            let scratch =
+                oracle::testing::Scratch::new(&format!("gate-optional-{status_of_oracle}"));
+            let dies = unanswered::testing::dies_on("exit \"\"", status_of_oracle);
+            let optional = [(CLEAN, CLEAN)];
+            let args = args_in(&scratch, ("gate", &[]), &dies, &[CLEAN, CLEAN], &optional);
+            // The table of the optional checks and the properties about them share a file.
+            let commands = scratch.path().join("src/ShellCheck/Checks/Commands.hs");
+            let table = std::fs::read_to_string(&commands).expect("the tree");
+            let property =
+                format!("prop_checkFakeOptional1 = verify checkFakeOptional1 {empty_status:?}\n");
+            std::fs::write(&commands, table + &property).expect("write the tree");
+            let pinned = corpus::Extent {
+                replayable: 3,
+                unreplayable: 0,
+                optional_checks: 1,
+                about_optional: 1,
+            };
+            status(&gate_on(&args, &pinned))
+        };
+        assert_eq!(gate_when_shellcheck_ends_with(1), 0);
+        assert_eq!(gate_when_shellcheck_ends_with(3), 2);
+    }
+
     #[cfg(unix)]
     #[test]
     fn inputs_without_an_answer_fail_the_fuzzer_with_an_error() {
@@ -1086,7 +1221,7 @@ mod tests {
         let args = args_in(&scratch, ("gate", &[]), &finds_nothing, &[CLEAN], &[]);
         let refused = gate(&args).expect_err("a tree with one property");
         assert!(
-            refused.contains("holds 1 properties with a script, 0 without and 0 optional checks"),
+            refused.contains("holds 1 properties with a script, 0 without and 0 optional checks that 0 properties are about"),
             "{refused}"
         );
     }
@@ -1120,6 +1255,7 @@ mod tests {
             replayable: 1,
             unreplayable: 0,
             optional_checks: 0,
+            about_optional: 0,
         };
         let refused = gate_on(&args, &pinned).expect_err("no property");
         assert!(refused.starts_with("gate: --limit 0 "), "{refused}");
@@ -1151,6 +1287,7 @@ mod tests {
             replayable: 2,
             unreplayable: 0,
             optional_checks: 0,
+            about_optional: 0,
         };
         let gate_as = |shell: &str| {
             let scratch = oracle::testing::Scratch::new(&format!("gate-as-{shell}"));

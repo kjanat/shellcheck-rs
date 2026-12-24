@@ -263,6 +263,7 @@ mod tests {
             path: "src/ShellCheck/X.hs".to_string(),
             helper: "verify".to_string(),
             script: script.to_string(),
+            enable: None,
         };
         let corpus = crate::corpus::Coverage {
             entries: vec![entry("prop_a", "echo $a"), entry("prop_b", "echo \"$b\"")],

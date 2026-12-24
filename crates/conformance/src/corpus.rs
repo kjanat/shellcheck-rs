@@ -61,6 +61,11 @@ pub struct Entry {
     pub helper: String,
     /// The shell script under test, with Haskell escapes resolved.
     pub script: String,
+    /// The optional check the property is about, as `--enable` names it.
+    /// A run with the default checks does not reach that check, so the gate
+    /// turns it on in both tools.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enable: Option<String>,
 }
 
 const HELPERS: [&str; 9] = [
@@ -371,8 +376,43 @@ fn properties(text: &str) -> Vec<Property> {
     out
 }
 
-/// The helper a property states itself with, and the script it is about.
-fn replayable(property: &Property) -> Option<(&'static str, String)> {
+/// What the gate needs of a property to run it again.
+struct Replay {
+    /// The helper the property states itself with.
+    helper: &'static str,
+    /// The check the helper is applied to, such as `checkUuoc`, or
+    /// `checkUnassignedReferences' True` for a parenthesised one. Empty for
+    /// `check`, which runs them all.
+    target: String,
+    script: String,
+}
+
+/// The first argument in `arguments`: a name, or what one pair of
+/// parentheses holds.
+fn first_argument(arguments: &str) -> &str {
+    let arguments = arguments.trim_start();
+    let Some(inner) = arguments.strip_prefix('(') else {
+        let end = arguments
+            .find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '\''))
+            .unwrap_or(arguments.len());
+        return &arguments[..end];
+    };
+    let mut depth = 1usize;
+    for (at, c) in inner.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            _ => {}
+        }
+        if depth == 0 {
+            return inner[..at].trim();
+        }
+    }
+    inner.trim()
+}
+
+/// The helper a property states itself with, its check and its script.
+fn replayable(property: &Property) -> Option<Replay> {
     let body = pieces(&property.body);
     // The helper is the leading identifier of the body.
     let leading = match body.first() {
@@ -398,26 +438,88 @@ fn replayable(property: &Property) -> Option<(&'static str, String)> {
     if helper_uses(&body) > 1 {
         return None;
     }
-    match helper {
+    let Some(helper) = helper.copied() else {
+        let local = pieces(&property.local);
+        let mut checked = checked_literals(&body);
+        checked.extend(checked_literals(&local));
+        let [script] = checked[..] else {
+            return None;
+        };
+        return Some(Replay {
+            helper: CHECK,
+            target: String::new(),
+            script: script.to_string(),
+        });
+    };
+    let script = if helper == "verifyTreeFix" {
         // `verifyTreeFix check script expected`: the last literal is the
         // script after its fixes, and the one before it is the script.
-        Some(&"verifyTreeFix") => {
-            let script = literals.len().checked_sub(2).map(|at| literals[at])?;
-            Some(("verifyTreeFix", script.to_string()))
-        }
+        literals.len().checked_sub(2).map(|at| literals[at])?
+    } else {
         // The script is the last string literal on the line: a parenthesised
         // target like `(checkSudoArgs "sudo")` contributes an earlier one.
-        Some(helper) => Some((*helper, (*literals.last()?).to_string())),
-        None => {
-            let local = pieces(&property.local);
-            let mut checked = checked_literals(&body);
-            checked.extend(checked_literals(&local));
-            let [script] = checked[..] else {
-                return None;
+        *literals.last()?
+    };
+    Some(Replay {
+        helper,
+        target: first_argument(&leading[helper.len()..]).to_string(),
+        script: script.to_string(),
+    })
+}
+
+/// The check behind each optional check, with its `--enable` name.
+///
+/// `optionalTreeChecks` and `optionalCommandChecks` pair a description with
+/// the check it turns on:
+///
+/// ```haskell
+///     (newCheckDescription {
+///         cdName = "useless-use-of-cat",
+///         ...
+///     }, nodeChecksToTreeCheck [checkUuoc])
+/// ```
+///
+/// # Errors
+///
+/// When a description names no check: a property about that check would then
+/// run without it, and agree on everything but its subject.
+fn optional_checks(text: &str) -> Result<Vec<(String, String)>, String> {
+    let unclosed = |name: &str| format!("optional check {name}: no check after its description");
+    let mut out = Vec::new();
+    let mut name: Option<String> = None;
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix("cdName") {
+            let Some(rest) = rest.trim_start().strip_prefix('=') else {
+                continue;
             };
-            Some((CHECK, script.to_string()))
+            if let Some(name) = &name {
+                return Err(unclosed(name));
+            }
+            // `newCheckDescription` itself has the empty name, and no check.
+            name = string_literals(rest)
+                .into_iter()
+                .find(|name| !name.is_empty());
+            continue;
         }
+        let Some(rest) = line.strip_prefix("},") else {
+            continue;
+        };
+        let Some(name) = name.take() else {
+            continue;
+        };
+        let check = rest.trim().trim_end_matches(')').trim_end();
+        // A node check is wrapped: `nodeChecksToTreeCheck [checkUuoc]`.
+        let check = check
+            .split_once('[')
+            .and_then(|(_, list)| list.split_once(']'))
+            .map_or(check, |(inner, _)| inner.trim());
+        if check.is_empty() {
+            return Err(unclosed(&name));
+        }
+        out.push((check.to_string(), name));
     }
+    name.map_or(Ok(out), |name| Err(unclosed(&name)))
 }
 
 /// True if `property` names a helper the gate replays and holds a string
@@ -438,10 +540,16 @@ fn unreadable(text: &str) -> Vec<String> {
 
 /// Extract every property from one Haskell source file's text.
 fn extract_text(file: &str, text: &str) -> Vec<Entry> {
+    // `coverage` reports a table this cannot read.
+    let optional = optional_checks(text).unwrap_or_default();
     properties(text)
         .into_iter()
         .filter_map(|property| {
-            let (helper, script) = replayable(&property)?;
+            let replay = replayable(&property)?;
+            let enable = optional
+                .iter()
+                .find(|(check, _)| *check == replay.target)
+                .map(|(_, name)| name.clone());
             Some(Entry {
                 id: property.id,
                 file: file.to_string(),
@@ -449,8 +557,9 @@ fn extract_text(file: &str, text: &str) -> Vec<Entry> {
                 // Filled in by `coverage`, which is the only caller that knows
                 // where the file sits in the tree.
                 path: String::new(),
-                helper: helper.to_string(),
-                script,
+                helper: replay.helper.to_string(),
+                script: replay.script,
+                enable,
             })
         })
         .collect()
@@ -469,11 +578,11 @@ pub struct OptionalExample {
 
 /// Read the optional-check catalog out of the Haskell sources.
 ///
-/// These are the checks `--enable` turns on, and nothing else in the gate
-/// reaches them: a property's script runs with the default check set, so an
-/// optional check that does nothing at all agrees with the oracle on every
-/// script in the corpus. Upstream holds them to `prop_verifyOptionalExamples`;
-/// this extracts the same examples so the gate can.
+/// These are the checks `--enable` turns on. A property about one of them
+/// runs with it on ([`Entry::enable`]); with the default check set an optional
+/// check that does nothing at all would agree with the oracle on every script
+/// in the corpus. Upstream also holds them to `prop_verifyOptionalExamples`,
+/// which names no script; this extracts the same examples so the gate can.
 pub fn optional_examples(src_dir: &Path) -> Result<Vec<OptionalExample>, String> {
     let mut out = Vec::new();
     for file in ["Analytics.hs", "Checks/Commands.hs"] {
@@ -579,6 +688,10 @@ pub struct Extent {
     pub unreplayable: usize,
     /// Optional checks, each with a positive and a negative example.
     pub optional_checks: usize,
+    /// Properties with a script that run with an optional check on. A table
+    /// of optional checks that is spelled another way gives fewer, and those
+    /// properties would run without their check.
+    pub about_optional: usize,
 }
 
 /// What the pinned upstream tree holds. A pin move changes these numbers with
@@ -588,15 +701,18 @@ pub const PINNED: Extent = Extent {
     replayable: 2287,
     unreplayable: 288,
     optional_checks: 12,
+    about_optional: 121,
 };
 
 impl Extent {
     /// What `coverage` and `optional` hold.
-    pub const fn of(coverage: &Coverage, optional: &[OptionalExample]) -> Self {
+    pub fn of(coverage: &Coverage, optional: &[OptionalExample]) -> Self {
+        let about_optional = coverage.entries.iter().filter(|e| e.enable.is_some());
         Self {
             replayable: coverage.entries.len(),
             unreplayable: coverage.skipped.len(),
             optional_checks: optional.len(),
+            about_optional: about_optional.count(),
         }
     }
 
@@ -608,8 +724,12 @@ impl Extent {
         }
         let counts = |extent: &Self| {
             format!(
-                "{} properties with a script, {} without and {} optional checks",
-                extent.replayable, extent.unreplayable, extent.optional_checks
+                "{} properties with a script, {} without and {} optional checks \
+                 that {} properties are about",
+                extent.replayable,
+                extent.unreplayable,
+                extent.optional_checks,
+                extent.about_optional
             )
         };
         Err(format!(
@@ -681,6 +801,7 @@ pub fn coverage(src_dir: &Path) -> Result<Coverage, String> {
                 .into_iter()
                 .map(|id| format!("{rel} {id}")),
         );
+        optional_checks(&text).map_err(|e| format!("{rel}: {e}"))?;
         // Every property the file defines, so the ones with no script to
         // replay are counted rather than passed over in silence.
         let extracted: std::collections::HashSet<&str> =
@@ -748,7 +869,7 @@ pub mod testing {
             .zip(optional)
             .map(|(n, (positive, negative))| {
                 format!(
-                    "    cdName = \"fake-{n}\",\n    cdPositive = {positive:?},\n    cdNegative = {negative:?}\n"
+                    "    cdName = \"fake-{n}\",\n    cdPositive = {positive:?},\n    cdNegative = {negative:?}\n    }}, checkFakeOptional{n})\n"
                 )
             })
             .collect();
@@ -837,6 +958,10 @@ mod tests {
                 optional_checks: 0,
                 ..PINNED
             },
+            Extent {
+                about_optional: PINNED.about_optional - 1,
+                ..PINNED
+            },
         ] {
             let refused = PINNED.check(&found, src).expect_err("another extent");
             assert!(
@@ -844,7 +969,7 @@ mod tests {
                 "{refused}"
             );
             assert!(
-                refused.contains("the pinned tree holds 2287 properties with a script, 288 without and 12 optional checks"),
+                refused.contains("the pinned tree holds 2287 properties with a script, 288 without and 12 optional checks that 121 properties are about"),
                 "{refused}"
             );
         }
@@ -1011,6 +1136,103 @@ mod tests {
         .unwrap();
         let refused = coverage(&src).map(|c| c.entries.len()).unwrap_err();
         assert!(refused.contains("src/ShellCheck/X.hs prop_b"), "{refused}");
+    }
+
+    const OPTIONAL_TABLE: &str = "optionalTreeChecks = [\n    \
+        (newCheckDescription {\n        cdName = \"useless-use-of-cat\",\n        \
+        cdPositive = \"cat foo | grep bar\",\n        cdNegative = \"grep bar < foo\"\n    \
+        }, nodeChecksToTreeCheck [checkUuoc])\n    \
+        ,(newCheckDescription {\n        cdName = \"check-unassigned-uppercase\",\n        \
+        cdPositive = \"echo $VAR\",\n        cdNegative = \"VAR=hello; echo $VAR\"\n    \
+        }, checkUnassignedReferences' True)\n    \
+        ,(newCheckDescription {\n        cdName = \"require-double-brackets\",\n        \
+        cdPositive = \"[ -e /etc/issue ]\",\n        cdNegative = \"[[ -e /etc/issue ]]\"\n    \
+        }, checkRequireDoubleBracket)\n    ]\n";
+
+    #[test]
+    fn an_optional_check_is_named_with_the_check_behind_it() {
+        let pair = |check: &str, name: &str| (check.to_string(), name.to_string());
+        assert_eq!(
+            optional_checks(OPTIONAL_TABLE),
+            Ok(vec![
+                pair("checkUuoc", "useless-use-of-cat"),
+                pair(
+                    "checkUnassignedReferences' True",
+                    "check-unassigned-uppercase"
+                ),
+                pair("checkRequireDoubleBracket", "require-double-brackets"),
+            ])
+        );
+        let unclosed = "    cdName = \"\",\n    }\n    cdName = \"first\",\n    \
+                        cdName = \"second\",\n    }, checkSecond)\n";
+        assert_eq!(
+            optional_checks(unclosed),
+            Err("optional check first: no check after its description".to_string())
+        );
+    }
+
+    #[test]
+    fn a_property_about_an_optional_check_names_it() {
+        let text = format!(
+            "{OPTIONAL_TABLE}\
+             prop_checkUuoc1 = verify checkUuoc \"cat foo | grep bar\"\n\
+             prop_checkUnassignedReferences1 = verifyNotTree checkUnassignedReferences \"echo $VAR\"\n\
+             prop_checkUnassignedReferences38 = verifyTree (checkUnassignedReferences' True) \"echo $VAR\"\n\
+             prop_checkRequireDoubleBracket5 = verifyTreeFix checkRequireDoubleBracket \"[ -x foo ]\" \"[[ -x foo ]]\"\n\
+             prop_checkSudoArgs1 = verify (checkSudoArgs \"sudo\") \"sudo cd /root\"\n\
+             prop_findsAnalysisIssue = check \"echo $1\" == [2086]\n"
+        );
+        let enabled: Vec<_> = extract_text("Analytics.hs", &text)
+            .into_iter()
+            .map(|x| (x.id, x.enable))
+            .collect();
+        let entry = |id: &str, enable: Option<&str>| (id.to_string(), enable.map(str::to_string));
+        assert_eq!(
+            enabled,
+            [
+                entry("prop_checkUuoc1", Some("useless-use-of-cat")),
+                entry("prop_checkUnassignedReferences1", None),
+                entry(
+                    "prop_checkUnassignedReferences38",
+                    Some("check-unassigned-uppercase")
+                ),
+                entry(
+                    "prop_checkRequireDoubleBracket5",
+                    Some("require-double-brackets")
+                ),
+                entry("prop_checkSudoArgs1", None),
+                entry("prop_findsAnalysisIssue", None),
+            ]
+        );
+    }
+
+    /// The extent counts the properties that name an optional check, so a
+    /// table entry that no property matches any more changes it.
+    #[test]
+    fn the_extent_counts_the_properties_about_an_optional_check() {
+        let scratch = crate::oracle::testing::Scratch::new("corpus-optional");
+        let src = scratch.path().join("src/ShellCheck");
+        std::fs::create_dir_all(&src).unwrap();
+        let properties = "prop_checkUuoc1 = verify checkUuoc \"cat foo | grep bar\"\n\
+                          prop_checkSudoArgs1 = verify checkSudoArgs \"sudo cd /\"\n";
+        let about_optional = |table: &str| {
+            std::fs::write(src.join("Analytics.hs"), format!("{table}{properties}")).unwrap();
+            let coverage = coverage(&src).unwrap();
+            Extent::of(&coverage, &[]).about_optional
+        };
+        assert_eq!(about_optional(OPTIONAL_TABLE), 1);
+        let respelled = OPTIONAL_TABLE.replace("[checkUuoc]", "[checkUuoc params]");
+        assert_eq!(about_optional(&respelled), 0);
+    }
+
+    #[test]
+    fn the_frozen_corpus_names_no_optional_check() {
+        let entry: Entry = serde_json::from_str(
+            r#"{"id":"prop_a","file":"X.hs","line":1,"path":"src/ShellCheck/X.hs","helper":"verify","script":"true"}"#,
+        )
+        .unwrap();
+        assert_eq!(entry.enable, None);
+        assert!(!serde_json::to_string(&entry).unwrap().contains("enable"));
     }
 
     #[test]
