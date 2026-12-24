@@ -83,8 +83,8 @@ pub enum Comparison {
         port: Vec<CommentKey>,
         oracle: Vec<CommentKey>,
     },
-    /// The oracle printed nothing parseable for the file.
-    NoOracleAnswer,
+    /// The oracle printed nothing parseable for the file, with its reason.
+    NoOracleAnswer(String),
 }
 
 impl From<(String, Comparison)> for Judgement {
@@ -92,7 +92,7 @@ impl From<(String, Comparison)> for Judgement {
         let (verdict, deviations) = match comparison {
             Comparison::Identical => (Verdict::Identical, Vec::new()),
             Comparison::Sanctioned(ids) => (Verdict::Sanctioned, ids),
-            Comparison::Differs { .. } | Comparison::NoOracleAnswer => {
+            Comparison::Differs { .. } | Comparison::NoOracleAnswer(_) => {
                 (Verdict::Differs, Vec::new())
             }
         };
@@ -148,11 +148,15 @@ pub fn compare(
         named.push((format!("{}/{base}", oracle.name()), script));
     }
     let by_name = oracle.check(&named, shell)?;
+    let crashes = oracle.crashes();
     named
         .iter()
         .map(|(name, script)| {
             let Some(comments) = by_name.get(name) else {
-                return Ok(Comparison::NoOracleAnswer);
+                let why = crashes.iter().rev().find(|(body, _)| body == script);
+                let why =
+                    why.map_or_else(|| "it gave no reason".to_string(), |(_, why)| why.clone());
+                return Ok(Comparison::NoOracleAnswer(why));
             };
             let ok = oracle_keys(comments);
             let filename = oracle.dir().join(name).to_string_lossy().into_owned();
