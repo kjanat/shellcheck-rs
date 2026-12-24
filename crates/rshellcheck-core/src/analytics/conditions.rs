@@ -1655,11 +1655,7 @@ fn invert_comparison(op: &str) -> &'static str {
 
 fn is_fraction(t: &Token) -> bool {
     let o = oversimplify(t);
-    if o.len() == 1 {
-        matches_float(&o[0])
-    } else {
-        false
-    }
+    o.len() == 1 && matches_float(&o[0])
 }
 
 /// `matchRegex "^[-+]?[0-9]+\.[0-9]+$"` — implemented directly to avoid a regex dep.
@@ -2113,12 +2109,10 @@ fn orient(lhs: &Token, op: &str, rhs: &Token) -> Option<(Token, String, Token)> 
 }
 
 fn check_and_eq_operands(op: &str, rhs1: &Token, rhs2: &Token) -> bool {
-    if op == "-eq" {
-        is_literal_number(rhs1) && is_literal_number(rhs2)
-    } else if op == "=" || op == "==" {
-        is_literal(rhs1) && is_literal(rhs2)
-    } else {
-        false
+    match op {
+        "-eq" => is_literal_number(rhs1) && is_literal_number(rhs2),
+        "=" | "==" => is_literal(rhs1) && is_literal(rhs2),
+        _ => false,
     }
 }
 
