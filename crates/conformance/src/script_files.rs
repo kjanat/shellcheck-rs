@@ -117,11 +117,19 @@ fn collect(
 }
 
 /// Whether `directory` is a `target` that Cargo built: Cargo tags each one as a cache. Any other
-/// directory of that name holds source, as the one in the openwrt repository does.
+/// directory of that name holds source, as the one in the openwrt repository does. The tag is a
+/// file of its own, and only its start is read: a link is not followed here either, and a pipe of
+/// that name would wait for a writer.
 fn built_by_cargo(directory: &Path) -> bool {
+    const SIGNATURE: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55";
+    let tag = directory.join("CACHEDIR.TAG");
+    let mut start = Vec::new();
     directory.file_name().is_some_and(|name| name == "target")
-        && std::fs::read(directory.join("CACHEDIR.TAG"))
-            .is_ok_and(|tag| tag.starts_with(b"Signature: 8a477f597d28d172789f06886806bc55"))
+        && std::fs::symlink_metadata(&tag).is_ok_and(|tag| tag.is_file())
+        && std::fs::File::open(&tag)
+            .and_then(|tag| tag.take(SIGNATURE.len() as u64).read_to_end(&mut start))
+            .is_ok()
+        && start == SIGNATURE
 }
 
 /// The first line of a file that is too large to read as a whole.
@@ -220,6 +228,45 @@ mod tests {
             let expected = format!("read {}: ", root.join(unread).display());
             assert!(error.starts_with(&expected), "{error}");
         }
+    }
+
+    /// A `target` is Cargo's by a tag that is a file of its own. A link of that name is not read,
+    /// as no link is, and neither is a pipe, which would have the selection wait for a writer.
+    #[cfg(unix)]
+    #[test]
+    fn a_target_with_a_tag_that_is_no_file_holds_source() {
+        let scratch = Scratch::new("script-files-tag");
+        let root = scratch.path();
+        for directory in ["built/target", "linked/target", "piped/target"] {
+            std::fs::create_dir_all(root.join(directory)).expect("create a directory");
+            std::fs::write(root.join(directory).join("a.sh"), "echo a\n").expect("write a script");
+        }
+        let tag = root.join("built/target/CACHEDIR.TAG");
+        std::fs::write(&tag, "Signature: 8a477f597d28d172789f06886806bc55\n").expect("write a tag");
+        std::os::unix::fs::symlink(&tag, root.join("linked/target/CACHEDIR.TAG"))
+            .expect("create a link");
+        let made = std::process::Command::new("mkfifo")
+            .arg(root.join("piped/target/CACHEDIR.TAG"))
+            .status()
+            .expect("run mkfifo");
+        assert!(made.success(), "mkfifo: {made}");
+
+        let is_script: fn(&Path, &str) -> bool = |_, _| true;
+        // In a thread, so that a selection which waits for the pipe fails the test.
+        let (answer, answered) = std::sync::mpsc::channel();
+        let directory = root.to_path_buf();
+        std::thread::spawn(move || answer.send(below(&directory, is_script)));
+        let found = answered
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .expect("the selection ends")
+            .expect("read the directory");
+        let names: Vec<String> = found
+            .scripts
+            .iter()
+            .filter_map(|(path, _)| Some(path.strip_prefix(root).ok()?.display().to_string()))
+            .collect();
+        assert_eq!(names, ["linked/target/a.sh", "piped/target/a.sh"]);
+        assert_eq!((found.directories, found.links), (1, 1));
     }
 
     #[cfg(unix)]
