@@ -53,12 +53,14 @@
   its backticks, as in ``x=`'` `` under `# shellcheck disable=SC1072`.
   ShellCheck reports SC1072, SC1073 and SC1009 there, and so does the port now.
   A directive for the whole script still hides them.
-- A here document that is still to be read when `$((` or `((` runs over a line
-  feed is read at that line feed on every attempt at the parentheses, as in
-  ShellCheck. `cat <<E $((` with nothing below it ends in "Here document was
-  not correctly terminated." The message was empty. `cat <<E $(( 1 +` with
-  ` 2 ))` on the next line is refused, as ShellCheck refuses it. The port
-  reported SC1102 and SC2046 for it.
+- A here document that waits for its body starts after the line that ends
+  `$((..))`, as in dash and bash. For `cat <<E $(( 1 +` with ` 2 ))` on the next
+  line, the body is what follows that line. The port reported SC1102 and SC2046
+  for it, and ShellCheck 0.12.0 refuses the script. bash reads `((..))` the same
+  way. A ksh or busybox sh script is read as ShellCheck reads it.
+- Where such a script does not parse, the port says what ShellCheck says.
+  `cat <<E $((` with nothing below it ends in "Here document was not correctly
+  terminated." The message was empty.
 
 ## [2.0.0] - 2026-12-12
 

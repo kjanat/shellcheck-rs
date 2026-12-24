@@ -573,6 +573,64 @@ the same way by ShellCheck and has no class: the difference counts.
 
 ---
 
+### 14. A here document starts at a line feed inside `$((..))`
+
+**Reproduce**
+
+```sh
+printf 'cat <<E $(( 1 +\n 2 ))\nhi\nE\necho "$1"\n' | dash; echo "dash: $?"
+printf 'cat <<E $(( 1 +\n 2 ))\nhi\nE\necho "$1"\n' | shellcheck -s sh -
+printf 'cat <<E; (( x = 1 +\n 2 ))\nhi\nE\necho "$x"\n' | bash; echo "bash: $?"
+printf 'cat <<E; (( x = 1 +\n 2 ))\nhi\nE\necho "$x"\n' | shellcheck -s bash -
+```
+
+**What the shell does**
+
+```
+cat: 3: No such file or directory
+
+dash: 0            # ` 2 ))` ends the arithmetic, `hi` is the body, and `echo` runs
+hi
+3
+bash: 0
+```
+
+bash prints the same as dash for the first script. dash reads `((` as two
+subshells and refuses the second script, as ShellCheck does. ksh and busybox sh
+were not run.
+
+**You get**
+
+```
+-:1:9: error: Couldn't parse this $((..)) expression. Fix to allow more checks. [SC1073]
+-:1:9: note: The mentioned syntax error was in this $((..)) expression. [SC1009]
+-:5:6: error:  Fix any mentioned problems and try again. [SC1072]
+```
+
+```
+-:1:10: error: Couldn't parse this ((..)) command. Fix to allow more checks. [SC1073]
+-:1:10: note: The mentioned syntax error was in this ((..)) command. [SC1009]
+-:5:6: error:  Fix any mentioned problems and try again. [SC1072]
+```
+
+**Why.** `linefeed` reads the here documents that wait wherever the parser reads
+a line feed, and the spacing inside arithmetic reads one. The body then starts
+with ` 2 ))`, runs to the line `E`, and nothing closes the `$((`. `readAmbiguous`
+tries arithmetic, then `$( (`, then arithmetic again, and `try` gives each attempt
+the same documents to read. The message of SC1072 is empty.
+
+**Port: fixed for dash and bash, not reproduced.** Deviation
+`upstream-false-parse-error`. For sh, dash and bash the port first reads `$((` to
+its `))` and leaves the document for the line feed after it. For bash it reads
+`((` so too. Both scripts above then give nothing. Where the arithmetic does not
+close that way, and where the script parses in neither reading, the port reads as
+upstream does and gives upstream's comments, as in item 2: `cat <<E $((` with
+nothing below it gives SC1044 and "Here document was not correctly terminated."
+A ksh or busybox sh script keeps upstream's reading, because those shells were
+not run.
+
+---
+
 ## Consistent but surprising
 
 ### 6. An error positioned inside quotes that were never quotes

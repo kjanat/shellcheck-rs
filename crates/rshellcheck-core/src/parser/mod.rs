@@ -356,6 +356,9 @@ pub struct Parser {
     completed_notes: usize,
     problems: Vec<ParseNote>,
     pending_heredocs: Vec<PendingHereDoc>,
+    /// While `$((` or `((` is tried as the shell reads it: whether a line feed went by with a here
+    /// document waiting. `None` at any other time, when such a line feed starts the body.
+    line_feed_passed: Option<bool>,
     // body text collected for each pending heredoc, keyed by id
     heredoc_bodies: BTreeMap<Id, Vec<Token>>,
     /// The productions currently being parsed, innermost last. Haskell keeps
@@ -628,6 +631,7 @@ impl Parser {
             completed_notes: 0,
             problems: Vec::new(),
             pending_heredocs: Vec::new(),
+            line_feed_passed: None,
             heredoc_bodies: BTreeMap::new(),
             contexts: ContextStack::new(),
             open_starts: Vec::new(),
@@ -850,6 +854,36 @@ impl Parser {
         // attempt that crosses a line feed reads them again.
         let pending = self.pending_heredocs.clone();
         let bodies = self.bodies_of_waiting_heredocs();
+        if self.reads_parentheses_before_heredocs() {
+            let problems = self.problems.len();
+            let contexts = self.contexts.clone();
+            let annotations = self.ann_contexts.clone();
+            self.line_feed_passed = Some(false);
+            let read = expected(self, stk).await;
+            let passed = self.line_feed_passed.take() == Some(true);
+            // A here document that starts inside is read inside, and this reading has no place
+            // for it.
+            if let Ok(t) = read
+                && self.committed == committed
+                && self.pending_heredocs.len() == pending.len()
+            {
+                if passed {
+                    self.reading_of_the_shell = ReadingOfTheShell::Taken;
+                }
+                return Ok(t);
+            }
+            self.committed = committed;
+            self.reset(m);
+            self.pending_heredocs.clone_from(&pending);
+            self.put_back(bodies.clone());
+            self.notes.truncate(notes);
+            self.problems.truncate(problems);
+            self.contexts = contexts;
+            self.ann_contexts = annotations;
+            self.failure.clone_from(&failure);
+            self.syntax_error.clone_from(&syntax_error);
+            self.frozen_contexts.clone_from(&frozen);
+        }
         if let Ok(t) = expected(self, stk).await
             && self.committed == committed
         {
@@ -887,6 +921,22 @@ impl Parser {
         self.pending_heredocs = pending;
         self.put_back(bodies);
         expected(self, stk).await
+    }
+
+    /// Whether the shell reads all of the `$((` or `((` here before the body of a here document
+    /// that waits, where ShellCheck starts the body at the first line feed inside. dash and bash
+    /// do for `$((`. bash does for `((`, which dash reads as two subshells. No other shell was
+    /// run, and their scripts keep ShellCheck's reading.
+    fn reads_parentheses_before_heredocs(&self) -> bool {
+        let is_read_first = match self.parse_shell_type {
+            Shell::Bash => true,
+            Shell::Sh | Shell::Dash => self.peek() == Some('$'),
+            Shell::Ksh | Shell::BusyboxSh => false,
+        };
+        is_read_first
+            && !self.pending_heredocs.is_empty()
+            && self.line_feed_passed.is_none()
+            && self.reading_of_the_shell != ReadingOfTheShell::Refused
     }
 
     /// The bodies read so far, to put back after an attempt that may read the here documents
@@ -1751,7 +1801,11 @@ impl Parser {
         // Most line feeds have no here-document waiting. Only one that has
         // starts a future for the bodies.
         if !self.pending_heredocs.is_empty() && !self.committed {
-            stk.run(|stk| self.read_pending_heredocs(stk)).await?;
+            if let Some(passed) = &mut self.line_feed_passed {
+                *passed = true;
+            } else {
+                stk.run(|stk| self.read_pending_heredocs(stk)).await?;
+            }
         }
         Ok('\n')
     }
