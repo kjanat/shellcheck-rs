@@ -216,7 +216,7 @@ on it. Nothing on that path looks at *why* the arithmetic failed.
 ### 4. `coproc` inside a command substitution crashed ShellCheck 0.11.0
 
 Fixed upstream in v0.12.0 by
-[koalaman/shellcheck@4ca1377](https://github.com/koalaman/shellcheck/commit/4ca1377cb453f767a2ab152a301598ec1febcf7b).
+[koalaman/shellcheck@<tt>4ca1377</tt>](https://github.com/koalaman/shellcheck/commit/4ca1377cb453f767a2ab152a301598ec1febcf7b).
 
 **Reproduce**
 
@@ -239,7 +239,7 @@ the same output from the oracle and the port.
 last element of the substituted pipeline to `checkCmd`, which had one equation,
 for `T_Redirecting`. A `coproc` (`T_CoProc`), a `source` or `.` command
 (`T_SourceCommand`) or a negated command (`T_Banged`) matched nothing, and the
-process died with `Non-exhaustive patterns in function checkCmd`. [koalaman/shellcheck@4ca1377](https://github.com/koalaman/shellcheck/commit/4ca1377cb453f767a2ab152a301598ec1febcf7b)
+process died with `Non-exhaustive patterns in function checkCmd`. [koalaman/shellcheck@<tt>4ca1377</tt>](https://github.com/koalaman/shellcheck/commit/4ca1377cb453f767a2ab152a301598ec1febcf7b)
 adds `checkCmd _ _ = return ()`.
 
 `sources_read_inside_sub_parsed_fragments_are_listed` in `checker.rs` holds the
@@ -753,8 +753,8 @@ upstream follow-up; no upstream source is patched here.
 
 Upstream warns on every expansion inside a double-quoted `trap` action, except
 a variable that the control flow graph shows readonly at the `trap`
-([koalaman/shellcheck@d8d7251](https://github.com/koalaman/shellcheck/commit/d8d72516603f9858b036486286647198dbdf24d5),
-[koalaman/shellcheck@d52cd8b](https://github.com/koalaman/shellcheck/commit/d52cd8bad72e8eb66c4460c166f2604800003a91)):
+([koalaman/shellcheck@<tt>d8d7251</tt>](https://github.com/koalaman/shellcheck/commit/d8d72516603f9858b036486286647198dbdf24d5),
+[koalaman/shellcheck@<tt>d52cd8b</tt>](https://github.com/koalaman/shellcheck/commit/d52cd8bad72e8eb66c4460c166f2604800003a91)):
 
 ```sh
 printf '%s\n' 'ENGINE=podman; trap "$ENGINE rm -f x" EXIT' | shellcheck -f json1 -
