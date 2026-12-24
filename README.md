@@ -1,6 +1,7 @@
 # rshellcheck
 
-[ShellCheck](https://www.shellcheck.net) in Rust. It finds the same bugs in your shell scripts, up to 33 times faster.
+[ShellCheck](https://www.shellcheck.net) in Rust. It finds the bugs ShellCheck finds and a few more, with fewer false alarms, up to
+33 times faster.
 
 [![rshellcheck on crates.io](https://img.shields.io/crates/v/rshellcheck?label=rshellcheck&logo=rust&labelColor=B7410E&color=black)][crates-rshellcheck]
 [![rshellcheck on npm](https://img.shields.io/npm/v/@kjanat/rshellcheck?logo=npm&labelColor=CB3837&color=black)][npm-rshellcheck]
@@ -119,7 +120,7 @@ rshellcheck --format=diff deploy.sh | git apply
 
 `rshellcheck --help` lists every option, and [the manual](shellcheck.1.md) describes them.
 
-## Same answers as ShellCheck
+## Compared with ShellCheck
 
 `rshellcheck` follows ShellCheck 0.12.0: the same codes, messages, positions and order. CI runs both on the scripts from
 ShellCheck's own tests. Of those 2,275 checks, 2,269 give the same output and 6 differ on purpose. CI also compares them on
@@ -136,8 +137,18 @@ Did you find another difference? [Report it](CONTRIBUTING.md#report-a-bug).
 - **SC9001:** a typo in the path of the interpreter, such as `#!/usr/bni/env bash`.
 - **SC9002:** a cleanup `trap` that runs on signals and not on a normal exit.
 - **SC9003:** a script that ShellCheck accepts and bash can't read, such as `a | then b`.
+- **SC2164 in more places:** a `cd` that can fail while the rest of the function goes on, such as `if true; then cd /missing; make; fi`
+  at the end of a function.
 
-[docs/diagnostics.md](docs/diagnostics.md) describes them all.
+[docs/diagnostics.md](docs/diagnostics.md) describes the shells and the SC9xxx codes.
+
+## Fewer false alarms
+
+- **SC2064:** no warning for a variable in a `trap` that can't change later, such as `dir=/tmp/x; trap "rm -r $dir" EXIT`.
+- **Valid bash:** `! # comment` and a here document that starts with `<<'a'b` are syntax errors to ShellCheck. `rshellcheck` reads them
+  the way bash does.
+- **zsh:** no SC2086 for an unquoted variable, which zsh doesn't split.
+- **Crashes:** ShellCheck stops without a result on `exit ""` and `$'\U110000'`. `rshellcheck` checks the whole script.
 
 ## As a library
 
