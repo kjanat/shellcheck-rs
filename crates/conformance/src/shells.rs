@@ -128,7 +128,7 @@ fn evidence_on(path: &std::ffi::OsStr) -> String {
         .map(|shell| {
             let found = std::env::split_paths(path)
                 .map(|directory| directory.join(shell))
-                .find(|file| is_program(file));
+                .find(|file| is_program(file) && starts(file));
             let Some(found) = found else {
                 return format!("no {shell}");
             };
@@ -152,6 +152,20 @@ fn is_program(file: &std::path::Path) -> bool {
     #[cfg(not(unix))]
     let runs = true;
     metadata.is_file() && runs
+}
+
+/// Whether this process may start `file`. The right to do so can be another user's alone, and a
+/// start by the name then goes on to the next directory, so the line would name a shell that gave
+/// no answer. Nothing but a start says whose the right is: the shell gets no script to read.
+fn starts(file: &std::path::Path) -> bool {
+    let started = Command::new(file)
+        .arg("-n")
+        .env_remove("BASH_ENV")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    !started.is_err_and(|error| error.kind() == std::io::ErrorKind::PermissionDenied)
 }
 
 fn bash_version(bash: &std::path::Path) -> Option<String> {
@@ -473,9 +487,22 @@ mod tests {
         // The real bash under the name, so that the version is one bash gives.
         let bash = installed_bash();
         std::os::unix::fs::symlink(&bash, second.join("bash")).expect("link bash");
-        for (file, mode) in [(second.join("dash"), 0o755), (first.join("ksh"), 0o644)] {
+        // The owner may not start the first dash, so a start by the name goes on to the second.
+        let others = first.join("dash");
+        for (file, mode) in [
+            (second.join("dash"), 0o755),
+            (first.join("ksh"), 0o644),
+            (others.clone(), 0o011),
+        ] {
             std::fs::write(&file, "").expect("write a file");
             std::fs::set_permissions(&file, PermissionsExt::from_mode(mode)).expect("set the mode");
+        }
+        // Root starts a file that anyone may start, and no test builds one that it may not.
+        let denied = Command::new(&others)
+            .status()
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::PermissionDenied);
+        if !denied {
+            std::fs::remove_file(&others).expect("remove a file");
         }
         let path = std::env::join_paths([&first, &second]).expect("a path");
         let line = evidence_on(&path);
