@@ -37,10 +37,12 @@ path deliberately resembling a standard location can be excluded with
 ## SC9002
 
 The default cleanup-trap check spots cleanup handlers registered for INT, TERM, or HUP
-without the same action registered for EXIT (or signal 0) in the same execution
-scope. It recognizes `rm`, `rmdir`, `kill`, `cleanup`, and Docker/Podman
+when no trap of the same execution scope cleans up at EXIT (or signal 0). It
+recognizes `rm`, `rmdir`, `kill`, `cleanup`, and Docker/Podman
 `stop`, `rm`, or `kill`, including a variable used as the container engine.
 Literal actions and actions containing simple parameter expansions are supported.
+A `kill` that names only the shell itself, such as `kill -INT $$`, sends the
+signal again and is no cleanup.
 
 ```sh
 trap '"$ENGINE" stop "$CONTAINER_ID"' INT       # warns
@@ -53,7 +55,10 @@ Cleanup handlers may run twice when registered for both EXIT and a signal, so ma
 them idempotent, or have the signal handler exit and leave cleanup to EXIT.
 
 This is a focused heuristic, not resource-lifetime or trap-reachability analysis.
-Matching actions in separate EXIT registrations are recognized textually. It does
+An EXIT trap of the same scope with a recognized cleanup counts, whatever it
+cleans up. A trap that also names RETURN or ERR is left alone: bash runs it when
+the function returns or a command fails, so it is not signal-only. An `exit`
+inside the function still skips a RETURN trap. The check does
 not prove that registration executes, remains installed, or releases a resource.
 Functions, subshells, and command substitutions are treated separately. Arbitrary
 helper names, dynamically assembled actions, and resources without any cleanup

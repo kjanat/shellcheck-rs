@@ -938,6 +938,26 @@ function runs the port's own SC9002 check over the AST. The rest must equal the
 oracle's findings, or satisfy another class. An unparsable script counts as a
 divergence.
 
+The class does not test whether an SC9002 is right. ShellCheck has no such
+warning, so the evidence is the port's own check, and every SC9002 the port
+gives is sanctioned. What decides is the shell. In these the cleanup also runs
+without a signal, or the handler only sends the signal again, and the port
+stays silent:
+
+```
+$ bash -c 'touch t; trap "rm -f t" EXIT; trap "rm -f t; trap - INT; kill -INT \$\$" INT'; ls t
+ls: cannot access 't': No such file or directory
+$ bash -c 'f() { touch t; trap "rm -f t; trap - RETURN" RETURN INT TERM; }; f; ls t'
+ls: cannot access 't': No such file or directory
+$ bash -c 'touch t; trap "rm -f t" ERR INT; false; ls t'
+ls: cannot access 't': No such file or directory
+$ bash -c 'trap "trap - INT EXIT; kill -INT \$BASHPID" EXIT INT; exit 0'; echo "exit $?"
+exit 130
+```
+
+The last one is the handler `trap - INT; kill -INT $BASHPID` with EXIT added, as
+the warning advised: a normal `exit 0` then dies of SIGINT.
+
 ## SC9003: scripts that bash refuses
 
 SC9003 is an additive diagnostic ([SC9003](docs/diagnostics.md)). Upstream's

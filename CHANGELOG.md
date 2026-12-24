@@ -43,6 +43,10 @@
   `IFS=$'\x1\n'` as `\x1` and a line feed. ShellCheck finds a backslash there.
 - A here document with a partly quoted word, such as `<<'a'b`, ends at the line
   `ab`, as in the shell. ShellCheck 0.12.0 reads it as unterminated.
+- SC9002 stays silent when another trap of the same scope cleans up at EXIT, such
+  as `trap 'rm -f "$tmp"' EXIT` before `trap 'rm -f "$tmp"; exit 1' INT`, and when
+  the trap also names RETURN or ERR. A handler that only sends the signal again,
+  such as `trap 'trap - INT; kill -INT $$' INT`, is no cleanup.
 
 ## [2.0.0] - 2026-12-12
 

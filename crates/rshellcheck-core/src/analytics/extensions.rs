@@ -118,6 +118,31 @@ fn trap(token: &Token) -> Option<(String, Vec<String>)> {
     Some((action, signals?))
 }
 
+/// Whether a `kill` names only the shell that runs it, as `kill -INT $$` does. A handler sends
+/// itself the signal again with it, after it has reset the trap. It stops nothing else.
+fn only_signals_the_shell(words: &[Token]) -> bool {
+    let mut targets = 0;
+    let mut args = words.iter().skip(1);
+    while let Some(arg) = args.next() {
+        let text = get_literal_string_ext(arg, &|part| {
+            let InnerToken::T_DollarBraced { op, .. } = part else {
+                return None;
+            };
+            Some(format!("${{{}}}", get_literal_string(op)?))
+        });
+        match text.as_deref() {
+            Some("${$}" | "${BASHPID}") => targets += 1,
+            // The signal follows as a word of its own.
+            Some("-s" | "-n") => {
+                args.next();
+            }
+            Some(flag) if flag.starts_with('-') && !flag.contains('$') => {}
+            _ => return false,
+        }
+    }
+    targets > 0
+}
+
 fn cleans_up(action: &str) -> bool {
     let parsed =
         crate::parser::parse_script_with("-", action, true, Some(crate::interface::Shell::Bash));
@@ -130,7 +155,8 @@ fn cleans_up(action: &str) -> bool {
             return;
         };
         let name = get_command_name(t);
-        cleanup |= matches!(name.as_deref(), Some("rm" | "rmdir" | "kill" | "cleanup"));
+        cleanup |= matches!(name.as_deref(), Some("rm" | "rmdir" | "cleanup"));
+        cleanup |= name.as_deref() == Some("kill") && !only_signals_the_shell(words);
         let engine = matches!(name.as_deref(), Some("docker" | "podman"))
             || (name.is_none()
                 && words.first().is_some_and(|word| {
@@ -195,9 +221,18 @@ pub(super) fn check_cleanup_traps(_params: &Parameters, root: &Token, out: &mut 
         let Some(Scope { traps, .. }) = scopes.pop() else {
             break;
         };
+        let exit = |s: &String| matches!(s.as_str(), "EXIT" | "0");
+        // Whether a trap of this scope cleans up at exit. Parsed once, and only when asked.
+        let cleans_up_at_exit = std::cell::LazyCell::new(|| {
+            traps
+                .iter()
+                .any(|(_, action, signals)| signals.iter().any(exit) && cleans_up(action))
+        });
         for (token, action, signals) in &traps {
-            let exit = |s: &String| matches!(s.as_str(), "EXIT" | "0");
-            if signals.iter().any(exit)
+            // RETURN and ERR are no signals: the trap also runs when a function returns or a
+            // command fails.
+            let no_signal = |s: &String| exit(s) || matches!(s.as_str(), "RETURN" | "ERR");
+            if signals.iter().any(no_signal)
                 || !signals.iter().any(|s| {
                     matches!(
                         s.as_str(),
@@ -207,13 +242,7 @@ pub(super) fn check_cleanup_traps(_params: &Parameters, root: &Token, out: &mut 
             {
                 continue;
             }
-            if traps
-                .iter()
-                .any(|(_, other, sigs)| other == action && sigs.iter().any(exit))
-            {
-                continue;
-            }
-            if cleans_up(action) {
+            if cleans_up(action) && !*cleans_up_at_exit {
                 warn(
                     out,
                     token.id(),
@@ -338,5 +367,34 @@ ${ENGINE} stop "${CONTAINER_ID}" 2>/dev/null || true
         }
         assert!(codes("trap 'cleanup' INT", &[]).contains(&9002));
         assert!(!codes("# shellcheck disable=9002\ntrap 'cleanup' INT", &[]).contains(&9002));
+    }
+
+    /// Bash removes the file at a normal exit in the first three, when `f` returns in the fourth
+    /// and when a command fails in the fifth. The last two handlers send the signal again and
+    /// stop nothing.
+    #[test]
+    fn a_trap_that_is_not_the_only_cleanup_is_left_alone() {
+        for script in [
+            "trap 'rm -f \"$tmp\"' EXIT; trap 'rm -f \"$tmp\"; trap - INT; kill -INT $$' INT",
+            "trap cleanup EXIT; trap 'cleanup; exit 130' INT TERM",
+            "trap 'rm -f \"$tmp\"' EXIT; trap 'kill \"$child\"; exit 1' INT TERM",
+            "f() { trap 'rm -f \"$tmp\"; trap - RETURN' RETURN INT TERM; }",
+            "trap 'rm -f \"$tmp\"' ERR INT",
+            "trap 'echo INT >&2; trap - INT; kill -INT $BASHPID' INT",
+            "trap 'trap - INT; kill -s INT \"$$\"' INT",
+        ] {
+            assert!(!codes(script, &[]).contains(&9002), "{script}");
+        }
+        for script in [
+            "trap 'rm -f \"$tmp\"; trap - INT; kill -INT $$' INT",
+            "trap 'kill \"$child\"' INT",
+            "trap 'kill -- -$$' INT",
+            "trap 'kill -INT $$ \"$child\"' INT",
+            "trap 'kill 0' INT",
+            "trap 'kill -INT $$' EXIT; trap 'rm -f \"$tmp\"' INT",
+            "f() { trap 'rm -f \"$tmp\"' INT; }; trap 'rm -f \"$tmp\"' EXIT",
+        ] {
+            assert!(codes(script, &[]).contains(&9002), "{script}");
+        }
     }
 }
