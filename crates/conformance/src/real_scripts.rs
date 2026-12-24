@@ -169,18 +169,26 @@ fn is_shell_script(path: &Path, first_line: &str) -> bool {
         .is_some_and(|extension| crate::parse_dialect(extension).is_some())
 }
 
-/// `text` with an escape for each character that ends a line or steers a terminal. A file name
-/// may hold a line break, and GitHub Actions reads a line that starts with `::` as a command.
+/// `text` with an escape for each character that ends a line or steers a terminal, and for each
+/// backslash, so that two file names never print as the same text. A file name may hold a line
+/// break, and GitHub Actions reads a line that starts with `::` as a command.
 fn on_one_line(text: &str) -> String {
     let mut shown = String::with_capacity(text.len());
     for character in text.chars() {
-        if character.is_control() || matches!(character, '\u{2028}' | '\u{2029}') {
+        if character.is_control() || matches!(character, '\\' | '\u{2028}' | '\u{2029}') {
             shown.extend(character.escape_default());
         } else {
             shown.push(character);
         }
     }
-    shown
+    without_command(&shown)
+}
+
+/// `text` with an escape for the `[` of each `##[`. GitHub Actions also reads `##[name]` as a
+/// command, wherever it stands in a line. A file name can hold one, and so can a message that
+/// quotes the script.
+fn without_command(text: &str) -> String {
+    text.replace("##[", "##\\u{5b}")
 }
 
 /// The findings of `given` that `other` lacks. A finding that `given` holds more often is there
@@ -200,10 +208,8 @@ fn one_sided(port: &[CommentKey], oracle: &[CommentKey]) -> Vec<String> {
         beyond(these, those)
             .into_iter()
             .map(|key| {
-                format!(
-                    "  only {tool}: {}",
-                    crate::render_keys(std::slice::from_ref(key))
-                )
+                let finding = crate::render_keys(std::slice::from_ref(key));
+                format!("  only {tool}: {}", without_command(&finding))
             })
             .collect()
     };
@@ -354,7 +360,6 @@ mod tests {
             shown,
             "x\\n::error title=injected::from a file name\\r\\u{1b}[2J\\u{2028}é.sh"
         );
-        assert_eq!(on_one_line(&shown), shown);
         let port = crate::port_keys("echo $x\n", "-", Some("sh")).expect("port");
         let report = difference(&shown, &port, &[]);
         assert_eq!(report.lines().count(), 1 + port.len(), "{report}");
@@ -362,6 +367,37 @@ mod tests {
             !report.lines().any(|line| line.starts_with("::")),
             "{report}"
         );
+    }
+
+    /// The older form of a command needs no line break: `##[error]` counts anywhere in a line.
+    #[test]
+    fn a_file_name_with_a_command_in_brackets_is_no_command() {
+        assert_eq!(
+            on_one_line("a##[error]b###[add-mask]c##[[d#[e]##.sh"),
+            "a##\\u{5b}error]b###\\u{5b}add-mask]c##\\u{5b}[d#[e]##.sh"
+        );
+        let port = crate::port_keys("echo $x\n", "-", Some("sh")).expect("port");
+        let mut quoting = port[0].clone();
+        quoting.message = "Not following: a##[error]b was not specified as input".to_string();
+        let report = difference(&on_one_line("a##[error]b.sh"), &[quoting], &port);
+        assert_eq!(report.lines().count(), 1 + 1 + port.len(), "{report}");
+        assert!(report.contains("Not following: a##\\u{5b}error]b was"));
+        assert!(!report.contains("##["), "{report}");
+    }
+
+    /// The escape of a line break is not what a file name with a backslash and an `n` prints as.
+    #[test]
+    fn two_file_names_never_print_as_the_same_text() {
+        let shown = ["back\nslash.sh", "back\\nslash.sh", "back\\\\nslash.sh"].map(on_one_line);
+        assert_eq!(
+            shown,
+            [
+                "back\\nslash.sh",
+                "back\\\\nslash.sh",
+                "back\\\\\\\\nslash.sh"
+            ]
+        );
+        assert_ne!(on_one_line("##[a]"), on_one_line("##\\u{5b}a]"));
     }
 
     #[cfg(unix)]
