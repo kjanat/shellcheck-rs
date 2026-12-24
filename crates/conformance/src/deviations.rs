@@ -817,7 +817,8 @@ fn closing_parenthesis(text: &str, open: usize, end: usize) -> Option<usize> {
             b'\\' => at += 1,
             b'"' => at = closing_quote(at + 1, b'"', true)?,
             // `$'…'` takes a backslash before a quote, `'…'` does not.
-            b'\'' => at = closing_quote(at + 1, b'\'', at > 0 && bytes[at - 1] == b'$')?,
+            b'$' if bytes.get(at + 1) == Some(&b'\'') => at = closing_quote(at + 2, b'\'', true)?,
+            b'\'' => at = closing_quote(at + 1, b'\'', false)?,
             _ => {}
         }
         at += 1;
@@ -2348,6 +2349,8 @@ mod tests {
         assert_eq!(end_of(r#"("a\")b") x"#), Some(9));
         assert_eq!(end_of(r"(\)) x"), Some(4));
         assert_eq!(end_of(r"($'\')') x"), Some(8));
+        // The `$` is escaped, so the quote after it is a plain one.
+        assert_eq!(end_of(r"(\$')') x"), Some(7));
         assert_eq!(end_of("x (1)"), None);
         assert_eq!(end_of("(1 2"), None);
         assert_eq!(end_of("(')"), None);
