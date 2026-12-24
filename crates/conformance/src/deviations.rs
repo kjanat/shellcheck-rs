@@ -270,6 +270,7 @@ fn unclosed_test_quote(script: &str, port: &[CommentKey], oracle: &[CommentKey])
             old.message.as_str(),
             "Expected comparison operator (don't wrap commands in []/[[]]). Fix any mentioned problems and try again."
                 | "Expected a test operator. Fix any mentioned problems and try again."
+                | "Unexpected operator. Fix any mentioned problems and try again."
                 | " Fix any mentioned problems and try again."
         )
         || !matches!(
@@ -1307,14 +1308,16 @@ mod tests {
         ));
     }
 
-    /// ShellCheck has three messages where a quote that never closes stands for a test operator.
-    /// Each is this class, and only with the rest of the findings equal.
+    /// ShellCheck reads a quote in the place of a test operator as a quoted operator, and has four
+    /// messages where the quote never closes. Each is this class, and only with the rest of the
+    /// findings equal.
     #[test]
     fn each_message_for_an_unclosed_test_quote_needs_the_exact_rest() {
         const END: &str = " Fix any mentioned problems and try again.";
         const NO_COMPARISON: &str =
             "Expected comparison operator (don't wrap commands in []/[[]]).";
         const NO_OPERATOR: &str = "Expected a test operator.";
+        const WRONG_OPERATOR: &str = "Unexpected operator.";
         fn stop(keys: &mut [CommentKey]) -> &mut CommentKey {
             keys.iter_mut().find(|k| k.code == 1072).unwrap()
         }
@@ -1333,6 +1336,9 @@ mod tests {
             ("[ o\t'-eq", ""),
             ("\t[* '\t", NO_COMPARISON),
             ("[o '-\t", NO_OPERATOR),
+            ("[o '-o ", WRONG_OPERATOR),
+            ("[ o \"-a x", WRONG_OPERATOR),
+            ("[[ o '-o b ]]", WRONG_OPERATOR),
         ] {
             let port = crate::port_keys(script, "-", shell).expect("port");
             let mut oracle = port.clone();

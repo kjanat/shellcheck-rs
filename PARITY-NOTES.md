@@ -458,6 +458,7 @@ then fails at another place, and the message changes with it:
 
 ```sh
 printf '%s' "[o '- " | shellcheck -
+printf '%s' "[o '-o " | shellcheck -
 printf '%s' "[ 1 '-eq" | shellcheck -
 ```
 
@@ -468,20 +469,26 @@ printf '%s' "[ 1 '-eq" | shellcheck -
 ```
 
 ```
+-:1:1: error: You need a space after the [ and before the ]. [SC1035]
+-:1:1: error: Couldn't parse this test expression. Fix to allow more checks. [SC1073]
+-:1:7: error: Unexpected operator. Fix any mentioned problems and try again. [SC1072]
+```
+
+```
 -:1:1: error: Couldn't parse this test expression. Fix to allow more checks. [SC1073]
 -:1:9: error:  Fix any mentioned problems and try again. [SC1072]
 ```
 
-bash and dash say of both what they say of `[* '`:
+bash and dash say of each what they say of `[* '`:
 
 ```
 bash: line 1: unexpected EOF while looking for matching `''
 dash: 1: Syntax error: Unterminated quoted string
 ```
 
-**Port: diverges.** Deviation `unclosed-test-quote`. For all three the port
+**Port: diverges.** Deviation `unclosed-test-quote`. For all four the port
 gives SC1072 at the end of the input, with
-`Expected end of single quoted string`. The class takes each of the three
+`Expected end of single quoted string`. The class takes each of the four
 messages of ShellCheck, and only where bash names the quote and every other
 finding is equal.
 
