@@ -2,7 +2,8 @@
 //!
 //! The gate and the fuzzer replay property scripts and generated shell. Scripts that people wrote
 //! hold spellings neither contains. A finding that only one tool gives fails the run, unless
-//! [`crate::deviations`] sanctions it.
+//! [`crate::deviations`] sanctions it. A script that ShellCheck gives no answer for was not
+//! compared, and it fails the run with an error.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -56,9 +57,14 @@ pub fn run(args: &Args) -> Result<bool, String> {
                         .error(difference);
                 }
             }
-            Comparison::NoOracleAnswer => {
+            Comparison::NoOracleAnswer(why) => {
                 unanswered += 1;
-                println!("\n{path}\n  ShellCheck gives no answer");
+                println!("\n{path}\n  ShellCheck gives no answer: {why}");
+                if actions_rs::env::is_github_actions() {
+                    Annotation::new()
+                        .title(format!("No answer from ShellCheck for {path}"))
+                        .error(why);
+                }
             }
         }
     }
@@ -71,9 +77,6 @@ pub fn run(args: &Args) -> Result<bool, String> {
         paths.len()
     );
     println!("{summary}");
-    if unanswered == paths.len() {
-        return Err(format!("{} answers for no script", args.oracle()));
-    }
     crate::job_summary(
         &summary,
         &[
@@ -84,6 +87,13 @@ pub fn run(args: &Args) -> Result<bool, String> {
             ("unanswered", &unanswered),
         ],
     );
+    if unanswered > 0 {
+        return Err(format!(
+            "{} gives no answer for {unanswered} of {} scripts, so they were not compared",
+            args.oracle(),
+            paths.len()
+        ));
+    }
     Ok(differing == 0)
 }
 
@@ -238,33 +248,81 @@ mod tests {
         ));
     }
 
+    /// An oracle that answers for no script in a run with one that contains `mute`.
+    #[cfg(unix)]
+    const MUTE_ORACLE: &str = r#"for f; do
+      case $f in --*) continue ;; esac
+      case $(cat "$f") in *mute*) exit 1 ;; esac
+    done
+    printf '{"comments":[]}\n'"#;
+
     #[cfg(unix)]
     #[test]
-    fn an_oracle_that_answers_for_no_script_fails_the_run() {
-        let scratch = Scratch::new("real-silent");
-        drop(fake_oracle(scratch.path(), "exit 1"));
-        let directory = scratch.path().join("scripts");
-        std::fs::create_dir_all(&directory).expect("create the directory");
-        std::fs::write(directory.join("a.sh"), "#!/bin/sh\ntrue\n").expect("write a script");
-        let oracle = scratch.path().join("oracle");
-        let args = Args::try_parse_from([
-            "conformance".as_ref(),
-            "real-scripts".as_ref(),
-            "--oracle".as_ref(),
-            oracle.as_os_str(),
-            "--scripts".as_ref(),
-            directory.as_os_str(),
-        ])
-        .expect("args");
-        assert_eq!(crate::status(&run(&args)), 2);
+    fn a_script_without_an_answer_fails_the_run_with_an_error() {
+        let clean = ("clean.sh", "#!/bin/sh\ntrue\n");
+        let mute = ("mute.sh", "#!/bin/sh\n# mute\n");
+        assert_eq!(status_for("real-silent", "exit 1", &[clean]), 2);
+        assert_eq!(status_for("real-answered", MUTE_ORACLE, &[clean]), 0);
+        assert_eq!(status_for("real-mute", MUTE_ORACLE, &[clean, mute]), 2);
     }
 
-    /// `conformance real-scripts` over the scripts in `scratch/scripts`, with an oracle that has a
-    /// finding for each script that contains `dirty`.
     #[cfg(unix)]
-    fn status_for(test: &str, scripts: &[(&str, &str)]) -> u8 {
+    #[test]
+    fn a_script_without_an_answer_has_the_reason() {
+        let scratch = Scratch::new("real-reason");
+        drop(fake_oracle(scratch.path(), MUTE_ORACLE));
+        let paths = ["clean", "mute"].map(|name| scratch.path().join(format!("{name}.sh")));
+        for path in &paths {
+            let name = path.file_stem().expect("a name").to_string_lossy();
+            std::fs::write(path, format!("#!/bin/sh\n# {name}\n")).expect("write a script");
+        }
+        let oracle = scratch.path().join("oracle").to_string_lossy().into_owned();
+        let compared = compare_in_parallel(&oracle, &paths, None, 1).expect("compare");
+        let [
+            (_, Comparison::Identical),
+            (_, Comparison::NoOracleAnswer(why)),
+        ] = &compared[..]
+        else {
+            panic!("the second script has an answer");
+        };
+        assert!(why.starts_with("exit 1: "), "{why}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scripts_with_the_same_text_each_have_their_own_reason() {
+        let scratch = Scratch::new("real-twins");
+        drop(fake_oracle(
+            scratch.path(),
+            r#"for f; do
+              case $f in --*) continue ;; esac
+              echo "nothing for $f" >&2
+              exit 2
+            done"#,
+        ));
+        let paths = ["a.sh", "b.sh"].map(|name| scratch.path().join(name));
+        for path in &paths {
+            std::fs::write(path, "#!/bin/sh\ntrue\n").expect("write a script");
+        }
+        let oracle = scratch.path().join("oracle").to_string_lossy().into_owned();
+        let compared = compare_in_parallel(&oracle, &paths, None, 1).expect("compare");
+        let [
+            (_, Comparison::NoOracleAnswer(first)),
+            (_, Comparison::NoOracleAnswer(second)),
+        ] = &compared[..]
+        else {
+            panic!("a script has an answer");
+        };
+        assert!(first.ends_with("/a.sh"), "{first}");
+        assert!(second.ends_with("/b.sh"), "{second}");
+    }
+
+    /// `conformance real-scripts` over the scripts in `scratch/scripts`, with `oracle` as the body
+    /// of the oracle.
+    #[cfg(unix)]
+    fn status_for(test: &str, oracle: &str, scripts: &[(&str, &str)]) -> u8 {
         let scratch = Scratch::new(test);
-        drop(fake_oracle(scratch.path(), DIRTY_ORACLE));
+        drop(fake_oracle(scratch.path(), oracle));
         let directory = scratch.path().join("scripts");
         std::fs::create_dir_all(&directory).expect("create the directory");
         for (name, text) in scripts {
@@ -288,9 +346,10 @@ mod tests {
     fn a_script_with_a_difference_fails_the_run() {
         let clean = ("clean.sh", "#!/bin/sh\ntrue\n");
         let dirty = ("dirty.sh", "#!/bin/sh\n# dirty\n");
-        assert_eq!(status_for("real-clean", &[clean]), 0);
-        assert_eq!(status_for("real-dirty", &[clean, dirty]), 1);
-        assert_eq!(status_for("real-none", &[("notes.txt", "dirty\n")]), 2);
+        assert_eq!(status_for("real-clean", DIRTY_ORACLE, &[clean]), 0);
+        assert_eq!(status_for("real-dirty", DIRTY_ORACLE, &[clean, dirty]), 1);
+        let notes = ("notes.txt", "dirty\n");
+        assert_eq!(status_for("real-none", DIRTY_ORACLE, &[notes]), 2);
     }
 
     #[cfg(unix)]
