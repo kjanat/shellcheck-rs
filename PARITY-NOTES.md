@@ -6,12 +6,13 @@ a faithful port and gating it against the Haskell binary as an oracle.
 Correct output comes first. An entry's **Port** line says whether the port
 already differs. An entry that the port still reproduces is a bug to fix here.
 A difference needs a *sanctioned deviation*, a class that the conformance
-harness proves from evidence it gathers while comparing. Today there are eleven
+harness proves from evidence it gathers while comparing. Today there are twelve
 classes: `upstream-false-parse-error` (the oracle rejects the file, the port
 does not, and `<shell> -n` agrees with the port), `interpreter-path-typo`,
 `upstream-function-tail-cd`, `completed-statement-notes`, `unclosed-test-quote`,
 `added-dialect`, `stable-trap-variables`, `equal-constants`,
-`backticks-over-lines`, `signal-only-cleanup-trap` and `refused-by-bash`. See
+`backticks-over-lines`, `backticks-end-here-document`,
+`signal-only-cleanup-trap` and `refused-by-bash`. See
 `crates/conformance/src/deviations.rs`; missing evidence means the difference
 counts as a divergence, so each class fails closed.
 
@@ -495,6 +496,80 @@ The port gives, for the first script and for the other two:
 ```
 
 The third script also gets SC2018 and SC2019 for `tr a-z A-Z`.
+
+---
+
+### 13. A here document that backticks leave open takes the lines below them
+
+**Reproduce**
+
+```sh
+printf 'x=`cat <<E`\nvar=1\nE\necho "$var" "$x"\n' | dash; echo "dash: $?"
+printf 'x=`cat <<E`\nvar=1\nE\necho "$var" "$x"\n' | shellcheck -s sh -
+printf 'echo `cat <<E` one\necho two\n' | dash; echo "dash: $?"
+printf 'echo `cat <<E` one\necho two\n' | shellcheck -s sh -
+```
+
+**What the shell does**
+
+```
+dash: 3: E: not found
+1 
+dash: 0            # the document ends where the backticks close, so `var=1` is a command
+one
+two
+dash: 0            # no line ends the document, and the script runs
+```
+
+bash prints the same, and before it
+``warning: here-document at line 1 delimited by end-of-file (wanted `E')``. ksh and
+busybox sh were not run.
+
+**You get**
+
+```
+-:1:3: note: Use $(...) notation instead of legacy backticks `...`. [SC2006]
+-:4:7: warning: var is referenced but not assigned. [SC2154]
+```
+
+```
+-:1:7: note: The mentioned syntax error was in this simple command. [SC1009]
+-:1:11: error: Couldn't parse this here document. Fix to allow more checks. [SC1073]
+-:1:13: error: Found E further down, but with wrong casing. [SC1043]
+-:3:1: error: Here document was not correctly terminated. Fix any mentioned problems and try again. [SC1072]
+```
+
+**Why.** `readBackTicked` parses the text between the backticks with `subParse`,
+which changes the input and the position and keeps the user state. The here
+documents still to read are in that state. A `<<E` with no line feed after it in
+the backticks is still to read when they close, and `linefeed` reads it at the
+next line feed of the script. So the lines below are its body: `var=1` assigns
+nothing in the first script, and the second has no line `E`.
+
+**Port: fixed, not reproduced.** Deviation `backticks-end-here-document`. The port
+ends the document where the backticks close:
+
+```
+-:1:3: note: Use $(...) notation instead of legacy backticks `...`. [SC2006]
+```
+
+```
+-:1:6: warning: Quote this to prevent word splitting. [SC2046]
+-:1:6: note: Use $(...) notation instead of legacy backticks `...`. [SC2006]
+```
+
+The harness asks the oracle about a twin of the script that has the end token on
+a line of its own before the closing backtick: ``x=`cat <<E``, `E`, `` ` ``. dash
+and bash run the twin as they run the script. The port must find in the twin what
+it finds in the script, the oracle must not, and the two answers for the twin
+must be equal or differ for another class. The oracle reads no end token after
+text in the backticks that it does not parse, as in ``x=`cat <<E)` ``. For that
+the harness asks about a second twin, with the end token below the line of the
+closing backtick, where the oracle reads it as the end of an empty document. The
+oracle's answer for that twin must equal the port's for the script.
+
+A here document in the argument of `trap`, as in `trap "cat <<E" EXIT`, is read
+the same way by ShellCheck and has no class: the difference counts.
 
 ---
 

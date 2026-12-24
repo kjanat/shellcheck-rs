@@ -282,3 +282,19 @@ fn a_here_document_word_with_a_backslash_ends_where_the_shell_ends_it() {
         }
     }
 }
+
+/// dash and bash end a here document where the backticks around its word close, and run the lines
+/// below. ShellCheck takes those lines for the body: it has no `var` for the first script, no
+/// `unused` to report in the second, and no end of the document in the third.
+#[test]
+fn a_here_document_ends_where_its_backticks_close() {
+    for shell in [Shell::Dash, Shell::Bash] {
+        for (script, found) in [
+            ("x=`cat <<E`\nvar=1\nE\necho \"$var\" \"$x\"", vec![2006]),
+            ("x=`cat <<E`\nunused=1\nE\necho \"$x\"", vec![2006, 2034]),
+            ("echo `cat <<E` one\necho two", vec![2046, 2006]),
+        ] {
+            assert_eq!(codes(shell, script), found, "{script}");
+        }
+    }
+}

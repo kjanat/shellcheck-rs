@@ -1203,15 +1203,11 @@ impl Parser {
         let committed = self.committed;
         let frozen = self.frozen_contexts.clone();
         let syntax_error = self.syntax_error.clone();
-        let pending = self.pending_heredocs.clone();
-        let bodies = self.heredoc_bodies.clone();
         let r = f(self, stk).await;
         let failed = r.is_err() || self.committed != committed;
         let end = self.idx;
         self.reset(m);
         self.syntax_error = syntax_error;
-        self.pending_heredocs = pending;
-        self.heredoc_bodies = bodies;
         self.notes.truncate(notes);
         self.problems.truncate(problems);
         self.contexts = contexts;

@@ -1685,7 +1685,6 @@ impl Parser {
         };
         sub.syntax_error = syntax_error
             .map(|error| Box::new(sub.located_in_the_script(error, &in_the_script(self))));
-        let unread = std::mem::take(&mut sub.pending_heredocs);
         self.merge_sub(sub);
         if failed {
             // `tryWithErrors .. <|> return []`: the error and the contexts it
@@ -1693,10 +1692,6 @@ impl Parser {
             self.report_sub_failure(contexts, failure);
             return Vec::new();
         }
-        // `pendingHereDocs` is in the state that `subParse` shares: a here
-        // document with no line feed after its word is still to be read, and
-        // the lines after this one are its body.
-        self.pending_heredocs.extend(unread);
         // `tryWithErrors` puts the old stack back only on failure, so a frame
         // that a recovered failure inside left behind is still there.
         self.contexts = live;

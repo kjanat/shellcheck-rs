@@ -425,30 +425,19 @@ mod redirect_heredoc_tests {
         assert_eq!(variables("x=`cat <<'E'\n$a\nE`\n"), 0);
     }
 
-    /// ShellCheck reads a here document at the next line feed of the script, also where the
-    /// backticks that hold its word close first. `$(..)` has always been read this way.
+    /// dash and bash end a here document where the backticks that hold its word close, and run the
+    /// lines below as commands. ShellCheck takes those lines for the body.
     #[test]
-    fn a_here_document_that_backticks_leave_open_is_read_after_the_line() {
+    fn a_here_document_ends_where_its_backticks_close() {
         let commands = |script: &str| {
             spans_of(script, |i| matches!(i, InnerToken::T_SimpleCommand { .. })).len()
         };
-        // `x=..`, `cat` and `echo`: the two lines between are the body.
-        assert_eq!(commands("x=`cat <<E`\n$body\nE\necho \"$x\"\n"), 3);
-        assert_eq!(commands("x=\"`cat <<-E`\"\n\t$body\n\tE\necho \"$x\"\n"), 3);
-        // An index is read ahead and parsed at the end, and reading ahead leaves nothing open.
-        assert_eq!(commands("a[`cat <<E`]=1\n$body\nE\n"), 4);
-        let codes = |script: &str| -> Vec<i64> {
-            let mut codes: Vec<_> = parse_script("-", script)
-                .notes
-                .iter()
-                .map(|n| n.code)
-                .collect();
-            codes.sort_unstable();
-            codes.dedup();
-            codes
-        };
-        assert_eq!(codes("x=`cat <<E`"), [1044, 1072]);
-        assert_eq!(codes("x=`cat <<E`\n$body\n"), [1009, 1044, 1072, 1073]);
+        // `x=..`, `cat`, `var=1`, `E` and `echo`.
+        assert_eq!(commands("x=`cat <<E`\nvar=1\nE\necho \"$x\"\n"), 5);
+        assert_eq!(commands("x=\"`cat <<-E`\"\n\tvar=1\n\tE\necho \"$x\"\n"), 5);
+        for script in ["x=`cat <<E`", "echo `cat <<E` one\necho two\n"] {
+            assert_eq!(parse_script("-", script).notes.len(), 0, "{script}");
+        }
     }
 
     /// ShellCheck tries `$((` as arithmetic, then as `$( (`, then as arithmetic again for the
