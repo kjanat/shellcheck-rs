@@ -11,7 +11,8 @@ on:
       - "mutants.toml"
       - "crates/**"
       - "rust/**"
-      - "tools/oracle*"
+      - "schemas/**"
+      - "tools/**"
       - "validity/**"
   # Every pull request: the `master` ruleset requires these jobs, and a job
   # that a path filter skips never reports.
