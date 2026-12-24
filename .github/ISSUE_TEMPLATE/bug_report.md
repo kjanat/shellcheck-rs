@@ -1,28 +1,25 @@
 ---
 name: Bug report
-about: Create a new bug report
+about: rshellcheck gives a wrong result, crashes or does not install
 title: ''
 labels: ''
 assignees: ''
 
 ---
 
-#### For bugs with existing features
+- Output of `rshellcheck --version`:
+- [ ] ShellCheck 0.12.0 gives another result, or only rshellcheck has this feature. Report a mistake that both make at https://github.com/koalaman/shellcheck/issues
+- [ ] https://github.com/kjanat/shellcheck-rs/blob/master/PARITY-NOTES.md does not list this as a deliberate difference
 
-- Rule Id (if any, e.g. SC1000):
-- My shellcheck version (`shellcheck --version` or "online"):
-- [ ] The rule's wiki page does not already cover this (e.g. https://shellcheck.net/wiki/SC2086)
-- [ ] I tried on https://www.shellcheck.net/ and verified that this is still a problem on the latest commit
-
-#### Here's a snippet or screenshot that shows the problem:
+#### The smallest script that shows the problem
 
 ```sh
 #!/bin/sh
 your script here
 ```
 
-#### Here's what shellcheck currently says:
+#### The command I ran
 
+#### What I got
 
-
-#### Here's what I wanted or expected to see:
+#### What I expected
