@@ -287,9 +287,9 @@ fn unclosed_test_quote(script: &str, port: &[CommentKey], oracle: &[CommentKey])
     {
         return false;
     }
+    // A report counts a tab as one column.
     let eof = script.chars().fold((1, 1), |(line, col), c| match c {
         '\n' => (line + 1, 1),
-        '\t' => (line, col + 8 - ((col - 1) % 8)),
         _ => (line, col + 1),
     });
     if (new.line, new.column) != eof || (new.end_line, new.end_column) != eof {
@@ -1330,6 +1330,9 @@ mod tests {
             ("[o '-", NO_OPERATOR),
             ("[ o \"- ", NO_OPERATOR),
             ("[[ o '-\t", NO_OPERATOR),
+            ("[ o\t'-eq", ""),
+            ("\t[* '\t", NO_COMPARISON),
+            ("[o '-\t", NO_OPERATOR),
         ] {
             let port = crate::port_keys(script, "-", shell).expect("port");
             let mut oracle = port.clone();
