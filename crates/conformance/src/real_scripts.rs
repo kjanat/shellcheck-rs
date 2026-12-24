@@ -38,7 +38,7 @@ pub fn run(args: &Args) -> Result<bool, String> {
     let mut unanswered = 0usize;
     let mut classes: BTreeMap<&'static str, usize> = BTreeMap::new();
     for (path, comparison) in compared {
-        let path = path.display();
+        let path = on_one_line(&path.display().to_string());
         match comparison {
             Comparison::Identical => identical += 1,
             Comparison::Sanctioned(ids) => {
@@ -49,7 +49,7 @@ pub fn run(args: &Args) -> Result<bool, String> {
             }
             Comparison::Differs { port, oracle } => {
                 differing += 1;
-                let difference = difference(&path.to_string(), &port, &oracle);
+                let difference = difference(&path, &port, &oracle);
                 println!("\n{difference}");
                 if actions_rs::env::is_github_actions() {
                     Annotation::new()
@@ -59,6 +59,7 @@ pub fn run(args: &Args) -> Result<bool, String> {
             }
             Comparison::NoOracleAnswer(why) => {
                 unanswered += 1;
+                let why = on_one_line(&why);
                 println!("\n{path}\n  ShellCheck gives no answer: {why}");
                 if actions_rs::env::is_github_actions() {
                     Annotation::new()
@@ -144,6 +145,20 @@ fn is_shell_script(path: &Path, first_line: &str) -> bool {
     path.extension()
         .and_then(|extension| extension.to_str())
         .is_some_and(|extension| crate::parse_dialect(extension).is_some())
+}
+
+/// `text` with an escape for each character that ends a line or steers a terminal. A file name
+/// may hold a line break, and GitHub Actions reads a line that starts with `::` as a command.
+fn on_one_line(text: &str) -> String {
+    let mut shown = String::with_capacity(text.len());
+    for character in text.chars() {
+        if character.is_control() || matches!(character, '\u{2028}' | '\u{2029}') {
+            shown.extend(character.escape_default());
+        } else {
+            shown.push(character);
+        }
+    }
+    shown
 }
 
 /// The findings of `given` that `other` lacks. A finding that `given` holds more often is there
@@ -264,6 +279,24 @@ mod tests {
         let these = [first.clone(), second.clone(), first.clone()];
         assert_eq!(beyond(&these, &port[..2]), [first]);
         assert_eq!(beyond(&these, &these), Vec::<&CommentKey>::new());
+    }
+
+    #[test]
+    fn a_file_name_with_a_line_break_stays_on_one_line() {
+        let name = "x\n::error title=injected::from a file name\r\u{1b}[2J\u{2028}é.sh";
+        let shown = on_one_line(name);
+        assert_eq!(
+            shown,
+            "x\\n::error title=injected::from a file name\\r\\u{1b}[2J\\u{2028}é.sh"
+        );
+        assert_eq!(on_one_line(&shown), shown);
+        let port = crate::port_keys("echo $x\n", "-", Some("sh")).expect("port");
+        let report = difference(&shown, &port, &[]);
+        assert_eq!(report.lines().count(), 1 + port.len(), "{report}");
+        assert!(
+            !report.lines().any(|line| line.starts_with("::")),
+            "{report}"
+        );
     }
 
     #[cfg(unix)]
