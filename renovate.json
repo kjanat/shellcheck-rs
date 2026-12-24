@@ -28,6 +28,66 @@
 		{
 			"matchDepNames": ["ghcup"],
 			"allowedVersions": "!/^0\\.21$/"
+		},
+		{
+			"description": "Move the ShellCheck pin, the documents and the benchmark tool in one pull request.",
+			"matchPackageNames": ["koalaman/shellcheck"],
+			"groupName": "ShellCheck",
+			"prBodyNotes": [
+				"Port the upstream changes in this pull request before you merge it. \"Syncing upstream\" in AGENTS.md lists the steps."
+			]
+		}
+	],
+	"customManagers": [
+		{
+			"customType": "regex",
+			"description": "The ShellCheck release that the port follows.",
+			"managerFilePatterns": [
+				"tools/oracle.json",
+				"crates/rshellcheck/upstream.json"
+			],
+			"matchStrings": [
+				"\"revision\": \"(?<currentDigest>[0-9a-f]{40})\",\\s+\"version\": \"(?<currentValue>\\d+\\.\\d+\\.\\d+)\""
+			],
+			"autoReplaceStringTemplate": "\"revision\": \"{{{newDigest}}}\",\n\t\"version\": \"{{{replace '^v' '' newValue}}}\"",
+			"datasourceTemplate": "github-releases",
+			"depNameTemplate": "koalaman/shellcheck",
+			"currentValueTemplate": "v{{{currentValue}}}",
+			"versioningTemplate": "semver"
+		},
+		{
+			"customType": "regex",
+			"description": "The ShellCheck version in the documents.",
+			"managerFilePatterns": [
+				".github/ISSUE_TEMPLATE/bug_report.md",
+				".github/release/README.md",
+				"CONTRIBUTING.md",
+				"README.md"
+			],
+			"matchStrings": [
+				"ShellCheck (?<currentValue>\\d+\\.\\d+\\.\\d+) gives another result",
+				"\\[ShellCheck (?<currentValue>\\d+\\.\\d+\\.\\d+)\\]\\(https://github\\.com/koalaman/shellcheck/releases/tag/v[^)]+\\)",
+				"follows ShellCheck (?<currentValue>\\d+\\.\\d+\\.\\d+)",
+				"targets \\*\\*ShellCheck (?<currentValue>\\d+\\.\\d+\\.\\d+)\\*\\*",
+				"upstream-(?<currentValue>\\d+\\.\\d+\\.\\d+)"
+			],
+			"datasourceTemplate": "github-releases",
+			"depNameTemplate": "koalaman/shellcheck",
+			"extractVersionTemplate": "^v(?<version>.+)$",
+			"versioningTemplate": "semver"
+		},
+		{
+			"customType": "regex",
+			"description": "The ShellCheck commit and version in the crate READMEs.",
+			"managerFilePatterns": ["crates/*/README.md"],
+			"matchStrings": [
+				"\\[koalaman/shellcheck@<tt>[0-9a-f]{7}</tt>\\]\\(https://github\\.com/koalaman/shellcheck/commit/(?<currentDigest>[0-9a-f]{40})\\),\\nthe ShellCheck v(?<currentValue>\\d+\\.\\d+\\.\\d+) release"
+			],
+			"autoReplaceStringTemplate": "[koalaman/shellcheck@<tt>{{{newDigestShort}}}</tt>](https://github.com/koalaman/shellcheck/commit/{{{newDigest}}}),\nthe ShellCheck {{{newValue}}} release",
+			"datasourceTemplate": "github-releases",
+			"depNameTemplate": "koalaman/shellcheck",
+			"currentValueTemplate": "v{{{currentValue}}}",
+			"versioningTemplate": "semver"
 		}
 	],
 	"forkProcessing": "enabled",
