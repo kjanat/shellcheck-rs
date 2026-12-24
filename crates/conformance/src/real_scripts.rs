@@ -51,7 +51,7 @@ pub fn run(args: &Args) -> Result<bool, String> {
                 differing += 1;
                 let difference = difference(&path.to_string(), &port, &oracle);
                 println!("\n{difference}");
-                if actions_rs::env::is_github_actions() {
+                if crate::reports_to_ci() {
                     Annotation::new()
                         .title(format!("Divergence in {path}"))
                         .error(difference);
@@ -60,7 +60,7 @@ pub fn run(args: &Args) -> Result<bool, String> {
             Comparison::NoOracleAnswer(why) => {
                 unanswered += 1;
                 println!("\n{path}\n  ShellCheck gives no answer: {why}");
-                if actions_rs::env::is_github_actions() {
+                if crate::reports_to_ci() {
                     Annotation::new()
                         .title(format!("No answer from ShellCheck for {path}"))
                         .error(why);
