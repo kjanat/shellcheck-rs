@@ -1933,6 +1933,21 @@ pub fn parse_script_with(
 /// The codes that say the parse failed or stopped short of the end.
 const STOPPED_PARSE_CODES: [i64; 6] = [1009, 1070, 1072, 1073, 1088, 1089];
 
+/// Whether Parsec's `upper <|> lower` takes a character outside ASCII: a letter of the Unicode
+/// categories Lu, Lt or Ll.
+///
+/// `variableStart` and `variableChars` take one. The shells take it in the name of a function,
+/// and never in the name of a variable, so the port reads it in the first only.
+#[must_use]
+pub fn is_cased_letter_outside_ascii(c: char) -> bool {
+    static CASED: std::sync::LazyLock<Option<regex::Regex>> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"^[\p{Lu}\p{Lt}\p{Ll}]$").ok());
+    !c.is_ascii()
+        && CASED
+            .as_ref()
+            .is_some_and(|cased| cased.is_match(c.encode_utf8(&mut [0; 4])))
+}
+
 /// Parse as the shell reads, and again as upstream reads when the script still
 /// does not parse. The typed error stays that of the first parse. See
 /// PARITY-NOTES.md, `upstream-false-parse-error`.

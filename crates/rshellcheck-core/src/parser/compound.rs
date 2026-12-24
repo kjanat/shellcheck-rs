@@ -10,6 +10,7 @@ use super::Position;
 use super::Severity;
 use super::Token;
 use super::columns;
+use super::is_cased_letter_outside_ascii;
 use super::syntax_errors::after;
 use super::syntax_errors::keyword_before;
 use crate::syntax_error::Construct;
@@ -1354,8 +1355,9 @@ impl Parser {
     /// `name` (spaces) `(` (spaces) `)`.
     pub(super) fn looks_like_posix_function(&self) -> bool {
         let mut i = self.idx;
-        let is_start = |c: char| c.is_ascii_alphanumeric() || "_:+?-./^@,".contains(c);
-        let is_cont = |c: char| c.is_ascii_alphanumeric() || "_#:+?-./^@,".contains(c);
+        let is_letter = |c: char| c.is_ascii_alphanumeric() || is_cased_letter_outside_ascii(c);
+        let is_start = |c: char| is_letter(c) || "_:+?-./^@,".contains(c);
+        let is_cont = |c: char| is_letter(c) || "_#:+?-./^@,".contains(c);
         match self.input.get(i) {
             Some(&c) if is_start(c) => i += 1,
             _ => return false,
@@ -1563,10 +1565,9 @@ impl Parser {
 
     pub(super) fn read_function_name_ext(&mut self, extended: bool) -> PResult<String> {
         let extra = if extended { "[]*=!" } else { "" };
-        let is_start =
-            |c: char| c.is_ascii_alphanumeric() || "_:+?-./^@,".contains(c) || extra.contains(c);
-        let is_cont =
-            |c: char| c.is_ascii_alphanumeric() || "_#:+?-./^@,".contains(c) || extra.contains(c);
+        let is_letter = |c: char| c.is_ascii_alphanumeric() || is_cased_letter_outside_ascii(c);
+        let is_start = |c: char| is_letter(c) || "_:+?-./^@,".contains(c) || extra.contains(c);
+        let is_cont = |c: char| is_letter(c) || "_#:+?-./^@,".contains(c) || extra.contains(c);
         let mut s = String::new();
         match self.peek() {
             Some(c) if is_start(c) => {

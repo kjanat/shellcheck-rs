@@ -2005,6 +2005,30 @@ mod keyword_separator_and_failure_tests {
             assert!(parses(script) && notes(script).is_empty(), "{script:?}");
         }
     }
+
+    // functionChars = variableChars <|> ..., and variableChars = upper <|> lower <|> ...
+
+    /// Bash runs each of the first four. It takes none of the letters in the
+    /// name of a variable.
+    #[test]
+    fn a_letter_with_a_case_outside_ascii_is_part_of_a_function_name_only() {
+        for script in [
+            "é() { echo hi; }\né\n",
+            "function é { echo hi; }\n",
+            "function Éa#ß() { echo hi; }\n",
+            "ǅ () { echo hi; }\n",
+        ] {
+            assert!(parses(script) && notes(script).is_empty(), "{script:?}");
+        }
+        // The name of a variable: a command, a `$` and a letter, no loop.
+        assert!(checked("é=1\n", 2276, 1, 1));
+        assert_eq!(notes("echo \"$é\" $é[1]\n"), vec![]);
+        assert!(has("for é in a; do :; done\n", 1073, 1, 1));
+        assert!(is_cased_letter_outside_ascii('é') && is_cased_letter_outside_ascii('ǅ'));
+        for other in ['e', 'E', '日', 'ª', '١', '_'] {
+            assert!(!is_cased_letter_outside_ascii(other), "{other}");
+        }
+    }
 }
 
 #[cfg(test)]

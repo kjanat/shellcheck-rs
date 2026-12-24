@@ -51,6 +51,9 @@
 - `#!/usr/bin/env -S 'bash` and `#!/usr/bin/env -S '' bash` get SC1008, as in
   ShellCheck. `env` starts no shell for a text with an open quote or an empty
   first word. Such a line got no warning.
+- `é() { echo hi; }` and `function é { echo hi; }` parse, as in bash and
+  ShellCheck. A letter outside ASCII that has a case is part of the name of a
+  function. The parser stopped at it with SC1036 or SC1083.
 
 ## [2.0.0] - 2026-12-12
 
