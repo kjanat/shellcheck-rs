@@ -427,8 +427,9 @@ pub fn shell_from_filename(filename: &str) -> Option<Shell> {
         .map(|(_, sh)| sh)
 }
 
-/// `shellForExecutable`.
-pub(crate) fn shell_for_executable(name: &str) -> Option<Shell> {
+/// `shellForExecutable`: the shell that an interpreter name stands for.
+#[must_use]
+pub fn shell_for_executable(name: &str) -> Option<Shell> {
     Some(match name {
         "sh" => Shell::Sh,
         "bash" | "bats" => Shell::Bash,

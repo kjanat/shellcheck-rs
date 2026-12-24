@@ -1139,12 +1139,6 @@ pub(crate) fn get_path(params: &Parameters, t: &Token) -> Vec<Token> {
 
 // command-name resolution
 
-fn is_flag_word(t: &Token) -> bool {
-    word_parts(t)
-        .first()
-        .is_some_and(|p| matches!(&*p.inner, InnerToken::T_Literal(s) if s.starts_with('-')))
-}
-
 /// `getCommand`.
 pub(crate) fn get_command(mut t: &Token) -> Option<&Token> {
     loop {
@@ -1160,7 +1154,11 @@ pub(crate) fn get_command(mut t: &Token) -> Option<&Token> {
 pub(crate) fn get_effective_command_token<'a>(s: &str, args: &'a [Token]) -> Option<&'a Token> {
     let first_arg = || -> Option<&'a Token> {
         let arg = args.first()?;
-        if is_flag_word(arg) { None } else { Some(arg) }
+        if ast_lib::is_flag(arg) {
+            None
+        } else {
+            Some(arg)
+        }
     };
     match s {
         "busybox" | "builtin" | "command" | "run" => first_arg(),
@@ -1227,7 +1225,7 @@ pub(crate) fn get_command_basename(t: &Token) -> Option<String> {
 }
 
 /// `isCommandMatch`.
-fn is_command_match(t: &Token, matcher: impl Fn(&str) -> bool) -> bool {
+pub(crate) fn is_command_match(t: &Token, matcher: impl Fn(&str) -> bool) -> bool {
     command_name_and_token(false, t)
         .0
         .is_some_and(|s| matcher(&s))
@@ -1241,47 +1239,13 @@ pub(crate) fn is_command(t: &Token, str: &str) -> bool {
     })
 }
 
-/// `getAllFlags` restricted to the flag strings (`map snd $ getAllFlags`).
+/// The flags of `getAllFlags`, for the words of a command.
 fn command_flag_strings(words: &[Token]) -> Vec<String> {
-    get_all_flags_words(words)
+    let arguments = words.get(1..).unwrap_or_default();
+    get_flags_until_args(&|s| s == "--", arguments)
         .into_iter()
-        .map(|(_, s)| s)
+        .map(|(_, flag)| flag)
         .collect()
-}
-
-/// `getFlagsUntil (== "--")` over an already-extracted words list (words[0] is cmd).
-fn get_all_flags_words(words: &[Token]) -> Vec<(Token, String)> {
-    let args: &[Token] = if words.is_empty() { &[] } else { &words[1..] };
-    let mut broken = false;
-    let mut flag_args: Vec<(Token, String)> = vec![];
-    let mut rest: Vec<Token> = vec![];
-    for x in args {
-        let txt = oversimplify_concat(x);
-        if !broken && txt == "--" {
-            broken = true;
-        }
-        if broken {
-            rest.push(x.clone());
-        } else {
-            flag_args.push((x.clone(), txt));
-        }
-    }
-    let mut out: Vec<(Token, String)> = vec![];
-    for (x, txt) in flag_args {
-        if let Some(arg) = txt.strip_prefix("--") {
-            out.push((x, arg.split('=').next().unwrap_or("").to_string()));
-        } else if let Some(a) = txt.strip_prefix('-') {
-            for v in a.chars() {
-                out.push((x.clone(), v.to_string()));
-            }
-        } else {
-            out.push((x, String::new()));
-        }
-    }
-    for x in rest {
-        out.push((x, String::new()));
-    }
-    out
 }
 
 // predicates for SC2086
@@ -1594,7 +1558,7 @@ fn stack_analysis(ctx: &FlowCtx, root: &Token, out: &mut Vec<StackData>) {
         match step {
             Step::Enter(t) => {
                 // startScope
-                let scope = lead_type(ctx, t);
+                let scope = lead_type(|| ctx.parent(t), ctx.has_lastpipe, t);
                 let has_scope = !matches!(scope, Scope::NoneScope);
                 if has_scope {
                     out.push(StackData::StackScope(scope));
@@ -1639,7 +1603,12 @@ fn push_modified(t: &Token, out: &mut Vec<StackData>) {
     }
 }
 
-fn lead_type(ctx: &FlowCtx, t: &Token) -> Scope {
+/// `leadType`: the scope that `t` opens. `parent` looks up the parent of `t`.
+pub(crate) fn lead_type<'a>(
+    parent: impl FnOnce() -> Option<&'a Token>,
+    has_lastpipe: bool,
+    t: &Token,
+) -> Scope {
     use InnerToken::{
         T_Backgrounded, T_Backticked, T_BatsTest, T_CoProcBody, T_DollarExpansion, T_KshCoprocess,
         T_Redirecting, T_Subshell,
@@ -1655,7 +1624,7 @@ fn lead_type(ctx: &FlowCtx, t: &Token) -> Scope {
         InnerToken::T_Function { .. } => Scope::FunctionScope,
         T_CoProcBody(_) => s("coproc"),
         T_Redirecting { .. } => {
-            if causes_subshell(ctx, t) == Some(true) {
+            if causes_subshell(parent(), has_lastpipe, t) {
                 s("pipeline")
             } else {
                 Scope::NoneScope
@@ -1665,21 +1634,18 @@ fn lead_type(ctx: &FlowCtx, t: &Token) -> Scope {
     }
 }
 
-fn causes_subshell(ctx: &FlowCtx, t: &Token) -> Option<bool> {
-    let parent = ctx.parent(t)?;
-    let InnerToken::T_Pipeline { commands: list, .. } = &*parent.inner else {
-        return None;
-    };
-    Some(if list.len() >= 2 {
-        !ctx.has_lastpipe || list.last().map(super::ast::Token::id) != Some(t.id())
-    } else {
-        false
+fn causes_subshell(parent: Option<&Token>, has_lastpipe: bool, t: &Token) -> bool {
+    parent.is_some_and(|parent| match &*parent.inner {
+        InnerToken::T_Pipeline { commands, .. } => {
+            commands.len() >= 2 && !(has_lastpipe && commands.last().map(Token::id) == Some(t.id()))
+        }
+        _ => false,
     })
 }
 
 // getModifiedVariables
 
-fn is_closing_file_op(op: &Token) -> bool {
+pub(crate) fn is_closing_file_op(op: &Token) -> bool {
     match &*op.inner {
         InnerToken::T_IoDuplicate { op: inner, num } if num == "-" => {
             matches!(
@@ -2229,10 +2195,6 @@ fn get_modified_variable_command(
 
 // getReferencedVariables
 
-fn is_dereferencing_binary_op(op: &str) -> bool {
-    matches!(op, "-eq" | "-ne" | "-lt" | "-le" | "-gt" | "-ge")
-}
-
 fn is_arithmetic_assignment(ctx: &FlowCtx, t: &Token) -> bool {
     ctx.parent(t).is_some_and(|p| match &*p.inner {
         InnerToken::TA_Assignment { op, lhs, .. } if op == "=" => lhs == t,
@@ -2299,7 +2261,7 @@ fn get_referenced_variables(ctx: &FlowCtx, t: &Token) -> Vec<(Token, Token, Stri
             lhs,
             rhs,
         } => {
-            if is_dereferencing_binary_op(op) {
+            if crate::data::ARITHMETIC_BINARY_TEST_OPS.contains(&op.as_str()) {
                 let mut out = get_if_reference(t, lhs);
                 out.extend(get_if_reference(t, rhs));
                 out

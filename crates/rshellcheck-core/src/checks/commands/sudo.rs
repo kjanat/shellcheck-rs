@@ -95,7 +95,7 @@ mod tests {
 
     #[test]
     fn prop_checkSudoRedirect1() {
-        assert!(produces(
+        assert!(emits(
             check_sudo_redirect("sudo"),
             "sudo echo 3 > /proc/file"
         ));
@@ -103,32 +103,32 @@ mod tests {
 
     #[test]
     fn prop_checkSudoRedirect2() {
-        assert!(produces(check_sudo_redirect("doas"), "doas cmd < input"));
+        assert!(emits(check_sudo_redirect("doas"), "doas cmd < input"));
     }
 
     #[test]
     fn prop_checkSudoRedirect3() {
-        assert!(produces(check_sudo_redirect("run0"), "run0 cmd >> file"));
+        assert!(emits(check_sudo_redirect("run0"), "run0 cmd >> file"));
     }
 
     #[test]
     fn prop_checkSudoRedirect4() {
-        assert!(produces(check_sudo_redirect("sudo"), "sudo cmd &> file"));
+        assert!(emits(check_sudo_redirect("sudo"), "sudo cmd &> file"));
     }
 
     #[test]
     fn prop_checkSudoRedirect5() {
-        assert!(!produces(check_sudo_redirect("sudo"), "sudo cmd 2>&1"));
+        assert!(!emits(check_sudo_redirect("sudo"), "sudo cmd 2>&1"));
     }
 
     #[test]
     fn prop_checkSudoRedirect6() {
-        assert!(!produces(check_sudo_redirect("doas"), "doas cmd 2> log"));
+        assert!(!emits(check_sudo_redirect("doas"), "doas cmd 2> log"));
     }
 
     #[test]
     fn prop_checkSudoRedirect7() {
-        assert!(!produces(
+        assert!(!emits(
             check_sudo_redirect("run0"),
             "run0 cmd > /dev/null 2>&1"
         ));
@@ -138,17 +138,17 @@ mod tests {
 
     #[test]
     fn prop_checkSudoArgs1() {
-        assert!(produces(check_sudo_args("sudo"), "sudo cd /root"));
+        assert!(emits(check_sudo_args("sudo"), "sudo cd /root"));
     }
 
     #[test]
     fn prop_checkSudoArgs2() {
-        assert!(produces(check_sudo_args("run0"), "run0 export x=3"));
+        assert!(emits(check_sudo_args("run0"), "run0 export x=3"));
     }
 
     #[test]
     fn prop_checkSudoArgs3() {
-        assert!(!produces(
+        assert!(!emits(
             check_sudo_args("sudo"),
             "sudo ls /usr/local/protected"
         ));
@@ -156,22 +156,22 @@ mod tests {
 
     #[test]
     fn prop_checkSudoArgs4() {
-        assert!(!produces(check_sudo_args("doas"), "doas ls && export x=3"));
+        assert!(!emits(check_sudo_args("doas"), "doas ls && export x=3"));
     }
 
     #[test]
     fn prop_checkSudoArgs5() {
-        assert!(!produces(check_sudo_args("sudo"), "sudo echo ls"));
+        assert!(!emits(check_sudo_args("sudo"), "sudo echo ls"));
     }
 
     #[test]
     fn prop_checkSudoArgs6() {
-        assert!(!produces(check_sudo_args("sudo"), "sudo -n -u export ls"));
+        assert!(!emits(check_sudo_args("sudo"), "sudo -n -u export ls"));
     }
 
     #[test]
     fn prop_checkSudoArgs7() {
-        assert!(!produces(check_sudo_args("sudo"), "sudo docker export foo"));
+        assert!(!emits(check_sudo_args("sudo"), "sudo docker export foo"));
     }
 
     // checkWhileGetoptsCase

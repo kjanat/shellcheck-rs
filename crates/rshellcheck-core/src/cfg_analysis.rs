@@ -616,15 +616,6 @@ fn merge_variable_state(a: &VariableState, b: &VariableState) -> VariableState {
     }
 }
 
-const fn append_space_status(a: SpaceStatus, b: SpaceStatus) -> SpaceStatus {
-    use SpaceStatus::{SpaceStatusClean, SpaceStatusDirty, SpaceStatusEmpty};
-    match (a, b) {
-        (SpaceStatusEmpty, _) => b,
-        (_, SpaceStatusEmpty) => a,
-        (SpaceStatusClean, SpaceStatusClean) => SpaceStatusClean,
-        _ => SpaceStatusDirty,
-    }
-}
 const fn append_numerical_status(a: NumericalStatus, b: NumericalStatus) -> NumericalStatus {
     use NumericalStatus::{
         NumericalStatusDefinitely, NumericalStatusEmpty, NumericalStatusMaybe,
@@ -643,7 +634,7 @@ fn append_variable_value(a: &VariableValue, b: &VariableValue) -> VariableValue 
             (Some(x), Some(y)) => Some(format!("{x}{y}")),
             _ => None,
         },
-        space_status: append_space_status(a.space_status, b.space_status),
+        space_status: merge_space_status(a.space_status, b.space_status),
         numerical_status: append_numerical_status(a.numerical_status, b.numerical_status),
     }
 }

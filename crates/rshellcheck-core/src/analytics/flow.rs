@@ -1133,22 +1133,22 @@ mod tests {
 
     #[test]
     fn prop_checkSpacefulnessCfg1() {
-        assert!(node_emits(check_spacefulness_cfg, "a='cow moo'; echo $a"));
+        assert!(emits(check_spacefulness_cfg, "a='cow moo'; echo $a"));
     }
 
     #[test]
     fn prop_checkSpacefulnessCfg2() {
-        assert!(!(node_emits(check_spacefulness_cfg, "a='cow moo'; [[ $a ]]")));
+        assert!(!(emits(check_spacefulness_cfg, "a='cow moo'; [[ $a ]]")));
     }
 
     #[test]
     fn prop_checkSpacefulnessCfg3() {
-        assert!(!(node_emits(check_spacefulness_cfg, "a='cow*.mp3'; echo \"$a\"")));
+        assert!(!(emits(check_spacefulness_cfg, "a='cow*.mp3'; echo \"$a\"")));
     }
 
     #[test]
     fn prop_checkSpacefulnessCfg4() {
-        assert!(node_emits(
+        assert!(emits(
             check_spacefulness_cfg,
             "for f in *.mp3; do echo $f; done"
         ));
@@ -1156,12 +1156,12 @@ mod tests {
 
     #[test]
     fn prop_checkSpacefulnessCfg4a() {
-        assert!(!(node_emits(check_spacefulness_cfg, "foo=3; foo=$(echo $foo)")));
+        assert!(!(emits(check_spacefulness_cfg, "foo=3; foo=$(echo $foo)")));
     }
 
     #[test]
     fn prop_checkSpacefulnessCfg5() {
-        assert!(node_emits(
+        assert!(emits(
             check_spacefulness_cfg,
             "a='*'; b=$a; c=lol${b//foo/bar}; echo $c"
         ));
@@ -1169,125 +1169,122 @@ mod tests {
 
     #[test]
     fn prop_checkSpacefulnessCfg6() {
-        assert!(node_emits(check_spacefulness_cfg, "a=foo$(lol); echo $a"));
+        assert!(emits(check_spacefulness_cfg, "a=foo$(lol); echo $a"));
     }
 
     #[test]
     fn prop_checkSpacefulnessCfg7() {
-        assert!(node_emits(check_spacefulness_cfg, "a=foo\\ bar; rm $a"));
+        assert!(emits(check_spacefulness_cfg, "a=foo\\ bar; rm $a"));
     }
 
     #[test]
     fn prop_checkSpacefulnessCfg8() {
-        assert!(!(node_emits(check_spacefulness_cfg, "a=foo\\ bar; a=foo; rm $a")));
+        assert!(!(emits(check_spacefulness_cfg, "a=foo\\ bar; a=foo; rm $a")));
     }
 
     #[test]
     fn prop_checkSpacefulnessCfg10() {
-        assert!(node_emits(check_spacefulness_cfg, "rm $1"));
+        assert!(emits(check_spacefulness_cfg, "rm $1"));
     }
 
     #[test]
     fn prop_checkSpacefulnessCfg11() {
-        assert!(node_emits(check_spacefulness_cfg, "rm ${10//foo/bar}"));
+        assert!(emits(check_spacefulness_cfg, "rm ${10//foo/bar}"));
     }
 
     #[test]
     fn prop_checkSpacefulnessCfg12() {
-        assert!(!(node_emits(check_spacefulness_cfg, "(( $1 + 3 ))")));
+        assert!(!(emits(check_spacefulness_cfg, "(( $1 + 3 ))")));
     }
 
     #[test]
     fn prop_checkSpacefulnessCfg13() {
-        assert!(!(node_emits(check_spacefulness_cfg, "if [[ $2 -gt 14 ]]; then true; fi")));
+        assert!(!(emits(check_spacefulness_cfg, "if [[ $2 -gt 14 ]]; then true; fi")));
     }
 
     #[test]
     fn prop_checkSpacefulnessCfg14() {
-        assert!(!(node_emits(check_spacefulness_cfg, "foo=$3 env")));
+        assert!(!(emits(check_spacefulness_cfg, "foo=$3 env")));
     }
 
     #[test]
     fn prop_checkSpacefulnessCfg15() {
-        assert!(!(node_emits(check_spacefulness_cfg, "local foo=$1")));
+        assert!(!(emits(check_spacefulness_cfg, "local foo=$1")));
     }
 
     #[test]
     fn prop_checkSpacefulnessCfg16() {
-        assert!(!(node_emits(check_spacefulness_cfg, "declare foo=$1")));
+        assert!(!(emits(check_spacefulness_cfg, "declare foo=$1")));
     }
 
     #[test]
     fn prop_checkSpacefulnessCfg17() {
-        assert!(node_emits(check_spacefulness_cfg, "echo foo=$1"));
+        assert!(emits(check_spacefulness_cfg, "echo foo=$1"));
     }
 
     #[test]
     fn prop_checkSpacefulnessCfg18() {
-        assert!(!(node_emits(check_spacefulness_cfg, "$1 --flags")));
+        assert!(!(emits(check_spacefulness_cfg, "$1 --flags")));
     }
 
     #[test]
     fn prop_checkSpacefulnessCfg19() {
-        assert!(node_emits(check_spacefulness_cfg, "echo $PWD"));
+        assert!(emits(check_spacefulness_cfg, "echo $PWD"));
     }
 
     #[test]
     fn prop_checkSpacefulnessCfg20() {
-        assert!(!(node_emits(check_spacefulness_cfg, "n+='foo bar'")));
+        assert!(!(emits(check_spacefulness_cfg, "n+='foo bar'")));
     }
 
     #[test]
     fn prop_checkSpacefulnessCfg21() {
-        assert!(!(node_emits(check_spacefulness_cfg, "select foo in $bar; do true; done")));
+        assert!(!(emits(check_spacefulness_cfg, "select foo in $bar; do true; done")));
     }
 
     #[test]
     fn prop_checkSpacefulnessCfg22() {
-        assert!(!(node_emits(check_spacefulness_cfg, "echo $\"$1\"")));
+        assert!(!(emits(check_spacefulness_cfg, "echo $\"$1\"")));
     }
 
     #[test]
     fn prop_checkSpacefulnessCfg23() {
-        assert!(!(node_emits(check_spacefulness_cfg, "a=(1); echo ${a[@]}")));
+        assert!(!(emits(check_spacefulness_cfg, "a=(1); echo ${a[@]}")));
     }
 
     #[test]
     fn prop_checkSpacefulnessCfg24() {
-        assert!(node_emits(check_spacefulness_cfg, "a='a    b'; cat <<< $a"));
+        assert!(emits(check_spacefulness_cfg, "a='a    b'; cat <<< $a"));
     }
 
     #[test]
     fn prop_checkSpacefulnessCfg25() {
-        assert!(node_emits(check_spacefulness_cfg, "a='s/[0-9]//g'; sed $a"));
+        assert!(emits(check_spacefulness_cfg, "a='s/[0-9]//g'; sed $a"));
     }
 
     #[test]
     fn prop_checkSpacefulnessCfg26() {
-        assert!(node_emits(
-            check_spacefulness_cfg,
-            "a='foo bar'; echo {1,2,$a}"
-        ));
+        assert!(emits(check_spacefulness_cfg, "a='foo bar'; echo {1,2,$a}"));
     }
 
     #[test]
     fn prop_checkSpacefulnessCfg27() {
-        assert!(!(node_emits(check_spacefulness_cfg, "echo ${a:+'foo'}")));
+        assert!(!(emits(check_spacefulness_cfg, "echo ${a:+'foo'}")));
     }
 
     #[test]
     fn prop_checkSpacefulnessCfg28() {
-        assert!(!(node_emits(check_spacefulness_cfg, "exec {n}>&1; echo $n")));
+        assert!(!(emits(check_spacefulness_cfg, "exec {n}>&1; echo $n")));
     }
 
     #[test]
     fn prop_checkSpacefulnessCfg29() {
-        assert!(!(node_emits(check_spacefulness_cfg, "n=$(stuff); exec {n}>&-;")));
+        assert!(!(emits(check_spacefulness_cfg, "n=$(stuff); exec {n}>&-;")));
     }
 
     #[test]
     fn prop_checkSpacefulnessCfg30() {
-        assert!(node_emits(
+        assert!(emits(
             check_spacefulness_cfg,
             "file='foo bar'; echo foo > $file;"
         ));
@@ -1295,17 +1292,17 @@ mod tests {
 
     #[test]
     fn prop_checkSpacefulnessCfg31() {
-        assert!(!(node_emits(check_spacefulness_cfg, "echo \"`echo \\\"$1\\\"`\"")));
+        assert!(!(emits(check_spacefulness_cfg, "echo \"`echo \\\"$1\\\"`\"")));
     }
 
     #[test]
     fn prop_checkSpacefulnessCfg32() {
-        assert!(!(node_emits(check_spacefulness_cfg, "var=$1; [ -v var ]")));
+        assert!(!(emits(check_spacefulness_cfg, "var=$1; [ -v var ]")));
     }
 
     #[test]
     fn prop_checkSpacefulnessCfg33() {
-        assert!(node_emits(
+        assert!(emits(
             check_spacefulness_cfg,
             "for file; do echo $file; done"
         ));
@@ -1313,23 +1310,23 @@ mod tests {
 
     #[test]
     fn prop_checkSpacefulnessCfg34() {
-        assert!(node_emits(check_spacefulness_cfg, "declare foo$n=$1"));
+        assert!(emits(check_spacefulness_cfg, "declare foo$n=$1"));
     }
 
     #[test]
     fn prop_checkSpacefulnessCfg35() {
-        assert!(!(node_emits(check_spacefulness_cfg, "echo ${1+\"$1\"}")));
+        assert!(!(emits(check_spacefulness_cfg, "echo ${1+\"$1\"}")));
     }
 
     #[test]
     fn prop_checkSpacefulnessCfg36() {
-        assert!(!(node_emits(check_spacefulness_cfg, "arg=$#; echo $arg")));
+        assert!(!(emits(check_spacefulness_cfg, "arg=$#; echo $arg")));
     }
 
     #[test]
     fn prop_checkSpacefulnessCfg37() {
         assert!(
-            !(node_emits(
+            !(emits(
                 check_spacefulness_cfg,
                 "@test 'status' {\n [ $status -eq 0 ]\n}"
             ))
@@ -1338,7 +1335,7 @@ mod tests {
 
     #[test]
     fn prop_checkSpacefulnessCfg37v() {
-        assert!(node_emits(
+        assert!(emits(
             spaceful_verbose,
             "@test 'status' {\n [ $status -eq 0 ]\n}"
         ));
@@ -1346,37 +1343,37 @@ mod tests {
 
     #[test]
     fn prop_checkSpacefulnessCfg38() {
-        assert!(node_emits(check_spacefulness_cfg, "a=; echo $a"));
+        assert!(emits(check_spacefulness_cfg, "a=; echo $a"));
     }
 
     #[test]
     fn prop_checkSpacefulnessCfg39() {
-        assert!(!(node_emits(check_spacefulness_cfg, "a=''\"\"''; b=x$a; echo $b")));
+        assert!(!(emits(check_spacefulness_cfg, "a=''\"\"''; b=x$a; echo $b")));
     }
 
     #[test]
     fn prop_checkSpacefulnessCfg40() {
-        assert!(!(node_emits(check_spacefulness_cfg, "a=$((x+1)); echo $a")));
+        assert!(!(emits(check_spacefulness_cfg, "a=$((x+1)); echo $a")));
     }
 
     #[test]
     fn prop_checkSpacefulnessCfg41() {
-        assert!(!(node_emits(check_spacefulness_cfg, "exec $1 --flags")));
+        assert!(!(emits(check_spacefulness_cfg, "exec $1 --flags")));
     }
 
     #[test]
     fn prop_checkSpacefulnessCfg42() {
-        assert!(!(node_emits(check_spacefulness_cfg, "run $1 --flags")));
+        assert!(!(emits(check_spacefulness_cfg, "run $1 --flags")));
     }
 
     #[test]
     fn prop_checkSpacefulnessCfg43() {
-        assert!(!(node_emits(check_spacefulness_cfg, "$foo=42")));
+        assert!(!(emits(check_spacefulness_cfg, "$foo=42")));
     }
 
     #[test]
     fn prop_checkSpacefulnessCfg44() {
-        assert!(node_emits(
+        assert!(emits(
             check_spacefulness_cfg,
             "#!/bin/sh\nexport var=$value"
         ));
@@ -1384,32 +1381,32 @@ mod tests {
 
     #[test]
     fn prop_checkSpacefulnessCfg45() {
-        assert!(!(node_emits(check_spacefulness_cfg, "wait -zzx -p foo; echo $foo")));
+        assert!(!(emits(check_spacefulness_cfg, "wait -zzx -p foo; echo $foo")));
     }
 
     #[test]
     fn prop_checkSpacefulnessCfg46() {
-        assert!(!(node_emits(check_spacefulness_cfg, "x=0; (( x += 1 )); echo $x")));
+        assert!(!(emits(check_spacefulness_cfg, "x=0; (( x += 1 )); echo $x")));
     }
 
     #[test]
     fn prop_checkSpacefulnessCfg47() {
-        assert!(!(node_emits(check_spacefulness_cfg, "x=0; (( x-- )); echo $x")));
+        assert!(!(emits(check_spacefulness_cfg, "x=0; (( x-- )); echo $x")));
     }
 
     #[test]
     fn prop_checkSpacefulnessCfg48() {
-        assert!(!(node_emits(check_spacefulness_cfg, "x=0; (( ++x )); echo $x")));
+        assert!(!(emits(check_spacefulness_cfg, "x=0; (( ++x )); echo $x")));
     }
 
     #[test]
     fn prop_checkSpacefulnessCfg49() {
-        assert!(!(node_emits(check_spacefulness_cfg, "for i in 1 2 3; do echo $i; done")));
+        assert!(!(emits(check_spacefulness_cfg, "for i in 1 2 3; do echo $i; done")));
     }
 
     #[test]
     fn prop_checkSpacefulnessCfg50() {
-        assert!(node_emits(
+        assert!(emits(
             check_spacefulness_cfg,
             "for i in 1 2 *; do echo $i; done"
         ));
@@ -1417,7 +1414,7 @@ mod tests {
 
     #[test]
     fn prop_checkSpacefulnessCfg51() {
-        assert!(node_emits(
+        assert!(emits(
             check_spacefulness_cfg,
             "x='foo bar'; x && x=1; echo $x"
         ));
@@ -1426,7 +1423,7 @@ mod tests {
     #[test]
     fn prop_checkSpacefulnessCfg52() {
         assert!(
-            !(node_emits(
+            !(emits(
                 check_spacefulness_cfg,
                 "x=1; if f; then x='foo bar'; exit; fi; echo $x"
             ))
@@ -1436,7 +1433,7 @@ mod tests {
     #[test]
     fn prop_checkSpacefulnessCfg53() {
         assert!(
-            !(node_emits(
+            !(emits(
                 check_spacefulness_cfg,
                 "s=1; f() { local s='a b'; }; f; echo $s"
             ))
@@ -1445,12 +1442,12 @@ mod tests {
 
     #[test]
     fn prop_checkSpacefulnessCfg54() {
-        assert!(!(node_emits(check_spacefulness_cfg, "s='a b'; f() { s=1; }; f; echo $s")));
+        assert!(!(emits(check_spacefulness_cfg, "s='a b'; f() { s=1; }; f; echo $s")));
     }
 
     #[test]
     fn prop_checkSpacefulnessCfg55() {
-        assert!(node_emits(
+        assert!(emits(
             check_spacefulness_cfg,
             "s='a b'; x && f() { s=1; }; f; echo $s"
         ));
@@ -1458,17 +1455,17 @@ mod tests {
 
     #[test]
     fn prop_checkSpacefulnessCfg56() {
-        assert!(!(node_emits(check_spacefulness_cfg, "s=1; cat <(s='a b'); echo $s")));
+        assert!(!(emits(check_spacefulness_cfg, "s=1; cat <(s='a b'); echo $s")));
     }
 
     #[test]
     fn prop_checkSpacefulnessCfg57() {
-        assert!(!(node_emits(check_spacefulness_cfg, "declare -i s=0; s=$(f); echo $s")));
+        assert!(!(emits(check_spacefulness_cfg, "declare -i s=0; s=$(f); echo $s")));
     }
 
     #[test]
     fn prop_checkSpacefulnessCfg58() {
-        assert!(node_emits(
+        assert!(emits(
             check_spacefulness_cfg,
             "f() { declare -i s; }; f; s=$(var); echo $s"
         ));
@@ -1477,7 +1474,7 @@ mod tests {
     #[test]
     fn prop_checkSpacefulnessCfg59() {
         assert!(
-            !(node_emits(
+            !(emits(
                 check_spacefulness_cfg,
                 "f() { declare -gi s; }; f; s=$(var); echo $s"
             ))
@@ -1486,7 +1483,7 @@ mod tests {
 
     #[test]
     fn prop_checkSpacefulnessCfg60() {
-        assert!(node_emits(
+        assert!(emits(
             check_spacefulness_cfg,
             "declare -i s; declare +i s; s=$(foo); echo $s"
         ));
@@ -1494,7 +1491,7 @@ mod tests {
 
     #[test]
     fn prop_checkSpacefulnessCfg61() {
-        assert!(node_emits(
+        assert!(emits(
             check_spacefulness_cfg,
             "declare -x X; y=foo$X; echo $y;"
         ));
@@ -1503,7 +1500,7 @@ mod tests {
     #[test]
     fn prop_checkSpacefulnessCfg62() {
         assert!(
-            !(node_emits(
+            !(emits(
                 check_spacefulness_cfg,
                 "f() { declare -x X; y=foo$X; echo $y; }"
             ))
@@ -1512,7 +1509,7 @@ mod tests {
 
     #[test]
     fn prop_checkSpacefulnessCfg63() {
-        assert!(node_emits(
+        assert!(emits(
             check_spacefulness_cfg,
             "f && declare -i s; s='x + y'; echo $s"
         ));
@@ -1521,7 +1518,7 @@ mod tests {
     #[test]
     fn prop_checkSpacefulnessCfg64() {
         assert!(
-            !(node_emits(
+            !(emits(
                 check_spacefulness_cfg,
                 "declare -i s; s='x + y'; x=$s; echo $x"
             ))
@@ -1530,12 +1527,12 @@ mod tests {
 
     #[test]
     fn prop_checkSpacefulnessCfg65() {
-        assert!(!(node_emits(check_spacefulness_cfg, "f() { s=$?; echo $s; }; f")));
+        assert!(!(emits(check_spacefulness_cfg, "f() { s=$?; echo $s; }; f")));
     }
 
     #[test]
     fn prop_checkSpacefulnessCfg66() {
-        assert!(!(node_emits(check_spacefulness_cfg, "f() { s=$?; echo $s; }")));
+        assert!(!(emits(check_spacefulness_cfg, "f() { s=$?; echo $s; }")));
     }
 
     // `getModifierParam`'s word case needs the *whole* literal to be a variable

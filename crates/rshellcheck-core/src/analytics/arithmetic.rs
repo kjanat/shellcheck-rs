@@ -78,7 +78,7 @@ pub(super) fn check_arithmetic_deref(params: &Parameters, t: &Token, out: &mut O
 
 pub(super) fn check_arithmetic_bad_octal(_params: &Parameters, t: &Token, out: &mut Out) {
     if let InnerToken::TA_Expansion(_) = &*t.inner
-        && let Some(str) = full_literal_string(t)
+        && let Some(str) = ast_lib::get_literal_string(t)
         && octal_re_match(&str)
     {
         err(
@@ -319,28 +319,6 @@ fn match_wrong_arith(s: &str) -> Option<(String, char)> {
     }
     let var: String = chars[..i].iter().collect();
     Some((var, op))
-}
-
-/// `getLiteralString` mirroring `getLiteralStringExt (const Nothing)`, including
-/// the `TA_Expansion` / `T_ParamSubSpecialChar` cases the shared `ast_lib` helper
-/// omits. (decodeEscapes on `T_DollarSingleQuoted` is not needed for our uses.)
-fn full_literal_string(t: &Token) -> Option<String> {
-    let mut out = String::new();
-    let mut pending = vec![t];
-    while let Some(t) = pending.pop() {
-        match &*t.inner {
-            InnerToken::T_DoubleQuoted(l)
-            | InnerToken::T_DollarDoubleQuoted(l)
-            | InnerToken::T_NormalWord(l)
-            | InnerToken::TA_Expansion(l) => pending.extend(l.iter().rev()),
-            InnerToken::T_SingleQuoted(s)
-            | InnerToken::T_Literal(s)
-            | InnerToken::T_ParamSubSpecialChar(s)
-            | InnerToken::T_DollarSingleQuoted(s) => out.push_str(s),
-            _ => return None,
-        }
-    }
-    Some(out)
 }
 
 /// `getUnmodifiedParameterExpansion`.
@@ -597,41 +575,41 @@ mod tests {
 
     #[test]
     fn prop_checkDivBeforeMult() {
-        assert!(node_emits(check_div_before_mult, "echo $((c/n*100))"));
+        assert!(emits(check_div_before_mult, "echo $((c/n*100))"));
     }
 
     #[test]
     fn prop_checkDivBeforeMult2() {
-        assert!(!(node_emits(check_div_before_mult, "echo $((c*100/n))")));
+        assert!(!(emits(check_div_before_mult, "echo $((c*100/n))")));
     }
 
     #[test]
     fn prop_checkDivBeforeMult3() {
-        assert!(!(node_emits(check_div_before_mult, "echo $((c/10*10))")));
+        assert!(!(emits(check_div_before_mult, "echo $((c/10*10))")));
     }
 
     // SC2080 checkArithmeticBadOctal
 
     #[test]
     fn prop_checkArithmeticBadOctal1() {
-        assert!(node_emits(check_arithmetic_bad_octal, "(( 0192 ))"));
+        assert!(emits(check_arithmetic_bad_octal, "(( 0192 ))"));
     }
 
     #[test]
     fn prop_checkArithmeticBadOctal2() {
-        assert!(!(node_emits(check_arithmetic_bad_octal, "(( 0x192 ))")));
+        assert!(!(emits(check_arithmetic_bad_octal, "(( 0x192 ))")));
     }
 
     #[test]
     fn prop_checkArithmeticBadOctal3() {
-        assert!(!(node_emits(check_arithmetic_bad_octal, "(( 1 ^ 0777 ))")));
+        assert!(!(emits(check_arithmetic_bad_octal, "(( 1 ^ 0777 ))")));
     }
 
     // SC2257 checkModifiedArithmeticInRedirection
 
     #[test]
     fn prop_checkModifiedArithmeticInRedirection1() {
-        assert!(node_emits(
+        assert!(emits(
             check_modified_arithmetic_in_redirection,
             "ls > $((i++))"
         ));
@@ -639,7 +617,7 @@ mod tests {
 
     #[test]
     fn prop_checkModifiedArithmeticInRedirection2() {
-        assert!(node_emits(
+        assert!(emits(
             check_modified_arithmetic_in_redirection,
             "cat < \"foo$((i++)).txt\""
         ));
@@ -648,7 +626,7 @@ mod tests {
     #[test]
     fn prop_checkModifiedArithmeticInRedirection3() {
         assert!(
-            !(node_emits(
+            !(emits(
                 check_modified_arithmetic_in_redirection,
                 "while true; do true; done > $((i++))"
             ))
@@ -657,7 +635,7 @@ mod tests {
 
     #[test]
     fn prop_checkModifiedArithmeticInRedirection4() {
-        assert!(node_emits(
+        assert!(emits(
             check_modified_arithmetic_in_redirection,
             "cat <<< $((i++))"
         ));
@@ -665,7 +643,7 @@ mod tests {
 
     #[test]
     fn prop_checkModifiedArithmeticInRedirection5() {
-        assert!(node_emits(
+        assert!(emits(
             check_modified_arithmetic_in_redirection,
             "cat << foo\n$((i++))\nfoo\n"
         ));
@@ -674,7 +652,7 @@ mod tests {
     #[test]
     fn prop_checkModifiedArithmeticInRedirection6() {
         assert!(
-            !(node_emits(
+            !(emits(
                 check_modified_arithmetic_in_redirection,
                 "#!/bin/dash\nls > $((i=i+1))"
             ))
@@ -684,7 +662,7 @@ mod tests {
     #[test]
     fn prop_checkModifiedArithmeticInRedirection7() {
         assert!(
-            !(node_emits(
+            !(emits(
                 check_modified_arithmetic_in_redirection,
                 "#!/bin/busybox sh\ncat << foo\n$((i++))\nfoo\n"
             ))
@@ -695,7 +673,7 @@ mod tests {
 
     #[test]
     fn prop_checkUnnecessaryArithmeticExpansionIndex1() {
-        assert!(node_emits(
+        assert!(emits(
             check_unnecessary_arithmetic_expansion_index,
             "a[$((1+1))]=n"
         ));
@@ -703,13 +681,13 @@ mod tests {
 
     #[test]
     fn prop_checkUnnecessaryArithmeticExpansionIndex2() {
-        assert!(!(node_emits(check_unnecessary_arithmetic_expansion_index, "a[1+1]=n")));
+        assert!(!(emits(check_unnecessary_arithmetic_expansion_index, "a[1+1]=n")));
     }
 
     #[test]
     fn prop_checkUnnecessaryArithmeticExpansionIndex3() {
         assert!(
-            !(node_emits(
+            !(emits(
                 check_unnecessary_arithmetic_expansion_index,
                 "a[$(echo $((1+1)))]=n"
             ))
@@ -719,7 +697,7 @@ mod tests {
     #[test]
     fn prop_checkUnnecessaryArithmeticExpansionIndex4() {
         assert!(
-            !(node_emits(
+            !(emits(
                 check_unnecessary_arithmetic_expansion_index,
                 "declare -A a; a[$((1+1))]=val"
             ))
@@ -730,88 +708,88 @@ mod tests {
 
     #[test]
     fn prop_checkUnnecessaryParens1() {
-        assert!(node_emits(check_unnecessary_parens, "echo $(( ((1+1)) ))"));
+        assert!(emits(check_unnecessary_parens, "echo $(( ((1+1)) ))"));
     }
 
     #[test]
     fn prop_checkUnnecessaryParens2() {
-        assert!(node_emits(check_unnecessary_parens, "x[((1+1))+1]=1"));
+        assert!(emits(check_unnecessary_parens, "x[((1+1))+1]=1"));
     }
 
     #[test]
     fn prop_checkUnnecessaryParens3() {
-        assert!(node_emits(check_unnecessary_parens, "x[(1+1)]=1"));
+        assert!(emits(check_unnecessary_parens, "x[(1+1)]=1"));
     }
 
     #[test]
     fn prop_checkUnnecessaryParens4() {
-        assert!(node_emits(check_unnecessary_parens, "$(( (x) ))"));
+        assert!(emits(check_unnecessary_parens, "$(( (x) ))"));
     }
 
     #[test]
     fn prop_checkUnnecessaryParens5() {
-        assert!(node_emits(check_unnecessary_parens, "(( (x) ))"));
+        assert!(emits(check_unnecessary_parens, "(( (x) ))"));
     }
 
     #[test]
     fn prop_checkUnnecessaryParens6() {
-        assert!(!(node_emits(check_unnecessary_parens, "x[(1+1)+1]=1")));
+        assert!(!(emits(check_unnecessary_parens, "x[(1+1)+1]=1")));
     }
 
     #[test]
     fn prop_checkUnnecessaryParens7() {
-        assert!(!(node_emits(check_unnecessary_parens, "(( (1*1)+1 ))")));
+        assert!(!(emits(check_unnecessary_parens, "(( (1*1)+1 ))")));
     }
 
     #[test]
     fn prop_checkUnnecessaryParens8() {
-        assert!(!(node_emits(check_unnecessary_parens, "(( (1)+1 ))")));
+        assert!(!(emits(check_unnecessary_parens, "(( (1)+1 ))")));
     }
 
     // SC2218 checkUseBeforeDefinition
 
     #[test]
     fn prop_checkPlusEqualsNumber1() {
-        assert!(node_emits(check_plus_equals_number, "x+=1"));
+        assert!(emits(check_plus_equals_number, "x+=1"));
     }
 
     #[test]
     fn prop_checkPlusEqualsNumber2() {
-        assert!(node_emits(check_plus_equals_number, "x+=42"));
+        assert!(emits(check_plus_equals_number, "x+=42"));
     }
 
     #[test]
     fn prop_checkPlusEqualsNumber3() {
-        assert!(!(node_emits(check_plus_equals_number, "(( x += 1 ))")));
+        assert!(!(emits(check_plus_equals_number, "(( x += 1 ))")));
     }
 
     #[test]
     fn prop_checkPlusEqualsNumber4() {
-        assert!(!(node_emits(check_plus_equals_number, "declare -i x=0; x+=1")));
+        assert!(!(emits(check_plus_equals_number, "declare -i x=0; x+=1")));
     }
 
     #[test]
     fn prop_checkPlusEqualsNumber5() {
-        assert!(!(node_emits(check_plus_equals_number, "x+='1'")));
+        assert!(!(emits(check_plus_equals_number, "x+='1'")));
     }
 
     #[test]
     fn prop_checkPlusEqualsNumber6() {
-        assert!(!(node_emits(check_plus_equals_number, "n=foo; x+=n")));
+        assert!(!(emits(check_plus_equals_number, "n=foo; x+=n")));
     }
 
     #[test]
     fn prop_checkPlusEqualsNumber7() {
-        assert!(node_emits(check_plus_equals_number, "n=4; x+=n"));
+        assert!(emits(check_plus_equals_number, "n=4; x+=n"));
     }
 
     #[test]
     fn prop_checkPlusEqualsNumber8() {
-        assert!(node_emits(check_plus_equals_number, "n=4; x+=$n"));
+        assert!(emits(check_plus_equals_number, "n=4; x+=$n"));
     }
 
     #[test]
     fn prop_checkPlusEqualsNumber9() {
-        assert!(!(node_emits(check_plus_equals_number, "declare -ia var; var[x]+=1")));
+        assert!(!(emits(check_plus_equals_number, "declare -ia var; var[x]+=1")));
     }
 }

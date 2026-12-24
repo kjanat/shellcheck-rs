@@ -8,9 +8,11 @@ use crate::analyzer_lib::{
     Out, Parameters, err, fix_with, get_command, get_command_basename, get_command_token_or_this,
     get_path, info, replace_end, warn, warn_with_fix,
 };
+use crate::analyzer_lib::{Scope, lead_type};
 use crate::ast::{Id, InnerToken, Token};
 
 use crate::ast_lib;
+use crate::ast_lib::get_command_sequences;
 use crate::ast_lib::get_literal_string;
 use crate::ast_lib::is_function;
 use crate::ast_lib::is_glob;
@@ -21,6 +23,7 @@ use crate::cfg::get_unquoted_literal;
 use crate::cfg::may_become_multiple_args;
 use crate::data::FLAGS_FOR_READ;
 use crate::interface::Fix;
+use crate::pseudo_glob::{PseudoGlob, pseudo_glob_is_superset_of, word_to_exact_pseudo_glob};
 
 pub(super) fn check_for_in_quoted(params: &Parameters, t: &Token, out: &mut Out) {
     let InnerToken::T_ForIn { items, .. } = &*t.inner else {
@@ -410,14 +413,14 @@ fn check_muncher(params: &Parameters, while_id: Id, t: &Token, out: &mut Out) {
                     for w in assignments.iter().chain(words.iter()) {
                         for part in get_words(w) {
                             for seq in get_command_sequences(part) {
-                                next.extend(seq.into_iter().map(Step::Visit));
+                                next.extend(seq.iter().cloned().map(Step::Visit));
                             }
                         }
                     }
                 }
                 if !redirs.iter().any(stdin_redirect) {
                     for seq in get_command_sequences(cmd) {
-                        next.extend(seq.into_iter().map(Step::Visit));
+                        next.extend(seq.iter().cloned().map(Step::Visit));
                     }
                     next.push(Step::Check(cmd.clone()));
                 }
@@ -502,41 +505,6 @@ fn get_command_argv(t: &Token) -> Option<Vec<Token>> {
     None
 }
 
-/// `getCommandSequences`: command lists inside compound tokens.
-fn get_command_sequences(mut t: &Token) -> Vec<Vec<Token>> {
-    use InnerToken::{
-        T_Annotation, T_Backticked, T_BraceGroup, T_DollarBraceCommandExpansion, T_DollarExpansion,
-        T_ForArithmetic, T_ForIn, T_IfExpression, T_Script, T_Subshell, T_UntilExpression,
-        T_WhileExpression,
-    };
-    while let T_Annotation { token, .. } = &*t.inner {
-        t = token;
-    }
-    match &*t.inner {
-        T_Script { commands: cmds, .. }
-        | T_BraceGroup(cmds)
-        | T_Subshell(cmds)
-        | T_ForIn { body: cmds, .. }
-        | T_ForArithmetic { body: cmds, .. }
-        | T_DollarExpansion(cmds)
-        | T_DollarBraceCommandExpansion { list: cmds, .. }
-        | T_Backticked(cmds) => vec![cmds.clone()],
-        T_WhileExpression { condition, body } | T_UntilExpression { condition, body } => {
-            vec![condition.clone(), body.clone()]
-        }
-        T_IfExpression { clauses, elses } => {
-            let mut out: Vec<Vec<Token>> = Vec::new();
-            for (a, b) in clauses {
-                out.push(a.clone());
-                out.push(b.clone());
-            }
-            out.push(elses.clone());
-            out
-        }
-        _ => vec![],
-    }
-}
-
 fn check_for_in_cat_part(part: &Token, out: &mut Out) {
     // T_DollarExpansion id [T_Pipeline _ _ r]   (and T_Backticked treated the same)
     let list = match &*part.inner {
@@ -580,43 +548,11 @@ fn would_have_been_glob(s: &str) -> bool {
     s.contains('*')
 }
 
-/// `leadType`/`subshellType` for a token (returns the subshell scope string).
+/// The kind of subshell that `t` runs in.
 fn subshell_type(params: &Parameters, t: &Token) -> Option<String> {
-    use InnerToken::{
-        T_Backgrounded, T_Backticked, T_BatsTest, T_CoProcBody, T_DollarExpansion, T_KshCoprocess,
-        T_Redirecting, T_Subshell,
-    };
-    let s = |x: &str| Some(x.to_string());
-    match &*t.inner {
-        T_DollarExpansion(_) => s("$(..) expansion"),
-        T_Backticked(_) => s("`..` expansion"),
-        T_Backgrounded(_) => s("backgrounding &"),
-        T_KshCoprocess(_) => s("backgrounding |&"),
-        T_Subshell(_) => s("(..) group"),
-        T_BatsTest { .. } => s("@bats test"),
-        T_CoProcBody(_) => s("coproc"),
-        T_Redirecting { .. } => {
-            if causes_subshell(params, t) {
-                s("pipeline")
-            } else {
-                None
-            }
-        }
+    match lead_type(|| params.parent(t), params.has_lastpipe(), t) {
+        Scope::SubshellScope(kind) => Some(kind),
         _ => None,
-    }
-}
-
-fn causes_subshell(params: &Parameters, t: &Token) -> bool {
-    let Some(parent) = params.parent(t) else {
-        return false;
-    };
-    let InnerToken::T_Pipeline { commands, .. } = &*parent.inner else {
-        return false;
-    };
-    if commands.len() >= 2 {
-        !params.has_lastpipe() || commands.last().map(super::super::ast::Token::id) != Some(t.id())
-    } else {
-        false
     }
 }
 
@@ -646,9 +582,8 @@ pub(super) fn check_default_case(_params: &Parameters, t: &Token, out: &mut Out)
         return;
     };
     let can_match_any = |pat: &Token| {
-        crate::cfg::word_to_exact_pseudo_glob(pat).is_some_and(|pg| {
-            crate::cfg::pseudo_glob_is_superset_of(&pg, &[crate::cfg::PseudoGlob::PGMany])
-        })
+        word_to_exact_pseudo_glob(pat)
+            .is_some_and(|pg| pseudo_glob_is_superset_of(&pg, &[PseudoGlob::Many]))
     };
     if !cases
         .iter()
@@ -801,7 +736,7 @@ mod tests {
 
     #[test]
     fn prop_checkWhileReadPitfalls1() {
-        assert!(node_emits(
+        assert!(emits(
             check_while_read_pitfalls,
             "while read foo; do ssh $foo uptime; done < file"
         ));
@@ -809,7 +744,7 @@ mod tests {
 
     #[test]
     fn prop_checkWhileReadPitfalls2() {
-        assert!(!node_emits(
+        assert!(!emits(
             check_while_read_pitfalls,
             "while read -u 3 foo; do ssh $foo uptime; done 3< file"
         ));
@@ -817,7 +752,7 @@ mod tests {
 
     #[test]
     fn prop_checkWhileReadPitfalls3() {
-        assert!(!node_emits(
+        assert!(!emits(
             check_while_read_pitfalls,
             "while true; do ssh host uptime; done"
         ));
@@ -825,7 +760,7 @@ mod tests {
 
     #[test]
     fn prop_checkWhileReadPitfalls4() {
-        assert!(!node_emits(
+        assert!(!emits(
             check_while_read_pitfalls,
             "while read foo; do ssh $foo hostname < /dev/null; done"
         ));
@@ -833,7 +768,7 @@ mod tests {
 
     #[test]
     fn prop_checkWhileReadPitfalls5() {
-        assert!(!node_emits(
+        assert!(!emits(
             check_while_read_pitfalls,
             "while read foo; do echo ls | ssh $foo; done"
         ));
@@ -841,7 +776,7 @@ mod tests {
 
     #[test]
     fn prop_checkWhileReadPitfalls6() {
-        assert!(!node_emits(
+        assert!(!emits(
             check_while_read_pitfalls,
             "while read foo <&3; do ssh $foo; done 3< foo"
         ));
@@ -849,7 +784,7 @@ mod tests {
 
     #[test]
     fn prop_checkWhileReadPitfalls7() {
-        assert!(node_emits(
+        assert!(emits(
             check_while_read_pitfalls,
             "while read foo; do if true; then ssh $foo uptime; fi; done < file"
         ));
@@ -857,7 +792,7 @@ mod tests {
 
     #[test]
     fn prop_checkWhileReadPitfalls8() {
-        assert!(!node_emits(
+        assert!(!emits(
             check_while_read_pitfalls,
             "while read foo; do ssh -n $foo uptime; done < file"
         ));
@@ -865,7 +800,7 @@ mod tests {
 
     #[test]
     fn prop_checkWhileReadPitfalls9() {
-        assert!(node_emits(
+        assert!(emits(
             check_while_read_pitfalls,
             "while read foo; do ffmpeg -i foo.mkv bar.mkv -an; done"
         ));
@@ -873,7 +808,7 @@ mod tests {
 
     #[test]
     fn prop_checkWhileReadPitfalls10() {
-        assert!(node_emits(
+        assert!(emits(
             check_while_read_pitfalls,
             "while read foo; do mplayer foo.ogv > file; done"
         ));
@@ -881,7 +816,7 @@ mod tests {
 
     #[test]
     fn prop_checkWhileReadPitfalls11() {
-        assert!(!node_emits(
+        assert!(!emits(
             check_while_read_pitfalls,
             "while read foo; do mplayer foo.ogv <<< q; done"
         ));
@@ -889,7 +824,7 @@ mod tests {
 
     #[test]
     fn prop_checkWhileReadPitfalls12() {
-        assert!(!node_emits(
+        assert!(!emits(
             check_while_read_pitfalls,
             "while read foo\ndo\nmplayer foo.ogv << EOF\nq\nEOF\ndone"
         ));
@@ -897,7 +832,7 @@ mod tests {
 
     #[test]
     fn prop_checkWhileReadPitfalls13() {
-        assert!(node_emits(
+        assert!(emits(
             check_while_read_pitfalls,
             "while read foo; do x=$(ssh host cmd); done"
         ));
@@ -905,7 +840,7 @@ mod tests {
 
     #[test]
     fn prop_checkWhileReadPitfalls14() {
-        assert!(node_emits(
+        assert!(emits(
             check_while_read_pitfalls,
             "while read foo; do echo $(ssh host cmd) < /dev/null; done"
         ));
@@ -913,7 +848,7 @@ mod tests {
 
     #[test]
     fn prop_checkWhileReadPitfalls15() {
-        assert!(node_emits(
+        assert!(emits(
             check_while_read_pitfalls,
             "while read foo; do ssh $foo cmd & done"
         ));

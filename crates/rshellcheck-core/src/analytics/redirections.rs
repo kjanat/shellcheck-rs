@@ -1,5 +1,4 @@
 //! Redirection and pipeline checks from `ShellCheck.Analytics`.
-use super::common::get_command_local;
 use crate::analyzer_lib::get_all_flags;
 use crate::analyzer_lib::get_closest_command;
 use crate::analyzer_lib::get_command_basename;
@@ -48,7 +47,7 @@ pub(super) fn check_pipe_pitfalls(_params: &Parameters, t: &Token, out: &mut Out
     // for ["ps", "grep"] -> SC2009
     for n in index_of_sublists(&["ps", "grep"], &names) {
         let ps = &commands[n];
-        let ps_flags = command_flag_strings(get_command_local(ps));
+        let ps_flags = command_flag_strings(get_command(ps));
         if !ps_flags
             .iter()
             .any(|f| matches!(f.as_str(), "p" | "pid" | "q" | "quick-pid"))
@@ -119,8 +118,8 @@ fn has_parameter(args: &[String], string: &str) -> bool {
 
 /// The `for ["grep", "wc"]` arm of `checkPipePitfalls` (SC2126).
 fn check_grep_wc(grep: &Token, wc: &Token, out: &mut Out) {
-    let flags_grep = command_flag_strings(get_command_local(grep));
-    let flags_wc = command_flag_strings(get_command_local(wc));
+    let flags_grep = command_flag_strings(get_command(grep));
+    let flags_wc = command_flag_strings(get_command(wc));
     let grep_ok = flags_grep.iter().any(|f| {
         matches!(
             f.as_str(),
@@ -1229,7 +1228,7 @@ mod tests {
 
     #[test]
     fn prop_checkSshHereDoc1() {
-        assert!(node_emits(
+        assert!(emits(
             check_ssh_here_doc,
             "ssh host << foo\necho $PATH\nfoo"
         ));
@@ -1237,7 +1236,7 @@ mod tests {
 
     #[test]
     fn prop_checkSshHereDoc2() {
-        assert!(!node_emits(
+        assert!(!emits(
             check_ssh_here_doc,
             "ssh host << 'foo'\necho $PATH\nfoo"
         ));
@@ -1247,35 +1246,32 @@ mod tests {
 
     #[test]
     fn prop_checkRedirectedNowhere1() {
-        assert!(node_emits(check_redirected_nowhere, "> file"));
+        assert!(emits(check_redirected_nowhere, "> file"));
     }
 
     #[test]
     fn prop_checkRedirectedNowhere2() {
-        assert!(node_emits(check_redirected_nowhere, "> file | grep foo"));
+        assert!(emits(check_redirected_nowhere, "> file | grep foo"));
     }
 
     #[test]
     fn prop_checkRedirectedNowhere3() {
-        assert!(node_emits(check_redirected_nowhere, "grep foo | > bar"));
+        assert!(emits(check_redirected_nowhere, "grep foo | > bar"));
     }
 
     #[test]
     fn prop_checkRedirectedNowhere4() {
-        assert!(!node_emits(check_redirected_nowhere, "grep foo > bar"));
+        assert!(!emits(check_redirected_nowhere, "grep foo > bar"));
     }
 
     #[test]
     fn prop_checkRedirectedNowhere5() {
-        assert!(!node_emits(
-            check_redirected_nowhere,
-            "foo | grep bar > baz"
-        ));
+        assert!(!emits(check_redirected_nowhere, "foo | grep bar > baz"));
     }
 
     #[test]
     fn prop_checkRedirectedNowhere6() {
-        assert!(!node_emits(
+        assert!(!emits(
             check_redirected_nowhere,
             "var=$(value) 2> /dev/null"
         ));
@@ -1283,73 +1279,73 @@ mod tests {
 
     #[test]
     fn prop_checkRedirectedNowhere7() {
-        assert!(!node_emits(check_redirected_nowhere, "var=$(< file)"));
+        assert!(!emits(check_redirected_nowhere, "var=$(< file)"));
     }
 
     #[test]
     fn prop_checkRedirectedNowhere8() {
-        assert!(!node_emits(check_redirected_nowhere, "var=`< file`"));
+        assert!(!emits(check_redirected_nowhere, "var=`< file`"));
     }
 
     // SC2210 checkRedirectionToNumber
 
     #[test]
     fn prop_checkRedirectionToNumber1() {
-        assert!(node_emits(check_redirection_to_number, "( 1 > 2 )"));
+        assert!(emits(check_redirection_to_number, "( 1 > 2 )"));
     }
 
     #[test]
     fn prop_checkRedirectionToNumber2() {
-        assert!(node_emits(check_redirection_to_number, "foo 1>2"));
+        assert!(emits(check_redirection_to_number, "foo 1>2"));
     }
 
     #[test]
     fn prop_checkRedirectionToNumber3() {
-        assert!(!node_emits(check_redirection_to_number, "echo foo > '2'"));
+        assert!(!emits(check_redirection_to_number, "echo foo > '2'"));
     }
 
     #[test]
     fn prop_checkRedirectionToNumber4() {
-        assert!(!node_emits(check_redirection_to_number, "foo 1>&2"));
+        assert!(!emits(check_redirection_to_number, "foo 1>&2"));
     }
 
     // SC2238 checkRedirectionToCommand
 
     #[test]
     fn prop_checkRedirectionToCommand1() {
-        assert!(node_emits(check_redirection_to_command, "ls > rm"));
+        assert!(emits(check_redirection_to_command, "ls > rm"));
     }
 
     #[test]
     fn prop_checkRedirectionToCommand2() {
-        assert!(!node_emits(check_redirection_to_command, "ls > 'rm'"));
+        assert!(!emits(check_redirection_to_command, "ls > 'rm'"));
     }
 
     #[test]
     fn prop_checkRedirectionToCommand3() {
-        assert!(!node_emits(check_redirection_to_command, "ls > myfile"));
+        assert!(!emits(check_redirection_to_command, "ls > myfile"));
     }
 
     // SC2216/2217/2259/2260/2261 checkPipeToNowhere (full)
 
     #[test]
     fn prop_checkPipeToNowhere1() {
-        assert!(node_emits(check_pipe_to_nowhere, "foo | echo bar"));
+        assert!(emits(check_pipe_to_nowhere, "foo | echo bar"));
     }
 
     #[test]
     fn prop_checkPipeToNowhere2() {
-        assert!(node_emits(check_pipe_to_nowhere, "basename < file.txt"));
+        assert!(emits(check_pipe_to_nowhere, "basename < file.txt"));
     }
 
     #[test]
     fn prop_checkPipeToNowhere3() {
-        assert!(node_emits(check_pipe_to_nowhere, "printf 'Lol' <<< str"));
+        assert!(emits(check_pipe_to_nowhere, "printf 'Lol' <<< str"));
     }
 
     #[test]
     fn prop_checkPipeToNowhere4() {
-        assert!(node_emits(
+        assert!(emits(
             check_pipe_to_nowhere,
             "printf 'Lol' << eof\nlol\neof\n"
         ));
@@ -1357,55 +1353,52 @@ mod tests {
 
     #[test]
     fn prop_checkPipeToNowhere5() {
-        assert!(!node_emits(check_pipe_to_nowhere, "echo foo | xargs du"));
+        assert!(!emits(check_pipe_to_nowhere, "echo foo | xargs du"));
     }
 
     #[test]
     fn prop_checkPipeToNowhere6() {
-        assert!(!node_emits(check_pipe_to_nowhere, "ls | echo $(cat)"));
+        assert!(!emits(check_pipe_to_nowhere, "ls | echo $(cat)"));
     }
 
     #[test]
     fn prop_checkPipeToNowhere7() {
-        assert!(!node_emits(
-            check_pipe_to_nowhere,
-            "echo foo | var=$(cat) ls"
-        ));
+        assert!(!emits(check_pipe_to_nowhere, "echo foo | var=$(cat) ls"));
     }
 
     #[test]
     fn prop_checkPipeToNowhere9() {
-        assert!(!node_emits(check_pipe_to_nowhere, "mv -i f . < /dev/stdin"));
+        assert!(!emits(check_pipe_to_nowhere, "mv -i f . < /dev/stdin"));
     }
 
     #[test]
     fn prop_checkPipeToNowhere10() {
-        assert!(node_emits(check_pipe_to_nowhere, "ls > file | grep foo"));
+        assert!(emits(check_pipe_to_nowhere, "ls > file | grep foo"));
     }
 
     #[test]
     fn prop_checkPipeToNowhere11() {
-        assert!(node_emits(check_pipe_to_nowhere, "ls | grep foo < file"));
+        assert!(emits(check_pipe_to_nowhere, "ls | grep foo < file"));
     }
 
     #[test]
     fn prop_checkPipeToNowhere12() {
-        assert!(node_emits(check_pipe_to_nowhere, "ls > foo > bar"));
+        assert!(emits(check_pipe_to_nowhere, "ls > foo > bar"));
     }
 
     #[test]
     fn prop_checkPipeToNowhere13() {
-        assert!(node_emits(check_pipe_to_nowhere, "ls > foo 2> bar > baz"));
+        assert!(emits(check_pipe_to_nowhere, "ls > foo 2> bar > baz"));
     }
 
     #[test]
     fn prop_checkPipeToNowhere14() {
-        assert!(node_emits(check_pipe_to_nowhere, "ls > foo &> bar"));
+        assert!(emits(check_pipe_to_nowhere, "ls > foo &> bar"));
     }
 
     #[test]
     fn prop_checkPipeToNowhere15() {
-        assert!(!node_emits(
+        assert!(!emits(
             check_pipe_to_nowhere,
             "ls > foo 2> bar |& grep 'No space left'"
         ));
@@ -1413,7 +1406,7 @@ mod tests {
 
     #[test]
     fn prop_checkPipeToNowhere16() {
-        assert!(!node_emits(
+        assert!(!emits(
             check_pipe_to_nowhere,
             "echo World | cat << EOF\nhello $(cat)\nEOF\n"
         ));
@@ -1421,7 +1414,7 @@ mod tests {
 
     #[test]
     fn prop_checkPipeToNowhere17() {
-        assert!(node_emits(
+        assert!(emits(
             check_pipe_to_nowhere,
             "echo World | cat << 'EOF'\nhello $(cat)\nEOF\n"
         ));
@@ -1429,15 +1422,12 @@ mod tests {
 
     #[test]
     fn prop_checkPipeToNowhere18() {
-        assert!(!node_emits(
-            check_pipe_to_nowhere,
-            "ls 1>&3 3>&1 3>&- | wc -l"
-        ));
+        assert!(!emits(check_pipe_to_nowhere, "ls 1>&3 3>&1 3>&- | wc -l"));
     }
 
     #[test]
     fn prop_checkPipeToNowhere19() {
-        assert!(!node_emits(
+        assert!(!emits(
             check_pipe_to_nowhere,
             "find . -print0 | du --files0-from=/dev/stdin"
         ));
@@ -1445,7 +1435,7 @@ mod tests {
 
     #[test]
     fn prop_checkPipeToNowhere20() {
-        assert!(!node_emits(
+        assert!(!emits(
             check_pipe_to_nowhere,
             "find . | du --exclude-from=/dev/fd/0"
         ));
@@ -1453,38 +1443,29 @@ mod tests {
 
     #[test]
     fn prop_checkPipeToNowhere21() {
-        assert!(!node_emits(check_pipe_to_nowhere, "yes | cp -ri foo/* bar"));
+        assert!(!emits(check_pipe_to_nowhere, "yes | cp -ri foo/* bar"));
     }
 
     #[test]
     fn prop_checkPipeToNowhere22() {
-        assert!(!node_emits(
-            check_pipe_to_nowhere,
-            "yes | rm --interactive *"
-        ));
+        assert!(!emits(check_pipe_to_nowhere, "yes | rm --interactive *"));
     }
 
     // SC2327/2328 checkExpansionWithRedirection
 
     #[test]
     fn prop_checkExpansionWithRedirection1() {
-        assert!(node_emits(
-            check_expansion_with_redirection,
-            "var=$(foo > bar)"
-        ));
+        assert!(emits(check_expansion_with_redirection, "var=$(foo > bar)"));
     }
 
     #[test]
     fn prop_checkExpansionWithRedirection2() {
-        assert!(node_emits(
-            check_expansion_with_redirection,
-            "var=`foo 1> bar`"
-        ));
+        assert!(emits(check_expansion_with_redirection, "var=`foo 1> bar`"));
     }
 
     #[test]
     fn prop_checkExpansionWithRedirection3() {
-        assert!(node_emits(
+        assert!(emits(
             check_expansion_with_redirection,
             "var=${ foo >> bar; }"
         ));
@@ -1492,7 +1473,7 @@ mod tests {
 
     #[test]
     fn prop_checkExpansionWithRedirection4() {
-        assert!(node_emits(
+        assert!(emits(
             check_expansion_with_redirection,
             "var=$(foo | bar > baz)"
         ));
@@ -1500,7 +1481,7 @@ mod tests {
 
     #[test]
     fn prop_checkExpansionWithRedirection5() {
-        assert!(!node_emits(
+        assert!(!emits(
             check_expansion_with_redirection,
             "stderr=$(foo 2>&1 > /dev/null)"
         ));
@@ -1508,7 +1489,7 @@ mod tests {
 
     #[test]
     fn prop_checkExpansionWithRedirection6() {
-        assert!(!node_emits(
+        assert!(!emits(
             check_expansion_with_redirection,
             "var=$(foo; bar > baz)"
         ));
@@ -1516,7 +1497,7 @@ mod tests {
 
     #[test]
     fn prop_checkExpansionWithRedirection7() {
-        assert!(!node_emits(
+        assert!(!emits(
             check_expansion_with_redirection,
             "var=$(foo > bar; baz)"
         ));
@@ -1524,10 +1505,7 @@ mod tests {
 
     #[test]
     fn prop_checkExpansionWithRedirection8() {
-        assert!(!node_emits(
-            check_expansion_with_redirection,
-            "var=$(cat <&3)"
-        ));
+        assert!(!emits(check_expansion_with_redirection, "var=$(cat <&3)"));
     }
 
     // SC2190/2191/2192 checkArrayAssignmentIndices

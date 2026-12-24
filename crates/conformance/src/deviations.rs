@@ -589,19 +589,12 @@ fn interpreter(script: &str, filename: &str, shell: Option<&str>) -> &'static st
 /// `None` means no answer is available — the interpreter is not installed, or
 /// could not be run — which callers must treat as "not sanctioned".
 fn shell_accepts(script: &str, interpreter: &str) -> Option<bool> {
-    let mut cmd = Command::new(interpreter);
-    if interpreter == "busybox" {
-        cmd.arg("sh");
-    }
-    let mut child = cmd
-        .arg("-n")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    child.stdin.as_mut()?.write_all(script.as_bytes()).ok()?;
-    Some(child.wait().ok()?.success())
+    let args: &[&str] = if interpreter == "busybox" {
+        &["sh", "-n"]
+    } else {
+        &["-n"]
+    };
+    crate::shells::shell_parses(interpreter, args, script)
 }
 
 /// Whether the oracle misses the end of a here document only for the quotes in its word. The

@@ -96,11 +96,7 @@ pub fn load() -> Result<Outcomes, String> {
 }
 
 pub fn load_from(path: &Path) -> Result<Outcomes, String> {
-    match std::fs::read_to_string(path) {
-        Ok(text) => toml::from_str(&text).map_err(|e| format!("{}: {e}", path.display())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Outcomes::default()),
-        Err(e) => Err(format!("{}: {e}", path.display())),
-    }
+    super::read_generated(path)
 }
 
 pub fn save(outcomes: &Outcomes, specs: &[Spec]) -> Result<(), String> {

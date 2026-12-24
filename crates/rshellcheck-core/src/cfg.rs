@@ -17,6 +17,7 @@
 //!
 //! Public entry point: [`build_graph`] (Haskell `buildGraph`).
 
+use crate::analyzer_lib::{is_array_expansion, is_closing_file_op};
 use crate::ast::{
     AssignmentMode, CaseClause, CaseType, ConditionType, Id, IfClause, InnerToken, Token,
 };
@@ -25,6 +26,7 @@ use crate::ast_lib::will_split;
 use crate::ast_lib::{get_literal_string_def, oversimplify_concat};
 use crate::data::{FLAGS_FOR_MAPFILE, FLAGS_FOR_READ};
 use crate::idhash::{IdMap, IdSet};
+use crate::pseudo_glob::{PseudoGlob, pseudo_glob_is_superset_of, word_to_exact_pseudo_glob};
 use crate::regex_lib::mk_regex;
 use std::cell::OnceCell;
 use std::collections::{BTreeSet, HashMap};
@@ -1339,7 +1341,7 @@ impl Builder {
             let alt_node = self.build(stk, alt).await;
             self.link_range(alt_node, body);
             let is_catch_all = word_to_exact_pseudo_glob(alt)
-                .is_some_and(|pg| pseudo_glob_is_superset_of(&pg, &[PseudoGlob::PGMany]));
+                .is_some_and(|pg| pseudo_glob_is_superset_of(&pg, &[PseudoGlob::Many]));
             alts.push((alt_node, is_catch_all));
         }
         let mut next_node = self.new_structural_node();
@@ -2690,7 +2692,7 @@ fn var_assign_match(s: &str) -> Option<String> {
 }
 
 /// `isUnmodifiedParameterExpansion`.
-fn is_unmodified_parameter_expansion(t: &Token) -> bool {
+pub(crate) fn is_unmodified_parameter_expansion(t: &Token) -> bool {
     match &*t.inner {
         InnerToken::T_DollarBraced { braced: false, .. } => true,
         InnerToken::T_DollarBraced { op, .. } => {
@@ -2743,19 +2745,6 @@ fn assignment_value(id: Id, mode: AssignmentMode, var: &str, value: &Token) -> C
     }
 }
 
-/// `isClosingFileOp`.
-fn is_closing_file_op(op: &Token) -> bool {
-    match &*op.inner {
-        InnerToken::T_IoDuplicate { op: inner_op, num } if num == "-" => {
-            matches!(
-                &*inner_op.inner,
-                InnerToken::T_GREATAND | InnerToken::T_LESSAND
-            )
-        }
-        _ => false,
-    }
-}
-
 pub(crate) fn will_become_multiple_args(t: &Token) -> bool {
     use InnerToken::{T_BraceExpansion, T_Extglob, T_Glob, T_NormalWord};
     let mut pending = vec![t];
@@ -2785,112 +2774,7 @@ pub(crate) fn will_concat_in_assignment(t: &Token) -> bool {
     false
 }
 
-fn is_array_expansion(t: &Token) -> bool {
-    match &*t.inner {
-        InnerToken::T_DollarBraced { op, .. } => {
-            let string = oversimplify_concat(op);
-            string.starts_with('@') || (!string.starts_with('#') && string.contains("[@]"))
-        }
-        _ => false,
-    }
-}
-
 // pseudoglob (for case catch-all detection)
-
-// Variant names mirror the Haskell constructors PGAny / PGMany / PGChar.
-#[allow(clippy::enum_variant_names)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PseudoGlob {
-    PGAny,
-    PGMany,
-    PGChar(char),
-}
-
-/// `wordToExactPseudoGlob` = `wordToPseudoGlob' True`.
-pub(crate) fn word_to_exact_pseudo_glob(word: &Token) -> Option<Vec<PseudoGlob>> {
-    fn f(x: &Token) -> Option<Vec<PseudoGlob>> {
-        match &*x.inner {
-            InnerToken::T_Literal(s) | InnerToken::T_SingleQuoted(s) => {
-                Some(s.chars().map(PseudoGlob::PGChar).collect())
-            }
-            InnerToken::T_Glob(g) if g == "?" => Some(vec![PseudoGlob::PGAny]),
-            InnerToken::T_Glob(g) if g == "*" => Some(vec![PseudoGlob::PGMany]),
-            // exact = true: '[' globs and everything else fail.
-            _ => None,
-        }
-    }
-    // toGlob: the '~' branch requires not exact, so it never applies here.
-    let mut out = Vec::new();
-    for p in crate::ast_lib::get_word_parts(word) {
-        out.extend(f(p)?);
-    }
-    Some(simplify_pseudo_glob(&out))
-}
-
-fn simplify_pseudo_glob(list: &[PseudoGlob]) -> Vec<PseudoGlob> {
-    fn order(s: &[PseudoGlob]) -> Vec<PseudoGlob> {
-        let anys: Vec<PseudoGlob> = s
-            .iter()
-            .copied()
-            .filter(|x| *x == PseudoGlob::PGAny)
-            .collect();
-        let many = s.iter().copied().filter(|x| *x == PseudoGlob::PGMany);
-        let mut out = anys;
-        out.extend(many.take(1));
-        out
-    }
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < list.len() {
-        if let PseudoGlob::PGChar(_) = list[i] {
-            out.push(list[i]);
-            i += 1;
-        } else {
-            let start = i;
-            while i < list.len() && (list[i] == PseudoGlob::PGMany || list[i] == PseudoGlob::PGAny)
-            {
-                i += 1;
-            }
-            out.extend(order(&list[start..i]));
-        }
-    }
-    out
-}
-
-/// `pseudoGlobIsSuperSetof`.
-///
-/// The search tracks `(i, j)`, the positions it has reached in `x` and `y`.
-/// Each case of the Haskell equations fails, succeeds, or moves on to one
-/// next position, or to two for a `*` in `x`. `x` is a superset when any
-/// path succeeds.
-pub(crate) fn pseudo_glob_is_superset_of(x: &[PseudoGlob], y: &[PseudoGlob]) -> bool {
-    let mut seen = std::collections::HashSet::new();
-    let mut pending = vec![(0, 0)];
-    while let Some((i, j)) = pending.pop() {
-        if !seen.insert((i, j)) {
-            continue;
-        }
-        match (x.get(i), y.get(j)) {
-            (Some(&xf), Some(&yf)) => match (xf, yf) {
-                (PseudoGlob::PGMany, PseudoGlob::PGMany) => pending.push((i, j + 1)),
-                (PseudoGlob::PGMany, _) => {
-                    pending.push((i + 1, j));
-                    pending.push((i, j + 1));
-                }
-                // Upstream tests `(_, PGMany) -> False` before `(PGAny, _)` and
-                // `(_, PGAny) -> False` after it. A `?` against a `?` advances both.
-                (_, PseudoGlob::PGMany) => {}
-                (PseudoGlob::PGAny, _) => pending.push((i + 1, j + 1)),
-                (a, b) if a == b => pending.push((i + 1, j + 1)),
-                _ => {}
-            },
-            (None, None) => return true,
-            (Some(&PseudoGlob::PGMany), None) => pending.push((i + 1, j)),
-            _ => {}
-        }
-    }
-    false
-}
 
 // getOpts family
 
@@ -3078,51 +2962,6 @@ pub(crate) fn mbma_f(quoted: bool, t: &Token) -> bool {
 #[allow(non_snake_case)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn pseudo_glob_superset_equals_the_haskell_equations() {
-        use PseudoGlob::{PGAny, PGChar, PGMany};
-        fn superset(x: &[PseudoGlob], y: &[PseudoGlob]) -> bool {
-            match (x.first(), y.first()) {
-                (Some(&xf), Some(&yf)) => match (xf, yf) {
-                    (PGMany, PGMany) => superset(x, &y[1..]),
-                    (PGMany, _) => superset(x, &y[1..]) || superset(&x[1..], y),
-                    (_, PGMany) => false,
-                    (PGAny, _) => superset(&x[1..], &y[1..]),
-                    (_, PGAny) => false,
-                    (a, b) => a == b && superset(&x[1..], &y[1..]),
-                },
-                (None, None) => true,
-                (Some(&PGMany), None) => superset(&x[1..], &[]),
-                _ => false,
-            }
-        }
-        let atoms = [PGChar('a'), PGChar('b'), PGAny, PGMany];
-        let mut globs = vec![Vec::new()];
-        let mut last: Vec<Vec<PseudoGlob>> = vec![Vec::new()];
-        for _ in 0..3 {
-            last = last
-                .iter()
-                .flat_map(|g| {
-                    atoms.iter().map(move |&a| {
-                        let mut g = g.clone();
-                        g.push(a);
-                        g
-                    })
-                })
-                .collect();
-            globs.extend(last.iter().cloned());
-        }
-        for x in &globs {
-            for y in &globs {
-                assert_eq!(
-                    pseudo_glob_is_superset_of(x, y),
-                    superset(x, y),
-                    "{x:?} {y:?}"
-                );
-            }
-        }
-    }
 
     fn s() -> CFNode {
         CFNode::CFStructuralNode

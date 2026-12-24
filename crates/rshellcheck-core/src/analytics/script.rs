@@ -1,6 +1,6 @@
 //! Script-structure checks (shebang, functions, aliases, reachability) from `ShellCheck.Analytics`.
-use super::common::get_command_local;
 use crate::analyzer_lib::get_closest_command;
+use crate::analyzer_lib::get_command;
 use crate::analyzer_lib::is_sourced;
 use crate::analyzer_lib::is_unqualified_command;
 use crate::analyzer_lib::{
@@ -718,7 +718,7 @@ fn add_alias(arg: &Token, aliases: &mut HashMap<String, Token>) {
 
 /// `getCommandNameAndToken True` (direct): the first word literal.
 fn direct_command_name_and_token(cmd: &Token) -> (Option<String>, &Token) {
-    if let Some(c) = get_command_local(cmd)
+    if let Some(c) = get_command(cmd)
         && let InnerToken::T_SimpleCommand { words, .. } = &*c.inner
         && let Some(w) = words.first()
         && let Some(s) = ast_lib::get_literal_string(w)
@@ -1513,15 +1513,12 @@ mod tests {
 
     #[test]
     fn prop_checkCommandIsUnreachable1() {
-        assert!(node_emits(
-            check_command_is_unreachable,
-            "foo; bar; exit; baz"
-        ));
+        assert!(emits(check_command_is_unreachable, "foo; bar; exit; baz"));
     }
 
     #[test]
     fn prop_checkCommandIsUnreachable2() {
-        assert!(node_emits(
+        assert!(emits(
             check_command_is_unreachable,
             "die() { exit; }; foo; bar; die; baz"
         ));
@@ -1529,13 +1526,13 @@ mod tests {
 
     #[test]
     fn prop_checkCommandIsUnreachable3() {
-        assert!(!(node_emits(check_command_is_unreachable, "foo; bar || exit; baz")));
+        assert!(!(emits(check_command_is_unreachable, "foo; bar || exit; baz")));
     }
 
     #[test]
     fn prop_checkCommandIsUnreachable4() {
         assert!(
-            !(node_emits(
+            !(emits(
                 check_command_is_unreachable,
                 "f() { foo; };    # Maybe sourced"
             ))
@@ -1544,7 +1541,7 @@ mod tests {
 
     #[test]
     fn prop_checkCommandIsUnreachable5() {
-        assert!(node_emits(
+        assert!(emits(
             check_command_is_unreachable,
             "f() { foo; }; exit  # Not sourced"
         ));
@@ -1553,7 +1550,7 @@ mod tests {
     #[test]
     fn prop_checkCommandIsUnreachable6() {
         assert!(
-            !(node_emits(
+            !(emits(
                 check_command_is_unreachable,
                 "f() { case x in *) : ;;& foo) return;; esac; echo x; }; f"
             ))
@@ -1562,7 +1559,7 @@ mod tests {
 
     #[test]
     fn prop_checkCommandIsUnreachable7() {
-        assert!(node_emits(
+        assert!(emits(
             check_command_is_unreachable,
             "f() { case x in *) return;; foo) return;; esac; echo x; }; f"
         ));
@@ -1570,7 +1567,7 @@ mod tests {
 
     #[test]
     fn prop_checkCommandIsUnreachable8() {
-        assert!(node_emits(
+        assert!(emits(
             check_command_is_unreachable,
             "f() { case x in foo) : ;;& *) return;; esac; echo x; }; f"
         ));
@@ -1579,7 +1576,7 @@ mod tests {
     #[test]
     fn prop_checkCommandIsUnreachable9() {
         assert!(
-            !(node_emits(
+            !(emits(
                 check_command_is_unreachable,
                 "f() { case x in *) : ;;& foo) return;; bar) return;; esac; echo x; }; f"
             ))
@@ -1589,7 +1586,7 @@ mod tests {
     #[test]
     fn prop_checkCommandIsUnreachable10() {
         assert!(
-            !(node_emits(
+            !(emits(
                 check_command_is_unreachable,
                 "f() { case x in *) : ;& foo) : ;;& bar) return;; esac; echo x; }; f"
             ))
@@ -1598,7 +1595,7 @@ mod tests {
 
     #[test]
     fn prop_checkCommandIsUnreachable11() {
-        assert!(node_emits(
+        assert!(emits(
             check_command_is_unreachable,
             "f() { case x in *) : ;& foo) return;; esac; echo x; }; f"
         ));
@@ -1607,7 +1604,7 @@ mod tests {
     #[test]
     fn prop_checkCommandIsUnreachable12() {
         assert!(
-            !(node_emits(
+            !(emits(
                 check_command_is_unreachable,
                 "f() { case x in *) : ;;& foo) return;; *) :;; esac; echo x; }; f"
             ))
@@ -1618,7 +1615,7 @@ mod tests {
 
     #[test]
     fn prop_checkOverwrittenExitCode1() {
-        assert!(node_emits(
+        assert!(emits(
             check_overwritten_exit_code,
             "x; [ $? -eq 1 ] || [ $? -eq 2 ]"
         ));
@@ -1626,12 +1623,12 @@ mod tests {
 
     #[test]
     fn prop_checkOverwrittenExitCode2() {
-        assert!(!(node_emits(check_overwritten_exit_code, "x; [ $? -eq 1 ]")));
+        assert!(!(emits(check_overwritten_exit_code, "x; [ $? -eq 1 ]")));
     }
 
     #[test]
     fn prop_checkOverwrittenExitCode3() {
-        assert!(node_emits(
+        assert!(emits(
             check_overwritten_exit_code,
             "x; echo \"Exit is $?\"; [ $? -eq 0 ]"
         ));
@@ -1640,7 +1637,7 @@ mod tests {
     #[test]
     fn prop_checkOverwrittenExitCode4() {
         assert!(
-            !(node_emits(
+            !(emits(
                 check_overwritten_exit_code,
                 "x; [ $? -eq 0 ] && echo Success"
             ))
@@ -1649,7 +1646,7 @@ mod tests {
 
     #[test]
     fn prop_checkOverwrittenExitCode5() {
-        assert!(node_emits(
+        assert!(emits(
             check_overwritten_exit_code,
             "x; if [ $? -eq 0 ]; then var=$?; fi"
         ));
@@ -1657,7 +1654,7 @@ mod tests {
 
     #[test]
     fn prop_checkOverwrittenExitCode6() {
-        assert!(node_emits(
+        assert!(emits(
             check_overwritten_exit_code,
             "x; [ $? -gt 0 ] && fail=$?"
         ));
@@ -1665,17 +1662,17 @@ mod tests {
 
     #[test]
     fn prop_checkOverwrittenExitCode7() {
-        assert!(!(node_emits(check_overwritten_exit_code, "[ 1 -eq 2 ]; status=$?")));
+        assert!(!(emits(check_overwritten_exit_code, "[ 1 -eq 2 ]; status=$?")));
     }
 
     #[test]
     fn prop_checkOverwrittenExitCode8() {
-        assert!(!(node_emits(check_overwritten_exit_code, "[ 1 -eq 2 ]; exit $?")));
+        assert!(!(emits(check_overwritten_exit_code, "[ 1 -eq 2 ]; exit $?")));
     }
 
     #[test]
     fn prop_checkOverwrittenExitCode9() {
-        assert!(!node_emits(
+        assert!(!emits(
             check_overwritten_exit_code,
             "[[ -e \"./lockfile\" ]] || retval=$?"
         ));
@@ -1683,7 +1680,7 @@ mod tests {
 
     #[test]
     fn prop_checkOverwrittenExitCode10() {
-        assert!(!node_emits(
+        assert!(!emits(
             check_overwritten_exit_code,
             "[ -e \"./lockfile\" ] || retval=$?"
         ));
@@ -1691,7 +1688,7 @@ mod tests {
 
     #[test]
     fn prop_checkOverwrittenExitCode11() {
-        assert!(!node_emits(
+        assert!(!emits(
             check_overwritten_exit_code,
             "[ 1 -eq 2 ] && status=$?"
         ));
@@ -1699,7 +1696,7 @@ mod tests {
 
     #[test]
     fn prop_checkOverwrittenExitCode12() {
-        assert!(node_emits(
+        assert!(emits(
             check_overwritten_exit_code,
             "x; printf '%d' $?; [ $? -eq 0 ]"
         ));
@@ -1707,7 +1704,7 @@ mod tests {
 
     #[test]
     fn prop_checkOverwrittenExitCode13() {
-        assert!(!node_emits(
+        assert!(!emits(
             check_overwritten_exit_code,
             "read -r x; [ $? -eq 0 ]"
         ));
@@ -1715,7 +1712,7 @@ mod tests {
 
     #[test]
     fn prop_checkOverwrittenExitCode14() {
-        assert!(!node_emits(
+        assert!(!emits(
             check_overwritten_exit_code,
             "x; echo $! > pid; [ $? -eq 0 ]"
         ));
@@ -1723,7 +1720,7 @@ mod tests {
 
     #[test]
     fn prop_checkOverwrittenExitCode15() {
-        assert!(!node_emits(
+        assert!(!emits(
             check_overwritten_exit_code,
             "x; printf \"%s\" \"$passwd\" >> /etc/passwd; [ $? -gt 0 ]"
         ));
@@ -1731,7 +1728,7 @@ mod tests {
 
     #[test]
     fn prop_checkOverwrittenExitCode16() {
-        assert!(!node_emits(
+        assert!(!emits(
             check_overwritten_exit_code,
             "x & echo $! > /var/something/pid; [ $? -eq 0 ] || ..."
         ));
@@ -1739,7 +1736,7 @@ mod tests {
 
     #[test]
     fn prop_checkOverwrittenExitCode5a() {
-        assert!(node_emits(
+        assert!(emits(
             check_overwritten_exit_code,
             "x; if [ $? -eq 0 ]; then exit $?; fi"
         ));
@@ -1747,7 +1744,7 @@ mod tests {
 
     #[test]
     fn prop_checkOverwrittenExitCode6a() {
-        assert!(node_emits(
+        assert!(emits(
             check_overwritten_exit_code,
             "x; [ $? -eq 0 ] && exit $?"
         ));

@@ -86,14 +86,8 @@ pub fn collect(f: impl Check, s: &str) -> Out {
 }
 
 /// `verify`: does the node check emit anything?
-pub fn produces(f: impl Check, s: &str) -> bool {
-    !collect(f, s).is_empty()
-}
 pub fn emits(f: impl Check, s: &str) -> bool {
-    produces(f, s)
-}
-pub fn node_emits(f: impl Check, s: &str) -> bool {
-    produces(f, s)
+    !collect(f, s).is_empty()
 }
 
 /// `verifyTree`: run a tree check on the root only.

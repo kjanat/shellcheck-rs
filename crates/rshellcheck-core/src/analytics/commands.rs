@@ -1,7 +1,7 @@
 //! Checks on how commands are invoked, from `ShellCheck.Analytics`.
-use crate::analyzer_lib::condition_children;
 use crate::analyzer_lib::get_all_flags;
 use crate::analyzer_lib::get_command_name;
+use crate::analyzer_lib::in_condition;
 use crate::analyzer_lib::is_command;
 use crate::analyzer_lib::is_unqualified_command;
 use crate::analyzer_lib::{
@@ -11,6 +11,7 @@ use crate::analyzer_lib::{
 use crate::ast::{CaseType, Id, InnerToken, Token};
 use crate::ast_lib::get_command_sequences;
 use crate::ast_lib::get_literal_string_def;
+use crate::ast_lib::is_assignment;
 use crate::ast_lib::is_glob;
 use crate::ast_lib::is_quotes;
 use crate::ast_lib::is_unquoted_flag;
@@ -25,7 +26,7 @@ use crate::interface::Fix;
 use crate::interface::Shell;
 
 pub(super) fn check_unchecked_cd_pushd_popd(params: &Parameters, t: &Token, out: &mut Out) {
-    if has_set_e(params) {
+    if params.has_set_e() {
         return;
     }
     if !matches!(&*t.inner, InnerToken::T_SimpleCommand { .. }) {
@@ -46,7 +47,7 @@ pub(super) fn check_unchecked_cd_pushd_popd(params: &Parameters, t: &Token, out:
     if is_last_command_in_function(params, t) {
         return;
     }
-    if is_condition_path(params, t) {
+    if in_condition(params, t) {
         return;
     }
     warn_with_fix(
@@ -207,7 +208,7 @@ pub(super) fn check_lonely_dot_dash(_params: &Parameters, t: &Token, out: &mut O
 }
 
 pub(super) fn check_spurious_exec(params: &Parameters, t: &Token, out: &mut Out) {
-    if has_execfail(params) {
+    if params.has_execfail() {
         return;
     }
     match &*t.inner {
@@ -260,7 +261,7 @@ pub(super) fn check_globs_as_options(params: &Parameters, t: &Token, out: &mut O
 }
 
 pub(super) fn check_cd_and_back(params: &Parameters, t: &Token, out: &mut Out) {
-    if has_set_e(params) {
+    if params.has_set_e() {
         return;
     }
     for seq in get_command_sequences(t) {
@@ -703,44 +704,6 @@ fn could_be_optimized(t: &Token) -> bool {
     true
 }
 
-/// `containsSetE`: `params.has_set_e()` (which covers `set -e` commands) plus the
-/// shebang check `T_Script _ (T_Literal _ str) _ -> str matches "[[:space:]]-[^-]*e"`
-/// that the shared `contains_set_e` does not perform.
-fn has_set_e(params: &Parameters) -> bool {
-    if params.has_set_e() {
-        return true;
-    }
-    let mut node = &params.root;
-    while let InnerToken::T_Annotation { token, .. } = &*node.inner {
-        node = token;
-    }
-    if let InnerToken::T_Script { shebang, .. } = &*node.inner
-        && let InnerToken::T_Literal(s) = &*shebang.inner
-    {
-        return shebang_flag_matches(s, b'e');
-    }
-    false
-}
-
-/// Matches the regex `[[:space:]]-[^-]*<c>`: whitespace, `-`, non-dashes, then `c`.
-const fn shebang_flag_matches(s: &str, c: u8) -> bool {
-    let bytes = s.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i].is_ascii_whitespace() && i + 1 < bytes.len() && bytes[i + 1] == b'-' {
-            let mut j = i + 2;
-            while j < bytes.len() && bytes[j] != b'-' {
-                if bytes[j] == c {
-                    return true;
-                }
-                j += 1;
-            }
-        }
-        i += 1;
-    }
-    false
-}
-
 fn is_cd_revert(t: &Token) -> bool {
     let o = oversimplify(t);
     o.len() == 2 && (o[1] == ".." || o[1] == "-")
@@ -813,25 +776,6 @@ const fn matches_safe_dir(s: &str) -> bool {
 fn is_safe_dir(t: &Token) -> bool {
     let o = oversimplify(t);
     o.len() == 2 && matches_safe_dir(&o[1])
-}
-
-fn is_condition_path(params: &Parameters, t: &Token) -> bool {
-    let mut child = t;
-    loop {
-        if matches!(&*child.inner, InnerToken::T_BatsTest { .. }) {
-            return true;
-        }
-        let Some(parent) = params.parent(child) else {
-            return false;
-        };
-        if condition_children(parent)
-            .iter()
-            .any(|c| c.id() == child.id())
-        {
-            return true;
-        }
-        child = parent;
-    }
 }
 
 fn is_last_command_in_function(params: &Parameters, t: &Token) -> bool {
@@ -968,10 +912,6 @@ fn is_condition_fallback_glob(first: &Token) -> bool {
     false
 }
 
-const fn has_execfail(params: &Parameters) -> bool {
-    params.has_execfail()
-}
-
 fn spurious_cleanup(t: &Token) -> bool {
     if let InnerToken::T_Pipeline { commands, .. } = &*t.inner
         && commands.len() == 1
@@ -980,23 +920,9 @@ fn spurious_cleanup(t: &Token) -> bool {
         let is_match = get_command_name(cmd).is_some_and(|name| {
             matches!(name.as_str(), ":" | "echo" | "exit" | "printf" | "return")
         });
-        return is_match || spurious_is_assignment(cmd);
+        return is_match || is_assignment(cmd);
     }
     false
-}
-
-fn spurious_is_assignment(mut t: &Token) -> bool {
-    loop {
-        t = match &*t.inner {
-            InnerToken::T_Redirecting { cmd, .. } => cmd,
-            InnerToken::T_SimpleCommand { assignments, words } => {
-                return !assignments.is_empty() && words.is_empty();
-            }
-            InnerToken::T_Assignment { .. } => return true,
-            InnerToken::T_Annotation { token, .. } => token,
-            _ => return false,
-        };
-    }
 }
 
 fn strip_cleanup(cmds: &[Token]) -> &[Token] {
@@ -1869,12 +1795,12 @@ mod tests {
 
     #[test]
     fn prop_checkLonelyDotDash1() {
-        assert!(node_emits(check_lonely_dot_dash, "./ file"));
+        assert!(emits(check_lonely_dot_dash, "./ file"));
     }
 
     #[test]
     fn prop_checkLonelyDotDash2() {
-        assert!(!node_emits(check_lonely_dot_dash, "./file"));
+        assert!(!emits(check_lonely_dot_dash, "./file"));
     }
 
     // SC2084/2091/2092 checkSpuriousExpansion
