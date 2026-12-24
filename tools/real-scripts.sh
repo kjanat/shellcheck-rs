@@ -54,6 +54,8 @@ for repository in "${!revisions[@]}"; do
 	if [[ "$(git -C "${source}" config --get core.sparseCheckout)" == true ]]; then
 		git -C "${source}" sparse-checkout disable
 	fi
+	# The comparison reads the revision in `.git/HEAD`, which names a branch in a clone made by hand.
+	git -C "${source}" checkout --quiet --detach
 	# A changed or added file is no part of the revision, and it would be compared as well.
 	git -C "${source}" reset --quiet --hard "${revision}"
 	git -C "${source}" clean --quiet -ffdx
