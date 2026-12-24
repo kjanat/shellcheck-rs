@@ -190,11 +190,18 @@ fn added_dialect(
     let floor_name = Dialect::from(dialect.floor()).name();
     let (comments, _) = runner?.check_one(script, Some(floor_name)).ok()?;
     let floor = crate::oracle_keys(&comments);
-    // Upstream still checks the shebang of a body it refuses.
+    // Upstream still checks the shebang of a body it refuses, and the comments before the
+    // first command.
+    let header = 1 + script
+        .lines()
+        .skip(1)
+        .take_while(|line| line.trim_start().is_empty() || line.trim_start().starts_with('#'))
+        .count();
+    let is_in_header = |k: &CommentKey| usize::try_from(k.line).is_ok_and(|line| line <= header);
     if refused
         && !oracle
             .iter()
-            .all(|k| flagged.contains(&k) || (k.line == 1 && floor.contains(k)))
+            .all(|k| flagged.contains(&k) || (is_in_header(k) && floor.contains(k)))
     {
         return None;
     }
@@ -817,7 +824,16 @@ fn reads_hashes_as_comments(
     let mut with_comments = script.to_string();
     for name in names_with_a_hash(script).into_iter().rev() {
         if let Some(hash) = script[name.clone()].find('#') {
-            with_comments.insert(name.start + hash, ' ');
+            // A space before the comment, and one character less in it: the end of the file
+            // stays in its column.
+            let hash = name.start + hash;
+            let dropped = script[hash + 1..]
+                .chars()
+                .next()
+                .filter(|next| !matches!(next, '\n' | '\r'));
+            let end = hash + 1 + dropped.map_or(0, char::len_utf8);
+            let comment = if dropped.is_some() { " #" } else { " " };
+            with_comments.replace_range(hash..end, comment);
         }
     }
     runner
@@ -1862,6 +1878,8 @@ mod tests {
             "#!/bin/bash\nfunction a#b {\n  echo\n}\n(($n[i]=(1>2?1:2)+1))\n",
             // The `cd` is a difference of its own.
             "#!/bin/bash\nfunction a#b {\n  (cd /missing; echo)\n}\na#b\n",
+            // The file ends in the comment, and the error is at its end.
+            "#!/bin/bash\nfunction f#(){ e;}",
         ] {
             let port = crate::port_keys(script, "-", None).expect("port");
             let (comments, _) = runner.check_one(script, None).expect("oracle runs");
@@ -2026,5 +2044,56 @@ mod tests {
         assert!(
             sanctioned("! # c", "-", Some("bash"), &[key(1072)], &[key(1072)], None).is_empty()
         );
+    }
+    /// The port's and the oracle's findings for a script that names its own dialect.
+    fn both(
+        script: &str,
+        shell: Option<&str>,
+        runner: &Oracle,
+    ) -> (Vec<CommentKey>, Vec<CommentKey>) {
+        let port = crate::port_keys(script, "-", shell).expect("port");
+        let (comments, _) = runner.check_one(script, shell).expect("oracle runs");
+        (port, crate::oracle_keys(&comments))
+    }
+
+    /// The findings with one more that nothing explains, and with the first one of `codes` a
+    /// column further.
+    fn changed(keys: &[CommentKey], codes: &[i64]) -> [Vec<CommentKey>; 2] {
+        let mut unrelated = keys.to_vec();
+        unrelated.push(key(9999));
+        let mut shifted = keys.to_vec();
+        if let Some(k) = shifted.iter_mut().find(|k| codes.contains(&k.code)) {
+            k.column += 1;
+        } else {
+            shifted.push(key(9998));
+        }
+        [unrelated, shifted]
+    }
+
+    #[test]
+    fn a_finding_in_the_comments_before_a_refused_zsh_body_is_sanctioned() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        let script = "#!/bin/zsh\n\n#shellcheck e=\n # a\necho $x\n";
+        let (port, oracle) = both(script, None, &runner);
+        assert_eq!(codes(&oracle), [1071, 1107]);
+        let sanctions = |oracle: &[CommentKey]| {
+            ids(&sanctioned(script, "-", None, &port, oracle, Some(&runner)))
+        };
+        assert_eq!(sanctions(&oracle), ["added-dialect"]);
+        // The oracle never read the body.
+        let in_the_body = port
+            .iter()
+            .find(|k| k.code == 2154)
+            .expect("SC2154")
+            .clone();
+        assert_eq!(in_the_body.line, 5);
+        let mut with_the_body = oracle.clone();
+        with_the_body.push(in_the_body);
+        assert_eq!(sanctions(&with_the_body), [""; 0]);
+        for oracle in changed(&oracle, &[1107]) {
+            assert_eq!(sanctions(&oracle), [""; 0]);
+        }
     }
 }
