@@ -269,6 +269,7 @@ fn unclosed_test_quote(script: &str, port: &[CommentKey], oracle: &[CommentKey])
         || !matches!(
             old.message.as_str(),
             "Expected comparison operator (don't wrap commands in []/[[]]). Fix any mentioned problems and try again."
+                | "Expected a test operator. Fix any mentioned problems and try again."
                 | " Fix any mentioned problems and try again."
         )
         || !matches!(
@@ -1304,6 +1305,67 @@ mod tests {
             &unrelated,
             &oracle
         ));
+    }
+
+    /// ShellCheck has three messages where a quote that never closes stands for a test operator.
+    /// Each is this class, and only with the rest of the findings equal.
+    #[test]
+    fn each_message_for_an_unclosed_test_quote_needs_the_exact_rest() {
+        const END: &str = " Fix any mentioned problems and try again.";
+        const NO_COMPARISON: &str =
+            "Expected comparison operator (don't wrap commands in []/[[]]).";
+        const NO_OPERATOR: &str = "Expected a test operator.";
+        fn stop(keys: &mut [CommentKey]) -> &mut CommentKey {
+            keys.iter_mut().find(|k| k.code == 1072).unwrap()
+        }
+        if Command::new("bash").arg("--version").output().is_err() {
+            return;
+        }
+        let shell = Some("bash");
+        let runner = crate::oracle::test_oracle();
+        for (script, message) in [
+            ("[* '", NO_COMPARISON),
+            ("[ o '-eq", ""),
+            ("[o '- ", NO_OPERATOR),
+            ("[o '-", NO_OPERATOR),
+            ("[ o \"- ", NO_OPERATOR),
+            ("[[ o '-\t", NO_OPERATOR),
+        ] {
+            let port = crate::port_keys(script, "-", shell).expect("port");
+            let mut oracle = port.clone();
+            stop(&mut oracle).message = format!("{message}{END}");
+            let sanctions = |port: &[CommentKey], oracle: &[CommentKey]| {
+                ids(&sanctioned(script, "-", shell, port, oracle, None))
+            };
+            assert_eq!(
+                sanctions(&port, &oracle),
+                ["unclosed-test-quote"],
+                "{script}"
+            );
+            let mut shifted = port.clone();
+            stop(&mut shifted).column += 1;
+            assert_eq!(sanctions(&shifted, &oracle), [""; 0], "{script}");
+            let mut unrelated = port.clone();
+            unrelated.push(key(9999));
+            assert_eq!(sanctions(&unrelated, &oracle), [""; 0], "{script}");
+            let mut unrelated = oracle.clone();
+            unrelated.push(key(9999));
+            assert_eq!(sanctions(&port, &unrelated), [""; 0], "{script}");
+            let mut other = oracle;
+            stop(&mut other).message = format!("Expected test to end here.{END}");
+            assert_eq!(sanctions(&port, &other), [""; 0], "{script}");
+            // The message is the one that ShellCheck gives for this script.
+            if let Some(runner) = &runner {
+                let (comments, _) = runner.check_one(script, shell).expect("oracle runs");
+                let mut oracle = crate::oracle_keys(&comments);
+                assert_eq!(stop(&mut oracle).message, format!("{message}{END}"));
+                assert_eq!(
+                    sanctions(&port, &oracle),
+                    ["unclosed-test-quote"],
+                    "{script}"
+                );
+            }
+        }
     }
 
     #[test]

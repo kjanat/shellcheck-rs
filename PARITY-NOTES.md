@@ -453,6 +453,38 @@ parser *inside* it. So the `fail "Expected comparison operator"` is positioned
 after the opening quote. Reasonable for `'-eq'`; confusing when the quote was
 meant as a string or was simply unterminated.
 
+**The same quote with a dash after it.** The operator parser inside the quote
+then fails at another place, and the message changes with it:
+
+```sh
+printf '%s' "[o '- " | shellcheck -
+printf '%s' "[ 1 '-eq" | shellcheck -
+```
+
+```
+-:1:1: error: You need a space after the [ and before the ]. [SC1035]
+-:1:1: error: Couldn't parse this test expression. Fix to allow more checks. [SC1073]
+-:1:6: error: Expected a test operator. Fix any mentioned problems and try again. [SC1072]
+```
+
+```
+-:1:1: error: Couldn't parse this test expression. Fix to allow more checks. [SC1073]
+-:1:9: error:  Fix any mentioned problems and try again. [SC1072]
+```
+
+bash and dash say of both what they say of `[* '`:
+
+```
+bash: line 1: unexpected EOF while looking for matching `''
+dash: 1: Syntax error: Unterminated quoted string
+```
+
+**Port: diverges.** Deviation `unclosed-test-quote`. For all three the port
+gives SC1072 at the end of the input, with
+`Expected end of single quoted string`. The class takes each of the three
+messages of ShellCheck, and only where bash names the quote and every other
+finding is equal.
+
 ---
 
 ### 7. Column of a failed multi-character token is where the token started
