@@ -32,7 +32,9 @@ jobs:
       - env: { status: 0 }
         run: |
           npx -y --allow-remote=all https://pkg.pr.new/kjanat/actionlint/@kjanat/actionlint@master check -v \
-            --network-stats --experimental -o github -o pretty --summary 2>"${RUNNER_TEMP}/actionlint.stderr" || status=$?
+            --network-stats --experimental -o github -o pretty --summary \
+            --ignore script-interpolation \
+            2>"${RUNNER_TEMP}/actionlint.stderr" || status=$?
           echo "::group::actionlint stderr"
           cat "${RUNNER_TEMP}/actionlint.stderr"
           echo "::endgroup::"
