@@ -8,6 +8,8 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::path::PathBuf;
+use std::process::Command;
+use std::process::Stdio;
 
 use actions_rs::Annotation;
 
@@ -88,7 +90,7 @@ fn run_with(args: &Args, any_version: bool) -> Result<bool, String> {
         println!("{}", found.reasons().join("\n"));
         left_out += found.left_out();
         let scripts: Vec<PathBuf> = found.scripts.into_iter().map(|(path, _)| path).collect();
-        for line in pinned_repositories(&pinned, directory, &scripts)? {
+        for line in pinned_repositories(&pinned, directory, &scripts, changed_files)? {
             println!("{line}");
         }
         paths.extend(scripts);
@@ -163,15 +165,75 @@ fn run_with(args: &Args, any_version: bool) -> Result<bool, String> {
     Ok(differing == 0)
 }
 
+/// The variables that git sets for a hook, as `git rev-parse --local-env-vars` lists them. With
+/// one of them, git answers for the repository of the hook. The settings among them
+/// (`GIT_CONFIG` and the like) stay, as in the fetcher.
+const GIT_OF_A_HOOK: [&str; 12] = [
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_GRAFT_FILE",
+    "GIT_INDEX_FILE",
+    "GIT_NO_REPLACE_OBJECTS",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_PREFIX",
+    "GIT_SHALLOW_FILE",
+    "GIT_COMMON_DIR",
+];
+
+/// Git for the checkout in `repository` and for no other. Both directories are named, because git
+/// would otherwise answer for a repository around a directory that is no checkout, and a fetched
+/// repository lies inside this one.
+fn git(repository: &Path) -> Command {
+    let mut git = Command::new("git");
+    // Git writes what it found into the index when it may, and this check only reads.
+    git.arg("--no-optional-locks")
+        .arg("--git-dir")
+        .arg(repository.join(".git"))
+        .arg("--work-tree")
+        .arg(repository)
+        .stdin(Stdio::null());
+    for variable in GIT_OF_A_HOOK {
+        git.env_remove(variable);
+    }
+    git
+}
+
+/// One line of `git status` for each file in `repository` that is not as its revision has it:
+/// changed, removed or added, also when the repository ignores it. The fetcher leaves none.
+fn changed_files(repository: &Path) -> Result<String, String> {
+    let status = git(repository)
+        .args([
+            "status",
+            "--porcelain",
+            "--untracked-files=all",
+            "--ignored",
+        ])
+        .output()
+        .map_err(|error| format!("git does not start: {error}"))?;
+    if !status.status.success() {
+        return Err(format!(
+            "{}: {}",
+            status.status,
+            String::from_utf8_lossy(&status.stderr).trim()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&status.stdout).into_owned())
+}
+
 /// One line for each of the `pinned` repositories below `directory`, with its number of
-/// `scripts`. It is an error when one of them is missing, is at another revision or has another
-/// number of scripts, and when a script is in none of them: the run would compare other scripts
-/// than the pinned ones, or fewer, and its summary would not say so. A directory that holds none
-/// of the repositories has scripts of another origin, and no number is known for those.
+/// `scripts`. It is an error when one of them is missing, is at another revision, holds a file
+/// that `changed` lists or has another number of scripts, and when a script is in none of them:
+/// the run would compare other scripts than the pinned ones, or fewer, and its summary would not
+/// say so. A directory that holds none of the repositories has scripts of another origin, and no
+/// number is known for those.
 fn pinned_repositories(
     pinned: &[Pinned<'_>],
     directory: &Path,
     scripts: &[PathBuf],
+    changed: fn(&Path) -> Result<String, String>,
 ) -> Result<Vec<String>, String> {
     if !pinned
         .iter()
@@ -193,7 +255,24 @@ fn pinned_repositories(
         let head = repository.join(".git/HEAD");
         let head = std::fs::read_to_string(&head)
             .unwrap_or_else(|error| format!("no revision (read {}: {error})", head.display()));
-        if head.trim() != *revision {
+        if head.trim() == *revision {
+            // The revision and the number of scripts stay when the text of a script changes.
+            match changed(&repository) {
+                Ok(files) => {
+                    if let Some(first) = files.lines().next() {
+                        wrong.push(format!(
+                            "{name} has {} changed files, the first in git status: {}",
+                            files.lines().count(),
+                            first.trim()
+                        ));
+                    }
+                }
+                // No answer is not the answer that nothing changed.
+                Err(why) => wrong.push(format!(
+                    "{name} has no answer from git on its changed files: {why}"
+                )),
+            }
+        } else {
             let head = head.lines().next().unwrap_or("no revision");
             wrong.push(format!("{name} is at {head}, and {revision} is pinned"));
         }
@@ -454,11 +533,21 @@ mod tests {
         status_in(&scratch, scripts, false)
     }
 
+    /// The exit status of [`outcome_in`].
+    #[cfg(unix)]
+    fn status_in(scratch: &Scratch, scripts: &[(&str, &str)], any_version: bool) -> u8 {
+        crate::status(&outcome_in(scratch, scripts, any_version))
+    }
+
     /// `conformance real-scripts` over the scripts in `scratch/scripts`, with the oracle that
     /// `scratch` holds, of any version when `any_version` is set. The tests run in the directory
     /// of this crate, which is not the root of the repository, and name no `--repo`.
     #[cfg(unix)]
-    fn status_in(scratch: &Scratch, scripts: &[(&str, &str)], any_version: bool) -> u8 {
+    fn outcome_in(
+        scratch: &Scratch,
+        scripts: &[(&str, &str)],
+        any_version: bool,
+    ) -> Result<bool, String> {
         let directory = scratch.path().join("scripts");
         for (name, text) in scripts {
             let script = directory.join(name);
@@ -475,7 +564,7 @@ mod tests {
             directory.as_os_str(),
         ])
         .expect("args");
-        crate::status(&run_with(&args, any_version))
+        run_with(&args, any_version)
     }
 
     #[test]
@@ -494,11 +583,22 @@ mod tests {
     }
 
     /// The scripts `names` below a scratch directory that holds the repository `a/b` at revision
-    /// `1f` and `c/d` at `2e`, and what [`pinned_repositories`] says about them.
+    /// `1f` and `c/d` at `2e`, and what [`pinned_repositories`] says about them when no file in
+    /// them has changed.
     fn pinned_for(
         test: &str,
         pinned: &[Pinned<'_>],
         names: &[&str],
+    ) -> Result<Vec<String>, String> {
+        pinned_with(test, pinned, names, |_| Ok(String::new()))
+    }
+
+    /// [`pinned_for`], where `changed` lists the changed files of a repository.
+    fn pinned_with(
+        test: &str,
+        pinned: &[Pinned<'_>],
+        names: &[&str],
+        changed: fn(&Path) -> Result<String, String>,
     ) -> Result<Vec<String>, String> {
         let scratch = Scratch::new(test);
         for (repository, revision) in [("a/b", "1f"), ("c/d", "2e")] {
@@ -507,8 +607,25 @@ mod tests {
             std::fs::write(git.join("HEAD"), format!("{revision}\n")).expect("write its revision");
         }
         let scripts: Vec<PathBuf> = names.iter().map(|name| scratch.path().join(name)).collect();
-        pinned_repositories(pinned, scratch.path(), &scripts)
+        pinned_repositories(pinned, scratch.path(), &scripts, changed)
             .map_err(|error| error.replace(&scratch.path().display().to_string(), "DIR"))
+    }
+
+    /// The lines of an error of [`pinned_repositories`] that each say what is wrong.
+    fn reasons(error: &str) -> Vec<String> {
+        let lines: Vec<&str> = error.lines().collect();
+        let [first, wrong @ .., last] = lines.as_slice() else {
+            panic!("{error}");
+        };
+        assert!(
+            first.ends_with(" does not hold the pinned scripts:"),
+            "{first}"
+        );
+        assert!(
+            last.starts_with("  Fetch them with tools/real-scripts.sh."),
+            "{last}"
+        );
+        wrong.iter().map(|line| line.trim().to_string()).collect()
     }
 
     #[test]
@@ -531,16 +648,11 @@ mod tests {
 
         let wrong = |test: &str, pinned: &[Pinned<'_>], names: &[&str]| -> Vec<String> {
             let error = pinned_for(test, pinned, names).expect_err("not the pinned scripts");
-            let lines: Vec<&str> = error.lines().collect();
-            let [first, wrong @ .., last] = lines.as_slice() else {
-                panic!("{error}");
-            };
-            assert_eq!(*first, "DIR does not hold the pinned scripts:");
             assert!(
-                last.starts_with("  Fetch them with tools/real-scripts.sh."),
-                "{last}"
+                error.starts_with("DIR does not hold the pinned scripts:\n"),
+                "{error}"
             );
-            wrong.iter().map(|line| line.trim().to_string()).collect()
+            reasons(&error)
         };
         assert_eq!(
             wrong("pinned-fewer", &pinned, &names[1..]),
@@ -572,12 +684,138 @@ mod tests {
     }
 
     #[test]
+    fn a_pinned_repository_with_a_changed_file_is_an_error() {
+        let pinned = [("a/b", "1f", 2), ("c/d", "2e", 1)];
+        let names = ["a/b/x.sh", "a/b/y/z.sh", "c/d/x.sh"];
+        let wrong = |test: &str,
+                     pinned: &[Pinned<'_>],
+                     changed: fn(&Path) -> Result<String, String>|
+         -> Vec<String> {
+            reasons(&pinned_with(test, pinned, &names, changed).expect_err("a changed file"))
+        };
+        // The revision and the number of scripts are the pinned ones, and a script has other text.
+        assert_eq!(
+            wrong("pinned-changed", &pinned, |repository| {
+                Ok(if repository.ends_with("c/d") {
+                    " M x.sh\n?? notes.txt\n".to_string()
+                } else {
+                    String::new()
+                })
+            }),
+            ["c/d has 2 changed files, the first in git status: M x.sh"]
+        );
+        // Git gives no answer: nothing says that the files are the pinned ones.
+        assert_eq!(
+            wrong("pinned-unasked", &pinned, |repository| {
+                if repository.ends_with("a/b") {
+                    Err("exit status: 128: fatal".to_string())
+                } else {
+                    Ok(String::new())
+                }
+            }),
+            ["a/b has no answer from git on its changed files: exit status: 128: fatal"]
+        );
+        // A repository at another revision has that one reason: the fetcher moves it anyway.
+        let moved = [("a/b", "1f", 2), ("c/d", "3d", 1)];
+        assert_eq!(
+            wrong("pinned-moved-and-changed", &moved, |_| Ok(
+                " M x.sh\n".to_string()
+            )),
+            [
+                "a/b has 1 changed files, the first in git status: M x.sh",
+                "c/d is at 2e, and 3d is pinned"
+            ]
+        );
+    }
+
+    /// A repository in `directory` that holds `x.sh` in its one revision and ignores `*.log`,
+    /// checked out without a branch as the fetcher does. It gives the revision.
+    #[cfg(unix)]
+    fn checkout(directory: &Path) -> String {
+        std::fs::create_dir_all(directory).expect("create a directory");
+        let run = |arguments: &[&str]| {
+            // The settings of the user who runs the tests are no part of this repository.
+            let output = git(directory)
+                .args(["-c", "user.name=a", "-c", "user.email=a@example.com"])
+                .args(arguments)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .output()
+                .expect("run git");
+            assert!(output.status.success(), "git {arguments:?}: {output:?}");
+        };
+        run(&["init", "--quiet"]);
+        std::fs::write(directory.join("x.sh"), "echo x\n").expect("write a script");
+        std::fs::write(directory.join(".gitignore"), "*.log\n").expect("write the ignored names");
+        run(&["add", "x.sh", ".gitignore"]);
+        run(&["commit", "--quiet", "--message", "revision"]);
+        run(&["checkout", "--quiet", "--detach"]);
+        let head = std::fs::read_to_string(directory.join(".git/HEAD")).expect("a revision");
+        head.trim().to_string()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn git_names_each_file_of_a_checkout_that_is_not_as_its_revision_has_it() {
+        let scratch = Scratch::new("pinned-git");
+        let repository = scratch.path().join("a/b");
+        let revision = checkout(&repository);
+        assert_eq!(revision.len(), 40, "{revision}");
+        let pinned = [("a/b", revision.as_str(), 1)];
+        let scripts = [repository.join("x.sh")];
+        let said = || pinned_repositories(&pinned, scratch.path(), &scripts, changed_files);
+        let wrong = || reasons(&said().expect_err("a changed file"));
+        let as_pinned = Ok(vec!["  a/b: 1 scripts, as pinned".to_string()]);
+        assert_eq!(said(), as_pinned);
+
+        std::fs::write(repository.join("x.sh"), "echo another\n").expect("change the script");
+        assert_eq!(
+            wrong(),
+            ["a/b has 1 changed files, the first in git status: M x.sh"]
+        );
+        std::fs::write(repository.join("x.sh"), "echo x\n").expect("write the script again");
+        assert_eq!(said(), as_pinned);
+
+        // A file that the revision does not have, also one that the repository ignores.
+        std::fs::write(repository.join("notes.txt"), "").expect("add a file");
+        assert_eq!(
+            wrong(),
+            ["a/b has 1 changed files, the first in git status: ?? notes.txt"]
+        );
+        std::fs::write(repository.join("a.log"), "").expect("add a file");
+        assert_eq!(
+            wrong(),
+            ["a/b has 2 changed files, the first in git status: ?? notes.txt"]
+        );
+        std::fs::remove_file(repository.join("notes.txt")).expect("remove a file");
+        assert_eq!(
+            wrong(),
+            ["a/b has 1 changed files, the first in git status: !! a.log"]
+        );
+        std::fs::remove_file(repository.join("a.log")).expect("remove a file");
+        assert_eq!(said(), as_pinned);
+
+        // What git can't answer for is not unchanged.
+        std::fs::remove_dir_all(repository.join(".git/objects")).expect("break the repository");
+        let [reason] = &wrong()[..] else {
+            panic!("more than one reason");
+        };
+        assert!(
+            reason.starts_with("a/b has no answer from git on its changed files: exit status: "),
+            "{reason}"
+        );
+    }
+
+    #[test]
     fn a_repository_whose_revision_is_not_read_has_the_reason() {
         let scratch = Scratch::new("pinned-unread");
         let git = scratch.path().join("a/b/.git");
         let pinned = [("a/b", "1f", 0)];
         let wrong = || -> String {
-            let error = pinned_repositories(&pinned, scratch.path(), &[]).expect_err("no revision");
+            let error = pinned_repositories(&pinned, scratch.path(), &[], |_| {
+                Err("asked for a repository without a revision".to_string())
+            })
+            .expect_err("no revision");
             let line = error.lines().nth(1).expect("a reason");
             line.replace(&scratch.path().display().to_string(), "DIR")
         };
@@ -600,13 +838,18 @@ mod tests {
     #[test]
     fn a_fetched_repository_with_another_number_of_scripts_fails_the_run() {
         let clean = "#!/bin/sh\ntrue\n";
-        let (name, revision, _) = pinned().expect("the pins")[0];
+        let (name, revision, expected) = pinned().expect("the pins")[0];
         let head = (format!("{name}/.git/HEAD"), format!("{revision}\n"));
         let script = (format!("{name}/clean.sh"), clean.to_string());
         let scratch = Scratch::new("real-pinned");
         drop(fake_oracle(scratch.path(), DIRTY_ORACLE));
         let files = [(head.0.as_str(), head.1.as_str()), (&script.0, &script.1)];
-        assert_eq!(status_in(&scratch, &files, false), 2);
+        // The scratch directory is no checkout that git answers for, which is one more reason. The
+        // number of scripts is the one this test is about.
+        let error = outcome_in(&scratch, &files, false).expect_err("not the pinned scripts");
+        let fewer = format!("\n  {name} has 1 scripts, and {expected} are pinned\n");
+        assert!(error.contains(&fewer), "{error}");
+        assert_eq!(crate::status(&Err(error)), 2);
         let scratch = Scratch::new("real-not-pinned");
         drop(fake_oracle(scratch.path(), DIRTY_ORACLE));
         assert_eq!(status_in(&scratch, &[("other/clean.sh", clean)], false), 0);

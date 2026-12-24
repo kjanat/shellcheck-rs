@@ -70,8 +70,9 @@ cargo conformance-real
 `tools/oracle.sh` builds the exact ShellCheck version that this port follows. `tools/real-scripts.sh` fetches the repositories
 whose scripts `cargo conformance-real` reads, and undoes each change that you made in them. The `cargo` commands run both tools
 on the same scripts and print each difference. Each also fails when ShellCheck gives no answer for a script.
-`cargo conformance-real` fails too when it can't read a file, and when a fetched repository has another number of scripts than
-`real_scripts.rs` pins for it. It prints what it leaves out, and names each script that is too large to compare.
+`cargo conformance-real` fails too when it can't read a file, and when a fetched repository holds a file that is not as its
+revision has it, or has another number of scripts than `real_scripts.rs` pins for it. It prints what it leaves out, and names each
+script that is too large to compare.
 
 ### Find your way
 
