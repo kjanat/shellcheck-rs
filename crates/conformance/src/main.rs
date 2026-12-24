@@ -676,7 +676,9 @@ pub struct Fuzzing {
     )]
     pub max_findings: usize,
 
-    /// Check every dialect rather than one per script.
+    /// Check each round of scripts in every upstream dialect rather than in one.
+    ///
+    /// `--iterations` still counts scripts, so the run takes six times as long.
     #[arg(long, env = "ALL_SHELLS", help_heading = "Fuzzing")]
     pub all_shells: bool,
 }

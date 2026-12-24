@@ -8,8 +8,8 @@
 //!
 //! This module produces shapes that are not in any corpus — generated from a
 //! shell-flavoured grammar, and mutated out of the property scripts — runs both
-//! tools over them in every dialect, and reports any difference in the full
-//! json1 payload. Each distinct divergence is then shrunk, by removing lines
+//! tools over each round of them in one of upstream's dialects, or in every one
+//! with `--all-shells`, and reports any difference in the full json1 payload. Each distinct divergence is then shrunk, by removing lines
 //! and then character runs, to the smallest input that still diverges, so the
 //! report is a set of minimal reproducers rather than a pile of noise.
 
@@ -74,6 +74,7 @@ impl Rng {
 }
 
 // Vocabulary
+/// Upstream's dialects, and `None` for the one a script names itself.
 const SHELLS: [Option<&str>; 6] = [
     None,
     Some("bash"),
@@ -575,6 +576,16 @@ fn sample(rng: &mut Rng, seeds: &[String]) -> String {
 /// Inputs per oracle call.
 const ROUND: usize = crate::oracle::BATCH;
 
+/// The dialects a round is checked in: every one of [`SHELLS`], or one picked
+/// at random.
+fn dialects(all: bool, rng: &mut Rng) -> Vec<Option<&'static str>> {
+    if all {
+        SHELLS.to_vec()
+    } else {
+        vec![*rng.pick(&SHELLS)]
+    }
+}
+
 /// What a run has found so far.
 #[derive(Default)]
 struct Search {
@@ -670,23 +681,22 @@ pub fn run(args: &Args) -> Result<bool, String> {
     let mut rng = Rng::new(args.fuzzing.seed.wrapping_add(1));
 
     let mut search = Search::default();
-    let mut generated = 0usize;
+    let (mut generated, mut asked) = (0usize, 0usize);
 
     let rounds = args.fuzzing.iterations.div_ceil(ROUND);
-    for _ in 0..rounds {
-        // Build a round of inputs, each with the dialect it will be checked in.
-        let shell: Option<String> = if args.fuzzing.all_shells {
-            None
-        } else {
-            rng.pick(&SHELLS).map(str::to_string)
-        };
+    'rounds: for _ in 0..rounds {
+        // Build a round of inputs, with the dialects it will be checked in.
+        let shells = dialects(args.fuzzing.all_shells, &mut rng);
         let batch: Vec<(String, String)> = (0..ROUND)
             .map(|_| (oracle.name(), sample(&mut rng, &seeds)))
             .collect();
 
         generated += batch.len();
-        if !search.round(&oracle, &batch, shell.as_deref(), args)? {
-            break;
+        for shell in shells {
+            asked += batch.len();
+            if !search.round(&oracle, &batch, shell, args)? {
+                break 'rounds;
+            }
         }
     }
     let Search {
@@ -697,8 +707,14 @@ pub fn run(args: &Args) -> Result<bool, String> {
         ..
     } = search;
 
+    let scripts = if args.fuzzing.all_shells {
+        let dialects = SHELLS.len();
+        format!(" ({generated} scripts, each in {dialects} dialects)")
+    } else {
+        String::new()
+    };
     let summary_line = format!(
-        "fuzz: {checked} inputs checked, {} distinct divergences",
+        "fuzz: {checked} inputs checked{scripts}, {} distinct divergences",
         found.len()
     );
     println!();
@@ -720,7 +736,7 @@ pub fn run(args: &Args) -> Result<bool, String> {
             ("seed", &args.fuzzing.seed),
         ],
     );
-    unanswered.verdict(args.oracle(), generated)?;
+    unanswered.verdict(args.oracle(), asked)?;
     crate::compared_something("fuzz", checked)?;
     Ok(found.is_empty())
 }
@@ -805,6 +821,59 @@ mod tests {
         for _ in 0..50 {
             let _ = mutate(&mut r, "echo hi\n", &[]);
         }
+    }
+
+    #[test]
+    fn a_round_is_checked_in_one_dialect_or_in_every_one() {
+        let mut rng = Rng::new(1);
+        assert_eq!(dialects(true, &mut rng), SHELLS);
+        for _ in 0..20 {
+            let one = dialects(false, &mut rng);
+            assert_eq!(one.len(), 1);
+            assert!(SHELLS.contains(&one[0]));
+        }
+    }
+
+    /// The `--shell` of each call for a whole round, as an oracle that answers nothing logs
+    /// them.
+    #[cfg(unix)]
+    fn dialects_of_a_round(test: &str, flags: &[&str]) -> Vec<String> {
+        use clap::Parser;
+        let scratch = crate::oracle::testing::Scratch::new(test);
+        drop(crate::oracle::testing::fake_oracle(
+            scratch.path(),
+            r#"shell=none files=0
+            for a; do
+              case $a in --shell=*) shell=${a#--shell=} ;; --*) ;; *) files=$((files + 1)) ;; esac
+            done
+            [ "$files" -gt 1 ] && echo "$shell" >> "${0%/*}/rounds"
+            exit 2"#,
+        ));
+        crate::corpus::testing::upstream_tree(scratch.path(), &["#!/bin/sh\ntrue"], &[]);
+        let (oracle, repo) = (scratch.path().join("oracle"), scratch.path());
+        let fixed = [
+            "conformance".as_ref(),
+            "fuzz".as_ref(),
+            "--quiet".as_ref(),
+            "--oracle".as_ref(),
+            oracle.as_os_str(),
+            "--repo".as_ref(),
+            repo.as_os_str(),
+        ];
+        let flags = flags.iter().map(std::ffi::OsStr::new);
+        let args = Args::try_parse_from(fixed.into_iter().chain(flags)).expect("args");
+        run(&args).expect_err("the oracle answers nothing");
+        let rounds = std::fs::read_to_string(scratch.path().join("rounds")).expect("the log");
+        rounds.lines().map(str::to_string).collect()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn all_shells_checks_a_round_in_every_dialect() {
+        let all = dialects_of_a_round("fuzz-all-shells", &["--all-shells", "--iterations", "1"]);
+        assert_eq!(all, ["none", "bash", "sh", "dash", "ksh", "busybox"]);
+        let one = dialects_of_a_round("fuzz-one-shell", &["--iterations", "1"]);
+        assert_eq!(one.len(), 1, "{one:?}");
     }
 
     #[test]
