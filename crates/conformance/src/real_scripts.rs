@@ -27,6 +27,11 @@ use crate::script_files;
 const SHOWN_PER_SCRIPT: usize = 10;
 
 pub fn run(args: &Args) -> Result<bool, String> {
+    // A run that stops early leaves no report of an earlier run behind, and a file that cannot be
+    // written stops the run before the scripts are compared.
+    if let Some(file) = &args.script_files.sanctioned_report {
+        write_report(file, "")?;
+    }
     let mut paths: Vec<PathBuf> = Vec::new();
     for directory in &args.script_files.scripts {
         let found = script_files::below(directory, is_shell_script)?;
@@ -88,8 +93,7 @@ pub fn run(args: &Args) -> Result<bool, String> {
         println!("{line}");
     }
     if let Some(file) = &args.script_files.sanctioned_report {
-        std::fs::write(file, report)
-            .map_err(|error| format!("write {}: {error}", file.display()))?;
+        write_report(file, &report)?;
         println!(
             "each sanctioned script and what was excused: {}",
             file.display()
@@ -118,6 +122,10 @@ pub fn run(args: &Args) -> Result<bool, String> {
         ));
     }
     Ok(differing == 0)
+}
+
+fn write_report(file: &Path, report: &str) -> Result<(), String> {
+    std::fs::write(file, report).map_err(|error| format!("write {}: {error}", file.display()))
 }
 
 /// Each path with its comparison, in order. A worker takes every `workers`th path and has an oracle
@@ -619,14 +627,35 @@ mod tests {
         assert_eq!(report_for(&scratch, &[clean], &file), (0, String::new()));
     }
 
+    /// The file is emptied before anything else, so a run that ends early has no report.
     #[cfg(unix)]
     #[test]
-    fn a_report_that_cannot_be_written_fails_the_run_with_an_error() {
-        let scratch = Scratch::new("real-report-unwritable");
+    fn a_run_that_stops_early_leaves_no_report_of_an_earlier_run() {
+        let scratch = Scratch::new("real-report-stale");
         drop(fake_oracle(scratch.path(), SILENT_ORACLE));
-        let file = scratch.path().join("absent/sanctioned.txt");
+        let file = scratch.path().join("sanctioned.txt");
+        std::fs::write(&file, "of an earlier run\n").expect("write a report");
+        let notes = ("notes.txt", "no script\n");
+        assert_eq!(report_for(&scratch, &[notes], &file), (2, String::new()));
+    }
+
+    /// An oracle that finds nothing, and leaves a file behind when it is asked about a script.
+    #[cfg(unix)]
+    const ASKED_ORACLE: &str = ": > \"$0.asked\"\nprintf '{\"comments\":[]}\\n'";
+
+    #[cfg(unix)]
+    #[test]
+    fn a_report_that_cannot_be_written_fails_the_run_before_it_compares() {
+        let scratch = Scratch::new("real-report-unwritable");
+        drop(fake_oracle(scratch.path(), ASKED_ORACLE));
+        let asked = scratch.path().join("oracle.asked");
         let scripts = [("trap.sh", CLEANUP_TRAP)];
+        let file = scratch.path().join("absent/sanctioned.txt");
         assert_eq!(report_for(&scratch, &scripts, &file), (2, String::new()));
+        assert!(!asked.exists(), "the oracle was asked about a script");
+        let file = scratch.path().join("sanctioned.txt");
+        assert_eq!(report_for(&scratch, &scripts, &file).0, 0);
+        assert!(asked.exists(), "the oracle was not asked about a script");
     }
 
     #[cfg(unix)]
