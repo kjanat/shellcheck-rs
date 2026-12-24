@@ -26,6 +26,7 @@ pub fn run(args: &Args) -> Result<bool, String> {
     let named = oracle::Oracle::new(args.oracle())?;
     println!("{}", oracle::verify(&named, &args.repo, any_version)?);
     drop(named);
+    println!("{}", crate::shells::evidence());
     let mut paths: Vec<PathBuf> = Vec::new();
     let mut left_out = 0usize;
     for directory in &args.script_files.scripts {

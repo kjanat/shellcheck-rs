@@ -114,6 +114,57 @@ pub fn shell_parses(program: &str, args: &[&str], script: &str) -> Option<bool> 
     Some(child.wait().ok()?.success())
 }
 
+/// One line that names the shells which give a deviation class its evidence, as `PATH` has them.
+/// A class sanctions nothing when its shell is missing, and another version of a shell can give
+/// another answer, so a run says which shells answered.
+pub fn evidence() -> String {
+    evidence_on(&std::env::var_os("PATH").unwrap_or_default())
+}
+
+/// [`evidence`] for the directories that `path` lists.
+fn evidence_on(path: &std::ffi::OsStr) -> String {
+    let shells: Vec<String> = ["bash", "dash", "ksh", "busybox"]
+        .iter()
+        .map(|shell| {
+            let found = std::env::split_paths(path)
+                .map(|directory| directory.join(shell))
+                .find(|file| is_program(file));
+            let Some(found) = found else {
+                return format!("no {shell}");
+            };
+            // Bash holds its version in a variable. The other shells have no such common way.
+            let version = (*shell == "bash")
+                .then(|| bash_version(&found))
+                .flatten()
+                .map_or_else(String::new, |version| format!(" {version}"));
+            format!("{shell}{version} at {}", found.display())
+        })
+        .collect();
+    format!("shells: {}", shells.join(", "))
+}
+
+fn is_program(file: &std::path::Path) -> bool {
+    let Ok(metadata) = file.metadata() else {
+        return false;
+    };
+    #[cfg(unix)]
+    let runs = std::os::unix::fs::PermissionsExt::mode(&metadata.permissions()) & 0o111 != 0;
+    #[cfg(not(unix))]
+    let runs = true;
+    metadata.is_file() && runs
+}
+
+fn bash_version(bash: &std::path::Path) -> Option<String> {
+    let output = Command::new(bash)
+        .args(["--noprofile", "--norc", "-c", "printf %s \"$BASH_VERSION\""])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    let version = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    (!version.is_empty()).then_some(version)
+}
+
 fn tool_parses(codes: &[i64]) -> bool {
     !codes.iter().any(|c| FATAL.contains(c))
 }
@@ -392,6 +443,41 @@ fn report(tallies: &Tallies<'_>, missing: &[&str]) {
 mod tests {
     use super::*;
     use crate::validity::matrix::SourcePin;
+
+    #[cfg(unix)]
+    #[test]
+    fn the_evidence_line_names_each_shell_that_the_path_has() {
+        use std::os::unix::fs::PermissionsExt;
+        let scratch = crate::oracle::testing::Scratch::new("shells-evidence");
+        let (first, second) = (scratch.path().join("first"), scratch.path().join("second"));
+        for directory in [&first, &second] {
+            std::fs::create_dir_all(directory).expect("create a directory");
+        }
+        // The real bash under the name, so that the version is one bash gives.
+        let bash = std::env::split_paths(&std::env::var_os("PATH").expect("a PATH"))
+            .map(|directory| directory.join("bash"))
+            .find(|file| is_program(file))
+            .expect("bash is installed");
+        std::os::unix::fs::symlink(&bash, second.join("bash")).expect("link bash");
+        for (file, mode) in [(second.join("dash"), 0o755), (first.join("ksh"), 0o644)] {
+            std::fs::write(&file, "").expect("write a file");
+            std::fs::set_permissions(&file, PermissionsExt::from_mode(mode)).expect("set the mode");
+        }
+        let path = std::env::join_paths([&first, &second]).expect("a path");
+        let line = evidence_on(&path);
+        let version = bash_version(&bash).expect("bash names its version");
+        assert_eq!(
+            line,
+            format!(
+                "shells: bash {version} at {0}/bash, dash at {0}/dash, no ksh, no busybox",
+                second.display()
+            )
+        );
+        assert_eq!(
+            evidence_on(std::ffi::OsStr::new("")),
+            "shells: no bash, no dash, no ksh, no busybox"
+        );
+    }
 
     fn cell(shell: &str, version: &str, dialect: Option<&str>) -> Cell {
         Cell {
