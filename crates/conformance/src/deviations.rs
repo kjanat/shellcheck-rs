@@ -1216,7 +1216,8 @@ fn nothing_to_negate(
 }
 
 /// The oracle's findings on a twin of a script. The twin gets the script's own file name, in a
-/// directory of its own, so that a recognised extension selects the dialect there too.
+/// directory of its own, so that a recognised extension selects the dialect there too. `None`
+/// where the oracle's exit status does not fit its report.
 fn oracle_on_a_twin(
     runner: &Oracle,
     twin: &str,
@@ -1225,8 +1226,9 @@ fn oracle_on_a_twin(
 ) -> Option<Vec<CommentKey>> {
     let base = std::path::Path::new(filename).file_name()?.to_str()?;
     let name = format!("{}/{base}", runner.name());
-    let (comments, _) = runner.check_named(&name, twin, shell, None).ok()?;
-    Some(crate::oracle_keys(&comments))
+    let (comments, status) = runner.check_named(&name, twin, shell, None).ok()?;
+    // ShellCheck ends with 1 after a report with findings, and with 0 after one without.
+    (status == i32::from(!comments.is_empty())).then(|| crate::oracle_keys(&comments))
 }
 
 /// The script with ` :` after each `!` that negates nothing, and the port's findings on it. The
@@ -2303,6 +2305,38 @@ mod tests {
         let mut noted = oracle;
         noted.insert(0, key(9999));
         assert_eq!(sanctions(&port, &noted), [""; 0]);
+    }
+
+    /// A report without findings and an exit status other than 0 is no answer.
+    #[cfg(unix)]
+    #[test]
+    fn the_answer_on_a_twin_needs_the_exit_status_that_fits_it() {
+        use crate::oracle::testing::Scratch;
+        use crate::oracle::testing::fake_oracle;
+        if shell_accepts("! # c", "bash") != Some(true) {
+            return;
+        }
+        let oracle = [key(1072)];
+        let sanctions = |test: &str, body: &str| {
+            let scratch = Scratch::new(test);
+            let runner = fake_oracle(scratch.path(), body);
+            let shell = Some("bash");
+            ids(&sanctioned(
+                "! # c",
+                "-",
+                shell,
+                &[],
+                &oracle,
+                Some(&runner),
+            ))
+        };
+        let report = r#"printf '{"comments":[]}\n'"#;
+        assert_eq!(
+            sanctions("twin-status-0", report),
+            ["upstream-false-parse-error"]
+        );
+        let failed = format!("{report}; exit 3");
+        assert_eq!(sanctions("twin-status-3", &failed), [""; 0]);
     }
 
     #[test]
