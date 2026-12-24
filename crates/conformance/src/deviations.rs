@@ -785,17 +785,42 @@ fn command_of_the_error<'command>(
         .find(|c| first_error(&text[..c.start]).as_ref() != Some(error))
 }
 
-/// The end of the parentheses that open at `open`, before `end`. `None` where none opens there.
+/// The end of the parentheses that open at `open`, before `end`. `None` where none opens there,
+/// or where they do not close. A parenthesis that is quoted or escaped is text to the shell and
+/// counts for nothing.
 fn closing_parenthesis(text: &str, open: usize, end: usize) -> Option<usize> {
-    let mut depth = 0;
-    for (at, character) in text.get(open..end)?.char_indices() {
-        match character {
-            '(' => depth += 1,
-            ')' if depth == 1 => return Some(open + at + 1),
-            ')' => depth -= 1,
-            _ if depth == 0 => return None,
+    // Every byte that matters is ASCII, and no byte of a longer character is.
+    let bytes = text.get(open..end)?.as_bytes();
+    if bytes.first() != Some(&b'(') {
+        return None;
+    }
+    // The quote that closes the text from `from` on, where a backslash can escape it.
+    let closing_quote = |from: usize, quote: u8, escapes: bool| {
+        let mut at = from;
+        while let Some(&byte) = bytes.get(at) {
+            match byte {
+                b'\\' if escapes => at += 1,
+                _ if byte == quote => return Some(at),
+                _ => {}
+            }
+            at += 1;
+        }
+        None
+    };
+    let mut depth = 0_usize;
+    let mut at = 0;
+    while let Some(&byte) = bytes.get(at) {
+        match byte {
+            b'(' => depth += 1,
+            b')' if depth == 1 => return Some(open + at + 1),
+            b')' => depth -= 1,
+            b'\\' => at += 1,
+            b'"' => at = closing_quote(at + 1, b'"', true)?,
+            // `$'…'` takes a backslash before a quote, `'…'` does not.
+            b'\'' => at = closing_quote(at + 1, b'\'', at > 0 && bytes[at - 1] == b'$')?,
             _ => {}
         }
+        at += 1;
     }
     None
 }
@@ -2294,6 +2319,38 @@ mod tests {
         let mut all = refusals.clone();
         all.push(&between);
         assert_eq!(where_bash_stops(script, &places, &all), refusals);
+    }
+
+    #[test]
+    fn a_quoted_parenthesis_does_not_end_a_nested_array() {
+        let shell = Some("bash");
+        for first in ["(')')", "('(')", r#"(")")"#, r"(\))", r"(\()", r"($'\')')"] {
+            let script = format!("a=( {first} (2) )\n");
+            let port = crate::port_keys(&script, "-", shell).expect("port");
+            let refusals = port.iter().filter(|k| k.code == 9003).count();
+            assert_eq!(refusals, 2, "{script}");
+            let oracle: Vec<_> = port.iter().filter(|k| k.code != 9003).cloned().collect();
+            assert_eq!(
+                ids(&sanctioned(&script, "-", shell, &port, &oracle, None)),
+                ["refused-by-bash"],
+                "{script}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_closing_parenthesis_is_the_one_that_the_shell_reads() {
+        let end_of = |text: &str| closing_parenthesis(text, 0, text.len());
+        assert_eq!(end_of("(1 2) x"), Some(5));
+        assert_eq!(end_of("((1) (2)) x"), Some(9));
+        assert_eq!(end_of("(')') x"), Some(5));
+        assert_eq!(end_of(r#"("a)b" c) x"#), Some(9));
+        assert_eq!(end_of(r#"("a\")b") x"#), Some(9));
+        assert_eq!(end_of(r"(\)) x"), Some(4));
+        assert_eq!(end_of(r"($'\')') x"), Some(8));
+        assert_eq!(end_of("x (1)"), None);
+        assert_eq!(end_of("(1 2"), None);
+        assert_eq!(end_of("(')"), None);
     }
 
     #[test]
