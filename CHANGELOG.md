@@ -34,7 +34,8 @@
   with `|`, `||`, `&&` or `&`.
 - SC2333 and SC2334 ("always false") and SC2055, SC2056 and SC2252 ("always true") stay
   silent when both tests compare with the same value, such as
-  `[[ $a -eq 1 && $a -eq "1" ]]`. ShellCheck warns there.
+  `[[ $a -eq 1 && $a -eq "1" ]]`, and when the value changes in between, such as
+  `(( a++ == 1 && a++ == 2 ))`. ShellCheck warns there.
 - SC2016 reads two backticks on different lines of a quoted text as a command only
   when a command name follows the first one. SC2022 looks at each line of a `grep`
   pattern, and SC2089 also reports a quote before a line break.

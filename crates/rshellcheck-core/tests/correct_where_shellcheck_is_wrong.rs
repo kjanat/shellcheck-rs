@@ -103,6 +103,50 @@ fn two_tests_for_different_values_are_always_false() {
     }
 }
 
+/// Bash runs `echo` in each of the first list, and never in the second one.
+#[test]
+fn a_value_that_changes_can_equal_two_constants() {
+    let warns = |script: &str| {
+        let codes = codes(Shell::Bash, script);
+        [2056, 2333, 2334].iter().any(|code| codes.contains(code))
+    };
+    for script in [
+        "a=1; (( a++ == 1 && a++ == 2 )) && echo",
+        "a=2; (( --a == 1 && --a == 0 )) && echo",
+        "a=7; (( a++ == 7 && a++ == 010 )) && echo",
+        "a=1; (( a++ != 1 || a++ != 2 )) || echo",
+        "a=5; (( (a=1) == 1 && (a=1) == 01 )) && echo",
+        "a=1; (( (a+=1) == 2 && (a+=1) == 3 )) && echo",
+        "a=1; [ $((a++)) -eq 1 ] && [ $((a++)) -eq 2 ] && echo",
+        "a=(x y); i=0; [ \"${a[i++]}\" = x ] && [ \"${a[i++]}\" = y ] && echo",
+    ] {
+        assert!(!warns(script), "{script}");
+    }
+    for script in [
+        "a=1; (( a++ == 1 && a++ == 01 )) && echo",
+        "a=1; (( a++ == 1 && a++ == 1 )) && echo",
+        "a=1; (( a++ == 1 && a++ == 3 )) && echo",
+        "a=1; (( a-- == 1 && a-- == 2 )) && echo",
+        "a=1; (( a++ != 1 || a++ != 01 )) || echo",
+        "a=--x; [ \"${a#--}\" = x ] && [ \"${a#--}\" = y ] && echo",
+    ] {
+        assert!(warns(script), "{script}");
+    }
+}
+
+/// `[ ]` refuses an empty number in bash, dash and busybox. It is 0 in `[[ ]]`, ksh and zsh.
+#[test]
+fn an_empty_number_is_zero_where_the_shell_reads_it_so() {
+    let single = "[ \"$a\" -eq 0 ] && [ \"$a\" -eq '' ]";
+    let double = "[[ $a -eq 0 && $a -eq '' ]]";
+    for shell in [Shell::Bash, Shell::Dash, Shell::BusyboxSh] {
+        assert!(codes(shell, single).contains(&2333), "{shell:?}");
+    }
+    assert!(!codes(Shell::Ksh, single).contains(&2333));
+    assert!(!codes(Shell::Bash, &format!("#!/bin/zsh\n{single}")).contains(&2333));
+    assert!(!codes(Shell::Bash, double).contains(&2333));
+}
+
 #[test]
 fn text_with_backticks_on_two_lines_is_not_an_expansion() {
     assert!(!codes(Shell::Bash, "echo '|-- a\n`-- b\n`-- c'").contains(&2016));

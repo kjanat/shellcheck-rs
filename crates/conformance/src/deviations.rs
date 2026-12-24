@@ -90,8 +90,8 @@ const STABLE_TRAP_VARIABLES: Deviation = Deviation {
 
 const EQUAL_CONSTANTS: Deviation = Deviation {
     id: "equal-constants",
-    what: "the port withholds \"always true\" and \"always false\" where both tests compare with \
-           the same value",
+    what: "the port withholds \"always true\" and \"always false\" where the value can equal both \
+           constants",
 };
 
 const BACKTICKS_OVER_LINES: Deviation = Deviation {
@@ -1357,6 +1357,7 @@ mod tests {
             "#!/bin/bash\na=1; [[ $a -ne 1 || $a -ne \"1\" ]]\n",
             "#!/bin/bash\na=x; [ \"$a\" != x ] || [ \"$a\" != 'x' ]\n",
             "#!/bin/bash\na=1; (( a != 1 || a != 01 ))\n",
+            "#!/bin/bash\na=1; (( a++ == 1 && a++ == 2 ))\n",
         ] {
             let port = crate::port_keys(script, "-", None).expect("port");
             assert_eq!(port, [], "{script}");

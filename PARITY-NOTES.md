@@ -840,7 +840,12 @@ findings when `withheld_equal_constant_warnings` in
 `crates/rshellcheck-core/src/analytics/mod.rs` reports the same one.
 
 A string with an escape that shells read differently, such as `$'\cA'`, only
-equals the same text.
+equals the same text. An empty number is 0, and `[ ]` in bash, dash and busybox
+refuses it.
+
+ShellCheck also warns about `(( a++ == 1 && a++ == 2 ))`, which is true for `a=1`.
+The port adds the step to the first constant. It gives no warning for a value with
+an assignment, or with a counter inside a larger expression or an index.
 
 ## SC2016: a command in backticks over several lines
 

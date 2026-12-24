@@ -360,28 +360,27 @@ pub(super) fn check_case_against_glob(_params: &Parameters, t: &Token, out: &mut
 /// Two tests of one value against two constants.
 struct TwoConstants {
     warning: TokenComment,
-    /// The constants are the same value, such as `1` and `"1"`, so the tests don't exclude each
-    /// other.
-    same_value: bool,
+    /// The value can equal both constants, such as `1` and `"1"`, or `1` and `2` for `a++`.
+    can_equal_both: bool,
 }
 
-/// SC2055 / SC2056 / SC2252 — `checkOrNeq`. ShellCheck also warns about two equal constants.
+/// SC2055 / SC2056 / SC2252 — `checkOrNeq`. ShellCheck also warns where the value can equal both.
 pub(super) fn check_or_neq(params: &Parameters, t: &Token, out: &mut Out) {
-    let found = two_different_constants(params, t).filter(|found| !found.same_value);
+    let found = two_different_constants(params, t).filter(|found| !found.can_equal_both);
     out.extend(found.map(|found| found.warning));
 }
 
-/// SC2333 / SC2334 — `checkAndEq`. ShellCheck also warns about two equal constants.
+/// SC2333 / SC2334 — `checkAndEq`. ShellCheck also warns where the value can equal both.
 pub(super) fn check_and_eq(params: &Parameters, t: &Token, out: &mut Out) {
-    let found = two_equal_constants(params, t).filter(|found| !found.same_value);
+    let found = two_equal_constants(params, t).filter(|found| !found.can_equal_both);
     out.extend(found.map(|found| found.warning));
 }
 
-/// The warnings about two equal constants that `check_or_neq` and `check_and_eq` withhold.
+/// The warnings that `check_or_neq` and `check_and_eq` withhold.
 pub(super) fn withheld_equal_constants(params: &Parameters, t: &Token, out: &mut Out) {
     let found = two_different_constants(params, t)
         .or_else(|| two_equal_constants(params, t))
-        .filter(|found| found.same_value);
+        .filter(|found| found.can_equal_both);
     out.extend(found.map(|found| found.warning));
 }
 
@@ -391,11 +390,11 @@ fn two_different_constants(params: &Parameters, t: &Token) -> Option<TwoConstant
     use InnerToken::TA_Binary;
     use InnerToken::TC_Binary;
     use InnerToken::TC_Or;
-    let found = |code, connective: &str, op: &str, first, second| {
+    let found = |code, connective: &str, op: &str, value, first, second| {
         let message = format!("You probably wanted {connective} here, otherwise it's always true.");
         Some(TwoConstants {
             warning: make_comment(Severity::WarningC, t.id(), code, &message),
-            same_value: are_the_same_value(params, op == "-ne", first, second),
+            can_equal_both: can_equal_both(params, op == "-ne", value, first, second),
         })
     };
     match &*t.inner {
@@ -428,7 +427,7 @@ fn two_different_constants(params: &Parameters, t: &Token) -> Option<TwoConstant
                     "&&"
                 };
                 let reader = Reader::Test(*typ);
-                return found(2055, connective, op1, (reader, rhs1), (reader, rhs2));
+                return found(2055, connective, op1, lhs1, (reader, rhs1), (reader, rhs2));
             }
         }
         // Arithmetic "or"
@@ -450,7 +449,7 @@ fn two_different_constants(params: &Parameters, t: &Token) -> Option<TwoConstant
                 && w1 == w2
             {
                 let reader = Reader::Arithmetic;
-                return found(2056, "&&", "-ne", (reader, rhs1), (reader, rhs2));
+                return found(2056, "&&", "-ne", w1, (reader, rhs1), (reader, rhs2));
             }
         }
         // Command-level "or": [ x != y ] || [ x != z ]
@@ -471,6 +470,7 @@ fn two_different_constants(params: &Parameters, t: &Token) -> Option<TwoConstant
                     2252,
                     "&&",
                     &first.op,
+                    &first.value,
                     (Reader::Test(first.typ), &first.constant),
                     (Reader::Test(second.typ), &second.constant),
                 );
@@ -487,12 +487,12 @@ fn two_equal_constants(params: &Parameters, t: &Token) -> Option<TwoConstants> {
     use InnerToken::TA_Binary;
     use InnerToken::TC_And;
     use InnerToken::TC_Binary;
-    let found = |code, connective: &str, op: &str, first, second| {
+    let found = |code, connective: &str, op: &str, value, first, second| {
         let message =
             format!("You probably wanted {connective} here, otherwise it's always false.");
         Some(TwoConstants {
             warning: make_comment(Severity::WarningC, t.id(), code, &message),
-            same_value: are_the_same_value(params, op == "-eq", first, second),
+            can_equal_both: can_equal_both(params, op == "-eq", value, first, second),
         })
     };
     match &*t.inner {
@@ -523,7 +523,7 @@ fn two_equal_constants(params: &Parameters, t: &Token) -> Option<TwoConstants> {
                     "||"
                 };
                 let reader = Reader::Test(*typ);
-                return found(2333, connective, op1, (reader, rhs1), (reader, rhs2));
+                return found(2333, connective, op1, lhs1, (reader, rhs1), (reader, rhs2));
             }
         }
         // Arithmetic "and"
@@ -547,7 +547,7 @@ fn two_equal_constants(params: &Parameters, t: &Token) -> Option<TwoConstants> {
                 && is_literal_number(rhs2)
             {
                 let reader = Reader::Arithmetic;
-                return found(2334, "||", "-eq", (reader, rhs1), (reader, rhs2));
+                return found(2334, "||", "-eq", lhs1, (reader, rhs1), (reader, rhs2));
             }
         }
         // Command-level "and": [ x = y ] && [ x = z ]
@@ -566,6 +566,7 @@ fn two_equal_constants(params: &Parameters, t: &Token) -> Option<TwoConstants> {
                     2333,
                     "||",
                     &first.op,
+                    &first.value,
                     (Reader::Test(first.typ), &first.constant),
                     (Reader::Test(second.typ), &second.constant),
                 );
@@ -587,17 +588,26 @@ impl Reader {
     /// Whether `010` is 8. Bash reads it so in `[[ ]]` and `(( ))`, and sh, dash and busybox do in
     /// `$(( ))`. It is 10 in `[ ]`, and everywhere in ksh, mksh and zsh.
     fn reads_octal(self, params: &Parameters) -> bool {
-        let is_added = || named_dialect(&params.root).is_some_and(Dialect::is_added);
         match (params.shell, self) {
             (_, Self::Test(ConditionType::SingleBracket)) | (Shell::Ksh, _) => false,
-            (Shell::Bash, _) => !is_added(),
+            (Shell::Bash, _) => !is_an_added_dialect(params),
             (_, Self::Test(ConditionType::DoubleBracket)) => false,
             (_, Self::Arithmetic) => true,
         }
     }
 
+    /// Whether an empty text is 0. `[ ]` refuses it in bash, dash and busybox.
+    fn reads_empty_as_zero(self, params: &Parameters) -> bool {
+        !matches!(self, Self::Test(ConditionType::SingleBracket))
+            || params.shell == Shell::Ksh
+            || is_an_added_dialect(params)
+    }
+
     /// The digits of the number without leading zeros. `None` where the shell reads no number.
     fn number(self, params: &Parameters, constant: &str) -> Option<String> {
+        if constant.is_empty() && !self.reads_empty_as_zero(params) {
+            return None;
+        }
         let digits = constant.trim_start_matches('0');
         if digits.is_empty() || digits.len() == constant.len() || !self.reads_octal(params) {
             return Some(digits.to_string());
@@ -607,13 +617,54 @@ impl Reader {
     }
 }
 
-/// Whether both constants are known and the shell reads them as the same value.
-fn are_the_same_value(
+fn is_an_added_dialect(params: &Parameters) -> bool {
+    named_dialect(&params.root).is_some_and(Dialect::is_added)
+}
+
+/// What a second evaluation of a value gives.
+enum SecondValue {
+    /// The first value plus this step.
+    Step(i8),
+    Unknown,
+}
+
+fn second_value(value: &Token) -> SecondValue {
+    let mut counters = 0;
+    let mut assignments = 0;
+    value.visit_preorder(&mut |t| match &*t.inner {
+        InnerToken::TA_Unary { op, .. } if op.contains("++") || op.contains("--") => counters += 1,
+        InnerToken::TA_Assignment { .. } => assignments += 1,
+        InnerToken::T_DollarBraced { op, .. } if counts_in_an_index(op) => assignments += 1,
+        _ => {}
+    });
+    match (&*value.inner, counters, assignments) {
+        (_, 0, 0) => SecondValue::Step(0),
+        (InnerToken::TA_Unary { op, .. }, 1, 0) if op.contains("++") => SecondValue::Step(1),
+        (InnerToken::TA_Unary { op, .. }, 1, 0) if op.contains("--") => SecondValue::Step(-1),
+        _ => SecondValue::Unknown,
+    }
+}
+
+/// Whether the text in `${..}` has an index such as `i++`. The parser leaves it as text.
+fn counts_in_an_index(braced: &Token) -> bool {
+    let text = ast_lib::oversimplify_concat(braced);
+    text.split_once('[')
+        .and_then(|(_, rest)| rest.split_once(']'))
+        .is_some_and(|(index, _)| index.contains("++") || index.contains("--"))
+}
+
+/// Whether `value` can equal the first constant and then the second one. It can't where a constant
+/// is unknown.
+fn can_equal_both(
     params: &Parameters,
     are_numbers: bool,
+    value: &Token,
     (reader1, constant1): (Reader, &Token),
     (reader2, constant2): (Reader, &Token),
 ) -> bool {
+    let SecondValue::Step(step) = second_value(value) else {
+        return true;
+    };
     let (Some(first), Some(second)) = (
         ast_lib::comparable_literal_string(constant1),
         ast_lib::comparable_literal_string(constant2),
@@ -623,9 +674,22 @@ fn are_the_same_value(
     if !are_numbers {
         return first == second;
     }
-    reader1
-        .number(params, &first)
-        .is_some_and(|number| reader2.number(params, &second) == Some(number))
+    let (Some(first), Some(second)) = (
+        reader1.number(params, &first),
+        reader2.number(params, &second),
+    ) else {
+        return false;
+    };
+    if step == 0 {
+        return first == second;
+    }
+    let value_of = |digits: &str| match digits {
+        "" => Some(0),
+        _ => digits.parse::<i128>().ok(),
+    };
+    value_of(&first)
+        .and_then(|first| first.checked_add(step.into()))
+        .is_some_and(|next| value_of(&second) == Some(next))
 }
 
 /// SC2050 / SC2193 — `checkConstantIfs`.
