@@ -6,12 +6,14 @@ a faithful port and gating it against the Haskell binary as an oracle.
 Correct output comes first. An entry's **Port** line says whether the port
 already differs. An entry that the port still reproduces is a bug to fix here.
 A difference needs a *sanctioned deviation*, a class that the conformance
-harness proves from evidence it gathers while comparing. Today there are eleven
+harness proves from evidence it gathers while comparing. Today there are fourteen
 classes: `upstream-false-parse-error` (the oracle rejects the file, the port
 does not, and `<shell> -n` agrees with the port), `interpreter-path-typo`,
 `upstream-function-tail-cd`, `completed-statement-notes`, `unclosed-test-quote`,
 `added-dialect`, `stable-trap-variables`, `equal-constants`,
-`backticks-over-lines`, `signal-only-cleanup-trap` and `refused-by-bash`. See
+`backticks-over-lines`, `signal-only-cleanup-trap`, `refused-by-bash`,
+`disabled-parse-errors`, `guard-after-line-feed` and `bats-test-without-name`.
+See
 `crates/conformance/src/deviations.rs`; missing evidence means the difference
 counts as a divergence, so each class fails closed.
 
@@ -1002,6 +1004,117 @@ satisfy another class. Without bash the difference counts as a divergence.
 
 `cargo conformance-syntax` lists the scripts that bash refuses and that get no
 error at all.
+
+## SC1009, SC1072 and SC1073: a directive that does not disable them
+
+```sh
+printf '%s\n' '# shellcheck disable=all' 'echo `(`' 'if' | shellcheck -f gcc -s sh -
+printf '%s\n' 'echo hi' '# shellcheck disable=SC1072' 'echo `(`' | shellcheck -f gcc -s sh -
+```
+
+```
+-:2:6: note: The mentioned syntax error was in this backtick expansion. [SC1009]
+-:2:7: error: Couldn't parse this explicit subshell. Fix to allow more checks. [SC1073]
+-:2:8: error: Expected a command. Fix any mentioned problems and try again. [SC1072]
+```
+
+```
+-:3:6: note: The mentioned syntax error was in this backtick expansion. [SC1009]
+-:3:7: error: Couldn't parse this explicit subshell. Fix to allow more checks. [SC1073]
+-:3:8: error: Expected a command. Fix any mentioned problems and try again. [SC1072]
+```
+
+The first file fails at the `if`, and `disable=all` hides that error and not the
+ones in the backticks. In the second file the directive belongs to the `echo`,
+and SC1072 comes all the same. The text of a `trap` does the same. With
+`disable=all` as the first line of a file that parses, ShellCheck gives nothing.
+
+**What the shell does.** dash refuses the second script when it reads it. bash
+prints `hi`, reports the syntax error in the command substitution and goes on.
+The errors are real. A directive that names them asks not to see them.
+
+**Why.** `tryWithErrors` reads the text of backticks and of a trap, and adds its
+errors with `addParseProblem`, which asks no directive. `parseShell` removes
+them afterwards only for a directive of the whole file, and only when the file
+parses.
+
+**Port: diverges.** Deviation `disabled-parse-errors`. The port asks the
+directives for these errors too, so both commands print nothing, and the
+second one prints the two codes that it does not disable. The harness removes
+an SC1009, SC1072 or SC1073 that only the oracle gives when the script holds
+backticks or a trap and the port gives that finding at that place once every
+`disable=` is spelt `disablE=`. The rest must be equal.
+
+## SC2154: a `-` or a `?` after a line feed in an expansion
+
+```sh
+printf 'echo "${a/b\n-}"\n' | shellcheck -f gcc -s bash -
+printf 'echo "${a/b\n_}"\n' | shellcheck -f gcc -s bash -
+```
+
+The first gives nothing. The second gives
+
+```
+-:1:7: warning: a is referenced but not assigned. [SC2154]
+```
+
+**What the shell does**
+
+```
+$ printf 'a=xb; echo "${a/b\n-}"; echo "[${a#x\n?}]"; echo "${a\n-}"\n' > t; bash t
+xb
+[xb]
+t: line 4: ${a
+-}: bad substitution
+```
+
+Neither `-` is a default. bash replaces and removes a pattern in the first two,
+and refuses the third when it runs.
+
+**Why.** `guardRegex` is `^(\[.*\])?:?[-?]`, and it is applied to all that
+follows the name. With regex-tdfa `^` also matches after each line feed, so a
+`-` or a `?` at the start of a later line counts as `${a-}` or `${a?}`.
+
+**Port: diverges.** Deviation `guard-after-line-feed`. The port looks for the
+guard after the name only, and gives SC2154 at 1:7 for all three. The harness
+removes an SC2154 over several lines that the oracle lacks when the oracle
+gives it for the same script with `_` for the `-` or the `?`. It does not
+cover a reference to the same variable before such an expansion, where
+ShellCheck is silent as well.
+
+## A bats `@test` without a name
+
+```sh
+printf '@test { echo hi; }\n' | shellcheck -f gcc -s bash -
+```
+
+ShellCheck gives nothing.
+
+**What the shell does.** Bats rewrites a line into a function when it matches
+`@test[[:blank:]]+(.*[^[:blank:]])[[:blank:]]+\{(.*)$`, so a test needs a name
+before the `{`. This line stays as it is, and bash refuses it:
+
+```
+t: line 1: syntax error near unexpected token `}'
+t: line 1: `@test { echo hi; }'
+```
+
+Bats is not installed here. The pattern is the one in its preprocessor.
+
+**Why.** `readBatsName` takes the line up to the last ` {`. Without one the
+name is empty, and `readBraceGroup` reads the rest.
+
+**Port: diverges.** Deviation `bats-test-without-name`.
+
+```
+-:1:1: error: Couldn't parse this bats @test. Fix to allow more checks. [SC1073]
+-:1:7: error:  Fix any mentioned problems and try again. [SC1072]
+```
+
+The harness sanctions this when the port's SC1073 stands at an `@test` whose
+line has no name, `bash -n` refuses the script, and both tools reject the same
+script with `_test` for that word in the same way. The port then has no tree,
+so what ShellCheck finds in the rest of such a file is not compared.
 
 ## A filename that starts with `-`
 

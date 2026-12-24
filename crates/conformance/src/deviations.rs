@@ -100,6 +100,24 @@ const BACKTICKS_OVER_LINES: Deviation = Deviation {
            for the same text on one line",
 };
 
+const DISABLED_PARSE_ERRORS: Deviation = Deviation {
+    id: "disabled-parse-errors",
+    what: "the port leaves out the parse errors of text in backticks or in a trap that a \
+           directive disables",
+};
+
+const GUARD_AFTER_LINE_FEED: Deviation = Deviation {
+    id: "guard-after-line-feed",
+    what: "the port gives SC2154 where a `-` or a `?` after a line feed in an expansion is no \
+           default",
+};
+
+const BATS_TEST_WITHOUT_NAME: Deviation = Deviation {
+    id: "bats-test-without-name",
+    what: "bats reads no test without a name and bash refuses the text, so the port rejects the \
+           file",
+};
+
 /// The codes upstream emits for an unknown interpreter: SC1071 for a shell on
 /// its refusal list, SC1008 for any other shebang, SC1103 for a `shell=`
 /// directive.
@@ -641,16 +659,9 @@ fn without_backticks_over_lines(
 /// The script with a space for each line break in the single-quoted text of a finding, and the
 /// finding there. `None` where that text has no backticks.
 fn on_one_line(script: &str, finding: &CommentKey) -> Option<(String, CommentKey)> {
-    let at = |line: i64, column: i64| {
-        let line = usize::try_from(line).ok()?.checked_sub(1)?;
-        let column = usize::try_from(column).ok()?.checked_sub(1)?;
-        let start: usize = script.split_inclusive('\n').take(line).map(str::len).sum();
-        let (offset, _) = script[start..].char_indices().nth(column)?;
-        Some(start + offset)
-    };
-    let start = at(finding.line, finding.column)?;
+    let start = byte_at(script, finding.line, finding.column)?;
     // The closing quote can be the last character of the script.
-    let end = at(finding.end_line, finding.end_column - 1)? + 1;
+    let end = byte_at(script, finding.end_line, finding.end_column - 1)? + 1;
     let text = script.get(start..end)?;
     if !(text.starts_with('\'') && text.ends_with('\'') && text.contains('`')) {
         return None;
@@ -667,6 +678,158 @@ fn on_one_line(script: &str, finding: &CommentKey) -> Option<(String, CommentKey
         ..finding.clone()
     };
     Some((twin, moved))
+}
+
+/// The index of the byte at a line and a column of a report, where each character is one column.
+fn byte_at(script: &str, line: i64, column: i64) -> Option<usize> {
+    let line = usize::try_from(line).ok()?.checked_sub(1)?;
+    let column = usize::try_from(column).ok()?.checked_sub(1)?;
+    let start: usize = script.split_inclusive('\n').take(line).map(str::len).sum();
+    let (offset, _) = script[start..].char_indices().nth(column)?;
+    Some(start + offset)
+}
+
+/// The port's findings without each SC2154 that the oracle lacks for an expansion where a `-` or
+/// a `?` starts a line. Upstream's pattern for a default matches at the start of each line of
+/// what follows the name. The evidence is the oracle's answer with `_` for that character, which
+/// must hold the finding.
+fn without_guards_after_a_line_feed(
+    script: &str,
+    filename: &str,
+    shell: Option<&str>,
+    port: &[CommentKey],
+    oracle: &[CommentKey],
+    runner: Option<&Oracle>,
+) -> Option<Vec<CommentKey>> {
+    let is_added = |k: &CommentKey| k.code == 2154 && k.line < k.end_line && !oracle.contains(k);
+    if !port.iter().any(is_added) {
+        return None;
+    }
+    let floor = Dialect::from(port_parameters(script, filename, shell)?.shell).name();
+    let is_ours = |k: &CommentKey| {
+        is_added(k)
+            && without_guards(script, k).is_some_and(|twin| {
+                runner
+                    .and_then(|runner| runner.check_one(&twin, Some(floor)).ok())
+                    .is_some_and(|(comments, _)| crate::oracle_keys(&comments).contains(k))
+            })
+    };
+    let rest: Vec<_> = port.iter().filter(|k| !is_ours(k)).cloned().collect();
+    (rest.len() < port.len()).then_some(rest)
+}
+
+/// The script with `_` for each `-` or `?` that `^(\[.*\])?:?[-?]` finds at the start of a later
+/// line in the expansion of a finding. `None` where it finds none.
+fn without_guards(script: &str, finding: &CommentKey) -> Option<String> {
+    let start = byte_at(script, finding.line, finding.column)?;
+    let end = byte_at(script, finding.end_line, finding.end_column - 1)? + 1;
+    let text = script.get(start..end)?;
+    if !(text.starts_with("${") && text.ends_with('}')) {
+        return None;
+    }
+    let mut guards = Vec::new();
+    for (feed, _) in text.match_indices('\n') {
+        let line_start = start + feed + 1;
+        let line = script[line_start..end].lines().next().unwrap_or_default();
+        // After no index, or after each `]` that can close one.
+        let after_an_index = line
+            .match_indices(']')
+            .filter(|_| line.starts_with('['))
+            .map(|(bracket, _)| bracket + 1);
+        for at in std::iter::once(0).chain(after_an_index) {
+            let rest = &line[at..];
+            let guard = at + usize::from(rest.starts_with(':'));
+            if line[guard..].starts_with(['-', '?']) {
+                guards.push(line_start + guard);
+            }
+        }
+    }
+    if guards.is_empty() {
+        return None;
+    }
+    let mut twin = script.to_string();
+    for guard in guards {
+        twin.replace_range(guard..=guard, "_");
+    }
+    Some(twin)
+}
+
+/// The oracle's findings without the parse errors that a directive disables and the port leaves
+/// out. Upstream gives them for text in backticks or in a trap, where the file fails later or
+/// the directive is not the file's own. The evidence is the port's answer with no directive that
+/// disables a code: it must give each of them at the same place. `None` where none qualifies.
+fn without_disabled_parse_errors(
+    script: &str,
+    filename: &str,
+    shell: Option<&str>,
+    port: &[CommentKey],
+    oracle: &[CommentKey],
+) -> Option<Vec<CommentKey>> {
+    let is_missing = |k: &CommentKey| FATAL_PARSE_CODES.contains(&k.code) && !port.contains(k);
+    // A directive of the same length that no tool knows.
+    let undisabled = script.replace("disable=", "disablE=");
+    let has_nested_text = script.contains('`') || script.contains("trap");
+    if !oracle.iter().any(is_missing) || !has_nested_text || undisabled == script {
+        return None;
+    }
+    let reported = crate::port_keys(&undisabled, filename, shell).ok()?;
+    let rest: Vec<_> = oracle
+        .iter()
+        .filter(|k| !is_missing(k) || !reported.contains(k))
+        .cloned()
+        .collect();
+    (rest.len() < oracle.len()).then_some(rest)
+}
+
+/// Whether the port alone rejects the file at a bats `@test` without a name. Bats reads a test
+/// only where a name stands before the `{`, and bash refuses what is left. The oracle's own
+/// evidence is its answer with `_test` for the word: it must reject that file as the port does.
+/// What the oracle finds in the script itself, the port has no tree to find.
+fn bats_test_without_name(
+    script: &str,
+    filename: &str,
+    shell: Option<&str>,
+    port: &[CommentKey],
+    oracle: &[CommentKey],
+    runner: Option<&Oracle>,
+) -> bool {
+    let rejection = "Couldn't parse this bats @test. Fix to allow more checks.";
+    let Some(start) = port
+        .iter()
+        .find(|k| k.code == 1073 && k.message == rejection)
+        .and_then(|k| byte_at(script, k.line, k.column))
+    else {
+        return false;
+    };
+    let line = script[start..].lines().next().unwrap_or_default();
+    let is_blank = |c: char| c == ' ' || c == '\t';
+    // `@test[[:blank:]]+(.*[^[:blank:]])[[:blank:]]+\{(.*)$` is what bats reads as a test.
+    let has_no_name = line.strip_prefix("@test").is_some_and(|rest| {
+        let body = rest.trim_start_matches(is_blank);
+        body.len() < rest.len()
+            && body.starts_with('{')
+            && !body.contains(" {")
+            && !body.contains("\t{")
+    });
+    let only_the_port_rejects = codes(port).contains(&1072)
+        && !codes(oracle).contains(&1072)
+        && port
+            .iter()
+            .all(|k| FATAL_PARSE_CODES.contains(&k.code) || oracle.contains(k));
+    if !has_no_name || !only_the_port_rejects || shell_accepts(script, "bash") != Some(false) {
+        return false;
+    }
+    let twin = format!("{}_{}", &script[..start], &script[start + 1..]);
+    let answer = runner
+        .and_then(|runner| runner.check_one(&twin, shell).ok())
+        .map(|(comments, _)| crate::oracle_keys(&comments));
+    // SC1089 says that the parser stopped at a `}` that closes nothing.
+    answer.is_some_and(|answer| {
+        codes(&answer)
+            .iter()
+            .any(|code| [1072, 1089].contains(code))
+            && crate::port_keys(&twin, filename, shell) == Ok(answer)
+    })
 }
 
 /// The interpreter to check a script against: what `--shell` said, else what the
@@ -893,17 +1056,20 @@ fn codes(keys: &[CommentKey]) -> Vec<i64> {
     keys.iter().map(|k| k.code).collect()
 }
 
-const CLASSES: [&Deviation; 11] = [
+const CLASSES: [&Deviation; 14] = [
     &INTERPRETER_PATH_TYPO,
     &SIGNAL_ONLY_CLEANUP_TRAP,
     &REFUSED_BY_BASH,
     &BACKTICKS_OVER_LINES,
+    &GUARD_AFTER_LINE_FEED,
     &STABLE_TRAP_VARIABLES,
     &EQUAL_CONSTANTS,
+    &DISABLED_PARSE_ERRORS,
     &ADDED_DIALECT,
     &COMPLETED_PARSE_NOTES,
     &UNCLOSED_TEST_QUOTE,
     &FUNCTION_TAIL_CD,
+    &BATS_TEST_WITHOUT_NAME,
     &FALSE_PARSE_ERROR,
 ];
 
@@ -1001,6 +1167,7 @@ fn explain(
         (&SIGNAL_ONLY_CLEANUP_TRAP, without_cleanup_traps as Without),
         (&REFUSED_BY_BASH, without_refusals),
         (&BACKTICKS_OVER_LINES, without_backticks_over_lines),
+        (&GUARD_AFTER_LINE_FEED, without_guards_after_a_line_feed),
     ];
     for (class, without_added) in additions {
         if enabled(class)
@@ -1023,6 +1190,31 @@ fn explain(
             );
         }
     }
+    if enabled(&DISABLED_PARSE_ERRORS)
+        && let Some(rest) = without_disabled_parse_errors(script, filename, shell, port, oracle)
+    {
+        return with(
+            &DISABLED_PARSE_ERRORS,
+            agree_or_explain(classes, script, filename, shell, port, &rest, runner),
+        );
+    }
+    explain_as_a_whole(classes, script, filename, shell, port, oracle, runner)
+}
+
+/// The classes that explain all of a difference, or none of it.
+fn explain_as_a_whole(
+    classes: &[&'static Deviation],
+    script: &str,
+    filename: &str,
+    shell: Option<&str>,
+    port: &[CommentKey],
+    oracle: &[CommentKey],
+    runner: Option<&Oracle>,
+) -> Option<Vec<&'static Deviation>> {
+    let enabled = |d: &Deviation| classes.iter().any(|c| c.id == d.id);
+    let with = |d: &'static Deviation, rest: Option<Vec<&'static Deviation>>| {
+        rest.map(|ids| std::iter::once(d).chain(ids).collect())
+    };
     if enabled(&ADDED_DIALECT)
         && let Some(floor) = added_dialect(script, filename, shell, port, oracle, runner)
     {
@@ -1046,6 +1238,11 @@ fn explain(
     }
     if enabled(&FUNCTION_TAIL_CD) && function_tail_cd(script, filename, shell, port, oracle) {
         return Some(vec![&FUNCTION_TAIL_CD]);
+    }
+    if enabled(&BATS_TEST_WITHOUT_NAME)
+        && bats_test_without_name(script, filename, shell, port, oracle, runner)
+    {
+        return Some(vec![&BATS_TEST_WITHOUT_NAME]);
     }
     if !enabled(&FALSE_PARSE_ERROR) {
         return None;
@@ -2068,6 +2265,132 @@ mod tests {
             shifted.push(key(9998));
         }
         [unrelated, shifted]
+    }
+
+    #[test]
+    fn a_parse_error_that_a_directive_disables_needs_the_ports_answer_without_it() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        for script in [
+            "#!/bin/sh\n# shellcheck disable=all\necho `(`\nif\n",
+            "#!/bin/sh\n# shellcheck disable=SC1072\necho `(`\nif\n",
+            "#!/bin/sh\necho hi\n# shellcheck disable=SC1072\necho `(`\n",
+            "#!/bin/sh\necho hi\n# shellcheck disable=all\ntrap '(' INT\necho $1\n",
+        ] {
+            let (port, oracle) = both(script, None, &runner);
+            assert_ne!(port, oracle, "{script}");
+            let sanctions = |port: &[CommentKey], oracle: &[CommentKey]| {
+                ids(&sanctioned(script, "-", None, port, oracle, Some(&runner)))
+            };
+            assert_eq!(
+                sanctions(&port, &oracle),
+                ["disabled-parse-errors"],
+                "{script}"
+            );
+            for oracle in changed(&oracle, &FATAL_PARSE_CODES) {
+                assert_eq!(sanctions(&port, &oracle), [""; 0], "{script}");
+            }
+            let [unrelated, _] = changed(&port, &[]);
+            assert_eq!(sanctions(&unrelated, &oracle), [""; 0], "{script}");
+        }
+        // Without a directive the port has no reason to leave an error out.
+        let script = "#!/bin/sh\necho `(`\n";
+        let (complete, oracle) = both(script, None, &runner);
+        assert_eq!(complete, oracle);
+        let port: Vec<_> = oracle.iter().filter(|k| k.code != 1072).cloned().collect();
+        assert!(sanctioned(script, "-", None, &port, &oracle, Some(&runner)).is_empty());
+    }
+
+    #[test]
+    fn a_dash_after_a_line_feed_in_an_expansion_needs_the_oracles_answer_for_a_name() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        for script in [
+            "#!/bin/bash\necho \"${a/b\n-}\"\n",
+            "#!/bin/bash\necho \"${a%x\n:-}\" \"${b}\"\n",
+            "#!/bin/sh\necho \"${a#b\n[1]?}\"\n",
+            "#!/bin/bash\necho \"${a/b\n-}\" \"${c#x\ny\n:?}\"\n",
+        ] {
+            let (port, oracle) = both(script, None, &runner);
+            assert_ne!(port, oracle, "{script}");
+            let sanctions = |port: &[CommentKey], runner| {
+                ids(&sanctioned(script, "-", None, port, &oracle, runner))
+            };
+            assert_eq!(
+                sanctions(&port, Some(&runner)),
+                ["guard-after-line-feed"],
+                "{script}"
+            );
+            assert_eq!(sanctions(&port, None), [""; 0]);
+            for port in changed(&port, &[2154]) {
+                assert_eq!(sanctions(&port, Some(&runner)), [""; 0], "{script}");
+            }
+        }
+        // A `-` in the first line is a default for both, and one in a later line of a text is
+        // no guard at all.
+        assert_eq!(
+            without_guards(
+                "echo \"${a/b\n-}\"",
+                &CommentKey {
+                    column: 7,
+                    end_line: 2,
+                    end_column: 3,
+                    ..key(2154)
+                }
+            ),
+            Some("echo \"${a/b\n_}\"".to_string())
+        );
+        assert_eq!(
+            without_guards(
+                "echo \"${a/b\nc-}\"",
+                &CommentKey {
+                    column: 7,
+                    end_line: 2,
+                    end_column: 4,
+                    ..key(2154)
+                }
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn a_bats_test_without_a_name_needs_bash_and_the_oracles_answer_without_the_test() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        for (script, shell) in [
+            ("#!/bin/sh\n@test { echo; }\n", None),
+            ("@test {\n  [ -e t ] || e\n}\n", Some("bash")),
+            (
+                "#!/usr/bin/env bats\nload x\n@test  \t{ run a; }\necho $1\n",
+                None,
+            ),
+        ] {
+            let (port, oracle) = both(script, shell, &runner);
+            assert_ne!(port, oracle, "{script}");
+            let sanctions = |port: &[CommentKey], runner| {
+                ids(&sanctioned(script, "-", shell, port, &oracle, runner))
+            };
+            assert_eq!(
+                sanctions(&port, Some(&runner)),
+                ["bats-test-without-name"],
+                "{script}"
+            );
+            assert_eq!(sanctions(&port, None), [""; 0]);
+            for port in changed(&port, &[1073]) {
+                assert_eq!(sanctions(&port, Some(&runner)), [""; 0], "{script}");
+            }
+        }
+        // Both tools read a test with a name, and bats does too.
+        let (port, oracle) = both(
+            "#!/usr/bin/env bats\n@test \"a\" { true; }\n",
+            None,
+            &runner,
+        );
+        assert_eq!(port, oracle);
     }
 
     #[test]

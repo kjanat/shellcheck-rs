@@ -1297,7 +1297,10 @@ impl Parser {
         self.frozen_contexts = outer;
         self.failure = saved;
         // `addParseProblem (makeErrorFor err)` then `notesForContext`, so the
-        // error comes first.
+        // error comes first. Upstream asks no directive for these, so a
+        // disabled code comes back when the file fails later or the
+        // directive is not the file's own. `failure_notes` asks here too: a
+        // disabled code stays disabled.
         if let Some(err) = notes.iter().find(|n| n.code == 1072) {
             self.problems.push(err.clone());
         }

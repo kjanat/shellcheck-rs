@@ -266,3 +266,49 @@ fn a_pattern_for_a_whole_argument_does_not_match_one_of_its_lines() {
         assert!(codes(Shell::Bash, script).contains(&code), "{script:?}");
     }
 }
+
+/// ShellCheck gives these three codes for text in backticks or in a trap that does not parse,
+/// also where a directive disables them: when the file fails later, or the directive is not the
+/// file's own.
+#[test]
+fn a_directive_disables_the_parse_errors_of_text_in_backticks_and_traps() {
+    for script in [
+        "# shellcheck disable=all\necho `(`\nif",
+        "# shellcheck disable=SC1009,SC1072,SC1073\necho `(`\nif",
+        "echo hi\n# shellcheck disable=SC1009,SC1072,SC1073\necho `(`",
+        "echo hi\n# shellcheck disable=SC1009,SC1072,SC1073\ntrap '(' INT",
+        "# shellcheck disable=all\ntrap '(' INT\nif",
+    ] {
+        assert_eq!(codes(Shell::Sh, script), [0; 0], "{script:?}");
+    }
+    assert_eq!(codes(Shell::Sh, "echo `(`"), [1009, 1073, 1072]);
+}
+
+/// ShellCheck takes a `-` or a `?` after a line feed in an expansion for a default or an error
+/// message, and gives no SC2154. Bash expands the first two and prints nothing. It refuses
+/// the third.
+#[test]
+fn a_dash_after_a_line_feed_in_an_expansion_gives_no_default() {
+    for script in [
+        "echo \"${a/b\n-}\"",
+        "echo \"${a#x\n?}\"",
+        "echo \"${a\n-}\"",
+    ] {
+        assert!(codes(Shell::Bash, script).contains(&2154), "{script:?}");
+    }
+    assert!(!codes(Shell::Bash, "echo \"${a-\n}\"").contains(&2154));
+}
+
+/// Bats reads a test only where a name stands before the `{`. ShellCheck takes an empty name.
+/// Bash then meets a `}` that closes nothing.
+#[test]
+fn a_bats_test_without_a_name_is_no_test() {
+    for script in [
+        "@test { echo; }",
+        "@test {\n  echo\n}",
+        "@test  \t{ echo; }",
+    ] {
+        assert_eq!(codes(Shell::Bash, script), [1073, 1072], "{script:?}");
+    }
+    assert_eq!(codes(Shell::Bash, "@test \"a\" { true; }"), [0; 0]);
+}
