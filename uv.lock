@@ -39,12 +39,12 @@ wheels = [
 
 [[package]]
 name = "rshellcheck"
-version = "2.0.0"
+version = "2.1.0"
 source = { editable = "bindings/native/python" }
 
 [[package]]
 name = "rshellcheck-wasm"
-version = "2.0.0"
+version = "2.1.0"
 source = { editable = "bindings/wasm/python" }
 dependencies = [
     { name = "wasmtime" },
