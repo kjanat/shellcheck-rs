@@ -5,6 +5,9 @@
 //! [`crate::deviations`] sanctions it. A script that ShellCheck gives no answer for was not
 //! compared, and it fails the run with an error. So does a script that ShellCheck was not asked
 //! about, because a worker gave up on it first.
+//!
+//! The port has a process of its own for each script, and a deadline (see [`crate::port`]). A
+//! script that it gives no answer for is named, and it fails the run with an error too.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -15,8 +18,9 @@ use actions_rs::Annotation;
 use crate::Args;
 use crate::CommentKey;
 use crate::judge::Comparison;
-use crate::judge::compare;
+use crate::judge::compare_with;
 use crate::oracle;
+use crate::port::Port;
 use crate::script_files;
 
 /// A parse error in one tool can hide hundreds of findings in it.
@@ -24,11 +28,15 @@ const SHOWN_PER_SCRIPT: usize = 10;
 
 pub fn run(args: &Args) -> Result<bool, String> {
     let workers = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
-    run_with(args, workers, &|| oracle::Oracle::new(args.oracle()))
+    let tools = Tools {
+        new_oracle: &|| oracle::Oracle::new(args.oracle()),
+        port: &Port::of_this_run()?,
+    };
+    run_with(args, workers, &tools)
 }
 
-/// [`run`] with `workers` workers, each with an oracle that `new_oracle` makes.
-fn run_with(args: &Args, workers: usize, new_oracle: &NewOracle) -> Result<bool, String> {
+/// [`run`] with `workers` workers, which compare with `tools`.
+fn run_with(args: &Args, workers: usize, tools: &Tools) -> Result<bool, String> {
     let mut paths: Vec<PathBuf> = Vec::new();
     for directory in &args.script_files.scripts {
         let found = script_files::below(directory, is_shell_script)?;
@@ -38,10 +46,11 @@ fn run_with(args: &Args, workers: usize, new_oracle: &NewOracle) -> Result<bool,
     if paths.is_empty() {
         return Err("no scripts to compare: name a directory with --scripts".to_string());
     }
-    let compared = compare_each(new_oracle, &paths, args.shell.as_deref(), workers)?;
+    let compared = compare_each(tools, &paths, args.shell.as_deref(), workers)?;
 
     let (mut identical, mut sanctioned, mut differing) = (0usize, 0usize, 0usize);
     let mut unanswered = 0usize;
+    let mut port_unanswered = 0usize;
     let mut not_asked: BTreeMap<String, usize> = BTreeMap::new();
     let mut classes: BTreeMap<&'static str, usize> = BTreeMap::new();
     for (path, comparison) in compared {
@@ -77,18 +86,13 @@ fn run_with(args: &Args, workers: usize, new_oracle: &NewOracle) -> Result<bool,
                 unanswered += 1;
                 *not_asked.entry(why).or_default() += 1;
             }
+            Comparison::NoPortAnswer(why) => {
+                port_unanswered += 1;
+                print_no_port_answer(&path, &why);
+            }
         }
     }
-    // A worker that gives up on its oracle leaves the rest of its share, which can be a quarter
-    // of the scripts. They have one reason, so they are counted and not listed.
-    for (why, scripts) in &not_asked {
-        println!("\n{scripts} scripts were not given to ShellCheck: {why}");
-        if crate::reports_to_ci() {
-            Annotation::new()
-                .title(format!("{scripts} scripts not given to ShellCheck"))
-                .error(why);
-        }
-    }
+    print_not_asked(&not_asked);
     println!();
     for (id, scripts) in &classes {
         println!("sanctioned deviation [{id}]: {scripts} scripts");
@@ -97,6 +101,7 @@ fn run_with(args: &Args, workers: usize, new_oracle: &NewOracle) -> Result<bool,
         "real scripts: {} scripts, {identical} identical, {sanctioned} sanctioned, {differing} differ, {unanswered} without an answer from ShellCheck",
         paths.len()
     );
+    let summary = format!("{summary}, {port_unanswered} without an answer from rshellcheck");
     println!("{summary}");
     crate::job_summary(
         &summary,
@@ -106,6 +111,7 @@ fn run_with(args: &Args, workers: usize, new_oracle: &NewOracle) -> Result<bool,
             ("sanctioned", &sanctioned),
             ("differing", &differing),
             ("unanswered", &unanswered),
+            ("port_unanswered", &port_unanswered),
         ],
     );
     if unanswered > 0 {
@@ -115,11 +121,46 @@ fn run_with(args: &Args, workers: usize, new_oracle: &NewOracle) -> Result<bool,
             paths.len()
         ));
     }
+    if port_unanswered > 0 {
+        return Err(format!(
+            "rshellcheck gives no answer for {port_unanswered} of {} scripts, so they were not compared",
+            paths.len()
+        ));
+    }
     Ok(differing == 0)
 }
 
-/// What makes the oracle of one worker.
-type NewOracle<'a> = dyn Fn() -> Result<oracle::Oracle, String> + Sync + 'a;
+/// Say that the port gave no answer for the script at `path`, as the run says it for ShellCheck.
+fn print_no_port_answer(path: &std::path::Display, why: &str) {
+    println!("\n{path}\n  rshellcheck gives no answer: {why}");
+    if crate::reports_to_ci() {
+        Annotation::new()
+            .title(format!("No answer from rshellcheck for {path}"))
+            .error(why);
+    }
+}
+
+/// Say how many scripts ShellCheck was not asked about, for each reason.
+///
+/// A worker that gives up on its oracle leaves the rest of its share, which can be a quarter of
+/// the scripts. They have one reason, so they are counted and not listed.
+fn print_not_asked(not_asked: &BTreeMap<String, usize>) {
+    for (why, scripts) in not_asked {
+        println!("\n{scripts} scripts were not given to ShellCheck: {why}");
+        if crate::reports_to_ci() {
+            Annotation::new()
+                .title(format!("{scripts} scripts not given to ShellCheck"))
+                .error(why);
+        }
+    }
+}
+
+/// What the workers compare the scripts with.
+struct Tools<'a> {
+    /// Makes the oracle of one worker.
+    new_oracle: &'a (dyn Fn() -> Result<oracle::Oracle, String> + Sync),
+    port: &'a Port,
+}
 
 /// [`compare_each`] with the oracle that a path names, for the tests.
 #[cfg(test)]
@@ -129,13 +170,17 @@ fn compare_in_parallel<'path>(
     shell: Option<&str>,
     workers: usize,
 ) -> Result<Vec<(&'path Path, Comparison)>, String> {
-    compare_each(&|| oracle::Oracle::new(oracle), paths, shell, workers)
+    let tools = Tools {
+        new_oracle: &|| oracle::Oracle::new(oracle),
+        port: &Port::of_this_run()?,
+    };
+    compare_each(&tools, paths, shell, workers)
 }
 
 /// Each path with its comparison, in order. A worker takes every `workers`th path and has an oracle
 /// of its own.
 fn compare_each<'path>(
-    new_oracle: &NewOracle,
+    tools: &Tools,
     paths: &'path [PathBuf],
     shell: Option<&str>,
     workers: usize,
@@ -150,7 +195,7 @@ fn compare_each<'path>(
                     .step_by(workers)
                     .cloned()
                     .collect();
-                compare(&new_oracle()?, &share, shell)
+                compare_with(&(tools.new_oracle)()?, tools.port, &share, shell)
             }));
         }
         running
@@ -406,10 +451,61 @@ mod tests {
             let oracle = oracle::Oracle::new(&oracle.to_string_lossy())?;
             Ok(oracle.with_allowance(Duration::from_millis(100), Duration::ZERO))
         };
-        let error = run_with(&args, 1, &quick).expect_err("a script was not compared");
+        let tools = Tools {
+            new_oracle: &quick,
+            port: &Port::of_this_run().expect("port"),
+        };
+        let error = run_with(&args, 1, &tools).expect_err("a script was not compared");
         assert!(
             error.ends_with("gives no answer for 4 of 5 scripts, so they were not compared"),
             "{error}"
+        );
+    }
+
+    /// The port runs out of time on one script. The run names it, compares the others, and ends
+    /// with an error, because that script was not compared.
+    #[cfg(unix)]
+    #[test]
+    fn a_script_the_port_gives_no_answer_for_fails_the_run_with_an_error() {
+        use std::time::Duration;
+        let scratch = Scratch::new("real-port-hangs");
+        drop(fake_oracle(scratch.path(), DIRTY_ORACLE));
+        let port_scratch = Scratch::new("real-port-hangs-port");
+        drop(fake_oracle(
+            port_scratch.path(),
+            r#"case $(cat) in *hang*) exec sleep 30 ;; esac; echo '{"comments":[]}'"#,
+        ));
+        let oracle = scratch.path().join("oracle");
+        let tools = Tools {
+            new_oracle: &|| oracle::Oracle::new(&oracle.to_string_lossy()),
+            port: &Port::process(
+                port_scratch.path().join("oracle"),
+                Duration::from_millis(100),
+            ),
+        };
+        let run_on = |scripts: &[&str]| {
+            let directory = scratch.path().join(format!("scripts-{}", scripts.len()));
+            std::fs::create_dir_all(&directory).expect("create the directory");
+            for (index, text) in scripts.iter().enumerate() {
+                let script = format!("#!/bin/sh\n{text}\n");
+                std::fs::write(directory.join(format!("{index}.sh")), script).expect("write");
+            }
+            let args = Args::try_parse_from([
+                "conformance".as_ref(),
+                "real-scripts".as_ref(),
+                "--scripts".as_ref(),
+                directory.as_os_str(),
+            ])
+            .expect("args");
+            run_with(&args, 2, &tools)
+        };
+        assert_eq!(run_on(&["true"]), Ok(true));
+        assert_eq!(
+            run_on(&["true", "# hang", "true"]),
+            Err(
+                "rshellcheck gives no answer for 1 of 3 scripts, so they were not compared"
+                    .to_string()
+            )
         );
     }
 

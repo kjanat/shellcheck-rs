@@ -12,7 +12,9 @@
 //! ```
 //!
 //! A verdict is `identical`, `sanctioned`, or `differs`. A file the oracle
-//! produced nothing parseable for is `differs`: the judge fails closed. A run
+//! produced nothing parseable for is `differs`: the judge fails closed. So is a
+//! file the port gave no answer for within its time (see [`crate::port`]), and
+//! standard error has the reason for either. A run
 //! without a path judged nothing, which is a harness error. The
 //! oracle is whatever `--oracle` names, at any version, since the caller picks
 //! the build it compares against.
@@ -32,7 +34,7 @@ use crate::deviations;
 use crate::keys_match;
 use crate::oracle;
 use crate::oracle_keys;
-use crate::port_keys;
+use crate::port::Port;
 
 /// One file's verdict.
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -91,6 +93,9 @@ pub enum Comparison {
     NoOracleAnswer(String),
     /// The oracle was given up on before this file's turn, with the reason.
     NotAsked(String),
+    /// The port gave no findings for the file, with the reason: it ran out of
+    /// time, it died, or the comparison panicked.
+    NoPortAnswer(String),
 }
 
 impl From<(String, Comparison)> for Judgement {
@@ -100,7 +105,8 @@ impl From<(String, Comparison)> for Judgement {
             Comparison::Sanctioned(ids) => (Verdict::Sanctioned, ids),
             Comparison::Differs { .. }
             | Comparison::NoOracleAnswer(_)
-            | Comparison::NotAsked(_) => (Verdict::Differs, Vec::new()),
+            | Comparison::NotAsked(_)
+            | Comparison::NoPortAnswer(_) => (Verdict::Differs, Vec::new()),
         };
         Self {
             path,
@@ -124,6 +130,18 @@ pub fn judge(
     }) {
         return Err(why.clone());
     }
+    // `differs` is the verdict for a file without an answer too. The reason tells them apart.
+    for (path, comparison) in paths.iter().zip(&comparisons) {
+        match comparison {
+            Comparison::NoOracleAnswer(why) => {
+                eprintln!("judge: {path}: ShellCheck gives no answer: {why}");
+            }
+            Comparison::NoPortAnswer(why) => {
+                eprintln!("judge: {path}: rshellcheck gives no answer: {why}");
+            }
+            _ => {}
+        }
+    }
     Ok(paths
         .iter()
         .cloned()
@@ -135,6 +153,16 @@ pub fn judge(
 /// Check each of `paths` with both tools, in order.
 pub fn compare(
     oracle: &oracle::Oracle,
+    paths: &[impl AsRef<Path>],
+    shell: Option<&str>,
+) -> Result<Vec<Comparison>, String> {
+    compare_with(oracle, &Port::of_this_run()?, paths, shell)
+}
+
+/// [`compare`], with `port` as the port.
+pub fn compare_with(
+    oracle: &oracle::Oracle,
+    port: &Port,
     paths: &[impl AsRef<Path>],
     shell: Option<&str>,
 ) -> Result<Vec<Comparison>, String> {
@@ -179,25 +207,52 @@ pub fn compare(
             };
             let ok = oracle_keys(comments);
             let filename = oracle.dir().join(name).to_string_lossy().into_owned();
-            let pk = port_keys(script, &filename, shell)?;
-            if keys_match(&pk, &ok) {
-                return Ok(Comparison::Identical);
-            }
-            let ids: Vec<&'static str> =
-                match deviations::decided(script, &filename, shell, &pk, &ok, oracle) {
-                    Ok(classes) => classes.iter().map(|d| d.id).collect(),
-                    Err(why) => return Ok(Comparison::NoOracleAnswer(why)),
-                };
-            Ok(if ids.is_empty() {
-                Comparison::Differs {
-                    port: pk,
-                    oracle: ok,
-                }
-            } else {
-                Comparison::Sanctioned(ids)
-            })
+            // A class runs the port in this process, on twins of the script. A panic there is
+            // about this script, and the others are still compared.
+            let against = || against_port(oracle, port, script, &filename, shell, ok);
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(against)).unwrap_or_else(
+                |panic| {
+                    let said = panic.downcast_ref::<String>().map(String::as_str);
+                    let said = said.or_else(|| panic.downcast_ref::<&str>().copied());
+                    let said = said.unwrap_or("it gave no message");
+                    Ok(Comparison::NoPortAnswer(format!(
+                        "the comparison panicked: {said}"
+                    )))
+                },
+            )
         })
         .collect()
+}
+
+/// What the port finds in `script` against `ok`, the findings of the oracle.
+fn against_port(
+    oracle: &oracle::Oracle,
+    port: &Port,
+    script: &str,
+    filename: &str,
+    shell: Option<&str>,
+    ok: Vec<CommentKey>,
+) -> Result<Comparison, String> {
+    let pk = match port.keys(script, filename, shell)? {
+        Ok(pk) => pk,
+        Err(why) => return Ok(Comparison::NoPortAnswer(why)),
+    };
+    if keys_match(&pk, &ok) {
+        return Ok(Comparison::Identical);
+    }
+    let ids: Vec<&'static str> =
+        match deviations::decided(script, filename, shell, &pk, &ok, oracle) {
+            Ok(classes) => classes.iter().map(|d| d.id).collect(),
+            Err(why) => return Ok(Comparison::NoOracleAnswer(why)),
+        };
+    Ok(if ids.is_empty() {
+        Comparison::Differs {
+            port: pk,
+            oracle: ok,
+        }
+    } else {
+        Comparison::Sanctioned(ids)
+    })
 }
 
 #[cfg(test)]
@@ -460,6 +515,54 @@ mod tests {
                 "{why}"
             );
         }
+    }
+
+    /// The port has a process of its own and a deadline for each file. A file
+    /// it gives no answer for has the reason, and the next one is compared.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_the_port_gives_no_answer_for_does_not_end_the_run() {
+        use std::time::Duration;
+        let dir = Scratch::new("port-hangs");
+        let oracle = fake_oracle(dir.path(), "{\"comments\":[]}");
+        let port_dir = Scratch::new("port-hangs-port");
+        drop(oracle::testing::fake_oracle(
+            port_dir.path(),
+            r#"case $(cat) in *hang*) exec sleep 30 ;; esac; echo '{"comments":[]}'"#,
+        ));
+        let port = Port::process(port_dir.path().join("oracle"), Duration::from_millis(100));
+        let paths = [
+            write(dir.path(), "hang.sh", "#!/bin/sh\n# hang\n"),
+            write(dir.path(), "clean.sh", "#!/bin/sh\ntrue\n"),
+        ];
+        let compared = compare_with(&oracle, &port, &paths, None).expect("compare");
+        let [Comparison::NoPortAnswer(why), Comparison::Identical] = &compared[..] else {
+            panic!("another result for a file");
+        };
+        assert!(why.starts_with("no answer within 100ms: "), "{why}");
+        let verdict = Judgement::from((paths[0].clone(), Comparison::NoPortAnswer(why.clone())));
+        assert_eq!(verdict.verdict, Verdict::Differs);
+    }
+
+    /// A panic while one file is compared is about that file.
+    #[cfg(unix)]
+    #[test]
+    fn a_panic_names_its_file_and_the_next_is_compared() {
+        let dir = Scratch::new("port-panics");
+        let oracle = fake_oracle(dir.path(), "{\"comments\":[]}");
+        let port = Port::here(|script, filename, shell| {
+            assert!(!script.contains("boom"), "the port met {}", "boom");
+            crate::port_keys(script, filename, shell)
+        });
+        let paths = [
+            write(dir.path(), "boom.sh", "#!/bin/sh\n# boom\n"),
+            write(dir.path(), "clean.sh", "#!/bin/sh\ntrue\n"),
+        ];
+        let compared = compare_with(&oracle, &port, &paths, None).expect("compare");
+        let [Comparison::NoPortAnswer(why), Comparison::Identical] = &compared[..] else {
+            panic!("another result for a file");
+        };
+        assert_eq!(why, "the comparison panicked: the port met boom");
     }
 
     /// `conformance judge` as the benchmark runs it: `flags` after the command

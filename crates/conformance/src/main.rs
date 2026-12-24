@@ -19,7 +19,9 @@
 //!   alone must never be read as "parity".
 //!
 //! The port runs in-process (`rshellcheck_core::check_script`); only the oracle
-//! costs a process, and those are batched.
+//! costs a process, and those are batched. `real-scripts` and `judge` read
+//! scripts that people wrote, and there the port has a process and a deadline
+//! for each script (see [`port`]).
 //!
 //! A script that ShellCheck gives no answer for was not compared, and it fails
 //! either run with a harness error (see [`unanswered`]).
@@ -33,6 +35,7 @@ mod deviations;
 mod fuzz;
 mod judge;
 mod oracle;
+mod port;
 mod real_scripts;
 mod schemas;
 mod script_files;
@@ -210,6 +213,20 @@ pub fn port_keys_with(
     shell: Option<&str>,
     optional: &[String],
 ) -> Result<Vec<CommentKey>, String> {
+    json1_keys(
+        &port_comments(script, filename, shell, optional),
+        script,
+        filename,
+    )
+}
+
+/// The port's comments on `script`, which [`port_keys_with`] turns into keys.
+fn port_comments(
+    script: &str,
+    filename: &str,
+    shell: Option<&str>,
+    optional: &[String],
+) -> Vec<PositionedComment> {
     let spec = CheckSpec {
         filename: filename.to_string(),
         script: script.to_string(),
@@ -221,7 +238,7 @@ pub fn port_keys_with(
         &spec,
         shell.and_then(parse_dialect),
     );
-    json1_keys(&result.comments, script, filename)
+    result.comments
 }
 
 fn json1_keys(
@@ -612,6 +629,10 @@ pub enum Command {
     Judge,
     /// Both tools on the scripts below each `--scripts` directory.
     RealScripts,
+    /// The port on the script on standard input, in the process that `real-scripts` and
+    /// `judge` start for each script.
+    #[value(hide = true)]
+    Port,
 }
 
 #[derive(Parser)]
@@ -659,6 +680,10 @@ pub struct Args {
     /// Dialect to check as, as `--shell` would name it to either tool.
     #[arg(long, env = "CONFORMANCE_SHELL")]
     shell: Option<String>,
+
+    /// The file name that `port` checks its script under.
+    #[arg(long = "as", value_name = "NAME", hide = true)]
+    checked_as: Option<String>,
 
     /// Print only the verdict.
     #[arg(long, env = "QUIET")]
@@ -835,6 +860,7 @@ fn main() -> ExitCode {
         Command::Schemas => schemas::run(),
         Command::Judge => judge::run(&args),
         Command::RealScripts => real_scripts::run(&args),
+        Command::Port => port::run(&args),
         Command::Extract => {
             let src = std::path::Path::new(&args.repo).join("src/ShellCheck");
             corpus::coverage(&src).and_then(|coverage| {

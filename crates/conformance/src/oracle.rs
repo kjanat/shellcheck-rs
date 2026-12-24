@@ -12,6 +12,7 @@
 
 use std::collections::HashMap;
 use std::io::Read;
+use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
@@ -143,7 +144,7 @@ fn resolve(spec: &str) -> Result<PathBuf, String> {
 /// files: a `comments` array whose every entry carries each json1 field the
 /// comparison reads and names one of `paths`. A comment naming no file or
 /// another file would otherwise leave every real input looking clean.
-fn json1_report(stdout: &[u8], paths: &[String]) -> Option<Vec<Vec<Value>>> {
+pub fn json1_report(stdout: &[u8], paths: &[String]) -> Option<Vec<Vec<Value>>> {
     let stdout = String::from_utf8_lossy(stdout);
     let report = serde_json::from_str::<Value>(stdout.trim()).ok()?;
     let mut by_path = vec![Vec::new(); paths.len()];
@@ -198,10 +199,10 @@ enum Ended {
     OutOfTime(Duration),
 }
 
-/// What one oracle invocation produced.
-struct Run {
+/// What one invocation of the oracle, or of the port in a process of its own, produced.
+pub struct Run {
     ended: Ended,
-    stdout: Vec<u8>,
+    pub stdout: Vec<u8>,
     stderr: Vec<u8>,
 }
 
@@ -219,7 +220,7 @@ impl Run {
     }
 
     /// The exit code, with -1 for a process a signal ended.
-    const fn code(&self) -> i32 {
+    pub const fn code(&self) -> i32 {
         match self.ended {
             Ended::Exited(code) => code,
             Ended::Signalled | Ended::OutOfTime(_) => -1,
@@ -228,7 +229,7 @@ impl Run {
 
     /// Why the oracle gave no usable report: how it ended and the first line
     /// it wrote to standard error, which is what names an upstream bug.
-    fn failure(&self) -> String {
+    pub fn failure(&self) -> String {
         let stderr = String::from_utf8_lossy(&self.stderr);
         let why = stderr
             .lines()
@@ -424,17 +425,36 @@ impl Oracle {
         shell: Option<&str>,
         enable: Option<&str>,
     ) -> Result<Run, String> {
-        let running = |e: std::io::Error| format!("running {}: {e}", self.binary.display());
-        let mut child = self
-            .command(shell, enable)
-            .args(paths)
-            .stdin(Stdio::null())
+        let mut command = self.command(shell, enable);
+        command.args(paths);
+        Self::run_within(&mut command, None, self.allowance.for_scripts(paths.len()))
+    }
+
+    /// Run `command` with `input` on its standard input, killing it once
+    /// `limit` runs out. `Err` means it could not be started. The port in a
+    /// process of its own runs this way too.
+    pub fn run_within(
+        command: &mut Command,
+        input: Option<&str>,
+        limit: Duration,
+    ) -> Result<Run, String> {
+        let program = command.get_program().to_string_lossy().into_owned();
+        let running = |e: std::io::Error| format!("running {program}: {e}");
+        let mut child = command
+            .stdin(input.map_or_else(Stdio::null, |_| Stdio::piped()))
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .map_err(running)?;
-        let limit = self.allowance.for_scripts(paths.len());
         let deadline = Instant::now() + limit;
+        // A process that reads none of its input must not hold this thread at
+        // a full pipe. The writer ends when the process does.
+        if let (Some(mut stdin), Some(input)) = (child.stdin.take(), input) {
+            let input = input.to_string();
+            std::thread::spawn(move || {
+                let _ = stdin.write_all(input.as_bytes());
+            });
+        }
         let (sent, drained) = std::sync::mpsc::channel();
         drain(child.stdout.take(), Stream::Out, sent.clone());
         drain(child.stderr.take(), Stream::Err, sent);
