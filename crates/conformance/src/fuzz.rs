@@ -603,7 +603,9 @@ struct Search {
 
 impl Search {
     /// Check the scripts of `batch`, each with its name, in `shell` with both
-    /// tools. False once the run has `--max-findings` divergences.
+    /// tools. False once the run has `--max-findings` divergences. ShellCheck
+    /// was asked about the whole batch by then, so every script of it without
+    /// an answer is recorded, also after the last divergence.
     fn round(
         &mut self,
         oracle: &Oracle,
@@ -612,6 +614,7 @@ impl Search {
         args: &Args,
     ) -> Result<bool, String> {
         let (by_name, mut reasons) = crate::unanswered::check(oracle, batch, shell, None)?;
+        let mut more = true;
         for (name, source) in batch {
             let Some(ocomments) = by_name.get(name) else {
                 let input = shell.map_or_else(
@@ -623,6 +626,9 @@ impl Search {
                     .record(oracle, &input, source, shell, None, why);
                 continue;
             };
+            if !more {
+                continue;
+            }
             self.checked += 1;
             let ok = crate::oracle_keys(ocomments);
             let path = oracle.dir().join(name).to_string_lossy().into_owned();
@@ -653,11 +659,32 @@ impl Search {
             }
             let shell = shell.map(str::to_string);
             self.found.push((sig, shell, source.clone(), pk, ok));
-            if self.found.len() >= args.fuzzing.max_findings {
-                return Ok(false);
-            }
+            more = self.found.len() < args.fuzzing.max_findings;
         }
-        Ok(true)
+        Ok(more)
+    }
+}
+
+/// The sizes of the rounds that hold `iterations` scripts: whole rounds, then
+/// the rest.
+fn rounds(iterations: usize) -> impl Iterator<Item = usize> {
+    (0..iterations)
+        .step_by(ROUND)
+        .map(move |done| ROUND.min(iterations - done))
+}
+
+/// What the summary says about the scripts of a run with `--all-shells`. A
+/// search that `--max-findings` stopped did not ask every dialect about the
+/// last round.
+fn all_shells_note(generated: usize, stopped: bool) -> String {
+    let dialects = SHELLS.len();
+    if stopped {
+        format!(
+            " ({generated} scripts, stopped at --max-findings before each ran in {dialects} \
+             dialects)"
+        )
+    } else {
+        format!(" ({generated} scripts, each in {dialects} dialects)")
     }
 }
 
@@ -683,12 +710,12 @@ pub fn run(args: &Args) -> Result<bool, String> {
 
     let mut search = Search::default();
     let (mut generated, mut asked) = (0usize, 0usize);
+    let mut stopped = false;
 
-    let rounds = args.fuzzing.iterations.div_ceil(ROUND);
-    'rounds: for _ in 0..rounds {
+    'rounds: for size in rounds(args.fuzzing.iterations) {
         // Build a round of inputs, with the dialects it will be checked in.
         let shells = dialects(args.fuzzing.all_shells, &mut rng);
-        let batch: Vec<(String, String)> = (0..ROUND)
+        let batch: Vec<(String, String)> = (0..size)
             .map(|_| (oracle.name(), sample(&mut rng, &seeds)))
             .collect();
 
@@ -696,6 +723,7 @@ pub fn run(args: &Args) -> Result<bool, String> {
         for shell in shells {
             asked += batch.len();
             if !search.round(&oracle, &batch, shell, args)? {
+                stopped = true;
                 break 'rounds;
             }
         }
@@ -709,8 +737,7 @@ pub fn run(args: &Args) -> Result<bool, String> {
     } = search;
 
     let scripts = if args.fuzzing.all_shells {
-        let dialects = SHELLS.len();
-        format!(" ({generated} scripts, each in {dialects} dialects)")
+        all_shells_note(generated, stopped)
     } else {
         String::new()
     };
@@ -788,6 +815,55 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_last_round_holds_only_the_scripts_that_are_left() {
+        let sizes = |iterations| rounds(iterations).collect::<Vec<_>>();
+        assert_eq!(sizes(1), [1]);
+        assert_eq!(sizes(ROUND), [ROUND]);
+        assert_eq!(sizes(ROUND + 1), [ROUND, 1]);
+        assert_eq!(sizes(3 * ROUND), [ROUND; 3]);
+        assert_eq!(sizes(0), [0usize; 0]);
+    }
+
+    #[test]
+    fn a_stopped_search_does_not_claim_every_dialect() {
+        assert_eq!(
+            all_shells_note(400, false),
+            " (400 scripts, each in 6 dialects)"
+        );
+        assert_eq!(
+            all_shells_note(200, true),
+            " (200 scripts, stopped at --max-findings before each ran in 6 dialects)"
+        );
+    }
+
+    /// The divergence comes first in the round and ends the search. The script
+    /// after it has no answer, and the run still has to say so.
+    #[cfg(unix)]
+    #[test]
+    fn a_script_without_an_answer_is_recorded_after_the_last_divergence() {
+        use clap::Parser as _;
+
+        let scratch = crate::oracle::testing::Scratch::new("fuzz-unanswered-after-stop");
+        let mute = crate::unanswered::testing::dies_on("mute", 3);
+        let oracle = crate::oracle::testing::fake_oracle(scratch.path(), &mute);
+        let flags = ["conformance", "fuzz", "--quiet", "--max-findings", "1"];
+        let args = Args::try_parse_from(flags).expect("args");
+        let batch = [
+            (oracle.name(), "echo $1\n".to_string()),
+            (oracle.name(), "echo $2\n".to_string()),
+            (oracle.name(), "mute\n".to_string()),
+        ];
+        let mut search = Search::default();
+        assert_eq!(search.round(&oracle, &batch, None, &args), Ok(false));
+        assert_eq!(search.found.len(), 1);
+        assert_eq!(
+            search.checked, 1,
+            "the script after the stop is not compared"
+        );
+        assert_eq!(search.unanswered.unexplained(), 1);
+    }
+
+    #[test]
     fn rng_is_deterministic_for_a_seed() {
         let a: Vec<usize> = (0..8).map(|_| Rng::new(42).below(1000)).collect();
         let b: Vec<usize> = (0..8).map(|_| Rng::new(42).below(1000)).collect();
@@ -836,7 +912,7 @@ mod tests {
     }
 
     /// The `--shell` of each call for a whole round, as an oracle that answers nothing logs
-    /// them.
+    /// them. A call for more than one file is a round, so the round holds two scripts.
     #[cfg(unix)]
     fn dialects_of_a_round(test: &str, flags: &[&str]) -> Vec<String> {
         use clap::Parser;
@@ -871,9 +947,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn all_shells_checks_a_round_in_every_dialect() {
-        let all = dialects_of_a_round("fuzz-all-shells", &["--all-shells", "--iterations", "1"]);
+        let all = dialects_of_a_round("fuzz-all-shells", &["--all-shells", "--iterations", "2"]);
         assert_eq!(all, ["none", "bash", "sh", "dash", "ksh", "busybox"]);
-        let one = dialects_of_a_round("fuzz-one-shell", &["--iterations", "1"]);
+        let one = dialects_of_a_round("fuzz-one-shell", &["--iterations", "2"]);
         assert_eq!(one.len(), 1, "{one:?}");
     }
 

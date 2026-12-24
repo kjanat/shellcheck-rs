@@ -11,8 +11,10 @@
 //!
 //! A script in a class was still not compared. The run counts it and names its class.
 //!
-//! Each class is asked alone. A script that holds the spellings of two classes still crashes
-//! after either replacement, so it is in neither class and fails the run.
+//! Each class is asked alone. A script that two classes crash still crashes after either
+//! replacement, so it is in neither class and fails the run. A second spelling that does not
+//! crash ShellCheck, as in a comment, changes nothing: the script answers once the first is
+//! replaced, and that is the evidence its class asks for.
 
 use std::collections::BTreeMap;
 use std::collections::HashMap;
@@ -247,15 +249,16 @@ impl Unanswered {
     }
 
     /// The error that ends a run of `inputs` inputs when a script has no answer and no known
-    /// crash explains it. It names the first such script with ShellCheck's reason, so that a run
-    /// with `--quiet` says why it failed too.
+    /// crash explains it. It names the first such script with its text and ShellCheck's reason,
+    /// so that a run with `--quiet` says why it failed too, and a generated script, which has no
+    /// name of its own, can be run again.
     pub fn verdict(&self, oracle: &str, inputs: usize) -> Result<(), String> {
-        let Some((name, _, why)) = self.unexplained.first() else {
+        let Some((name, script, why)) = self.unexplained.first() else {
             return Ok(());
         };
         Err(format!(
             "{oracle} gives no answer for {} of {inputs} inputs, so they were not compared. \
-             The first is {name} ({why})",
+             The first is {name} ({why}): {script:?}",
             self.unexplained.len()
         ))
     }
@@ -469,7 +472,7 @@ mod tests {
             unanswered.verdict("shellcheck", 3),
             Err(
                 "shellcheck gives no answer for 2 of 3 inputs, so they were not compared. The \
-                 first is prop_first (exit 3: died)"
+                 first is prop_first (exit 3: died): \"true\\n\""
                     .to_string()
             )
         );
