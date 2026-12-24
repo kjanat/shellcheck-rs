@@ -21,12 +21,59 @@ use crate::script_files;
 /// A parse error in one tool can hide hundreds of findings in it.
 const SHOWN_PER_SCRIPT: usize = 10;
 
+/// A repository that `tools/real-scripts.sh` fetches: its name, its revision there, and the number
+/// of scripts that the comparison reads in it.
+type Pinned<'pin> = (&'pin str, &'pin str, usize);
+
+/// The number of scripts in each fetched repository. A change to what counts as a script moves a
+/// number here, and so does a new revision. Fewer scripts for any other reason mean that some
+/// were not compared.
+const PINNED_SCRIPTS: [(&str, usize); 10] = [
+    ("Bash-it/bash-it", 384),
+    ("akinomyoga/ble.sh", 158),
+    ("community-scripts/ProxmoxVE", 1591),
+    ("dokku/dokku", 680),
+    ("git/git", 1355),
+    ("ko1nksm/shellspec", 286),
+    ("omacom/omarchy", 1807),
+    ("openwrt/openwrt", 562),
+    ("pyenv/pyenv", 118),
+    ("scop/bash-completion", 567),
+];
+
+/// The fetched repositories. The fetcher holds the revisions, one `["name"]=revision` each.
+fn pinned() -> Result<Vec<Pinned<'static>>, String> {
+    let fetcher = include_str!("../../../tools/real-scripts.sh");
+    let revisions: Vec<(&str, &str)> = fetcher
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("[\"")?.split_once("\"]="))
+        .collect();
+    let named = |wanted: &str| revisions.iter().find(|(name, _)| *name == wanted);
+    if let Some((name, _)) = revisions
+        .iter()
+        .find(|(name, _)| !PINNED_SCRIPTS.iter().any(|(pinned, _)| pinned == name))
+    {
+        return Err(format!(
+            "real_scripts.rs pins no number of scripts for {name}"
+        ));
+    }
+    PINNED_SCRIPTS
+        .iter()
+        .map(|(name, scripts)| {
+            let (_, revision) = named(name)
+                .ok_or_else(|| format!("tools/real-scripts.sh pins no revision for {name}"))?;
+            Ok((*name, *revision, *scripts))
+        })
+        .collect()
+}
+
 pub fn run(args: &Args) -> Result<bool, String> {
     let any_version = args.any_oracle_version();
     let named = oracle::Oracle::new(args.oracle())?;
     println!("{}", oracle::verify(&named, &args.repo, any_version)?);
     drop(named);
     println!("{}", crate::shells::evidence());
+    let pinned = pinned()?;
     let mut paths: Vec<PathBuf> = Vec::new();
     let mut left_out = 0usize;
     for directory in &args.script_files.scripts {
@@ -34,7 +81,11 @@ pub fn run(args: &Args) -> Result<bool, String> {
         println!("{}: {} scripts", directory.display(), found.scripts.len());
         println!("{}", found.reasons().join("\n"));
         left_out += found.left_out();
-        paths.extend(found.scripts.into_iter().map(|(path, _)| path));
+        let scripts: Vec<PathBuf> = found.scripts.into_iter().map(|(path, _)| path).collect();
+        for line in pinned_repositories(&pinned, directory, &scripts)? {
+            println!("{line}");
+        }
+        paths.extend(scripts);
     }
     if paths.is_empty() {
         return Err("no scripts to compare: name a directory with --scripts".to_string());
@@ -104,6 +155,63 @@ pub fn run(args: &Args) -> Result<bool, String> {
         ));
     }
     Ok(differing == 0)
+}
+
+/// One line for each of the `pinned` repositories below `directory`, with its number of
+/// `scripts`. It is an error when one of them is missing, is at another revision or has another
+/// number of scripts, and when a script is in none of them: the run would compare other scripts
+/// than the pinned ones, or fewer, and its summary would not say so. A directory that holds none
+/// of the repositories has scripts of another origin, and no number is known for those.
+fn pinned_repositories(
+    pinned: &[Pinned<'_>],
+    directory: &Path,
+    scripts: &[PathBuf],
+) -> Result<Vec<String>, String> {
+    if !pinned
+        .iter()
+        .any(|(name, ..)| directory.join(name).is_dir())
+    {
+        return Ok(Vec::new());
+    }
+    let (mut lines, mut wrong) = (Vec::new(), Vec::new());
+    let mut outside = scripts.len();
+    for (name, revision, expected) in pinned {
+        let repository = directory.join(name);
+        if !repository.is_dir() {
+            wrong.push(format!("{name} is missing"));
+            continue;
+        }
+        // The fetcher checks a revision out without a branch, so `HEAD` holds the revision.
+        let head = std::fs::read_to_string(repository.join(".git/HEAD")).unwrap_or_default();
+        if head.trim() != *revision {
+            let head = head.lines().next().unwrap_or("no revision");
+            wrong.push(format!("{name} is at {head}, and {revision} is pinned"));
+        }
+        let found = scripts
+            .iter()
+            .filter(|script| script.starts_with(&repository))
+            .count();
+        outside -= found;
+        if found != *expected {
+            wrong.push(format!(
+                "{name} has {found} scripts, and {expected} are pinned"
+            ));
+        }
+        lines.push(format!("  {name}: {found} scripts, as pinned"));
+    }
+    if outside > 0 {
+        wrong.push(format!("{outside} scripts are in no pinned repository"));
+    }
+    if wrong.is_empty() {
+        return Ok(lines);
+    }
+    Err(format!(
+        "{} does not hold the pinned scripts:\n  {}\n  \
+         Fetch them with tools/real-scripts.sh. When the selection or a pin changed on purpose, \
+         move the numbers in real_scripts.rs.",
+        directory.display(),
+        wrong.join("\n  ")
+    ))
 }
 
 /// Each path with its comparison, in order. A worker takes every `workers`th path and has an oracle
@@ -341,9 +449,10 @@ mod tests {
     #[cfg(unix)]
     fn status_in(scratch: &Scratch, scripts: &[(&str, &str)], flags: &[&str]) -> u8 {
         let directory = scratch.path().join("scripts");
-        std::fs::create_dir_all(&directory).expect("create the directory");
         for (name, text) in scripts {
-            std::fs::write(directory.join(name), text).expect("write a script");
+            let script = directory.join(name);
+            std::fs::create_dir_all(script.parent().expect("a directory")).expect("create it");
+            std::fs::write(script, text).expect("write a script");
         }
         let oracle = scratch.path().join("oracle");
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -360,6 +469,115 @@ mod tests {
         let flags = flags.iter().map(std::ffi::OsStr::new);
         let args = Args::try_parse_from(args.into_iter().chain(flags)).expect("args");
         crate::status(&run(&args))
+    }
+
+    #[test]
+    fn each_repository_that_the_fetcher_names_has_its_number_of_scripts() {
+        let pinned = pinned().expect("the pins");
+        let names: Vec<&str> = pinned.iter().map(|(name, ..)| *name).collect();
+        assert_eq!(names, PINNED_SCRIPTS.map(|(name, _)| name));
+        for (name, revision, scripts) in pinned {
+            assert_eq!(revision.len(), 40, "{name}");
+            assert!(
+                revision.bytes().all(|byte| byte.is_ascii_hexdigit()),
+                "{name}"
+            );
+            assert!(scripts > 0, "{name}");
+        }
+    }
+
+    /// The scripts `names` below a scratch directory that holds the repository `a/b` at revision
+    /// `1f` and `c/d` at `2e`, and what [`pinned_repositories`] says about them.
+    fn pinned_for(
+        test: &str,
+        pinned: &[Pinned<'_>],
+        names: &[&str],
+    ) -> Result<Vec<String>, String> {
+        let scratch = Scratch::new(test);
+        for (repository, revision) in [("a/b", "1f"), ("c/d", "2e")] {
+            let git = scratch.path().join(repository).join(".git");
+            std::fs::create_dir_all(&git).expect("create a repository");
+            std::fs::write(git.join("HEAD"), format!("{revision}\n")).expect("write its revision");
+        }
+        let scripts: Vec<PathBuf> = names.iter().map(|name| scratch.path().join(name)).collect();
+        pinned_repositories(pinned, scratch.path(), &scripts)
+            .map_err(|error| error.replace(&scratch.path().display().to_string(), "DIR"))
+    }
+
+    #[test]
+    fn the_pinned_repositories_have_their_revision_and_their_number_of_scripts() {
+        let pinned = [("a/b", "1f", 2), ("c/d", "2e", 1)];
+        let names = ["a/b/x.sh", "a/b/y/z.sh", "c/d/x.sh"];
+        assert_eq!(
+            pinned_for("pinned-same", &pinned, &names),
+            Ok(vec![
+                "  a/b: 2 scripts, as pinned".to_string(),
+                "  c/d: 1 scripts, as pinned".to_string()
+            ])
+        );
+        // No repository of the table is there: the scripts have another origin.
+        let elsewhere = [("e/f", "1f", 2)];
+        assert_eq!(
+            pinned_for("pinned-none", &elsewhere, &names),
+            Ok(Vec::new())
+        );
+
+        let wrong = |test: &str, pinned: &[Pinned<'_>], names: &[&str]| -> Vec<String> {
+            let error = pinned_for(test, pinned, names).expect_err("not the pinned scripts");
+            let lines: Vec<&str> = error.lines().collect();
+            let [first, wrong @ .., last] = lines.as_slice() else {
+                panic!("{error}");
+            };
+            assert_eq!(*first, "DIR does not hold the pinned scripts:");
+            assert!(
+                last.starts_with("  Fetch them with tools/real-scripts.sh."),
+                "{last}"
+            );
+            wrong.iter().map(|line| line.trim().to_string()).collect()
+        };
+        assert_eq!(
+            wrong("pinned-fewer", &pinned, &names[1..]),
+            ["a/b has 1 scripts, and 2 are pinned"]
+        );
+        assert_eq!(
+            wrong(
+                "pinned-more",
+                &pinned,
+                &[&names[..], &["c/d/y.sh"]].concat()
+            ),
+            ["c/d has 2 scripts, and 1 are pinned"]
+        );
+        assert_eq!(
+            wrong(
+                "pinned-outside",
+                &pinned,
+                &[&names[..], &["c/x.sh", "y.sh"]].concat()
+            ),
+            ["2 scripts are in no pinned repository"]
+        );
+        let moved = [("a/b", "1f", 2), ("c/d", "3d", 1)];
+        assert_eq!(
+            wrong("pinned-moved", &moved, &names),
+            ["c/d is at 2e, and 3d is pinned"]
+        );
+        let more = [("a/b", "1f", 2), ("c/d", "2e", 1), ("e/f", "4c", 3)];
+        assert_eq!(wrong("pinned-missing", &more, &names), ["e/f is missing"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fetched_repository_with_another_number_of_scripts_fails_the_run() {
+        let clean = "#!/bin/sh\ntrue\n";
+        let (name, revision, _) = pinned().expect("the pins")[0];
+        let head = (format!("{name}/.git/HEAD"), format!("{revision}\n"));
+        let script = (format!("{name}/clean.sh"), clean.to_string());
+        let scratch = Scratch::new("real-pinned");
+        drop(fake_oracle(scratch.path(), DIRTY_ORACLE));
+        let files = [(head.0.as_str(), head.1.as_str()), (&script.0, &script.1)];
+        assert_eq!(status_in(&scratch, &files, &[]), 2);
+        let scratch = Scratch::new("real-not-pinned");
+        drop(fake_oracle(scratch.path(), DIRTY_ORACLE));
+        assert_eq!(status_in(&scratch, &[("other/clean.sh", clean)], &[]), 0);
     }
 
     #[cfg(unix)]
