@@ -585,6 +585,35 @@ pub fn verify(oracle: &Oracle, repo: &str, allow_mismatch: bool) -> Result<Strin
     ))
 }
 
+/// The ShellCheck version that `tools/oracle.json` pinned when this binary was built.
+fn pinned_version() -> Result<String, String> {
+    serde_json::from_str::<rshellcheck::oracle::UpstreamPin>(include_str!(
+        "../../../tools/oracle.json"
+    ))
+    .map(|pin| pin.version)
+    .map_err(|error| format!("tools/oracle.json: {error}"))
+}
+
+/// One line that names the oracle, for a mode that takes any ShellCheck: its version and
+/// fingerprint, and a note when the version is not the pinned one. Such a mode can't stop there,
+/// since its caller chose the binary, but its verdicts are about that binary.
+pub fn describe(oracle: &Oracle) -> String {
+    let named = oracle.version().and_then(|version| {
+        let note = match pinned_version()? {
+            pinned if pinned == version => String::new(),
+            pinned => format!(" -- not the pinned ShellCheck {pinned}"),
+        };
+        Ok(format!(
+            "version {version}, fingerprint {}{note}",
+            oracle.fingerprint()?
+        ))
+    });
+    match named {
+        Ok(named) => format!("oracle: {} {named}", oracle.binary.display()),
+        Err(error) => format!("oracle: {error}"),
+    }
+}
+
 /// Which of a run's output streams a drained buffer holds.
 #[derive(Clone, Copy)]
 enum Stream {
@@ -678,15 +707,18 @@ pub mod testing {
     }
 
     /// A shell script in `dir` standing in for the oracle, running `body` for
-    /// every invocation except `--version`.
+    /// every invocation except `--version`. It reports the pinned version.
     #[cfg(unix)]
     pub fn fake_oracle(dir: &Path, body: &str) -> Oracle {
+        fake_oracle_of(dir, &pinned_version().expect("the pin"), body)
+    }
+
+    /// [`fake_oracle`], reporting `version` as its own.
+    #[cfg(unix)]
+    pub fn fake_oracle_of(dir: &Path, version: &str, body: &str) -> Oracle {
         let fake = dir.join("oracle");
-        std::fs::write(
-            &fake,
-            format!("#!/bin/sh\n[ \"$1\" = --version ] && exit 0\n{body}\n"),
-        )
-        .expect("write oracle");
+        let banner = format!("[ \"$1\" = --version ] && echo 'version: {version}' && exit 0");
+        std::fs::write(&fake, format!("#!/bin/sh\n{banner}\n{body}\n")).expect("write oracle");
         std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755))
             .expect("chmod oracle");
         // A child another test thread forked while the write was open holds
@@ -978,6 +1010,28 @@ echo '{"comments":[]}'"#,
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let banner = verify(&o, &root.to_string_lossy(), false).unwrap();
         assert!(banner.starts_with("oracle: "), "{banner}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_oracle_of_another_version_is_named_as_such() {
+        let dir = Scratch::new("describe");
+        let pinned = pinned_version().expect("the pin");
+        let line = describe(&fake_oracle(dir.path(), "true"));
+        assert!(line.starts_with("oracle: "), "{line}");
+        assert!(line.contains(&format!(" version {pinned}, fingerprint ")));
+        assert!(!line.contains("not the pinned"), "{line}");
+        let line = describe(&fake_oracle_of(dir.path(), "0.9.0", "true"));
+        assert!(line.contains(" version 0.9.0, fingerprint "), "{line}");
+        let note = format!(" -- not the pinned ShellCheck {pinned}");
+        assert!(line.ends_with(&note), "{line}");
+        std::fs::write(dir.path().join("mute"), "").expect("write oracle");
+        let mute = Oracle::new(&dir.path().join("mute").to_string_lossy()).expect("oracle");
+        assert!(
+            describe(&mute).starts_with("oracle: running "),
+            "{}",
+            describe(&mute)
+        );
     }
 
     /// The published `rshellcheck` package cannot reach `tools/oracle.json`, so

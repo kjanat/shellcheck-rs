@@ -22,6 +22,10 @@ use crate::script_files;
 const SHOWN_PER_SCRIPT: usize = 10;
 
 pub fn run(args: &Args) -> Result<bool, String> {
+    let any_version = args.any_oracle_version();
+    let named = oracle::Oracle::new(args.oracle())?;
+    println!("{}", oracle::verify(&named, &args.repo, any_version)?);
+    drop(named);
     let mut paths: Vec<PathBuf> = Vec::new();
     let mut left_out = 0usize;
     for directory in &args.script_files.scripts {
@@ -183,6 +187,7 @@ mod tests {
     use crate::oracle::testing::DIRTY_ORACLE;
     use crate::oracle::testing::Scratch;
     use crate::oracle::testing::fake_oracle;
+    use crate::oracle::testing::fake_oracle_of;
     use clap::Parser;
 
     #[test]
@@ -327,22 +332,45 @@ mod tests {
     fn status_for(test: &str, oracle: &str, scripts: &[(&str, &str)]) -> u8 {
         let scratch = Scratch::new(test);
         drop(fake_oracle(scratch.path(), oracle));
+        status_in(&scratch, scripts, &[])
+    }
+
+    /// `conformance real-scripts` with `flags` over the scripts in `scratch/scripts`, with the
+    /// oracle that `scratch` holds.
+    #[cfg(unix)]
+    fn status_in(scratch: &Scratch, scripts: &[(&str, &str)], flags: &[&str]) -> u8 {
         let directory = scratch.path().join("scripts");
         std::fs::create_dir_all(&directory).expect("create the directory");
         for (name, text) in scripts {
             std::fs::write(directory.join(name), text).expect("write a script");
         }
         let oracle = scratch.path().join("oracle");
-        let args = Args::try_parse_from([
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let args = [
             "conformance".as_ref(),
             "real-scripts".as_ref(),
             "--oracle".as_ref(),
             oracle.as_os_str(),
+            "--repo".as_ref(),
+            root.as_os_str(),
             "--scripts".as_ref(),
             directory.as_os_str(),
-        ])
-        .expect("args");
+        ];
+        let flags = flags.iter().map(std::ffi::OsStr::new);
+        let args = Args::try_parse_from(args.into_iter().chain(flags)).expect("args");
         crate::status(&run(&args))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_oracle_of_another_version_fails_the_run_unless_it_is_allowed() {
+        let clean = ("clean.sh", "#!/bin/sh\ntrue\n");
+        let scratch = Scratch::new("real-version");
+        drop(fake_oracle_of(scratch.path(), "0.9.0", DIRTY_ORACLE));
+        assert_eq!(status_in(&scratch, &[clean], &[]), 2);
+        assert_eq!(status_in(&scratch, &[clean], &["--any-oracle-version"]), 0);
+        drop(fake_oracle(scratch.path(), DIRTY_ORACLE));
+        assert_eq!(status_in(&scratch, &[clean], &[]), 0);
     }
 
     #[cfg(unix)]

@@ -14,7 +14,8 @@
 //! A verdict is `identical`, `sanctioned`, or `differs`. A file the oracle
 //! produced nothing parseable for is `differs`: the judge fails closed. The
 //! oracle is whatever `--oracle` names, at any version, since the caller picks
-//! the build it compares against.
+//! the build it compares against. Standard error names that build, and says
+//! when its version is not the pinned one.
 //!
 //! Exit codes: 0 = no file differs, 1 = at least one does, 2 = harness error.
 
@@ -68,6 +69,7 @@ fn run_on(args: &Args, input: impl BufRead, out: &mut impl Write) -> Result<bool
         .filter(|line| line.as_ref().map_or(true, |l| !l.trim().is_empty()))
         .collect::<Result<_, _>>()?;
     let oracle = oracle::Oracle::new(args.oracle())?;
+    eprintln!("{}", oracle::describe(&oracle));
     let files = judge(&oracle, &paths, args.shell.as_deref())?;
     let json = serde_json::to_string(&Report { files: &files }).map_err(|e| e.to_string())?;
     writeln!(out, "{json}").map_err(|e| format!("writing the report: {e}"))?;
