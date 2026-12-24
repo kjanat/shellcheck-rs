@@ -302,8 +302,11 @@ verifier for the ANSI-C decoder, not by the fuzzer, which does not invent
 A crash leaves no oracle output, so the conformance harness records it apart
 from the sanctioned deviations. `Oracle::check` re-runs a batch one script at a
 time when the oracle dies, so one crashing input costs its own answer and not
-the other 199's, and both `gate` and `fuzz` end with
-`oracle crashed on N input(s)`.
+the other 199's. `gate` and `fuzz` fail on a script without an answer, except
+for this crash and the one of item 10. `unanswered.rs` holds both as classes:
+ShellCheck ended with status 1, the script holds the spelling, and ShellCheck
+answers once only the spelling is replaced. Both runs then print
+`known ShellCheck crash [escape-above-unicode]: N inputs not compared`.
 
 ---
 
@@ -371,8 +374,8 @@ crashes: SC2242 for `exit ""` in every dialect, and SC2152 for `return ""` in
 ```
 
 With `-s dash` and `-s ksh`, `return ""` gives nothing, as upstream gives
-nothing. The harness counts the crashing inputs as `oracle crashed on N
-input(s)`, as for item 5.
+nothing. The harness counts the crashing inputs under
+`known ShellCheck crash [empty-exit-status]`, as for item 5.
 
 ---
 
