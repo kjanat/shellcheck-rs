@@ -27,6 +27,10 @@ target="${root}/.cache/real-scripts"
 
 # The comparison reads every script below the directory, and each checkout loses what is no part
 # of its revision. So only the pinned checkouts may be there, and none through a link.
+if [[ -L "${target}" ]]; then
+	echo "real-scripts: ${target} is a link; remove it" >&2
+	exit 1
+fi
 mkdir -p "${target}"
 while IFS= read -r -d '' entry; do
 	name="${entry#"${target}/"}"
