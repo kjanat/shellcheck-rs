@@ -1989,6 +1989,22 @@ mod keyword_separator_and_failure_tests {
         // The body is a child, and is still analysed.
         assert!(checked("coproc foo { echo $x; }", 2086, 1, 19));
     }
+
+    // readSeparatorOp = notFollowedBy2 (string "&>") >> ...
+
+    /// Bash refuses each of the first three at the `(`.
+    #[test]
+    fn an_ampersand_before_a_process_substitution_ends_no_command() {
+        // `&>(` is no redirection, and the `&` of a `&>` is no separator.
+        assert!(has("echo a &>(cat)\n", 1070, 1, 8));
+        assert!(has("echo a &>(\n", 1070, 1, 8));
+        assert!(has("(&>(", 1072, 1, 5));
+        // A command in the background, and a redirection to a process
+        // substitution.
+        for script in ["echo a & >(cat)\n", "echo a &> >(cat)\n"] {
+            assert!(parses(script) && notes(script).is_empty(), "{script:?}");
+        }
+    }
 }
 
 #[cfg(test)]

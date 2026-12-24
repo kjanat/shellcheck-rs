@@ -43,6 +43,8 @@
   `IFS=$'\x1\n'` as `\x1` and a line feed. ShellCheck finds a backslash there.
 - A here document with a partly quoted word, such as `<<'a'b`, ends at the line
   `ab`, as in the shell. ShellCheck 0.12.0 reads it as unterminated.
+- `cmd &>(cat)` is a syntax error, as in bash and ShellCheck. The parser read it
+  as `cmd &` and `>(cat)` and reported nothing.
 
 ## [2.0.0] - 2026-12-12
 

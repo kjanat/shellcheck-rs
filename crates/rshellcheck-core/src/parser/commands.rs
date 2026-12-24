@@ -278,6 +278,13 @@ impl Parser {
                 Err(())
             })
             .await;
+        // `notFollowedBy2 (string "&>")`: a `&` before a `>` belongs to a
+        // redirection. Where none could be read, as in `a &>(b)`, it still
+        // ends no command.
+        if self.peek() == Some('&') && self.peek_at(1) == Some('>') {
+            self.fail_past(2, "Unexpected ");
+            return None;
+        }
         // `(Just Coprocess <$ readKshCoprocessOp) <|> ...`
         if self.ksh_coprocess_op_ahead() {
             self.bump();
@@ -2532,7 +2539,12 @@ impl Parser {
         // the following operator (`>`/`>>`/`<`/`<<`/...) is parsed as the
         // redirection, matching Parser.hs (`ls &> bar`, `ls &>> bar`).
         if fd.is_empty() && self.peek() == Some('&') {
-            if matches!(self.peek_at(1), Some('<' | '>')) {
+            if matches!(self.peek_at(1), Some('<' | '>')) && self.peek_at(2) == Some('(') {
+                // `redirToken` ends with `notFollowedBy2 (char '(')`, which
+                // reads the `(` before it fails: `&>(` is no redirection, and
+                // the failure sits past all three characters.
+                self.fail_past(3, "Unexpected ");
+            } else if matches!(self.peek_at(1), Some('<' | '>')) {
                 self.bump(); // &
                 fd = "&".to_string();
             } else {
