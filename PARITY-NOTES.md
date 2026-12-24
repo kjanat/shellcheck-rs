@@ -1012,7 +1012,10 @@ that finding. Bash names a line and no column, so the harness cuts the script
 off: at the end of the finding bash gives the same error, and at its start it
 does not. `time || a` needs the words after the finding. There the cut is at the
 end of the command around it, and the error must change when the finding is
-taken out.
+taken out. The line that bash names must be one of the finding. For the words
+after it, the line of the next word counts too where only line continuations
+stand between the two: after `time \` and a line break, bash stops at the `||`
+on the next line.
 
 Bash stops at its first error. To reach the next finding, the harness asks again
 with `:` in place of what bash refused. An error that is no finding's goes the
