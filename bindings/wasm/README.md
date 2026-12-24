@@ -46,20 +46,22 @@ the same `createChecker` function.
 Install the v2 module:
 
 ```sh
-go get github.com/kjanat/shellcheck-rs/bindings/wasm/go/v2@v2.0.0
+go get github.com/kjanat/shellcheck-rs/bindings/wasm/go/v2@latest
 ```
 
-Import `github.com/kjanat/shellcheck-rs/bindings/wasm/go/v2` as `shellcheck`.
-Pass the module bytes to the checker:
+Import `github.com/kjanat/shellcheck-rs/bindings/wasm/go/v2/rshellcheck` and pass the
+module bytes to the checker:
 
 ```go
 wasm, err := os.ReadFile("rshellcheck_wasm.wasm")
 if err != nil { return err }
-checker, err := shellcheck.New(ctx, wasm)
+checker, err := rshellcheck.New(ctx, wasm)
 if err != nil { return err }
 defer checker.Close(context.Background())
 result, err := checker.Check(ctx, json.RawMessage(`{"script":"echo $value","shell":"sh"}`))
 ```
+
+Package `shellcheck` in the root of the module is the old name. It still works.
 
 Use `context.WithTimeout` for execution deadlines. Cancellation invalidates that
 instance. Calls are serialized by a mutex; use separate instances for parallelism.

@@ -1,4 +1,4 @@
-package main
+package nativebinary
 
 import (
 	"bytes"
@@ -24,13 +24,13 @@ func TestSourcePinnedWrapperUsesBundledRelease(t *testing.T) {
 		"v2.0.1-0.20261021094512-67f912e61b5a",
 		"v2.0.0-wrapper.1.0.20261021094512-67f912e61b5a",
 	} {
-		rel, err := resolve(version, "linux", "amd64", releaseBase, t.TempDir())
+		rel, err := resolve("rshellcheck", version, "linux", "amd64", releaseBase, t.TempDir())
 		if err != nil || rel.label != bundledVersion || rel.proof == nil {
 			t.Fatalf("%s: %+v %v", version, rel, err)
 		}
 	}
 	for _, label := range []string{"0.12.0", "2.0.0"} {
-		other, err := resolve("v"+label, "linux", "amd64", releaseBase, t.TempDir())
+		other, err := resolve("rshellcheck", "v"+label, "linux", "amd64", releaseBase, t.TempDir())
 		if err != nil || other.proof != nil || other.label != label || other.base != releaseBase+"/rshellcheck-v"+label {
 			t.Fatalf("%+v %v", other, err)
 		}
@@ -62,7 +62,7 @@ func TestReviewedAssetsMatchEverySignedReleaseSubject(t *testing.T) {
 	}
 	for platform := range targets {
 		goos, goarch, _ := strings.Cut(platform, "/")
-		rel, err := resolve("v"+bundledVersion, goos, goarch, releaseBase, t.TempDir())
+		rel, err := resolve("rshellcheck", "v"+bundledVersion, goos, goarch, releaseBase, t.TempDir())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -191,7 +191,7 @@ func TestPublishedReleaseOfflineVerification(t *testing.T) {
 	for platform := range targets {
 		t.Run(platform, func(t *testing.T) {
 			goos, goarch, _ := strings.Cut(platform, "/")
-			rel, err := resolve("v"+bundledVersion, goos, goarch, releaseBase, t.TempDir())
+			rel, err := resolve("rshellcheck", "v"+bundledVersion, goos, goarch, releaseBase, t.TempDir())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -213,7 +213,7 @@ func TestPublishedReleaseOfflineVerification(t *testing.T) {
 			}
 			if goos == runtime.GOOS && goarch == runtime.GOARCH {
 				var output bytes.Buffer
-				if status := execute(binary, []string{"--version"}, strings.NewReader(""), &output, io.Discard); status != 0 || !strings.Contains(output.String(), bundledVersion) {
+				if status := execute("rshellcheck", binary, []string{"--version"}, strings.NewReader(""), &output, io.Discard); status != 0 || !strings.Contains(output.String(), bundledVersion) {
 					t.Fatalf("native execution: %d %q", status, output.String())
 				}
 			}
