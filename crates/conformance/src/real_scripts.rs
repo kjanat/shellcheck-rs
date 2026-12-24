@@ -11,6 +11,8 @@
 //! check them.
 
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::fmt::Write as _;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -46,8 +48,7 @@ pub fn run(args: &Args) -> Result<bool, String> {
 
     let (mut identical, mut sanctioned, mut differing) = (0usize, 0usize, 0usize);
     let mut unanswered = 0usize;
-    let mut classes: BTreeMap<&'static str, Excused> = BTreeMap::new();
-    let mut report = String::new();
+    let mut excused = Sanctions::default();
     for (path, comparison) in compared {
         let path = on_one_line(&path.display().to_string());
         match comparison {
@@ -58,13 +59,7 @@ pub fn run(args: &Args) -> Result<bool, String> {
                 oracle,
             } => {
                 sanctioned += 1;
-                let findings = one_sided(&port, &oracle);
-                for id in &ids {
-                    let excused = classes.entry(id).or_default();
-                    excused.scripts += 1;
-                    excused.findings += findings.len();
-                }
-                report.push_str(&sanction(&path, &ids, findings));
+                excused.add(&path, &ids, &port, &oracle);
             }
             Comparison::Differs { port, oracle } => {
                 differing += 1;
@@ -89,11 +84,11 @@ pub fn run(args: &Args) -> Result<bool, String> {
         }
     }
     println!();
-    for line in sanctioned_lines(&classes) {
+    for line in sanctioned_lines(&excused.classes) {
         println!("{line}");
     }
     if let Some(file) = &args.script_files.sanctioned_report {
-        write_report(file, &report)?;
+        write_report(file, &excused.report)?;
         println!(
             "each sanctioned script and what was excused: {}",
             file.display()
@@ -234,13 +229,43 @@ fn or_another_order(mut lines: Vec<String>) -> Vec<String> {
     lines
 }
 
-/// What the classes of [`crate::deviations`] excused: the scripts that a class sanctioned, and
-/// the findings in them that only one tool gives. A script that several classes sanction counts
-/// for each of them, with all its findings.
-#[derive(Default)]
+/// What a class of [`crate::deviations`] excused: the scripts that it sanctioned, and the findings
+/// in them that only one tool gives. A script that several classes sanction counts for each of
+/// them, with all its findings, and `shared` says for how many scripts of the class that holds.
+#[derive(Debug, Default, PartialEq, Eq)]
 struct Excused {
     scripts: usize,
     findings: usize,
+    shared: usize,
+}
+
+/// What a run sanctioned: for each class what it excused, and the report of each script.
+#[derive(Default)]
+struct Sanctions {
+    classes: BTreeMap<&'static str, Excused>,
+    report: String,
+}
+
+impl Sanctions {
+    /// Count the script at `path` for each of its classes, with the findings that only one tool
+    /// gives in it, and add it to the report. A class that `ids` names twice counts it once.
+    fn add(
+        &mut self,
+        path: &str,
+        ids: &[&'static str],
+        port: &[CommentKey],
+        oracle: &[CommentKey],
+    ) {
+        let findings = one_sided(port, oracle);
+        let classes: BTreeSet<&'static str> = ids.iter().copied().collect();
+        for id in &classes {
+            let excused = self.classes.entry(id).or_default();
+            excused.scripts += 1;
+            excused.findings += findings.len();
+            excused.shared += usize::from(classes.len() > 1);
+        }
+        self.report.push_str(&sanction(path, ids, findings));
+    }
 }
 
 /// One line for each deviation class with what it excused.
@@ -248,10 +273,22 @@ fn sanctioned_lines(classes: &BTreeMap<&'static str, Excused>) -> Vec<String> {
     classes
         .iter()
         .map(|(id, excused)| {
-            format!(
-                "sanctioned deviation [{id}]: {} scripts, with {} findings that only one tool gives",
-                excused.scripts, excused.findings
-            )
+            let Excused {
+                scripts,
+                findings,
+                shared,
+            } = excused;
+            let mut line = format!(
+                "sanctioned deviation [{id}]: {scripts} scripts, with {findings} findings that \
+                 only one tool gives"
+            );
+            if *shared > 0 {
+                let _ = write!(
+                    line,
+                    "; another class sanctions {shared} of these scripts too"
+                );
+            }
+            line
         })
         .collect()
 }
@@ -536,21 +573,57 @@ mod tests {
 
     #[test]
     fn each_deviation_class_has_what_it_excused() {
-        let excused = |scripts, findings| Excused { scripts, findings };
-        let classes = BTreeMap::from([
-            ("stable-trap-variables", excused(3, 4)),
-            ("added-dialect", excused(1, 120)),
-        ]);
+        let port = crate::port_keys("echo $x\n", "-", Some("sh")).expect("port");
+        let [first, second] = port.as_slice() else {
+            panic!("not two findings");
+        };
+        let mut excused = Sanctions::default();
+        excused.add("a.sh", &["stable-trap-variables"], &port, &[]);
+        let both = ["added-dialect", "stable-trap-variables"];
+        excused.add("b.sh", &both, &port[..1], &port[1..]);
+        excused.add("c.sh", &["stable-trap-variables"], &port, &port[..1]);
+        let twice = ["equal-constants", "equal-constants"];
+        excused.add("d.sh", &twice, &[], &port[1..]);
+        let counted = |scripts, findings, shared| Excused {
+            scripts,
+            findings,
+            shared,
+        };
         assert_eq!(
-            sanctioned_lines(&classes),
+            excused.classes,
+            BTreeMap::from([
+                ("added-dialect", counted(1, 2, 1)),
+                ("equal-constants", counted(1, 1, 0)),
+                ("stable-trap-variables", counted(3, 5, 1)),
+            ])
+        );
+        assert_eq!(
+            sanctioned_lines(&excused.classes),
             [
-                "sanctioned deviation [added-dialect]: 1 scripts, with 120 findings that only one \
+                "sanctioned deviation [added-dialect]: 1 scripts, with 2 findings that only one \
+                 tool gives; another class sanctions 1 of these scripts too",
+                "sanctioned deviation [equal-constants]: 1 scripts, with 1 findings that only one \
                  tool gives",
-                "sanctioned deviation [stable-trap-variables]: 3 scripts, with 4 findings that \
-                 only one tool gives"
+                "sanctioned deviation [stable-trap-variables]: 3 scripts, with 5 findings that \
+                 only one tool gives; another class sanctions 1 of these scripts too"
             ]
         );
         assert_eq!(sanctioned_lines(&BTreeMap::new()), Vec::<String>::new());
+        let (first, second) = (
+            crate::render_keys(std::slice::from_ref(first)),
+            crate::render_keys(std::slice::from_ref(second)),
+        );
+        assert_eq!(
+            excused.report,
+            format!(
+                "a.sh\n  sanctioned by stable-trap-variables\n  only rshellcheck: {first}\n  only \
+                 rshellcheck: {second}\nb.sh\n  sanctioned by added-dialect, \
+                 stable-trap-variables\n  only ShellCheck: {second}\n  only rshellcheck: \
+                 {first}\nc.sh\n  sanctioned by stable-trap-variables\n  only rshellcheck: \
+                 {second}\nd.sh\n  sanctioned by equal-constants, equal-constants\n  only \
+                 ShellCheck: {second}\n"
+            )
+        );
     }
 
     /// An oracle that finds nothing in any script.
@@ -602,9 +675,12 @@ mod tests {
         ];
         let (status, report) = report_for(&scratch, &scripts, &file);
         assert_eq!(status, 0, "{report}");
-        let excused = "  sanctioned by signal-only-cleanup-trap\n  only rshellcheck: [SC9002 \
-                       warning 2:1-2:29 \"This cleanup trap only handles signals. Consider EXIT \
-                       to also clean up after errors, end of input, and normal exit.\" -]\n";
+        let port = crate::port_keys(CLEANUP_TRAP, "-", None).expect("port");
+        assert_eq!(port.iter().map(|key| key.code).collect::<Vec<_>>(), [9002]);
+        let excused = format!(
+            "  sanctioned by signal-only-cleanup-trap\n  only rshellcheck: {}\n",
+            crate::render_keys(&port)
+        );
         let directory = scratch.path().join("scripts");
         let directory = directory.display();
         assert_eq!(
