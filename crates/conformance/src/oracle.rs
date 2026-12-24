@@ -734,11 +734,16 @@ pub mod testing {
         }
     }
 
+    /// The pinned version, which [`fake_oracle`] reports and a test tree has to name.
+    pub fn pinned() -> String {
+        pinned_version().expect("the pin")
+    }
+
     /// A shell script in `dir` standing in for the oracle, running `body` for
     /// every invocation except `--version`. It reports the pinned version.
     #[cfg(unix)]
     pub fn fake_oracle(dir: &Path, body: &str) -> Oracle {
-        fake_oracle_of(dir, &pinned_version().expect("the pin"), body)
+        fake_oracle_of(dir, &pinned(), body)
     }
 
     /// [`fake_oracle`], reporting `version` as its own.

@@ -12,7 +12,8 @@
 //! ```
 //!
 //! A verdict is `identical`, `sanctioned`, or `differs`. A file the oracle
-//! produced nothing parseable for is `differs`: the judge fails closed. The
+//! produced nothing parseable for is `differs`: the judge fails closed. A run
+//! without a path judged nothing, which is a harness error. The
 //! oracle is whatever `--oracle` names, at any version, since the caller picks
 //! the build it compares against. Standard error names that build, and says
 //! when its version is not the pinned one. It also names the shells that the
@@ -69,6 +70,9 @@ fn run_on(args: &Args, input: impl BufRead, out: &mut impl Write) -> Result<bool
         .map(|line| line.map_err(|e| format!("reading paths from standard input: {e}")))
         .filter(|line| line.as_ref().map_or(true, |l| !l.trim().is_empty()))
         .collect::<Result<_, _>>()?;
+    if paths.is_empty() {
+        return Err("judge: no path on standard input, so nothing was compared".to_string());
+    }
     let oracle = oracle::Oracle::new(args.oracle())?;
     eprintln!("{}", oracle::describe(&oracle));
     eprintln!("{}", crate::shells::evidence());
@@ -443,6 +447,22 @@ mod tests {
         let missing = dir.path().join("absent.sh").to_string_lossy().into_owned();
         let (status, out) = cli(&["--oracle", &oracle], &format!("{missing}\n"));
         assert_eq!((status, out.as_str()), (2, ""));
+    }
+
+    /// A run that was given no file has judged nothing, and does not pass.
+    #[cfg(unix)]
+    #[test]
+    fn the_cli_exits_2_and_prints_nothing_without_a_path() {
+        let dir = Scratch::new("cli-no-path");
+        let oracle = dir.path().join("oracle").to_string_lossy().into_owned();
+        drop(oracle::testing::fake_oracle(
+            dir.path(),
+            oracle::testing::DIRTY_ORACLE,
+        ));
+        for stdin in ["", "\n \n"] {
+            let (status, out) = cli(&["--oracle", &oracle], stdin);
+            assert_eq!((status, out.as_str()), (2, ""), "{stdin:?}");
+        }
     }
 
     /// `--shell` reaches both tools: the fake oracle refuses to answer

@@ -411,6 +411,60 @@ impl Coverage {
     }
 }
 
+/// How much an upstream tree holds for the gate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Extent {
+    /// Properties with a script to replay.
+    pub replayable: usize,
+    /// Properties without one.
+    pub unreplayable: usize,
+    /// Optional checks, each with a positive and a negative example.
+    pub optional_checks: usize,
+}
+
+/// What the pinned upstream tree holds. A pin move changes these numbers with
+/// the pin, so a tree that gives other numbers is not the pinned one, or the
+/// extraction no longer reads it.
+pub const PINNED: Extent = Extent {
+    replayable: 2251,
+    unreplayable: 324,
+    optional_checks: 12,
+};
+
+impl Extent {
+    /// What `coverage` and `optional` hold.
+    pub const fn of(coverage: &Coverage, optional: &[OptionalExample]) -> Self {
+        Self {
+            replayable: coverage.entries.len(),
+            unreplayable: coverage.skipped.len(),
+            optional_checks: optional.len(),
+        }
+    }
+
+    /// Stop unless the tree at `src_dir` gave `found`, when this is what it
+    /// should hold.
+    pub fn check(&self, found: &Self, src_dir: &Path) -> Result<(), String> {
+        if found == self {
+            return Ok(());
+        }
+        let counts = |extent: &Self| {
+            format!(
+                "{} properties with a script, {} without and {} optional checks",
+                extent.replayable, extent.unreplayable, extent.optional_checks
+            )
+        };
+        Err(format!(
+            "{} holds {}, and the pinned tree holds {}.\n  \
+             Fetch the pinned tree:\n    tools/oracle.sh --fetch-only\n  \
+             After a pin move, record the new numbers in `PINNED` in \
+             crates/conformance/src/corpus.rs.",
+            src_dir.display(),
+            counts(found),
+            counts(self)
+        ))
+    }
+}
+
 /// Read every `prop_` property out of the Haskell tree rooted at `src_dir`
 /// (normally `<repo>/src/ShellCheck`), sorted by id for a stable order.
 pub fn extract(src_dir: &Path) -> Result<Vec<Entry>, String> {
@@ -500,6 +554,40 @@ pub fn coverage(src_dir: &Path) -> Result<Coverage, String> {
     })
 }
 
+/// Fixtures the tests of this crate share.
+#[cfg(test)]
+pub mod testing {
+    use super::*;
+
+    /// Write an upstream tree at `root` whose version is the pinned one, which the fake oracle
+    /// reports: one property for each of `scripts`, and one optional check for each pair of a
+    /// positive and a negative example.
+    pub fn upstream_tree(root: &Path, scripts: &[&str], optional: &[(&str, &str)]) {
+        let src = root.join("src/ShellCheck");
+        std::fs::create_dir_all(src.join("Checks")).expect("create the tree");
+        let version = crate::oracle::testing::pinned();
+        std::fs::write(
+            root.join("ShellCheck.cabal"),
+            format!("Version: {version}\n"),
+        )
+        .expect("write the tree");
+        let properties: Vec<String> = (1..)
+            .zip(scripts)
+            .map(|(n, script)| format!("prop_checkFake{n} = verify checkFake {script:?}\n"))
+            .collect();
+        std::fs::write(src.join("Analytics.hs"), properties.concat()).expect("write the tree");
+        let checks: Vec<String> = (1..)
+            .zip(optional)
+            .map(|(n, (positive, negative))| {
+                format!(
+                    "    cdName = \"fake-{n}\",\n    cdPositive = {positive:?},\n    cdNegative = {negative:?}\n"
+                )
+            })
+            .collect();
+        std::fs::write(src.join("Checks/Commands.hs"), checks.concat()).expect("write the tree");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -548,6 +636,50 @@ mod tests {
                 .iter()
                 .any(|e| e.id.ends_with("prop_checkUncheckedCdInFunction10"))
         );
+    }
+
+    /// The numbers the gate holds a tree to are those of the pinned tree.
+    #[test]
+    fn the_pinned_tree_holds_the_recorded_extent() {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.cache/upstream-shellcheck");
+        let src = src.join("src/ShellCheck");
+        if !src.is_dir() {
+            println!("skipped: no upstream tree at {}", src.display());
+            return;
+        }
+        let coverage = coverage(&src).expect("the pinned tree");
+        let optional = optional_examples(&src).expect("the optional checks");
+        assert_eq!(Extent::of(&coverage, &optional), PINNED);
+    }
+
+    #[test]
+    fn a_tree_with_another_extent_is_refused() {
+        let src = Path::new("upstream/src/ShellCheck");
+        assert_eq!(PINNED.check(&PINNED, src), Ok(()));
+        for found in [
+            Extent {
+                replayable: PINNED.replayable - 1,
+                ..PINNED
+            },
+            Extent {
+                unreplayable: PINNED.unreplayable + 1,
+                ..PINNED
+            },
+            Extent {
+                optional_checks: 0,
+                ..PINNED
+            },
+        ] {
+            let refused = PINNED.check(&found, src).expect_err("another extent");
+            assert!(
+                refused.starts_with("upstream/src/ShellCheck holds "),
+                "{refused}"
+            );
+            assert!(
+                refused.contains("the pinned tree holds 2251 properties with a script, 324 without and 12 optional checks"),
+                "{refused}"
+            );
+        }
     }
 
     #[test]
