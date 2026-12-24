@@ -18,7 +18,8 @@ const LARGEST_SCRIPT: u64 = 420_000;
 pub struct Selection {
     /// The scripts, sorted by path, each with its text.
     pub scripts: Vec<(PathBuf, String)>,
-    /// The scripts above [`LARGEST_SCRIPT`], each with its size.
+    /// The scripts above [`LARGEST_SCRIPT`], each with its size. A file of that size is taken for
+    /// one as well when its first line starts with `#!` and does not end within that many bytes.
     pub too_large: Vec<(PathBuf, u64)>,
     /// The scripts that hold a NUL byte.
     pub with_nul: Vec<PathBuf>,
@@ -96,8 +97,10 @@ fn collect(
                 .map_err(|error| unread(&path, error))?
                 .len();
             if size > LARGEST_SCRIPT {
-                let line = first_line(&path).map_err(|error| unread(&path, error))?;
-                if is_script(&path, &line) {
+                let (line, whole) = first_line(&path).map_err(|error| unread(&path, error))?;
+                // A line that names a program and is cut may name a shell further on. Nothing
+                // that was read says that the file is no script, and it is left out either way.
+                if is_script(&path, &line) || !whole && line.starts_with("#!") {
                     found.too_large.push((path, size));
                 }
                 continue;
@@ -133,16 +136,17 @@ fn built_by_cargo(directory: &Path) -> bool {
         && start == SIGNATURE
 }
 
-/// The first line of a file that is too large to read as a whole. It is the line that a script
-/// read as a whole shows, however far its shell is from its start: a part of the line would name
-/// no shell, and the file would be left out without a line that says so. The read ends where the
-/// largest script does, so that a file without a line end is not read whole after all.
-fn first_line(path: &Path) -> std::io::Result<String> {
+/// The first line of a file that is too large to read as a whole, and whether that is the whole
+/// line. A script read as a whole shows its line up to the line end, however far its shell is
+/// from the start, and so does this. The read ends where the largest script does, so that a file
+/// without a line end is not read whole after all: a line that goes on from there is cut.
+fn first_line(path: &Path) -> std::io::Result<(String, bool)> {
     let mut line = Vec::new();
     std::io::BufReader::new(std::fs::File::open(path)?.take(LARGEST_SCRIPT))
         .read_until(b'\n', &mut line)?;
+    let whole = line.ends_with(b"\n");
     let line = decode_bytes(&line);
-    Ok(line.lines().next().unwrap_or_default().to_string())
+    Ok((line.lines().next().unwrap_or_default().to_string(), whole))
 }
 
 #[cfg(test)]
@@ -300,6 +304,11 @@ mod tests {
                 ]
                 .concat(),
             ),
+            // A first line that goes on past what is read of it: the shell is not in that part.
+            (
+                "below/farther",
+                [b"#!".to_vec(), vec![b' '; large], b"/bin/sh\n".to_vec()].concat(),
+            ),
             ("nul.sh", b"echo \0\n".to_vec()),
             ("nul.txt", b"\0".to_vec()),
             (".git/g.sh", b"echo g\n".to_vec()),
@@ -317,7 +326,7 @@ mod tests {
         };
         let found = below(root, is_script).expect("read the directory");
         assert_eq!(found.scripts.len(), 1);
-        assert_eq!(found.left_out(), 4);
+        assert_eq!(found.left_out(), 5);
         let lines = found
             .reasons()
             .join("\n")
@@ -325,8 +334,9 @@ mod tests {
         assert_eq!(
             lines,
             format!(
-                "  left out: 3 scripts larger than {LARGEST_SCRIPT} bytes
+                "  left out: 4 scripts larger than {LARGEST_SCRIPT} bytes
     /below/far ({} bytes)
+    /below/farther ({} bytes)
     /below/large.sh ({large} bytes)
     /below/shebang ({} bytes)
   left out: 1 scripts with a NUL byte
@@ -334,6 +344,7 @@ mod tests {
   left out: 3 links
   left out: 2 directories named .git or node_modules, or built by Cargo",
                 large + 5010,
+                large + 10,
                 large + 10
             )
         );
