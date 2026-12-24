@@ -161,6 +161,10 @@ fn parse(text: &str) -> BTreeMap<String, (String, String)> {
 
 /// Write or check the snapshot. `--write` re-freezes; otherwise any difference
 /// is an error, with the changed entries spelled out.
+///
+/// An input the file does not pin, or a line for an input the corpus does not
+/// have, is a difference too. The corpus is frozen in the repository, so
+/// neither is expected, and an input without a line is not checked at all.
 pub fn run(args: &Args) -> Result<bool, String> {
     if let Some(path) = &args.snapshot.findings {
         return crate::delta::write(args, path).map(|()| true);
@@ -231,20 +235,96 @@ pub fn run(args: &Args) -> Result<bool, String> {
     );
     if !added.is_empty() || !removed.is_empty() {
         println!(
-            "  (added/removed entries mean the corpus moved, not the port: \
-             re-freeze with --write once that is expected)"
+            "  (an added entry is an input the snapshot does not pin, a removed \
+             one a line for an input the corpus does not have: re-freeze with \
+             --write when the corpus was meant to move)"
         );
     }
-    Ok(changed.is_empty())
+    Ok(changed.is_empty() && added.is_empty() && removed.is_empty())
 }
 
 #[cfg(test)]
 mod tests {
     use std::path::Path;
 
+    use clap::Parser as _;
     use rshellcheck_core::Dialect;
 
+    use crate::Args;
+    use crate::oracle::testing::Scratch;
     use crate::port_keys;
+
+    /// A corpus of two scripts and no generated ones, frozen below `scratch`.
+    fn two_script_corpus(scratch: &Scratch) -> Args {
+        let entry = |id: &str, script: &str| crate::corpus::Entry {
+            id: id.to_string(),
+            file: "X.hs".to_string(),
+            line: 1,
+            path: "src/ShellCheck/X.hs".to_string(),
+            helper: "verify".to_string(),
+            script: script.to_string(),
+        };
+        let corpus = crate::corpus::Coverage {
+            entries: vec![entry("prop_a", "echo $a"), entry("prop_b", "echo \"$b\"")],
+            skipped: Vec::new(),
+        };
+        std::fs::create_dir_all(scratch.path().join("rust")).unwrap();
+        std::fs::write(
+            scratch.path().join("rust/conformance-corpus.json"),
+            serde_json::to_string(&corpus).unwrap(),
+        )
+        .unwrap();
+        Args::try_parse_from([
+            "conformance",
+            "snapshot",
+            "--quiet",
+            "--iterations",
+            "0",
+            "--repo",
+            &scratch.path().to_string_lossy(),
+        ])
+        .unwrap()
+    }
+
+    fn freeze(args: &mut Args) -> String {
+        args.snapshot.write = true;
+        assert_eq!(super::run(args), Ok(true));
+        args.snapshot.write = false;
+        std::fs::read_to_string(super::path(args)).unwrap()
+    }
+
+    #[test]
+    fn an_input_the_snapshot_does_not_pin_fails_the_check() {
+        let scratch = Scratch::new("snapshot-unpinned");
+        let mut args = two_script_corpus(&scratch);
+        let frozen = freeze(&mut args);
+        assert_eq!(super::run(&args), Ok(true));
+
+        let without_a: String = frozen
+            .split_inclusive('\n')
+            .filter(|line| !line.starts_with("prop_a "))
+            .collect();
+        assert_ne!(without_a, frozen);
+        std::fs::write(super::path(&args), without_a).unwrap();
+        assert_eq!(super::run(&args), Ok(false));
+
+        std::fs::write(super::path(&args), "").unwrap();
+        assert_eq!(super::run(&args), Ok(false));
+    }
+
+    #[test]
+    fn a_line_for_an_input_the_corpus_does_not_have_fails_the_check() {
+        let scratch = Scratch::new("snapshot-stale-line");
+        let mut args = two_script_corpus(&scratch);
+        let frozen = freeze(&mut args);
+        let line_b = frozen
+            .lines()
+            .find(|line| line.starts_with("prop_b "))
+            .unwrap();
+        let with_c = format!("{frozen}{}\n", line_b.replacen("prop_b ", "prop_c ", 1));
+        std::fs::write(super::path(&args), with_c).unwrap();
+        assert_eq!(super::run(&args), Ok(false));
+    }
 
     fn frozen_corpus() -> Vec<String> {
         let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../src/ShellCheck");
