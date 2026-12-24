@@ -28,5 +28,20 @@ for repository in "${!revisions[@]}"; do
 		git -C "${source}" fetch --quiet --depth=1 "https://github.com/${repository}.git" "${revision}"
 		git -C "${source}" checkout --quiet --detach FETCH_HEAD
 	fi
+	# A changed or added file is no part of the revision, and it would be compared as well.
+	git -C "${source}" reset --quiet --hard "${revision}"
+	git -C "${source}" clean --quiet -ffdx
 	echo "Scripts: ${source} at ${revision}"
 done
+
+# The comparison reads every script below the directory, so only the checkouts may be there.
+while IFS= read -r -d '' entry; do
+	name="${entry#"${target}/"}"
+	if [[ "${name}" == */* ]]; then
+		[[ -z "${revisions[${name}]:-}" ]] || continue
+	elif [[ -d "${entry}" && ! -L "${entry}" ]]; then
+		continue
+	fi
+	echo "real-scripts: ${entry} is no pinned repository; remove it" >&2
+	exit 1
+done < <(find "${target}" -mindepth 1 -maxdepth 2 -print0)
