@@ -155,12 +155,29 @@ fn is_program(file: &std::path::Path) -> bool {
 }
 
 fn bash_version(bash: &std::path::Path) -> Option<String> {
-    let output = Command::new(bash)
-        .args(["--noprofile", "--norc", "-c", "printf %s \"$BASH_VERSION\""])
+    version_from(&mut version_probe(bash))
+}
+
+/// The command that has `bash` print its version. `-p` is there for what the environment can add
+/// to the answer: bash then reads no file that `BASH_ENV` names and takes no function from the
+/// environment, so neither runs for the probe or prints into the version.
+fn version_probe(bash: &std::path::Path) -> Command {
+    let mut probe = Command::new(bash);
+    probe
+        .args([
+            "--noprofile",
+            "--norc",
+            "-p",
+            "-c",
+            "printf %s \"$BASH_VERSION\"",
+        ])
         .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
+        .stderr(Stdio::null());
+    probe
+}
+
+fn version_from(probe: &mut Command) -> Option<String> {
+    let output = probe.output().ok()?;
     let version = String::from_utf8_lossy(&output.stdout).trim().to_string();
     (!version.is_empty()).then_some(version)
 }
@@ -454,10 +471,7 @@ mod tests {
             std::fs::create_dir_all(directory).expect("create a directory");
         }
         // The real bash under the name, so that the version is one bash gives.
-        let bash = std::env::split_paths(&std::env::var_os("PATH").expect("a PATH"))
-            .map(|directory| directory.join("bash"))
-            .find(|file| is_program(file))
-            .expect("bash is installed");
+        let bash = installed_bash();
         std::os::unix::fs::symlink(&bash, second.join("bash")).expect("link bash");
         for (file, mode) in [(second.join("dash"), 0o755), (first.join("ksh"), 0o644)] {
             std::fs::write(&file, "").expect("write a file");
@@ -477,6 +491,42 @@ mod tests {
             evidence_on(std::ffi::OsStr::new("")),
             "shells: no bash, no dash, no ksh, no busybox"
         );
+    }
+
+    /// The first bash that `PATH` has.
+    #[cfg(unix)]
+    fn installed_bash() -> std::path::PathBuf {
+        std::env::split_paths(&std::env::var_os("PATH").expect("a PATH"))
+            .map(|directory| directory.join("bash"))
+            .find(|file| is_program(file))
+            .expect("bash is installed")
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_version_of_bash_is_not_what_its_environment_has_it_print() {
+        let scratch = crate::oracle::testing::Scratch::new("shells-bash-env");
+        let (startup, ran) = (
+            scratch.path().join("startup.sh"),
+            scratch.path().join("ran"),
+        );
+        std::fs::write(
+            &startup,
+            format!("echo startup-banner\n: >'{}'\n", ran.display()),
+        )
+        .expect("write a startup file");
+        let bash = installed_bash();
+        let version = bash_version(&bash).expect("bash names its version");
+        assert!(version.starts_with(|first: char| first.is_ascii_digit()));
+        assert_eq!(version.lines().count(), 1, "{version}");
+        // A test can't set a variable of its own process, so the probe gets them here.
+        let mut probe = version_probe(&bash);
+        probe.env("BASH_ENV", &startup);
+        assert_eq!(version_from(&mut probe), Some(version.clone()));
+        assert!(!ran.exists(), "the startup file ran");
+        let mut probe = version_probe(&bash);
+        probe.env("BASH_FUNC_printf%%", "() { echo a-function; }");
+        assert_eq!(version_from(&mut probe), Some(version));
     }
 
     fn cell(shell: &str, version: &str, dialect: Option<&str>) -> Cell {
