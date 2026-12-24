@@ -77,8 +77,8 @@
 > ^ SC1072 UnreadableTest, the shell goes on
 ---
   if [[ $a \
->    ^^ SC1072 UnreadableTest, the shell goes on
       != $b ]]; then echo a; fi
+> no error
 ---
   if [ -z $a]; then echo a; fi
 >            ^ SC1020 Explained { message: "You need a space before the ]" }, the shell goes on
@@ -599,13 +599,13 @@
 > ^^^ SC1072 Unexpected { text: "foo" }
 ---
   [[ a \
-> ^^ SC1072 UnreadableTest
    -eqfoo b ]]
+> no error
 ---
   [[ a \
-> ^^ SC1072 UnreadableTest
    === b ]]
+>    ^ SC1035 Explained { message: "You are missing a required space here" }
 ---
   [[ a \
-> ^^ SC1072 UnreadableTest, the shell goes on
    -ef b ]]
+> no error

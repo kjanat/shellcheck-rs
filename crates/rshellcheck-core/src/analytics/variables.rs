@@ -2,8 +2,8 @@
 use super::common::surround_with;
 use crate::analyzer_lib::is_true_assignment_source;
 use crate::analyzer_lib::{
-    DataSource, DataType, Out, Parameters, Scope, StackData, err, get_command_name, get_path, info,
-    style, warn, warn_with_fix, word_parts,
+    DataSource, DataType, Out, Parameters, Scope, StackData, err, get_associative_arrays, get_path,
+    info, style, warn, warn_with_fix, word_parts,
 };
 use crate::ast::{AssignmentMode, Id, InnerToken, Token};
 use crate::ast_lib;
@@ -168,7 +168,7 @@ pub(super) fn check_array_without_index(params: &Parameters, _root: &Token, out:
 }
 
 pub(super) fn check_array_assignment_indices(params: &Parameters, root: &Token, out: &mut Out) {
-    let assocs = caai_get_associative_arrays(root);
+    let assocs = get_associative_arrays(root);
     root.visit_preorder(&mut |t| {
         if let InnerToken::T_Assignment {
             var,
@@ -671,52 +671,6 @@ fn par_check_var(v: &Token, name: &str, under: Id, expansion_id: Id, out: &mut O
             "This expansion will not see the mentioned assignment.",
         );
     }
-}
-
-fn caai_get_associative_arrays(root: &Token) -> std::collections::HashSet<String> {
-    let mut out = std::collections::HashSet::new();
-    root.visit_preorder(&mut |t| {
-        if let InnerToken::T_SimpleCommand { words, .. } = &*t.inner {
-            if words.is_empty() {
-                return;
-            }
-            let name = get_command_name(t);
-            if !matches!(name.as_deref(), Some("declare" | "local" | "typeset")) {
-                return;
-            }
-            let args = &words[1..];
-            let mut has_a = false;
-            for a in args {
-                if let Some(s) = ast_lib::get_literal_string(a) {
-                    if s.starts_with("--") {
-                    } else if let Some(chars) = s.strip_prefix('-')
-                        && chars.contains('A')
-                    {
-                        has_a = true;
-                    }
-                }
-            }
-            if !has_a {
-                return;
-            }
-            for a in args {
-                let lit = ast_lib::get_literal_string(a);
-                if let Some(ref s) = lit
-                    && s.starts_with('-')
-                {
-                    continue;
-                }
-                // nameAssignments: name before '=' if present.
-                if let Some(s) = &lit {
-                    let name: String = s.chars().take_while(|&c| c != '=').collect();
-                    out.insert(name);
-                } else if let InnerToken::T_Assignment { var, .. } = &*a.inner {
-                    out.insert(var.clone());
-                }
-            }
-        }
-    });
-    out
 }
 
 fn caai_empty_value_id(value: &Token) -> Option<Id> {
@@ -1730,6 +1684,28 @@ mod tests {
             check_array_assignment_indices,
             "arr=( $((1+1))=value )"
         ));
+    }
+
+    #[test]
+    fn an_associative_array_declared_behind_builtin_or_command_is_associative() {
+        for prefix in ["", "builtin ", "command "] {
+            for name in ["declare", "local", "typeset"] {
+                assert!(
+                    tree_emits(
+                        check_array_assignment_indices,
+                        &format!("{prefix}{name} -A foo; foo=(bar)")
+                    ),
+                    "{prefix}{name}"
+                );
+                assert!(
+                    !tree_emits(
+                        crate::analytics::flow::check_unassigned_references,
+                        &format!("{prefix}{name} -A foo; foo=([bar]=1); foo[baz]=2")
+                    ),
+                    "{prefix}{name}"
+                );
+            }
+        }
     }
 
     // SC2295 checkUnquotedParameterExpansionPattern
