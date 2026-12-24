@@ -1,5 +1,10 @@
 # ShellCheck core for Go, Python and browsers
 
+[![rshellcheck-wasm on npm](https://img.shields.io/npm/v/@kjanat/rshellcheck-wasm?logo=npm&labelColor=CB3837&color=black)](https://www.npmjs.com/package/@kjanat/rshellcheck-wasm)
+[![rshellcheck-wasm on PyPI](https://img.shields.io/pypi/v/rshellcheck-wasm?logo=python&logoColor=white&labelColor=3776AB&color=black)](https://pypi.org/project/rshellcheck-wasm/)
+[![WASM core](https://github.com/kjanat/shellcheck-rs/actions/workflows/wasm.yml/badge.svg)](https://github.com/kjanat/shellcheck-rs/actions/workflows/wasm.yml)
+[![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue)](https://github.com/kjanat/shellcheck-rs/blob/master/LICENSE)
+
 One `rshellcheck_wasm.wasm` runs in all three hosts. It contains the Rust analysis
 core and JSON adapter, with **no CLI, Haskell, H2R, WASI, filesystem or JavaScript
 imports**. No host callback is required. Licensed GPL-3.0-or-later, like the core;

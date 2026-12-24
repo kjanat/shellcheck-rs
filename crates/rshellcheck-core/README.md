@@ -1,5 +1,10 @@
 # rshellcheck-core
 
+[![rshellcheck-core on crates.io](https://img.shields.io/crates/v/rshellcheck-core?label=rshellcheck-core&logo=rust&labelColor=B7410E&color=black)](https://crates.io/crates/rshellcheck-core)
+[![rshellcheck-core on docs.rs](https://img.shields.io/docsrs/rshellcheck-core?logo=docsdotrs&label=docs.rs)](https://docs.rs/rshellcheck-core)
+[![Rust conformance](https://github.com/kjanat/shellcheck-rs/actions/workflows/rust.yml/badge.svg)](https://github.com/kjanat/shellcheck-rs/actions/workflows/rust.yml)
+[![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue)](https://github.com/kjanat/shellcheck-rs/blob/master/LICENSE)
+
 The parser and analyzer of [rshellcheck](https://crates.io/crates/rshellcheck), a
 Rust port of [ShellCheck](https://www.shellcheck.net). Give it a shell script and
 it returns ShellCheck's diagnostics, with positions and suggested fixes, as Rust

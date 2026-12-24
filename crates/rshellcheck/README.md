@@ -1,5 +1,11 @@
 # rshellcheck
 
+[![rshellcheck on crates.io](https://img.shields.io/crates/v/rshellcheck?label=rshellcheck&logo=rust&labelColor=B7410E&color=black)](https://crates.io/crates/rshellcheck)
+[![rshellcheck on npm](https://img.shields.io/npm/v/@kjanat/rshellcheck?logo=npm&labelColor=CB3837&color=black)](https://www.npmjs.com/package/@kjanat/rshellcheck)
+[![rshellcheck on PyPI](https://img.shields.io/pypi/v/rshellcheck?logo=python&logoColor=white&labelColor=3776AB&color=black)](https://pypi.org/project/rshellcheck/)
+[![Rust conformance](https://github.com/kjanat/shellcheck-rs/actions/workflows/rust.yml/badge.svg)](https://github.com/kjanat/shellcheck-rs/actions/workflows/rust.yml)
+[![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue)](https://github.com/kjanat/shellcheck-rs/blob/master/LICENSE)
+
 A Rust port of [ShellCheck](https://www.shellcheck.net), the static analysis
 tool for shell scripts. `rshellcheck` takes the same options, reads the same
 `.shellcheckrc` files and prints the same output as the `shellcheck` binary.
@@ -9,7 +15,7 @@ cargo install --locked rshellcheck
 rshellcheck deploy.sh
 ```
 
-```text
+```console
 In deploy.sh line 1:
 echo $1
 ^-- SC2148 (error): Tips depend on target shell and yours is unknown. Add a shebang or a 'shell' directive.
