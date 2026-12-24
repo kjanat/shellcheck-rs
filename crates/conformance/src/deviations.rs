@@ -704,7 +704,7 @@ fn shell_accepts(script: &str, interpreter: &str) -> Option<bool> {
 
 /// Whether the oracle misses the end of a here document only for the quotes in its word. The
 /// evidence is the oracle's own answer on the twin of the script, which must equal the port's.
-/// What else the oracle finds in the script itself, the port must find too.
+/// What else the oracle finds in the script itself, the port must find too, and as many times.
 fn here_document_end(
     script: &str,
     filename: &str,
@@ -716,12 +716,13 @@ fn here_document_end(
     let is_the_refusal = |key: &CommentKey| {
         key.code == UNTERMINATED_HERE_DOCUMENT || FATAL_PARSE_CODES.contains(&key.code)
     };
+    let count_in = |keys: &[CommentKey], key| keys.iter().filter(|k| *k == key).count();
     [1072, UNTERMINATED_HERE_DOCUMENT]
         .iter()
         .all(|code| codes(oracle).contains(code))
         && oracle
             .iter()
-            .all(|key| is_the_refusal(key) || port.contains(key))
+            .all(|key| is_the_refusal(key) || count_in(oracle, key) <= count_in(port, key))
         && here_document_twin(script, filename, shell)
             .and_then(|twin| ask_the_oracle(&twin))
             .is_some_and(|keys| keys == port)
@@ -2140,6 +2141,9 @@ mod tests {
         let mut shifted = port[0].clone();
         shifted.line += 1;
         assert!(!accepts_oracle(&with(shifted)));
+        // Two equal findings of the oracle are not the one of the port.
+        let twice = [&oracle[..], &[port[0].clone(), port[0].clone()]].concat();
+        assert!(!accepts_oracle(&twice));
     }
 
     #[test]
