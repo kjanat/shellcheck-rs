@@ -69,24 +69,7 @@ The first command builds the exact ShellCheck version that this port follows. Th
 
 ### Find your way
 
-Each ShellCheck module has its own place here:
-
-| Upstream                | Rust                                                    |
-| ----------------------- | ------------------------------------------------------- |
-| `AnalyzerLib.hs`        | `crates/rshellcheck-core/src/analyzer_lib.rs`           |
-| `Analytics.hs`          | `crates/rshellcheck-core/src/analytics/<theme>.rs`      |
-| `Checks/*.hs`           | `crates/rshellcheck-core/src/checks/`                   |
-| `Data.hs`               | `crates/rshellcheck-core/src/data.rs`                   |
-| `Parser.hs`             | `crates/rshellcheck-core/src/parser/`                   |
-| `CFG.hs`, `CFGAnalysis` | `crates/rshellcheck-core/src/cfg.rs`, `cfg_analysis.rs` |
-| `Checker.hs`            | `crates/rshellcheck-core/src/checker.rs`                |
-| CLI, formatters         | `crates/rshellcheck`                                    |
-| WASM bindings           | `crates/rshellcheck-wasm`                               |
-| differential harness    | `crates/conformance`                                    |
-
-The files in `analytics/` go by subject: `variables.rs` (scope and subshells), `flow.rs` (variable flow, SC2034 and `errexit`),
-`commands.rs`, `quoting.rs`, `conditions.rs`, `arithmetic.rs`, `loops.rs`, `redirections.rs` and `script.rs`. SC9001 and SC9002 are
-in `extensions.rs`, and SC9003 is in `parser/bash_refusals.rs`.
+To find the Rust file for a ShellCheck module, see the [source map](AGENTS.md#source-map).
 
 More to read:
 

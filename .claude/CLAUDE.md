@@ -35,8 +35,8 @@ name in snake_case and carry every Haskell comment.
 Analytics themes: `variables.rs` holds scope and subshell checks,
 `flow.rs` holds variable-flow checks (SC2034, errexit), `commands.rs`,
 `quoting.rs`, `conditions.rs`, `arithmetic.rs`, `loops.rs`,
-`redirections.rs`, `script.rs`. `extensions.rs` holds every SC9xxx check.
-A check lives in the file matching its upstream neighbours.
+`redirections.rs`, `script.rs`. `extensions.rs` holds SC9001
+and SC9002, and `parser/bash_refusals.rs` holds SC9003.
 
 ## Tests
 
