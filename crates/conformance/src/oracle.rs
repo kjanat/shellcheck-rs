@@ -678,13 +678,15 @@ pub mod testing {
     }
 
     /// A shell script in `dir` standing in for the oracle, running `body` for
-    /// every invocation except `--version`.
+    /// every invocation except `--version`, where it is version `fake`.
     #[cfg(unix)]
     pub fn fake_oracle(dir: &Path, body: &str) -> Oracle {
         let fake = dir.join("oracle");
         std::fs::write(
             &fake,
-            format!("#!/bin/sh\n[ \"$1\" = --version ] && exit 0\n{body}\n"),
+            format!(
+                "#!/bin/sh\n[ \"$1\" = --version ] && echo 'version: fake' && exit 0\n{body}\n"
+            ),
         )
         .expect("write oracle");
         std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755))
