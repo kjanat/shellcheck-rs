@@ -1,5 +1,6 @@
 //! The scripts below a directory, for the modes that read real ones.
 
+use std::io::BufRead;
 use std::io::Read;
 use std::path::Path;
 use std::path::PathBuf;
@@ -132,14 +133,16 @@ fn built_by_cargo(directory: &Path) -> bool {
         && start == SIGNATURE
 }
 
-/// The first line of a file that is too large to read as a whole.
+/// The first line of a file that is too large to read as a whole. It is the line that a script
+/// read as a whole shows, however far its shell is from its start: a part of the line would name
+/// no shell, and the file would be left out without a line that says so. The read ends where the
+/// largest script does, so that a file without a line end is not read whole after all.
 fn first_line(path: &Path) -> std::io::Result<String> {
-    let mut start = Vec::new();
-    std::fs::File::open(path)?
-        .take(4096)
-        .read_to_end(&mut start)?;
-    let start = decode_bytes(&start);
-    Ok(start.lines().next().unwrap_or_default().to_string())
+    let mut line = Vec::new();
+    std::io::BufReader::new(std::fs::File::open(path)?.take(LARGEST_SCRIPT))
+        .read_until(b'\n', &mut line)?;
+    let line = decode_bytes(&line);
+    Ok(line.lines().next().unwrap_or_default().to_string())
 }
 
 #[cfg(test)]
@@ -286,6 +289,17 @@ mod tests {
                 "below/shebang",
                 [b"#!/bin/sh\n".to_vec(), vec![b'a'; large]].concat(),
             ),
+            // A first line as long as any: both tools read past the blanks to the shell.
+            (
+                "below/far",
+                [
+                    b"#!".to_vec(),
+                    vec![b' '; 5000],
+                    b"/bin/sh\n".to_vec(),
+                    vec![b'a'; large],
+                ]
+                .concat(),
+            ),
             ("nul.sh", b"echo \0\n".to_vec()),
             ("nul.txt", b"\0".to_vec()),
             (".git/g.sh", b"echo g\n".to_vec()),
@@ -296,11 +310,14 @@ mod tests {
             std::os::unix::fs::symlink(names, root.join(link)).expect("create a link");
         }
         let is_script: fn(&Path, &str) -> bool = |path, first_line| {
-            first_line == "#!/bin/sh" || path.extension().is_some_and(|extension| extension == "sh")
+            first_line
+                .strip_prefix("#!")
+                .is_some_and(|shell| shell.trim() == "/bin/sh")
+                || path.extension().is_some_and(|extension| extension == "sh")
         };
         let found = below(root, is_script).expect("read the directory");
         assert_eq!(found.scripts.len(), 1);
-        assert_eq!(found.left_out(), 3);
+        assert_eq!(found.left_out(), 4);
         let lines = found
             .reasons()
             .join("\n")
@@ -308,13 +325,15 @@ mod tests {
         assert_eq!(
             lines,
             format!(
-                "  left out: 2 scripts larger than {LARGEST_SCRIPT} bytes
+                "  left out: 3 scripts larger than {LARGEST_SCRIPT} bytes
+    /below/far ({} bytes)
     /below/large.sh ({large} bytes)
     /below/shebang ({} bytes)
   left out: 1 scripts with a NUL byte
     /nul.sh
   left out: 3 links
   left out: 2 directories named .git or node_modules, or built by Cargo",
+                large + 5010,
                 large + 10
             )
         );
