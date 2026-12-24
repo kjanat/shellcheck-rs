@@ -323,6 +323,9 @@ fn gate_on(args: &Args, pinned: &corpus::Extent) -> Result<bool, String> {
         );
         entries.truncate(n);
     }
+    if args.limit == Some(0) {
+        return Err("gate: --limit 0 keeps no property, so it compares nothing".to_string());
+    }
     if entries.is_empty() {
         return Err(format!("no prop_ properties found under {}", src.display()));
     }
@@ -1103,6 +1106,23 @@ mod tests {
             status_of("gate", &["--limit", "1"], &dies, &[CLEAN], &[]),
             0
         );
+    }
+
+    /// The error of `--limit 0` names the flag, not the tree.
+    #[cfg(unix)]
+    #[test]
+    fn a_limit_of_zero_is_refused_by_name() {
+        let scratch = oracle::testing::Scratch::new("gate-limit-0");
+        let finds_nothing = unanswered::testing::dies_on("mute", 3);
+        let flags: &[&str] = &["--limit", "0"];
+        let args = args_in(&scratch, ("gate", flags), &finds_nothing, &[CLEAN], &[]);
+        let pinned = corpus::Extent {
+            replayable: 1,
+            unreplayable: 0,
+            optional_checks: 0,
+        };
+        let refused = gate_on(&args, &pinned).expect_err("no property");
+        assert!(refused.starts_with("gate: --limit 0 "), "{refused}");
     }
 
     #[cfg(unix)]

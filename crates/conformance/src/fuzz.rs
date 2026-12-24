@@ -9,7 +9,8 @@
 //! This module produces shapes that are not in any corpus — generated from a
 //! shell-flavoured grammar, and mutated out of the property scripts — runs both
 //! tools over each round of them in one of upstream's dialects, or in every one
-//! with `--all-shells`, and reports any difference in the full json1 payload. Each distinct divergence is then shrunk, by removing lines
+//! with `--all-shells`, and reports any difference in the full json1 payload.
+//! Each distinct divergence is then shrunk, by removing lines
 //! and then character runs, to the smallest input that still diverges, so the
 //! report is a set of minimal reproducers rather than a pile of noise.
 
