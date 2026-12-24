@@ -147,15 +147,16 @@ pub fn compare(
             );
         named.push((format!("{}/{base}", oracle.name()), script));
     }
+    let recorded = oracle.crashes().len();
     let by_name = oracle.check(&named, shell)?;
-    let crashes = oracle.crashes();
+    // The oracle records a reason for each script without an answer, in the order of the scripts.
+    let mut reasons = oracle.crashes().into_iter().skip(recorded);
     named
         .iter()
         .map(|(name, script)| {
             let Some(comments) = by_name.get(name) else {
-                let why = crashes.iter().rev().find(|(body, _)| body == script);
-                let why =
-                    why.map_or_else(|| "it gave no reason".to_string(), |(_, why)| why.clone());
+                let why = reasons.find(|(body, _)| body == script);
+                let why = why.map_or_else(|| "it gave no reason".to_string(), |(_, why)| why);
                 return Ok(Comparison::NoOracleAnswer(why));
             };
             let ok = oracle_keys(comments);

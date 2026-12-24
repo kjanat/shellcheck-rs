@@ -288,6 +288,35 @@ mod tests {
         assert!(why.starts_with("exit 1: "), "{why}");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn scripts_with_the_same_text_each_have_their_own_reason() {
+        let scratch = Scratch::new("real-twins");
+        drop(fake_oracle(
+            scratch.path(),
+            r#"for f; do
+              case $f in --*) continue ;; esac
+              echo "nothing for $f" >&2
+              exit 2
+            done"#,
+        ));
+        let paths = ["a.sh", "b.sh"].map(|name| scratch.path().join(name));
+        for path in &paths {
+            std::fs::write(path, "#!/bin/sh\ntrue\n").expect("write a script");
+        }
+        let oracle = scratch.path().join("oracle").to_string_lossy().into_owned();
+        let compared = compare_in_parallel(&oracle, &paths, None, 1).expect("compare");
+        let [
+            (_, Comparison::NoOracleAnswer(first)),
+            (_, Comparison::NoOracleAnswer(second)),
+        ] = &compared[..]
+        else {
+            panic!("a script has an answer");
+        };
+        assert!(first.ends_with("/a.sh"), "{first}");
+        assert!(second.ends_with("/b.sh"), "{second}");
+    }
+
     /// `conformance real-scripts` over the scripts in `scratch/scripts`, with `oracle` as the body
     /// of the oracle.
     #[cfg(unix)]
