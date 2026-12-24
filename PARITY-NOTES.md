@@ -6,14 +6,14 @@ a faithful port and gating it against the Haskell binary as an oracle.
 Correct output comes first. An entry's **Port** line says whether the port
 already differs. An entry that the port still reproduces is a bug to fix here.
 A difference needs a *sanctioned deviation*, a class that the conformance
-harness proves from evidence it gathers while comparing. Today there are fourteen
+harness proves from evidence it gathers while comparing. Today there are fifteen
 classes: `upstream-false-parse-error` (the oracle rejects the file, the port
 does not, and `<shell> -n` agrees with the port), `interpreter-path-typo`,
 `upstream-function-tail-cd`, `completed-statement-notes`, `unclosed-test-quote`,
 `added-dialect`, `stable-trap-variables`, `equal-constants`,
 `backticks-over-lines`, `signal-only-cleanup-trap`, `refused-by-bash`,
-`disabled-parse-errors`, `guard-after-line-feed` and `bats-test-without-name`.
-See
+`disabled-parse-errors`, `guard-after-line-feed`, `bats-test-without-name` and
+`letters-outside-ascii`. See
 `crates/conformance/src/deviations.rs`; missing evidence means the difference
 counts as a divergence, so each class fails closed.
 
@@ -1115,6 +1115,54 @@ The harness sanctions this when the port's SC1073 stands at an `@test` whose
 line has no name, `bash -n` refuses the script, and both tools reject the same
 script with `_test` for that word in the same way. The port then has no tree,
 so what ShellCheck finds in the rest of such a file is not compared.
+
+## A letter outside ASCII in the name of a variable
+
+```sh
+printf 'é=1\necho "$é"\n' | shellcheck -f gcc -s bash -
+printf '日=1\necho "$日"\n' | shellcheck -f gcc -s bash -
+```
+
+```
+-:2:8: error: Parameter expansions can't start with é. Double check syntax. [SC2296]
+```
+
+```
+-:1:1: error: This is interpreted as a command name containing '='. Bad assignment or comparison? [SC2276]
+```
+
+**What the shell does**
+
+```
+$ printf 'é=1\necho "$é"\n' > t; bash t; dash t
+t: line 1: $'\303\251=1': command not found
+$é
+t: 1: é=1: not found
+$é
+```
+
+`é=1` is a command and `$é` is a `$` and a letter, for `日` as well. bash and
+dash were run in the C.UTF-8 and the C locale. ksh, zsh and busybox are not
+installed here.
+
+**Why.** `variableStart` is `upper <|> lower <|> oneOf "_"`, and Parsec's `upper`
+and `lower` take every letter that Unicode gives a case. So ShellCheck reads
+`é=1` as an assignment, `$é` as an expansion (and then reports SC2296),
+`for é in` as a loop and `{é}>f` as a redirection. A letter without a case,
+such as `日`, is read as the shells read it.
+
+**Port: diverges.** Deviation `letters-outside-ascii`. The port gives the SC2276
+of the second command for both. It reads `for é in a; do :; done` as it reads
+`for 日 in`: both tools reject that file, dash does too, and bash reports
+`` `é': not a valid identifier `` when the loop runs. The name of a function is
+different: bash runs `é() { echo hi; }; é`, and both tools take the letter
+there (dash refuses it, and both give SC3033 for `sh`).
+
+The harness writes `日` for each letter outside ASCII that has a case, except
+in the name of a function. The port must answer the same for that twin. The
+oracle must answer the same when each letter is replaced by another one with a
+case, so that its answer depends on the case alone. Its answer for the twin is
+then compared with the port's.
 
 ## A filename that starts with `-`
 

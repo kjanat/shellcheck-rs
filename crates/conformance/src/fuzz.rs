@@ -167,6 +167,30 @@ const INSERTS: [&str; 34] = [
     " \\\n ",
 ];
 
+/// Letters outside ASCII for the names in one input of sixteen: three that have a case, which
+/// upstream takes in the name of a variable, and one that has none.
+const LETTERS: [&str; 4] = ["é", "ß", "Σ", "日"];
+
+/// The input with one of [`LETTERS`] for the names `var` and `my_func` and for the `i` of a loop.
+/// The text of the input picks, so the other fifteen stay what they were. Only `run` asks for
+/// it: the inputs of [`sample_scripts`], which the snapshot freezes, have no such letter.
+fn with_a_letter_outside_ascii(script: String) -> String {
+    let hash = script
+        .bytes()
+        .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+        });
+    if !hash.is_multiple_of(16) {
+        return script;
+    }
+    let letter = LETTERS[usize::try_from((hash >> 8) % 4).unwrap_or(0)];
+    script
+        .replace("var", letter)
+        .replace("my_func", letter)
+        .replace("for i in", &format!("for {letter} in"))
+        .replace("$i", &format!("${letter}"))
+}
+
 // Generation
 fn word(r: &mut Rng, depth: usize) -> String {
     match r.below(100) {
@@ -716,7 +740,8 @@ pub fn run(args: &Args) -> Result<bool, String> {
         // Build a round of inputs, with the dialects it will be checked in.
         let shells = dialects(args.fuzzing.all_shells, &mut rng);
         let batch: Vec<(String, String)> = (0..size)
-            .map(|_| (oracle.name(), sample(&mut rng, &seeds)))
+            .map(|_| sample(&mut rng, &seeds))
+            .map(|input| (oracle.name(), with_a_letter_outside_ascii(input)))
             .collect();
 
         generated += batch.len();
@@ -889,6 +914,27 @@ mod tests {
         let mut r = Rng::new(1);
         for _ in 0..50 {
             assert_ne!(script(&mut r).trim(), "");
+        }
+    }
+
+    #[test]
+    fn a_letter_outside_ascii_names_the_variables_of_some_inputs_only() {
+        let inputs: Vec<String> = (0..256)
+            .map(|n| format!("var={n}; for i in a; do my_func \"$var\" $i; done\n"))
+            .collect();
+        let named: Vec<String> = inputs
+            .iter()
+            .cloned()
+            .map(with_a_letter_outside_ascii)
+            .filter(|input| !input.is_ascii())
+            .collect();
+        assert!((4..64).contains(&named.len()), "{}", named.len());
+        for letter in LETTERS {
+            let renamed = format!("{letter}=");
+            assert!(named.iter().any(|input| input.starts_with(&renamed)));
+        }
+        for input in named {
+            assert!(!input.contains("var") && !input.contains("$i") && !input.contains("my_func"));
         }
     }
 

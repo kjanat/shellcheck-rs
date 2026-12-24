@@ -118,6 +118,12 @@ const BATS_TEST_WITHOUT_NAME: Deviation = Deviation {
            file",
 };
 
+const LETTERS_OUTSIDE_ASCII: Deviation = Deviation {
+    id: "letters-outside-ascii",
+    what: "the port takes no letter outside ASCII in the name of a variable, as the shells do; \
+           upstream takes one that has a case",
+};
+
 /// The codes upstream emits for an unknown interpreter: SC1071 for a shell on
 /// its refusal list, SC1008 for any other shebang, SC1103 for a `shell=`
 /// directive.
@@ -832,6 +838,176 @@ fn bats_test_without_name(
     })
 }
 
+/// Whether a character can stand in the name of a function, for the port and for upstream.
+fn is_in_a_function_name(character: char) -> bool {
+    character.is_ascii_alphanumeric()
+        || "_#:+?-./^@,".contains(character)
+        || rshellcheck_core::parser::is_cased_letter_outside_ascii(character)
+}
+
+/// The words that name a function and hold a letter outside ASCII that has a case: each one
+/// before `()` or after `function`. The shells and both tools take the letter there.
+fn function_names_with_a_case(script: &str) -> Vec<&str> {
+    let is_blank = |c: char| c == ' ' || c == '\t';
+    let mut names = Vec::new();
+    let mut follows_function = false;
+    let mut rest = script;
+    loop {
+        let end = rest
+            .find(|c| !is_in_a_function_name(c))
+            .unwrap_or(rest.len());
+        let (word, tail) = rest.split_at(end);
+        let before_parentheses = tail
+            .trim_start_matches(is_blank)
+            .strip_prefix('(')
+            .is_some_and(|inside| inside.trim_start_matches(is_blank).starts_with(')'));
+        if (follows_function || before_parentheses)
+            && word
+                .chars()
+                .any(rshellcheck_core::parser::is_cased_letter_outside_ascii)
+        {
+            names.push(word);
+        }
+        let Some(separator) = tail.chars().next() else {
+            return names;
+        };
+        follows_function =
+            is_blank(separator) && (word == "function" || (word.is_empty() && follows_function));
+        rest = &tail[separator.len_utf8()..];
+    }
+}
+
+/// `text` with another letter for each letter outside ASCII that has a case, except in a word
+/// that is one of `names`. Such a word still names a variable after `$`, `${`, `for` or
+/// `select`, and before `=` or `[`.
+fn with_other_letters(text: &str, names: &[&str], other: impl Fn(char) -> char) -> String {
+    let mut changed = String::with_capacity(text.len());
+    let mut rest = text;
+    let mut follows_loop = false;
+    loop {
+        let end = rest
+            .find(|c| !is_in_a_function_name(c))
+            .unwrap_or(rest.len());
+        let (word, tail) = rest.split_at(end);
+        let names_a_variable =
+            follows_loop || changed.ends_with(['$', '{', '!']) || tail.starts_with(['=', '[']);
+        if !word.is_empty() || !tail.starts_with([' ', '\t']) {
+            follows_loop = ["for", "select"].contains(&word) && tail.starts_with([' ', '\t']);
+        }
+        if names.contains(&word) && !names_a_variable {
+            changed.push_str(word);
+        } else {
+            changed.extend(word.chars().map(|c| {
+                if rshellcheck_core::parser::is_cased_letter_outside_ascii(c) {
+                    other(c)
+                } else {
+                    c
+                }
+            }));
+        }
+        let Some(separator) = tail.chars().next() else {
+            return changed;
+        };
+        changed.push(separator);
+        rest = &tail[separator.len_utf8()..];
+    }
+}
+
+/// The letter next to this one that has the same case, or the letter itself where none is.
+fn neighbour_with_the_same_case(letter: char) -> char {
+    let code = u32::from(letter);
+    [code + 1, code.saturating_sub(1)]
+        .into_iter()
+        .filter_map(char::from_u32)
+        .find(|other| {
+            rshellcheck_core::parser::is_cased_letter_outside_ascii(*other)
+                && other.is_lowercase() == letter.is_lowercase()
+        })
+        .unwrap_or(letter)
+}
+
+/// The classes of what else differs, where the oracle takes a letter outside ASCII in the name
+/// of a variable because it has a case. The twin of the script has a letter without a case for
+/// each one. The port must answer the same for both. The oracle must answer the same for another
+/// letter with a case, so its answer depends on the case alone, and what it answers for the twin
+/// is compared with the port.
+fn letters_with_a_case(
+    classes: &[&'static Deviation],
+    script: &str,
+    filename: &str,
+    shell: Option<&str>,
+    port: &[CommentKey],
+    oracle: &[CommentKey],
+    runner: Option<&Oracle>,
+) -> Option<Vec<&'static Deviation>> {
+    let names = function_names_with_a_case(script);
+    let without_case = |text: &str| with_other_letters(text, &names, |_| '日');
+    let with_neighbours =
+        |text: &str| with_other_letters(text, &names, neighbour_with_the_same_case);
+    let twin = without_case(script);
+    let neighbour = with_neighbours(script);
+    if twin == script || neighbour == script {
+        return None;
+    }
+    let renamed = |keys: &[CommentKey], letters: &dyn Fn(&str) -> String| -> Vec<CommentKey> {
+        keys.iter()
+            .map(|k| CommentKey {
+                message: letters(&k.message),
+                ..k.clone()
+            })
+            .collect()
+    };
+    // SC3049 is about the case of a letter in the name of a signal, and the twin has none. The
+    // port gives it for the text `$é`, where the oracle reads an expansion or has it as well.
+    let reported = port
+        .iter()
+        .any(|k| k.code == 3049)
+        .then(|| crate::port_keys(script, filename, shell));
+    let is_about_the_case = |k: &CommentKey| {
+        let text = byte_at(script, k.line, k.column)
+            .zip(byte_at(script, k.end_line, k.end_column - 1))
+            .and_then(|(start, last)| script.get(start..=last));
+        k.code == 3049
+            && matches!(&reported, Some(Ok(reported)) if reported.contains(k))
+            && text.is_some_and(|text| {
+                text != with_other_letters(text, &[], |_| '日')
+                    && (oracle.contains(k) || text.contains('$'))
+            })
+    };
+    let rest: Vec<_> = port
+        .iter()
+        .filter(|k| !is_about_the_case(k))
+        .cloned()
+        .collect();
+    let keys = crate::port_keys(&twin, filename, shell).ok()?;
+    if keys != renamed(&rest, &without_case) {
+        return None;
+    }
+    let ask = |text: &str, shell: Option<&str>| {
+        let (comments, _) = runner?.check_one(text, shell).ok()?;
+        Some(crate::oracle_keys(&comments))
+    };
+    if ask(&neighbour, shell)? != renamed(oracle, &with_neighbours) {
+        return None;
+    }
+    let answer = ask(&twin, shell)?;
+    // The oracle reads both letters the same way, and the difference has another cause. Where
+    // it refuses the dialect, its answers for bash tell.
+    let refuses = shell.is_none()
+        && oracle
+            .iter()
+            .any(|k| UNKNOWN_INTERPRETER_CODES.contains(&k.code));
+    let reads_them_the_same = if refuses {
+        renamed(&ask(script, Some("bash"))?, &without_case) == ask(&twin, Some("bash"))?
+    } else {
+        answer == renamed(oracle, &without_case)
+    };
+    if reads_them_the_same {
+        return None;
+    }
+    agree_or_explain(classes, &twin, filename, shell, &keys, &answer, runner)
+}
+
 /// The interpreter to check a script against: what `--shell` said, else what the
 /// shebang says, else what the file name's extension implies, else bash — the
 /// dialect ShellCheck itself assumes.
@@ -1056,7 +1232,8 @@ fn codes(keys: &[CommentKey]) -> Vec<i64> {
     keys.iter().map(|k| k.code).collect()
 }
 
-const CLASSES: [&Deviation; 14] = [
+const CLASSES: [&Deviation; 15] = [
+    &LETTERS_OUTSIDE_ASCII,
     &INTERPRETER_PATH_TYPO,
     &SIGNAL_ONLY_CLEANUP_TRAP,
     &REFUSED_BY_BASH,
@@ -1131,6 +1308,12 @@ fn explain(
             hash_in_a_function_name(classes, script, filename, shell, port, oracle, runner)
     {
         return with(&FALSE_PARSE_ERROR, Some(rest));
+    }
+    if enabled(&LETTERS_OUTSIDE_ASCII)
+        && let Some(rest) =
+            letters_with_a_case(classes, script, filename, shell, port, oracle, runner)
+    {
+        return with(&LETTERS_OUTSIDE_ASCII, Some(rest));
     }
     // SC9001 is a documented extension. Require the exact finding to be
     // reproducible from the shebang alone; unrelated body diagnostics must
@@ -2391,6 +2574,80 @@ mod tests {
             &runner,
         );
         assert_eq!(port, oracle);
+    }
+
+    #[test]
+    fn a_letter_with_a_case_needs_the_same_answers_for_a_letter_without_one() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        for script in [
+            "#!/bin/bash\né=1\necho \"$é\"\n",
+            "#!/bin/sh\nfor é in a b; do echo \"$é\"; done\n",
+            "#!/bin/bash\naß=1\necho \"$aß\" \"${aß}\" $Σ&Σ\nexec {é}<&-\n",
+            // The shells take the letter in the name of a function, and so do both tools.
+            "#!/bin/bash\nÉ() { echo \"$1\"; }\nfunction ǆ { É x; }\nß=1 ǆ \"${ß}\"\n",
+            // A variable with the name of a function.
+            "#!/bin/bash\nß() { echo; }\nß=1\nfor ß in \"$ß\" \"${ß}\"; do ß; done\n",
+            // The oracle reads the script as bash only when it is told to.
+            "#!/bin/zsh\né=1\necho \"$é\" $x\n",
+            // The name of a signal has a case, and the twin has none.
+            "#!/bin/sh\ntrap 'echo' \"$é\" ${é}\n",
+        ] {
+            let (port, oracle) = both(script, None, &runner);
+            assert_ne!(port, oracle, "{script}");
+            let sanctions = |port: &[CommentKey], oracle: &[CommentKey], runner| {
+                ids(&sanctioned(script, "-", None, port, oracle, runner))
+            };
+            let classes = sanctions(&port, &oracle, Some(&runner));
+            let expected: &[&str] = if script.contains("zsh") {
+                &["letters-outside-ascii", "added-dialect"]
+            } else {
+                &["letters-outside-ascii"]
+            };
+            assert_eq!(classes, expected, "{script}");
+            assert_eq!(sanctions(&port, &oracle, None), [""; 0]);
+            let any: Vec<i64> = port.iter().chain(&oracle).map(|k| k.code).collect();
+            for port in changed(&port, &any) {
+                assert_eq!(
+                    sanctions(&port, &oracle, Some(&runner)),
+                    [""; 0],
+                    "{script}"
+                );
+            }
+            for oracle in changed(&oracle, &any) {
+                assert_eq!(
+                    sanctions(&port, &oracle, Some(&runner)),
+                    [""; 0],
+                    "{script}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_letter_changes_everywhere_but_in_the_name_of_a_function() {
+        let script = "É() { ß=1; }; function  ǆ { É \"$É\" aÉ; }\nfunction\nǅ (\n)\n日=é";
+        assert_eq!(function_names_with_a_case(script), ["É", "ǆ"]);
+        let names = function_names_with_a_case(script);
+        assert_eq!(
+            with_other_letters(script, &names, |_| '日'),
+            "É() { 日=1; }; function  ǆ { É \"$日\" a日; }\nfunction\n日 (\n)\n日=日"
+        );
+        assert_eq!(
+            with_other_letters(script, &names, neighbour_with_the_same_case),
+            "É() { à=1; }; function  ǆ { É \"$Ê\" aÊ; }\nfunction\nǄ (\n)\n日=ê"
+        );
+        assert_eq!(neighbour_with_the_same_case('ÿ'), 'þ');
+        // The name of a function is the name of a variable in these places.
+        assert_eq!(
+            with_other_letters(
+                "É=1 É+=2 É[1]=3; for  É in ${É} ${!É}; do É; done",
+                &["É"],
+                |_| '日'
+            ),
+            "日=1 日+=2 日[1]=3; for  日 in ${日} ${!日}; do É; done"
+        );
     }
 
     #[test]

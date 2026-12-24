@@ -312,3 +312,15 @@ fn a_bats_test_without_a_name_is_no_test() {
     }
     assert_eq!(codes(Shell::Bash, "@test \"a\" { true; }"), [0; 0]);
 }
+
+/// ShellCheck takes a letter outside ASCII in the name of a variable where Unicode gives it a
+/// case. Bash and dash run `é=1` as a command and print `$é` as it stands.
+#[test]
+fn a_letter_outside_ascii_is_no_part_of_the_name_of_a_variable() {
+    for letter in ["é", "ß", "Σ", "ǅ", "日"] {
+        let script = format!("{letter}=1\necho \"${letter}\"");
+        assert_eq!(codes(Shell::Bash, &script), [2276], "{script:?}");
+        let script = format!("a{letter}=1\necho \"$a{letter}\"");
+        assert_eq!(codes(Shell::Bash, &script), [2276, 2154], "{script:?}");
+    }
+}
