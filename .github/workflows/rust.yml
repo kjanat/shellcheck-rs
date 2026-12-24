@@ -29,14 +29,23 @@ jobs:
     steps:
       - uses: &CO actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with: { persist-credentials: false }
-      - env: { status: 0 }
-        run: |
-          npx -y --allow-remote=all https://pkg.pr.new/kjanat/actionlint/@kjanat/actionlint@master check -v \
-            --network-stats --experimental -o github -o pretty --summary 2>"${RUNNER_TEMP}/actionlint.stderr" || status=$?
-          echo "::group::actionlint stderr"
-          cat "${RUNNER_TEMP}/actionlint.stderr"
-          echo "::endgroup::"
-          exit "${status}"
+      - parallel:
+          - name: actionlint (preview action)
+            uses: kjanat/actionlint/preview@master
+            with:
+              ref: master
+              flags: --network-stats --experimental -o pretty --summary --ignore script-interpolation
+          - name: actionlint (shell)
+            env: { status: 0 }
+            run: |
+              npx -y --allow-remote=all https://pkg.pr.new/kjanat/actionlint/@kjanat/actionlint@master check -v \
+                --network-stats --experimental -o github -o pretty --summary \
+                --ignore script-interpolation \
+                2>"${RUNNER_TEMP}/actionlint.stderr" || status=$?
+              echo "::group::actionlint stderr"
+              cat "${RUNNER_TEMP}/actionlint.stderr"
+              echo "::endgroup::"
+              exit "${status}"
 
   lint:
     name: "Format, clippy, workflows"

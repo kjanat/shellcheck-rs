@@ -79,14 +79,19 @@ jobs:
           EOF
           echo "config=.bench/pr-candidates.toml" >> "${GITHUB_OUTPUT}"
       - name: Prepare bench plan
-        run: uv run --no-project --with-editable ./benchmarks bench prepare --resolve-only --plan .bench/plan.json ${CONFIG:+--config "${CONFIG}"}
-        env: { CONFIG: "${{ steps.pr.outputs.config }}" }
+        env: { CONFIG: "${{ steps.pr.outputs.config && format('--config {0}', steps.pr.outputs.config) || '' }}" }
+        run: uv run --no-project --with-editable ./benchmarks bench prepare
+          --resolve-only
+          --plan .bench/plan.json
+          ${{ env.CONFIG }}
       - name: Resolve once
         id: plan
-        run: |
-          jq -c '"candidates=" + ([.builds[] | {name, key, layers_key}
-            + {build: (if (.source // "") != "" then .spec.build else "binary" end), cabal: (.spec.tools | index("cabal") != null)}] | tojson)' \
-            -r .bench/plan.json >> "${GITHUB_OUTPUT}"
+        env:
+          query: |
+            "candidates=" + ([.builds[] | {name, key, layers_key}
+              + {build: (if (.source // "") != "" then .spec.build else "binary" end),
+            cabal: (.spec.tools | index("cabal") != null)}] | tojson)
+        run: jq -c "${query}" -r .bench/plan.json >>"${GITHUB_OUTPUT}"
       - uses: actions/upload-artifact@v7
         with: { name: candidate-plan, path: .bench/plan.json, include-hidden-files: true }
 
@@ -188,7 +193,8 @@ jobs:
           uv run --no-project --with-editable ./benchmarks bench prepare --verify --plan .bench/plan.json
       - name: Read the pinned Omarchy revision
         id: omarchy
-        run: uv run --no-project --with-editable ./benchmarks python -c 'from bench.omarchy import spec; print(f"pin={spec().pin}")' >> "${GITHUB_OUTPUT}"
+        run: uv run --no-project --with-editable ./benchmarks python
+          -c 'from bench.omarchy import spec; print(f"pin={spec().pin}")' >>"${GITHUB_OUTPUT}"
       - name: Restore pinned Omarchy source
         uses: actions/cache@v6
         with:
@@ -203,9 +209,16 @@ jobs:
           RUNS: ${{ inputs.runs || '4' }}
           WARMUP: ${{ inputs.warmup || '1' }}
           MAX_RUN_SECONDS: ${{ inputs.max_run_seconds || (github.event_name == 'pull_request' && '5' || '30') }}
-          SCENARIOS: ${{ inputs.scenarios }}
-        run: uv run --no-project --with-editable ./benchmarks bench run --plan .bench/plan.json --rounds "${ROUNDS}" --runs "${RUNS}" --warmup "${WARMUP}" --max-run-seconds "${MAX_RUN_SECONDS}" --h2r-budget-seconds 600
-          ${SCENARIOS:+--scenarios "${SCENARIOS}"} --out .bench/results/ci
+          SCENARIOS: ${{ inputs.scenarios && format('--scenarios {0}', inputs.scenarios) || '' }}
+        run: uv run --no-project --with-editable ./benchmarks bench run
+          --plan .bench/plan.json
+          --rounds "${ROUNDS}"
+          --runs "${RUNS}"
+          --warmup "${WARMUP}"
+          --max-run-seconds "${MAX_RUN_SECONDS}"
+          --h2r-budget-seconds 600
+          ${{ env.SCENARIOS }}
+          --out .bench/results/ci
       - name: Report
         run: uv run --no-project --with-editable ./benchmarks bench report .bench/results/ci
       - uses: actions/upload-artifact@v7
@@ -215,14 +228,16 @@ jobs:
       - name: Publish summary with evidence download links
         shell: bash
         env: { ARTIFACT_URL: "${{ steps.results.outputs.artifact-url }}" }
-        run: uv run --no-project --with-editable ./benchmarks bench summary .bench/results/ci --artifact-url "${ARTIFACT_URL}" | kprint fmt --stdin md >> "${GITHUB_STEP_SUMMARY}"
+        run: uv run --no-project --with-editable ./benchmarks bench summary .bench/results/ci
+          --artifact-url "${ARTIFACT_URL}"
+          | kprint fmt --stdin md >>"${GITHUB_STEP_SUMMARY}"
 
   comment:
     name: Comment the results on the pull request
     needs: measure
     # A fork's token cannot write comments.
     if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-slim
     timeout-minutes: 10
     # The only job that can write, and it runs no candidate code.
     permissions: { contents: read, pull-requests: write }
@@ -245,10 +260,10 @@ jobs:
           ARTIFACT_URL: ${{ needs.measure.outputs.artifact }}
           PR: ${{ github.event.pull_request.number }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          start: <!-- rshellcheck-bench:start -->
+          end: <!-- rshellcheck-bench:end -->
+          results: .bench/results/ci
         run: |
-          start='<!-- rshellcheck-bench:start -->'
-          end='<!-- rshellcheck-bench:end -->'
-          results=.bench/results/ci
           {
             echo "${start}"
             jq -r --arg pr "${PR}" --slurpfile run "${results}/run.json" -f .github/scripts/bench-comment.jq "${results}/summary.json"
@@ -260,21 +275,38 @@ jobs:
             echo
             echo "<sub>[Bench run](${RUN_URL})</sub>"
             echo "${end}"
-          } > "${RUNNER_TEMP}/section.md"
+          } >"${RUNNER_TEMP}/section.md"
           # `--paginate` applies `--jq` to each page, so take the last id overall.
-          comment=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/issues/${PR}/comments" \
-            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | contains("<!-- rshellcheck-bench"))) | .id' | tail -n 1)
+          comment=$(
+            gh api --paginate "repos/${GITHUB_REPOSITORY}/issues/${PR}/comments" \
+              --jq '
+              .[] | select(
+                .user.login == "github-actions[bot]" and
+                (.body | contains("<!-- rshellcheck-bench"))
+              ) | .id
+            ' | tail -n 1
+          )
           if [[ -z "${comment}" ]]; then
-            gh api --method POST "repos/${GITHUB_REPOSITORY}/issues/${PR}/comments" -F "body=@${RUNNER_TEMP}/section.md" --jq .html_url
+            gh api --method POST "repos/${GITHUB_REPOSITORY}/issues/${PR}/comments" \
+              -F "body=@${RUNNER_TEMP}/section.md" \
+              --jq .html_url
             exit
           fi
-          gh api "repos/${GITHUB_REPOSITORY}/issues/comments/${comment}" --jq .body > "${RUNNER_TEMP}/old.md"
+          gh api "repos/${GITHUB_REPOSITORY}/issues/comments/${comment}" \
+            --jq .body \
+            >"${RUNNER_TEMP}/old.md"
           # Only the marked section changes, so text written around it survives.
-          jq -nr --rawfile old "${RUNNER_TEMP}/old.md" --rawfile section "${RUNNER_TEMP}/section.md" --arg start "${start}" --arg end "${end}" '
-            ($old | rtrimstr("\n")) as $old
+          jq -nr --rawfile old "${RUNNER_TEMP}/old.md" \
+            --rawfile section "${RUNNER_TEMP}/section.md" \
+            --arg start "${start}" \
+            --arg end "${end}" '
+          ($old | rtrimstr("\n")) as $old
             | ($section | rtrimstr("\n")) as $section
             | if ($old | contains($start)) and ($old | contains($end))
               then ($old | split($start)[0]) + $section + ($old | split($end)[1:] | join($end))
-              else $section end
-          ' > "${RUNNER_TEMP}/comment.md"
-          gh api --method PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${comment}" -F "body=@${RUNNER_TEMP}/comment.md" --jq .html_url
+              else $section
+            end
+          ' >"${RUNNER_TEMP}/comment.md"
+          gh api --method PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${comment}" \
+            -F "body=@${RUNNER_TEMP}/comment.md" \
+            --jq .html_url
