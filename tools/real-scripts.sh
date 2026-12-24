@@ -51,7 +51,8 @@ for repository in "${!revisions[@]}"; do
 		git -C "${source}" checkout --quiet --force --detach FETCH_HEAD
 	fi
 	# A sparse checkout holds a part of the revision, and the commands below leave it a part.
-	if [[ "$(git -C "${source}" config --get core.sparseCheckout)" == true ]]; then
+	# Git reads the setting as a boolean, which has more spellings than `true`.
+	if [[ "$(git -C "${source}" config --type=bool --get core.sparseCheckout)" == true ]]; then
 		git -C "${source}" sparse-checkout disable
 	fi
 	# The comparison reads the revision in `.git/HEAD`, which names a branch in a clone made by hand.
