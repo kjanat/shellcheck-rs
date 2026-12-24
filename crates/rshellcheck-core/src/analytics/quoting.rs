@@ -571,17 +571,22 @@ fn has_backticked_command_on_several_lines(s: &str) -> bool {
     backticks.len().is_multiple_of(2)
         && backticks.as_chunks::<2>().0.iter().any(|&[open, close]| {
             let command = &s[open + 1..close];
-            command.contains('\n') && starts_with_a_command_name(command)
+            command.contains('\n')
+                && starts_with_a_command_name(command)
+                && !is_in_a_comment(&s[..open])
         })
 }
 
-/// A later line that starts with `#` shows that the text is a comment in a quoted script.
+/// Whether what follows `before` is in a comment of a quoted script.
+fn is_in_a_comment(before: &str) -> bool {
+    let line = before.rsplit('\n').next().unwrap_or_default();
+    line.starts_with('#') || line.contains(" #") || line.contains("\t#")
+}
+
 fn starts_with_a_command_name(text: &str) -> bool {
     static NAME: LazyLock<regex::Regex> =
         LazyLock::new(|| mk_regex(r"^\.{0,2}/?[0-9a-zA-Z_][-+./0-9a-zA-Z_]*([[:space:];|&<>]|$)"));
-    let mut lines = text.lines();
-    lines.next().is_some_and(|first| NAME.is_match(first))
-        && !lines.any(|line| line.trim_start().starts_with('#'))
+    text.lines().next().is_some_and(|line| NAME.is_match(line))
 }
 
 /// Upstream's sed address/command exceptions to SC2016.

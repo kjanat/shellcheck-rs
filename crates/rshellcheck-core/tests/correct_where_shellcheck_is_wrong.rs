@@ -1,19 +1,27 @@
 //! Scripts where the port and ShellCheck 0.12.0 gave a wrong or a missing warning.
 
+use std::rc::Rc;
+
 use rshellcheck_core::CheckSpec;
+use rshellcheck_core::Dialect;
 use rshellcheck_core::Shell;
-use rshellcheck_core::check_script;
+use rshellcheck_core::checker::check_script_as;
+use rshellcheck_core::interface::NoExternalSources;
 
 fn codes(shell: Shell, script: &str) -> Vec<i64> {
-    check_script(&CheckSpec {
+    codes_as(Some(Dialect::from(shell)), script)
+}
+
+fn codes_as(dialect: Option<Dialect>, script: &str) -> Vec<i64> {
+    let spec = CheckSpec {
         script: format!("{script}\n"),
-        shell_type_override: Some(shell),
         ..CheckSpec::default()
-    })
-    .comments
-    .iter()
-    .map(|comment| comment.comment.code)
-    .collect()
+    };
+    check_script_as(Rc::new(NoExternalSources), &spec, dialect)
+        .comments
+        .iter()
+        .map(|comment| comment.comment.code)
+        .collect()
 }
 
 /// Bash runs `&& echo` in each of these.
@@ -70,16 +78,52 @@ fn two_tests_against_the_same_value_are_not_always_true() {
     }
 }
 
-/// `010` is 10 in ksh and zsh, and 8 in bash.
+/// Each list has the shells that read `010` as 8.
 #[test]
 fn a_leading_zero_is_read_as_the_shell_reads_it() {
-    let script = "[[ $a -eq 10 && $a -eq 010 ]]";
-    assert!(codes(Shell::Bash, script).contains(&2333));
-    assert!(!codes(Shell::Ksh, script).contains(&2333));
-    assert!(!codes(Shell::Bash, &format!("#!/bin/zsh\n{script}")).contains(&2333));
-    let script = "echo $((a == 8 && a == 010))";
-    assert!(!codes(Shell::Dash, script).contains(&2334));
-    assert!(codes(Shell::Ksh, script).contains(&2334));
+    use Dialect::Bash;
+    use Dialect::Brush;
+    use Dialect::Ksh;
+    use Dialect::Mksh;
+    use Dialect::Osh;
+    use Dialect::Posh;
+    use Dialect::Zsh;
+    let not_in_arithmetic = [Ksh, Mksh, Zsh];
+    for (script, code, octal) in [
+        ("[ $a -eq 8 ] && [ $a -eq 010 ]", 2333, vec![Posh]),
+        ("[[ $a -eq 8 && $a -eq 010 ]]", 2333, vec![Bash, Osh, Brush]),
+        (
+            "echo $((a == 8 && a == 010))",
+            2334,
+            Dialect::ALL
+                .into_iter()
+                .filter(|d| !not_in_arithmetic.contains(d))
+                .collect(),
+        ),
+    ] {
+        for dialect in Dialect::ALL {
+            let decimal = script.replace('8', "10");
+            let is_octal = octal.contains(&dialect);
+            assert_eq!(
+                codes_as(Some(dialect), script).contains(&code),
+                !is_octal,
+                "{dialect:?} {script}"
+            );
+            assert_eq!(
+                codes_as(Some(dialect), &decimal).contains(&code),
+                is_octal,
+                "{dialect:?} {decimal}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_shell_flag_goes_before_the_shebang() {
+    let script = "#!/bin/zsh\n[[ $a -eq 10 && $a -eq 010 ]]";
+    assert!(!codes_as(None, script).contains(&2333));
+    assert!(codes_as(Some(Dialect::Bash), script).contains(&2333));
+    assert!(!codes_as(Some(Dialect::Zsh), "[[ $a -eq 10 && $a -eq 010 ]]").contains(&2333));
 }
 
 #[test]
@@ -134,17 +178,31 @@ fn a_value_that_changes_can_equal_two_constants() {
     }
 }
 
-/// `[ ]` refuses an empty number in bash, dash and busybox. It is 0 in `[[ ]]`, ksh and zsh.
+/// Each list has the shells that read an empty number as 0.
 #[test]
 fn an_empty_number_is_zero_where_the_shell_reads_it_so() {
-    let single = "[ \"$a\" -eq 0 ] && [ \"$a\" -eq '' ]";
-    let double = "[[ $a -eq 0 && $a -eq '' ]]";
-    for shell in [Shell::Bash, Shell::Dash, Shell::BusyboxSh] {
-        assert!(codes(shell, single).contains(&2333), "{shell:?}");
+    use Dialect::Bash;
+    use Dialect::Brush;
+    use Dialect::BusyboxSh;
+    use Dialect::Ksh;
+    use Dialect::Loksh;
+    use Dialect::Mksh;
+    use Dialect::Oksh;
+    use Dialect::Osh;
+    use Dialect::Yash;
+    use Dialect::Zsh;
+    for dialect in Dialect::ALL {
+        let single = codes_as(Some(dialect), "[ \"$a\" -eq 0 ] && [ \"$a\" -eq '' ]");
+        let is_zero = [Ksh, Mksh, Oksh, Loksh, Zsh].contains(&dialect);
+        assert_eq!(!single.contains(&2333), is_zero, "{dialect:?}");
     }
-    assert!(!codes(Shell::Ksh, single).contains(&2333));
-    assert!(!codes(Shell::Bash, &format!("#!/bin/zsh\n{single}")).contains(&2333));
-    assert!(!codes(Shell::Bash, double).contains(&2333));
+    for dialect in [
+        Bash, Osh, Brush, Ksh, Mksh, Oksh, Loksh, Zsh, Yash, BusyboxSh,
+    ] {
+        let double = codes_as(Some(dialect), "[[ $a -eq 0 && $a -eq '' ]]");
+        let is_zero = ![Yash, BusyboxSh].contains(&dialect);
+        assert_eq!(!double.contains(&2333), is_zero, "{dialect:?}");
+    }
 }
 
 #[test]
@@ -163,6 +221,7 @@ fn a_command_in_backticks_on_two_lines_is_an_expansion() {
         "echo '`printf hello\n`'",
         "echo '`./list\n--all`'",
         "echo 'a `b |\nc` d'",
+        "echo '`printf hello\n# comment\n`'",
     ] {
         assert!(codes(Shell::Bash, script).contains(&2016), "{script:?}");
     }

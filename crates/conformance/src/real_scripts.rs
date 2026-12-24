@@ -226,10 +226,16 @@ mod tests {
             .path()
             .join(std::ffi::OsStr::from_bytes(b"caf\xe9.sh"));
         std::fs::write(&path, "#!/bin/sh\ntrue\n").expect("write a script");
+        let longest = [vec![0xe9; 251], b".zsh".to_vec()].concat();
+        let longest = scratch.path().join(std::ffi::OsStr::from_bytes(&longest));
+        std::fs::write(&longest, "#!/bin/sh\ntrue\n").expect("write a script");
         let oracle = scratch.path().join("oracle").to_string_lossy().into_owned();
-        let paths = [path];
+        let paths = [path, longest];
         let compared = compare_in_parallel(&oracle, &paths, None, 1).expect("compare");
-        assert!(matches!(compared[..], [(_, Comparison::Identical)]));
+        assert!(matches!(
+            compared[..],
+            [(_, Comparison::Identical), (_, Comparison::Identical)]
+        ));
     }
 
     #[cfg(unix)]

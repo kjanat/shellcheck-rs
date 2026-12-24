@@ -134,9 +134,17 @@ pub fn compare(
         // Both tools infer a dialect from a recognised extension, so the copy
         // the oracle reads keeps the file's own name, in a directory of its
         // own: a prefix could push a valid name past the length limit.
+        // A name that isn't UTF-8 gets longer when it is decoded, so only its extension stays.
         let base = path
             .file_name()
-            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+            .and_then(std::ffi::OsStr::to_str)
+            .map_or_else(
+                || {
+                    let extension = path.extension().and_then(std::ffi::OsStr::to_str);
+                    extension.map_or_else(|| "x".to_string(), |extension| format!("x.{extension}"))
+                },
+                str::to_string,
+            );
         named.push((format!("{}/{base}", oracle.name()), script));
     }
     let by_name = oracle.check(&named, shell)?;

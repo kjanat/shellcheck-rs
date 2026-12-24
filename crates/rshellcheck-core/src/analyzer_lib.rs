@@ -39,6 +39,8 @@ use crate::regex_lib::mk_regex;
 pub struct Parameters {
     /// `shellType`: the shell type, such as Bash or Ksh.
     pub shell: Shell,
+    /// The dialect whose floor `shell` is.
+    pub dialect: Dialect,
     /// `shellTypeSpecified`: true if the shell type was forced via flags.
     pub shell_type_specified: bool,
     /// `rootNode`: the root node of the AST.
@@ -874,9 +876,8 @@ pub fn make_parameters_as(
     fallback_shell: Option<Shell>,
     extended_analysis_override: Option<ExtendedAnalysisMode>,
 ) -> Parameters {
-    let shell = dialect_override
-        .unwrap_or_else(|| determine_dialect(fallback_shell, &root))
-        .floor();
+    let dialect = dialect_override.unwrap_or_else(|| determine_dialect(fallback_shell, &root));
+    let shell = dialect.floor();
     let shell_type_specified = dialect_override.is_some() || fallback_shell.is_some();
     let (parent_map, id_map) = build_maps(&root);
     let has_set_e = contains_set_e(&root);
@@ -929,6 +930,7 @@ pub fn make_parameters_as(
 
     Parameters {
         shell,
+        dialect,
         shell_type_specified,
         root,
         token_positions,

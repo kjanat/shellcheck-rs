@@ -21,7 +21,6 @@ use crate::analyzer_lib::is_confused_glob_regex;
 use crate::analyzer_lib::is_function_body;
 use crate::analyzer_lib::is_test_command;
 use crate::analyzer_lib::make_comment;
-use crate::analyzer_lib::named_dialect;
 use crate::analyzer_lib::replace_end;
 use crate::analyzer_lib::replace_start;
 use crate::analyzer_lib::style;
@@ -585,40 +584,43 @@ enum Reader {
 }
 
 impl Reader {
-    /// Whether `010` is 8. Bash reads it so in `[[ ]]` and `(( ))`, and sh, dash and busybox do in
-    /// `$(( ))`. It is 10 in `[ ]`, and everywhere in ksh, mksh and zsh.
-    fn reads_octal(self, params: &Parameters) -> bool {
-        match (params.shell, self) {
-            (_, Self::Test(ConditionType::SingleBracket)) | (Shell::Ksh, _) => false,
-            (Shell::Bash, _) => !is_an_added_dialect(params),
-            (_, Self::Test(ConditionType::DoubleBracket)) => false,
-            (_, Self::Arithmetic) => true,
+    /// Whether `010` is 8 here, as each shell answered.
+    const fn reads_octal(self, dialect: Dialect) -> bool {
+        match self {
+            Self::Test(ConditionType::SingleBracket) => matches!(dialect, Dialect::Posh),
+            Self::Test(ConditionType::DoubleBracket) => {
+                matches!(dialect, Dialect::Bash | Dialect::Osh | Dialect::Brush)
+            }
+            Self::Arithmetic => !matches!(dialect, Dialect::Ksh | Dialect::Mksh | Dialect::Zsh),
         }
     }
 
-    /// Whether an empty text is 0. `[ ]` refuses it in bash, dash and busybox.
-    fn reads_empty_as_zero(self, params: &Parameters) -> bool {
-        !matches!(self, Self::Test(ConditionType::SingleBracket))
-            || params.shell == Shell::Ksh
-            || is_an_added_dialect(params)
+    /// Whether an empty text is 0 here, as each shell answered. The others refuse it.
+    const fn reads_empty_as_zero(self, dialect: Dialect) -> bool {
+        match self {
+            Self::Test(ConditionType::SingleBracket) => matches!(
+                dialect,
+                Dialect::Ksh | Dialect::Mksh | Dialect::Oksh | Dialect::Loksh | Dialect::Zsh
+            ),
+            Self::Test(ConditionType::DoubleBracket) => {
+                !matches!(dialect, Dialect::BusyboxSh | Dialect::Yash)
+            }
+            Self::Arithmetic => true,
+        }
     }
 
     /// The digits of the number without leading zeros. `None` where the shell reads no number.
-    fn number(self, params: &Parameters, constant: &str) -> Option<String> {
-        if constant.is_empty() && !self.reads_empty_as_zero(params) {
+    fn number(self, dialect: Dialect, constant: &str) -> Option<String> {
+        if constant.is_empty() && !self.reads_empty_as_zero(dialect) {
             return None;
         }
         let digits = constant.trim_start_matches('0');
-        if digits.is_empty() || digits.len() == constant.len() || !self.reads_octal(params) {
+        if digits.is_empty() || digits.len() == constant.len() || !self.reads_octal(dialect) {
             return Some(digits.to_string());
         }
         let value = u128::from_str_radix(digits, 8).ok()?;
         Some(value.to_string())
     }
-}
-
-fn is_an_added_dialect(params: &Parameters) -> bool {
-    named_dialect(&params.root).is_some_and(Dialect::is_added)
 }
 
 /// What a second evaluation of a value gives.
@@ -675,8 +677,8 @@ fn can_equal_both(
         return first == second;
     }
     let (Some(first), Some(second)) = (
-        reader1.number(params, &first),
-        reader2.number(params, &second),
+        reader1.number(params.dialect, &first),
+        reader2.number(params.dialect, &second),
     ) else {
         return false;
     };

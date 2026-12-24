@@ -833,15 +833,15 @@ true
 ```
 
 **Port: diverges.** Deviation `equal-constants`. The port compares the values. It
-reads `010` as the shell does: 8 in `[[ ]]` and `(( ))` in bash and in `$(( ))`
-in sh, dash and busybox, and 10 in `[ ]` and everywhere in ksh, mksh and zsh.
+reads `010` as each shell does. It is 8 in arithmetic, except in ksh, mksh and zsh.
+It is 10 in `[ ]`, except in posh, and in `[[ ]]`, except in bash, osh and brush.
 The harness removes one of these from the oracle's
 findings when `withheld_equal_constant_warnings` in
 `crates/rshellcheck-core/src/analytics/mod.rs` reports the same one.
 
 A string with an escape that shells read differently, such as `$'\cA'`, only
-equals the same text. An empty number is 0, and `[ ]` in bash, dash and busybox
-refuses it.
+equals the same text. An empty number is 0 in `[ ]` in ksh, mksh, oksh,
+loksh and zsh, and in `[[ ]]` outside yash and busybox. The others refuse it.
 
 ShellCheck also warns about `(( a++ == 1 && a++ == 2 ))`, which is true for `a=1`.
 The port adds the step to the first constant. It gives no warning for a value with
@@ -857,7 +857,7 @@ ShellCheck gives nothing. With `printf hello` on one line it gives SC2016.
 
 **Port: diverges.** Deviation `backticks-over-lines`. The port gives SC2016 at 1:6
 for both. Backticks on different lines count when they come in pairs, a command
-name follows the first one, and no later line starts with `#`. So a drawing of a
+name follows the first one, and it is not in a comment. So a drawing of a
 tree with `` `-- `` stays silent.
 The harness puts the text on one line and asks ShellCheck again. It must give
 SC2016 at the same place.
