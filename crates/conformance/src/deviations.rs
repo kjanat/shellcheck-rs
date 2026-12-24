@@ -2255,4 +2255,38 @@ mod tests {
             sanctioned("! # c", "-", Some("bash"), &[key(1072)], &[key(1072)], None).is_empty()
         );
     }
+
+    /// The two negative tests for a script that bash accepts and the oracle rejects, on the
+    /// oracle's side: what it finds besides the refusal is the port's to find at the same place.
+    #[test]
+    fn another_finding_of_the_oracle_is_no_false_parse_error() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        let (script, shell) = ("!;true", Some("bash"));
+        if shell_accepts(script, "bash") != Some(true) {
+            return;
+        }
+        let port = crate::port_keys(script, "-", shell).expect("port");
+        let (comments, _) = runner.check_one(script, shell).expect("oracle runs");
+        let oracle = crate::oracle_keys(&comments);
+        assert_eq!(codes(&oracle), [1035, 1072]);
+        let sanctions = |oracle: &[CommentKey]| {
+            ids(&sanctioned(
+                script,
+                "-",
+                shell,
+                &port,
+                oracle,
+                Some(&runner),
+            ))
+        };
+        assert_eq!(sanctions(&oracle), ["upstream-false-parse-error"]);
+        let mut shifted = oracle.clone();
+        shifted[0].column += 1;
+        assert_eq!(sanctions(&shifted), [""; 0]);
+        let mut unrelated = oracle;
+        unrelated.insert(1, key(9999));
+        assert_eq!(sanctions(&unrelated), [""; 0]);
+    }
 }
