@@ -1004,11 +1004,24 @@ t3: line 1: `a=(1 (2 3))'
 ```
 
 The harness removes an SC9003 that the oracle lacks when a new check of the
-script gives the same finding and the first error of `bash -n` is on the lines
-of that finding. Bash stops at its first error, so the harness reads the script
-again with `:` in place of the command around each confirmed finding, to reach
-the next one. Bash names a line and no column, so findings in one command on one
-line share its error. The rest must equal the oracle's findings, or
+script gives the same finding and the first error of `bash -n` is in the text of
+that finding. Bash names a line and no column, so the harness cuts the script
+off: at the end of the finding bash gives the same error, and at its start it
+does not. `time || a` needs the words after the finding. There the cut is at the
+end of the command around it, and the error must change when the finding is
+taken out.
+
+Bash stops at its first error. To reach the next finding, the harness asks again
+with `:` in place of what bash refused. An error that is no finding's goes the
+same way, with the smallest command around it, as the port reads the commands.
+A finding inside text that bash refused for another reason gets no evidence.
+
+Bash reads `declare a=([k]=(1))` without an error, and refuses the assignment
+when the command runs. For a finding in an assignment that is a word of a
+command, the harness also asks about the script with spaces for all but that
+word.
+
+The class gets one pass. The rest must equal the oracle's findings, or
 satisfy another class. Without bash the difference counts as a divergence.
 
 `cargo conformance-syntax` lists the scripts that bash refuses and that get no
