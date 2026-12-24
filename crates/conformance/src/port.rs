@@ -23,8 +23,9 @@ use crate::Args;
 use crate::CommentKey;
 use crate::oracle;
 
-/// How long the port may take for one script. The slowest of the pinned real scripts takes it
-/// about ten seconds on an idle machine, and ShellCheck has a minute for one script.
+/// How long the port may take for one script, before what each kilobyte of the script adds
+/// ([`oracle::PER_KILOBYTE`]). The slowest of the pinned real scripts takes it about ten
+/// seconds on an idle machine, and ShellCheck has a minute for one script.
 const ALLOWANCE: Duration = Duration::from_secs(120);
 
 /// The port's findings on a script, or why it has none.
@@ -38,10 +39,12 @@ type Check = fn(&str, &str, Option<&str>) -> Result<Vec<CommentKey>, String>;
 pub struct Port(How);
 
 enum How {
-    /// A process of `program` for each script, killed after `allowance`.
+    /// A process of `program` for each script, killed after `allowance` and `per_kilobyte` for
+    /// each kilobyte of the script.
     Process {
         program: PathBuf,
         allowance: Duration,
+        per_kilobyte: Duration,
     },
     /// In the process of the caller, as the gate does.
     #[cfg(test)]
@@ -54,7 +57,11 @@ impl Port {
     pub fn of_this_run() -> Result<Self, String> {
         let program = std::env::current_exe()
             .map_err(|e| format!("finding this binary to run the port with: {e}"))?;
-        Ok(Self::process(program, ALLOWANCE))
+        Ok(Self(How::Process {
+            program,
+            allowance: ALLOWANCE,
+            per_kilobyte: oracle::PER_KILOBYTE,
+        }))
     }
 
     /// The port of a run in a test: in the process of the test, because a test binary is no
@@ -68,9 +75,15 @@ impl Port {
         Ok(Self::here(crate::port_keys))
     }
 
-    /// A port that is a process of `program` for each script, killed after `allowance`.
+    /// A port that is a process of `program` for each script, killed after `allowance`,
+    /// whatever the size of the script.
+    #[cfg(test)]
     pub const fn process(program: PathBuf, allowance: Duration) -> Self {
-        Self(How::Process { program, allowance })
+        Self(How::Process {
+            program,
+            allowance,
+            per_kilobyte: Duration::ZERO,
+        })
     }
 
     /// A port that is `check`, called in the process of the test.
@@ -91,7 +104,11 @@ impl Port {
         shell: Option<&str>,
     ) -> Result<Answer, String> {
         match &self.0 {
-            How::Process { program, allowance } => {
+            How::Process {
+                program,
+                allowance,
+                per_kilobyte,
+            } => {
                 let mut command = Command::new(program);
                 command.args(["port", "--as", filename]);
                 // The dialect comes from the caller alone.
@@ -99,7 +116,9 @@ impl Port {
                 if let Some(shell) = shell {
                     command.args(["--shell", shell]);
                 }
-                let run = oracle::Oracle::run_within(&mut command, Some(script), *allowance)?;
+                let kilobytes = u32::try_from(script.len() / 1024).unwrap_or(u32::MAX);
+                let limit = allowance.saturating_add(per_kilobyte.saturating_mul(kilobytes));
+                let run = oracle::Oracle::run_within(&mut command, Some(script), limit)?;
                 let comments = (run.code() == 0)
                     .then(|| oracle::json1_report(&run.stdout, &[filename.to_string()]))
                     .flatten()
@@ -258,6 +277,27 @@ mod tests {
         let answer = port.keys(&script, "/tmp/a", None).expect("starts");
         assert!(answer.is_err_and(|why| why.starts_with("no answer within 100ms: ")));
         assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    /// A large script has more time: a process that outlasts the allowance of a small one still
+    /// answers for a script of two kilobytes.
+    #[cfg(unix)]
+    #[test]
+    fn the_deadline_of_a_port_process_grows_with_the_script() {
+        let scratch = Scratch::new("port-large-script");
+        drop(oracle::testing::fake_oracle(
+            scratch.path(),
+            r#"cat >/dev/null; sleep 0.5; echo '{"comments":[]}'"#,
+        ));
+        let port = Port(How::Process {
+            program: scratch.path().join("oracle"),
+            allowance: Duration::from_millis(100),
+            per_kilobyte: Duration::from_secs(10),
+        });
+        let small = port.keys("true\n", "/tmp/a", None).expect("starts");
+        assert!(small.is_err_and(|why| why.starts_with("no answer within 100ms: ")));
+        let large = "true\n".repeat(500);
+        assert_eq!(port.keys(&large, "/tmp/a", None), Ok(Ok(Vec::new())));
     }
 
     #[test]

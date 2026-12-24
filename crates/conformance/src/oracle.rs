@@ -52,27 +52,37 @@ const DRAIN_GRACE: Duration = Duration::from_secs(1);
 const HUNG_IN_A_ROW: usize = 3;
 
 /// How long one invocation may run before it is killed: `base`, plus
-/// `per_script` for each script it checks. A run past this is stuck, and its
+/// `per_script` for each script it checks and `per_kilobyte` for each
+/// kilobyte of them. A run past this is stuck, and its
 /// scripts are retried one at a time like those of a crashed batch.
 #[derive(Debug, Clone, Copy)]
 struct Allowance {
     base: Duration,
     per_script: Duration,
+    per_kilobyte: Duration,
 }
 
 impl Allowance {
+    /// ShellCheck reads about 19 kilobytes a second, so a script of 290
+    /// kilobytes takes it 15 seconds on an idle machine and over a minute on a
+    /// loaded one. Half a second for a kilobyte is ten times its pace.
     const DEFAULT: Self = Self {
         base: Duration::from_secs(60),
         per_script: Duration::from_secs(2),
+        per_kilobyte: PER_KILOBYTE,
     };
 
-    fn for_scripts(self, scripts: usize) -> Duration {
-        self.base.saturating_add(
-            self.per_script
-                .saturating_mul(u32::try_from(scripts).unwrap_or(u32::MAX)),
-        )
+    fn for_scripts(self, scripts: usize, bytes: usize) -> Duration {
+        let times =
+            |each: Duration, n: usize| each.saturating_mul(u32::try_from(n).unwrap_or(u32::MAX));
+        self.base
+            .saturating_add(times(self.per_script, scripts))
+            .saturating_add(times(self.per_kilobyte, bytes / 1024))
     }
 }
+
+/// What a deadline grows by for each kilobyte of script, for the oracle and for the port.
+pub const PER_KILOBYTE: Duration = Duration::from_millis(500);
 
 /// How many scripts to check per oracle invocation.
 pub const BATCH: usize = 200;
@@ -273,7 +283,11 @@ impl Oracle {
     /// reaches the deadline without waiting a minute.
     #[cfg(test)]
     pub const fn with_allowance(mut self, base: Duration, per_script: Duration) -> Self {
-        self.allowance = Allowance { base, per_script };
+        self.allowance = Allowance {
+            base,
+            per_script,
+            per_kilobyte: Duration::ZERO,
+        };
         self
     }
 
@@ -332,7 +346,8 @@ impl Oracle {
             for (name, body) in chunk {
                 paths.push(self.place(name, body)?);
             }
-            let run = self.invoke(&paths, shell, enable);
+            let bytes = chunk.iter().map(|(_, body)| body.len()).sum();
+            let run = self.invoke(&paths, bytes, shell, enable);
             for p in &paths {
                 self.clear(p);
             }
@@ -422,12 +437,14 @@ impl Oracle {
     fn invoke(
         &self,
         paths: &[String],
+        bytes: usize,
         shell: Option<&str>,
         enable: Option<&str>,
     ) -> Result<Run, String> {
         let mut command = self.command(shell, enable);
         command.args(paths);
-        Self::run_within(&mut command, None, self.allowance.for_scripts(paths.len()))
+        let limit = self.allowance.for_scripts(paths.len(), bytes);
+        Self::run_within(&mut command, None, limit)
     }
 
     /// Run `command` with `input` on its standard input, killing it once
@@ -530,7 +547,7 @@ impl Oracle {
         enable: Option<&str>,
     ) -> Result<(Option<Vec<Value>>, Run), String> {
         let path = self.place(name, script)?;
-        let run = self.invoke(std::slice::from_ref(&path), shell, enable);
+        let run = self.invoke(std::slice::from_ref(&path), script.len(), shell, enable);
         self.clear(&path);
         let run = run?;
         let comments = json1_report(&run.stdout, std::slice::from_ref(&path))
@@ -1098,10 +1115,34 @@ echo '{"comments":[]}'"#,
 
     #[test]
     fn the_allowance_grows_with_the_scripts_in_a_run() {
-        assert_eq!(Allowance::DEFAULT.for_scripts(1), Duration::from_secs(62));
         assert_eq!(
-            Allowance::DEFAULT.for_scripts(BATCH),
+            Allowance::DEFAULT.for_scripts(1, 0),
+            Duration::from_secs(62)
+        );
+        assert_eq!(
+            Allowance::DEFAULT.for_scripts(BATCH, 0),
             Duration::from_secs(460)
+        );
+    }
+
+    /// ShellCheck takes 15 seconds for the largest pinned script, 289,940
+    /// bytes, on an idle machine. Under load that passed the 62 seconds that
+    /// any one script had.
+    #[test]
+    fn the_allowance_grows_with_the_size_of_the_scripts() {
+        let allowance = Allowance::DEFAULT;
+        assert_eq!(allowance.for_scripts(1, 1023), Duration::from_secs(62));
+        assert_eq!(
+            allowance.for_scripts(1, 289_940),
+            Duration::from_millis(62_000 + 283 * 500)
+        );
+        assert_eq!(
+            allowance.for_scripts(BATCH, 1 << 20),
+            Duration::from_secs(460 + 512)
+        );
+        assert!(
+            allowance.for_scripts(usize::MAX, usize::MAX)
+                >= Duration::from_secs(u64::from(u32::MAX))
         );
     }
 
