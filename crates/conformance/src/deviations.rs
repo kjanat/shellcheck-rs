@@ -1017,7 +1017,9 @@ const CLASSES: [&Deviation; 11] = [
 /// not, and the shell being checked agrees with the port that the script parses.
 /// Whatever else the oracle reported before it gave up, the port must report
 /// too. A script no shell accepts is not covered, and neither is any difference
-/// that leaves the oracle's fatal codes in the port's own output.
+/// that leaves the oracle's fatal codes in the port's own output. What the port
+/// finds in the rest of the file is compared too: the oracle answers for a twin
+/// of the script that it does parse, and a script without a twin is not covered.
 pub fn sanctioned(
     script: &str,
     filename: &str,
@@ -1059,8 +1061,10 @@ fn explain(
         rest.map(|ids| std::iter::once(d).chain(ids).collect())
     };
     if enabled(&FALSE_PARSE_ERROR)
-        && let Some(rest) =
-            hash_in_a_function_name(classes, script, filename, shell, port, oracle, runner)
+        && let Some(rest) = hash_in_a_function_name(
+            classes, script, filename, shell, port, oracle, runner,
+        )
+        .or_else(|| nothing_to_negate(classes, script, filename, shell, port, oracle, runner))
     {
         return with(&FALSE_PARSE_ERROR, Some(rest));
     }
@@ -1175,7 +1179,153 @@ fn hash_in_a_function_name(
     agree_or_explain(classes, &twin, filename, shell, &keys, &answer, runner)
 }
 
-/// The parse-error class of [`sanctioned`].
+/// The classes of what else differs, where the oracle stops at a `!` that negates nothing and the
+/// shell takes it. The evidence is the oracle's own answer on the twin of the script, which has a
+/// command after each such `!`. What the port finds there, it must find in the script too.
+fn nothing_to_negate(
+    classes: &[&'static Deviation],
+    script: &str,
+    filename: &str,
+    shell: Option<&str>,
+    port: &[CommentKey],
+    oracle: &[CommentKey],
+    runner: Option<&Oracle>,
+) -> Option<Vec<&'static Deviation>> {
+    let is_fatal = |k: &CommentKey| FATAL_PARSE_CODES.contains(&k.code);
+    let oracle_rejected =
+        codes(oracle).contains(&1072) && oracle.iter().all(|k| is_fatal(k) || port.contains(k));
+    if !oracle_rejected || port.iter().any(is_fatal) {
+        return None;
+    }
+    let (twin, keys) = twin_with_commands(script, filename, shell, port, oracle)?;
+    // Otherwise the shell rejects it too (so the oracle was right), or there is
+    // no shell to ask (so nothing is established).
+    if shell_accepts(script, interpreter(script, filename, shell)) != Some(true) {
+        return None;
+    }
+    let answer = oracle_on_a_twin(runner?, &twin, filename, shell)?;
+    agree_or_explain(classes, &twin, filename, shell, &keys, &answer, runner)
+}
+
+/// The oracle's findings on a twin of a script. The twin gets the script's own file name, in a
+/// directory of its own, so that a recognised extension selects the dialect there too.
+fn oracle_on_a_twin(
+    runner: &Oracle,
+    twin: &str,
+    filename: &str,
+    shell: Option<&str>,
+) -> Option<Vec<CommentKey>> {
+    let base = std::path::Path::new(filename).file_name()?.to_str()?;
+    let name = format!("{}/{base}", runner.name());
+    let (comments, _) = runner.check_named(&name, twin, shell, None).ok()?;
+    Some(crate::oracle_keys(&comments))
+}
+
+/// The script with ` :` after each `!` that negates nothing, and the port's findings on it. The
+/// status of `! :` is that of `!` alone. `None` where the script has no such `!`, or where the
+/// port's findings on the twin are not those on the script, two columns further on behind a `!`.
+/// The twin has a space after each `!`, so it lacks the SC1035 that both tools give for a missing
+/// one.
+fn twin_with_commands(
+    script: &str,
+    filename: &str,
+    shell: Option<&str>,
+    port: &[CommentKey],
+    oracle: &[CommentKey],
+) -> Option<(String, Vec<CommentKey>)> {
+    let bangs = empty_negations(script, filename, shell);
+    if bangs.is_empty() {
+        return None;
+    }
+    let mut twin = script.to_string();
+    let end_of = |&(line, column): &(i64, i64)| {
+        let start = byte_at(script, line, column)?;
+        script[start..].starts_with('!').then_some(start + 1)
+    };
+    let mut ends: Vec<usize> = bangs.iter().map(end_of).collect::<Option<_>>()?;
+    ends.sort_unstable();
+    for end in ends.into_iter().rev() {
+        twin.insert_str(end, " :");
+    }
+    let keys = crate::port_keys(&twin, filename, shell).ok()?;
+    let is_the_missing_space = |k: &&CommentKey| {
+        k.code == 1035 && oracle.contains(k) && bangs.contains(&(k.line, k.column - 1))
+    };
+    let in_the_twin = |k: &CommentKey| {
+        let (column, end_column) =
+            columns_in_the_twin(&bangs, (k.line, k.column), (k.end_line, k.end_column));
+        let fix = k.fix.as_ref().map(|replacements| {
+            let moved = |r: &crate::ReplacementKey| {
+                let (column, end_column) =
+                    columns_in_the_twin(&bangs, (r.line, r.column), (r.end_line, r.end_column));
+                crate::ReplacementKey {
+                    column,
+                    end_column,
+                    ..r.clone()
+                }
+            };
+            replacements.iter().map(moved).collect()
+        });
+        CommentKey {
+            column,
+            end_column,
+            fix,
+            ..k.clone()
+        }
+    };
+    let expected = port
+        .iter()
+        .filter(|k| !is_the_missing_space(k))
+        .map(in_the_twin);
+    expected.eq(keys.iter().cloned()).then_some((twin, keys))
+}
+
+/// The start and end column of a range in the twin, which has two more characters after each `!`
+/// of `bangs`. A range that ends at such a `!` keeps its end.
+fn columns_in_the_twin(
+    bangs: &[(i64, i64)],
+    (line, column): (i64, i64),
+    (end_line, end_column): (i64, i64),
+) -> (i64, i64) {
+    let mut moved = (column, end_column);
+    for &(at, bang) in bangs {
+        let starts_after = line == at && column > bang;
+        if starts_after {
+            moved.0 += 2;
+        }
+        if end_line == at && (starts_after || end_column > bang + 1) {
+            moved.1 += 2;
+        }
+    }
+    moved
+}
+
+/// The line and column of each `!` that the port reads with nothing to negate.
+fn empty_negations(script: &str, filename: &str, shell: Option<&str>) -> Vec<(i64, i64)> {
+    use rshellcheck_core::ast::InnerToken;
+    let parsed = rshellcheck_core::parser::parse_script_with(
+        filename,
+        script,
+        shell.is_some(),
+        shell_hint(filename, shell),
+    );
+    let mut bangs = Vec::new();
+    let Some(root) = &parsed.root else {
+        return bangs;
+    };
+    root.visit_preorder(&mut |token| {
+        if let InnerToken::T_Banged(negated) = &*token.inner
+            && let InnerToken::T_Pipeline { commands, .. } = &*negated.inner
+            && commands.is_empty()
+            && let Some((start, _)) = parsed.positions.get(&token.id())
+        {
+            bangs.extend(reported_place(script, start));
+        }
+    });
+    bangs
+}
+
+/// The parse-error class of [`sanctioned`], where the oracle misses the end of a here document.
 fn false_parse_error(
     script: &str,
     filename: &str,
@@ -1188,20 +1338,7 @@ fn false_parse_error(
         let (comments, _) = runner?.check_one(twin, shell).ok()?;
         Some(crate::oracle_keys(&comments))
     };
-    if here_document_end(script, filename, shell, port, oracle, ask_the_oracle) {
-        return true;
-    }
-    let port_codes = codes(port);
-    let oracle_rejected = codes(oracle).contains(&1072)
-        && oracle
-            .iter()
-            .all(|k| FATAL_PARSE_CODES.contains(&k.code) || port.contains(k));
-    let port_parsed = !port_codes.iter().any(|c| FATAL_PARSE_CODES.contains(c));
-    // Otherwise the shell rejects it too (so the oracle was right), or there is
-    // no shell to ask (so nothing is established).
-    oracle_rejected
-        && port_parsed
-        && shell_accepts(script, interpreter(script, filename, shell)) == Some(true)
+    here_document_end(script, filename, shell, port, oracle, ask_the_oracle)
 }
 
 #[cfg(test)]
@@ -2003,10 +2140,135 @@ mod tests {
 
     #[test]
     fn a_script_bash_accepts_and_the_oracle_rejects_is_sanctioned() {
-        let oracle = [key(1072)];
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        let shell = Some("bash");
+        let (comments, _) = runner.check_one("! # c", shell).expect("oracle runs");
+        let oracle = crate::oracle_keys(&comments);
+        assert_eq!(codes(&oracle), [1072]);
         assert_eq!(
-            ids(&sanctioned("! # c", "-", Some("bash"), &[], &oracle, None)),
+            ids(&sanctioned(
+                "! # c",
+                "-",
+                shell,
+                &[],
+                &oracle,
+                Some(&runner)
+            )),
             ["upstream-false-parse-error"]
+        );
+        // Without the oracle's answer on the twin, nothing is established.
+        assert!(sanctioned("! # c", "-", shell, &[], &oracle, None).is_empty());
+        // An extension selects bash for the script, and for its twin.
+        let name = format!("{}/x.bash", runner.name());
+        let (comments, _) = runner
+            .check_named(&name, "! # c", None, None)
+            .expect("oracle runs");
+        assert_eq!(crate::oracle_keys(&comments), oracle);
+        let path = runner.dir().join(name).to_string_lossy().into_owned();
+        assert_eq!(
+            ids(&sanctioned(
+                "! # c",
+                &path,
+                None,
+                &[],
+                &oracle,
+                Some(&runner)
+            )),
+            ["upstream-false-parse-error"]
+        );
+    }
+
+    /// The oracle stops at the `!`, and the port's findings after it still count.
+    #[test]
+    fn a_negation_of_nothing_does_not_hide_other_differences() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        let script = "#!/bin/bash\n! # negate nothing\necho $1\n";
+        let port = crate::port_keys(script, "-", None).expect("port");
+        assert_eq!(codes(&port), [2086]);
+        let (comments, _) = runner.check_one(script, None).expect("oracle runs");
+        let oracle = crate::oracle_keys(&comments);
+        assert_eq!(codes(&oracle), [1072]);
+        let sanctions = |port: &[CommentKey], oracle: &[CommentKey]| {
+            ids(&sanctioned(script, "-", None, port, oracle, Some(&runner)))
+        };
+        assert_eq!(sanctions(&port, &oracle), ["upstream-false-parse-error"]);
+        let mut unrelated = port.clone();
+        unrelated.push(key(9999));
+        assert_eq!(sanctions(&unrelated, &oracle), [""; 0]);
+        let mut shifted = port.clone();
+        shifted[0].column += 1;
+        assert_eq!(sanctions(&shifted, &oracle), [""; 0]);
+        assert_eq!(sanctions(&[], &oracle), [""; 0]);
+        let mut noted = oracle;
+        noted.insert(0, key(9999));
+        assert_eq!(sanctions(&port, &noted), [""; 0]);
+    }
+
+    #[test]
+    fn a_function_tail_cd_after_a_negation_of_nothing_needs_its_own_class() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        let script = "#!/bin/bash\n! # negate nothing\n\
+                      f() { if true; then cd /missing; echo continued; fi; }\n";
+        let port = crate::port_keys(script, "-", None).expect("port");
+        assert_eq!(codes(&port), [2164]);
+        let (comments, _) = runner.check_one(script, None).expect("oracle runs");
+        let oracle = crate::oracle_keys(&comments);
+        assert_eq!(
+            ids(&sanctioned(
+                script,
+                "-",
+                None,
+                &port,
+                &oracle,
+                Some(&runner)
+            )),
+            ["upstream-false-parse-error", "upstream-function-tail-cd"]
+        );
+        let classes = without(&[&FUNCTION_TAIL_CD]);
+        assert!(explain(&classes, script, "-", None, &port, &oracle, Some(&runner)).is_none());
+    }
+
+    #[test]
+    fn the_twin_of_a_negation_of_nothing_has_the_findings_two_columns_on() {
+        let script = "set -e\n! # c\necho $x; ! ; echo \"$x\" $y\n!;true\n";
+        let shell = Some("bash");
+        let port = crate::port_keys(script, "-", shell).expect("port");
+        // Both tools say that the last `!` lacks a space.
+        let oracle: Vec<_> = port.iter().filter(|k| k.code == 1035).cloned().collect();
+        assert_eq!(oracle.len(), 1);
+        let twin = |port: &[CommentKey]| twin_with_commands(script, "-", shell, port, &oracle);
+        let (text, keys) = twin(&port).expect("twin");
+        assert_eq!(
+            text,
+            "set -e\n! : # c\necho $x; ! : ; echo \"$x\" $y\n! :;true\n"
+        );
+        assert_eq!(keys, crate::port_keys(&text, "-", shell).expect("port"));
+        assert_eq!(codes(&keys), [2251, 2154, 2086, 2251, 2154, 2086, 2251]);
+        let places = |keys: &[CommentKey]| -> Vec<_> {
+            let after_the_bang = keys.iter().filter(|k| k.line == 3 && k.code == 2154);
+            after_the_bang.map(|k| (k.column, k.end_column)).collect()
+        };
+        assert_eq!(places(&port), [(6, 8), (24, 26)]);
+        assert_eq!(places(&keys), [(6, 8), (26, 28)]);
+        let mut unrelated = port.clone();
+        unrelated.push(key(9999));
+        assert_eq!(twin(&unrelated), None);
+        let mut shifted = port.clone();
+        shifted.last_mut().unwrap().column += 1;
+        assert_eq!(twin(&shifted), None);
+        // The port reports the missing space alone.
+        assert_eq!(twin_with_commands(script, "-", shell, &port, &[]), None);
+        assert_eq!(twin_with_commands("! true\n", "-", shell, &[], &[]), None);
+        // Only bash takes a `!` without a command.
+        assert_eq!(
+            twin_with_commands("! # c", "-", Some("dash"), &[], &[]),
+            None
         );
     }
 
@@ -2159,27 +2421,40 @@ mod tests {
 
     #[test]
     fn a_problem_both_tools_report_does_not_block_the_sanction() {
-        let oracle = [key(1035), key(1072)];
-        assert_eq!(
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        let shell = Some("bash");
+        let port = crate::port_keys("!;true", "-", shell).expect("port");
+        assert_eq!(codes(&port), [1035]);
+        let (comments, _) = runner.check_one("!;true", shell).expect("oracle runs");
+        let oracle = crate::oracle_keys(&comments);
+        assert_eq!(codes(&oracle), [1035, 1072]);
+        let sanctions = |port: &[CommentKey], oracle: &[CommentKey]| {
             ids(&sanctioned(
                 "!;true",
                 "-",
-                Some("bash"),
-                &[key(1035)],
-                &oracle,
-                None
-            )),
-            ["upstream-false-parse-error"]
-        );
-        assert!(sanctioned("!;true", "-", Some("bash"), &[], &oracle, None).is_empty());
+                shell,
+                port,
+                oracle,
+                Some(&runner),
+            ))
+        };
+        assert_eq!(sanctions(&port, &oracle), ["upstream-false-parse-error"]);
+        assert_eq!(sanctions(&[], &oracle), [""; 0]);
+        let mut shifted = oracle;
+        shifted[0].column += 1;
+        assert_eq!(sanctions(&port, &shifted), [""; 0]);
     }
 
     #[test]
     fn a_script_the_shell_also_rejects_is_not_sanctioned() {
         let oracle = [key(1073), key(1072)];
-        assert!(sanctioned("if", "-", Some("bash"), &[], &oracle, None).is_empty());
+        let runner = crate::oracle::test_oracle();
+        let runner = runner.as_ref();
+        assert!(sanctioned("if", "-", Some("bash"), &[], &oracle, runner).is_empty());
         // dash rejects `! # c`, so for a POSIX target the oracle is right.
-        assert!(sanctioned("! # c", "-", Some("dash"), &[], &oracle, None).is_empty());
+        assert!(sanctioned("! # c", "-", Some("dash"), &[], &oracle, runner).is_empty());
     }
 
     #[test]

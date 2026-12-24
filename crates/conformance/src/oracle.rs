@@ -456,7 +456,7 @@ impl Oracle {
 
     /// As [`Oracle::check_one_enabled`], under `name`, so a recognised
     /// extension in it still selects the dialect.
-    fn check_named(
+    pub fn check_named(
         &self,
         name: &str,
         script: &str,

@@ -8,7 +8,8 @@ already differs. An entry that the port still reproduces is a bug to fix here.
 A difference needs a *sanctioned deviation*, a class that the conformance
 harness proves from evidence it gathers while comparing. Today there are eleven
 classes: `upstream-false-parse-error` (the oracle rejects the file, the port
-does not, and `<shell> -n` agrees with the port), `interpreter-path-typo`,
+does not, `<shell> -n` agrees with the port, and the oracle gives the port's
+findings for a twin of the script that it does parse), `interpreter-path-typo`,
 `upstream-function-tail-cd`, `completed-statement-notes`, `unclosed-test-quote`,
 `added-dialect`, `stable-trap-variables`, `equal-constants`,
 `backticks-over-lines`, `signal-only-cleanup-trap` and `refused-by-bash`. See
@@ -143,6 +144,12 @@ with the `!` accepted is parsed again without it, so `!;done` gets upstream's
 error at the `!`. This is the port's only dialect-aware
 parse decision; the parser learns the dialect from `--shell`, else a file-wide
 `shell=` directive, else the shebang, else bash.
+
+The harness sanctions the difference only when the shell accepts the script. It
+then asks the oracle about the same script with ` :` after each such `!`, which
+has the same exit status. The port's findings on that twin must be its findings
+on the script, two columns further on behind each `!`, and the oracle's
+findings on the twin must equal them or satisfy another class.
 
 **Why.** The code is `void spacing1 <|> parseProblemAt pos ErrorC 1035 ...`.
 `spacing` consumes a trailing comment while returning no whitespace, so
