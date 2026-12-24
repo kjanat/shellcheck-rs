@@ -775,6 +775,45 @@ unrelated lines.
 
 ---
 
+### 15. A directive on a command does not silence a syntax error in its backticks
+
+**Reproduce**
+
+```sh
+printf 'echo hi\n# shellcheck disable=SC1072,SC1073,SC1009\nx=`'"'"'`\n' | shellcheck -s sh -
+printf 'echo hi\n# shellcheck disable=SC1072,SC1073,SC1009\nx=$('"'"')\n' | shellcheck -s sh -
+```
+
+The scripts are `echo hi`, the directive, and ``x=`'` `` or `x=$(')`.
+
+**You get**
+
+```
+-:3:1: warning: x appears unused. Verify use (or export if used externally). [SC2034]
+-:3:4: error: Couldn't parse this single quoted string. Fix to allow more checks. [SC1073]
+-:3:4: note: The mentioned syntax error was in this simple command. [SC1009]
+-:3:5: error: Expected end of single quoted string. Fix any mentioned problems and try again. [SC1072]
+```
+
+and nothing for the second script.
+
+**What a reader sees.** The three codes are disabled on that command and reported
+all the same, for backticks and not for `$(..)`. The errors are true: bash says
+``unexpected EOF while looking for matching `''`` for both, and dash stops at
+both with `Syntax error: Unterminated quoted string`. A directive for the whole
+script silences them.
+
+**Why.** `tryWithErrors` runs the text between the backticks in a parser of its
+own and reports its failure with `addParseProblem`, which asks no directive. The
+filter for the whole script runs at the end, and only when the script parses.
+`$(..)` is parsed in place, where the failure ends the parse and the directives
+in scope are asked.
+
+**Port: reproduced.** A user who disabled the three codes on one command gets
+them from the port as from ShellCheck.
+
+---
+
 ## Measuring this: `conformance shells`
 
 The entries above were found one at a time. `conformance shells` measures the
