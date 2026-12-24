@@ -13,6 +13,7 @@
 //! and then character runs, to the smallest input that still diverges, so the
 //! report is a set of minimal reproducers rather than a pile of noise.
 
+use std::collections::BTreeMap;
 use std::collections::HashSet;
 
 use actions_rs::Annotation;
@@ -579,9 +580,9 @@ const ROUND: usize = crate::oracle::BATCH;
 struct Search {
     /// The signatures found, so one root cause is reported once.
     seen: HashSet<String>,
-    /// Deviation ids already announced, so one class is reported once rather
-    /// than for every generated spelling of it.
-    sanctioned: HashSet<&'static str>,
+    /// How many inputs each deviation class sanctioned. A class is announced
+    /// once rather than for every generated spelling of it.
+    sanctioned: BTreeMap<&'static str, usize>,
     found: Vec<Finding>,
     unanswered: Unanswered,
     /// How many inputs both tools answered for.
@@ -623,9 +624,11 @@ impl Search {
                 crate::deviations::sanctioned(source, &path, shell, &pk, &ok, Some(oracle));
             if !sanction.is_empty() {
                 for d in sanction {
-                    if self.sanctioned.insert(d.id) && !args.quiet {
+                    let inputs = self.sanctioned.entry(d.id).or_default();
+                    if *inputs == 0 && !args.quiet {
                         println!("sanctioned deviation [{}]: {}", d.id, d.what);
                     }
+                    *inputs += 1;
                 }
                 continue;
             }
@@ -678,6 +681,7 @@ pub fn run(args: &Args) -> Result<bool, String> {
         }
     }
     let Search {
+        sanctioned,
         found,
         unanswered,
         checked,
@@ -688,7 +692,13 @@ pub fn run(args: &Args) -> Result<bool, String> {
         "fuzz: {checked} inputs checked, {} distinct divergences",
         found.len()
     );
-    println!("\n{summary_line}");
+    println!();
+    if !args.quiet {
+        for line in sanctioned_lines(&sanctioned) {
+            println!("{line}");
+        }
+    }
+    println!("{summary_line}");
     report_findings(&oracle, &found)?;
     unanswered.report(args.fuzzing.max_findings, args.quiet);
     crate::job_summary(
@@ -703,6 +713,14 @@ pub fn run(args: &Args) -> Result<bool, String> {
     );
     unanswered.verdict(args.oracle(), generated)?;
     Ok(found.is_empty())
+}
+
+/// One line for each deviation class with the number of inputs it sanctioned.
+fn sanctioned_lines(sanctioned: &BTreeMap<&'static str, usize>) -> Vec<String> {
+    sanctioned
+        .iter()
+        .map(|(id, inputs)| format!("sanctioned deviation [{id}]: {inputs} inputs"))
+        .collect()
 }
 
 /// Each finding shrunk to a small reproducer, with both tools' answers on it.
@@ -777,6 +795,19 @@ mod tests {
         for _ in 0..50 {
             let _ = mutate(&mut r, "echo hi\n", &[]);
         }
+    }
+
+    #[test]
+    fn each_deviation_class_has_the_number_of_inputs_it_sanctioned() {
+        let sanctioned = BTreeMap::from([("stable-trap-variables", 3), ("added-dialect", 1)]);
+        assert_eq!(
+            sanctioned_lines(&sanctioned),
+            [
+                "sanctioned deviation [added-dialect]: 1 inputs",
+                "sanctioned deviation [stable-trap-variables]: 3 inputs"
+            ]
+        );
+        assert_eq!(sanctioned_lines(&BTreeMap::new()), Vec::<String>::new());
     }
 
     #[test]
