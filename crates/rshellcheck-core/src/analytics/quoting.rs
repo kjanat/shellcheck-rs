@@ -571,8 +571,7 @@ fn has_backticked_command_on_several_lines(s: &str) -> bool {
     backticks.len().is_multiple_of(2)
         && backticks.as_chunks::<2>().0.iter().any(|&[open, close]| {
             let command = &s[open + 1..close];
-            let is_the_whole_text =
-                s[..open].trim().is_empty() && s[close + 1..].trim().is_empty();
+            let is_the_whole_text = s[..open].trim().is_empty() && s[close + 1..].trim().is_empty();
             command.contains('\n')
                 && starts_with_a_command_name(command, is_the_whole_text)
                 && !is_in_a_comment(&s[..open])

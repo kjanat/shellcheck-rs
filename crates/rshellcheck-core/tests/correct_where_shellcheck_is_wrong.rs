@@ -118,7 +118,10 @@ fn a_number_with_a_sign_is_a_known_number() {
 fn a_number_past_the_range_is_refused_by_the_test_command() {
     let large = "[ \"$a\" -eq 1 ] && [ \"$a\" -eq 18446744073709551617 ]";
     for dialect in [Dialect::Bash, Dialect::Dash] {
-        assert!(codes_as(Some(dialect), large).contains(&2333), "{dialect:?}");
+        assert!(
+            codes_as(Some(dialect), large).contains(&2333),
+            "{dialect:?}"
+        );
     }
     for script in [
         "a=1; [ \"$a\" -ne 1 ] || [ \"$a\" -ne 9223372036854775808 ] || echo",

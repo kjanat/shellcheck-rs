@@ -377,6 +377,25 @@ fn precedes_status_passthrough(
     }
 }
 
+/// The SC2164 findings that only the port gives, and the ones that only the oracle gives.
+/// `None` where nothing or anything else differs.
+fn only_sc2164_differs<'a>(
+    port: &'a [CommentKey],
+    oracle: &'a [CommentKey],
+) -> Option<(Vec<&'a CommentKey>, Vec<&'a CommentKey>)> {
+    let extra: Vec<_> = port.iter().filter(|k| !oracle.contains(k)).collect();
+    let missing: Vec<_> = oracle.iter().filter(|k| !port.contains(k)).collect();
+    if (extra.is_empty() && missing.is_empty())
+        || extra.iter().chain(&missing).any(|k| k.code != 2164)
+    {
+        return None;
+    }
+    let remaining = port.iter().filter(|k| !extra.contains(k));
+    remaining
+        .eq(oracle.iter().filter(|k| !missing.contains(k)))
+        .then_some((extra, missing))
+}
+
 // Recognize the upstream predicate AND an ancestor that can overwrite the
 // command's status. Match the precise diagnostic span; never waive SC2164 by code.
 //
@@ -390,17 +409,9 @@ fn function_tail_cd(
     oracle: &[CommentKey],
 ) -> bool {
     use rshellcheck_core::ast::InnerToken;
-    let extra: Vec<_> = port.iter().filter(|k| !oracle.contains(k)).collect();
-    let missing: Vec<_> = oracle.iter().filter(|k| !port.contains(k)).collect();
-    if (extra.is_empty() && missing.is_empty())
-        || extra.iter().chain(&missing).any(|k| k.code != 2164)
-    {
+    let Some((extra, missing)) = only_sc2164_differs(port, oracle) else {
         return false;
-    }
-    let remaining = port.iter().filter(|k| !extra.contains(k));
-    if !remaining.eq(oracle.iter().filter(|k| !missing.contains(k))) {
-        return false;
-    }
+    };
     // Dash returns the status of the `cd` from `x=$(cd dir) >$(cmd)`, and bash the one of `cmd`.
     let dash = std::cell::LazyCell::new(|| {
         port_parameters(script, filename, shell).is_some_and(|p| p.dialect == Dialect::Dash)
@@ -598,9 +609,7 @@ fn ends_a_subshell_function(
             }
             InnerToken::T_Redirecting { cmd, .. } => cmd.id() == child.id(),
             InnerToken::T_Pipeline { commands, .. } => commands.len() == 1,
-            InnerToken::T_Subshell(commands) | InnerToken::T_BraceGroup(commands) => {
-                last(commands)
-            }
+            InnerToken::T_Subshell(commands) | InnerToken::T_BraceGroup(commands) => last(commands),
             InnerToken::T_IfExpression { clauses, elses } => {
                 clauses.iter().any(|(_, body)| last(body)) || last(elses)
             }
@@ -1449,12 +1458,24 @@ mod tests {
                 "f() ( if true; then cd /missing; fi )",
                 "f() ( if true; then cd /missing; a; fi )",
             ),
-            ("f() ( true && cd /missing )", "f() ( true && cd /missing; a)"),
-            ("f() ( false || cd /missing )", "f() ( false || cd /missing; a)"),
+            (
+                "f() ( true && cd /missing )",
+                "f() ( true && cd /missing; a)",
+            ),
+            (
+                "f() ( false || cd /missing )",
+                "f() ( false || cd /missing; a)",
+            ),
             ("f() ( x=$(cd /missing) )", "f() ( x=$(cd /missing; a) )"),
             ("f() ( x=`cd /missing` )", "f() ( x=`cd /missing; a` )"),
-            ("f() ( cd /missing >/dev/null )", "f() ( cd /missing >/dev/null; a)"),
-            ("f() ( cd /missing ) >/dev/null", "f() ( cd /missing; a) >/dev/null"),
+            (
+                "f() ( cd /missing >/dev/null )",
+                "f() ( cd /missing >/dev/null; a)",
+            ),
+            (
+                "f() ( cd /missing ) >/dev/null",
+                "f() ( cd /missing; a) >/dev/null",
+            ),
         ] {
             let (port, oracle) = with_the_warning_of(script, twin);
             assert!(

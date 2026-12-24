@@ -247,9 +247,7 @@ pub(super) fn check_cleanup_traps(_params: &Parameters, root: &Token, out: &mut 
         for (token, action, signals) in &traps {
             // RETURN and ERR are no signals: the trap also runs when a function returns or a
             // command fails. Outside a function a RETURN trap only runs in a sourced file.
-            let no_signal = |s: &String| {
-                exit(s) || s == "ERR" || (in_a_function && s == "RETURN")
-            };
+            let no_signal = |s: &String| exit(s) || s == "ERR" || (in_a_function && s == "RETURN");
             if signals.iter().any(no_signal)
                 || !signals.iter().any(|s| {
                     matches!(
