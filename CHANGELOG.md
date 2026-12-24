@@ -51,6 +51,9 @@
   `[ "$a" -eq 10 ] && [[ "$a" -eq 010 ]]`, which is true for `a=010`, for a number
   past 18 digits, which can wrap around to the other one, and in bash for
   `$'\cA'` and `$'\x01'`, which are the same character.
+- SC2016 also finds a command in backticks that starts on the line after the
+  backtick, with or without an indent. It stays silent for a Markdown code fence
+  in a quoted text, such as ` ```sh ` before the lines of an example.
 - SC2164 stays silent for a `cd` whose status a function returns through an
   assignment, such as `f() { x=$(cd "$dir"); }`. The port warned there, and
   ShellCheck does not.

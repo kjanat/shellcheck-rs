@@ -1482,6 +1482,11 @@ mod tests {
             ),
             ("echo '`a\nb`'", "a.bash", vec!["backticks-over-lines"]),
             (
+                "echo '`\n  printf hello\n`'",
+                "a.bash",
+                vec!["backticks-over-lines"],
+            ),
+            (
                 "#!/bin/zsh\necho '`a\nb`'",
                 "-",
                 vec!["backticks-over-lines", "added-dialect"],

@@ -268,6 +268,8 @@ fn text_with_backticks_on_two_lines_is_not_an_expansion() {
     assert!(!codes(Shell::Bash, "f '\n# the `git\n# log` command\n'").contains(&2016));
     assert!(!codes(Shell::Bash, "echo 'a `b\nc'").contains(&2016));
     assert!(!codes(Shell::Bash, "echo 'a \\`b\nc\\`'").contains(&2016));
+    assert!(!codes(Shell::Bash, "echo 'The quotes are ` and \".\nUse ` here.'").contains(&2016));
+    assert!(!codes(Shell::Bash, "echo '`\n-- a\n`'").contains(&2016));
 }
 
 /// ShellCheck only finds a command in backticks on one line.
@@ -278,8 +280,23 @@ fn a_command_in_backticks_on_two_lines_is_an_expansion() {
         "echo '`./list\n--all`'",
         "echo 'a `b |\nc` d'",
         "echo '`printf hello\n# comment\n`'",
+        "echo '`\n  printf hello\n`'",
+        "echo '`\nprintf hello\n`'",
+        "echo '` \n\n\tprintf hello\n`'",
     ] {
         assert!(codes(Shell::Bash, script).contains(&2016), "{script:?}");
+    }
+}
+
+/// In double quotes bash runs the lines of the fence as commands. The text is Markdown.
+#[test]
+fn a_code_fence_of_markdown_is_not_an_expansion() {
+    for script in [
+        "gh pr comment --body '\nRun this:\n```sh\nmake test\n```\n'",
+        "gh pr comment --body '\nRun this:\n```\nmake test\n```\n'",
+        "echo '``printf hello\n``'",
+    ] {
+        assert!(!codes(Shell::Bash, script).contains(&2016), "{script:?}");
     }
 }
 
