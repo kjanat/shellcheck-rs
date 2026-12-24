@@ -24,7 +24,7 @@ use std::path::Path;
 use rshellcheck_core::interface::decode_bytes;
 use serde::Serialize;
 
-use crate::{Args, deviations, keys_match, oracle, oracle_keys, port_keys};
+use crate::{Args, CommentKey, deviations, keys_match, oracle, oracle_keys, port_keys};
 
 /// One file's verdict.
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -67,12 +67,57 @@ fn run_on(args: &Args, input: impl BufRead, out: &mut impl Write) -> Result<bool
     Ok(files.iter().all(|f| f.verdict != Verdict::Differs))
 }
 
+/// What both tools found in one file.
+pub enum Comparison {
+    Identical,
+    /// They differ by deviations of these classes only, outermost first.
+    Sanctioned(Vec<&'static str>),
+    Differs {
+        port: Vec<CommentKey>,
+        oracle: Vec<CommentKey>,
+    },
+    /// The oracle printed nothing parseable for the file.
+    NoOracleAnswer,
+}
+
+impl From<(String, Comparison)> for Judgement {
+    fn from((path, comparison): (String, Comparison)) -> Self {
+        let (verdict, deviations) = match comparison {
+            Comparison::Identical => (Verdict::Identical, Vec::new()),
+            Comparison::Sanctioned(ids) => (Verdict::Sanctioned, ids),
+            Comparison::Differs { .. } | Comparison::NoOracleAnswer => {
+                (Verdict::Differs, Vec::new())
+            }
+        };
+        Self {
+            path,
+            verdict,
+            deviations,
+        }
+    }
+}
+
 /// The verdict for each of `paths`, in order.
 pub fn judge(
     oracle: &oracle::Oracle,
     paths: &[String],
     shell: Option<&str>,
 ) -> Result<Vec<Judgement>, String> {
+    let comparisons = compare(oracle, paths, shell)?;
+    Ok(paths
+        .iter()
+        .cloned()
+        .zip(comparisons)
+        .map(Judgement::from)
+        .collect())
+}
+
+/// Check each of `paths` with both tools, in order.
+pub fn compare(
+    oracle: &oracle::Oracle,
+    paths: &[String],
+    shell: Option<&str>,
+) -> Result<Vec<Comparison>, String> {
     let mut named = Vec::with_capacity(paths.len());
     for path in paths {
         let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
@@ -89,38 +134,28 @@ pub fn judge(
     let by_name = oracle.check(&named, shell)?;
     named
         .iter()
-        .zip(paths)
-        .map(|((name, script), path)| {
+        .map(|(name, script)| {
             let Some(comments) = by_name.get(name) else {
-                return Ok(Judgement {
-                    path: path.clone(),
-                    verdict: Verdict::Differs,
-                    deviations: Vec::new(),
-                });
+                return Ok(Comparison::NoOracleAnswer);
             };
             let ok = oracle_keys(comments);
             let filename = oracle.dir().join(name).to_string_lossy().into_owned();
             let pk = port_keys(script, &filename, shell)?;
             if keys_match(&pk, &ok) {
-                return Ok(Judgement {
-                    path: path.clone(),
-                    verdict: Verdict::Identical,
-                    deviations: Vec::new(),
-                });
+                return Ok(Comparison::Identical);
             }
             let ids: Vec<&'static str> =
                 deviations::sanctioned(script, &filename, shell, &pk, &ok, Some(oracle))
                     .iter()
                     .map(|d| d.id)
                     .collect();
-            Ok(Judgement {
-                path: path.clone(),
-                verdict: if ids.is_empty() {
-                    Verdict::Differs
-                } else {
-                    Verdict::Sanctioned
-                },
-                deviations: ids,
+            Ok(if ids.is_empty() {
+                Comparison::Differs {
+                    port: pk,
+                    oracle: ok,
+                }
+            } else {
+                Comparison::Sanctioned(ids)
             })
         })
         .collect()

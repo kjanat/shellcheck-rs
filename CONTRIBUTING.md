@@ -63,9 +63,12 @@ CI does this for every pull request. To do it yourself you need GHC, Cabal, `jq`
 tools/oracle.sh
 cargo conformance-gate
 cargo conformance-fuzz
+tools/real-scripts.sh
+cargo conformance-real
 ```
 
-The first command builds the exact ShellCheck version that this port follows. The other two run both tools on the same scripts.
+`tools/oracle.sh` builds the exact ShellCheck version that this port follows. `tools/real-scripts.sh` fetches the repositories
+whose scripts `cargo conformance-real` reads. The `cargo` commands run both tools on the same scripts and print each difference.
 
 ### Find your way
 

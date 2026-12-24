@@ -145,6 +145,12 @@ jobs:
         env: { "${{ insert }}": "${{ fromJSON(vars.FUZZ) }}" }
         run: cargo conformance-fuzz
 
+      - name: Fetch pinned repositories with shell scripts
+        run: tools/real-scripts.sh
+
+      - name: Compare real scripts
+        run: cargo conformance-real
+
   package:
     name: Package crates
     runs-on: ubuntu-latest

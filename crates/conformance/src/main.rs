@@ -30,7 +30,9 @@ mod deviations;
 mod fuzz;
 mod judge;
 mod oracle;
+mod real_scripts;
 mod schemas;
+mod script_files;
 mod shells;
 mod snapshot;
 mod syntax_errors;
@@ -541,6 +543,8 @@ pub enum Command {
     Schemas,
     /// Classify files named on standard input: identical, sanctioned or differs.
     Judge,
+    /// Both tools on the scripts below each `--scripts` directory.
+    RealScripts,
 }
 
 #[derive(Parser)]
@@ -602,9 +606,9 @@ pub struct Args {
     #[command(flatten)]
     pub fuzzing: Fuzzing,
 
-    /// The options of the syntax errors.
+    /// Where the modes that read real scripts find them.
     #[command(flatten)]
-    pub syntax_errors: SyntaxErrorArgs,
+    pub script_files: ScriptFileArgs,
 
     /// The snapshot's options.
     #[command(flatten)]
@@ -649,11 +653,11 @@ pub struct Fuzzing {
     pub all_shells: bool,
 }
 
-/// The options under the "Syntax errors" heading.
+/// The options under the "Real scripts" heading.
 #[derive(clap::Args)]
-pub struct SyntaxErrorArgs {
-    /// Also judge the bash scripts below this directory. Repeatable.
-    #[arg(long, value_name = "DIR", help_heading = "Syntax errors")]
+pub struct ScriptFileArgs {
+    /// Read the scripts below this directory. Repeatable.
+    #[arg(long, value_name = "DIR", help_heading = "Real scripts")]
     pub scripts: Vec<std::path::PathBuf>,
 }
 
@@ -758,6 +762,7 @@ fn main() -> ExitCode {
         Command::Validity => validity::run(args.step, &args.validity),
         Command::Schemas => schemas::run(),
         Command::Judge => judge::run(&args),
+        Command::RealScripts => real_scripts::run(&args),
         Command::Extract => {
             let src = std::path::Path::new(&args.repo).join("src/ShellCheck");
             corpus::coverage(&src).and_then(|coverage| {

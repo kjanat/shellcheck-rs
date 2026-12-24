@@ -18,6 +18,7 @@ use crate::interface::{
     Code, Comment, ExtendedAnalysisMode, Fix, PositionMap, Severity, Shell, TokenComment,
 };
 use crate::regex_lib::mk_regex;
+use std::sync::LazyLock;
 
 /// Precomputed analysis context (`ShellCheck.AnalyzerLib.Parameters`).
 ///
@@ -1028,7 +1029,7 @@ fn get_formats(mut cs: &[char]) -> String {
         }
         // regexBasedGetFormats
         let rest = &cs[1..];
-        if let Some((width_star, prec_star, typ, remaining)) = match_format_re(rest) {
+        if let Some((width_star, prec_star, typ, remaining)) = first_format(rest) {
             if width_star {
                 out.push('*');
             }
@@ -1046,6 +1047,13 @@ fn get_formats(mut cs: &[char]) -> String {
 }
 
 const PRINTF_TYPE_CHARS: &str = "diouxXfFeEgGaAcsbqQSC";
+
+/// `^` matches at the start of each line, so a format can begin on a later one.
+fn first_format(rest: &[char]) -> Option<(bool, bool, char, &[char])> {
+    (0..rest.len())
+        .filter(|&start| start == 0 || rest[start - 1] == '\n')
+        .find_map(|start| match_format_re(&rest[start..]))
+}
 
 /// Manual match of
 /// `^#?-?\+? ?0?(\*|\d*)\.?(\d*|\*)(hh|h|l|ll|q|L|j|z|Z|t)?([diouxXfFeEgGaAcsbqQSC])((\n|.)*)`
@@ -1273,24 +1281,8 @@ pub(crate) fn is_counting_reference(t: &Token) -> bool {
 pub(crate) fn is_quoted_alternative_reference(t: &Token) -> bool {
     match &*t.inner {
         InnerToken::T_DollarBraced { op, .. } => {
-            let m = get_braced_modifier(&oversimplify_concat(op));
-            // (^|\]):?\+
-            if m.starts_with('+') || m.starts_with(":+") {
-                return true;
-            }
-            let b: Vec<char> = m.chars().collect();
-            for i in 0..b.len() {
-                if b[i] == ']' {
-                    let mut j = i + 1;
-                    if j < b.len() && b[j] == ':' {
-                        j += 1;
-                    }
-                    if j < b.len() && b[j] == '+' {
-                        return true;
-                    }
-                }
-            }
-            false
+            static RE: LazyLock<regex::Regex> = LazyLock::new(|| mk_regex(r"(^|\]):?\+"));
+            RE.is_match(&get_braced_modifier(&oversimplify_concat(op)))
         }
         _ => false,
     }

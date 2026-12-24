@@ -10,7 +10,9 @@ use crate::ast_lib::oversimplify_concat;
 use crate::cfg::{CFVariableProp, get_braced_modifier, get_braced_reference, is_variable_char};
 use crate::cfg_analysis::SpaceStatus;
 use crate::data::{COMMON_COMMANDS, INTERNAL_VARIABLES, SPECIAL_VARIABLES_WITHOUT_SPACES};
+use crate::regex_lib::mk_regex;
 use std::collections::BTreeMap;
+use std::sync::LazyLock;
 
 pub(super) fn check_unused_assignments(params: &Parameters, _root: &Token, out: &mut Out) {
     if params.has_allexport() {
@@ -463,23 +465,10 @@ fn is_guarded(t: &Token) -> bool {
     }
 }
 
-/// `^(\[.*\])?:?[-?]`.
+/// `guardRegex`: `:?` or `:-`, after an optional array index.
 fn guard_regex_match(s: &str) -> bool {
-    let b: Vec<char> = s.chars().collect();
-    let mut i = 0;
-    // optional [ ... ]
-    if i < b.len() && b[i] == '[' {
-        // greedy up to last ']'
-        if let Some(last) = b.iter().rposition(|c| *c == ']')
-            && last > i
-        {
-            i = last + 1;
-        }
-    }
-    if i < b.len() && b[i] == ':' {
-        i += 1;
-    }
-    i < b.len() && (b[i] == '-' || b[i] == '?')
+    static RE: LazyLock<regex::Regex> = LazyLock::new(|| mk_regex(r"^(\[.*\])?:?[-?]"));
+    RE.is_match(s)
 }
 
 fn check_spacefulness_cfg_impl(

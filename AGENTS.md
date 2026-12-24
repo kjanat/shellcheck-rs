@@ -9,6 +9,7 @@ Haskell reference source is fetched into an ignored cache; do not vendor it.
 - Formatting: `kprint fmt`; lint: `cargo lint`.
 - Oracle: `tools/oracle.sh` (requires GHC, Cabal and gh).
 - Conformance: `cargo conformance-gate` and `cargo conformance-fuzz`.
+- Both tools on real scripts: `tools/real-scripts.sh`, then `cargo conformance-real`.
 - Typed syntax errors against bash: `cargo conformance-syntax`.
 
 See UPSTREAM.md for the exact upstream revision, frozen corpus provenance and

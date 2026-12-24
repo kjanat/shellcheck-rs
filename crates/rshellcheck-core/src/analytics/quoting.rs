@@ -25,7 +25,9 @@ use crate::cfg::will_become_multiple_args;
 use crate::cfg::will_concat_in_assignment;
 use crate::data::VARIABLES_WITHOUT_SPACES;
 use crate::interface::Shell;
+use crate::regex_lib::mk_regex;
 use std::collections::HashMap;
+use std::sync::LazyLock;
 
 pub(super) fn check_quotes_in_literals(params: &Parameters, _root: &Token, out: &mut Out) {
     let suggestion = if supports_arrays(params.shell) {
@@ -325,12 +327,16 @@ fn is_shell_script_argument(params: &Parameters, t: &Token) -> bool {
     })
 }
 
+/// A cluster of shell options with a `c` in it.
+fn is_dash_c(s: &str) -> bool {
+    static RE: LazyLock<regex::Regex> = LazyLock::new(|| mk_regex("^-[a-zA-Z]*c[a-zA-Z]*$"));
+    RE.is_match(s)
+}
+
 fn shell_options_end_with_dash_c(mut options: &[String]) -> bool {
     while let Some((flag, rest)) = options.split_first() {
         if rest.is_empty() {
-            return flag.strip_prefix('-').is_some_and(|letters| {
-                letters.contains('c') && letters.bytes().all(|byte| byte.is_ascii_alphabetic())
-            });
+            return is_dash_c(flag);
         }
         if matches!(flag.as_str(), "-o" | "+o" | "-O" | "+O") {
             options = &rest[1..];
@@ -528,41 +534,17 @@ fn is_strictly_quote_free(params: &Parameters, t: &Token) -> bool {
         })
 }
 
-/// `` re = \$[{(0-9a-zA-Z_]|`[^`]+` ``
+/// Text that expands in double quotes. The command in backticks is on one line.
 fn matches_expansion_re(s: &str) -> bool {
-    let bytes = s.as_bytes();
-    for i in 0..bytes.len() {
-        if bytes[i] == b'$'
-            && let Some(&c) = bytes.get(i + 1)
-        {
-            let ch = c as char;
-            if ch == '{' || ch == '(' || ch.is_ascii_alphanumeric() || ch == '_' {
-                return true;
-            }
-        }
-        if bytes[i] == b'`' {
-            // `[^`]+`
-            let mut j = i + 1;
-            let mut count = 0;
-            while j < bytes.len() && bytes[j] != b'`' {
-                j += 1;
-                count += 1;
-            }
-            if count > 0 && j < bytes.len() && bytes[j] == b'`' {
-                return true;
-            }
-        }
-    }
-    false
+    static RE: LazyLock<regex::Regex> = LazyLock::new(|| mk_regex(r"\$[{(0-9a-zA-Z_]|`[^`]+`"));
+    RE.is_match(s)
 }
 
 /// Upstream's sed address/command exceptions to SC2016.
 fn matches_sed_contra(s: &str) -> bool {
     static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     RE.get_or_init(|| {
-        crate::regex_lib::mk_regex(
-            r"\$[acdgGilpPsxy]($|[^a-zA-Z])|\$\{[[:space:]]*($|/|[acdgGilpPsxy]($|[^a-zA-Z]))",
-        )
+        mk_regex(r"\$[acdgGilpPsxy]($|[^a-zA-Z])|\$\{[[:space:]]*($|/|[acdgGilpPsxy]($|[^a-zA-Z]))")
     })
     .is_match(s)
 }
@@ -675,25 +657,10 @@ const fn supports_arrays(shell: Shell) -> bool {
     matches!(shell, Shell::Bash | Shell::Ksh)
 }
 
-/// `containsQuotes s`: regex `"|([/= ]|^)'|'( |$)|\\ `.
+/// `containsQuotes`.
 fn contains_quotes(s: &str) -> bool {
-    let b: Vec<char> = s.chars().collect();
-    if b.contains(&'"') {
-        return true;
-    }
-    for (i, &c) in b.iter().enumerate() {
-        if c == '\'' {
-            let prev_ok = i == 0 || matches!(b[i - 1], '/' | '=' | ' ');
-            let next_ok = i + 1 == b.len() || b[i + 1] == ' ';
-            if prev_ok || next_ok {
-                return true;
-            }
-        }
-        if c == '\\' && i + 1 < b.len() && b[i + 1] == ' ' {
-            return true;
-        }
-    }
-    false
+    static RE: LazyLock<regex::Regex> = LazyLock::new(|| mk_regex("\"|([/= ]|^)'|'( |$)|\\\\ "));
+    RE.is_match(s)
 }
 
 /// `forToken quoteMap t`.

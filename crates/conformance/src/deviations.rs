@@ -18,6 +18,7 @@ use std::io::Write;
 use std::process::{Command, Stdio};
 
 use rshellcheck_core::data::shell_from_filename;
+use rshellcheck_core::interface::Position;
 use rshellcheck_core::{Dialect, Shell};
 
 use crate::CommentKey;
@@ -168,14 +169,23 @@ fn added_dialect(
         1008 => !refused && (flag.line, flag.column) == (1, 1),
         _ => !refused,
     });
-    if !consistent || (refused && oracle.len() != flagged.len()) {
+    if !consistent {
         return None;
     }
     let floor_name = Dialect::from(dialect.floor()).name();
     let (comments, _) = runner?.check_one(script, Some(floor_name)).ok()?;
+    let floor = crate::oracle_keys(&comments);
+    // Upstream still checks the shebang of a body it refuses.
+    if refused
+        && !oracle
+            .iter()
+            .all(|k| flagged.contains(&k) || (k.line == 1 && floor.contains(k)))
+    {
+        return None;
+    }
     let policy = rshellcheck_core::dialect_policy::Policy::of(dialect, &root);
     Some(
-        crate::oracle_keys(&comments)
+        floor
             .into_iter()
             .filter(|k| k.code != 1103 && policy.keeps(k.code))
             .collect(),
@@ -395,13 +405,8 @@ fn function_tail_cd(
             let Some((start, end)) = parsed.positions.get(&command.id()) else {
                 return false;
             };
-            if (start.line, start.column, end.line, end.column)
-                != (
-                    finding.line,
-                    finding.column,
-                    finding.end_line,
-                    finding.end_column,
-                )
+            if reported_place(script, start) != Some((finding.line, finding.column))
+                || reported_place(script, end) != Some((finding.end_line, finding.end_column))
             {
                 return false;
             }
@@ -659,6 +664,67 @@ fn here_document_twin(script: &str, filename: &str, shell: Option<&str>) -> Opti
     is_changed.then(|| lines.join("\n"))
 }
 
+/// The oracle ends the name after `function` at a `#`. This is the script with `@` for `#` in those
+/// names, and the port's findings on it. `None` where the script has no such name, where the port
+/// reports something else for the script itself, or where bash refuses a name.
+fn twin_without_hashes(
+    script: &str,
+    filename: &str,
+    shell: Option<&str>,
+    port: &[CommentKey],
+) -> Option<(String, Vec<CommentKey>)> {
+    let mut names = names_with_a_hash(script);
+    if names.is_empty() {
+        return None;
+    }
+    // A name can start with another one.
+    names.sort_by_key(|name| std::cmp::Reverse(name.len()));
+    let without_hash = |text: &str| {
+        names.iter().fold(text.to_string(), |text, name| {
+            text.replace(name.as_str(), &name.replace('#', "@"))
+        })
+    };
+    let twin = without_hash(script);
+    let keys = crate::port_keys(&twin, filename, shell).ok()?;
+    let is_the_same = keys.iter().cloned().eq(port.iter().map(|k| CommentKey {
+        message: without_hash(&k.message),
+        ..k.clone()
+    }));
+    let bash_accepts =
+        |name: &String| shell_accepts(&format!("function {name} {{ :; }}\n"), "bash") == Some(true);
+    (is_the_same && names.iter().all(bash_accepts)).then_some((twin, keys))
+}
+
+/// The names with a `#` that follow the word `function`.
+fn names_with_a_hash(script: &str) -> Vec<String> {
+    let mut words = script.split_whitespace();
+    let mut names = Vec::new();
+    while words.any(|word| word == "function") {
+        let Some(word) = words.clone().next() else {
+            break;
+        };
+        let name: String = word
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || "_#:+?-./^@,[]*=!".contains(*c))
+            .collect();
+        if name.contains('#') && !name.starts_with('#') && !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names
+}
+
+/// The line and column that a report gives for a position of the parser. A tab is one column there.
+fn reported_place(script: &str, position: &Position) -> Option<(i64, i64)> {
+    let line: Vec<char> = script
+        .split('\n')
+        .nth(usize::try_from(position.line).ok()?.checked_sub(1)?)?
+        .chars()
+        .collect();
+    let index = index_at_column(&line, position.column);
+    Some((position.line, i64::try_from(index).ok()? + 1))
+}
+
 /// The index of the character at a 1-based column, where a tab reaches to the next multiple of 8.
 fn index_at_column(line: &[char], column: i64) -> usize {
     let mut here = 1;
@@ -744,6 +810,21 @@ fn explain(
     let with = |d: &'static Deviation, rest: Option<Vec<&'static Deviation>>| {
         rest.map(|ids| std::iter::once(d).chain(ids).collect())
     };
+    if enabled(&FALSE_PARSE_ERROR)
+        && let Some((twin, keys)) = twin_without_hashes(script, filename, shell, port)
+        && let Some((answer, _)) = runner.and_then(|r| r.check_one(&twin, shell).ok())
+        && let Some(rest) = agree_or_explain(
+            classes,
+            &twin,
+            filename,
+            shell,
+            &keys,
+            &crate::oracle_keys(&answer),
+            runner,
+        )
+    {
+        return with(&FALSE_PARSE_ERROR, Some(rest));
+    }
     // SC9001 is a documented extension. Require the exact finding to be
     // reproducible from the shebang alone; unrelated body diagnostics must
     // still agree, or independently satisfy an existing structural sanction.
@@ -824,11 +905,25 @@ fn explain(
     if !enabled(&FALSE_PARSE_ERROR) {
         return None;
     }
-    if here_document_end(script, filename, shell, port, oracle, |twin| {
+    let explained = false_parse_error(script, filename, shell, port, oracle, runner);
+    explained.then(|| vec![&FALSE_PARSE_ERROR])
+}
+
+/// The parse-error class of [`sanctioned`].
+fn false_parse_error(
+    script: &str,
+    filename: &str,
+    shell: Option<&str>,
+    port: &[CommentKey],
+    oracle: &[CommentKey],
+    runner: Option<&Oracle>,
+) -> bool {
+    let ask_the_oracle = |twin: &str| {
         let (comments, _) = runner?.check_one(twin, shell).ok()?;
         Some(crate::oracle_keys(&comments))
-    }) {
-        return Some(vec![&FALSE_PARSE_ERROR]);
+    };
+    if here_document_end(script, filename, shell, port, oracle, ask_the_oracle) {
+        return true;
     }
     let port_codes = codes(port);
     let oracle_rejected = codes(oracle).contains(&1072)
@@ -836,15 +931,11 @@ fn explain(
             .iter()
             .all(|k| FATAL_PARSE_CODES.contains(&k.code) || port.contains(k));
     let port_parsed = !port_codes.iter().any(|c| FATAL_PARSE_CODES.contains(c));
-    if !(oracle_rejected && port_parsed) {
-        return None;
-    }
-    match shell_accepts(script, interpreter(script, filename, shell)) {
-        Some(true) => Some(vec![&FALSE_PARSE_ERROR]),
-        // Either the shell rejects it too (so the oracle was right), or there is
-        // no shell to ask (so nothing is established).
-        _ => None,
-    }
+    // Otherwise the shell rejects it too (so the oracle was right), or there is
+    // no shell to ask (so nothing is established).
+    oracle_rejected
+        && port_parsed
+        && shell_accepts(script, interpreter(script, filename, shell)) == Some(true)
 }
 
 #[cfg(test)]
@@ -960,6 +1051,7 @@ mod tests {
             "f() { if true; then cd /missing; echo continued; fi; exit; }",
             "f() { if true; then cd /missing; echo continued; fi; return $?; }",
             "f() { for x in a b; do cd /missing; done; exit $?; }",
+            "f() {\n\t(\n\t  cd\t/missing\n\t  echo continued\n\t)\n}",
         ] {
             let port = crate::port_keys(script, "-", Some("bash")).expect("port");
             let oracle: Vec<_> = port.iter().filter(|k| k.code != 2164).cloned().collect();
@@ -1106,6 +1198,32 @@ mod tests {
             )),
             ["added-dialect"]
         );
+    }
+
+    #[test]
+    fn a_finding_on_the_shebang_of_a_refused_zsh_body_is_sanctioned() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        let script = "#!zsh\necho $x\n";
+        let port = crate::port_keys(script, "-", None).expect("port");
+        let (comments, _) = runner.check_one(script, None).expect("oracle runs");
+        let oracle = crate::oracle_keys(&comments);
+        let codes: Vec<_> = oracle.iter().map(|k| k.code).collect();
+        assert_eq!(codes, [1071, 2239]);
+        assert_eq!(
+            ids(&sanctioned(
+                script,
+                "-",
+                None,
+                &port,
+                &oracle,
+                Some(&runner)
+            )),
+            ["added-dialect"]
+        );
+        let without: Vec<_> = port.into_iter().filter(|k| k.code != 2239).collect();
+        assert!(sanctioned(script, "-", None, &without, &oracle, Some(&runner)).is_empty());
     }
 
     #[test]
@@ -1497,6 +1615,59 @@ mod tests {
         assert_eq!(
             ids(&sanctioned("! # c", "-", Some("bash"), &[], &oracle, None)),
             ["upstream-false-parse-error"]
+        );
+    }
+
+    /// ShellCheck takes `#` in a name before `()`, and stops at it after `function`.
+    #[test]
+    fn a_hash_in_the_name_after_function_is_a_false_parse_error() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        for script in [
+            "#!/bin/bash\nfunction a#b {\n  echo\n}\na#b\n",
+            // ShellCheck reads the `((` as the function's body and stops at the `}`.
+            "#!/bin/bash\nfunction a#b {\n  ((x=1))\n}\necho $x\n",
+            // SC2120 names the function.
+            "#!/bin/bash\nfunction a#b { echo \"$1\"; }\na#b\n",
+            // Both tools stop at the assignment to `$n[i]`.
+            "#!/bin/bash\nfunction a#b {\n  echo\n}\n(($n[i]=(1>2?1:2)+1))\n",
+            // The `cd` is a difference of its own.
+            "#!/bin/bash\nfunction a#b {\n  (cd /missing; echo)\n}\na#b\n",
+        ] {
+            let port = crate::port_keys(script, "-", None).expect("port");
+            let (comments, _) = runner.check_one(script, None).expect("oracle runs");
+            let oracle = crate::oracle_keys(&comments);
+            assert_ne!(port, oracle, "{script}");
+            let classes = ids(&sanctioned(
+                script,
+                "-",
+                None,
+                &port,
+                &oracle,
+                Some(&runner),
+            ));
+            assert_eq!(classes[0], "upstream-false-parse-error", "{script}");
+            assert_eq!(
+                classes.contains(&"upstream-function-tail-cd"),
+                script.contains("cd"),
+                "{script}"
+            );
+            let mut extra = port;
+            extra.push(key(9999));
+            assert!(sanctioned(script, "-", None, &extra, &oracle, Some(&runner)).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_hash_counts_only_inside_the_name_after_function() {
+        assert_eq!(
+            names_with_a_hash("function a#b() { c#d; }\nfunction e {\n#f\n}\nfunction a#b\n"),
+            ["a#b"]
+        );
+        assert_eq!(
+            names_with_a_hash("function #a\nfunction"),
+            Vec::<String>::new()
         );
     }
 

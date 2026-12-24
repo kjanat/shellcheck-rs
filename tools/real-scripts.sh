@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Fetch the pinned repositories whose scripts both tools are compared on.
+#
+# Usage: tools/real-scripts.sh
+set -euo pipefail
+
+declare -A revisions=(
+	["Bash-it/bash-it"]=362e8027430b21a3478964f66902e85b2a522c0e
+	["akinomyoga/ble.sh"]=152942758f567e51fd17bdc7b3783d27b3c476aa
+	["community-scripts/ProxmoxVE"]=e7135ac1eab9416b47ff34346570950389166f83
+	["dokku/dokku"]=8e8db39e86b53d09b321580c1ddecea956312861
+	["git/git"]=dec13ab65fd1479d0d70a320aeac692fd289dcf2
+	["ko1nksm/shellspec"]=f2d13f991885ef44e6b54e571e0842222251b111
+	["omacom/omarchy"]=8ede5561a7fcd018d955f3a731f11ba2dcc9cde4
+	["openwrt/openwrt"]=6940081090f51d46b54afe50891fa724056656e4
+	["pyenv/pyenv"]=5d0b59c65816bf2b7b533ad984634a943c78bbb5
+	["scop/bash-completion"]=dc94fc006f368b9f520c05e586c67a108f96abb6
+)
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+target="${root}/.cache/real-scripts"
+
+for repository in "${!revisions[@]}"; do
+	revision="${revisions[${repository}]}"
+	source="${target}/${repository}"
+	if [[ "$(git -C "${source}" rev-parse --verify --quiet HEAD 2>/dev/null)" != "${revision}" ]]; then
+		git init --quiet "${source}"
+		git -C "${source}" fetch --quiet --depth=1 "https://github.com/${repository}.git" "${revision}"
+		git -C "${source}" checkout --quiet --detach FETCH_HEAD
+	fi
+	echo "Scripts: ${source} at ${revision}"
+done

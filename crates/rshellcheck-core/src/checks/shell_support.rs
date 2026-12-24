@@ -11,6 +11,8 @@ use crate::ast_lib::oversimplify_concat;
 use crate::ast_lib::{get_literal_string, only_literal_string};
 use crate::cfg::{get_braced_modifier, get_braced_reference, is_variable_name};
 use crate::interface::Shell;
+use crate::regex_lib::mk_regex;
+use std::sync::LazyLock;
 
 /// `ForShell shells f`: runs `f` only when the script's dialect is one of
 /// `shells`.
@@ -125,18 +127,11 @@ fn check_sed(id: Id, cmd: &[String], out: &mut Out) {
     }
 }
 
-/// Port of `isSimpleSed`: matches `^s(.)([^\n]*)g?$` and requires exactly two
-/// occurrences of the delimiter in the tail.
+/// Port of `isSimpleSed`: exactly two more occurrences of the delimiter follow `s` and it.
 fn is_simple_sed(s: &str) -> bool {
-    if s.contains('\n') {
-        return false;
-    }
-    let chars: Vec<char> = s.chars().collect();
-    if chars.len() < 2 || chars[0] != 's' {
-        return false;
-    }
-    let delim = chars[1];
-    chars[2..].iter().filter(|&&c| c == delim).count() == 2
+    static RE: LazyLock<regex::Regex> = LazyLock::new(|| mk_regex("^s(.)([^\n]*)g?$"));
+    RE.captures(s)
+        .is_some_and(|groups| groups[2].matches(&groups[1]).count() == 2)
 }
 
 fn is_busybox(p: &Parameters) -> bool {
@@ -250,17 +245,10 @@ fn is_multi_dim(l: &Token) -> bool {
     matches_bracket_bracket(&modifier)
 }
 
-/// `^\[.*\]\[.*\]`: `[`, then `]`, then `[`, then `]` in order.
+/// The modifier of `${a[1][2]}`.
 fn matches_bracket_bracket(s: &str) -> bool {
-    let cs: Vec<char> = s.chars().collect();
-    if cs.first() != Some(&'[') {
-        return false;
-    }
-    // `\]\[` is one adjacent pair, anywhere past the opening bracket (the
-    // first `.*` may be empty), with a `]` still to come after it: `[]s[]`
-    // has both brackets pairs but no `][`, and is not two-dimensional.
-    (1..cs.len().saturating_sub(1))
-        .any(|i| cs[i] == ']' && cs[i + 1] == '[' && cs[i + 2..].contains(&']'))
+    static RE: LazyLock<regex::Regex> = LazyLock::new(|| mk_regex(r"^\[.*\]\[.*\]"));
+    RE.is_match(s)
 }
 
 fn multiple_bangs(_p: &Parameters, t: &Token, out: &mut Out) {
@@ -537,27 +525,22 @@ fn re_3060(s: &[char]) -> bool {
     false
 }
 
+/// `flagRegex`.
 fn echo_flag(s: &str) -> bool {
-    s.len() >= 2 && s.starts_with('-') && s[1..].chars().all(|c| "eEsn".contains(c))
+    static RE: LazyLock<regex::Regex> = LazyLock::new(|| mk_regex("^-[eEsn]+$"));
+    RE.is_match(s)
 }
 
+/// `busyboxFlagRegex`.
 fn busybox_echo_flag(s: &str) -> bool {
-    s.len() >= 2 && s.starts_with('-') && s[1..].chars().all(|c| "en".contains(c))
+    static RE: LazyLock<regex::Regex> = LazyLock::new(|| mk_regex("^-[en]+$"));
+    RE.is_match(s)
 }
 
+/// The base of a number such as `16#ff`.
 fn matches_radix(s: &str) -> bool {
-    let mut it = s.chars();
-    let mut saw_digit = false;
-    for c in it.by_ref() {
-        if c.is_ascii_digit() {
-            saw_digit = true;
-        } else if c == '#' {
-            return saw_digit;
-        } else {
-            return false;
-        }
-    }
-    false
+    static RE: LazyLock<regex::Regex> = LazyLock::new(|| mk_regex("^[0-9]+#"));
+    RE.is_match(s)
 }
 
 fn bashism(p: &Parameters, t: &Token, out: &mut Out) {
@@ -972,28 +955,28 @@ const SET_LONG_OPTIONS: &[&str] = &[
     "xtrace",
 ];
 
+/// `startsOption`.
 fn set_starts_option(s: &str) -> bool {
-    let b = s.as_bytes();
-    s.starts_with('+') || (b.first() == Some(&b'-') && b.len() >= 2 && b[1] != b'-')
+    static RE: LazyLock<regex::Regex> = LazyLock::new(|| mk_regex(r"^(\+|-[^-])"));
+    RE.is_match(s)
 }
 
+/// `beginsWithDoubleDash`.
 fn set_begins_double_dash(s: &str) -> bool {
-    s.starts_with("--") && s.len() > 2
+    static RE: LazyLock<regex::Regex> = LazyLock::new(|| mk_regex("^--.+$"));
+    RE.is_match(s)
 }
 
+/// `oFlagRegex`, with the letters of `SET_OPTIONS`.
 fn set_o_flag(s: &str) -> bool {
-    let b = s.as_bytes();
-    b.len() >= 2
-        && (b[0] == b'-' || b[0] == b'+')
-        && s.ends_with('o')
-        && s[1..].chars().all(|c| SET_OPTIONS.contains(c))
+    static RE: LazyLock<regex::Regex> = LazyLock::new(|| mk_regex("^[-+][abCefhmnuvxo]*o$"));
+    RE.is_match(s)
 }
 
+/// `validFlagsRegex`, with the letters of `SET_OPTIONS`.
 fn set_valid_flags(s: &str) -> bool {
-    let b = s.as_bytes();
-    b.len() >= 2
-        && (b[0] == b'-' || b[0] == b'+')
-        && s[1..].chars().all(|c| SET_OPTIONS.contains(c))
+    static RE: LazyLock<regex::Regex> = LazyLock::new(|| mk_regex("^[-+]([abCefhmnuvxo]+o?|o)$"));
+    RE.is_match(s)
 }
 
 fn check_set_options(p: &Parameters, t: &Token, out: &mut Out) {

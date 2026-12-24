@@ -35,6 +35,8 @@ use crate::pseudo_glob::{
     PseudoGlob, pseudo_glob_is_superset_of, pseudo_globs_can_overlap, word_to_exact_pseudo_glob,
     word_to_pseudo_glob,
 };
+use crate::regex_lib::mk_regex;
+use std::sync::LazyLock;
 
 pub(super) fn check_shorthand_if(params: &Parameters, x: &Token, out: &mut Out) {
     // x@(T_OrIf _ (T_AndIf id _ b) (T_Pipeline _ _ t))
@@ -1398,33 +1400,10 @@ fn is_fraction(t: &Token) -> bool {
     }
 }
 
-/// `matchRegex "^[-+]?[0-9]+\.[0-9]+$"` — implemented directly to avoid a regex dep.
-const fn matches_float(s: &str) -> bool {
-    let bytes = s.as_bytes();
-    let mut i = 0usize;
-    let n = bytes.len();
-    if i < n && (bytes[i] == b'+' || bytes[i] == b'-') {
-        i += 1;
-    }
-    let start_int = i;
-    while i < n && bytes[i].is_ascii_digit() {
-        i += 1;
-    }
-    if i == start_int {
-        return false; // need at least one digit
-    }
-    if i >= n || bytes[i] != b'.' {
-        return false;
-    }
-    i += 1;
-    let start_frac = i;
-    while i < n && bytes[i].is_ascii_digit() {
-        i += 1;
-    }
-    if i == start_frac {
-        return false; // need at least one digit after the dot
-    }
-    i == n
+/// `floatRegex`.
+fn matches_float(s: &str) -> bool {
+    static RE: LazyLock<regex::Regex> = LazyLock::new(|| mk_regex(r"^[-+]?[0-9]+\.[0-9]+$"));
+    RE.is_match(s)
 }
 
 /// `isNum`: whether the operand is (or may be) a number.

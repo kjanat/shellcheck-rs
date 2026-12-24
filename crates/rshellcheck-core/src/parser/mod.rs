@@ -1773,14 +1773,22 @@ impl Parser {
     /// `checkBadBreak`: after a line break, a line that *starts* with `|`, `||`
     /// or `&&` is almost always a continuation the author meant to hang off the
     /// previous line. `&>`/`&>>` is a redirection, not an operator, so it is
-    /// excluded (`notFollowedBy2 (string "&>")`).
+    /// excluded (`notFollowedBy2 (string "&>")`), and that failure stays behind
+    /// the two characters as Parsec's furthest one.
     pub(super) fn check_bad_break(&mut self) {
         let operator = match (self.peek(), self.peek_at(1)) {
             (Some('|'), Some('|')) => "||",
             (Some('|'), Some('&')) => "|&",
             (Some('|'), _) => "|",
             (Some('&'), Some('&')) => "&&",
-            (Some('&'), Some('>')) => return,
+            (Some('&'), Some('>')) => {
+                let m = self.mark();
+                self.bump();
+                self.bump();
+                let _: PResult<()> = self.fail_recoverable("Unexpected ");
+                self.reset(m);
+                return;
+            }
             (Some('&'), _) => "&",
             _ => return,
         };

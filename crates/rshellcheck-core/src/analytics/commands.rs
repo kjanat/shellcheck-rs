@@ -24,6 +24,8 @@ use crate::cfg::will_become_multiple_args;
 use crate::data::COMMON_COMMANDS;
 use crate::interface::Fix;
 use crate::interface::Shell;
+use crate::regex_lib::mk_regex;
+use std::sync::LazyLock;
 
 pub(super) fn check_unchecked_cd_pushd_popd(params: &Parameters, t: &Token, out: &mut Out) {
     if params.has_set_e() {
@@ -738,39 +740,10 @@ fn find_cd_pair(list: &[&Token]) -> Option<Id> {
     None
 }
 
-/// `^/*((\.|\.\.)/+)*(\.|\.\.)?$`
-const fn matches_safe_dir(s: &str) -> bool {
-    let b = s.as_bytes();
-    let mut i = 0;
-    while i < b.len() && b[i] == b'/' {
-        i += 1;
-    }
-    loop {
-        let start = i;
-        if i < b.len() && b[i] == b'.' {
-            i += 1;
-            if i < b.len() && b[i] == b'.' {
-                i += 1;
-            }
-        } else {
-            break;
-        }
-        if i < b.len() && b[i] == b'/' {
-            while i < b.len() && b[i] == b'/' {
-                i += 1;
-            }
-        } else {
-            i = start;
-            break;
-        }
-    }
-    if i < b.len() && b[i] == b'.' {
-        i += 1;
-        if i < b.len() && b[i] == b'.' {
-            i += 1;
-        }
-    }
-    i == b.len()
+/// `/`, or a path of `.` and `..` only.
+fn matches_safe_dir(s: &str) -> bool {
+    static RE: LazyLock<regex::Regex> = LazyLock::new(|| mk_regex(r"^/*((\.|\.\.)/+)*(\.|\.\.)?$"));
+    RE.is_match(s)
 }
 
 fn is_safe_dir(t: &Token) -> bool {
@@ -975,15 +948,10 @@ fn eic_has_equals(t: &Token) -> bool {
     matches!(&*t.inner, InnerToken::T_Literal(s) if s.contains('='))
 }
 
-const fn matches_positional_assignment(s: &str) -> bool {
-    let b = s.as_bytes();
-    if b.is_empty() || !b[0].is_ascii_digit() {
-        return false;
-    }
-    if b.len() >= 2 && b[1] == b'=' {
-        return true;
-    }
-    b.len() >= 3 && b[1].is_ascii_digit() && b[2] == b'='
+/// `positionalAssignmentRe`.
+fn matches_positional_assignment(s: &str) -> bool {
+    static RE: LazyLock<regex::Regex> = LazyLock::new(|| mk_regex("^[0-9][0-9]?="));
+    RE.is_match(s)
 }
 
 fn is_leading_number_var(s: &str) -> bool {

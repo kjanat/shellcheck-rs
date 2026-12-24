@@ -31,6 +31,7 @@ use crate::cfg::{get_bsd_opts, get_opts};
 use crate::data::SAMPLE_WORDS;
 use crate::interface::Shell;
 use crate::regex_lib::mk_regex;
+use std::sync::LazyLock;
 use std::sync::OnceLock;
 
 pub(super) fn check_tr() -> CommandCheck {
@@ -627,23 +628,10 @@ fn echo_arguments(words: &[Token]) -> Option<&[Token]> {
     None
 }
 
-/// `re = ^(\.\.?/)+[^/]+$` — one-or-more `../`/`./` segments then a single
-/// non-slash path component.
-fn matches_dotdot_re(name: &str) -> bool {
-    let mut s = name;
-    let mut count = 0usize;
-    loop {
-        if let Some(r) = s.strip_prefix("../") {
-            s = r;
-            count += 1;
-        } else if let Some(r) = s.strip_prefix("./") {
-            s = r;
-            count += 1;
-        } else {
-            break;
-        }
-    }
-    count >= 1 && !s.is_empty() && !s.contains('/')
+/// One path component after `../` or `./`.
+fn matches_dotdot_re(s: &str) -> bool {
+    static RE: LazyLock<regex::Regex> = LazyLock::new(|| mk_regex(r"^(\.\.?/)+[^/]+$"));
+    RE.is_match(s)
 }
 
 fn could_have_subdirs(t: &Token) -> bool {
@@ -906,29 +894,17 @@ fn get_suspicious_regex_wildcard(s: &str) -> Option<char> {
         }
     }
     let c = found?;
-    if grep_matches_contra(&cs) {
+    if grep_matches_contra(s) {
         None
     } else {
         Some(c)
     }
 }
 
-/// `contra = "[^a-zA-Z1-9]\\*|[][^$+\\\\]"`: a non-`[a-zA-Z1-9]` char before a
-/// `*`, or any of the chars `][^$+\`.
-fn grep_matches_contra(cs: &[char]) -> bool {
-    for &c in cs {
-        if matches!(c, ']' | '[' | '^' | '$' | '+' | '\\') {
-            return true;
-        }
-    }
-    for i in 0..cs.len().saturating_sub(1) {
-        let c = cs[i];
-        let is_alnum19 = c.is_ascii_alphabetic() || ('1'..='9').contains(&c);
-        if !is_alnum19 && cs[i + 1] == '*' {
-            return true;
-        }
-    }
-    false
+/// `contra`: a sign that the string is a regex.
+fn grep_matches_contra(s: &str) -> bool {
+    static RE: LazyLock<regex::Regex> = LazyLock::new(|| mk_regex(r"[^a-zA-Z1-9]\*|[][^$+\\]"));
+    RE.is_match(s)
 }
 
 fn word_starting_with(c: char) -> String {
