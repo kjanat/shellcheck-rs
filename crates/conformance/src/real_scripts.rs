@@ -23,10 +23,13 @@ const SHOWN_PER_SCRIPT: usize = 10;
 
 pub fn run(args: &Args) -> Result<bool, String> {
     let mut paths: Vec<PathBuf> = Vec::new();
+    let mut left_out = 0usize;
     for directory in &args.script_files.scripts {
         let found = script_files::below(directory, is_shell_script)?;
-        println!("{}: {} scripts", directory.display(), found.len());
-        paths.extend(found.into_iter().map(|(path, _)| path));
+        println!("{}: {} scripts", directory.display(), found.scripts.len());
+        println!("{}", found.reasons().join("\n"));
+        left_out += found.left_out();
+        paths.extend(found.scripts.into_iter().map(|(path, _)| path));
     }
     if paths.is_empty() {
         return Err("no scripts to compare: name a directory with --scripts".to_string());
@@ -73,7 +76,7 @@ pub fn run(args: &Args) -> Result<bool, String> {
         println!("sanctioned deviation [{id}]: {scripts} scripts");
     }
     let summary = format!(
-        "real scripts: {} scripts, {identical} identical, {sanctioned} sanctioned, {differing} differ, {unanswered} without an answer from ShellCheck",
+        "real scripts: {} scripts, {identical} identical, {sanctioned} sanctioned, {differing} differ, {unanswered} without an answer from ShellCheck, {left_out} left out",
         paths.len()
     );
     println!("{summary}");
@@ -85,6 +88,7 @@ pub fn run(args: &Args) -> Result<bool, String> {
             ("sanctioned", &sanctioned),
             ("differing", &differing),
             ("unanswered", &unanswered),
+            ("left_out", &left_out),
         ],
     );
     if unanswered > 0 {

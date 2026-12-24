@@ -87,10 +87,12 @@ pub fn run(args: &Args) -> Result<bool, String> {
     }
 
     for directory in &args.script_files.scripts {
-        let files = script_files::below(directory, is_bash_script)?;
+        let selection = script_files::below(directory, is_bash_script)?;
+        let files = &selection.scripts;
         let texts: Vec<String> = files.iter().map(|(_, text)| text.clone()).collect();
         println!();
         let (judged, offsets_fit) = report(&directory.display().to_string(), &texts)?;
+        println!("{}", selection.reasons().join("\n"));
         passed &= offsets_fit;
         for found in judged.values().flatten() {
             if matches!(found.outcome, Outcome::FalseStop(_)) {
