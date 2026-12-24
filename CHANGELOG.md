@@ -45,6 +45,9 @@
   `ab`, as in the shell. ShellCheck 0.12.0 reads it as unterminated.
 - `cmd &>(cat)` is a syntax error, as in bash and ShellCheck. The parser read it
   as `cmd &` and `>(cat)` and reported nothing.
+- `echo ${ a | then b; }` gets no SC9003. Bash 5.2 reads `${ ..; }` as the text
+  of an expansion, and `bash -n` accepts it. A `$(..)` in that text is still
+  checked.
 
 ## [2.0.0] - 2026-12-12
 

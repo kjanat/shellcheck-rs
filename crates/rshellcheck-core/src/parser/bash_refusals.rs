@@ -311,7 +311,8 @@ impl Text<'_> {
     }
 
     /// `(( a[$i ))` and `$((a) b)`, which this parser reads as subshells where bash reads
-    /// arithmetic, and `[[[ a ]]` and `!a`, whose first word is an ordinary command.
+    /// arithmetic, and `[[[ a ]]` and `!a`, whose first word is an ordinary command. bash before
+    /// 5.3 reads `${ a; }` as the text of a parameter expansion, and stops when the command runs.
     fn is_something_else_in_bash(&self, token: &Token) -> bool {
         let starts_with = |opening: &str| {
             let (start, _) = self.span_of(token)?;
@@ -321,6 +322,7 @@ impl Text<'_> {
             InnerToken::T_Subshell(_) => starts_with("((").is_some(),
             InnerToken::T_DollarExpansion(_) => starts_with("$((").is_some(),
             InnerToken::T_Array(_) => self.is_a_joined_substitution(token),
+            InnerToken::T_DollarBraceCommandExpansion { .. } => true,
             InnerToken::T_Banged(_) => {
                 starts_with("!").is_some_and(|(_, end)| !self.ends_a_word(end))
             }

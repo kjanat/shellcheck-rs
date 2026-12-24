@@ -419,6 +419,30 @@ fn text_that_bash_accepts_gets_no_sc9003() {
     }
 }
 
+/// Bash 5.2 reads `${ ..; }` as the text of a parameter expansion: `bash -n` accepts each of
+/// these, and the expansion fails when it runs. A `$(..)` in that text is still a command.
+#[test]
+fn text_in_a_brace_command_expansion_gets_no_sc9003() {
+    for script in [
+        "echo ${ a | then b; }",
+        "echo \"${ a | then b; }\"",
+        "echo ${| a | then b; }",
+        "echo ${\nl[\n}",
+        "echo ${ a=(1 (2 3)); }",
+        "echo ${ echo $(echo ${ a | then b; }); }",
+    ] {
+        assert_eq!(refusals(&spec(script)), [], "{script:?}");
+    }
+    assert_eq!(
+        refusals(&spec("echo ${ $(a | then b); }")),
+        [(
+            1,
+            15,
+            "Bash can't read this script: `then` can't start a command.".to_string()
+        )]
+    );
+}
+
 #[test]
 fn only_a_bash_script_gets_sc9003() {
     let script = "a=(1 [2]=(3 4))\n";
