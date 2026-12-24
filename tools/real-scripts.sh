@@ -32,14 +32,15 @@ if [[ -L "${target}" ]]; then
 	exit 1
 fi
 mkdir -p "${target}"
-while IFS= read -r -d '' entry; do
+# The loop reads from a pipe, so that the script also stops when `find` fails.
+find "${target}" -mindepth 1 -maxdepth 2 -print0 | while IFS= read -r -d '' entry; do
 	name="${entry#"${target}/"}"
 	if [[ ! -L "${entry}" && -d "${entry}" ]]; then
 		[[ "${name}" == */* && -z "${revisions[${name}]:-}" ]] || continue
 	fi
 	echo "real-scripts: ${entry} is no checkout of a pinned repository; remove it" >&2
 	exit 1
-done < <(find "${target}" -mindepth 1 -maxdepth 2 -print0)
+done
 
 for repository in "${!revisions[@]}"; do
 	revision="${revisions[${repository}]}"
@@ -48,6 +49,10 @@ for repository in "${!revisions[@]}"; do
 		git init --quiet "${source}"
 		git -C "${source}" fetch --quiet --depth=1 "https://github.com/${repository}.git" "${revision}"
 		git -C "${source}" checkout --quiet --detach FETCH_HEAD
+	fi
+	# A sparse checkout holds a part of the revision, and the commands below leave it a part.
+	if [[ "$(git -C "${source}" config --get core.sparseCheckout)" == true ]]; then
+		git -C "${source}" sparse-checkout disable
 	fi
 	# A changed or added file is no part of the revision, and it would be compared as well.
 	git -C "${source}" reset --quiet --hard "${revision}"
