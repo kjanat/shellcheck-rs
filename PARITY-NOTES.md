@@ -633,6 +633,11 @@ cargo conformance-syntax --iterations 9000 --scripts /usr/bin --scripts /usr/sha
 
 `--seed`, `--iterations` and `--max-findings` work as for `fuzz`.
 
+CI runs it on the repositories that `tools/real-scripts.sh` fetches, with
+`cargo conformance-syntax --scripts .cache/real-scripts`. A run without a
+script, and a directory without a bash script, compared nothing and ends with
+an error.
+
 ## Reporting upstream
 
 Items 5 and 10 are the ones to report first: both are crashes, both lose the

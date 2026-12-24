@@ -71,6 +71,9 @@ cargo conformance-real
 whose scripts `cargo conformance-real` reads, and undoes each change that you made in them. The `cargo` commands run both tools
 on the same scripts and print each difference. Each also fails when ShellCheck gives no answer for a script.
 
+CI also runs `cargo conformance-syntax --scripts .cache/real-scripts`. It needs bash and no ShellCheck, and it fails when the
+port says that a fetched bash script stops the shell and `bash -n` reads it.
+
 ### Find your way
 
 To find the Rust file for a ShellCheck module, see the [source map](AGENTS.md#source-map).

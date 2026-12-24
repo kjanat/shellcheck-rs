@@ -7,7 +7,8 @@
 //! * the bash scripts below each `--scripts` directory. They run on this machine, so a script that
 //!   bash accepts and the port says stops the shell fails the run.
 //!
-//! An error whose offsets don't cut the script at characters fails the run as well.
+//! An error whose offsets don't cut the script at characters fails the run as well. A run without
+//! a script, or a directory without a bash script, compared nothing and ends with an error.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -72,6 +73,7 @@ pub fn run(args: &Args) -> Result<bool, String> {
     let generated = sample_scripts(&scripts, args.fuzzing.seed, args.fuzzing.iterations);
     scripts.extend(generated);
     scripts.retain(|script| is_for_bash(script));
+    crate::compared_something("syntax-errors", scripts.len())?;
     let (judged, mut passed) = report("generated and property scripts", &scripts)?;
     for (outcome, found) in &judged {
         if *outcome == Outcome::Agree {
@@ -88,6 +90,12 @@ pub fn run(args: &Args) -> Result<bool, String> {
 
     for directory in &args.script_files.scripts {
         let files = script_files::below(directory, is_bash_script)?;
+        if files.is_empty() {
+            return Err(format!(
+                "{} holds no bash script, so nothing below it was compared with bash",
+                directory.display()
+            ));
+        }
         let texts: Vec<String> = files.iter().map(|(_, text)| text.clone()).collect();
         println!();
         let (judged, offsets_fit) = report(&directory.display().to_string(), &texts)?;
@@ -239,7 +247,10 @@ fn is_bash_script(path: &Path, first_line: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use clap::Parser as _;
+
     use super::*;
+    use crate::oracle::testing::Scratch;
 
     #[test]
     fn a_verdict_compares_the_typed_error_with_bash() {
@@ -273,6 +284,47 @@ mod tests {
             "echo b\n".repeat(10_000)
         );
         assert!(bash_refusal(&script).is_ok_and(|refusal| refusal.is_some()));
+    }
+
+    /// `conformance syntax-errors` on a tree without a property, with these arguments.
+    fn status_for(test: &str, arguments: &[&str], scripts: &[(&str, &str)]) -> u8 {
+        let scratch = Scratch::new(test);
+        let directory = scratch.path().join("scripts");
+        for made in [&directory, &scratch.path().join("src/ShellCheck")] {
+            std::fs::create_dir_all(made).expect("create the directory");
+        }
+        for (name, text) in scripts {
+            std::fs::write(directory.join(name), text).expect("write a script");
+        }
+        let mut command: Vec<&std::ffi::OsStr> = vec![
+            "conformance".as_ref(),
+            "syntax-errors".as_ref(),
+            "--quiet".as_ref(),
+            "--repo".as_ref(),
+            scratch.path().as_os_str(),
+        ];
+        command.extend(arguments.iter().map(AsRef::<std::ffi::OsStr>::as_ref));
+        if !scripts.is_empty() {
+            command.extend(["--scripts".as_ref(), directory.as_os_str()]);
+        }
+        let args = Args::try_parse_from(command).expect("args");
+        crate::status(&run(&args))
+    }
+
+    #[test]
+    fn a_run_without_a_script_ends_with_an_error() {
+        assert_eq!(status_for("syntax-some", &["--iterations", "20"], &[]), 0);
+        assert_eq!(status_for("syntax-none", &["--iterations", "0"], &[]), 2);
+    }
+
+    #[test]
+    fn a_directory_without_a_bash_script_ends_with_an_error() {
+        let generated = ["--iterations", "20"];
+        let bash = ("a.sh", "#!/usr/bin/env bash\necho a\n");
+        let dash = ("b.sh", "#!/bin/dash\necho b\n");
+        let notes = ("notes.txt", "echo c\n");
+        assert_eq!(status_for("syntax-bash", &generated, &[bash, dash]), 0);
+        assert_eq!(status_for("syntax-other", &generated, &[dash, notes]), 2);
     }
 
     #[test]

@@ -164,6 +164,9 @@ jobs:
       - name: Compare real scripts
         run: cargo conformance-real
 
+      - name: Typed syntax errors against bash
+        run: cargo conformance-syntax --scripts .cache/real-scripts
+
   package:
     name: Package crates
     runs-on: ubuntu-latest
