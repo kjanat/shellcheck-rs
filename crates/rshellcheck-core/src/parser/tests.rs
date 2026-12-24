@@ -950,13 +950,11 @@ mod coproc_glob_dollar_tests {
     }
 
     #[test]
-    fn a_bats_test_without_a_name_is_one_with_an_empty_name() {
-        for script in ["@test { a; }\n", "@test {\na\n}\n", "@test  { a; }\n"] {
-            assert!(!has_note(script, 1072), "{script:?}");
-        }
-        for script in ["@test a\n{\nb\n}\n", "@test \n{\nb\n}\n"] {
+    fn a_bats_test_needs_a_name_on_its_line() {
+        for script in ["@test { a; }\n", "@test {\na\n}\n", "@test a\n{\nb\n}\n"] {
             assert!(has_note(script, 1072), "{script:?}");
         }
+        assert!(!has_note("@test a { b; }\n", 1072));
     }
 
     // SC1133: a line starting with |/||/&&

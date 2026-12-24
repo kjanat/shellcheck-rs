@@ -13,7 +13,7 @@ tells you where the report belongs:
 | `rshellcheck` crashes, hangs or is slow                 | [Here][new-issue]                                                             |
 | An SC9xxx code is wrong                                 | [Here][new-issue]                                                             |
 | A package, the GitHub Action or a library binding fails | [Here][new-issue]                                                             |
-| Both tools give the same wrong or missing warning       | [ShellCheck](https://github.com/koalaman/shellcheck/issues)                   |
+| Both tools give the same wrong or missing warning       | [Here][new-issue]                                                             |
 | A security problem                                      | [In private](https://github.com/kjanat/shellcheck-rs/security/advisories/new) |
 
 [PARITY-NOTES.md](PARITY-NOTES.md) lists the differences that are there on purpose. Look there first.
@@ -82,9 +82,8 @@ More to read:
 
 ### When the port may differ
 
-The port copies ShellCheck, bugs included. It differs only where ShellCheck refuses a script that the shell accepts, crashes, or
-stays silent about something the shell gets wrong. Every difference needs proof from a real shell and an entry in
-[PARITY-NOTES.md](PARITY-NOTES.md). Open an issue before you start on one.
+The port follows ShellCheck where ShellCheck is right. A false alarm, a missed bug or a refused valid script is a bug here too, also
+when ShellCheck has it. Show in a real shell who is right, and add an entry to [PARITY-NOTES.md](PARITY-NOTES.md).
 
 ## Open a pull request
 

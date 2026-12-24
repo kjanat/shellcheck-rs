@@ -327,16 +327,12 @@ fn is_shell_script_argument(params: &Parameters, t: &Token) -> bool {
     })
 }
 
-/// A cluster of shell options with a `c` in it.
-fn is_dash_c(s: &str) -> bool {
-    static RE: LazyLock<regex::Regex> = LazyLock::new(|| mk_regex("^-[a-zA-Z]*c[a-zA-Z]*$"));
-    RE.is_match(s)
-}
-
 fn shell_options_end_with_dash_c(mut options: &[String]) -> bool {
     while let Some((flag, rest)) = options.split_first() {
         if rest.is_empty() {
-            return is_dash_c(flag);
+            return flag.strip_prefix('-').is_some_and(|letters| {
+                letters.contains('c') && letters.bytes().all(|byte| byte.is_ascii_alphabetic())
+            });
         }
         if matches!(flag.as_str(), "-o" | "+o" | "-O" | "+O") {
             options = &rest[1..];

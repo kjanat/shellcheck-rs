@@ -628,10 +628,23 @@ fn echo_arguments(words: &[Token]) -> Option<&[Token]> {
     None
 }
 
-/// One path component after `../` or `./`.
-fn matches_dotdot_re(s: &str) -> bool {
-    static RE: LazyLock<regex::Regex> = LazyLock::new(|| mk_regex(r"^(\.\.?/)+[^/]+$"));
-    RE.is_match(s)
+/// `re = ^(\.\.?/)+[^/]+$` — one-or-more `../`/`./` segments then a single
+/// non-slash path component.
+fn matches_dotdot_re(name: &str) -> bool {
+    let mut s = name;
+    let mut count = 0usize;
+    loop {
+        if let Some(r) = s.strip_prefix("../") {
+            s = r;
+            count += 1;
+        } else if let Some(r) = s.strip_prefix("./") {
+            s = r;
+            count += 1;
+        } else {
+            break;
+        }
+    }
+    count >= 1 && !s.is_empty() && !s.contains('/')
 }
 
 fn could_have_subdirs(t: &Token) -> bool {

@@ -10,8 +10,8 @@ use crate::analyzer_lib::is_function_body;
 use crate::analyzer_lib::is_test_command;
 use crate::analyzer_lib::{
     Out, Parameters, StackData, err, err_with_fix, fix_with, get_path, has_floating_point, info,
-    info_with_fix, is_array_expansion, replace_end, replace_start, style, style_with_fix, warn,
-    warn_with_fix, word_parts,
+    info_with_fix, is_array_expansion, make_comment, replace_end, replace_start, style,
+    style_with_fix, warn, warn_with_fix, word_parts,
 };
 use crate::ast::{CaseType, ConditionType, Id, InnerToken, Token};
 use crate::ast_lib;
@@ -31,12 +31,11 @@ use crate::cfg_analysis::NumericalStatus;
 use crate::data::ARITHMETIC_BINARY_TEST_OPS;
 use crate::interface::Replacement;
 use crate::interface::Shell;
+use crate::interface::{Severity, TokenComment};
 use crate::pseudo_glob::{
     PseudoGlob, pseudo_glob_is_superset_of, pseudo_globs_can_overlap, word_to_exact_pseudo_glob,
     word_to_pseudo_glob,
 };
-use crate::regex_lib::mk_regex;
-use std::sync::LazyLock;
 
 pub(super) fn check_shorthand_if(params: &Parameters, x: &Token, out: &mut Out) {
     // x@(T_OrIf _ (T_AndIf id _ b) (T_Pipeline _ _ t))
@@ -421,8 +420,41 @@ pub(super) fn check_or_neq(params: &Parameters, t: &Token, out: &mut Out) {
 }
 
 /// SC2333 / SC2334 — `checkAndEq`.
+/// Two tests of one value against two constants, joined by "and".
+struct TwoConstants {
+    warning: TokenComment,
+    /// The constants are the same value, such as `1` and `"1"`, so both tests can hold.
+    can_both_hold: bool,
+}
+
+/// SC2333 / SC2334 — `checkAndEq`. ShellCheck also warns where both tests can hold.
 pub(super) fn check_and_eq(params: &Parameters, t: &Token, out: &mut Out) {
+    out.extend(
+        two_constants(params, t)
+            .filter(|found| !found.can_both_hold)
+            .map(|found| found.warning),
+    );
+}
+
+/// The warnings that `check_and_eq` withholds and ShellCheck gives.
+pub(super) fn withheld_and_eq(params: &Parameters, t: &Token, out: &mut Out) {
+    out.extend(
+        two_constants(params, t)
+            .filter(|found| found.can_both_hold)
+            .map(|found| found.warning),
+    );
+}
+
+fn two_constants(params: &Parameters, t: &Token) -> Option<TwoConstants> {
     use InnerToken::{T_AndIf, TA_Binary, TC_And, TC_Binary};
+    let found = |code, connective: &str, op: &str, rhs1: &Token, rhs2: &Token| {
+        let message =
+            format!("You probably wanted {connective} here, otherwise it's always false.");
+        Some(TwoConstants {
+            warning: make_comment(Severity::WarningC, t.id(), code, &message),
+            can_both_hold: constants_can_be_equal(op, rhs1, rhs2),
+        })
+    };
     match &*t.inner {
         // Test-level "and": [ x = y -a x = z ]
         TC_And { typ, lhs, rhs, .. } => {
@@ -445,17 +477,12 @@ pub(super) fn check_and_eq(params: &Parameters, t: &Token, out: &mut Out) {
                 && rhs1 != rhs2
                 && check_and_eq_operands(op1, rhs1, rhs2)
             {
-                let conj = if *typ == ConditionType::SingleBracket {
+                let connective = if *typ == ConditionType::SingleBracket {
                     "-o"
                 } else {
                     "||"
                 };
-                warn(
-                    out,
-                    t.id(),
-                    2333,
-                    &format!("You probably wanted {conj} here, otherwise it's always false."),
-                );
+                return found(2333, connective, op1, rhs1, rhs2);
             }
         }
         // Arithmetic "and"
@@ -478,12 +505,7 @@ pub(super) fn check_and_eq(params: &Parameters, t: &Token, out: &mut Out) {
                 && is_literal_number(rhs1)
                 && is_literal_number(rhs2)
             {
-                warn(
-                    out,
-                    t.id(),
-                    2334,
-                    "You probably wanted || here, otherwise it's always false.",
-                );
+                return found(2334, "||", "-eq", rhs1, rhs2);
             }
         }
         // Command-level "and": [ x = y ] && [ x = z ]
@@ -498,16 +520,33 @@ pub(super) fn check_and_eq(params: &Parameters, t: &Token, out: &mut Out) {
                 && rhs1 != rhs2
                 && check_and_eq_operands(&op1, &rhs1, &rhs2)
             {
-                warn(
-                    out,
-                    t.id(),
-                    2333,
-                    "You probably wanted || here, otherwise it's always false.",
-                );
+                return found(2333, "||", &op1, &rhs1, &rhs2);
             }
         }
         _ => {}
     }
+    None
+}
+
+/// Whether one value can equal both constants. `[[ ]]` and `(( ))` read `010` as 8 and `[ ]` reads
+/// it as 10, so numbers count as equal when either reading makes them so.
+fn constants_can_be_equal(op: &str, rhs1: &Token, rhs2: &Token) -> bool {
+    let (Some(first), Some(second)) = (
+        ast_lib::get_literal_string(rhs1),
+        ast_lib::get_literal_string(rhs2),
+    ) else {
+        return true;
+    };
+    if op != "-eq" {
+        return first == second;
+    }
+    let decimal = |number: &str| number.trim_start_matches('0').to_string();
+    let as_in_c = |number: &str| match number.strip_prefix('0') {
+        Some(octal) if !octal.is_empty() => u128::from_str_radix(octal, 8).ok(),
+        _ => number.parse().ok(),
+    };
+    decimal(&first) == decimal(&second)
+        || as_in_c(&first).is_some_and(|value| as_in_c(&second) == Some(value))
 }
 
 /// SC2050 / SC2193 — `checkConstantIfs`.
@@ -1400,10 +1439,33 @@ fn is_fraction(t: &Token) -> bool {
     }
 }
 
-/// `floatRegex`.
-fn matches_float(s: &str) -> bool {
-    static RE: LazyLock<regex::Regex> = LazyLock::new(|| mk_regex(r"^[-+]?[0-9]+\.[0-9]+$"));
-    RE.is_match(s)
+/// `matchRegex "^[-+]?[0-9]+\.[0-9]+$"` — implemented directly to avoid a regex dep.
+const fn matches_float(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    let mut i = 0usize;
+    let n = bytes.len();
+    if i < n && (bytes[i] == b'+' || bytes[i] == b'-') {
+        i += 1;
+    }
+    let start_int = i;
+    while i < n && bytes[i].is_ascii_digit() {
+        i += 1;
+    }
+    if i == start_int {
+        return false; // need at least one digit
+    }
+    if i >= n || bytes[i] != b'.' {
+        return false;
+    }
+    i += 1;
+    let start_frac = i;
+    while i < n && bytes[i].is_ascii_digit() {
+        i += 1;
+    }
+    if i == start_frac {
+        return false; // need at least one digit after the dot
+    }
+    i == n
 }
 
 /// `isNum`: whether the operand is (or may be) a number.

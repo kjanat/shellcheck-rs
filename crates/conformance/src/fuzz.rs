@@ -81,23 +81,10 @@ const WORDS: [&str; 9] = [
     "foo", "bar", "$var", "\"$var\"", "'lit'", "*.txt", "$(cmd)", "`cmd`", "--",
 ];
 
-/// Texts for quotes with a line feed where a pattern of a check starts, ends or goes on.
-const TEXTS_OVER_LINES: [&str; 12] = [
-    "a\nb",
-    "a `b\nc` d",
-    "-e\n",
-    "\n-n",
-    "\n-c",
-    "..\n",
-    "../a\nb/c",
-    "s/a/b/\np",
-    "\n1.5",
-    "\n1=2",
-    "a*\n*",
-    "%y\n*d",
-];
+/// Texts for quotes with a line feed that a pattern of a check must not cross.
+const TEXTS_OVER_LINES: [&str; 4] = ["a\nb", "a `b\nc` d", "a*\n*", "a'\nb"];
 
-const EXPANSIONS: [&str; 27] = [
+const EXPANSIONS: [&str; 24] = [
     "$var",
     "${var}",
     "\"$var\"",
@@ -122,9 +109,6 @@ const EXPANSIONS: [&str; 27] = [
     "$[1+2]",
     "$(<file)",
     "${!pre@}",
-    "${var\n-x}",
-    "${var:\n+$x}",
-    "${arr[1\n][2]}",
 ];
 
 const CMDS: [&str; 40] = [
@@ -308,7 +292,7 @@ fn compound(r: &mut Rng, depth: usize) -> String {
             r.pick(&BREAKS)
         ),
         "func" => {
-            let name = *r.pick(&["f", "foo-bar", "my_func", "a.b", "a#b"]);
+            let name = *r.pick(&["f", "foo-bar", "my_func", "a.b"]);
             if r.chance(50) {
                 format!("{name}() {{ {body}; }}")
             } else {

@@ -3,22 +3,17 @@
 Findings about **ShellCheck v0.12.0's own diagnostics**, collected while building
 a faithful port and gating it against the Haskell binary as an oracle.
 
-Most items here are reproduced by the port **on purpose**; an entry's **Port**
-line says when it is not. A fix that makes the port better than the oracle needs
-a *sanctioned deviation* — a class the conformance harness can justify from
-evidence it gathers while comparing, not a blessed list of scripts. Today there
-are nine classes: `upstream-false-parse-error` (the oracle rejects the file, the
-port does not, and `<shell> -n` agrees with the port), `interpreter-path-typo`,
+Correct output comes first. An entry's **Port** line says whether the port
+already differs. An entry that the port still reproduces is a bug to fix here.
+A difference needs a *sanctioned deviation*, a class that the conformance
+harness proves from evidence it gathers while comparing. Today there are ten
+classes: `upstream-false-parse-error` (the oracle rejects the file, the port
+does not, and `<shell> -n` agrees with the port), `interpreter-path-typo`,
 `upstream-function-tail-cd`, `completed-statement-notes`, `unclosed-test-quote`,
-`added-dialect`, `stable-trap-variables`, `signal-only-cleanup-trap` and
-`refused-by-bash`. See `crates/conformance/src/deviations.rs`; missing evidence
-means the difference counts as a divergence, so each class fails closed.
-
-Everything else is inherited on purpose, so a reader who spots one of these in
-the port's output and files it as a port bug would be wrong — and "fixing" it
-would show up as a conformance divergence. That is what this file is for: to say
-which oddities are inherited, which are not, what a user actually experiences,
-and why upstream behaves that way.
+`added-dialect`, `stable-trap-variables`, `equal-constants`,
+`signal-only-cleanup-trap` and `refused-by-bash`. See
+`crates/conformance/src/deviations.rs`; missing evidence means the difference
+counts as a divergence, so each class fails closed.
 
 Each entry is runnable. `shellcheck` below is the Haskell binary; every output
 block is verbatim from v0.12.0 with no shebang in the input, so the SC2148 line
@@ -812,6 +807,36 @@ reports a warning with the same span and message for the script. That
 function runs the port's own stability analysis. The rest must equal the port's
 findings, or satisfy another class. An unparsable script counts as a
 divergence.
+
+## SC2333 and SC2334: two tests for the same value
+
+ShellCheck compares how two constants are written, so `1` and `"1"` count as
+different and the condition as "always false":
+
+```sh
+printf '%s\n' 'a=1; [[ $a -eq 1 && $a -eq "1" ]] && echo true' | shellcheck -f gcc -s bash -
+```
+
+```
+-:1:18: warning: You probably wanted || here, otherwise it's always false. [SC2333]
+```
+
+**What the shell does**
+
+```
+$ bash -c 'a=1; [[ $a -eq 1 && $a -eq "1" ]] && echo true'
+true
+$ bash -c 'a=8; [[ $a -eq 8 && $a -eq 010 ]] && echo true'
+true
+$ bash -c 'a=x; [ "$a" = x ] && [ "$a" = "x" ] && echo true'
+true
+```
+
+**Port: diverges.** Deviation `equal-constants`. The port compares the values. A
+number with a leading zero counts as decimal and as octal, since `[ ]` and
+`[[ ]]` read it differently. The harness removes an SC2333 or SC2334 from the
+oracle's findings when `withheld_and_eq_warnings` in
+`crates/rshellcheck-core/src/analytics/mod.rs` reports the same one.
 
 ## SC9002: signal-only cleanup traps
 

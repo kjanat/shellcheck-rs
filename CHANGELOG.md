@@ -32,12 +32,11 @@
   array, so its keys no longer get SC2154.
 - SC1133 also reports a line in a `case` expression, or after `select x`, that starts
   with `|`, `||`, `&&` or `&`.
-- Checks that match a pattern do so within one line, as in ShellCheck. A pair of
-  backticks on two lines of a quoted text no longer gets SC2016, for example. The
-  other codes are SC2001, SC2022, SC2072, SC2089, SC2090, SC2154, SC2164, SC2174,
-  SC2180, SC2183, SC2086, SC3036, SC3037 and SC3041.
-- A bats test without a name, such as `@test { true; }`, is valid. The parser refused
-  it.
+- SC2333 and SC2334 stay silent when both tests compare with the same value, such as
+  `[[ $a -eq 1 && $a -eq "1" ]]`. ShellCheck calls that always false.
+- SC2016 no longer reads two backticks on different lines of a quoted text as a
+  command. SC2022 looks at each line of a `grep` pattern, and SC2089 also reports a
+  quote before a line break.
 - SC2141 reads a short escape such as `IFS=$'\x5n'` as `\x5` and `n`.
 - A here document with a partly quoted word, such as `<<'a'b`, ends at the line
   `ab`, as in the shell. ShellCheck 0.12.0 reads it as unterminated.

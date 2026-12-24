@@ -61,19 +61,14 @@ Rules:
 
 ## Divergence policy
 
-Default: bug-compatible with the pinned upstream revision. Same codes, same
-messages, same spans, same ordering.
+Correct output comes first. We follow ShellCheck for its ideas and to stay up to
+date with its changes. We don't copy its mistakes.
 
-We diverge only when one of these holds, and the harness can prove it from
-evidence at comparison time:
-
-1. Upstream rejects a file that `<shell> -n` accepts.
-2. Upstream crashes or emits an internal error. The port reports the script.
-3. Upstream suppresses a diagnostic for a construct where the shell behaves
-   as the diagnostic warns, and the port can match the exact span from the AST.
-4. Additive SC9xxx diagnostics documented in `docs/diagnostics.md`, each
-   reproducible from the triggering lines alone.
-5. Clearer fatal-parser messages behind `--enable=clarify-parse-errors`.
+- A false alarm, a missed bug or a refused valid script is a bug here too, also
+  when ShellCheck has it. Run the script in the shell to find out who is right.
+- Record the difference as a class in `deviations.rs`, so that the comparison
+  still finds the ones nobody meant to make.
+- Where both are right, keep ShellCheck's codes, messages, spans and order.
 
 Dialects: upstream's set (sh, bash, dash, ksh, busybox) is the floor. The
 port covers every shell the validity matrix runs: zsh native and
@@ -82,15 +77,7 @@ osh, brush, tcsh. A rule about a dialect is proven by executing it in that
 shell at each version, with upstream as reference only for the floor. Added
 dialects and their codes are ours and documented in `docs/diagnostics.md`.
 
-We never diverge on:
-
-- Message wording or column placement of an upstream code.
-- Which code fires, outside the classes above.
-- Diagnostic ordering.
-- Anything justified by a hand-written script list. A class is a predicate.
-- Unmerged upstream pull requests. Port a change after it lands and the pin
-  moves. Porting ahead is a conscious decision recorded in `UPSTREAM.md`
-  with the PR number and a dated re-pin plan.
+A deviation class is a predicate, never a list of scripts.
 
 ## Adding a sanctioned deviation
 

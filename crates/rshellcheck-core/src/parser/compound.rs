@@ -1091,19 +1091,16 @@ impl Parser {
         let start = self.pos();
         self.string("@test ")?;
         self.spacing();
-        // `readBatsName`: the line up to its last " {", or nothing without one.
+        // name = current line up to the last " {". Without a name bats runs
+        // `@test` as a command, so the failure here is right and upstream's
+        // empty name is not.
         let mut j = self.idx;
         while matches!(self.input.get(j), Some(&c) if c != '\n') {
             j += 1;
         }
         let line: String = self.input[self.idx..j].iter().collect();
-        if line.is_empty() {
-            return Err(());
-        }
-        let name = line
-            .rfind(" {")
-            .map_or("", |brace| line[..brace].trim_end())
-            .to_string();
+        let brace_pos = line.rfind(" {").ok_or(())?;
+        let name = line[..brace_pos].trim_end().to_string();
         // consume exactly name.chars().count() chars
         for _ in 0..name.chars().count() {
             self.bump();

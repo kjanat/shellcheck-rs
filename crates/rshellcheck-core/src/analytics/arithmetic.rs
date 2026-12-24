@@ -11,7 +11,6 @@ use crate::cfg::get_braced_reference;
 use crate::cfg::get_unquoted_literal;
 use crate::interface::Shell;
 use crate::regex_lib::mk_regex;
-use std::sync::LazyLock;
 
 pub(super) fn check_div_before_mult(params: &Parameters, t: &Token, out: &mut Out) {
     // TA_Binary _ "*" (TA_Binary id "/" _ x) y
@@ -296,12 +295,30 @@ fn get_normal_string(t: &Token) -> Option<String> {
     }
 }
 
-/// The variable and the operator of a string such as `i+1`.
+/// Match `^([_a-zA-Z][_a-zA-Z0-9]*)([+*-]).+$` -> (var, op).
 fn match_wrong_arith(s: &str) -> Option<(String, char)> {
-    static RE: LazyLock<regex::Regex> =
-        LazyLock::new(|| mk_regex("^([_a-zA-Z][_a-zA-Z0-9]*)([+*-]).+$"));
-    let groups = RE.captures(s)?;
-    Some((groups[1].to_string(), groups[2].chars().next()?))
+    let chars: Vec<char> = s.chars().collect();
+    let n = chars.len();
+    if n == 0 || !(chars[0] == '_' || chars[0].is_ascii_alphabetic()) {
+        return None;
+    }
+    let mut i = 1;
+    while i < n && (chars[i] == '_' || chars[i].is_ascii_alphanumeric()) {
+        i += 1;
+    }
+    if i >= n {
+        return None;
+    }
+    let op = chars[i];
+    if !matches!(op, '+' | '*' | '-') {
+        return None;
+    }
+    // `.+$`: at least one more character after the operator.
+    if i + 1 >= n {
+        return None;
+    }
+    let var: String = chars[..i].iter().collect();
+    Some((var, op))
 }
 
 /// `getUnmodifiedParameterExpansion`.
