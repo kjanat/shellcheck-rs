@@ -352,6 +352,22 @@ mod tests {
         assert!(second.ends_with("/b.sh"), "{second}");
     }
 
+    /// A deviation class asks the oracle about a twin of the script. Without an answer the
+    /// script was not compared, which is an error of the run and no divergence of the port.
+    #[cfg(unix)]
+    #[test]
+    fn a_class_question_without_an_answer_fails_the_run_with_an_error() {
+        use crate::oracle::testing::BACKTICKS_OVER_LINES;
+        use crate::oracle::testing::asked_about_the_twin;
+        let script = ("backticks.sh", BACKTICKS_OVER_LINES);
+        let answered = asked_about_the_twin(true, "exit 1");
+        assert_eq!(status_for("real-question", &answered, &[script]), 0);
+        let refused = asked_about_the_twin(false, "printf '{\"comments\":[]}\\n'; exit 0");
+        assert_eq!(status_for("real-question-no", &refused, &[script]), 1);
+        let died = asked_about_the_twin(false, "echo died >&2; exit 3");
+        assert_eq!(status_for("real-question-died", &died, &[script]), 2);
+    }
+
     /// An oracle that never answers once a script of the run contains `hang`.
     #[cfg(unix)]
     const HANGING_ORACLE: &str = r#"for f; do

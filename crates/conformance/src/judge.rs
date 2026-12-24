@@ -184,10 +184,10 @@ pub fn compare(
                 return Ok(Comparison::Identical);
             }
             let ids: Vec<&'static str> =
-                deviations::sanctioned(script, &filename, shell, &pk, &ok, Some(oracle))
-                    .iter()
-                    .map(|d| d.id)
-                    .collect();
+                match deviations::decided(script, &filename, shell, &pk, &ok, oracle) {
+                    Ok(classes) => classes.iter().map(|d| d.id).collect(),
+                    Err(why) => return Ok(Comparison::NoOracleAnswer(why)),
+                };
             Ok(if ids.is_empty() {
                 Comparison::Differs {
                     port: pk,
@@ -415,6 +415,51 @@ mod tests {
         assert!(first.starts_with("no answer within 100ms: "), "{first}");
         assert!(why.contains("3 scripts in a row got no answer"), "{why}");
         assert_eq!(judge(&oracle, &paths, None).as_ref(), Err(why));
+    }
+
+    /// A deviation class asks the oracle about a twin of the script. An oracle
+    /// that does not check the twin to its end has decided nothing: the file is
+    /// neither sanctioned on what such a run printed, nor a divergence.
+    #[cfg(unix)]
+    #[test]
+    fn a_class_question_without_an_answer_leaves_the_file_without_one() {
+        use oracle::testing::BACKTICKS_OVER_LINES;
+        use oracle::testing::asked_about_the_twin;
+        use std::time::Duration;
+        let compared = |answers: bool, then: &str| {
+            let dir = Scratch::new("class-question");
+            let body = asked_about_the_twin(answers, then);
+            let oracle = oracle::testing::fake_oracle(dir.path(), &body)
+                .with_allowance(Duration::from_millis(100), Duration::ZERO);
+            let path = write(dir.path(), "backticks.sh", BACKTICKS_OVER_LINES);
+            let mut compared = compare(&oracle, &[path], None).expect("compare");
+            compared.pop().expect("one file")
+        };
+        assert!(matches!(
+            compared(true, "exit 1"),
+            Comparison::Sanctioned(classes) if classes == ["backticks-over-lines"]
+        ));
+        assert!(matches!(
+            compared(false, "printf '{\"comments\":[]}\\n'; exit 0"),
+            Comparison::Differs { .. }
+        ));
+        for (answers, then, reason) in [
+            (false, "exec sleep 30", "no answer within 100ms: "),
+            (true, "exec sleep 30", "no answer within 100ms: "),
+            (true, "exit 2", "exit 2: "),
+            (false, "echo died >&2; exit 3", "exit 3: died"),
+        ] {
+            let Comparison::NoOracleAnswer(why) = compared(answers, then) else {
+                panic!("{then}: the file has a verdict");
+            };
+            let question = "on a variant of the script that a deviation class asks about: ";
+            assert_eq!(
+                why.strip_prefix(question)
+                    .map(|why| why.starts_with(reason)),
+                Some(true),
+                "{why}"
+            );
+        }
     }
 
     /// `conformance judge` as the benchmark runs it: `flags` after the command

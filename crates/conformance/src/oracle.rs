@@ -35,6 +35,8 @@ pub struct Oracle {
     /// implementation that dies on an input is a finding about *it* — and a
     /// run that stops there tells us nothing about the rest of the corpus.
     crashes: std::cell::RefCell<Vec<(String, String)>>,
+    /// Why each [`Oracle::probe`] without an answer has none.
+    unanswered_probes: std::cell::RefCell<Vec<String>>,
     allowance: Allowance,
 }
 
@@ -261,6 +263,7 @@ impl Oracle {
             dir,
             counter: std::cell::Cell::new(0),
             crashes: std::cell::RefCell::new(Vec::new()),
+            unanswered_probes: std::cell::RefCell::new(Vec::new()),
             allowance: Allowance::DEFAULT,
         })
     }
@@ -515,6 +518,35 @@ impl Oracle {
         Ok((comments, run))
     }
 
+    /// The diagnostics for `script`, which a deviation class asks about to
+    /// decide on another script: a twin of it, or the same text in another
+    /// dialect.
+    ///
+    /// `None` unless the oracle checked the script to its end. A run that was
+    /// killed at its deadline or that failed says nothing about the script,
+    /// whatever it printed first, and the class can't tell that from an
+    /// answer it does not accept. So the reason is recorded, and
+    /// [`Oracle::unanswered_probes`] counts it.
+    pub fn probe(&self, script: &str, shell: Option<&str>) -> Option<Vec<Value>> {
+        let why = match self.run_named(&self.name(), script, shell, None) {
+            Ok((Some(comments), run)) if run.checked() => return Some(comments),
+            Ok((_, run)) => run.failure(),
+            Err(why) => why,
+        };
+        self.unanswered_probes.borrow_mut().push(why);
+        None
+    }
+
+    /// How many probes got no answer so far.
+    pub fn unanswered_probes(&self) -> usize {
+        self.unanswered_probes.borrow().len()
+    }
+
+    /// Why the first probe after `earlier` of them got no answer, if one did.
+    pub fn unanswered_probe_after(&self, earlier: usize) -> Option<String> {
+        self.unanswered_probes.borrow().get(earlier).cloned()
+    }
+
     /// Inputs the oracle could not answer for, as (script, reason) pairs.
     ///
     /// These are not divergences — there is nothing to compare against — but
@@ -752,6 +784,27 @@ pub mod testing {
       esac
     done
     printf ']}\n'"#;
+
+    /// A script with one finding of the port that a deviation class decides by a question to
+    /// the oracle: the text in single quotes holds backticks and a line break.
+    #[cfg(unix)]
+    pub const BACKTICKS_OVER_LINES: &str = "#!/bin/sh\necho 'a\n`b`'\n";
+
+    /// A fake oracle body that finds nothing in [`BACKTICKS_OVER_LINES`]. Asked about the twin
+    /// with the text on one line, it prints the finding that sanctions the difference if
+    /// `answers`, and then runs `then`.
+    #[cfg(unix)]
+    pub fn asked_about_the_twin(answers: bool, then: &str) -> String {
+        let finding = r#"printf '{"comments":[{"file":"%s","line":2,"endLine":2,"column":6,"endColumn":13,"level":"info","code":2016,"message":"%s","fix":null}]}\n' "$f" "Expressions don't expand in single quotes, use double quotes for that.""#;
+        let answer = if answers { finding } else { ":" };
+        format!(
+            r#"for f; do
+              case $f in --*) continue ;; esac
+              case $(cat "$f") in *'a `b`'*) {answer}; {then} ;; esac
+            done
+            printf '{{"comments":[]}}\n'"#
+        )
+    }
 }
 
 #[cfg(test)]
@@ -992,6 +1045,35 @@ echo '{"comments":[]}'"#,
             crashes.iter().all(|(body, _)| body == "hang\n"),
             "{crashes:?}"
         );
+    }
+
+    /// A probe is an answer only from a run that checked the script to its end. A report that
+    /// a failed or a killed run printed first is none, and the reason is kept.
+    #[cfg(unix)]
+    #[test]
+    fn a_probe_takes_no_answer_from_a_run_that_did_not_end_well() {
+        let report = r#"echo '{"comments":[]}'"#;
+        for (then, why) in [
+            ("exit 1", None),
+            ("exit 2", Some("exit 2: ")),
+            ("kill -9 $$", Some("killed by a signal: ")),
+            ("exec sleep 30", Some("no answer within 100ms: ")),
+        ] {
+            let dir = Scratch::new("probe");
+            let o = fake_oracle(dir.path(), &format!("{report}; {then}"))
+                .with_allowance(Duration::from_millis(100), Duration::ZERO);
+            let answer = o.probe("true\n", None);
+            assert_eq!(answer.is_some(), why.is_none(), "{then}");
+            assert_eq!(o.unanswered_probes(), usize::from(why.is_some()), "{then}");
+            let recorded = o.unanswered_probe_after(0);
+            assert_eq!(
+                recorded
+                    .as_deref()
+                    .map(|recorded| recorded.starts_with(why.unwrap_or("-"))),
+                why.map(|_| true),
+                "{then}: {recorded:?}"
+            );
+        }
     }
 
     #[test]

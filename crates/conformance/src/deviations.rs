@@ -10,6 +10,10 @@
 //! comparison time — by examining the AST or asking the shell itself. If the evidence is unavailable (no such shell installed), the
 //! difference counts as a divergence: this fails closed, never open.
 //!
+//! A class that asks the oracle about a twin of the script can get no answer: the
+//! oracle ran out of time, or it crashed. That is no evidence for either side.
+//! [`decided`] reports it, and the run counts a script without an answer.
+//!
 //! Adding a deviation means adding a class here, an entry in `PARITY-NOTES.md`
 //! explaining what upstream does and why the port refuses to, and a test in the
 //! port pinning the better behaviour.
@@ -188,7 +192,7 @@ fn added_dialect(
         return None;
     }
     let floor_name = Dialect::from(dialect.floor()).name();
-    let (comments, _) = runner?.check_one(script, Some(floor_name)).ok()?;
+    let comments = runner?.probe(script, Some(floor_name))?;
     let floor = crate::oracle_keys(&comments);
     // Upstream still checks the shebang of a body it refuses.
     if refused
@@ -623,8 +627,8 @@ fn without_backticks_over_lines(
         is_added(k)
             && on_one_line(script, k).is_some_and(|(twin, finding)| {
                 runner
-                    .and_then(|runner| runner.check_one(&twin, Some(floor)).ok())
-                    .is_some_and(|(comments, _)| crate::oracle_keys(&comments).contains(&finding))
+                    .and_then(|runner| runner.probe(&twin, Some(floor)))
+                    .is_some_and(|comments| crate::oracle_keys(&comments).contains(&finding))
             })
     };
     let rest: Vec<_> = port.iter().filter(|k| !is_ours(k)).cloned().collect();
@@ -821,8 +825,8 @@ fn reads_hashes_as_comments(
         }
     }
     runner
-        .check_one(&with_comments, shell)
-        .is_ok_and(|(comments, _)| crate::oracle_keys(&comments) == oracle)
+        .probe(&with_comments, shell)
+        .is_some_and(|comments| crate::oracle_keys(&comments) == oracle)
 }
 
 /// Where the names with a `#` that follow the word `function` are.
@@ -913,6 +917,30 @@ pub fn sanctioned(
     runner: Option<&Oracle>,
 ) -> Vec<&'static Deviation> {
     explain(&CLASSES, script, filename, shell, port, oracle, runner).unwrap_or_default()
+}
+
+/// The classes of [`sanctioned`], or ShellCheck's reason where it gave no answer to a question
+/// that a class asked about the script.
+///
+/// Such a difference is not decided. Counting it as a divergence would blame the port for a
+/// ShellCheck that ran out of time, and the same script would be sanctioned in the next run.
+pub fn decided(
+    script: &str,
+    filename: &str,
+    shell: Option<&str>,
+    port: &[CommentKey],
+    oracle: &[CommentKey],
+    runner: &Oracle,
+) -> Result<Vec<&'static Deviation>, String> {
+    let earlier = runner.unanswered_probes();
+    let classes = sanctioned(script, filename, shell, port, oracle, Some(runner));
+    runner
+        .unanswered_probe_after(earlier)
+        .map_or(Ok(classes), |why| {
+            Err(format!(
+                "on a variant of the script that a deviation class asks about: {why}"
+            ))
+        })
 }
 
 fn agree_or_explain(
@@ -1052,7 +1080,7 @@ fn hash_in_a_function_name(
     if !reads_hashes_as_comments(script, shell, oracle, runner?) {
         return None;
     }
-    let (answer, _) = runner?.check_one(&twin, shell).ok()?;
+    let answer = runner?.probe(&twin, shell)?;
     let answer = crate::oracle_keys(&answer);
     // The names stand in a comment or a text, and the difference has another cause.
     if answer == oracle {
@@ -1071,7 +1099,7 @@ fn false_parse_error(
     runner: Option<&Oracle>,
 ) -> bool {
     let ask_the_oracle = |twin: &str| {
-        let (comments, _) = runner?.check_one(twin, shell).ok()?;
+        let comments = runner?.probe(twin, shell)?;
         Some(crate::oracle_keys(&comments))
     };
     if here_document_end(script, filename, shell, port, oracle, ask_the_oracle) {
