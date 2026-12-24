@@ -65,6 +65,7 @@ struct Judged<'script> {
 }
 
 pub fn run(args: &Args) -> Result<bool, String> {
+    println!("bash: {}", bash_version()?);
     let src = Path::new(&args.repo).join("src/ShellCheck");
     let mut scripts: Vec<String> = corpus::extract(&src)?
         .into_iter()
@@ -194,6 +195,21 @@ fn line_of(judged: &Judged<'_>) -> String {
     line
 }
 
+/// The first line of `bash --version`. Another bash can judge a script differently, so a run says
+/// which one it asked.
+fn bash_version() -> Result<String, String> {
+    let output = Command::new("bash")
+        .arg("--version")
+        .env("LC_ALL", "C")
+        .output()
+        .map_err(|error| format!("start bash: {error}"))?;
+    let printed = String::from_utf8_lossy(&output.stdout);
+    match printed.lines().next() {
+        Some(version) if output.status.success() => Ok(version.to_string()),
+        _ => Err("bash --version gives no version".to_string()),
+    }
+}
+
 /// What bash says about a script it refuses. An open here document gives a warning only.
 pub fn bash_refusal(script: &str) -> Result<Option<String>, String> {
     let mut child = Command::new("bash")
@@ -274,6 +290,15 @@ mod tests {
         assert_eq!(bash_refusal("echo a"), Ok(None));
         assert!(bash_refusal("fi").is_ok_and(|refusal| refusal.is_some()));
         assert!(bash_refusal("[[ a $b c ]]").is_ok_and(|refusal| refusal.is_some()));
+    }
+
+    #[test]
+    fn a_run_names_the_bash_that_it_asks() {
+        let version = bash_version().expect("bash is installed");
+        assert!(
+            version.contains("bash") && version.contains("version"),
+            "{version}"
+        );
     }
 
     #[test]
