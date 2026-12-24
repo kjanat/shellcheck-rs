@@ -650,9 +650,18 @@ impl Search {
 }
 
 pub fn run(args: &Args) -> Result<bool, String> {
+    if args.fuzzing.iterations == 0 {
+        return Err("fuzz: --iterations 0 (or ITERATIONS=0) checks nothing".to_string());
+    }
     let src = std::path::Path::new(&args.repo).join("src/ShellCheck");
-    let seeds: Vec<String> =
-        corpus::extract(&src).map_or_default(|e| e.into_iter().map(|x| x.script).collect());
+    let seeds: Vec<String> = corpus::extract(&src)?
+        .into_iter()
+        .map(|x| x.script)
+        .collect();
+    if seeds.is_empty() {
+        let src = src.display();
+        return Err(format!("no prop_ properties under {src} to mutate"));
+    }
     let oracle = Oracle::new(args.oracle())?;
     println!(
         "{}",
@@ -712,6 +721,7 @@ pub fn run(args: &Args) -> Result<bool, String> {
         ],
     );
     unanswered.verdict(args.oracle(), generated)?;
+    crate::compared_something("fuzz", checked)?;
     Ok(found.is_empty())
 }
 

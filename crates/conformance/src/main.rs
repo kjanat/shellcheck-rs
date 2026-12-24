@@ -269,12 +269,27 @@ pub fn job_summary(headline: &str, stats: &[(&str, &dyn std::fmt::Display)]) {
     }
 }
 
+/// A run that compared nothing has not shown that the tools agree.
+fn compared_something(run: &str, compared: usize) -> Result<(), String> {
+    if compared == 0 {
+        return Err(format!("{run} compared nothing, so it shows no agreement"));
+    }
+    Ok(())
+}
+
 // gate: ShellCheck's own prop_ properties
 
 fn gate(args: &Args) -> Result<bool, String> {
+    gate_on(args, &corpus::PINNED)
+}
+
+/// The gate, on a tree that holds `pinned`.
+fn gate_on(args: &Args, pinned: &corpus::Extent) -> Result<bool, String> {
     let shell = args.shell.as_deref();
     let src = std::path::Path::new(&args.repo).join("src/ShellCheck");
     let coverage = corpus::coverage(&src)?;
+    let optional = corpus::optional_examples(&src)?;
+    pinned.check(&corpus::Extent::of(&coverage, &optional), &src)?;
     // Say what the corpus cannot reach before saying how well it did on the
     // rest: "2026 agree" means nothing without the denominator it left out.
     println!("{}", coverage.summary());
@@ -282,7 +297,11 @@ fn gate(args: &Args) -> Result<bool, String> {
     // reach at all, which a count of agreements would otherwise hide.
     let coverage_skipped = coverage.skipped.len();
     let mut entries = coverage.entries;
-    if let Some(n) = args.limit {
+    if let Some(n) = args.limit.filter(|n| *n < entries.len()) {
+        println!(
+            "gate: --limit keeps the first {n} of {} properties",
+            entries.len()
+        );
         entries.truncate(n);
     }
     if entries.is_empty() {
@@ -335,7 +354,6 @@ fn gate(args: &Args) -> Result<bool, String> {
         }
     }
 
-    let optional = corpus::optional_examples(&src)?;
     let optional_checked =
         compare_optional(&oracle, &optional, shell, &mut divergent, &mut unanswered)?;
 
@@ -370,6 +388,7 @@ fn gate(args: &Args) -> Result<bool, String> {
         ],
     );
     unanswered.verdict(args.oracle(), entries.len() + 2 * optional.len())?;
+    compared_something("gate", compared + optional_checked)?;
     Ok(divergent.is_empty())
 }
 
@@ -589,7 +608,10 @@ pub struct Args {
     corpus_output: Option<std::path::PathBuf>,
 
     /// Check only the first N properties (gate), or list N of them (extract).
-    #[arg(long, env = "LIMIT")]
+    ///
+    /// Not read from the environment: a variable left there would shorten the
+    /// gate without a word on the command line.
+    #[arg(long)]
     limit: Option<usize>,
 
     /// Dialect to check as, as `--shell` would name it to either tool.
@@ -925,20 +947,17 @@ mod tests {
         Args::command().debug_assert();
     }
 
-    /// `conformance <command>` with `flags`, against an upstream tree that holds a property for
-    /// each of `scripts` and an optional check for each pair in `optional`, with `oracle` as the
-    /// body of the oracle.
+    /// The arguments of `conformance <command>` with `flags`, against an upstream tree in
+    /// `scratch` that holds a property for each of `scripts` and an optional check for each pair
+    /// in `optional`, with `oracle` as the body of the oracle.
     #[cfg(unix)]
-    fn status_of(
-        command: &str,
-        flags: &[&str],
+    fn args_in(
+        scratch: &oracle::testing::Scratch,
+        (command, flags): (&str, &[&str]),
         oracle: &str,
         scripts: &[&str],
         optional: &[(&str, &str)],
-    ) -> u8 {
-        static RUNS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let run = RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let scratch = oracle::testing::Scratch::new(&format!("status-of-{command}-{run}"));
+    ) -> Args {
         drop(oracle::testing::fake_oracle(scratch.path(), oracle));
         corpus::testing::upstream_tree(scratch.path(), scripts, optional);
         let (oracle, repo) = (scratch.path().join("oracle"), scratch.path());
@@ -952,9 +971,30 @@ mod tests {
             repo.as_os_str(),
         ];
         let flags = flags.iter().map(std::ffi::OsStr::new);
-        let args = Args::try_parse_from(fixed.into_iter().chain(flags)).expect("args");
+        Args::try_parse_from(fixed.into_iter().chain(flags)).expect("args")
+    }
+
+    /// The exit status of `conformance <command>` with `flags`, as [`args_in`] sets it up. The
+    /// gate holds the tree to the properties and optional checks it was given.
+    #[cfg(unix)]
+    fn status_of(
+        command: &str,
+        flags: &[&str],
+        oracle: &str,
+        scripts: &[&str],
+        optional: &[(&str, &str)],
+    ) -> u8 {
+        static RUNS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let run = RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let scratch = oracle::testing::Scratch::new(&format!("status-of-{command}-{run}"));
+        let args = args_in(&scratch, (command, flags), oracle, scripts, optional);
+        let pinned = corpus::Extent {
+            replayable: scripts.len(),
+            unreplayable: 0,
+            optional_checks: optional.len(),
+        };
         status(&match args.cmd {
-            Command::Gate => gate(&args),
+            Command::Gate => gate_on(&args, &pinned),
             Command::Fuzz => fuzz::run(&args),
             _ => unreachable!("{command} is not a command these tests run"),
         })
@@ -1010,5 +1050,63 @@ mod tests {
     #[test]
     fn inputs_without_an_answer_fail_the_fuzzer_with_an_error() {
         assert_eq!(status_of("fuzz", &[], "exit 2", &[CLEAN], &[]), 2);
+    }
+
+    /// The oracle answers, and the tree holds less than the pinned tree does.
+    #[cfg(unix)]
+    #[test]
+    fn a_tree_that_is_not_the_pinned_one_fails_the_gate_with_an_error() {
+        let scratch = oracle::testing::Scratch::new("gate-extent");
+        let finds_nothing = unanswered::testing::dies_on("mute", 3);
+        let args = args_in(&scratch, ("gate", &[]), &finds_nothing, &[CLEAN], &[]);
+        let refused = gate(&args).expect_err("a tree with one property");
+        assert!(
+            refused.contains("holds 1 properties with a script, 0 without and 0 optional checks"),
+            "{refused}"
+        );
+    }
+
+    /// Every property is a known crash, so the oracle answered for none.
+    #[cfg(unix)]
+    #[test]
+    fn a_gate_that_compared_nothing_fails_with_an_error() {
+        let dies = unanswered::testing::dies_on("exit \"\"", 1);
+        let empty_status = "#!/bin/sh\nexit \"\"";
+        assert_eq!(status_of("gate", &[], &dies, &[empty_status], &[]), 2);
+        assert_eq!(
+            status_of("gate", &["--limit", "0"], &dies, &[CLEAN], &[]),
+            2
+        );
+        assert_eq!(
+            status_of("gate", &["--limit", "1"], &dies, &[CLEAN], &[]),
+            0
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fuzz_run_without_inputs_or_seeds_fails_with_an_error() {
+        let finds_nothing = unanswered::testing::dies_on("mute", 3);
+        let scratch = oracle::testing::Scratch::new("fuzz-no-inputs");
+        let flags: &[&str] = &["--iterations", "0"];
+        let args = args_in(&scratch, ("fuzz", flags), &finds_nothing, &[CLEAN], &[]);
+        let refused = fuzz::run(&args).expect_err("no inputs");
+        assert!(refused.contains("checks nothing"), "{refused}");
+        let scratch = oracle::testing::Scratch::new("fuzz-no-seeds");
+        let args = args_in(&scratch, ("fuzz", &[]), &finds_nothing, &[], &[]);
+        let refused = fuzz::run(&args).expect_err("no seeds");
+        assert!(refused.ends_with("to mutate"), "{refused}");
+    }
+
+    /// A variable left in the environment must not shorten the gate.
+    #[test]
+    fn the_limit_is_not_read_from_the_environment() {
+        use clap::CommandFactory;
+        let command = Args::command();
+        let limit = command
+            .get_arguments()
+            .find(|argument| argument.get_id() == "limit")
+            .expect("--limit");
+        assert_eq!(limit.get_env(), None);
     }
 }
