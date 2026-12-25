@@ -62,12 +62,14 @@ use rshellcheck::options::parse_dialect;
 use rshellcheck_core::interface::CheckSpec;
 use rshellcheck_core::interface::NoExternalSources;
 use rshellcheck_core::interface::PositionedComment;
+use serde::Deserialize;
+use serde::Serialize;
 use serde_json::Value;
 
 // Comparison keys
 
 /// One replacement in a fix, in comparison order.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReplacementKey {
     line: i64,
     column: i64,
@@ -79,7 +81,7 @@ pub struct ReplacementKey {
 }
 
 /// The per-comment comparison key: everything a user can observe.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CommentKey {
     line: i64,
     column: i64,
@@ -633,6 +635,10 @@ pub enum Command {
     /// `judge` start for each script.
     #[value(hide = true)]
     Port,
+    /// The deviation classes on the difference on standard input, in a process that
+    /// `real-scripts` and `judge` start.
+    #[value(hide = true)]
+    Classes,
 }
 
 #[derive(Parser)]
@@ -681,7 +687,7 @@ pub struct Args {
     #[arg(long, env = "CONFORMANCE_SHELL")]
     shell: Option<String>,
 
-    /// The file name that `port` checks its script under.
+    /// The file name that `port` and `classes` check their script under.
     #[arg(long = "as", value_name = "NAME", hide = true)]
     checked_as: Option<String>,
 
@@ -861,6 +867,7 @@ fn main() -> ExitCode {
         Command::Judge => judge::run(&args),
         Command::RealScripts => real_scripts::run(&args),
         Command::Port => port::run(&args),
+        Command::Classes => port::run_classes(&args),
         Command::Extract => {
             let src = std::path::Path::new(&args.repo).join("src/ShellCheck");
             corpus::coverage(&src).and_then(|coverage| {

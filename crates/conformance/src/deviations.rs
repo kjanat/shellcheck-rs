@@ -895,6 +895,14 @@ const CLASSES: [&Deviation; 11] = [
     &FALSE_PARSE_ERROR,
 ];
 
+/// The id of the class that has this one, for an id that another process printed.
+pub fn id_of(id: &str) -> Option<&'static str> {
+    CLASSES
+        .iter()
+        .map(|class| class.id)
+        .find(|class| *class == id)
+}
+
 /// Is this difference one the port is entitled to?
 ///
 /// `filename` is the name the port checked the script under, so a dialect its

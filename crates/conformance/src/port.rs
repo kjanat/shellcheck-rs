@@ -5,24 +5,34 @@
 //! In the process of the harness that ends the run without a word about the script, or never
 //! ends it. So `real-scripts` and `judge` start this binary again for each script, as
 //! `conformance port`, and kill it at a deadline, as they do with ShellCheck. On Linux the process
-//! also has a limit on its memory. A script that the port gives no answer for is named with the
-//! reason, and the run goes on to the next.
+//! also has limits on its memory and its running time. A script that the port gives no answer for
+//! is named with the reason, and the run goes on to the next.
 //!
 //! The process reads the script from standard input and prints the port's findings as a `json1`
 //! report, the format that the harness reads from ShellCheck.
+//!
+//! Where the findings differ, the deviation classes run the port again, on variants and on parts
+//! of the script. That work has a process and a deadline too, `conformance classes`. It reads the
+//! script and the findings of both tools as JSON.
 
 use std::io::Read;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use rshellcheck::formatter::fixer;
 use rshellcheck::formatter::json1;
+use serde::Deserialize;
+use serde::Serialize;
 
 use crate::Args;
 use crate::CommentKey;
+use crate::deviations;
 use crate::oracle;
+use crate::oracle::Oracle;
 
 /// How long the port may take for one script, before what each kilobyte of the script adds
 /// ([`oracle::PER_KILOBYTE`]). The slowest of the pinned real scripts takes it about ten
@@ -35,6 +45,15 @@ const ALLOWANCE: Duration = Duration::from_secs(120);
 #[cfg(target_os = "linux")]
 const MEMORY: u64 = 4 << 30;
 
+/// How much longer than its deadline a process may compute. The harness kills it at the deadline.
+/// This ends it, and the ShellCheck it may have started, when the harness is gone.
+const PAST_THE_DEADLINE: Duration = Duration::from_secs(60);
+
+/// How many scripts of a run may keep the port past its deadline before the run stops asking it.
+/// Each costs a worker two minutes or more, and a port that hangs on this many has a bug that the
+/// other scripts say nothing new about.
+const HUNG: usize = 10;
+
 /// The port's findings on a script, or why it has none.
 pub type Answer = Result<Vec<CommentKey>, String>;
 
@@ -42,8 +61,30 @@ pub type Answer = Result<Vec<CommentKey>, String>;
 #[cfg(test)]
 type Check = fn(&str, &str, Option<&str>) -> Result<Vec<CommentKey>, String>;
 
+/// A script with the findings of both tools, which differ.
+#[derive(Serialize, Deserialize)]
+pub struct Difference {
+    pub script: String,
+    pub port: Vec<CommentKey>,
+    pub oracle: Vec<CommentKey>,
+}
+
+/// What the deviation classes say about a difference.
+pub enum Decision {
+    /// The classes that sanction it, outermost first. None means that it stands.
+    Classes(Vec<&'static str>),
+    /// ShellCheck gave no answer to a question of a class, with the reason.
+    NoOracleAnswer(String),
+    /// The process that runs the classes gave none, with the reason.
+    NoAnswer(String),
+}
+
 /// How a run reaches the port.
-pub struct Port(How);
+pub struct Port {
+    how: How,
+    /// How many scripts kept it past its deadline.
+    hung: AtomicUsize,
+}
 
 enum How {
     /// A process of `program` for each script, killed after `allowance` and `per_kilobyte` for
@@ -64,7 +105,7 @@ impl Port {
     pub fn of_this_run() -> Result<Self, String> {
         let program = std::env::current_exe()
             .map_err(|e| format!("finding this binary to run the port with: {e}"))?;
-        Ok(Self(How::Process {
+        Ok(Self::new(How::Process {
             program,
             allowance: ALLOWANCE,
             per_kilobyte: oracle::PER_KILOBYTE,
@@ -86,7 +127,7 @@ impl Port {
     /// whatever the size of the script.
     #[cfg(test)]
     pub const fn process(program: PathBuf, allowance: Duration) -> Self {
-        Self(How::Process {
+        Self::new(How::Process {
             program,
             allowance,
             per_kilobyte: Duration::ZERO,
@@ -96,7 +137,35 @@ impl Port {
     /// A port that is `check`, called in the process of the test.
     #[cfg(test)]
     pub const fn here(check: Check) -> Self {
-        Self(How::Here(check))
+        Self::new(How::Here(check))
+    }
+
+    const fn new(how: How) -> Self {
+        Self {
+            how,
+            hung: AtomicUsize::new(0),
+        }
+    }
+
+    /// Why the run asks the port about no more scripts, once [`HUNG`] of them kept it past its
+    /// deadline.
+    pub fn given_up(&self) -> Option<String> {
+        (self.hung.load(Ordering::Relaxed) >= HUNG)
+            .then(|| format!("rshellcheck ran out of time for {HUNG} scripts"))
+    }
+
+    /// Run `command` with `input` until `limit`, and count a run that is killed there.
+    fn run_within(
+        &self,
+        command: &mut Command,
+        input: &str,
+        limit: Duration,
+    ) -> Result<oracle::Run, String> {
+        let run = Oracle::run_within(command, Some(input), limit)?;
+        if run.out_of_time() {
+            self.hung.fetch_add(1, Ordering::Relaxed);
+        }
+        Ok(run)
     }
 
     /// The port's findings on `script`, checked as the file `filename`.
@@ -110,7 +179,7 @@ impl Port {
         filename: &str,
         shell: Option<&str>,
     ) -> Result<Answer, String> {
-        match &self.0 {
+        match &self.how {
             How::Process {
                 program,
                 allowance,
@@ -123,9 +192,8 @@ impl Port {
                 if let Some(shell) = shell {
                     command.args(["--shell", shell]);
                 }
-                let kilobytes = u32::try_from(script.len() / 1024).unwrap_or(u32::MAX);
-                let limit = allowance.saturating_add(per_kilobyte.saturating_mul(kilobytes));
-                let run = oracle::Oracle::run_within(&mut command, Some(script), limit)?;
+                let limit = deadline(*allowance, *per_kilobyte, script);
+                let run = self.run_within(&mut command, script, limit)?;
                 let comments = (run.code() == 0)
                     .then(|| oracle::json1_report(&run.stdout, &[filename.to_string()]))
                     .flatten()
@@ -138,48 +206,184 @@ impl Port {
             How::Here(check) => check(script, filename, shell).map(Ok),
         }
     }
+
+    /// What the deviation classes say about `difference`, in a script checked as the file
+    /// `filename`. They ask `oracle`.
+    ///
+    /// The error is one of the harness, as in [`Port::keys`].
+    pub fn decide(
+        &self,
+        difference: &Difference,
+        filename: &str,
+        shell: Option<&str>,
+        oracle: &Oracle,
+    ) -> Result<Decision, String> {
+        let decided: Decided = match &self.how {
+            How::Process {
+                program,
+                allowance,
+                per_kilobyte,
+            } => {
+                let mut command = Command::new(program);
+                command.args(["classes", "--as", filename]);
+                command.arg("--oracle").arg(oracle.binary());
+                command.env_remove("CONFORMANCE_SHELL");
+                // Its oracle puts scripts in a directory that a killed process leaves behind.
+                // Here the oracle of this process removes it.
+                command.env("TMPDIR", oracle.dir());
+                if let Some(shell) = shell {
+                    command.args(["--shell", shell]);
+                }
+                let input = serde_json::to_string(difference)
+                    .map_err(|e| format!("{filename}: the findings do not serialize: {e}"))?;
+                let limit = deadline(*allowance, *per_kilobyte, &difference.script)
+                    .saturating_add(oracle.allowance_for(&difference.script));
+                let run = self.run_within(&mut command, &input, limit)?;
+                let decided = (run.code() == 0)
+                    .then(|| serde_json::from_slice(&run.stdout).ok())
+                    .flatten();
+                let Some(decided) = decided else {
+                    return Ok(Decision::NoAnswer(format!(
+                        "while the deviation classes were tried: {}",
+                        run.failure()
+                    )));
+                };
+                decided
+            }
+            #[cfg(test)]
+            How::Here(_) => decide_here(difference, filename, shell, oracle),
+        };
+        Ok(match decided {
+            Ok(ids) => Decision::Classes(
+                ids.iter()
+                    .map(|id| deviations::id_of(id))
+                    .collect::<Option<_>>()
+                    .ok_or_else(|| format!("{filename}: no deviation class for one of {ids:?}"))?,
+            ),
+            Err(why) => Decision::NoOracleAnswer(why),
+        })
+    }
+}
+
+/// What `conformance classes` prints: the ids of the classes, or ShellCheck's reason for no answer.
+type Decided = Result<Vec<String>, String>;
+
+/// How long the port may take for `script`.
+fn deadline(allowance: Duration, per_kilobyte: Duration, script: &str) -> Duration {
+    let kilobytes = u32::try_from(script.len() / 1024).unwrap_or(u32::MAX);
+    allowance.saturating_add(per_kilobyte.saturating_mul(kilobytes))
 }
 
 /// `conformance port`: the port's findings on the script on standard input, as a `json1` report.
 pub fn run(args: &Args) -> Result<bool, String> {
-    limit_memory()?;
-    run_on(args, std::io::stdin().lock(), &mut std::io::stdout().lock())
+    limit(Limited::Memory)?;
+    let script = read_input()?;
+    limit(Limited::Time(deadline(
+        ALLOWANCE,
+        oracle::PER_KILOBYTE,
+        &script,
+    )))?;
+    run_on(args, &script, &mut std::io::stdout().lock())
 }
 
-/// Hold this process to [`MEMORY`], or to the limit it was started with if that is lower. An
-/// allocation past it aborts this process and no other.
+/// `conformance classes`: what the deviation classes say about the [`Difference`] on standard
+/// input, as JSON.
+pub fn run_classes(args: &Args) -> Result<bool, String> {
+    // ShellCheck gets the limits of the process that starts it. It needs 1.3 gigabytes for the
+    // hungriest question about a pinned script.
+    limit(Limited::Memory)?;
+    let input = read_input()?;
+    let difference: Difference =
+        serde_json::from_str(&input).map_err(|e| format!("classes: reading the findings: {e}"))?;
+    let oracle = Oracle::new(args.oracle())?;
+    let script = &difference.script;
+    let time = deadline(ALLOWANCE, oracle::PER_KILOBYTE, script)
+        .saturating_add(oracle.allowance_for(script));
+    limit(Limited::Time(time))?;
+    let decided = decide_here(
+        &difference,
+        name_of_the_file(args)?,
+        args.shell.as_deref(),
+        &oracle,
+    );
+    let json = serde_json::to_string(&decided).map_err(|e| format!("classes: {e}"))?;
+    println!("{json}");
+    Ok(true)
+}
+
+/// [`Port::decide`] in this process.
+fn decide_here(
+    difference: &Difference,
+    filename: &str,
+    shell: Option<&str>,
+    oracle: &Oracle,
+) -> Decided {
+    let Difference {
+        script,
+        port,
+        oracle: found,
+    } = difference;
+    let classes = deviations::decided(script, filename, shell, port, found, oracle)?;
+    Ok(classes.iter().map(|class| class.id.to_string()).collect())
+}
+
+/// What a process of the port has a limit on.
+#[derive(Clone, Copy)]
+enum Limited {
+    /// Its address space, which is held to [`MEMORY`]. An allocation past it aborts this process
+    /// and no other.
+    Memory,
+    /// Its time on a processor, which is held to this deadline and [`PAST_THE_DEADLINE`].
+    Time(Duration),
+}
+
+/// Hold this process to a limit, or to the one it was started with if that is lower. A process it
+/// starts gets the same limit.
 #[cfg(target_os = "linux")]
-fn limit_memory() -> Result<(), String> {
+fn limit(what: Limited) -> Result<(), String> {
     use rustix::process::Resource;
     use rustix::process::Rlimit;
-    let given = rustix::process::getrlimit(Resource::As);
-    let current = given.current.map_or(MEMORY, |given| given.min(MEMORY));
+    let (resource, most) = match what {
+        Limited::Memory => (Resource::As, MEMORY),
+        Limited::Time(deadline) => (
+            Resource::Cpu,
+            deadline.saturating_add(PAST_THE_DEADLINE).as_secs(),
+        ),
+    };
+    let given = rustix::process::getrlimit(resource);
     let limit = Rlimit {
-        current: Some(current),
+        current: Some(given.current.map_or(most, |given| given.min(most))),
         maximum: given.maximum,
     };
-    rustix::process::setrlimit(Resource::As, limit)
-        .map_err(|e| format!("port: limiting the memory: {e}"))
+    rustix::process::setrlimit(resource, limit)
+        .map_err(|e| format!("port: limiting the process: {e}"))
 }
 
-/// Elsewhere only the deadline holds.
+/// Elsewhere only the deadline of the harness holds.
 #[cfg(not(target_os = "linux"))]
 #[expect(clippy::unnecessary_wraps, reason = "the signature it has on Linux")]
-const fn limit_memory() -> Result<(), String> {
+const fn limit(_: Limited) -> Result<(), String> {
     Ok(())
 }
 
-/// [`run`], reading the script from `input` and writing the report to `out`.
-fn run_on(args: &Args, mut input: impl Read, out: &mut impl Write) -> Result<bool, String> {
-    let Some(filename) = args.checked_as.as_deref() else {
-        return Err("port: --as names the file that the script is checked as".to_string());
-    };
-    let mut script = String::new();
-    input
-        .read_to_string(&mut script)
-        .map_err(|e| format!("reading the script from standard input: {e}"))?;
-    let comments = crate::port_comments(&script, filename, args.shell.as_deref(), &[]);
-    let report = json1::render(&fixer::make_non_virtual(&comments, &script), &[])
+fn read_input() -> Result<String, String> {
+    let mut input = String::new();
+    std::io::stdin()
+        .read_to_string(&mut input)
+        .map_err(|e| format!("reading standard input: {e}"))?;
+    Ok(input)
+}
+
+fn name_of_the_file(args: &Args) -> Result<&str, String> {
+    let name = args.checked_as.as_deref();
+    name.ok_or_else(|| "--as names the file that the script is checked as".to_string())
+}
+
+/// [`run`] on `script`, writing the report to `out`.
+fn run_on(args: &Args, script: &str, out: &mut impl Write) -> Result<bool, String> {
+    let filename = name_of_the_file(args)?;
+    let comments = crate::port_comments(script, filename, args.shell.as_deref(), &[]);
+    let report = json1::render(&fixer::make_non_virtual(&comments, script), &[])
         .map_err(|e| format!("{filename}: the json1 report does not serialize: {e}"))?;
     writeln!(out, "{report}").map_err(|e| format!("writing the report: {e}"))?;
     Ok(true)
@@ -198,7 +402,7 @@ mod tests {
         let args = Args::try_parse_from(flags.into_iter().chain(shell.into_iter().flatten()))
             .expect("args");
         let mut out = Vec::new();
-        assert_eq!(run_on(&args, script.as_bytes(), &mut out), Ok(true));
+        assert_eq!(run_on(&args, script, &mut out), Ok(true));
         out
     }
 
@@ -231,8 +435,26 @@ mod tests {
     #[test]
     fn the_process_needs_the_name_of_the_file() {
         let args = Args::try_parse_from(["conformance", "port"]).expect("args");
-        let refused = run_on(&args, &b"true\n"[..], &mut Vec::new());
+        let refused = run_on(&args, "true\n", &mut Vec::new());
         assert!(refused.is_err_and(|why| why.contains("--as")));
+    }
+
+    /// The findings reach the process that runs the classes unchanged, with their fixes.
+    #[test]
+    fn a_difference_survives_the_way_to_its_process() {
+        let script = "#!/bin/sh\necho $1 `date` 'caf\u{e9}\t'\n";
+        let port = crate::port_keys(script, "a", None).expect("port");
+        assert!(port.iter().any(|key| key.fix.is_some()));
+        let difference = Difference {
+            script: script.to_string(),
+            port,
+            oracle: Vec::new(),
+        };
+        let json = serde_json::to_string(&difference).expect("serialize");
+        let read: Difference = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(read.script, difference.script);
+        assert_eq!(read.port, difference.port);
+        assert_eq!(read.oracle, difference.oracle);
     }
 
     /// A port that is the shell script `body`, with a tenth of a second for each script.
@@ -320,7 +542,7 @@ mod tests {
             scratch.path(),
             r#"cat >/dev/null; sleep 0.5; echo '{"comments":[]}'"#,
         ));
-        let port = Port(How::Process {
+        let port = Port::new(How::Process {
             program: scratch.path().join("oracle"),
             allowance: Duration::from_millis(100),
             per_kilobyte: Duration::from_secs(10),

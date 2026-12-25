@@ -6,8 +6,10 @@
 //! compared, and it fails the run with an error. So does a script that ShellCheck was not asked
 //! about, because a worker gave up on it first.
 //!
-//! The port has a process of its own for each script, and a deadline (see [`crate::port`]). A
-//! script that it gives no answer for is named, and it fails the run with an error too.
+//! The port has a process of its own for each script, and a deadline (see [`crate::port`]). So have
+//! the deviation classes. A script that either gives no answer for is named, and it fails the run
+//! with an error too. So does a script that the port was not asked about, because it hung on too
+//! many before.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -52,6 +54,7 @@ fn run_with(args: &Args, workers: usize, tools: &Tools) -> Result<bool, String> 
     let mut unanswered = 0usize;
     let mut port_unanswered = 0usize;
     let mut not_asked: BTreeMap<String, usize> = BTreeMap::new();
+    let mut port_not_asked: BTreeMap<String, usize> = BTreeMap::new();
     let mut classes: BTreeMap<&'static str, usize> = BTreeMap::new();
     for (path, comparison) in compared {
         let path = path.display();
@@ -90,9 +93,14 @@ fn run_with(args: &Args, workers: usize, tools: &Tools) -> Result<bool, String> 
                 port_unanswered += 1;
                 print_no_port_answer(&path, &why);
             }
+            Comparison::PortNotAsked(why) => {
+                port_unanswered += 1;
+                *port_not_asked.entry(why).or_default() += 1;
+            }
         }
     }
-    print_not_asked(&not_asked);
+    print_not_asked("ShellCheck", &not_asked);
+    print_not_asked("rshellcheck", &port_not_asked);
     println!();
     for (id, scripts) in &classes {
         println!("sanctioned deviation [{id}]: {scripts} scripts");
@@ -140,16 +148,16 @@ fn print_no_port_answer(path: &std::path::Display, why: &str) {
     }
 }
 
-/// Say how many scripts ShellCheck was not asked about, for each reason.
+/// Say how many scripts `tool` was not asked about, for each reason.
 ///
 /// A worker that gives up on its oracle leaves the rest of its share, which can be a quarter of
 /// the scripts. They have one reason, so they are counted and not listed.
-fn print_not_asked(not_asked: &BTreeMap<String, usize>) {
+fn print_not_asked(tool: &str, not_asked: &BTreeMap<String, usize>) {
     for (why, scripts) in not_asked {
-        println!("\n{scripts} scripts were not given to ShellCheck: {why}");
+        println!("\n{scripts} scripts were not given to {tool}: {why}");
         if crate::reports_to_ci() {
             Annotation::new()
-                .title(format!("{scripts} scripts not given to ShellCheck"))
+                .title(format!("{scripts} scripts not given to {tool}"))
                 .error(why);
         }
     }
@@ -507,6 +515,50 @@ mod tests {
                     .to_string()
             )
         );
+    }
+
+    /// A port that hangs on many scripts is given up on. The scripts after that count as not
+    /// compared.
+    #[cfg(unix)]
+    #[test]
+    fn a_port_that_hangs_on_many_scripts_is_given_up_on() {
+        use std::time::Duration;
+        let scratch = Scratch::new("real-port-given-up");
+        drop(fake_oracle(scratch.path(), DIRTY_ORACLE));
+        let port_scratch = Scratch::new("real-port-given-up-port");
+        let body = r#"case $(cat) in *hang*) exec sleep 30 ;; esac; echo '{"comments":[]}'"#;
+        drop(fake_oracle(port_scratch.path(), body));
+        let paths: Vec<PathBuf> = (0..13)
+            .map(|index| {
+                let path = scratch.path().join(format!("{index}.sh"));
+                // A script with an answer among those that hang starts no new count.
+                let text = if index == 5 { "true" } else { "# hang" };
+                std::fs::write(&path, format!("#!/bin/sh\n{text}\n")).expect("write a script");
+                path
+            })
+            .collect();
+        let oracle = scratch.path().join("oracle");
+        let port = Port::process(
+            port_scratch.path().join("oracle"),
+            Duration::from_millis(100),
+        );
+        let tools = Tools {
+            new_oracle: &|| oracle::Oracle::new(&oracle.to_string_lossy()),
+            port: &port,
+        };
+        let compared = compare_each(&tools, &paths, None, 1).expect("compare");
+        for (index, (_, comparison)) in compared.iter().enumerate() {
+            let expected = match (index, comparison) {
+                (5, Comparison::Identical) => true,
+                (5, _) => false,
+                (0..=10, Comparison::NoPortAnswer(why)) => why.starts_with("no answer within"),
+                (11.., Comparison::PortNotAsked(why)) => {
+                    why == "rshellcheck ran out of time for 10 scripts"
+                }
+                _ => false,
+            };
+            assert!(expected, "script {index}");
+        }
     }
 
     /// `conformance real-scripts` over the scripts in `scratch/scripts`, with `oracle` as the body

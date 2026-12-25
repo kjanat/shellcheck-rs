@@ -224,8 +224,8 @@ impl Run {
         matches!(self.ended, Ended::Exited(0 | 1))
     }
 
-    /// Did the oracle run out of its allowance?
-    const fn out_of_time(&self) -> bool {
+    /// Was it killed when its time ran out?
+    pub const fn out_of_time(&self) -> bool {
         matches!(self.ended, Ended::OutOfTime(_))
     }
 
@@ -289,6 +289,16 @@ impl Oracle {
             per_kilobyte: Duration::ZERO,
         };
         self
+    }
+
+    /// The file that is run.
+    pub fn binary(&self) -> &Path {
+        &self.binary
+    }
+
+    /// How long it may take for `script` alone.
+    pub fn allowance_for(&self, script: &str) -> Duration {
+        self.allowance.for_scripts(1, script.len())
     }
 
     /// The scratch directory, so callers can name files inside it.
