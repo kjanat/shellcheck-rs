@@ -5,13 +5,18 @@ on:
     branches: [master]
     paths:
       - "mise.toml"
+      - "clippy.toml"
+      - "kprint.toml"
+      - "rustfmt.toml"
+      - "tombi.toml"
       - ".github/workflows/rust.yml"
       - "**/Cargo.*"
       - ".cargo/**"
       - "mutants.toml"
       - "crates/**"
       - "rust/**"
-      - "tools/oracle*"
+      - "schemas/**"
+      - "tools/**"
       - "validity/**"
   # Every pull request: the `master` ruleset requires these jobs, and a job
   # that a path filter skips never reports.
@@ -177,6 +182,9 @@ jobs:
           name: sanctioned-real-scripts
           path: ${{ runner.temp }}/sanctioned-real-scripts.txt
           if-no-files-found: warn
+
+      - name: Typed syntax errors against bash
+        run: cargo conformance-syntax --scripts .cache/real-scripts
 
   package:
     name: Package crates
