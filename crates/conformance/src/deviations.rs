@@ -4218,6 +4218,62 @@ fn without_commands_in_front(keys: Vec<CommentKey>, lines_above: &[usize]) -> Ve
         .collect()
 }
 
+/// Whether each finding is one of the allowed ones, and none of these counts twice.
+fn are_among<'a>(
+    mut keys: impl Iterator<Item = &'a CommentKey>,
+    mut allowed: Vec<CommentKey>,
+) -> bool {
+    keys.all(|k| {
+        let found = allowed.iter().position(|other| other == k);
+        found.map(|found| allowed.swap_remove(found)).is_some()
+    })
+}
+
+/// The oracle's SC1019 for the argument of each unary test that holds this place. Where the script
+/// does not parse, its lines up to that place count.
+fn unary_arguments_around(
+    place: (i64, i64),
+    script: &str,
+    filename: &str,
+    shell: Option<&str>,
+) -> Vec<CommentKey> {
+    use rshellcheck_core::ast::InnerToken;
+    let parse = |script: &str| {
+        let hint = shell_hint(filename, shell);
+        rshellcheck_core::parser::parse_script_with(filename, script, shell.is_some(), hint)
+    };
+    let mut parsed = parse(script);
+    if parsed.root.is_none() {
+        let lines = usize::try_from(place.0).unwrap_or_default();
+        parsed = parse(&script.split_inclusive('\n').take(lines).collect::<String>());
+    }
+    let mut found = Vec::new();
+    let Some(root) = &parsed.root else {
+        return found;
+    };
+    root.visit_preorder(&mut |token| {
+        if let InnerToken::TC_Unary { op, token, .. } = &*token.inner
+            && op != "!"
+            && let Some((start, end)) = parsed.positions.get(&token.id())
+            && let Some(start) = reported_place(script, start)
+            && let Some(end) = reported_place(script, end)
+            && (start..end).contains(&place)
+        {
+            found.push(CommentKey {
+                line: start.0,
+                column: start.1,
+                end_line: start.0,
+                end_column: start.1,
+                level: "error".to_string(),
+                code: 1019,
+                message: "Expected this to be an argument to the unary condition.".to_string(),
+                fix: None,
+            });
+        }
+    });
+    found
+}
+
 /// The twin of [`refused_carriage_returns`], and what the port finds in it. `reported` is all that
 /// the port finds in the script. Another class can have taken some of that out of `port`. What the
 /// port says of a directive that the twin lacks must be in the oracle's answer on the script with a
@@ -4275,23 +4331,14 @@ fn twin_without_carriage_returns(
     if !port.iter().filter(|k| is_one(k)).eq(&expected) {
         return None;
     }
-    let is_the_stop = |k: &CommentKey| places.iter().any(|place| is_the_stop_at(*place, k));
+    let has_the_stop = |place: &&(i64, i64)| oracle.iter().any(|k| is_the_stop_at(**place, k));
+    let stop = places.iter().find(has_the_stop);
+    let is_explained =
+        |k: &CommentKey| FATAL_PARSE_CODES.contains(&k.code) || port.contains(k) || is_silenced(k);
     // In `[ -n "${x#\<CR>}" ]` the oracle also misses the argument that it stopped in.
-    let is_a_missing_argument = |k: &CommentKey| {
-        let is_before = |stop: &CommentKey| (k.line, k.column) < (stop.line, stop.column);
-        k.code == 1019
-            && oracle
-                .iter()
-                .any(|stop| is_the_stop(stop) && is_before(stop))
-    };
-    if !(oracle.iter().any(is_the_stop) || is_off(1072))
-        || !oracle.iter().all(|k| {
-            FATAL_PARSE_CODES.contains(&k.code)
-                || port.contains(k)
-                || is_silenced(k)
-                || is_a_missing_argument(k)
-        })
-    {
+    let arguments = stop.map(|stop| unary_arguments_around(*stop, script, filename, shell));
+    let others = oracle.iter().filter(|k| !is_explained(k));
+    if stop.is_none() && !is_off(1072) || !are_among(others, arguments.unwrap_or_default()) {
         return None;
     }
     let refused = refused_directives(script, filename, shell, &in_directives)?;
@@ -8268,17 +8315,45 @@ mod tests {
         let Some(runner) = crate::oracle::test_oracle() else {
             return;
         };
-        let script = "[ -n \"${x#\\\r}\" ]\necho $y\n";
-        let port = crate::port_keys(script, "-", None).expect("port");
-        let (comments, _) = runner.check_one(script, None).expect("oracle runs");
-        let mut oracle = crate::oracle_keys(&comments);
-        let ids = |oracle: &[CommentKey]| {
-            ids(&sanctioned(script, "-", None, &port, oracle, Some(&runner)))
-        };
-        assert_eq!(ids(&oracle), ["upstream-false-parse-error"]);
-        let missing = oracle.iter_mut().find(|k| k.code == 1019);
-        missing.expect("SC1019").line = 2;
-        assert_eq!(ids(&oracle), [] as [&str; 0]);
+        for (script, arguments) in [
+            ("echo $z\n[ -n \"${x#\\\r}\" ]\necho $y\n", 1),
+            (
+                "echo; if [[ ! -z\ta\"b${x#\\\r}\" ]]; then echo $y; fi\n",
+                1,
+            ),
+            ("echo; [ -n \"$( [ -d ${x#\\\r} ] )\" ]\n", 2),
+            ("echo; [ -n \"$a\" -a -z \"${x#\\\r}\" ]\n)\n", 1),
+        ] {
+            let port = crate::port_keys(script, "-", None).expect("port");
+            let (comments, _) = runner.check_one(script, None).expect("oracle runs");
+            let oracle = crate::oracle_keys(&comments);
+            let ids = |oracle: &[CommentKey]| {
+                ids(&sanctioned(script, "-", None, &port, oracle, Some(&runner)))
+            };
+            assert_eq!(ids(&oracle), ["upstream-false-parse-error"], "{script:?}");
+            let is_missing = |k: &CommentKey| k.code == 1019;
+            assert_eq!(oracle.iter().filter(|k| is_missing(k)).count(), arguments);
+            let missing = oracle.iter().position(is_missing).expect("SC1019");
+            for changed in [
+                (oracle[missing].line, oracle[missing].column - 1),
+                (oracle[missing].line, oracle[missing].column + 1),
+                (oracle[missing].line, 1),
+                (1, 1),
+                (oracle[missing].line + 1, 1),
+            ] {
+                let mut moved = oracle.clone();
+                let k = &mut moved[missing];
+                (k.line, k.column) = changed;
+                (k.end_line, k.end_column) = changed;
+                assert_eq!(ids(&moved), [] as [&str; 0], "{script:?} {changed:?}");
+                // Beside the right one.
+                moved.insert(0, oracle[missing].clone());
+                assert_eq!(ids(&moved), [] as [&str; 0], "{script:?} {changed:?}");
+            }
+            let mut twice = oracle.clone();
+            twice.insert(0, oracle[missing].clone());
+            assert_eq!(ids(&twice), [] as [&str; 0], "{script:?}");
+        }
     }
 
     /// SC1125 covers the carriage return, so it explains nothing.

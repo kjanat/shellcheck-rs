@@ -870,7 +870,7 @@ twin, or an answer of the oracle that it does not explain, and count as a diverg
 - The expansion is below a directive that disables SC1072 for that command alone, so the
   harness does not see where ShellCheck stopped. For the whole script that is fine, except
   in `[ -n "${v\<CR>}" ]` or `[[ .. ]]`: the harness allows ShellCheck's extra SC1019 only
-  before the SC1072 that it can see.
+  for the argument that holds the SC1072 that it can see.
 - ShellCheck reads a `{` before the place as text, such as the one in
   `coproc { echo ${v#\<CR>}; }`, and adds SC1083.
 - A directive disables SC1017 for that command alone. One for the whole script is fine.
