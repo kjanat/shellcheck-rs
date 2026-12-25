@@ -873,7 +873,7 @@ impl Parser {
         {
             return false;
         }
-        if self.parse_shell_type == Shell::Bash {
+        if self.parse_shell_type() == Shell::Bash {
             return !nothing_left;
         }
         let is_apart = pending.open[..innermost].iter().any(has_its_own_process);
@@ -918,7 +918,7 @@ impl Parser {
             Some((Construct::SelectLoop, start)) => start + "select".len(),
             _ => return false,
         };
-        self.parse_shell_type == Shell::Bash
+        self.parse_shell_type() == Shell::Bash
             && matches!(kind, ErrorKind::Unexpected { text } if !text.starts_with(['(', ')']))
             && self.after_blanks(keyword) == blamed.start
     }
@@ -989,12 +989,12 @@ impl Parser {
 
     /// Whether `$'..'` and `$".."` are quotes. The dollar is text elsewhere.
     pub(super) const fn has_dollar_quotes(&self) -> bool {
-        matches!(self.parse_shell_type, Shell::Bash | Shell::Ksh)
+        matches!(self.parse_shell_type(), Shell::Bash | Shell::Ksh)
     }
 
     /// Whether `[[` is part of the grammar. It is an ordinary command elsewhere.
     const fn knows_double_brackets_and_parentheses(&self) -> bool {
-        matches!(self.parse_shell_type, Shell::Bash | Shell::Ksh)
+        matches!(self.parse_shell_type(), Shell::Bash | Shell::Ksh)
     }
 
     /// `[[` opens a test only as a word of its own.

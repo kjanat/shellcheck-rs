@@ -38,10 +38,22 @@ pub fn cleanup_trap_warnings(params: &Parameters) -> Vec<crate::interface::Posit
 pub fn withheld_equal_constant_warnings(
     params: &Parameters,
 ) -> Vec<crate::interface::PositionedComment> {
+    warnings_of(params, conditions::withheld_equal_constants)
+}
+
+/// The SC2296 warnings that the port withholds because the shell takes the letter outside ASCII
+/// at the start of the name.
+#[must_use]
+pub fn withheld_name_warnings(params: &Parameters) -> Vec<crate::interface::PositionedComment> {
+    warnings_of(params, variables::withheld_bad_parameter_substitution)
+}
+
+/// What a node check finds in the whole script.
+fn warnings_of(params: &Parameters, check: CheckPtr) -> Vec<crate::interface::PositionedComment> {
     let mut out = Out::new();
     params
         .root
-        .visit_preorder(&mut |t| conditions::withheld_equal_constants(params, t, &mut out));
+        .visit_preorder(&mut |t| check(params, t, &mut out));
     out.iter()
         .map(|tc| crate::checker::token_to_position(tc, &params.token_positions))
         .collect()

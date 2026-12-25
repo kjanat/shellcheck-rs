@@ -122,8 +122,8 @@ const BATS_TEST_WITHOUT_NAME: Deviation = Deviation {
 
 const LETTERS_OUTSIDE_ASCII: Deviation = Deviation {
     id: "letters-outside-ascii",
-    what: "the port takes no letter outside ASCII in the name of a variable, as the shells do; \
-           upstream takes one that has a case",
+    what: "the port takes a letter outside ASCII in the name of a variable where the shell does; \
+           upstream takes one that has a case for every shell, and calls its expansion wrong",
 };
 
 /// The codes upstream emits for an unknown interpreter: SC1071 for a shell on
@@ -538,6 +538,17 @@ fn function_tail_cd(
     })
 }
 
+/// The dialect that the port reads a script as, also where it stops in it.
+fn port_dialect(script: &str, filename: &str, shell: Option<&str>) -> Dialect {
+    let spec = rshellcheck_core::parser::ParseSpec {
+        filename: filename.to_string(),
+        script: script.to_string(),
+        shell_hint: shell_from_filename(filename),
+        ..rshellcheck_core::parser::ParseSpec::default()
+    };
+    rshellcheck_core::parser::parse_script_as(&spec, shell.and_then(crate::parse_dialect)).dialect
+}
+
 fn port_parameters(
     script: &str,
     filename: &str,
@@ -565,7 +576,7 @@ type WithheldWarnings = fn(
 ) -> Vec<rshellcheck_core::interface::PositionedComment>;
 
 /// The classes of warnings the port withholds, with their codes and what lists them.
-const WITHHELD: [(&Deviation, &[i64], WithheldWarnings); 2] = [
+const WITHHELD: [(&Deviation, &[i64], WithheldWarnings); 3] = [
     (
         &STABLE_TRAP_VARIABLES,
         &[2064],
@@ -576,10 +587,15 @@ const WITHHELD: [(&Deviation, &[i64], WithheldWarnings); 2] = [
         &[2055, 2056, 2252, 2333, 2334],
         rshellcheck_core::analytics::withheld_equal_constant_warnings,
     ),
+    (
+        &LETTERS_OUTSIDE_ASCII,
+        &[2296],
+        rshellcheck_core::analytics::withheld_name_warnings,
+    ),
 ];
 
-/// The oracle's findings without those of `codes` that the port lacks and withholds itself.
-/// `None` where none qualifies.
+/// The oracle's findings without those of `codes` that the port lacks and withholds itself, as
+/// often as the oracle gives them. `None` where none qualifies.
 fn without_withheld(
     script: &str,
     filename: &str,
@@ -597,7 +613,7 @@ fn without_withheld(
     let withheld = crate::json1_keys(&warnings(&params), script, filename).ok()?;
     let rest: Vec<_> = oracle
         .iter()
-        .filter(|k| !is_missing(k) || !withheld.contains(k))
+        .filter(|k| !is_missing(k) || times(&withheld, k) != times(oracle, k))
         .cloned()
         .collect();
     (rest.len() < oracle.len()).then_some(rest)
@@ -1577,8 +1593,8 @@ fn after_spacing(text: &str) -> &str {
 }
 
 /// The words that name a function and hold a letter outside ASCII that has a case: each one
-/// before a `(` or after `function`. The shells and both tools take the letter there, and both
-/// tools look for parameters after any `(` (SC1065).
+/// before a `(` or after `function`. Both tools take the letter there, as bash does, and look
+/// for parameters after any `(` (SC1065).
 fn function_names_with_a_case(script: &str) -> HashSet<&str> {
     let mut names = HashSet::new();
     let mut follows_function = false;
@@ -1610,11 +1626,13 @@ fn function_names_with_a_case(script: &str) -> HashSet<&str> {
 
 /// `text` with another letter for each letter outside ASCII that has a case, except in a word
 /// that is one of `names`. Such a word still names a variable after `$`, `${`, `for` or
-/// `select`, and before `=` or `[`. A letter right after one of `kept_after` stays too.
+/// `select`, and before `=` or `[`. A letter right after one of `kept_after` stays too. With
+/// `only_after`, only a word right after that character changes.
 fn with_other_letters(
     text: &str,
     names: &HashSet<&str>,
     kept_after: &[char],
+    only_after: Option<char>,
     other: impl Fn(char) -> char,
 ) -> String {
     let mut changed = String::with_capacity(text.len());
@@ -1627,7 +1645,8 @@ fn with_other_letters(
         let (word, tail) = rest.split_at(end);
         let names_a_variable =
             follows_loop || changed.ends_with(['$', '{', '!']) || tail.starts_with(['=', '[']);
-        if names.contains(word) && !names_a_variable {
+        let is_elsewhere = only_after.is_some_and(|c| !changed.ends_with(c));
+        if is_elsewhere || names.contains(word) && !names_a_variable {
             changed.push_str(word);
         } else {
             let mut is_kept = changed.ends_with(kept_after);
@@ -1661,6 +1680,8 @@ struct ChangedLetters<'script> {
     names: HashSet<&'script str>,
     /// The characters with a letter after them that stays.
     kept_after: &'static [char],
+    /// The character before the only words whose letters change.
+    only_after: Option<char>,
     /// The codes that both tools must give at the same places for the script itself, because the
     /// twin has another letter there.
     apart: &'static [i64],
@@ -1671,38 +1692,55 @@ impl<'script> ChangedLetters<'script> {
     /// the name of a command that is no alias.
     const AFTER_A_BACKSLASH: &'static [char] = &['\\'];
 
-    fn all(script: &'script str) -> Self {
-        Self {
+    /// All but those in a name that the shell of the dialect takes. ksh and zsh take each one,
+    /// and there is nothing to change. yash takes `${é}` and `é=1`, and prints `$é` as it stands.
+    fn all(script: &'script str, dialect: Dialect) -> Option<Self> {
+        let takes_names = dialect.takes_letters_outside_ascii_in_names();
+        (!takes_names || dialect == Dialect::Yash).then(|| Self {
             script,
             names: function_names_with_a_case(script),
             kept_after: Self::AFTER_A_BACKSLASH,
+            only_after: takes_names.then_some('$'),
             apart: &CODES_BEFORE_A_LETTER,
-        }
+        })
     }
 
     /// All but the letters that the [`CODES_BEFORE_A_LETTER`] are about, so that the comparison
     /// covers these codes too, also behind a loop that ends the port's reading of the script.
-    fn in_names(script: &'script str) -> Self {
+    fn in_names(self) -> Self {
         Self {
             kept_after: &['\\', '\'', '"', '`', '&'],
             apart: &[],
-            ..Self::all(script)
+            ..self
         }
     }
 
     /// The script with `other` for each of the letters.
     fn twin(&self, other: impl Fn(char) -> char) -> String {
-        with_other_letters(self.script, &self.names, self.kept_after, other)
+        with_other_letters(
+            self.script,
+            &self.names,
+            self.kept_after,
+            self.only_after,
+            other,
+        )
     }
 
     /// The findings with `other` for the letters in their messages. SC1001 names the letter after
-    /// a `\`.
+    /// a `\`. A message about a letter of the script that stays changes too, so a script for yash
+    /// with `$é` and `${é}`, where the oracle gives SC2296 for both, stays a difference.
     fn renamed(&self, keys: &[CommentKey], other: impl Fn(char) -> char) -> Vec<CommentKey> {
         let message = |k: &CommentKey| {
             if k.code == 1001 {
                 k.message.clone()
             } else {
-                with_other_letters(&k.message, &self.names, Self::AFTER_A_BACKSLASH, &other)
+                with_other_letters(
+                    &k.message,
+                    &self.names,
+                    Self::AFTER_A_BACKSLASH,
+                    None,
+                    &other,
+                )
             }
         };
         keys.iter()
@@ -1863,7 +1901,7 @@ fn explain_letters(
 }
 
 /// The evidence of [`explain_letters`] for one of the two ways to change the letters. Each one is
-/// enough.
+/// enough. `None` where [`ChangedLetters::all`] finds that the shell takes them.
 fn letters_with_a_case(
     classes: &[&'static Deviation],
     script: &str,
@@ -1879,9 +1917,10 @@ fn letters_with_a_case(
     let explain = |letters: &ChangedLetters| {
         explain_letters(classes, letters, filename, shell, port, oracle, runner)
     };
-    let in_names = ChangedLetters::in_names(script);
+    let dialect = port_dialect(script, filename, shell);
+    let in_names = ChangedLetters::all(script, dialect)?.in_names();
     explain(&in_names).or_else(|| {
-        let all = ChangedLetters::all(script);
+        let all = ChangedLetters::all(script, dialect)?;
         let is_another = all.twin(without_case) != in_names.twin(without_case);
         is_another.then(|| explain(&all)).flatten()
     })
@@ -4985,9 +5024,11 @@ mod tests {
             // A variable with the name of a function.
             "#!/bin/bash\nß() { echo; }\nß=1\nfor ß in \"$ß\" \"${ß}\"; do ß; done\n",
             // The oracle reads the script as bash only when it is told to.
-            "#!/bin/zsh\né=1\necho \"$é\" $x\n",
+            "#!/bin/osh\né=1\necho \"$é\" $x\n",
             // The oracle gives SC3049 for the floor of yash, and the rules of yash drop it.
             "#!/bin/yash\ntrap 'echo' é\necho \"$é\"\n",
+            // yash takes the letter in `${é}` and not in `$é`.
+            "#!/bin/yash\né=1\necho \"$é\" \"$aé\"\n",
             // The name of a signal has a case, and the twin has none.
             "#!/bin/sh\ntrap 'echo' \"$é\" ${é}\n",
             // Both tools give SC1132 for each `&`, and neither gives one in the twin.
@@ -5010,7 +5051,7 @@ mod tests {
                 ids(&sanctioned(script, "-", None, port, oracle, runner))
             };
             let classes = sanctions(&port, &oracle, Some(&runner));
-            let expected: &[&str] = if script.contains("zsh") || script.contains("yash") {
+            let expected: &[&str] = if script.contains("/osh") || script.contains("yash") {
                 &["letters-outside-ascii", "added-dialect"]
             } else {
                 &["letters-outside-ascii"]
@@ -5062,6 +5103,44 @@ mod tests {
                 assert!(without.len() < port.len(), "{script}: {code}");
                 let classes = sanctioned(script, "-", None, &without, &oracle, Some(&runner));
                 assert!(classes.is_empty(), "{script}: {code} {:?}", ids(&classes));
+            }
+        }
+    }
+
+    /// ksh93, zsh and yash run each script. The answer of a port that reads the names as bash does
+    /// is wrong there.
+    #[test]
+    fn a_letter_explains_no_refusal_of_a_name_that_the_shell_takes() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        for header in [
+            "#!/bin/ksh\n",
+            "#!/bin/sh\n# shellcheck shell=ksh\n",
+            "#!/bin/zsh\n",
+            "#!/usr/bin/yash\n",
+        ] {
+            for body in [
+                "é=1\necho \"${é}\"\n",
+                "for é in a b; do echo \"${é}\"; done\n",
+                "été=(a b)\necho \"${été[1]}\"\nrm $1\n",
+                "for é in a; do (\n",
+            ] {
+                let script = format!("{header}{body}");
+                let (port, oracle) = both(&script, None, &runner);
+                let sanctions = |port: &[CommentKey]| {
+                    let classes = sanctioned(&script, "-", None, port, &oracle, Some(&runner));
+                    ids(&classes)
+                };
+                assert!(port == oracle || !sanctions(&port).is_empty(), "{script}");
+                // As many lines as the header, so that each place is the same.
+                let bash = format!(
+                    "#!/bin/bash\n{}{body}",
+                    "\n".repeat(header.lines().count() - 1)
+                );
+                let as_bash = crate::port_keys(&bash, "-", None).expect("port");
+                assert_ne!(as_bash, port, "{script}");
+                assert_eq!(sanctions(&as_bash), [""; 0], "{script}");
             }
         }
     }
@@ -5135,29 +5214,37 @@ mod tests {
         );
         let names = function_names_with_a_case(script);
         assert_eq!(
-            with_other_letters(script, &names, &[], |_| '日'),
+            with_other_letters(script, &names, &[], None, |_| '日'),
             "É() { 日=1; }; function  ǆ { É \"$日\" a日; }\nfunction\nǅ (\n)\n日=日"
         );
         assert_eq!(
-            with_other_letters(script, &names, &[], neighbour_with_the_same_case),
+            with_other_letters(script, &names, &[], None, neighbour_with_the_same_case),
             "É() { à=1; }; function  ǆ { É \"$Ê\" aÊ; }\nfunction\nǅ (\n)\n日=ê"
         );
         assert_eq!(neighbour_with_the_same_case('ÿ'), 'þ');
         let script = "\\été \"\\$é\" \\é=é 'é'été a&é";
+        let all = |dialect| ChangedLetters::all(script, dialect).expect("letters to change");
         assert_eq!(
-            ChangedLetters::all(script).twin(without_case),
+            all(Dialect::Bash).twin(without_case),
             "\\ét日 \"\\$日\" \\é=日 '日'日t日 a&日"
         );
         assert_eq!(
-            ChangedLetters::in_names(script).twin(without_case),
+            all(Dialect::Bash).in_names().twin(without_case),
             "\\ét日 \"\\$日\" \\é=日 'é'ét日 a&é"
         );
+        assert_eq!(
+            all(Dialect::Yash).twin(without_case),
+            "\\été \"\\$日\" \\é=é 'é'été a&é"
+        );
+        assert!(ChangedLetters::all(script, Dialect::Ksh).is_none());
+        assert!(ChangedLetters::all(script, Dialect::Zsh).is_none());
         // The name of a function is the name of a variable in these places.
         assert_eq!(
             with_other_letters(
                 "É=1 É+=2 É[1]=3; for  É in ${É} ${!É}; do É; done",
                 &HashSet::from(["É"]),
                 &[],
+                None,
                 |_| '日'
             ),
             "日=1 日+=2 日[1]=3; for  日 in ${日} ${!日}; do É; done"
@@ -5324,6 +5411,10 @@ mod tests {
             ),
             (
                 "#!/bin/bash\né=1\necho \"$é\" $1\n",
+                "letters-outside-ascii",
+            ),
+            (
+                "#!/bin/ksh\né=1\necho \"$é\" ${é} $1\n",
                 "letters-outside-ascii",
             ),
             (

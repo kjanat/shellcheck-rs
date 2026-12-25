@@ -324,3 +324,41 @@ fn a_letter_outside_ascii_is_no_part_of_the_name_of_a_variable() {
         assert_eq!(codes(Shell::Bash, &script), [2276, 2154], "{script:?}");
     }
 }
+
+/// ksh93, zsh and yash run each script and print a value, in a UTF-8 locale. `ShellCheck` gives
+/// SC2296 for each.
+#[test]
+fn a_letter_outside_ascii_is_part_of_a_name_where_the_shell_takes_it() {
+    for dialect in [Dialect::Ksh, Dialect::Zsh, Dialect::Yash] {
+        for script in [
+            "é=1; echo \"${é}\"",
+            "for é in a b; do echo \"${é}\"; done",
+            "aé=1; echo \"${aé}\" $((aé + 1))",
+            "été=(a b); echo \"${été[1]}\"",
+        ] {
+            let codes = codes_as(Some(dialect), script);
+            let foreign = [1036, 1072, 1073, 1088, 2276, 2296];
+            assert!(
+                !codes.iter().any(|code| foreign.contains(code)),
+                "{} {script}: {codes:?}",
+                dialect.name()
+            );
+        }
+    }
+    for dialect in [Dialect::Ksh, Dialect::Zsh] {
+        assert_eq!(codes_as(Some(dialect), "é=1; echo \"$é\""), [0; 0]);
+    }
+    // yash prints `$é` as it stands, and an `é` after the value of `a`.
+    assert_eq!(
+        codes_as(Some(Dialect::Yash), "é=1; echo \"$é\" \"$aé\""),
+        [2154]
+    );
+    // The other shells run a command with the name `é=1`.
+    for dialect in Dialect::ALL {
+        let takes_it = [Dialect::Ksh, Dialect::Zsh, Dialect::Yash].contains(&dialect);
+        assert_eq!(codes_as(Some(dialect), "é=1").contains(&2276), !takes_it);
+    }
+    // The script names its shell.
+    let codes = codes_as(None, "#!/bin/sh\n# shellcheck shell=ksh\né=1; echo \"$é\"");
+    assert_eq!(codes, [0; 0]);
+}

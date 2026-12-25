@@ -8,6 +8,9 @@
   error of a script as one `SyntaxError` value: its kind, the bytes to blame,
   where the parser stopped, the constructs that were open, and whether the shell
   stops there too. A here document names the first line that resembles its end.
+- `rshellcheck_core::parser::parse_script_as` takes the dialect that `--shell`
+  names, also one that ShellCheck lacks. `DetailedParse::dialect` is the dialect
+  the script was read as.
 - `rshellcheck_core::ParsedScript` parses a script once and gives its syntax error,
   its tree and, through `check`, the comments of `check_script`.
 - SC9003, an error for a bash script that ShellCheck accepts and bash refuses,
@@ -62,6 +65,10 @@
 - `é() { echo hi; }` and `function é { echo hi; }` parse, as in bash and
   ShellCheck. A letter outside ASCII that has a case is part of the name of a
   function. The parser stopped at it with SC1036 or SC1083.
+- In a script for ksh, zsh or yash such a letter is part of the name of a
+  variable, as in these shells: `é=1; echo "${é}"` gets no SC2276, and
+  `for é in a b` parses. ShellCheck gives SC2296 for the `${é}`, and the port
+  gives nothing. In other shells `é=1` is a command and still gets SC2276.
 - `'Zा'a` gets no SC1011, as in ShellCheck. The vowel sign at the end of the
   string is no letter.
 - A function definition with a backslash and a line break between its name and

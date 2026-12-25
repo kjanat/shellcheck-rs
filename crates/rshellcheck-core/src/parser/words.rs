@@ -2,6 +2,7 @@
 use super::ALMOST_SPACE_CHARS;
 use super::BRACED_QUOTABLE;
 use super::DOUBLE_QUOTABLE;
+use super::Dialect;
 use super::InnerToken;
 use super::PARAM_SUB_SPECIAL_CHARS;
 use super::PResult;
@@ -14,6 +15,7 @@ use super::Token;
 use super::UNICODE_DOUBLE_QUOTES;
 use super::UNICODE_SINGLE_QUOTES;
 use super::ast_lib;
+use super::is_cased_letter_outside_ascii;
 use super::is_glob_class_terminator;
 use super::is_letter;
 use super::is_upstream_variable_char;
@@ -23,6 +25,12 @@ use reblessive::Stk;
 
 use super::located_syntax_error::NestedText;
 use super::located_syntax_error::TextInTheScript;
+
+/// Whether `c` starts the name of a variable. `letters` says whether a letter outside ASCII that
+/// has a case does.
+fn starts_a_name(c: char, letters: bool) -> bool {
+    c == '_' || c.is_ascii_alphabetic() || letters && is_cased_letter_outside_ascii(c)
+}
 
 impl Parser {
     // words
@@ -1396,8 +1404,11 @@ impl Parser {
                     },
                 ));
             }
-            if c == '_' || c.is_ascii_alphabetic() {
-                let name = self.read_variable_name()?;
+            // yash takes a letter outside ASCII in `${é}`, and prints `$é` as it stands.
+            let letters = self.parse_dialect.takes_letters_outside_ascii_in_names()
+                && self.parse_dialect != Dialect::Yash;
+            if starts_a_name(c, letters) {
+                let name = self.read_name(letters)?;
                 let word = self.make_literal_word(&name, word_pos);
                 let id = self.next_id_between(start, self.pos());
                 if self.peek() == Some('[') {
@@ -1424,9 +1435,14 @@ impl Parser {
     }
 
     pub(super) fn read_variable_name(&mut self) -> PResult<String> {
+        self.read_name(self.parse_dialect.takes_letters_outside_ascii_in_names())
+    }
+
+    /// `letters` says whether a letter outside ASCII that has a case is part of the name.
+    fn read_name(&mut self, letters: bool) -> PResult<String> {
         let mut s = String::new();
         match self.peek() {
-            Some(c) if c == '_' || c.is_ascii_alphabetic() => {
+            Some(c) if starts_a_name(c, letters) => {
                 self.bump();
                 s.push(c);
             }
@@ -1439,7 +1455,7 @@ impl Parser {
             }
         }
         while let Some(c) = self.peek() {
-            if c == '_' || c.is_ascii_alphanumeric() {
+            if starts_a_name(c, letters) || c.is_ascii_digit() {
                 self.bump();
                 s.push(c);
             } else {

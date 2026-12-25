@@ -1238,32 +1238,68 @@ t: 1: é=1: not found
 $é
 ```
 
-`é=1` is a command and `$é` is a `$` and a letter, for `日` as well. bash and
-dash were run in the C.UTF-8 and the C locale. ksh, zsh and busybox are not
-installed here.
+`é=1` is a command and `$é` is a `$` and a letter, for `日` as well. bash 3.2,
+5.2 and 5.3, dash, busybox 1.35, mksh, lksh, oksh, loksh, posh and
+`zsh --emulate sh` all read them so, in the C.UTF-8 and in the C locale.
+
+Three shells take the letter in a name in the C.UTF-8 locale. Here `k.sh` holds
+`é=1`, `echo "$é" "${é}"` and `for é in a b; do echo "${é}"; done`:
+
+```
+$ ksh93 k.sh; zsh k.sh; yash k.sh
+1 1
+a
+b
+1 1
+a
+b
+$é 1
+a
+b
+```
+
+ksh93u+m 1.0.4 and 1.0.10 and zsh 5.8.1 and 5.9 take it everywhere. yash 2.52
+and 2.60 take it in `é=1`, `for é`, `read é`, `$((é+1))` and `${é}`, and print
+`$é` as it stands. They take `日` in the same places. In the C locale ksh93 and
+zsh refuse the letter, and yash can't read the script. bosh, osh, brush and the
+BSD shells were not run.
 
 **Why.** `variableStart` is `upper <|> lower <|> oneOf "_"`, and Parsec's `upper`
 and `lower` take every letter that Unicode gives a case. So ShellCheck reads
 `é=1` as an assignment, `$é` as an expansion (and then reports SC2296),
-`for é in` as a loop and `{é}>f` as a redirection. A letter without a case,
-such as `日`, is read as the shells read it.
+`for é in` as a loop and `{é}>f` as a redirection. It does so for every shell,
+and SC2296 calls each expansion wrong. A letter without a case, such as `日`, is
+never part of a name to it, which is wrong for ksh93, zsh and yash.
 
-**Port: diverges.** Deviation `letters-outside-ascii`. The port gives the SC2276
-of the second command for both. It rejects `for é in a; do :; done`, as both
-tools reject `for 日 in`. dash rejects both too, and bash reports
-`` `é': not a valid identifier `` when the loop runs. The name of a function is
-different: bash runs `é() { echo hi; }; é`, and both tools take the letter
-there (dash refuses it, and both give SC3033 for `sh`).
+**Port: diverges.** Deviation `letters-outside-ascii`. In a script for ksh, zsh
+or yash the port takes the letter as ShellCheck does, but for the `$é` of yash,
+and gives no SC2296. The harness takes out an SC2296 of the oracle only where the
+port's own check lists it as left out, equally often. It makes no other allowance
+where the shell takes the letter, so a port that refuses such a name differs.
+Both tools are still wrong about three things in these shells. They reject
+`for 日 in`, give SC2276 for `日=1`, and give SC2154 for an `a` in `$aé`.
+
+For every other shell the port gives the SC2276 of the second command for both.
+It rejects `for é in a; do :; done`, as both tools reject `for 日 in`. dash
+rejects both too, and bash reports `` `é': not a valid identifier `` when the
+loop runs. The name of a function is different: bash runs
+`é() { echo hi; }; é`, and both tools take the letter there (dash refuses it, and
+both give SC3033 for `sh`).
 
 The harness writes `日` for each letter outside ASCII that has a case, except in
-the name of a function, which is a word before a `(` or after `function`. The
-port must answer the same for that twin. The oracle
-must answer the same when each letter is replaced by another one with a case, so
-that its answer depends on the case alone. Its answer for the twin is then
-compared with the port's. SC3049 is about the case of a letter in the name of a
-signal, and `日` has none. Both tools must give it for the script itself. For
-`trap 'echo' "$é"` in `sh`, where ShellCheck reads an expansion, it must give
-the port's SC3049 with a `\` before the `$`.
+the name of a function, which is a word before a `(` or after `function`. In a
+script for yash it writes `日` in `$é` alone, so a yash script such as
+`é=1; echo $é`, where ShellCheck gives no SC2086 because of the `é=1`, stays a
+difference. The port must answer the same for that twin. The oracle must answer
+the same when each letter is replaced by another one with a case, so that its
+answer depends on the case alone. Its answer for the twin is then compared with
+the port's.
+
+SC3049 is about the case of a letter in the name of a signal, and `日` has none.
+Both tools must give it for the script itself. For `trap 'echo' "$é"` in `sh`,
+where ShellCheck reads an expansion, it must give the port's SC3049 with a `\`
+before the `$`. The harness does not ask whether the port misses an SC3049 for
+such a text.
 
 The deviation covers names of variables only. `variableChars` also tells what
 comes after a quote, a `&` or a `\`, and there the port takes the letters that

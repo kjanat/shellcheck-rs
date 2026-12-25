@@ -34,6 +34,7 @@ use crate::ast::Piped;
 use crate::ast::Quoted;
 use crate::ast::Token;
 use crate::ast_lib;
+use crate::dialect::Dialect;
 use crate::interface::NoExternalSources;
 use crate::interface::Position as FilePosition;
 use crate::interface::Severity;
@@ -281,6 +282,8 @@ pub struct DetailedParse {
     /// to it: ShellCheck keeps the commands before an unmatched keyword. A
     /// `disable=` directive for the comments on the error hides it.
     pub syntax_error: Option<SyntaxError>,
+    /// The dialect the script was read as.
+    pub dialect: Dialect,
 }
 
 /// Cursor snapshot for backtracking.
@@ -395,7 +398,7 @@ pub struct Parser {
     frozen_contexts: Option<ContextStack>,
     /// What the caller knows of the dialect: the `--shell` dialect when
     /// `shell_flag_specified`, else the one the file name implies.
-    shell_hint: Option<Shell>,
+    shell_hint: Option<Dialect>,
     /// Whether the caller passed `--shell`, which like a `shell=` directive
     /// means the shebang no longer decides anything and is not checked.
     shell_flag_specified: bool,
@@ -403,11 +406,12 @@ pub struct Parser {
     /// `readScriptFile` settles it before reading the body, and a sourced
     /// file is parsed as the dialect of the file that sources it.
     ///
-    /// Two parse decisions consult it: a ksh `|&` (see
-    /// `ksh_coprocess_op_ahead`), and a `!` with nothing to negate, which
+    /// Three parse decisions consult it: a ksh `|&` (see
+    /// `ksh_coprocess_op_ahead`), a `!` with nothing to negate, which
     /// upstream's parser rejects for every dialect (see `empty_negation_ok`
-    /// and `PARITY-NOTES.md`).
-    parse_shell_type: Shell,
+    /// and `PARITY-NOTES.md`), and a letter outside ASCII in the name of a
+    /// variable (see `read_variable_name`).
+    parse_dialect: Dialect,
     /// Whether this parser reads the checked script or a file it sources
     /// (`readScriptFile sourced`).
     script_file: ScriptFile,
@@ -599,9 +603,9 @@ impl Parser {
         shell_hint: Option<Shell>,
     ) -> Self {
         Self {
-            shell_hint,
+            shell_hint: shell_hint.map(Dialect::from),
             shell_flag_specified,
-            parse_shell_type: Shell::Bash,
+            parse_dialect: Dialect::Bash,
             script_file: ScriptFile::Checked,
             reading_of_the_shell: ReadingOfTheShell::Allowed,
             rc_annotations: Vec::new(),
@@ -1220,20 +1224,21 @@ impl Parser {
         Ok(str)
     }
 
+    /// The upstream shell whose grammar holds for the dialect.
+    const fn parse_shell_type(&self) -> Shell {
+        self.parse_dialect.floor()
+    }
+
     /// `subParse`: a parser over a different input, continuing this one's id
     /// space, context stack and annotation scope. Parsec's state is swapped,
     /// but everything in the `StateT` underneath it -- contexts, problems --
     /// carries straight through, so the sub-parse's diagnostics name the
     /// productions that contain it.
     pub(super) fn sub_parser(&self, input: &str, start: &Position) -> Self {
-        let mut sub = Self::with_shell_flag(
-            &self.filename,
-            input,
-            self.shell_flag_specified,
-            self.shell_hint,
-        );
+        let mut sub = Self::with_shell_flag(&self.filename, input, self.shell_flag_specified, None);
+        sub.shell_hint = self.shell_hint;
         sub.reading_of_the_shell = self.reading_of_the_shell.for_sub_parse();
-        sub.parse_shell_type = self.parse_shell_type;
+        sub.parse_dialect = self.parse_dialect;
         sub.script_file = self.script_file;
         sub.line = start.line;
         sub.col = start.column;
@@ -1272,7 +1277,7 @@ impl Parser {
         if !self.committed {
             self.problems.extend(sub.problems);
             let nested = sub.nested_text;
-            let shell = self.parse_shell_type;
+            let shell = self.parse_shell_type();
             self.syntax_error = self.syntax_error.take().or_else(|| {
                 sub.syntax_error
                     .map(|error| Box::new(error.in_nested_text(nested, shell)))
@@ -1903,13 +1908,21 @@ pub fn parse_script_spec(spec: &ParseSpec) -> ParseOutput {
 /// [`parse_script_spec`] with the syntax error as data.
 #[must_use]
 pub fn parse_script_detailed(spec: &ParseSpec) -> DetailedParse {
+    parse_script_as(spec, None)
+}
+
+/// [`parse_script_detailed`], with the dialect that `--shell` names. It replaces the hint, which
+/// can't name a dialect that upstream lacks.
+#[must_use]
+pub fn parse_script_as(spec: &ParseSpec, dialect: Option<Dialect>) -> DetailedParse {
     finish_parse(|| {
         let mut p = Parser::with_shell_flag(
             &spec.filename,
             &spec.script,
-            spec.shell_flag_specified,
+            spec.shell_flag_specified || dialect.is_some(),
             spec.shell_hint,
         );
+        p.shell_hint = dialect.or(p.shell_hint);
         p.sys = Rc::clone(&spec.sys);
         p.rc_annotations.clone_from(&spec.rc_annotations);
         p.rc_notes.clone_from(&spec.rc_notes);
@@ -1951,9 +1964,9 @@ fn is_letter(c: char) -> bool {
 /// Whether Parsec's `upper <|> lower` takes a character outside ASCII: a letter of the Unicode
 /// categories Lu, Lt or Ll.
 ///
-/// `variableStart` and `variableChars` take one. The shells take it in the name of a function,
-/// and never in the name of a variable, so the port reads it in the first, and as the start of a
-/// word after a quote, a `&` or a `\`.
+/// `variableStart` and `variableChars` take one. The port reads it in the name of a function, as
+/// the start of a word after a quote, a `&` or a `\`, and in the name of a variable where
+/// [`Dialect::takes_letters_outside_ascii_in_names`] says that the shell takes it.
 #[must_use]
 pub fn is_cased_letter_outside_ascii(c: char) -> bool {
     static CASED: std::sync::LazyLock<Option<regex::Regex>> =
@@ -1989,6 +2002,7 @@ fn finish_parse(parser: impl Fn() -> Parser) -> DetailedParse {
         return DetailedParse {
             output: parse_to_output(&mut strict).output,
             syntax_error: parsed.syntax_error,
+            dialect: parsed.dialect,
         };
     }
     parsed
@@ -2030,6 +2044,7 @@ async fn parse_to_output_on(p: &mut Parser, stk: &mut Stk) -> DetailedParse {
                 sources: std::mem::take(&mut p.sources),
             },
             syntax_error,
+            dialect: p.parse_dialect,
         };
     }
     // Reattach here-doc bodies collected during parsing.
@@ -2057,6 +2072,7 @@ async fn parse_to_output_on(p: &mut Parser, stk: &mut Stk) -> DetailedParse {
                 sources: std::mem::take(&mut p.sources),
             },
             syntax_error,
+            dialect: p.parse_dialect,
         };
     }
     // Parse succeeded (we always return a tree in the slice); emit notes+problems.
@@ -2085,6 +2101,7 @@ async fn parse_to_output_on(p: &mut Parser, stk: &mut Stk) -> DetailedParse {
             sources: std::mem::take(&mut p.sources),
         },
         syntax_error,
+        dialect: p.parse_dialect,
     }
 }
 

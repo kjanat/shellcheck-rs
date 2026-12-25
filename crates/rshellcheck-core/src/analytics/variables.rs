@@ -265,7 +265,27 @@ pub(super) fn check_commarrays(_params: &Parameters, t: &Token, out: &mut Out) {
     }
 }
 
-pub(super) fn check_bad_parameter_substitution(_params: &Parameters, t: &Token, out: &mut Out) {
+/// Whether an expansion starts with a letter outside ASCII that the shell takes in a name.
+fn bps_is_a_name_of_the_shell(params: &Parameters, first: &Token) -> bool {
+    params.dialect.takes_letters_outside_ascii_in_names()
+        && matches!(&*first.inner, InnerToken::T_Literal(s)
+            if s.starts_with(crate::parser::is_cased_letter_outside_ascii))
+}
+
+/// The SC2296 of upstream that [`check_bad_parameter_substitution`] leaves out, since the shell
+/// takes the letter.
+pub(super) fn withheld_bad_parameter_substitution(params: &Parameters, t: &Token, out: &mut Out) {
+    if let InnerToken::T_DollarBraced { op, .. } = &*t.inner
+        && let InnerToken::T_NormalWord(contents) = &*op.inner
+        && let Some(first) = contents.first()
+        && !bps_is_indirection(contents)
+        && bps_is_a_name_of_the_shell(params, first)
+    {
+        bps_check_first(first, out);
+    }
+}
+
+pub(super) fn check_bad_parameter_substitution(params: &Parameters, t: &Token, out: &mut Out) {
     if let InnerToken::T_DollarBraced { op, .. } = &*t.inner
         && let InnerToken::T_NormalWord(contents) = &*op.inner
         && let Some(first) = contents.first()
@@ -277,7 +297,7 @@ pub(super) fn check_bad_parameter_substitution(_params: &Parameters, t: &Token, 
                 2082,
                 "To expand via indirection, use arrays, ${!name} or (for sh only) eval.",
             );
-        } else {
+        } else if !bps_is_a_name_of_the_shell(params, first) {
             bps_check_first(first, out);
         }
     }

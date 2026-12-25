@@ -153,8 +153,15 @@ fn trap_execution_is_visible(
     let Some(action) = action else {
         return false;
     };
-    let parsed = crate::parser::parse_script_with("-", &action, true, Some(params.shell));
-    let Some(action_root) = parsed.root else {
+    let parsed = crate::parser::parse_script_as(
+        &crate::parser::ParseSpec {
+            filename: "-".to_string(),
+            script: action,
+            ..crate::parser::ParseSpec::default()
+        },
+        Some(params.dialect),
+    );
+    let Some(action_root) = parsed.output.root else {
         return false;
     };
     let safe_command = |name: &str, words: &[Token]| {

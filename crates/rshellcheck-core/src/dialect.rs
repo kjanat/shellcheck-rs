@@ -135,6 +135,13 @@ impl Dialect {
         )
     }
 
+    /// Whether the shell takes a letter outside ASCII in the name of a variable, in a UTF-8 locale
+    /// and with its default options. ksh93, zsh and yash do.
+    #[must_use]
+    pub const fn takes_letters_outside_ascii_in_names(self) -> bool {
+        matches!(self, Self::Ksh | Self::Zsh | Self::Yash)
+    }
+
     /// Resolves the name in a `shell=` directive or a shebang. Accepts every
     /// [`Dialect::name`] and upstream's `shellForExecutable` aliases.
     #[must_use]
