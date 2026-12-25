@@ -359,8 +359,9 @@ pub struct Parser {
     /// While `$((` or `((` is tried as the shell reads it: whether a line feed went by with a here
     /// document waiting. `None` at any other time, when such a line feed starts the body.
     line_feed_passed: Option<bool>,
-    // body text collected for each pending heredoc, keyed by id
-    heredoc_bodies: BTreeMap<Id, Vec<Token>>,
+    /// The body of each here document read so far, by the id of its token. Bodies are only added at
+    /// the end, so an attempt goes back by cutting off what it added.
+    heredoc_bodies: Vec<(Id, Vec<Token>)>,
     /// The productions currently being parsed, innermost last. Haskell keeps
     /// the same stack as `ContextName pos str` and reports the innermost two
     /// when a parse fails (`notesForContext`).
@@ -632,7 +633,7 @@ impl Parser {
             problems: Vec::new(),
             pending_heredocs: Vec::new(),
             line_feed_passed: None,
-            heredoc_bodies: BTreeMap::new(),
+            heredoc_bodies: Vec::new(),
             contexts: ContextStack::new(),
             open_starts: Vec::new(),
             ann_contexts: Vec::new(),
@@ -853,7 +854,7 @@ impl Parser {
         // The here documents still to read are in Parsec's state too, so each
         // attempt that crosses a line feed reads them again.
         let pending = self.pending_heredocs.clone();
-        let bodies = self.bodies_of_waiting_heredocs();
+        let bodies = self.heredoc_bodies.len();
         if self.reads_parentheses_before_heredocs() {
             let problems = self.problems.len();
             let contexts = self.contexts.clone();
@@ -875,7 +876,7 @@ impl Parser {
             self.committed = committed;
             self.reset(m);
             self.pending_heredocs.clone_from(&pending);
-            self.put_back(bodies.clone());
+            self.heredoc_bodies.truncate(bodies);
             self.notes.truncate(notes);
             self.problems.truncate(problems);
             self.contexts = contexts;
@@ -892,7 +893,7 @@ impl Parser {
         self.committed = committed;
         self.reset(m);
         self.pending_heredocs.clone_from(&pending);
-        self.put_back(bodies.clone());
+        self.heredoc_bodies.truncate(bodies);
         self.notes.truncate(notes);
         self.syntax_error.clone_from(&syntax_error);
         self.frozen_contexts.clone_from(&frozen);
@@ -919,7 +920,7 @@ impl Parser {
         self.frozen_contexts = frozen;
         self.reset(m);
         self.pending_heredocs = pending;
-        self.put_back(bodies);
+        self.heredoc_bodies.truncate(bodies);
         expected(self, stk).await
     }
 
@@ -938,19 +939,6 @@ impl Parser {
             && !self.pending_heredocs.is_empty()
             && self.line_feed_passed.is_none()
             && self.reading_of_the_shell != ReadingOfTheShell::Refused
-    }
-
-    /// The bodies read so far, to put back after an attempt that may read the here documents
-    /// that wait. `None` where none waits: the attempt can then only read a document that it
-    /// opens itself, under an id that no later token has.
-    fn bodies_of_waiting_heredocs(&self) -> Option<BTreeMap<Id, Vec<Token>>> {
-        (!self.pending_heredocs.is_empty()).then(|| self.heredoc_bodies.clone())
-    }
-
-    fn put_back(&mut self, bodies: Option<BTreeMap<Id, Vec<Token>>>) {
-        if let Some(bodies) = bodies {
-            self.heredoc_bodies = bodies;
-        }
     }
 
     /// Fail the current production outright, Haskell `fail "msg"`. The message
@@ -1066,7 +1054,7 @@ impl Parser {
         let committed = self.committed;
         let frozen = self.frozen_contexts.clone();
         let pending = self.pending_heredocs.clone();
-        let bodies = self.heredoc_bodies.clone();
+        let bodies = self.heredoc_bodies.len();
         if let Ok(v) = f(self, stk).await
             && self.committed == committed
         {
@@ -1078,7 +1066,7 @@ impl Parser {
             self.syntax_error = syntax_error;
             self.frozen_contexts = frozen;
             self.pending_heredocs = pending;
-            self.heredoc_bodies = bodies;
+            self.heredoc_bodies.truncate(bodies);
             Err(())
         }
     }
@@ -1107,7 +1095,7 @@ impl Parser {
         let frozen = self.frozen_contexts.clone();
         let failure = self.failure.clone();
         let pending = self.pending_heredocs.clone();
-        let bodies = self.heredoc_bodies.clone();
+        let bodies = self.heredoc_bodies.len();
         let syntax_error = self.syntax_error.clone();
         let out = f(self, stk).await.ok();
         if out.is_some() {
@@ -1121,7 +1109,7 @@ impl Parser {
         self.committed = committed;
         self.frozen_contexts = frozen;
         self.pending_heredocs = pending;
-        self.heredoc_bodies = bodies;
+        self.heredoc_bodies.truncate(bodies);
         self.syntax_error = syntax_error;
         out
     }
@@ -2174,12 +2162,16 @@ fn unescape_backtick(raw: &str, quoted: bool) -> Vec<(char, std::ops::Range<usiz
 }
 
 /// `reattachHereDocs`, bottom up as `doTransform` runs.
-fn reattach_heredocs(mut t: Token, bodies: &BTreeMap<Id, Vec<Token>>) -> Token {
-    reattach_in_place(&mut t, bodies);
+fn reattach_heredocs(mut t: Token, bodies: &[(Id, Vec<Token>)]) -> Token {
+    let bodies = bodies
+        .iter()
+        .map(|(id, body)| (*id, body.as_slice()))
+        .collect();
+    reattach_in_place(&mut t, &bodies);
     t
 }
 
-fn reattach_in_place(t: &mut Token, bodies: &BTreeMap<Id, Vec<Token>>) {
+fn reattach_in_place(t: &mut Token, bodies: &BTreeMap<Id, &[Token]>) {
     // The walk fills a here-document after it has visited the document's
     // children. The body arrives after that visit, and the walk never
     // enters it.
@@ -2191,7 +2183,7 @@ fn reattach_in_place(t: &mut Token, bodies: &BTreeMap<Id, Vec<Token>>) {
             && let Some(list) = bodies.get(&id)
         {
             if let InnerToken::T_HereDoc { body, .. } = t.inner_mut() {
-                body.clone_from(list);
+                body.extend_from_slice(list);
             }
             continue;
         }

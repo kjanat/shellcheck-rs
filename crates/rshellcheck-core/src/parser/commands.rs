@@ -2794,7 +2794,7 @@ impl Parser {
                 }
                 Quoted::Unquoted => self.read_here_data(stk, &body, &doc_start).await?,
             };
-            self.heredoc_bodies.insert(hd.id, tokens);
+            self.heredoc_bodies.push((hd.id, tokens));
         }
         Ok(())
     }

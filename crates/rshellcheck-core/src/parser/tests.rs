@@ -474,6 +474,170 @@ mod redirect_heredoc_tests {
         assert_eq!(failure("cat <<E $((1+1))\n$((2\n+2))\nE\n"), [""; 0]);
     }
 
+    /// Each here document of the script with the text and the variables of its body, in the order
+    /// of the words after `<<`.
+    fn documents(script: &str) -> Vec<(String, String)> {
+        let out = parse_script("-", script);
+        let mut found = Vec::new();
+        let root = out.root.expect("parse produced a tree");
+        root.visit_preorder(&mut |t| {
+            let InnerToken::T_HereDoc { delim, body, .. } = &*t.inner else {
+                return;
+            };
+            let mut text = String::new();
+            for part in body {
+                part.visit_preorder(&mut |t| match &*t.inner {
+                    InnerToken::T_Literal(literal) => text.push_str(literal),
+                    InnerToken::T_DollarBraced { .. } => text.push('$'),
+                    _ => {}
+                });
+            }
+            let start = &out.positions[&t.id].0;
+            found.push(((start.line, start.column), delim.clone(), text));
+        });
+        found.sort();
+        found
+            .into_iter()
+            .map(|(_, delim, text)| (delim, text))
+            .collect()
+    }
+
+    /// The parser tries one reading after the other, and each one that crosses a line feed reads
+    /// the here documents that wait. Every document has its body in the tree, whatever was tried
+    /// after the document or across it.
+    #[test]
+    fn an_attempt_that_fails_leaves_every_here_document_its_body() {
+        for (script, expected) in [
+            // `((` is two subshells, and both readings cross the body of `E`.
+            (
+                "cat <<A\na$a\nA\ncat <<E; ((echo b\n$e\nE\n) )\ncat <<Z\nz\nZ\n",
+                &[("A", "a$a\n"), ("E", "$e\n"), ("Z", "z\n")][..],
+            ),
+            // The same for `$((`, with one attempt inside the other.
+            (
+                "cat <<A\na\nA\ncat <<E $((echo $((echo b\n$e\nE\n) ) ) )\n",
+                &[("A", "a\n"), ("E", "$e\n")],
+            ),
+            // The reading as arithmetic opens `F` too, and fails.
+            (
+                "cat <<A\na\nA\necho $((cat <<F\nf\nF\n) )\n",
+                &[("A", "a\n"), ("F", "f\n")],
+            ),
+            (
+                "cat <<E $((cat <<F\ne\nE\nf\nF\n) )\n",
+                &[("E", "e\n"), ("F", "f\n")],
+            ),
+            (
+                "cat <<E <<F; cat <<G $((echo b\ne\nE\n$f\nF\ng\nG\n) )\n",
+                &[("E", "e\n"), ("F", "$f\n"), ("G", "g\n")],
+            ),
+            // Backticks have a parser of their own, and a document before it in the outer one.
+            (
+                "cat <<A\na\nA\nx=`cat <<E; ((echo b\n$e\nE\n) )`\ncat <<Z\nz\nZ\n",
+                &[("A", "a\n"), ("E", "$e\n"), ("Z", "z\n")],
+            ),
+            (
+                "cat <<A; ((x=`cat <<E\n$e\nE\n`\na\nA\n) )\n",
+                &[("A", "a\n"), ("E", "$e\n")],
+            ),
+            // The line feed after `fi` is read once to see that the keyword ends there.
+            (
+                "cat <<A\na\nA\nif cat <<E; then cat <<F; fi\n$e\nE\nf\nF\n",
+                &[("A", "a\n"), ("E", "$e\n"), ("F", "f\n")],
+            ),
+            // The word after `builtin` is read once to see which command it is.
+            (
+                "cat <<A\na\nA\ncat <<E; builtin \"$(echo\n$e\nE\n)\"\n",
+                &[("A", "a\n"), ("E", "$e\n")],
+            ),
+        ] {
+            let script = format!("#!/bin/dash\n{script}");
+            let found = documents(&script);
+            let found: Vec<_> = found
+                .iter()
+                .map(|(delim, text)| (delim.as_str(), text.as_str()))
+                .collect();
+            assert_eq!(found, expected, "{script}");
+        }
+    }
+
+    /// `try` and `lookAhead` put back Parsec's state, which holds the here documents that wait and
+    /// the bodies read so far.
+    #[test]
+    fn going_back_drops_the_bodies_of_an_attempt_and_no_other() {
+        let state = |p: &Parser| {
+            let waiting: Vec<_> = p.pending_heredocs.iter().map(|hd| hd.id).collect();
+            (p.idx, waiting, format!("{:?}", p.heredoc_bodies))
+        };
+        // Reads the body of `B`, and the document `C`, which starts after it.
+        let read_on = async |p: &mut Parser, stk: &mut Stk| -> PResult<()> {
+            let bodies = p.heredoc_bodies.len();
+            p.linefeed(stk).await?;
+            assert_eq!(p.heredoc_bodies.len(), bodies + 1);
+            let after_b = state(p);
+            // An attempt inside the attempt keeps the body of `B`.
+            let nested: PResult<()> = p
+                .try_parse(stk, async |p, stk| {
+                    p.read_and_or(stk).await?;
+                    p.linefeed(stk).await?;
+                    assert_eq!(p.heredoc_bodies.len(), bodies + 2);
+                    Err(())
+                })
+                .await;
+            assert_eq!(nested, Err(()));
+            assert_eq!(state(p), after_b);
+            p.read_and_or(stk).await?;
+            p.linefeed(stk).await.map(|_| ())
+        };
+        let script = "cat <<A\na\nA\ncat <<B\nb\nB\ncat <<C\nc\nC\n";
+        reblessive::Stack::new()
+            .enter(async |stk| {
+                let mut p = Parser::new("-", script);
+                p.read_and_or(stk).await?;
+                p.linefeed(stk).await?;
+                p.read_and_or(stk).await?;
+                let before = state(&p);
+                assert_eq!((p.pending_heredocs.len(), p.heredoc_bodies.len()), (1, 1));
+
+                let tried: PResult<()> = p
+                    .try_parse(stk, async |p, stk| {
+                        read_on(p, stk).await?;
+                        Err(())
+                    })
+                    .await;
+                assert_eq!(tried, Err(()));
+                assert_eq!(state(&p), before);
+
+                assert_eq!(p.peek_ahead(stk, read_on).await, Some(()));
+                assert_eq!(state(&p), before);
+
+                assert!(p.at_keyword_separator(stk, 0).await);
+                assert_eq!(state(&p), before);
+
+                // As in bash: arithmetic to its end, arithmetic, two subshells, and arithmetic for
+                // the error. The first passes the line feed without a body, so it reads one that
+                // starts and ends in backticks.
+                let starts = std::cell::RefCell::new(Vec::new());
+                let attempt = async |p: &mut Parser, stk: &mut Stk| -> PResult<Token> {
+                    starts.borrow_mut().push(state(p));
+                    let nested = "`cat <<D\nd\nD`";
+                    let bodies = p.heredoc_bodies.len();
+                    p.read_here_data(stk, nested, &p.pos()).await?;
+                    assert_eq!(p.heredoc_bodies.len(), bodies + 1);
+                    if p.line_feed_passed.is_none() {
+                        read_on(p, stk).await?;
+                    }
+                    Err(())
+                };
+                let read = p.read_ambiguous(stk, attempt, attempt, |_, _| {}).await;
+                assert!(read.is_err());
+                assert_eq!(starts.into_inner(), vec![before; 4]);
+                Ok::<(), ()>(())
+            })
+            .finish()
+            .expect("the commands and the here documents are read");
+    }
+
     /// The shells read `$((` to its `))` before the body of a here document that waits, and bash
     /// and ksh93 read `((` so too. The line `hi` is the body, and no command.
     #[test]
