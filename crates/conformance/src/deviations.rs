@@ -1065,8 +1065,8 @@ fn without_backticks_over_lines(
         is_added(k)
             && on_one_line(script, k).is_some_and(|(twin, finding)| {
                 runner
-                    .and_then(|runner| runner.check_one(&twin, Some(floor)).ok())
-                    .is_some_and(|(comments, _)| crate::oracle_keys(&comments).contains(&finding))
+                    .and_then(|runner| oracle_on_a_twin(runner, &twin, filename, Some(floor)))
+                    .is_some_and(|keys| keys.contains(&finding))
             })
     };
     let rest: Vec<_> = port.iter().filter(|k| !is_ours(k)).cloned().collect();
@@ -1929,6 +1929,7 @@ fn twin_without_hashes(
 /// nothing else than that explains.
 fn reads_hashes_as_comments(
     script: &str,
+    filename: &str,
     shell: Option<&str>,
     oracle: &[CommentKey],
     runner: &Oracle,
@@ -1948,9 +1949,7 @@ fn reads_hashes_as_comments(
             with_comments.replace_range(hash..end, comment);
         }
     }
-    runner
-        .check_one(&with_comments, shell)
-        .is_ok_and(|(comments, _)| crate::oracle_keys(&comments) == oracle)
+    oracle_on_a_twin(runner, &with_comments, filename, shell).is_some_and(|keys| keys == oracle)
 }
 
 /// Where the names with a `#` that follow the word `function` are.
@@ -2239,11 +2238,10 @@ fn hash_in_a_function_name(
     runner: Option<&Oracle>,
 ) -> Option<Vec<&'static Deviation>> {
     let (twin, keys) = twin_without_hashes(script, filename, shell, port)?;
-    if !reads_hashes_as_comments(script, shell, oracle, runner?) {
+    if !reads_hashes_as_comments(script, filename, shell, oracle, runner?) {
         return None;
     }
-    let (answer, _) = runner?.check_one(&twin, shell).ok()?;
-    let answer = crate::oracle_keys(&answer);
+    let answer = oracle_on_a_twin(runner?, &twin, filename, shell)?;
     // The names stand in a comment or a text, and the difference has another cause.
     if answer == oracle {
         return None;
@@ -2438,10 +2436,7 @@ fn false_parse_error(
     oracle: &[CommentKey],
     runner: Option<&Oracle>,
 ) -> bool {
-    let ask_the_oracle = |twin: &str| {
-        let (comments, _) = runner?.check_one(twin, shell).ok()?;
-        Some(crate::oracle_keys(&comments))
-    };
+    let ask_the_oracle = |twin: &str| oracle_on_a_twin(runner?, twin, filename, shell);
     here_document_end(script, filename, shell, port, oracle, ask_the_oracle)
 }
 
@@ -4062,6 +4057,84 @@ mod tests {
             shifted[0].column += 1;
             for oracle in [unrelated, shifted] {
                 assert!(sanctioned(script, "-", None, &extra, &oracle, Some(&runner)).is_empty());
+            }
+        }
+    }
+
+    /// The oracle's own report with an exit status that does not fit it is no answer. Each class
+    /// that asks about a changed script needs one.
+    #[cfg(unix)]
+    #[test]
+    fn no_class_takes_an_answer_with_an_exit_status_that_does_not_fit() {
+        use crate::oracle::testing::Scratch;
+        use crate::oracle::testing::fake_oracle;
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        let binary = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../.cache/shellcheck-oracle")
+            .canonicalize();
+        let binary = std::env::var("CONFORMANCE_ORACLE")
+            .unwrap_or_else(|_| binary.expect("the oracle").display().to_string());
+        for (script, class) in [
+            (
+                "#!/bin/bash\nfunction f#(){ e;}",
+                "upstream-false-parse-error",
+            ),
+            (
+                "#!/bin/bash\nfunction f#a { e; }\nf#a\n",
+                "upstream-false-parse-error",
+            ),
+            (
+                "#!/bin/bash\ncat <<'a'b $1\nx\nab\n",
+                "upstream-false-parse-error",
+            ),
+            (
+                "#!/bin/bash\necho '`printf é\n`' $1\n",
+                "backticks-over-lines",
+            ),
+            ("#!/bin/bash\né=1\necho \"$é\"\n", "letters-outside-ascii"),
+            ("#!/bin/bash\n@test { echo; }\n", "bats-test-without-name"),
+        ] {
+            let (port, oracle) = both(script, None, &runner);
+            let sanctions =
+                |runner: &Oracle| ids(&sanctioned(script, "-", None, &port, &oracle, Some(runner)));
+            assert_eq!(sanctions(&runner), [class], "{script}");
+            for (name, end) in [
+                ("wrong-0", "exit 0"),
+                ("wrong-2", "exit 2"),
+                ("killed", "kill -9 $$"),
+            ] {
+                let scratch = Scratch::new(name);
+                let fake = fake_oracle(scratch.path(), &format!("'{binary}' \"$@\"; {end}"));
+                assert_eq!(sanctions(&fake), [""; 0], "{script}: {end}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_hash_in_a_function_name_keeps_the_dialect_of_the_file_name() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        let script = "function a#b { echo $1; }\na#b\n";
+        for filename in ["a.bash", "a.ksh"] {
+            let port = crate::port_keys(script, filename, None).expect("port");
+            let oracle = oracle_on_a_twin(&runner, script, filename, None).expect("oracle");
+            assert_ne!(port, oracle);
+            let sanctions = |port: &[CommentKey]| {
+                ids(&sanctioned(
+                    script,
+                    filename,
+                    None,
+                    port,
+                    &oracle,
+                    Some(&runner),
+                ))
+            };
+            assert_eq!(sanctions(&port), ["upstream-false-parse-error"]);
+            for port in changed(&port, &[2086]) {
+                assert_eq!(sanctions(&port), [""; 0]);
             }
         }
     }
