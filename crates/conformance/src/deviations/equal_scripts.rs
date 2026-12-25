@@ -36,6 +36,11 @@ const ESCAPE_CODES: [i64; 6] = [1001, 1012, 2020, 2028, 2141, 2289];
 /// The port's error for a Unicode dash where a minus belongs.
 const UNICODE_DASH: i64 = 1100;
 
+/// The characters that ShellCheck gives SC1100 for in the place of an option's dash, and U+2212,
+/// the minus sign.
+const UNICODE_DASHES: &str = "\u{58a}\u{5be}\u{2010}\u{2011}\u{2012}\u{2013}\u{2014}\u{2015}\
+                              \u{fe63}\u{ff0d}\u{2212}";
+
 /// ShellCheck's errors for arithmetic that it reads as a command.
 const READ_AS_A_COMMAND: [i64; 2] = [1102, 1105];
 
@@ -84,6 +89,9 @@ impl Difference<'_> {
         expected: &[CommentKey],
         changes: &Changes,
     ) -> Option<Vec<&'static Deviation>> {
+        if !is_a_report(self.port) || !is_a_report(self.oracle) {
+            return None;
+        }
         let twin = edits.applied_to(self.script)?;
         let places = Places::of(self.script, &twin, edits);
         let keys = crate::port_keys(&twin, self.filename, self.shell).ok()?;
@@ -110,6 +118,11 @@ impl Difference<'_> {
 }
 
 /// The findings that the oracle may give for the script alone, or for the edited one alone.
+///
+/// The level, the message and the fix of such a finding stay unread, and so does its place on the
+/// misread text: it comes from the misreading, and the oracle gives it nowhere else. No finding of
+/// the port gets past the comparison this way. The port must find in both scripts the same, and in
+/// the edited one what the oracle finds there.
 #[derive(Default)]
 struct Changes {
     /// The commands and the texts that it misreads, as bytes of the script.
@@ -118,22 +131,27 @@ struct Changes {
     codes: Option<&'static [i64]>,
     /// The codes that can change all over the script.
     anywhere: &'static [i64],
-    /// Whether it stops in the script at a character that changes, and so says nothing of the rest.
-    stops: bool,
+    /// The byte of a character that changes where it stops in the script, and so says nothing of
+    /// the rest.
+    stops: Option<usize>,
 }
 
 impl Changes {
     /// Whether the oracle may give this finding for the script and not for the edited one.
     fn allow_without(&self, key: &CommentKey, places: &Places) -> bool {
-        (self.stops && FATAL_PARSE_CODES.contains(&key.code))
-            || self.allow(key, &places.script, Clone::clone)
+        // The findings on what it was reading are before the place where it stops.
+        let is_of_the_stop = |stop| {
+            let found = bytes_of(&places.script, key);
+            FATAL_PARSE_CODES.contains(&key.code) && found.is_some_and(|found| found.start <= stop)
+        };
+        self.stops.is_some_and(is_of_the_stop) || self.allow(key, &places.script, Clone::clone)
     }
 
     /// Whether the oracle may give this finding for the edited script and not for the script.
     fn allow_with(&self, key: &CommentKey, places: &Places) -> bool {
         let edited =
             |range: &Range<usize>| places.byte(range.start, false)..places.byte(range.end, true);
-        self.stops || self.allow(key, &places.edited, edited)
+        self.stops.is_some() || self.allow(key, &places.edited, edited)
     }
 
     /// Whether the finding is on a part of a misread text or on something with all of it.
@@ -143,22 +161,50 @@ impl Changes {
         lines: &Lines,
         place: impl Fn(&Range<usize>) -> Range<usize>,
     ) -> bool {
+        let Some(found) = bytes_of(lines, key) else {
+            return false;
+        };
         if self.anywhere.contains(&key.code) {
             return true;
         }
         if self.codes.is_some_and(|codes| !codes.contains(&key.code)) {
             return false;
         }
-        bytes_of(lines, key).is_some_and(|found| {
-            let is_there = |text: &Range<usize>| holds(text, &found) || holds(&found, text);
-            self.misread.iter().map(place).any(|text| is_there(&text))
-        })
+        let is_there = |text: &Range<usize>| holds(text, &found) || holds(&found, text);
+        self.misread.iter().map(place).any(|text| is_there(&text))
     }
+}
+
+/// The byte at the line and the column of a report. `None` for a column past the end of its line,
+/// which [`Lines::byte_at`] takes for that end.
+fn exact_byte(lines: &Lines, place: (i64, i64)) -> Option<usize> {
+    let byte = lines.byte_at(place.0, place.1)?;
+    (lines.place_at(byte)? == place).then_some(byte)
 }
 
 /// The bytes of a finding.
 fn bytes_of(lines: &Lines, key: &CommentKey) -> Option<Range<usize>> {
-    Some(lines.byte_at(key.line, key.column)?..lines.byte_at(key.end_line, key.end_column)?)
+    let start = exact_byte(lines, (key.line, key.column))?;
+    Some(start..exact_byte(lines, (key.end_line, key.end_column))?)
+}
+
+/// Whether the findings are in ShellCheck's order, each of them once: by place, level, code and
+/// message.
+fn is_a_report(keys: &[CommentKey]) -> bool {
+    let level = |key: &CommentKey| {
+        let levels = ["error", "warning", "info", "style"];
+        levels.iter().position(|level| *level == key.level)
+    };
+    let order = |a: &CommentKey, b: &CommentKey| {
+        let by_place = (a.line, a.column).cmp(&(b.line, b.column));
+        let by_kind = || (level(a), a.code, &a.message).cmp(&(level(b), b.code, &b.message));
+        by_place.then_with(by_kind)
+    };
+    keys.is_sorted_by(|a, b| order(a, b).is_le())
+        && keys.chunk_by(|a, b| order(a, b).is_eq()).all(|equal| {
+            let is_new = |(index, key)| !equal[..index].contains(key);
+            equal.iter().enumerate().all(is_new)
+        })
 }
 
 const fn holds(outer: &Range<usize>, inner: &Range<usize>) -> bool {
@@ -248,9 +294,8 @@ impl<'a> Places<'a> {
     /// no place of the script, or inside a text that changes.
     fn moved(&self, keys: &[CommentKey]) -> Option<Vec<CommentKey>> {
         let place = |place: (i64, i64), is_an_end| {
-            let byte = self.script.byte_at(place.0, place.1)?;
-            // A column past the end of its line has the byte of that end.
-            if self.script.place_at(byte)? != place || self.is_inside(byte) {
+            let byte = exact_byte(&self.script, place)?;
+            if self.is_inside(byte) {
                 return None;
             }
             self.edited.place_at(self.byte(byte, is_an_end))
@@ -624,6 +669,17 @@ pub(super) fn unicode_minus(
     runner: Option<&Oracle>,
 ) -> Option<Vec<&'static Deviation>> {
     let is_added = |key: &CommentKey| key.code == UNICODE_DASH && !oracle.contains(key);
+    // What the class leaves out is this finding on a dash, and nothing that differs from it.
+    let on_a_dash = |start: (i64, i64), end: (i64, i64)| CommentKey {
+        line: start.0,
+        column: start.1,
+        end_line: end.0,
+        end_column: end.1,
+        level: "error".to_string(),
+        code: UNICODE_DASH,
+        message: "This is a unicode dash. Delete and retype as ASCII minus.".to_string(),
+        fix: None,
+    };
     if !port.iter().any(is_added) {
         return None;
     }
@@ -640,20 +696,21 @@ pub(super) fn unicode_minus(
     let mut edits = Edits::default();
     let mut rest = Vec::new();
     for key in port {
-        let place = || {
-            let start = lines.byte_at(key.line, key.column)?;
-            Some((start, lines.byte_at(key.end_line, key.end_column)?))
+        let is_expected = |&&(start, end): &&(usize, usize)| {
+            let places = lines.place_at(start).zip(lines.place_at(end));
+            places.is_some_and(|(start, end)| *key == on_a_dash(start, end))
         };
-        let dash = place().filter(|place| is_added(key) && dashes.contains(place));
-        // The port gives it once for each dash.
-        if dash.is_none_or(|dash| edits.0.insert(dash, "-").is_some()) {
-            rest.push(key.clone());
+        match dashes.iter().find(is_expected).filter(|_| is_added(key)) {
+            Some(&dash) => {
+                edits.0.insert(dash, "-");
+            }
+            None => rest.push(key.clone()),
         }
     }
     // The oracle says so where it reads a command in place of arithmetic, and stops at a dash in
     // `$[..]` and in the head of a loop.
     let is_reported = |codes: &[i64], start| {
-        let is_there = |key: &CommentKey| lines.byte_at(key.line, key.column) == Some(start);
+        let is_there = |key: &CommentKey| exact_byte(&lines, (key.line, key.column)) == Some(start);
         oracle
             .iter()
             .any(|k| codes.contains(&k.code) && is_there(k))
@@ -663,7 +720,7 @@ pub(super) fn unicode_minus(
         dashes.any(|dash| holds(range, &dash)) && is_reported(&READ_AS_A_COMMAND, range.start)
     };
     let misread: Vec<_> = arithmetic.into_iter().filter(is_misread).collect();
-    let stops = edits.0.keys().any(|dash| is_reported(&[1072], dash.0));
+    let mut dashes = edits.0.keys().map(|dash| dash.0);
     let changes = Changes {
         codes: None,
         anywhere: if misread.is_empty() {
@@ -672,7 +729,7 @@ pub(super) fn unicode_minus(
             &VARIABLE_CODES
         },
         misread,
-        stops,
+        stops: dashes.find(|&dash| is_reported(&[1072], dash)),
     };
     let others = super::except(classes, &super::UNICODE_MINUS);
     difference.on_the_edited_script(&others, &edits, &rest, &changes)
@@ -702,7 +759,8 @@ fn unicode_operators(
             InnerToken::TA_Binary { op, .. } | InnerToken::TA_Unary { op, .. } if op == "-" => {
                 found.extend(place().map(|p| (p.start, p.end)).filter(|&(start, end)| {
                     let mut written = script.get(start..end).unwrap_or_default().chars();
-                    written.next().is_some_and(|c| !c.is_ascii()) && written.next().is_none()
+                    let is_a_dash = |c| UNICODE_DASHES.contains(c);
+                    written.next().is_some_and(is_a_dash) && written.next().is_none()
                 }));
             }
             _ => {}
@@ -751,12 +809,53 @@ mod tests {
         // The oracle's answer for the edited script lacks these, and they are not on a text that
         // it misreads.
         for code in [9999, 2164, 2028] {
-            let mut unrelated = oracle.clone();
-            unrelated.push(key(code));
+            let unrelated = [&[key(code)], &oracle[..]].concat();
             let found = sanctions(&port, &unrelated, Some(runner));
             assert_eq!(found, [""; 0], "{script}: SC{code}");
         }
         classes
+    }
+
+    /// Whether a class explains the script where `change` applies to the oracle's findings and the
+    /// index of the first one with `code`.
+    fn is_sanctioned_with(
+        runner: &Oracle,
+        (script, code): (&str, i64),
+        change: impl Fn(&mut Vec<CommentKey>, usize),
+    ) -> bool {
+        let (port, mut oracle) = answers(runner, script, "-");
+        let index = oracle.iter().position(|key| key.code == code);
+        change(&mut oracle, index.expect("the finding"));
+        !sanctioned(script, "-", None, &port, &oracle, Some(runner)).is_empty()
+    }
+
+    /// What the oracle finds only for the script is left out, but it must be a report: each
+    /// finding once, at a place of the script and in ShellCheck's order.
+    #[test]
+    fn a_finding_that_no_report_has_is_a_divergence() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        for case in [
+            ("#!/bin/bash\nprintf '%y\n*d' 1\necho $1\n", 2183),
+            (
+                "#!/bin/bash\necho \"$1\" | sed 's/a/b/\np'\necho $1\n",
+                2001,
+            ),
+            ("#!/bin/bash\nIFS=$'\\x1\\n'\necho $1\n", 2141),
+            ("#!/bin/bash\necho $((1 – 2))\necho $1\n", 2046),
+            ("#!/bin/bash\necho $[1 – 2]\necho $1\n", 1073),
+            ("#!/bin/bash\nx=1; echo $((x – 1))\n", 2034),
+        ] {
+            let is_sanctioned =
+                |change: fn(&mut Vec<CommentKey>, usize)| is_sanctioned_with(&runner, case, change);
+            assert!(is_sanctioned(|_, _| ()), "{case:?}");
+            let past_the_line = |keys: &mut Vec<CommentKey>, at: usize| keys[at].end_column += 100;
+            assert!(!is_sanctioned(past_the_line), "{case:?}");
+            let twice = |keys: &mut Vec<CommentKey>, at: usize| keys.insert(at, keys[at].clone());
+            assert!(!is_sanctioned(twice), "{case:?}");
+            assert!(!is_sanctioned(|keys, _| keys.reverse()), "{case:?}");
+        }
     }
 
     #[test]
@@ -979,9 +1078,62 @@ mod tests {
         ] {
             assert_eq!(classes_of(&runner, script), ["unicode-minus"], "{script}");
         }
+        for dash in UNICODE_DASHES.chars() {
+            let script = format!("#!/bin/bash\necho $((1 {dash} 2))\n");
+            assert_eq!(classes_of(&runner, &script), ["unicode-minus"], "{script}");
+        }
         let both = "#!/bin/zsh\necho $((1 – 2))\n";
         let classes = ["unicode-minus", "added-dialect"];
         assert_eq!(classes_of(&runner, both), classes);
+    }
+
+    /// The class leaves out one finding, which it has in it with every field.
+    #[test]
+    fn another_sc1100_than_the_expected_one_is_a_divergence() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        // The dash ends the line, and a column past that end has the same byte.
+        let script = "#!/bin/bash\necho $((1 –\n2))\n";
+        let (port, oracle) = answers(&runner, script, "-");
+        let expected = CommentKey {
+            line: 2,
+            column: 11,
+            end_line: 2,
+            end_column: 12,
+            message: "This is a unicode dash. Delete and retype as ASCII minus.".to_string(),
+            ..key(UNICODE_DASH)
+        };
+        assert_eq!(port, [expected]);
+        let sanctions = |change: fn(&mut CommentKey)| {
+            let mut port = port.clone();
+            change(&mut port[0]);
+            let found = sanctioned(script, "-", None, &port, &oracle, Some(&runner));
+            ids(&found)
+        };
+        assert_eq!(sanctions(|_| ()), ["unicode-minus"]);
+        assert_eq!(sanctions(|k| k.message.push('x')), [""; 0]);
+        assert_eq!(sanctions(|k| k.level = "warning".to_string()), [""; 0]);
+        assert_eq!(sanctions(|k| k.fix = Some(Vec::new())), [""; 0]);
+        assert_eq!(sanctions(|k| k.end_column += 1), [""; 0]);
+    }
+
+    /// ShellCheck stops at the dash, so what it was reading starts before it.
+    #[test]
+    fn a_syntax_error_after_a_unicode_minus_is_a_divergence() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        let case = ("#!/bin/bash\necho $[1 – 2]; echo $1\n", 1073);
+        assert!(is_sanctioned_with(&runner, case, |_, _| ()));
+        let one_later = |keys: &mut Vec<CommentKey>, at: usize| {
+            keys.push(CommentKey {
+                column: 17,
+                end_column: 17,
+                ..keys[at].clone()
+            });
+        };
+        assert!(!is_sanctioned_with(&runner, case, one_later));
     }
 
     /// bash prints `– a` here: the dash is a word of `echo`, and the SC1100 is a false alarm.

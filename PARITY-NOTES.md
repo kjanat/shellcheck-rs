@@ -235,9 +235,11 @@ arithmetic too, with `arithmetic expression: expecting EOF: "1 – 2"`.
 
 The harness puts an ASCII minus in place of each such dash and asks ShellCheck again.
 The port must find the same there but for the SC1100, each finding at its place, and
-ShellCheck's answer must equal that or satisfy another class. A dash counts only where
-the port reads an operator of arithmetic. In `$((echo – a) )` it is a word of a command,
-and an SC1100 there is a divergence.
+ShellCheck's answer must equal that or satisfy another class. The SC1100 must be the one
+above in every field: on the dash alone, an error with that message and without a fix.
+Another one is a divergence. A dash counts only where the port reads an operator of
+arithmetic. In `$((echo – a) )` it is a word of a command, and an SC1100 there is a
+divergence.
 
 What ShellCheck finds in only one of the two scripts must come from the dash. Where it
 gives SC1102 or SC1105 at the arithmetic with the dash, it may change its findings there,
