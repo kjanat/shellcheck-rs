@@ -1873,23 +1873,8 @@ fn explain(
     let with = |d: &'static Deviation, rest: Option<Vec<&'static Deviation>>| {
         rest.map(|ids| std::iter::once(d).chain(ids).collect())
     };
-    if enabled(&FALSE_PARSE_ERROR)
-        && let Some(rest) =
-            hash_in_a_function_name(classes, script, filename, shell, port, oracle, runner)
-                .or_else(|| {
-                    nothing_to_negate(classes, script, filename, shell, port, oracle, runner)
-                })
-                .or_else(|| {
-                    arithmetic_over_lines(classes, script, filename, shell, port, oracle, runner)
-                })
-    {
-        return with(&FALSE_PARSE_ERROR, Some(rest));
-    }
-    if enabled(&BACKTICKS_END_HERE_DOCUMENT)
-        && let Some(rest) =
-            here_document_ended_by_backticks(classes, script, filename, shell, port, oracle, runner)
-    {
-        return with(&BACKTICKS_END_HERE_DOCUMENT, Some(rest));
+    if let Some(found) = explain_by_a_twin(classes, script, filename, shell, port, oracle, runner) {
+        return Some(found);
     }
     // SC9001 is a documented extension. Require the exact finding to be
     // reproducible from the shebang alone; unrelated body diagnostics must
@@ -1981,6 +1966,46 @@ fn explain(
     }
     let explained = false_parse_error(script, filename, shell, port, oracle, runner);
     explained.then(|| vec![&FALSE_PARSE_ERROR])
+}
+
+/// The classes of what else differs in a script, where the oracle's answer for a twin of it is the
+/// evidence of a class.
+type Explanation = fn(
+    &[&'static Deviation],
+    &str,
+    &str,
+    Option<&str>,
+    &[CommentKey],
+    &[CommentKey],
+    Option<&Oracle>,
+) -> Option<Vec<&'static Deviation>>;
+
+/// [`explain`] for the classes that have the oracle's answer for a twin of the script as evidence.
+fn explain_by_a_twin(
+    classes: &[&'static Deviation],
+    script: &str,
+    filename: &str,
+    shell: Option<&str>,
+    port: &[CommentKey],
+    oracle: &[CommentKey],
+    runner: Option<&Oracle>,
+) -> Option<Vec<&'static Deviation>> {
+    let explanations = [
+        (&FALSE_PARSE_ERROR, hash_in_a_function_name as Explanation),
+        (&FALSE_PARSE_ERROR, nothing_to_negate),
+        (&FALSE_PARSE_ERROR, arithmetic_over_lines),
+        (
+            &BACKTICKS_END_HERE_DOCUMENT,
+            here_document_ended_by_backticks,
+        ),
+    ];
+    explanations
+        .into_iter()
+        .filter(|(class, _)| classes.iter().any(|enabled| enabled.id == class.id))
+        .find_map(|(class, explanation)| {
+            let rest = explanation(classes, script, filename, shell, port, oracle, runner)?;
+            Some([vec![class], rest].concat())
+        })
 }
 
 /// The classes of what else differs, where the oracle ends a function's name at a `#`.
