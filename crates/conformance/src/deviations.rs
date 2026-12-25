@@ -108,7 +108,7 @@ const UNKNOWN_INTERPRETER_CODES: [i64; 3] = [1071, 1008, 1103];
 /// The shell the parser assumes before it reads the script: the one `--shell`
 /// names, else the one the file name's extension implies, as
 /// `checker::check_script_as` decides it for the port's own run.
-fn shell_hint(filename: &str, shell: Option<&str>) -> Option<Shell> {
+pub fn shell_hint(filename: &str, shell: Option<&str>) -> Option<Shell> {
     shell
         .and_then(crate::parse_dialect)
         .map(Dialect::floor)
@@ -1069,7 +1069,7 @@ fn on_one_line(script: &str, finding: &CommentKey) -> Option<(String, CommentKey
 /// that `--shell`, a `shell=` directive, the shebang and the extension count as they do there.
 /// `None` for a dialect beyond upstream's, whose shell this harness does not ask, and for a script
 /// that the port can't parse.
-fn interpreter(script: &str, filename: &str, shell: Option<&str>) -> Option<&'static str> {
+pub fn interpreter(script: &str, filename: &str, shell: Option<&str>) -> Option<&'static str> {
     let parameters = port_parameters(script, filename, shell)?;
     if parameters.dialect.is_added() {
         return None;
