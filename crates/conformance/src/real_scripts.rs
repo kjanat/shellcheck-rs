@@ -242,13 +242,12 @@ fn changed_files(repository: &Path) -> Result<String, String> {
         .split('\0')
         .filter(|entry| !entry.is_empty() && !entry.starts_with("H "))
         .collect();
-    match marked.first() {
-        Some(first) => Err(format!(
+    marked.first().map_or(Ok(changed), |first| {
+        Err(format!(
             "its index keeps git from looking at {} files, the first in git ls-files -v: {first}",
             marked.len()
-        )),
-        None => Ok(changed),
-    }
+        ))
+    })
 }
 
 /// One line for each of the `pinned` repositories below `directory`, with its number of
