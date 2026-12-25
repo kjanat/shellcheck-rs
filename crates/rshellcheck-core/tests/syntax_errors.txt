@@ -64,11 +64,18 @@
 >    ^ SC1073 Unclosed { opening: "[", closing: "]" }, the shell goes on
 ---
   [ "$a" $operator "$b" ]
+> no error
+---
+  [ "$a" eq "$b" ]
 > ^ SC1072 UnreadableTest, the shell goes on
 ---
   [ "$a" \
-> ^ SC1072 UnreadableTest, the shell goes on
     $operator "$b" ]&& echo a
+> no error
+---
+  [ "$a" \
+> ^ SC1072 UnreadableTest, the shell goes on
+    eq "$b" ]&& echo a
 ---
   [ "$a" $operator "$b" ']' && [ "$a" $operator "$b" \]
 > ^ SC1072 UnreadableTest, the shell goes on
@@ -247,6 +254,9 @@
 > no error
 ---
   [ "$a" $operator "\"]" ]
+> no error
+---
+  [ "$a" eq "\"]" ]
 > ^ SC1072 UnreadableTest, the shell goes on
 ---
   [[ "$a" $operator "$b" ]]
@@ -450,6 +460,9 @@
 > no error
 ---
   [ "$a" $operator "$(source helper)" ]
+> no error
+---
+  [ "$a" eq "$(source helper)" ]
 > ^ SC1072 UnreadableTest, the shell goes on
 ---
   case $x in

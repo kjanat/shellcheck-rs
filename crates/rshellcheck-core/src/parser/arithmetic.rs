@@ -3,9 +3,24 @@ use super::Id;
 use super::InnerToken;
 use super::PResult;
 use super::Parser;
+use super::Position;
+use super::ReadingOfTheShell;
 use super::Severity;
+use super::Shell;
 use super::Token;
 use reblessive::Stk;
+
+/// Whether an operand is a `?:` that `read_arith_rest_of_middle` read, or has one in it.
+fn has_an_assignment_in_the_middle(operand: &Token) -> bool {
+    let mut has_one = false;
+    if matches!(&*operand.inner, InnerToken::TA_Trinary { .. }) {
+        operand.visit_preorder(&mut |part| {
+            has_one |= matches!(&*part.inner, InnerToken::TA_Trinary { then, .. }
+                if matches!(&*then.inner, InnerToken::TA_Sequence(_)));
+        });
+    }
+    has_one
+}
 
 impl Parser {
     /// `spacing` local to arithmetic: many (whitespace | "\\\n").
@@ -197,6 +212,11 @@ impl Parser {
     /// `readAssignment = chainr1 readTrinary readAssignmentOp` -> `TA_Assignment`.
     pub(super) async fn read_arith_assignment(&mut self, stk: &mut Stk) -> PResult<Token> {
         let x = self.read_arith_trinary(stk).await?;
+        self.read_arith_assignment_to(stk, x).await
+    }
+
+    /// The rest of `readAssignment`, after its first operand.
+    async fn read_arith_assignment_to(&mut self, stk: &mut Stk, x: Token) -> PResult<Token> {
         let m = self.mark();
         if let Ok((id, op)) = self
             .arith_read_combo_op(
@@ -207,6 +227,12 @@ impl Parser {
             )
             .await
         {
+            // Upstream takes any operand. The shell refuses `a ? b = 1 : c = 2`,
+            // and so does upstream, at the first `=`.
+            if has_an_assignment_in_the_middle(&x) {
+                self.reset(m);
+                return Ok(x);
+            }
             // chainr1: right-recurse
             let y = stk.run(|stk| self.read_arith_assignment(stk)).await?;
             Ok(Token::new(
@@ -230,7 +256,11 @@ impl Parser {
         let start = self.pos();
         if self.string("?").is_ok() {
             self.arith_spacing(stk).await;
+            let middle = self.pos();
             let y = stk.run(|stk| self.read_arith_trinary(stk)).await?;
+            let y = stk
+                .run(|stk| self.read_arith_rest_of_middle(stk, middle, y))
+                .await?;
             // string ":" — required
             if self.string(":").is_err() {
                 // consumed input; propagate failure faithfully
@@ -251,6 +281,41 @@ impl Parser {
             self.reset(m);
             Ok(x)
         }
+    }
+
+    /// The shell reads the middle of `a ? b = 1 : c` as if it stood in
+    /// parentheses, and upstream takes no assignment there. This reads the rest
+    /// of one, after its first operand. Bash also takes a comma there, and dash
+    /// has none. See PARITY-NOTES.md, `upstream-false-parse-error`.
+    async fn read_arith_rest_of_middle(
+        &mut self,
+        stk: &mut Stk,
+        start: Position,
+        first: Token,
+    ) -> PResult<Token> {
+        let is_bash = self.parse_shell_type() == Shell::Bash;
+        if self.reading_of_the_shell == ReadingOfTheShell::Refused
+            || !(is_bash || matches!(self.parse_shell_type(), Shell::Sh | Shell::Dash))
+        {
+            return Ok(first);
+        }
+        let m = self.mark();
+        let failure = self.failure.clone();
+        let mut list = vec![self.read_arith_assignment_to(stk, first).await?];
+        while is_bash && self.peek() == Some(',') {
+            self.bump();
+            self.arith_spacing(stk).await;
+            list.push(self.read_arith_assignment(stk).await?);
+        }
+        if self.idx == m.idx
+            && let Some(only) = list.pop()
+        {
+            self.failure = failure;
+            return Ok(only);
+        }
+        self.reading_of_the_shell = ReadingOfTheShell::Taken;
+        let id = self.next_id_between(start, self.pos());
+        Ok(Token::new(id, InnerToken::TA_Sequence(list)))
     }
 
     pub(super) async fn read_arith_logical_or(&mut self, stk: &mut Stk) -> PResult<Token> {
@@ -509,6 +574,10 @@ impl Parser {
             Err(()) if self.idx != m.idx => return Err(()),
             Err(()) => self.reset(m),
         }
+        if self.is_name_with_an_expansion() {
+            self.reading_of_the_shell = ReadingOfTheShell::Taken;
+            return stk.run(|stk| self.read_arith_expansion(stk)).await;
+        }
         match self.read_arith_variable(stk).await {
             Ok(t) => return Ok(t),
             Err(()) if self.idx != m.idx => return Err(()),
@@ -517,6 +586,20 @@ impl Parser {
         // Word parsing below this point is deep. `stk.run` starts it on a
         // fresh future.
         stk.run(|stk| self.read_arith_expansion(stk)).await
+    }
+
+    /// `a${name}`. Bash expands the operand first, and upstream ends the variable
+    /// at the `$`. See PARITY-NOTES.md, `upstream-false-parse-error`.
+    fn is_name_with_an_expansion(&self) -> bool {
+        let name = self.input[self.idx..]
+            .iter()
+            .take_while(|c| c.is_ascii_alphanumeric() || **c == '_')
+            .count();
+        self.parse_shell_type() == Shell::Bash
+            && self.reading_of_the_shell != ReadingOfTheShell::Refused
+            && name > 0
+            && !self.peek().is_some_and(|c| c.is_ascii_digit())
+            && matches!(self.peek_at(name), Some('$' | '`'))
     }
 
     /// `readGroup`: `( sequence )` -> `TA_Parenthesis`.
@@ -579,6 +662,38 @@ impl Parser {
         ))
     }
 
+    /// The index in `${name}_list[i]`, as a `TA_Sequence` that spans the
+    /// brackets. Bash expands the name first, and upstream reads no index there.
+    /// See PARITY-NOTES.md, `upstream-false-parse-error`.
+    async fn read_arith_index_of_expansion(&mut self, stk: &mut Stk) -> PResult<Token> {
+        let start = self.pos();
+        self.char('[')?;
+        self.reading_of_the_shell = ReadingOfTheShell::Taken;
+        let index = stk.run(|stk| self.read_arith_sequence(stk)).await?;
+        self.char(']')?;
+        self.positions.insert(index.id(), (start, self.pos()));
+        Ok(index)
+    }
+
+    /// Whether an index can follow what was read of an operand: `${name}` or
+    /// `${name}_list`, and not `list`, which `readVariable` reads.
+    fn can_have_an_index(&self, operand: &[Token]) -> bool {
+        self.parse_shell_type() == Shell::Bash
+            && self.reading_of_the_shell != ReadingOfTheShell::Refused
+            // Bash refuses `${name}[1][2]`.
+            && !operand
+                .iter()
+                .any(|piece| matches!(&*piece.inner, InnerToken::TA_Sequence(_)))
+            && operand
+                .iter()
+                .any(|piece| !matches!(&*piece.inner, InnerToken::T_Literal(_)))
+            // SC1087 asks for braces there.
+            && !matches!(
+                operand.last().map(|piece| &*piece.inner),
+                Some(InnerToken::T_DollarBraced { braced: false, .. })
+            )
+    }
+
     /// `readExpansion`: `$`-expansions / quotes / literals -> `TA_Expansion`.
     pub(super) async fn read_arith_expansion(&mut self, stk: &mut Stk) -> PResult<Token> {
         let start = self.pos();
@@ -596,6 +711,9 @@ impl Parser {
                     self.bump();
                     let lid = self.next_id_between(s, self.pos());
                     Ok(Token::new(lid, InnerToken::T_Literal("#".to_string())))
+                }
+                Some('[') if self.can_have_an_index(&pieces) => {
+                    self.read_arith_index_of_expansion(stk).await
                 }
                 _ => {
                     self.read_normal_literal(stk, "+-*/=%^,]?:֊־‐‑‒–—―﹣－−")
