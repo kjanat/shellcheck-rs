@@ -436,6 +436,11 @@ def precheck(
 ) -> dict[str, dict[str, Precheck]]:
     budgets = budgets or {}
     results: dict[str, dict[str, Precheck]] = {s: {} for s in scenarios}
+    # A run that was cut off left its evidence here, and a file that this run
+    # does not write again would pass for its own.
+    for old in (out / "precheck").glob("*/*"):
+        if old.name.endswith((".stdout", ".stderr", ".diff", ".judge.json")):
+            old.unlink()
 
     def check(sname: str, c: Manifest) -> None:
         sc = scenarios[sname]
@@ -595,7 +600,10 @@ def judged(
     """The sanctioned deviation ids when the judge finds every file of the
     scenario identical to the oracle or sanctioned, else None.
 
-    The judge's JSON goes to `report` either way, as evidence."""
+    The judge's JSON goes to `report` either way, as evidence, and its standard
+    error to `*.judge.stderr` next to it. A judge that ends without a complete
+    report leaves no JSON; all that it printed is in the second file."""
+    notes = report.with_suffix(".stderr")
     shell: str | None = None
     files: list[str] = []
     args = iter(scenario_args(scenario))
@@ -617,29 +625,42 @@ def judged(
         stderr=subprocess.PIPE,
         start_new_session=True,
     ) as proc:
+        timed_out = False
         try:
             stdout, stderr = proc.communicate(
                 ("\n".join(files) + "\n").encode(), timeout=timeout
             )
-        except subprocess.TimeoutExpired as error:
+        except subprocess.TimeoutExpired:
             try:
                 os.killpg(proc.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
-            stdout = error.stdout or b""
-            stderr = error.stderr or b""
-            _ = report.write_bytes(stdout + stderr + b"\njudge timed out\n")
-            warn(f"judge timed out after {timeout:g}s; see {report}")
-            return None
-    _ = report.write_bytes(stdout + stderr)
-    if proc.returncode != 0:
-        if proc.returncode != 1:
-            warn(f"judge exited {proc.returncode}; see {report}")
-        return None
+            # What the pipes still hold is part of the evidence. A process that
+            # the judge started in another group can keep them open.
+            try:
+                stdout, stderr = proc.communicate(timeout=5)
+            except subprocess.TimeoutExpired as error:
+                stdout, stderr = error.stdout or b"", error.stderr or b""
+            stderr += b"\njudge timed out\n"
+            timed_out = True
     try:
         verdicts = JudgeReport.model_validate_json(stdout)
+        _ = report.write_bytes(stdout)
+        _ = notes.write_bytes(stderr)
     except ValueError:
-        warn(f"judge returned invalid JSON; see {report}")
+        verdicts = None
+        report.unlink(missing_ok=True)
+        _ = notes.write_bytes(stdout + stderr)
+    if timed_out:
+        warn(f"judge timed out after {timeout:g}s; see {notes}")
+        return None
+    if proc.returncode != 0:
+        # The judge ends with 1 after a report with a difference.
+        if proc.returncode != 1 or verdicts is None:
+            warn(f"judge exited {proc.returncode}; see {notes}")
+        return None
+    if verdicts is None:
+        warn(f"judge returned invalid JSON; see {notes}")
         return None
     expected = set(files)
     paths = {file.path for file in verdicts.files}
