@@ -982,6 +982,7 @@ mod tests {
         if let Some(scratch) = std::env::var_os(LIMITED_SCRATCH) {
             let file = Path::new(&scratch).join("sanctioned.txt");
             assert!(clear_report(&file).is_err(), "a line fits in the file");
+            assert!(write_report(&file, "a report\n").is_err(), "a report fits");
             return;
         }
         let scratch = Scratch::new("real-report-limited");
