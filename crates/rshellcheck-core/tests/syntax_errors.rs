@@ -88,6 +88,59 @@ fn a_parsed_script_gives_the_error_and_then_the_comments_of_one_parse() {
     }
 }
 
+/// The text of backticks and of a `trap` is parsed on its own, and the comments on a failure there
+/// ask no directive on the command. See PARITY-NOTES.md, item 15.
+#[test]
+fn a_directive_hides_the_syntax_error_with_its_comments() {
+    let error_in = |script: &str| {
+        let spec = CheckSpec {
+            script: script.to_string(),
+            shell_type_override: Some(Shell::Bash),
+            ..CheckSpec::default()
+        };
+        let parsed = ParsedScript::parse(&spec);
+        let error = parsed
+            .syntax_error()
+            .map(|error| (&script[error.byte_range.clone()], error.code));
+        let has_the_comment = parsed.output().notes.iter().any(|note| note.code == 1072);
+        assert_eq!(error.is_some(), has_the_comment, "{script}");
+        error.map(|(blamed, code)| (blamed.to_string(), code))
+    };
+    let with = |command: &str| error_in(&format!("echo hi\n{command}\n"));
+    let under = |directive: &str, command: &str| {
+        // One for the whole script hides them.
+        let first = format!("# shellcheck disable={directive}\necho hi\n{command}\n");
+        assert_eq!(error_in(&first), None, "{first}");
+        with(&format!("# shellcheck disable={directive}\n{command}"))
+    };
+    for (command, blamed, code) in [
+        ("x=`'`", "'", 1073),
+        ("x=`echo \\`'\\``", "'", 1073),
+        ("x=`cat <<E\n$(')\nE\n`", "'", 1073),
+        ("cat <<E\n`'`\nE", "'", 1073),
+        ("trap \"'\" EXIT", "'", 1073),
+        ("x=`if a\nfi`", "if", 1049),
+    ] {
+        let found = |code| Some((blamed.to_string(), code));
+        assert_eq!(with(command), found(code), "{command}");
+        assert_eq!(under("SC1072", command), found(code), "{command}");
+        // SC1072 stands in for the code that this directive disables.
+        assert_eq!(under("all", command), found(1072), "{command}");
+    }
+    // An array index is parsed after the script, where the directive is out of scope.
+    assert_eq!(under("all", "a[`'`]=1"), Some(("'".to_string(), 1073)));
+    for command in ["x=$(')", "cat <<E\n$(')\nE", "a[$(')]=1", "x=<(')"] {
+        assert_eq!(with(command), Some(("'".to_string(), 1073)), "{command}");
+        assert_eq!(under("all", command), None, "{command}");
+    }
+    // The second pair of backticks never closes. A directive for the whole script hides the
+    // comments on the first only if the script parses.
+    assert_eq!(
+        error_in("#shellcheck disable=all\n`'``"),
+        Some(("'".to_string(), 1072))
+    );
+}
+
 #[test]
 fn the_open_constructs_and_the_stop_are_bytes_of_the_script() {
     let script = "é=1\nif a; then\n\techo \"$(b\n";

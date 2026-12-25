@@ -22,6 +22,8 @@ pub(super) struct LocatedSyntaxError {
     pub(super) stop: Position,
     pub(super) open: Vec<(Construct, Position)>,
     pub(super) code: i64,
+    /// The code of the comment that every such error gets: SC1072, or the one of `verifyEof`.
+    pub(super) comment: i64,
     pub(super) stops_the_shell: bool,
 }
 

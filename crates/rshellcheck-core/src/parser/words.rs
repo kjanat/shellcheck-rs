@@ -1679,7 +1679,7 @@ impl Parser {
         let syntax_error = if self.committed || self.syntax_error.is_some() {
             None
         } else if failed {
-            sub.failure_as_syntax_error(stk).await.or(found)
+            sub.reported_sub_failure(stk).await.or(found)
         } else {
             found
         };

@@ -279,7 +279,8 @@ pub struct DetailedParse {
     pub output: ParseOutput,
     /// The syntax error that stopped the parser. `output.root` can be there next
     /// to it: ShellCheck keeps the commands before an unmatched keyword. A
-    /// `disable=` directive for the comments on the error hides it.
+    /// `disable=` directive for the comments on the error hides it. One on a
+    /// command hides neither them nor it for an error inside backticks.
     pub syntax_error: Option<SyntaxError>,
 }
 
@@ -2104,6 +2105,8 @@ async fn parse_to_output_on(p: &mut Parser, stk: &mut Stk) -> DetailedParse {
     // reported before it was read, such as a problem with the shebang.
     if let Some(r) = &root {
         notes.retain(|n| !ast_lib::is_annotation_ignoring_code(n.code, r));
+        p.syntax_error
+            .take_if(|error| ast_lib::is_annotation_ignoring_code(error.comment, r));
     }
     let mut positions: BTreeMap<Id, (FilePosition, FilePosition)> =
         std::mem::take(&mut p.positions)

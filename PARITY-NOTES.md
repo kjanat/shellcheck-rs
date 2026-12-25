@@ -928,7 +928,8 @@ filter for the whole script runs at the end, and only when the script parses.
 in scope are asked.
 
 **Port: reproduced.** A user who disabled the three codes on one command gets
-them from the port as from ShellCheck.
+them from the port as from ShellCheck. The typed `SyntaxError` of the crate is
+there wherever SC1072 is reported so.
 
 ---
 
