@@ -1562,10 +1562,21 @@ fn is_in_a_function_name(character: char) -> bool {
         || rshellcheck_core::parser::is_cased_letter_outside_ascii(character)
 }
 
+/// The text without the blanks and the line continuations at its start, which `spacing` skips.
+fn after_spacing(text: &str) -> &str {
+    let mut rest = text;
+    loop {
+        rest = rest.trim_start_matches([' ', '\t']);
+        match rest.strip_prefix("\\\n") {
+            Some(next_line) => rest = next_line,
+            None => return rest,
+        }
+    }
+}
+
 /// The words that name a function and hold a letter outside ASCII that has a case: each one
 /// before `()` or after `function`. The shells and both tools take the letter there.
 fn function_names_with_a_case(script: &str) -> HashSet<&str> {
-    let is_blank = |c: char| c == ' ' || c == '\t';
     let mut names = HashSet::new();
     let mut follows_function = false;
     let mut rest = script;
@@ -1574,24 +1585,26 @@ fn function_names_with_a_case(script: &str) -> HashSet<&str> {
             .find(|c| !is_in_a_function_name(c))
             .unwrap_or(rest.len());
         let (word, tail) = rest.split_at(end);
-        // Only after such a word, so that no run of blanks is read more than once.
+        // Only after such a word, so that no spacing is read more than once.
         if word
             .chars()
             .any(rshellcheck_core::parser::is_cased_letter_outside_ascii)
             && (follows_function
-                || tail
-                    .trim_start_matches(is_blank)
+                || after_spacing(tail)
                     .strip_prefix('(')
-                    .is_some_and(|inside| inside.trim_start_matches(is_blank).starts_with(')')))
+                    .is_some_and(|inside| after_spacing(inside).starts_with(')')))
         {
             names.insert(word);
         }
         let Some(separator) = tail.chars().next() else {
             return names;
         };
-        follows_function =
-            is_blank(separator) && (word == "function" || (word.is_empty() && follows_function));
-        rest = &tail[separator.len_utf8()..];
+        follows_function = word == "function" && [' ', '\t'].contains(&separator);
+        rest = if follows_function {
+            after_spacing(tail)
+        } else {
+            &tail[separator.len_utf8()..]
+        };
     }
 }
 
@@ -1609,9 +1622,6 @@ fn with_other_letters(text: &str, names: &HashSet<&str>, other: impl Fn(char) ->
         let (word, tail) = rest.split_at(end);
         let names_a_variable =
             follows_loop || changed.ends_with(['$', '{', '!']) || tail.starts_with(['=', '[']);
-        if !word.is_empty() || !tail.starts_with([' ', '\t']) {
-            follows_loop = ["for", "select"].contains(&word) && tail.starts_with([' ', '\t']);
-        }
         if names.contains(word) && !names_a_variable {
             changed.push_str(word);
         } else {
@@ -1626,8 +1636,13 @@ fn with_other_letters(text: &str, names: &HashSet<&str>, other: impl Fn(char) ->
         let Some(separator) = tail.chars().next() else {
             return changed;
         };
-        changed.push(separator);
-        rest = &tail[separator.len_utf8()..];
+        follows_loop = ["for", "select"].contains(&word) && [' ', '\t'].contains(&separator);
+        rest = if follows_loop {
+            after_spacing(tail)
+        } else {
+            &tail[separator.len_utf8()..]
+        };
+        changed.push_str(&tail[..tail.len() - rest.len()]);
     }
 }
 
@@ -4657,6 +4672,10 @@ mod tests {
             "#!/bin/sh\ntrap 'echo' \"$é\" ${é}\n",
             // Both tools give SC1132 for each `&`, and neither gives one in the twin.
             "#!/bin/bash\necho a&é=1\ntrap 'a&ß=1' EXIT; echo a&b\n",
+            // A line can continue between the parts of the function's head, and after `for`.
+            "#!/bin/bash\né \\\n() { echo; }\né=1; é\n",
+            "#!/bin/bash\nmy_é\\\n \\\n ( \\\n ) { echo; }; my_é \"$é\"\n",
+            "#!/bin/bash\nfunction \\\n é { echo; }\né\nfor \\\n é in a; do :; done\n",
         ] {
             let (port, oracle) = both(script, None, &runner);
             assert_ne!(port, oracle, "{script}");
@@ -4713,6 +4732,13 @@ mod tests {
         assert_eq!(
             function_names_with_a_case(script),
             HashSet::from(["É", "ǆ"])
+        );
+        // A line can continue wherever a blank can stand.
+        assert_eq!(
+            function_names_with_a_case(
+                "a\\\né \\\n\t\\\n(\\\n ) { :; }\nfunction \\\n É { :; }\nß \\ \n()\nfunction\\\nǅ {"
+            ),
+            HashSet::from(["é", "É"])
         );
         let names = function_names_with_a_case(script);
         assert_eq!(
@@ -4907,6 +4933,10 @@ mod tests {
             ),
             (
                 "#!/bin/bash\necho a&é=1\ntrap 'a&ß=1' EXIT; echo a&b\n",
+                "letters-outside-ascii",
+            ),
+            (
+                "#!/bin/bash\né \\\n() { echo; }\né=1; é $1\n",
                 "letters-outside-ascii",
             ),
             (
