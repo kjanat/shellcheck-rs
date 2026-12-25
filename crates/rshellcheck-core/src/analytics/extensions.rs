@@ -120,8 +120,13 @@ fn trap(token: &Token) -> Option<(String, Vec<String>)> {
 
 /// Whether a `kill` names only the shell that runs it, as `kill -INT $$` does. A handler sends
 /// itself the signal again with it, after it has reset the trap. It stops nothing else.
+///
+/// Only the first `-word` names the signal. After it, or after `--`, bash reads `-12345` as the
+/// process group 12345.
 fn only_signals_the_shell(words: &[Token]) -> bool {
     let mut targets = 0;
+    let mut signal = false;
+    let mut operands = false;
     let mut args = words.iter().skip(1);
     while let Some(arg) = args.next() {
         let text = get_literal_string_ext(arg, &|part| {
@@ -131,12 +136,18 @@ fn only_signals_the_shell(words: &[Token]) -> bool {
             Some(format!("${{{}}}", get_literal_string(op)?))
         });
         match text.as_deref() {
-            Some("${$}" | "${BASHPID}") => targets += 1,
+            Some("${$}" | "${BASHPID}") => {
+                targets += 1;
+                operands = true;
+            }
+            _ if operands => return false,
+            Some("--") => operands = true,
             // The signal follows as a word of its own.
             Some("-s" | "-n") => {
                 args.next();
+                signal = true;
             }
-            Some(flag) if flag.starts_with('-') && !flag.contains('$') => {}
+            Some(flag) if !signal && flag.starts_with('-') && !flag.contains('$') => signal = true,
             _ => return false,
         }
     }
@@ -409,6 +420,7 @@ ${ENGINE} stop "${CONTAINER_ID}" 2>/dev/null || true
             "trap 'rm -f \"$tmp\"' ERR INT",
             "trap 'echo INT >&2; trap - INT; kill -INT $BASHPID' INT",
             "trap 'trap - INT; kill -s INT \"$$\"' INT",
+            "trap 'trap - INT; kill -INT -- $$' INT",
         ] {
             assert!(!codes(script, &[]).contains(&9002), "{script}");
         }
@@ -418,6 +430,9 @@ ${ENGINE} stop "${CONTAINER_ID}" 2>/dev/null || true
             "trap 'kill -- -$$' INT",
             "trap 'kill -INT $$ \"$child\"' INT",
             "trap 'kill 0' INT",
+            "trap 'kill -TERM -- -12345 $$' INT",
+            "trap 'kill -TERM -12345 $$' INT",
+            "trap 'kill -s TERM -12345 $$' INT",
             "trap 'kill -INT $$' EXIT; trap 'rm -f \"$tmp\"' INT",
         ] {
             assert!(codes(script, &[]).contains(&9002), "{script}");
