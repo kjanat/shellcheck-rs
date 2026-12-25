@@ -11,27 +11,51 @@ use crate::validity;
 
 const WORKFLOW: &str = ".github/workflows/rust.yml";
 
-/// The `paths` of the `push` trigger, one `- "pattern"` per line. `None` without the list, where
-/// every push starts the workflow. A trigger or a list in another form gives no path, and so does
-/// `paths-ignore`.
+/// The `paths` of the `push` trigger, or `None` where every push to `master` starts the workflow.
+///
+/// The trigger is read in one form: `branches: [master]` or nothing, then `paths:` or nothing, with
+/// one `- "pattern"` per line. Blank lines and comment lines are skipped. A trigger with anything
+/// else in it, or a pattern that `matches` does not read, gives no path at all: a part of a list
+/// can lack an exclusion.
 fn push_paths(workflow: &str) -> Option<Vec<String>> {
-    let mut trigger = workflow
+    let is_text = |line: &&str| !line.trim().is_empty() && !line.trim_start().starts_with('#');
+    // The next key of `on`, or of the workflow, ends the trigger. Another indentation does not.
+    let is_next_key = |line: &str| {
+        let key = line.strip_prefix("  ").unwrap_or(line);
+        key.starts_with(|c: char| c.is_ascii_alphabetic())
+    };
+    let mut on = workflow
         .lines()
-        .skip_while(|line| !line.starts_with("  push:"));
-    if trigger.next() != Some("  push:") {
+        .filter(is_text)
+        .skip_while(|line| *line != "on:")
+        .skip(1)
+        .skip_while(|line| line.starts_with("  ") && *line != "  push:");
+    if on.next() != Some("  push:") {
         return Some(Vec::new());
     }
-    let mut keys = trigger
-        .take_while(|line| line.starts_with("    "))
-        .skip_while(|line| !line.starts_with("    paths"));
-    if keys.next()? != "    paths:" {
+    let mut trigger = on.take_while(|line| !is_next_key(line)).peekable();
+    trigger.next_if_eq(&"    branches: [master]");
+    if trigger.next()? != "    paths:" {
         return Some(Vec::new());
     }
     Some(
-        keys.map_while(|line| line.strip_prefix("      - "))
-            .map(|pattern| pattern.trim_matches('"').to_string())
-            .collect(),
+        trigger
+            .map(pattern_of)
+            .collect::<Option<_>>()
+            .unwrap_or_default(),
     )
+}
+
+/// The pattern of one line of the list, in double quotes or in none, where a `*` at the start is
+/// an alias of YAML.
+fn pattern_of(line: &str) -> Option<String> {
+    let item = line.strip_prefix("      - ")?;
+    let quoted = item
+        .strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'));
+    let pattern = quoted.or_else(|| (!item.starts_with('*')).then_some(item))?;
+    let is_read = |c: char| c.is_ascii_alphanumeric() || "._/-*".contains(c);
+    pattern.chars().all(is_read).then(|| pattern.to_string())
 }
 
 /// Whether a path filter of GitHub Actions matches a path: `*` stops at a `/`, `**` does not, and
@@ -146,19 +170,72 @@ fn the_paths_of_the_push_trigger_are_read_from_the_workflow() {
 }
 
 #[test]
+fn a_blank_line_or_a_comment_ends_neither_the_push_trigger_nor_its_list() {
+    for between in ["", "  ", "# why", "  # why", "        # why"] {
+        let workflow = format!(
+            "on:\n{between}\n  push:\n{between}\n    branches: [master]\n{between}\n    paths:\n{between}\n      - a\n{between}\n      - b\n{between}\n  pull_request: null\n"
+        );
+        let expected = Some(vec!["a".to_string(), "b".to_string()]);
+        assert_eq!(push_paths(&workflow), expected, "{between:?}");
+        let with_crlf = workflow.replace('\n', "\r\n");
+        assert_eq!(push_paths(&with_crlf), expected, "{between:?} with CRLF");
+    }
+}
+
+/// A reader that takes one of these for a trigger without a filter, or that drops a part of the
+/// list, such as an exclusion, would pass a workflow that some input does not start.
+#[test]
+fn a_push_trigger_in_a_form_that_is_not_read_gives_no_path() {
+    for trigger in [
+        "   paths:\n     - a\n",
+        "      paths:\n        - a\n",
+        "    \"paths\":\n      - a\n",
+        "    paths: # why\n      - a\n",
+        "    paths :\n      - a\n",
+        "    branches: [\nmaster]\n    paths:\n      - a\n",
+        "    branches:\n      - master\n    paths:\n      - a\n",
+        "    branches: [main]\n",
+        "    tags: [v1]\n",
+        "    paths:\n    - a\n    - \"!a\"\n",
+        "    paths:\n      - a\n      -   b\n",
+        "    paths:\n      - a\n      -\tb\n",
+        "    paths:\n      - a\n      -\n        b\n",
+        "    paths:\n      - a\n        b\n",
+        "    paths:\n      - a\n    tags: [v1]\n",
+        "    paths:\n      - a\n      - 'b'\n",
+        "    paths:\n      - a\n      - \"b\" # why\n",
+        "    paths:\n      - a\n      - b # why\n",
+        "    paths:\n      - a\n      - \"\\x62\"\n",
+        "    paths:\n      - a\n      - *b\n",
+        "    paths:\n      - a\n      - \"!b\"\n",
+        "    paths:\n      - a\n      - \"b?\"\n",
+        "    paths:\n      - a\n      - \"b+\"\n",
+        "    paths:\n      - a\n      - \"[bc]\"\n",
+    ] {
+        let workflow = format!("on:\n  push:\n{trigger}  pull_request: null\n");
+        assert_eq!(push_paths(&workflow), Some(Vec::new()), "{workflow}");
+    }
+    // The trigger is a key of `on`. A job can have the same name.
+    for on in [
+        "\"on\":\n  push:\n    paths: [a]\n",
+        "on:\n  \"push\":\n    paths: [a]\n",
+    ] {
+        let workflow = format!("{on}jobs:\n  push:\n    runs-on: ubuntu-latest\n");
+        assert_eq!(push_paths(&workflow), Some(Vec::new()), "{workflow}");
+    }
+}
+
+#[test]
 fn a_push_that_changes_what_the_gates_read_starts_the_workflow() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let workflow = std::fs::read_to_string(root.join(WORKFLOW)).expect("read the workflow");
     let Some(paths) = push_paths(&workflow) else {
         return;
     };
-    assert!(!paths.is_empty(), "no path read from the push trigger");
-    for pattern in &paths {
-        assert!(
-            !pattern.contains(['!', '?', '+', '[']),
-            "`matches` does not read {pattern}"
-        );
-    }
+    assert!(
+        !paths.is_empty(),
+        "the push trigger of {WORKFLOW} has no `paths` in the form that `push_paths` reads"
+    );
     let named = files_named(&workflow, &root);
     for script in ["tools/oracle.sh", "tools/real-scripts.sh"] {
         assert!(
