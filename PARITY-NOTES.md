@@ -759,7 +759,9 @@ that still does not parse gets upstream's comments, as in item 2.
 The harness asks the shell that the port checks the script as whether it accepts
 the script. A script that sets `extglob` gets that option there, if a plain `shopt
 -s extglob` stands on a line above the first extended glob and no other `shopt` can
-switch the option off: bash parses a line before it runs it. The shell also runs a
+switch the option off: bash parses a line before it runs it, and a backslash at its
+end adds the next one. `bash -n` skips the commands in here documents and backticks,
+so an extended glob there must follow the option too. The shell also runs a
 function with a body of the same kind. The harness then asks the oracle about the
 same script with `{` before the body and `; }` behind it. The port's findings on
 that twin must be its findings on the script, moved by the added text. The oracle's

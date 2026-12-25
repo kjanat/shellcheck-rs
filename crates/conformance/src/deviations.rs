@@ -3030,7 +3030,9 @@ fn spelled_for_upstream(
 
 /// Whether the shell accepts a script. `-n` runs no `shopt -s extglob`, so bash gets that option with
 /// a script that sets it. Bash parses a whole line before it runs any of it: the option must be set
-/// by a line that bash accepts without it, together with all lines above.
+/// by a line that bash accepts without it, together with all lines above. After a backslash at its end
+/// the next line belongs to it, and `-n` does not say so of a text that stops there. That also takes
+/// the next line after `\\` or a comment, where bash starts anew: a stricter test.
 fn accepts_where_it_runs(
     script: &str,
     filename: &str,
@@ -3042,16 +3044,26 @@ fn accepts_where_it_runs(
     }
     let lines = (interpreter == "bash").then(|| lines_until_extglob(script, filename, shell));
     lines.flatten().is_some_and(|lines| {
-        let start: String = script.split_inclusive('\n').take(lines).collect();
+        let mut rest = script.split_inclusive('\n');
+        let mut start: String = rest.by_ref().take(lines).collect();
+        // Bash drops a zero byte from a script.
+        while start.replace('\0', "").ends_with("\\\n")
+            && let Some(line) = rest.next()
+        {
+            start.push_str(line);
+        }
         let args = ["-O", "extglob", "-n"];
-        shell_accepts(&start, interpreter) == Some(true)
+        // The parser drops a carriage return, which makes another option or command of the word.
+        !start.contains('\r')
+            && shell_accepts(&start, interpreter) == Some(true)
             && crate::shells::shell_parses(interpreter, &args, script) == Some(true)
     })
 }
 
 /// How many lines a script has up to the end of the first `shopt -s extglob` that always runs: one
 /// in no function, condition, list, pipeline or subshell. `None` without one, and where another
-/// `shopt` can switch the option off.
+/// `shopt` can switch the option off. Also `None` with an extended glob in a substitution before it:
+/// `-n` reads none in a here document, in backticks or in `[[ .. ]]`.
 fn lines_until_extglob(script: &str, filename: &str, shell: Option<&str>) -> Option<usize> {
     use rshellcheck_core::ast::InnerToken;
     let parsed = rshellcheck_core::parser::parse_script_with(
@@ -3092,7 +3104,7 @@ fn lines_until_extglob(script: &str, filename: &str, shell: Option<&str>) -> Opt
     let InnerToken::T_Script { commands, .. } = &*top.inner else {
         return None;
     };
-    let line = commands.iter().find_map(|command| {
+    let (index, line) = commands.iter().enumerate().find_map(|(index, command)| {
         let mut command = command;
         loop {
             command = match &*command.inner {
@@ -3104,12 +3116,26 @@ fn lines_until_extglob(script: &str, filename: &str, shell: Option<&str>) -> Opt
                 InnerToken::T_SimpleCommand { assignments, words } if assignments.is_empty() => {
                     let texts: Vec<_> = words.iter().map(literal).collect();
                     let last = words.last().filter(|_| sets(&texts))?;
-                    return Some(parsed.positions.get(&last.id())?.1.line);
+                    return Some((index, parsed.positions.get(&last.id())?.1.line));
                 }
                 _ => return None,
             };
         }
     })?;
+    for command in &commands[..index] {
+        command.visit_preorder(&mut |token| {
+            if matches!(
+                &*token.inner,
+                InnerToken::T_DollarExpansion(_)
+                    | InnerToken::T_DollarBraceCommandExpansion { .. }
+                    | InnerToken::T_Backticked(_)
+            ) {
+                token.visit_preorder(&mut |token| {
+                    is_certain &= !matches!(&*token.inner, InnerToken::T_Extglob { .. });
+                });
+            }
+        });
+    }
     usize::try_from(line).ok().filter(|_| is_certain)
 }
 
@@ -5941,6 +5967,12 @@ mod tests {
             "shopt -s extglob\n",
             "echo; shopt -s nullglob extglob; echo\n\n",
             "if :; then\n  shopt -s nullglob\nfi\nshopt -s extglob\n",
+            "shopt -s \\\nextglob\n",
+            "shopt -s extglob; \\\n:\n",
+            "shopt -s extglob; echo \\\\ \n",
+            "shopt -s extglob # comment\\\n\n",
+            "shopt -s extglob; cat <<E\n$(echo !(b)) \\\nE\nE\n",
+            "[[ a == !(b) ]]; cat <<E; shopt -s extglob\n${x:-!(b)}\nE\n",
         ] {
             let script = format!("{start}{script}");
             let expected = ["upstream-false-parse-error"];
@@ -5963,12 +5995,34 @@ mod tests {
             "o=extglob\nshopt -s extglob\nshopt -u \"$o\"\n",
             "shopt() { :; }\nshopt -s extglob\n",
             "echo !(b)\nshopt -s extglob\n",
+            // The next line goes with the one that has the option.
+            "shopt -s extglob; \\\n",
+            "shopt -s extglob; \\\n: \\\n; ",
+            "shopt -s extglob;\\\n",
+            "shopt -s extglob; echo \\\\; \\\n",
+            "shopt -s extglob; f() { :; }; \\\n",
+            "shopt -s extglob; \\\0\n",
+            "shopt -s extglob\r\n",
+            "shopt -s extglob; echo $(\n:); ",
+            "shopt -s extglob; echo '\n'; ",
+            "shopt -s extglob; echo \"\\\n\"; ",
+            "shopt -s extglob; {\n:; }; ",
+            "shopt -s extglob; : &&\n",
+            // Bash reads these before it runs the option, and `-n` does not.
+            "cat <<E; shopt -s extglob\n$(echo !(b))\nE\n",
+            "cat <<E; shopt -s extglob\n`echo !(b)`\nE\n",
+            "echo `echo !(b)`\nshopt -s extglob\n",
+            "[[ a == $(echo !(b)) ]]\nshopt -s extglob\n",
         ] {
             let script = format!("{start}{script}");
             assert_eq!(sanctions("bash", &script), [""; 0], "{start}");
         }
-        let script = format!("{script}shopt -s extglob\n");
-        assert_eq!(sanctions("bash", &script), [""; 0]);
+        for script in [
+            format!("{script}shopt -s extglob\n"),
+            format!("shopt -s extglob; cat <<E; \\\n{script}E\n"),
+        ] {
+            assert_eq!(sanctions("bash", &script), [""; 0], "{script}");
+        }
     }
 
     /// The oracle answers for `command [ $a $o 0 ]`.
