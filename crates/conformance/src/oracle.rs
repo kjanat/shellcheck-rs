@@ -1402,9 +1402,9 @@ echo '{"comments":[]}'"#;
         );
     }
 
-    /// ShellCheck takes 15 seconds for the largest pinned script, 289,940
-    /// bytes, on an idle machine. Under load that passed the 62 seconds that
-    /// any one script had.
+    /// A deviation class asks ShellCheck about a variant of ble.sh's `keymap.vi.sh`, 289,940
+    /// bytes. That takes it 15 seconds on an idle machine. Under load it passed the 62 seconds
+    /// that any one script had.
     #[test]
     fn the_allowance_grows_with_the_size_of_the_scripts() {
         let allowance = Allowance::DEFAULT;
