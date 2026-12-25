@@ -413,7 +413,7 @@ impl Oracle {
     /// that is asked about a script runs this way too.
     pub fn run_within(
         command: &mut Command,
-        input: Option<&str>,
+        input: Option<&[u8]>,
         limit: Duration,
     ) -> Result<Run, String> {
         let program = command.get_program().to_string_lossy().into_owned();
@@ -428,9 +428,9 @@ impl Oracle {
         // A process that reads none of its input must not hold this thread at
         // a full pipe. The writer ends when the process does.
         if let (Some(mut stdin), Some(input)) = (child.stdin.take(), input) {
-            let input = input.to_string();
+            let input = input.to_vec();
             std::thread::spawn(move || {
-                let _ = stdin.write_all(input.as_bytes());
+                let _ = stdin.write_all(&input);
             });
         }
         let (sent, drained) = std::sync::mpsc::channel();

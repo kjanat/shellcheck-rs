@@ -173,7 +173,7 @@ fn judge(path: &Path, shell: Option<&str>) -> Result<Option<Judged>, String> {
     let Some(stop) = stop(&script, &filename, shell) else {
         return Ok(None);
     };
-    let answer = shell_for(path, &script, shell).and_then(|native| answer(native, &script));
+    let answer = shell_for(path, &script, shell).and_then(|native| answer(native, &bytes));
     let (judged, said): (fn(String) -> Judged, _) = match answer {
         Ok((true, said)) => (Judged::Valid, said),
         Ok((false, said)) => (Judged::Invalid, said),
@@ -189,12 +189,12 @@ fn judge(path: &Path, shell: Option<&str>) -> Result<Option<Judged>, String> {
     ))))
 }
 
-/// Whether a shell accepts `script`, which is written for `native`, and which shell says so.
+/// Whether a shell accepts the text `script`, which is written for `native`, and which shell says so.
 ///
 /// The port reads the syntax of bash in a script for any shell, and only warns about it. So what
 /// `native` refuses need not be where the port stops, and bash has the last word: `a=(1 2)` ends a
 /// script for dash, and the port goes on to the next lines.
-fn answer(native: &str, script: &str) -> Result<(bool, String), String> {
+fn answer(native: &str, script: &[u8]) -> Result<(bool, String), String> {
     if accepts(native, script, SHELL_LIMIT)? {
         return Ok((true, format!("{native} accepts it")));
     }
@@ -357,11 +357,12 @@ const SHELL_LIMIT: Duration = Duration::from_secs(60);
 /// Whether `shell` accepts `script`, or why it gives no answer. Each time that it is asked, it has
 /// `limit` to answer.
 ///
-/// It gets the text that the port read, and not the file, which can change in between.
-fn accepts(shell: &str, script: &str, limit: Duration) -> Result<bool, String> {
+/// It gets the bytes that the port decoded: the file can change in between, and the decoded text can
+/// differ from it. The port reads two bytes of a word in GBK as `(`.
+fn accepts(shell: &str, script: &[u8], limit: Duration) -> Result<bool, String> {
     for options in options(shell) {
         let asked = format!("{shell} {}", options.join(" "));
-        let ask = |script: &str| {
+        let ask = |script: &[u8]| {
             Oracle::run_within(Command::new(shell).args(*options), Some(script), limit)
                 .and_then(|run| run.exit_code())
                 .map(|code| code == 0)
@@ -369,7 +370,7 @@ fn accepts(shell: &str, script: &str, limit: Duration) -> Result<bool, String> {
         };
         // Its exit status says something about the script only if it tells these two apart.
         for (known, valid) in [(":\n", true), ("if\n", false)] {
-            if ask(known)? != valid {
+            if ask(known.as_bytes())? != valid {
                 return Err(format!("{asked} gives a wrong answer for {known:?}"));
             }
         }
@@ -704,6 +705,25 @@ mod tests {
         assert!(matches!(judged, Some(Judged::Valid(_))));
     }
 
+    /// The port reads the bytes C0 A8 as `(`, as ShellCheck does, and stops there. For the shell they
+    /// are part of a word, here in GBK.
+    #[test]
+    fn the_shell_reads_the_bytes_of_the_file() {
+        let scratch = Scratch::new("refused-bytes");
+        let path = scratch.path().join("a");
+        for interpreter in ["bash", "sh"] {
+            let mut script = format!("#!/bin/{interpreter}\necho ").into_bytes();
+            script.extend(b"\xc0\xa8\xba\xc5\n");
+            std::fs::write(&path, script).expect("write a script");
+            let judged = judge(&path, None).expect("read the script");
+            let Some(Judged::Valid(report)) = judged else {
+                panic!("{interpreter} accepts it");
+            };
+            let stops = "rshellcheck stops at line 2: unexpected `(`";
+            assert!(report.ends_with(stops), "{report}");
+        }
+    }
+
     /// Dash stops at the array, which the port reads. So its answer says nothing about the test,
     /// where the port stops.
     #[test]
@@ -730,10 +750,10 @@ mod tests {
     #[test]
     fn a_shell_that_is_missing_or_answers_wrong_accepts_nothing() {
         let scratch = Scratch::new("refused-shells");
-        assert_eq!(accepts("dash", VALID, SHELL_LIMIT), Ok(true));
-        assert_eq!(accepts("bash", VALID, SHELL_LIMIT), Ok(true));
+        assert_eq!(accepts("dash", VALID.as_bytes(), SHELL_LIMIT), Ok(true));
+        assert_eq!(accepts("bash", VALID.as_bytes(), SHELL_LIMIT), Ok(true));
         assert_eq!(
-            accepts("/absent/shell", VALID, SHELL_LIMIT),
+            accepts("/absent/shell", VALID.as_bytes(), SHELL_LIMIT),
             Err(
                 "/absent/shell -n: running /absent/shell: No such file or directory (os error 2)"
                     .to_string()
@@ -753,7 +773,8 @@ mod tests {
         ] {
             drop(fake_oracle(scratch.path(), body));
             let shell = scratch.path().join("oracle");
-            let why = accepts(&shell.to_string_lossy(), VALID, SHELL_LIMIT).expect_err("no answer");
+            let why = accepts(&shell.to_string_lossy(), VALID.as_bytes(), SHELL_LIMIT)
+                .expect_err("no answer");
             assert!(why.contains(expected), "{why}");
         }
     }
@@ -770,7 +791,7 @@ mod tests {
             let shell = scratch.path().join("oracle");
             let shell = shell.to_string_lossy();
             assert_eq!(
-                accepts(&shell, VALID, Duration::from_secs(2)),
+                accepts(&shell, VALID.as_bytes(), Duration::from_secs(2)),
                 Err(format!("{shell} -n: no answer within 2s"))
             );
         }
