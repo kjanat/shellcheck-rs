@@ -168,12 +168,17 @@ fn parse_action(action: &str) -> Option<Token> {
 }
 
 /// Whether a command below `root` stops or removes something, or has the name of one of the
-/// `functions`.
+/// `functions`. A function that is only defined there runs nothing.
 fn cleans_up(root: &Token, functions: &HashSet<String>) -> bool {
     let mut cleanup = false;
-    root.visit_preorder(&mut |t| {
+    let mut pending = vec![root];
+    while let Some(t) = pending.pop() {
+        if matches!(&*t.inner, InnerToken::T_Function { .. }) {
+            continue;
+        }
+        t.inner.for_each_child(|child| pending.push(child));
         let InnerToken::T_SimpleCommand { words, .. } = &*t.inner else {
-            return;
+            continue;
         };
         let name = get_command_name(t);
         cleanup |= name.as_deref().is_some_and(|name| {
@@ -194,7 +199,7 @@ fn cleans_up(root: &Token, functions: &HashSet<String>) -> bool {
                 .get(1)
                 .and_then(get_literal_string)
                 .is_some_and(|verb| matches!(verb.as_str(), "stop" | "rm" | "kill"));
-    });
+    }
     cleanup
 }
 
@@ -650,6 +655,9 @@ ${ENGINE} stop "${CONTAINER_ID}" 2>/dev/null || true
                 "finish() { kill -INT $$; }; trap finish EXIT; trap 'rm -f \"$tmp\"' INT",
                 "finish() { rm -f \"$tmp\"; }; trap 'echo finish' EXIT; trap 'rm -f \"$tmp\"' INT",
                 "finish() { rm -f \"$tmp\"; }; trap finish EXIT | cat; trap 'rm -f \"$tmp\"' INT",
+                // This only defines the function that would remove the file.
+                "finish() { inner() { rm -f \"$tmp\"; }; }; trap finish EXIT; trap 'rm -f \"$tmp\"' INT",
+                "trap 'finish() { rm -f \"$tmp\"; }' EXIT; trap 'rm -f \"$tmp\"' INT",
             ],
             &[
                 "finish() { rm -f \"$tmp\"; }; trap finish EXIT; trap 'rm -f \"$tmp\"; exit 1' INT",

@@ -1278,6 +1278,9 @@ function. It stays silent, although the cleanup does not run at exit:
 - when the EXIT trap removes something else than the signal trap;
 - when `trap - EXIT` removes the EXIT trap again, a later EXIT trap replaces it, or the
   script never reaches it;
+- when the EXIT trap calls a function that only a subshell defines, as in
+  `(finish() { rm -f "$tmp"; }); trap finish EXIT`, where the shell says that it finds no
+  `finish`;
 - when the trap also names ERR, as in `trap 'rm -f "$tmp"' ERR INT TERM`. Bash does not
   run it at a normal end, at `exit 1`, or, without `set -E`, when a command fails in a
   function;
