@@ -39,6 +39,7 @@
 //! has to learn, and passing it over would take it out of the gate unseen.
 
 use std::path::Path;
+use std::path::PathBuf;
 
 /// One extracted property: an id, the helper that consumes it, and the script.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -349,12 +350,19 @@ fn properties(text: &str) -> Vec<Property> {
         }
         let defined_at = i + 1;
         // Haskell layout: a property continues on the indented lines below
-        // it. The lines keep their ends, so that a comment ends with its own.
+        // it, also past blank lines and comments in the first column. The
+        // lines keep their ends, so that a comment ends with its own.
         let mut body = line.to_string();
         let mut local = String::new();
         let mut in_where = false;
         let mut j = i + 1;
-        while j < lines.len() && !lines[j].is_empty() && lines[j].starts_with(char::is_whitespace) {
+        while let Some(next) = lines[j..]
+            .iter()
+            .position(|line| !line.trim().is_empty() && !line.starts_with("--"))
+            .map(|past| j + past)
+            .filter(|&next| lines[next].starts_with(char::is_whitespace))
+        {
+            j = next;
             in_where |= lines[j].trim_start().starts_with("where");
             let part = if in_where { &mut local } else { &mut body };
             part.push('\n');
@@ -760,14 +768,34 @@ pub fn extract(src_dir: &Path) -> Result<Vec<Entry>, String> {
     Ok(coverage(src_dir)?.entries)
 }
 
-/// Load frozen corpus data when present, otherwise extract the external Haskell
-/// source, including metadata for properties without replayable scripts.
-pub fn coverage(src_dir: &Path) -> Result<Coverage, String> {
-    let frozen = src_dir
+/// The property scripts of the tree at `src_dir`, as input for generated
+/// scripts. Without a tree there are none, and a line on standard error says
+/// so. A tree that cannot be read is an error: other input would go under the
+/// same seed and size.
+pub fn seeds(src_dir: &Path) -> Result<Vec<String>, String> {
+    if !src_dir.is_dir() && !frozen(src_dir).is_file() {
+        eprintln!(
+            "no upstream tree at {}: the generated scripts hold no property scripts",
+            src_dir.display()
+        );
+        return Ok(Vec::new());
+    }
+    Ok(extract(src_dir)?.into_iter().map(|e| e.script).collect())
+}
+
+/// Where a repository keeps its frozen corpus, from its Haskell tree.
+fn frozen(src_dir: &Path) -> PathBuf {
+    src_dir
         .parent()
         .and_then(Path::parent)
         .unwrap_or(src_dir)
-        .join("rust/conformance-corpus.json");
+        .join("rust/conformance-corpus.json")
+}
+
+/// Load frozen corpus data when present, otherwise extract the external Haskell
+/// source, including metadata for properties without replayable scripts.
+pub fn coverage(src_dir: &Path) -> Result<Coverage, String> {
+    let frozen = frozen(src_dir);
     if frozen.is_file() {
         let json = std::fs::read_to_string(&frozen).map_err(|e| e.to_string())?;
         return serde_json::from_str(&json).map_err(|e| format!("{}: {e}", frozen.display()));
@@ -1021,6 +1049,24 @@ mod tests {
         assert_eq!(e[0].script, "foo() { :; }; sudo foo");
     }
 
+    /// Neither a blank line nor a comment in the first column ends a Haskell
+    /// definition whose next line is indented.
+    #[test]
+    fn a_property_goes_on_after_a_blank_line_and_a_comment() {
+        for between in ["\n", "  \n", "-- why\n", "\n-- why\n\n-- more\n"] {
+            let text = format!(
+                "prop_a = verify checkFoo\n{between}    \"one\"\n\
+                 \n-- | Not a part of either.\n\
+                 prop_b = verify checkFoo \"two\"\n\
+                 \n-- | A check.\n\
+                 checkFoo = bar\n    \"three\"\n"
+            );
+            let e = extract_text("X.hs", &text);
+            let found: Vec<_> = e.iter().map(|x| (x.id.as_str(), &*x.script)).collect();
+            assert_eq!(found, [("prop_a", "one"), ("prop_b", "two")], "{text}");
+        }
+    }
+
     #[test]
     fn negated_is_ok_is_is_not_ok() {
         let e = extract_text(
@@ -1167,6 +1213,27 @@ mod tests {
         )
         .unwrap();
         let refused = coverage(&src).map(|c| c.entries.len()).unwrap_err();
+        assert!(refused.contains("src/ShellCheck/X.hs prop_b"), "{refused}");
+    }
+
+    /// `bench` and `shells` generate from these. They can do without a tree,
+    /// but not take a tree that is refused for one that is not there.
+    #[test]
+    fn a_refused_tree_is_not_a_tree_without_seeds() {
+        let scratch = crate::oracle::testing::Scratch::new("corpus-seeds");
+        let src = scratch.path().join("src/ShellCheck");
+        assert_eq!(seeds(&src), Ok(Vec::new()));
+
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("X.hs"), "prop_a = verify checkFoo \"one\"\n").unwrap();
+        assert_eq!(seeds(&src), Ok(vec!["one".to_string()]));
+
+        std::fs::write(
+            src.join("X.hs"),
+            "prop_a = verify checkFoo \"one\"\nprop_b = id $ verify checkFoo \"two\"\n",
+        )
+        .unwrap();
+        let refused = seeds(&src).unwrap_err();
         assert!(refused.contains("src/ShellCheck/X.hs prop_b"), "{refused}");
     }
 
