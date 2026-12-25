@@ -10,6 +10,9 @@
   stops there too. A here document names the first line that resembles its end.
 - `rshellcheck_core::ParsedScript` parses a script once and gives its syntax error,
   its tree and, through `check`, the comments of `check_script`.
+- `rshellcheck_core::parser::parse_script_ignoring_disables` parses a script as if no
+  directive disabled a code, so it also returns the syntax error that a
+  `disable=` hides.
 - SC9003, an error for a bash script that ShellCheck accepts and bash refuses,
   such as `git[ "$a"`, `a | then b`, `a=(1 (2 3))` and `[[ $a -xz $b ]]`.
   `ParsedScript::syntax_error` returns it too.
@@ -43,6 +46,33 @@
   `IFS=$'\x1\n'` as `\x1` and a line feed. ShellCheck finds a backslash there.
 - A here document with a partly quoted word, such as `<<'a'b`, ends at the line
   `ab`, as in the shell. ShellCheck 0.12.0 reads it as unterminated.
+- SC2055, SC2056 and SC2252 ("always true") stay silent when the value is compared
+  with something that the script only knows when it runs, such as
+  `(( a != b || a != c ))` and `[[ $a != "$b" || $a != "$c" ]]`. Both tests are
+  false when `a`, `b` and `c` are all equal. ShellCheck warns there.
+- SC2333 and SC2334 ("always false") stay silent for
+  `[ "$a" -eq 10 ] && [[ "$a" -eq 010 ]]`, which is true for `a=010`, for a number
+  outside -2^63 to 2^63 - 1 in `[[ ]]` or `(( ))`, which can wrap around to the
+  other one, and in bash for `$'\cA'` and `$'\x01'`, which are the same character.
+- SC2016 also finds a command in backticks that starts on the line after the
+  backtick, with or without an indent, when the backticks hold the whole quoted
+  text. It stays silent for a Markdown code fence in a quoted text, such as
+  ` ```sh ` before the lines of an example.
+- SC2164 stays silent for a `cd` whose status a function returns through an
+  assignment, such as `f() { x=$(cd "$dir"); }`. The port warned there, and
+  ShellCheck does not. It still warns for `x=$(cd "$dir") >"$(mktemp)"` in bash,
+  ksh and yash, which return the status of `mktemp` there.
+- SC9002 stays silent when another trap of the same shell cleans up at EXIT, such
+  as `trap 'rm -f "$tmp"' EXIT` before `trap 'rm -f "$tmp"; exit 1' INT`, and when
+  the trap also names ERR, or RETURN inside a function. The EXIT trap can also call a
+  function of the script that cleans up, such as `finish`. An EXIT or RETURN trap in a
+  subshell does not count for the shell around it, nor does one in a pipeline, a
+  background command, a coprocess or a substitution. So `trap 'rm -f "$tmp"' INT` next
+  to `trap 'rm -f "$tmp"' EXIT | cat` now gets the warning. An EXIT trap also covers a
+  signal trap in a function, a pipeline or a background command below it, as in
+  `f() { trap 'rm -f "$tmp"' INT; }; trap 'rm -f "$tmp"' EXIT`. A handler that
+  only sends the signal again, such as `trap 'trap - INT; kill -INT $$' INT`, is
+  no cleanup.
 - A function definition with a backslash and a line break between its name and
   the parentheses, such as `foo \` and `() { echo hi; }`, is valid. The parser
   refused it with SC1036 and SC1088.
@@ -55,6 +85,11 @@
   order of the characters, and no longer the first in the script.
 - `--format=checkstyle` lists a file without findings as an empty `<file>` element, as
   ShellCheck does. The port left such a file out.
+- A command in backticks that a backslash continues on the next line, such as
+  `` `foo \ `` and ``bar`baz``, no longer gets SC1078 and SC1079.
+- A keyword over a line continuation, such as `i\` and `f true; then`, is a keyword,
+  as in the shell. So is one with the line continuation right behind it, such as
+  `done\` and `| sort`. The parser refused both, as ShellCheck does.
 
 ## [2.0.0] - 2026-12-12
 

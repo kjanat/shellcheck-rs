@@ -19,8 +19,10 @@
 //!   alone must never be read as "parity".
 //!
 //! The port runs in-process (`rshellcheck_core::check_script`); only the oracle
-//! costs a process, and those are batched. [`formats`] is the exception: it
-//! compares what the `rshellcheck` command prints.
+//! costs a process, and those are batched. `real-scripts` and `judge` read
+//! scripts that people wrote, and there the port has a process and a deadline
+//! for each script (see [`port`]). [`formats`] compares what the
+//! `rshellcheck` command prints.
 //!
 //! A script that ShellCheck gives no answer for was not compared, and it fails
 //! either run with a harness error (see [`unanswered`]).
@@ -35,6 +37,7 @@ mod formats;
 mod fuzz;
 mod judge;
 mod oracle;
+mod port;
 mod real_scripts;
 mod schemas;
 mod script_files;
@@ -63,12 +66,14 @@ use rshellcheck::options::parse_dialect;
 use rshellcheck_core::interface::CheckSpec;
 use rshellcheck_core::interface::NoExternalSources;
 use rshellcheck_core::interface::PositionedComment;
+use serde::Deserialize;
+use serde::Serialize;
 use serde_json::Value;
 
 // Comparison keys
 
 /// One replacement in a fix, in comparison order.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReplacementKey {
     line: i64,
     column: i64,
@@ -80,7 +85,7 @@ pub struct ReplacementKey {
 }
 
 /// The per-comment comparison key: everything a user can observe.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CommentKey {
     line: i64,
     column: i64,
@@ -214,6 +219,20 @@ pub fn port_keys_with(
     shell: Option<&str>,
     optional: &[String],
 ) -> Result<Vec<CommentKey>, String> {
+    json1_keys(
+        &port_comments(script, filename, shell, optional),
+        script,
+        filename,
+    )
+}
+
+/// The port's comments on `script`, which [`port_keys_with`] turns into keys.
+fn port_comments(
+    script: &str,
+    filename: &str,
+    shell: Option<&str>,
+    optional: &[String],
+) -> Vec<PositionedComment> {
     let spec = CheckSpec {
         filename: filename.to_string(),
         script: script.to_string(),
@@ -225,7 +244,7 @@ pub fn port_keys_with(
         &spec,
         shell.and_then(parse_dialect),
     );
-    json1_keys(&result.comments, script, filename)
+    result.comments
 }
 
 fn json1_keys(
@@ -391,11 +410,15 @@ fn gate_on(args: &Args, pinned: &corpus::Extent) -> Result<bool, String> {
             continue;
         }
         // A difference the port is entitled to is not a divergence.
-        let sanction = deviations::sanctioned(script, &path, shell, &pk, &ok, Some(&oracle));
-        if sanction.is_empty() {
-            divergent.push((entry.id.clone(), pk, ok));
-        } else {
-            deviations.push((entry.id.clone(), sanction));
+        match deviations::decided(script, &path, shell, &pk, &ok, &oracle) {
+            Ok(sanction) if sanction.is_empty() => divergent.push((entry.id.clone(), pk, ok)),
+            Ok(sanction) => deviations.push((entry.id.clone(), sanction)),
+            // The oracle left a question of a class without an answer, which decides nothing.
+            Err(why) => {
+                compared -= 1;
+                let enable = entry.enable.as_deref();
+                unanswered.record(&oracle, &entry.id, script, shell, enable, why);
+            }
         }
     }
 
@@ -651,6 +674,14 @@ pub enum Command {
     Judge,
     /// Both tools on the scripts below each `--scripts` directory.
     RealScripts,
+    /// The port on the script on standard input, in the process that `real-scripts` and
+    /// `judge` start for each script.
+    #[value(hide = true)]
+    Port,
+    /// The deviation classes on the difference on standard input, in a process that
+    /// `real-scripts` and `judge` start.
+    #[value(hide = true)]
+    Classes,
 }
 
 #[derive(Parser)]
@@ -698,6 +729,14 @@ pub struct Args {
     /// Dialect to check as, as `--shell` would name it to either tool.
     #[arg(long, env = "CONFORMANCE_SHELL")]
     shell: Option<String>,
+
+    /// The file name that `port` and `classes` check their script under.
+    #[arg(long = "as", value_name = "NAME", hide = true)]
+    checked_as: Option<String>,
+
+    /// The process that started `port` or `classes`. They end when it is gone.
+    #[arg(long, value_name = "PID", hide = true)]
+    harness: Option<u32>,
 
     /// Print only the verdict.
     #[arg(long, env = "QUIET")]
@@ -786,6 +825,16 @@ pub struct ScriptFileArgs {
     /// The `rshellcheck` binary for `--formats-every`. Unset, cargo builds it from this tree.
     #[arg(long, value_name = "FILE", help_heading = "Real scripts")]
     pub port_binary: Option<std::path::PathBuf>,
+
+    /// Fail when rshellcheck does not read more than this many scripts to the end although a
+    /// shell accepts them (real-scripts only).
+    #[arg(
+        long,
+        value_name = "N",
+        default_value_t = 0,
+        help_heading = "Real scripts"
+    )]
+    pub refused_ceiling: usize,
 }
 
 /// The options under the "Snapshot" heading.
@@ -890,6 +939,8 @@ fn main() -> ExitCode {
         Command::Schemas => schemas::run(),
         Command::Judge => judge::run(&args),
         Command::RealScripts => real_scripts::run(&args),
+        Command::Port => port::run(&args),
+        Command::Classes => port::run_classes(&args),
         Command::Extract => {
             let src = std::path::Path::new(&args.repo).join("src/ShellCheck");
             corpus::coverage(&src).and_then(|coverage| {
@@ -1216,6 +1267,21 @@ mod tests {
             status_of("gate", &[], &dies(3), &[CLEAN, empty_status], &[]),
             2
         );
+    }
+
+    /// A deviation class asks the oracle about a twin of the property's script. Without an
+    /// answer the property was not compared, which is an error and no divergence.
+    #[cfg(unix)]
+    #[test]
+    fn a_class_question_without_an_answer_fails_the_gate_with_an_error() {
+        use oracle::testing::BACKTICKS_OVER_LINES;
+        use oracle::testing::asked_about_the_twin;
+        let gate = |oracle: &str| status_of("gate", &[], oracle, &[BACKTICKS_OVER_LINES], &[]);
+        assert_eq!(gate(&asked_about_the_twin(true, "exit 1")), 0);
+        let refused = asked_about_the_twin(false, "printf '{\"comments\":[]}\\n'; exit 0");
+        assert_eq!(gate(&refused), 1);
+        assert_eq!(gate(&asked_about_the_twin(false, "exit 3")), 2);
+        assert_eq!(gate(&asked_about_the_twin(true, "exit 2")), 2);
     }
 
     /// A property about an optional check keeps ShellCheck's reason when it has no answer: the

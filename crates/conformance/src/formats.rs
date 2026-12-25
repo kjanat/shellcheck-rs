@@ -27,6 +27,7 @@ use serde_json::Value;
 use crate::Args;
 use crate::judge::Comparison;
 use crate::oracle::Oracle;
+use crate::oracle::Reach;
 use crate::oracle::Run;
 use crate::real_scripts::on_one_line;
 use crate::real_scripts::path_on_one_line;
@@ -253,7 +254,7 @@ fn compare(
             .arg(script)
             .env_remove("SHELLCHECK_OPTS")
             .env("LC_ALL", "C.UTF-8");
-        Oracle::run_within(&mut command, LIMIT)
+        Oracle::run_within(&mut command, None, LIMIT, Reach::Leader)
     };
     let expected = output_of(oracle)?;
     if !expected.checked() {
@@ -526,7 +527,8 @@ mod tests {
                 let directory = scratch.path().join(name);
                 std::fs::create_dir_all(&directory).expect("create a directory");
                 let fake = fake_oracle(&directory, body);
-                Oracle::run_within(&mut Command::new(fake.binary()), LIMIT).expect("run")
+                Oracle::run_within(&mut Command::new(fake.binary()), None, LIMIT, Reach::Leader)
+                    .expect("run")
             };
             let oracle = print("a", "printf 'x\\ny\\n'; echo e >&2");
             let port = print("b", "printf 'x\\nz'; exit 1");

@@ -658,7 +658,7 @@ impl Parser {
         }
         if prefix < w.chars().count() {
             self.fail_past(prefix, "");
-        } else if !self.at_keyword_separator(stk, prefix).await {
+        } else if self.split_keyword(w).is_none() && !self.at_keyword_separator(stk, prefix).await {
             // The whole word is there and what refused is `keywordSeparator`,
             // whose `allspacingOrFail` is the only alternative in it with
             // anything to say.
@@ -672,6 +672,10 @@ impl Parser {
         // sharing a prefix with a shorter one still gets its own warning.
         let mut found = None;
         for w in WORDS {
+            if let Some(length) = self.split_keyword(w) {
+                found = found.or(Some(length));
+                continue;
+            }
             if !self.word_matches(w) {
                 self.keyword_attempt_failure(stk, w).await;
                 continue;
@@ -1310,6 +1314,7 @@ impl Parser {
             .push(super::AnnContext::Source(name.to_string()));
         sub.sys = std::rc::Rc::clone(&self.sys);
         sub.check_sourced = self.check_sourced;
+        sub.disables = self.disables;
         sub.root_filename.clone_from(&self.root_filename);
         // `pendingHereDocs = []`: the caller's unread here documents are not the
         // sourced file's business, and are put back afterwards.

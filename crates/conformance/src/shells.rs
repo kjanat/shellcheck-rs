@@ -44,6 +44,7 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::process::Command;
 use std::process::Stdio;
+use std::time::Duration;
 
 use rshellcheck_core::Dialect;
 
@@ -52,6 +53,7 @@ use crate::corpus;
 use crate::fuzz::Rng;
 use crate::fuzz::generate;
 use crate::oracle::Oracle;
+use crate::oracle::Reach;
 use crate::port_keys;
 use crate::validity::docker;
 use crate::validity::docker::Container;
@@ -157,7 +159,8 @@ fn is_program(file: &std::path::Path) -> bool {
 /// Whether a start by the name stops at `file`. It goes on to the next directory when this process
 /// may not start the file, as when the right is another user's alone, and when the file names a
 /// program to run it that is not there. The line would then name a shell that gave no answer.
-/// Nothing but a start says which it is: the shell gets no script to read.
+/// Nothing but a start says which it is: the shell gets no script to read, and it is stopped at once,
+/// because it need not end on its own.
 fn starts(file: &std::path::Path) -> bool {
     use std::io::ErrorKind;
     let started = Command::new(file)
@@ -166,7 +169,11 @@ fn starts(file: &std::path::Path) -> bool {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status();
+        .spawn()
+        .map(|mut shell| {
+            let _ = shell.kill();
+            let _ = shell.wait();
+        });
     !started.is_err_and(|error| {
         matches!(
             error.kind(),
@@ -175,8 +182,12 @@ fn starts(file: &std::path::Path) -> bool {
     })
 }
 
+/// How long a shell may take for one answer. It needs well under a second for the largest script that
+/// is compared.
+pub const SHELL_LIMIT: Duration = Duration::from_secs(60);
+
 fn bash_version(bash: &std::path::Path) -> Option<String> {
-    version_from(&mut version_probe(bash))
+    version_from(&mut version_probe(bash), SHELL_LIMIT)
 }
 
 /// The command that has `bash` print its version. `-p` is there for what the environment can add
@@ -184,22 +195,20 @@ fn bash_version(bash: &std::path::Path) -> Option<String> {
 /// environment, so neither runs for the probe or prints into the version.
 fn version_probe(bash: &std::path::Path) -> Command {
     let mut probe = Command::new(bash);
-    probe
-        .args([
-            "--noprofile",
-            "--norc",
-            "-p",
-            "-c",
-            "printf %s \"$BASH_VERSION\"",
-        ])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null());
+    probe.args([
+        "--noprofile",
+        "--norc",
+        "-p",
+        "-c",
+        "printf %s \"$BASH_VERSION\"",
+    ]);
     probe
 }
 
-fn version_from(probe: &mut Command) -> Option<String> {
-    let output = probe.output().ok()?;
-    let version = String::from_utf8_lossy(&output.stdout).trim().to_string();
+fn version_from(probe: &mut Command, limit: Duration) -> Option<String> {
+    let run = Oracle::run_within(probe, None, limit, Reach::Leader).ok()?;
+    run.exit_code().ok()?;
+    let version = String::from_utf8_lossy(&run.stdout).trim().to_string();
     (!version.is_empty()).then_some(version)
 }
 
@@ -567,6 +576,30 @@ mod tests {
         );
     }
 
+    /// The line is the first thing that a run prints. So a shell that never ends must not hold it up.
+    #[cfg(unix)]
+    #[test]
+    fn a_shell_that_never_ends_does_not_hold_the_evidence_line_up() {
+        let scratch = crate::oracle::testing::Scratch::new("shells-hang");
+        drop(crate::oracle::testing::fake_oracle(
+            scratch.path(),
+            "exec sleep 90",
+        ));
+        let dash = scratch.path().join("dash");
+        std::fs::rename(scratch.path().join("oracle"), &dash).expect("name it dash");
+        let before = std::time::Instant::now();
+        assert_eq!(
+            evidence_on(scratch.path().as_os_str()),
+            format!(
+                "shells: no bash, dash at {}, no ksh, no busybox",
+                dash.display()
+            )
+        );
+        let version = version_from(&mut version_probe(&dash), Duration::from_secs(2));
+        assert_eq!(version, None);
+        assert!(before.elapsed() < Duration::from_secs(60));
+    }
+
     /// The first bash that `PATH` has.
     #[cfg(unix)]
     fn installed_bash() -> std::path::PathBuf {
@@ -596,11 +629,11 @@ mod tests {
         // A test can't set a variable of its own process, so the probe gets them here.
         let mut probe = version_probe(&bash);
         probe.env("BASH_ENV", &startup);
-        assert_eq!(version_from(&mut probe), Some(version.clone()));
+        assert_eq!(version_from(&mut probe, SHELL_LIMIT), Some(version.clone()));
         assert!(!ran.exists(), "the startup file ran");
         let mut probe = version_probe(&bash);
         probe.env("BASH_FUNC_printf%%", "() { echo a-function; }");
-        assert_eq!(version_from(&mut probe), Some(version));
+        assert_eq!(version_from(&mut probe, SHELL_LIMIT), Some(version));
     }
 
     fn cell(shell: &str, version: &str, dialect: Option<&str>) -> Cell {

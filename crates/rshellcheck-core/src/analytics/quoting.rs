@@ -558,7 +558,7 @@ fn matches_expansion_re(s: &str) -> bool {
 
 /// Text over several lines can hold backticks that belong to no command, as in the drawing of a
 /// tree with `` `-- ``. So the backticks must come in pairs, and the text between them must start with
-/// a command name.
+/// a command name. A backtick next to another one belongs to a code fence of Markdown.
 fn has_backticked_command_on_several_lines(s: &str) -> bool {
     let mut backticks = Vec::new();
     let mut escaped = false;
@@ -568,12 +568,16 @@ fn has_backticked_command_on_several_lines(s: &str) -> bool {
         }
         escaped = c == '\\' && !escaped;
     }
+    let holds_the_whole_text = matches!(backticks[..], [open, close]
+        if s[..open].trim().is_empty() && s[close + 1..].trim().is_empty());
     backticks.len().is_multiple_of(2)
         && backticks.as_chunks::<2>().0.iter().any(|&[open, close]| {
             let command = &s[open + 1..close];
             command.contains('\n')
-                && starts_with_a_command_name(command)
+                && starts_with_a_command_name(command, holds_the_whole_text)
                 && !is_in_a_comment(&s[..open])
+                && !s[..open].ends_with('`')
+                && !s[close + 1..].starts_with('`')
         })
 }
 
@@ -583,10 +587,21 @@ fn is_in_a_comment(before: &str) -> bool {
     line.starts_with('#') || line.contains(" #") || line.contains("\t#")
 }
 
-fn starts_with_a_command_name(text: &str) -> bool {
+fn starts_with_a_command_name(text: &str, is_the_whole_text: bool) -> bool {
     static NAME: LazyLock<regex::Regex> =
         LazyLock::new(|| mk_regex(r"^\.{0,2}/?[0-9a-zA-Z_][-+./0-9a-zA-Z_]*([[:space:];|&<>]|$)"));
-    text.lines().next().is_some_and(|line| NAME.is_match(line))
+    let mut lines = text.lines();
+    let first = lines.next().unwrap_or_default();
+    if !first.trim().is_empty() {
+        return NAME.is_match(first);
+    }
+    // Nothing follows the backtick on its line. The command starts on a later one, and can have
+    // an indent there. A template literal of JavaScript, a name in SQL and prose open in the
+    // same way inside other text, so the backticks must hold the whole text.
+    is_the_whole_text
+        && lines
+            .find(|line| !line.trim().is_empty())
+            .is_some_and(|line| NAME.is_match(line.trim_start()))
 }
 
 /// Upstream's sed address/command exceptions to SC2016.

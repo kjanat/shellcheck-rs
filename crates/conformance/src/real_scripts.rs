@@ -3,7 +3,17 @@
 //! The gate and the fuzzer replay property scripts and generated shell. Scripts that people wrote
 //! hold spellings neither contains. A finding that only one tool gives fails the run, unless
 //! [`crate::deviations`] sanctions it. A script that ShellCheck gives no answer for was not
-//! compared, and it fails the run with an error.
+//! compared, and it fails the run with an error. So does a script that ShellCheck was not asked
+//! about, because a worker gave up on it first.
+//!
+//! The port has a process of its own for each script, and a deadline (see [`crate::port`]). So have
+//! the deviation classes. A script that either gives no answer for is named, and it fails the run
+//! with an error too. So does a script that the port was not asked about, because it hung on too
+//! many before.
+//!
+//! Two tools that stop at the same place in a script agree, and neither has looked at the rest of
+//! it. [`refused`] asks the shell about each script that the port does not read to the end. The run
+//! names each of them, and fails when a shell accepts more of them than `--refused-ceiling`.
 //!
 //! A sanction is where the comparison trusts the port. The run prints, for each class, how many
 //! scripts it sanctioned and how many findings only one tool gives in them. `--sanctioned-report`
@@ -28,9 +38,12 @@ use crate::Args;
 use crate::CommentKey;
 use crate::formats;
 use crate::judge::Comparison;
-use crate::judge::compare;
+use crate::judge::compare_with;
 use crate::oracle;
+use crate::port::Port;
 use crate::script_files;
+
+mod refused;
 
 /// A parse error in one tool can hide hundreds of findings in it.
 const SHOWN_PER_SCRIPT: usize = 10;
@@ -82,20 +95,126 @@ fn pinned() -> Result<Vec<Pinned<'static>>, String> {
 }
 
 pub fn run(args: &Args) -> Result<bool, String> {
-    run_with(args, args.any_oracle_version())
+    let workers = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    let tools = Tools {
+        new_oracle: &|| oracle::Oracle::new(args.oracle()),
+        any_version: args.any_oracle_version(),
+        port: &Port::of_this_run()?,
+    };
+    run_with(args, workers, &tools)
 }
 
-/// [`run`], which takes an oracle of another version than the pinned one when `any_version` is
-/// set. The pin is the one this binary was built with: the mode reads nothing below `--repo`, so
-/// it runs in any directory.
-fn run_with(args: &Args, any_version: bool) -> Result<bool, String> {
+/// [`run`] with `workers` workers, which compare with `tools`. The version that the oracle must
+/// have is the one that was pinned when this binary was built: the mode reads nothing below
+/// `--repo`, so it runs in any directory.
+fn run_with(args: &Args, workers: usize, tools: &Tools) -> Result<bool, String> {
     if let Some(file) = &args.script_files.sanctioned_report {
         clear_report(file)?;
     }
-    let named = oracle::Oracle::new(args.oracle())?;
-    println!("{}", oracle::verify_pinned(&named, any_version)?);
+    let named = (tools.new_oracle)()?;
+    println!("{}", oracle::verify_pinned(&named, tools.any_version)?);
     drop(named);
     println!("{}", crate::shells::evidence());
+    let (paths, left_out) = selection(args)?;
+    let compared = compare_each(tools, &paths, args.shell.as_deref(), workers)?;
+
+    let (mut identical, mut sanctioned, mut differing) = (0usize, 0usize, 0usize);
+    let mut unanswered = 0usize;
+    let mut port_unanswered = 0usize;
+    let mut not_asked: BTreeMap<String, usize> = BTreeMap::new();
+    let mut port_not_asked: BTreeMap<String, usize> = BTreeMap::new();
+    let mut excused = Sanctions::default();
+    for (path, comparison) in &compared {
+        let path = path_on_one_line(path);
+        match comparison {
+            Comparison::Identical => identical += 1,
+            Comparison::Sanctioned {
+                classes: ids,
+                port,
+                oracle,
+            } => {
+                sanctioned += 1;
+                excused.add(&path, ids, port, oracle);
+            }
+            Comparison::Differs { port, oracle } => {
+                differing += 1;
+                let difference = difference(&path, port, oracle);
+                println!("\n{difference}");
+                if crate::reports_to_ci() {
+                    Annotation::new()
+                        .title(format!("Divergence in {path}"))
+                        .error(difference);
+                }
+            }
+            Comparison::NoOracleAnswer(why) => {
+                unanswered += 1;
+                print_no_answer("ShellCheck", &path, why);
+            }
+            Comparison::NotAsked(why) => {
+                unanswered += 1;
+                *not_asked.entry(why.clone()).or_default() += 1;
+            }
+            Comparison::NoPortAnswer(why) => {
+                port_unanswered += 1;
+                print_no_answer("rshellcheck", &path, why);
+            }
+            Comparison::PortNotAsked(why) => {
+                port_unanswered += 1;
+                *port_not_asked.entry(why.clone()).or_default() += 1;
+            }
+        }
+    }
+    print_not_asked("ShellCheck", &not_asked);
+    print_not_asked("rshellcheck", &port_not_asked);
+    println!();
+    for line in sanctioned_lines(&excused.classes) {
+        println!("{line}");
+    }
+    // The report does not name a script without an answer from either tool, so it would pass for one
+    // of a run that compared every script.
+    if unanswered == 0
+        && port_unanswered == 0
+        && let Some(file) = &args.script_files.sanctioned_report
+    {
+        write_report(file, &excused.report)?;
+        println!(
+            "each sanctioned script and what was excused: {}",
+            file.display()
+        );
+    }
+    // After the report: it is complete, whatever this meets.
+    let refused = refused::Refused::among(&compared, args.shell.as_deref(), workers)?;
+    refused.print();
+    let summary = format!(
+        "real scripts: {} scripts, {identical} identical, {sanctioned} sanctioned, {differing} differ, {unanswered} without an answer from ShellCheck, {port_unanswered} without an answer from rshellcheck, {left_out} left out",
+        paths.len()
+    );
+    println!("{summary}");
+    crate::job_summary(
+        &summary,
+        &[
+            ("scripts", &paths.len()),
+            ("identical", &identical),
+            ("sanctioned", &sanctioned),
+            ("differing", &differing),
+            ("unanswered", &unanswered),
+            ("port_unanswered", &port_unanswered),
+            ("left_out", &left_out),
+            ("refused_but_valid", &refused.valid.len()),
+        ],
+    );
+    all_answered(args, paths.len(), unanswered, port_unanswered)?;
+    let every = args.script_files.formats_every;
+    let sample = every.map(|every| formats::Sample::of(&compared, every));
+    // Both run before either error ends the run, so neither hides what the other finds.
+    let within = refused.within(args.script_files.refused_ceiling);
+    let same_output = formats::run(args, sample.as_ref());
+    let (within, same_output) = (within?, same_output?);
+    Ok(differing == 0 && within && same_output)
+}
+
+/// The scripts below each `--scripts` directory, and how many are left out.
+fn selection(args: &Args) -> Result<(Vec<PathBuf>, usize), String> {
     let pinned = pinned()?;
     let mut paths: Vec<PathBuf> = Vec::new();
     let mut left_out = 0usize;
@@ -113,93 +232,79 @@ fn run_with(args: &Args, any_version: bool) -> Result<bool, String> {
     if paths.is_empty() {
         return Err("no scripts to compare: name a directory with --scripts".to_string());
     }
-    let workers = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
-    let compared = compare_in_parallel(args.oracle(), &paths, args.shell.as_deref(), workers)?;
-    let every = args.script_files.formats_every;
-    let sample = every.map(|every| formats::Sample::of(&compared, every));
-
-    let (mut identical, mut sanctioned, mut differing) = (0usize, 0usize, 0usize);
-    let mut unanswered = 0usize;
-    let mut excused = Sanctions::default();
-    for (path, comparison) in compared {
-        let path = path_on_one_line(path);
-        match comparison {
-            Comparison::Identical => identical += 1,
-            Comparison::Sanctioned {
-                classes: ids,
-                port,
-                oracle,
-            } => {
-                sanctioned += 1;
-                excused.add(&path, &ids, &port, &oracle);
-            }
-            Comparison::Differs { port, oracle } => {
-                differing += 1;
-                let difference = difference(&path, &port, &oracle);
-                println!("\n{difference}");
-                if crate::reports_to_ci() {
-                    Annotation::new()
-                        .title(format!("Divergence in {path}"))
-                        .error(difference);
-                }
-            }
-            Comparison::NoOracleAnswer(why) => {
-                unanswered += 1;
-                let why = on_one_line(&why);
-                println!("\n{path}\n  ShellCheck gives no answer: {why}");
-                if crate::reports_to_ci() {
-                    Annotation::new()
-                        .title(format!("No answer from ShellCheck for {path}"))
-                        .error(why);
-                }
-            }
-        }
-    }
-    println!();
-    for line in sanctioned_lines(&excused.classes) {
-        println!("{line}");
-    }
-    // The report does not name a script without an answer, so it would pass for one of a run that
-    // compared every script.
-    if unanswered == 0
-        && let Some(file) = &args.script_files.sanctioned_report
-    {
-        write_report(file, &excused.report)?;
-        println!(
-            "each sanctioned script and what was excused: {}",
-            file.display()
-        );
-    }
-    let summary = format!(
-        "real scripts: {} scripts, {identical} identical, {sanctioned} sanctioned, {differing} differ, {unanswered} without an answer from ShellCheck, {left_out} left out",
-        paths.len()
-    );
-    println!("{summary}");
-    crate::job_summary(
-        &summary,
-        &[
-            ("scripts", &paths.len()),
-            ("identical", &identical),
-            ("sanctioned", &sanctioned),
-            ("differing", &differing),
-            ("unanswered", &unanswered),
-            ("left_out", &left_out),
-        ],
-    );
-    all_answered(args, paths.len(), unanswered)?;
-    let same_output = formats::run(args, sample.as_ref())?;
-    Ok(differing == 0 && same_output)
+    Ok((paths, left_out))
 }
 
-/// An error unless ShellCheck gave an answer for each of `scripts` scripts.
-fn all_answered(args: &Args, scripts: usize, unanswered: usize) -> Result<(), String> {
-    if unanswered > 0 {
-        return Err(format!(
-            "{} gives no answer for {unanswered} of {scripts} scripts, so they were not compared",
-            args.oracle()
-        ));
+/// An error unless both tools gave an answer for each of `scripts` scripts.
+fn all_answered(
+    args: &Args,
+    scripts: usize,
+    unanswered: usize,
+    port_unanswered: usize,
+) -> Result<(), String> {
+    for (tool, without) in [
+        (args.oracle(), unanswered),
+        ("rshellcheck", port_unanswered),
+    ] {
+        if without > 0 {
+            return Err(format!(
+                "{tool} gives no answer for {without} of {scripts} scripts, so they were not compared"
+            ));
+        }
     }
     Ok(())
+}
+
+/// Say that `tool` gave no answer for the script at `path`.
+fn print_no_answer(tool: &str, path: &str, why: &str) {
+    let why = on_one_line(why);
+    println!("\n{path}\n  {tool} gives no answer: {why}");
+    if crate::reports_to_ci() {
+        Annotation::new()
+            .title(format!("No answer from {tool} for {path}"))
+            .error(why);
+    }
+}
+
+/// Say how many scripts `tool` was not asked about, for each reason.
+///
+/// A worker that gives up on its oracle leaves the rest of its share, which can be a quarter of
+/// the scripts. They have one reason, so they are counted and not listed.
+fn print_not_asked(tool: &str, not_asked: &BTreeMap<String, usize>) {
+    for (why, scripts) in not_asked {
+        let why = on_one_line(why);
+        println!("\n{scripts} scripts were not given to {tool}: {why}");
+        if crate::reports_to_ci() {
+            Annotation::new()
+                .title(format!("{scripts} scripts not given to {tool}"))
+                .error(why);
+        }
+    }
+}
+
+/// What the workers compare the scripts with.
+struct Tools<'a> {
+    /// Makes the oracle of one worker.
+    new_oracle: &'a (dyn Fn() -> Result<oracle::Oracle, String> + Sync),
+    /// Whether the oracle may be of another version than the pinned one.
+    any_version: bool,
+    port: &'a Port,
+}
+
+/// [`compare_each`] with the oracle that a path names, for the tests.
+#[cfg(test)]
+fn compare_in_parallel<'path>(
+    oracle: &str,
+    paths: &'path [PathBuf],
+    shell: Option<&str>,
+    workers: usize,
+) -> Result<Vec<(&'path Path, Comparison)>, String> {
+    let tools = Tools {
+        new_oracle: &|| oracle::Oracle::new(oracle),
+        any_version: false,
+        port: &Port::of_this_run()?,
+    };
+    compare_each(&tools, paths, shell, workers)
 }
 
 /// The variables that git sets for a hook, as `git rev-parse --local-env-vars` lists them. With
@@ -430,8 +535,8 @@ fn write_report(file: &Path, report: &str) -> Result<(), String> {
 
 /// Each path with its comparison, in order. A worker takes every `workers`th path and has an oracle
 /// of its own.
-fn compare_in_parallel<'path>(
-    oracle: &str,
+fn compare_each<'path>(
+    tools: &Tools,
     paths: &'path [PathBuf],
     shell: Option<&str>,
     workers: usize,
@@ -446,7 +551,7 @@ fn compare_in_parallel<'path>(
                     .step_by(workers)
                     .cloned()
                     .collect();
-                compare(&oracle::Oracle::new(oracle)?, &share, shell)
+                compare_with(&(tools.new_oracle)()?, tools.port, &share, shell)
             }));
         }
         running
@@ -651,9 +756,15 @@ fn difference(path: &str, port: &[CommentKey], oracle: &[CommentKey]) -> String 
 mod tests {
     use super::*;
     use crate::oracle::testing::DIRTY_ORACLE;
+    #[cfg(unix)]
+    use crate::oracle::testing::ONE_AT_A_TIME;
+    #[cfg(unix)]
+    use crate::oracle::testing::SHORT;
     use crate::oracle::testing::Scratch;
     use crate::oracle::testing::fake_oracle;
     use crate::oracle::testing::fake_oracle_of;
+    #[cfg(unix)]
+    use crate::oracle::testing::with_ample_time;
     use clap::Parser;
 
     #[test]
@@ -893,6 +1004,173 @@ mod tests {
         assert!(second.ends_with("/b.sh"), "{second}");
     }
 
+    /// A deviation class asks the oracle about a twin of the script. Without an answer the
+    /// script was not compared, which is an error of the run and no divergence of the port.
+    #[cfg(unix)]
+    #[test]
+    fn a_class_question_without_an_answer_fails_the_run_with_an_error() {
+        use crate::oracle::testing::BACKTICKS_OVER_LINES;
+        use crate::oracle::testing::asked_about_the_twin;
+        let script = ("backticks.sh", BACKTICKS_OVER_LINES);
+        let answered = asked_about_the_twin(true, "exit 1");
+        assert_eq!(status_for("real-question", &answered, &[script]), 0);
+        let refused = asked_about_the_twin(false, "printf '{\"comments\":[]}\\n'; exit 0");
+        assert_eq!(status_for("real-question-no", &refused, &[script]), 1);
+        let died = asked_about_the_twin(false, "echo died >&2; exit 3");
+        assert_eq!(status_for("real-question-died", &died, &[script]), 2);
+    }
+
+    /// An oracle that never answers once a script of the run contains `hang`.
+    #[cfg(unix)]
+    const HANGING_ORACLE: &str = r#"for f; do
+      case $f in --*) continue ;; esac
+      case $(cat "$f") in *hang*) exec sleep 300 ;; esac
+    done
+    printf '{"comments":[]}\n'"#;
+
+    /// A worker gives up on its oracle after three scripts in a row without an answer. The
+    /// scripts it had not asked about fail the run as those without an answer do, and the error
+    /// counts them.
+    #[cfg(unix)]
+    #[test]
+    fn scripts_that_the_oracle_was_not_asked_about_fail_the_run() {
+        let scratch = Scratch::new("real-not-asked");
+        let hangs = format!("{ONE_AT_A_TIME}{HANGING_ORACLE}");
+        drop(fake_oracle(scratch.path(), &hangs));
+        let directory = scratch.path().join("scripts");
+        std::fs::create_dir_all(&directory).expect("create the directory");
+        let texts = ["true", "# hang", "# hang", "# hang", "true"];
+        for (index, text) in texts.iter().enumerate() {
+            let mut script = format!("#!/bin/sh\n{text}\n");
+            if *text == "true" {
+                script = with_ample_time(&script);
+            }
+            std::fs::write(directory.join(format!("{index}.sh")), script).expect("write a script");
+        }
+        let oracle = scratch.path().join("oracle");
+        let args = Args::try_parse_from([
+            "conformance".as_ref(),
+            "real-scripts".as_ref(),
+            "--oracle".as_ref(),
+            oracle.as_os_str(),
+            "--scripts".as_ref(),
+            directory.as_os_str(),
+        ])
+        .expect("args");
+        let quick = || {
+            let oracle = oracle::Oracle::new(&oracle.to_string_lossy())?;
+            Ok(oracle.with_allowance(SHORT))
+        };
+        let tools = Tools {
+            new_oracle: &quick,
+            any_version: false,
+            port: &Port::of_this_run().expect("port"),
+        };
+        let error = run_with(&args, 1, &tools).expect_err("a script was not compared");
+        assert!(
+            error.ends_with("gives no answer for 4 of 5 scripts, so they were not compared"),
+            "{error}"
+        );
+    }
+
+    /// The port runs out of time on one script. The run names it, compares the others, and ends
+    /// with an error, because that script was not compared.
+    #[cfg(unix)]
+    #[test]
+    fn a_script_the_port_gives_no_answer_for_fails_the_run_with_an_error() {
+        let scratch = Scratch::new("real-port-hangs");
+        drop(fake_oracle(scratch.path(), DIRTY_ORACLE));
+        let port_scratch = Scratch::new("real-port-hangs-port");
+        drop(fake_oracle(
+            port_scratch.path(),
+            r#"case $(cat) in *hang*) exec sleep 300 ;; esac; echo '{"comments":[]}'"#,
+        ));
+        let oracle = scratch.path().join("oracle");
+        let tools = Tools {
+            new_oracle: &|| oracle::Oracle::new(&oracle.to_string_lossy()),
+            any_version: false,
+            port: &Port::process(port_scratch.path().join("oracle"), SHORT),
+        };
+        let report = scratch.path().join("sanctioned.txt");
+        let run_on = |scripts: &[&str]| {
+            let directory = scratch.path().join(format!("scripts-{}", scripts.len()));
+            std::fs::create_dir_all(&directory).expect("create the directory");
+            for (index, text) in scripts.iter().enumerate() {
+                let mut script = format!("#!/bin/sh\n{text}\n");
+                if *text == "true" {
+                    script = with_ample_time(&script);
+                }
+                std::fs::write(directory.join(format!("{index}.sh")), script).expect("write");
+            }
+            let args = Args::try_parse_from([
+                "conformance".as_ref(),
+                "real-scripts".as_ref(),
+                "--scripts".as_ref(),
+                directory.as_os_str(),
+                "--sanctioned-report".as_ref(),
+                report.as_os_str(),
+            ])
+            .expect("args");
+            run_with(&args, 2, &tools)
+        };
+        assert_eq!(run_on(&["true"]), Ok(true));
+        assert!(report.is_file());
+        assert_eq!(
+            run_on(&["true", "# hang", "true"]),
+            Err(
+                "rshellcheck gives no answer for 1 of 3 scripts, so they were not compared"
+                    .to_string()
+            )
+        );
+        // It would pass for the report of a run that compared every script.
+        assert!(!report.exists());
+    }
+
+    /// A port that hangs on many scripts is given up on. The scripts after that count as not
+    /// compared.
+    #[cfg(unix)]
+    #[test]
+    fn a_port_that_hangs_on_many_scripts_is_given_up_on() {
+        let scratch = Scratch::new("real-port-given-up");
+        drop(fake_oracle(scratch.path(), DIRTY_ORACLE));
+        let port_scratch = Scratch::new("real-port-given-up-port");
+        let body = r#"case $(cat) in *hang*) exec sleep 300 ;; esac; echo '{"comments":[]}'"#;
+        drop(fake_oracle(port_scratch.path(), body));
+        let paths: Vec<PathBuf> = (0..13)
+            .map(|index| {
+                let path = scratch.path().join(format!("{index}.sh"));
+                // A script with an answer among those that hang starts no new count.
+                let script = if index == 5 {
+                    with_ample_time("#!/bin/sh\ntrue\n")
+                } else {
+                    "#!/bin/sh\n# hang\n".to_string()
+                };
+                std::fs::write(&path, script).expect("write a script");
+                path
+            })
+            .collect();
+        let oracle = scratch.path().join("oracle");
+        let port = Port::process(port_scratch.path().join("oracle"), SHORT);
+        let tools = Tools {
+            new_oracle: &|| oracle::Oracle::new(&oracle.to_string_lossy()),
+            any_version: false,
+            port: &port,
+        };
+        let compared = compare_each(&tools, &paths, None, 1).expect("compare");
+        for (index, (_, comparison)) in compared.iter().enumerate() {
+            let expected = match (index, comparison) {
+                (5, Comparison::Identical) => true,
+                (5, _) => false,
+                (0..=10, Comparison::NoPortAnswer(why)) => why.starts_with("no answer within"),
+                (11.., Comparison::PortNotAsked(why)) => {
+                    why == "rshellcheck ran out of time for 10 scripts"
+                }
+                _ => false,
+            };
+            assert!(expected, "script {index}");
+        }
+    }
+
     /// `conformance real-scripts` over the scripts in `scratch/scripts`, with `oracle` as the body
     /// of the oracle.
     #[cfg(unix)]
@@ -933,7 +1211,19 @@ mod tests {
             directory.as_os_str(),
         ])
         .expect("args");
-        run_with(&args, any_version)
+        run_with_any_version(&args, any_version)
+    }
+
+    /// [`run`], where the caller and not the environment says whether the oracle may be of
+    /// another version.
+    #[cfg(unix)]
+    fn run_with_any_version(args: &Args, any_version: bool) -> Result<bool, String> {
+        let tools = Tools {
+            new_oracle: &|| oracle::Oracle::new(args.oracle()),
+            any_version,
+            port: &Port::of_this_run()?,
+        };
+        run_with(args, 2, &tools)
     }
 
     #[test]
@@ -1367,8 +1657,7 @@ mod tests {
             report.as_os_str(),
         ])
         .expect("args");
-        // The oracle of the test names no version.
-        let status = crate::status(&run_with(&args, true));
+        let status = crate::status(&run(&args));
         let left = report.is_file().then(|| std::fs::read_to_string(report));
         (status, left.map(|text| text.expect("read the report")))
     }
@@ -1491,6 +1780,22 @@ mod tests {
         drop(fake_oracle(scratch.path(), "exit 1"));
         assert_eq!(report_for(&scratch, &[], &file), (2, None));
         assert_eq!(files_in(scratch.path()), ["oracle", "scripts"]);
+    }
+
+    /// The check of the refused scripts reads each file again, after all of them are compared. A
+    /// file that is gone by then is an error of the run, and the report is of the comparison.
+    #[cfg(unix)]
+    #[test]
+    fn a_script_that_cannot_be_read_again_fails_the_run_and_leaves_the_report() {
+        let scratch = Scratch::new("real-report-gone");
+        let script = scratch.path().join("scripts/trap.sh");
+        let removes = format!("rm -f '{}'\n{SILENT_ORACLE}", script.display());
+        drop(fake_oracle(scratch.path(), &removes));
+        let file = scratch.path().join("sanctioned.txt");
+        let (status, report) = report_for(&scratch, &[("trap.sh", CLEANUP_TRAP)], &file);
+        assert_eq!(status, 2, "{report:?}");
+        let report = report.expect("a report");
+        assert!(report.contains("/trap.sh\n  sanctioned by "), "{report}");
     }
 
     /// The names of the files and directories in `directory`, sorted.
