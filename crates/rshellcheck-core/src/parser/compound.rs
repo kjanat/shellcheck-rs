@@ -1933,10 +1933,15 @@ mod tests {
             "foo \\\n  () { echo hi; }",
             Parser::read_function_def
         ));
-        let script = "#!/bin/sh\nfoo\\\n() { echo hi; }\nfoo\n";
-        let parsed = crate::parser::parse_script_with("-", script, false, None);
-        assert!(parsed.root.is_some());
-        assert!(parsed.notes.is_empty());
+        // A whole script reaches the reader through `looks_like_posix_function`.
+        for script in [
+            "#!/bin/sh\nfoo\\\n() { echo hi; }\nfoo\n",
+            "#!/bin/sh\nfoo \\\n  () { echo hi; }\nfoo\n",
+        ] {
+            let parsed = crate::parser::parse_script_with("-", script, false, None);
+            assert!(parsed.root.is_some(), "{script}");
+            assert!(parsed.notes.is_empty(), "{script}");
+        }
     }
     #[test]
     fn prop_readFunctionDefinition4() {
