@@ -7,6 +7,7 @@
 //! only by what another class explains.
 
 use std::collections::BTreeMap;
+use std::collections::HashSet;
 use std::ops::Range;
 
 use rshellcheck_core::ast::Id;
@@ -48,7 +49,7 @@ const UNICODE_DASHES: &str = "\u{58a}\u{5be}\u{2010}\u{2011}\u{2012}\u{2013}\u{2
 const READ_AS_A_COMMAND: [i64; 2] = [1102, 1105];
 
 /// The codes that follow what happens to a variable, so that arithmetic which ShellCheck reads as
-/// a command changes them at another place of the script.
+/// a command changes them at another place of the script, for a variable that the arithmetic uses.
 const VARIABLE_CODES: [i64; 5] = [2031, 2034, 2086, 2153, 2154];
 
 /// A script and what both tools say of it.
@@ -132,8 +133,9 @@ struct Changes {
     misread: Vec<Range<usize>>,
     /// The codes that can change there, or `None` for all of them.
     codes: Option<&'static [i64]>,
-    /// The codes that can change all over the script.
-    anywhere: &'static [i64],
+    /// The variables that what it misreads can change, so that [`VARIABLE_CODES`] can change where
+    /// the script names one of them.
+    variables: HashSet<String>,
     /// The byte of a character that changes where it stops in the script, and so says nothing of
     /// the rest.
     stops: Option<usize>,
@@ -167,7 +169,14 @@ impl Changes {
         let Some(found) = bytes_of(lines, key) else {
             return false;
         };
-        if self.anywhere.contains(&key.code) {
+        // SC2034 is on the operator of `((x = 1))`, and starts with the variable.
+        let text = match key.code {
+            2034 => key.message.split(' ').next(),
+            _ => lines.script.get(found.clone()),
+        };
+        let text = text.unwrap_or_default();
+        if VARIABLE_CODES.contains(&key.code) && names_in(text).any(|n| self.variables.contains(n))
+        {
             return true;
         }
         if self.codes.is_some_and(|codes| !codes.contains(&key.code)) {
@@ -208,6 +217,12 @@ fn is_a_report(keys: &[CommentKey]) -> bool {
             let is_new = |(index, key)| !equal[..index].contains(key);
             equal.iter().enumerate().all(is_new)
         })
+}
+
+/// The names in a text that a variable can have.
+fn names_in(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .filter(|name| name.starts_with(|c: char| !c.is_ascii_digit()))
 }
 
 const fn holds(outer: &Range<usize>, inner: &Range<usize>) -> bool {
@@ -714,7 +729,8 @@ pub(super) fn unicode_minus(
         oracle,
         runner,
     };
-    let (dashes, arithmetic) = unicode_operators(script, &difference.parsed());
+    let parsed = difference.parsed();
+    let (dashes, arithmetic) = unicode_operators(script, &parsed);
     let lines = Lines::of(script);
     let mut edits = Edits::default();
     let mut rest = Vec::new();
@@ -738,18 +754,21 @@ pub(super) fn unicode_minus(
             .iter()
             .any(|k| codes.contains(&k.code) && is_there(k))
     };
-    let is_misread = |range: &Range<usize>| {
+    let has_a_dash = |range: &Range<usize>| {
         let mut dashes = edits.0.keys().map(|&(start, end)| start..end);
-        dashes.any(|dash| holds(range, &dash)) && is_reported(&READ_AS_A_COMMAND, range.start)
+        dashes.any(|dash| holds(range, &dash))
     };
-    let misread: Vec<_> = arithmetic.into_iter().filter(is_misread).collect();
+    let arithmetic: Vec<_> = arithmetic.into_iter().filter(has_a_dash).collect();
+    let is_misread = |range: &&Range<usize>| is_reported(&READ_AS_A_COMMAND, range.start);
+    let misread: Vec<_> = arithmetic.iter().filter(is_misread).cloned().collect();
     let mut dashes = edits.0.keys().map(|dash| dash.0);
     let changes = Changes {
         codes: None,
-        anywhere: if misread.is_empty() {
-            &[]
+        variables: if misread.is_empty() {
+            HashSet::new()
         } else {
-            &VARIABLE_CODES
+            // It gives nothing for a dash without spaces, as in `$((x–1))`, and reads a word.
+            variables_of(script, &parsed, &arithmetic, &[port, oracle].concat())
         },
         misread,
         stops: dashes.find(|&dash| is_reported(&[1072], dash)),
@@ -790,6 +809,64 @@ fn unicode_operators(
         }
     });
     (found, arithmetic)
+}
+
+/// The variables that arithmetic with a Unicode dash can change: those it names, and each that
+/// gets a value from it or from one of them. A finding of `keys` on a variable without a value can
+/// name one with a value and a similar name, and then the first one is another of them.
+fn variables_of(
+    script: &str,
+    parsed: &ParseOutput,
+    arithmetic: &[Range<usize>],
+    keys: &[CommentKey],
+) -> HashSet<String> {
+    let lines = Lines::of(script);
+    let names = |text: &str| names_in(text).map(str::to_string).collect::<Vec<_>>();
+    let written = |range: &Range<usize>| script.get(range.clone()).unwrap_or_default();
+    let mut found: HashSet<String> = arithmetic.iter().flat_map(|r| names(written(r))).collect();
+    // The names in the source of a value, whether it has such arithmetic, and what gets it.
+    let mut values: Vec<(Vec<String>, bool, Vec<String>)> = Vec::new();
+    for key in keys.iter().filter(|key| matches!(key.code, 2153 | 2154)) {
+        if let Some(range) = bytes_of(&lines, key) {
+            values.push((names(&key.message), false, names(written(&range))));
+        }
+    }
+    let mut add = |token: &Token, variables: Option<&String>| {
+        let range = parsed
+            .positions
+            .get(&token.id())
+            .and_then(|(from, to)| Some(lines.byte_of(from)?..lines.byte_of(to)?));
+        if let Some(range) = range {
+            let source = names(written(&range));
+            let targets = variables.map_or_else(|| source.clone(), |name| vec![name.clone()]);
+            let has_a_dash = arithmetic.iter().any(|text| holds(&range, text));
+            values.push((source, has_a_dash, targets));
+        }
+    };
+    if let Some(root) = &parsed.root {
+        root.visit_preorder(&mut |token| match &*token.inner {
+            InnerToken::T_Assignment { var, value, .. } => add(value, Some(var)),
+            InnerToken::T_ForIn { var, items, .. } | InnerToken::T_SelectIn { var, items, .. } => {
+                for item in items {
+                    add(item, Some(var));
+                }
+            }
+            // As in `${a:=$b}`.
+            InnerToken::T_DollarBraced { braced: true, .. } => add(token, None),
+            _ => {}
+        });
+    }
+    loop {
+        let before = found.len();
+        for (source, has_a_dash, targets) in &values {
+            if *has_a_dash || source.iter().any(|name| found.contains(name)) {
+                found.extend(targets.iter().cloned());
+            }
+        }
+        if found.len() == before {
+            return found;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -904,8 +981,8 @@ mod tests {
             assert_eq!(found, [""; 0], "{script}: {mutated:?}");
         }
         // The oracle's answer for the edited script lacks these, and they are not on a text that
-        // it misreads.
-        for code in [9999, 2164, 2028] {
+        // it misreads, nor on a variable of one.
+        for code in [9999, 2164, 2028, 2031, 2034, 2086, 2153, 2154] {
             let unrelated = [&[key(code)], &oracle[..]].concat();
             let found = sanctions(&port, &unrelated, Some(runner));
             assert_eq!(found, [""; 0], "{script}: SC{code}");
@@ -1174,6 +1251,11 @@ mod tests {
             "#!/bin/bash\n((x = 1 – 2)); echo \"$x\"\n",
             "#!/bin/bash\necho | ((x = 1 – 2)); echo \"$x\"\n",
             "#!/bin/bash\nfoo_bar=1; ((FOO_BAR = 1 – 2)); echo \"$FOO_BAR\" \"$foo_bar\"\n",
+            "#!/bin/bash\n((foo_bar = 1 – 2)); echo $foo_baz\n",
+            "#!/bin/bash\n(( x = 3 )); echo $((1 – 2)) $((x–1))\n",
+            // It has the output of a command for `x`, and for what gets its value.
+            "#!/bin/bash\nx=$((1 – 2)); y=$x; echo $y ${z:=$y}; echo $z\n",
+            "#!/bin/bash\nfor i in $((1 – 2)); do echo $i; done\n",
         ] {
             assert_eq!(classes_of(&runner, script), ["unicode-minus"], "{script}");
         }
@@ -1233,6 +1315,29 @@ mod tests {
             });
         };
         assert!(!is_sanctioned_with(&runner, case, one_later));
+    }
+
+    /// The oracle can miss a use or a value of a variable of the arithmetic, and of no other one.
+    #[test]
+    fn a_variable_that_no_unicode_minus_changes_is_a_divergence() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        for script in [
+            "#!/bin/bash\nx=1; echo $((x – 1)); y=2\n",
+            "#!/bin/bash\nx=$((1 – 2)); echo $x; y=$1\n",
+            "#!/bin/bash\nx=1; echo $((x – 1)); echo \"$y\"\n",
+        ] {
+            let (port, oracle) = answers(&runner, script, "-");
+            let sanctions = |oracle: &[CommentKey]| {
+                ids(&sanctioned(script, "-", None, &port, oracle, Some(&runner)))
+            };
+            assert_eq!(sanctions(&oracle), ["unicode-minus"], "{script}");
+            let is_of_y = |key: &&CommentKey| key.message.starts_with("y ");
+            let without_y: Vec<_> = oracle.iter().filter(|k| !is_of_y(k)).cloned().collect();
+            assert_eq!(without_y.len() + 1, oracle.len(), "{script}");
+            assert_eq!(sanctions(&without_y), [""; 0], "{script}");
+        }
     }
 
     /// bash prints `– a` here: the dash is a word of `echo`, and the SC1100 is a false alarm.

@@ -243,9 +243,10 @@ divergence.
 
 What ShellCheck finds in only one of the two scripts must come from the dash. Where it
 gives SC1102 or SC1105 at the arithmetic with the dash, it may change its findings there,
-and SC2031, SC2034, SC2086, SC2153 and SC2154 anywhere: with `x=1; echo $((x – 1))` it
-calls `x` unused. Where it stops with SC1072 at the dash, it has read nothing below. Any
-other finding must be the same for both scripts.
+and SC2031, SC2034, SC2086, SC2153 and SC2154 on a variable of such arithmetic: with
+`x=1; echo $((x – 1))` it calls `x` unused. A variable that gets its value from the
+arithmetic or from one of those variables counts too. Where it stops with SC1072 at the
+dash, it has read nothing below. Any other finding must be the same for both scripts.
 
 No class covers a dash in `((x –= 2))`, `((x––))` or `((x—))`. The port gives ShellCheck's
 SC1105 and also SC1100, and that still counts as a divergence. bash refuses all three.
