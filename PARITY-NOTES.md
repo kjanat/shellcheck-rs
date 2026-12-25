@@ -868,15 +868,15 @@ twin, or an answer of the oracle that it does not explain, and count as a diverg
 - The expansion is in backticks and has a line continuation before the place. SC1017 names
   another line there.
 - The expansion is below a directive that disables SC1072 for that command alone, so the
-  harness does not see where ShellCheck stopped. For the whole script that is fine, except
-  in `[ -n "${v\<CR>}" ]` or `[[ .. ]]`: the harness allows ShellCheck's extra SC1019 only
-  for the argument that holds the SC1072 that it can see.
+  harness does not see where ShellCheck stopped. For the whole script that is fine.
 - ShellCheck reads a `{` before the place as text, such as the one in
   `coproc { echo ${v#\<CR>}; }`, and adds SC1083.
 - A directive disables SC1017 for that command alone. One for the whole script is fine.
 
 In both cases the port must give exactly one SC1017 for each place, and none where the
-script disables it.
+script disables it. ShellCheck's own SC1072, SC1073, SC1009 and SC1019 must be the ones that
+belong to that place: the port gives the same ones for the script up to there. Another one,
+or one in another place, is a divergence.
 
 This says that the shell reads on behind the carriage return, not that it accepts the
 whole script. Below that place both tools can refuse the script for another reason, and

@@ -3007,7 +3007,7 @@ fn refused_directives(
         let text = line.trim_start();
         text.is_empty() || text.starts_with('#')
     };
-    let closing_backticks = LazyCell::new(|| closing_backticks(script, filename, shell));
+    let nested = LazyCell::new(|| nested_texts(script, filename, shell));
     let mut refused = RefusedDirectives::default();
     for (line, column) in places {
         let at = usize::try_from(*line).ok()?.checked_sub(1)?;
@@ -3022,7 +3022,7 @@ fn refused_directives(
         let next = lines[..end].concat().len();
         // The directives at the start of a script are for all of it.
         let is_for_the_script = lines[..=at].iter().all(is_a_gap);
-        if is_for_the_script || !starts_no_command(script, next, &closing_backticks) {
+        if is_for_the_script || !starts_no_command(script, next, &nested) {
             refused.before_a_command.push((*line, *column));
             continue;
         }
@@ -3048,14 +3048,17 @@ fn refused_directives(
 fn starts_no_command(
     script: &str,
     at: usize,
-    closing_backticks: &LazyCell<Vec<usize>, impl FnOnce() -> Vec<usize>>,
+    nested: &LazyCell<Vec<Nested>, impl FnOnce() -> Vec<Nested>>,
 ) -> bool {
     let text = script[at..].trim_start_matches([' ', '\t']);
     let word = text
         .find(|c: char| c.is_whitespace() || "|&;<>()`".contains(c))
         .map_or(text, |end| &text[..end]);
     if text.starts_with('`') {
-        return closing_backticks.contains(&(script.len() - text.len()));
+        let at = script.len() - text.len();
+        return nested
+            .iter()
+            .any(|text| text.end_token.is_none() && text.range.end == at);
     }
     text.is_empty()
         || text.starts_with([')', '}'])
@@ -3086,27 +3089,68 @@ fn with_commands_below(script: &str, lines_above: &[usize]) -> String {
     twin
 }
 
-/// The bytes of the backticks that end a command substitution.
-fn closing_backticks(script: &str, filename: &str, shell: Option<&str>) -> Vec<usize> {
-    use rshellcheck_core::ast::InnerToken;
-    let parsed = rshellcheck_core::parser::parse_script_with(
-        filename,
-        script,
-        shell.is_some(),
-        shell_hint(filename, shell),
-    );
-    let mut backticks = Vec::new();
-    if let Some(root) = &parsed.root {
-        root.visit_preorder(&mut |token| {
-            if let InnerToken::T_Backticked(_) = &*token.inner
-                && let Some((_, end)) = parsed.positions.get(&token.id())
-                && let Some((line, column)) = reported_place(script, end)
-            {
-                backticks.extend(byte_at(script, line, column - 1));
-            }
-        });
-    }
-    backticks
+/// Text that the parser reads apart from what is around it.
+struct Nested {
+    /// The bytes of what is between the backticks, or in the here document.
+    range: std::ops::Range<usize>,
+    /// The end of a here document. `None` for a command in backticks.
+    end_token: Option<String>,
+}
+
+/// The commands in backticks and the here documents of a script.
+fn nested_texts(script: &str, filename: &str, shell: Option<&str>) -> Vec<Nested> {
+    use rshellcheck_core::ast::{InnerToken, Token};
+    let hint = shell_hint(filename, shell);
+    let parsed =
+        rshellcheck_core::parser::parse_script_with(filename, script, shell.is_some(), hint);
+    let mut found = Vec::new();
+    let Some(root) = &parsed.root else {
+        return found;
+    };
+    let byte = |position: &Position, before: i64| {
+        let (line, column) = reported_place(script, position)?;
+        byte_at(script, line, column - before)
+    };
+    let range = |first: &Token, last: &Token| {
+        let (start, _) = parsed.positions.get(&first.id())?;
+        let (_, end) = parsed.positions.get(&last.id())?;
+        Some((start, end))
+    };
+    root.visit_preorder(&mut |token| {
+        let nested = match &*token.inner {
+            InnerToken::T_Backticked(_) => range(token, token).and_then(|(start, end)| {
+                Some(Nested {
+                    range: byte(start, -1)?..byte(end, 1)?,
+                    end_token: None,
+                })
+            }),
+            InnerToken::T_HereDoc { delim, body, .. } => body
+                .first()
+                .zip(body.last())
+                .and_then(|(first, last)| range(first, last))
+                .and_then(|(start, end)| {
+                    Some(Nested {
+                        range: byte(start, 0)?..byte(end, 0)?,
+                        end_token: Some(delim.clone()),
+                    })
+                }),
+            _ => None,
+        };
+        found.extend(nested);
+    });
+    found
+}
+
+/// The SC1017 of each carriage return in the script.
+fn carriage_returns(script: &str) -> Vec<CommentKey> {
+    (1..)
+        .zip(script.split('\n'))
+        .flat_map(|(line, text)| {
+            let characters = (1..).zip(text.chars());
+            characters.filter_map(move |(column, c)| (c == '\r').then_some((line, column)))
+        })
+        .map(carriage_return_at)
+        .collect()
 }
 
 /// The place of each carriage return behind a backslash that no line feed follows.
@@ -4218,60 +4262,135 @@ fn without_commands_in_front(keys: Vec<CommentKey>, lines_above: &[usize]) -> Ve
         .collect()
 }
 
-/// Whether each finding is one of the allowed ones, and none of these counts twice.
-fn are_among<'a>(
-    mut keys: impl Iterator<Item = &'a CommentKey>,
-    mut allowed: Vec<CommentKey>,
-) -> bool {
-    keys.all(|k| {
-        let found = allowed.iter().position(|other| other == k);
-        found.map(|found| allowed.swap_remove(found)).is_some()
-    })
+/// The findings without those of the second list. Each of these takes one away.
+fn without_each(keys: &[CommentKey], taken: &[CommentKey]) -> Vec<CommentKey> {
+    let mut left = keys.to_vec();
+    for key in taken {
+        if let Some(at) = left.iter().position(|other| other == key) {
+            left.remove(at);
+        }
+    }
+    left
 }
 
-/// The oracle's SC1019 for the argument of each unary test that holds this place. Where the script
-/// does not parse, its lines up to that place count.
-fn unary_arguments_around(
-    place: (i64, i64),
-    script: &str,
-    filename: &str,
-    shell: Option<&str>,
-) -> Vec<CommentKey> {
-    use rshellcheck_core::ast::InnerToken;
-    let parse = |script: &str| {
-        let hint = shell_hint(filename, shell);
-        rshellcheck_core::parser::parse_script_with(filename, script, shell.is_some(), hint)
-    };
-    let mut parsed = parse(script);
-    if parsed.root.is_none() {
-        let lines = usize::try_from(place.0).unwrap_or_default();
-        parsed = parse(&script.split_inclusive('\n').take(lines).collect::<String>());
+/// The SC1017 of a carriage return.
+fn carriage_return_at((line, column): (i64, i64)) -> CommentKey {
+    CommentKey {
+        line,
+        column,
+        end_line: line,
+        end_column: column,
+        level: "error".to_string(),
+        code: CARRIAGE_RETURN,
+        message: CARRIAGE_RETURN_MESSAGE.to_string(),
+        fix: None,
     }
-    let mut found = Vec::new();
-    let Some(root) = &parsed.root else {
-        return found;
+}
+
+/// What the oracle gives where it stops at a carriage return: SC1072 behind it, SC1073 and SC1009 for
+/// what it was reading there, and SC1019 for the argument of a unary test. The port gives the same
+/// where the script ends behind a vertical tab in that place, or where that directive has a key
+/// without a value. An error in backticks ends only the text in them.
+fn findings_of_a_stop(
+    (line, column): (i64, i64),
+    (script, filename, shell): (&str, &str, Option<&str>),
+    in_directives: &[(i64, i64)],
+    nested: &[Nested],
+) -> Option<Vec<CommentKey>> {
+    let at = byte_at(script, line, column)?;
+    let mut cut = script[..at].to_string();
+    if in_directives.contains(&(line, column)) {
+        let start = cut.rfind('\n').map_or(0, |before| before + 1);
+        cut.truncate(start + directive_in(&cut[start..])?);
+        cut.push_str("# shellcheck x");
+    } else {
+        cut.push_str(TEXT_FOR_A_CARRIAGE_RETURN);
+    }
+    let end_of = |text: &str| {
+        let line = text.rsplit('\n').next().unwrap_or_default();
+        let place = (text.split('\n').count(), line.chars().count() + 1);
+        Some((i64::try_from(place.0).ok()?, i64::try_from(place.1).ok()?))
     };
-    root.visit_preorder(&mut |token| {
-        if let InnerToken::TC_Unary { op, token, .. } = &*token.inner
-            && op != "!"
-            && let Some((start, end)) = parsed.positions.get(&token.id())
-            && let Some(start) = reported_place(script, start)
-            && let Some(end) = reported_place(script, end)
-            && (start..end).contains(&place)
-        {
-            found.push(CommentKey {
-                line: start.0,
-                column: start.1,
-                end_line: start.0,
-                end_column: start.1,
-                level: "error".to_string(),
-                code: 1019,
-                message: "Expected this to be an argument to the unary condition.".to_string(),
-                fix: None,
-            });
+    let end = end_of(&cut)?;
+    let mut around: Vec<_> = nested
+        .iter()
+        .filter(|text| text.range.contains(&at))
+        .collect();
+    around.sort_unstable_by_key(|text| std::cmp::Reverse(text.range.start));
+    let mut start = None;
+    for text in around {
+        if let Some(end_token) = &text.end_token {
+            cut.extend(["\n", end_token, "\n"]);
+            continue;
         }
-    });
-    found
+        // The parser also takes `´` for one.
+        cut.extend(script[text.range.end..].chars().next());
+        if start.is_none() {
+            let (line, column) = end_of(&script[..text.range.start])?;
+            start = Some((line, column - 1));
+        }
+    }
+    let keys = crate::port_keys(&cut, filename, shell).ok()?;
+    // Both tools read on behind an error in other backticks.
+    let is_in_others = |k: &CommentKey| {
+        let place = byte_at(script, k.line, k.column);
+        nested.iter().any(|text| {
+            text.end_token.is_none()
+                && !text.range.contains(&at)
+                && place.is_some_and(|place| text.range.contains(&place))
+        })
+    };
+    let is_inside =
+        |k: &CommentKey| start.is_none_or(|start| (k.line, k.column) >= start) && !is_in_others(k);
+    let is_read = |k: &&CommentKey| {
+        [1009, 1019, 1073].contains(&k.code) && is_inside(k) && (k.line, k.column) <= end
+    };
+    let stop = keys
+        .iter()
+        .find(|k| k.code == 1072 && is_inside(k))
+        .map(|k| CommentKey {
+            line,
+            column: column + 1,
+            end_line: line,
+            end_column: column + 1,
+            message: " Fix any mentioned problems and try again.".to_string(),
+            ..k.clone()
+        });
+    Some(keys.iter().filter(is_read).cloned().chain(stop).collect())
+}
+
+/// Whether the oracle stops at some of these carriage returns, and all else that it finds is in
+/// `known`. A directive for the whole script can hide the SC1072 that shows where it stops.
+fn stops_at_carriage_returns(
+    oracle: &[CommentKey],
+    known: &[CommentKey],
+    places: &[(i64, i64)],
+    (script, filename, shell): (&str, &str, Option<&str>),
+    in_directives: &[(i64, i64)],
+    is_hidden: bool,
+) -> bool {
+    let nested = nested_texts(script, filename, shell);
+    let findings = |place: &(i64, i64)| {
+        findings_of_a_stop(*place, (script, filename, shell), in_directives, &nested)
+    };
+    let are_there = |found: &[CommentKey]| {
+        let others = without_each(oracle, found);
+        others.len() + found.len() == oracle.len() && without_each(&others, known).is_empty()
+    };
+    let is_a_stop = |place: &&(i64, i64)| {
+        let is_there = |k: &CommentKey| k.code == 1072 && (k.line, k.column - 1) == **place;
+        oracle.iter().any(is_there)
+    };
+    let stops: Vec<_> = places.iter().filter(is_a_stop).collect();
+    if stops.is_empty() {
+        return is_hidden
+            && places
+                .iter()
+                .filter_map(findings)
+                .any(|found| are_there(&found));
+    }
+    let found: Option<Vec<_>> = stops.into_iter().map(findings).collect();
+    found.is_some_and(|found| are_there(&found.concat()))
 }
 
 /// The twin of [`refused_carriage_returns`], and what the port finds in it. `reported` is all that
@@ -4293,10 +4412,6 @@ fn twin_without_carriage_returns(
     // Both tools can refuse the rest of the script. No directive for all of it counts then.
     let root = parsed_root(script, filename);
     let is_off = |code| root.as_ref().is_some_and(|root| is_disabled(code, root));
-    let is_silenced = |k: &CommentKey| {
-        let root = root.as_ref();
-        root.is_some_and(|root| is_a_silenced_carriage_return(script, root, k))
-    };
     let is_at = |place: (i64, i64), k: &CommentKey| {
         k.code == CARRIAGE_RETURN && (k.line, k.column) == place
     };
@@ -4316,29 +4431,19 @@ fn twin_without_carriage_returns(
     if places.is_empty() {
         return None;
     }
-    let expected = places.iter().map(|&(line, column)| CommentKey {
-        line,
-        column,
-        end_line: line,
-        end_column: column,
-        level: "error".to_string(),
-        code: CARRIAGE_RETURN,
-        message: CARRIAGE_RETURN_MESSAGE.to_string(),
-        fix: None,
-    });
+    let expected = places.iter().copied().map(carriage_return_at);
     let expected: Vec<_> = expected.filter(|_| !is_off(CARRIAGE_RETURN)).collect();
     let is_one = |k: &CommentKey| places.iter().any(|place| is_at(*place, k));
     if !port.iter().filter(|k| is_one(k)).eq(&expected) {
         return None;
     }
-    let has_the_stop = |place: &&(i64, i64)| oracle.iter().any(|k| is_the_stop_at(**place, k));
-    let stop = places.iter().find(has_the_stop);
-    let is_explained =
-        |k: &CommentKey| FATAL_PARSE_CODES.contains(&k.code) || port.contains(k) || is_silenced(k);
-    // In `[ -n "${x#\<CR>}" ]` the oracle also misses the argument that it stopped in.
-    let arguments = stop.map(|stop| unary_arguments_around(*stop, script, filename, shell));
-    let others = oracle.iter().filter(|k| !is_explained(k));
-    if stop.is_none() && !is_off(1072) || !are_among(others, arguments.unwrap_or_default()) {
+    let mut known = port.to_vec();
+    // The oracle gives those above the directive, unless the whole script parses.
+    if is_off(CARRIAGE_RETURN) {
+        known.extend(carriage_returns(script));
+    }
+    let of = (script, filename, shell);
+    if !stops_at_carriage_returns(oracle, &known, &places, of, &in_directives, is_off(1072)) {
         return None;
     }
     let refused = refused_directives(script, filename, shell, &in_directives)?;
@@ -8311,18 +8416,44 @@ mod tests {
     }
 
     #[test]
-    fn only_the_argument_that_the_oracle_stopped_in_may_be_missing() {
+    fn only_what_the_oracle_gives_where_it_stops_may_be_missing() {
         let Some(runner) = crate::oracle::test_oracle() else {
             return;
         };
-        for (script, arguments) in [
-            ("echo $z\n[ -n \"${x#\\\r}\" ]\necho $y\n", 1),
+        for (script, stops) in [
+            (
+                "echo $z\n[ -n \"${x#\\\r}\" ]\necho $y\n",
+                &[1019, 1009, 1073, 1072][..],
+            ),
             (
                 "echo; if [[ ! -z\ta\"b${x#\\\r}\" ]]; then echo $y; fi\n",
-                1,
+                &[1019, 1009, 1073, 1072],
             ),
-            ("echo; [ -n \"$( [ -d ${x#\\\r} ] )\" ]\n", 2),
-            ("echo; [ -n \"$a\" -a -z \"${x#\\\r}\" ]\n)\n", 1),
+            (
+                "echo; [ -n \"$( [ -d ${x#\\\r} ] )\" ]\n",
+                &[1019, 1009, 1019, 1073, 1072],
+            ),
+            (
+                "echo; [ -n \"$a\" -a -z \"${x#\\\r}\" ]\n)\n",
+                &[1019, 1009, 1073, 1072],
+            ),
+            ("cat <<E\n${x%\\\r}\nE\necho $y\n", &[1009, 1073, 1072]),
+            (
+                "x=`echo ${y#\\\r}`; z=`echo ${y#\\\r}`\n",
+                &[1009, 1073, 1072, 1009, 1073, 1072],
+            ),
+            (
+                "x=`ls\n# shellcheck disable=2086\rz\n`\necho $y\n",
+                &[1009, 1073, 1072],
+            ),
+            (
+                "#!/bin/sh\n# shellcheck disable=2086\r)\necho $y\n",
+                &[1073, 1072],
+            ),
+            (
+                "# shellcheck disable=1072\n[ -n \"${x#\\\r}\" ]\n",
+                &[1019, 1009, 1073],
+            ),
         ] {
             let port = crate::port_keys(script, "-", None).expect("port");
             let (comments, _) = runner.check_one(script, None).expect("oracle runs");
@@ -8331,28 +8462,60 @@ mod tests {
                 ids(&sanctioned(script, "-", None, &port, oracle, Some(&runner)))
             };
             assert_eq!(ids(&oracle), ["upstream-false-parse-error"], "{script:?}");
-            let is_missing = |k: &CommentKey| k.code == 1019;
-            assert_eq!(oracle.iter().filter(|k| is_missing(k)).count(), arguments);
-            let missing = oracle.iter().position(is_missing).expect("SC1019");
-            for changed in [
-                (oracle[missing].line, oracle[missing].column - 1),
-                (oracle[missing].line, oracle[missing].column + 1),
-                (oracle[missing].line, 1),
-                (1, 1),
-                (oracle[missing].line + 1, 1),
-            ] {
-                let mut moved = oracle.clone();
-                let k = &mut moved[missing];
-                (k.line, k.column) = changed;
-                (k.end_line, k.end_column) = changed;
-                assert_eq!(ids(&moved), [] as [&str; 0], "{script:?} {changed:?}");
-                // Beside the right one.
-                moved.insert(0, oracle[missing].clone());
-                assert_eq!(ids(&moved), [] as [&str; 0], "{script:?} {changed:?}");
+            let is_of_a_stop = |k: &&CommentKey| [1009, 1019, 1072, 1073].contains(&k.code);
+            let found: Vec<_> = oracle.iter().filter(is_of_a_stop).cloned().collect();
+            assert_eq!(codes(&found), stops, "{script:?}");
+            for k in found {
+                let mut changed = Vec::new();
+                for (line, column) in [
+                    (k.line, k.column - 1),
+                    (k.line, k.column + 1),
+                    (k.line, 1),
+                    (1, 1),
+                    (k.line + 1, 1),
+                ] {
+                    changed.push(CommentKey {
+                        line,
+                        column,
+                        ..k.clone()
+                    });
+                    changed.push(CommentKey {
+                        line,
+                        column,
+                        end_line: line,
+                        end_column: column,
+                        ..k.clone()
+                    });
+                }
+                changed.extend([
+                    CommentKey {
+                        end_column: k.end_column + 1,
+                        ..k.clone()
+                    },
+                    CommentKey {
+                        message: format!("{}.", k.message),
+                        ..k.clone()
+                    },
+                    CommentKey {
+                        level: "style".to_string(),
+                        ..k.clone()
+                    },
+                    CommentKey {
+                        code: 1036,
+                        ..k.clone()
+                    },
+                ]);
+                let others = without_each(&oracle, std::slice::from_ref(&k));
+                for changed in changed.iter().filter(|changed| **changed != k) {
+                    for mut found in [others.clone(), oracle.clone()] {
+                        found.push(changed.clone());
+                        assert!(ids(&found).is_empty(), "{script:?} {changed:?}");
+                    }
+                }
+                assert!(ids(&others).is_empty(), "{script:?} without {k:?}");
+                let twice: Vec<_> = oracle.iter().chain([&k]).cloned().collect();
+                assert!(ids(&twice).is_empty(), "{script:?} {k:?} twice");
             }
-            let mut twice = oracle.clone();
-            twice.insert(0, oracle[missing].clone());
-            assert_eq!(ids(&twice), [] as [&str; 0], "{script:?}");
         }
     }
 
