@@ -86,7 +86,11 @@ pub fn run(args: &Args) -> Result<bool, String> {
     for line in sanctioned_lines(&excused.classes) {
         println!("{line}");
     }
-    if let Some(file) = &args.script_files.sanctioned_report {
+    // The report does not name a script without an answer, so it would pass for one of a run that
+    // compared every script.
+    if unanswered == 0
+        && let Some(file) = &args.script_files.sanctioned_report
+    {
         write_report(file, &excused.report)?;
         println!(
             "each sanctioned script and what was excused: {}",
@@ -864,6 +868,30 @@ mod tests {
         std::fs::write(&file, "of an earlier run\n").expect("write a report");
         let notes = ("notes.txt", "no script\n");
         assert_eq!(report_for(&scratch, &[notes], &file), (2, None));
+        assert_eq!(files_in(scratch.path()), ["oracle", "scripts"]);
+    }
+
+    /// A script that ShellCheck gives no answer for is not in the report, so a report would not
+    /// say that the run did not compare it. A script that differs was compared.
+    #[cfg(unix)]
+    #[test]
+    fn a_run_with_a_script_without_an_answer_leaves_no_report() {
+        let scratch = Scratch::new("real-report-mute");
+        let file = scratch.path().join("sanctioned.txt");
+        drop(fake_oracle(scratch.path(), DIRTY_ORACLE));
+        let scripts = [
+            ("trap.sh", CLEANUP_TRAP),
+            ("dirty.sh", "#!/bin/sh\n# dirty\n"),
+        ];
+        let (status, report) = report_for(&scratch, &scripts, &file);
+        let report = report.expect("a report");
+        assert_eq!(status, 1, "{report}");
+        assert!(report.contains("/trap.sh\n  sanctioned by "), "{report}");
+        drop(fake_oracle(scratch.path(), MUTE_ORACLE));
+        let mute = ("mute.sh", "#!/bin/sh\n# mute\n");
+        assert_eq!(report_for(&scratch, &[mute], &file), (2, None));
+        drop(fake_oracle(scratch.path(), "exit 1"));
+        assert_eq!(report_for(&scratch, &[], &file), (2, None));
         assert_eq!(files_in(scratch.path()), ["oracle", "scripts"]);
     }
 

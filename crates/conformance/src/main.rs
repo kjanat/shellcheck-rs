@@ -730,8 +730,9 @@ pub struct ScriptFileArgs {
     pub scripts: Vec<std::path::PathBuf>,
 
     /// Write each sanctioned script to this file, with its deviation classes and each finding
-    /// that only one tool gives (real-scripts only). The file is there only when the run wrote
-    /// all of it. It has to be the path of a regular file: no device and no link.
+    /// that only one tool gives (real-scripts only). The file is there only when the run
+    /// compared every script and wrote all of it. It has to be the path of a regular file: no
+    /// device and no link.
     #[arg(long, value_name = "FILE", help_heading = "Real scripts")]
     pub sanctioned_report: Option<std::path::PathBuf>,
 }
