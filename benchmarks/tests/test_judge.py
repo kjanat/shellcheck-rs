@@ -36,6 +36,17 @@ sys.exit({exit_code})
 """)
             for path in (baseline, port, judge):
                 path.chmod(0o755)
+            old = [
+                root / "precheck/s/h2r.judge.json",
+                root / "precheck/s/h2r.judge.stderr",
+                root / "precheck/s/h2r.diff",
+                root / "precheck/other/rshellcheck.stdout",
+            ]
+            for path in old:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("of a run that was cut off")
+            kept = root / "precheck/s/notes.md"
+            kept.write_text("mine")
             binaries = {"upstream": baseline, "rshellcheck": port, "h2r": baseline}
             candidates: list[Manifest] = [
                 c.model_copy(
@@ -70,6 +81,8 @@ sys.exit({exit_code})
             self.assertEqual(call["stdin"], "a.sh\nb.sh\n")
             self.assertEqual(checks["s"]["h2r"].parity, "identical")
             self.assertTrue((root / "precheck/s/rshellcheck.diff").is_file())
+            self.assertEqual([path for path in old if path.exists()], [])
+            self.assertTrue(kept.is_file())
             report = root / "precheck/s/rshellcheck.judge.json"
             self.assertEqual(json.loads(report.read_text()), {"files": verdicts})
             self.assertEqual(

@@ -436,6 +436,11 @@ def precheck(
 ) -> dict[str, dict[str, Precheck]]:
     budgets = budgets or {}
     results: dict[str, dict[str, Precheck]] = {s: {} for s in scenarios}
+    # A run that was cut off left its evidence here, and a file that this run
+    # does not write again would pass for its own.
+    for old in (out / "precheck").glob("*/*"):
+        if old.name.endswith((".stdout", ".stderr", ".diff", ".judge.json")):
+            old.unlink()
 
     def check(sname: str, c: Manifest) -> None:
         sc = scenarios[sname]

@@ -421,6 +421,21 @@ struct Replay {
     script: String,
 }
 
+/// How many bytes the character literal at the start of `code` takes, such as
+/// `'('` or `'\''`. A quote that ends a name starts none.
+fn char_literal(code: &str) -> Option<usize> {
+    let inner = code.strip_prefix('\'')?;
+    let first = inner.chars().next()?;
+    let fixed = match first {
+        '\'' => return None,
+        // What stands behind the backslash can be a quote itself.
+        '\\' => 1 + inner[1..].chars().next()?.len_utf8(),
+        _ => first.len_utf8(),
+    };
+    let more = inner[fixed..].find('\'')?;
+    (more == 0 || first == '\\').then_some(1 + fixed + more + 1)
+}
+
 /// The first argument in `arguments`, and what follows it. The argument is a
 /// name, or what one pair of parentheses holds, without its string literals:
 /// `(checkSudoArgs "sudo")` is `checkSudoArgs`.
@@ -446,7 +461,17 @@ fn first_argument(arguments: &[Piece]) -> Option<(String, Vec<Piece>)> {
         let Piece::Code(code) = piece else {
             continue;
         };
+        let mut literal_ends = 0;
+        let mut in_name = false;
         for (i, c) in code.char_indices() {
+            if i < literal_ends {
+                continue;
+            }
+            if !in_name && let Some(length) = char_literal(&code[i..]) {
+                literal_ends = i + length;
+                continue;
+            }
+            in_name = c.is_alphanumeric() || c == '_' || (in_name && c == '\'');
             match c {
                 '(' => depth += 1,
                 ')' => depth -= 1,
@@ -1120,6 +1145,25 @@ mod tests {
             r#"prop_x = isOk (foo (bar "a") (string "b") >> baz) "script""#,
         );
         assert_eq!(e[0].script, "script");
+    }
+
+    #[test]
+    fn a_parenthesis_in_a_character_literal_ends_no_target() {
+        for target in [
+            "(char '(')",
+            "(char ')')",
+            r"(char '\'' >> char ')')",
+            r"(char '\\' >> char '(')",
+            r"(oneOf ['(', '\x29', '\SOH'] >> foldl' (f ')'))",
+            "(verse' True)",
+            "(a' (b' c))",
+        ] {
+            let e = extract_text("X.hs", &format!("prop_x = isOk {target} \"script\""));
+            assert_eq!(e.len(), 1, "{target}");
+            assert_eq!(e[0].script, "script", "{target}");
+            let (name, _) = first_argument(&pieces(&format!("{target} x"))).expect("a target");
+            assert_eq!(name, target[1..target.len() - 1], "{target}");
+        }
     }
 
     #[test]
