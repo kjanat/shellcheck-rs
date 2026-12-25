@@ -630,13 +630,18 @@ def judged(
             stdout, stderr = proc.communicate(
                 ("\n".join(files) + "\n").encode(), timeout=timeout
             )
-        except subprocess.TimeoutExpired as error:
+        except subprocess.TimeoutExpired:
             try:
                 os.killpg(proc.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
-            stdout = error.stdout or b""
-            stderr = (error.stderr or b"") + b"\njudge timed out\n"
+            # What the pipes still hold is part of the evidence. A process that
+            # the judge started in another group can keep them open.
+            try:
+                stdout, stderr = proc.communicate(timeout=5)
+            except subprocess.TimeoutExpired as error:
+                stdout, stderr = error.stdout or b"", error.stderr or b""
+            stderr += b"\njudge timed out\n"
             timed_out = True
     try:
         verdicts = JudgeReport.model_validate_json(stdout)

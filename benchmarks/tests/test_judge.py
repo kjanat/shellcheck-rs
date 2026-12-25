@@ -138,14 +138,20 @@ sys.exit({exit_code})
         self.assertEqual(check.parity, "differs")
 
     def test_a_judge_without_a_report_leaves_its_reason_and_no_json(self):
-        for commands, notes, warning in (
-            ("echo gone >&2; exit 2", "gone\n", "judge exited 2"),
-            ("echo gone >&2; exit 1", "gone\n", "judge exited 1"),
-            ("echo gone >&2; echo '{'", "{\ngone\n", "judge returned invalid JSON"),
+        for commands, limit, notes, warning in (
+            ("echo gone >&2; exit 2", 60, "gone\n", "judge exited 2"),
+            ("echo gone >&2; exit 1", 60, "gone\n", "judge exited 1"),
+            (
+                "echo gone >&2; echo '{'",
+                60,
+                "{\ngone\n",
+                "judge returned invalid JSON",
+            ),
             (
                 "echo gone >&2; echo '{'; exec sleep 60",
+                5,
                 "{\ngone\n\njudge timed out\n",
-                "judge timed out after 2s",
+                "judge timed out after 5s",
             ),
         ):
             with (
@@ -161,12 +167,44 @@ sys.exit({exit_code})
                 scenario = Scenario(description="judged", args=["a.sh"], format="gcc")
                 said = io.StringIO()
                 with contextlib.redirect_stderr(said):
-                    verdict = judged(str(judge), "oracle", scenario, root, report, 2)
+                    verdict = judged(
+                        str(judge), "oracle", scenario, root, report, limit
+                    )
                 self.assertIsNone(verdict)
                 self.assertFalse(report.exists())
                 kept = root / "port.judge.stderr"
                 self.assertEqual(kept.read_text(), notes)
                 self.assertIn(f"{warning}; see {kept}", said.getvalue())
+
+    def test_a_judge_that_is_killed_keeps_what_it_printed_last(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            judge = root / "judge"
+            # The second process is in a group of its own, so it outlives the
+            # judge, and prints when that is gone.
+            judge.write_text(f"""#!{sys.executable}
+import os, sys, time
+print("first", file=sys.stderr, flush=True)
+judge = os.getpid()
+if os.fork() == 0:
+    os.setsid()
+    while os.getppid() == judge:
+        time.sleep(0.01)
+    print("last", file=sys.stderr, flush=True)
+else:
+    time.sleep(60)
+""")
+            judge.chmod(0o755)
+            report = root / "port.judge.json"
+            scenario = Scenario(description="judged", args=["a.sh"], format="gcc")
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertIsNone(
+                    judged(str(judge), "oracle", scenario, root, report, 5)
+                )
+            self.assertEqual(
+                (root / "port.judge.stderr").read_text(),
+                "first\nlast\n\njudge timed out\n",
+            )
 
 
 if __name__ == "__main__":
