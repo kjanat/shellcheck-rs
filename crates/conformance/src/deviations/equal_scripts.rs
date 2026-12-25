@@ -917,6 +917,12 @@ fn unicode_operators(script: &str, parsed: &ParseOutput) -> Operators {
     found
 }
 
+/// The variable with a similar name that a finding on one without a value suggests.
+fn suggested_variable(message: &str) -> Option<&str> {
+    let (_, suggestion) = message.split_once("id you mean ")?;
+    names_in(suggestion).next()
+}
+
 /// The variable that `${a:=b}` or `${a[1]=b}` gives a value.
 fn variable_with_a_default(text: &str) -> Option<&str> {
     let text = text.strip_prefix("${")?;
@@ -946,7 +952,13 @@ fn variables_of(
     let mut values: Vec<(Vec<String>, bool, Vec<String>)> = Vec::new();
     for key in keys.iter().filter(|key| matches!(key.code, 2153 | 2154)) {
         if let Some(range) = bytes_of(&lines, key) {
-            values.push((names(&key.message), false, names(written(&range))));
+            let suggested = suggested_variable(&key.message).map(str::to_string);
+            let without_a_value = names_in(written(&range)).next().map(str::to_string);
+            values.push((
+                suggested.into_iter().collect(),
+                false,
+                without_a_value.into_iter().collect(),
+            ));
         }
     }
     let place = |token: &Token| {
@@ -1584,7 +1596,8 @@ mod tests {
             "#!/bin/bash\nx=1; echo $((x – 1)); y=2\n",
             "#!/bin/bash\nx=$((1 – 2)); echo $x; y=$1\n",
             "#!/bin/bash\nx=1; echo $((x – 1)); echo \"$y\"\n",
-            // The text `x` is no use of the variable.
+            // Neither the text of a finding nor the text `x` is a use of the variable.
+            "#!/bin/bash\nis=1; echo $((is – 1)); echo \"$y\"\n",
             "#!/bin/bash\nx=1; echo $((x – 1)); y=x\n",
             "#!/bin/bash\nx=1; echo $((x – 1)); y=(x \"${z:-x}\")\n",
         ] {
