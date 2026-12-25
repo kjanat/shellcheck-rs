@@ -254,7 +254,7 @@ pub(super) fn is_before(position: Position, other: Position) -> bool {
 }
 
 /// The position after a character. A tab reaches to the next multiple of 8.
-const fn past(position: Position, character: char) -> Position {
+pub(super) const fn past(position: Position, character: char) -> Position {
     match character {
         '\n' => Position {
             line: position.line + 1,

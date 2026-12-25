@@ -22,6 +22,9 @@ use rshellcheck_core::Dialect;
 use rshellcheck_core::Shell;
 use rshellcheck_core::data::shell_from_filename;
 use rshellcheck_core::interface::Position;
+use rshellcheck_core::parser::ParseSpec;
+use rshellcheck_core::parser::parse_script_detailed;
+use rshellcheck_core::syntax_error::ErrorKind;
 
 use crate::CommentKey;
 use crate::oracle::Oracle;
@@ -92,6 +95,11 @@ const EQUAL_CONSTANTS: Deviation = Deviation {
     id: "equal-constants",
     what: "the port withholds \"always true\" and \"always false\" where the value can equal both \
            constants",
+};
+
+const SPLIT_KEYWORD: Deviation = Deviation {
+    id: "split-keyword",
+    what: "the port reads a keyword that a line continuation splits, as the shell does",
 };
 
 const BACKTICKS_OVER_LINES: Deviation = Deviation {
@@ -1313,7 +1321,8 @@ fn codes(keys: &[CommentKey]) -> Vec<i64> {
     keys.iter().map(|k| k.code).collect()
 }
 
-const CLASSES: [&Deviation; 11] = [
+const CLASSES: [&Deviation; 12] = [
+    &SPLIT_KEYWORD,
     &INTERPRETER_PATH_TYPO,
     &SIGNAL_ONLY_CLEANUP_TRAP,
     &REFUSED_BY_BASH,
@@ -1375,6 +1384,24 @@ fn agree_or_explain(
     }
 }
 
+/// The classes of what else differs on a twin of the script, which the oracle reads as the port
+/// reads the script.
+type OnATwin = fn(
+    &[&'static Deviation],
+    &str,
+    &str,
+    Option<&str>,
+    &[CommentKey],
+    &[CommentKey],
+    Option<&Oracle>,
+) -> Option<Vec<&'static Deviation>>;
+
+const ON_A_TWIN: [(&Deviation, OnATwin); 3] = [
+    (&SPLIT_KEYWORD, keywords_over_lines),
+    (&FALSE_PARSE_ERROR, hash_in_a_function_name),
+    (&FALSE_PARSE_ERROR, nothing_to_negate),
+];
+
 fn explain(
     classes: &[&'static Deviation],
     script: &str,
@@ -1388,13 +1415,12 @@ fn explain(
     let with = |d: &'static Deviation, rest: Option<Vec<&'static Deviation>>| {
         rest.map(|ids| std::iter::once(d).chain(ids).collect())
     };
-    if enabled(&FALSE_PARSE_ERROR)
-        && let Some(rest) = hash_in_a_function_name(
-            classes, script, filename, shell, port, oracle, runner,
-        )
-        .or_else(|| nothing_to_negate(classes, script, filename, shell, port, oracle, runner))
-    {
-        return with(&FALSE_PARSE_ERROR, Some(rest));
+    for (class, on_a_twin) in ON_A_TWIN {
+        if enabled(class)
+            && let Some(rest) = on_a_twin(classes, script, filename, shell, port, oracle, runner)
+        {
+            return with(class, Some(rest));
+        }
     }
     // SC9001 is a documented extension. Require the exact finding to be
     // reproducible from the shebang alone; unrelated body diagnostics must
@@ -1486,6 +1512,123 @@ fn explain(
     }
     let explained = false_parse_error(script, filename, shell, port, oracle, runner);
     explained.then(|| vec![&FALSE_PARSE_ERROR])
+}
+
+/// The classes of what else differs, where the oracle misses a keyword that a line continuation
+/// splits. The evidence is the oracle's answer on the twin of the script, which has those keywords
+/// in one piece. The port must find the same in both. Every shell removes a line continuation
+/// before it reads a word, so the twin is the same script to all of them.
+fn keywords_over_lines(
+    classes: &[&'static Deviation],
+    script: &str,
+    filename: &str,
+    shell: Option<&str>,
+    port: &[CommentKey],
+    oracle: &[CommentKey],
+    runner: Option<&Oracle>,
+) -> Option<Vec<&'static Deviation>> {
+    let (twin, keywords) = twin_with_whole_keywords(script, filename, shell)?;
+    let keys = crate::port_keys(&twin, filename, shell).ok()?;
+    let moved = port.iter().map(|k| {
+        let is_the_keyword = |keyword: &&SplitKeyword| {
+            (k.line, k.column) == keyword.start && (k.end_line, k.end_column) == keyword.end
+        };
+        let mut k = k.clone();
+        if let Some(keyword) = keywords.iter().find(is_the_keyword) {
+            (k.end_line, k.end_column) = keyword.end_in_the_twin;
+        }
+        k
+    });
+    if !moved.eq(keys.iter().cloned()) {
+        return None;
+    }
+    let answer = oracle_on_a_twin(runner?, &twin, filename, shell)?;
+    let others = except(classes, &SPLIT_KEYWORD);
+    // The oracle reads the keywords in the script too, as in `then\` and ` a`, and the difference
+    // has another cause. It also gives one answer to both where it refuses the shell of the script.
+    let has_another_cause =
+        || agree_or_explain(&others, script, filename, shell, port, oracle, runner).is_some();
+    if answer == oracle && has_another_cause() {
+        return None;
+    }
+    agree_or_explain(&others, &twin, filename, shell, &keys, &answer, runner)
+}
+
+/// Lines and columns of a keyword that a line continuation splits.
+#[derive(Debug, PartialEq, Eq)]
+struct SplitKeyword {
+    start: (i64, i64),
+    end: (i64, i64),
+    end_in_the_twin: (i64, i64),
+}
+
+/// The script with each keyword in one piece that a line continuation splits, or that stands right
+/// before one. The keyword stays at its start, with a space after it, and spaces take the place of
+/// its letters on later lines. So what follows it keeps its place. `None` without such a keyword.
+/// The port says where the shell reads a keyword, and at which word it stops. The same letters can
+/// stand in a comment or a string, where a line continuation joins nothing or the added space is
+/// text.
+fn twin_with_whole_keywords(
+    script: &str,
+    filename: &str,
+    shell: Option<&str>,
+) -> Option<(String, Vec<SplitKeyword>)> {
+    let parsed = parse_script_detailed(&ParseSpec {
+        filename: filename.to_string(),
+        script: script.to_string(),
+        shell_flag_specified: shell.is_some(),
+        shell_hint: shell_hint(filename, shell),
+        ..ParseSpec::default()
+    });
+    let mut places = parsed.keywords;
+    // A keyword that belongs to nothing stops the shell and is none that the parser read.
+    let error = parsed.syntax_error.filter(|error| error.stops_the_shell);
+    places.extend(error.and_then(|error| {
+        let word = match &error.kind {
+            ErrorKind::Unopened { closing, .. } => closing,
+            ErrorKind::Unexpected { text } => text.as_str(),
+            _ => return None,
+        };
+        let is_plain = word.chars().all(|c| c.is_ascii_lowercase());
+        is_plain.then_some(error.byte_range)
+    }));
+    places.sort_by_key(|place| place.start);
+    places.dedup();
+    let mut twin = String::with_capacity(script.len());
+    let mut keywords = Vec::new();
+    let mut here = (1, 1);
+    let mut copied = 0;
+    for place in places {
+        let written = script.get(place.clone())?;
+        let keyword = written.replace("\\\n", "");
+        if keyword == written && !script[place.end..].starts_with("\\\n") {
+            continue;
+        }
+        let before = script.get(copied..place.start)?;
+        let start = past(here, before);
+        here = past(start, written);
+        copied = place.end;
+        twin.push_str(before);
+        twin.push_str(&keyword);
+        twin.push(' ');
+        let later = written.chars().skip_while(|c| *c != '\\');
+        twin.extend(later.map(|c| if c.is_ascii_lowercase() { ' ' } else { c }));
+        keywords.push(SplitKeyword {
+            start,
+            end: here,
+            end_in_the_twin: past(start, &keyword),
+        });
+    }
+    twin.push_str(&script[copied..]);
+    (!keywords.is_empty()).then_some((twin, keywords))
+}
+
+/// The line and column after a text that starts at the given ones.
+fn past(start: (i64, i64), text: &str) -> (i64, i64) {
+    text.chars().fold(start, |(line, column), c| match c {
+        '\n' => (line + 1, 1),
+        _ => (line, column + 1),
+    })
 }
 
 /// The classes of what else differs, where the oracle ends a function's name at a `#`.
@@ -3630,6 +3773,162 @@ mod tests {
         let runner = fake_oracle(scratch.path(), r#"printf '{"comments":[]}\n'"#);
         let oracle = std::slice::from_ref(&stop);
         assert!(sanctioned(script, "-", shell, &port, oracle, Some(&runner)).is_empty());
+    }
+
+    #[test]
+    fn a_keyword_over_lines_needs_the_oracles_answer_for_one_line() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        for (script, classes) in [
+            (
+                "#!/bin/bash\ni\\\nf true; th\\\nen echo $1; fi\n",
+                vec!["split-keyword"],
+            ),
+            // ShellCheck finds no error in the syntax here, only commands with odd names.
+            (
+                "#!/bin/sh\ni\\\nf true; th\\\nen echo $1; f\\\ni\n",
+                vec!["split-keyword"],
+            ),
+            // SC2034 has the span of the keyword.
+            (
+                "#!/bin/bash\nfo\\\nr x in $1; do echo a; done\n",
+                vec!["split-keyword"],
+            ),
+            (
+                "#!/bin/bash\nif true; then echo $1; fi\\\n; echo b\n",
+                vec!["split-keyword"],
+            ),
+            // SC2034 has the span of a word that is no keyword, with the line continuation behind it.
+            (
+                "#!/bin/bash\ni\\\nf read -r if\\\n ; then echo; fi\n",
+                vec!["split-keyword"],
+            ),
+            // The letters after the first `fi` and in the list are no keywords.
+            (
+                "#!/bin/bash\ni\\\nf true; then echo $1; fi # i\\\nf $x\n",
+                vec!["split-keyword"],
+            ),
+            (
+                "#!/bin/bash\nfor x in $1 d\\\no; do i\\\nf a; then b; fi; done\n",
+                vec!["split-keyword"],
+            ),
+            // The `cd` is a difference of its own.
+            (
+                "#!/bin/bash\nf() {\n  i\\\nf true; then (cd $1; echo); fi\n}\nf\n",
+                vec!["split-keyword", "upstream-function-tail-cd"],
+            ),
+            // ShellCheck accepts these, and the shell stops as at the script on one line.
+            (
+                "#!/bin/bash\nwhile a; do b; d\\\none; done\n",
+                vec!["split-keyword"],
+            ),
+            (
+                "#!/bin/sh\nif a; then b; e\\\nlif c; fi\n",
+                vec!["split-keyword"],
+            ),
+            ("#!/bin/sh\necho $1; d\\\none\n", vec!["split-keyword"]),
+            // ShellCheck refuses the shell, with the keyword in one piece as well.
+            (
+                "#!/bin/zsh\ni\\\nf true; then echo $undefined; fi\n",
+                vec!["split-keyword", "added-dialect"],
+            ),
+        ] {
+            let port = crate::port_keys(script, "-", None).expect("port");
+            let (comments, _) = runner.check_one(script, None).expect("oracle runs");
+            let oracle = crate::oracle_keys(&comments);
+            assert_ne!(port, oracle, "{script}");
+            let sanctions = |port: &[CommentKey], runner| {
+                ids(&sanctioned(script, "-", None, port, &oracle, runner))
+            };
+            assert_eq!(sanctions(&port, Some(&runner)), classes, "{script}");
+            assert_eq!(sanctions(&port, None), [""; 0], "{script}");
+            let mut unrelated = port.clone();
+            unrelated.push(key(9999));
+            assert_eq!(sanctions(&unrelated, Some(&runner)), [""; 0], "{script}");
+            let mut shifted = port;
+            shifted[0].column += 1;
+            assert_eq!(sanctions(&shifted, Some(&runner)), [""; 0], "{script}");
+        }
+    }
+
+    /// The comment ends with its line, so the script has the command `f $x`.
+    #[test]
+    fn a_missed_finding_after_a_comment_is_no_keyword_over_lines() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        let script = "#!/bin/bash\ntrue # i\\\nf $x\n";
+        let port = crate::port_keys(script, "-", None).expect("port");
+        let (comments, _) = runner.check_one(script, None).expect("oracle runs");
+        let oracle = crate::oracle_keys(&comments);
+        assert_eq!(port, oracle);
+        assert!(codes(&port).contains(&2086));
+        let missed: Vec<_> = port.into_iter().filter(|k| k.code != 2086).collect();
+        let classes = sanctioned(script, "-", None, &missed, &oracle, Some(&runner));
+        assert_eq!(ids(&classes), [""; 0]);
+    }
+
+    #[test]
+    fn a_keyword_over_lines_that_is_an_argument_explains_nothing() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        let script = "#!/bin/bash\necho i\\\nf\nENGINE=podman; trap \"$ENGINE rm\" EXIT\n";
+        let port = crate::port_keys(script, "-", None).expect("port");
+        let (comments, _) = runner.check_one(script, None).expect("oracle runs");
+        let oracle = crate::oracle_keys(&comments);
+        let classes = sanctioned(script, "-", None, &port, &oracle, Some(&runner));
+        assert_eq!(ids(&classes), ["stable-trap-variables"]);
+    }
+
+    #[test]
+    fn a_twin_with_whole_keywords_keeps_what_follows_in_place() {
+        let twin_of = |script: &str| twin_with_whole_keywords(script, "-", Some("bash"));
+        let twin = |script: &str| twin_of(script).map(|(twin, _)| twin);
+        assert_eq!(
+            twin("é; i\\\nf a; t\\\nhe\\\nn(b); fi\\\n; c").as_deref(),
+            Some("é; if \\\n  a; then \\\n  \\\n (b); fi \\\n; c")
+        );
+        assert_eq!(
+            twin("a \"$(i\\\nf a; then b; fi)\"").as_deref(),
+            Some("a \"$(if \\\n  a; then b; fi)\"")
+        );
+        // The shell stops at the word.
+        assert_eq!(twin("a; d\\\none").as_deref(), Some("a; done \\\n   "));
+        assert_eq!(
+            twin("for x in a; do\\\nne").as_deref(),
+            Some("for x in a; done \\\n  ")
+        );
+        for script in [
+            "if a; then b; fi",
+            "fi\\\nle",
+            "xi\\\nf",
+            "x\\\ni\\\nf",
+            "i\\\\\nf",
+            // Only text, or a word.
+            "a # i\\\nf b",
+            "a 'b i\\\nf '",
+            "a $'b i\\\nf '",
+            "a \"b i\\\nf \"",
+            "a <<'E'\ni\\\nf\nE\n",
+            "a <<E\ni\\\nf\nE\n",
+            "a i\\\nf",
+            "for x in a d\\\no; do b; done",
+            "a; d\\\none\\\nx",
+            "trap 'a; d\\\none' EXIT",
+        ] {
+            assert_eq!(twin(script), None, "{script:?}");
+        }
+        let (_, keywords) = twin_of("a;fo\\\nr x").expect("a twin");
+        assert_eq!(
+            keywords,
+            [SplitKeyword {
+                start: (1, 3),
+                end: (2, 2),
+                end_in_the_twin: (1, 6),
+            }]
+        );
     }
 
     /// ShellCheck takes `#` in a name before `()`, and stops at it after `function`.

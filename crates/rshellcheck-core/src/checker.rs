@@ -100,15 +100,29 @@ impl<'spec> ParsedScript<'spec> {
             dialect.unwrap_or_else(|| analyzer_lib::determine_dialect(fallback, root))
                 == Dialect::Bash
         });
+        let stop = parsed.syntax_error.as_ref().map(|error| error.stopped_at);
+        let mut names_the_stop = false;
         if is_for_bash {
             let mut errors = Vec::from_iter(parsed.syntax_error.take());
             for refusal in parser::refusals_of_bash(&spec.script, &parsed.output) {
+                let start = refusal.error.byte_range.start;
+                if parsed.keywords.iter().any(|keyword| keyword.start == start) {
+                    continue;
+                }
+                names_the_stop |= stop.is_none_or(|stop| start <= stop);
                 parsed.output.notes.push(refusal.note);
                 errors.push(refusal.error);
             }
             parsed.syntax_error = errors
                 .into_iter()
                 .min_by_key(|error| error.byte_range.start);
+        }
+        // ShellCheck accepts the script, so its reading has no comment on the error.
+        if !names_the_stop && let Some(output) = parsed.refused_by_the_shell.take() {
+            parsed.output = ParseOutput {
+                sources: parsed.output.sources,
+                ..*output
+            };
         }
         Self {
             spec,
