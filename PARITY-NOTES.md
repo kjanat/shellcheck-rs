@@ -429,6 +429,39 @@ shell does not expand the body:
 Without such a line, upstream's end token still counts. A script that still does
 not parse gets upstream's comments, as in item 2.
 
+**The same with Windows line endings.** A script with a carriage return before
+each line feed has this difference for every quoted word:
+
+```sh
+printf "cat <<'EOF'\r\nhi\r\nEOF\r\necho \$undefined\n" | shellcheck -s bash -
+```
+
+bash and dash end the document at the line `EOF` and print `hi`. ShellCheck
+prints:
+
+```
+-:1:1: note: The mentioned syntax error was in this simple command. [SC1009]
+-:1:5: error: Couldn't parse this here document. Fix to allow more checks. [SC1073]
+-:1:7: error: Couldn't find end token `'EOF'\r' in the here document. [SC1044]
+-:1:12: error: Literal carriage return. Run script through tr -d '\r' . [SC1017]
+-:5:1: error: Here document was not correctly terminated. Fix any mentioned problems and try again. [SC1072]
+```
+
+`readToken` adds the carriage return to the word before `unquote` looks at both
+ends of it, so the quotes stay. The port reports the carriage return and goes on:
+
+```
+-:1:12: error: Literal carriage return. Run script through tr -d '\r' . [SC1017]
+-:4:6: warning: undefined is referenced but not assigned. [SC2154]
+-:4:6: note: Double quote to prevent globbing and word splitting. [SC2086]
+```
+
+`unquote` takes all backslashes out of a word that does not start and end with
+the same quote. So the twin has backslashes in place of the quotes, `<<\\EOF`,
+and its columns stay the same. A word with a backslash of its own, and one with
+too few quotes for the backslashes it needs, have no twin and count as a
+divergence.
+
 ---
 
 ## Consistent but surprising

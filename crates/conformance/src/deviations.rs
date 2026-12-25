@@ -31,8 +31,9 @@ use crate::oracle::Oracle;
 /// reported, and no analysis happens.
 const FATAL_PARSE_CODES: [i64; 3] = [1073, 1009, 1072];
 
-/// SC1044 says that no line ends a here document.
-const UNTERMINATED_HERE_DOCUMENT: i64 = 1044;
+/// What ShellCheck says of a here document that no line ends: SC1044 where no line holds the end
+/// token, SC1041 and SC1042 where one holds it with something else.
+const UNTERMINATED_HERE_DOCUMENT: [i64; 3] = [1044, 1041, 1042];
 
 pub struct Deviation {
     /// Stable id, quoted in gate/fuzz output and in `PARITY-NOTES.md`.
@@ -1108,12 +1109,12 @@ fn here_document_end(
     ask_the_oracle: impl Fn(&str) -> Option<Vec<CommentKey>>,
 ) -> bool {
     let is_the_refusal = |key: &CommentKey| {
-        key.code == UNTERMINATED_HERE_DOCUMENT || FATAL_PARSE_CODES.contains(&key.code)
+        UNTERMINATED_HERE_DOCUMENT.contains(&key.code) || FATAL_PARSE_CODES.contains(&key.code)
     };
     let count_in = |keys: &[CommentKey], key| keys.iter().filter(|k| *k == key).count();
-    [1072, UNTERMINATED_HERE_DOCUMENT]
-        .iter()
-        .all(|code| codes(oracle).contains(code))
+    let found = codes(oracle);
+    found.contains(&1072)
+        && [1044, 1041].iter().any(|code| found.contains(code))
         && oracle
             .iter()
             .all(|key| is_the_refusal(key) || count_in(oracle, key) <= count_in(port, key))
@@ -1151,19 +1152,51 @@ fn here_document_twin(script: &str, filename: &str, shell: Option<&str>) -> Opti
         if from.line != to.line || line.get(range.clone())?.iter().copied().eq(end.chars()) {
             continue;
         }
-        let quoted = format!("'{end}'");
-        let moves_a_tab = line[range.clone()].contains(&'\t');
-        if moves_a_tab || end.contains('\'') || quoted.chars().count() > range.len() {
+        let twin = if line[range.clone()].ends_with(&['\r']) {
+            word_before_a_carriage_return(&end, range.len())?
+        } else {
+            let quoted = format!("'{end}'");
+            if end.contains('\'') || quoted.chars().count() > range.len() {
+                return None;
+            }
+            format!("{quoted:<width$}", width = range.len())
+        };
+        if line[range.clone()].contains(&'\t') {
             return None;
         }
-        let twin: Vec<char> = format!("{quoted:<width$}", width = range.len())
-            .chars()
-            .collect();
+        let twin: Vec<char> = twin.chars().collect();
         is_changed |= line[range.clone()] != twin[..];
         line.splice(range, twin);
     }
     let lines: Vec<String> = lines.iter().map(|line| line.iter().collect()).collect();
     is_changed.then(|| lines.join("\n"))
+}
+
+/// The word of `length` characters that the oracle reads as `end` in quotes, where `end` has the
+/// carriage return after the word. The oracle looks for the quotes with that carriage return at
+/// the end, so it keeps them. It takes every backslash out of the word, and reads the word as
+/// quoted for one. So the twin has backslashes in place of the quotes: one before each character
+/// that needs it, and the rest before the first other one. `None` where that is not the length.
+fn word_before_a_carriage_return(end: &str, length: usize) -> Option<String> {
+    let plain = end.strip_suffix('\r')?;
+    if plain.contains(['\\', '\r']) {
+        return None;
+    }
+    let is_literal = |c: &char| c.is_alphanumeric() || "_-./:+@%,".contains(*c);
+    let escaped = plain.chars().filter(|c| !is_literal(c)).count();
+    let mut rest = length.checked_sub(end.chars().count() + escaped)?;
+    let mut word = String::new();
+    for character in plain.chars() {
+        let backslashes = if is_literal(&character) {
+            std::mem::take(&mut rest)
+        } else {
+            1
+        };
+        word.extend(std::iter::repeat_n('\\', backslashes));
+        word.push(character);
+    }
+    word.push('\r');
+    (rest == 0).then_some(word)
 }
 
 /// The oracle ends the name after `function` at a `#`. This is the script with `@` for `#` in those
@@ -3614,6 +3647,53 @@ mod tests {
         assert_eq!(twin("cat <<'EOF'\nEOF\n"), None);
         assert_eq!(twin("cat <<\"a'\"b\na'b\n"), None);
         assert_eq!(twin("cat <<'a'\"b\tc\"d; echo $z\nab\tcd\n"), None);
+    }
+
+    #[test]
+    fn a_here_document_twin_has_backslashes_before_a_carriage_return() {
+        let twin = |script: &str| here_document_twin(script, "-", Some("bash"));
+        assert_eq!(
+            twin("cat <<'EOF'\r\n$x\r\nEOF\r\n").as_deref(),
+            Some("cat <<\\\\EOF\r\n$x\r\nEOF\r\n")
+        );
+        assert_eq!(
+            twin("cat <<\"E $\"'F'\r\nE $F\r\n").as_deref(),
+            Some("cat <<\\\\E\\ \\$F\r\nE $F\r\n")
+        );
+        // The oracle reads these words as the shell does.
+        assert_eq!(twin("cat <<EOF\r\nEOF\r\n"), None);
+        // No room for the backslashes, nothing to put the rest before, and a backslash in the word.
+        assert_eq!(twin("cat <<'$ $'\r\n$ $\r\n"), None);
+        assert_eq!(twin("cat <<'$'\r\n$\r\n"), None);
+        assert_eq!(twin("cat <<'a\\b'\r\na\\b\r\n"), None);
+    }
+
+    #[test]
+    fn a_quoted_here_document_word_before_a_carriage_return_is_sanctioned() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        for script in [
+            "#!/bin/bash\r\ncat <<'EOF'\r\n$x\r\nEOF\r\necho $undefined\r\n",
+            // The oracle names the other line that holds the word: SC1041 in place of SC1044.
+            "#!/bin/sh\r\nwc <<\"EOF\"\r\n$x\r\nEOF\r\ncat <<\"EOF\"\r\nx\r\nEOF\r\n",
+        ] {
+            let port = crate::port_keys(script, "-", None).expect("port");
+            assert!(!codes(&port).contains(&1072), "{script:?}");
+            let (comments, _) = runner.check_one(script, None).expect("oracle runs");
+            let oracle = crate::oracle_keys(&comments);
+            assert!(codes(&oracle).contains(&1072), "{script:?}");
+            let classes = |port: &[CommentKey], oracle: &[CommentKey]| {
+                ids(&sanctioned(script, "-", None, port, oracle, Some(&runner)))
+            };
+            assert_eq!(classes(&port, &oracle), ["upstream-false-parse-error"]);
+            let mut unrelated = port.clone();
+            unrelated.push(key(9999));
+            assert_eq!(classes(&unrelated, &oracle), [] as [&str; 0]);
+            let mut shifted = port;
+            shifted[0].column += 1;
+            assert_eq!(classes(&shifted, &oracle), [] as [&str; 0]);
+        }
     }
 
     #[test]
