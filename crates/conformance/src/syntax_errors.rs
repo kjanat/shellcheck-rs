@@ -4,16 +4,19 @@
 //! `ParsedScript::syntax_error` adds, with the host's `bash -n`:
 //!
 //! * the property scripts and generated shell, where each disagreement is listed by kind;
-//! * the bash scripts below each `--scripts` directory. They run on this machine, so a script that
-//!   bash accepts and the port says stops the shell fails the run.
+//! * the bash scripts below each `--scripts` directory, where each disagreement fails the run and
+//!   names the script. The run prints what [`script_files`] leaves out, and passes without it.
 //!
-//! An error whose offsets don't cut the script at characters fails the run as well.
+//! An error whose offsets don't cut the script at characters fails the run as well. A run without
+//! a script, or a directory without a bash script, compared nothing and ends with an error. So
+//! does a run in which bash ends without a verdict on a script.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::Path;
 use std::process::Command;
+use std::process::Output;
 use std::process::Stdio;
 
 use rshellcheck_core::CheckSpec;
@@ -55,15 +58,30 @@ impl Outcome {
             Self::BadOffsets => "offsets that don't fit the script".to_string(),
         }
     }
+
+    /// What the run prints before the name of a script from a directory that fails it.
+    const fn failure(&self) -> Option<&'static str> {
+        match self {
+            Self::FalseStop(_) => Some("FALSE STOP"),
+            Self::MissedStop(_) | Self::ErrorFromAnotherCheck | Self::NoError => {
+                Some("MISSED STOP")
+            }
+            Self::BadOffsets => Some("BAD OFFSETS"),
+            Self::Agree => None,
+        }
+    }
 }
 
 struct Judged<'script> {
+    /// The place of the script in the list that was judged.
+    index: usize,
     script: &'script str,
     outcome: Outcome,
     bash_says: Option<String>,
 }
 
 pub fn run(args: &Args) -> Result<bool, String> {
+    println!("bash: {}", bash_version()?);
     let src = Path::new(&args.repo).join("src/ShellCheck");
     let mut scripts: Vec<String> = corpus::extract(&src)?
         .into_iter()
@@ -72,6 +90,7 @@ pub fn run(args: &Args) -> Result<bool, String> {
     let generated = sample_scripts(&scripts, args.fuzzing.seed, args.fuzzing.iterations);
     scripts.extend(generated);
     scripts.retain(|script| is_for_bash(script));
+    let mut compared = scripts.len();
     let (judged, mut passed) = report("generated and property scripts", &scripts)?;
     for (outcome, found) in &judged {
         if *outcome == Outcome::Agree {
@@ -89,20 +108,28 @@ pub fn run(args: &Args) -> Result<bool, String> {
     for directory in &args.script_files.scripts {
         let selection = script_files::below(directory, is_bash_script)?;
         let files = &selection.scripts;
+        if files.is_empty() {
+            return Err(format!(
+                "{} holds no bash script, so nothing below it was compared with bash\n{}",
+                directory.display(),
+                selection.reasons().join("\n")
+            ));
+        }
+        compared += files.len();
         let texts: Vec<String> = files.iter().map(|(_, text)| text.clone()).collect();
         println!();
         let (judged, offsets_fit) = report(&directory.display().to_string(), &texts)?;
         println!("{}", selection.reasons().join("\n"));
         passed &= offsets_fit;
         for found in judged.values().flatten() {
-            if matches!(found.outcome, Outcome::FalseStop(_)) {
+            if let Some(failure) = found.outcome.failure() {
                 passed = false;
-                let file = files.iter().find(|(_, text)| text == found.script);
-                let name = file.map_or_else(String::new, |(path, _)| path.display().to_string());
-                println!("  FALSE STOP {name}: {}", found.outcome.title());
+                let path = files[found.index].0.display();
+                println!("  {failure} {path}: {}", found.outcome.title());
             }
         }
     }
+    crate::compared_something("syntax-errors", compared)?;
     Ok(passed)
 }
 
@@ -112,10 +139,12 @@ fn report<'script>(
     scripts: &'script [String],
 ) -> Result<(BTreeMap<Outcome, Vec<Judged<'script>>>, bool), String> {
     let mut judged: BTreeMap<Outcome, Vec<Judged<'script>>> = BTreeMap::new();
-    for script in scripts {
-        let bash_says = bash_refusal(script)?;
+    for (index, script) in scripts.iter().enumerate() {
+        let bash_says = bash_refusal(script)
+            .map_err(|error| format!("{name}: {error}, for {}", start_of(script)))?;
         let outcome = judge(script, bash_says.is_some());
         judged.entry(outcome.clone()).or_default().push(Judged {
+            index,
             script,
             outcome,
             bash_says,
@@ -179,16 +208,35 @@ fn kind_of(error: &SyntaxError) -> String {
     kind.split(' ').next().unwrap_or_default().to_string()
 }
 
+fn start_of(script: &str) -> String {
+    let start: String = script.chars().take(100).collect();
+    format!("{start:?}")
+}
+
 fn line_of(judged: &Judged<'_>) -> String {
-    let start: String = judged.script.chars().take(100).collect();
-    let mut line = format!("{start:?}");
+    let mut line = start_of(judged.script);
     if let Some(message) = &judged.bash_says {
         let _ = write!(line, "  bash: {message}");
     }
     line
 }
 
-/// What bash says about a script it refuses. An open here document gives a warning only.
+/// The first line of `bash --version`. Another bash can judge a script differently, so a run says
+/// which one it asked.
+fn bash_version() -> Result<String, String> {
+    let output = Command::new("bash")
+        .arg("--version")
+        .env("LC_ALL", "C")
+        .output()
+        .map_err(|error| format!("start bash: {error}"))?;
+    let printed = String::from_utf8_lossy(&output.stdout);
+    match printed.lines().next() {
+        Some(version) if output.status.success() => Ok(version.to_string()),
+        _ => Err("bash --version gives no version".to_string()),
+    }
+}
+
+/// What bash says about a script it refuses. A bash that ends without a verdict is an error.
 pub fn bash_refusal(script: &str) -> Result<Option<String>, String> {
     let mut child = Command::new("bash")
         .args(["--noprofile", "--norc", "-O", "extglob", "-n"])
@@ -207,15 +255,31 @@ pub fn bash_refusal(script: &str) -> Result<Option<String>, String> {
         child.wait_with_output()
     })
     .map_err(|error| format!("wait for bash: {error}"))?;
+    verdict_of(&output)
+}
+
+/// The message with which bash refuses a script, or `None` where it reads the script to its end.
+/// An open here document gives a warning only. Bash names the line of a syntax error, so another
+/// failure, such as a signal or a library that is missing, says nothing about the script.
+fn verdict_of(output: &Output) -> Result<Option<String>, String> {
     let messages = String::from_utf8_lossy(&output.stderr);
     let refusal = messages
         .lines()
         .find(|line| !line.contains("warning: here-document"));
     // Bash 5.3 can return 0 after a syntax error in `[[ .. ]]`.
-    let refuses = !output.status.success()
-        || refusal
-            .is_some_and(|line| line.contains("syntax error") || line.contains("conditional"));
-    Ok(refuses.then(|| refusal.unwrap_or_default().to_string()))
+    let names_an_error = |line: &str| line.contains("syntax error") || line.contains("conditional");
+    match refusal {
+        Some(line) if output.status.success() => Ok(names_an_error(line).then(|| line.to_string())),
+        None if output.status.success() => Ok(None),
+        Some(line) if output.status.code().is_some() && line.starts_with("bash: line ") => {
+            Ok(Some(line.to_string()))
+        }
+        _ => Err(format!(
+            "bash gave no verdict ({}, {:?})",
+            output.status,
+            refusal.unwrap_or_default()
+        )),
+    }
 }
 
 /// Whether bash is the shell that the script names, if it names one. A NUL byte never reaches it.
@@ -241,7 +305,10 @@ fn is_bash_script(path: &Path, first_line: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use clap::Parser as _;
+
     use super::*;
+    use crate::oracle::testing::Scratch;
 
     #[test]
     fn a_verdict_compares_the_typed_error_with_bash() {
@@ -268,6 +335,68 @@ mod tests {
     }
 
     #[test]
+    fn each_disagreement_below_a_directory_fails_the_run() {
+        let kind = || "Unclosed".to_string();
+        for (outcome, failure) in [
+            (Outcome::FalseStop(kind()), Some("FALSE STOP")),
+            (Outcome::BadOffsets, Some("BAD OFFSETS")),
+            (Outcome::Agree, None),
+            (Outcome::MissedStop(kind()), Some("MISSED STOP")),
+            (Outcome::ErrorFromAnotherCheck, Some("MISSED STOP")),
+            (Outcome::NoError, Some("MISSED STOP")),
+        ] {
+            assert_eq!(outcome.failure(), failure, "{}", outcome.title());
+        }
+    }
+
+    /// What a stand-in for bash that runs `body` in `sh` says about a script.
+    #[cfg(unix)]
+    fn verdict_of_a_bash_that_runs(body: &str) -> Result<Option<String>, String> {
+        let output = Command::new("sh").args(["-c", body]).output();
+        verdict_of(&output.expect("start sh"))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_bash_that_fails_for_another_reason_refuses_no_script() {
+        let error = "bash: line 1: syntax error: unexpected end of file";
+        let says_error = format!("echo '{error}' >&2");
+        for (body, expected) in [
+            (format!("{says_error}; exit 2"), Some(error)),
+            (format!("{says_error}; exit 0"), Some(error)),
+            ("exit 0".to_string(), None),
+            (
+                "echo 'bash: line 2: warning: here-document at line 1' >&2".to_string(),
+                None,
+            ),
+        ] {
+            assert_eq!(
+                verdict_of_a_bash_that_runs(&body),
+                Ok(expected.map(str::to_string)),
+                "{body}"
+            );
+        }
+        for body in [
+            "exit 1".to_string(),
+            "kill -9 $$".to_string(),
+            format!("{says_error}; kill -9 $$"),
+            "echo 'bash: error while loading shared libraries' >&2; exit 127".to_string(),
+            "echo 'bash: line 2: warning: here-document at line 1' >&2; exit 1".to_string(),
+        ] {
+            assert!(verdict_of_a_bash_that_runs(&body).is_err(), "{body}");
+        }
+    }
+
+    #[test]
+    fn a_run_names_the_bash_that_it_asks() {
+        let version = bash_version().expect("bash is installed");
+        assert!(
+            version.contains("bash") && version.contains("version"),
+            "{version}"
+        );
+    }
+
+    #[test]
     fn bash_can_say_more_than_a_pipe_holds_before_it_has_read_the_script() {
         let script = format!(
             "echo {} )\n{}",
@@ -275,6 +404,76 @@ mod tests {
             "echo b\n".repeat(10_000)
         );
         assert!(bash_refusal(&script).is_ok_and(|refusal| refusal.is_some()));
+    }
+
+    /// `conformance syntax-errors` on a tree without a property, with these arguments.
+    fn status_for(test: &str, arguments: &[&str], scripts: &[(&str, &str)]) -> u8 {
+        let scratch = Scratch::new(test);
+        let directory = scratch.path().join("scripts");
+        for made in [&directory, &scratch.path().join("src/ShellCheck")] {
+            std::fs::create_dir_all(made).expect("create the directory");
+        }
+        for (name, text) in scripts {
+            std::fs::write(directory.join(name), text).expect("write a script");
+        }
+        let mut command: Vec<&std::ffi::OsStr> = vec![
+            "conformance".as_ref(),
+            "syntax-errors".as_ref(),
+            "--quiet".as_ref(),
+            "--repo".as_ref(),
+            scratch.path().as_os_str(),
+        ];
+        command.extend(arguments.iter().map(AsRef::<std::ffi::OsStr>::as_ref));
+        if !scripts.is_empty() {
+            command.extend(["--scripts".as_ref(), directory.as_os_str()]);
+        }
+        let args = Args::try_parse_from(command).expect("args");
+        crate::status(&run(&args))
+    }
+
+    #[test]
+    fn a_run_without_a_script_ends_with_an_error() {
+        assert_eq!(status_for("syntax-some", &["--iterations", "20"], &[]), 0);
+        assert_eq!(status_for("syntax-none", &["--iterations", "0"], &[]), 2);
+    }
+
+    #[test]
+    fn a_directory_without_a_bash_script_ends_with_an_error() {
+        let generated = ["--iterations", "20"];
+        let bash = ("a.sh", "#!/usr/bin/env bash\necho a\n");
+        let dash = ("b.sh", "#!/bin/dash\necho b\n");
+        let notes = ("notes.txt", "echo c\n");
+        assert_eq!(status_for("syntax-bash", &generated, &[bash, dash]), 0);
+        assert_eq!(status_for("syntax-other", &generated, &[dash, notes]), 2);
+    }
+
+    #[test]
+    fn a_run_with_scripts_only_below_a_directory_compares_them() {
+        let nothing_else = ["--iterations", "0"];
+        let read = ("a.sh", "echo a\n");
+        let refused = ("b.sh", "?(){ foo; }\n");
+        let notes = ("notes.txt", "echo c\n");
+        assert_eq!(status_for("syntax-only", &nothing_else, &[read]), 0);
+        assert_eq!(status_for("syntax-only-b", &nothing_else, &[refused]), 1);
+        assert_eq!(status_for("syntax-only-c", &nothing_else, &[notes]), 2);
+    }
+
+    #[test]
+    fn a_script_that_only_bash_refuses_fails_the_run() {
+        let generated = ["--iterations", "20"];
+        let read = ("a.sh", "echo a\n");
+        let refused = ("b.sh", "?(){ foo; }\n");
+        assert_eq!(status_for("syntax-read", &generated, &[read]), 0);
+        assert_eq!(status_for("syntax-missed", &generated, &[read, refused]), 1);
+    }
+
+    #[test]
+    fn two_scripts_with_the_same_text_keep_their_own_place() {
+        let scripts = ["echo a", "fi", "echo a"].map(str::to_string);
+        let (judged, _) = report("same text", &scripts).expect("bash runs");
+        let mut places: Vec<usize> = judged[&Outcome::Agree].iter().map(|j| j.index).collect();
+        places.sort_unstable();
+        assert_eq!(places, [0, 1, 2]);
     }
 
     #[test]
