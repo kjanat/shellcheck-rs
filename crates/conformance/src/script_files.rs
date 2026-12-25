@@ -9,9 +9,9 @@ use rshellcheck_core::interface::decode_bytes;
 
 use crate::real_scripts::path_on_one_line;
 
-/// The comparison's own work on a script can grow faster than the script does. In the fetched
-/// repositories every script gets a verdict in under a minute. The largest is `src/edit.sh` of
-/// ble.sh with 426,135 bytes.
+/// The comparison's own work on a script can grow faster than the script does. The largest script
+/// in the fetched repositories is `src/edit.sh` of ble.sh with 426,135 bytes. Its verdict takes
+/// about ten seconds of CPU time, half of it in ShellCheck.
 const LARGEST_SCRIPT: u64 = 500_000;
 
 /// What a directory holds for a mode that reads real scripts: the scripts, and what it leaves out.
