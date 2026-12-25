@@ -33,8 +33,10 @@ use crate::ast_lib::oversimplify_concat;
 use crate::ast_lib::will_split;
 use crate::data::FLAGS_FOR_MAPFILE;
 use crate::data::FLAGS_FOR_READ;
+use crate::dialect::Dialect;
 use crate::idhash::IdMap;
 use crate::idhash::IdSet;
+use crate::parser::is_cased_letter_outside_ascii;
 use crate::pseudo_glob::PseudoGlob;
 use crate::pseudo_glob::pseudo_glob_is_superset_of;
 use crate::pseudo_glob::word_to_exact_pseudo_glob;
@@ -559,6 +561,7 @@ struct Builder {
     eager_assoc: Vec<(Id, Node)>,
     ctx: Ctx,
     params: CFGParameters,
+    dialect: Dialect,
     /// The first internal error, after which the graph is discarded.
     internal_error: Option<InternalError>,
 }
@@ -568,7 +571,7 @@ fn apply_single(id: Id, effect: CFEffect) -> CFNode {
 }
 
 impl Builder {
-    const fn new(params: CFGParameters) -> Self {
+    const fn new(params: CFGParameters, dialect: Dialect) -> Self {
         Self {
             next: 0,
             nodes: Vec::new(),
@@ -579,6 +582,7 @@ impl Builder {
             eager_assoc: Vec::new(),
             ctx: Ctx::new(),
             params,
+            dialect,
             internal_error: None,
         }
     }
@@ -1224,10 +1228,10 @@ impl Builder {
 
     async fn build_dollar_braced(&mut self, stk: &mut Stk, id: Id, op: &Token) -> Range {
         let str = oversimplify_concat(op);
-        let modifier = get_braced_modifier(&str);
-        let reference = get_braced_reference(&str);
-        let indices = get_index_references(&str);
-        let offsets = get_offset_references(&str);
+        let modifier = get_braced_modifier(self.dialect, &str);
+        let reference = get_braced_reference(self.dialect, &str);
+        let indices = get_index_references(self.dialect, &str);
+        let offsets = get_offset_references(self.dialect, &str);
         let vals = self.build(stk, op).await;
         let mut others = Vec::new();
         for x in indices.iter().chain(offsets.iter()) {
@@ -1438,7 +1442,7 @@ impl Builder {
             words
                 .iter()
                 .map(|t| {
-                    let parts = token_to_parts(t);
+                    let parts = token_to_parts(self.dialect, t);
                     self.new_node_range(apply_single(
                         id,
                         CFEffect::CFWriteVariable(
@@ -1496,7 +1500,7 @@ impl Builder {
                     AssignmentMode::Assign => self.none(),
                 };
                 let value_type = if indices.is_empty() {
-                    assignment_value(t.id, *mode, var, value)
+                    assignment_value(self.dialect, t.id, *mode, var, value)
                 } else {
                     CFValue::CFValueArray
                 };
@@ -1788,7 +1792,15 @@ impl Builder {
         // mconcat of per-arg (evaluated, assignments, added, removed)
         let mut effects = DeclareEffects::default();
         for a in args {
-            to_effects(&mut effects, a, w, sc, &added_props, &removed_props);
+            to_effects(
+                self.dialect,
+                &mut effects,
+                a,
+                w,
+                sc,
+                &added_props,
+                &removed_props,
+            );
         }
         let DeclareEffects {
             evaluated,
@@ -1852,7 +1864,7 @@ impl Builder {
         let get_from_fallback = || -> Option<(Id, String)> {
             args.iter().rev().find_map(|c| {
                 let name = get_literal_string(c)?;
-                if is_variable_name(&name) {
+                if is_variable_name(self.dialect, &name) {
                     Some((c.id, name))
                 } else {
                     None
@@ -1952,7 +1964,7 @@ impl Builder {
         let find_var = (|| {
             let name = args.get(1)?;
             let str = get_literal_string(name)?;
-            if !is_variable_name(&str) {
+            if !is_variable_name(self.dialect, &str) {
                 return None;
             }
             Some(IdTagged::new(
@@ -1975,6 +1987,7 @@ struct DeclareEffects {
 
 /// `toEffects` from `handleDeclare`, appending one argument's effects to `out`.
 fn to_effects(
+    dialect: Dialect,
     out: &mut DeclareEffects,
     a: &Token,
     w: fn(String, CFValue) -> CFEffect,
@@ -1995,7 +2008,7 @@ fn to_effects(
         if *mode == AssignmentMode::Append {
             parts.push(CFStringPart::CFStringVariable(var.clone()));
         }
-        parts.extend(token_to_parts(value));
+        parts.extend(token_to_parts(dialect, value));
         out.assignments.push(IdTagged::new(
             a.id,
             w(var.clone(), CFValue::CFValueComputed(value.id, parts)),
@@ -2016,10 +2029,10 @@ fn to_effects(
     } else {
         let literal = get_literal_string_def("\0", a);
         let is_known = !literal.contains('\0');
-        let m = var_assign_match(&literal);
+        let m = var_assign_match(dialect, &literal);
         let name = m.clone().unwrap_or_else(|| literal.clone());
         out.evaluated.push(a.clone());
-        if !is_variable_name(&name) {
+        if !is_variable_name(dialect, &name) {
             // (pre, [], [], [])
         } else if m.is_some() && is_known {
             let after_eq: String = {
@@ -2074,7 +2087,16 @@ fn to_effects(
 ///
 /// When an invariant of the graph does not hold, where upstream dies.
 pub fn build_graph(params: CFGParameters, root: &Token) -> Result<CFGResult, InternalError> {
-    let mut builder = Builder::new(params);
+    build_graph_as(params, Dialect::Bash, root)
+}
+
+/// [`build_graph`] with the dialect that says which names are those of a variable.
+pub(crate) fn build_graph_as(
+    params: CFGParameters,
+    dialect: Dialect,
+    root: &Token,
+) -> Result<CFGResult, InternalError> {
+    let mut builder = Builder::new(params, dialect);
     // The builder recurses as deep as the script nests. It runs on a heap
     // stack, where that depth costs memory.
     let mut stack = reblessive::Stack::new();
@@ -2627,21 +2649,28 @@ fn dom(g: &MutGraph, root: Node) -> (Vec<Option<Node>>, Vec<bool>) {
 
 // ASTLib helpers ported locally (CFG.hs relies on these)
 
-pub(crate) const fn is_variable_start_char(c: char) -> bool {
-    c == '_' || c.is_ascii_lowercase() || c.is_ascii_uppercase()
+/// `isVariableStartChar`, and each letter outside ASCII that the parser takes in a name for the
+/// dialect.
+pub(crate) fn is_variable_start_char(dialect: Dialect, c: char) -> bool {
+    c == '_'
+        || c.is_ascii_alphabetic()
+        || !c.is_ascii()
+            && dialect.takes_letters_outside_ascii_in_names()
+            && is_cased_letter_outside_ascii(c)
 }
-pub(crate) const fn is_variable_char(c: char) -> bool {
-    is_variable_start_char(c) || c.is_ascii_digit()
+pub(crate) fn is_variable_char(dialect: Dialect, c: char) -> bool {
+    is_variable_start_char(dialect, c) || c.is_ascii_digit()
 }
 pub(crate) fn is_special_variable_char(c: char) -> bool {
     "*@#?-$!".contains(c)
 }
 
 /// `isVariableName`.
-pub(crate) fn is_variable_name(s: &str) -> bool {
+pub(crate) fn is_variable_name(dialect: Dialect, s: &str) -> bool {
     let mut it = s.chars();
-    it.next()
-        .is_some_and(|x| is_variable_start_char(x) && it.all(is_variable_char))
+    it.next().is_some_and(|x| {
+        is_variable_start_char(dialect, x) && it.all(|c| is_variable_char(dialect, c))
+    })
 }
 
 /// `getUnquotedLiteral`.
@@ -2662,10 +2691,12 @@ pub(crate) fn get_unquoted_literal(t: &Token) -> Option<String> {
 }
 
 /// `getBracedReference`.
-pub(crate) fn get_braced_reference(s: &str) -> String {
+pub(crate) fn get_braced_reference(dialect: Dialect, s: &str) -> String {
     let no_prefix = s.strip_prefix(['!', '#']).unwrap_or(s);
     let take_name = |cs: &str| -> Option<String> {
-        let end = cs.find(|c| !is_variable_char(c)).unwrap_or(cs.len());
+        let end = cs
+            .find(|c| !is_variable_char(dialect, c))
+            .unwrap_or(cs.len());
         (end > 0).then(|| cs[..end].to_string())
     };
     let get_special = |cs: &str| -> Option<String> {
@@ -2678,10 +2709,10 @@ pub(crate) fn get_braced_reference(s: &str) -> String {
     let name_expansion = || -> Option<String> {
         let mut rest = s.strip_prefix('!')?.chars();
         let next = rest.next()?;
-        if !is_variable_char(next) {
+        if !is_variable_char(dialect, next) {
             return None;
         }
-        let first = rest.find(|c| !is_variable_char(*c))?;
+        let first = rest.find(|c| !is_variable_char(dialect, *c))?;
         "*?@".contains(first).then(String::new)
     };
 
@@ -2693,8 +2724,8 @@ pub(crate) fn get_braced_reference(s: &str) -> String {
 }
 
 /// `getBracedModifier`.
-pub(crate) fn get_braced_modifier(s: &str) -> String {
-    let var = get_braced_reference(s);
+pub(crate) fn get_braced_modifier(dialect: Dialect, s: &str) -> String {
+    let var = get_braced_reference(dialect, s);
     // dropModifier: candidates in list-monad order.
     s.strip_prefix(['#', '!'])
         .into_iter()
@@ -2704,66 +2735,63 @@ pub(crate) fn get_braced_modifier(s: &str) -> String {
         .to_string()
 }
 
-fn variable_name_regex() -> &'static Regex {
-    use std::sync::OnceLock;
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| mk_regex(r"[_a-zA-Z][_a-zA-Z0-9]*"))
+/// The matches of `[_a-zA-Z][_a-zA-Z0-9]*`, with the letters of the dialect.
+fn variable_names_in(dialect: Dialect, mut text: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    while let Some(start) = text.find(|c| is_variable_start_char(dialect, c)) {
+        text = &text[start..];
+        let end = text
+            .find(|c| !is_variable_char(dialect, c))
+            .unwrap_or(text.len());
+        names.push(text[..end].to_string());
+        text = &text[end..];
+    }
+    names
 }
 
 /// `getIndexReferences`.
-pub(crate) fn get_index_references(s: &str) -> Vec<String> {
+pub(crate) fn get_index_references(dialect: Dialect, s: &str) -> Vec<String> {
     use std::sync::OnceLock;
     static RE: OnceLock<Regex> = OnceLock::new();
     let re = RE.get_or_init(|| mk_regex(r"(\[.*\])"));
     re.captures(s)
         .and_then(|c| c.get(1))
-        .map_or_else(Vec::new, |m| {
-            variable_name_regex()
-                .find_iter(m.as_str())
-                .map(|x| x.as_str().to_string())
-                .collect()
-        })
+        .map_or_else(Vec::new, |m| variable_names_in(dialect, m.as_str()))
 }
 
 /// `getOffsetReferences`.
-pub(crate) fn get_offset_references(mods: &str) -> Vec<String> {
+pub(crate) fn get_offset_references(dialect: Dialect, mods: &str) -> Vec<String> {
     use std::sync::OnceLock;
     static RE: OnceLock<Regex> = OnceLock::new();
     let re = RE.get_or_init(|| mk_regex(r"^(\[.+\])? *:([^-=?+].*)"));
     re.captures(mods)
         .and_then(|c| c.get(2))
-        .map_or_else(Vec::new, |m| {
-            variable_name_regex()
-                .find_iter(m.as_str())
-                .map(|x| x.as_str().to_string())
-                .collect()
-        })
+        .map_or_else(Vec::new, |m| variable_names_in(dialect, m.as_str()))
 }
 
-/// `variableAssignRegex` match: group 1 of `^([_a-zA-Z][_a-zA-Z0-9]*)=`.
-fn var_assign_match(s: &str) -> Option<String> {
-    use std::sync::OnceLock;
-    static RE: OnceLock<Regex> = OnceLock::new();
-    let re = RE.get_or_init(|| mk_regex(r"^([_a-zA-Z][_a-zA-Z0-9]*)="));
-    re.captures(s)
-        .and_then(|c| c.get(1))
-        .map(|m| m.as_str().to_string())
+/// `variableAssignRegex` match: group 1 of `^([_a-zA-Z][_a-zA-Z0-9]*)=`, with the letters of the
+/// dialect. The `^` matches at each line.
+fn var_assign_match(dialect: Dialect, s: &str) -> Option<String> {
+    s.split('\n')
+        .filter_map(|line| line.split_once('='))
+        .find(|(name, _)| is_variable_name(dialect, name))
+        .map(|(name, _)| name.to_string())
 }
 
 /// `isUnmodifiedParameterExpansion`.
-pub(crate) fn is_unmodified_parameter_expansion(t: &Token) -> bool {
+pub(crate) fn is_unmodified_parameter_expansion(dialect: Dialect, t: &Token) -> bool {
     match &*t.inner {
         InnerToken::T_DollarBraced { braced: false, .. } => true,
         InnerToken::T_DollarBraced { op, .. } => {
             let str = oversimplify_concat(op);
-            get_braced_reference(&str) == str
+            get_braced_reference(dialect, &str) == str
         }
         _ => false,
     }
 }
 
 /// `tokenToParts`.
-fn token_to_parts(t: &Token) -> Vec<CFStringPart> {
+fn token_to_parts(dialect: Dialect, t: &Token) -> Vec<CFStringPart> {
     use InnerToken::T_DollarArithmetic;
     use InnerToken::T_DollarBraced;
     use InnerToken::T_DollarBracket;
@@ -2781,8 +2809,11 @@ fn token_to_parts(t: &Token) -> Vec<CFStringPart> {
             }
             T_SingleQuoted(str) | T_Literal(str) => CFStringPart::CFStringLiteral(str.clone()),
             T_DollarArithmetic(_) | T_DollarBracket(_) => CFStringPart::CFStringInteger,
-            T_DollarBraced { op, .. } if is_unmodified_parameter_expansion(t) => {
-                CFStringPart::CFStringVariable(get_braced_reference(&oversimplify_concat(op)))
+            T_DollarBraced { op, .. } if is_unmodified_parameter_expansion(dialect, t) => {
+                CFStringPart::CFStringVariable(get_braced_reference(
+                    dialect,
+                    &oversimplify_concat(op),
+                ))
             }
             _ => get_literal_string(t)
                 .map_or(CFStringPart::CFStringUnknown, CFStringPart::CFStringLiteral),
@@ -2792,14 +2823,20 @@ fn token_to_parts(t: &Token) -> Vec<CFStringPart> {
 }
 
 /// `f` from buildAssignment: value type of an unindexed assignment RHS.
-fn assignment_value(id: Id, mode: AssignmentMode, var: &str, value: &Token) -> CFValue {
+fn assignment_value(
+    dialect: Dialect,
+    id: Id,
+    mode: AssignmentMode,
+    var: &str,
+    value: &Token,
+) -> CFValue {
     match &*value.inner {
         InnerToken::T_NormalWord(_) | InnerToken::T_Literal(_) => {
             let mut parts = Vec::new();
             if mode == AssignmentMode::Append {
                 parts.push(CFStringPart::CFStringVariable(var.to_string()));
             }
-            parts.extend(token_to_parts(value));
+            parts.extend(token_to_parts(dialect, value));
             CFValue::CFValueComputed(id, parts)
         }
         InnerToken::T_Array(_) => CFValue::CFValueArray,
@@ -3208,11 +3245,14 @@ mod tests {
 
     #[test]
     fn a_return_with_no_target_is_an_internal_error() {
-        let mut builder = Builder::new(CFGParameters {
-            cf_lastpipe: false,
-            cf_pipefail: false,
-            cf_source_as_boundary: false,
-        });
+        let mut builder = Builder::new(
+            CFGParameters {
+                cf_lastpipe: false,
+                cf_pipefail: false,
+                cf_source_as_boundary: false,
+            },
+            Dialect::Bash,
+        );
         builder.handle_return();
         assert_eq!(
             builder.internal_error,

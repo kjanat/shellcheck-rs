@@ -2,6 +2,7 @@
 use super::Annotation;
 use super::AssignmentMode;
 use super::Dashed;
+use super::Dialect;
 use super::Failure;
 use super::FailureOrigin;
 use super::Id;
@@ -18,6 +19,8 @@ use super::Severity;
 use super::Shell;
 use super::Token;
 use super::ast_lib;
+use super::is_cased_letter_outside_ascii;
+use super::is_upstream_variable_char;
 use super::located_syntax_error::NestedText;
 use super::located_syntax_error::past;
 use super::located_syntax_error::without_quotes;
@@ -252,7 +255,7 @@ impl Parser {
     /// `readKshCoprocessOp`, as a lookahead: in Ksh, `|&` terminates the
     /// preceding and-or list, like `&`.
     fn ksh_coprocess_op_ahead(&self) -> bool {
-        self.parse_shell_type == Shell::Ksh
+        self.parse_shell_type() == Shell::Ksh
             && self.peek() == Some('|')
             && self.peek_at(1) == Some('&')
     }
@@ -278,6 +281,13 @@ impl Parser {
                 Err(())
             })
             .await;
+        // `notFollowedBy2 (string "&>")`: a `&` before a `>` belongs to a
+        // redirection. Where none could be read, as in `a &>(b)`, it still
+        // ends no command.
+        if self.peek() == Some('&') && self.peek_at(1) == Some('>') {
+            self.fail_past(2, "Unexpected ");
+            return None;
+        }
         // `(Just Coprocess <$ readKshCoprocessOp) <|> ...`
         if self.ksh_coprocess_op_ahead() {
             self.bump();
@@ -297,7 +307,10 @@ impl Parser {
                         1109,
                         "This is an unquoted HTML entity. Replace with corresponding character.",
                     );
-                } else if matches!(self.peek(), Some(c) if c == '_' || c.is_ascii_alphabetic()) {
+                } else if matches!(self.peek(), Some(c)
+                    if c == '_' || c.is_ascii_alphabetic() || is_cased_letter_outside_ascii(c))
+                {
+                    // `variableStart`
                     self.problem_at(
                         pos,
                         pos,
@@ -776,7 +789,7 @@ impl Parser {
     /// That keeps upstream's reading, and its error.
     fn empty_negation_ok(&self) -> bool {
         if self.reading_of_the_shell == ReadingOfTheShell::Refused
-            || self.parse_shell_type != Shell::Bash
+            || self.parse_shell_type() != Shell::Bash
         {
             return false;
         }
@@ -1295,16 +1308,12 @@ impl Parser {
     /// file's parse *problems* either way -- only its notes, which the frame
     /// filters, can reach the caller.
     async fn sub_read(&mut self, stk: &mut Stk, name: &str, script: &str) -> Option<Token> {
-        let mut sub = Self::with_shell_flag(
-            name,
-            script,
-            self.shell_flag_specified,
-            // The dialect is the one being checked, not one derived from the
-            // sourced file's name (`prop_sourcedFileUsesOriginalShellExtension`).
-            self.shell_hint,
-        );
+        let mut sub = Self::with_shell_flag(name, script, self.shell_flag_specified, None);
+        // The dialect is the one being checked, not one derived from the
+        // sourced file's name (`prop_sourcedFileUsesOriginalShellExtension`).
+        sub.shell_hint = self.shell_hint;
         sub.reading_of_the_shell = self.reading_of_the_shell.for_sub_parse();
-        sub.parse_shell_type = self.parse_shell_type;
+        sub.parse_dialect = self.parse_dialect;
         sub.script_file = super::ScriptFile::Sourced;
         sub.next_id = self.next_id;
         sub.next_serial = self.next_serial;
@@ -1542,11 +1551,7 @@ impl Parser {
         // escape and reports nothing.
         let bm = self.mark();
         if self.char('\\').is_ok() {
-            if !matches!(self.peek(), Some(c) if c == '_'
-                || c.is_ascii_alphanumeric()
-                || c == ':'
-                || c == '.')
-            {
+            if !matches!(self.peek(), Some(c) if is_upstream_variable_char(c) || ":.".contains(c)) {
                 self.reset(bm);
             }
         } else {
@@ -1839,7 +1844,7 @@ impl Parser {
             let syntax_error = sub.failure_as_syntax_error(stk).await;
             self.failure = sub.failure.clone().map(|failure| Failure {
                 origin: FailureOrigin::SubParse(syntax_error.map(|error| {
-                    Box::new(error.in_nested_text(sub.nested_text, self.parse_shell_type))
+                    Box::new(error.in_nested_text(sub.nested_text, self.parse_shell_type()))
                 })),
                 ..failure
             });
@@ -2538,7 +2543,12 @@ impl Parser {
         // the following operator (`>`/`>>`/`<`/`<<`/...) is parsed as the
         // redirection, matching Parser.hs (`ls &> bar`, `ls &>> bar`).
         if fd.is_empty() && self.peek() == Some('&') {
-            if matches!(self.peek_at(1), Some('<' | '>')) {
+            if matches!(self.peek_at(1), Some('<' | '>')) && self.peek_at(2) == Some('(') {
+                // `redirToken` ends with `notFollowedBy2 (char '(')`, which
+                // reads the `(` before it fails: `&>(` is no redirection, and
+                // the failure sits past all three characters.
+                self.fail_past(3, "Unexpected ");
+            } else if matches!(self.peek_at(1), Some('<' | '>')) {
                 self.bump(); // &
                 fd = "&".to_string();
             } else {
@@ -3026,14 +3036,16 @@ impl Parser {
             // here document's own among them -- are what gets reported.
             self.contexts.clone_from(&contexts);
             self.ann_contexts = annotations;
-            self.failure = failure.map(|failure| Failure {
-                origin: FailureOrigin::SubParse(syntax_error.map(|error| {
-                    Box::new(
-                        error.in_nested_text(Some(NestedText::HereDocument), self.parse_shell_type),
-                    )
-                })),
-                ..failure
-            });
+            self.failure =
+                failure.map(|failure| Failure {
+                    origin: FailureOrigin::SubParse(syntax_error.map(|error| {
+                        Box::new(error.in_nested_text(
+                            Some(NestedText::HereDocument),
+                            self.parse_shell_type(),
+                        ))
+                    })),
+                    ..failure
+                });
             self.commit();
             self.frozen_contexts = Some(contexts);
             Err(())
@@ -3245,10 +3257,10 @@ impl Parser {
                 InnerToken::T_Literal(sb) => ast_lib::executable_from_shebang(sb),
                 _ => String::new(),
             };
-            self.parse_shell_type = shell_override
-                .or_else(|| crate::data::shell_from_annotations(&annotations, &executable))
+            self.parse_dialect = shell_override
+                .or_else(|| crate::data::dialect_from_annotations(&annotations, &executable))
                 .or(filename_shell)
-                .unwrap_or(Shell::Bash);
+                .unwrap_or(Dialect::Bash);
         }
         let unsupported_shell = !ignore_shebang && self.verify_shebang(&start, &shebang);
 

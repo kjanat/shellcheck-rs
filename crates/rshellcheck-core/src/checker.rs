@@ -73,28 +73,29 @@ impl<'spec> ParsedScript<'spec> {
 
     /// Parse as [`check_script_as`] does.
     pub fn parse_as(sys: Rc<dyn System>, spec: &'spec CheckSpec, dialect: Option<Dialect>) -> Self {
-        let mut parsed = parser::parse_script_detailed(&parser::ParseSpec {
-            filename: spec.filename.clone(),
-            script: spec.script.clone(),
-            check_sourced: spec.check_sourced,
-            shell_flag_specified: dialect.is_some(),
-            shell_hint: dialect
-                .map(Dialect::floor)
-                .or_else(|| shell_from_filename(&spec.filename)),
-            rc_annotations: spec.rc.as_ref().map_or_default(|rc| rc.annotations.clone()),
-            rc_notes: spec
-                .rc
-                .as_ref()
-                .map_or_default(|rc| rc.parse_notes.iter().map(rc_parse_note).collect()),
-            rc_problems: spec.rc.as_ref().map_or_default(|rc| {
-                rc.parse_problems
-                    .iter()
-                    .map(rc_parse_note)
-                    .chain(rc.parse_problem.as_ref().map(rc_problem_note))
-                    .collect()
-            }),
-            sys,
-        });
+        let mut parsed = parser::parse_script_as(
+            &parser::ParseSpec {
+                filename: spec.filename.clone(),
+                script: spec.script.clone(),
+                check_sourced: spec.check_sourced,
+                shell_flag_specified: dialect.is_some(),
+                shell_hint: shell_from_filename(&spec.filename),
+                rc_annotations: spec.rc.as_ref().map_or_default(|rc| rc.annotations.clone()),
+                rc_notes: spec
+                    .rc
+                    .as_ref()
+                    .map_or_default(|rc| rc.parse_notes.iter().map(rc_parse_note).collect()),
+                rc_problems: spec.rc.as_ref().map_or_default(|rc| {
+                    rc.parse_problems
+                        .iter()
+                        .map(rc_parse_note)
+                        .chain(rc.parse_problem.as_ref().map(rc_problem_note))
+                        .collect()
+                }),
+                sys,
+            },
+            dialect,
+        );
         let is_for_bash = parsed.output.root.as_ref().is_some_and(|root| {
             let fallback = shell_from_filename(&spec.filename);
             dialect.unwrap_or_else(|| analyzer_lib::determine_dialect(fallback, root))

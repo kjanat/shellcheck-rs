@@ -35,6 +35,7 @@ use crate::ast_lib;
 use crate::cfg::get_unquoted_literal;
 use crate::cfg::will_become_multiple_args;
 use crate::data::COMMON_COMMANDS;
+use crate::dialect::Dialect;
 use crate::interface::Fix;
 use crate::interface::Shell;
 
@@ -423,9 +424,9 @@ fn equals_in_command_msg(
     {
         let db_id = leading[0].id();
         let variable_str = crate::ast_lib::oversimplify(op).concat();
-        let variable_reference = crate::cfg::get_braced_reference(&variable_str);
-        let variable_modifier = crate::cfg::get_braced_modifier(&variable_str);
-        let is_plain = crate::cfg::is_variable_name(&variable_str);
+        let variable_reference = crate::cfg::get_braced_reference(params.dialect, &variable_str);
+        let variable_modifier = crate::cfg::get_braced_modifier(params.dialect, &variable_str);
+        let is_plain = crate::cfg::is_variable_name(params.dialect, &variable_str);
         let is_positional =
             !variable_str.is_empty() && variable_str.chars().all(|c| c.is_ascii_digit());
         let is_array = !variable_reference.is_empty()
@@ -472,13 +473,17 @@ fn equals_in_command_msg(
         }
         return;
     }
-    if leading.is_empty() && is_leading_number_var(&s) {
+    if leading.is_empty() && is_leading_number_var(params.dialect, &s) {
         leading_number_msg(out, cmd_id);
         return;
     }
     if !leading.is_empty() {
         let before_eq: String = s.chars().take_while(|&c| c != '=').collect();
-        if may_be_variable_name(leading) && before_eq.chars().all(crate::cfg::is_variable_char) {
+        if may_be_variable_name(params.dialect, leading)
+            && before_eq
+                .chars()
+                .all(|c| crate::cfg::is_variable_char(params.dialect, c))
+        {
             indirection_msg(out, cmd_id);
             return;
         }
@@ -1127,11 +1132,13 @@ const fn matches_positional_assignment(s: &str) -> bool {
     b.len() >= 3 && b[1].is_ascii_digit() && b[2] == b'='
 }
 
-fn is_leading_number_var(s: &str) -> bool {
+fn is_leading_number_var(dialect: Dialect, s: &str) -> bool {
     let lead: &str = s.find('=').map_or(s, |i| &s[..i]);
     lead.chars().next().is_some_and(|x| {
         x.is_ascii_digit()
-            && lead.chars().all(crate::cfg::is_variable_char)
+            && lead
+                .chars()
+                .all(|c| crate::cfg::is_variable_char(dialect, c))
             && !lead.chars().all(|c| c.is_ascii_digit())
     })
 }
@@ -1143,7 +1150,7 @@ fn is_conflict_marker(cmd: &Token) -> bool {
     })
 }
 
-fn may_be_variable_name(leading: &[&Token]) -> bool {
+fn may_be_variable_name(dialect: Dialect, leading: &[&Token]) -> bool {
     if leading.iter().any(|t| is_quotes(t)) {
         return false;
     }
@@ -1155,7 +1162,7 @@ fn may_be_variable_name(leading: &[&Token]) -> bool {
     for p in leading {
         s.push_str(&ast_lib::get_literal_string_ext(p, &fb).unwrap_or_default());
     }
-    crate::cfg::is_variable_name(&s)
+    crate::cfg::is_variable_name(dialect, &s)
 }
 
 const fn shell_lower(s: Shell) -> &'static str {
