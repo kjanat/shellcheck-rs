@@ -32,6 +32,7 @@ use crate::cfg_analysis::SpaceStatus;
 use crate::data::COMMON_COMMANDS;
 use crate::data::INTERNAL_VARIABLES;
 use crate::data::SPECIAL_VARIABLES_WITHOUT_SPACES;
+use crate::dialect::Dialect;
 use std::collections::BTreeMap;
 
 pub(super) fn check_unused_assignments(params: &Parameters, _root: &Token, out: &mut Out) {
@@ -44,7 +45,7 @@ pub(super) fn check_unused_assignments(params: &Parameters, _root: &Token, out: 
     let mut references: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     for sd in flow {
         if let StackData::Reference(_, _, name) = sd {
-            references.insert(strip_suffix(name));
+            references.insert(strip_suffix(params.dialect, name));
         }
     }
     for v in INTERNAL_VARIABLES {
@@ -54,7 +55,7 @@ pub(super) fn check_unused_assignments(params: &Parameters, _root: &Token, out: 
     let mut assignments: BTreeMap<String, Token> = BTreeMap::new();
     for sd in flow {
         if let StackData::Assignment(base, token, name, _) = sd
-            && crate::cfg::is_variable_name(name)
+            && crate::cfg::is_variable_name(params.dialect, name)
             && !matches!(&*base.inner, InnerToken::T_BatsTest { .. })
             && !matches!(&*base.inner, InnerToken::T_SimpleCommand { words, .. }
                 if words.first().and_then(crate::ast_lib::get_literal_string).as_deref() == Some("run"))
@@ -346,8 +347,10 @@ pub(super) fn check_verbose_spacefulness_cfg(params: &Parameters, token: &Token,
     check_spacefulness_cfg_impl(false, params, token, out);
 }
 
-fn strip_suffix(name: &str) -> String {
-    name.chars().take_while(|c| is_variable_char(*c)).collect()
+fn strip_suffix(dialect: Dialect, name: &str) -> String {
+    name.chars()
+        .take_while(|c| is_variable_char(dialect, *c))
+        .collect()
 }
 
 fn check_unassigned_references_impl(
@@ -383,7 +386,7 @@ fn check_unassigned_references_impl(
 
     let written_vars: Vec<String> = write_map
         .iter()
-        .filter(|k| crate::cfg::is_variable_name(k))
+        .filter(|k| crate::cfg::is_variable_name(params.dialect, k))
         .cloned()
         .collect();
 
@@ -392,10 +395,10 @@ fn check_unassigned_references_impl(
         if write_map.contains(var) || default_assigned.contains(var.as_str()) {
             continue;
         }
-        if !crate::cfg::is_variable_name(var) {
+        if !crate::cfg::is_variable_name(params.dialect, var) {
             continue;
         }
-        if is_exception(params, var, place) || is_guarded(place) {
+        if is_exception(params, var, place) || is_guarded(params.dialect, place) {
             continue;
         }
         if include_globals || is_local(var) {
@@ -459,8 +462,8 @@ fn is_exception(params: &Parameters, var: &str, t: &Token) -> bool {
     for anc in get_path(params, t) {
         if let InnerToken::T_DollarBraced { op, .. } = &*anc.inner {
             let str = oversimplify_concat(op);
-            let reference = get_braced_reference(&str);
-            let modifier = get_braced_modifier(&str);
+            let reference = get_braced_reference(params.dialect, &str);
+            let modifier = get_braced_modifier(params.dialect, &str);
             if reference != var || modifier.starts_with('+') || modifier.starts_with(":+") {
                 return true;
             }
@@ -470,7 +473,7 @@ fn is_exception(params: &Parameters, var: &str, t: &Token) -> bool {
 }
 
 /// `isGuarded (T_DollarBraced ...)`: `:?`/`:-` (with optional index) modifier.
-fn is_guarded(t: &Token) -> bool {
+fn is_guarded(dialect: Dialect, t: &Token) -> bool {
     if let InnerToken::T_DollarBraced { op, .. } = &*t.inner {
         let name = oversimplify_concat(op);
         // dropWhile (`elem` "#!") then dropWhile isVariableChar
@@ -478,7 +481,10 @@ fn is_guarded(t: &Token) -> bool {
             .chars()
             .skip_while(|c| *c == '#' || *c == '!')
             .collect();
-        let rest: String = rest.chars().skip_while(|c| is_variable_char(*c)).collect();
+        let rest: String = rest
+            .chars()
+            .skip_while(|c| is_variable_char(dialect, *c))
+            .collect();
         guard_regex_match(&rest)
     } else {
         false
@@ -516,12 +522,12 @@ fn check_spacefulness_cfg_impl(
     };
 
     let braced_string = oversimplify_concat(op);
-    let name = get_braced_reference(&braced_string);
+    let name = get_braced_reference(params.dialect, &braced_string);
 
     let needs_quoting = !is_array_expansion(token)
         && !is_counting_reference(token)
         && !is_quote_free(params, token)
-        && !is_quoted_alternative_reference(token)
+        && !is_quoted_alternative_reference(params.dialect, token)
         && !used_as_command_name(params, token);
 
     if !needs_quoting {
@@ -587,7 +593,7 @@ fn compute_is_clean(params: &Parameters, id: Id, name: &str) -> bool {
 }
 
 fn is_default_assignment(params: &Parameters, braced_string: &str, token: &Token) -> bool {
-    let modifier = get_braced_modifier(braced_string);
+    let modifier = get_braced_modifier(params.dialect, braced_string);
     (modifier.starts_with('=') || modifier.starts_with(":=")) && is_param_to(params, ":", token)
 }
 

@@ -6,14 +6,15 @@ a faithful port and gating it against the Haskell binary as an oracle.
 Correct output comes first. An entry's **Port** line says whether the port
 already differs. An entry that the port still reproduces is a bug to fix here.
 A difference needs a *sanctioned deviation*, a class that the conformance
-harness proves from evidence it gathers while comparing. Today there are thirteen
+harness proves from evidence it gathers while comparing. Today there are sixteen
 classes: `upstream-false-parse-error` (the oracle rejects the file, the port
 does not, `<shell> -n` agrees with the port, and the oracle gives the port's
 findings for a twin of the script that it does parse), `interpreter-path-typo`,
 `upstream-function-tail-cd`, `completed-statement-notes`, `unclosed-test-quote`,
 `added-dialect`, `stable-trap-variables`, `equal-constants`,
 `backticks-over-lines`, `backticks-end-here-document`,
-`signal-only-cleanup-trap`, `refused-by-bash` and `split-keyword`. See
+`signal-only-cleanup-trap`, `refused-by-bash`, `split-keyword`,
+`guard-after-line-feed`, `bats-test-without-name` and `letters-outside-ascii`. See
 `crates/conformance/src/deviations.rs`; missing evidence means the difference
 counts as a divergence, so each class fails closed.
 
@@ -139,7 +140,8 @@ bash, so the rest of the file is analysed —
 ```
 
 — and still fails for `sh`, `dash`, `ksh` and `busybox`, where dash's error is
-the correct one. It also still fails for every shape bash itself rejects: `! &`,
+the correct one. ksh93 accepts the `!` too, so for a ksh93 script that error is
+wrong in both tools. Only the SC9002 check takes it, in the text of a trap. It also still fails for every shape bash itself rejects: `! &`,
 `! ;;`, `! | true`, `! && true`, `( ! )`. A script that still does not parse
 with the `!` accepted is parsed again without it, so `!;done` gets upstream's
 error at the `!`. This is the port's only dialect-aware
@@ -1093,7 +1095,9 @@ and nothing for the second script.
 all the same, for backticks and not for `$(..)`. The errors are true: bash says
 ``unexpected EOF while looking for matching `''`` for both, and dash stops at
 both with `Syntax error: Unterminated quoted string`. A directive for the whole
-script silences them.
+script silences them, but not where the script fails later, as with an `if` on its
+last line. The first argument of a `trap`, as in `trap '(' INT`, is read the same
+way as backticks.
 
 **Why.** `tryWithErrors` runs the text between the backticks in a parser of its
 own and reports its failure with `addParseProblem`, which asks no directive. The
@@ -1945,6 +1949,228 @@ different.
 
 Both tools still miss `[[` with a line continuation between the brackets.
 
+## SC2154: a `-` or a `?` after a line feed in an expansion
+
+```sh
+printf 'echo "${a/b\n-}"\n' | shellcheck -f gcc -s bash -
+printf 'echo "${a/b\n_}"\n' | shellcheck -f gcc -s bash -
+```
+
+The first gives nothing. The second gives
+
+```
+-:1:7: warning: a is referenced but not assigned. [SC2154]
+```
+
+**What the shell does**
+
+```
+$ printf 'a=xb; echo "${a/b\n-}"; echo "[${a#x\n?}]"; echo "${a\n-}"\n' > t; bash t
+xb
+[xb]
+t: line 4: ${a
+-}: bad substitution
+```
+
+Neither `-` is a default. bash replaces and removes a pattern in the first two,
+and refuses the third when it runs.
+
+**Why.** `guardRegex` is `^(\[.*\])?:?[-?]`, and it is applied to all that
+follows the name. With regex-tdfa `^` also matches after each line feed, so a
+`-` or a `?` at the start of a later line counts as `${a-}` or `${a?}`.
+
+**Port: diverges.** Deviation `guard-after-line-feed`. The port looks for the
+guard after the name only, and gives SC2154 at 1:7 for all three. The harness
+removes an SC2154 over several lines that the oracle lacks when the oracle
+gives it for the same script with `_` for the `-` or the `?`, as often as the
+port. The rest of that answer must be its answer for the script. Both tools look
+only at the first reference to a variable, so an `$a` before such an expansion
+gets the SC2154 from both.
+
+## A bats `@test` without a name
+
+```sh
+printf '@test { echo hi; }\n' | shellcheck -f gcc -s bash -
+```
+
+ShellCheck gives nothing.
+
+**What the shell does.** Bats rewrites a line into a function when it matches
+`@test[[:blank:]]+(.*[^[:blank:]])[[:blank:]]+\{(.*)$`, so a test needs a name
+before the `{`. This line stays as it is, and bash refuses it:
+
+```
+t: line 1: syntax error near unexpected token `}'
+t: line 1: `@test { echo hi; }'
+```
+
+Bats is not installed here. The pattern is the one in its preprocessor.
+
+**Why.** `readBatsName` takes the line up to the last ` {`. Without one the
+name is empty, and `readBraceGroup` reads the rest.
+
+**Port: diverges.** Deviation `bats-test-without-name`.
+
+```
+-:1:1: error: Couldn't parse this bats @test. Fix to allow more checks. [SC1073]
+-:1:7: error:  Fix any mentioned problems and try again. [SC1072]
+```
+
+The harness sanctions this when the port's SC1073 stands at an `@test` whose
+line has no name, its SC1072 at the `{`, and `bash -n` refuses the text from
+that `@test` to the `}` of its group. Bash must name the error: one that a signal
+ends has refused nothing. An error of bash elsewhere in the script doesn't count,
+and `bash -n` on the script says nothing about a test in
+backticks, whose text it doesn't read.
+
+The port has no tree of such a file, so ShellCheck answers for two others.
+
+- `if;` in place of the `@test` makes ShellCheck stop at the same statement.
+  Only the SC1073 and the SC1072 may be about the `if`. The rest of the port's
+  findings must be those of ShellCheck there. That covers the SC1009: a test in
+  a function, a `then` or a `$(..)` gets one that names what is around it, and a
+  test at the top of a file gets none.
+- `@test a {` in place of that `@test {` gives both tools a test to read.
+  ShellCheck must find the same as in the script, apart from the two columns
+  that the name takes. What it finds is then compared with the port.
+
+## A letter outside ASCII in the name of a variable
+
+```sh
+printf 'é=1\necho "$é"\n' | shellcheck -f gcc -s bash -
+printf '日=1\necho "$日"\n' | shellcheck -f gcc -s bash -
+```
+
+```
+-:2:8: error: Parameter expansions can't start with é. Double check syntax. [SC2296]
+```
+
+```
+-:1:1: error: This is interpreted as a command name containing '='. Bad assignment or comparison? [SC2276]
+```
+
+**What the shell does**
+
+```
+$ printf 'é=1\necho "$é"\n' > t; bash t; dash t
+t: line 1: $'\303\251=1': command not found
+$é
+t: 1: é=1: not found
+$é
+```
+
+`é=1` is a command and `$é` is a `$` and a letter, for `日` as well. bash 3.2,
+5.2 and 5.3, dash, busybox 1.35, mksh, lksh, oksh, loksh, posh and
+`zsh --emulate sh` all read them so, in the C.UTF-8 and in the C locale.
+
+Three shells take the letter in a name in the C.UTF-8 locale. Here `k.sh` holds
+`é=1`, `echo "$é" "${é}"` and `for é in a b; do echo "${é}"; done`:
+
+```
+$ ksh93 k.sh; zsh k.sh; yash k.sh
+1 1
+a
+b
+1 1
+a
+b
+$é 1
+a
+b
+```
+
+ksh93u+m 1.0.4 and 1.0.10 and zsh 5.8.1 and 5.9 take it everywhere. yash 2.52
+and 2.60 take it in `é=1`, `for é`, `read é`, `$((é+1))` and `${é}`, and print
+`$é` as it stands. They take `日` in the same places. In the C locale ksh93 and
+zsh refuse the letter, and yash can't read the script. bosh, osh, brush and the
+BSD shells were not run.
+
+**Why.** `variableStart` is `upper <|> lower <|> oneOf "_"`, and Parsec's `upper`
+and `lower` take every letter that Unicode gives a case. So ShellCheck reads
+`é=1` as an assignment, `$é` as an expansion (and then reports SC2296),
+`for é in` as a loop and `{é}>f` as a redirection. It does so for every shell,
+and SC2296 calls each expansion wrong. A letter without a case, such as `日`, is
+never part of a name to it, which is wrong for ksh93, zsh and yash.
+
+ShellCheck's checks look for names in ASCII alone. So it cuts `aé` to `a` where
+it takes the name from the text of an expansion, and gives SC2154 for that `a`:
+
+```sh
+printf 'for aé in 1; do echo "${aé}"; done\n' | shellcheck -f gcc -s ksh -
+```
+
+```
+-:1:11: warning: This loop will only ever run once. Bad quoting or missing glob/expansion? [SC2043]
+-:1:23: warning: a is referenced but not assigned. [SC2154]
+```
+
+**Port: diverges.** Deviation `letters-outside-ascii`. In a script for ksh, zsh
+or yash the port takes the letter in names, but for the `$é` of yash. Every check
+takes the whole name, so the findings for `aé` are those for a name in ASCII such
+as `aq`: no SC2296 for `${é}`, no SC2154 for the `a` above, an SC2034 for an
+`aé=1` that nothing uses, and an SC2082 for `${é$x}`, which these shells refuse.
+Both tools are still wrong about a letter without a case in scripts for ksh and
+yash: they reject `for 日 in` and give SC2276 for `日=1`. The port does the same
+for zsh, which ShellCheck does not read.
+
+For every other shell the port gives the SC2276 of the second command for both.
+It rejects `for é in a; do :; done`, as both tools reject `for 日 in`. dash
+rejects both too, and bash reports `` `é': not a valid identifier `` when the
+loop runs. The name of a function is different: bash runs
+`é() { echo hi; }; é`, and both tools take the letter there (dash refuses it, and
+both give SC3033 for `sh`).
+
+The harness writes `日` for each letter outside ASCII that has a case, except in
+the name of a function, which is a word before a `(` or after `function`. In a
+script for ksh or zsh it writes an ASCII letter of the same case that the script
+does not have, also in the name of a function. In a script for yash it does so
+too, but writes `日` in `$é` and keeps the name of a function, which SC3033 is
+about. The port must answer the same for that twin, so a port that refuses or cuts
+a name differs. The oracle must answer the same when each letter is replaced by
+another one with a case, so that its answer depends on the case alone. Its answer
+for the twin is then compared with the port's.
+
+A syntax error later in the file hides ShellCheck's notes on the statements before
+it, as in item 9. For `source "$é"` on the line before an `if` without a command
+the port keeps an SC1091 for the file `$é`. ShellCheck gives SC1090 for the
+`source` alone, since it reads an expansion. The harness then compares both tools
+on the script up to the end of that statement, and this deviation must explain
+the difference there. The report names `completed-statement-notes` too.
+
+Three kinds of script stay a difference where the shell takes the letter:
+
+- One that has every ASCII letter.
+- One for yash where the `é` after a `$a` matters as the letter of a name, as in
+  `$aé=1`.
+- One for yash where a function shares its name with a variable or an alias, and
+  that one stands where the harness sees only a word: `read -r aé` or
+  `$((aé + 1))` next to `aé() { :; }`, or a call of the alias. The twin keeps such
+  a word as the name of the function. It changes the name in `aé=1`, `for aé in`
+  and `${aé}`, and in each finding but SC2119 and SC2120, which name the function.
+
+SC3049 is about the case of a letter in the name of a signal, and `日` has none.
+Both tools must give it for the script itself. For `trap 'echo' "$é"` in `sh`
+ShellCheck reads an expansion and gives none. So the harness asks it about the
+script with a `\` before each such `$` of a `trap`, and the port must give the same
+SC3049, equally often. A port that misses one differs.
+
+The deviation covers names of variables only. `variableChars` also tells what
+comes after a quote, a `&` or a `\`, and there the port takes the letters that
+ShellCheck takes:
+
+- SC1132 for the `&` in `a&é=1`, since every shell ends the command there.
+- SC1011 for `echo 'l'été est lé'`, where bash finds no end of the last quote,
+  and SC1078 and SC1079 for `"foo`, a line feed and `bar"été`.
+- SC1135 for `"It costs $"é`.
+- No SC1001 for `\été a`, where the `\` turns off an alias.
+
+Both tools must give the same SC1132, SC1011, SC1078, SC1079 and SC1135 for the
+script itself. Where ShellCheck reads on behind a `for é in` at which the port
+stops, it can give more of them. The harness then leaves the letters after a
+quote and after a `&` in the twin, and compares these codes as all others. A
+letter after a `\` always stays in the twin, so an SC1001 of one tool alone stays
+a difference.
+
 ## A filename that starts with `-`
 
 `rshellcheck -.sh` checks the file `-.sh` when it exists. Upstream's `getOpt`
@@ -2058,16 +2284,17 @@ The harness sanctions the difference only when the harness passed no `--shell`,
 the first `shell=` directive or else the shebang names an added dialect, the
 port reported none of SC1071, SC1008 and SC1103, the oracle reported at most one
 of them and that one matches upstream's own verdict on the interpreter (SC1071
-at 1:1 for a shell on `isValidShell`'s refusal list, and then nothing else at
-all, since the body was never parsed; SC1008 at 1:1 for an interpreter it does
-not know; SC1103 for a directive), and the port's findings equal the oracle's
-own output for the same script under `--shell=<floor>`, minus the SC1103 the
-directive still draws there and minus the codes `dialect_rules.rs` drops for the
-dialect. A suppressed SC1071 leaves the oracle silent and
-the sanction standing: upstream's `prop_readScript7` disables it on
-`#!/bin/zsh` and expects no diagnostics, where the port parses
-`for f (a b); echo $f` as bash and reports SC1073. No oracle to re-run means no
-sanction.
+at 1:1 for a shell on `isValidShell`'s refusal list, and then only what the
+floor's run gives for the shebang and the comments before the first command,
+since the body was never parsed; SC1008 at 1:1 for an interpreter it does not
+know; SC1103 for a directive), the oracle gives that same finding again for the
+lines up to and including the shebang, or the SC1103 in the floor's run, and the
+port's findings equal the oracle's own output for the same script under
+`--shell=<floor>`, minus the SC1103 the directive still draws there and minus the
+codes `dialect_rules.rs` drops for the dialect. A suppressed SC1071 leaves the oracle silent and the
+sanction standing: upstream's `prop_readScript7` disables it on `#!/bin/zsh` and
+expects no diagnostics, where the port parses `for f (a b); echo $f` as bash and
+reports SC1073. No oracle to re-run means no sanction.
 
 The other classes then apply to that floor comparison. For
 `#!/bin/zsh\nENGINE=podman; trap "$ENGINE rm -f x" INT` the oracle reports only

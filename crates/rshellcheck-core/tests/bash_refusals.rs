@@ -528,6 +528,126 @@ fn text_that_bash_accepts_gets_no_sc9003() {
     }
 }
 
+/// Bash 5.2 reads `${ ..; }` as the text of a parameter expansion: `bash -n` accepts each of
+/// these, and the expansion fails when it runs. A `$(..)` in that text is still a command.
+#[test]
+fn text_in_a_brace_command_expansion_gets_no_sc9003() {
+    for script in [
+        "echo ${ a | then b; }",
+        "echo \"${ a | then b; }\"",
+        "echo ${| a | then b; }",
+        "echo ${\nl[\n}",
+        "echo ${ a=(1 (2 3)); }",
+        "echo ${ echo $(echo ${ a | then b; }); }",
+        // None of these `}` ends the text.
+        "echo ${ a '}' | then b; }",
+        "echo ${ a \\} | then b; }",
+        "echo ${ a \"${b}\" \"}\" | then b; }",
+        "echo ${ a $(b '}') | then b; }",
+        "echo ${ $(( ${ a; } )); b | then c; }",
+        "echo ${ x[$[${ a; }]]=1; b | then c; }",
+        // The first `}` does, and the rest is text in the quotes.
+        "echo \"${ { a; } | then b; }\"",
+        // The same in arithmetic, `${..}`, an index and an argument of `let`.
+        "echo $(( ${ { a; } | then b; } ))",
+        "echo \"$(( ${ { a; } | then b; } ))\"",
+        "(( x = (${ { a; } | then b; }) ))",
+        "for (( ; ; ${ { a\n} | then b\n} )); do c; done",
+        "echo $[ ${ { a; } | then b; } ]",
+        "echo ${x:-${ { a; } | then b; }}",
+        "echo \"${x:-${ { a; } | then b; }}\"",
+        "echo ${x:${ { a; } | then b; }}",
+        "echo ${x[${ { a; } | then b; }]}",
+        "echo ${x:-$(( ${ { a; } | then b; } ))}",
+        "x[${ { a; } | then b; }]=1",
+        "y=1 x[${ { a; } | then b; }]=1",
+        ">f x[${ { a; } | then b; }]",
+        "x=([${ { a; } | then b; }]=1)",
+        "let \"x = ${ { a; } | then b; }\"",
+        "let \"y=1\"+\"${ { a; } | then b; }\"",
+        "[[ a =~ (${ { a; } | then b; }) ]]",
+        "[[ a == @(${ { a; } | then b; }) ]]",
+        "echo $(( ${ $(( ${ a; } )); { b; } | then c; } ))",
+        "echo ${x:-${ $(( ${ a; } )); { b; } | then c; }}",
+        "x[${ $(( ${ a; } )); { b; } | then c; }]=1",
+        "let \"x = ${ $(( ${ a; } )); { b; } | then c; }\"",
+        // The second quote ends the text, and the third one starts another.
+        "echo \"${x:-\"${ { a; }; \"${y}\"; z=\"$x\" | then b\n}\"}\"",
+        // The `]` in the test ends the index, and the `}]=1` starts no command.
+        "x[${ [[ ${ { a; }; { b; } | then c; } ]]; }]=1",
+        // In arithmetic `<(` is text, and in a group `$(` is too.
+        "echo $(( ${ <(a | then b); } ))",
+        "[[ a =~ (x$(a | then b)) ]]",
+    ] {
+        assert_eq!(refusals(&spec(script)), [], "{script:?}");
+    }
+    assert_eq!(
+        refusals(&spec("echo ${ $(a | then b); }")),
+        [(
+            1,
+            15,
+            "Bash can't read this script: `then` can't start a command.".to_string()
+        )]
+    );
+}
+
+/// Bash 5.2 refuses this: the inner `${ ..; }` ends the text of the outer one, so the `then` and the
+/// `))` are read as commands. The check takes the arithmetic for one and gives nothing, a limit
+/// that `docs/diagnostics.md` names.
+#[test]
+fn arithmetic_in_the_text_of_a_command_expansion_gets_no_sc9003() {
+    let script = "${ (( x = (${ { a; } | then b; }) )); }";
+    assert_eq!(refusals(&spec(script)), []);
+}
+
+/// Bash 5.2 ends `${ ..; }` at the first `}` and reads the rest as commands. `bash -n` names the
+/// reported token for each of these.
+#[test]
+fn text_after_the_first_brace_of_a_command_expansion_gets_sc9003() {
+    let then = "Bash can't read this script: `then` can't start a command.";
+    let array = "Bash refuses this assignment: an array can't hold another array.";
+    for (script, column, message) in [
+        ("echo ${ { a; } | then b; }", 18, then),
+        ("echo ${ a {b,c} | then b; }", 19, then),
+        ("echo ${ { a | then b; } | then b; }", 27, then),
+        ("echo ${ { a; }; a=(1 (2)); }", 22, array),
+        ("echo ${ a() { b; }; a=(1 (2 3)); }", 26, array),
+        // The `}` in the arithmetic is not the first one of the text.
+        ("echo ${ $(( ${ a; } )); { b; } | then c; }", 34, then),
+        ("echo ${ $[ ${ a; } ]; { b; } | then c; }", 32, then),
+        ("echo ${ x[$(( ${ a; } ))]=1; { b; } | then c; }", 39, then),
+        // Next to or in what bash reads as text, commands start again.
+        ("echo \"$x\"${ { a; } | then b; }\"$y\"", 22, then),
+        ("echo $((1))${ { a; } | then b; }", 24, then),
+        ("x[1]=${ { a; } | then b; }", 18, then),
+        ("declare x[${ { a; } | then b; }]=1", 23, then),
+        ("y=1 >f x[${ { a; } | then b; }]=1", 22, then),
+        ("let x=${ { a; } | then b; }", 19, then),
+        ("let \"y=1\"+${ { a; } | then b; }+\"z\"", 23, then),
+        ("for (( ; ; )); do ${ { a; } | then b; }; done", 31, then),
+        ("echo $(( $(echo ${ { a; } | then b; }) ))", 29, then),
+        ("echo \"$(echo ${ { a; } | then b; })\"", 26, then),
+        ("x[$(echo ${ { a; } | then b; })]=1", 22, then),
+        ("echo ${x:-<(echo ${ { a; } | then b; })}", 30, then),
+        ("[[ a =~ (\"$(a | then b)\") ]]", 17, then),
+        // Bash finds no `))` after the `)` of the pattern, and reads subshells.
+        (
+            "(( ${ case a in a) b;; esac; { c; } | then d; } ))",
+            39,
+            then,
+        ),
+        // Bash looks for the end of the `$(` in the comment too, and finds none.
+        ("echo ${ a | then b; # $((\n }", 13, then),
+        ("echo ${ a | then b; # $(if)\n }", 13, then),
+    ] {
+        assert_eq!(
+            refusals(&spec(script)),
+            [(1, column, message.to_string())],
+            "{script:?}"
+        );
+    }
+}
+
 #[test]
 fn only_a_bash_script_gets_sc9003() {
     let script = "a=(1 [2]=(3 4))\n";

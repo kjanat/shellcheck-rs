@@ -1617,6 +1617,16 @@ mod coproc_glob_dollar_tests {
             codes("#shellcheck disable=all\n`'``"),
             [(1009, 2), (1072, 3), (1073, 2)]
         );
+        // The first argument of a `trap` is read the same way.
+        let in_a_trap = [(1009, 1), (1072, 7), (1073, 6)];
+        for script in [
+            "echo hi\n# shellcheck disable=all\ntrap '(' INT\n",
+            "echo hi\n# shellcheck disable=SC1000-SC1100\ntrap '(' INT\n",
+            "# shellcheck disable=all\ntrap '(' INT\nif\n",
+        ] {
+            assert_eq!(codes(script), in_a_trap, "{script}");
+        }
+        assert_eq!(codes("# shellcheck disable=all\ntrap '(' INT\n"), []);
     }
 
     /// The notes on a failure ask the directives in scope where the parse failed, not those that
@@ -2152,15 +2162,16 @@ mod coproc_glob_dollar_tests {
                 hidden.syntax_error.is_none() && !is_reported(&hidden),
                 "{script}"
             );
-            let shown = parse_script_ignoring_disables(&spec);
+            let shown = parse_script_ignoring_disables(&spec, None);
             assert!(is_reported(&shown), "{script}: {:?}", shown.output.notes);
             assert_eq!(shown.syntax_error.is_some(), code != 1110, "{script}");
         }
         // The other keys of a directive stay in use.
-        let sourced = parse_script_ignoring_disables(&ParseSpec {
+        let spec = ParseSpec {
             script: "# shellcheck disable=all source=other\n. \"$b\"".to_string(),
             ..ParseSpec::default()
-        });
+        };
+        let sourced = parse_script_ignoring_disables(&spec, None);
         let notes = sourced.output.notes;
         assert!(
             notes
@@ -2624,6 +2635,113 @@ mod keyword_separator_and_failure_tests {
         assert!(!checked(script, 2035, 1, 12));
         // The body is a child, and is still analysed.
         assert!(checked("coproc foo { echo $x; }", 2086, 1, 19));
+    }
+
+    // readSeparatorOp = notFollowedBy2 (string "&>") >> ...
+
+    /// Bash refuses each of the first three at the `(`.
+    #[test]
+    fn an_ampersand_before_a_process_substitution_ends_no_command() {
+        // `&>(` is no redirection, and the `&` of a `&>` is no separator.
+        assert!(has("echo a &>(cat)\n", 1070, 1, 8));
+        assert!(has("echo a &>(\n", 1070, 1, 8));
+        assert!(has("(&>(", 1072, 1, 5));
+        // A command in the background, and a redirection to a process
+        // substitution.
+        for script in ["echo a & >(cat)\n", "echo a &> >(cat)\n"] {
+            assert!(parses(script) && notes(script).is_empty(), "{script:?}");
+        }
+    }
+
+    /// Every shell ends the command at the `&`. `variableStart` takes a letter with a case.
+    #[test]
+    fn an_ampersand_before_a_letter_outside_ascii_ends_the_command() {
+        assert!(has("curl http://h/a&été\n", 1132, 1, 16));
+        assert!(has("curl 'http://h/?a=1'&été=2\n", 1132, 1, 21));
+        assert!(!has("echo a & été\n", 1132, 1, 8));
+    }
+
+    // suspectCharAfterQuotes = variableChars <|> char '%'
+
+    /// Bash finds no end of the last quote in the first script, and joins the two parts of each
+    /// other word. A letter without a case, such as `日`, says nothing to `ShellCheck`.
+    #[test]
+    fn a_quote_that_ends_before_a_letter_outside_ascii_is_suspect() {
+        assert!(has("echo 'l'été est lé'\n", 1011, 1, 8));
+        assert!(has("echo 'it'ß\n", 1011, 1, 9));
+        for (script, end) in [
+            ("echo \"foo\nbar\"été\n", 4),
+            ("echo 'foo\nba1'Été\n", 4),
+            ("echo `foo\necho `été\n", 6),
+        ] {
+            assert!(has(script, 1078, 1, 6), "{script:?}");
+            assert!(has(script, 1079, 2, end), "{script:?}");
+            let without_case = script.replace(['é', 'É'], "日");
+            assert!(!has(&without_case, 1078, 1, 6), "{without_case:?}");
+        }
+        assert!(!has("echo 'it'日\n", 1011, 1, 9));
+        // Unicode calls a vowel sign alphabetic. It is no letter, and ShellCheck looks for one.
+        assert!(!has("echo 'Z\u{93e}'ж\n", 1011, 1, 9));
+        assert!(!has("echo 'Z\u{93e}'a\n", 1011, 1, 9));
+        assert!(has("echo 'a\nZ\u{93e}'ж\n", 1078, 1, 6));
+        assert!(has("echo '日'a\n", 1011, 1, 8));
+    }
+
+    // readGenericEscaped = ... return $ if x == '\n' then [] else ['\\', x]
+
+    /// A line continuation in backticks puts no line feed in the text.
+    #[test]
+    fn a_line_continuation_in_backticks_leaves_no_quote_open() {
+        for script in ["echo `a\\\n`b\n", "echo `\\\n\na`b\n"] {
+            assert!(parses(script) && notes(script).is_empty(), "{script:?}");
+        }
+        for script in ["echo `a\\\n\n`b\n", "echo `\\\\\n`b\n"] {
+            assert!(has(script, 1078, 1, 6), "{script:?}");
+        }
+    }
+
+    // quoteForEscape: anyVar = variableStart <|> digit <|> specialVariable
+
+    #[test]
+    fn a_quote_that_ends_for_a_dollar_before_a_letter_outside_ascii_is_an_escape() {
+        assert!(has("echo \"It costs $\"été\n", 1135, 1, 16));
+        assert!(has("echo \"foo $\"\"été\"\n", 1135, 1, 11));
+        assert!(!has("echo \"It costs $\"日\n", 1135, 1, 16));
+    }
+
+    // readCmdName = ... optional . try $ char '\\' >> lookAhead (variableChars <|> oneOf ":.")
+
+    /// `\été` runs the command `été` and no alias with that name.
+    #[test]
+    fn a_backslash_before_a_command_outside_ascii_is_no_escape() {
+        for script in ["\\été a\n", "été() { :; }; \\été\n", "\\É\n"] {
+            assert!(parses(script) && notes(script).is_empty(), "{script:?}");
+        }
+        assert!(has("echo \\été\n", 1001, 1, 6));
+    }
+
+    // functionChars = variableChars <|> ..., and variableChars = upper <|> lower <|> ...
+
+    /// Bash runs each of the first four. It takes none of the letters in the
+    /// name of a variable.
+    #[test]
+    fn a_letter_with_a_case_outside_ascii_is_part_of_a_function_name_only() {
+        for script in [
+            "é() { echo hi; }\né\n",
+            "function é { echo hi; }\n",
+            "function Éa#ß() { echo hi; }\n",
+            "ǅ () { echo hi; }\n",
+        ] {
+            assert!(parses(script) && notes(script).is_empty(), "{script:?}");
+        }
+        // The name of a variable: a command, a `$` and a letter, no loop.
+        assert!(checked("é=1\n", 2276, 1, 1));
+        assert_eq!(notes("echo \"$é\" $é[1]\n"), vec![]);
+        assert!(has("for é in a; do :; done\n", 1073, 1, 1));
+        assert!(is_cased_letter_outside_ascii('é') && is_cased_letter_outside_ascii('ǅ'));
+        for other in ['e', 'E', '日', 'ª', '١', '_'] {
+            assert!(!is_cased_letter_outside_ascii(other), "{other}");
+        }
     }
 }
 

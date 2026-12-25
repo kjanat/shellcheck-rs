@@ -20,6 +20,9 @@ use crate::ast_lib::get_word_parts;
 use crate::ast_lib::oversimplify_concat;
 use crate::cfg::get_braced_reference;
 use crate::cfg::get_unquoted_literal;
+use crate::cfg::is_variable_char;
+use crate::cfg::is_variable_start_char;
+use crate::dialect::Dialect;
 use crate::interface::Shell;
 use crate::regex_lib::mk_regex;
 
@@ -137,7 +140,7 @@ pub(super) fn check_wrong_arithmetic_assignment(params: &Parameters, t: &Token, 
     let Some(str) = get_normal_string(value) else {
         return;
     };
-    let Some((var, op)) = match_wrong_arith(&str) else {
+    let Some((var, op)) = match_wrong_arith(params.dialect, &str) else {
         return;
     };
     let references: std::collections::HashSet<&str> = params
@@ -259,7 +262,7 @@ pub(super) fn check_plus_equals_number(params: &Parameters, t: &Token, out: &mut
         (|| {
             let cfga = params.cfg_analysis.as_ref()?;
             let state = cfga.get_incoming_state(id)?;
-            if !is_number(&state, value) {
+            if !is_number(params.dialect, &state, value) {
                 return None;
             }
             if state.variable_may_be_declared_integer(var).unwrap_or(false) {
@@ -306,15 +309,15 @@ fn get_normal_string(t: &Token) -> Option<String> {
     }
 }
 
-/// Match `^([_a-zA-Z][_a-zA-Z0-9]*)([+*-]).+$` -> (var, op).
-fn match_wrong_arith(s: &str) -> Option<(String, char)> {
+/// Match `^([_a-zA-Z][_a-zA-Z0-9]*)([+*-]).+$` -> (var, op), with the letters of the dialect.
+fn match_wrong_arith(dialect: Dialect, s: &str) -> Option<(String, char)> {
     let chars: Vec<char> = s.chars().collect();
     let n = chars.len();
-    if n == 0 || !(chars[0] == '_' || chars[0].is_ascii_alphabetic()) {
+    if n == 0 || !is_variable_start_char(dialect, chars[0]) {
         return None;
     }
     let mut i = 1;
-    while i < n && (chars[i] == '_' || chars[i].is_ascii_alphanumeric()) {
+    while i < n && is_variable_char(dialect, chars[i]) {
         i += 1;
     }
     if i >= n {
@@ -333,10 +336,10 @@ fn match_wrong_arith(s: &str) -> Option<(String, char)> {
 }
 
 /// `getUnmodifiedParameterExpansion`.
-fn get_unmodified_parameter_expansion(t: &Token) -> Option<String> {
+fn get_unmodified_parameter_expansion(dialect: Dialect, t: &Token) -> Option<String> {
     if let InnerToken::T_DollarBraced { op, .. } = &*t.inner {
         let str = oversimplify_concat(op);
-        if get_braced_reference(&str) == str {
+        if get_braced_reference(dialect, &str) == str {
             Some(str)
         } else {
             None
@@ -434,7 +437,7 @@ fn paren_fix(params: &Parameters, id: Id) -> crate::interface::Fix {
     ])
 }
 
-fn is_number(state: &crate::cfg_analysis::ProgramState, word: &Token) -> bool {
+fn is_number(dialect: Dialect, state: &crate::cfg_analysis::ProgramState, word: &Token) -> bool {
     let unquoted_literal = get_unquoted_literal(word);
     let is_empty = unquoted_literal.as_deref() == Some("");
     let is_unquoted_number = !is_empty
@@ -447,7 +450,7 @@ fn is_number(state: &crate::cfg_analysis::ProgramState, word: &Token) -> bool {
         .unwrap_or(false);
     let is_numerical_variable_expansion = match &*word.inner {
         InnerToken::T_NormalWord(parts) if parts.len() == 1 => {
-            get_unmodified_parameter_expansion(&parts[0])
+            get_unmodified_parameter_expansion(dialect, &parts[0])
                 .and_then(|str| state.variable_may_be_assigned_integer(&str))
                 .unwrap_or(false)
         }

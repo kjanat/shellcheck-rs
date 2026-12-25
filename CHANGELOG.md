@@ -8,11 +8,14 @@
   error of a script as one `SyntaxError` value: its kind, the bytes to blame,
   where the parser stopped, the constructs that were open, and whether the shell
   stops there too. A here document names the first line that resembles its end.
+- `rshellcheck_core::parser::parse_script_as` takes the dialect that `--shell`
+  names, also one that ShellCheck lacks. `DetailedParse::dialect` is the dialect
+  the script was read as.
 - `rshellcheck_core::ParsedScript` parses a script once and gives its syntax error,
   its tree and, through `check`, the comments of `check_script`.
-- `rshellcheck_core::parser::parse_script_ignoring_disables` parses a script as if no
-  directive disabled a code, so it also returns the syntax error that a
-  `disable=` hides.
+- `rshellcheck_core::parser::parse_script_ignoring_disables` parses a script as
+  `parse_script_as` does, but as if no directive disabled a code. So it also returns
+  the syntax error that a `disable=` hides.
 - SC9003, an error for a bash script that ShellCheck accepts and bash refuses,
   such as `git[ "$a"`, `a | then b`, `a=(1 (2 3))` and `[[ $a -xz $b ]]`.
   `ParsedScript::syntax_error` returns it too.
@@ -53,6 +56,35 @@
   `IFS=$'\x1\n'` as `\x1` and a line feed. ShellCheck finds a backslash there.
 - A here document with a partly quoted word, such as `<<'a'b`, ends at the line
   `ab`, as in the shell. ShellCheck 0.12.0 reads it as unterminated.
+- `cmd &>(cat)` is a syntax error, as in bash and ShellCheck. The parser read it
+  as `cmd &` and `>(cat)` and reported nothing.
+- `echo ${ a | then b; }` gets no SC9003. Bash 5.2 reads `${ ..; }` as the text
+  of an expansion up to the first `}` that is not quoted and is not part of
+  another expansion, and `bash -n` accepts it. A `$(..)` in that text is still
+  checked, and so is what follows that `}` in a plain word. In double quotes,
+  arithmetic, another `${..}`, an array index, a quoted argument of `let` and a
+  group of a regular expression or an extended glob, bash reads the rest as text
+  too, and `echo $(( ${ { a; } | then b; } ))` gets no SC9003.
+- `#!/usr/bin/env -S 'bash` and `#!/usr/bin/env -S '' bash` get SC1008, as in
+  ShellCheck. `env` starts no shell for a text with an open quote or an empty
+  first word. Such a line got no warning.
+- `curl http://h/a&été` gets SC1132, as in ShellCheck. The `&` ends the command
+  before a letter outside ASCII that has a case too.
+- `echo 'l'été est lé'` gets SC1011, and `"foo`, a line feed and `bar"été` get
+  SC1078 and SC1079, as in ShellCheck. A quote that ends before a letter outside
+  ASCII that has a case is suspect too. `"It costs $"é` gets SC1135.
+- `\été` gets no SC1001. The backslash turns off an alias, as in `\ls`.
+- `é() { echo hi; }` and `function é { echo hi; }` parse, as in bash and
+  ShellCheck. A letter outside ASCII that has a case is part of the name of a
+  function. The parser stopped at it with SC1036 or SC1083.
+- In a script for ksh, zsh or yash such a letter is part of the name of a
+  variable, as in these shells: `é=1; echo "${é}"` gets no SC2276, and
+  `for é in a b` parses. ShellCheck gives SC2296 for the `${é}`, and the port
+  gives nothing. Every check takes the whole name: `for aé in 1; do echo "${aé}"; done`
+  gets no SC2154 for an `a`, and an unused `aé=1` gets SC2034. In other shells
+  `é=1` is a command and still gets SC2276.
+- `'Zा'a` gets no SC1011, as in ShellCheck. The vowel sign at the end of the
+  string is no letter.
 - The body of a here document inside backticks is analysed, as in
   ``x=`cat <<EOF`` with the line `$KEY` below it. The body was dropped, so `KEY`
   got SC2034 ("appears unused") and a variable without a value got no SC2154.

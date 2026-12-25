@@ -24,10 +24,36 @@ pub fn split(input: &str) -> Option<Vec<String>> {
 /// A literal interpreter can still be identified when its later arguments
 /// depend on the environment. Never return a partially decoded argument.
 pub fn split_prefix(input: &str) -> Vec<String> {
-    decode(input).unwrap_or_else(std::convert::identity)
+    decode(input).unwrap_or_else(|stop| stop.words)
 }
 
-fn decode(input: &str) -> Result<Vec<String>, Vec<String>> {
+/// Whether decoding ends at a `${NAME}`, which `env` replaces with a value that is unknown here.
+pub fn stops_at_an_expansion(input: &str) -> bool {
+    decode(input).is_err_and(|stop| stop.is_at_an_expansion)
+}
+
+/// Where decoding ends before the end of the text.
+struct Stop {
+    /// The complete words before it.
+    words: Vec<String>,
+    is_at_an_expansion: bool,
+}
+
+/// Whether `{NAME}` starts the text. `env` stops with an error at any other `$`.
+fn is_a_name_in_braces(mut text: impl Iterator<Item = char>) -> bool {
+    let is_in_a_name = |c: char| c == '_' || c.is_ascii_alphanumeric();
+    text.next() == Some('{')
+        && text
+            .next()
+            .is_some_and(|c| is_in_a_name(c) && !c.is_ascii_digit())
+        && text.find(|c| !is_in_a_name(*c)) == Some('}')
+}
+
+fn decode(input: &str) -> Result<Vec<String>, Stop> {
+    let malformed = |words| Stop {
+        words,
+        is_at_an_expansion: false,
+    };
     let mut words = Vec::new();
     // None means the next character starts a token; Some("") is an empty token.
     let mut word: Option<String> = None;
@@ -57,14 +83,19 @@ fn decode(input: &str) -> Result<Vec<String>, Vec<String>> {
                 }
             }
             '#' if word.is_none() => break,
-            '$' if quote != Quote::Single => return Err(words),
+            '$' if quote != Quote::Single => {
+                return Err(Stop {
+                    words,
+                    is_at_an_expansion: is_a_name_in_braces(chars),
+                });
+            }
             '\\' => {
                 if quote == Quote::Single && !matches!(chars.peek(), Some('\\' | '\'')) {
                     word.get_or_insert_default().push(ch);
                     continue;
                 }
                 let Some(escaped) = chars.next() else {
-                    return Err(words);
+                    return Err(malformed(words));
                 };
                 match escaped {
                     '_' if quote == Quote::Unquoted => {
@@ -75,7 +106,7 @@ fn decode(input: &str) -> Result<Vec<String>, Vec<String>> {
                     'c' if quote == Quote::Unquoted => break,
                     _ => {
                         let Some(decoded) = decode_escape(escaped) else {
-                            return Err(words);
+                            return Err(malformed(words));
                         };
                         word.get_or_insert_default().push(decoded);
                     }
@@ -85,7 +116,7 @@ fn decode(input: &str) -> Result<Vec<String>, Vec<String>> {
         }
     }
     if quote != Quote::Unquoted {
-        return Err(words);
+        return Err(malformed(words));
     }
     if let Some(word) = word {
         words.push(word);
@@ -110,6 +141,7 @@ const fn decode_escape(ch: char) -> Option<char> {
 mod tests {
     use super::split;
     use super::split_prefix;
+    use super::stops_at_an_expansion;
 
     fn assert_words(input: &str, expected: &[&str]) {
         assert_eq!(
@@ -216,5 +248,19 @@ mod tests {
             assert!(split_prefix(input).is_empty(), "{input:?}");
         }
         assert_eq!(split_prefix("'zsh' '-y'"), vec!["zsh", "-y"]);
+    }
+
+    /// GNU `env` 9.4 runs the first four with the value of the variable. It stops with an error at
+    /// the others, except the last.
+    #[test]
+    fn only_a_name_in_braces_is_an_expansion() {
+        for input in ["${SHELL}", "-i ${B}/bash", "\"${_a1}\" -e", "A=${B} bash"] {
+            assert!(stops_at_an_expansion(input), "{input:?}");
+        }
+        for input in [
+            "$SHELL", "$", "${", "${}", "${1}", "${A", "${A-b}", "'zsh", "zsh\\q", "zsh",
+        ] {
+            assert!(!stops_at_an_expansion(input), "{input:?}");
+        }
     }
 }
