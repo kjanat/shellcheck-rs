@@ -42,6 +42,7 @@ use crate::cfg::is_variable_name;
 use crate::cfg::may_become_multiple_args;
 use crate::data::DECLARING_COMMANDS;
 use crate::data::FLAGS_FOR_READ;
+use crate::dialect::Dialect;
 use crate::interface::Shell;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -148,13 +149,20 @@ fn trap_execution_is_visible(
             return None;
         };
         let name = get_literal_string(op)?;
-        is_variable_name(&name).then(|| format!("${{{name}}}"))
+        is_variable_name(params.dialect, &name).then(|| format!("${{{name}}}"))
     });
     let Some(action) = action else {
         return false;
     };
-    let parsed = crate::parser::parse_script_with("-", &action, true, Some(params.shell));
-    let Some(action_root) = parsed.root else {
+    let parsed = crate::parser::parse_script_as(
+        &crate::parser::ParseSpec {
+            filename: "-".to_string(),
+            script: action,
+            ..crate::parser::ParseSpec::default()
+        },
+        Some(params.dialect),
+    );
+    let Some(action_root) = parsed.output.root else {
         return false;
     };
     let safe_command = |name: &str, words: &[Token]| {
@@ -184,7 +192,8 @@ fn trap_execution_is_visible(
                 InnerToken::T_Function { .. } | InnerToken::T_SourceCommand { .. } => opaque = true,
                 InnerToken::T_Assignment { var, .. } if var == "IFS" => opaque = true,
                 InnerToken::T_DollarBraced { op, .. } if in_action => {
-                    opaque |= !get_literal_string(op).is_some_and(|name| is_variable_name(&name));
+                    opaque |= !get_literal_string(op)
+                        .is_some_and(|name| is_variable_name(params.dialect, &name));
                 }
                 InnerToken::T_SimpleCommand { words, .. } if !words.is_empty() => {
                     if let Some(name) = get_literal_string(&words[0]) {
@@ -250,7 +259,8 @@ fn trap_quote_expansions<'a>(params: &Parameters, t: &'a Token) -> Vec<(&'a Toke
             | InnerToken::T_DollarArithmetic(_) => true,
             InnerToken::T_DollarBraced { op, .. } => {
                 let name = oversimplify_concat(op);
-                !(crate::cfg::is_variable_name(&name) && is_readonly(params, r.id(), &name))
+                !(crate::cfg::is_variable_name(params.dialect, &name)
+                    && is_readonly(params, r.id(), &name))
             }
             _ => false,
         })
@@ -356,11 +366,11 @@ pub(super) fn check_printf_var() -> CommandCheck {
 }
 
 pub(super) fn check_set_assignment() -> CommandCheck {
-    CommandCheck::new(Exactly("set"), |_params, te, out| {
+    CommandCheck::new(Exactly("set"), |params, te, out| {
         let args = arguments(te);
         if let Some((var, rest)) = args.split_first() {
             let str = set_literal(var);
-            if (!rest.is_empty() && is_variable_name(&str)) || str.contains('=') {
+            if (!rest.is_empty() && is_variable_name(params.dialect, &str)) || str.contains('=') {
                 warn(
                     out,
                     var.id(),
@@ -373,9 +383,9 @@ pub(super) fn check_set_assignment() -> CommandCheck {
 }
 
 pub(super) fn check_exported_expansions() -> CommandCheck {
-    CommandCheck::new(Exactly("export"), |_params, te, out| {
+    CommandCheck::new(Exactly("export"), |params, te, out| {
         for arg in arguments(te) {
-            if let Some(name) = get_single_unmodified_braced_string(arg) {
+            if let Some(name) = get_single_unmodified_braced_string(params.dialect, arg) {
                 warn(
                     out,
                     arg.id(),
@@ -551,15 +561,15 @@ pub(super) fn check_let_usage() -> CommandCheck {
 }
 
 pub(super) fn check_read_expansions() -> CommandCheck {
-    CommandCheck::new(Exactly("read"), |_params, te, out| {
+    CommandCheck::new(Exactly("read"), |params, te, out| {
         let args = arguments(te);
         // getVars: the option values for positional arguments and `-a`.
         if let Some(opts) = get_gnu_opts(FLAGS_FOR_READ, args) {
             for (x, (_, y)) in &opts {
                 if x.is_empty() || x == "a" {
                     // dollarWarning
-                    if let Some(name) = get_single_unmodified_braced_string(y)
-                        && is_variable_name(&name)
+                    if let Some(name) = get_single_unmodified_braced_string(params.dialect, y)
+                        && is_variable_name(params.dialect, &name)
                     {
                         warn(
                             out,
@@ -610,11 +620,11 @@ pub(super) fn check_source_args() -> CommandCheck {
 }
 
 pub(super) fn check_eval_array() -> CommandCheck {
-    CommandCheck::new(Exactly("eval"), |_params, te, out| {
+    CommandCheck::new(Exactly("eval"), |params, te, out| {
         for arg in arguments(te) {
             for part in get_word_parts(arg) {
                 if is_array_expansion(part) {
-                    if eval_is_escaped(part) {
+                    if eval_is_escaped(params.dialect, part) {
                         style(
                             out,
                             part.id(),
@@ -947,13 +957,13 @@ fn set_literal(t: &Token) -> String {
 }
 
 /// `getSingleUnmodifiedBracedString`.
-fn get_single_unmodified_braced_string(word: &Token) -> Option<String> {
+fn get_single_unmodified_braced_string(dialect: Dialect, word: &Token) -> Option<String> {
     let parts = get_word_parts(word);
     if parts.len() == 1
         && let InnerToken::T_DollarBraced { op, .. } = &*parts[0].inner
     {
         let contents = oversimplify_concat(op);
-        let name = get_braced_reference(&contents);
+        let name = get_braced_reference(dialect, &contents);
         if contents == name {
             return Some(contents);
         }
@@ -1055,10 +1065,10 @@ fn printf_only_trailing_ts(formats: &str, arg_count: usize) -> bool {
     formats.chars().skip(arg_count).all(|c| c == 'T')
 }
 
-fn eval_is_escaped(q: &Token) -> bool {
+fn eval_is_escaped(dialect: Dialect, q: &Token) -> bool {
     match &*q.inner {
         InnerToken::T_DollarBraced { op, .. } => {
-            get_braced_modifier(&oversimplify_concat(op)).contains('Q')
+            get_braced_modifier(dialect, &oversimplify_concat(op)).contains('Q')
         }
         _ => false,
     }
@@ -1114,6 +1124,7 @@ fn modifies_variable(params: &Parameters, token: &Token, name: &str) -> bool {
         &params.parent_map,
         &params.id_map,
         params.has_lastpipe(),
+        params.dialect,
         token,
     );
     flow.iter().any(|sd| match sd {

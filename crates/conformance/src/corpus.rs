@@ -16,10 +16,19 @@
 //! away from the sources it was generated from. The only input is the Haskell
 //! tree that is already in this repository.
 //!
-//! The extraction is a small Haskell-string-literal lexer: the script is the
-//! last string literal on the (possibly continued) property line, unescaped
-//! per the Haskell report — `\n`, `\\`, `\"`, `\x41`, `\o17`, `\123`, ASCII
-//! mnemonics like `\NUL`, and string gaps (`\   \`).
+//! The extraction is a small Haskell-string-literal lexer. After the helper
+//! and its check, the (possibly continued) property line holds the script and
+//! nothing else, apart from the codes of a `verifyCodes` and the fixed text of
+//! a `verifyTreeFix`. The script is one string literal, or the lines of an
+//! `unlines`:
+//!
+//! ```haskell
+//! prop_checkConcatenatedDollarAt6 =
+//!     verifyNot checkConcatenatedDollarAt $ unlines ["echo \"${@}\"\\", "    | cat"]
+//! ```
+//!
+//! A literal is unescaped per the Haskell report — `\n`, `\\`, `\"`, `\x41`,
+//! `\o17`, `\123`, ASCII mnemonics like `\NUL`, and string gaps (`\   \`).
 //!
 //! Checker.hs states its properties about the codes of a whole run instead:
 //!
@@ -291,6 +300,21 @@ fn string_literals(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// True for a helper the gate replays, and for a variant that Haskell names after one, such as
+/// `verify'` or `verifyTree2`. The gate replays no variant, so a property with one is reported.
+fn names_a_helper(identifier: &str) -> bool {
+    HELPERS.iter().chain([&CHECK]).any(|helper| {
+        identifier
+            .strip_prefix(helper)
+            .is_some_and(|rest| !rest.starts_with(char::is_alphabetic))
+    })
+}
+
+/// Whether Haskell reads this as a part of a name that has started.
+fn is_in_a_name(c: char) -> bool {
+    c.is_alphanumeric() || c == '_' || c == '\''
+}
+
 /// How often `pieces` name a helper the gate replays, outside the literals.
 fn helper_uses(pieces: &[Piece]) -> usize {
     pieces
@@ -299,8 +323,8 @@ fn helper_uses(pieces: &[Piece]) -> usize {
             Piece::Code(code) => Some(code),
             Piece::Literal(_) => None,
         })
-        .flat_map(|code| code.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '\'')))
-        .filter(|identifier| HELPERS.contains(identifier) || *identifier == CHECK)
+        .flat_map(|code| code.split(|c: char| !is_in_a_name(c)))
+        .filter(|identifier| names_a_helper(identifier))
         .count()
 }
 
@@ -312,7 +336,7 @@ fn checked_literals(pieces: &[Piece]) -> Vec<&str> {
         .filter_map(|pair| match pair {
             [Piece::Code(code), Piece::Literal(script)] => {
                 let before = code.trim_end().strip_suffix(CHECK)?;
-                let whole = !before.ends_with(|c: char| c.is_alphanumeric() || c == '_');
+                let whole = !before.ends_with(is_in_a_name);
                 whole.then_some(script.as_str())
             }
             _ => None,
@@ -401,28 +425,125 @@ struct Replay {
     script: String,
 }
 
-/// The first argument in `arguments`: a name, or what one pair of
-/// parentheses holds.
-fn first_argument(arguments: &str) -> &str {
-    let arguments = arguments.trim_start();
-    let Some(inner) = arguments.strip_prefix('(') else {
-        let end = arguments
-            .find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '\''))
-            .unwrap_or(arguments.len());
-        return &arguments[..end];
+/// How many bytes the character literal at the start of `code` takes, such as
+/// `'('` or `'\''`. A quote that ends a name starts none.
+fn char_literal(code: &str) -> Option<usize> {
+    let inner = code.strip_prefix('\'')?;
+    let first = inner.chars().next()?;
+    let fixed = match first {
+        '\'' => return None,
+        // What stands behind the backslash can be a quote itself.
+        '\\' => 1 + inner[1..].chars().next()?.len_utf8(),
+        _ => first.len_utf8(),
     };
-    let mut depth = 1usize;
-    for (at, c) in inner.char_indices() {
-        match c {
-            '(' => depth += 1,
-            ')' => depth -= 1,
-            _ => {}
+    let more = inner[fixed..].find('\'')?;
+    (more == 0 || first == '\\').then_some(1 + fixed + more + 1)
+}
+
+/// The first argument in `arguments`, and what follows it. The argument is a
+/// name, or what one pair of parentheses holds, without its string literals:
+/// `(checkSudoArgs "sudo")` is `checkSudoArgs`.
+fn first_argument(arguments: &[Piece]) -> Option<(String, Vec<Piece>)> {
+    let after = |at: usize, rest: &str| {
+        let mut following = vec![Piece::Code(rest.to_string())];
+        following.extend_from_slice(&arguments[at + 1..]);
+        following
+    };
+    let Some(Piece::Code(first)) = arguments.first() else {
+        return None;
+    };
+    let first = first.trim_start();
+    if !first.starts_with('(') {
+        let end = first
+            .find(|c: char| !is_in_a_name(c))
+            .unwrap_or(first.len());
+        return (end > 0).then(|| (first[..end].to_string(), after(0, &first[end..])));
+    }
+    let mut argument = String::new();
+    let mut depth = 0usize;
+    for (at, piece) in arguments.iter().enumerate() {
+        let Piece::Code(code) = piece else {
+            continue;
+        };
+        let mut literal_ends = 0;
+        let mut in_name = false;
+        for (i, c) in code.char_indices() {
+            if i < literal_ends {
+                continue;
+            }
+            if !in_name && let Some(length) = char_literal(&code[i..]) {
+                literal_ends = i + length;
+                continue;
+            }
+            in_name = c.is_alphanumeric() || c == '_' || (in_name && c == '\'');
+            match c {
+                '(' => depth += 1,
+                ')' => depth -= 1,
+                _ => {}
+            }
+            if c == ')' && depth == 0 {
+                argument.push_str(&code[..i]);
+                let inner = argument.trim_start().strip_prefix('(')?.trim();
+                return Some((inner.to_string(), after(at, &code[i + 1..])));
+            }
         }
-        if depth == 0 {
-            return inner[..at].trim();
+        argument.push_str(code);
+    }
+    None
+}
+
+/// The script in `arguments`, which follow the helper and its check. The
+/// forms are those of the pinned tree. Any other gives nothing, also when it
+/// holds a literal: `"echo " ++ "$1"` is not the script `$1`.
+fn script_argument(helper: &str, arguments: Vec<Piece>) -> Option<String> {
+    let shape: Vec<Piece> = arguments
+        .into_iter()
+        .map(|piece| match piece {
+            Piece::Code(code) => Piece::Code(code.split_whitespace().collect()),
+            literal @ Piece::Literal(_) => literal,
+        })
+        .filter(|piece| *piece != Piece::Code(String::new()))
+        .collect();
+    match (helper, &shape[..]) {
+        // The script, and the script after its fixes.
+        ("verifyTreeFix", [Piece::Literal(script), Piece::Literal(_)]) => Some(script.clone()),
+        (
+            "verifyCodes",
+            [Piece::Code(codes), Piece::Literal(script)]
+            | [Piece::Literal(script), Piece::Code(codes)],
+        ) if is_code_list(codes) => Some(script.clone()),
+        ("verifyTreeFix" | "verifyCodes", _) => None,
+        (_, [Piece::Literal(script)]) => Some(script.clone()),
+        (_, [Piece::Code(open), lines @ .., Piece::Code(close)])
+            if open == "$unlines[" && close == "]" =>
+        {
+            unlines(lines)
+        }
+        _ => None,
+    }
+}
+
+/// True for a list of codes without its blanks: `[2277,2278]` or `[]`.
+fn is_code_list(code: &str) -> bool {
+    code.strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'))
+        .is_some_and(|codes| codes.chars().all(|c| c.is_ascii_digit() || c == ','))
+}
+
+/// What `unlines` makes of a list of literals: each one and a line feed.
+fn unlines(list: &[Piece]) -> Option<String> {
+    let mut out = String::new();
+    for (at, piece) in list.iter().enumerate() {
+        match piece {
+            Piece::Literal(line) if at % 2 == 0 => {
+                out.push_str(line);
+                out.push('\n');
+            }
+            Piece::Code(comma) if at % 2 == 1 && comma == "," => {}
+            _ => return None,
         }
     }
-    inner.trim()
+    (list.len() % 2 == 1).then_some(out)
 }
 
 /// The helper a property states itself with, its check and its script.
@@ -441,16 +562,9 @@ fn replayable(property: &Property) -> Option<Replay> {
     let leading = leading
         .strip_prefix("not $ isOk")
         .map_or_else(|| leading.to_string(), |rest| format!("isNotOk{rest}"));
-    let helper = HELPERS.iter().find(|h| {
-        leading.starts_with(**h) && !leading[h.len()..].starts_with(|c: char| c.is_alphanumeric())
-    });
-    let literals: Vec<&str> = body
+    let helper = HELPERS
         .iter()
-        .filter_map(|piece| match piece {
-            Piece::Literal(literal) => Some(literal.as_str()),
-            Piece::Code(_) => None,
-        })
-        .collect();
+        .find(|h| leading.starts_with(**h) && !leading[h.len()..].starts_with(is_in_a_name));
     // Two helpers in one property are two scripts, and one entry would lose
     // the other, also where a `where` block holds them. No property has them,
     // and `unreadable` reports one that does.
@@ -469,19 +583,17 @@ fn replayable(property: &Property) -> Option<Replay> {
             script: script.to_string(),
         });
     };
-    let script = if helper == "verifyTreeFix" {
-        // `verifyTreeFix check script expected`: the last literal is the
-        // script after its fixes, and the one before it is the script.
-        literals.len().checked_sub(2).map(|at| literals[at])?
-    } else {
-        // The script is the last string literal on the line: a parenthesised
-        // target like `(checkSudoArgs "sudo")` contributes an earlier one.
-        *literals.last()?
-    };
+    // What a `where` block defines can be the check or the script.
+    if !property.local.is_empty() {
+        return None;
+    }
+    let mut arguments = vec![Piece::Code(leading[helper.len()..].to_string())];
+    arguments.extend_from_slice(&body[1..]);
+    let (target, rest) = first_argument(&arguments)?;
     Some(Replay {
         helper,
-        target: first_argument(&leading[helper.len()..]).to_string(),
-        script: script.to_string(),
+        target,
+        script: script_argument(helper, rest)?,
     })
 }
 
@@ -1026,12 +1138,93 @@ mod tests {
     }
 
     #[test]
-    fn parenthesised_target_takes_the_last_literal() {
+    fn a_literal_in_a_parenthesised_target_is_not_the_script() {
         let e = extract_text(
             "X.hs",
             r#"prop_checkSudoArgs1 = verify (checkSudoArgs "sudo") "sudo cd /root""#,
         );
         assert_eq!(e[0].script, "sudo cd /root");
+        let e = extract_text(
+            "X.hs",
+            r#"prop_x = isOk (foo (bar "a") (string "b") >> baz) "script""#,
+        );
+        assert_eq!(e[0].script, "script");
+    }
+
+    #[test]
+    fn a_parenthesis_in_a_character_literal_ends_no_target() {
+        for target in [
+            "(char '(')",
+            "(char ')')",
+            r"(char '\'' >> char ')')",
+            r"(char '\\' >> char '(')",
+            r"(oneOf ['(', '\x29', '\SOH'] >> foldl' (f ')'))",
+            "(verse' True)",
+            "(a' (b' c))",
+        ] {
+            let e = extract_text("X.hs", &format!("prop_x = isOk {target} \"script\""));
+            assert_eq!(e.len(), 1, "{target}");
+            assert_eq!(e[0].script, "script", "{target}");
+            let (name, _) = first_argument(&pieces(&format!("{target} x"))).expect("a target");
+            assert_eq!(name, target[1..target.len() - 1], "{target}");
+        }
+    }
+
+    #[test]
+    fn unlines_ends_each_line_with_a_line_feed() {
+        let e = extract_text(
+            "X.hs",
+            r#"prop_x = verifyNot checkFoo $ unlines ["a\\", "  | b"]"#,
+        );
+        assert_eq!(e.len(), 1);
+        assert_eq!(e[0].helper, "verifyNot");
+        assert_eq!(e[0].script, "a\\\n  | b\n");
+    }
+
+    /// The pinned tree has none of these forms, and in most of them the last
+    /// literal is not the script.
+    #[test]
+    fn a_script_in_another_form_is_named() {
+        for form in [
+            r#"verify checkFoo ("echo " ++ "$1")"#,
+            r#"verify checkFoo $ "echo " ++ "$1""#,
+            r#"verify checkFoo $ unlines ["echo", "$1"] ++ "a""#,
+            r#"verify checkFoo $ unlines ["echo" ++ "$1"]"#,
+            r#"verify checkFoo $ unlines ["echo", script]"#,
+            r#"verify checkFoo $ unlines (tail ["echo", "$1"])"#,
+            r#"verify checkFoo $ unwords ["echo", "$1"]"#,
+            r#"verify (checkFoo "x") script where script = "echo real""#,
+            "verify (checkFoo \"x\") script\n  where\n    script = \"echo real\"",
+            "verify target \"echo\"\n  where\n    target = checkFoo \"x\"",
+            r#"verify (checkFoo "x") script"#,
+            r#"verify (checkFoo "x""#,
+            r#"verify $ foo "x""#,
+            r#"verifyCodes checkFoo codes "echo""#,
+            r#"verifyCodes checkFoo "echo" (code "2086")"#,
+            r#"verifyTreeFix checkFoo ("a" ++ "b") "c""#,
+            r#"verifyTreeFix checkFoo "a" "b" "c""#,
+            r#"verifyTreeFix checkFoo "only""#,
+            r#"verify' checkFoo "a""#,
+            r#"verify_ checkFoo "a""#,
+            r#"verifyTree2 checkFoo "a""#,
+        ] {
+            let text = format!("prop_x = {form}\n");
+            assert_eq!(extract_text("X.hs", &text), Vec::<Entry>::new(), "{form}");
+            assert_eq!(unreadable(&text), ["prop_x"], "{form}");
+        }
+    }
+
+    #[test]
+    fn a_variant_of_a_helper_is_reported_with_every_form() {
+        for helper in HELPERS.iter().chain([&CHECK]) {
+            for suffix in ["'", "_", "2", "''", "_tree"] {
+                for arguments in [r#""a""#, r#"(checkFoo) "a""#, r#"checkFoo [1] "a""#] {
+                    let text = format!("prop_x = {helper}{suffix} {arguments}\n");
+                    assert_eq!(extract_text("X.hs", &text), Vec::<Entry>::new(), "{text}");
+                    assert_eq!(unreadable(&text), ["prop_x"], "{text}");
+                }
+            }
+        }
     }
 
     #[test]
@@ -1042,6 +1235,12 @@ mod tests {
         );
         assert_eq!(e[0].helper, "verifyCodes");
         assert_eq!(e[0].script, "#!/bin/bash\n0='foo'");
+        for codes in ["[1]", "[1, 2]", "[]"] {
+            let text = format!("prop_x = verifyCodes checkFoo \"x\" {codes} -- why\n");
+            let e = extract_text("X.hs", &text);
+            assert_eq!(e.len(), 1, "{text}");
+            assert_eq!(e[0].script, "x");
+        }
     }
 
     #[test]

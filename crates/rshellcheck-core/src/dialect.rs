@@ -135,6 +135,20 @@ impl Dialect {
         )
     }
 
+    /// Whether the shell takes a letter outside ASCII in the name of a variable, in a UTF-8 locale
+    /// and with its default options. ksh93, zsh and yash do.
+    #[must_use]
+    pub const fn takes_letters_outside_ascii_in_names(self) -> bool {
+        matches!(self, Self::Ksh | Self::Zsh | Self::Yash)
+    }
+
+    /// Whether the shell takes such a letter in `$é` too. yash takes it in `${é}`, and prints `$é` as
+    /// it stands.
+    #[must_use]
+    pub const fn takes_letters_outside_ascii_without_braces(self) -> bool {
+        self.takes_letters_outside_ascii_in_names() && !matches!(self, Self::Yash)
+    }
+
     /// Whether `x=$(a) >$(b)`, a command without a name, returns the status of `b` and not the
     /// one of `a`. Each shell with an answer was run. Bash, ksh93 and yash return the one of `b`;
     /// dash, busybox, mksh, oksh, loksh, zsh and posh the one of `a`. PARITY-NOTES has the versions.

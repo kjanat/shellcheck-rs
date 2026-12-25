@@ -492,6 +492,193 @@ fn a_pattern_for_a_whole_argument_does_not_match_one_of_its_lines() {
     }
 }
 
+/// ShellCheck takes a `-` or a `?` after a line feed in an expansion for a default or an error
+/// message, and gives no SC2154. Bash expands the first two and prints nothing. It refuses
+/// the third.
+#[test]
+fn a_dash_after_a_line_feed_in_an_expansion_gives_no_default() {
+    for script in [
+        "echo \"${a/b\n-}\"",
+        "echo \"${a#x\n?}\"",
+        "echo \"${a\n-}\"",
+    ] {
+        assert!(codes(Shell::Bash, script).contains(&2154), "{script:?}");
+    }
+    assert!(!codes(Shell::Bash, "echo \"${a-\n}\"").contains(&2154));
+}
+
+/// Bats reads a test only where a name stands before the `{`. ShellCheck takes an empty name.
+/// Bash then meets a `}` that closes nothing.
+#[test]
+fn a_bats_test_without_a_name_is_no_test() {
+    for script in [
+        "@test { echo; }",
+        "@test {\n  echo\n}",
+        "@test  \t{ echo; }",
+    ] {
+        assert_eq!(codes(Shell::Bash, script), [1073, 1072], "{script:?}");
+    }
+    assert_eq!(codes(Shell::Bash, "@test \"a\" { true; }"), [0; 0]);
+}
+
+/// ShellCheck takes a letter outside ASCII in the name of a variable where Unicode gives it a
+/// case. Bash and dash run `é=1` as a command and print `$é` as it stands.
+#[test]
+fn a_letter_outside_ascii_is_no_part_of_the_name_of_a_variable() {
+    for letter in ["é", "ß", "Σ", "ǅ", "日"] {
+        let script = format!("{letter}=1\necho \"${letter}\"");
+        assert_eq!(codes(Shell::Bash, &script), [2276], "{script:?}");
+        let script = format!("a{letter}=1\necho \"$a{letter}\"");
+        assert_eq!(codes(Shell::Bash, &script), [2276, 2154], "{script:?}");
+    }
+}
+
+/// ksh93, zsh and yash run each script and print a value, in a UTF-8 locale. `ShellCheck` gives
+/// SC2296 for each.
+#[test]
+fn a_letter_outside_ascii_is_part_of_a_name_where_the_shell_takes_it() {
+    for dialect in [Dialect::Ksh, Dialect::Zsh, Dialect::Yash] {
+        for script in [
+            "é=1; echo \"${é}\"",
+            "for é in a b; do echo \"${é}\"; done",
+            "aé=1; echo \"${aé}\" $((aé + 1))",
+            "été=(a b); echo \"${été[1]}\"",
+        ] {
+            let codes = codes_as(Some(dialect), script);
+            let foreign = [1036, 1072, 1073, 1088, 2276, 2296];
+            assert!(
+                !codes.iter().any(|code| foreign.contains(code)),
+                "{} {script}: {codes:?}",
+                dialect.name()
+            );
+        }
+    }
+    for dialect in [Dialect::Ksh, Dialect::Zsh] {
+        assert_eq!(codes_as(Some(dialect), "é=1; echo \"$é\""), [0; 0]);
+    }
+    // yash prints `$é` as it stands, and an `é` after the value of `a`. Nothing uses the `é`.
+    assert_eq!(
+        codes_as(Some(Dialect::Yash), "é=1; echo \"$é\" \"$aé\""),
+        [2034, 2154]
+    );
+    // The other shells run a command with the name `é=1`.
+    for dialect in Dialect::ALL {
+        let takes_it = [Dialect::Ksh, Dialect::Zsh, Dialect::Yash].contains(&dialect);
+        assert_eq!(codes_as(Some(dialect), "é=1").contains(&2276), !takes_it);
+    }
+    // The script names its shell.
+    let codes = codes_as(None, "#!/bin/sh\n# shellcheck shell=ksh\né=1; echo \"$é\"");
+    assert_eq!(codes, [0; 0]);
+}
+
+/// The findings for a name with such a letter are those for a name in ASCII: each check takes the
+/// whole name. ksh93 1.0.8, zsh 5.9 and yash 2.55 give `aé` and `aq` the same value in the
+/// expansions, the assignments, `for`, `read` and the arithmetic.
+#[test]
+fn each_check_takes_the_whole_name_with_a_letter_outside_ascii() {
+    let findings = |dialect: Dialect, script: &str| -> Vec<String> {
+        let spec = CheckSpec {
+            script: format!("{script}\n"),
+            ..CheckSpec::default()
+        };
+        check_script_as(Rc::new(NoExternalSources), &spec, Some(dialect))
+            .comments
+            .iter()
+            .map(|comment| {
+                let place = (comment.start.column, comment.end.column);
+                let (code, message) = (comment.comment.code, &comment.comment.message);
+                format!("{place:?} SC{code} {message}").replace('é', "q")
+            })
+            .collect()
+    };
+    // Each script with the name for the `@`, and a code for the ones that must have a finding.
+    let with_braces = [
+        ("@=1; echo \"${@}\" \"${@:-x}\" \"${#@}\" \"${@%x}\"", None),
+        ("for @ in a b; do echo \"${@}\"; done", None),
+        ("read -r @; echo \"${@}\"", None),
+        ("f() { typeset @=1; echo \"${@}\"; }; f", None),
+        ("f() { local @; @=1; echo \"${@}\"; }; f", None),
+        ("@=1; echo $((@ + 1)); (( @ += 1 ))", None),
+        ("x=(a b); @=1; echo \"${x[@]}\" \"${x[@ + 1]}\"", None),
+        ("trap 'echo \"${@}\"' EXIT; @=1", None),
+        ("trap 'for @ in a; do rm \"${@}\"; done' INT", Some(9002)),
+        (
+            "trap 'for @ in a; do rm \"${@}\"; done' EXIT; trap 'rm x' INT",
+            Some(2154),
+        ),
+        ("export @=1; readonly @", None),
+        ("echo \"${@}\"", Some(2154)),
+        ("echo $((@ + 1))", Some(2154)),
+        ("@=1", Some(2034)),
+        ("for @ in a b; do :; done", Some(2034)),
+        ("f() { typeset @=1; }; f", Some(2034)),
+        ("@='a b'; echo ${@}", None),
+        (": ${@:=x}", Some(2223)),
+        ("read -r ${@}", Some(2229)),
+        ("@=1; x=@+1; echo \"$x\"", Some(2100)),
+        ("@=1; (@=2); echo \"${@}\"", Some(2030)),
+        ("${@}=1", Some(2281)),
+        ("@=1; set @ 1", Some(2121)),
+        ("x=1; @=1; echo \"${@$x}\"", Some(2082)),
+        ("@=1; echo \"${\"@\"}\"", Some(2297)),
+        ("sed 's/x/${p@}/' f", Some(2016)),
+    ];
+    let without_braces = [
+        ("for @ in 1; do echo \"$@\"; done", Some(2043)),
+        ("@=1; echo \"$@\" $(($@ + 1))", None),
+        ("PS1='$@'; @=1", None),
+        ("echo \"$@\"", Some(2154)),
+        ("@='a b'; echo $@", None),
+        ("@=1; echo '$@'", Some(2016)),
+        ("[[ $@ == $@ ]]", Some(2154)),
+        ("sed 's/x/$p@/' f", Some(2016)),
+        ("sed '$p;s/x/$p@/' f", None),
+    ];
+    let check = |dialect: Dialect, script: &str, code: Option<i64>| {
+        for (name, ascii) in [("aé", "aq"), ("éa", "qa"), ("é", "q")] {
+            let script = script.replace('@', name);
+            let found = findings(dialect, &script);
+            let place = format!("{} {script}", dialect.name());
+            assert_eq!(
+                found,
+                findings(dialect, &script.replace(name, ascii)),
+                "{place}"
+            );
+            match code {
+                Some(code) => {
+                    let code = format!(" SC{code} ");
+                    assert!(
+                        found.iter().any(|f| f.contains(&code)),
+                        "{place}: {found:?}"
+                    );
+                }
+                None => assert!(
+                    !found
+                        .iter()
+                        .any(|f| f.contains(" SC2154 ") || f.contains(" SC2034 ")),
+                    "{place}: {found:?}"
+                ),
+            }
+        }
+    };
+    for dialect in [Dialect::Ksh, Dialect::Zsh, Dialect::Yash] {
+        for (script, code) in with_braces {
+            check(dialect, script, code);
+        }
+    }
+    for dialect in [Dialect::Ksh, Dialect::Zsh] {
+        for (script, code) in without_braces {
+            check(dialect, script, code);
+        }
+    }
+    // yash reads `$pé` as `$p` and an `é`, and bash reads `${pé}` so too. `$p` is a command of `sed`.
+    assert_eq!(codes_as(Some(Dialect::Yash), "sed 's/x/$pé/' f"), [0; 0]);
+    assert_eq!(codes_as(Some(Dialect::Bash), "sed 's/x/${pé}/' f"), [0; 0]);
+    // The other shells take no such name, and the findings stay those of ShellCheck.
+    assert_eq!(codes_as(Some(Dialect::Bash), "read -r aé"), [0; 0]);
+    assert!(findings(Dialect::Bash, "echo \"${aé}\"")[0].contains("a is referenced"));
+}
+
 /// dash and bash print `hi` and the first argument for each of these. ShellCheck finds no end of
 /// the here document: it takes both backslashes out of `\\EOF`, and keeps the line feed of a line
 /// continuation in the word.
