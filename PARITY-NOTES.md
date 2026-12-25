@@ -6,15 +6,15 @@ a faithful port and gating it against the Haskell binary as an oracle.
 Correct output comes first. An entry's **Port** line says whether the port
 already differs. An entry that the port still reproduces is a bug to fix here.
 A difference needs a *sanctioned deviation*, a class that the conformance
-harness proves from evidence it gathers while comparing. Today there are fourteen
+harness proves from evidence it gathers while comparing. Today there are fifteen
 classes: `upstream-false-parse-error` (the oracle rejects the file, the port
 does not, `<shell> -n` agrees with the port, and the oracle gives the port's
 findings for a twin of the script that it does parse), `interpreter-path-typo`,
 `upstream-function-tail-cd`, `completed-statement-notes`, `unclosed-test-quote`,
 `added-dialect`, `stable-trap-variables`, `equal-constants`,
 `backticks-over-lines`, `backticks-end-here-document`,
-`signal-only-cleanup-trap`, `refused-by-bash`, `split-keyword` and
-`text-over-lines`. See
+`signal-only-cleanup-trap`, `refused-by-bash`, `split-keyword`,
+`text-over-lines` and `short-escape`. See
 `crates/conformance/src/deviations.rs`; missing evidence means the difference
 counts as a divergence, so each class fails closed.
 
@@ -1557,9 +1557,19 @@ $ bash -c "printf '%s' $'\x1\n' | od -An -tx1"
  01 0a
 ```
 
-**Port: diverges.** `decodeEscapes` in `ASTLib.hs` takes two characters after
-`\x` and copies the one that is no digit, here the backslash of `\n`. The port
-goes on right after the digits, for `\x`, `\u`, `\U` and octal escapes.
+**Port: diverges.** Deviation `short-escape`. `decodeEscapes` in `ASTLib.hs` takes
+two characters after `\x` and copies the one that is no digit, here the backslash of
+`\n`. The port goes on right after the digits, for `\x`, `\u`, `\U` and octal
+escapes. So ShellCheck also gives SC2028 for `echo $'\x1\n'` and SC1012 for
+`trap $'\x1\n' EXIT`, SC1001 for `trap $'\1a\1' EXIT` and SC2020 for
+`tr $'n\x1\n' a`, and the port does not. Only the port gives SC2289 for the
+command `$'\x1\n'`, whose name has a line feed.
+
+The harness puts zeros in front of the digits of each such escape, as in `\x01\n`,
+and asks ShellCheck again. The shell reads the same text. The port must find the same
+there, each finding at its place, and ShellCheck's answer must equal that or satisfy
+another class. ShellCheck's findings with other codes must be the same for both
+scripts.
 
 ## SC9002: signal-only cleanup traps
 

@@ -135,6 +135,12 @@ const TEXT_OVER_LINES: Deviation = Deviation {
            lines for all of it",
 };
 
+const SHORT_ESCAPE: Deviation = Deviation {
+    id: "short-escape",
+    what: "the port reads the escape after a short one in $'..', as the shell does, and upstream \
+           leaves its backslash",
+};
+
 /// The codes upstream emits for an unknown interpreter: SC1071 for a shell on
 /// its refusal list, SC1008 for any other shebang, SC1103 for a `shell=`
 /// directive.
@@ -2100,10 +2106,11 @@ fn codes(keys: &[CommentKey]) -> Vec<i64> {
     keys.iter().map(|k| k.code).collect()
 }
 
-const CLASSES: [&Deviation; 14] = [
+const CLASSES: [&Deviation; 15] = [
     &BACKTICKS_END_HERE_DOCUMENT,
     &SPLIT_KEYWORD,
     &TEXT_OVER_LINES,
+    &SHORT_ESCAPE,
     &INTERPRETER_PATH_TYPO,
     &SIGNAL_ONLY_CLEANUP_TRAP,
     &REFUSED_BY_BASH,
@@ -2207,7 +2214,7 @@ type OnATwin = fn(
     Option<&Oracle>,
 ) -> Option<Vec<&'static Deviation>>;
 
-const ON_A_TWIN: [(&Deviation, OnATwin); 6] = [
+const ON_A_TWIN: [(&Deviation, OnATwin); 7] = [
     (&SPLIT_KEYWORD, keywords_over_lines),
     (&FALSE_PARSE_ERROR, hash_in_a_function_name),
     (&FALSE_PARSE_ERROR, nothing_to_negate),
@@ -2217,6 +2224,7 @@ const ON_A_TWIN: [(&Deviation, OnATwin); 6] = [
         here_document_ended_by_backticks,
     ),
     (&TEXT_OVER_LINES, equal_scripts::text_over_lines),
+    (&SHORT_ESCAPE, equal_scripts::short_escapes),
 ];
 
 fn explain(

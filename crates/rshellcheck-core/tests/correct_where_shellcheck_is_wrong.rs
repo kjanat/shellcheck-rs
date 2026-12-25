@@ -459,6 +459,11 @@ fn an_escape_after_a_short_one_leaves_no_backslash() {
         assert!(!codes(Shell::Bash, &format!("IFS=$'{escaped}'")).contains(&2141));
     }
     assert!(codes(Shell::Bash, "IFS='\\n'").contains(&2141));
+    assert!(!codes(Shell::Bash, "echo $'\\x1\\n'").contains(&2028));
+    assert!(!codes(Shell::Bash, "trap $'\\x1\\n' EXIT").contains(&1012));
+    assert!(!codes(Shell::Bash, "trap $'\\1a\\1' EXIT").contains(&1001));
+    assert!(!codes(Shell::Bash, "tr $'n\\x1\\n' a").contains(&2020));
+    assert!(codes(Shell::Bash, "$'\\x1\\n'").contains(&2289));
 }
 
 /// An argument is one text. A line inside it is no flag, number or path by itself.

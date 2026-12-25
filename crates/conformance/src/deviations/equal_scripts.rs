@@ -30,6 +30,9 @@ const WHOLE_TEXT_CODES: [i64; 11] = [
     2001, 2154, 2164, 2174, 2180, 2183, 3036, 3037, 3040, 3041, 3042,
 ];
 
+/// The codes that depend on what `$'..'` stands for: a backslash, a line feed or a letter in it.
+const ESCAPE_CODES: [i64; 6] = [1001, 1012, 2020, 2028, 2141, 2289];
+
 /// A script and what both tools say of it.
 struct Difference<'a> {
     script: &'a str,
@@ -393,6 +396,79 @@ fn with_an_option_for_each_line(
     Some(edits)
 }
 
+/// The classes of what else differs, where the oracle reads a short escape in `$'..'` over the
+/// backslash of the next one. The evidence is the oracle's answer on the script with zeros in
+/// front of the digits of each such escape, which is the same text to the shell.
+pub(super) fn short_escapes(
+    classes: &[&'static Deviation],
+    script: &str,
+    filename: &str,
+    shell: Option<&str>,
+    port: &[CommentKey],
+    oracle: &[CommentKey],
+    runner: Option<&Oracle>,
+) -> Option<Vec<&'static Deviation>> {
+    let difference = Difference {
+        script,
+        filename,
+        shell,
+        port,
+        oracle,
+        runner,
+    };
+    if difference.findings(&ESCAPE_CODES).is_empty() {
+        return None;
+    }
+    let edits = with_full_escapes(script, &difference.parsed());
+    let others = super::except(classes, &super::SHORT_ESCAPE);
+    let is_of_an_escape = |key: &CommentKey| ESCAPE_CODES.contains(&key.code);
+    difference.on_the_edited_script(&others, &edits, port, is_of_an_escape)
+}
+
+/// The edits that give each escape in `$'..'` all its digits, where the oracle takes a backslash
+/// for one of them: `\x1\n` becomes `\x01\n`. It takes 3 characters for an octal escape, 2 after
+/// `\x`, 4 after `\u` and 8 after `\U`.
+fn with_full_escapes(script: &str, parsed: &ParseOutput) -> Edits {
+    let mut edits = Edits::default();
+    let Some(root) = &parsed.root else {
+        return edits;
+    };
+    let lines = Lines::of(script);
+    root.visit_preorder(&mut |token| {
+        if !matches!(&*token.inner, InnerToken::T_DollarSingleQuoted(_)) {
+            return;
+        }
+        let range = parsed
+            .positions
+            .get(&token.id())
+            .and_then(|(from, to)| Some(lines.byte_of(from)?..lines.byte_of(to)?));
+        let Some((range, text)) = range.and_then(|range| Some((range.clone(), script.get(range)?)))
+        else {
+            return;
+        };
+        let mut rest = text;
+        while let Some(at) = rest.find('\\') {
+            rest = &rest[at + 1..];
+            let (digits, radix, width) = match rest.chars().next() {
+                Some('x') => (&rest[1..], 16, 2),
+                Some('u') => (&rest[1..], 16, 4),
+                Some('U') => (&rest[1..], 16, 8),
+                _ => (rest, 8, 3),
+            };
+            let taken = digits.chars().take(width);
+            let count = taken.clone().take_while(|c| c.is_digit(radix)).count();
+            if count > 0 && taken.skip(count).any(|c| c == '\\') {
+                let start = range.end - digits.len();
+                edits.0.insert((start, start), &"0000000"[..width - count]);
+            }
+            // An escaped backslash starts no escape.
+            let next = rest.chars().next().map_or(0, char::len_utf8);
+            rest = &rest[next..];
+        }
+    });
+    edits
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::sanctioned;
@@ -563,6 +639,65 @@ mod tests {
         };
         assert_eq!(sanctions(false), ["text-over-lines"]);
         assert_eq!(sanctions(true), [""; 0]);
+    }
+
+    #[test]
+    fn a_short_escape_needs_the_oracles_answer_for_all_its_digits() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        for script in [
+            "#!/bin/bash\nIFS=$'\\x1\\n' read -r a <<< \"$1\"; echo $a\n",
+            "#!/bin/bash\nIFS=$'\\1\\n'; echo $1\n",
+            "#!/bin/bash\nIFS=$'\\u1\\t\\U1f\\n'; echo $1\n",
+            "#!/bin/bash\necho $'\\x1\\n' $1\n",
+            "#!/bin/bash\ntrap $'\\x1\\n' EXIT; echo $1\n",
+            "#!/bin/bash\ntrap $'\\1a\\1' EXIT; echo $1\n",
+            "#!/bin/bash\ntr $'n\\x1\\n' a; echo $1\n",
+            // Only the port gives SC2289.
+            "#!/bin/bash\n$'\\x1\\n'; echo $1\n",
+        ] {
+            assert_eq!(classes_of(&runner, script), ["short-escape"], "{script}");
+        }
+        let both = "#!/bin/bash\nIFS=$'\\x1\\n'; cd '/a\n'\n";
+        let classes = ["text-over-lines", "short-escape"];
+        assert_eq!(classes_of(&runner, both), classes);
+        // Both tools read these the same way.
+        for script in [
+            "#!/bin/bash\nIFS=$'\\x01\\n'\n",
+            "#!/bin/bash\nIFS=$'\\x1 \\\\'\n",
+        ] {
+            let (port, oracle) = answers(&runner, script, "-");
+            assert_eq!(port, oracle, "{script}");
+            let extra = CommentKey {
+                line: 2,
+                end_line: 2,
+                ..key(2141)
+            };
+            let with_extra = |keys: &[CommentKey]| [keys, std::slice::from_ref(&extra)].concat();
+            for (port, oracle) in [(&port, &with_extra(&oracle)), (&with_extra(&port), &oracle)] {
+                let found = sanctioned(script, "-", None, port, oracle, Some(&runner));
+                assert_eq!(ids(&found), [""; 0], "{script}");
+            }
+        }
+    }
+
+    #[test]
+    fn only_an_escape_that_the_oracle_reads_over_a_backslash_gets_zeros() {
+        for (text, full) in [
+            (r"\x1\n", Some(r"\x01\n")),
+            (r"\1\n\12\n\123\n", Some(r"\001\n\012\n\123\n")),
+            (r"\u1\n\U1f\n", Some(r"\u0001\n\U0000001f\n")),
+            (r"\\\x1\n", Some(r"\\\x01\n")),
+            (r"\x1n\n", None),
+            (r"\\x1\n", None),
+            (r"\x\n\x1", None),
+        ] {
+            let script = format!("a=$'{text}'\n");
+            let parsed = rshellcheck_core::parser::parse_script_with("-", &script, true, None);
+            let edited = with_full_escapes(&script, &parsed).applied_to(&script);
+            assert_eq!(edited, full.map(|full| format!("a=$'{full}'\n")), "{text}");
+        }
     }
 
     #[test]
