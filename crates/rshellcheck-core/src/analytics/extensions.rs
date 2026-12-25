@@ -199,6 +199,14 @@ fn runs_in_a_subshell(params: &Parameters, token: &Token) -> bool {
         )
 }
 
+/// Whether `signal` is INT, TERM or HUP, by name or by number.
+fn ends_the_shell(signal: &str) -> bool {
+    matches!(
+        signal,
+        "INT" | "SIGINT" | "2" | "TERM" | "SIGTERM" | "15" | "HUP" | "SIGHUP" | "1"
+    )
+}
+
 pub(super) fn check_cleanup_traps(params: &Parameters, root: &Token, out: &mut Out) {
     struct Trap<'a> {
         token: &'a Token,
@@ -290,14 +298,7 @@ pub(super) fn check_cleanup_traps(params: &Parameters, root: &Token, out: &mut O
             let returns = is_function && !trap.in_subshell;
             let no_signal = |s: &String| exit(s) || s == "ERR" || (returns && s == "RETURN");
             let signals = &trap.signals;
-            if signals.iter().any(no_signal)
-                || !signals.iter().any(|s| {
-                    matches!(
-                        s.as_str(),
-                        "INT" | "SIGINT" | "2" | "TERM" | "SIGTERM" | "15" | "HUP" | "SIGHUP" | "1"
-                    )
-                })
-            {
+            if signals.iter().any(no_signal) || !signals.iter().any(|s| ends_the_shell(s)) {
                 continue;
             }
             if cleans_up(&trap.action) {
