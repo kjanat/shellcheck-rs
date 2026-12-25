@@ -224,20 +224,26 @@ fn stop(script: &str, filename: &str, shell: Option<&str>) -> Option<String> {
         })
     };
     let parsed = parse(script);
-    let error = parsed
+    let stopped = parsed
         .syntax_error
+        .map(|error| (line_at(script, error.stopped_at), error))
         .or_else(|| hidden_error(script, |script| parse(script).syntax_error));
-    let Some(error) = error else {
+    let Some((line, error)) = stopped else {
         let has_tree = parsed.output.root.is_some();
         return (!has_tree).then(|| "without an error".to_string());
     };
-    let before = script.get(..error.stopped_at).unwrap_or(script);
-    let line = before.matches('\n').count() + 1;
     Some(format!("at line {line}: {error}"))
 }
 
-/// The error in `script` that a directive hides, because it disables the code of the error. The
-/// parser can keep a tree then, so this parses the text again with directives that disable nothing.
+/// The number of the line of `text` that has the byte `at`.
+fn line_at(text: &str, at: usize) -> usize {
+    let before = text.get(..at).unwrap_or(text);
+    before.matches('\n').count() + 1
+}
+
+/// The error in `script` that a directive hides, because it disables the code of the error, with the
+/// number of its line. The parser can keep a tree then, so this parses the text again with
+/// directives that disable nothing.
 ///
 /// Such a text can also end a here document, whose word can be written in parts:
 /// `<<'# shell''check disable=all'`. The changed line ends it no longer, so the line stays as it is
@@ -245,13 +251,13 @@ fn stop(script: &str, filename: &str, shell: Option<&str>) -> Option<String> {
 fn hidden_error(
     script: &str,
     error_in: impl Fn(&str) -> Option<SyntaxError>,
-) -> Option<SyntaxError> {
+) -> Option<(usize, SyntaxError)> {
     let lines: Vec<&str> = script.split_inclusive('\n').collect();
-    // A key that the script does not have, so a changed line is equal to none that stays. A script
-    // with all of these keys gets one that it has.
-    let mut keys = ('a'..='z').map(|file| format!("source={file}"));
-    let key = keys.find(|key| !script.contains(key));
-    let key = key.unwrap_or_else(|| "source=x".to_string());
+    // A key that the script does not have, so a changed line is equal to none that stays.
+    let mut key = "source=x".to_string();
+    while script.contains(&key) {
+        key.push('x');
+    }
     let mut changed: Vec<String> = lines
         .iter()
         .map(|line| disabling_nothing(line, &key))
@@ -262,28 +268,28 @@ fn hidden_error(
     };
     // Each round puts one line back.
     while changed != lines {
-        let error = error_in(&changed.concat())?;
+        let text = changed.concat();
+        let error = error_in(&text)?;
         let ErrorKind::UnterminatedHereDocument { end_token, .. } = &error.kind else {
-            return Some(error);
+            return Some((line_at(&text, error.stopped_at), error));
         };
-        let before = script.get(..error.byte_range.start).unwrap_or_default();
-        let opening = before.matches('\n').count();
+        let opening = line_at(&text, error.byte_range.start) - 1;
         let is_missed = |index: &usize| {
             changed[*index] != lines[*index]
                 && (*index == opening || without_ends(lines[*index]) == without_ends(end_token))
         };
         let Some(end) = (opening..lines.len()).find(is_missed) else {
-            return Some(error);
+            return Some((line_at(&text, error.stopped_at), error));
         };
         changed[end] = lines[end].to_string();
     }
     None
 }
 
-/// `line` with `source` for each `disable=` in it. That is `source=` and a letter: still a directive
+/// `line` with `source` for each `disable=` in it. That is `source=` and a text: still a directive
 /// that needs a command, and one that hides nothing. Lines that differ stay different when none has
-/// `source` yet, so a changed line ends no here document that the line does not end. The line keeps
-/// its length, and a directive that the parser can't read stays one.
+/// `source` yet, so a changed line ends no here document that the line does not end. A directive
+/// that the parser can't read stays one.
 fn disabling_nothing(line: &str, source: &str) -> String {
     const KEY: &str = "disable=";
     if !line.contains("shellcheck") {
@@ -630,7 +636,7 @@ mod tests {
 
     /// Here documents that end with a line that reads like a directive, each with that line last:
     /// the text of the word, and words that write it in parts.
-    const DOCUMENTS: [&str; 10] = [
+    const DOCUMENTS: [&str; 11] = [
         "cat <<'# shellcheck disable=all'\n# shellcheck disable=foo\n# shellcheck disable=all\n",
         "cat <<'# shell''check disable=all'\n\n# shellcheck disable=all\n",
         "cat <<-'# shellcheck dis''able=all'\n\n\t# shellcheck disable=all\n",
@@ -645,6 +651,8 @@ mod tests {
          # shellcheck disable=SC2072\n",
         "cat <<'# shellcheck source=xSC1072'\n# shellcheck disable=SC1072\n)\n\
          # shellcheck source=xSC1072\n",
+        "cat <<'# shellcheck disable=SC2072'\n# shellcheck source=xSC2072\n)\n\
+         # shellcheck source=xxSC2072\n)\n# shellcheck disable=SC2072\n",
         "cat <<'# shell''check disable=1'; cat <<'# shell''check disable=1'\n\
          # shellcheck disable=1\n# shellcheck disable=1\n",
     ];
