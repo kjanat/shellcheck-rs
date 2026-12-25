@@ -22,6 +22,13 @@
 - The Go WASM binding has the package `rshellcheck`:
   `github.com/kjanat/shellcheck-rs/bindings/wasm/go/v2/rshellcheck`.
 
+### Changed
+
+- `rshellcheck_core::cfg_analysis::VariableValue::literal_value` is an
+  `Option<LiteralText>`, a length and a hash, and no longer an `Option<String>`.
+  Code that names the old type must change. The value is still `None` in every
+  state that a caller gets.
+
 ### Deprecated
 
 - Package `shellcheck` in the root of the Go WASM binding. It still works. Import
@@ -117,11 +124,27 @@
   as `${x#\` before a line break with Windows line endings.
 - A backslash and a line break next to a quote or an expansion inside `${..}`, such as
   `"${x:-$y\` and `$z}"`, is valid. The parser refused it with SC1073.
+- A file that does not open or read gets ShellCheck's error text for more reasons.
+  `rshellcheck a.sh/x` now says `openBinaryFile: inappropriate type (Not a directory)`.
+  A link to itself, a name that is too long, a socket and a failed read changed too,
+  also in SC1091.
+- "For more information" shows the same message as ShellCheck when a code has several.
+  For `echo "$b" "$a"` it is now `a is referenced but not assigned`, the first in the
+  order of the characters, and no longer the first in the script.
+- `--format=checkstyle` lists a file without findings as an empty `<file>` element, as
+  ShellCheck does. The port left such a file out.
 - A command in backticks that a backslash continues on the next line, such as
   `` `foo \ `` and ``bar`baz``, no longer gets SC1078 and SC1079.
 - A keyword over a line continuation, such as `i\` and `f true; then`, is a keyword,
   as in the shell. So is one with the line continuation right behind it, such as
   `done\` and `| sort`. The parser refused both, as ShellCheck does.
+- A script that doubles a variable line after line, such as forty lines `x="$x$x"`,
+  is checked at once. The port built the text of the variable, ran out of memory and
+  aborted.
+- A script with functions that are called from many places takes much less time and
+  memory. The file `src/history.sh` of ble.sh takes 0.6 s and 139 MiB, down from
+  6 s and 477 MiB. So does a long chain of functions that call each other. A `case`
+  with thousands of branches takes less time.
 
 ## [2.0.0] - 2026-12-12
 
