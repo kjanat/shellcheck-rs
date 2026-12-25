@@ -1516,8 +1516,8 @@ fn oracle_on_a_twin(
 /// port's findings on the twin are not those on the script, two columns further on behind a `!`.
 /// The twin has a space after each `!`, so it lacks the SC1035 that both tools give for a missing
 /// one. The oracle stops at the first `!` of the script, so its SC1035 for a later one is in its
-/// answer on the script with a command after every other `!`. Without that answer the port gives
-/// the note alone, and there is no twin.
+/// answer on the script with a command after every other `!`. What else it finds there, the port
+/// must find too. Without that answer the port gives the note alone, and there is no twin.
 fn twin_with_commands(
     script: &str,
     filename: &str,
@@ -1541,12 +1541,19 @@ fn twin_with_commands(
             .then(|| with_commands_after(script, &others))
             .flatten()
             .and_then(|twin| oracle_on_a_twin(runner?, &twin, filename, shell));
-        answer.is_some_and(|keys| times(&keys, &in_the_twin(&others, k)) == times(port, k))
+        answer.is_some_and(|keys| {
+            let ours: Vec<_> = port.iter().map(|k| in_the_twin(&others, k)).collect();
+            let is_ours = |k: &CommentKey| FATAL_PARSE_CODES.contains(&k.code) || ours.contains(k);
+            keys.iter().all(is_ours) && times(&keys, &in_the_twin(&others, k)) == times(port, k)
+        })
+    };
+    // Both tools must give the note as often as the other.
+    let is_the_oracles = |k: &CommentKey| match times(oracle, k) {
+        0 => oracle_gives(k),
+        given => given == times(port, k),
     };
     let is_the_missing_space = |k: &&CommentKey| {
-        k.code == 1035
-            && bangs.contains(&(k.line, k.column - 1))
-            && (oracle.contains(k) || oracle_gives(k))
+        k.code == 1035 && bangs.contains(&(k.line, k.column - 1)) && is_the_oracles(k)
     };
     let expected = port
         .iter()
@@ -3116,6 +3123,35 @@ mod tests {
         }
     }
 
+    /// The oracle gives the note at its first `!` once, so a port that gives it twice differs.
+    #[test]
+    fn a_missing_space_that_the_port_gives_twice_is_a_divergence() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        let shell = Some("bash");
+        for script in ["!;true\n", "!;true\n! # c\n"] {
+            let port = crate::port_keys(script, "-", shell).expect("port");
+            assert_eq!(codes(&port), [1035], "{script}");
+            let (comments, _) = runner.check_one(script, shell).expect("oracle runs");
+            let oracle = crate::oracle_keys(&comments);
+            assert_eq!(oracle.iter().filter(|k| **k == port[0]).count(), 1);
+            let sanctions = |port: &[CommentKey]| {
+                ids(&sanctioned(
+                    script,
+                    "-",
+                    shell,
+                    port,
+                    &oracle,
+                    Some(&runner),
+                ))
+            };
+            assert_eq!(sanctions(&port), ["upstream-false-parse-error"], "{script}");
+            let twice = [port[0].clone(), port[0].clone()];
+            assert_eq!(sanctions(&twice), [""; 0], "{script}");
+        }
+    }
+
     /// The answer for a later `!` is the oracle's own: the note at that place, from a run whose
     /// exit status fits its report.
     #[cfg(unix)]
@@ -3136,9 +3172,9 @@ mod tests {
             end_column: 6,
             ..key(1072)
         };
-        // An oracle that gives SC1035 for a file with `!;` in it, at a column and with an exit
-        // status of the test's choice.
-        let sanctions = |test: &str, column: i64, status: &str| {
+        // An oracle that gives SC1035 for a file with `!;` in it, at a column, with another
+        // finding after it and with an exit status of the test's choice.
+        let sanctions_beside = |test: &str, column: i64, status: &str, other: &str| {
             let scratch = Scratch::new(test);
             let body = format!(
                 r#"found=0
@@ -3148,6 +3184,7 @@ mod tests {
                   case $(cat "$f") in
                     *'!;'*)
                       printf '{{"file":"%s","line":2,"endLine":2,"column":{column},"endColumn":{column},"level":"error","code":1035,"message":"You are missing a required space after the !.","fix":null}}' "$f"
+                      printf '{other}' "$f"
                       found=1
                       ;;
                   esac
@@ -3166,10 +3203,24 @@ mod tests {
                 Some(&runner),
             ))
         };
+        let sanctions =
+            |test: &str, column: i64, status: &str| sanctions_beside(test, column, status, "");
         assert_eq!(
             sanctions("missing-space-given", 2, "$found"),
             ["upstream-false-parse-error"]
         );
+        // What else the oracle finds there, the port must find too. Only its stop does not count.
+        let beside = |test: &str, code: i64| {
+            let other = format!(
+                r#",{{"file":"%s","line":2,"endLine":2,"column":1,"endColumn":2,"level":"error","code":{code},"message":"Another.","fix":null}}"#
+            );
+            sanctions_beside(test, 2, "$found", &other)
+        };
+        assert_eq!(
+            beside("missing-space-stop", 1072),
+            ["upstream-false-parse-error"]
+        );
+        assert_eq!(beside("missing-space-beside", 2999), [""; 0]);
         // The note is at another place.
         assert_eq!(sanctions("missing-space-moved", 3, "$found"), [""; 0]);
         // A report with findings and the exit status 0 is no answer.

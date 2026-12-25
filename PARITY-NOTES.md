@@ -154,8 +154,9 @@ oracle's findings on the twin must equal them or satisfy another class. The
 twin has a space after each `!`, so it lacks an SC1035 for a missing one. That
 note must be the oracle's too. The oracle stops at the first such `!`, as in
 `! # c` followed by `!;true`, so for the note at a later one the harness asks it
-about the script with ` :` after every other `!`, and the answer must hold the
-note at its place. For a
+about the script with ` :` after every other `!`. The answer must hold the note
+at its place, and beside the fatal codes nothing that the port lacks. Each tool
+must give the note as often as the other. For a
 dialect beyond upstream's, such as zsh, the harness has no shell to ask, and the
 difference counts as a divergence.
 
