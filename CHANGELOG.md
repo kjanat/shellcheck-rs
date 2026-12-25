@@ -51,7 +51,10 @@
 - `echo ${ a | then b; }` gets no SC9003. Bash 5.2 reads `${ ..; }` as the text
   of an expansion up to the first `}` that is not quoted and is not part of
   another expansion, and `bash -n` accepts it. A `$(..)` in that text is still
-  checked, and so is what follows that `}` outside double quotes.
+  checked, and so is what follows that `}` in a plain word. In double quotes,
+  arithmetic, another `${..}`, an array index, a quoted argument of `let` and a
+  group of a regular expression or an extended glob, bash reads the rest as text
+  too, and `echo $(( ${ { a; } | then b; } ))` gets no SC9003.
 - `#!/usr/bin/env -S 'bash` and `#!/usr/bin/env -S '' bash` get SC1008, as in
   ShellCheck. `env` starts no shell for a text with an open quote or an empty
   first word. Such a line got no warning.

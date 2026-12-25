@@ -439,6 +439,36 @@ fn text_in_a_brace_command_expansion_gets_no_sc9003() {
         "echo ${ x[$[${ a; }]]=1; b | then c; }",
         // The first `}` does, and the rest is text in the quotes.
         "echo \"${ { a; } | then b; }\"",
+        // The same in arithmetic, `${..}`, an index and an argument of `let`.
+        "echo $(( ${ { a; } | then b; } ))",
+        "echo \"$(( ${ { a; } | then b; } ))\"",
+        "(( x = (${ { a; } | then b; }) ))",
+        "for (( ; ; ${ { a\n} | then b\n} )); do c; done",
+        "echo $[ ${ { a; } | then b; } ]",
+        "echo ${x:-${ { a; } | then b; }}",
+        "echo \"${x:-${ { a; } | then b; }}\"",
+        "echo ${x:${ { a; } | then b; }}",
+        "echo ${x[${ { a; } | then b; }]}",
+        "echo ${x:-$(( ${ { a; } | then b; } ))}",
+        "x[${ { a; } | then b; }]=1",
+        "y=1 x[${ { a; } | then b; }]=1",
+        ">f x[${ { a; } | then b; }]",
+        "x=([${ { a; } | then b; }]=1)",
+        "let \"x = ${ { a; } | then b; }\"",
+        "let \"y=1\"+\"${ { a; } | then b; }\"",
+        "[[ a =~ (${ { a; } | then b; }) ]]",
+        "[[ a == @(${ { a; } | then b; }) ]]",
+        "echo $(( ${ $(( ${ a; } )); { b; } | then c; } ))",
+        "echo ${x:-${ $(( ${ a; } )); { b; } | then c; }}",
+        "x[${ $(( ${ a; } )); { b; } | then c; }]=1",
+        "let \"x = ${ $(( ${ a; } )); { b; } | then c; }\"",
+        // The second quote ends the text, and the third one starts another.
+        "echo \"${x:-\"${ { a; }; \"${y}\"; z=\"$x\" | then b\n}\"}\"",
+        // The `]` in the test ends the index, and the `}]=1` starts no command.
+        "x[${ [[ ${ { a; }; { b; } | then c; } ]]; }]=1",
+        // In arithmetic `<(` is text, and in a group `$(` is too.
+        "echo $(( ${ <(a | then b); } ))",
+        "[[ a =~ (x$(a | then b)) ]]",
     ] {
         assert_eq!(refusals(&spec(script)), [], "{script:?}");
     }
@@ -468,6 +498,26 @@ fn text_after_the_first_brace_of_a_command_expansion_gets_sc9003() {
         ("echo ${ $(( ${ a; } )); { b; } | then c; }", 34, then),
         ("echo ${ $[ ${ a; } ]; { b; } | then c; }", 32, then),
         ("echo ${ x[$(( ${ a; } ))]=1; { b; } | then c; }", 39, then),
+        // Next to or in what bash reads as text, commands start again.
+        ("echo \"$x\"${ { a; } | then b; }\"$y\"", 22, then),
+        ("echo $((1))${ { a; } | then b; }", 24, then),
+        ("x[1]=${ { a; } | then b; }", 18, then),
+        ("declare x[${ { a; } | then b; }]=1", 23, then),
+        ("y=1 >f x[${ { a; } | then b; }]=1", 22, then),
+        ("let x=${ { a; } | then b; }", 19, then),
+        ("let \"y=1\"+${ { a; } | then b; }+\"z\"", 23, then),
+        ("for (( ; ; )); do ${ { a; } | then b; }; done", 31, then),
+        ("echo $(( $(echo ${ { a; } | then b; }) ))", 29, then),
+        ("echo \"$(echo ${ { a; } | then b; })\"", 26, then),
+        ("x[$(echo ${ { a; } | then b; })]=1", 22, then),
+        ("echo ${x:-<(echo ${ { a; } | then b; })}", 30, then),
+        ("[[ a =~ (\"$(a | then b)\") ]]", 17, then),
+        // Bash finds no `))` after the `)` of the pattern, and reads subshells.
+        (
+            "(( ${ case a in a) b;; esac; { c; } | then d; } ))",
+            39,
+            then,
+        ),
         // Bash looks for the end of the `$(` in the comment too, and finds none.
         ("echo ${ a | then b; # $((\n }", 13, then),
         ("echo ${ a | then b; # $(if)\n }", 13, then),

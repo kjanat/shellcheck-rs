@@ -82,10 +82,22 @@ shell of the [validity matrix](validity.md). bash 4.0 to 5.3 refuse all of them.
 
 The check reads scripts for bash only. It skips backticks and the text of a here document, which bash
 parses when the command runs. It also skips the text of `${ ..; }`, which bash 5.2 reads as a
-parameter expansion. The first `}` ends that text, unless it is quoted, as in `'}'`, `"}"` and `\}`,
-or belongs to an expansion inside, as in `${b}`. What follows that `}` is checked as commands, so
-`echo ${ { a; } | then b; }` gets SC9003. Inside double quotes the rest is text too, and
-`echo "${ { a; } | then b; }"` gets nothing. A `$(..)` is checked in both places.
+parameter expansion. In a plain word the first `}` ends that text, unless it is quoted, as in `'}'`,
+`"}"` and `\}`, or belongs to an expansion inside, as in `${b}`. What follows that `}` is checked as
+commands, so `echo ${ { a; } | then b; }` gets SC9003.
+
+Bash also reads the rest as text, and the check gives nothing, where the `${ ..; }` stands in
+
+- double quotes: `echo "${ { a; } | then b; }"`,
+- arithmetic: `$(( .. ))`, `(( .. ))`, `$[ .. ]` and the three expressions of `for (( .. ))`,
+- another expansion: `${x:-${ { a; } | then b; }}`,
+- the index of an array: `x[${ { a; } | then b; }]=1`, but not after `declare` or another command,
+- an argument of `let` in quotes: `let "x = ${ { a; } | then b; }"`,
+- a group of a regular expression or an extended glob: `[[ a =~ (${ { a; } | then b; }) ]]`.
+
+A `$(..)` in any of these is checked, except in a group outside double quotes. Commands start again
+in it: `echo "$(echo ${ { a; } | then b; })"` gets SC9003. The same goes for `<(..)` and `>(..)`,
+except in arithmetic, where they are text.
 
 The check reports nothing when it can't tell how bash reads the text. `a[ # $(b | then) ]` is an
 example: the parser reads a comment, and bash reads a command substitution in an array index.

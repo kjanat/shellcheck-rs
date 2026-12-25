@@ -20,6 +20,7 @@ use super::Position;
 use super::located_syntax_error::Offsets;
 use super::syntax_errors::openings_of;
 use crate::ast::ConditionType;
+use crate::ast::Id;
 use crate::ast::InnerToken;
 use crate::ast::Token;
 use crate::ast_lib::get_literal_string;
@@ -56,7 +57,30 @@ struct Place {
     substitution: Option<usize>,
     /// A directive disables the code here. The walk still learns which text is an array index.
     is_disabled: bool,
-    is_in_double_quotes: bool,
+    text: TextAround,
+    reading: Reading,
+}
+
+/// The outermost text around a token. `parse_matched_pair` of bash reads quotes, arithmetic, an
+/// array index and `${..}` as text up to their end, with each `${ ..; }` in them.
+#[derive(Clone, Copy)]
+enum TextAround {
+    /// The token stands in a plain word.
+    Nothing,
+    /// The index of the character that opens the text.
+    From(usize),
+    /// The argument of `let` that starts at an index. The parser reads it without its quotes.
+    LetArgument(usize),
+}
+
+/// Which substitutions bash finds in the text around a token.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reading {
+    All,
+    /// In arithmetic `<(` is text.
+    Arithmetic,
+    /// None, in a group of a regular expression or an extended glob.
+    Group,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -74,15 +98,7 @@ pub fn refusals_of_bash(script: &str, parsed: &ParseOutput) -> Vec<Refusal> {
     let Some(root) = &parsed.root else {
         return Vec::new();
     };
-    let text = Text {
-        script,
-        parsed,
-        read: OnceCell::new(),
-        ends_of_substitutions: OnceCell::new(),
-        parser: RefCell::new(None),
-        end: Cell::new(usize::MAX),
-        words_of_bash: RefCell::new(Vec::new()),
-    };
+    let text = Text::of(script, parsed);
     let mut refusals = Vec::new();
     let mut pending = vec![(
         root,
@@ -90,11 +106,12 @@ pub fn refusals_of_bash(script: &str, parsed: &ParseOutput) -> Vec<Refusal> {
             command: CommandPlace::Start,
             substitution: None,
             is_disabled: false,
-            is_in_double_quotes: false,
+            text: TextAround::Nothing,
+            reading: Reading::All,
         },
     )];
     while let Some((token, mut place)) = pending.pop() {
-        if is_parsed_apart(token) {
+        if is_parsed_apart(token) || is_text_to_the_reading(token, place.reading) {
             continue;
         }
         place.is_disabled |= is_annotation_ignoring_code(REFUSED_BY_BASH, token);
@@ -103,7 +120,7 @@ pub fn refusals_of_bash(script: &str, parsed: &ParseOutput) -> Vec<Refusal> {
         let is_text = matches!(
             &*token.inner,
             InnerToken::T_DollarBraceCommandExpansion { .. }
-        ) && (place.is_in_double_quotes || text.is_text_to_bash(token));
+        ) && text.is_text_to_bash(token, place.text);
         if is_a_list_of_words || is_text || text.is_something_else_in_bash(token) {
             let substitutions = text.substitutions_below(token).into_iter();
             pending.extend(substitutions.map(|(substitution, is_disabled)| {
@@ -126,20 +143,19 @@ pub fn refusals_of_bash(script: &str, parsed: &ParseOutput) -> Vec<Refusal> {
             }
             _ => place.substitution,
         };
-        let is_in_double_quotes = matches!(
-            &*token.inner,
-            InnerToken::T_DoubleQuoted(_) | InnerToken::T_DollarDoubleQuoted(_)
-        );
         let children = pending.len();
         token.inner.for_each_child(|child| {
             if !text.is_in_single_quotes(token, child) {
                 let command = text.place_of_a_child(token, place.command, child);
+                let around = text.text_around_a_child(token, place.text, child);
+                let reading = reading_of_a_child(token, place.reading, child);
                 pending.push((
                     child,
                     Place {
                         command,
                         substitution,
-                        is_in_double_quotes,
+                        text: around,
+                        reading,
                         ..place
                     },
                 ));
@@ -180,6 +196,48 @@ fn is_parsed_apart(token: &Token) -> bool {
     )
 }
 
+fn is_text_to_the_reading(token: &Token, reading: Reading) -> bool {
+    match &*token.inner {
+        InnerToken::T_ProcSub { .. } => reading != Reading::All,
+        InnerToken::T_DollarExpansion(_) | InnerToken::T_DollarBraceCommandExpansion { .. } => {
+            reading == Reading::Group
+        }
+        _ => false,
+    }
+}
+
+fn reading_of_a_child(token: &Token, reading: Reading, child: &Token) -> Reading {
+    match &*token.inner {
+        InnerToken::T_DollarExpansion(_)
+        | InnerToken::T_ProcSub { .. }
+        | InnerToken::T_DollarBraceCommandExpansion { .. }
+        | InnerToken::T_DoubleQuoted(_)
+        | InnerToken::T_DollarDoubleQuoted(_) => Reading::All,
+        _ if reading != Reading::All => reading,
+        InnerToken::T_Extglob { .. } => Reading::Group,
+        // Only a regular expression has a word in a word.
+        InnerToken::T_NormalWord(_) if matches!(&*child.inner, InnerToken::T_NormalWord(_)) => {
+            Reading::Group
+        }
+        InnerToken::T_DollarArithmetic(_)
+        | InnerToken::T_DollarBracket(_)
+        | InnerToken::T_Arithmetic(_) => Reading::Arithmetic,
+        InnerToken::T_ForArithmetic { .. } if is_in_the_header(token, child) => Reading::Arithmetic,
+        _ => reading,
+    }
+}
+
+/// Whether a token is one of the three expressions of a `for ((..))`.
+fn is_in_the_header(command: &Token, child: &Token) -> bool {
+    let InnerToken::T_ForArithmetic {
+        init, cond, step, ..
+    } = &*command.inner
+    else {
+        return false;
+    };
+    [init, cond, step].iter().any(|t| t.id() == child.id())
+}
+
 /// The script with its characters and offsets, which the walk needs only for a suspect.
 struct Text<'a> {
     script: &'a str,
@@ -193,9 +251,32 @@ struct Text<'a> {
     end: Cell<usize>,
     /// The bytes that bash reads as an array index and this parser as more than one word.
     words_of_bash: RefCell<Vec<Range<usize>>>,
+    /// The `[` of each word and assignment that starts with an array index for bash.
+    index_brackets: RefCell<HashMap<Id, usize>>,
+    /// The start and the end of the pair that was asked for last. One string can hold many
+    /// expansions.
+    last_pair: Cell<Option<(usize, Option<usize>)>>,
+    /// The start and the end of each `<(..)` in the pairs that were read. In `${a:-<(b)}` the
+    /// parser reads it as text.
+    hidden_substitutions: RefCell<HashMap<usize, usize>>,
 }
 
-impl Text<'_> {
+impl<'a> Text<'a> {
+    fn of(script: &'a str, parsed: &'a ParseOutput) -> Self {
+        Self {
+            script,
+            parsed,
+            read: OnceCell::new(),
+            ends_of_substitutions: OnceCell::new(),
+            parser: RefCell::new(None),
+            end: Cell::new(usize::MAX),
+            words_of_bash: RefCell::new(Vec::new()),
+            index_brackets: RefCell::new(HashMap::new()),
+            last_pair: Cell::new(None),
+            hidden_substitutions: RefCell::new(HashMap::new()),
+        }
+    }
+
     fn first_misread_byte(&self, words_of_bash: &[Range<usize>]) -> Option<usize> {
         let root = self.parsed.root.as_ref()?;
         let file = &self.start_of(root)?.file;
@@ -345,13 +426,162 @@ impl Text<'_> {
     }
 
     /// bash before 5.3 reads `${ a; }` as the text of a parameter expansion, and stops when the
-    /// command runs. The first `}` ends that text: in `${ { a; } | then b; }` bash reads the rest
-    /// as commands. Where the parser can't read a `$(..)` in the text, neither can bash, and the
-    /// text is no evidence that bash accepts what is in it.
-    fn is_text_to_bash(&self, expansion: &Token) -> bool {
+    /// command runs. In a plain word the first `}` ends that text: in `${ { a; } | then b; }` bash
+    /// reads the rest as commands. In `$(( ${ { a; } | then b; } ))` the rest is text too.
+    fn is_text_to_bash(&self, expansion: &Token, around: TextAround) -> bool {
         let Some((start, end)) = self.span_of(expansion) else {
             return true;
         };
+        match around {
+            TextAround::Nothing => self.is_text_in_a_plain_word(start, end),
+            TextAround::From(opening) => self.is_text_in_a_pair(opening, start, end),
+            TextAround::LetArgument(from) => self.is_text_in_words(from, start, end),
+        }
+    }
+
+    /// Whether the `${ ..; }` between two indices is text, where bash reads words from an index on.
+    fn is_text_in_words(&self, from: usize, start: usize, end: usize) -> bool {
+        let pairs = self.pairs_between(from, start);
+        if let Some(pair) = pairs.last()
+            && pair.end > start
+        {
+            return self.is_text_in_a_pair(pair.start, start, end);
+        }
+        self.is_text_in_a_plain_word(start, end)
+    }
+
+    fn is_text_in_a_pair(&self, opening: usize, start: usize, end: usize) -> bool {
+        match self.end_of_pair(opening) {
+            Some(end_of_the_pair) if end_of_the_pair <= start => {
+                self.is_text_in_a_plain_word(start, end)
+            }
+            // `"${ { a; }; "b" | then c; }"`, where the second quote ends the text and the third
+            // one starts another.
+            Some(end_of_the_pair) if end_of_the_pair < end => {
+                let first = opening..end_of_the_pair;
+                let pairs = self.pairs_between(end_of_the_pair, end);
+                let offsets = &self.read().1;
+                let words = std::iter::once(first)
+                    .chain(pairs)
+                    .map(|pair| offsets.byte_at(pair.start)..offsets.byte_at(pair.end));
+                self.words_of_bash.borrow_mut().extend(words);
+                false
+            }
+            _ => {
+                let hidden = self.hidden_substitutions.borrow();
+                let is_around =
+                    |from: &usize, to: &usize| *from > opening && (*from..*to).contains(&start);
+                let around = hidden.iter().filter(|(from, to)| is_around(from, to));
+                let outermost = around.map(|(from, _)| *from).min();
+                drop(hidden);
+                outermost.is_none_or(|from| self.is_text_in_words(from + 2, start, end))
+            }
+        }
+    }
+
+    /// The end of the text that starts with the quote, `$`, `[` or `((` at an index. It is the
+    /// index itself where bash finds no `))` and reads `$((` and `((` as subshells.
+    fn end_of_pair(&self, opening: usize) -> Option<usize> {
+        if let Some((start, end)) = self.last_pair.get()
+            && start == opening
+        {
+            return end;
+        }
+        let characters = &self.read().0;
+        let end_of_a_substitution = |at: usize| {
+            let start = opening + at;
+            let end = self.end_of_a_substitution(start)?;
+            if characters[start] != '$' {
+                self.hidden_substitutions.borrow_mut().insert(start, end);
+            }
+            Some(end - opening)
+        };
+        let text = &characters[opening..];
+        let end = match end_of_matched_pair(text, Versions::Before5_3, end_of_a_substitution) {
+            PairEnd::At(length) => {
+                let is_arithmetic =
+                    text.starts_with(&['(', '(']) || text.starts_with(&['$', '(', '(']);
+                let is_subshell = is_arithmetic && !text[..length].ends_with(&[')', ')']);
+                Some(opening + if is_subshell { 0 } else { length })
+            }
+            PairEnd::Never | PairEnd::Unclear => None,
+        };
+        self.last_pair.set(Some((opening, end)));
+        end
+    }
+
+    /// The quotes and expansions that start between two indices, where bash reads a plain word at
+    /// the first. One without an end takes the rest of the script.
+    fn pairs_between(&self, from: usize, to: usize) -> Vec<Range<usize>> {
+        let characters = &self.read().0;
+        let mut pairs = Vec::new();
+        let mut at = from;
+        while at < to {
+            let end = match &characters[at..] {
+                ['\\', ..] => {
+                    at += 2;
+                    continue;
+                }
+                ['$', '\'', ..] => {
+                    end_of_single_quotes(characters, at + 2, true).map(|quote| quote + 1)
+                }
+                ['\'', ..] => {
+                    end_of_single_quotes(characters, at + 1, false).map(|quote| quote + 1)
+                }
+                ['"' | '`', ..] | ['$', '(' | '{' | '[', ..] => self.end_of_pair(at),
+                _ => Some(at),
+            };
+            let end = end.unwrap_or(characters.len());
+            if end > at {
+                pairs.push(at..end);
+            }
+            at = end.max(at + 1);
+        }
+        pairs
+    }
+
+    fn text_around_a_child(&self, token: &Token, around: TextAround, child: &Token) -> TextAround {
+        let start = || self.span_of(token).map(|(start, _)| start);
+        let opening = match &*token.inner {
+            InnerToken::T_DollarExpansion(_)
+            | InnerToken::T_ProcSub { .. }
+            | InnerToken::T_DollarBraceCommandExpansion { .. } => return TextAround::Nothing,
+            _ if !matches!(around, TextAround::Nothing) => None,
+            InnerToken::T_SimpleCommand { .. }
+                if matches!(&*child.inner, InnerToken::TA_Sequence(_)) =>
+            {
+                return self.span_of(child).map_or(around, |(start, _)| {
+                    let is_quoted = self.read().0[..start].ends_with(&['"']);
+                    TextAround::LetArgument(start - usize::from(is_quoted))
+                });
+            }
+            InnerToken::T_DoubleQuoted(_)
+            | InnerToken::T_DollarDoubleQuoted(_)
+            | InnerToken::T_DollarBraced { .. }
+            | InnerToken::T_DollarArithmetic(_)
+            | InnerToken::T_DollarBracket(_)
+            | InnerToken::T_Arithmetic(_) => start(),
+            InnerToken::T_ForArithmetic { .. } if is_in_the_header(token, child) => start()
+                .and_then(|start| {
+                    let mut header = self.read().0[start..].iter();
+                    Some(start + header.position(|character| *character == '(')?)
+                }),
+            _ => {
+                let bracket = self.index_brackets.borrow().get(&token.id()).copied();
+                bracket.filter(|bracket| {
+                    let end_of_the_index = self.end_of_pair(*bracket);
+                    let start_of_the_child = self.span_of(child).map(|(start, _)| start);
+                    end_of_the_index.is_none_or(|end| start_of_the_child < Some(end))
+                })
+            }
+        };
+        opening.map_or(around, TextAround::From)
+    }
+
+    /// Whether the `}` at the end of a `${ ..; }` is the first one, which ends the text. Where the
+    /// parser can't read a `$(..)` in the text, neither can bash, and the text is no evidence that
+    /// bash accepts what is in it.
+    fn is_text_in_a_plain_word(&self, start: usize, end: usize) -> bool {
         let (characters, offsets) = self.read();
         let end_of_a_substitution =
             |at: usize| Some(self.end_of_a_substitution(start + at)? - start);
@@ -440,6 +670,20 @@ impl Text<'_> {
         let InnerToken::T_SimpleCommand { assignments, words } = &*command.inner else {
             return None;
         };
+        for assignment in assignments {
+            let InnerToken::T_Assignment { var, indices, .. } = &*assignment.inner else {
+                continue;
+            };
+            if !indices.is_empty()
+                && self.can_be_an_index(assignments, redirections, assignment)
+                && let Some((start, _)) = self.span_of(assignment)
+                && let Some(bracket) = self.end_of_unquoted(var, start)
+            {
+                self.index_brackets
+                    .borrow_mut()
+                    .insert(assignment.id(), bracket);
+            }
+        }
         let name = words.first()?;
         let InnerToken::T_NormalWord(parts) = &*name.inner else {
             return None;
@@ -510,6 +754,9 @@ impl Text<'_> {
         }
         let name = &start_of_the_word[..name_length];
         let bracket = self.end_of_unquoted(name, start)?;
+        if self.read().0.get(bracket) == Some(&'[') {
+            self.index_brackets.borrow_mut().insert(word.id(), bracket);
+        }
         self.unclosed_bracket(
             bracket,
             end,
@@ -557,6 +804,11 @@ impl Text<'_> {
 
     fn array_element(&self, element: &Token) -> Option<Refusal> {
         let (start_of_the_element, end_of_the_element) = self.span_of(element)?;
+        if self.read().0.get(start_of_the_element) == Some(&'[') {
+            self.index_brackets
+                .borrow_mut()
+                .insert(element.id(), start_of_the_element);
+        }
         let unclosed = |end_of_the_index: usize| {
             self.unclosed_bracket(
                 start_of_the_element,
@@ -1002,7 +1254,7 @@ enum Opening {
     Index,
     /// `$[`, and each `[` in it. bash reads `${` and `<(` in it as text.
     Arithmetic,
-    /// `$((`, and each `(` in it, which is arithmetic too.
+    /// `$((` or `((`, and each `(` in it, which is arithmetic too.
     Parentheses,
     /// `${`.
     Parameter,
@@ -1010,8 +1262,8 @@ enum Opening {
     Backticks,
 }
 
-/// The end of the pair that the `[` or the `${` at the start of the text opens, as
-/// `parse_matched_pair` of bash counts them.
+/// The end of the pair that the `[`, the `((`, the quote or the `$` at the start of the text opens,
+/// as `parse_matched_pair` of bash counts them.
 fn end_of_matched_pair(
     text: &[char],
     versions: Versions,
@@ -1040,8 +1292,15 @@ fn end_of_matched_pair(
         index = at + 1;
         match (innermost, character, next) {
             (_, '\\', _) => index += 1,
-            (Some(Backticks), '`', _) | (Some(DoubleQuotes), '"', _) => {
+            (Some(Backticks), '`', _)
+            | (Some(DoubleQuotes), '"', _)
+            | (Some(Index | Arithmetic), ']', _)
+            | (Some(Parentheses), ')', _)
+            | (Some(Parameter), '}', _) => {
                 open.pop();
+                if open.is_empty() {
+                    return PairEnd::At(index);
+                }
             }
             // bash 5.3 reads `${ b; }` in arithmetic, and older versions read it as text.
             (Some(Arithmetic | Parentheses), '$', Some('{'))
@@ -1058,6 +1317,9 @@ fn end_of_matched_pair(
                         return PairEnd::Unclear;
                     };
                     index = end;
+                    if open.is_empty() {
+                        return PairEnd::At(index);
+                    }
                     continue;
                 }
                 open.push(match opening {
@@ -1082,15 +1344,8 @@ fn end_of_matched_pair(
                 };
                 index = end + 1;
             }
-            (Some(Index | Arithmetic), ']', _)
-            | (Some(Parentheses), ')', _)
-            | (Some(Parameter), '}', _) => {
-                open.pop();
-                if open.is_empty() {
-                    return PairEnd::At(index);
-                }
-            }
             (None, '[', _) => open.push(Index),
+            (None, '(', _) => open.push(Parentheses),
             (Some(kind @ (Index | Arithmetic)), '[', _) | (Some(kind @ Parentheses), '(', _) => {
                 open.push(kind);
             }
