@@ -153,9 +153,10 @@ pub fn judge(
         .collect())
 }
 
-/// Check each of `paths` with both tools, in order. Standard error has each
-/// file without an answer as soon as that is known, so a run that is stopped
-/// has named it.
+/// Check each of `paths` with both tools, in order. The oracle is asked about
+/// all of them first, and then standard error has each file it gave no answer
+/// for. A file that the port, or a deviation class, gets no answer for is there
+/// as soon as that is known. So a run that is stopped has named it.
 pub fn compare(
     oracle: &oracle::Oracle,
     paths: &[impl AsRef<Path>],
@@ -198,19 +199,26 @@ pub fn compare_with(
     let (by_name, gave_up) = oracle.check_while_answering(&named, shell, None)?;
     // The oracle records a reason for each script without an answer, in the order of the scripts.
     let mut reasons = oracle.crashes().into_iter().skip(recorded);
-    let compared = paths.iter().zip(&named).enumerate();
-    compared
+    let asked = paths.iter().zip(&named).enumerate();
+    // The port can take minutes for a file, so those without an answer are named before that.
+    let answers: Vec<Result<_, Comparison>> = asked
         .map(|(index, (path, (name, script)))| {
-            let Some(comments) = by_name.get(name) else {
+            by_name.get(name).ok_or_else(|| {
                 if let Some(gave_up) = gave_up.as_ref().filter(|gave_up| index >= gave_up.asked) {
-                    return Ok(Comparison::NotAsked(gave_up.why.clone()));
+                    return Comparison::NotAsked(gave_up.why.clone());
                 }
                 let why = reasons.find(|(body, _)| body == script);
                 let why = why.map_or_else(|| "it gave no reason".to_string(), |(_, why)| why);
-                return Ok(say_if_unanswered(
-                    path.as_ref(),
-                    Comparison::NoOracleAnswer(why),
-                ));
+                say_if_unanswered(path.as_ref(), Comparison::NoOracleAnswer(why))
+            })
+        })
+        .collect();
+    let compared = paths.iter().zip(&named).zip(answers);
+    compared
+        .map(|((path, (name, script)), answer)| {
+            let comments = match answer {
+                Ok(comments) => comments,
+                Err(without) => return Ok(without),
             };
             if let Some(why) = port.given_up() {
                 return Ok(Comparison::PortNotAsked(why));

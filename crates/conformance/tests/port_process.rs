@@ -2,6 +2,7 @@
 
 #![cfg(target_os = "linux")]
 
+use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::os::unix::process::ExitStatusExt;
@@ -171,6 +172,52 @@ fn a_harness_that_is_killed_leaves_no_process_behind() {
     assert_eq!(group(of_direct), group(of_harness));
     assert_ne!(classes, harness.id());
     assert_eq!((group(of_twin), group(of_classes)), (classes, classes));
+}
+
+/// ShellCheck is asked about every script before the port is. A script that ShellCheck gives no
+/// answer for is on standard error then, and not only after the scripts before it are compared.
+#[test]
+fn a_script_without_an_answer_from_shellcheck_is_named_before_the_comparison() {
+    // A class asks about the twin of the first script, and waits until the file `go` is there.
+    let first = "here=${0%/*}
+        for f; do
+          if grep -q mute \"$f\" 2>/dev/null; then echo dead >&2; exit 3; fi
+        done
+        if grep -q 'a `b`' \"$f\"; then
+          echo $$ >\"$here/twin\"
+          until [ -e \"$here/go\" ]; do sleep 0.01; done
+        fi";
+    let backticks = "#!/bin/sh\necho 'a\n`b`'\n";
+    let (scratch, _) = harness("named-early", backticks, first).expect("prepare");
+    for file in ["twin", "go"] {
+        let _ = std::fs::remove_file(scratch.join(file));
+    }
+    let scripts = scratch.join("scripts");
+    std::fs::write(scripts.join("b.sh"), "#!/bin/sh\n# mute\n").expect("write a script");
+    let said = scratch.join("said");
+    let mut judge = Command::new(HARNESS)
+        .arg("judge")
+        .arg("--oracle")
+        .arg(scratch.join("oracle"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(std::fs::File::create(&said).expect("create a file"))
+        .spawn()
+        .expect("start the harness");
+    let paths = ["a.sh", "b.sh"].map(|name| format!("{}\n", scripts.join(name).display()));
+    let mut stdin = judge.stdin.take().expect("its standard input");
+    stdin.write_all(paths.concat().as_bytes()).expect("write");
+    drop(stdin);
+    let twin = wait_for(|| std::fs::metadata(scratch.join("twin")).ok());
+    let said = std::fs::read_to_string(said).expect("what the harness said");
+    std::fs::write(scratch.join("go"), "").expect("let ShellCheck answer");
+    let status = judge.wait().expect("the harness ends");
+    assert!(twin.is_some(), "no class asked about the twin: {said}");
+    assert!(
+        said.contains("/b.sh: ShellCheck gives no answer: exit 3: dead"),
+        "{said}"
+    );
+    assert_eq!(status.code(), Some(1));
 }
 
 /// Each process of the port ends itself once the harness that `--harness` names is not its
