@@ -945,40 +945,44 @@ fn variables_of(
     keys: &[CommentKey],
 ) -> HashSet<String> {
     let lines = Lines::of(script);
-    let names = |text: &str| names_in(text).map(str::to_string).collect::<Vec<_>>();
+    let first_name = |range: &Range<usize>| {
+        let name = names_in(script.get(range.clone())?).next()?;
+        Some(name.to_string())
+    };
     let written = |range: &Range<usize>| script.get(range.clone()).unwrap_or_default();
-    let mut found: HashSet<String> = arithmetic.iter().flat_map(|r| names(written(r))).collect();
     // The variables in the source of a value, whether it has such arithmetic, and what gets it.
     let mut values: Vec<(Vec<String>, bool, Vec<String>)> = Vec::new();
     for key in keys.iter().filter(|key| matches!(key.code, 2153 | 2154)) {
         if let Some(range) = bytes_of(&lines, key) {
             let suggested = suggested_variable(&key.message).map(str::to_string);
-            let without_a_value = names_in(written(&range)).next().map(str::to_string);
-            values.push((
-                suggested.into_iter().collect(),
-                false,
-                without_a_value.into_iter().collect(),
-            ));
+            let without_a_value = first_name(&range).into_iter().collect();
+            values.push((suggested.into_iter().collect(), false, without_a_value));
         }
     }
     let place = |token: &Token| {
         let (from, to) = parsed.positions.get(&token.id())?;
         Some(lines.byte_of(from)?..lines.byte_of(to)?)
     };
-    // The text `x` in `y=x` is no variable.
+    // The text `x` in `y=x` is no variable, and neither is the command in `$(x)`.
     let variables_in = |token: &Token| {
         let mut found = Vec::new();
         token.visit_preorder(&mut |token| match &*token.inner {
             InnerToken::T_DollarBraced { .. } => {
-                found.extend(
-                    place(token).and_then(|range| names(written(&range)).into_iter().next()),
-                );
+                found.extend(place(token).and_then(|range| first_name(&range)));
             }
             InnerToken::TA_Variable { name, .. } => found.push(name.clone()),
             _ => {}
         });
         found
     };
+    let mut found = HashSet::new();
+    if let Some(root) = &parsed.root {
+        root.visit_preorder(&mut |token| {
+            if place(token).is_some_and(|range| arithmetic.contains(&range)) {
+                found.extend(variables_in(token));
+            }
+        });
+    }
     let mut add = |token: &Token, variable: &str| {
         if let Some(range) = place(token) {
             let has_a_dash = arithmetic.iter().any(|text| holds(&range, text));
@@ -1600,6 +1604,9 @@ mod tests {
             "#!/bin/bash\nis=1; echo $((is – 1)); echo \"$y\"\n",
             "#!/bin/bash\nx=1; echo $((x – 1)); y=x\n",
             "#!/bin/bash\nx=1; echo $((x – 1)); y=(x \"${z:-x}\")\n",
+            // Neither is the name of a command in the arithmetic, or its argument.
+            "#!/bin/bash\ny=1; echo $((1 – $(y 2)))\n",
+            "#!/bin/bash\ny=1; echo $((1 – $(echo y)))\n",
         ] {
             let (port, oracle) = answers(&runner, script, "-");
             let sanctions = |oracle: &[CommentKey]| {
