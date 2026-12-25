@@ -681,10 +681,19 @@ there it gates. A script that both tools refuse at the same place is
 differ, so the comparison alone never shows it. For each script that the port
 does not read to the end, the run asks the shell the script is written for with
 `-n`: bash for bash, also with `-O extglob`, and dash for sh and dash. ksh and
-busybox answer where they are installed. No shell is asked for an added dialect
-or a Bats file. A refused script without an answer fails the run.
+busybox answer where they are installed. Bash is asked as well when another shell
+refuses the script, because the port reads the syntax of bash in every script:
+dash stops at `a=(1 2)`, and the port goes on to the next lines. No shell is asked
+for an added dialect or a Bats file, nor when the port can't read a directive at
+the top that names a shell. A refused script without an answer fails the run.
 
-The shell accepts 4 of the 12 scripts that the port does not read to the end:
+`-n` has two limits. It checks the syntax only, so a test that fails when it runs,
+such as `[ -z $1]`, counts as accepted: read a new script before raising the
+ceiling. And a shell stops at its first error, which need not be where the port
+stops. The run names each script that the shells refuse, with the line where the
+port stops, for a reader to check.
+
+A shell accepts 4 of the 12 scripts that the port does not read to the end:
 
 | script                                              | line | text                                           |
 | --------------------------------------------------- | ---- | ---------------------------------------------- |

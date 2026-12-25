@@ -774,7 +774,7 @@ pub struct ScriptFileArgs {
     #[arg(long, value_name = "FILE", help_heading = "Real scripts")]
     pub sanctioned_report: Option<std::path::PathBuf>,
 
-    /// Fail when rshellcheck does not read more than this many scripts to the end although their
+    /// Fail when rshellcheck does not read more than this many scripts to the end although a
     /// shell accepts them (real-scripts only).
     #[arg(
         long,

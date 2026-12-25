@@ -7,7 +7,7 @@
 //!
 //! Two tools that stop at the same place in a script agree, and neither has looked at the rest of
 //! it. [`refused`] asks the shell about each script that the port does not read to the end. The run
-//! names those that the shell accepts, and fails when there are more than `--refused-ceiling`.
+//! names each of them, and fails when a shell accepts more of them than `--refused-ceiling`.
 //!
 //! A sanction is where the comparison trusts the port. The run prints, for each class, how many
 //! scripts it sanctioned and how many findings only one tool gives in them. `--sanctioned-report`

@@ -1,12 +1,14 @@
-//! The scripts that rshellcheck does not read to the end although their shell accepts them.
+//! The scripts that rshellcheck does not read to the end although a shell accepts them.
 //!
 //! Both tools often stop at the same place, and such a script counts as identical or sanctioned
 //! although neither tool looked at the rest of it. So the port parses each script here, and the
 //! shell that the script is written for says whether the port is right to stop. The parser says
 //! where it stopped, and not the findings: a `disable=` directive can hide them.
 //!
-//! A shell reads the script with `-n`, which runs nothing. A script that no shell gives an answer
-//! for fails the run with an error, because it may be one of those that this counts.
+//! A shell reads the script with `-n`, which runs nothing. So a test that fails when it runs, such
+//! as `[ -z $1]`, counts as accepted. A shell that refuses a script can do so for another construct
+//! than the one where the port stops, so the run names these scripts as well. A script that no shell
+//! gives an answer for fails the run with an error, because it may be one of those that this counts.
 
 use std::path::Path;
 use std::process::Command;
@@ -29,12 +31,12 @@ use crate::shells::shell_parses;
 /// The scripts that the port does not read to the end.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Refused {
-    /// Those that their shell accepts, each with its report.
+    /// Those that their shell or bash accepts, each with its report.
     pub valid: Vec<String>,
     /// Those that no shell gives an answer for, each with its report.
     pub unjudged: Vec<String>,
-    /// How many their shell refuses too.
-    pub invalid: usize,
+    /// Those that each shell asked refuses too, each with its report.
+    pub invalid: Vec<String>,
 }
 
 impl Refused {
@@ -88,27 +90,28 @@ impl Refused {
             match judged {
                 Judged::Valid(report) => refused.valid.push(report),
                 Judged::Unjudged(report) => refused.unjudged.push(report),
-                Judged::Invalid => refused.invalid += 1,
+                Judged::Invalid(report) => refused.invalid.push(report),
             }
         }
         Ok(refused)
     }
 
-    /// Print each script that its shell accepts or gives no answer for, and how many there are.
+    /// Print each script with what the shells say about it, and how many there are.
     pub fn print(&self) {
-        for report in self.valid.iter().chain(&self.unjudged) {
+        let reports = [&self.invalid, &self.valid, &self.unjudged];
+        for report in reports.into_iter().flatten() {
             println!("\n{report}");
         }
         println!("\n{}", self.headline());
     }
 
     fn headline(&self) -> String {
-        let (valid, unjudged) = (self.valid.len(), self.unjudged.len());
+        let (valid, invalid) = (self.valid.len(), self.invalid.len());
+        let unjudged = self.unjudged.len();
         format!(
-            "rshellcheck does not read {} scripts to the end: their shell accepts {valid}, refuses \
-             {} and gives no answer for {unjudged}",
-            valid + unjudged + self.invalid,
-            self.invalid
+            "rshellcheck does not read {} scripts to the end: a shell accepts {valid}, each shell \
+             asked refuses {invalid}, and no shell gives an answer for {unjudged}",
+            valid + invalid + unjudged
         )
     }
 
@@ -129,7 +132,7 @@ impl Refused {
         let too_many = valid > ceiling;
         let counted = if too_many {
             format!(
-                "rshellcheck refuses {valid} scripts that their shell accepts, and \
+                "rshellcheck refuses {valid} scripts that a shell accepts, and \
                  --refused-ceiling allows {ceiling}"
             )
         } else {
@@ -157,7 +160,7 @@ impl Refused {
 enum Judged {
     Valid(String),
     Unjudged(String),
-    Invalid,
+    Invalid(String),
 }
 
 /// Ask the shell about the script at `path`. `None` when the port reads it to the end.
@@ -168,24 +171,40 @@ fn judge(path: &Path, shell: Option<&str>) -> Result<Option<Judged>, String> {
     let Some(stop) = stop(&script, &filename, shell) else {
         return Ok(None);
     };
-    let answer = shell_for(path, &script, shell).and_then(|interpreter| {
-        let accepts = accepts(interpreter, path)?;
-        Ok(accepts.then_some(interpreter))
-    });
-    let said = match &answer {
-        Ok(None) => return Ok(Some(Judged::Invalid)),
-        Ok(Some(interpreter)) => format!("{interpreter} accepts it"),
-        Err(why) => format!("no shell gives an answer ({why})"),
+    let answer = shell_for(path, &script, shell).and_then(|native| answer(native, path));
+    let (judged, said): (fn(String) -> Judged, _) = match answer {
+        Ok((true, said)) => (Judged::Valid, said),
+        Ok((false, said)) => (Judged::Invalid, said),
+        Err(why) => (
+            Judged::Unjudged,
+            format!("no shell gives an answer ({why})"),
+        ),
     };
-    let report = format!(
+    Ok(Some(judged(format!(
         "{}\n  {}",
         path_on_one_line(path),
         on_one_line(&format!("{said}, and rshellcheck stops {stop}"))
-    );
-    Ok(Some(match answer {
-        Ok(_) => Judged::Valid(report),
-        Err(_) => Judged::Unjudged(report),
-    }))
+    ))))
+}
+
+/// Whether a shell accepts the script at `path`, which is written for `native`, and which shell
+/// says so.
+///
+/// The port reads the syntax of bash in a script for any shell, and only warns about it. So what
+/// `native` refuses need not be where the port stops, and bash has the last word: `a=(1 2)` ends a
+/// script for dash, and the port goes on to the next lines.
+fn answer(native: &str, path: &Path) -> Result<(bool, String), String> {
+    if accepts(native, path)? {
+        return Ok((true, format!("{native} accepts it")));
+    }
+    if native == "bash" {
+        return Ok((false, "bash refuses it too".to_string()));
+    }
+    Ok(if accepts("bash", path)? {
+        (true, format!("bash accepts it, {native} does not"))
+    } else {
+        (false, format!("{native} and bash refuse it too"))
+    })
 }
 
 /// Where the port stops before the end of `script`, and why. `None` when it reads all of it.
@@ -232,7 +251,8 @@ fn without_disable(script: &str) -> Option<String> {
 }
 
 /// The shell that `script` is written for. The port has no tree for a script that it can't parse,
-/// so this has it read the comments at the top: the shebang and the directives.
+/// so this has it read the comments at the top: the shebang and the directives. It leaves out a
+/// directive that the port can't parse, which can be the one where it stops.
 fn shell_for(path: &Path, script: &str, shell: Option<&str>) -> Result<&'static str, String> {
     let is_bats = |name: &str| name == "bats";
     let first_line = script.lines().next().unwrap_or_default();
@@ -246,14 +266,26 @@ fn shell_for(path: &Path, script: &str, shell: Option<&str>) -> Result<&'static 
     {
         return Err("Bats rewrites a script before bash reads it".to_string());
     }
-    let mut top: String = script
+    let filename = path.to_string_lossy();
+    let comments: String = script
         .lines()
         .take_while(|line| line.trim().is_empty() || line.trim_start().starts_with('#'))
         .flat_map(|line| [line, "\n"])
         .collect();
+    let mut top = String::new();
+    for line in without_disable(&comments).unwrap_or(comments).lines() {
+        let with_a_command = format!("{line}\n:\n");
+        if line.starts_with("#!") || stop(&with_a_command, &filename, shell).is_none() {
+            top.push_str(line);
+            top.push('\n');
+        } else if shell.is_none() && line.contains("shell=") {
+            return Err(
+                "the port can't read the directive that names the dialect at the top".to_string(),
+            );
+        }
+    }
     top.push_str(":\n");
-    let top = without_disable(&top).unwrap_or(top);
-    deviations::interpreter(&top, &path.to_string_lossy(), shell)
+    deviations::interpreter(&top, &filename, shell)
         .ok_or_else(|| "none is asked for the dialect that its first comments name".to_string())
 }
 
@@ -454,12 +486,14 @@ mod tests {
                 })
                 .collect();
             let refused = Refused::among(&compared, None, workers).expect("ask the shells");
-            let report = |name: &str, said: &str, line: usize| {
+            let report_of = |name: &str, said: &str, line: usize, error: &str| {
                 format!(
-                    "{}/{name}\n  {said}, and rshellcheck stops at line {line}: unsupported test \
-                     expression",
+                    "{}/{name}\n  {said}, and rshellcheck stops at line {line}: {error}",
                     scratch.path().display()
                 )
+            };
+            let report = |name: &str, said: &str, line: usize| {
+                report_of(name, said, line, "unsupported test expression")
             };
             let bats = "no shell gives an answer (Bats rewrites a script before bash reads it)";
             assert_eq!(
@@ -469,21 +503,98 @@ mod tests {
                         report("valid.sh", "dash accepts it", 3),
                         report("extglob.sh", "bash accepts it", 4),
                         report("silent.sh", "bash accepts it", 3),
-                        format!(
-                            "{}/directive.sh\n  dash accepts it, and rshellcheck stops at line 2: \
-                             invalid ShellCheck directive",
-                            scratch.path().display()
+                        report_of(
+                            "directive.sh",
+                            "dash accepts it",
+                            2,
+                            "invalid ShellCheck directive"
                         ),
                     ],
                     unjudged: vec![report("a.bats", bats, 2), report("by-bats", bats, 2)],
-                    invalid: 3,
+                    invalid: vec![
+                        report_of(
+                            "long.sh",
+                            "bash refuses it too",
+                            2,
+                            "`fi` without a matching `if`"
+                        ),
+                        report_of(
+                            "rest.sh",
+                            "bash refuses it too",
+                            3,
+                            "`)` without a matching `(`"
+                        ),
+                        report_of(
+                            "silent-rest.sh",
+                            "bash refuses it too",
+                            4,
+                            "`)` without a matching `(`"
+                        ),
+                    ],
                 }
             );
             assert_eq!(
                 refused.headline(),
-                "rshellcheck does not read 9 scripts to the end: their shell accepts 4, refuses 3 \
-                 and gives no answer for 2"
+                "rshellcheck does not read 9 scripts to the end: a shell accepts 4, each shell \
+                 asked refuses 3, and no shell gives an answer for 2"
             );
+        }
+    }
+
+    /// The answer for `script`, without its path.
+    fn said(scratch: &Scratch, script: &str) -> (bool, String) {
+        let path = write(scratch, "a", script);
+        let (valid, report) = match judge(&path, None).expect("read the script") {
+            Some(Judged::Valid(report)) => (true, report),
+            Some(Judged::Invalid(report)) => (false, report),
+            Some(Judged::Unjudged(report)) => panic!("{report}"),
+            None => panic!("the port reads {script:?}"),
+        };
+        let (_, said) = report.split_once("\n  ").expect("a path and an answer");
+        (valid, said.to_string())
+    }
+
+    /// The port stops in the directive and has no tree for the comments at the top either.
+    #[test]
+    fn a_directive_that_the_port_cannot_read_does_not_hide_the_shell() {
+        let scratch = Scratch::new("refused-directives");
+        for directive in [
+            "foo",
+            "disable SC2034",
+            "disable=SC2034 SC2035",
+            "disable=SC2034, SC2035",
+        ] {
+            for (interpreter, shell) in [("bash", "bash"), ("sh", "dash")] {
+                let script = format!("#!/bin/{interpreter}\n# shellcheck {directive}\ntrue\n");
+                let expected = format!(
+                    "{shell} accepts it, and rshellcheck stops at line 2: invalid ShellCheck \
+                     directive"
+                );
+                assert_eq!(said(&scratch, &script), (true, expected), "{script}");
+            }
+        }
+    }
+
+    /// Dash stops at the array, which the port reads. So its answer says nothing about the test,
+    /// where the port stops.
+    #[test]
+    fn bash_is_asked_about_a_script_that_dash_refuses() {
+        let scratch = Scratch::new("refused-by-dash");
+        for (script, valid, expected) in [
+            (
+                "#!/bin/sh\nfoo=(1 2)\n[ ! -$t \"$1\" ]\n",
+                true,
+                "bash accepts it, dash does not, and rshellcheck stops at line 3: unsupported test \
+                 expression",
+            ),
+            (
+                "#!/bin/sh\nif true; then\n",
+                false,
+                "dash and bash refuse it too, and rshellcheck stops at line 3: missing command \
+                 after `then`",
+            ),
+        ] {
+            assert_eq!(said(&scratch, script), (valid, expected.to_string()));
         }
     }
 
@@ -533,6 +644,27 @@ mod tests {
                 None,
                 Some("bash"),
             ),
+            // The port can't read these directives. One of them may name a shell.
+            ("a", "#!/bin/sh\n# shellcheck foo\n", None, Some("dash")),
+            (
+                "a",
+                "#!/bin/sh\n# shellcheck foo\n# shellcheck shell=bash\n",
+                None,
+                Some("bash"),
+            ),
+            (
+                "a",
+                "# shellcheck foo\n# shellcheck shell=zsh\n",
+                None,
+                None,
+            ),
+            ("a", "#!/bin/sh\n# shellcheck shell=bash foo\n", None, None),
+            (
+                "a",
+                "#!/bin/sh\n# shellcheck shell=bash foo\n",
+                Some("dash"),
+                Some("dash"),
+            ),
             ("a", "#!/bin/zsh\n", None, None),
             ("a", "#!/bin/bats\n", None, None),
             ("a.bats", "", None, None),
@@ -551,7 +683,7 @@ mod tests {
         let refused = |valid: usize, unjudged: usize| Refused {
             valid: vec!["a\n  accepted".to_string(); valid],
             unjudged: vec!["b\n  not asked".to_string(); unjudged],
-            invalid: 1,
+            invalid: vec!["c\n  refused".to_string()],
         };
         assert_eq!(refused(0, 0).within(0), Ok(true));
         assert_eq!(refused(3, 0).within(3), Ok(true));
