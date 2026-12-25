@@ -666,10 +666,10 @@ fn where_bash_stops<'key>(
 
 /// The findings in whose text bash gives its first error. Bash stops there and names a line and
 /// no column, so the evidence is the script cut off at the end of the finding, which gives the
-/// same error, and cut off at its start, which does not. Where bash needs the words after the
-/// finding, as after `time`, the cut is at the end of the command around it, and the error must
-/// change when the finding is taken out. The line that bash names is one of the finding, or for
-/// those words the one of the next word, where only line continuations stand between the two.
+/// same error, and cut off at its start, which does not. Where bash needs the word after the
+/// finding, as after `time`, the cuts are at the end and the start of that word, and the error
+/// must change when the finding is taken out. The line that bash names is one of the finding, or
+/// the one of the next word, where only line continuations stand between the two.
 ///
 /// To reach the next finding, bash reads the script again with `:` in place of what it refused.
 /// An error that is no finding's goes the same way, with the smallest command around it.
@@ -700,26 +700,24 @@ fn first_errors_in<'key>(
         };
         // Bash read the lines before the error. It names the line of the word where it stops, and
         // after `time \` that word is on the next line.
-        let next_word = |at: &std::ops::Range<usize>| past_continuations(&text, at.end);
-        let last_line = |at: &std::ops::Range<usize>, k: &CommentKey| k.end_line + next_word(at).1;
+        let last_line = |at: &std::ops::Range<usize>, k: &CommentKey| {
+            k.end_line + next_word(&text, at.end).map_or(0, |(_, lines)| lines)
+        };
         pending.retain(|(at, k)| last_line(at, k) >= error.0);
         let is_on_the_line = |k: &CommentKey| (k.line..=k.end_line).contains(&error.0);
         let is_up_to_the_next_word = |at: &std::ops::Range<usize>, k: &CommentKey| {
             (k.line..=last_line(at, k)).contains(&error.0)
         };
-        // With the words after the finding, the error can be that of another word. Then it
-        // stays when the finding is out.
-        let needs_the_words_after = |at: &std::ops::Range<usize>| {
-            // A line continuation is no word.
-            let words_after = |c: &&std::ops::Range<usize>| text.get(next_word(at).0..c.end);
-            let has_words_after = |c: &&std::ops::Range<usize>| {
-                words_after(c).is_some_and(|words| !words.trim().is_empty())
-            };
-            let Some(command) = around(at).into_iter().find(has_words_after) else {
+        // The error can be that of the next word alone, and then it stays when the finding is
+        // out. At a later word it is no error of the finding, though it changes: without its `if`,
+        // bash stops at the `then`.
+        let needs_the_next_word = |at: &std::ops::Range<usize>| {
+            let Some((word, _)) = next_word(&text, at.end) else {
                 return false;
             };
             let without = [with_a_colon_for(&text, at), with_spaces_for(&text, at)];
-            arises_in(&text, &error, &(at.start..command.end))
+            around(at).iter().any(|command| word.start < command.end)
+                && arises_in(&text, &error, &word)
                 && without
                     .iter()
                     .any(|text| first_error(text).as_ref() != Some(&error))
@@ -730,7 +728,7 @@ fn first_errors_in<'key>(
             .or_else(|| {
                 pending
                     .iter()
-                    .position(|(at, k)| is_up_to_the_next_word(at, k) && needs_the_words_after(at))
+                    .position(|(at, k)| is_up_to_the_next_word(at, k) && needs_the_next_word(at))
             });
         let out = if let Some(found) = found {
             let (at, finding) = pending.remove(found);
@@ -780,22 +778,34 @@ fn first_errors_in<'key>(
     confirmed
 }
 
-/// Where the blanks and line continuations from `start` on end, and how many lines the
-/// continuations join to the one of `start`: the next word that bash reads is that many lines on.
-fn past_continuations(text: &str, start: usize) -> (usize, i64) {
-    let mut end = start;
+/// The word or the operator that bash reads next from `start` on, and how many lines the line
+/// continuations before it join to the one of `start`. `None` where the line ends first.
+fn next_word(text: &str, start: usize) -> Option<(std::ops::Range<usize>, i64)> {
+    let mut start = start;
     let mut lines = 0;
-    loop {
-        let rest = &text[end..];
+    let rest = loop {
+        let rest = text.get(start..)?;
         if rest.starts_with([' ', '\t']) {
-            end += 1;
+            start += 1;
         } else if rest.starts_with("\\\n") {
-            end += 2;
+            start += 2;
             lines += 1;
         } else {
-            return (end, lines);
+            break rest;
         }
-    }
+    };
+    let is_in_an_operator = |c: char| "|&;()<>".contains(c);
+    let is_an_operator = rest.starts_with(is_in_an_operator);
+    let is_past_it = |(at, c): (usize, char)| {
+        c.is_ascii_whitespace()
+            || is_in_an_operator(c) != is_an_operator
+            || rest[at..].starts_with("\\\n")
+    };
+    let length = rest
+        .char_indices()
+        .find(|next| is_past_it(*next))
+        .map_or(rest.len(), |(at, _)| at);
+    (length > 0).then_some((start..start + length, lines))
 }
 
 /// The smallest command in whose text bash gives `error`. The ends of the commands are in the
@@ -821,16 +831,22 @@ fn command_of_the_error<'command>(
 }
 
 /// The text with spaces in place of a part of it. Each character keeps its bytes and each line
-/// its number.
+/// its number. A line continuation stays one: what follows it is not at the start of a line.
 fn with_spaces_for(text: &str, part: &std::ops::Range<usize>) -> String {
-    let blank = |c: char| {
-        if c == '\n' {
-            "\n".to_string()
-        } else {
-            " ".repeat(c.len_utf8())
+    let mut blanked = String::with_capacity(part.len());
+    let mut characters = text[part.clone()].chars();
+    while let Some(c) = characters.next() {
+        // A `\` escapes the character after it, which can be another `\`.
+        let escaped = (c == '\\').then(|| characters.next()).flatten();
+        match (c, escaped) {
+            (_, Some('\n')) => blanked.push_str("\\\n"),
+            ('\n', _) => blanked.push('\n'),
+            _ => {
+                let bytes = c.len_utf8() + escaped.map_or(0, char::len_utf8);
+                blanked.push_str(&" ".repeat(bytes));
+            }
         }
-    };
-    let blanked: String = text[part.clone()].chars().map(blank).collect();
+    }
     let mut text = text.to_string();
     text.replace_range(part.clone(), &blanked);
     text
@@ -2462,6 +2478,11 @@ mod tests {
             ("( time \\\n)\n", 2, 1),
             // The array is on the line that bash names, and has the next error.
             ("time \\\n|| x=( (1) )\n", 2, 2),
+            // Without a blank before it, the continuation is in the text of the finding.
+            ("time\\\n|| a\n", 2, 1),
+            ("{ time\\\n\\\n| a; }\n", 3, 1),
+            ("ti\\\nme \\\n&& a\n", 3, 1),
+            ("time\\\n|| x=( (1) )\n", 2, 2),
         ] {
             let message = crate::syntax_errors::bash_refusal(script).expect("bash runs");
             let on_the_line = format!("bash: line {line}: ");
@@ -2472,7 +2493,7 @@ mod tests {
             let port = crate::port_keys(script, "-", shell).expect("port");
             let refusals: Vec<_> = port.iter().filter(|k| k.code == 9003).collect();
             assert_eq!(refusals.len(), refused, "{script}");
-            assert_eq!((refusals[0].line, refusals[0].end_line), (1, 1), "{script}");
+            assert_eq!(refusals[0].line, 1, "{script}");
             let oracle: Vec<_> = port.iter().filter(|k| k.code != 9003).cloned().collect();
             assert_eq!(
                 ids(&sanctioned(script, "-", shell, &port, &oracle, None)),
@@ -2551,6 +2572,79 @@ mod tests {
         let script = "time a\nb | then c\n";
         assert!(first_error_of(script).starts_with("bash: line 2: "));
         assert_eq!(confirmed(script, &[&at(1, 1, 5)]), []);
+    }
+
+    /// With the finding taken out, bash often stops at another word. So the error counts only at
+    /// the next word: one of a later word is not an error of the finding, on whatever line.
+    #[test]
+    fn an_sc9003_before_other_words_has_no_error_of_a_later_word() {
+        let shell = Some("bash");
+        for (script, (column, end_line, end_column), stop) in [
+            ("if \\\ntrue; then x=( (1 2) ); fi\n", (1, 1, 3), (2, "(")),
+            ("while \\\ntrue; do x=( (1) ); done\n", (1, 1, 6), (2, "(")),
+            ("case \\\nx in a) x=( (1) );; esac\n", (1, 1, 5), (2, "(")),
+            ("for \\\ni in 1; do x=( (1) ); done\n", (1, 1, 4), (2, "(")),
+            ("a \\\n|| in b\n", (1, 1, 2), (2, "in")),
+            ("a \\\n||in b\n", (1, 1, 2), (2, "in")),
+            ("( a \\\n; b; in c )\n", (3, 1, 4), (2, "in")),
+            ("{ a \\\n; in b; }\n", (3, 1, 4), (2, "in")),
+            // The continuation is in the text of the finding.
+            ("if\\\n true; then x=( (1 2) ); fi\n", (1, 2, 1), (2, "(")),
+            // All on one line.
+            ("if true; then x=( (1 2) ); fi\n", (1, 1, 3), (1, "(")),
+            ("a || in b\n", (1, 1, 2), (1, "in")),
+        ] {
+            let (line, word) = stop;
+            let message = crate::syntax_errors::bash_refusal(script).expect("bash runs");
+            let expected =
+                format!("bash: line {line}: syntax error near unexpected token `{word}'");
+            assert_eq!(message, Some(expected), "{script}");
+            let finding = CommentKey {
+                column,
+                end_line,
+                end_column,
+                ..key(9003)
+            };
+            let places = places_of(script, "-", shell);
+            assert!(!places.commands.is_empty(), "{script}");
+            let none = [&finding; 0];
+            assert_eq!(
+                where_bash_stops(script, &places, &[&finding]),
+                none,
+                "{script}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_part_that_is_out_keeps_its_line_continuations() {
+        for (text, spaces) in [
+            ("time\\\n|| a", "    \\\n|| a"),
+            ("a\\\n\\\nb|| a", " \\\n\\\n || a"),
+            // The first backslash escapes the second, and the line ends.
+            ("a\\\\\n|| a", "   \n|| a"),
+            ("\u{e9}\\\u{e9}\n|| a", "     \n|| a"),
+        ] {
+            let part = 0..text.find('|').expect("an operator");
+            assert_eq!(with_spaces_for(text, &part), spaces);
+            let with_a_colon = format!(":{}", &spaces[1..]);
+            assert_eq!(with_a_colon_for(text, &part), with_a_colon);
+        }
+    }
+
+    #[test]
+    fn the_next_word_ends_at_a_blank_an_operator_or_a_line_continuation() {
+        for (text, expected) in [
+            (" || a", Some((1..3, 0))),
+            ("||in b", Some((0..2, 0))),
+            (" \\\n\t\\\nab|c", Some((6..8, 2))),
+            ("a\\\nb", Some((0..1, 0))),
+            (")\n", Some((0..1, 0))),
+            (" \nb", None),
+            (" \\\n", None),
+        ] {
+            assert_eq!(next_word(text, 0), expected, "{text}");
+        }
     }
 
     /// Bash reads an assignment after `declare` when the command runs.

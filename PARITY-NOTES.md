@@ -1015,10 +1015,10 @@ The harness removes an SC9003 that the oracle lacks when a new check of the
 script gives the same finding and the first error of `bash -n` is in the text of
 that finding. Bash names a line and no column, so the harness cuts the script
 off: at the end of the finding bash gives the same error, and at its start it
-does not. `time || a` needs the words after the finding. There the cut is at the
-end of the command around it, and the error must change when the finding is
-taken out. The line that bash names must be one of the finding. For the words
-after it, the line of the next word counts too where only line continuations
+does not. `time || a` needs the word after the finding. There the cuts are at the
+end and the start of that word, and the error must change when the finding is
+taken out. An error at a later word doesn't count. The line that bash names must
+be one of the finding, or the one of the next word where only line continuations
 stand between the two: after `time \` and a line break, bash stops at the `||`
 on the next line.
 
