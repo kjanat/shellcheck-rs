@@ -1405,6 +1405,9 @@ enum EndToken {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Twin {
     text: String,
+    /// The text for the question where a here document ends: the same lines, without the here
+    /// documents that the port does not read. The same length keeps the columns.
+    probe: String,
     /// Where each line comes from.
     lines: Vec<TwinLine>,
     /// Whether two here documents of the script have the same end token.
@@ -1449,6 +1452,7 @@ fn with_documents_ended(
         .split('\n')
         .map(|line| line.chars().collect())
         .collect();
+    let probe = without_other_documents(&lines, &documents)?;
     // The end tokens to write before a closing backtick, by its line and its place there.
     let mut ends = std::collections::BTreeMap::<(usize, usize), Vec<String>>::new();
     for (own, document) in documents.iter().enumerate() {
@@ -1478,10 +1482,7 @@ fn with_documents_ended(
         let end = &document.end;
         // A `<<-` document takes the tabs off a line, so another token can end there.
         let is_writable = !end.is_empty() && !end.contains('\n') && !end.starts_with('\t');
-        // Without a line feed between the word and the backtick no body starts, and the document is
-        // open there. Otherwise it may have its end, and only the oracle's note says that it is open.
-        let is_told_apart = word.line == close.line || names_only(script, end, &documents);
-        if !is_there || is_shared || !is_writable || !is_told_apart {
+        if !is_there || is_shared || !is_writable || !names_only(&probe, end, &documents) {
             return None;
         }
         ends.entry((index, backtick)).or_default().push(end.clone());
@@ -1489,9 +1490,31 @@ fn with_documents_ended(
     if ends.is_empty() {
         return None;
     }
+    let mut tokens = std::collections::BTreeSet::new();
+    let shares_an_end_token = !documents
+        .iter()
+        .all(|document| tokens.insert(&document.end));
+    let (text, lines) = with_end_tokens(script, &ends, place)?;
+    let (probe, _) = with_end_tokens(&probe, &ends, place)?;
+    Some(Twin {
+        text,
+        probe,
+        lines,
+        shares_an_end_token,
+    })
+}
+
+/// The script with the end tokens `ends`, each on a line of its own, and where each line comes
+/// from. The keys are the line and the place of a closing backtick.
+fn with_end_tokens(
+    script: &str,
+    ends: &std::collections::BTreeMap<(usize, usize), Vec<String>>,
+    place: EndToken,
+) -> Option<(String, Vec<TwinLine>)> {
     let mut twin = Vec::new();
     let mut origins = Vec::new();
-    for (index, line) in lines.iter().enumerate() {
+    for (index, line) in script.split('\n').enumerate() {
+        let line: Vec<char> = line.chars().collect();
         let number = i64::try_from(index).ok()? + 1;
         let mut start = 0;
         let mut below = Vec::new();
@@ -1517,14 +1540,40 @@ fn with_documents_ended(
         origins.extend(below.iter().map(|_| TwinLine::Added));
         twin.extend(below);
     }
-    let mut tokens = std::collections::BTreeSet::new();
-    Some(Twin {
-        text: twin.join("\n"),
-        lines: origins,
-        shares_an_end_token: !documents
-            .iter()
-            .all(|document| tokens.insert(&document.end)),
-    })
+    Some((twin.join("\n"), origins))
+}
+
+/// The script with `< ` for each `<<` that starts none of `documents`. The oracle can read one of
+/// those as a here document, since it parses the argument of `trap`, and the document could end at
+/// a line of the twin. A redirection from a file stands in the same place. In a text that no tool
+/// parses the change means nothing. `None` where the `<<` of a document is not right before its
+/// word.
+fn without_other_documents(lines: &[Vec<char>], documents: &[HereDocument]) -> Option<String> {
+    let mut operators = std::collections::BTreeSet::new();
+    for document in documents {
+        let start = &document.word.0;
+        let index = usize::try_from(start.line).ok()?.checked_sub(1)?;
+        let line = lines.get(index)?;
+        let before: String = line[..index_at_column(line, start.column)].iter().collect();
+        let before = before.trim_end();
+        let before = before.strip_suffix('-').unwrap_or(before);
+        let before = before.strip_suffix("<<")?;
+        operators.insert((index, before.chars().count()));
+    }
+    let mut script = Vec::new();
+    for (index, line) in lines.iter().enumerate() {
+        let mut text = line.clone();
+        for start in 0..line.len() {
+            let is_operator = line[start..].starts_with(&['<', '<'])
+                && line.get(start + 2) != Some(&'<')
+                && !line[..start].ends_with(&['<']);
+            if is_operator && !operators.contains(&(index, start)) {
+                text[start + 1] = ' ';
+            }
+        }
+        script.push(text.into_iter().collect::<String>());
+    }
+    Some(script.join("\n"))
 }
 
 /// The here documents of a script, as the port reads them.
@@ -1578,8 +1627,7 @@ fn here_documents(script: &str, filename: &str, shell: Option<&str>) -> Option<V
 
 /// Whether every `<<` of a script with a word that starts with `end`, without its quotes and
 /// backslashes, is one of `documents` with an end token that starts so. The oracle can read another
-/// one as a here document with this end token: it parses the argument of `trap`, and it takes every
-/// backslash out of a word.
+/// one as a here document with this end token, since it takes every backslash out of a word.
 fn names_only(script: &str, end: &str, documents: &[HereDocument]) -> bool {
     let plain = |text: &str| text.replace(['\'', '"', '\\'], "");
     let (text, word) = (plain(script), plain(end));
@@ -1643,31 +1691,37 @@ fn with_ends_read(
     twin: Twin,
     ask_the_oracle: impl Fn(&str) -> Option<Vec<CommentKey>>,
 ) -> Option<(String, Vec<TwinLine>)> {
-    let is_read = is_read_as_an_end(&twin.text, &twin.lines, &ask_the_oracle)?;
+    let is_read = is_read_as_an_end(&twin.probe, &twin.lines, &ask_the_oracle)?;
     if !is_read.contains(&false) {
         return Some((twin.text, twin.lines));
     }
     if !is_read.contains(&true) || twin.shares_an_end_token {
         return None;
     }
-    let mut is_read = is_read.into_iter();
+    let (text, lines) = with_lines_read(&twin.text, &twin.lines, &is_read);
+    let (probe, _) = with_lines_read(&twin.probe, &twin.lines, &is_read);
+    let is_read = is_read_as_an_end(&probe, &lines, ask_the_oracle)?;
+    (!is_read.contains(&false)).then_some((text, lines))
+}
+
+/// A twin without those of its own lines that have no `true` in `is_read`.
+fn with_lines_read(twin: &str, lines: &[TwinLine], is_read: &[bool]) -> (String, Vec<TwinLine>) {
+    let mut is_read = is_read.iter();
     let mut kept: Vec<(String, TwinLine)> = Vec::new();
-    for (text, origin) in twin.text.split('\n').zip(twin.lines) {
+    for (text, origin) in twin.split('\n').zip(lines) {
         match (origin, kept.last_mut()) {
-            (TwinLine::Added, _) if is_read.next() != Some(true) => {}
+            (TwinLine::Added, _) if is_read.next() != Some(&true) => {}
             // The rest of a line of the script, with nothing between the two any more.
             (TwinLine::Script { before, .. }, Some((start, TwinLine::Script { .. })))
-                if before > 0 =>
+                if *before > 0 =>
             {
                 start.push_str(text);
             }
-            _ => kept.push((text.to_string(), origin)),
+            _ => kept.push((text.to_string(), *origin)),
         }
     }
     let (texts, lines): (Vec<String>, Vec<TwinLine>) = kept.into_iter().unzip();
-    let twin = texts.join("\n");
-    let is_read = is_read_as_an_end(&twin, &lines, ask_the_oracle)?;
-    (!is_read.contains(&false)).then_some((twin, lines))
+    (texts.join("\n"), lines)
 }
 
 /// A finding on a twin with the lines `lines`, at its place in the script. `None` where it touches
@@ -4526,8 +4580,13 @@ mod tests {
             ),
             ("#!/bin/sh\nx=`<<E(`", vec!["backticks-end-here-document"]),
             ("#!/bin/sh\nx=`<<E(\n`", vec!["backticks-end-here-document"]),
+            // The second `<<E` is text that no tool parses.
             (
                 "#!/bin/sh\nx=`<<E(<<E`",
+                vec!["backticks-end-here-document"],
+            ),
+            (
+                "#!/bin/sh\nx=`<<E(<<E\n`",
                 vec!["backticks-end-here-document"],
             ),
             // The first document ends inside its backticks, and the second does not.
@@ -4707,6 +4766,12 @@ mod tests {
                 vec![],
             ),
             (
+                below_a_function(
+                    "x=`cat <<E\nE\ntrap 'cat <<E' 0`\nset -e\nE\necho \"$x\"\n",
+                ),
+                vec![],
+            ),
+            (
                 "#!/bin/sh\ng() {\n  if cd \"`cat <<E\nE\n`\" <<E; [ -n \"$1\" ]; then :; fi\nhi\nE\n}\ng x\n"
                     .to_string(),
                 vec![],
@@ -4866,16 +4931,31 @@ mod tests {
             below("x=`cat <<E\nE\n`\ncat <<E\nhi\nE\n").as_deref(),
             Some("x=`cat <<E\nE\n`\nE\ncat <<E\nhi\nE\n")
         );
-        // The oracle parses the argument of `trap`, and its end token for `\\E` is `E`.
-        assert_eq!(below("x=`cat <<E\nE\n`; trap 'cat <<E' 0\n"), None);
-        assert_eq!(below("x=`cat <<E\nE\n`; trap 'cat <<\"E\"' 0\n"), None);
+        // The oracle's end token for `\\E` is `E`.
         assert_eq!(below("x=`cat <<E\nE\n`; cat <<\\\\E\nhi\n\\E\n"), None);
+        // The oracle parses the argument of `trap`, and the text after a `(` is for no one to parse.
+        // The question where the document ends goes without them.
+        let probe = |script: &str| {
+            with_documents_ended(script, "-", None, EndToken::BelowTheLine)
+                .map(|twin| (twin.text, twin.probe))
+        };
+        let is = |text: &str, probe: &str| Some((text.to_string(), probe.to_string()));
         assert_eq!(
-            below("x=`cat <<E\nE\n`; trap 'cat <<F' 0\n").as_deref(),
-            Some("x=`cat <<E\nE\n`; trap 'cat <<F' 0\nE\n")
+            probe("x=`cat <<E\nE\n`; trap 'cat <<E; cat <<-F' 0\n"),
+            is(
+                "x=`cat <<E\nE\n`; trap 'cat <<E; cat <<-F' 0\nE\n",
+                "x=`cat <<E\nE\n`; trap 'cat < E; cat < -F' 0\nE\n"
+            )
         );
-        // This document is open for certain, whatever the text after it says.
-        assert_eq!(below("x=`<<E(<<E`\n").as_deref(), Some("x=`<<E(<<E`\nE\n"));
+        assert_eq!(
+            probe("x=`cat <<- E(<<E\n`; cat <<F\nF\n"),
+            is(
+                "x=`cat <<- E(<<E\n`; cat <<F\nE\nF\n",
+                "x=`cat <<- E(< E\n`; cat <<F\nE\nF\n"
+            )
+        );
+        assert_eq!(probe("x=`cat <<E\nE\n`; cat <<<E\n"), None);
+        assert_eq!(probe("x=`cat <<E\nE\n`; trap 'cat <'\"<E\" 0\n"), None);
         // A `<<-` document ends at a tab and `E`.
         assert_eq!(below("x=`cat <<'\tE')`; cat <<-F\nF\n"), None);
     }

@@ -603,12 +603,11 @@ class explains nothing where another document with the same end token starts bef
 the added line and does not end before this one starts. Where the oracle does not
 read one of the added lines as an end, the class needs end tokens that all differ.
 
-A document with no line feed between its word and the closing backtick is open for
-certain. One with a line feed there may have its end, and only SC1118 says that it is
-open. Then the class explains nothing where a `<<` with that word is no document of
-the script to the port, as in the argument of `trap`, in a comment, or for `<<\\E`,
-which ShellCheck ends at `E`. Some scripts with an open document and a second one with
-its end token count as a difference for all that.
+The oracle can read a here document that the port does not, as in the argument of
+`trap`. So the harness asks where a document ends with `< ` in place of each such `<<`.
+ShellCheck ends a document with the word `<<\\E` at `E`, and the class explains
+nothing for an end token `E` beside it. Some scripts with an open document and a second
+one with its end token count as a difference for all that.
 
 The findings to explain must be those the oracle gives when the harness asks it
 about the script again. A shifted or an added finding on either side breaks the
