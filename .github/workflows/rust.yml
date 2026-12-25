@@ -153,6 +153,9 @@ jobs:
         run: cargo test -p rshellcheck
 
       - name: Test the conformance harness
+        # Without this a test that asks the oracle or reads the upstream tree
+        # passes unrun when that is not where the test looks for it.
+        env: { CONFORMANCE_REQUIRE_ORACLE: "1" }
         run: cargo test --locked -p conformance
 
       - name: Conformance gate
