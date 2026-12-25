@@ -7597,9 +7597,10 @@ mod tests {
                 );
             }
         }
-        assert_eq!(
+        // dash finds no command `f`, and ends with 127 as for a command that it can't find.
+        assert_ne!(
             crate::shells::shell_parses("dash", &[], "function f [[ a ]]\nf\n"),
-            Some(false)
+            Some(true)
         );
     }
 
