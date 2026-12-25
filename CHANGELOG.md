@@ -71,6 +71,11 @@
 - A function definition with a backslash and a line break between its name and
   the parentheses, such as `foo \` and `() { echo hi; }`, is valid. The parser
   refused it with SC1036 and SC1088.
+- A command in backticks that a backslash continues on the next line, such as
+  `` `foo \ `` and ``bar`baz``, no longer gets SC1078 and SC1079.
+- A keyword over a line continuation, such as `i\` and `f true; then`, is a keyword,
+  as in the shell. So is one with the line continuation right behind it, such as
+  `done\` and `| sort`. The parser refused both, as ShellCheck does.
 
 ## [2.0.0] - 2026-12-12
 

@@ -6,14 +6,14 @@ a faithful port and gating it against the Haskell binary as an oracle.
 Correct output comes first. An entry's **Port** line says whether the port
 already differs. An entry that the port still reproduces is a bug to fix here.
 A difference needs a *sanctioned deviation*, a class that the conformance
-harness proves from evidence it gathers while comparing. Today there are twelve
+harness proves from evidence it gathers while comparing. Today there are thirteen
 classes: `upstream-false-parse-error` (the oracle rejects the file, the port
 does not, `<shell> -n` agrees with the port, and the oracle gives the port's
 findings for a twin of the script that it does parse), `interpreter-path-typo`,
 `upstream-function-tail-cd`, `completed-statement-notes`, `unclosed-test-quote`,
 `added-dialect`, `stable-trap-variables`, `equal-constants`,
 `backticks-over-lines`, `backticks-end-here-document`,
-`signal-only-cleanup-trap` and `refused-by-bash`. See
+`signal-only-cleanup-trap`, `refused-by-bash` and `split-keyword`. See
 `crates/conformance/src/deviations.rs`; missing evidence means the difference
 counts as a divergence, so each class fails closed.
 
@@ -1446,6 +1446,72 @@ satisfy another class. Without bash the difference counts as a divergence.
 
 `cargo conformance-syntax` lists the scripts that bash refuses and that get no
 error at all.
+
+## A keyword over a line continuation
+
+The shell removes a backslash and the line feed after it before it looks for
+keywords. ShellCheck wants all letters of a keyword on one line, and whitespace or
+an operator right behind them.
+
+```
+$ cat t1
+i\
+f true; th\
+en echo ok; fi
+$ cat t2
+if true; then echo a; fi\
+; echo b
+$ cat t3
+i\
+f true; th\
+en echo ok; f\
+i
+```
+
+**What the shells do.** bash and dash print `ok` for `t1` and `t3`, and `a` and `b`
+for `t2`.
+
+**You get**
+
+```
+-:2:9: warning: Use semicolon or linefeed before 'then' (or quote to make it literal). [SC1010]
+-:3:13: error: Parsing stopped here. Is this keyword correctly matched up? [SC1089]
+```
+
+```
+-:1:1: error: Couldn't find 'fi' for this 'if'. [SC1046]
+-:1:1: error: Couldn't parse this if expression. Fix to allow more checks. [SC1073]
+-:1:23: warning: Use semicolon or linefeed before 'fi' (or quote to make it literal). [SC1010]
+-:3:1: error: Expected 'fi' matching previously mentioned 'if'. [SC1047]
+-:3:1: error: Expected 'fi'. Fix any mentioned problems and try again. [SC1072]
+```
+
+```
+-:2:9: warning: Use semicolon or linefeed before 'then' (or quote to make it literal). [SC1010]
+-:3:13: warning: Use semicolon or linefeed before 'fi' (or quote to make it literal). [SC1010]
+```
+
+**Port: diverges.** Deviation `split-keyword`. The port reads the keywords and
+reports nothing for the three scripts. A script that still does not parse is parsed
+again as ShellCheck reads it, so its errors stay ShellCheck's.
+
+ShellCheck can accept a script that the shell refuses, where it reads the split keyword
+as the name of a command. Bash and dash stop at `if a; then b; e\` and `lif c; fi` for its
+missing `then`. There the port gives the errors of the first parse, which are those of
+the same script on one line. An SC9003 at the word where bash stops takes their place, as
+for `{ a; d\` and `one; }`.
+
+The harness writes a twin of the script with each keyword in one piece, and spaces
+in place of the letters on the later lines. The port must find the same in both, and
+ShellCheck's findings on the twin must equal the port's, or satisfy another class.
+Only a word that the port read as a keyword changes, or the word that its error blames
+where the shell stops, such as a `done` without a loop. The same letters in a comment or a
+string stay as they are. So does a keyword in the text of a `trap` or a here document,
+and one at which the shell stops while the error blames another word, as the `elif` of
+`if a; then b; else c; e\` and `lif d; fi`. The harness reports such a script as
+different.
+
+Both tools still miss `[[` with a line continuation between the brackets.
 
 ## A filename that starts with `-`
 
