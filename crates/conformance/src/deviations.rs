@@ -3029,40 +3029,88 @@ fn spelled_for_upstream(
 }
 
 /// Whether the shell accepts a script. `-n` runs no `shopt -s extglob`, so bash gets that option with
-/// a script that sets it.
+/// a script that sets it. Bash parses a whole line before it runs any of it: the option must be set
+/// by a line that bash accepts without it, together with all lines above.
 fn accepts_where_it_runs(
     script: &str,
     filename: &str,
     shell: Option<&str>,
     interpreter: &str,
 ) -> bool {
-    use rshellcheck_core::ast::InnerToken;
     if shell_accepts(script, interpreter) == Some(true) {
         return true;
     }
+    let lines = (interpreter == "bash").then(|| lines_until_extglob(script, filename, shell));
+    lines.flatten().is_some_and(|lines| {
+        let start: String = script.split_inclusive('\n').take(lines).collect();
+        let args = ["-O", "extglob", "-n"];
+        shell_accepts(&start, interpreter) == Some(true)
+            && crate::shells::shell_parses(interpreter, &args, script) == Some(true)
+    })
+}
+
+/// How many lines a script has up to the end of the first `shopt -s extglob` that always runs: one
+/// in no function, condition, list, pipeline or subshell. `None` without one, and where another
+/// `shopt` can switch the option off.
+fn lines_until_extglob(script: &str, filename: &str, shell: Option<&str>) -> Option<usize> {
+    use rshellcheck_core::ast::InnerToken;
     let parsed = rshellcheck_core::parser::parse_script_with(
         filename,
         script,
         shell.is_some(),
         shell_hint(filename, shell),
     );
-    let mut sets_extglob = false;
-    if let Some(root) = parsed.root.filter(|_| interpreter == "bash") {
-        root.visit_preorder(&mut |token| {
-            if let InnerToken::T_SimpleCommand { words, .. } = &*token.inner {
-                let text = rshellcheck_core::ast_lib::get_literal_string;
-                let words: Vec<_> = words.iter().map(text).collect();
-                let is = |word: Option<&Option<String>>, expected: &str| {
-                    word.is_some_and(|word| word.as_deref() == Some(expected))
-                };
-                sets_extglob |= is(words.first(), "shopt")
-                    && is(words.get(1), "-s")
-                    && words.iter().skip(2).any(|word| is(Some(word), "extglob"));
+    let literal = rshellcheck_core::ast_lib::get_literal_string;
+    let sets = |words: &[Option<String>]| {
+        let words: Option<Vec<&str>> = words.iter().map(Option::as_deref).collect();
+        words.is_some_and(|words| match words.as_slice() {
+            ["shopt", "-s", options @ ..] => {
+                options.contains(&"extglob") && !options.iter().any(|o| o.starts_with('-'))
             }
-        });
+            _ => false,
+        })
+    };
+    let root = parsed.root?;
+    let mut is_certain = true;
+    root.visit_preorder(&mut |token| match &*token.inner {
+        InnerToken::T_Function { name, .. } => is_certain &= name != "shopt",
+        InnerToken::T_SimpleCommand { words, .. } => {
+            let words: Vec<_> = words.iter().map(literal).collect();
+            let is = |word: &Option<String>, expected| word.as_deref() == Some(expected);
+            let only_sets = words.get(1).is_some_and(|word| is(word, "-s"));
+            let names = |word: &Option<String>| word.is_none() || is(word, "extglob");
+            is_certain &= !words.iter().any(|word| is(word, "shopt"))
+                || is(&words[0], "shopt") && only_sets
+                || !words.iter().any(names);
+        }
+        _ => {}
+    });
+    let mut top = &root;
+    while let InnerToken::T_Annotation { token, .. } = &*top.inner {
+        top = token;
     }
-    let args = ["-O", "extglob", "-n"];
-    sets_extglob && crate::shells::shell_parses(interpreter, &args, script) == Some(true)
+    let InnerToken::T_Script { commands, .. } = &*top.inner else {
+        return None;
+    };
+    let line = commands.iter().find_map(|command| {
+        let mut command = command;
+        loop {
+            command = match &*command.inner {
+                InnerToken::T_Pipeline { commands, .. } => match commands.as_slice() {
+                    [only] => only,
+                    _ => return None,
+                },
+                InnerToken::T_Redirecting { redirs, cmd } if redirs.is_empty() => cmd,
+                InnerToken::T_SimpleCommand { assignments, words } if assignments.is_empty() => {
+                    let texts: Vec<_> = words.iter().map(literal).collect();
+                    let last = words.last().filter(|_| sets(&texts))?;
+                    return Some(parsed.positions.get(&last.id())?.1.line);
+                }
+                _ => return None,
+            };
+        }
+    })?;
+    usize::try_from(line).ok().filter(|_| is_certain)
 }
 
 /// The script with each edit. `None` where the text that an edit replaces is not there.
@@ -5889,8 +5937,38 @@ mod tests {
         // `-n` accepts the last one only with the option.
         let script = "f() if true; then echo !(a); fi\n";
         assert_eq!(sanctions("bash", script), [""; 0]);
-        let script = format!("shopt -s extglob\n{script}");
-        assert_eq!(sanctions("bash", &script), ["upstream-false-parse-error"]);
+        for start in [
+            "shopt -s extglob\n",
+            "echo; shopt -s nullglob extglob; echo\n\n",
+            "if :; then\n  shopt -s nullglob\nfi\nshopt -s extglob\n",
+        ] {
+            let script = format!("{start}{script}");
+            let expected = ["upstream-false-parse-error"];
+            assert_eq!(sanctions("bash", &script), expected, "{start}");
+        }
+        // Bash refuses these where it runs them, or may do so.
+        for start in [
+            "shopt -s extglob; ",
+            "g() { shopt -s extglob; }\n",
+            "if :; then shopt -s extglob; fi\n",
+            "false && shopt -s extglob\n",
+            "(shopt -s extglob)\n",
+            "shopt -s extglob | cat\n",
+            "shopt -s extglob &\n",
+            "! shopt -s extglob\n",
+            "shopt -s extglob </nonexistent\n",
+            "shopt -s -o extglob\n",
+            "shopt -s extglob\nshopt -u extglob\n",
+            "shopt -s extglob\nbuiltin shopt -u extglob\n",
+            "o=extglob\nshopt -s extglob\nshopt -u \"$o\"\n",
+            "shopt() { :; }\nshopt -s extglob\n",
+            "echo !(b)\nshopt -s extglob\n",
+        ] {
+            let script = format!("{start}{script}");
+            assert_eq!(sanctions("bash", &script), [""; 0], "{start}");
+        }
+        let script = format!("{script}shopt -s extglob\n");
+        assert_eq!(sanctions("bash", &script), [""; 0]);
     }
 
     /// The oracle answers for `command [ $a $o 0 ]`.

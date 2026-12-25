@@ -757,16 +757,18 @@ partly takes. The same goes for a loop with braces around its commands in `sh` a
 that still does not parse gets upstream's comments, as in item 2.
 
 The harness asks the shell that the port checks the script as whether it accepts
-the script. A script that sets `extglob` gets that option there. The shell also runs
-a function with a body of the same kind. The harness then asks the oracle about the
-same script with `{` before the body and `; }` behind it. The port's findings on that
-twin must be its findings on the script, moved by the added text. The oracle's
-findings on the twin must equal them or satisfy another class. What the oracle finds
-in the script beside the refusal and its advice there (SC1064, and for `((` also
-SC1036, SC1044, SC1065 and SC1141), the port must find too. Where the oracle refuses
-nothing, as for `f() (( 2 > 1 ))`, its findings must be the ones that it gives when
-asked again about the script. A finding on a whole loop also spans a comment behind
-it. The twin has none there, so that difference counts.
+the script. A script that sets `extglob` gets that option there, if a plain `shopt
+-s extglob` stands on a line above the first extended glob and no other `shopt` can
+switch the option off: bash parses a line before it runs it. The shell also runs a
+function with a body of the same kind. The harness then asks the oracle about the
+same script with `{` before the body and `; }` behind it. The port's findings on
+that twin must be its findings on the script, moved by the added text. The oracle's
+findings on the twin must equal them or satisfy another class. What the oracle
+finds in the script beside the refusal and its advice there (SC1064, and for `((`
+also SC1036, SC1044, SC1065 and SC1141), the port must find too. Where the oracle
+refuses nothing, as for `f() (( 2 > 1 ))`, its findings must be the ones that it
+gives when asked again about the script. A finding on a whole loop also spans a
+comment behind it. The twin has none there, so that difference counts.
 
 ---
 
