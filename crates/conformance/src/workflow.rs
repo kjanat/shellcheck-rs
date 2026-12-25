@@ -12,7 +12,8 @@ use crate::validity;
 const WORKFLOW: &str = ".github/workflows/rust.yml";
 
 /// The `paths` of the `push` trigger, one `- "pattern"` per line. `None` without the list, where
-/// every push starts the workflow. A trigger or a list in another form gives no path.
+/// every push starts the workflow. A trigger or a list in another form gives no path, and so does
+/// `paths-ignore`.
 fn push_paths(workflow: &str) -> Option<Vec<String>> {
     let mut trigger = workflow
         .lines()
@@ -22,8 +23,10 @@ fn push_paths(workflow: &str) -> Option<Vec<String>> {
     }
     let mut keys = trigger
         .take_while(|line| line.starts_with("    "))
-        .skip_while(|line| !line.starts_with("    paths:"));
-    keys.next()?;
+        .skip_while(|line| !line.starts_with("    paths"));
+    if keys.next()? != "    paths:" {
+        return Some(Vec::new());
+    }
     Some(
         keys.map_while(|line| line.strip_prefix("      - "))
             .map(|pattern| pattern.trim_matches('"').to_string())
@@ -75,7 +78,8 @@ fn files_named(workflow: &str, root: &Path) -> Vec<String> {
 }
 
 /// What `cargo test -p conformance` and the gates read from the repository, apart from the crates
-/// themselves: a file, or one file below a directory.
+/// themselves, and the settings of the job that formats and lints: a file, or one file below a
+/// directory.
 fn files_read() -> Vec<String> {
     let below = |directory: &str| format!("{directory}/a-file");
     vec![
@@ -94,6 +98,10 @@ fn files_read() -> Vec<String> {
         validity::REPORT.to_string(),
         validity::RULES.to_string(),
         below(validity::SPECS),
+        "clippy.toml".to_string(),
+        "kprint.toml".to_string(),
+        "rustfmt.toml".to_string(),
+        "tombi.toml".to_string(),
     ]
 }
 
@@ -130,6 +138,7 @@ fn the_paths_of_the_push_trigger_are_read_from_the_workflow() {
     for another_form in [
         "on:\n  push: { branches: [master], paths: [a] }\n",
         "on:\n  push:\n    paths: [a]\n",
+        "on:\n  push:\n    paths-ignore:\n      - a\n",
         "on:\n  pull_request: null\n",
     ] {
         assert_eq!(push_paths(another_form), Some(Vec::new()), "{another_form}");

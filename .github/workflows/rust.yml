@@ -5,6 +5,10 @@ on:
     branches: [master]
     paths:
       - "mise.toml"
+      - "clippy.toml"
+      - "kprint.toml"
+      - "rustfmt.toml"
+      - "tombi.toml"
       - ".github/workflows/rust.yml"
       - "**/Cargo.*"
       - ".cargo/**"
