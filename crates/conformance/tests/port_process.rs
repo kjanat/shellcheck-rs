@@ -30,11 +30,13 @@ fn harness(name: &str, script: &str, first: &str) -> std::io::Result<(PathBuf, C
     std::fs::create_dir_all(&scripts)?;
     std::fs::write(scripts.join("a.sh"), script)?;
     let oracle = scratch.join("oracle");
-    let body = format!("#!/bin/sh\n{first}\necho '{{\"comments\":[]}}'\n");
+    let version = "[ \"$1\" = --version ] && echo 'version: fake' && exit 0";
+    let body = format!("#!/bin/sh\n{version}\n{first}\necho '{{\"comments\":[]}}'\n");
     std::fs::write(&oracle, body)?;
     std::fs::set_permissions(&oracle, std::fs::Permissions::from_mode(0o755))?;
     let mut command = Command::new(HARNESS);
     command.arg("real-scripts").arg("--oracle").arg(oracle);
+    command.arg("--any-oracle-version");
     command.arg("--scripts").arg(scripts);
     Ok((scratch, command))
 }

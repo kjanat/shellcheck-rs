@@ -282,6 +282,8 @@ fn unclosed_test_quote(script: &str, port: &[CommentKey], oracle: &[CommentKey])
         || !matches!(
             old.message.as_str(),
             "Expected comparison operator (don't wrap commands in []/[[]]). Fix any mentioned problems and try again."
+                | "Expected a test operator. Fix any mentioned problems and try again."
+                | "Unexpected operator. Fix any mentioned problems and try again."
                 | " Fix any mentioned problems and try again."
         )
         || !matches!(
@@ -295,9 +297,9 @@ fn unclosed_test_quote(script: &str, port: &[CommentKey], oracle: &[CommentKey])
     {
         return false;
     }
+    // A report counts a tab as one column.
     let eof = script.chars().fold((1, 1), |(line, col), c| match c {
         '\n' => (line + 1, 1),
-        '\t' => (line, col + 8 - ((col - 1) % 8)),
         _ => (line, col + 1),
     });
     if (new.line, new.column) != eof || (new.end_line, new.end_column) != eof {
@@ -1100,7 +1102,7 @@ fn shell_accepts(script: &str, interpreter: &str) -> Option<bool> {
 
 /// Whether the oracle misses the end of a here document only for the quotes in its word. The
 /// evidence is the oracle's own answer on the twin of the script, which must equal the port's.
-/// What else the oracle finds in the script itself, the port must find too.
+/// What else the oracle finds in the script itself, the port must find too, and as many times.
 fn here_document_end(
     script: &str,
     filename: &str,
@@ -1112,12 +1114,13 @@ fn here_document_end(
     let is_the_refusal = |key: &CommentKey| {
         key.code == UNTERMINATED_HERE_DOCUMENT || FATAL_PARSE_CODES.contains(&key.code)
     };
+    let count_in = |keys: &[CommentKey], key| keys.iter().filter(|k| *k == key).count();
     [1072, UNTERMINATED_HERE_DOCUMENT]
         .iter()
         .all(|code| codes(oracle).contains(code))
         && oracle
             .iter()
-            .all(|key| is_the_refusal(key) || port.contains(key))
+            .all(|key| is_the_refusal(key) || count_in(oracle, key) <= count_in(port, key))
         && here_document_twin(script, filename, shell)
             .and_then(|twin| ask_the_oracle(&twin))
             .is_some_and(|keys| keys == port)
@@ -1719,6 +1722,168 @@ mod tests {
         }
     }
 
+    /// The json1 comment of `key`, for the file `@FILE@`.
+    #[cfg(unix)]
+    fn json1(key: &CommentKey) -> serde_json::Value {
+        let replacement = |r: &crate::ReplacementKey| {
+            serde_json::json!({
+                "line": r.line,
+                "endLine": r.end_line,
+                "column": r.column,
+                "endColumn": r.end_column,
+                "insertionPoint": r.insertion_point,
+                "precedence": r.precedence,
+                "replacement": r.replacement,
+            })
+        };
+        let fix = key.fix.as_ref().map(|replacements| {
+            let replacements: Vec<_> = replacements.iter().map(replacement).collect();
+            serde_json::json!({ "replacements": replacements })
+        });
+        serde_json::json!({
+            "file": "@FILE@",
+            "line": key.line,
+            "endLine": key.end_line,
+            "column": key.column,
+            "endColumn": key.end_column,
+            "level": key.level,
+            "code": key.code,
+            "message": key.message,
+            "fix": fix,
+        })
+    }
+
+    /// A stand-in for the oracle. It answers a script that holds `text` with `keys`, and ends
+    /// with 2 where `fails`, else as ShellCheck ends. It finds nothing in any other script.
+    #[cfg(unix)]
+    fn answering(
+        scratch: &crate::oracle::testing::Scratch,
+        answers: &[(&str, &[CommentKey], bool)],
+    ) -> Oracle {
+        let answer = |(text, keys, fails): &(&str, &[CommentKey], bool)| {
+            let comments: Vec<_> = keys.iter().map(json1).collect();
+            let report = serde_json::json!({ "comments": comments });
+            let status = if *fails {
+                2
+            } else {
+                i32::from(!keys.is_empty())
+            };
+            format!(
+                "if grep -qF -e '{text}' \"$file\"; then\nsed \"s|@FILE@|$file|g\" <<'JSON'\n\
+                 {report}\nJSON\nexit {status}\nfi\n"
+            )
+        };
+        let answers: Vec<_> = answers.iter().map(answer).collect();
+        let body = format!(
+            "for file; do :; done\n{}echo '{{\"comments\":[]}}'",
+            answers.concat()
+        );
+        crate::oracle::testing::fake_oracle(scratch.path(), &body)
+    }
+
+    /// The classes for a difference, where the oracle's answer to each probe is one of `answers`.
+    #[cfg(unix)]
+    fn sanctions_with_answers(
+        test: &str,
+        (script, filename, shell): (&str, &str, Option<&str>),
+        port: &[CommentKey],
+        oracle: &[CommentKey],
+        answers: &[(&str, &[CommentKey], bool)],
+    ) -> Vec<&'static str> {
+        let scratch = crate::oracle::testing::Scratch::new(test);
+        let runner = answering(&scratch, answers);
+        ids(&sanctioned(
+            script,
+            filename,
+            shell,
+            port,
+            oracle,
+            Some(&runner),
+        ))
+    }
+
+    /// The floor of an added dialect is the oracle's answer. A run that failed gives none.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_run_of_the_oracle_gives_no_floor_for_an_added_dialect() {
+        let script = "#!/bin/zsh\necho $x\n";
+        let port = crate::port_keys(script, "-", None).expect("port");
+        assert!(port.iter().any(|k| k.code == 2154), "{port:?}");
+        let oracle = [unsupported(1071, SC1071)];
+        let sanctions = |fails| {
+            let answers: [(&str, &[CommentKey], bool); 1] = [("", &port, fails)];
+            sanctions_with_answers("probe-floor", (script, "-", None), &port, &oracle, &answers)
+        };
+        assert_eq!(sanctions(false), ["added-dialect"]);
+        assert_eq!(sanctions(true), [""; 0]);
+    }
+
+    /// The oracle's SC2016 for the text on one line is the evidence. A run that failed gives none.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_run_of_the_oracle_confirms_no_backticks_over_lines() {
+        let script = "echo '`a\nb`'";
+        let port = crate::port_keys(script, "a.bash", None).expect("port");
+        let added: Vec<_> = port.iter().filter(|k| k.code == 2016).cloned().collect();
+        let [finding] = added.as_slice() else {
+            panic!("{port:?}");
+        };
+        let oracle: Vec<_> = port.iter().filter(|k| k.code != 2016).cloned().collect();
+        let (_, on_one_line) = on_one_line(script, finding).expect("a twin");
+        let sanctions = |fails| {
+            let answers: [(&str, &[CommentKey], bool); 1] =
+                [("", std::slice::from_ref(&on_one_line), fails)];
+            let script = (script, "a.bash", None);
+            sanctions_with_answers("probe-backticks", script, &port, &oracle, &answers)
+        };
+        assert_eq!(sanctions(false), ["backticks-over-lines"]);
+        assert_eq!(sanctions(true), [""; 0]);
+    }
+
+    /// Both answers about a `#` in a function's name are the oracle's: the one for the name as a
+    /// comment, and the one for the twin. A run that failed gives neither.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_run_of_the_oracle_explains_no_hash_in_a_function_name() {
+        if shell_accepts("function a#b { :; }\n", "bash") != Some(true) {
+            return;
+        }
+        let script = "#!/bin/bash\nfunction a#b {\n  echo\n}\na#b\n";
+        let port = crate::port_keys(script, "-", None).expect("port");
+        let (twin, on_the_twin) = twin_without_hashes(script, "-", None, &port).expect("a twin");
+        assert!(twin.contains("a@b"), "{twin}");
+        // A code that is not one of a refusal, so that the answer of bash alone explains nothing.
+        let oracle = [key(1073), key(1064), key(1072)];
+        let sanctions = |comment_fails, twin_fails| {
+            let answers: [(&str, &[CommentKey], bool); 2] = [
+                ("a #b", &oracle, comment_fails),
+                ("a@b", &on_the_twin, twin_fails),
+            ];
+            sanctions_with_answers("probe-hash", (script, "-", None), &port, &oracle, &answers)
+        };
+        assert_eq!(sanctions(false, false), ["upstream-false-parse-error"]);
+        assert_eq!(sanctions(true, false), [""; 0]);
+        assert_eq!(sanctions(false, true), [""; 0]);
+    }
+
+    /// The oracle's answer on the twin of a here document is the evidence. A run that failed
+    /// gives none.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_run_of_the_oracle_closes_no_here_document() {
+        let script = "\tcat <<'a'b >f\n$x\nab\necho $undefined\n";
+        let shell = Some("bash");
+        let port = crate::port_keys(script, "-", shell).expect("port");
+        let oracle = [key(1009), key(1073), key(1044), key(1072)];
+        let sanctions = |fails| {
+            let answers: [(&str, &[CommentKey], bool); 1] = [("", &port, fails)];
+            let script = (script, "-", shell);
+            sanctions_with_answers("probe-here-document", script, &port, &oracle, &answers)
+        };
+        assert_eq!(sanctions(false), ["upstream-false-parse-error"]);
+        assert_eq!(sanctions(true), [""; 0]);
+    }
+
     #[test]
     fn completed_notes_require_exact_independent_prefix_evidence() {
         let script = "echo $10\nif\n";
@@ -1749,6 +1914,75 @@ mod tests {
             &unrelated,
             &oracle
         ));
+    }
+
+    /// ShellCheck reads a quote in the place of a test operator as a quoted operator, and has four
+    /// messages where the quote never closes. Each is this class, and only with the rest of the
+    /// findings equal.
+    #[test]
+    fn each_message_for_an_unclosed_test_quote_needs_the_exact_rest() {
+        const END: &str = " Fix any mentioned problems and try again.";
+        const NO_COMPARISON: &str =
+            "Expected comparison operator (don't wrap commands in []/[[]]).";
+        const NO_OPERATOR: &str = "Expected a test operator.";
+        const WRONG_OPERATOR: &str = "Unexpected operator.";
+        fn stop(keys: &mut [CommentKey]) -> &mut CommentKey {
+            keys.iter_mut().find(|k| k.code == 1072).unwrap()
+        }
+        if Command::new("bash").arg("--version").output().is_err() {
+            return;
+        }
+        let shell = Some("bash");
+        let runner = crate::oracle::test_oracle();
+        for (script, message) in [
+            ("[* '", NO_COMPARISON),
+            ("[ o '-eq", ""),
+            ("[o '- ", NO_OPERATOR),
+            ("[o '-", NO_OPERATOR),
+            ("[ o \"- ", NO_OPERATOR),
+            ("[[ o '-\t", NO_OPERATOR),
+            ("[ o\t'-eq", ""),
+            ("\t[* '\t", NO_COMPARISON),
+            ("[o '-\t", NO_OPERATOR),
+            ("[o '-o ", WRONG_OPERATOR),
+            ("[ o \"-a x", WRONG_OPERATOR),
+            ("[[ o '-o b ]]", WRONG_OPERATOR),
+        ] {
+            let port = crate::port_keys(script, "-", shell).expect("port");
+            let mut oracle = port.clone();
+            stop(&mut oracle).message = format!("{message}{END}");
+            let sanctions = |port: &[CommentKey], oracle: &[CommentKey]| {
+                ids(&sanctioned(script, "-", shell, port, oracle, None))
+            };
+            assert_eq!(
+                sanctions(&port, &oracle),
+                ["unclosed-test-quote"],
+                "{script}"
+            );
+            let mut shifted = port.clone();
+            stop(&mut shifted).column += 1;
+            assert_eq!(sanctions(&shifted, &oracle), [""; 0], "{script}");
+            let mut unrelated = port.clone();
+            unrelated.push(key(9999));
+            assert_eq!(sanctions(&unrelated, &oracle), [""; 0], "{script}");
+            let mut unrelated = oracle.clone();
+            unrelated.push(key(9999));
+            assert_eq!(sanctions(&port, &unrelated), [""; 0], "{script}");
+            let mut other = oracle;
+            stop(&mut other).message = format!("Expected test to end here.{END}");
+            assert_eq!(sanctions(&port, &other), [""; 0], "{script}");
+            // The message is the one that ShellCheck gives for this script.
+            if let Some(runner) = &runner {
+                let (comments, _) = runner.check_one(script, shell).expect("oracle runs");
+                let mut oracle = crate::oracle_keys(&comments);
+                assert_eq!(stop(&mut oracle).message, format!("{message}{END}"));
+                assert_eq!(
+                    sanctions(&port, &oracle),
+                    ["unclosed-test-quote"],
+                    "{script}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -3421,6 +3655,9 @@ mod tests {
         let mut shifted = port[0].clone();
         shifted.line += 1;
         assert!(!accepts_oracle(&with(shifted)));
+        // Two equal findings of the oracle are not the one of the port.
+        let twice = [&oracle[..], &[port[0].clone(), port[0].clone()]].concat();
+        assert!(!accepts_oracle(&twice));
     }
 
     #[test]
@@ -3482,5 +3719,39 @@ mod tests {
         assert!(
             sanctioned("! # c", "-", Some("bash"), &[key(1072)], &[key(1072)], None).is_empty()
         );
+    }
+
+    /// The two negative tests for a script that bash accepts and the oracle rejects, on the
+    /// oracle's side: what it finds besides the refusal is the port's to find at the same place.
+    #[test]
+    fn another_finding_of_the_oracle_is_no_false_parse_error() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        let (script, shell) = ("!;true", Some("bash"));
+        if shell_accepts(script, "bash") != Some(true) {
+            return;
+        }
+        let port = crate::port_keys(script, "-", shell).expect("port");
+        let (comments, _) = runner.check_one(script, shell).expect("oracle runs");
+        let oracle = crate::oracle_keys(&comments);
+        assert_eq!(codes(&oracle), [1035, 1072]);
+        let sanctions = |oracle: &[CommentKey]| {
+            ids(&sanctioned(
+                script,
+                "-",
+                shell,
+                &port,
+                oracle,
+                Some(&runner),
+            ))
+        };
+        assert_eq!(sanctions(&oracle), ["upstream-false-parse-error"]);
+        let mut shifted = oracle.clone();
+        shifted[0].column += 1;
+        assert_eq!(sanctions(&shifted), [""; 0]);
+        let mut unrelated = oracle;
+        unrelated.insert(1, key(9999));
+        assert_eq!(sanctions(&unrelated), [""; 0]);
     }
 }

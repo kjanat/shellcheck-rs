@@ -301,7 +301,7 @@ pub fn run(args: &Args) -> Result<bool, String> {
 /// input, as JSON.
 pub fn run_classes(args: &Args) -> Result<bool, String> {
     end_with(args.harness);
-    // ShellCheck gets the limits of the process that starts it. It needs 1.3 gigabytes for the
+    // ShellCheck gets the limits of the process that starts it. It needs 1.5 gigabytes for the
     // hungriest question about a pinned script.
     limit(Limited::Memory)?;
     let input = read_input()?;
