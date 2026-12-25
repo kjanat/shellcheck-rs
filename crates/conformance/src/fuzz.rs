@@ -449,6 +449,25 @@ fn mutate(r: &mut Rng, s: &str, seeds: &[String]) -> String {
     }
 }
 
+/// The script with a line continuation behind one of its letters, where a letter, a `(` or an
+/// operator follows. That splits a keyword, a name or a command, or parts it from what is next.
+/// Only [`run`] asks for it: the snapshot freezes the inputs of [`sample_scripts`]. ShellCheck keeps
+/// the line continuation in the word of a here document and drops it from a `$'..'`. The shell does
+/// the opposite, and no deviation class covers that, so a script with one of them stays as it is.
+fn with_a_line_continuation(script: &str) -> String {
+    let places: Vec<usize> = script
+        .match_indices(|c: char| c.is_ascii_alphanumeric() || "(;|&>".contains(c))
+        .map(|(place, _)| place)
+        .filter(|place| script[..*place].ends_with(|c: char| c.is_ascii_lowercase()))
+        .collect();
+    if places.is_empty() || script.contains("<<") || script.contains("$'") {
+        return script.to_string();
+    }
+    // The length picks, so the inputs after this one stay what they were.
+    let place = places[Rng::new(script.len() as u64).below(places.len())];
+    format!("{}\\\n{}", &script[..place], &script[place..])
+}
+
 // Divergence identity
 /// How one script's two answers differ, reduced to something groupable so a
 /// single root cause is reported once instead of five hundred times.
@@ -726,7 +745,14 @@ pub fn run(args: &Args) -> Result<bool, String> {
         // Build a round of inputs, with the dialects it will be checked in.
         let shells = dialects(args.fuzzing.all_shells, &mut rng);
         let batch: Vec<(String, String)> = (0..size)
-            .map(|_| (oracle.name(), sample(&mut rng, &seeds)))
+            .map(|input| {
+                let script = sample(&mut rng, &seeds);
+                let script = match input % 16 {
+                    0 => with_a_line_continuation(&script),
+                    _ => script,
+                };
+                (oracle.name(), script)
+            })
             .collect();
 
         generated += batch.len();
@@ -832,6 +858,15 @@ mod tests {
         assert_eq!(sizes(ROUND + 1), [ROUND, 1]);
         assert_eq!(sizes(3 * ROUND), [ROUND; 3]);
         assert_eq!(sizes(0), [0usize; 0]);
+    }
+
+    #[test]
+    fn a_line_continuation_stands_behind_a_letter_of_a_word() {
+        assert_eq!(with_a_line_continuation("f()"), "f\\\n()");
+        assert_eq!(with_a_line_continuation("$1; fi"), "$1; f\\\ni");
+        for script in ["F é", "cat <<foo | wc\nfoo\n", "$'foo'"] {
+            assert_eq!(with_a_line_continuation(script), script);
+        }
     }
 
     #[test]

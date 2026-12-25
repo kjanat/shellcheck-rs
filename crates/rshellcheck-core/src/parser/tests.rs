@@ -1761,6 +1761,68 @@ mod keyword_separator_and_failure_tests {
         assert!(has("if x;then y;else\\\n fi", 1073, 1, 13));
     }
 
+    /// `readGenericEscaped` drops the line continuation before `readBackTicked` looks for a line
+    /// feed.
+    #[test]
+    fn a_line_continuation_does_not_make_a_backtick_expansion_span_lines() {
+        let codes = |script: &str| -> Vec<i64> {
+            let codes = notes(script).into_iter().map(|(code, ..)| code);
+            codes.filter(|code| [1078, 1079].contains(code)).collect()
+        };
+        for script in [
+            "echo `foo \\\n  bar`baz",
+            "x=`echo a \\\n  b`c",
+            "echo \"`foo \\\n  bar`baz\"",
+            "echo `echo \"a\\\nb\"`c",
+            "echo `\\\n\nfoo`baz",
+        ] {
+            assert_eq!(codes(script), [], "{script:?}");
+        }
+        for script in ["echo `foo\n  bar`baz", "echo `foo \\\n  bar\n`baz"] {
+            assert_eq!(codes(script), [1078, 1079], "{script:?}");
+        }
+    }
+
+    // keywords that the shell reads over a line continuation
+
+    #[test]
+    fn a_line_continuation_can_split_a_keyword() {
+        for script in [
+            "i\\\nf true; th\\\nen echo ok; fi",
+            "i\\\nf true; th\\\ne\\\nn echo a; el\\\nse echo b; f\\\ni",
+            "i\\\nf a; th\\\nen b; eli\\\nf c; th\\\nen(d); f\\\ni",
+            "whi\\\nle a; d\\\no b; do\\\nne",
+            "unti\\\nl a; d\\\no b; do\\\nne >f",
+            "fo\\\nr x i\\\nn a; d\\\no b; do\\\nne",
+            "sel\\\nect x in a; d\\\no b; done",
+            "ca\\\nse x i\\\nn x) b;; es\\\nac",
+            "func\\\ntion f { b; }",
+            "function\\\n f { b; }",
+            "$(i\\\nf a; then b; f\\\ni)",
+            // Between the keyword and an operator.
+            "if a; then b; fi\\\n; c",
+            "if\\\n(a); then\\\n(b); fi\\\n>f",
+            "for x in a; do b; done\\\n| c",
+        ] {
+            assert!(parses(script), "{script:?}");
+            assert_eq!(notes(script), [], "{script:?}");
+        }
+        // The shell reads the word that the line continuation joins.
+        for script in ["fi\\\nle a", "do\\\nt a", "i\\\nfconfig a", "echo i\\\nf"] {
+            assert!(parses(script), "{script:?}");
+            assert_eq!(notes(script), [], "{script:?}");
+        }
+    }
+
+    #[test]
+    fn an_unmatched_split_keyword_reports_upstreams_error() {
+        assert!(!parses("if true; th\\\nen echo ok"));
+        assert!(has("if true; th\\\nen echo ok", 1050, 2, 11));
+        assert!(has("i\\\nf true; then echo ok; fi; done", 1089, 2, 9));
+        // Bash reads an item here.
+        assert!(has("for x in a d\\\no; do b; done", 1010, 1, 12));
+    }
+
     #[test]
     fn a_pending_here_document_makes_the_keyword_a_word() {
         // `allspacingOrFail`'s `linefeed` reads the pending body, so `;fi`
