@@ -62,10 +62,12 @@ cleans up. So does one that calls a function of the script with such a command i
 it, whatever its name. The check does not look at what that function calls in turn.
 
 A trap that also names ERR, or RETURN inside a function, is left alone: bash runs it
-when a command fails or the function returns, so it is not signal-only. An `exit` inside the function still skips a RETURN trap. Outside a
-function a RETURN trap only runs when a sourced file ends, so it does not count.
-Nor does one that a subshell in a function sets: bash does not run it when the
-subshell ends or when the function returns.
+when a command fails or the function returns, so it is not signal-only. EXIT still
+covers more. An `exit` inside the function skips a RETURN trap. An ERR trap does not run
+at a normal end or at `exit 1`, nor for a command that fails in a function without
+`set -E`. Outside a function a RETURN trap only runs when a sourced file ends, so it
+does not count. Nor does one that a subshell in a function sets: bash does not run it
+when the subshell ends or when the function returns.
 
 A subshell is `( )`, a command or process substitution, a part of a pipeline, a
 background command or a coprocess. With `shopt -s lastpipe` the last part of a

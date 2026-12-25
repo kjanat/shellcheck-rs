@@ -64,7 +64,8 @@
   the trap also names ERR, or RETURN inside a function. The EXIT trap can also call a
   function of the script that cleans up, such as `finish`. An EXIT or RETURN trap in a
   subshell does not count for the shell around it, nor does one in a pipeline, a
-  background command, a coprocess or a substitution. An EXIT trap also covers a
+  background command, a coprocess or a substitution. So `trap 'rm -f "$tmp"' INT` next
+  to `trap 'rm -f "$tmp"' EXIT | cat` now gets the warning. An EXIT trap also covers a
   signal trap in a function, a pipeline or a background command below it, as in
   `f() { trap 'rm -f "$tmp"' INT; }; trap 'rm -f "$tmp"' EXIT`. A handler that
   only sends the signal again, such as `trap 'trap - INT; kill -INT $$' INT`, is

@@ -587,6 +587,9 @@ ${ENGINE} stop "${CONTAINER_ID}" 2>/dev/null || true
                 "trap 'cleanup' INT; cat < <(trap 'cleanup' EXIT); work",
                 "trap 'cleanup' INT; true > >(trap 'cleanup' EXIT); work",
                 "trap 'cleanup' INT; coproc { trap 'cleanup' EXIT; }; wait; work",
+                "trap 'cleanup' INT; (trap 'cleanup' EXIT); work",
+                "trap 'cleanup' INT; x=$(trap 'cleanup' EXIT); work",
+                "trap 'cleanup' INT; x=`trap 'cleanup' EXIT`; work",
                 "{ trap 'cleanup' INT; work; } | { trap 'cleanup' EXIT; }",
                 "{ trap 'cleanup' EXIT; } | { trap 'cleanup' INT; work; }",
                 "{ trap 'rm -f \"$tmp\"' EXIT; } | { trap 'rm -f \"$tmp\"' INT; work; }",
@@ -610,8 +613,8 @@ ${ENGINE} stop "${CONTAINER_ID}" 2>/dev/null || true
 
     /// The shell around a pipeline part, a background command, a coprocess, a process substitution
     /// or a function runs its own EXIT trap when it ends. With `rm -f "$tmp"` as the cleanup, bash
-    /// and dash remove the file then. So the check looks for an EXIT trap there too, and not for
-    /// `( )` and `$( )`, which master took for shells of their own.
+    /// and dash remove the file then. So the check looks for an EXIT trap there too. `( )` and
+    /// `$( )` need one of their own.
     #[test]
     fn an_exit_trap_covers_the_pipelines_and_background_commands_below_it() {
         for below in [

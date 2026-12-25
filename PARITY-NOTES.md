@@ -1242,7 +1242,11 @@ The check does not follow values, and it follows a call only from an EXIT trap t
 function. It stays silent, although the cleanup does not run at exit:
 
 - when the EXIT trap removes something else than the signal trap;
-- when `trap - EXIT` removes the EXIT trap again, or the script never reaches it;
+- when `trap - EXIT` removes the EXIT trap again, a later EXIT trap replaces it, or the
+  script never reaches it;
+- when the trap also names ERR, as in `trap 'rm -f "$tmp"' ERR INT TERM`. Bash does not
+  run it at a normal end, at `exit 1`, or, without `set -E`, when a command fails in a
+  function;
 - when only a pipeline part, a background command, a coprocess or a process
   substitution knows the file, as in
   `{ tmp=$(mktemp); trap 'rm -f "$tmp"' INT; } | cat` below
@@ -1255,6 +1259,8 @@ It warns, although an EXIT trap does the work:
 - for a signal trap in `( )` or `$( )` below an EXIT trap that removes the same
   file;
 - for an EXIT trap that a function sets, as in `init() { trap cleanup EXIT; }; init`;
+- for an EXIT trap in a process substitution that ends together with the script, as in
+  `exec > >(trap 'rm -f "$pipe"' EXIT; tee log)`;
 - for a signal trap in a function that a subshell with the EXIT trap calls, as in
   `{ trap cleanup EXIT; f; } | cat`;
 - for an EXIT trap whose function calls another function to clean up, or comes from
