@@ -64,7 +64,9 @@ impl Parser {
                     self.read_case_clause(stk).await
                 } else if self.keyword_ahead(stk, "select").await {
                     self.read_select_clause(stk).await
-                } else if self.keyword_ahead(stk, "function").await {
+                } else if self.keyword_ahead(stk, "function").await
+                    || self.string_peek("function\r")
+                {
                     self.read_function_def(stk).await
                 } else if self.peek() == Some('(') && self.peek_at(1) == Some('(') {
                     self.read_ambiguous_arithmetic(stk).await
@@ -262,8 +264,13 @@ impl Parser {
         // a comment yields nothing itself, so `fi#c` at the end of the input
         // is a word and `fi#c` before a line feed a keyword; a continuation
         // yields the whitespace after it, so `fi\` and a bare next line is
-        // the word `fi\`.
-        if c != '#' && c != '\\' && self.pending_heredocs.is_empty() {
+        // the word `fi\`. A carriage return on the way is reported here, also
+        // when the parse fails at the keyword.
+        if c != '#'
+            && c != '\\'
+            && self.pending_heredocs.is_empty()
+            && !self.has_carriage_return_in_spacing(offset)
+        {
             return true;
         }
         // `try allspacingOrFail`, which may also have here documents to read:
@@ -301,6 +308,23 @@ impl Parser {
         self.pending_heredocs = pending;
         self.heredoc_bodies = bodies;
         ok
+    }
+
+    /// Whether a carriage return stands before the next text that is not a blank, a line feed or a
+    /// comment.
+    fn has_carriage_return_in_spacing(&self, offset: usize) -> bool {
+        let mut is_in_comment = false;
+        for c in &self.input[self.idx + offset..] {
+            match c {
+                '\r' => return true,
+                '\n' => is_in_comment = false,
+                '#' => is_in_comment = true,
+                ' ' | '\t' | '\\' => {}
+                c if is_in_comment || ALMOST_SPACE_CHARS.contains(*c) => {}
+                _ => return false,
+            }
+        }
+        false
     }
 
     /// `tryParseWordToken`'s warning: the keyword is there but runs straight

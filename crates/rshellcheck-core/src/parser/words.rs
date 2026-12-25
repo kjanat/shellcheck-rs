@@ -520,7 +520,10 @@ impl Parser {
         {
             i += 1;
         }
-        let at_end = matches!(self.peek_at(i), None | Some('\n'));
+        let at_end = matches!(
+            (self.peek_at(i), self.peek_at(i + 1)),
+            (None | Some('\n'), _) | (Some('\r'), Some('\n'))
+        );
         if at_end {
             self.problem_at(
                 *pos,
@@ -804,6 +807,7 @@ impl Parser {
         if let Some(c) = self.peek()
             && ("{}\"$',".contains(c) || is_brace_ws(c))
         {
+            self.report_carriage_return_ahead();
             self.fail_past(1, "Unexpected ");
             return Err(());
         }
@@ -831,8 +835,17 @@ impl Parser {
         if s.is_empty() {
             return Err(());
         }
+        self.report_carriage_return_ahead();
         let id = self.next_id_between(start, self.pos());
         Ok(Token::new(id, InnerToken::T_Literal(s)))
+    }
+
+    /// `whitespace` in a lookahead: SC1017 stays, the character does too.
+    fn report_carriage_return_ahead(&mut self) {
+        let m = self.mark();
+        if self.carriage_return().is_ok() {
+            self.reset(m);
+        }
     }
 
     pub(super) async fn read_proc_sub(&mut self, stk: &mut Stk) -> PResult<Token> {
@@ -1243,12 +1256,14 @@ impl Parser {
         } else {
             // must be whitespace
             match self.peek() {
-                Some(' ' | '\t' | '\n' | '\r') => {
+                Some(' ' | '\t' | '\n') => {
                     self.bump();
-                    Piped::Unpiped
                 }
-                _ => return Err(()),
+                _ => {
+                    self.carriage_return()?;
+                }
             }
+            Piped::Unpiped
         };
         // `readTerm` parses the contents in place, and `char '}'` closes the
         // expansion, so a failure inside them is the script's parse error.
@@ -1592,6 +1607,14 @@ impl Parser {
                     Some('\n') => {
                         self.bump();
                         self.bump();
+                        continue;
+                    }
+                    // `linefeed` reads the one before a line feed, and fails
+                    // on one that stands alone.
+                    Some('\r') => {
+                        self.bump();
+                        self.carriage_return()?;
+                        self.char('\n')?;
                         continue;
                     }
                     Some(n) if BRACED_QUOTABLE.contains(n) => {

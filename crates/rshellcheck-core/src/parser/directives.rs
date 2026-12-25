@@ -102,9 +102,12 @@ impl Parser {
                 self.bump();
             }
         }
-        // consume trailing newline
-        let _ = self.carriage_return();
-        let _ = self.char('\n');
+        // consume trailing newline; a carriage return alone fails `linefeed`
+        if self.carriage_return().is_ok() {
+            self.char('\n')?;
+        } else {
+            let _ = self.char('\n');
+        }
         while self.line_whitespace().is_ok() {}
         Ok(out)
     }

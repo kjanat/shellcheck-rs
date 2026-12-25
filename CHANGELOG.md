@@ -49,6 +49,10 @@
 - In a script with Windows line endings, a `#!/bin/sh` below a comment such as
   `# Copyright` gets SC1128, and the script is checked for that shell. It got SC2148
   before. A `# shellcheck shell=sh` on the first line gets SC1017, as other lines do.
+- SC1017 also reports a carriage return after `${`, and after a keyword that is out
+  of place, such as `fi` without `if`. SC1101 reports `\` and a space at the end of a
+  line that has a carriage return. A carriage return without a line feed ends the
+  parse in and after a `# shellcheck` directive, as it does elsewhere.
 
 ## [2.0.0] - 2026-12-12
 

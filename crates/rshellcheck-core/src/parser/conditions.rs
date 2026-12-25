@@ -556,27 +556,29 @@ impl Parser {
     }
 
     pub(super) async fn read_cond_unary(&mut self, stk: &mut Stk, single: bool) -> PResult<Token> {
-        let m = self.mark();
         let start = self.pos();
         // ShellCheck's `readCondUnaryOp` uses `readOp` with NO exclusion of
         // `-a`/`-o`: at a term (expression) position `-a`/`-o` are the unary
         // "file exists"/"option set" tests. Their AND/OR meaning is only reached
         // by `readCondAndOp`/`readCondOrOp` in the chainl1 layer, i.e. between two
         // already-parsed operands — so a left operand must exist first.
-        let Some(op) = self.read_cond_op_flag() else {
-            self.reset(m);
-            return Err(());
-        };
-        // `readCondUnaryOp`: the TC_Unary id spans the OPERATOR ALONE
-        // (`startSpan .. endSpan` around `readOp`, before the trailing spacing),
-        // mirroring TC_Binary's operator-only span.
-        let op_end = self.pos();
-        // must be followed by spacing then a word. `spacingOrLf` reports the
-        // missing space; the `try` that rewinds the operator does not take the
-        // problem back with it.
-        // `spacingOrLf` reports the missing space and carries on, so `-v=` is
-        // still a unary operator with a bad argument rather than one long word.
-        self.cond_spacing_checked(stk, single, true).await;
+        let operator = self
+            .try_parse(stk, async |p, stk| {
+                let op = p.read_cond_op_flag().ok_or(())?;
+                // `readCondUnaryOp`: the TC_Unary id spans the OPERATOR ALONE
+                // (`startSpan .. endSpan` around `readOp`, before the trailing spacing),
+                // mirroring TC_Binary's operator-only span.
+                let op_end = p.pos();
+                // must be followed by spacing then a word. `spacingOrLf` reports the
+                // missing space; the `try` that rewinds the operator does not take the
+                // problem back with it.
+                // `spacingOrLf` reports the missing space and carries on, so `-v=` is
+                // still a unary operator with a bad argument rather than one long word.
+                p.cond_spacing_checked(stk, single, true).await;
+                Ok((op, op_end))
+            })
+            .await;
+        let (op, op_end) = operator?;
         // `pos` is taken before `readCondWord`, so a missing argument is
         // reported where it should have been -- not wherever the attempt to
         // read one gave up.
@@ -771,24 +773,24 @@ impl Parser {
         stk: &mut Stk,
         single: bool,
     ) -> Option<(String, Position)> {
-        let m = self.mark();
-        // `optional guardArithmetic`
-        self.guard_arithmetic(single);
-        // readEscaped anyOp  (\op  or  'op' / "op")
-        if let Some(op) = self.read_cond_escaped_op(stk).await {
-            let end = self.pos();
-            self.cond_spacing_checked(stk, single, true).await;
-            return Some((op, end));
-        }
-        self.reset(m);
-        // plain anyOp
-        if let Some(op) = self.read_cond_any_op() {
-            let end = self.pos();
-            self.cond_spacing_checked(stk, single, true).await;
-            return Some((op, end));
-        }
-        self.reset(m);
-        None
+        self.try_parse(stk, async |p, stk| {
+            let m = p.mark();
+            // `optional guardArithmetic`
+            p.guard_arithmetic(single);
+            // readEscaped anyOp  (\op  or  'op' / "op")
+            let mut op = p.read_cond_escaped_op(stk).await;
+            if op.is_none() {
+                p.reset(m);
+                // plain anyOp
+                op = p.read_cond_any_op();
+            }
+            let op = op.ok_or(())?;
+            let end = p.pos();
+            p.cond_spacing_checked(stk, single, true).await;
+            Ok((op, end))
+        })
+        .await
+        .ok()
     }
 
     /// `anyOp = flagOp <|> flaglessOp`. flagOp is a `-`+letters test operator

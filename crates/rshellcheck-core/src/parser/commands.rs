@@ -495,6 +495,11 @@ impl Parser {
     pub(super) async fn read_and_or(&mut self, stk: &mut Stk) -> PResult<Token> {
         let ann_start = self.pos();
         let annotations = self.read_annotations(stk).await;
+        // The parse failed before `withAnnotations`, so none of them covers the
+        // error.
+        if self.committed {
+            return Err(());
+        }
         self.allspacing_no_newline();
         // `withAnnotations annotations $ chainl1 readPipeline ..`: the
         // directives cover the command they precede, and what it reports.
@@ -1841,6 +1846,10 @@ impl Parser {
                 })),
                 ..failure
             });
+            // What the sub-parse reported before it failed counts.
+            if !self.committed {
+                self.problems.append(&mut sub.problems);
+            }
             self.committed = true;
             self.frozen_contexts = Some(contexts);
             self.merge_sub(sub);
@@ -3204,6 +3213,11 @@ impl Parser {
         // File-wide shellcheck directives after the shebang.
         let file_annotations = self.read_annotations(stk).await;
         self.allspacing(stk).await;
+        // The parse failed before `withAnnotations`, so no directive of the
+        // file covers the error.
+        if self.committed {
+            return None;
+        }
         // `withAnnotations fileAnnotations` wraps the whole file, so these
         // never go out of scope again.
         self.push_disables(&file_annotations);

@@ -936,6 +936,79 @@ mod coproc_glob_dollar_tests {
         assert!(!has_note("# hello\necho hi\n", 1017));
     }
 
+    #[test]
+    fn a_carriage_return_counts_where_the_grammar_has_whitespace() {
+        let codes = |script: &str| -> Vec<(i64, i64, i64)> {
+            crate::check_script(&crate::interface::CheckSpec {
+                script: script.to_string(),
+                shell_type_override: Some(Shell::Bash),
+                ..crate::interface::CheckSpec::default()
+            })
+            .comments
+            .iter()
+            .map(|c| (c.comment.code, c.start.line, c.start.column))
+            .collect()
+        };
+        // Behind a keyword, and in the lookahead for the end of a brace literal.
+        assert_eq!(codes("if\r\ntrue; then x; fi"), [(1017, 1, 3)]);
+        assert_eq!(codes("function\rf { x; }"), [(1017, 1, 9)]);
+        let fatal_after_a_brace = [(2288, 1, 1), (1083, 1, 2), (1089, 1, 3), (1017, 1, 4)];
+        assert_eq!(codes(",{)\r"), fatal_after_a_brace);
+        assert_eq!(
+            codes("${\r"),
+            [(1073, 1, 1), (1009, 1, 1), (1017, 1, 3), (1072, 1, 4)]
+        );
+        // The blanks after a backslash are the last thing on their line.
+        assert_eq!(codes("\\ \r\n"), [(1101, 1, 1), (1017, 1, 3)]);
+        assert_eq!(
+            codes("[ a -ot\r"),
+            [(1073, 1, 1), (1035, 1, 7), (1017, 1, 8), (1072, 1, 9)]
+        );
+        assert_eq!(
+            codes("echo ${a#\\\r\n}"),
+            [(2154, 1, 6), (2086, 1, 6), (1017, 1, 11)]
+        );
+    }
+
+    #[test]
+    fn a_carriage_return_without_a_line_feed_ends_the_parse() {
+        let codes = |script: &str| -> Vec<(i64, i64, i64)> {
+            crate::check_script(&crate::interface::CheckSpec {
+                script: script.to_string(),
+                shell_type_override: Some(Shell::Bash),
+                ..crate::interface::CheckSpec::default()
+            })
+            .comments
+            .iter()
+            .map(|c| (c.comment.code, c.start.line, c.start.column))
+            .collect()
+        };
+        assert_eq!(codes("echo hi \rx"), [(1017, 1, 9), (1072, 1, 10)]);
+        // The directives do not cover the error, which comes before what they do cover.
+        assert_eq!(
+            codes("#shellcheck disable=all\n\rx"),
+            [(1017, 2, 1), (1072, 2, 2)]
+        );
+        assert_eq!(
+            codes("x\n#shellcheck disable=all\n\rx"),
+            [(1017, 3, 1), (1072, 3, 2)]
+        );
+        assert_eq!(
+            codes("#shellcheck disable=2086\rx"),
+            [(1073, 1, 1), (1017, 1, 25), (1072, 1, 26)]
+        );
+        // The index of an array is read a second time, and that is what fails.
+        assert_eq!(
+            codes("a[b\r<]=1"),
+            [(1073, 1, 3), (1017, 1, 4), (1072, 1, 6)]
+        );
+        // A frame that the failure left open stays the one to blame.
+        assert_eq!(
+            codes("coproc { \rfor"),
+            [(1073, 1, 1), (1083, 1, 8), (1017, 1, 10), (1072, 1, 11)]
+        );
+    }
+
     // SC1019: a unary test operator with no argument
 
     #[test]

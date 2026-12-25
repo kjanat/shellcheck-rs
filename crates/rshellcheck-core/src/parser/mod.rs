@@ -786,15 +786,19 @@ impl Parser {
         construct: Construct,
         body: impl AsyncFnOnce(&mut Self, &mut Stk) -> PResult<T>,
     ) -> PResult<T> {
+        // Nothing runs after the parse has failed for good. A `try` around the
+        // failure would keep the frame pushed here.
+        if self.committed {
+            return Err(());
+        }
         let start_idx = self.idx;
-        let committed = self.committed;
         self.push_ctx(Some(construct));
         let serial = self.contexts.back().map_or(0, |c| c.serial);
         self.open_starts.push(start_idx);
         let r = body(self, stk).await;
         self.open_starts.pop();
         // `parsecBracket` runs no `after val` once the body has committed.
-        if self.committed && !committed {
+        if self.committed {
             return r;
         }
         if r.is_ok() || self.idx == start_idx {
@@ -1766,6 +1770,12 @@ impl Parser {
             out.push_str(&self.spacing());
             let m = self.mark();
             if self.linefeed(stk).await.is_err() {
+                // `option False (linefeed >> ..)` recovers only from a failure
+                // that consumed nothing, and a carriage return without a line
+                // feed is one that did.
+                if self.idx != m.idx {
+                    self.commit();
+                }
                 if !self.committed {
                     self.reset(m);
                 }
