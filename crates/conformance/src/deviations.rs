@@ -238,14 +238,19 @@ fn completed_statement_notes(
         return false;
     };
     // The oracle refuses a dialect that it lacks. `added_dialect` compares with its answer for the
-    // floor of that dialect, so this asks for the floor too.
+    // floor of that dialect, so this asks for the floor too. A parse note needs no data flow
+    // analysis, which takes most of ShellCheck's time on a long script.
     let floor = parsed_root(prefix, filename)
         .and_then(|root| rshellcheck_core::analyzer_lib::named_dialect(&root))
         .filter(|dialect| dialect.is_added())
         .map(|dialect| Dialect::from(dialect.floor()).name());
     let times = |keys: &[CommentKey], k: &CommentKey| keys.iter().filter(|o| *o == k).count();
     runner
-        .and_then(|runner| oracle_on_a_twin(runner, prefix, filename, shell.or(floor)))
+        .and_then(|runner| {
+            runner.without_extended_analysis(|| {
+                oracle_on_a_twin(runner, prefix, filename, shell.or(floor))
+            })
+        })
         .is_some_and(|answer| {
             !answer.iter().any(|k| FATAL_PARSE_CODES.contains(&k.code))
                 && extra.iter().all(|k| times(&answer, k) == times(port, k))
