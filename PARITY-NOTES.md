@@ -456,9 +456,8 @@ ends of it, so the quotes stay. The port reports the carriage return and goes on
 -:4:6: note: Double quote to prevent globbing and word splitting. [SC2086]
 ```
 
-Both tools end `<<\EOF` with a carriage return where the shell does. So the twin
-has backslashes in place of the quotes, and spaces before the word that keep the
-columns: `<< \EOF`. An empty word, one with a backslash of its own, and one with
+Both tools end `<<\E\OF` with a carriage return where the shell does. So the twin
+has backslashes in place of the quotes, and the columns stay the same. An empty word, one with a backslash of its own, and one with
 too few quotes for the backslashes it needs have no twin and count as a divergence.
 The evidence is the oracle's answer on the twin alone. The shell can still refuse the
 script for another carriage return, such as the one after `f() {`.

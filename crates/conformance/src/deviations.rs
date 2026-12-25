@@ -1204,27 +1204,30 @@ fn here_document_twin(script: &str, filename: &str, shell: Option<&str>) -> Opti
 
 /// The word that both tools read as `end` in quotes, where `end` has the carriage return after the
 /// word. The oracle looks for the quotes with that carriage return at the end, so it keeps them,
-/// but it takes a backslash out. So the word has one before each character that needs it, or
-/// before the first one, and spaces before it up to `length`. `None` where that is too short, and
-/// for an empty word and one with a backslash or another carriage return.
+/// but it takes the backslashes out. So the word has one before each character that needs it, and
+/// before others up to `length`. Spaces before a short word make up for the rest.
+/// `None` where `length` is too short, and for an empty word and one with a backslash or another
+/// carriage return.
 fn word_before_a_carriage_return(end: &str, length: usize) -> Option<String> {
     let plain = end.strip_suffix('\r')?;
     if plain.is_empty() || plain.contains(['\\', '\r']) {
         return None;
     }
     let is_special = |c: char| c.is_whitespace() || "|&;<>()$`\"'#{}[]".contains(c);
+    let special = plain.chars().filter(|c| is_special(*c)).count();
+    let mut spare = length.checked_sub(end.chars().count() + special)?;
     let mut word = String::new();
     for character in plain.chars() {
         if is_special(character) {
             word.push('\\');
+        } else if spare > 0 {
+            spare -= 1;
+            word.push('\\');
         }
         word.push(character);
     }
-    if !word.contains('\\') {
-        word.insert(0, '\\');
-    }
     word.push('\r');
-    (word.chars().count() <= length).then(|| format!("{word:>length$}"))
+    Some(" ".repeat(spare) + &word)
 }
 
 /// The place of each carriage return behind a `# shellcheck` directive that no line feed follows,
@@ -3823,15 +3826,19 @@ mod tests {
         let twin = |script: &str| here_document_twin(script, "-", Some("bash"));
         assert_eq!(
             twin("cat <<'EOF'\r\n$x\r\nEOF\r\n").as_deref(),
-            Some("cat << \\EOF\r\n$x\r\nEOF\r\n")
+            Some("cat <<\\E\\OF\r\n$x\r\nEOF\r\n")
         );
         assert_eq!(
             twin("cat <<\"E $\"'F'\r\nE $F\r\n").as_deref(),
-            Some("cat <<  E\\ \\$F\r\nE $F\r\n")
+            Some("cat <<\\E\\ \\$\\F\r\nE $F\r\n")
+        );
+        assert_eq!(
+            twin("cat <<'E'\r\n$x\r\nE\r\n").as_deref(),
+            Some("cat << \\E\r\n$x\r\nE\r\n")
         );
         // The oracle reads these words as the shell does.
         assert_eq!(twin("cat <<EOF\r\nEOF\r\n"), None);
-        assert_eq!(twin("cat << \\EOF\r\nEOF\r\n"), None);
+        assert_eq!(twin("cat <<\\E\\OF\r\nEOF\r\n"), None);
         // No room for the backslashes, a backslash in the word, and no word.
         assert_eq!(twin("cat <<''\r\n$x\r\n\r\n"), None);
         assert_eq!(twin("cat <<'$ $'\r\n$ $\r\n"), None);
@@ -3849,6 +3856,8 @@ mod tests {
             "#!/bin/sh\r\nwc <<\"EOF\"\r\n$x\r\nEOF\r\ncat <<\"EOF\"\r\nx\r\nEOF\r\n",
             // Words that hold no letter.
             "#!/bin/sh\r\ncat <<'==='\r\n$x\r\n===\r\ncat <<'}'\r\n$x\r\n}\r\necho $x\r\n",
+            // SC2259 has the span of the word.
+            "#!/bin/sh\nx | cat <<'EOF'\r\n$x\r\nEOF\r\n",
             // ShellCheck gives the SC1017 of both lines although the script disables it.
             "#!/bin/sh\r\n# shellcheck disable=SC1017\r\ncat <<'EOF'\r\n$x\r\nEOF\r\necho $x\r\n",
         ] {
