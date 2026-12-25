@@ -1936,8 +1936,9 @@ or yash the port takes the letter in names, but for the `$é` of yash. Every che
 takes the whole name, so the findings for `aé` are those for a name in ASCII such
 as `aq`: no SC2296 for `${é}`, no SC2154 for the `a` above, an SC2034 for an
 `aé=1` that nothing uses, and an SC2082 for `${é$x}`, which these shells refuse.
-Both tools are still wrong about a letter without a case in these shells: they
-reject `for 日 in` and give SC2276 for `日=1`.
+Both tools are still wrong about a letter without a case in scripts for ksh and
+yash: they reject `for 日 in` and give SC2276 for `日=1`. The port does the same
+for zsh, which ShellCheck does not read.
 
 For every other shell the port gives the SC2276 of the second command for both.
 It rejects `for é in a; do :; done`, as both tools reject `for 日 in`. dash
@@ -1955,6 +1956,13 @@ about. The port must answer the same for that twin, so a port that refuses or cu
 a name differs. The oracle must answer the same when each letter is replaced by
 another one with a case, so that its answer depends on the case alone. Its answer
 for the twin is then compared with the port's.
+
+A syntax error later in the file hides ShellCheck's notes on the statements before
+it, as in item 9. For `source "$é"` on the line before an `if` without a command
+the port keeps an SC1091 for the file `$é`. ShellCheck gives SC1090 for the
+`source` alone, since it reads an expansion. The harness then compares both tools
+on the script up to the end of that statement, and this deviation must explain
+the difference there. The report names `completed-statement-notes` too.
 
 Three kinds of script stay a difference where the shell takes the letter:
 
@@ -2107,10 +2115,10 @@ at 1:1 for a shell on `isValidShell`'s refusal list, and then only what the
 floor's run gives for the shebang and the comments before the first command,
 since the body was never parsed; SC1008 at 1:1 for an interpreter it does not
 know; SC1103 for a directive), the oracle gives that same finding again for the
-shebang alone, or the SC1103 in the floor's run, and the port's findings equal
-the oracle's own output for the same script under `--shell=<floor>`, minus the
-SC1103 the directive still draws there and minus the codes `dialect_rules.rs`
-drops for the dialect. A suppressed SC1071 leaves the oracle silent and the
+lines up to and including the shebang, or the SC1103 in the floor's run, and the
+port's findings equal the oracle's own output for the same script under
+`--shell=<floor>`, minus the SC1103 the directive still draws there and minus the
+codes `dialect_rules.rs` drops for the dialect. A suppressed SC1071 leaves the oracle silent and the
 sanction standing: upstream's `prop_readScript7` disables it on `#!/bin/zsh` and
 expects no diagnostics, where the port parses `for f (a b); echo $f` as bash and
 reports SC1073. No oracle to re-run means no sanction.

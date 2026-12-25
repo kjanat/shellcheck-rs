@@ -181,6 +181,29 @@ fn parsed_root(script: &str, filename: &str) -> Option<rshellcheck_core::ast::To
         })
 }
 
+/// The lines of a script up to its shebang, which can stand below comments and blank lines. The
+/// first line where the script has no shebang.
+fn up_to_the_shebang(script: &str, filename: &str) -> Option<String> {
+    use rshellcheck_core::ast::InnerToken;
+    let hint = shell_from_filename(filename);
+    let end_of_shebang = |text: &str| {
+        let parsed = rshellcheck_core::parser::parse_script_with(filename, text, false, hint);
+        let mut shebang_id = None;
+        parsed.root?.visit_preorder(&mut |token| {
+            if let InnerToken::T_Script { shebang, .. } = &*token.inner {
+                shebang_id = shebang_id.or(Some(shebang.id()));
+            }
+        });
+        let (_, end) = parsed.positions.get(&shebang_id?)?;
+        usize::try_from(end.line).ok()
+    };
+    let first = script.lines().next()?;
+    // The first line of a script that does not parse is enough, as in `parsed_root`.
+    let lines = end_of_shebang(script).or_else(|| end_of_shebang(&format!("{first}\n")))?;
+    let lines: Vec<_> = script.lines().take(lines).collect();
+    Some(format!("{}\n", lines.join("\n")))
+}
+
 fn upstream_refuses_body(root: &rshellcheck_core::ast::Token) -> bool {
     use rshellcheck_core::ast::Annotation;
     use rshellcheck_core::ast::InnerToken;
@@ -239,12 +262,12 @@ fn added_dialect(
     }
     let floor_name = Dialect::from(dialect.floor()).name();
     let floor = oracle_on_a_twin(runner?, script, filename, Some(floor_name))?;
-    // The oracle gives SC1103 for the floor too, and the others for the shebang alone.
+    // The oracle gives SC1103 for the floor too, and the others for the script up to the shebang.
     if let Some(flag) = flagged.first() {
         let is_given = if flag.code == 1103 {
             floor.contains(flag)
         } else {
-            let shebang = format!("{}\n", script.lines().next()?);
+            let shebang = up_to_the_shebang(script, filename)?;
             oracle_on_a_twin(runner?, &shebang, filename, None)?.contains(flag)
         };
         if !is_given {
@@ -272,6 +295,32 @@ fn added_dialect(
     )
 }
 
+/// The findings that only the port has, and the script up to where the last of their statements is
+/// complete. `None` unless all of them are parse notes, and nothing else differs before the parse
+/// error of both tools.
+fn completed_statements<'a, 'b>(
+    script: &'a str,
+    filename: &str,
+    shell: Option<&str>,
+    port: &'b [CommentKey],
+    oracle: &[CommentKey],
+) -> Option<(Vec<&'b CommentKey>, &'a str)> {
+    if !oracle.iter().any(|k| k.code == 1072) {
+        return None;
+    }
+    let extra: Vec<_> = port.iter().filter(|k| !oracle.contains(k)).collect();
+    if extra.is_empty()
+        || extra
+            .iter()
+            .any(|k| !(1000..2000).contains(&k.code) || FATAL_PARSE_CODES.contains(&k.code))
+        || !port.iter().filter(|k| !extra.contains(k)).eq(oracle.iter())
+    {
+        return None;
+    }
+    let prefix = completed_prefix(script, filename, shell, &extra)?;
+    Some((extra, prefix))
+}
+
 /// Whether every finding that only the port has is a parse note on a complete statement before the
 /// parse error of both tools. The evidence is the oracle's own answer on the script up to there: it
 /// parses that text, and gives each of the notes as often as the port does.
@@ -283,23 +332,9 @@ fn completed_statement_notes(
     oracle: &[CommentKey],
     runner: Option<&Oracle>,
 ) -> bool {
-    if !oracle.iter().any(|k| k.code == 1072) {
-        return false;
-    }
-    let extra: Vec<_> = port.iter().filter(|k| !oracle.contains(k)).collect();
-    if extra.is_empty()
-        || extra
-            .iter()
-            .any(|k| !(1000..2000).contains(&k.code) || FATAL_PARSE_CODES.contains(&k.code))
-    {
-        return false;
-    }
-    if !port.iter().filter(|k| !extra.contains(k)).eq(oracle.iter()) {
-        return false;
-    }
     // Demand a prefix that the oracle parses, and on which it reproduces every
     // extra finding exactly. Never waive an arbitrary added SC1xxx diagnostic.
-    let Some(prefix) = completed_prefix(script, filename, shell, &extra) else {
+    let Some((extra, prefix)) = completed_statements(script, filename, shell, port, oracle) else {
         return false;
     };
     // The oracle refuses a dialect that it lacks. `added_dialect` compares with its answer for the
@@ -309,7 +344,6 @@ fn completed_statement_notes(
         .and_then(|root| rshellcheck_core::analyzer_lib::named_dialect(&root))
         .filter(|dialect| dialect.is_added())
         .map(|dialect| Dialect::from(dialect.floor()).name());
-    let times = |keys: &[CommentKey], k: &CommentKey| keys.iter().filter(|o| *o == k).count();
     runner
         .and_then(|runner| {
             runner.without_extended_analysis(|| {
@@ -320,6 +354,39 @@ fn completed_statement_notes(
             !answer.iter().any(|k| FATAL_PARSE_CODES.contains(&k.code))
                 && extra.iter().all(|k| times(&answer, k) == times(port, k))
         })
+}
+
+/// Whether the notes of [`completed_statement_notes`] are those of the port alone for a letter
+/// outside ASCII. The oracle gives SC1090 for `source "$é"`, whose `$é` it reads as an expansion,
+/// and the port gives SC1091 for the file. The evidence is that the script up to where the
+/// statements are complete differs in such letters and in nothing else, and that the port gives
+/// each of the notes there as often as in the script.
+fn completed_statement_letters(
+    script: &str,
+    filename: &str,
+    shell: Option<&str>,
+    port: &[CommentKey],
+    oracle: &[CommentKey],
+    runner: Option<&Oracle>,
+) -> bool {
+    if !script.contains(rshellcheck_core::parser::is_cased_letter_outside_ascii) {
+        return false;
+    }
+    let explained = || {
+        let (extra, prefix) = completed_statements(script, filename, shell, port, oracle)?;
+        let keys = crate::port_keys(prefix, filename, shell).ok()?;
+        let answer = oracle_on_a_twin(runner?, prefix, filename, shell)?;
+        let is_fatal = |k: &CommentKey| FATAL_PARSE_CODES.contains(&k.code);
+        if keys.iter().chain(&answer).any(is_fatal)
+            || !extra.iter().all(|k| times(&keys, k) == times(port, k))
+        {
+            return None;
+        }
+        // The oracle refuses a dialect that it lacks for the prefix too.
+        let classes = [&LETTERS_OUTSIDE_ASCII, &ADDED_DIALECT];
+        explain(&classes, prefix, filename, shell, &keys, &answer, runner)
+    };
+    explained().is_some_and(|classes| classes.iter().any(|c| c.id == LETTERS_OUTSIDE_ASCII.id))
 }
 
 /// The script up to where the last statement with one of `notes` is complete. `None` where the
@@ -3176,6 +3243,12 @@ fn explain_as_a_whole(
     {
         return Some(vec![&COMPLETED_PARSE_NOTES]);
     }
+    if enabled(&COMPLETED_PARSE_NOTES)
+        && enabled(&LETTERS_OUTSIDE_ASCII)
+        && completed_statement_letters(script, filename, shell, port, oracle, runner)
+    {
+        return Some(vec![&COMPLETED_PARSE_NOTES, &LETTERS_OUTSIDE_ASCII]);
+    }
     if enabled(&UNCLOSED_TEST_QUOTE) && unclosed_test_quote(script, port, oracle) {
         let rest = with_the_stop_of(port, oracle);
         let others = agree_or_explain(classes, script, filename, shell, port, &rest, runner);
@@ -4065,6 +4138,62 @@ mod tests {
         }
     }
 
+    /// The oracle reads the `$é` in `source "$é"` as an expansion and gives SC1090 for the complete
+    /// statement, where the port gives SC1091 for the file `$é`.
+    #[test]
+    fn a_completed_note_can_be_about_a_letter_outside_ascii() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        let classes = ["completed-statement-notes", "letters-outside-ascii"];
+        for (script, is_added) in [
+            ("#!/bin/bash\nsource \"$é\"\nif\n", false),
+            ("#!/bin/dash\necho $10; . $ß&. \"${}\"\ntime {", false),
+            ("#!/bin/bash\nsource \"$é\"\n. \"$x\"\nif\n", false),
+            ("#!/bin/mksh\n. \"$é\"\nif\n", true),
+        ] {
+            let (port, oracle) = both(script, None, &runner);
+            let sanctions = |port: &[CommentKey], oracle: &[CommentKey], runner| {
+                ids(&sanctioned(script, "-", None, port, oracle, runner))
+            };
+            let mut expected = vec!["added-dialect"];
+            expected.retain(|_| is_added);
+            expected.extend(classes);
+            assert_eq!(
+                sanctions(&port, &oracle, Some(&runner)),
+                expected,
+                "{script}"
+            );
+            assert_eq!(sanctions(&port, &oracle, None), [""; 0], "{script}");
+            for port in changed(&port, &[1091]) {
+                assert_eq!(
+                    sanctions(&port, &oracle, Some(&runner)),
+                    [""; 0],
+                    "{script}"
+                );
+            }
+            // The port must give each note as often as it does for the complete statements, and
+            // miss none of them.
+            for at in (0..port.len()).filter(|at| !oracle.contains(&port[*at])) {
+                let mut twice = port.clone();
+                twice.insert(at, port[at].clone());
+                assert_eq!(
+                    sanctions(&twice, &oracle, Some(&runner)),
+                    [""; 0],
+                    "{script}"
+                );
+            }
+        }
+        // Without the class for the letters, the note is the port's alone.
+        let script = "#!/bin/bash\nsource \"$é\"\nif\n";
+        let (port, oracle) = both(script, None, &runner);
+        for class in [&COMPLETED_PARSE_NOTES, &LETTERS_OUTSIDE_ASCII] {
+            let others = except(&CLASSES, class);
+            let explained = explain(&others, script, "-", None, &port, &oracle, Some(&runner));
+            assert!(explained.is_none(), "{}", class.id);
+        }
+    }
+
     /// The port's SC1037 on a script, and the prefix for it.
     fn prefix_for_sc1037(script: &str) -> Option<&str> {
         let shell = Some("bash");
@@ -4756,6 +4885,58 @@ mod tests {
         );
         let without: Vec<_> = port.into_iter().filter(|k| k.code != 2239).collect();
         assert!(sanctioned(script, "-", None, &without, &oracle, Some(&runner)).is_empty());
+    }
+
+    /// The oracle gives SC1008 or SC1071 at 1:1 for a shebang below comments and blank lines too.
+    /// The first line alone draws neither.
+    #[test]
+    fn a_shebang_below_the_first_line_needs_the_oracles_refusal_of_the_lines_up_to_it() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        for script in [
+            "# a comment\n#!/bin/mksh\necho $x\n",
+            "\n#!/bin/yash\necho $x\n",
+            "# a\n\n# b\n #!/bin/posh\necho $x\n",
+            "# shellcheck disable=all\n#!/bin/mksh\necho $x\n",
+            "# shellcheck shell=zsh\n#!/bin/mksh\necho $x\n",
+            "# a comment\n#!/bin/zsh\necho $x\n",
+        ] {
+            let (port, oracle) = both(script, None, &runner);
+            assert!(codes(&port).contains(&1128), "{script}: {port:?}");
+            let refusal = oracle
+                .iter()
+                .position(|k| UNKNOWN_INTERPRETER_CODES.contains(&k.code))
+                .expect("a refusal");
+            let sanctions = |port: &[CommentKey], oracle: &[CommentKey]| {
+                ids(&sanctioned(script, "-", None, port, oracle, Some(&runner)))
+            };
+            assert_eq!(sanctions(&port, &oracle), ["added-dialect"], "{script}");
+            for port in changed(&port, &[1128]) {
+                assert_eq!(sanctions(&port, &oracle), [""; 0], "{script}");
+            }
+            // Only the refusal that the oracle gives for those lines counts.
+            let mut another = oracle.clone();
+            another[refusal].message.push('.');
+            assert_eq!(sanctions(&port, &another), [""; 0], "{script}");
+        }
+    }
+
+    #[test]
+    fn the_lines_up_to_the_shebang_leave_out_the_script() {
+        for (script, lines) in [
+            ("#!/bin/mksh\necho a\n", "#!/bin/mksh\n"),
+            ("# a\n\n#!/bin/mksh\n# b\necho a\n", "# a\n\n#!/bin/mksh\n"),
+            ("# a\n#!/bin/mksh", "# a\n#!/bin/mksh\n"),
+            // The first line of a script that does not parse.
+            ("#!/bin/mksh\nif\n", "#!/bin/mksh\n"),
+        ] {
+            assert_eq!(
+                up_to_the_shebang(script, "-").as_deref(),
+                Some(lines),
+                "{script}"
+            );
+        }
     }
 
     #[test]
