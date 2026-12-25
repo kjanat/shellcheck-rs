@@ -35,6 +35,9 @@ const FATAL_PARSE_CODES: [i64; 3] = [1073, 1009, 1072];
 /// token, SC1041 and SC1042 where one holds it with something else.
 const UNTERMINATED_HERE_DOCUMENT: [i64; 3] = [1044, 1041, 1042];
 
+/// SC1017 reports a carriage return.
+const CARRIAGE_RETURN: i64 = 1017;
+
 pub struct Deviation {
     /// Stable id, quoted in gate/fuzz output and in `PARITY-NOTES.md`.
     pub id: &'static str,
@@ -191,11 +194,22 @@ fn added_dialect(
     let floor_name = Dialect::from(dialect.floor()).name();
     let (comments, _) = runner?.check_one(script, Some(floor_name)).ok()?;
     let floor = crate::oracle_keys(&comments);
-    // Upstream still checks the shebang of a body it refuses.
+    // Upstream still checks the shebang of a body it refuses, and reports the carriage returns in
+    // the lines before that body, also where the script disables SC1017.
+    let is_silenced =
+        rshellcheck_core::ast_lib::is_annotation_ignoring_code(CARRIAGE_RETURN, &root);
+    let is_a_carriage_return = |k: &CommentKey| {
+        k.code == CARRIAGE_RETURN
+            && (floor.contains(k) || is_silenced)
+            && Lines::of(script)
+                .byte_at(k.line, k.column)
+                .is_some_and(|at| script[at..].starts_with('\r'))
+    };
+    let is_on_the_shebang = |k: &CommentKey| k.line == 1 && floor.contains(k);
     if refused
         && !oracle
             .iter()
-            .all(|k| flagged.contains(&k) || (k.line == 1 && floor.contains(k)))
+            .all(|k| flagged.contains(&k) || is_on_the_shebang(k) || is_a_carriage_return(k))
     {
         return None;
     }
@@ -615,6 +629,9 @@ fn without_refusals(
     let reported = crate::port_keys(script, filename, shell).ok()?;
     let is_added = |k: &&CommentKey| k.code == 9003 && !oracle.contains(k) && reported.contains(k);
     let added: Vec<_> = port.iter().filter(is_added).collect();
+    // bash stops at a carriage return after `))`. Both tools report it, so the evidence for the
+    // rest is the script without the one at the end of each line.
+    let script = &script.replace("\r\n", "\n");
     let ours = where_bash_stops(script, &places_of(script, filename, shell), &added);
     let rest: Vec<_> = port.iter().filter(|k| !ours.contains(k)).cloned().collect();
     (rest.len() < port.len()).then_some(rest)
@@ -1245,7 +1262,14 @@ fn reads_hashes_as_comments(
     let mut with_comments = script.to_string();
     for name in names_with_a_hash(script).into_iter().rev() {
         if let Some(hash) = script[name.clone()].find('#') {
-            with_comments.insert(name.start + hash, ' ');
+            let hash = name.start + hash;
+            with_comments.insert(hash, ' ');
+            // Both tools report a carriage return at the end of the comment. One character less
+            // keeps its column.
+            let comment = with_comments[hash + 2..].split('\n').next();
+            if comment.is_some_and(|text| text.len() > 1 && text.ends_with('\r')) {
+                with_comments.remove(hash + 2);
+            }
         }
     }
     runner
@@ -2559,6 +2583,29 @@ mod tests {
     }
 
     #[test]
+    fn a_carriage_return_does_not_hide_what_bash_refuses() {
+        // Bash refuses the first line only for its carriage return, which both tools report.
+        let script = "((x))\r\na | then b\r\n";
+        let shell = Some("bash");
+        let message = crate::syntax_errors::bash_refusal(script).expect("bash runs");
+        assert!(message.is_some_and(|message| message.starts_with("bash: line 1: ")));
+        let port = crate::port_keys(script, "-", shell).expect("port");
+        assert_eq!(codes(&port).iter().filter(|c| **c == 9003).count(), 1);
+        let oracle: Vec<_> = port.iter().filter(|k| k.code != 9003).cloned().collect();
+        let classes =
+            |port: &[CommentKey]| ids(&sanctioned(script, "-", shell, port, &oracle, None));
+        assert_eq!(classes(&port), ["refused-by-bash"]);
+        let mut unrelated = port.clone();
+        unrelated.push(key(9999));
+        assert_eq!(classes(&unrelated), [] as [&str; 0]);
+        let mut shifted = port;
+        for finding in shifted.iter_mut().filter(|k| k.code == 9003) {
+            finding.column += 1;
+        }
+        assert_eq!(classes(&shifted), [] as [&str; 0]);
+    }
+
+    #[test]
     fn an_sc9003_needs_an_error_of_bash_at_its_place() {
         let shell = Some("bash");
         // Bash reads the first line and refuses the second.
@@ -3515,6 +3562,8 @@ mod tests {
             "#!/bin/bash\nfunction a#b {\n  echo\n}\n(($n[i]=(1>2?1:2)+1))\n",
             // The `cd` is a difference of its own.
             "#!/bin/bash\nfunction a#b {\n  (cd /missing; echo)\n}\na#b\n",
+            // Both tools report the carriage return behind the name.
+            "#!/bin/bash\r\nfunction a#b {\r\n  echo\r\n}\r\na#b\r\n",
         ] {
             let port = crate::port_keys(script, "-", None).expect("port");
             let (comments, _) = runner.check_one(script, None).expect("oracle runs");
@@ -3693,6 +3742,35 @@ mod tests {
             let mut shifted = port;
             shifted[0].column += 1;
             assert_eq!(classes(&shifted, &oracle), [] as [&str; 0]);
+        }
+    }
+
+    #[test]
+    fn the_refused_body_of_an_added_dialect_can_follow_carriage_returns() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        for script in [
+            "#!/bin/zsh\r\n\r\necho $x\r\n",
+            // ShellCheck reports the first one although the directive takes it out of the floor.
+            "#!/bin/zsh\r\n# shellcheck disable=SC1017\r\necho $x\r\n",
+        ] {
+            let port = crate::port_keys(script, "-", None).expect("port");
+            let (comments, _) = runner.check_one(script, None).expect("oracle runs");
+            let oracle = crate::oracle_keys(&comments);
+            assert!(codes(&oracle).contains(&1017), "{script:?}");
+            let classes = |oracle: &[CommentKey]| {
+                ids(&sanctioned(script, "-", None, &port, oracle, Some(&runner)))
+            };
+            assert_eq!(classes(&oracle), ["added-dialect"], "{script:?}");
+            let mut unrelated = oracle.clone();
+            unrelated.push(key(9999));
+            assert_eq!(classes(&unrelated), [] as [&str; 0], "{script:?}");
+            let mut shifted = oracle;
+            for finding in shifted.iter_mut().filter(|k| k.code == 1017) {
+                finding.column -= 1;
+            }
+            assert_eq!(classes(&shifted), [] as [&str; 0], "{script:?}");
         }
     }
 
