@@ -665,9 +665,9 @@ mod source_tests {
     }
 
     /// Bash, ksh93 and yash run the substitution of a redirection last and return its status, 0,
-    /// from `f`. Dash, busybox, mksh, zsh and posh return the failure of the `cd`. The others
-    /// follow ShellCheck: `sh` is bash on one system and dash on the next, and the rest were
-    /// not run.
+    /// from `f`. Dash, busybox, mksh, oksh, loksh, zsh and posh return the failure of the `cd`.
+    /// The others follow ShellCheck: `sh` is bash on one system and dash on the next, and the
+    /// rest were not run.
     #[test]
     fn a_redirection_that_runs_a_command_loses_the_status_of_an_assignment() {
         for function in [
@@ -689,7 +689,8 @@ mod source_tests {
         for function in [
             "f() { x=$(cd /missing) <<<$(true); }",
             "f() { x=$(cd /missing) <<<\"$(true)\"; }",
-            "f() { x=$(cd /missing) < <(true); }",
+            "f() { x=$(cd /missing) >$(echo /dev/null) 2> >(cat); }",
+            "f() { x=$(cd /missing) 2> >(cat) >$(echo /dev/null); }",
         ] {
             assert!(
                 check(&format!("#!/bin/bash\n{function}\n")).contains(&2164),
@@ -710,6 +711,35 @@ mod source_tests {
         }
     }
 
+    /// Ksh93 returns 0 from `f` for a process substitution in either direction. Bash returns 1
+    /// for `>(...)`, and for `<(...)` up to 4.4. From 5.0 on it returns 0 for `<(...)`, so the
+    /// port follows ShellCheck there: silence for braces and SC2164 for a subshell.
+    #[test]
+    fn a_process_substitution_in_a_redirection_loses_the_status_only_where_a_run_showed_it() {
+        for (redirection, subshell_warns_in_bash) in [
+            ("2> >(cat >&2)", false),
+            ("> >(echo $(true))", false),
+            ("< <(true)", true),
+            ("< <(true) 2> >(cat)", true),
+        ] {
+            for (shell, brace_warns, subshell_warns) in [
+                ("ksh", true, true),
+                ("bash", false, subshell_warns_in_bash),
+                ("zsh", false, false),
+                ("busybox", false, false),
+                ("sh", false, true),
+            ] {
+                for (open, close, warns) in [("{", "; }", brace_warns), ("(", " )", subshell_warns)]
+                {
+                    let script = format!(
+                        "# shellcheck shell={shell}\nf() {open} x=$(cd /missing) {redirection}{close}\n"
+                    );
+                    assert_eq!(check(&script).contains(&2164), warns, "{script}");
+                }
+            }
+        }
+    }
+
     /// ShellCheck warns for a body that is a subshell. The port is silent only where a run
     /// showed that `f` returns the failure of the `cd`.
     #[test]
@@ -726,6 +756,8 @@ mod source_tests {
                     Dialect::Dash
                         | Dialect::BusyboxSh
                         | Dialect::Mksh
+                        | Dialect::Oksh
+                        | Dialect::Loksh
                         | Dialect::Zsh
                         | Dialect::Posh
                 ),

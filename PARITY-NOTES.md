@@ -711,10 +711,12 @@ status 0
 Dash gives status 2 and 0. The second one gets SC2164.
 
 A redirection that runs a command takes the status in bash, ksh93 and yash, so
-the port warns for these three. Dash, busybox, mksh, zsh and posh return the
-status of the `cd`, and the port is silent for them, as upstream is. Each shell
-was run once, at bash 5.2.21, ksh93u+m 1.0.8, yash 2.55, dash 0.5.12, busybox
-1.36.1, mksh R59c, zsh 5.9 and posh 0.14.1:
+the port warns for these three. Dash, busybox, mksh, oksh, loksh, zsh and posh
+return the status of the `cd`, and the port is silent for them, as upstream is.
+Each of these shells was run at every version in `validity/sources.toml`, and
+all versions of a shell give the same status. The output below is of bash
+5.2.21, ksh93u+m 1.0.8, yash 2.55, dash 0.5.12, busybox 1.36.1, mksh R59c, oksh
+7.9, loksh 7.9, zsh 5.9 and posh 0.14.1:
 
 ```
 $ bash -c 'f() { x=$(cd /missing) >$(echo /dev/null); }; f; echo "status $?"'
@@ -738,6 +740,12 @@ status 2
 $ mksh -c 'f() { x=$(cd /missing) >$(echo /dev/null); }; f; echo "status $?"'
 E: mksh: cd: /missing: No such file or directory
 status 2
+$ oksh -c 'f() { x=$(cd /missing) >$(echo /dev/null); }; f; echo "status $?"'
+oksh: cd: /missing - No such file or directory
+status 1
+$ loksh -c 'f() { x=$(cd /missing) >$(echo /dev/null); }; f; echo "status $?"'
+loksh: cd: /missing - No such file or directory
+status 1
 $ zsh -c 'f() { x=$(cd /missing) >$(echo /dev/null); }; f; echo "status $?"'
 f:cd: no such file or directory: /missing
 status 1
@@ -751,9 +759,40 @@ status 1
 
 Backticks, `"${n:-$(echo /dev/null)}"` as the target and `$(true)` in a here
 document give the same status in each shell. `sh` is bash on one system and dash
-on the next, and oksh, loksh, bosh, osh, brush, FreeBSD sh and NetBSD sh were not
-run. For these the port gives what upstream gives. The table is
+on the next, and bosh, osh, brush, FreeBSD sh and NetBSD sh were not run. For
+these the port gives what upstream gives. The table is
 `Dialect::redirection_takes_the_status`, which the check and the class both read.
+
+A process substitution in the redirection is another case, with a table of its
+own, `Dialect::process_substitution_takes_the_status`. Bash returns the status of
+the `cd` for `>( )` at every version. For `<( )` it does so up to 4.4.18, and
+returns 0 from 5.0 on:
+
+```
+$ bash-4.4.18 -c 'f() { x=$(cd /missing) 2> >(cat >&2); }; f; echo "status $?"'
+environment: line 0: cd: /missing: No such file or directory
+status 1
+$ bash-4.4.18 -c 'f() { x=$(cd /missing) < <(true); }; f; echo "status $?"'
+environment: line 0: cd: /missing: No such file or directory
+status 1
+$ bash-5.2.37 -c 'f() { x=$(cd /missing) 2> >(cat >&2); }; f; echo "status $?"'
+environment: line 1: cd: /missing: No such file or directory
+status 1
+$ bash-5.2.37 -c 'f() { x=$(cd /missing) < <(true); }; f; echo "status $?"'
+environment: line 1: cd: /missing: No such file or directory
+status 0
+$ ksh93 -c 'f() { x=$(cd /missing) 2> >(cat >&2); }; f; echo "status $?"'
+ksh93: f[1]: cd: /missing: [No such file or directory]
+status 0
+$ ksh93 -c 'f() { x=$(cd /missing) < <(true); }; f; echo "status $?"'
+ksh93: f[1]: cd: /missing: [No such file or directory]
+status 0
+```
+
+So the port warns in ksh for both and in bash for neither. It does not know the
+version of bash, so for `<( )` it gives what upstream gives. Zsh returns 1 and
+busybox from 1.34.1 on returns 2 for both. The other shells that were run refuse
+the script.
 
 Upstream's exemption asks for a body in braces. A subshell as the body returns
 the status of its last command in the same way, and upstream warns:
@@ -787,14 +826,16 @@ asynchronous execution, command substitution, or case fallthrough. A final
 pipeline command propagates its failure and does not earn an extra SC2164
 warning. Neither does a command substitution that is the whole value of a lone
 assignment, as in `f() { x=$(cd /missing); }`, unless a redirection of that
-command runs a command and the script is for bash, ksh or yash. The other way
+command runs a command and the two tables above say that it takes the status. The
+other way
 round, an SC2164 that only upstream gives is sanctioned at the exact span of a
 directory command whose status a function with a subshell as its body returns:
 every construct between the command and the body is a last list item, the only
 command of a pipeline, a branch end of `if`, the right side of `&&` or `||`, a
 redirected command, or the lone assignment above. A redirection of that
-assignment may run a command only for dash, busybox, mksh, zsh and posh. All
-remaining diagnostics must agree exactly; other SC2164 differences still fail.
+assignment may run a command only where the two tables say that the status of the
+`cd` stays. All remaining diagnostics must agree exactly; other SC2164
+differences still fail.
 
 ## Follow-up diagnostics
 

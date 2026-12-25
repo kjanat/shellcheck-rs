@@ -805,8 +805,7 @@ fn is_last_command_in_function(params: &Parameters, t: &Token) -> bool {
             // `x=$(cd dir)` returns the status of the `cd`.
             match assignment_with_the_status_of(params, parent) {
                 Some(assignment) if ends_with(commands, cur) => {
-                    unsettled |= params.dialect.redirection_takes_the_status().is_none()
-                        && a_redirection_runs_a_command(params, assignment);
+                    unsettled |= a_redirection_takes_the_status(params, assignment).is_none();
                     cur = assignment;
                 }
                 _ => return false,
@@ -872,10 +871,8 @@ fn is_last_command_in_function(params: &Parameters, t: &Token) -> bool {
 ///
 /// Bash runs the substitutions of the command's redirections after the ones of the values, so
 /// `x=$(cd dir) >$(cmd)` returns the status of `cmd` there. Dash returns the one of the `cd`.
-/// See [`redirection_takes_the_status`] for the other shells. One without an answer gets the
-/// command too, as ShellCheck reads it.
-///
-/// [`redirection_takes_the_status`]: crate::dialect::Dialect::redirection_takes_the_status
+/// Where [`a_redirection_takes_the_status`] has no answer, this gives the command too, as
+/// ShellCheck reads it.
 fn assignment_with_the_status_of<'a>(
     params: &'a Parameters,
     substitution: &Token,
@@ -897,9 +894,7 @@ fn assignment_with_the_status_of<'a>(
     if value.id() != word.id() || !words.is_empty() {
         return None;
     }
-    if params.dialect.redirection_takes_the_status() == Some(true)
-        && a_redirection_runs_a_command(params, command)
-    {
+    if a_redirection_takes_the_status(params, command) == Some(true) {
         return None;
     }
     // The substitutions the command itself runs, in the order of the script.
@@ -922,29 +917,39 @@ fn assignment_with_the_status_of<'a>(
     (last == Some(substitution.id())).then_some(command)
 }
 
-/// Whether expanding a redirection of `command` runs a command.
-fn a_redirection_runs_a_command(params: &Parameters, command: &Token) -> bool {
-    params.parent(command).is_some_and(|redirecting| {
-        matches!(
-            &*redirecting.inner,
-            InnerToken::T_Redirecting { redirs, .. } if redirs.iter().any(runs_a_command)
-        )
-    })
-}
-
-/// Whether expanding `t` runs a command, as `>$(cmd)` and `< <(cmd)` do.
-fn runs_a_command(t: &Token) -> bool {
-    let mut found = false;
-    t.visit_preorder(&mut |part| {
-        found |= matches!(
-            &*part.inner,
+/// Whether `command`, which has no command name, returns the status that one of its redirections
+/// leaves and not the one of its assignments. `None` when no run of the shell settles it.
+fn a_redirection_takes_the_status(params: &Parameters, command: &Token) -> Option<bool> {
+    let Some(InnerToken::T_Redirecting { redirs, .. }) = params
+        .parent(command)
+        .map(|redirecting| &*redirecting.inner)
+    else {
+        return Some(false);
+    };
+    let mut taken = Some(false);
+    let mut pending: Vec<&Token> = redirs.iter().collect();
+    while let Some(t) = pending.pop() {
+        let answer = match &*t.inner {
             InnerToken::T_DollarExpansion(_)
-                | InnerToken::T_Backticked(_)
-                | InnerToken::T_ProcSub { .. }
-                | InnerToken::T_DollarBraceCommandExpansion { .. }
-        );
-    });
-    found
+            | InnerToken::T_Backticked(_)
+            | InnerToken::T_DollarBraceCommandExpansion { .. } => {
+                params.dialect.redirection_takes_the_status()
+            }
+            InnerToken::T_ProcSub { op, .. } => {
+                params.dialect.process_substitution_takes_the_status(op)
+            }
+            _ => {
+                t.inner.for_each_child(|c| pending.push(c));
+                continue;
+            }
+        };
+        match answer {
+            Some(true) => return answer,
+            Some(false) => {}
+            None => taken = None,
+        }
+    }
+    taken
 }
 
 /// Upstream's second `checkUncheckedCdPushdPopd` function-body case: `child`
