@@ -1684,16 +1684,19 @@ impl Parser {
             .unwrap_or_else(|| sub.contexts.clone());
         let failure = sub.failure.clone();
         let live = sub.contexts.clone();
-        let found = sub.syntax_error.take().map(|error| *error);
-        let syntax_error = if self.committed || self.syntax_error.is_some() {
-            None
-        } else if failed {
-            sub.failure_as_syntax_error(stk).await.or(found)
-        } else {
-            found
-        };
-        sub.syntax_error = syntax_error
-            .map(|error| Box::new(sub.located_in_the_script(error, &in_the_script(self))));
+        let mut errors = std::mem::take(&mut sub.syntax_errors);
+        if failed && self.needs_error(None) {
+            let failure = sub.reported_sub_failure(stk).await;
+            errors.splice(0..0, failure);
+        }
+        errors.retain(|error| self.needs_error(error.unread_rest));
+        if !errors.is_empty() {
+            let text = in_the_script(self);
+            sub.syntax_errors = errors
+                .into_iter()
+                .map(|error| sub.located_in_the_script(error, &text))
+                .collect();
+        }
         self.merge_sub(sub);
         if failed {
             // `tryWithErrors .. <|> return []`: the error and the contexts it

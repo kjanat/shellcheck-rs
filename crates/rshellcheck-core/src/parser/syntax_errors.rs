@@ -3,7 +3,6 @@
 //! The productions name the cause with [`Parser::blame`] where they fail. A cause never changes
 //! which failure the parser reports, or its comments. The rest follows from the open constructs.
 
-use super::AnnContext;
 use super::ContextStack;
 use super::Dashed;
 use super::Failure;
@@ -19,7 +18,6 @@ use super::located_syntax_error::LocatedSyntaxError;
 use super::located_syntax_error::NestedText;
 use super::located_syntax_error::is_before;
 use super::located_syntax_error::past;
-use crate::ast::Annotation;
 use crate::ast_lib;
 use crate::interface::NoExternalSources;
 use crate::syntax_error::Construct;
@@ -55,7 +53,6 @@ struct PendingSyntaxError {
     stop: Position,
     at_end: bool,
     open: Vec<(Construct, Position)>,
-    annotations: Vec<AnnContext>,
 }
 
 impl PendingSyntaxError {
@@ -312,24 +309,21 @@ impl Parser {
             unread_rest: Some(code),
             ..self.pending(self.pos(), self.eof(), &self.contexts)
         };
-        stk.run(|stk| self.located(stk, pending)).await
+        let error = stk.run(|stk| self.located(stk, pending)).await;
+        let error = self.with_a_code_in_use(error);
+        (!self.code_is_disabled(error.code)).then_some(error)
     }
 
-    fn pending_syntax_error(
-        &self,
-        failure: &Failure,
-        stack: &ContextStack,
-    ) -> Option<PendingSyntaxError> {
+    fn pending_syntax_error(&self, failure: &Failure, stack: &ContextStack) -> PendingSyntaxError {
         let stop = Position {
             line: failure.pos.0,
             column: failure.pos.1,
         };
-        let pending = PendingSyntaxError {
+        PendingSyntaxError {
             blame: failure.blame.clone(),
             word: failure.word,
             ..self.pending(stop, failure.at_end, stack)
-        };
-        (!self.code_is_disabled(1072)).then_some(pending)
+        }
     }
 
     fn pending(&self, stop: Position, at_end: bool, stack: &ContextStack) -> PendingSyntaxError {
@@ -366,11 +360,11 @@ impl Parser {
             stop,
             at_end,
             open,
-            annotations: self.ann_contexts.clone(),
         }
     }
 
-    /// The syntax error behind the failure that this parser holds.
+    /// The syntax error behind the failure that this parser holds. It asks no directive: that is
+    /// for the caller, as it is for the comments on the failure.
     pub(super) async fn failure_as_syntax_error(
         &self,
         stk: &mut Stk,
@@ -380,32 +374,54 @@ impl Parser {
             return error.as_deref().cloned();
         }
         let stack = self.frozen_contexts.as_ref().unwrap_or(&self.contexts);
-        let pending = self.pending_syntax_error(failure, stack)?;
-        stk.run(|stk| self.located(stk, pending)).await
+        let pending = self.pending_syntax_error(failure, stack);
+        Some(stk.run(|stk| self.located(stk, pending)).await)
     }
 
-    /// The syntax error of a script without a tree.
-    pub(super) async fn fatal_syntax_error(&self, stk: &mut Stk) -> Option<SyntaxError> {
+    /// The syntax error behind a failure that [`Parser::report_sub_failure`] reports. No directive
+    /// in scope hides SC1072 there.
+    pub(super) async fn reported_sub_failure(&self, stk: &mut Stk) -> Option<LocatedSyntaxError> {
         let error = self.failure_as_syntax_error(stk).await?;
+        Some(self.with_a_code_in_use(error))
+    }
+
+    /// The syntax error of a script without a tree. Where a directive hides the one that stopped the
+    /// parser, an earlier one of a sub-parse or past its last command is still reported.
+    pub(super) async fn fatal_syntax_error(&self, stk: &mut Stk) -> Option<SyntaxError> {
+        let error = if self.code_is_disabled(1072) {
+            None
+        } else {
+            self.reported_sub_failure(stk).await
+        };
+        let error = error.or_else(|| self.syntax_errors.first().cloned())?;
         Some(self.published(error))
     }
 
-    async fn located(
-        &self,
-        stk: &mut Stk,
-        pending: PendingSyntaxError,
-    ) -> Option<LocatedSyntaxError> {
+    /// The error with the code of the comment that every such error gets, where a directive
+    /// disables the precise one.
+    fn with_a_code_in_use(&self, error: LocatedSyntaxError) -> LocatedSyntaxError {
+        let code = if self.code_is_disabled(error.code) {
+            error.comment()
+        } else {
+            error.code
+        };
+        LocatedSyntaxError { code, ..error }
+    }
+
+    /// Whether the first error to show can be one that is found now, past the last command or in a
+    /// sub-parse that fails. A directive for the whole script hides the failures of all sub-parses
+    /// or of none, and only the end of the parse tells which.
+    pub(super) fn needs_error(&self, unread_rest: Option<i64>) -> bool {
+        let known = &self.syntax_errors;
+        let has_only_failures = known.iter().all(|error| error.unread_rest.is_none());
+        !self.committed && has_only_failures && (known.is_empty() || unread_rest.is_some())
+    }
+
+    async fn located(&self, stk: &mut Stk, pending: PendingSyntaxError) -> LocatedSyntaxError {
         let (kind, blamed, code) = self.kind_place_and_code(stk, &pending).await;
-        if pending
-            .annotations
-            .iter()
-            .any(|context| disables(context, code))
-        {
-            return None;
-        }
         let positions_of =
             |range: CharRange| (self.position_at(range.start), self.position_at(range.end));
-        Some(LocatedSyntaxError {
+        LocatedSyntaxError {
             stops_the_shell: self.shell_refuses(&kind, &blamed, &pending),
             kind,
             blamed: positions_of(blamed),
@@ -418,7 +434,8 @@ impl Parser {
             stop: pending.stop,
             open: pending.open,
             code,
-        })
+            unread_rest: pending.unread_rest,
+        }
     }
 
     /// The innermost construct in the text of this parser. Those around a sub-parse stand outside.
@@ -1190,15 +1207,6 @@ pub(super) fn after(start: Position, text: &str) -> Position {
     Position {
         line: start.line,
         column: start.column + crate::interface::columns(text.len()),
-    }
-}
-
-fn disables(context: &AnnContext, code: i64) -> bool {
-    match context {
-        AnnContext::Annotations(annotations) => annotations.iter().any(|annotation| {
-            matches!(annotation, Annotation::DisableComment(from, to) if (*from..*to).contains(&code))
-        }),
-        AnnContext::Source(_) => false,
     }
 }
 
