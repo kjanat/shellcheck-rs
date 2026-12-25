@@ -755,6 +755,13 @@ impl Drop for Oracle {
     }
 }
 
+/// The oracle for the tests that ask ShellCheck itself: the one
+/// `CONFORMANCE_ORACLE` names, or the one `tools/oracle.sh` built.
+///
+/// Without an oracle such a test returns early and passes. That suits a
+/// checkout with no Haskell toolchain. Where the oracle has been built,
+/// `CONFORMANCE_REQUIRE_ORACLE` set to anything but `0`, `false` or nothing
+/// makes a missing oracle a failure, so that the tests cannot pass unrun.
 #[cfg(test)]
 pub fn test_oracle() -> Option<Oracle> {
     let spec = std::env::var("CONFORMANCE_ORACLE").unwrap_or_else(|_| {
@@ -763,11 +770,35 @@ pub fn test_oracle() -> Option<Oracle> {
             .to_string_lossy()
             .into_owned()
     });
-    Oracle::new(&spec)
-        .inspect_err(|e| {
+    oracle_for_tests(&spec, oracle_required())
+}
+
+/// True if `CONFORMANCE_REQUIRE_ORACLE` says that the oracle and the upstream
+/// tree it was built from are there, so a test must not skip for want of one.
+#[cfg(test)]
+pub fn oracle_required() -> bool {
+    std::env::var("CONFORMANCE_REQUIRE_ORACLE")
+        .is_ok_and(|v| !matches!(v.as_str(), "" | "0" | "false"))
+}
+
+/// The oracle at `spec`, or `None` when there is none and none is `required`.
+///
+/// # Panics
+///
+/// When there is no oracle at `spec` and one is `required`.
+#[cfg(test)]
+fn oracle_for_tests(spec: &str, required: bool) -> Option<Oracle> {
+    match Oracle::new(spec) {
+        Ok(oracle) => Some(oracle),
+        Err(e) if required => panic!(
+            "CONFORMANCE_REQUIRE_ORACLE is set and there is no oracle at {spec}: {e} \
+             (build one: tools/oracle.sh)"
+        ),
+        Err(e) => {
             println!("skipped: no oracle at {spec}: {e} (build one: tools/oracle.sh)");
-        })
-        .ok()
+            None
+        }
+    }
 }
 
 /// Fixtures the tests of this crate share.
@@ -873,6 +904,22 @@ mod tests {
 
     fn oracle() -> Option<Oracle> {
         test_oracle()
+    }
+
+    #[test]
+    fn a_missing_oracle_skips_a_test_only_when_none_is_required() {
+        let scratch = Scratch::new("no-oracle");
+        let missing = scratch.path().join("shellcheck-oracle");
+        let missing = missing.to_string_lossy();
+        assert!(oracle_for_tests(&missing, false).is_none());
+    }
+
+    #[test]
+    #[should_panic(expected = "CONFORMANCE_REQUIRE_ORACLE is set and there is no oracle at")]
+    fn a_missing_oracle_fails_a_test_when_one_is_required() {
+        let scratch = Scratch::new("oracle-required");
+        let missing = scratch.path().join("shellcheck-oracle");
+        let _ = oracle_for_tests(&missing.to_string_lossy(), true);
     }
 
     /// An input that kills the oracle must not take the rest of the batch with
