@@ -591,6 +591,40 @@ fn a_function_without_a_body_still_does_not_parse() {
     ] {
         assert_eq!(codes(Shell::Bash, script), [1073, 1064, 1072], "{script}");
     }
+    // `coproc` takes a command there, and no function.
+    for script in [
+        "coproc f() if true; then echo; fi",
+        "coproc f() [[ 1 ]]",
+        "coproc f() (( (1) * 2 ))",
+        "coproc function f if true; then echo; fi",
+        "coproc function f (( (1) * 2 ))",
+    ] {
+        assert!(!is_analysed(Shell::Bash, script), "{script}");
+    }
+    let script = "coproc { f() if true; then echo; fi; }";
+    assert!(is_analysed(Shell::Bash, script));
+}
+
+/// Bash takes braces around the commands of a loop. Dash does not.
+#[test]
+fn a_loop_in_braces_is_a_function_body_in_bash_only() {
+    let script = "f() for i in 1; { echo; }";
+    assert!(is_analysed(Shell::Bash, script));
+    assert_eq!(codes(Shell::Dash, script), [1073, 1064, 1072]);
+    assert_eq!(codes(Shell::Sh, script), [1073, 1064, 1072]);
+}
+
+/// Each reading of a body reads those inside it, so two of them per level would take 2^40 steps.
+#[test]
+fn a_function_body_in_parentheses_is_read_once_per_reading() {
+    for (open, command) in [
+        ("function f (( $(", "echo 1"),
+        ("function f (( $(", "echo 1; if"),
+        ("f() (( $(", "echo 1; if"),
+    ] {
+        let script = format!("{}{command}{}", open.repeat(40), ") ))".repeat(40));
+        assert_eq!(is_analysed(Shell::Bash, &script), command == "echo 1");
+    }
 }
 
 /// Bash and dash take the operator from the expansion.

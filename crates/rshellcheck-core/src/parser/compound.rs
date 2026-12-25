@@ -549,7 +549,7 @@ impl Parser {
         kw: &(Position, Position),
     ) -> PResult<Vec<Token>> {
         self.allspacing(stk).await;
-        if self.peek() == Some('{') {
+        if self.peek() == Some('{') && self.loop_with_do != Some(kw.0) {
             let m = self.mark();
             if let Ok(t) = self.read_brace_group(stk).await {
                 let InnerToken::T_BraceGroup(list) = t.inner() else {
@@ -1498,7 +1498,8 @@ impl Parser {
         start: Position,
         has_keyword: bool,
     ) -> PResult<Token> {
-        if let Some(body) = self.read_bare_function_body(stk, has_keyword).await? {
+        let is_in_coproc = self.coproc_body == Some(start);
+        if !is_in_coproc && let Some(body) = self.read_bare_function_body(stk, has_keyword).await? {
             // As after a `}`.
             self.spacing();
             return Ok(body);
@@ -1521,16 +1522,28 @@ impl Parser {
         }
     }
 
-    /// Whether the `((` after `function name` opens an arithmetic command. Bash
-    /// runs that as the body.
-    async fn arithmetic_body_ahead(&mut self, stk: &mut Stk) -> bool {
-        self.parse_shell_type == Shell::Bash
-            && self.reading_of_the_shell != ReadingOfTheShell::Refused
-            && self.string_peek("((")
-            && self
-                .peek_ahead(stk, async |p, stk| p.read_arithmetic_command(stk).await)
-                .await
-                .is_some()
+    /// The arithmetic command that bash runs as the body of a function. Where the
+    /// `((` opens no arithmetic, bash reads it as a subshell too.
+    async fn read_arithmetic_body(&mut self, stk: &mut Stk) -> Option<Token> {
+        let start = self.idx;
+        if self.parse_shell_type != Shell::Bash
+            || self.reading_of_the_shell == ReadingOfTheShell::Refused
+            || !self.string_peek("((")
+            || self.subshells_by_word.contains(&start)
+        {
+            return None;
+        }
+        let before = self.checkpoint();
+        let body = self
+            .try_parse(stk, async |p, stk| p.read_arithmetic_command(stk).await)
+            .await;
+        if body.is_ok() {
+            self.reading_of_the_shell = ReadingOfTheShell::Taken;
+        } else {
+            self.go_back_to(before);
+            self.subshells_by_word.insert(start);
+        }
+        body.ok()
     }
 
     /// A function body without braces, such as `f() case $1 in a) ;; esac`.
@@ -1550,18 +1563,8 @@ impl Parser {
         {
             return Ok(None);
         }
-        if is_bash && self.string_peek("((") {
-            // Where it is no arithmetic, bash reads it as a subshell too.
-            let before = self.checkpoint();
-            let body = self
-                .try_parse(stk, async |p, stk| p.read_arithmetic_command(stk).await)
-                .await;
-            if body.is_err() {
-                self.go_back_to(before);
-                return Ok(None);
-            }
-            self.reading_of_the_shell = ReadingOfTheShell::Taken;
-            return Ok(body.ok());
+        if self.peek() == Some('(') {
+            return Ok(self.read_arithmetic_body(stk).await);
         }
         let keywords: &[&str] = if is_bash {
             &["if", "while", "until", "for", "case", "select", "[["]
@@ -1579,6 +1582,7 @@ impl Parser {
             return Ok(None);
         };
         self.reading_of_the_shell = ReadingOfTheShell::Taken;
+        self.loop_with_do = (!is_bash).then(|| self.pos());
         let body = match keyword {
             "if" => self.read_if_clause(stk).await,
             "while" => self.read_while_clause(stk).await,
@@ -1652,14 +1656,19 @@ impl Parser {
                 let name = p.read_function_name_ext(true)?;
                 let had_spaces = !p.spacing().is_empty();
                 // optional ()
-                let is_arithmetic = p.arithmetic_body_ahead(stk).await;
-                let has_parens = if p.peek() == Some('(') && !is_arithmetic {
+                let arithmetic = if p.coproc_body == Some(start) {
+                    None
+                } else {
+                    p.read_arithmetic_body(stk).await
+                };
+                let has_body = arithmetic.is_some();
+                let has_parens = if p.peek() == Some('(') && !has_body {
                     p.read_function_parens()?;
                     true
                 } else {
                     false
                 };
-                let is_joined = !had_spaces && !is_arithmetic;
+                let is_joined = !had_spaces && !has_body;
                 if !has_parens && is_joined && matches!(p.peek(), Some('{' | '(')) {
                     let pos = p.pos();
                     p.problem_at(
@@ -1670,7 +1679,7 @@ impl Parser {
                         "You need a space or linefeed between the function name and body.",
                     );
                 }
-                Ok((name, has_parens))
+                Ok((name, has_parens, arithmetic))
             })
             .await;
         // `readFunctionSignature = readWithFunction <|> readWithoutFunction`,
@@ -1678,15 +1687,19 @@ impl Parser {
         // function *named* `function`, since the keyword form wants whitespace
         // after the word. Once that whitespace is read, `<|>` has nothing to
         // try: `function (` is the command `function`.
-        let (name, has_parens) = match signature {
+        let (name, has_parens, arithmetic) = match signature {
             Ok(v) => v,
             Err(()) if self.idx == sm.idx && !keyword_read => {
                 return self.read_posix_function_body(stk).await;
             }
             Err(()) => return Err(()),
         };
-        self.allspacing(stk).await;
-        let body = self.read_function_body(stk, start, true).await?;
+        let body = if let Some(body) = arithmetic {
+            body
+        } else {
+            self.allspacing(stk).await;
+            self.read_function_body(stk, start, true).await?
+        };
         let id = self.next_id_between(start, self.pos());
         Ok(Token::new(
             id,

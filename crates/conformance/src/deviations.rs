@@ -2931,7 +2931,8 @@ impl Edit {
 /// The classes of what else differs, where the oracle can't read one of the [`spellings`] that the
 /// shell takes. The evidence is the oracle's own answer on the twin of the script, which has another
 /// spelling of the same thing in each of those places. What the port finds there, it must find in
-/// the script too, and the shell must run each form.
+/// the script too. The shell must accept the script, and run each form: `-n` does not read
+/// arithmetic, and dash takes `[[` for a command.
 fn spelled_for_upstream(
     classes: &[&'static Deviation],
     script: &str,
@@ -2979,11 +2980,48 @@ fn spelled_for_upstream(
     }
     let interpreter = interpreter(script, filename, shell)?;
     let runs = |s: &Spelling| crate::shells::shell_parses(interpreter, &[], &s.probe) == Some(true);
-    if !spellings.iter().all(runs) {
+    if !accepts_where_it_runs(script, filename, shell, interpreter) || !spellings.iter().all(runs) {
         return None;
     }
     let answer = oracle_on_a_twin(runner?, &twin, filename, shell)?;
     agree_or_explain(classes, &twin, filename, shell, &keys, &answer, runner)
+}
+
+/// Whether the shell accepts a script. `-n` runs no `shopt -s extglob`, so bash gets that option with
+/// a script that sets it.
+fn accepts_where_it_runs(
+    script: &str,
+    filename: &str,
+    shell: Option<&str>,
+    interpreter: &str,
+) -> bool {
+    use rshellcheck_core::ast::InnerToken;
+    if shell_accepts(script, interpreter) == Some(true) {
+        return true;
+    }
+    let parsed = rshellcheck_core::parser::parse_script_with(
+        filename,
+        script,
+        shell.is_some(),
+        shell_hint(filename, shell),
+    );
+    let mut sets_extglob = false;
+    if let Some(root) = parsed.root.filter(|_| interpreter == "bash") {
+        root.visit_preorder(&mut |token| {
+            if let InnerToken::T_SimpleCommand { words, .. } = &*token.inner {
+                let text = rshellcheck_core::ast_lib::get_literal_string;
+                let words: Vec<_> = words.iter().map(text).collect();
+                let is = |word: Option<&Option<String>>, expected: &str| {
+                    word.is_some_and(|word| word.as_deref() == Some(expected))
+                };
+                sets_extglob |= is(words.first(), "shopt")
+                    && is(words.get(1), "-s")
+                    && words.iter().skip(2).any(|word| is(Some(word), "extglob"));
+            }
+        });
+    }
+    let args = ["-O", "extglob", "-n"];
+    sets_extglob && crate::shells::shell_parses(interpreter, &args, script) == Some(true)
 }
 
 /// The script with each edit. `None` where the text that an edit replaces is not there.
@@ -5636,6 +5674,41 @@ mod tests {
         ] {
             assert_only_the_exact_findings_are_sanctioned(&runner, "bash", script);
         }
+    }
+
+    /// The oracle reads the rest of each of these too, and so does the port.
+    #[test]
+    fn a_function_body_without_braces_explains_no_script_that_the_shell_refuses() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        let sanctions = |shell: &str, script: &str| {
+            let port = crate::port_keys(script, "-", Some(shell)).expect("port");
+            let (comments, _) = runner.check_one(script, Some(shell)).expect("oracle runs");
+            let oracle = crate::oracle_keys(&comments);
+            assert!(!codes(&port).contains(&1072), "{shell}: {script}");
+            assert!(codes(&oracle).contains(&1072), "{shell}: {script}");
+            let shell = Some(shell);
+            ids(&sanctioned(
+                script,
+                "-",
+                shell,
+                &port,
+                &oracle,
+                Some(&runner),
+            ))
+        };
+        let script = "f() if true; then for i in 1; { echo; }; fi\n";
+        assert_eq!(sanctions("bash", script), ["upstream-false-parse-error"]);
+        assert_eq!(sanctions("dash", script), [""; 0]);
+        assert_eq!(sanctions("sh", script), [""; 0]);
+        let script = "f() if true; then coproc g() { echo; }; fi\n";
+        assert_eq!(sanctions("bash", script), [""; 0]);
+        // `-n` accepts the last one only with the option.
+        let script = "f() if true; then echo !(a); fi\n";
+        assert_eq!(sanctions("bash", script), [""; 0]);
+        let script = format!("shopt -s extglob\n{script}");
+        assert_eq!(sanctions("bash", &script), ["upstream-false-parse-error"]);
     }
 
     /// The oracle answers for `command [ $a $o 0 ]`.

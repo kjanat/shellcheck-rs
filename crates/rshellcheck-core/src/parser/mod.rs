@@ -486,6 +486,13 @@ pub struct Parser {
     unknown_test_operator: Option<usize>,
     /// The index of each `[` whose test is read as a plain command.
     tests_by_word: std::collections::BTreeSet<usize>,
+    /// The index of each `((` after a function name that opens no arithmetic. A command around it can
+    /// be read twice.
+    subshells_by_word: std::collections::BTreeSet<usize>,
+    /// Where the last body of a `coproc` starts. Bash takes no function there.
+    coproc_body: Option<Position>,
+    /// Where the last loop starts that needs a `do`, and can't have braces around its commands.
+    loop_with_do: Option<Position>,
 }
 
 /// The `sourced` argument of `readScriptFile`.
@@ -675,6 +682,9 @@ impl Parser {
             after_single_bracket_test: None,
             unknown_test_operator: None,
             tests_by_word: std::collections::BTreeSet::new(),
+            subshells_by_word: std::collections::BTreeSet::new(),
+            coproc_body: None,
+            loop_with_do: None,
             input: script.chars().collect(),
             idx: 0,
             line: 1,

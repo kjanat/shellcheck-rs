@@ -993,6 +993,7 @@ impl Parser {
         compound: bool,
     ) -> PResult<Token> {
         let start = self.pos();
+        self.coproc_body = Some(start);
         let body = if compound {
             self.read_compound_command(stk).await?
         } else {
