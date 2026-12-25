@@ -369,8 +369,9 @@ pub struct Parser {
     /// Notes from complete, separated top-level statements survive later failures.
     completed_notes: usize,
     problems: Vec<ParseNote>,
-    /// Where the line of the last directive with a carriage return in it ends.
-    end_of_a_split_directive: Option<usize>,
+    /// Where the last directive ends that has a carriage return in it or a here document that starts
+    /// below it.
+    end_of_a_lone_directive: Option<usize>,
     /// Where the last directives that no command follows and that refuse nothing end.
     end_of_idle_directives: Option<usize>,
     pending_heredocs: Vec<PendingHereDoc>,
@@ -667,7 +668,7 @@ impl Parser {
             notes: Vec::new(),
             completed_notes: 0,
             problems: Vec::new(),
-            end_of_a_split_directive: None,
+            end_of_a_lone_directive: None,
             end_of_idle_directives: None,
             pending_heredocs: Vec::new(),
             line_feed_passed: None,

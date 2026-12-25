@@ -118,6 +118,8 @@
   behind it still belongs to the comment, as in the shell. The parser read the `x` in
   `# shellcheck disable=2086\rx` as a command. Such a directive can also stand before
   `fi`, `}` or the end of the script, where any other one is refused.
+- A directive can stand on the line where a here document starts, as in
+  `cat <<E; # shellcheck disable=SC2086`. The parser read the body as commands.
 - A `!` alone at the end of a bash script is valid below a directive too, such as
   `# shellcheck disable=SC2034`. The parser refused it with SC1072.
 - SC1017 reports a carriage return behind a backslash in a parameter expansion, such

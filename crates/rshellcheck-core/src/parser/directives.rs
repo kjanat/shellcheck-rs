@@ -37,13 +37,13 @@ impl Parser {
     /// A single `# shellcheck <keys>` directive. A line that is not one fails
     /// without consuming; one that is, but is malformed, is a parse error.
     pub(super) async fn read_annotation(&mut self, stk: &mut Stk) -> PResult<Vec<Annotation>> {
-        self.called(stk, Construct::ShellCheckDirective, async |p, _stk| {
-            p.read_annotation_body()
+        self.called(stk, Construct::ShellCheckDirective, async |p, stk| {
+            p.read_annotation_body(stk).await
         })
         .await
     }
 
-    fn read_annotation_body(&mut self) -> PResult<Vec<Annotation>> {
+    async fn read_annotation_body(&mut self, stk: &mut Stk) -> PResult<Vec<Annotation>> {
         // `try readAnnotationPrefix`
         let m = self.mark();
         if self.read_annotation_prefix().is_err() {
@@ -54,10 +54,10 @@ impl Parser {
         // directive, so `# shellcheckfoo` is a broken one rather than a comment.
         self.line_whitespace()?;
         while self.line_whitespace().is_ok() {}
-        self.read_annotation_keys()
+        self.read_annotation_keys(stk).await
     }
 
-    fn read_annotation_keys(&mut self) -> PResult<Vec<Annotation>> {
+    async fn read_annotation_keys(&mut self, stk: &mut Stk) -> PResult<Vec<Annotation>> {
         let mut out = Vec::new();
         // `many1 readKey` counts keys, not annotations: a key whose value
         // parses to nothing (`disable=`) is still a key.
@@ -104,7 +104,13 @@ impl Parser {
             }
         }
         self.end_of_directive_line();
-        let _ = self.char('\n');
+        if !self.eof() {
+            let has_a_waiting_here_document = !self.pending_heredocs.is_empty();
+            self.linefeed(stk).await?;
+            if has_a_waiting_here_document {
+                self.end_of_a_lone_directive = Some(self.idx);
+            }
+        }
         while self.line_whitespace().is_ok() {}
         Ok(out)
     }
@@ -119,19 +125,19 @@ impl Parser {
                 self.bump();
             }
             if self.idx != after_the_carriage_return || self.eof() {
-                self.end_of_a_split_directive = Some(self.idx);
+                self.end_of_a_lone_directive = Some(self.idx);
             }
         }
     }
 
     /// Whether the directives from `start` to the cursor stand before the end of the script or of a
-    /// construct, and one of them has a carriage return in it. Upstream refuses such a directive for
-    /// what is behind the carriage return, and any other one for the command that is not there. For
-    /// the shell both are comments.
+    /// construct, and one of them has a carriage return in it or a here document that starts below
+    /// it. Upstream refuses the first for what is behind the carriage return, and any other one for
+    /// the command that is not there. For the shell they are all comments.
     pub(super) async fn are_idle_directives(&mut self, stk: &mut Stk, start: usize) -> bool {
         self.idx != start
             && self
-                .end_of_a_split_directive
+                .end_of_a_lone_directive
                 .is_some_and(|end| (start..=self.idx).contains(&end))
             && (self.eof() || self.at_case_terminator() || self.keyword_len(stk).await.is_some())
     }

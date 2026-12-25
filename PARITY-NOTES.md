@@ -815,6 +815,16 @@ The twin has blanks for the whole directive then, and for the ones next to it. W
 the carriage return, both tools still refuse such a directive with SC1072. The shell
 accepts it, so that is a bug to fix here.
 
+The body of a here document starts below the line of the directive, in ShellCheck too:
+
+```sh
+printf 'cat <<E; # shellcheck disable=2086\nhi (ok)\nE\necho $undefined\n' | shellcheck -s bash -
+```
+
+The port read that body as commands, and refused this one. It now also takes such a directive as a comment
+when no command follows the body, with or without a carriage return. ShellCheck refuses
+that with SC1072, and the harness has no twin for it: it counts as a divergence.
+
 **The same behind a backslash in `${..}`.** The shell removes a backslash before a
 line feed. Before a carriage return it keeps both characters:
 

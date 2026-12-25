@@ -1351,6 +1351,31 @@ mod coproc_glob_dollar_tests {
         );
     }
 
+    /// The body starts below the line of the directive, as below any other comment.
+    #[test]
+    fn a_here_document_can_wait_at_a_directive() {
+        for (end, carriage_return) in [("", None), ("\rx", Some((1017, 1, 35))), (" # c", None)] {
+            let directive = format!("cat <<E; # shellcheck disable=2086{end}\n");
+            let expected = |rest: &[(i64, i64, i64)]| [carriage_return.as_slice(), rest].concat();
+            // The directive covers the command behind the body.
+            let script = format!("{directive}It's (ok)\nE\necho $y\necho $y\n");
+            let rest = expected(&[(2154, 4, 6), (2086, 5, 6)]);
+            assert_eq!(codes(&script), rest, "{script:?}");
+            // No command has to follow. The second `E` ends another document.
+            let script = format!("if a; then {directive}(\nE\nfi\ncat <<E\n$y\nE\n");
+            let rest: Vec<_> = expected(&[(2154, 6, 1)])
+                .into_iter()
+                .map(|(code, line, column)| (code, line, column + if line == 1 { 11 } else { 0 }))
+                .collect();
+            assert_eq!(codes(&script), rest, "{script:?}");
+        }
+        // A body without an end is one here too.
+        assert_eq!(
+            codes("cat <<E; # shellcheck disable=2086\nhi\n"),
+            [(1009, 1, 1), (1073, 1, 5), (1044, 1, 7), (1072, 3, 1)]
+        );
+    }
+
     /// A line continuation alone between two parts of the expansion was a parse error.
     #[test]
     fn a_line_continuation_beside_a_quote_in_a_parameter_expansion_is_nothing() {
