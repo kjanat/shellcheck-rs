@@ -243,21 +243,15 @@ Another one is a divergence. A dash counts only where the port reads an operator
 arithmetic. In `$((echo – a) )` it is a word of a command, and an SC1100 there is a
 divergence.
 
-What ShellCheck finds in only one of the two scripts must come from the dash. Where it
-gives SC1102 or SC1105 at the arithmetic with the dash, it may change its findings there,
-and SC2031, SC2034, SC2086, SC2153 and SC2154 on a variable of arithmetic with a dash:
-with `x=1; echo $((x – 1))` it calls `x` unused. In such a script that includes the names in
-an index, in `${a:1 – x}` and in `$[..]`. A variable that gets its value from the
-arithmetic or from one of those variables counts too. Where it stops with SC1072 at the
-dash, it has read nothing below. Any other finding must be the same for both scripts.
+What ShellCheck finds in only one of the two scripts must come from the dash. So the harness
+also asks it about the script itself again, and a report that it does not give is a
+divergence. Where it gives SC1102 or SC1105 at the arithmetic with the dash, it may change
+its findings there. SC2031, SC2034, SC2086, SC2153 and SC2154 may change anywhere: with
+`x=1; echo $((x – 1))` it calls `x` unused. Where it stops with SC1072 at the dash, it has
+read nothing below. Any other finding must be the same for both scripts.
 
-Two kinds of script still count as a divergence, although the port is right:
-
-- ShellCheck gives no error at a dash without spaces, as in `x=1; echo $((x–1))`, nor at one
-  in an index, as in `a[2 – x]=1`. If no other arithmetic of the script gets SC1102 or
-  SC1105, nothing says that it misread `x`, and its findings on `x` are not explained.
-- In ``x=`expr $(((2 + 1) – n))` `` ShellCheck gives SC1072 at the dash, but still analyses
-  the rest of the script.
+In ``x=`expr $(((2 + 1) – n))` `` ShellCheck gives SC1072 at the dash, but still analyses the
+rest of the script. That counts as a divergence, although the port is right.
 
 No class covers a dash in `((x –= 2))`, `((x––))` or `((x—))`. The port gives ShellCheck's
 SC1105 and also SC1100, and that still counts as a divergence. bash refuses all three.
@@ -1760,7 +1754,8 @@ SC3041 names one letter of a word. If the word has a space of its own, as in
 Otherwise two findings would become one, and the port could miss either of them.
 The class covers SC2001, SC2154, SC2164, SC2174, SC2180, SC2183, SC3036, SC3037, SC3040,
 SC3041 and SC3042. ShellCheck's findings with other codes must be the same for both
-scripts, and so must those outside the commands with such a text.
+scripts, and so must those outside the commands with such a text. As for
+`unicode-minus`, ShellCheck must give the same report when it is asked again.
 
 SC2291 counts columns, in which a tab reaches to the next multiple of 8. A tab between words
 that would get another width behind the text gets as many spaces as it had columns, here and
@@ -1800,7 +1795,8 @@ The harness puts zeros in front of the digits of each such escape, as in `\x01\n
 and asks ShellCheck again. The shell reads the same text. The port must find the same
 there, each finding at its place, and ShellCheck's answer must equal that or satisfy
 another class. ShellCheck's findings with other codes must be the same for both
-scripts, and so must those outside the commands with such an escape.
+scripts, and so must those outside the commands with such an escape. As for
+`unicode-minus`, ShellCheck must give the same report when it is asked again.
 
 ## SC9002: signal-only cleanup traps
 

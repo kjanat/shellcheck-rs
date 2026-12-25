@@ -3093,7 +3093,11 @@ pub fn sanctioned(
     oracle: &[CommentKey],
     runner: Option<&Oracle>,
 ) -> Vec<&'static Deviation> {
-    explain(&CLASSES, script, filename, shell, port, oracle, runner).unwrap_or_default()
+    explain(&CLASSES, script, filename, shell, port, oracle, runner)
+        .filter(|classes| {
+            equal_scripts::is_confirmed(classes, script, filename, shell, oracle, runner)
+        })
+        .unwrap_or_default()
 }
 
 /// The classes of [`sanctioned`], or ShellCheck's reason where it gave no answer to a question

@@ -5,10 +5,12 @@
 //! port finds must not depend on them, so it must find the same in both scripts, each finding at
 //! its place. The oracle's answer for the changed script is the evidence: it must equal the
 //! port's, or differ only by what another class explains.
+//!
+//! The oracle's findings on the two scripts may differ in what these characters can change, as
+//! [`Changes`] says. That needs the oracle's true answer on the script, see [`is_confirmed`].
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
-use std::collections::HashSet;
 use std::ops::Range;
 
 use rshellcheck_core::ast::Id;
@@ -57,7 +59,7 @@ const UNICODE_DASHES: &str = "\u{58a}\u{5be}\u{2010}\u{2011}\u{2012}\u{2013}\u{2
 const READ_AS_A_COMMAND: [i64; 2] = [1102, 1105];
 
 /// The codes that follow what happens to a variable, so that arithmetic which ShellCheck reads as
-/// a command changes them at another place of the script, for a variable that the arithmetic uses.
+/// a command changes them at another place of the script.
 const VARIABLE_CODES: [i64; 5] = [2031, 2034, 2086, 2153, 2154];
 
 /// A script and what both tools say of it.
@@ -130,6 +132,27 @@ impl Difference<'_> {
     }
 }
 
+/// Whether the oracle gives these findings on the script when it is asked again, where the classes
+/// of this file need that. They leave out what the oracle finds in only one of two scripts, which
+/// says something of the characters that differ only if both answers are the oracle's own.
+pub(super) fn is_confirmed(
+    classes: &[&'static Deviation],
+    script: &str,
+    filename: &str,
+    shell: Option<&str>,
+    oracle: &[CommentKey],
+    runner: Option<&Oracle>,
+) -> bool {
+    let from_here = [
+        super::TEXT_OVER_LINES.id,
+        super::SHORT_ESCAPE.id,
+        super::UNICODE_MINUS.id,
+    ];
+    let answer = || oracle_on_a_twin(runner?, script, filename, shell);
+    !classes.iter().any(|class| from_here.contains(&class.id))
+        || answer().is_some_and(|answer| answer == oracle)
+}
+
 /// The findings that the oracle may give for the script alone, or for the edited one alone.
 ///
 /// The level, the message and the fix of such a finding stay unread, and so does its place on the
@@ -142,9 +165,8 @@ struct Changes {
     misread: Vec<Range<usize>>,
     /// The codes that can change there, or `None` for all of them.
     codes: Option<&'static [i64]>,
-    /// The variables that what it misreads can change, so that [`VARIABLE_CODES`] can change where
-    /// the script names one of them.
-    variables: HashSet<String>,
+    /// The codes that can change at any place.
+    anywhere: &'static [i64],
     /// The byte of a character that changes where it stops in the script, and so says nothing of
     /// the rest.
     stops: Option<usize>,
@@ -178,14 +200,7 @@ impl Changes {
         let Some(found) = bytes_of(lines, key) else {
             return false;
         };
-        // SC2034 is on the operator of `((x = 1))`, and starts with the variable.
-        let text = match key.code {
-            2034 => key.message.split(' ').next(),
-            _ => lines.script.get(found.clone()),
-        };
-        let text = text.unwrap_or_default();
-        if VARIABLE_CODES.contains(&key.code) && names_in(text).any(|n| self.variables.contains(n))
-        {
+        if self.anywhere.contains(&key.code) {
             return true;
         }
         if self.codes.is_some_and(|codes| !codes.contains(&key.code)) {
@@ -227,12 +242,6 @@ fn is_a_report(keys: &[CommentKey]) -> bool {
             let is_new = |(index, key)| !equal[..index].contains(key);
             equal.iter().enumerate().all(is_new)
         })
-}
-
-/// The names in a text that a variable can have.
-fn names_in(text: &str) -> impl Iterator<Item = &str> {
-    text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-        .filter(|name| name.starts_with(|c: char| !c.is_ascii_digit()))
 }
 
 const fn holds(outer: &Range<usize>, inner: &Range<usize>) -> bool {
@@ -821,11 +830,7 @@ pub(super) fn unicode_minus(
         runner,
     };
     let parsed = difference.parsed();
-    let Operators {
-        dashes,
-        arithmetic,
-        expressions,
-    } = unicode_operators(script, &parsed);
+    let (dashes, arithmetic) = unicode_operators(script, &parsed);
     let lines = Lines::of(script);
     let mut edits = Edits::default();
     let mut rest = Vec::new();
@@ -855,41 +860,27 @@ pub(super) fn unicode_minus(
     };
     let is_misread =
         |range: &Range<usize>| has_a_dash(range) && is_reported(&READ_AS_A_COMMAND, range.start);
-    let misread: Vec<_> = arithmetic.into_iter().filter(is_misread).collect();
     let mut dashes = edits.0.keys().map(|dash| dash.0);
     let changes = Changes {
+        misread: arithmetic.into_iter().filter(is_misread).collect(),
         codes: None,
-        variables: if misread.is_empty() {
-            HashSet::new()
-        } else {
-            // It gives nothing for a dash without spaces, as in `$((x–1))`, nor for one in an index
-            // or in `${a:1 – x}`, and reads a word.
-            let expressions: Vec<_> = expressions.into_iter().filter(has_a_dash).collect();
-            variables_of(script, &parsed, &expressions, &[port, oracle].concat())
-        },
-        misread,
+        anywhere: &VARIABLE_CODES,
         stops: dashes.find(|&dash| is_reported(&[1072], dash)),
     };
     let others = super::except(classes, &super::UNICODE_MINUS);
     difference.on_the_edited_script(&others, &edits, &rest, &changes)
 }
 
-/// The arithmetic of a script, as bytes of it.
-#[derive(Default)]
-struct Operators {
-    /// Each `-` that is another character in the script. A dash that is a word of a command, as in
-    /// `$((echo – a) )`, is none.
-    dashes: Vec<(usize, usize)>,
-    /// Each `$((..))` and `((..))`.
-    arithmetic: Vec<Range<usize>>,
-    /// The expression in each of those, in `$[..]`, in an index and in `${a:1:2}`.
-    expressions: Vec<Range<usize>>,
-}
-
-fn unicode_operators(script: &str, parsed: &ParseOutput) -> Operators {
-    let mut found = Operators::default();
+/// Each `-` of the arithmetic in a script that is another character there, and each `$((..))` and
+/// `((..))`, as bytes of the script. A dash that is a word of a command, as in
+/// `$((echo – a) )`, is no such `-`.
+fn unicode_operators(
+    script: &str,
+    parsed: &ParseOutput,
+) -> (Vec<(usize, usize)>, Vec<Range<usize>>) {
+    let (mut dashes, mut arithmetic) = (Vec::new(), Vec::new());
     let Some(root) = &parsed.root else {
-        return found;
+        return (dashes, arithmetic);
     };
     let lines = Lines::of(script);
     root.visit_preorder(&mut |token| {
@@ -899,125 +890,19 @@ fn unicode_operators(script: &str, parsed: &ParseOutput) -> Operators {
         };
         match &*token.inner {
             InnerToken::T_DollarArithmetic(_) | InnerToken::T_Arithmetic(_) => {
-                found.arithmetic.extend(place());
+                arithmetic.extend(place());
             }
-            InnerToken::TA_Sequence(_) => found.expressions.extend(place()),
             InnerToken::TA_Binary { op, .. } | InnerToken::TA_Unary { op, .. } if op == "-" => {
-                found
-                    .dashes
-                    .extend(place().map(|p| (p.start, p.end)).filter(|&(start, end)| {
-                        let mut written = script.get(start..end).unwrap_or_default().chars();
-                        let is_a_dash = |c| UNICODE_DASHES.contains(c);
-                        written.next().is_some_and(is_a_dash) && written.next().is_none()
-                    }));
+                dashes.extend(place().map(|p| (p.start, p.end)).filter(|&(start, end)| {
+                    let mut written = script.get(start..end).unwrap_or_default().chars();
+                    let is_a_dash = |c| UNICODE_DASHES.contains(c);
+                    written.next().is_some_and(is_a_dash) && written.next().is_none()
+                }));
             }
             _ => {}
         }
     });
-    found
-}
-
-/// The variable with a similar name that a finding on one without a value suggests.
-fn suggested_variable(message: &str) -> Option<&str> {
-    let (_, suggestion) = message.split_once("id you mean ")?;
-    names_in(suggestion).next()
-}
-
-/// The variable that `${a:=b}` or `${a[1]=b}` gives a value.
-fn variable_with_a_default(text: &str) -> Option<&str> {
-    let text = text.strip_prefix("${")?;
-    let name = names_in(text).next()?;
-    let mut rest = text.strip_prefix(name)?;
-    if rest.starts_with('[') {
-        rest = &rest[rest.find(']')? + 1..];
-    }
-    let rest = rest.strip_prefix(':').unwrap_or(rest);
-    rest.starts_with('=').then_some(name)
-}
-
-/// The variables that arithmetic with a Unicode dash can change: those it names, and each that
-/// gets a value from it or from one of them. A finding of `keys` on a variable without a value can
-/// name one with a value and a similar name, and then the first one is another of them.
-fn variables_of(
-    script: &str,
-    parsed: &ParseOutput,
-    arithmetic: &[Range<usize>],
-    keys: &[CommentKey],
-) -> HashSet<String> {
-    let lines = Lines::of(script);
-    let first_name = |range: &Range<usize>| {
-        let name = names_in(script.get(range.clone())?).next()?;
-        Some(name.to_string())
-    };
-    let written = |range: &Range<usize>| script.get(range.clone()).unwrap_or_default();
-    // The variables in the source of a value, whether it has such arithmetic, and what gets it.
-    let mut values: Vec<(Vec<String>, bool, Vec<String>)> = Vec::new();
-    for key in keys.iter().filter(|key| matches!(key.code, 2153 | 2154)) {
-        if let Some(range) = bytes_of(&lines, key) {
-            let suggested = suggested_variable(&key.message).map(str::to_string);
-            let without_a_value = first_name(&range).into_iter().collect();
-            values.push((suggested.into_iter().collect(), false, without_a_value));
-        }
-    }
-    let place = |token: &Token| {
-        let (from, to) = parsed.positions.get(&token.id())?;
-        Some(lines.byte_of(from)?..lines.byte_of(to)?)
-    };
-    // The text `x` in `y=x` is no variable, and neither is the command in `$(x)`.
-    let variables_in = |token: &Token| {
-        let mut found = Vec::new();
-        token.visit_preorder(&mut |token| match &*token.inner {
-            InnerToken::T_DollarBraced { .. } => {
-                found.extend(place(token).and_then(|range| first_name(&range)));
-            }
-            InnerToken::TA_Variable { name, .. } => found.push(name.clone()),
-            _ => {}
-        });
-        found
-    };
-    let mut found = HashSet::new();
-    if let Some(root) = &parsed.root {
-        root.visit_preorder(&mut |token| {
-            if place(token).is_some_and(|range| arithmetic.contains(&range)) {
-                found.extend(variables_in(token));
-            }
-        });
-    }
-    let mut add = |token: &Token, variable: &str| {
-        if let Some(range) = place(token) {
-            let has_a_dash = arithmetic.iter().any(|text| holds(&range, text));
-            values.push((variables_in(token), has_a_dash, vec![variable.to_string()]));
-        }
-    };
-    if let Some(root) = &parsed.root {
-        root.visit_preorder(&mut |token| match &*token.inner {
-            InnerToken::T_Assignment { var, value, .. } => add(value, var),
-            InnerToken::T_ForIn { var, items, .. } | InnerToken::T_SelectIn { var, items, .. } => {
-                for item in items {
-                    add(item, var);
-                }
-            }
-            // As in `${a:=$b}`.
-            InnerToken::T_DollarBraced { braced: true, .. } => {
-                let text = place(token).map(|range| written(&range));
-                if let Some(variable) = text.and_then(variable_with_a_default) {
-                    add(token, variable);
-                }
-            }
-            _ => {}
-        });
-    }
-    loop {
-        let before = found.len();
-        for (source, has_a_dash, targets) in &values {
-            if *has_a_dash || source.iter().any(|name| found.contains(name)) {
-                found.extend(targets.iter().cloned());
-            }
-        }
-        if found.len() == before {
-            return found;
-        }
-    }
+    (dashes, arithmetic)
 }
 
 #[cfg(test)]
@@ -1131,8 +1016,19 @@ mod tests {
             }
             assert_eq!(found, [""; 0], "{script}: {mutated:?}");
         }
-        // The oracle's answer for the edited script lacks these, and they are not on a text that
-        // it misreads, nor on a variable of one.
+        // Nor does a report explain anything that the oracle does not give.
+        if classes.iter().any(is_from_here) {
+            for index in 0..oracle.len() {
+                let mut other = oracle.clone();
+                other[index].message.push('x');
+                let without = [&oracle[..index], &oracle[index + 1..]].concat();
+                for changed in [other, without] {
+                    let mut found = sanctions(&port, &changed, Some(runner));
+                    found.retain(|id| is_from_here(id));
+                    assert_eq!(found, [""; 0], "{script}: {changed:?}");
+                }
+            }
+        }
         for code in [9999, 2164, 2028, 2031, 2034, 2086, 2153, 2154] {
             let unrelated = [&[key(code)], &oracle[..]].concat();
             let found = sanctions(&port, &unrelated, Some(runner));
@@ -1400,20 +1296,26 @@ mod tests {
         }
     }
 
-    /// The oracle's answer on the edited script is the evidence. A run that failed gives none.
+    /// The oracle's answers on the edited script and on the script itself are the evidence. A run
+    /// that failed gives none.
     #[cfg(unix)]
     #[test]
     fn a_failed_run_of_the_oracle_explains_no_text_over_lines() {
         let script = "#!/bin/bash\ncd '/a\n'\n";
         let port = crate::port_keys(script, "-", None).expect("port");
         let edited = crate::port_keys("#!/bin/bash\ncd '/a '\n", "-", None).expect("port");
-        let sanctions = |fails| {
-            let answers: [(&str, &[CommentKey], bool); 1] = [("cd", &edited, fails)];
+        let sanctions = |of_the_script: &[CommentKey], edited_fails, script_fails| {
+            let answers: [(&str, &[CommentKey], bool); 2] = [
+                ("/a ", &edited, edited_fails),
+                ("", of_the_script, script_fails),
+            ];
             let script = (script, "-", None);
             super::super::tests::sanctions_with_answers("probe-lines", script, &port, &[], &answers)
         };
-        assert_eq!(sanctions(false), ["text-over-lines"]);
-        assert_eq!(sanctions(true), [""; 0]);
+        assert_eq!(sanctions(&[], false, false), ["text-over-lines"]);
+        assert_eq!(sanctions(&[], true, false), [""; 0]);
+        assert_eq!(sanctions(&[], false, true), [""; 0]);
+        assert_eq!(sanctions(&port, false, false), [""; 0]);
     }
 
     #[test]
@@ -1505,6 +1407,9 @@ mod tests {
             "#!/bin/bash\nfoo_bar=1; ((FOO_BAR = 1 – 2)); echo \"$FOO_BAR\" \"$foo_bar\"\n",
             "#!/bin/bash\n((foo_bar = 1 – 2)); echo $foo_baz\n",
             "#!/bin/bash\n(( x = 3 )); echo $((1 – 2)) $((x–1))\n",
+            // It gives no error at a dash without spaces, nor at one in an index.
+            "#!/bin/bash\nx=1; echo $((x–1))\n",
+            "#!/bin/bash\nx=1; a[2 – x]=1; echo \"${a[0]}\"\n",
             // It sees no `x` in the index and in the substring.
             "#!/bin/bash\na[2 – x]=1; echo \"${a[0]}\" \"$x\"; echo $((1 – 2))\n",
             "#!/bin/bash\na[2–x]=1; echo \"${a[0]}\" \"$x\"; echo $((1 – 2))\n",
@@ -1574,49 +1479,51 @@ mod tests {
         assert!(!is_sanctioned_with(&runner, case, one_later));
     }
 
+    /// A finding can have a code or a place that the characters can change, and still not depend on
+    /// them. The oracle never leaves it out then.
     #[test]
-    fn only_a_default_that_is_assigned_gives_a_variable_a_value() {
-        for (text, variable) in [
-            ("${a:=$b}", Some("a")),
-            ("${a=b}", Some("a")),
-            ("${a[x]:=b}", Some("a")),
-            ("${a:-$b}", None),
-            ("${a:-b=c}", None),
-            ("${a#=}", None),
-            ("${!a}", None),
-            ("$a", None),
-        ] {
-            assert_eq!(variable_with_a_default(text), variable, "{text}");
-        }
-    }
-
-    /// The oracle can miss a use or a value of a variable of the arithmetic, and of no other one.
-    #[test]
-    fn a_variable_that_no_unicode_minus_changes_is_a_divergence() {
+    fn a_report_that_the_oracle_does_not_give_is_a_divergence() {
         let Some(runner) = crate::oracle::test_oracle() else {
             return;
         };
-        for script in [
-            "#!/bin/bash\nx=1; echo $((x – 1)); y=2\n",
-            "#!/bin/bash\nx=$((1 – 2)); echo $x; y=$1\n",
-            "#!/bin/bash\nx=1; echo $((x – 1)); echo \"$y\"\n",
-            // Neither the text of a finding nor the text `x` is a use of the variable.
-            "#!/bin/bash\nis=1; echo $((is – 1)); echo \"$y\"\n",
-            "#!/bin/bash\nx=1; echo $((x – 1)); y=x\n",
-            "#!/bin/bash\nx=1; echo $((x – 1)); y=(x \"${z:-x}\")\n",
-            // Neither is the name of a command in the arithmetic, or its argument.
-            "#!/bin/bash\ny=1; echo $((1 – $(y 2)))\n",
-            "#!/bin/bash\ny=1; echo $((1 – $(echo y)))\n",
+        for (script, class, code) in [
+            (
+                "#!/bin/bash\nx=1; echo $((x – 1)); y=x\n",
+                "unicode-minus",
+                2034,
+            ),
+            (
+                "#!/bin/bash\nis=1; echo $((is – 1)); echo \"$y\"\n",
+                "unicode-minus",
+                2154,
+            ),
+            (
+                "#!/bin/bash\ny=1; echo $((1 – $(y 2)))\n",
+                "unicode-minus",
+                2034,
+            ),
+            (
+                "#!/bin/bash\nx=1; y=$1; echo $((x – 1)); echo ${y:-x}\n",
+                "unicode-minus",
+                2086,
+            ),
+            ("#!/bin/dash\necho '\n-e' \"$y\"\n", "text-over-lines", 2154),
+            (
+                "#!/bin/bash\nIFS=$'\\x1\\n' x=$'\\\\' y\\z\n",
+                "short-escape",
+                1001,
+            ),
         ] {
             let (port, oracle) = answers(&runner, script, "-");
             let sanctions = |oracle: &[CommentKey]| {
                 ids(&sanctioned(script, "-", None, &port, oracle, Some(&runner)))
             };
-            assert_eq!(sanctions(&oracle), ["unicode-minus"], "{script}");
-            let is_of_y = |key: &&CommentKey| key.message.starts_with("y ");
-            let without_y: Vec<_> = oracle.iter().filter(|k| !is_of_y(k)).cloned().collect();
-            assert_eq!(without_y.len() + 1, oracle.len(), "{script}");
-            assert_eq!(sanctions(&without_y), [""; 0], "{script}");
+            assert_eq!(sanctions(&oracle), [class], "{script}");
+            // The last one with this code is on nothing that the oracle misreads.
+            let last = oracle.iter().rposition(|key| key.code == code);
+            let mut without = oracle;
+            without.remove(last.expect("the finding"));
+            assert_eq!(sanctions(&without), [""; 0], "{script}");
         }
     }
 
