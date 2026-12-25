@@ -32,14 +32,15 @@ if [[ -L "${target}" ]]; then
 	exit 1
 fi
 mkdir -p "${target}"
-while IFS= read -r -d '' entry; do
+# The loop reads from a pipe, so that the script also stops when `find` fails.
+find "${target}" -mindepth 1 -maxdepth 2 -print0 | while IFS= read -r -d '' entry; do
 	name="${entry#"${target}/"}"
 	if [[ ! -L "${entry}" && -d "${entry}" ]]; then
 		[[ "${name}" == */* && -z "${revisions[${name}]:-}" ]] || continue
 	fi
 	echo "real-scripts: ${entry} is no checkout of a pinned repository; remove it" >&2
 	exit 1
-done < <(find "${target}" -mindepth 1 -maxdepth 2 -print0)
+done
 
 for repository in "${!revisions[@]}"; do
 	revision="${revisions[${repository}]}"
@@ -47,8 +48,22 @@ for repository in "${!revisions[@]}"; do
 	if [[ "$(git -C "${source}" rev-parse --verify --quiet HEAD 2>/dev/null)" != "${revision}" ]]; then
 		git init --quiet "${source}"
 		git -C "${source}" fetch --quiet --depth=1 "https://github.com/${repository}.git" "${revision}"
-		git -C "${source}" checkout --quiet --detach FETCH_HEAD
+		git -C "${source}" checkout --quiet --force --detach FETCH_HEAD
 	fi
+	# A sparse checkout holds a part of the revision, and the commands below leave it a part.
+	# Git reads the setting as a boolean, which has more spellings than `true`.
+	if [[ "$(git -C "${source}" config --type=bool --get core.sparseCheckout)" == true ]]; then
+		git -C "${source}" sparse-checkout disable
+	fi
+	# The comparison reads the revision in `.git/HEAD`, which names a branch in a clone made by hand.
+	# Forced, because git refuses to leave an index with unresolved entries, as a stash that did not
+	# apply leaves it, and the reset below would never run.
+	git -C "${source}" checkout --quiet --force --detach
+	# The index can mark a file as one that git is not to look at, and the reset below then leaves
+	# the file as it is. One call drops one kind of mark: git heeds only one of two in a call.
+	for mark in --no-skip-worktree --no-assume-unchanged; do
+		git -C "${source}" ls-files -z | git -C "${source}" update-index -z "${mark}" --stdin
+	done
 	# A changed or added file is no part of the revision, and it would be compared as well.
 	git -C "${source}" reset --quiet --hard "${revision}"
 	git -C "${source}" clean --quiet -ffdx
