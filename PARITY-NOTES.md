@@ -1560,9 +1560,11 @@ The harness puts a space in place of each line feed in the text of such a findin
 asks ShellCheck again. A `sed` script gets an `-e` for each line, as in
 `sed -e 's/a/b/' -e 'p'`, which is the same script to `sed`. The port must find the
 same there, each finding at its place, and ShellCheck's answer must equal that or
-satisfy another class. The class covers SC2001, SC2154, SC2164, SC2174, SC2180, SC2183,
-SC3036, SC3037, SC3040, SC3041 and SC3042. ShellCheck's findings with other codes must be
-the same for both scripts, and so must those outside the commands with such a text.
+satisfy another class. The messages must be the same too. Only the option or the flag that
+SC3040, SC3041 or SC3042 quotes can have a line feed where the other script has a space.
+The class covers SC2001, SC2154, SC2164, SC2174, SC2180, SC2183, SC3036, SC3037, SC3040,
+SC3041 and SC3042. ShellCheck's findings with other codes must be the same for both
+scripts, and so must those outside the commands with such a text.
 
 A `sed` script with one command has no class, also where blank lines, comments or the
 braces of a group stand on lines of their own, such as `# c` and `s/a/b/`. ShellCheck is

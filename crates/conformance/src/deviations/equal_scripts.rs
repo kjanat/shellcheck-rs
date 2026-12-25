@@ -33,6 +33,9 @@ const WHOLE_TEXT_CODES: [i64; 11] = [
 /// The codes that depend on what `$'..'` stands for: a backslash, a line feed or a letter in it.
 const ESCAPE_CODES: [i64; 6] = [1001, 1012, 2020, 2028, 2141, 2289];
 
+/// ShellCheck's warnings that quote an option or a flag of `set`, which can have a line feed.
+const QUOTES_AN_OPTION: [i64; 3] = [3040, 3041, 3042];
+
 /// The port's error for a Unicode dash where a minus belongs.
 const UNICODE_DASH: i64 = 1100;
 
@@ -95,7 +98,7 @@ impl Difference<'_> {
         let twin = edits.applied_to(self.script)?;
         let places = Places::of(self.script, &twin, edits);
         let keys = crate::port_keys(&twin, self.filename, self.shell).ok()?;
-        if places.moved(expected)? != with_one_line_messages(&keys) {
+        if places.moved(expected)? != keys {
             return None;
         }
         let explain = |script, port, oracle| {
@@ -110,7 +113,7 @@ impl Difference<'_> {
         let kept: Vec<_> = self.oracle.iter().filter(stays).cloned().collect();
         let stays = |key: &&CommentKey| !changes.allow_with(key, &places);
         let answered: Vec<_> = answer.iter().filter(stays).cloned().collect();
-        if places.moved(&kept)? != with_one_line_messages(&answered) {
+        if places.moved(&kept)? != answered {
             return None;
         }
         explain(&twin, &keys, &answer)
@@ -217,16 +220,6 @@ fn command_around(commands: &[Range<usize>], text: &Range<usize>) -> Option<Rang
     around.min_by_key(|command| command.len()).cloned()
 }
 
-/// The findings with a space for each line feed in a message. SC3041 quotes a flag of `set`, and
-/// that flag can be a line feed in the script and a space in the edited one.
-fn with_one_line_messages(keys: &[CommentKey]) -> Vec<CommentKey> {
-    let on_one_line = |key: &CommentKey| CommentKey {
-        message: key.message.replace('\n', " "),
-        ..key.clone()
-    };
-    keys.iter().map(on_one_line).collect()
-}
-
 /// Bytes of a script, by start and end, with the text that takes their place.
 #[derive(Default)]
 struct Edits(BTreeMap<(usize, usize), &'static str>);
@@ -290,6 +283,38 @@ impl<'a> Places<'a> {
         before > 0 && at < self.changed[before - 1].0.end
     }
 
+    /// The message of a finding in the edited script, with a space for each line feed of an option
+    /// that it quotes. `None` where it quotes a space or a line feed that is not in the script.
+    fn message(&self, key: &CommentKey) -> Option<String> {
+        let found = bytes_of(&self.script, key)?;
+        let changed = self.changed.iter().map(|(old, _)| old);
+        let line_feeds = changed.filter(|old| holds(&found, old));
+        // As in `In POSIX sh, set flag -x is undefined.`
+        let option = || {
+            let (_, option) = key.message.split_once(", set ")?.1.split_once(' ')?;
+            Some(option.rsplit_once(" is ")?.0)
+        };
+        let is_one = QUOTES_AN_OPTION.contains(&key.code) && line_feeds.clone().next().is_some();
+        let Some(option) = option().filter(|text| is_one && text.contains([' ', '\n'])) else {
+            return Some(key.message.clone());
+        };
+        let mut text = String::new();
+        let mut from = found.start;
+        for old in line_feeds {
+            text.push_str(self.script.script.get(from..old.start)?);
+            text.push('\n');
+            from = old.end;
+        }
+        text.push_str(self.script.script.get(from..found.end)?);
+        // SC3041 is on one letter, with a dash that is not at its side in the script.
+        let written = match key.code {
+            3041 => option.strip_prefix('-')?,
+            _ => option,
+        };
+        let on_one_line = || key.message.replacen(option, &option.replace('\n', " "), 1);
+        text.contains(written).then(on_one_line)
+    }
+
     /// The findings with their fixes at their places in the edited script. `None` where one is at
     /// no place of the script, or inside a text that changes.
     fn moved(&self, keys: &[CommentKey]) -> Option<Vec<CommentKey>> {
@@ -300,7 +325,7 @@ impl<'a> Places<'a> {
             }
             self.edited.place_at(self.byte(byte, is_an_end))
         };
-        let moved = |key: CommentKey| {
+        let moved = |key: &CommentKey| {
             let (line, column) = place((key.line, key.column), false)?;
             let is_empty = (key.line, key.column) == (key.end_line, key.end_column);
             let (end_line, end_column) = place((key.end_line, key.end_column), !is_empty)?;
@@ -325,14 +350,12 @@ impl<'a> Places<'a> {
                 column,
                 end_line,
                 end_column,
+                message: self.message(key)?,
                 fix,
-                ..key
+                ..key.clone()
             })
         };
-        with_one_line_messages(keys)
-            .into_iter()
-            .map(moved)
-            .collect()
+        keys.iter().map(moved).collect()
     }
 }
 
@@ -787,8 +810,66 @@ mod tests {
         (port, crate::oracle_keys(&comments))
     }
 
+    /// The findings with one change each: another value in each field of a finding, one finding
+    /// less, one twice, and two in the other order.
+    fn mutations(keys: &[CommentKey]) -> Vec<Vec<CommentKey>> {
+        let of_a_replacement: [fn(&mut crate::ReplacementKey); 7] = [
+            |r| r.line -= 1,
+            |r| r.column += 1,
+            |r| r.end_line += 1,
+            |r| r.end_column += 100,
+            |r| r.insertion_point.push('x'),
+            |r| r.precedence += 1,
+            |r| r.replacement.push('x'),
+        ];
+        let of_a_finding: [fn(&mut CommentKey); 14] = [
+            |k| k.line -= 1,
+            |k| k.column += 1,
+            |k| k.end_line += 1,
+            |k| k.end_column += 1,
+            // No line has such a column.
+            |k| k.end_column += 100,
+            |k| (k.end_line, k.end_column) = (k.line, k.column),
+            |k| k.level = "info".to_string(),
+            |k| k.level = "error".to_string(),
+            |k| k.code += 1,
+            |k| k.message.push('x'),
+            // A message has a line feed only for one of the script.
+            |k| k.message = k.message.replacen(' ', "\n", 1),
+            |k| k.message = k.message.replace(' ', "\n"),
+            |k| k.message = k.message.replace('\n', " "),
+            |k| k.fix = k.fix.is_none().then(Vec::new),
+        ];
+        let mut found = Vec::new();
+        for (index, key) in keys.iter().enumerate() {
+            let mut with = |change: &dyn Fn(&mut CommentKey)| {
+                let mut keys = keys.to_vec();
+                change(&mut keys[index]);
+                found.push(keys);
+            };
+            for change in of_a_finding {
+                with(&change);
+            }
+            for at in 0..key.fix.as_ref().map_or(0, Vec::len) {
+                for change in of_a_replacement {
+                    with(&|key| change(&mut key.fix.as_mut().expect("a fix")[at]));
+                }
+            }
+            found.push([&keys[..index], &keys[index + 1..]].concat());
+            found.push([&keys[..=index], &keys[index..]].concat());
+            if index > 0 {
+                let mut keys = keys.to_vec();
+                keys.swap(index - 1, index);
+                found.push(keys);
+            }
+        }
+        found.retain(|mutated| mutated != keys);
+        found
+    }
+
     /// The classes of a script that differs, after both negative tests of each: every shifted
-    /// finding of the port and an unrelated one break the sanction.
+    /// finding of the port and an unrelated one break the sanction. So does every other change to a
+    /// finding, where a class of this file explains the script.
     fn classes_of(runner: &Oracle, script: &str) -> Vec<&'static str> {
         let (port, oracle) = answers(runner, script, "-");
         assert_ne!(port, oracle, "{script}");
@@ -805,6 +886,22 @@ mod tests {
             shifted[index].column += 1;
             let found = sanctions(&shifted, &oracle, Some(runner));
             assert_eq!(found, [""; 0], "{script}: {shifted:?}");
+        }
+        let is_from_here =
+            |id: &&str| ["text-over-lines", "short-escape", "unicode-minus"].contains(id);
+        let mutated = if classes.iter().any(is_from_here) {
+            mutations(&port)
+        } else {
+            Vec::new()
+        };
+        for mutated in mutated.iter().filter(|keys| **keys != oracle) {
+            let mut found = sanctions(mutated, &oracle, Some(runner));
+            if mutated.len() < port.len() {
+                // Without the finding that a class here explains, the port can agree with the
+                // oracle on it, and another class explains the rest.
+                found.retain(|id| is_from_here(id));
+            }
+            assert_eq!(found, [""; 0], "{script}: {mutated:?}");
         }
         // The oracle's answer for the edited script lacks these, and they are not on a text that
         // it misreads.
@@ -879,12 +976,14 @@ mod tests {
             "#!/bin/bash\nmkdir -p -m 0755 $'x/y\\n../b'\n",
             "#!/bin/bash\na=(1 2); echo \"${a[1\n][2]}\"\n",
             "#!/bin/sh\nset '-a\nb'\n",
+            "#!/bin/sh\necho $1; set '-a\nb' x\n",
             // Only ShellCheck gives these.
             "#!/bin/bash\nprintf '%y\n*d' 1; echo $1\n",
             "#!/bin/sh\necho '\n-e' \"é\nb\"; echo $1\n",
             "#!/bin/busybox sh\necho '\n-s' x; echo $1\n",
             "#!/bin/sh\nset 'a\n-o' x; echo $1\n",
             "#!/bin/sh\nset 'a\n--foo'\n",
+            "#!/bin/sh\nset 'a\n-- foo' x\n",
             "#!/bin/bash\necho \"${1:-x\n[1][2]}\" $1\n",
             "#!/bin/bash\ndeclare -a a; echo \"${a[\n1]:-x}${b[\n1]:-x}\"\n",
             // In a here document.
