@@ -1079,12 +1079,12 @@ directives for these errors too, so the first command prints nothing, and the
 second prints SC1009 and SC1073 only. The harness removes an SC1009, SC1072 or
 SC1073 that only the oracle gives when all of this holds:
 
-- The port gives that finding at that place once each `disable=` that names one
-  of the three codes is spelt `disablE=`.
+- The port gives that finding at that place, as often as ShellCheck, once each
+  `disable=` that names one of the three codes is spelt `disablE=`.
 - The SC1072 stands between two backticks or in the first argument of a `trap`.
 - A directive that names the code holds for that text. ShellCheck tells: with
-  `a&b` as the text it gives SC1132, and it gives none once the directives that
-  name the code name SC1132.
+  `a&b` as the text it gives SC1132 while the directives that name the code name
+  SC9999, and none once they name SC1132. What else it finds must be the same.
 
 The rest must be equal.
 
@@ -1121,8 +1121,9 @@ follows the name. With regex-tdfa `^` also matches after each line feed, so a
 **Port: diverges.** Deviation `guard-after-line-feed`. The port looks for the
 guard after the name only, and gives SC2154 at 1:7 for all three. The harness
 removes an SC2154 over several lines that the oracle lacks when the oracle
-gives it for the same script with `_` for the `-` or the `?`. It does not
-cover a reference to the same variable before such an expansion, where
+gives it for the same script with `_` for the `-` or the `?`, as often as the
+port. The rest of that answer must be its answer for the script. The class does
+not cover a reference to the same variable before such an expansion, where
 ShellCheck is silent as well.
 
 ## A bats `@test` without a name
@@ -1155,11 +1156,21 @@ name is empty, and `readBraceGroup` reads the rest.
 ```
 
 The harness sanctions this when the port's SC1073 stands at an `@test` whose
-line has no name, its SC1072 at the `{`, and `bash -n` refuses the script. The
-port has no tree of such a file, so the harness writes `@test a {` for that
-`@test {`. ShellCheck must find the same in both files, apart from the two
-columns that the name takes. What it finds in the file with the name is then
-compared with the port.
+line has no name, its SC1072 at the `{`, and `bash -n` refuses the text from
+that `@test` to the `}` of its group. An error of bash elsewhere in the script
+doesn't count, and `bash -n` on the script says nothing about a test in
+backticks, whose text it doesn't read.
+
+The port has no tree of such a file, so ShellCheck answers for two others.
+
+- `if;` in place of the `@test` makes ShellCheck stop at the same statement.
+  Only the SC1073 and the SC1072 may be about the `if`. The rest of the port's
+  findings must be those of ShellCheck there. That covers the SC1009: a test in
+  a function, a `then` or a `$(..)` gets one that names what is around it, and a
+  test at the top of a file gets none.
+- `@test a {` in place of that `@test {` gives both tools a test to read.
+  ShellCheck must find the same as in the script, apart from the two columns
+  that the name takes. What it finds is then compared with the port.
 
 ## A letter outside ASCII in the name of a variable
 
@@ -1203,13 +1214,16 @@ of the second command for both. It reads `for é in a; do :; done` as it reads
 different: bash runs `é() { echo hi; }; é`, and both tools take the letter
 there (dash refuses it, and both give SC3033 for `sh`).
 
-The harness writes `日` for each letter outside ASCII that has a case, except
-in the name of a function. The port must answer the same for that twin. The
-oracle must answer the same when each letter is replaced by another one with a
-case, so that its answer depends on the case alone. Its answer for the twin is
-then compared with the port's. SC1132 for the `&` in `a&é=1` is no part of the
-difference, since every shell ends the command there: both tools must give the
-same ones for the script itself.
+The harness writes `日` for each letter outside ASCII that has a case, except in
+the name of a function. The port must answer the same for that twin. The oracle
+must answer the same when each letter is replaced by another one with a case, so
+that its answer depends on the case alone. Its answer for the twin is then
+compared with the port's. SC3049 is about the case of a letter in the name of a
+signal, and `日` has none. Both tools must give it for the script itself. For
+`trap 'echo' "$é"` in `sh`, where ShellCheck reads an expansion, it must give
+the port's SC3049 with a `\` before the `$`. SC1132 for the `&` in `a&é=1` is no
+part of the difference, since every shell ends the command there: both tools
+must give the same ones for the script itself.
 
 ## A filename that starts with `-`
 
@@ -1304,16 +1318,17 @@ The harness sanctions the difference only when the harness passed no `--shell`,
 the first `shell=` directive or else the shebang names an added dialect, the
 port reported none of SC1071, SC1008 and SC1103, the oracle reported at most one
 of them and that one matches upstream's own verdict on the interpreter (SC1071
-at 1:1 for a shell on `isValidShell`'s refusal list, and then nothing else at
-all, since the body was never parsed; SC1008 at 1:1 for an interpreter it does
-not know; SC1103 for a directive), and the port's findings equal the oracle's
-own output for the same script under `--shell=<floor>`, minus the SC1103 the
-directive still draws there and minus the codes `dialect_rules.rs` drops for the
-dialect. A suppressed SC1071 leaves the oracle silent and
-the sanction standing: upstream's `prop_readScript7` disables it on
-`#!/bin/zsh` and expects no diagnostics, where the port parses
-`for f (a b); echo $f` as bash and reports SC1073. No oracle to re-run means no
-sanction.
+at 1:1 for a shell on `isValidShell`'s refusal list, and then only what the
+floor's run gives for the shebang and the comments before the first command,
+since the body was never parsed; SC1008 at 1:1 for an interpreter it does not
+know; SC1103 for a directive), the oracle gives that same finding again for the
+shebang alone, or the SC1103 in the floor's run, and the port's findings equal
+the oracle's own output for the same script under `--shell=<floor>`, minus the
+SC1103 the directive still draws there and minus the codes `dialect_rules.rs`
+drops for the dialect. A suppressed SC1071 leaves the oracle silent and the
+sanction standing: upstream's `prop_readScript7` disables it on `#!/bin/zsh` and
+expects no diagnostics, where the port parses `for f (a b); echo $f` as bash and
+reports SC1073. No oracle to re-run means no sanction.
 
 The other classes then apply to that floor comparison. For
 `#!/bin/zsh\nENGINE=podman; trap "$ENGINE rm -f x" INT` the oracle reports only
