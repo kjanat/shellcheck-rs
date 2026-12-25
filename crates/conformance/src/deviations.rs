@@ -29,6 +29,7 @@ use std::process::Stdio;
 
 use rshellcheck_core::Dialect;
 use rshellcheck_core::Shell;
+use rshellcheck_core::ast::Token;
 use rshellcheck_core::data::shell_from_filename;
 use rshellcheck_core::interface::Position;
 use rshellcheck_core::parser::ParseSpec;
@@ -3427,13 +3428,14 @@ type OnATwin = fn(
     Option<&Oracle>,
 ) -> Option<Vec<&'static Deviation>>;
 
-const ON_A_TWIN: [(&Deviation, OnATwin); 8] = [
+const ON_A_TWIN: [(&Deviation, OnATwin); 9] = [
     (&SPLIT_KEYWORD, keywords_over_lines),
     (&FALSE_PARSE_ERROR, hash_in_a_function_name),
     (&FALSE_PARSE_ERROR, nothing_to_negate),
     (&FALSE_PARSE_ERROR, quoted_here_document),
     (&FALSE_PARSE_ERROR, refused_carriage_returns),
     (&FALSE_PARSE_ERROR, arithmetic_over_lines),
+    (&FALSE_PARSE_ERROR, spelled_for_upstream),
     (
         &BACKTICKS_END_HERE_DOCUMENT,
         here_document_ended_by_backticks,
@@ -4109,15 +4111,26 @@ fn with_commands_after(script: &str, bangs: &[(i64, i64)]) -> Option<String> {
 
 /// A finding and its fix at their place in the twin that has ` :` after each `!` of `bangs`.
 fn in_the_twin(bangs: &[(i64, i64)], k: &CommentKey) -> CommentKey {
-    let (column, end_column) =
-        columns_in_the_twin(bangs, (k.line, k.column), (k.end_line, k.end_column));
+    let columns = |start, end| columns_in_the_twin(bangs, start, end);
+    moved_to(k, columns, |_, _| 0)
+}
+
+/// A finding and its fix, with the start and end columns that `columns` gives for a range. Each
+/// replacement gets the precedence that `deeper` adds for its range.
+fn moved_to(
+    k: &CommentKey,
+    columns: impl Fn((i64, i64), (i64, i64)) -> (i64, i64),
+    deeper: impl Fn((i64, i64), (i64, i64)) -> i64,
+) -> CommentKey {
+    let (column, end_column) = columns((k.line, k.column), (k.end_line, k.end_column));
     let fix = k.fix.as_ref().map(|replacements| {
         let moved = |r: &crate::ReplacementKey| {
-            let (column, end_column) =
-                columns_in_the_twin(bangs, (r.line, r.column), (r.end_line, r.end_column));
+            let (start, end) = ((r.line, r.column), (r.end_line, r.end_column));
+            let (column, end_column) = columns(start, end);
             crate::ReplacementKey {
                 column,
                 end_column,
+                precedence: r.precedence + deeper(start, end),
                 ..r.clone()
             }
         };
@@ -4174,6 +4187,608 @@ fn empty_negations(script: &str, filename: &str, shell: Option<&str>) -> Vec<(i6
         }
     });
     bangs
+}
+
+/// A text of the script that upstream can't read, and what stands in its place in the twin.
+struct Spelling {
+    /// A script that uses the same form and ends with 0 in a shell that has it.
+    probe: String,
+    edits: Vec<Edit>,
+    /// What upstream says about the form beside the error that stops it.
+    advice: &'static [i64],
+    /// Where the form starts and ends.
+    place: Span,
+}
+
+/// A line and a column of a report.
+type Place = (i64, i64);
+
+/// Where a token starts and ends.
+type Span = (Place, Place);
+
+/// One replacement on one line.
+struct Edit {
+    /// The line and column where the replaced text starts.
+    at: Place,
+    replaced: &'static str,
+    by: &'static str,
+    /// The column from which on a position moves.
+    moves_from: i64,
+    /// Where the form starts, for its last edit. A range that starts before the form and ends with
+    /// it holds the new text too.
+    closes: Option<Place>,
+    /// How much deeper in the tree the form stands in the twin. The precedence of a fix is the
+    /// depth of its token.
+    deeper: i64,
+}
+
+impl Edit {
+    fn new(at: Place, replaced: &'static str, by: &'static str) -> Self {
+        Self {
+            at,
+            replaced,
+            by,
+            moves_from: at.1 + width(replaced),
+            closes: None,
+            deeper: 0,
+        }
+    }
+
+    /// `by` before the word that starts there. The word moves as a whole.
+    fn before(at: Place, by: &'static str) -> Self {
+        Self {
+            moves_from: at.1 + 1,
+            ..Self::new(at, "", by)
+        }
+    }
+
+    const fn closing(self, start: Place, deeper: i64) -> Self {
+        Self {
+            closes: Some(start),
+            deeper,
+            ..self
+        }
+    }
+}
+
+/// The classes of what else differs, where the oracle can't read one of the [`spellings`] that the
+/// shell takes. The evidence is the oracle's own answer on the twin of the script, which has another
+/// spelling of the same thing in each of those places. What the port finds there, it must find in
+/// the script too. The shell must accept the script, and run each form: `-n` does not read
+/// arithmetic, and dash takes `[[` for a command.
+fn spelled_for_upstream(
+    classes: &[&'static Deviation],
+    script: &str,
+    filename: &str,
+    shell: Option<&str>,
+    port: &[CommentKey],
+    oracle: &[CommentKey],
+    runner: Option<&Oracle>,
+) -> Option<Vec<&'static Deviation>> {
+    let is_fatal = |k: &CommentKey| FATAL_PARSE_CODES.contains(&k.code);
+    let spellings = spellings(script, filename, shell)?;
+    if spellings.is_empty() || port.iter().any(is_fatal) {
+        return None;
+    }
+    let edits: Vec<&Edit> = spellings.iter().flat_map(|s| &s.edits).collect();
+    let is_advice = |k: &CommentKey| {
+        let holds = |(start, end)| (start..=end).contains(&(k.line, k.column));
+        let gives = |form: &Spelling| form.advice.contains(&k.code) && holds(form.place);
+        spellings.iter().any(gives)
+    };
+    let is_the_refusal = |k: &CommentKey| is_fatal(k) || is_advice(k);
+    // Where the oracle refuses the script, the port must have the rest of its findings. Where it
+    // reads something else there, they must be the ones that it gives for this script.
+    let times = |keys: &[CommentKey], k: &CommentKey| keys.iter().filter(|o| *o == k).count();
+    let is_explained = if codes(oracle).contains(&1072) {
+        oracle
+            .iter()
+            .all(|k| is_the_refusal(k) || times(oracle, k) <= times(port, k))
+    } else {
+        oracle_on_a_twin(runner?, script, filename, shell)? == oracle
+    };
+    let twin = with_edits(script, &edits)?;
+    let keys = crate::port_keys(&twin, filename, shell).ok()?;
+    let moved = |k: &CommentKey| {
+        let columns = |start, end| columns_after_edits(&edits, start, end);
+        moved_to(k, columns, |start, end| {
+            depth_after_edits(&edits, start, end)
+        })
+    };
+    if !is_explained
+        || !port.iter().map(moved).eq(keys.iter().cloned())
+        || !self::spellings(&twin, filename, shell)?.is_empty()
+    {
+        return None;
+    }
+    let interpreter = interpreter(script, filename, shell)?;
+    let runs = |s: &Spelling| crate::shells::shell_parses(interpreter, &[], &s.probe) == Some(true);
+    if !accepts_where_it_runs(script, filename, shell, interpreter) || !spellings.iter().all(runs) {
+        return None;
+    }
+    let answer = oracle_on_a_twin(runner?, &twin, filename, shell)?;
+    agree_or_explain(classes, &twin, filename, shell, &keys, &answer, runner)
+}
+
+/// Whether the shell accepts a script. `-n` runs no `shopt -s extglob`, so bash gets that option with
+/// a script that sets it for certain. It runs no `alias` either, and an alias can change each line
+/// below it.
+fn accepts_where_it_runs(
+    script: &str,
+    filename: &str,
+    shell: Option<&str>,
+    interpreter: &str,
+) -> bool {
+    let options = ["bash", "-O", "extglob", "-n"];
+    !may_expand_aliases(script)
+        && (shell_accepts(script, interpreter) == Some(true)
+            || interpreter == "bash"
+                && sets_extglob(script)
+                && !may_undo_extglob(script, filename, shell)
+                && crate::shells::shell_parses(options[0], &options[1..], script) == Some(true))
+}
+
+/// A text without quotes, backslashes and joined lines, in lower case: bash can read a text twice.
+fn without_quotes(text: &str) -> String {
+    let text = text.replace("\\\n", "").to_lowercase();
+    text.replace(['\\', '\'', '"'], "")
+}
+
+/// Whether a script has aliases and a line that switches them on. Posix mode does that too.
+fn may_expand_aliases(script: &str) -> bool {
+    let text = without_quotes(script);
+    let mut lines = text
+        .lines()
+        .filter(|line| !line.trim_start().starts_with('#'));
+    let switches_on = |line: &str| {
+        let has = |words: [&str; 2]| words.iter().all(|word| line.contains(word));
+        has(["shopt -s", "expand_aliases"])
+            || has(["set -", "o posix"])
+            || line.contains("posixly_correct=")
+    };
+    lines.any(switches_on) && text.replace("expand_aliases", "").contains("alias")
+}
+
+/// Whether bash runs `shopt -s extglob` on a line above everything but comments and commands that
+/// can't keep it from that, and no other text names the option. Bash parses a whole line before it
+/// runs any of it, so the option stands alone on its line.
+fn sets_extglob(script: &str) -> bool {
+    // The parser takes such characters for a space, or for nothing. Bash does neither.
+    let is_odd = |c: char| {
+        !matches!(c, ' ' | '\t' | '\n')
+            && (c.is_whitespace() || c.is_control() || matches!(c, '\u{200b}' | '\u{feff}'))
+    };
+    let mut lines = script.lines();
+    let is_known = |flag: &str| {
+        flag.strip_prefix('-')
+            .is_some_and(|flags| flags.bytes().all(|flag| b"eEux".contains(&flag)))
+    };
+    let shebang_is_plain = script.strip_prefix("#!").is_none_or(|rest| {
+        let words = rest.lines().next().unwrap_or_default().split_whitespace();
+        words
+            .skip(1)
+            .all(|word| is_known(word) || word.bytes().all(|c| c.is_ascii_alphanumeric()))
+    });
+    let is_harmless = |line: &&str| {
+        let line = line.trim_start();
+        line.is_empty() || line.starts_with('#') || is_harmless_command(line)
+    };
+    let option = lines.find(|line| !is_harmless(line));
+    let text = without_quotes(script);
+    shebang_is_plain
+        && !script.contains(is_odd)
+        && option.is_some_and(|line| is_shopt(line, true))
+        // Posix mode reads some quotes in another way than `-n` does.
+        && !text.contains("o posix")
+        && !text.contains("posixly_correct")
+        && text.matches("extglob").count() == 1
+}
+
+/// Whether a line is `shopt -s` or `shopt -u` with options that change no parsing but `extglob`.
+fn is_shopt(line: &str, with_extglob: bool) -> bool {
+    let harmless = [
+        "checkwinsize",
+        "dotglob",
+        "globstar",
+        "inherit_errexit",
+        "lastpipe",
+        "nocaseglob",
+        "nocasematch",
+        "nullglob",
+    ];
+    let words: Vec<&str> = line.split_whitespace().collect();
+    let ["shopt", mode, options @ ..] = words.as_slice() else {
+        return false;
+    };
+    let sets = options.contains(&"extglob");
+    let is_known = |option: &&str| *option == "extglob" || harmless.contains(option);
+    !options.is_empty()
+        && options.iter().all(is_known)
+        && sets == with_extglob
+        && (*mode == "-s" || *mode == "-u" && !sets)
+}
+
+/// Whether a line is one command that can't stop the ones below it: a [`is_shopt`], a `set` of
+/// options such as `errexit`, or an assignment of plain text. Another variable may be unset, and
+/// then `nounset` stops bash. It sets `IFS` itself.
+fn is_harmless_command(line: &str) -> bool {
+    let is_name = |text: &str| {
+        text.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+            && text.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+    };
+    let line = line.trim_end();
+    if let Some((name, value)) = line.split_once('=') {
+        let is_plain = |c: u8| c.is_ascii_alphanumeric() || b"_-+.,:/%@".contains(&c);
+        let quoted = value.strip_prefix('"').and_then(|v| v.strip_suffix('"'));
+        let is_text = quoted.map_or_else(
+            || value.bytes().all(is_plain),
+            |text| text == "$IFS" || text.bytes().all(|c| c == b' ' || is_plain(c)),
+        );
+        let is_readonly = ["EUID", "PPID", "SHELLOPTS", "UID"].contains(&name);
+        return is_name(name) && !name.starts_with("BASH") && !is_readonly && is_text;
+    }
+    let mut words = line.split_whitespace();
+    if words.next() != Some("set") {
+        return is_shopt(line, false);
+    }
+    let mut takes_name = false;
+    let mut is_known = words.clone().next().is_some();
+    for word in words {
+        if std::mem::take(&mut takes_name) {
+            is_known &= ["errexit", "errtrace", "nounset", "pipefail", "xtrace"].contains(&word);
+            continue;
+        }
+        let flags = word.strip_prefix(['-', '+']).unwrap_or_default();
+        let letters = flags.strip_suffix('o').unwrap_or(flags);
+        takes_name = letters != flags;
+        is_known &= !flags.is_empty() && letters.bytes().all(|flag| b"eEux".contains(&flag));
+    }
+    is_known && !takes_name
+}
+
+/// The literal words of a command from this one on. It can stand behind another one, such as
+/// `builtin`.
+fn words_from(name: &str, words: &[Token]) -> Vec<Option<String>> {
+    let literal = rshellcheck_core::ast_lib::get_literal_string;
+    let words = words.iter().map(literal);
+    words
+        .skip_while(|word| word.as_deref() != Some(name))
+        .collect()
+}
+
+/// Whether a command of a script [`runs_a_hidden_text`], or is a `shopt` with a word that is not all
+/// there to read. Two of them can name `extglob` where one writes it with an escape. No other text
+/// may name `shopt`: it can become a command.
+fn may_undo_extglob(script: &str, filename: &str, shell: Option<&str>) -> bool {
+    use rshellcheck_core::ast::InnerToken;
+    let parsed = rshellcheck_core::parser::parse_script_with(
+        filename,
+        script,
+        shell.is_some(),
+        shell_hint(filename, shell),
+    );
+    let mut is_hidden = false;
+    let mut commands = 0;
+    let mut names = 0;
+    parsed.root.is_none_or(|root| {
+        root.visit_preorder(&mut |token| {
+            if let InnerToken::T_SimpleCommand { words, .. } = &*token.inner {
+                let options = words_from("shopt", words);
+                is_hidden |= runs_a_hidden_text(words) || options.iter().any(Option::is_none);
+                commands += usize::from(!options.is_empty());
+                let is_extglob = |word: &&Option<String>| word.as_deref() == Some("extglob");
+                names += options.iter().filter(is_extglob).count();
+            }
+        });
+        is_hidden || names > 1 || without_quotes(script).matches("shopt").count() != commands
+    })
+}
+
+/// Whether a text is one assignment and nothing else.
+fn is_one_assignment(text: &str) -> bool {
+    use rshellcheck_core::ast::InnerToken;
+    let parsed = rshellcheck_core::parser::parse_script_with("-", text, false, Some(Shell::Bash));
+    let Some(root) = &parsed.root else {
+        return false;
+    };
+    let mut token = root;
+    loop {
+        token = match &*token.inner {
+            InnerToken::T_Annotation { token, .. } => token,
+            InnerToken::T_Script { commands, .. } | InnerToken::T_Pipeline { commands, .. } => {
+                let [only] = commands.as_slice() else {
+                    return false;
+                };
+                only
+            }
+            InnerToken::T_Redirecting { redirs, cmd } if redirs.is_empty() => cmd,
+            InnerToken::T_SimpleCommand { assignments, words } => {
+                return assignments.len() == 1 && words.is_empty();
+            }
+            _ => return false,
+        };
+    }
+}
+
+/// Whether a command runs a text while the script goes on, and that text is not all there to read:
+/// an `eval` of more than one assignment, or a `trap` with an expansion in it. What an expansion in
+/// the assignment gives counts as a part of its name or value.
+fn runs_a_hidden_text(words: &[Token]) -> bool {
+    let eval = words_from("eval", words);
+    let evaluated = &words[(words.len() - eval.len() + 1).min(words.len())..];
+    let expansion = |_: &_| Some("x".to_owned());
+    let text = |word| rshellcheck_core::ast_lib::get_literal_string_ext(word, &expansion);
+    let texts: Option<Vec<String>> = evaluated.iter().map(text).collect();
+    let assigns = texts.is_some_and(|texts| is_one_assignment(&texts.join(" ")));
+    let trap = words_from("trap", words);
+    let is_late = |signal: &Option<String>| {
+        let signal = signal.as_ref().map(|signal| signal.to_uppercase());
+        signal.is_some_and(|signal| !["DEBUG", "ERR", "RETURN"].contains(&signal.as_str()))
+    };
+    let is_readable = |word: &Option<String>| {
+        let word = word.as_deref();
+        word.is_some_and(|word| !word.contains("eval"))
+    };
+    !eval.is_empty() && !assigns
+        || !trap.iter().skip(2).all(is_late) && !trap.iter().all(is_readable)
+}
+
+/// The script with each edit. `None` where the text that an edit replaces is not there.
+fn with_edits(script: &str, edits: &[&Edit]) -> Option<String> {
+    let mut places = Vec::new();
+    for edit in edits {
+        let start = byte_at(script, edit.at.0, edit.at.1)?;
+        script[start..].starts_with(edit.replaced).then_some(())?;
+        places.push((start, *edit));
+    }
+    // The last edit of a form follows those inside the form.
+    places.sort_by_key(|(start, _)| *start);
+    let mut twin = script.to_string();
+    for (start, edit) in places.into_iter().rev() {
+        twin.replace_range(start..start + edit.replaced.len(), edit.by);
+    }
+    Some(twin)
+}
+
+/// The columns that the text of an edit takes.
+fn width(text: &str) -> i64 {
+    text.bytes().map(|_| 1).sum()
+}
+
+/// The start and end column of a range in the twin.
+fn columns_after_edits(edits: &[&Edit], start: Place, end: Place) -> (i64, i64) {
+    let mut moved = (start.1, end.1);
+    for edit in edits {
+        let from = (edit.at.0, edit.moves_from);
+        let added = width(edit.by) - width(edit.replaced);
+        if start.0 == from.0 && start >= from {
+            moved.0 += added;
+        }
+        let holds_the_edit = start >= from || edit.closes.is_some_and(|opening| start < opening);
+        if end.0 == from.0 && (end > from || end == from && holds_the_edit) {
+            moved.1 += added;
+        }
+    }
+    moved
+}
+
+/// How much deeper in the tree a range stands in the twin.
+fn depth_after_edits(edits: &[&Edit], start: Place, end: Place) -> i64 {
+    let holds = |edit: &&&Edit| {
+        let after = (edit.at.0, edit.moves_from);
+        edit.closes
+            .is_some_and(|opening| opening <= start && end <= after)
+    };
+    edits.iter().filter(holds).map(|edit| edit.deeper).sum()
+}
+
+/// The forms in a script that the port reads and upstream does not, each with a spelling that
+/// upstream reads as the port reads the form. `None` where the port can't parse the script.
+fn spellings(script: &str, filename: &str, shell: Option<&str>) -> Option<Vec<Spelling>> {
+    let parsed = rshellcheck_core::parser::parse_script_with(
+        filename,
+        script,
+        shell.is_some(),
+        shell_hint(filename, shell),
+    );
+    let span = |token: &Token| {
+        let (start, end) = parsed.positions.get(&token.id())?;
+        Some((reported_place(script, start)?, reported_place(script, end)?))
+    };
+    let mut found = Vec::new();
+    parsed.root?.visit_preorder(&mut |token| {
+        found.extend(function_without_braces(script, token, &span));
+        found.extend(test_as_a_command(token, &span));
+        found.extend(arithmetic_for_upstream(token, &span));
+    });
+    found.into_iter().collect()
+}
+
+/// A function whose body is another compound command than a group: `f() { if ..; fi; }` for
+/// `f() if ..; fi`.
+fn function_without_braces(
+    script: &str,
+    token: &Token,
+    span: &impl Fn(&Token) -> Option<Span>,
+) -> Vec<Option<Spelling>> {
+    use rshellcheck_core::ast::InnerToken;
+    let InnerToken::T_Function { keyword, body, .. } = &*token.inner else {
+        return Vec::new();
+    };
+    let Some((example, closing)) = compound_command_like(body) else {
+        return Vec::new();
+    };
+    let place = span(token).zip(span(body));
+    let place = place.and_then(|((_, after), (start, _))| {
+        Some((start, end_before(script, body, after, closing, span)?))
+    });
+    let header = if *keyword { "function f" } else { "f()" };
+    let spelling = place.map(|(start, end)| Spelling {
+        probe: format!("{header} {example}\nf\n"),
+        edits: vec![
+            Edit::new(start, "", " { "),
+            Edit::new(end, "", "; } ").closing(start, 3),
+        ],
+        advice: if matches!(&*body.inner, InnerToken::T_Arithmetic(_)) {
+            // Upstream reads the `((` as subshells, and after `function name` as parameters.
+            &[1036, 1044, 1064, 1065, 1141]
+        } else {
+            &[1064]
+        },
+        place: (start, end),
+    });
+    vec![spelling]
+}
+
+/// A test that the port reads as a command: `command [ $a $op $b ]`. Upstream reads `[` as a command
+/// only where something else stands before it.
+fn test_as_a_command(
+    token: &Token,
+    span: &impl Fn(&Token) -> Option<Span>,
+) -> Vec<Option<Spelling>> {
+    use rshellcheck_core::ast::InnerToken;
+    let InnerToken::T_SimpleCommand { assignments, words } = &*token.inner else {
+        return Vec::new();
+    };
+    let is_bare = |token: &Token, text: &str| {
+        rshellcheck_core::ast_lib::get_literal_string(token).as_deref() == Some(text)
+            && span(token).is_some_and(|(start, end)| (start.0, start.1 + 1) == end)
+    };
+    let [bracket, .., end] = words.as_slice() else {
+        return Vec::new();
+    };
+    if !assignments.is_empty() || !is_bare(bracket, "[") || !is_bare(end, "]") {
+        return Vec::new();
+    }
+    let place = span(bracket).zip(span(end));
+    let spelling = place.map(|((start, _), (_, end))| Spelling {
+        probe: "o=-eq; [ 1 $o 1 ]\n".to_string(),
+        edits: vec![Edit::before(start, "command ")],
+        // SC1076 takes the `/` of `[ $op /bin ]` for arithmetic.
+        advice: &[1076],
+        place: (start, end),
+    });
+    vec![spelling]
+}
+
+/// `a ? (b = 1) : c` for `a ? b = 1 : c`, `""a${n}` for `a${n}`, and `${n}b$((i))` for `${n}b[i]`.
+fn arithmetic_for_upstream(
+    token: &Token,
+    span: &impl Fn(&Token) -> Option<Span>,
+) -> Vec<Option<Spelling>> {
+    use rshellcheck_core::ast::InnerToken;
+    let spelling = |token: &Token, probe: &str, edits: fn(Place, Place) -> Vec<Edit>| {
+        span(token).map(|(start, end)| Spelling {
+            probe: probe.to_string(),
+            edits: edits(start, end),
+            advice: &[],
+            place: (start, end),
+        })
+    };
+    match &*token.inner {
+        InnerToken::TA_Trinary { then, .. } => {
+            let InnerToken::TA_Sequence(list) = &*then.inner else {
+                return Vec::new();
+            };
+            let probe = if list.len() == 1 {
+                ": $((1 ? a = 2 : 3)); [ $a = 2 ]\n"
+            } else {
+                ": $((1 ? 3, a = 2 : 4)); [ $a = 2 ]\n"
+            };
+            let in_parentheses = |start, end| {
+                vec![
+                    Edit::new(start, "", "("),
+                    Edit::new(end, "", ")").closing(start, 1),
+                ]
+            };
+            vec![spelling(then, probe, in_parentheses)]
+        }
+        InnerToken::TA_Expansion(pieces) => {
+            let is_name = |piece: &&Token| {
+                matches!(&*piece.inner, InnerToken::T_Literal(text)
+                    if text.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_'))
+            };
+            let name = pieces.first().filter(|_| pieces.len() > 1).filter(is_name);
+            let probe = "n=b; ((a${n} = 2)); [ $ab = 2 ]\n";
+            let name = name
+                .map(|name| spelling(name, probe, |start, _| vec![Edit::before(start, "\"\"")]));
+            let is_index = |piece: &&Token| matches!(&*piece.inner, InnerToken::TA_Sequence(_));
+            let probe = "n=a; ((${n}b[1] = 2)); [ ${ab[1]} = 2 ]\n";
+            let expanded = |start, end: Place| {
+                vec![
+                    Edit::new(start, "[", "$(("),
+                    Edit::new((end.0, end.1 - 1), "]", "))").closing(start, 1),
+                ]
+            };
+            let indices = pieces.iter().filter(is_index);
+            name.into_iter()
+                .chain(indices.map(|index| spelling(index, probe, expanded)))
+                .collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Where a compound command ends that `closing` ends. Its span can be that of its first keyword, and
+/// the function around it ends at `after`, which is behind any spacing and comment. A finding on the
+/// whole command spans the spacing too, so the end is there where no comment stands before it.
+fn end_before(
+    script: &str,
+    command: &Token,
+    after: Place,
+    closing: &[&str],
+    span: &impl Fn(&Token) -> Option<Span>,
+) -> Option<Place> {
+    let mut inside = span(command)?.0;
+    command.visit_preorder(&mut |token| {
+        // A here document can stand behind the function.
+        let end = span(token).map(|(_, end)| end).filter(|end| *end <= after);
+        if token.id() != command.id()
+            && let Some(end) = end
+        {
+            inside = inside.max(end);
+        }
+    });
+    let from = byte_at(script, inside.0, inside.1)?;
+    let text = script.get(from..byte_at(script, after.0, after.1)?)?;
+    let is_spacing = |text: &str| {
+        let text = text.replace("\\\n", "");
+        let text = text.trim_start_matches([' ', '\t']);
+        text.is_empty() || text.starts_with('#') && !text.contains('\n')
+    };
+    let ends = closing.iter().flat_map(|closing| {
+        let ends = text.match_indices(closing);
+        ends.map(|(at, _)| from + at + closing.len())
+    });
+    let end = ends
+        .filter(|end| is_spacing(&script[*end..from + text.len()]))
+        .min()?;
+    if !script[end..from + text.len()].contains('#') {
+        return Some(after);
+    }
+    let before = &script[..end];
+    let line = before.matches('\n').count() + 1;
+    let column = before.rsplit('\n').next()?.chars().count() + 1;
+    Some((i64::try_from(line).ok()?, i64::try_from(column).ok()?))
+}
+
+/// A command of the same kind as the body of a function, where the body is no group, and what ends
+/// it. The command ends with 0 at once. Bash also takes braces around the commands of a `for` or
+/// `select` loop.
+fn compound_command_like(body: &Token) -> Option<(&'static str, &'static [&'static str])> {
+    use rshellcheck_core::ast::InnerToken;
+    Some(match &*body.inner {
+        InnerToken::T_IfExpression { .. } => ("if :; then :; fi", &["fi"]),
+        InnerToken::T_WhileExpression { .. } => ("while ! :; do :; done", &["done"]),
+        InnerToken::T_UntilExpression { .. } => ("until :; do :; done", &["done"]),
+        InnerToken::T_ForIn { .. } => ("for i in 1; do :; done", &["done", "}"]),
+        InnerToken::T_ForArithmetic { .. } => ("for ((; 0; )); do :; done", &["done", "}"]),
+        InnerToken::T_SelectIn { .. } => ("select i in; do :; done", &["done", "}"]),
+        InnerToken::T_CaseExpression { .. } => ("case a in a) ;; esac", &["esac"]),
+        InnerToken::T_Condition { .. } => ("[[ a ]]", &["]]"]),
+        InnerToken::T_Arithmetic(_) => ("(( 2 > 1 ))", &["))"]),
+        _ => return None,
+    })
 }
 
 /// The classes of what else differs, where the oracle misses the end of a here document. The
@@ -7183,6 +7798,444 @@ mod tests {
             let moved = keys.into_iter().map(|key| in_the_script(key, &joins));
             moved.eq(port.iter().cloned())
         })
+    }
+
+    /// The port's and the oracle's findings, and the classes for a changed pair of them.
+    fn assert_only_the_exact_findings_are_sanctioned(runner: &Oracle, shell: &str, script: &str) {
+        let port = crate::port_keys(script, "-", Some(shell)).expect("port");
+        let (comments, _) = runner.check_one(script, Some(shell)).expect("oracle runs");
+        let oracle = crate::oracle_keys(&comments);
+        assert_ne!(port, oracle, "{shell}: {script}");
+        assert!(!codes(&port).contains(&1072), "{shell}: {script}");
+        let sanctions = |port: &[CommentKey], oracle: &[CommentKey], runner| {
+            ids(&sanctioned(script, "-", Some(shell), port, oracle, runner))
+        };
+        assert_eq!(
+            sanctions(&port, &oracle, Some(runner)),
+            ["upstream-false-parse-error"],
+            "{shell}: {script}"
+        );
+        assert_eq!(sanctions(&port, &oracle, None), [""; 0], "{script}");
+        let unrelated = |keys: &[CommentKey]| [keys, &[key(9999)]].concat();
+        let changed = [
+            (unrelated(&port), oracle.clone()),
+            (port.clone(), unrelated(&oracle)),
+        ];
+        for (port, oracle) in changed {
+            assert_eq!(sanctions(&port, &oracle, Some(runner)), [""; 0], "{script}");
+        }
+        for index in 0..port.len() {
+            let mut shifted = port.clone();
+            shifted[index].column += 1;
+            assert_eq!(
+                sanctions(&shifted, &oracle, Some(runner)),
+                [""; 0],
+                "{script}"
+            );
+        }
+    }
+
+    /// The oracle answers for `f() { if ..; fi; }`. `$x` stands behind each place that has another
+    /// text there, and SC2120 spans the whole function.
+    #[test]
+    fn a_function_body_without_braces_needs_the_oracles_answer_with_them() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        for script in [
+            "f() if true; then echo $1; fi; f; echo $x\n",
+            "f() while false; do echo $1; done >$x; f; echo $x\n",
+            "f()\nuntil true; do echo $x; done; f; echo $x\n",
+            "\tf() for i in $1; do\n\techo $i; done; f; echo $x\n",
+            "f() case $1 in a) echo $x ;; esac; f a; echo $x\n",
+            "f() for i in 1; do echo $i; done # done\necho $x\n",
+            "f() case $1 in a) echo $x ;; esac \\\n >$x # comment\nf; echo $x\n",
+            "f() if g() while $a; do echo $x; done; then echo $x; fi; f; echo $x\n",
+            "f() for i in $1; do f \"$i\"; done; f a; echo $x\n",
+            "f() if [ $? = 0 ]; then echo $1; fi; f a; echo $x\n",
+            // SC2095 spans the space before the `<`, and what a line continuation puts there.
+            "f() while read -r x; do ssh h \"$x\"; done < $1; f a\n",
+            "f() while read -r x; do ssh h \"$x\"; done 2> $1; f a\n",
+            "f() while read -r x; do ssh h \"$x\"; done \\\n  < $1; f a\n",
+        ] {
+            for shell in ["bash", "dash", "sh"] {
+                assert_only_the_exact_findings_are_sanctioned(&runner, shell, script);
+            }
+        }
+        for script in [
+            "f() [[ $1 == $x ]]; f a; echo $x\n",
+            "function f [[ $1 == $x ]]; f a; echo $x\n",
+            "f() for ((i = 0; i < $1; i++)); do echo $i; done; f a; echo $x\n",
+            "f() select i in $1; do echo $x; done; f a; echo $x\n",
+            "f() for i in $1; { echo $x; } # comment\nf a; echo $x\n",
+            "f() (( $1 > x )) # comment\nf; echo $x\n",
+            "function f (( $1 > x )); f 1; echo $x\n",
+            "function f(( $1 > x )); f 1; echo $x\n",
+            // The oracle has advice for each of these beside its refusal.
+            "f() (( (1 + 2) * 3 > $1 )); f 1; echo $x\n",
+            "f() (( $1 * (1 + 2) )); f 1; echo $x\n",
+            "f() (( $1 << 2 )); f 1; echo $x\n",
+        ] {
+            assert_only_the_exact_findings_are_sanctioned(&runner, "bash", script);
+        }
+    }
+
+    /// Bash runs each of these and then reads an extended glob.
+    const STARTS_WITH_EXTGLOB: &[&str] = &[
+        "shopt -s extglob\n",
+        "#!/usr/bin/env bash\n# \u{e9} \\\n\nx=1\ny=\"$IFS\"\nz=\"a b\"\nset -E\nset -euo pipefail\n shopt -s nullglob extglob \n",
+        "#!/bin/bash -eu\nshopt -u nullglob\nshopt -s extglob\n",
+        // None of these can switch the option off.
+        "shopt -s extglob\nset -n\n",
+        "shopt -s extglob\necho noexec; shopt -s expand_aliases\n",
+        "shopt -s extglob\neval \"$x=( \\\"\\${y[@]}\\\" )\"; eval \"y+=($x)\"\n",
+        "shopt -s extglob\neval \"$x=(\\${$y[@]+\\\"\\${$y[@]}\\\"})\"; eval 'z=\"a; b\"'\n",
+        "shopt -s extglob\ntrap g ERR; trap - ERR; trap : DEBUG\n",
+    ];
+
+    /// Bash accepts an extended glob behind each of these too. The rule is stricter, because more
+    /// commands above the option can stop bash than a list can name.
+    const STARTS_WITH_UNPROVEN_EXTGLOB: &[&str] = &[
+        "echo; shopt -s nullglob extglob; echo\n\n",
+        "if :; then\n  shopt -s nullglob\nfi\nshopt -s extglob\n",
+        "shopt -s \\\nextglob\n",
+        "trap 'echo \"$x\"' EXIT\nshopt -s extglob\n",
+        "shopt -s extglob || exit 1\n",
+        "shopt -s extglob; echo\n",
+        "shopt -s extglob # comment\n",
+        "# a\r\nshopt -s extglob\n",
+        "echo extglob\nshopt -s extglob\n",
+        "x=1\ny=\"$x\"\nshopt -s extglob\n",
+    ];
+
+    /// Bash refuses these where it runs them, or an extended glob behind them, or may do so.
+    const STARTS_WITHOUT_EXTGLOB: &[&str] = &[
+        "shopt -s extglob; ",
+        "g() { shopt -s extglob; }\n",
+        "if :; then shopt -s extglob; fi\n",
+        "false && shopt -s extglob\n",
+        "(shopt -s extglob)\n",
+        "shopt -s extglob | cat\n",
+        "shopt -s extglob &\n",
+        "! shopt -s extglob\n",
+        "shopt -s extglob </nonexistent\n",
+        "shopt -s -o extglob\n",
+        "shopt -s extglob\nshopt -u extglob\n",
+        "shopt -s extglob\nbuiltin shopt -u extglob\n",
+        "o=extglob\nshopt -s extglob\nshopt -u \"$o\"\n",
+        "shopt() { :; }\nshopt -s extglob\n",
+        "echo !(b)\nshopt -s extglob\n",
+        // The next line goes with the one that has the option.
+        "shopt -s extglob; \\\n",
+        "shopt -s extglob; \\\n: \\\n; ",
+        "shopt -s extglob;\\\n",
+        "shopt -s extglob; echo \\\\; \\\n",
+        "shopt -s extglob; f() { :; }; \\\n",
+        "shopt -s extglob; \\\0\n",
+        "shopt -s extglob\r\n",
+        "shopt -s extglob; echo $(\n:); ",
+        "shopt -s extglob; echo '\n'; ",
+        "shopt -s extglob; echo \"\\\n\"; ",
+        "shopt -s extglob; {\n:; }; ",
+        "shopt -s extglob; : &&\n",
+        // Bash reads these before it runs the option, and `-n` does not.
+        "cat <<E; shopt -s extglob\n$(echo !(b))\nE\n",
+        "cat <<E; shopt -s extglob\n`echo !(b)`\nE\n",
+        "echo `echo !(b)`\nshopt -s extglob\n",
+        "[[ a == $(echo !(b)) ]]\nshopt -s extglob\n",
+        "[[ a == <(echo !(b)) ]]; shopt -s extglob\n",
+        "[[ a == <(echo !(b)) ]]\nshopt -s extglob\n",
+        "[[ a == !(<(echo !(b))) ]]\nshopt -s extglob\n",
+        "cat <<E; shopt -s extglob\n${x:-<(echo !(b))}\nE\n",
+        "cat <<E; shopt -s extglob\n${x:-`echo !(b)`}\nE\n",
+        "cat <<E; shopt -s extglob\n${x:-$(echo !(b))}\nE\n",
+        "cat <<E\n${x:-<(echo !(b))}\nE\nshopt -s extglob\n",
+        "[[ a == $([ a = @(b) ]) ]]\nshopt -s extglob\n",
+        // The parser reads these characters as a space, or as nothing.
+        "shopt\u{a0}-s extglob\n",
+        "shopt -s\u{a0}extglob\n",
+        "shopt -s extglob\u{a0}\n",
+        "\u{a0}shopt -s extglob\n",
+        "\u{feff}shopt -s extglob\n",
+        "shopt\u{2003}-s extglob\n",
+        "shopt -s extglob\nsho\0pt -u ext\0glob\n",
+        // Bash is still in the here document at the option.
+        "cat <<E\r\nE\nshopt -s extglob\nE\r\n",
+        "cat <<E\u{a0}\nE\nshopt -s extglob\nE\u{a0}\n",
+        // An error in the first command drops the rest of its line.
+        "echo ${x!}; shopt -s extglob\n",
+        "echo $((1/0)); shopt -s extglob\n",
+        "echo $((1/0)); \\\nshopt -s extglob\n",
+        "x=$((1/0)) \\\n; shopt -s extglob\n",
+        "UID=0; shopt -s extglob\n",
+        "a[-1]=1; shopt -s extglob\n",
+        ": <<E; shopt -s extglob\n$((1/0))\nE\n",
+        ": <<E; shopt -s extglob\n${x!}\nE\n",
+        ": {UID}<<E; shopt -s extglob\nE\n",
+        "shopt -s failglob; echo *.nosuch; shopt -s extglob\n",
+        "test -v 'a[1/0]'; shopt -s extglob\n",
+        "echo() { x=$((1/0)); }; echo; shopt -s extglob\n",
+        "echo() { x=$((1/0)); }\necho; shopt -s extglob\n",
+        "if :; then\n  x=$((1/0)); fi; shopt -s extglob\n",
+        // Bash does not run the option, or something else switches it off.
+        "enable -n shopt\nshopt -s extglob\n",
+        "enable -n sho\"pt\"\nshopt -s extglob\n",
+        "shopt -s expand_aliases\nalias shopt=:\nshopt -s extglob\n",
+        "x=pt\nshopt -s expand_aliases\nalias \"sho$x=:\"\nshopt -s extglob\n",
+        "shopt -s extdebug\ntrap false DEBUG\nshopt -s extglob\n",
+        "shopt -s extglob\neval \"shopt -u extglob\"\n",
+        "x='pt -u ext' y=glob\nshopt -s extglob\neval \"sho$x$y\"\n",
+        "x='pt -u ext' y=glob\nshopt -s extglob\ntrap \"sho$x$y\" DEBUG\n:\n",
+        "x=shopt\nshopt -s extglob\n$x -u extglob\n",
+        "shopt -s extglob\ntrap 'shopt -u extglob' debug\n:\n",
+        "x='pt -u ext' y=glob\nshopt -s extglob\ntrap 'eval sho$x$y' DEBUG\n:\n",
+        "shopt -s extglob\neval \"x=1; shopt -u extglob\"\n",
+        "x=pt y=glob\nshopt -s extglob\neval \"x=1; sho$x -u ext$y\"\n",
+        "x=pt y=glob\nshopt -s extglob\neval 'x=1;' \"sho$x -u ext$y\"\n",
+        "x=pt y=glob\nshopt -s extglob\neval \"x=1\nsho$x -u ext$y\"\n",
+        "x=pt y=glob\nshopt -s extglob\neval \"x=1 sho$x -u ext$y\"\n",
+        "eval 'x=1; set -n'\nshopt -s extglob\n",
+        "eval 'x=1;' 'set -n'\nshopt -s extglob\n",
+        "x='1; set -n'\neval \"y=$x\"\nshopt -s extglob\n",
+        "x=eval\n$x 'set -n'\nshopt -s extglob\n",
+        "x=set\n$x -n\nshopt -s extglob\n",
+        "x=set\nbuiltin $x -n\nshopt -s extglob\n",
+        "trap 'set -n' ERR\nfalse\nshopt -s extglob\n",
+        "trap 'set -n' USR1\nkill -USR1 $$\nshopt -s extglob\n",
+        "mapfile -c 1 -C 'set -n; :' a <<< b\nshopt -s extglob\n",
+        "a=pt\nenable -n sho$a\nshopt -s extglob\n",
+        "x=set\nbuiltin -- $x -n\nshopt -s extglob\n",
+        "set -o posix\nalias dry='set -n'\ndry\nshopt -s extglob\n",
+        "x=pt\nPOSIXLY_CORRECT=1\nalias \"sho$x=:\"\nshopt -s extglob\n",
+        "set -o posix\nBASH_ALIASES[shopt]=:\nshopt -s extglob\n",
+        "shopt -s failglob\necho x ['file']; shopt -s extglob\n",
+        "HOME=-n\nset ~\nshopt -s extglob\n",
+        "set -o history\nhistory -s 'set -n'\nfc -s\nshopt -s extglob\n",
+        "#!/usr/bin/env -S bash -o noexec\nshopt -s extglob\n",
+        "set -eo noexec\nshopt -s extglob\n",
+        "BASH_COMPAT=31\nshopt -s extglob\n",
+        "set -u\nx=\"$definitely_unset_237\"\nshopt -s extglob\n",
+        "#!/bin/bash -u\nx=\"$IFSx\"\nshopt -s extglob\n",
+        "set -e\nUID=0\nshopt -s extglob\n",
+        "set -e\nEUID=0\nshopt -s extglob\n",
+        "set -e\nPPID=1\nshopt -s extglob\n",
+        "set -e\nSHELLOPTS=x\nshopt -s extglob\n",
+        "shopt -s extglob\no=ext\nshopt -u \"${o}glob\"\n",
+        "shopt -s extglob\ng() { builtin shopt -u ${1}glob; }\ng ext\n",
+        "shopt -s extglob\nshopt -u ext{glob,quote}\n",
+        "shopt -s extglob\nshopt -u $'ext\\x67lob'\n",
+        "shopt -s extglob\nx=shopt o=ext\n$x -u ${o}glob\n",
+        "shopt -s extglob\n$'sho\\x70t' -u $'ext\\x67lob'\n",
+        "shopt -s extglob\nset -eo posix\n",
+        "x=1; set -n\nshopt -s extglob\n",
+        "x=\"$(set -n)\" set -n\nshopt -s extglob\n",
+        "shopt -s extglob\nshopt -s expand_aliases\nalias f='f -x'\n",
+        "shopt -s extglob\nset -o posix\nalias f='f -x'\n",
+        "shopt -s extglob\necho hi\u{a0}# done; shopt -u extglob\n",
+        "shopt -s extglob\ntrap 'sho\\pt -u ext\\glob' DEBUG\n:\n",
+        "shopt -s extglob\ny='1; sho\\pt -u ext\\glob'\neval \"x=$y\"\n",
+        "shopt -s extglob\nc='SHOPT -u EXTGLOB'\n${c,,}\n",
+        "set -n\nshopt -s extglob\n",
+        "set -en\nshopt -s extglob\n",
+        "builtin set -o noexec\nshopt -s extglob\n",
+        "set -o \"no\"exec\nshopt -s extglob\n",
+        "x=-n\nset $x\nshopt -s extglob\n",
+        "shopt -so noexec\nshopt -s extglob\n",
+        "#!/bin/bash -n\nshopt -s extglob\n",
+    ];
+
+    /// The oracle reads the rest of each of these too, and so does the port.
+    #[test]
+    fn a_function_body_without_braces_explains_no_script_that_the_shell_refuses() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        let sanctions = |shell: &str, script: &str| {
+            let port = crate::port_keys(script, "-", Some(shell)).expect("port");
+            let (comments, _) = runner.check_one(script, Some(shell)).expect("oracle runs");
+            let oracle = crate::oracle_keys(&comments);
+            assert!(!codes(&port).contains(&1072), "{shell}: {script}");
+            assert!(codes(&oracle).contains(&1072), "{shell}: {script}");
+            let shell = Some(shell);
+            ids(&sanctioned(
+                script,
+                "-",
+                shell,
+                &port,
+                &oracle,
+                Some(&runner),
+            ))
+        };
+        let script = "f() if true; then for i in 1; { echo; }; fi\n";
+        assert_eq!(sanctions("bash", script), ["upstream-false-parse-error"]);
+        assert_eq!(sanctions("dash", script), [""; 0]);
+        assert_eq!(sanctions("sh", script), [""; 0]);
+        let script = "f() if true; then coproc g() { echo; }; fi\n";
+        assert_eq!(sanctions("bash", script), [""; 0]);
+        // `-n` accepts the last one only with the option.
+        let script = "f() if true; then echo !(a); fi\n";
+        assert_eq!(sanctions("bash", script), [""; 0]);
+        for start in STARTS_WITH_EXTGLOB {
+            let script = format!("{start}{script}");
+            let expected = ["upstream-false-parse-error"];
+            assert_eq!(sanctions("bash", &script), expected, "{start}");
+        }
+        for start in STARTS_WITHOUT_EXTGLOB
+            .iter()
+            .chain(STARTS_WITH_UNPROVEN_EXTGLOB)
+        {
+            let script = format!("{start}{script}");
+            assert_eq!(sanctions("bash", &script), [""; 0], "{start}");
+        }
+        let alias = "alias f='f -x'\nf() if true; then :; fi\n";
+        for script in [
+            format!("{script}shopt -s extglob\n"),
+            format!("shopt -s extglob; cat <<E; \\\n{script}E\n"),
+            format!("shopt -s expand_aliases\n{alias}"),
+            format!("set -o posix\n{alias}"),
+        ] {
+            assert_eq!(sanctions("bash", &script), [""; 0], "{script}");
+        }
+    }
+
+    /// The oracle answers for `command [ $a $o 0 ]`.
+    #[test]
+    fn an_operator_from_an_expansion_needs_the_oracles_answer_for_a_command() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        for script in [
+            "if [ $a $o 0 ]; then echo $x; fi\n",
+            "[ ! -$o \"$a\" ] || echo $x\n",
+            "[ \"$(v)\" \"$@\" ]; echo $x\n",
+            "[ $o /bin ]; echo $x\n",
+            "\t[ $a $o $( [ $b $o 1 ]; echo $x ) ]; echo $x\n",
+        ] {
+            for shell in ["bash", "dash", "sh"] {
+                assert_only_the_exact_findings_are_sanctioned(&runner, shell, script);
+            }
+        }
+    }
+
+    /// The oracle refuses some of these and reads the others as subshells. It answers for
+    /// `${n}_list$((i))`, `""a${n}` and `a ? (b = 1) : c`.
+    #[test]
+    fn arithmetic_that_the_oracle_misreads_needs_its_answer_for_another_spelling() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        for script in [
+            "n=$1; ((${n}_list[x]=(i>=2?i:3)+1)); echo $x\n",
+            "n=$1; ((${n}_list[$(echo $x) + 1]=$(echo $x))); echo $x\n",
+            "n=$1; (( a${n} = x )); echo $x\n",
+            "n=$1; echo $((a${n}[x] + x)) $x\n",
+            "a=$1; echo $((a ? 3, b = x : x)) $b $x\n",
+        ] {
+            assert_only_the_exact_findings_are_sanctioned(&runner, "bash", script);
+        }
+        for script in [
+            "a=$1; echo $((a ? b = $(echo $x) : $(echo $x))) $b $x\n",
+            "a=$1; echo $((a ? a ? b = x : x : (1))) $b $x\n",
+        ] {
+            for shell in ["bash", "dash", "sh"] {
+                assert_only_the_exact_findings_are_sanctioned(&runner, shell, script);
+            }
+        }
+    }
+
+    /// A failed run of the oracle on the twin is no answer.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_run_of_the_oracle_explains_no_other_spelling() {
+        let script = "f() if true; then echo $x; fi\n";
+        let shell = Some("bash");
+        let port = crate::port_keys(script, "-", shell).expect("port");
+        let twin = "f()  { if true; then echo $x; fi; } ";
+        let on_the_twin = crate::port_keys(&format!("{twin}\n"), "-", shell).expect("port");
+        let no_body = CommentKey {
+            column: 5,
+            ..key(1064)
+        };
+        let oracle = [key(1073), no_body, key(1072)];
+        let sanctions = |oracle: &[CommentKey], fails| {
+            let answers: [(&str, &[CommentKey], bool); 1] = [(twin, &on_the_twin, fails)];
+            let script = (script, "-", shell);
+            sanctions_with_answers("probe-spelling", script, &port, oracle, &answers)
+        };
+        assert_eq!(sanctions(&oracle, false), ["upstream-false-parse-error"]);
+        assert_eq!(sanctions(&oracle, true), [""; 0]);
+        // SC1064 somewhere else is not about this function.
+        let elsewhere = [key(1073), key(1064), key(1072)];
+        assert_eq!(sanctions(&elsewhere, false), [""; 0]);
+    }
+
+    #[test]
+    fn the_twin_spells_each_form_for_upstream() {
+        let twin = |script: &str| {
+            let found = spellings(script, "-", Some("bash")).expect("parses");
+            let edits: Vec<&Edit> = found.iter().flat_map(|s| &s.edits).collect();
+            with_edits(script, &edits).expect("a twin")
+        };
+        for (script, expected) in [
+            (
+                "f() case a in\n\ta) [ 1 $o 1 ] ;;\nesac >x\n",
+                "f()  { case a in\n\ta) command [ 1 $o 1 ] ;;\nesac ; } >x\n",
+            ),
+            (
+                "function f (( a ? a${n}[1] = 2 : ${n}b[ i ] )); f\n",
+                "function f  { (( a ? (\"\"a${n}$((1)) = 2 ): ${n}b$(( i )) )); } ; f\n",
+            ),
+            (
+                "f() { [ a = b ]; }; f() (echo); echo $((a ? b : c)) $((1$x))\n",
+                "f() { [ a = b ]; }; f() (echo); echo $((a ? b : c)) $((1$x))\n",
+            ),
+        ] {
+            assert_eq!(twin(script), expected);
+        }
+        assert!(spellings("if\n", "-", Some("bash")).is_none());
+    }
+
+    /// A shell that runs none of the forms gives no evidence.
+    #[test]
+    fn each_probe_ends_with_0_in_the_shells_that_have_its_form() {
+        for (shell, script) in [
+            (
+                "bash",
+                "function f if a; then b; fi; f() while a; do b; done; f() until a; do b; done",
+            ),
+            (
+                "bash",
+                "f() for a in b; do c; done; f() case a in b) ;; esac; f() [[ a ]]; f() ((a))",
+            ),
+            (
+                "bash",
+                "f() for ((;;)); do a; done; f() select a in b; do c; done; [ $a $b ]",
+            ),
+            ("bash", "((a?b=1:2, a?b=1,c:2, ${n}a[1], a${n}))"),
+            (
+                "dash",
+                "f() if a; then b; fi; f() while a; do b; done; f() until a; do b; done",
+            ),
+            (
+                "dash",
+                "f() for a in b; do c; done; f() case a in b) ;; esac; [ $a $b ]",
+            ),
+            ("dash", "echo $((a?b=1:2))"),
+        ] {
+            for spelling in spellings(script, "-", Some(shell)).expect("parses") {
+                assert_eq!(
+                    crate::shells::shell_parses(shell, &[], &spelling.probe),
+                    Some(true),
+                    "{shell}: {}",
+                    spelling.probe
+                );
+            }
+        }
+        // dash finds no command `f`, and ends with 127 as for a command that it can't find.
+        assert_ne!(
+            crate::shells::shell_parses("dash", &[], "function f [[ a ]]\nf\n"),
+            Some(true)
+        );
     }
 
     #[test]

@@ -11,7 +11,7 @@ use crate::real_scripts::path_on_one_line;
 
 /// The comparison's own work on a script can grow faster than the script does. The largest script
 /// in the fetched repositories is `src/edit.sh` of ble.sh with 426,135 bytes. Its verdict takes
-/// about ten seconds of CPU time, half of it in ShellCheck.
+/// about 45 seconds of CPU time, most of it in the port, which reads the whole script.
 const LARGEST_SCRIPT: u64 = 500_000;
 
 /// What a directory holds for a mode that reads real scripts: the scripts, and what it leaves out.

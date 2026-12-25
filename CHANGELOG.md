@@ -172,6 +172,16 @@
 - A keyword over a line continuation, such as `i\` and `f true; then`, is a keyword,
   as in the shell. So is one with the line continuation right behind it, such as
   `done\` and `| sort`. The parser refused both, as ShellCheck does.
+- A function body without braces, such as `f() case $1 in a) ;; esac` or
+  `f() [[ $1 ]]`, is valid in bash, and the first one in `sh` and `dash` too.
+  ShellCheck and the parser refused the script. In bash, `f() (( $1 > 2 ))`
+  compares, and no longer gets SC2210 for a redirection.
+- A test that takes its operator from an expansion, such as `[ $code $op 0 ]` or
+  `[ ! -$op "$file" ]`, is valid. ShellCheck and the parser refused the script.
+- Arithmetic takes an assignment in the middle of `?:`, such as
+  `((a < 0 ? a = 0 : 1))`, and in bash a variable whose name has an expansion in it,
+  such as `((${name}_list[i] = 3))`. ShellCheck and the parser refused the script,
+  or read a subshell and gave SC1105 with SC2276 and SC2211.
 - A script that doubles a variable line after line, such as forty lines `x="$x$x"`,
   is checked at once. The port built the text of the variable, ran out of memory and
   aborted.

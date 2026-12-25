@@ -715,3 +715,252 @@ fn a_here_document_starts_after_the_line_that_ends_the_arithmetic() {
     let command = "cat <<E; (( x = 1 +\n 2 ))\nhi\nE\necho \"$x\"";
     assert_eq!(codes(Shell::Bash, command), [0; 0]);
 }
+
+/// The codes of a script that ends with an unquoted `$end`, and whether the script parses.
+fn is_analysed(shell: Shell, script: &str) -> bool {
+    let codes = codes(shell, &format!("{script}\necho $end"));
+    !codes.contains(&1072) && codes.contains(&2154)
+}
+
+/// Bash runs each of these functions. Dash runs those with its own compound commands.
+#[test]
+fn a_function_body_is_any_compound_command() {
+    for script in [
+        "f() if true; then echo; fi",
+        "f() while false; do echo; done",
+        "f() until true; do echo; done",
+        "f() for i in 1; do echo; done",
+        "f() case $1 in a) echo ;; esac",
+        "f()\n# comment\ncase $1 in a) echo ;; esac",
+        "f() if true; then echo; fi > /dev/null",
+    ] {
+        for shell in [Shell::Bash, Shell::Dash, Shell::Sh] {
+            assert!(is_analysed(shell, script), "{shell:?}: {script}");
+        }
+        let with_keyword = format!("function {script}");
+        assert!(is_analysed(Shell::Bash, &with_keyword), "{with_keyword}");
+        assert!(!is_analysed(Shell::Dash, &with_keyword), "{with_keyword}");
+    }
+    for script in [
+        "f() [[ $1 ]]",
+        "function f [[ $1 ]]",
+        "f() for ((i = 0; i < 1; i++)); do echo; done",
+        "f() select i in 1; do echo; done",
+    ] {
+        assert!(is_analysed(Shell::Bash, script), "{script}");
+        assert!(!is_analysed(Shell::Dash, script), "{script}");
+    }
+    assert_eq!(
+        codes(Shell::Bash, "f() if true; then echo $1; fi; f a"),
+        [2086]
+    );
+}
+
+/// Bash compares in `f() (( 2 > 1 ))`, and dash runs a command in two subshells. Where the text is
+/// no arithmetic, bash runs subshells too.
+#[test]
+fn a_function_body_in_double_parentheses_is_arithmetic_in_bash() {
+    assert_eq!(codes(Shell::Bash, "f() (( $1 > 2 )); f 1"), [0; 0]);
+    assert_eq!(codes(Shell::Bash, "function f (( $1 > 2 )); f 1"), [0; 0]);
+    assert!(codes(Shell::Dash, "f() (( $1 > 2 )); f 1").contains(&2210));
+    assert_eq!(codes(Shell::Bash, "f() ((echo $1); (echo)); f 1"), [2086]);
+}
+
+/// The shell runs the same with braces around the body. A loop need not run the commands in it, and
+/// `$?` in the first test is the status from before the call.
+#[test]
+fn a_function_body_without_braces_gets_the_findings_of_one_with_them() {
+    let with_and_without = |shell, body: &str| {
+        let without = codes(shell, &format!("f()\n{body}\nf a"));
+        let with = codes(shell, &format!("f() {{\n{body}\n}}\nf a"));
+        assert_eq!(without, with, "{shell:?}: {body}");
+        without
+    };
+    for body in [
+        "for i in \"$@\"; do f; echo \"$i\"; done",
+        "for i; do f | cat; echo \"$i\"; done",
+        "if [ $? = 0 ]; then echo; fi",
+        "if [ $? = 0 ] || [ \"$1\" ]; then echo; fi",
+    ] {
+        for shell in [Shell::Bash, Shell::Dash, Shell::Sh] {
+            let codes = with_and_without(shell, body);
+            assert!(
+                !codes.contains(&2264) && !codes.contains(&2181),
+                "{shell:?}: {body}: {codes:?}"
+            );
+        }
+    }
+    for body in [
+        "for ((i = 0; i < $#; i++)); do f; done",
+        "select i in \"$@\"; do f; echo \"$i\"; done",
+        "[[ $? == 0 ]]",
+        "(( $? == 0 ))",
+    ] {
+        let codes = with_and_without(Shell::Bash, body);
+        assert!(
+            !codes.contains(&2264) && !codes.contains(&2181),
+            "{body}: {codes:?}"
+        );
+    }
+    for body in [
+        "while [ $? = 0 ]; do echo; done",
+        "if [ \"$1\" ]; then [ $? = 0 ]; fi",
+        "for i in \"$@\"; do echo \"$i\"; [ $? = 0 ]; done",
+    ] {
+        assert!(with_and_without(Shell::Bash, body).contains(&2181));
+    }
+    assert_eq!(codes(Shell::Bash, "f() { f; }; f"), [2264]);
+    assert_eq!(codes(Shell::Bash, "f() ( f ); f"), [2264]);
+}
+
+/// Bash refuses each of these too, and the error is the one of ShellCheck.
+#[test]
+fn a_function_without_a_body_still_does_not_parse() {
+    for script in [
+        "f() echo",
+        "f() [ a = b ]",
+        "f() ! true",
+        "f() if true; then echo; fi foo",
+        "f() if true; then echo; fi\nif",
+    ] {
+        assert_eq!(codes(Shell::Bash, script), [1073, 1064, 1072], "{script}");
+    }
+    // `coproc` takes a command there, and no function.
+    for script in [
+        "coproc f() if true; then echo; fi",
+        "coproc f() [[ 1 ]]",
+        "coproc f() (( (1) * 2 ))",
+        "coproc function f if true; then echo; fi",
+        "coproc function f (( (1) * 2 ))",
+    ] {
+        assert!(!is_analysed(Shell::Bash, script), "{script}");
+    }
+    let script = "coproc { f() if true; then echo; fi; }";
+    assert!(is_analysed(Shell::Bash, script));
+}
+
+/// Bash takes braces around the commands of a loop. Dash does not.
+#[test]
+fn a_loop_in_braces_is_a_function_body_in_bash_only() {
+    let script = "f() for i in 1; { echo; }";
+    assert!(is_analysed(Shell::Bash, script));
+    assert_eq!(codes(Shell::Dash, script), [1073, 1064, 1072]);
+    assert_eq!(codes(Shell::Sh, script), [1073, 1064, 1072]);
+    // Another function inside the loop changes nothing for it.
+    for (body, taken) in [("{ :; }", false), ("do :; done", true)] {
+        let script = format!("f() for i in \"$(g() if true; then :; fi)\"; {body}");
+        assert!(is_analysed(Shell::Bash, &script), "{script}");
+        assert_eq!(is_analysed(Shell::Dash, &script), taken, "{script}");
+        assert_eq!(is_analysed(Shell::Sh, &script), taken, "{script}");
+    }
+}
+
+/// Each reading of a body reads those inside it, so two of them per level would take 2^40 steps.
+#[test]
+fn a_function_body_in_parentheses_is_read_once_per_reading() {
+    for (open, command) in [
+        ("function f (( $(", "echo 1"),
+        ("function f (( $(", "echo 1; if"),
+        ("f() (( $(", "echo 1; if"),
+    ] {
+        let script = format!("{}{command}{}", open.repeat(40), ") ))".repeat(40));
+        assert_eq!(is_analysed(Shell::Bash, &script), command == "echo 1");
+    }
+}
+
+/// Bash and dash take the operator from the expansion.
+#[test]
+fn a_test_can_take_its_operator_from_an_expansion() {
+    for script in [
+        "[ 1 $1 0 ]",
+        "[ 1 \"$1\" 0 ]",
+        "[ \"$(version)\" \"$@\" ]",
+        "[ $1 x ]",
+        "[ $1 /bin ]",
+        "[ ! -$1 \"$2\" ]",
+        "[ \"$1\" \"$2\" x -a -n \"$3\" ]",
+        "if [ $# $1 0 ] && [ 1 ]; then echo; fi",
+    ] {
+        for shell in [Shell::Bash, Shell::Dash, Shell::Sh] {
+            assert!(is_analysed(shell, script), "{shell:?}: {script}");
+        }
+    }
+    let script = "a=$1; o=$2; [ $a $o 0 ]";
+    assert_eq!(codes(Shell::Bash, script), [2086, 2086]);
+}
+
+/// Bash refuses the operator in `[[ .. ]]`. The other tests fail, whatever the expansions hold in
+/// a script that means them, and `[ grep $1 file ]` is a command between brackets.
+#[test]
+fn a_test_without_a_place_for_its_operator_still_does_not_parse() {
+    for script in [
+        "[[ 1 $1 0 ]]",
+        "[ $1 eq 0 ]",
+        "[ $1 $2 0 1 ]",
+        "[ $1 $2 0 ] x",
+        "[ -f $1 $2 ]",
+        "[ grep $1 file ]",
+        "[ $1/file $2 ]",
+        "[ $1 $2 0",
+        "[$1 $2 0 ]",
+    ] {
+        assert!(!is_analysed(Shell::Bash, script), "{script}");
+    }
+}
+
+/// Bash gives each of these its value.
+#[test]
+fn an_expansion_can_name_the_variable_of_an_arithmetic_command() {
+    for script in [
+        "((${1}_list[2]=3))",
+        "((${1}[2]=(3)+1))",
+        "((a${1}=3))",
+        "((a${1}[2]++))",
+        "echo \"$((${1}_list[2] + 1))\"",
+        "let \"${1}_list[2]=3\"",
+    ] {
+        assert!(is_analysed(Shell::Bash, script), "{script}");
+        let codes = codes(Shell::Bash, script);
+        assert!(
+            codes.iter().all(|code| *code == 2219),
+            "{script}: {codes:?}"
+        );
+    }
+    // The index is read, and an index that is no expression is an error.
+    let script = "((${1}_list[missing]=3))";
+    assert_eq!(codes(Shell::Bash, script), [2154]);
+    assert!(!is_analysed(Shell::Bash, "((${1}_list[(]=3))"));
+    // Bash takes one index.
+    assert!(is_analysed(Shell::Bash, "((${1}[1]=3))"));
+    assert!(codes(Shell::Bash, "((${1}[1][2]=3))").contains(&1105));
+    assert!(codes(Shell::Bash, "((${1}[1]a[2]=3))").contains(&1105));
+}
+
+/// Bash and dash read `a ? b = 1 : c` as `a ? (b = 1) : c`. Only bash has the comma.
+#[test]
+fn the_middle_of_a_conditional_expression_takes_an_assignment() {
+    for script in [
+        "echo \"$((1 ? a = 2 : 3)) $a\"",
+        "echo \"$((1 ? a += 2 : 3)) $a\"",
+        "echo \"$((1 ? 1 ? a = 2 : 3 : 4)) $a\"",
+    ] {
+        for shell in [Shell::Bash, Shell::Dash, Shell::Sh] {
+            assert_eq!(codes(shell, script), [0; 0], "{shell:?}: {script}");
+        }
+    }
+    let script = "((1 ? 3, a = 2 : 4)); echo \"$a\"";
+    assert_eq!(codes(Shell::Bash, script), [0; 0]);
+    assert!(codes(Shell::Dash, "echo \"$((1 ? 3, 4 : 5))\"").contains(&1102));
+    let script = "a=1; ((a < 0 ? a = 0 : (a > 3 && (a = 3)))); echo \"$a\"";
+    assert_eq!(codes(Shell::Bash, script), [0; 0]);
+    // Both refuse an assignment to the whole expression.
+    for script in [
+        "echo \"$((1 ? a = 2 : b = 3)) $a\"",
+        "echo \"$((1 ? 1 ? a = 2 : b = 3 : 4)) $a\"",
+        "echo \"$((1 ? 2 : 1 ? a = 2 : b = 3)) $a\"",
+    ] {
+        for shell in [Shell::Bash, Shell::Dash, Shell::Sh] {
+            assert!(codes(shell, script).contains(&1102), "{shell:?}: {script}");
+        }
+    }
+}
