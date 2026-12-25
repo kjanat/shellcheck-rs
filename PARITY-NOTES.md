@@ -1249,8 +1249,8 @@ and `lower` take every letter that Unicode gives a case. So ShellCheck reads
 such as `日`, is read as the shells read it.
 
 **Port: diverges.** Deviation `letters-outside-ascii`. The port gives the SC2276
-of the second command for both. It reads `for é in a; do :; done` as it reads
-`for 日 in`: both tools reject that file, dash does too, and bash reports
+of the second command for both. It rejects `for é in a; do :; done`, as both
+tools reject `for 日 in`. dash rejects both too, and bash reports
 `` `é': not a valid identifier `` when the loop runs. The name of a function is
 different: bash runs `é() { echo hi; }; é`, and both tools take the letter
 there (dash refuses it, and both give SC3033 for `sh`).
