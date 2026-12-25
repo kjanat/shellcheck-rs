@@ -7,6 +7,8 @@ use std::path::PathBuf;
 
 use rshellcheck_core::interface::decode_bytes;
 
+use crate::real_scripts::path_on_one_line;
+
 /// The comparison's own work on a script can grow faster than the script does. In the fetched
 /// repositories every script of up to 408,017 bytes gets a verdict, the slowest in under a minute.
 /// The one script above that, `src/edit.sh` of ble.sh with 426,135 bytes, has none after fifteen
@@ -42,14 +44,14 @@ impl Selection {
             self.too_large.len()
         )];
         for (path, size) in &self.too_large {
-            lines.push(format!("    {} ({size} bytes)", path.display()));
+            lines.push(format!("    {} ({size} bytes)", path_on_one_line(path)));
         }
         lines.push(format!(
             "  left out: {} scripts with a NUL byte",
             self.with_nul.len()
         ));
         for path in &self.with_nul {
-            lines.push(format!("    {}", path.display()));
+            lines.push(format!("    {}", path_on_one_line(path)));
         }
         lines.push(format!("  left out: {} links", self.links));
         lines.push(format!(
@@ -274,6 +276,20 @@ mod tests {
             .collect();
         assert_eq!(names, ["linked/target/a.sh", "piped/target/a.sh"]);
         assert_eq!((found.directories, found.links), (1, 1));
+    }
+
+    /// GitHub Actions reads a line that starts with `::` as a command, and `##[name]` anywhere in
+    /// one.
+    #[test]
+    fn a_script_that_is_left_out_gives_the_log_no_command() {
+        let found = Selection {
+            too_large: vec![(PathBuf::from("x\n::error title=a::b.sh"), 1)],
+            with_nul: vec![PathBuf::from("a##[error]b.sh")],
+            ..Selection::default()
+        };
+        let lines = found.reasons();
+        assert_eq!(lines[1], "    x\\n::error title=a::b.sh (1 bytes)");
+        assert_eq!(lines[3], "    a##\\u{5b}error]b.sh");
     }
 
     #[cfg(unix)]
