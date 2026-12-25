@@ -930,7 +930,7 @@ in scope are asked.
 
 **Port: reproduced.** A user who disabled the three codes on one command gets
 them from the port as from ShellCheck. The typed `SyntaxError` of the crate is
-there wherever SC1072 is reported so.
+there wherever SC1072 is reported, here and elsewhere.
 
 ---
 

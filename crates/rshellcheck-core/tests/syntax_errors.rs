@@ -141,6 +141,90 @@ fn a_directive_hides_the_syntax_error_with_its_comments() {
     );
 }
 
+/// A directive for the whole script hides the failure of a sub-parse, and the error after it is
+/// the first one whose comments are shown.
+#[test]
+fn a_hidden_syntax_error_does_not_hide_the_one_after_it() {
+    for (directive, commands, blamed, code) in [
+        ("SC1072,SC1073,SC1009", "echo hi\nx=`'`\nfi", "fi", 1089),
+        ("SC1072", "x=`'`\nfi", "fi", 1089),
+        ("SC1072", "x=`'`\ny=`'`\nfi", "fi", 1089),
+        ("SC1072", "trap \"it's\" EXIT\n)", ")", 1089),
+        ("SC1072", "x=`'`\na (b", "(", 1088),
+        ("SC1072", "x=`'`\na\n&& b", "&&", 1133),
+        ("SC1072", "x=`'`\ny=`fi`", "fi", 1089),
+        ("SC1072", "x=`y=\\`fi\\`; '`", "fi", 1089),
+        // The text past the last command gets two comments, and a directive can hide one of them.
+        ("SC1070", "a\n&& b", "&&", 1133),
+        ("SC1070", "x=`a\n&& b`", "&&", 1133),
+        ("SC1070", "case x in x) a ;; esac\n&& b", "&&", 1133),
+        ("SC1133", "a\n&& b", "&&", 1070),
+        // A script that does not parse gets the comments on all errors in its backticks.
+        ("SC1072", "x=`'`\nif a; then", "'", 1073),
+    ] {
+        let script = format!("# shellcheck disable={directive}\n{commands}\n");
+        let error = syntax_error_in(&script).expect(&script);
+        let found = (&script[error.byte_range], error.code);
+        assert_eq!(found, (blamed, code), "{script}");
+    }
+}
+
+/// Each pair of errors, each directive and each place of it: the typed error is there where a
+/// comment says that the parse stopped.
+#[test]
+fn the_typed_error_is_there_with_the_comment_on_the_stop() {
+    let errors = [
+        "x=`'`",
+        "x=$(')",
+        "x=`a\n&& b`",
+        "x=`fi`",
+        "trap \"'\" EXIT",
+        "cat <<E\n`'`\nE",
+        "cat <<E\n$(')\nE",
+        "a[`'`]=1",
+        "a\n&& b",
+        "fi",
+        "a (b",
+    ];
+    let directives = [
+        "all",
+        "SC1072",
+        "SC1073",
+        "SC1072,SC1073,SC1009",
+        "SC1070",
+        "SC1133",
+        "SC1070,SC1133",
+        "SC1000-SC1071",
+        "SC1070,SC1088,SC1089",
+    ];
+    for first in errors {
+        for second in errors {
+            for directive in directives {
+                let directive = format!("# shellcheck disable={directive}\n");
+                for script in [
+                    format!("{directive}{first}\n{second}\n"),
+                    format!("echo hi\n{directive}{first}\n{second}\n"),
+                    format!("echo hi\n{first}\n{directive}{second}\n"),
+                ] {
+                    let parsed = parse_script_detailed(&ParseSpec {
+                        script: script.clone(),
+                        ..ParseSpec::default()
+                    });
+                    let notes = parsed.output.notes.iter();
+                    let codes: Vec<i64> = notes.map(|note| note.code).collect();
+                    let has_any = |wanted: &[i64]| codes.iter().any(|code| wanted.contains(code));
+                    let error = parsed.syntax_error;
+                    if has_any(&[1070, 1072, 1088, 1089]) {
+                        assert!(error.is_some(), "{script}\n{codes:?}");
+                    } else if !has_any(&[1133]) {
+                        assert_eq!(error, None, "{script}\n{codes:?}");
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn the_open_constructs_and_the_stop_are_bytes_of_the_script() {
     let script = "é=1\nif a; then\n\techo \"$(b\n";

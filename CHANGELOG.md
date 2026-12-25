@@ -52,8 +52,10 @@
 - A `disable` directive on one command no longer hides the syntax error inside
   its backticks, as in ``x=`'` `` under `# shellcheck disable=SC1072`.
   ShellCheck reports SC1072, SC1073 and SC1009 there, and so does the port now.
-  `ParsedScript::syntax_error` returns the error too.
   A directive for the whole script still hides them.
+- `ParsedScript::syntax_error` returns an error wherever SC1070, SC1072, SC1088
+  or SC1089 is reported. It returned `None` where a `disable` directive hid only
+  SC1073 or another more precise code, and for the backticks above.
 - A here document that waits for its body starts after the line that ends
   `$((..))`, as in the shells. For `cat <<E $(( 1 +` with ` 2 ))` on the next
   line, the body is what follows that line. The port reported SC1102 and SC2046

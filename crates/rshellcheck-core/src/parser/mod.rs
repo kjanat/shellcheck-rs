@@ -278,9 +278,13 @@ pub struct DetailedParse {
     /// What [`parse_script_spec`] returns for the same script.
     pub output: ParseOutput,
     /// The syntax error that stopped the parser. `output.root` can be there next
-    /// to it: ShellCheck keeps the commands before an unmatched keyword. A
-    /// `disable=` directive for the comments on the error hides it. One on a
-    /// command hides neither them nor it for an error inside backticks.
+    /// to it: ShellCheck keeps the commands before an unmatched keyword.
+    ///
+    /// It is there wherever `output.notes` has SC1070, SC1072, SC1088 or SC1089.
+    /// A `disable=` directive hides it with that comment, and then a later error
+    /// can be the first one. SC1133 is a second comment on some errors past the
+    /// last command, and those are there with either. A directive on a command
+    /// does not hide SC1072 inside its backticks.
     pub syntax_error: Option<SyntaxError>,
 }
 
@@ -433,9 +437,10 @@ pub struct Parser {
     /// not to whichever file the `source` was written in.
     root_filename: String,
     sources: Vec<String>,
-    /// The first syntax error of a sub-parse or past the last command. An error
-    /// that ends the parse outranks it.
-    syntax_error: Option<Box<LocatedSyntaxError>>,
+    /// The syntax errors of sub-parses and past the last command that can be the
+    /// first one shown. See [`Parser::needs_error`]. An error that ends the parse
+    /// outranks them.
+    syntax_errors: Vec<LocatedSyntaxError>,
     /// Where the input starts in the script.
     start: Position,
     /// Which text of the script the input is, where the shell can read it later.
@@ -615,7 +620,7 @@ impl Parser {
             check_sourced: false,
             root_filename: filename.to_string(),
             sources: Vec::new(),
-            syntax_error: None,
+            syntax_errors: Vec::new(),
             start: Position { line: 1, column: 1 },
             nested_text: None,
             bad_break: None,
@@ -847,7 +852,7 @@ impl Parser {
         // `try` rewinds Parsec's own state, which holds the buffered notes.
         let notes = self.notes.len();
         let failure = self.failure.clone();
-        let syntax_error = self.syntax_error.clone();
+        let syntax_errors = self.syntax_errors.len();
         // Both attempts sit behind `try`, so a consuming failure in either is
         // caught rather than propagated: the parse is not over.
         let committed = self.committed;
@@ -883,7 +888,7 @@ impl Parser {
             self.contexts = contexts;
             self.ann_contexts = annotations;
             self.failure.clone_from(&failure);
-            self.syntax_error.clone_from(&syntax_error);
+            self.syntax_errors.truncate(syntax_errors);
             self.frozen_contexts.clone_from(&frozen);
         }
         if let Ok(t) = expected(self, stk).await
@@ -896,7 +901,7 @@ impl Parser {
         self.pending_heredocs.clone_from(&pending);
         self.heredoc_bodies.truncate(bodies);
         self.notes.truncate(notes);
-        self.syntax_error.clone_from(&syntax_error);
+        self.syntax_errors.truncate(syntax_errors);
         self.frozen_contexts.clone_from(&frozen);
         // Problems and contexts live outside Parsec, so the first attempt's
         // survive: `forgetOnFailure` only rewinds what the *alternative* adds.
@@ -916,7 +921,7 @@ impl Parser {
         // Both attempts sat behind `try`, so neither error escapes; the last
         // run consumes input and its error alone is what Parsec propagates.
         self.failure = failure;
-        self.syntax_error = syntax_error;
+        self.syntax_errors.truncate(syntax_errors);
         self.committed = committed;
         self.frozen_contexts = frozen;
         self.reset(m);
@@ -1051,7 +1056,7 @@ impl Parser {
     ) -> PResult<T> {
         let m = self.mark();
         let notes = self.notes.len();
-        let syntax_error = self.syntax_error.clone();
+        let syntax_errors = self.syntax_errors.len();
         let committed = self.committed;
         let frozen = self.frozen_contexts.clone();
         let pending = self.pending_heredocs.clone();
@@ -1064,7 +1069,7 @@ impl Parser {
             self.committed = committed;
             self.reset(m);
             self.notes.truncate(notes);
-            self.syntax_error = syntax_error;
+            self.syntax_errors.truncate(syntax_errors);
             self.frozen_contexts = frozen;
             self.pending_heredocs = pending;
             self.heredoc_bodies.truncate(bodies);
@@ -1097,7 +1102,7 @@ impl Parser {
         let failure = self.failure.clone();
         let pending = self.pending_heredocs.clone();
         let bodies = self.heredoc_bodies.len();
-        let syntax_error = self.syntax_error.clone();
+        let syntax_errors = self.syntax_errors.len();
         let out = f(self, stk).await.ok();
         if out.is_some() {
             self.failure = failure;
@@ -1111,7 +1116,7 @@ impl Parser {
         self.frozen_contexts = frozen;
         self.pending_heredocs = pending;
         self.heredoc_bodies.truncate(bodies);
-        self.syntax_error = syntax_error;
+        self.syntax_errors.truncate(syntax_errors);
         out
     }
 
@@ -1255,12 +1260,12 @@ impl Parser {
         let failure = self.failure.clone();
         let committed = self.committed;
         let frozen = self.frozen_contexts.clone();
-        let syntax_error = self.syntax_error.clone();
+        let syntax_errors = self.syntax_errors.len();
         let r = f(self, stk).await;
         let failed = r.is_err() || self.committed != committed;
         let end = self.idx;
         self.reset(m);
-        self.syntax_error = syntax_error;
+        self.syntax_errors.truncate(syntax_errors);
         self.notes.truncate(notes);
         self.problems.truncate(problems);
         self.contexts = contexts;
@@ -1343,10 +1348,11 @@ impl Parser {
             self.problems.extend(sub.problems);
             let nested = sub.nested_text;
             let shell = self.parse_shell_type;
-            self.syntax_error = self.syntax_error.take().or_else(|| {
-                sub.syntax_error
-                    .map(|error| Box::new(error.in_nested_text(nested, shell)))
-            });
+            for error in sub.syntax_errors {
+                if self.needs_error(error.unread_rest) {
+                    self.syntax_errors.push(error.in_nested_text(nested, shell));
+                }
+            }
         }
     }
 
@@ -2105,8 +2111,10 @@ async fn parse_to_output_on(p: &mut Parser, stk: &mut Stk) -> DetailedParse {
     // reported before it was read, such as a problem with the shebang.
     if let Some(r) = &root {
         notes.retain(|n| !ast_lib::is_annotation_ignoring_code(n.code, r));
-        p.syntax_error
-            .take_if(|error| ast_lib::is_annotation_ignoring_code(error.comment, r));
+        // An error in unread text asked this directive when it was found.
+        let hides_failures = ast_lib::is_annotation_ignoring_code(1072, r);
+        p.syntax_errors
+            .retain(|error| error.unread_rest.is_some() || !hides_failures);
     }
     let mut positions: BTreeMap<Id, (FilePosition, FilePosition)> =
         std::mem::take(&mut p.positions)
@@ -2116,7 +2124,8 @@ async fn parse_to_output_on(p: &mut Parser, stk: &mut Stk) -> DetailedParse {
     for (id, span) in std::mem::take(&mut p.sourced_positions) {
         positions.entry(id).or_insert(span);
     }
-    let syntax_error = p.syntax_error.take().map(|error| p.published(*error));
+    let syntax_error = p.syntax_errors.first().cloned();
+    let syntax_error = syntax_error.map(|error| p.published(error));
     DetailedParse {
         output: ParseOutput {
             root,

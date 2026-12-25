@@ -289,6 +289,7 @@ impl Parser {
             ..self.pending(self.pos(), self.eof(), &self.contexts)
         };
         let error = stk.run(|stk| self.located(stk, pending)).await;
+        let error = self.with_a_code_in_use(error);
         (!self.code_is_disabled(error.code)).then_some(error)
     }
 
@@ -355,29 +356,42 @@ impl Parser {
     }
 
     /// The syntax error behind a failure that [`Parser::report_sub_failure`] reports. No directive
-    /// in scope silences SC1072 there, so it stands in for a code that one of them disables.
+    /// in scope hides SC1072 there.
     pub(super) async fn reported_sub_failure(&self, stk: &mut Stk) -> Option<LocatedSyntaxError> {
         let error = self.failure_as_syntax_error(stk).await?;
-        let code = if self.code_is_disabled(error.code) {
-            error.comment
-        } else {
-            error.code
-        };
-        Some(LocatedSyntaxError { code, ..error })
+        Some(self.with_a_code_in_use(error))
     }
 
     /// The syntax error of a script without a tree. Where a directive hides the one that stopped the
-    /// parser, an earlier one in a sub-parse is still reported.
+    /// parser, an earlier one of a sub-parse or past its last command is still reported.
     pub(super) async fn fatal_syntax_error(&self, stk: &mut Stk) -> Option<SyntaxError> {
-        let is_hidden = |error: &LocatedSyntaxError| {
-            self.code_is_disabled(error.comment) || self.code_is_disabled(error.code)
+        let error = if self.code_is_disabled(1072) {
+            None
+        } else {
+            self.reported_sub_failure(stk).await
         };
-        let error = self
-            .failure_as_syntax_error(stk)
-            .await
-            .filter(|error| !is_hidden(error))
-            .or_else(|| self.syntax_error.as_deref().cloned())?;
+        let error = error.or_else(|| self.syntax_errors.first().cloned())?;
         Some(self.published(error))
+    }
+
+    /// The error with the code of the comment that every such error gets, where a directive
+    /// disables the precise one.
+    fn with_a_code_in_use(&self, error: LocatedSyntaxError) -> LocatedSyntaxError {
+        let code = if self.code_is_disabled(error.code) {
+            error.comment()
+        } else {
+            error.code
+        };
+        LocatedSyntaxError { code, ..error }
+    }
+
+    /// Whether the first error to show can be one that is found now, past the last command or in a
+    /// sub-parse that fails. A directive for the whole script hides the failures of all sub-parses
+    /// or of none, and only the end of the parse tells which.
+    pub(super) fn needs_error(&self, unread_rest: Option<i64>) -> bool {
+        let known = &self.syntax_errors;
+        let has_only_failures = known.iter().all(|error| error.unread_rest.is_none());
+        !self.committed && has_only_failures && (known.is_empty() || unread_rest.is_some())
     }
 
     async fn located(&self, stk: &mut Stk, pending: PendingSyntaxError) -> LocatedSyntaxError {
@@ -397,7 +411,7 @@ impl Parser {
             stop: pending.stop,
             open: pending.open,
             code,
-            comment: pending.unread_rest.unwrap_or(1072),
+            unread_rest: pending.unread_rest,
         }
     }
 
