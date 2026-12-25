@@ -96,10 +96,10 @@ tools is skipped, and the last line counts those. `--formats-every 1` compares e
 CI also runs `cargo conformance-syntax --scripts .cache/real-scripts`. It needs bash and no ShellCheck, and it fails for
 each bash script that it compares and on which the port and `bash -n` disagree about whether it stops the shell.
 
-That check passes without a verdict on the scripts that the command leaves out: those larger than 420,000 bytes, those with a
+That check passes without a verdict on the scripts that the command leaves out: those larger than 500,000 bytes, those with a
 NUL byte, and what is behind a link or in a directory that holds no source, such as `.git`. It prints a count for each
-reason, and the path of each script that is too large or has a NUL byte. In the fetched repositories it leaves out one bash
-script, `src/edit.sh` of ble.sh, which has 426,135 bytes. It takes a file for a bash script by its first line, or without a
+reason, and the path of each script that is too large or has a NUL byte. In the fetched repositories it leaves out no
+script for its size. It takes a file for a bash script by its first line, or without a
 `#!` line by the extension `.sh` or `.bash`.
 
 ### Find your way
