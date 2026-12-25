@@ -1081,11 +1081,11 @@ fn on_one_line(script: &str, finding: &CommentKey) -> Option<(String, CommentKey
 
 /// The interpreter to ask about a script: the one for the shell that the port checks it as, so
 /// that `--shell`, a `shell=` directive, the shebang and the extension count as they do there.
-/// `None` for a dialect beyond upstream's, whose shell this harness does not ask, and for a script
-/// that the port can't parse.
+/// `None` for a dialect beyond upstream's, whose shell this harness does not ask, for a shell that
+/// the port does not know, and for a script that the port can't parse.
 fn interpreter(script: &str, filename: &str, shell: Option<&str>) -> Option<&'static str> {
     let parameters = port_parameters(script, filename, shell)?;
-    if parameters.dialect.is_added() {
+    if parameters.dialect.is_added() || names_an_unknown_shell(script, filename, shell) {
         return None;
     }
     Some(match parameters.shell {
@@ -1093,6 +1093,18 @@ fn interpreter(script: &str, filename: &str, shell: Option<&str>) -> Option<&'st
         Shell::Sh | Shell::Dash => "dash",
         Shell::Ksh => "ksh",
         Shell::BusyboxSh => "busybox",
+    })
+}
+
+/// Whether the script names a shell that the port does not know. Both tools read it as bash then,
+/// and what bash does is no evidence for that shell.
+fn names_an_unknown_shell(script: &str, filename: &str, shell: Option<&str>) -> bool {
+    if let Some(name) = shell {
+        return crate::parse_dialect(name).is_none();
+    }
+    parsed_root(script, filename).is_some_and(|root| {
+        let name = rshellcheck_core::analyzer_lib::get_candidate(&root);
+        !name.is_empty() && Dialect::from_name(&name).is_none()
     })
 }
 
@@ -1262,7 +1274,8 @@ fn without_continued_words(
 }
 
 /// A finding on a script without the line continuations at `joins`, at its place in the script
-/// with them. What followed a backslash stands on the next line.
+/// with them. What followed a backslash stands on the next line, and so does what is at or after
+/// any other column in `joins`.
 fn in_the_script(mut key: CommentKey, joins: &[(i64, i64)]) -> CommentKey {
     let place = |line: &mut i64, column: &mut i64| {
         for (joined, backslash) in joins {
@@ -1861,10 +1874,14 @@ fn explain(
         rest.map(|ids| std::iter::once(d).chain(ids).collect())
     };
     if enabled(&FALSE_PARSE_ERROR)
-        && let Some(rest) = hash_in_a_function_name(
-            classes, script, filename, shell, port, oracle, runner,
-        )
-        .or_else(|| nothing_to_negate(classes, script, filename, shell, port, oracle, runner))
+        && let Some(rest) =
+            hash_in_a_function_name(classes, script, filename, shell, port, oracle, runner)
+                .or_else(|| {
+                    nothing_to_negate(classes, script, filename, shell, port, oracle, runner)
+                })
+                .or_else(|| {
+                    arithmetic_over_lines(classes, script, filename, shell, port, oracle, runner)
+                })
     {
         return with(&FALSE_PARSE_ERROR, Some(rest));
     }
@@ -1992,21 +2009,11 @@ fn hash_in_a_function_name(
 /// Whether the script's own shell ends a here document where the backticks around its word close and
 /// runs the command in them. dash, bash, ksh93, busybox sh and zsh do. mksh and lksh refuse the
 /// script. oksh, loksh, posh and yash refuse the command in the backticks. No other shell was run,
-/// and the port's reading has no evidence there. That holds for a shell that the port does not know
-/// too, although both tools read its scripts as bash.
+/// and the port's reading has no evidence there.
 fn ends_here_documents_with_backticks(script: &str, filename: &str, shell: Option<&str>) -> bool {
-    let named = || {
-        let name = rshellcheck_core::analyzer_lib::get_candidate(&parsed_root(script, filename)?);
-        if name.is_empty() {
-            // Both tools read a script that names no shell as bash.
-            Some(shell_from_filename(filename).map_or(Dialect::Bash, Dialect::from))
-        } else {
-            Dialect::from_name(&name)
-        }
-    };
-    matches!(
-        shell.map_or_else(named, crate::parse_dialect),
-        Some(
+    let is_read_so = |dialect| {
+        matches!(
+            dialect,
             Dialect::Sh
                 | Dialect::Dash
                 | Dialect::Bash
@@ -2014,7 +2021,10 @@ fn ends_here_documents_with_backticks(script: &str, filename: &str, shell: Optio
                 | Dialect::BusyboxSh
                 | Dialect::Zsh
         )
-    )
+    };
+    !names_an_unknown_shell(script, filename, shell)
+        && port_parameters(script, filename, shell)
+            .is_some_and(|parameters| is_read_so(parameters.dialect))
 }
 
 /// The classes of what else differs, where the oracle takes the lines after a pair of backticks for
@@ -2155,6 +2165,125 @@ fn nothing_to_negate(
     }
     let answer = oracle_on_a_twin(runner?, &twin, filename, shell)?;
     agree_or_explain(classes, &twin, filename, shell, &keys, &answer, runner)
+}
+
+/// The classes of what else differs, where the oracle starts the body of a here document at a line
+/// feed inside `$((..))` or `((..))` and the shell starts it below the line that ends them. The
+/// evidence is the oracle's own answer on the twin of the script, which has a space for each such
+/// line feed. What the port finds there, it must find in the script too.
+fn arithmetic_over_lines(
+    classes: &[&'static Deviation],
+    script: &str,
+    filename: &str,
+    shell: Option<&str>,
+    port: &[CommentKey],
+    oracle: &[CommentKey],
+    runner: Option<&Oracle>,
+) -> Option<Vec<&'static Deviation>> {
+    let is_fatal = |k: &CommentKey| FATAL_PARSE_CODES.contains(&k.code);
+    let count_in = |keys: &[CommentKey], key| keys.iter().filter(|k| *k == key).count();
+    let oracle_rejected = codes(oracle).contains(&1072)
+        && oracle
+            .iter()
+            .all(|k| is_fatal(k) || count_in(oracle, k) <= count_in(port, k));
+    if !oracle_rejected || port.iter().any(is_fatal) {
+        return None;
+    }
+    let (twin, joins) = with_arithmetic_on_one_line(script, filename, shell)?;
+    let keys = crate::port_keys(&twin, filename, shell).ok()?;
+    let is_the_same = keys
+        .iter()
+        .map(|key| in_the_script(key.clone(), &joins))
+        .eq(port.iter().cloned());
+    // Otherwise the shell rejects it too (so the oracle was right), or there is
+    // no shell to ask (so nothing is established).
+    if !is_the_same || shell_accepts(script, interpreter(script, filename, shell)?) != Some(true) {
+        return None;
+    }
+    let answer = oracle_on_a_twin(runner?, &twin, filename, shell)?;
+    agree_or_explain(classes, &twin, filename, shell, &keys, &answer, runner)
+}
+
+/// The script with a space for each line feed inside `$((..))` or `((..))` that comes while a here
+/// document waits for its body, and the places where a line of the script goes on, as
+/// [`in_the_script`] takes them. The space means the same there. A line feed that a backslash
+/// continues starts no body, and stays. `None` where no line feed changes, and where one is in
+/// something else inside the parentheses, such as a command substitution, which can end a command.
+fn with_arithmetic_on_one_line(
+    script: &str,
+    filename: &str,
+    shell: Option<&str>,
+) -> Option<(String, Vec<(i64, i64)>)> {
+    use rshellcheck_core::ast::InnerToken;
+    use rshellcheck_core::ast::Token;
+    let parsed = rshellcheck_core::parser::parse_script_with(
+        filename,
+        script,
+        shell.is_some(),
+        shell_hint(filename, shell),
+    );
+    let at = |position: &Position| (position.line, position.column);
+    let place = |token: &Token| {
+        let (start, end) = parsed.positions.get(&token.id())?;
+        Some((at(start), at(end)))
+    };
+    let mut documents = Vec::new();
+    let mut parentheses = Vec::new();
+    parsed
+        .root
+        .as_ref()?
+        .visit_preorder(&mut |token| match &*token.inner {
+            InnerToken::T_HereDoc { .. } => documents.extend(place(token)),
+            InnerToken::T_DollarArithmetic(content) | InnerToken::T_Arithmetic(content) => {
+                let mut is_plain = true;
+                content.visit_preorder(&mut |part| {
+                    let is_arithmetic = matches!(
+                        &*part.inner,
+                        InnerToken::TA_Binary { .. }
+                            | InnerToken::TA_Assignment { .. }
+                            | InnerToken::TA_Variable { .. }
+                            | InnerToken::TA_Expansion(_)
+                            | InnerToken::TA_Sequence(_)
+                            | InnerToken::TA_Parenthesis(_)
+                            | InnerToken::TA_Trinary { .. }
+                            | InnerToken::TA_Unary { .. }
+                    );
+                    let is_on_one_line = || place(part).is_some_and(|(from, to)| from.0 == to.0);
+                    is_plain &= is_arithmetic || is_on_one_line();
+                });
+                parentheses.extend(place(token).map(|(start, end)| (start, end, is_plain)));
+            }
+            _ => {}
+        });
+    parentheses.sort_unstable();
+    let mut joined = std::collections::BTreeSet::new();
+    for (_, mut here) in documents {
+        // The parentheses on the rest of the line, where nothing else goes over its end.
+        while let Some((start, end, is_plain)) = parentheses
+            .iter()
+            .find(|(start, end, _)| *start >= here && start.0 == here.0 && end.0 > start.0)
+        {
+            if !is_plain {
+                return None;
+            }
+            joined.extend(start.0..end.0);
+            here = *end;
+        }
+    }
+    let mut twin = String::new();
+    let mut joins = Vec::new();
+    let mut lines = script.split('\n').zip(1..).peekable();
+    while let Some((line, number)) = lines.next() {
+        twin.push_str(line);
+        if joined.contains(&number) && !line.ends_with('\\') {
+            twin.push(' ');
+            // The next line starts after the space.
+            joins.push((number, i64::try_from(line.chars().count()).ok()? + 2));
+        } else if lines.peek().is_some() {
+            twin.push('\n');
+        }
+    }
+    (!joins.is_empty()).then_some((twin, joins))
 }
 
 /// The oracle's findings on a twin of a script. The twin gets the script's own file name, in a
@@ -3746,12 +3875,15 @@ mod tests {
         );
     }
 
-    /// Bash accepts `! # c`. That says nothing about a shell beyond upstream's.
+    /// Bash accepts `! # c`. That says nothing about a shell beyond upstream's, nor about one that
+    /// the port does not know and that both tools read as bash.
     #[test]
     fn no_interpreter_answers_for_a_dialect_beyond_upstreams() {
         assert_eq!(interpreter("echo hi", "-", Some("zsh")), None);
+        let directive = "#!/bin/bash\n# shellcheck shell=lksh\necho hi";
+        assert_eq!(interpreter(directive, "-", None), None);
         let runner = crate::oracle::test_oracle();
-        for name in ["zsh", "osh", "brush"] {
+        for name in ["zsh", "osh", "brush", "lksh", "xyz"] {
             let script = format!("#!/bin/{name}\n! # c\n");
             assert_eq!(interpreter(&script, "-", None), None, "{name}");
             let Some(runner) = &runner else {
@@ -4754,6 +4886,168 @@ mod tests {
         assert_eq!(place(3, 1), None);
         assert_eq!(place(4, 1), None);
         assert_eq!(place(5, 1), Some((3, 1)));
+    }
+
+    /// The oracle starts the body at the line feed in the parentheses and refuses the script. dash
+    /// and bash start it below the line that ends them.
+    #[test]
+    fn arithmetic_over_lines_before_a_here_document_is_a_false_parse_error() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        for (script, interpreter) in [
+            (
+                "#!/bin/sh\ncat <<E $(( 1 +\n 2 ))\nhi\nE\necho $1\n",
+                "dash",
+            ),
+            (
+                "#!/bin/bash\ncat <<E; (( x = $1 +\n\t2\n)); echo $x\nhi\nE\necho \"$x\" $1\n",
+                "bash",
+            ),
+            // The line feed after a backslash, and a second pair of parentheses.
+            (
+                "#!/bin/sh\ncat <<-E $(( 1 + \\\n 2 +\n 3 )) $1 $((\n4 )) $1\n\tE\n",
+                "dash",
+            ),
+        ] {
+            if shell_accepts(script, interpreter) != Some(true) {
+                continue;
+            }
+            let port = crate::port_keys(script, "-", None).expect("port");
+            let (comments, _) = runner.check_one(script, None).expect("oracle runs");
+            let oracle = crate::oracle_keys(&comments);
+            assert!(codes(&oracle).contains(&1072), "{script}");
+            let sanctions = |port: &[CommentKey], oracle: &[CommentKey], runner| {
+                ids(&sanctioned(script, "-", None, port, oracle, runner))
+            };
+            assert_eq!(
+                sanctions(&port, &oracle, Some(&runner)),
+                ["upstream-false-parse-error"],
+                "{script}"
+            );
+            // Without the oracle's answer for the twin nothing is known.
+            assert_eq!(sanctions(&port, &oracle, None), [""; 0], "{script}");
+            for index in 0..port.len() {
+                let mut shifted = port.clone();
+                shifted[index].column += 1;
+                assert_eq!(sanctions(&shifted, &oracle, Some(&runner)), [""; 0]);
+                let mut missing = port.clone();
+                missing.remove(index);
+                assert_eq!(sanctions(&missing, &oracle, Some(&runner)), [""; 0]);
+            }
+            let mut unrelated = port.clone();
+            unrelated.push(key(9999));
+            assert_eq!(sanctions(&unrelated, &oracle, Some(&runner)), [""; 0]);
+            // What the oracle finds besides the refusal is the port's to find, as many times.
+            let with = |more: &[CommentKey]| [&oracle, more].concat();
+            let found = with(&port[..1]);
+            assert_eq!(
+                sanctions(&port, &found, Some(&runner)),
+                ["upstream-false-parse-error"]
+            );
+            assert_eq!(
+                sanctions(&port, &with(&[key(9999)]), Some(&runner)),
+                [""; 0]
+            );
+            let mut shifted = found;
+            shifted.last_mut().unwrap().column += 1;
+            assert_eq!(sanctions(&port, &shifted, Some(&runner)), [""; 0]);
+            let twice = with(&[port[0].clone(), port[0].clone()]);
+            assert_eq!(sanctions(&port, &twice, Some(&runner)), [""; 0]);
+        }
+    }
+
+    /// The answer of bash is no evidence for mksh, oksh and loksh, which refuse the `for ((`, nor
+    /// for a shell that the port does not know. The oracle's SC2164 for the `cd` has no class.
+    #[test]
+    fn arithmetic_over_lines_hides_no_other_difference() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        let arithmetic = "cat <<E; echo $(( 1 +\n 2 ))\nhi\nE\n";
+        let with_a_loop = |shell: &str| {
+            format!("#!/bin/{shell}\n{arithmetic}for ((i=0;i<2;i++)); do echo \"$i\"; done\n")
+        };
+        for (script, classes) in [
+            (with_a_loop("bash"), vec!["upstream-false-parse-error"]),
+            (with_a_loop("mksh"), vec![]),
+            (with_a_loop("oksh"), vec![]),
+            (with_a_loop("loksh"), vec![]),
+            (with_a_loop("lksh"), vec![]),
+            // dash refuses the loop.
+            (with_a_loop("dash"), vec![]),
+            (
+                format!("#!/bin/sh\nf() ( if true; then cd /a; fi )\nf\n{arithmetic}"),
+                vec![],
+            ),
+            (
+                format!("#!/bin/sh\nf() {{\n  while true; do cd /a; done\n}}\nf\n{arithmetic}"),
+                vec!["upstream-false-parse-error", "upstream-function-tail-cd"],
+            ),
+        ] {
+            let port = crate::port_keys(&script, "-", None).expect("port");
+            let (comments, _) = runner.check_one(&script, None).expect("oracle runs");
+            let oracle = crate::oracle_keys(&comments);
+            assert_ne!(port, oracle, "{script}");
+            let found = sanctioned(&script, "-", None, &port, &oracle, Some(&runner));
+            assert_eq!(ids(&found), classes, "{script}");
+        }
+    }
+
+    /// The oracle's answer on the twin is the evidence. A run that failed gives none.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_run_of_the_oracle_explains_no_arithmetic_over_lines() {
+        let script = "cat <<E $(( 1 +\n 2 ))\nhi\nE\necho $1\n";
+        let shell = Some("bash");
+        if shell_accepts(script, "bash") != Some(true) {
+            return;
+        }
+        let port = crate::port_keys(script, "-", shell).expect("port");
+        let oracle = [key(1073), key(1009), key(1072)];
+        let (_, joins) = with_arithmetic_on_one_line(script, "-", shell).expect("a twin");
+        assert_eq!(joins, [(1, 17)]);
+        let twin = "cat <<E $(( 1 +  2 ))\nhi\nE\necho $1\n";
+        let on_the_twin = crate::port_keys(twin, "-", shell).expect("port");
+        let sanctions = |fails| {
+            let answers: [(&str, &[CommentKey], bool); 1] = [("1 +  2", &on_the_twin, fails)];
+            let script = (script, "-", shell);
+            sanctions_with_answers("probe-arithmetic", script, &port, &oracle, &answers)
+        };
+        assert_eq!(sanctions(false), ["upstream-false-parse-error"]);
+        assert_eq!(sanctions(true), [""; 0]);
+    }
+
+    #[test]
+    fn arithmetic_before_a_waiting_here_document_is_joined() {
+        let twin = |script: &str| with_arithmetic_on_one_line(script, "-", Some("bash"));
+        let is = |script: &str, joins: &[(i64, i64)]| Some((script.to_string(), joins.to_vec()));
+        assert_eq!(
+            twin("a\ncat <<E $((1 +\n2 +\n3 )) b\nE\n"),
+            is("a\ncat <<E $((1 + 2 + 3 )) b\nE\n", &[(2, 16), (3, 5)])
+        );
+        // Each pair on the line is one more, with several documents.
+        assert_eq!(
+            twin("cat <<E <<F; ((1 +\n2)); echo $((\n3))\nE\nF"),
+            is(
+                "cat <<E <<F; ((1 + 2)); echo $(( 3))\nE\nF",
+                &[(1, 20), (2, 15)]
+            )
+        );
+        // A continued line stays.
+        assert_eq!(
+            twin("cat <<E $((1 + \\\n2 +\n3))\nE\n"),
+            is("cat <<E $((1 + \\\n2 + 3))\nE\n", &[(2, 5)])
+        );
+        assert_eq!(twin("cat <<E $((1 + \\\n2))\nE\n"), None);
+        // No document waits: the parentheses come first, stand below the line, or in the body.
+        assert_eq!(twin("echo $((1 +\n2)); cat <<E\nE\n"), None);
+        assert_eq!(twin("cat <<E\nE\necho $((1 +\n2))\n"), None);
+        assert_eq!(twin("cat <<E\n$((1 +\n2))\nE\n"), None);
+        assert_eq!(twin("cat <<E $((1 + 2))\nE\n"), None);
+        // A line feed in a command or a text inside the parentheses is more than a space.
+        assert_eq!(twin("cat <<E $((1 + $(echo 2\necho 3)))\nhi\nE\n"), None);
+        assert_eq!(twin("cat <<E $((1 + \"\n2\"))\nhi\nE\n"), None);
     }
 
     #[test]

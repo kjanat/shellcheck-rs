@@ -158,8 +158,9 @@ note must be the oracle's too. The oracle stops at the first such `!`, as in
 about the script with ` :` after every other `!`. The answer must hold the note
 at its place, and beside the fatal codes nothing that the port lacks. Each tool
 must give the note as often as the other. For a
-dialect beyond upstream's, such as zsh, the harness has no shell to ask, and the
-difference counts as a divergence.
+dialect beyond upstream's, such as zsh, or a shell that the port does not know,
+such as lksh, the harness has no shell to ask, and the difference counts as a
+divergence.
 
 **Why.** The code is `void spacing1 <|> parseProblemAt pos ErrorC 1035 ...`.
 `spacing` consumes a trailing comment while returning no whitespace, so
@@ -687,6 +688,17 @@ a document waits, such as `for ((i=0;`, `$[ 1 +`, `$(echo -`, `<(echo a` and
 arithmetic, as in `$((echo a)`, `(echo b))`, and for arithmetic with a here document
 of its own, as in `$(( 1 + $(cat <<F`. bash runs all of them, and both tools refuse
 them.
+
+The harness asks the script's own shell with `-n`, and the oracle about the same
+script with a space for each such line feed: `cat <<E $(( 1 +  2 ))`. The space
+means the same there, and no body starts in it. The shell must accept the script.
+The port's findings on that twin must be its findings on the script, moved to the
+joined line, and the oracle's findings on the twin must equal them or satisfy
+another class. A line feed in something else inside the parentheses, such as
+`$(echo 2`, `echo 3)`, can end a command, so such a script has no twin and the
+difference counts. It counts too in a script for a dialect beyond upstream's: bash
+accepts scripts that mksh, oksh and loksh refuse, such as one with `for ((`. A
+machine without ksh or busybox has no answer for a script for that shell.
 
 A line of the arithmetic can be the end token itself, as in `cat <<E; echo $(( 1 +`,
 `E`, `))`. ShellCheck ends the document there, reads the rest otherwise and does not
