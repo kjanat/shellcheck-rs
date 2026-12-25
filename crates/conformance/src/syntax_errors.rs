@@ -56,6 +56,15 @@ impl Outcome {
             Self::BadOffsets => "offsets that don't fit the script".to_string(),
         }
     }
+
+    /// What the run prints before the name of a script from a directory that fails it.
+    const fn failure(&self) -> Option<&'static str> {
+        match self {
+            Self::FalseStop(_) => Some("FALSE STOP"),
+            Self::BadOffsets => Some("BAD OFFSETS"),
+            Self::Agree | Self::MissedStop(_) | Self::ErrorFromAnotherCheck | Self::NoError => None,
+        }
+    }
 }
 
 struct Judged<'script> {
@@ -102,11 +111,11 @@ pub fn run(args: &Args) -> Result<bool, String> {
         let (judged, offsets_fit) = report(&directory.display().to_string(), &texts)?;
         passed &= offsets_fit;
         for found in judged.values().flatten() {
-            if matches!(found.outcome, Outcome::FalseStop(_)) {
+            if let Some(failure) = found.outcome.failure() {
                 passed = false;
                 let file = files.iter().find(|(_, text)| text == found.script);
                 let name = file.map_or_else(String::new, |(path, _)| path.display().to_string());
-                println!("  FALSE STOP {name}: {}", found.outcome.title());
+                println!("  {failure} {name}: {}", found.outcome.title());
             }
         }
     }
@@ -290,6 +299,21 @@ mod tests {
         assert_eq!(bash_refusal("echo a"), Ok(None));
         assert!(bash_refusal("fi").is_ok_and(|refusal| refusal.is_some()));
         assert!(bash_refusal("[[ a $b c ]]").is_ok_and(|refusal| refusal.is_some()));
+    }
+
+    #[test]
+    fn a_false_stop_and_bad_offsets_name_the_script_that_fails_the_run() {
+        let kind = || "Unclosed".to_string();
+        for (outcome, failure) in [
+            (Outcome::FalseStop(kind()), Some("FALSE STOP")),
+            (Outcome::BadOffsets, Some("BAD OFFSETS")),
+            (Outcome::Agree, None),
+            (Outcome::MissedStop(kind()), None),
+            (Outcome::ErrorFromAnotherCheck, None),
+            (Outcome::NoError, None),
+        ] {
+            assert_eq!(outcome.failure(), failure, "{}", outcome.title());
+        }
     }
 
     #[test]
