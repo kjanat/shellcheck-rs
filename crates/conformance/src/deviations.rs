@@ -1793,27 +1793,29 @@ fn text_after_a_directive(
     if places.is_empty() {
         return None;
     }
-    let root = parsed_root(script, filename)?;
+    // Both tools can refuse the rest of the script. No directive for all of it counts then.
+    let root = parsed_root(script, filename);
+    let is_off = |code| root.as_ref().is_some_and(|root| is_disabled(code, root));
+    let is_silenced = |k: &CommentKey| {
+        let root = root.as_ref();
+        root.is_some_and(|root| is_a_silenced_carriage_return(script, root, k))
+    };
     let reported = crate::port_keys(script, filename, shell).ok()?;
     let is_at = |place: (i64, i64), k: &CommentKey| {
         k.code == CARRIAGE_RETURN && (k.line, k.column) == place
     };
     // SC1125 covers the rest of its line, and a text in quotes is no directive.
-    places.retain(|place| {
-        is_disabled(CARRIAGE_RETURN, &root) || reported.iter().any(|k| is_at(*place, k))
-    });
+    places.retain(|place| is_off(CARRIAGE_RETURN) || reported.iter().any(|k| is_at(*place, k)));
     // Without a place the twin is the script itself.
     if places.is_empty() {
         return None;
     }
     let is_one = |k: &CommentKey| places.iter().any(|place| is_at(*place, k));
     let is_the_stop = |k: &CommentKey| k.code == 1072 && places.contains(&(k.line, k.column - 1));
-    if !(oracle.iter().any(is_the_stop) || is_disabled(1072, &root))
-        || !oracle.iter().all(|k| {
-            FATAL_PARSE_CODES.contains(&k.code)
-                || port.contains(k)
-                || is_a_silenced_carriage_return(script, &root, k)
-        })
+    if !(oracle.iter().any(is_the_stop) || is_off(1072))
+        || !oracle
+            .iter()
+            .all(|k| FATAL_PARSE_CODES.contains(&k.code) || port.contains(k) || is_silenced(k))
     {
         return None;
     }
@@ -3945,6 +3947,7 @@ mod tests {
             ),
             // The rest of the script is refused by both.
             ("#!/bin/sh\n# shellcheck disable=2086\rx\necho )\n", ""),
+            ("(#shellcheck disable=SC2\r0\n)", ""),
         ] {
             let port = crate::port_keys(script, "-", None).expect("port");
             let (comments, _) = runner.check_one(script, None).expect("oracle runs");
