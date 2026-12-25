@@ -1292,7 +1292,8 @@ and gives no SC2296. The harness takes out an SC2296 of the oracle only where th
 port's own check lists it as left out, equally often. It makes no other allowance
 where the shell takes the letter, so a port that refuses such a name differs.
 Both tools are still wrong about three things in these shells. They reject
-`for 日 in`, give SC2276 for `日=1`, and give SC2154 for an `a` in `$aé`.
+`for 日 in`, give SC2276 for `日=1`, and give SC2154 for an `a` in `${aé}`. In ksh
+and zsh `$aé` has the same fault. yash reads that as `$a` and an `é`.
 
 For every other shell the port gives the SC2276 of the second command for both.
 It rejects `for é in a; do :; done`, as both tools reject `for 日 in`. dash
