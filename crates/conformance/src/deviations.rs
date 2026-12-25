@@ -4101,8 +4101,8 @@ fn shopt_that_keeps_extglob(words: &[Token]) -> Option<bool> {
 }
 
 /// Whether nothing in a script can keep `shopt -s extglob` from its work, or undo it. No other text
-/// may name `shopt` or `extglob`. `noexec`, an alias or a `DEBUG` trap can only stop the option, so
-/// they matter only in the commands `before` it.
+/// may name `shopt` or `extglob`. `noexec` and an alias can only stop the option, so they matter only
+/// in the commands `before` it, and so does each command there that can hide one of them.
 fn leaves_extglob_on(root: &Token, before: &[Token], functions: &[String]) -> bool {
     use rshellcheck_core::ast::InnerToken;
     let names = ["shopt", "extglob"];
@@ -4171,31 +4171,62 @@ fn is_noexec_flag(word: &str) -> bool {
     word.starts_with('-') && word.contains('n')
 }
 
-/// Whether a command is a `set` that may switch `noexec` on, or a `trap` for `DEBUG`, which can make
-/// bash skip a command.
+/// Whether a command may switch `noexec` on: a `set` with `-n`, or one that runs a text or has its
+/// own name in an expansion. A `trap` for `EXIT` runs its text too late.
 fn may_stop_commands(words: &[Token]) -> bool {
     let is_flag = |word: &Option<String>| word.as_deref().is_none_or(is_noexec_flag);
-    let is_debug = |word: &Option<String>| {
-        let word = word.as_deref();
-        word.is_none_or(|word| word.eq_ignore_ascii_case("DEBUG"))
-    };
-    words_from("set", words)
+    let is_not_exit = |word: &Option<String>| !matches!(word.as_deref(), Some("EXIT" | "0"));
+    let has = |name: &str| !words_from(name, words).is_empty();
+    let literal = rshellcheck_core::ast_lib::get_literal_string;
+    let mut names = words
         .iter()
-        .take_while(|word| word.as_deref() != Some("--"))
-        .any(is_flag)
-        || words_from("trap", words).iter().skip(2).any(is_debug)
+        .map(literal)
+        .skip_while(|word| matches!(word.as_deref(), Some("builtin" | "command")));
+    names.next().is_some_and(|name| name.is_none())
+        || ["eval", "mapfile", "readarray"].into_iter().any(has)
+        || words_from("trap", words).iter().skip(2).any(is_not_exit)
+        || words_from("set", words)
+            .iter()
+            .take_while(|word| word.as_deref() != Some("--"))
+            .any(is_flag)
+}
+
+/// Whether a text is one assignment and nothing else.
+fn is_one_assignment(text: &str) -> bool {
+    use rshellcheck_core::ast::InnerToken;
+    let parsed = rshellcheck_core::parser::parse_script_with("-", text, false, Some(Shell::Bash));
+    let Some(root) = &parsed.root else {
+        return false;
+    };
+    let mut token = root;
+    loop {
+        token = match &*token.inner {
+            InnerToken::T_Annotation { token, .. } => token,
+            InnerToken::T_Script { commands, .. } | InnerToken::T_Pipeline { commands, .. } => {
+                let [only] = commands.as_slice() else {
+                    return false;
+                };
+                only
+            }
+            InnerToken::T_Redirecting { redirs, cmd } if redirs.is_empty() => cmd,
+            InnerToken::T_SimpleCommand { assignments, words } => {
+                return assignments.len() == 1 && words.is_empty();
+            }
+            _ => return false,
+        };
+    }
 }
 
 /// Whether a command runs a text while the script goes on, and that text is not all there to read:
-/// an `eval` that does not start with an assignment, or a `trap` with an expansion in it.
+/// an `eval` of more than one assignment, or a `trap` with an expansion in it. What an expansion in
+/// the assignment gives counts as a part of its name or value.
 fn runs_a_hidden_text(words: &[Token]) -> bool {
     let eval = words_from("eval", words);
-    let evaluated = words.len() - eval.len() + 1;
-    let assigns = words.get(evaluated).is_some_and(|word| {
-        let text = text_without_expansions(word);
-        let name = text.trim_start_matches(|c: char| c.is_ascii_alphanumeric() || c == '_');
-        name.starts_with('=') || name.starts_with("+=")
-    });
+    let evaluated = &words[(words.len() - eval.len() + 1).min(words.len())..];
+    let expansion = |_: &_| Some("x".to_owned());
+    let text = |word| rshellcheck_core::ast_lib::get_literal_string_ext(word, &expansion);
+    let texts: Option<Vec<String>> = evaluated.iter().map(text).collect();
+    let assigns = texts.is_some_and(|texts| is_one_assignment(&texts.join(" ")));
     let trap = words_from("trap", words);
     let is_late = |signal: &Option<String>| {
         let signal = signal.as_ref().map(|signal| signal.to_uppercase());
@@ -7313,10 +7344,12 @@ mod tests {
         "set -eu; shopt -s nullglob; shopt -s extglob\n",
         "echo $((1/0))\nx=1\nshopt -s extglob\n",
         "trap 'echo \"$x\"' EXIT\nshopt -s extglob\n",
+        "x=a; set -- \"$x\"; builtin echo \"$x\"\nshopt -s extglob\n",
         // None of these can switch the option off.
         "shopt -s extglob\nset -n\n",
         "shopt -s extglob\necho noexec; shopt -s expand_aliases\n",
         "shopt -s extglob\neval \"$x=( \\\"\\${y[@]}\\\" )\"; eval \"y+=($x)\"\n",
+        "shopt -s extglob\neval \"$x=(\\${$y[@]+\\\"\\${$y[@]}\\\"})\"; eval 'z=\"a; b\"'\n",
         "shopt -s extglob\ntrap g ERR; trap - ERR; trap : DEBUG\n",
         // Bash reads this pattern without the option.
         "x=$([[ $OSTYPE == @(linux|darwin)* ]] && echo 1)\nshopt -s extglob\n",
@@ -7407,6 +7440,19 @@ mod tests {
         "shopt -s extglob\ntrap 'shopt -u extglob' debug\n:\n",
         "x='pt -u ext' y=glob\nshopt -s extglob\ntrap 'eval sho$x$y' DEBUG\n:\n",
         "shopt -s extglob\neval \"x=1; shopt -u extglob\"\n",
+        "x=pt y=glob\nshopt -s extglob\neval \"x=1; sho$x -u ext$y\"\n",
+        "x=pt y=glob\nshopt -s extglob\neval 'x=1;' \"sho$x -u ext$y\"\n",
+        "x=pt y=glob\nshopt -s extglob\neval \"x=1\nsho$x -u ext$y\"\n",
+        "x=pt y=glob\nshopt -s extglob\neval \"x=1 sho$x -u ext$y\"\n",
+        "eval 'x=1; set -n'\nshopt -s extglob\n",
+        "eval 'x=1;' 'set -n'\nshopt -s extglob\n",
+        "x='1; set -n'\neval \"y=$x\"\nshopt -s extglob\n",
+        "x=eval\n$x 'set -n'\nshopt -s extglob\n",
+        "x=set\n$x -n\nshopt -s extglob\n",
+        "x=set\nbuiltin $x -n\nshopt -s extglob\n",
+        "trap 'set -n' ERR\nfalse\nshopt -s extglob\n",
+        "trap 'set -n' USR1\nkill -USR1 $$\nshopt -s extglob\n",
+        "mapfile -c 1 -C 'set -n; :' a <<< b\nshopt -s extglob\n",
         "set -n\nshopt -s extglob\n",
         "set -en\nshopt -s extglob\n",
         "builtin set -o noexec\nshopt -s extglob\n",

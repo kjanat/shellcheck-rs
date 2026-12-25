@@ -777,10 +777,11 @@ it runs it, and a backslash at its end adds the next one. All of this must hold 
   in `[[ .. ]]`. `bash -n` skips the commands in here documents, in backticks and in
   `[[ .. ]]`.
 - Nothing can switch it off or keep bash from running it. No other text names `shopt`
-  or `extglob`. An `eval` starts with an assignment, and a `trap` for `DEBUG`, `ERR`
-  or `RETURN` has no expansion. No `noexec`, `set -n`, `expand_aliases` or `DEBUG`
-  trap stands above the option. A sourced file could undo the option too, and the
-  harness does not look at that.
+  or `extglob`. The whole text of an `eval` is one assignment, and a `trap` for
+  `DEBUG`, `ERR` or `RETURN` has no expansion. Above the option there is no `noexec`,
+  `set -n`, `expand_aliases`, `eval`, `mapfile`, `trap` except for `EXIT`, or command
+  with its name in an expansion. A sourced file, or a name put together from
+  variables, could still undo the option, and the harness does not look at that.
 
 The shell also runs a function with a body of the same kind. The harness then asks
 the oracle about the same script with `{` before the body and `; }` behind it. The
