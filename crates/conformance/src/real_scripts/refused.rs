@@ -3,7 +3,7 @@
 //! Both tools often stop at the same place, and such a script counts as identical or sanctioned
 //! although neither tool looked at the rest of it. So the port parses each script here, and the
 //! shell that the script is written for says whether the port is right to stop. The parser says
-//! where it stopped, and not the findings: a `disable=` directive can hide them.
+//! where it stopped, also where a `disable=` directive hides it, and not the findings.
 //!
 //! A shell reads the script with `-n`, which runs nothing. So a test that fails when it runs, such
 //! as `[ -z $1]`, counts as accepted. A shell that refuses a script can do so for another construct
@@ -20,10 +20,7 @@ use rshellcheck_core::ast_lib::executable_from_shebang;
 use rshellcheck_core::interface::NoExternalSources;
 use rshellcheck_core::interface::decode_bytes;
 use rshellcheck_core::parser::ParseSpec;
-use rshellcheck_core::parser::parse_script_detailed;
-use rshellcheck_core::parser::read_disable_list;
-use rshellcheck_core::syntax_error::ErrorKind;
-use rshellcheck_core::syntax_error::SyntaxError;
+use rshellcheck_core::parser::parse_script_ignoring_disables;
 
 use super::on_one_line;
 use super::path_on_one_line;
@@ -213,117 +210,21 @@ fn answer(native: &str, script: &[u8]) -> Result<(bool, String), String> {
 
 /// Where the port stops before the end of `script`, and why. `None` when it reads all of it.
 fn stop(script: &str, filename: &str, shell: Option<&str>) -> Option<String> {
-    let parse = |script: &str| {
-        parse_script_detailed(&ParseSpec {
-            filename: filename.to_string(),
-            script: script.to_string(),
-            shell_flag_specified: shell.is_some(),
-            shell_hint: deviations::shell_hint(filename, shell),
-            sys: Rc::new(NoExternalSources),
-            ..ParseSpec::default()
-        })
-    };
-    let parsed = parse(script);
-    let stopped = parsed
-        .syntax_error
-        .map(|error| (line_at(script, error.stopped_at), error))
-        .or_else(|| hidden_error(script, |script| parse(script).syntax_error));
-    let Some((line, error)) = stopped else {
+    let parsed = parse_script_ignoring_disables(&ParseSpec {
+        filename: filename.to_string(),
+        script: script.to_string(),
+        shell_flag_specified: shell.is_some(),
+        shell_hint: deviations::shell_hint(filename, shell),
+        sys: Rc::new(NoExternalSources),
+        ..ParseSpec::default()
+    });
+    let Some(error) = parsed.syntax_error else {
         let has_tree = parsed.output.root.is_some();
         return (!has_tree).then(|| "without an error".to_string());
     };
+    let before = script.get(..error.stopped_at).unwrap_or(script);
+    let line = before.matches('\n').count() + 1;
     Some(format!("at line {line}: {error}"))
-}
-
-/// The number of the line of `text` that has the byte `at`.
-fn line_at(text: &str, at: usize) -> usize {
-    let before = text.get(..at).unwrap_or(text);
-    before.matches('\n').count() + 1
-}
-
-/// The error in `script` that a directive hides, because it disables the code of the error, with the
-/// number of its line. The parser can keep a tree then, so this parses the text again with
-/// directives that disable nothing.
-///
-/// Such a text can also end a here document, whose word can be written in parts:
-/// `<<'# shell''check disable=all'`. The changed line ends it no longer, so the line stays as it is
-/// when a here document misses it.
-fn hidden_error(
-    script: &str,
-    error_in: impl Fn(&str) -> Option<SyntaxError>,
-) -> Option<(usize, SyntaxError)> {
-    let lines: Vec<&str> = script.split_inclusive('\n').collect();
-    // A file that no directive of the script has, so a changed line is equal to none that stays.
-    let mut file = "x".to_string();
-    while ["", "'", "\""]
-        .iter()
-        .any(|quote| script.contains(&format!("source={quote}{file}")))
-    {
-        file.push('x');
-    }
-    let mut changed: Vec<String> = lines
-        .iter()
-        .map(|line| disabling_nothing(line, &file))
-        .collect();
-    let without_ends = |line: &str| {
-        let line = line.strip_suffix('\n').unwrap_or(line);
-        line.trim_matches([' ', '\t']).to_string()
-    };
-    // Each round puts one line back.
-    while changed != lines {
-        let text = changed.concat();
-        let error = error_in(&text)?;
-        let ErrorKind::UnterminatedHereDocument { end_token, .. } = &error.kind else {
-            return Some((line_at(&text, error.stopped_at), error));
-        };
-        let opening = line_at(&text, error.byte_range.start) - 1;
-        let is_missed = |index: &usize| {
-            changed[*index] != lines[*index]
-                && (*index == opening || without_ends(lines[*index]) == without_ends(end_token))
-        };
-        let Some(end) = (opening..lines.len()).find(is_missed) else {
-            return Some((line_at(&text, error.stopped_at), error));
-        };
-        changed[end] = lines[end].to_string();
-    }
-    None
-}
-
-/// `line` with `source=` and `file` before the codes of each `disable=` in it: still a directive that
-/// needs a command, and one that hides nothing. A quote stays the start of the value, so the parser
-/// finds the next key where it did.
-///
-/// Lines that differ stay different when none has `source=` and `file` yet, so a changed line ends
-/// no here document that the line does not end. A directive that the parser can't read stays one.
-fn disabling_nothing(line: &str, file: &str) -> String {
-    const KEY: &str = "disable=";
-    if !line.contains("shellcheck") {
-        return line.to_string();
-    }
-    let mut parts = line.split(KEY);
-    let mut changed = parts.next().unwrap_or_default().to_string();
-    for part in parts {
-        if has_readable_codes(part) {
-            let (quote, codes) = part.split_at(usize::from(part.starts_with(['"', '\''])));
-            changed.extend(["source=", quote, file, codes]);
-        } else {
-            changed.extend([KEY, part]);
-        }
-    }
-    changed
-}
-
-/// Whether the parser finds codes in the value of the `disable=` that stands before `text`.
-fn has_readable_codes(text: &str) -> bool {
-    let is_in_a_value = |c: char| c.is_alphanumeric() || matches!(c, '-' | ',');
-    let value = match text.chars().next() {
-        Some(quote @ ('"' | '\'')) => match text[1..].split_once(quote) {
-            Some((value, _)) => value,
-            None => return false,
-        },
-        _ => &text[..text.find(|c| !is_in_a_value(c)).unwrap_or(text.len())],
-    };
-    read_disable_list(value).is_some_and(|codes| !codes.is_empty())
 }
 
 /// The shell that `script` is written for. The port has no tree for a script that it can't parse,
@@ -711,6 +612,8 @@ mod tests {
             // The next key can stand right after the quote.
             "'all'shell=bash",
             "\"all\"disable='SC2034'enable=all",
+            // The value ends at the `#`, and the rest is a comment.
+            "all# ignored text",
         ];
         for disabled in values {
             for before in DOCUMENTS.into_iter().chain(["true\n"]) {
