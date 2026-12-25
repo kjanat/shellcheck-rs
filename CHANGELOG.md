@@ -106,6 +106,9 @@
 - A keyword over a line continuation, such as `i\` and `f true; then`, is a keyword,
   as in the shell. So is one with the line continuation right behind it, such as
   `done\` and `| sort`. The parser refused both, as ShellCheck does.
+- A script that doubles a variable line after line, such as forty lines `x="$x$x"`,
+  is checked at once. The port built the text of the variable, ran out of memory and
+  aborted.
 
 ## [2.0.0] - 2026-12-12
 

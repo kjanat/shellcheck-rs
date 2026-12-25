@@ -76,6 +76,72 @@ pub enum NumericalStatus {
     NumericalStatusDefinitely,
 }
 
+/// The text of a value, as far as the analysis needs it: whether two texts are
+/// the same. It holds the length and a polynomial hash instead of the text.
+///
+/// `x="$x$x"` doubles the text each time. Upstream has a lazy list there and
+/// never builds it. Here the text of forty such lines would fill the memory,
+/// while appending two of these takes the same time for any length.
+///
+/// The empty text is the smallest one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct LiteralText {
+    /// The length in bytes, or `u64::MAX` for anything longer.
+    len: u64,
+    /// The hash for each of the bases.
+    hash: [u64; 2],
+    /// Each base to the power of the length: what an append multiplies the
+    /// hash of the text before it with.
+    power: [u64; 2],
+}
+
+impl LiteralText {
+    /// The hashes are numbers modulo this prime.
+    const PRIME: u64 = (1 << 61) - 1;
+    /// Two arbitrary numbers below the prime. Two texts of the same length have
+    /// the same hash for both with a chance of about `(length / PRIME)^2`.
+    const BASES: [u64; 2] = [0x0d1b_54a3_2d19_2ed0, 0x135_7aea_2e62_a9c5];
+
+    const EMPTY: Self = Self {
+        len: 0,
+        hash: [0; 2],
+        power: [1; 2],
+    };
+
+    fn new(text: &str) -> Self {
+        let mut out = Self::EMPTY;
+        for byte in text.bytes() {
+            out = out.append(Self {
+                len: 1,
+                hash: [u64::from(byte); 2],
+                power: Self::BASES,
+            });
+        }
+        out
+    }
+
+    fn append(self, next: Self) -> Self {
+        let mut out = Self {
+            len: self.len.saturating_add(next.len),
+            ..Self::EMPTY
+        };
+        for i in 0..Self::BASES.len() {
+            out.hash[i] =
+                (Self::multiply(self.hash[i], next.power[i]) + next.hash[i]) % Self::PRIME;
+            out.power[i] = Self::multiply(self.power[i], next.power[i]);
+        }
+        out
+    }
+
+    /// `a * b` modulo the prime.
+    fn multiply(a: u64, b: u64) -> u64 {
+        // 2^61 is 1 modulo the prime, so the bits from 61 on count as ones.
+        let product = u128::from(a) * u128::from(b);
+        let folded = (product & u128::from(Self::PRIME)) + (product >> 61);
+        u64::try_from(folded).unwrap_or(0) % Self::PRIME
+    }
+}
+
 /// The set of possible sets of properties for this variable.
 pub type VariableProperties = BTreeSet<BTreeSet<CFVariableProp>>;
 
@@ -83,7 +149,7 @@ pub type VariableProperties = BTreeSet<BTreeSet<CFVariableProp>>;
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct VariableValue {
     /// For debugging only; censored to `None` in externally exposed states.
-    pub literal_value: Option<String>,
+    pub literal_value: Option<LiteralText>,
     /// Whether the value needs quoting.
     pub space_status: SpaceStatus,
     /// Whether the value is an integer.
@@ -532,7 +598,7 @@ const fn unknown_variable_value() -> VariableValue {
 }
 const fn empty_variable_value() -> VariableValue {
     VariableValue {
-        literal_value: Some(String::new()),
+        literal_value: Some(LiteralText::EMPTY),
         space_status: SpaceStatus::SpaceStatusEmpty,
         numerical_status: NumericalStatus::NumericalStatusEmpty,
     }
@@ -612,7 +678,7 @@ const fn merge_numerical_status(a: NumericalStatus, b: NumericalStatus) -> Numer
 fn merge_variable_value(a: &VariableValue, b: &VariableValue) -> VariableValue {
     VariableValue {
         literal_value: if a.literal_value == b.literal_value {
-            a.literal_value.clone()
+            a.literal_value
         } else {
             None
         },
@@ -645,10 +711,10 @@ const fn append_numerical_status(a: NumericalStatus, b: NumericalStatus) -> Nume
 }
 fn append_variable_value(a: &VariableValue, b: &VariableValue) -> VariableValue {
     VariableValue {
-        literal_value: match (&a.literal_value, &b.literal_value) {
-            (Some(x), Some(y)) => Some(format!("{x}{y}")),
-            _ => None,
-        },
+        literal_value: a
+            .literal_value
+            .zip(b.literal_value)
+            .map(|(x, y)| x.append(y)),
         space_status: merge_space_status(a.space_status, b.space_status),
         numerical_status: append_numerical_status(a.numerical_status, b.numerical_status),
     }
@@ -676,7 +742,7 @@ fn literal_to_numerical_status(s: &str) -> NumericalStatus {
 }
 fn literal_to_variable_value(s: &str) -> VariableValue {
     VariableValue {
-        literal_value: Some(s.to_string()),
+        literal_value: Some(LiteralText::new(s)),
         space_status: literal_to_space_status(s),
         numerical_status: literal_to_numerical_status(s),
     }
@@ -2197,6 +2263,30 @@ mod tests {
             })
             .and_then(|h| h.join().map_err(|_| std::io::Error::other("panicked")));
         assert!(dropped.is_ok());
+    }
+
+    #[test]
+    fn literal_texts_are_equal_exactly_when_the_strings_are() {
+        let texts = [
+            "", "a", "b", "ab", "ba", "aa", "aab", "aba", "\0", "\0\0", "é",
+        ];
+        for a in texts {
+            for b in texts {
+                let (x, y) = (LiteralText::new(a), LiteralText::new(b));
+                assert_eq!(x == y, a == b, "{a:?} {b:?}");
+                assert_eq!(x.append(y), LiteralText::new(&format!("{a}{b}")));
+            }
+            assert!(LiteralText::EMPTY <= LiteralText::new(a));
+        }
+    }
+
+    #[test]
+    fn a_variable_that_doubles_on_each_line_takes_no_memory_for_its_text() {
+        for double in ["x=\"$x$x\"\n", "x=$x$x\n", "x+=$x\n", "y=$x$x; x=$y$y\n"] {
+            let src = format!("x=a\n{}echo \"$x\"\n", double.repeat(200));
+            let state = outgoing(&src);
+            assert_eq!(state.space_status("x"), Some(SpaceStatus::SpaceStatusClean));
+        }
     }
 
     #[test]
