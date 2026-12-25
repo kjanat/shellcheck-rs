@@ -376,7 +376,7 @@ struct TrapScope<'a> {
 }
 
 impl<'a> TrapScope<'a> {
-    fn new(token: &'a Token, parent: Option<usize>) -> Self {
+    const fn new(token: &'a Token, parent: Option<usize>) -> Self {
         Self {
             token,
             parent,
@@ -813,7 +813,7 @@ fn resolve(words: Vec<HandlerWord>, values: &HashMap<&str, Vec<HandlerWord>>) ->
             None
         }
     };
-    let mut named = Vec::new();
+    let mut resolved = Vec::new();
     let mut seen = HashSet::new();
     let mut pending = words;
     while let Some(word) = pending.pop() {
@@ -865,14 +865,14 @@ fn resolve(words: Vec<HandlerWord>, values: &HashMap<&str, Vec<HandlerWord>>) ->
         if text.starts_with('%') {
             variables.push(JOBS.into());
         }
-        named.push(Named {
+        resolved.push(Named {
             pattern: is_pattern(word.token),
             wide: word.wide,
             text,
             variables,
         });
     }
-    named
+    resolved
 }
 
 /// Whether the text before the first glob character of `pattern` starts the target.
