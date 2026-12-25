@@ -60,10 +60,12 @@ cleans up. A trap that also names ERR, or RETURN inside a function, is left
 alone: bash runs it when a command fails or the function returns, so it is not
 signal-only. An `exit` inside the function still skips a RETURN trap. Outside a
 function a RETURN trap only runs when a sourced file ends, so it does not count.
-Nor does one in a subshell or a command substitution of a function: bash does not
-run it when that ends or when the function returns.
-The check does
-not prove that registration executes, remains installed, or releases a resource.
+Nor does one that a subshell in a function sets: bash does not run it when the
+subshell ends or when the function returns. Such a subshell is `( )`, a command
+or process substitution, a part of a pipeline, a background command or a
+coprocess. With `shopt -s lastpipe` the last part of a pipeline is none.
+The check does not prove that registration executes, remains installed, or
+releases a resource.
 A function runs in the shell that calls it: an EXIT trap of the scope that
 defines the function covers a signal trap set inside it. An EXIT trap set inside
 a function covers nothing outside, because the function may never be called.
