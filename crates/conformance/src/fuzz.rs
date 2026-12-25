@@ -988,8 +988,8 @@ mod tests {
             let answers = shrinker.diverges_the_same_way(BACKTICKS_OVER_LINES);
             answers.is_some()
         };
-        assert_eq!(diverges("printf '{\"comments\":[]}\\n'; exit 0"), true);
-        assert_eq!(diverges("exit 3"), false);
+        assert!(diverges("printf '{\"comments\":[]}\\n'; exit 0"));
+        assert!(!diverges("exit 3"));
     }
 
     /// The report shows the answers for the script that it shows. An oracle that answered in the
