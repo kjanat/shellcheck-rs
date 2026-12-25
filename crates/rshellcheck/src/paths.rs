@@ -236,7 +236,8 @@ pub fn read_file(file: &str, path: impl AsRef<Path>) -> Result<Vec<u8>, String> 
 ///
 /// # Errors
 ///
-/// When standard input cannot be read.
+/// When standard input cannot be read. A descriptor that is only open for
+/// writing is no error: Rust's library reads it as an empty file.
 pub fn read_stdin() -> Result<Vec<u8>, String> {
     let mut bytes = Vec::new();
     std::io::stdin()
@@ -251,8 +252,7 @@ pub fn read_stdin() -> Result<Vec<u8>, String> {
 #[must_use]
 pub fn io_error_message(file: &str, e: &std::io::Error) -> String {
     let detail = match e.kind() {
-        ErrorKind::NotFound => "does not exist (No such file or directory)".to_string(),
-        ErrorKind::PermissionDenied => "permission denied (Permission denied)".to_string(),
+        ErrorKind::NotFound | ErrorKind::PermissionDenied => os_error_detail(e),
         ErrorKind::IsADirectory => "inappropriate type (is a directory)".to_string(),
         // `read_to_string` on a directory reports this on some platforms.
         _ if Path::new(file).is_dir() => "inappropriate type (is a directory)".to_string(),
@@ -269,25 +269,60 @@ fn read_error_message(file: &str, e: &std::io::Error) -> String {
 
 /// The `IOErrorType` that `errnoToIOError` gives an error of the operating
 /// system, and the C library's text for it. The text differs between C
-/// libraries, in ShellCheck too. An error of another type keeps Rust's text.
+/// libraries, in ShellCheck too.
 fn os_error_detail(e: &std::io::Error) -> String {
+    use ErrorKind as Kind;
     let text = e.to_string();
     let error_type = match (e.kind(), e.raw_os_error()) {
-        (ErrorKind::NotADirectory | ErrorKind::IsADirectory, _) => "inappropriate type",
-        (ErrorKind::InvalidFilename, _) => "invalid argument",
-        // Rust has no stable kind for these: `EIO`, `ENXIO` and `ELOOP`.
+        (Kind::NotFound, _) => "does not exist",
+        (Kind::PermissionDenied | Kind::ReadOnlyFilesystem, _) => "permission denied",
+        (Kind::FileTooLarge | Kind::QuotaExceeded, _) => "permission denied",
+        (Kind::NotADirectory | Kind::IsADirectory, _) => "inappropriate type",
+        (Kind::InvalidFilename | Kind::InvalidInput | Kind::NotConnected, _) => "invalid argument",
+        (Kind::OutOfMemory | Kind::StorageFull, _) => "resource exhausted",
+        (Kind::ResourceBusy | Kind::ExecutableFileBusy, _) => "resource busy",
+        (Kind::StaleNetworkFileHandle | Kind::ConnectionReset, _) => "resource vanished",
+        (Kind::TimedOut, _) => "timeout",
+        (Kind::Unsupported, _) => "unsupported operation",
+        // Rust has no stable kind for the others.
         #[cfg(unix)]
-        (_, Some(5)) => "hardware fault",
-        #[cfg(unix)]
-        (_, Some(6)) => "does not exist",
-        #[cfg(unix)]
-        (_, Some(ELOOP)) => "invalid argument",
+        (_, Some(errno)) => match errno {
+            EIO => "hardware fault",
+            ENXIO => "does not exist",
+            EBADF | ELOOP => "invalid argument",
+            ENODEV => "unsupported operation",
+            ENFILE | EMFILE => "resource exhausted",
+            // `OtherError`. A few rare ones, such as `EPROTO`, have a type of
+            // their own in Haskell and get this one here.
+            _ => "failed",
+        },
         _ => return text,
     };
-    let reason = text.rsplit_once(" (os error ").map_or(&*text, |(r, _)| r);
+    let reason = match e.kind() {
+        // Windows has other words for these two, and an error that Rust made has its own.
+        Kind::NotFound if !has_c_library_text(e) => "No such file or directory",
+        Kind::PermissionDenied if !has_c_library_text(e) => "Permission denied",
+        _ => text.rsplit_once(" (os error ").map_or(&*text, |(r, _)| r),
+    };
     format!("{error_type} ({reason})")
 }
 
+fn has_c_library_text(e: &std::io::Error) -> bool {
+    cfg!(unix) && e.raw_os_error().is_some()
+}
+
+#[cfg(unix)]
+const EIO: i32 = 5;
+#[cfg(unix)]
+const ENXIO: i32 = 6;
+#[cfg(unix)]
+const EBADF: i32 = 9;
+#[cfg(unix)]
+const ENODEV: i32 = 19;
+#[cfg(unix)]
+const ENFILE: i32 = 23;
+#[cfg(unix)]
+const EMFILE: i32 = 24;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 const ELOOP: i32 = 40;
 #[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
@@ -498,5 +533,55 @@ mod tests {
         assert_eq!(read_file("a.sh", named("a.sh")), Ok(b"true\n".to_vec()));
         std::fs::remove_dir_all(&dir).expect("remove the directory");
         assert_eq!(wrong, Vec::<String>::new());
+    }
+
+    /// ShellCheck 0.12.0 prints these words when the system call that opens or reads the script
+    /// fails with the number. The numbers are Linux's, and so is the text in brackets.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[test]
+    fn an_errno_gives_the_type_of_the_haskell_exception() {
+        let mut wrong = Vec::new();
+        for (errno, detail) in [
+            (1, "permission denied (Operation not permitted)"),
+            (2, "does not exist (No such file or directory)"),
+            (5, "hardware fault (Input/output error)"),
+            (6, "does not exist (No such device or address)"),
+            (9, "invalid argument (Bad file descriptor)"),
+            (12, "resource exhausted (Cannot allocate memory)"),
+            (13, "permission denied (Permission denied)"),
+            (14, "failed (Bad address)"),
+            (16, "resource busy (Device or resource busy)"),
+            (19, "unsupported operation (No such device)"),
+            (20, "inappropriate type (Not a directory)"),
+            (22, "invalid argument (Invalid argument)"),
+            (23, "resource exhausted (Too many open files in system)"),
+            (24, "resource exhausted (Too many open files)"),
+            (26, "resource busy (Text file busy)"),
+            (27, "permission denied (File too large)"),
+            (28, "resource exhausted (No space left on device)"),
+            (30, "permission denied (Read-only file system)"),
+            (36, "invalid argument (File name too long)"),
+            (40, "invalid argument (Too many levels of symbolic links)"),
+            (75, "failed (Value too large for defined data type)"),
+            (95, "unsupported operation (Operation not supported)"),
+            (104, "resource vanished (Connection reset by peer)"),
+            (
+                107,
+                "invalid argument (Transport endpoint is not connected)",
+            ),
+            (110, "timeout (Connection timed out)"),
+            (116, "resource vanished (Stale file handle)"),
+            (122, "permission denied (Disk quota exceeded)"),
+        ] {
+            let error = std::io::Error::from_raw_os_error(errno);
+            let opened = io_error_message("absent", &error);
+            let read = read_error_message("absent", &error);
+            if opened != format!("absent: openBinaryFile: {detail}")
+                || read != format!("absent: hGetContents: {detail}")
+            {
+                wrong.push((errno, opened, read));
+            }
+        }
+        assert_eq!(wrong, []);
     }
 }

@@ -1116,7 +1116,11 @@ b.sh:2:6: note: Double quote to prevent globbing and word splitting. [SC2086]
 ```
 
 On a terminal ShellCheck prints them in the order of the inputs. The port prints
-them in that order everywhere. Each stream on its own holds the same bytes.
+them in that order everywhere. Each stream on its own holds the same bytes,
+apart from the reason in brackets of some failures. That is the text of the C
+library, and it differs between builds of ShellCheck too: for a link to itself
+the release binary says `Symbolic link loop` (musl), and a build with glibc says
+`Too many levels of symbolic links`, as the port does there.
 
 ## An internal error in the dataflow analysis
 
