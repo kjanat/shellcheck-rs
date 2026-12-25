@@ -15,8 +15,8 @@ use std::io::Read;
 use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
+use std::process::Child;
 use std::process::Command;
-use std::process::ExitStatus;
 use std::process::Stdio;
 use std::sync::mpsc::Receiver;
 use std::sync::mpsc::Sender;
@@ -36,13 +36,21 @@ pub struct Oracle {
     /// implementation that dies on an input is a finding about *it* — and a
     /// run that stops there tells us nothing about the rest of the corpus.
     crashes: std::cell::RefCell<Vec<(String, String)>>,
+    /// Cleared by [`Oracle::without_extended_analysis`].
+    extended_analysis: std::cell::Cell<bool>,
+    /// Why an [`Oracle::probe`] got no answer, until [`Oracle::take_unanswered_probe`].
+    unanswered_probe: std::cell::RefCell<Option<String>>,
     allowance: Allowance,
 }
 
-/// How long the output of a finished or killed run may take to arrive. A
+/// How long the output of a run may take to arrive after its deadline. A
 /// killed oracle's pipes close at once, unless a process it started still
-/// holds them; that process is left running with its reader.
+/// holds them, which [`Reach::Leader`] leaves running with its reader.
 const DRAIN_GRACE: Duration = Duration::from_secs(1);
+
+/// How often a run whose pipes are open is asked whether it has ended. A process
+/// that it started can hold them after that.
+const LOOK_AGAIN: Duration = Duration::from_millis(20);
 
 /// How many scripts in a row may run out of time before the oracle counts as
 /// broken. One stuck input is a finding about it. Three in a row mean the
@@ -50,30 +58,52 @@ const DRAIN_GRACE: Duration = Duration::from_secs(1);
 const HUNG_IN_A_ROW: usize = 3;
 
 /// How long one invocation may run before it is killed: `base`, plus
-/// `per_script` for each script it checks. A run past this is stuck, and its
+/// `per_script` for each script it checks and `per_kilobyte` for each
+/// kilobyte of them. A run past this is stuck, and its
 /// scripts are retried one at a time like those of a crashed batch.
 #[derive(Debug, Clone, Copy)]
 struct Allowance {
     base: Duration,
     per_script: Duration,
+    per_kilobyte: Duration,
 }
 
 impl Allowance {
+    /// ShellCheck reads about 19 kilobytes a second, so a script of 290
+    /// kilobytes takes it 15 seconds on an idle machine and over a minute on a
+    /// loaded one. Half a second for a kilobyte is ten times its pace.
     const DEFAULT: Self = Self {
         base: Duration::from_secs(60),
         per_script: Duration::from_secs(2),
+        per_kilobyte: PER_KILOBYTE,
     };
 
-    fn for_scripts(self, scripts: usize) -> Duration {
-        self.base.saturating_add(
-            self.per_script
-                .saturating_mul(u32::try_from(scripts).unwrap_or(u32::MAX)),
-        )
+    fn for_scripts(self, scripts: usize, bytes: usize) -> Duration {
+        let times =
+            |each: Duration, n: usize| each.saturating_mul(u32::try_from(n).unwrap_or(u32::MAX));
+        self.base
+            .saturating_add(times(self.per_script, scripts))
+            .saturating_add(times(self.per_kilobyte, bytes / 1024))
     }
 }
 
+/// What a deadline grows by for each kilobyte of script, for the oracle and for the port.
+pub const PER_KILOBYTE: Duration = Duration::from_millis(500);
+
 /// How many scripts to check per oracle invocation.
 pub const BATCH: usize = 200;
+
+/// The diagnostics of each script the oracle answered for, by the script's name.
+type Answers = HashMap<String, Vec<Value>>;
+
+/// An oracle that was given up on before it was asked about every script.
+#[derive(Debug)]
+pub struct GaveUp {
+    /// How many of the scripts it was asked about, from the first on.
+    pub asked: usize,
+    /// Why it counts as broken.
+    pub why: String,
+}
 
 /// Resolve an oracle spec to the file that will actually be run.
 ///
@@ -130,7 +160,7 @@ fn resolve(spec: &str) -> Result<PathBuf, String> {
 /// files: a `comments` array whose every entry carries each json1 field the
 /// comparison reads and names one of `paths`. A comment naming no file or
 /// another file would otherwise leave every real input looking clean.
-fn json1_report(stdout: &[u8], paths: &[String]) -> Option<Vec<Vec<Value>>> {
+pub fn json1_report(stdout: &[u8], paths: &[String]) -> Option<Vec<Vec<Value>>> {
     let stdout = String::from_utf8_lossy(stdout);
     let report = serde_json::from_str::<Value>(stdout.trim()).ok()?;
     let mut by_path = vec![Vec::new(); paths.len()];
@@ -176,37 +206,97 @@ fn json1_comment(comment: &Value) -> bool {
     }
 }
 
+/// Which processes [`Oracle::run_within`] kills.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reach {
+    /// The process that it started. This is for ShellCheck and for a shell with `-n`, which start
+    /// none themselves. It stays in the group of the process that asks it. So Ctrl-C at a terminal
+    /// ends it with the harness, and what ends the group of the deviation classes ends their
+    /// ShellCheck too.
+    Leader,
+    /// Also each process that this one started, whether it is killed or ends by itself. On Unix
+    /// it leads a group of its own for that, which Ctrl-C does not reach, so it has to see for
+    /// itself that the harness is gone. A process that leaves the group survives. Elsewhere this
+    /// is as [`Reach::Leader`].
+    Group,
+}
+
+impl Reach {
+    /// Have the process of `command` lead a group of its own, if this is to kill one.
+    fn prepare(self, command: &mut Command) {
+        #[cfg(unix)]
+        if self == Self::Group {
+            std::os::unix::process::CommandExt::process_group(command, 0);
+        }
+        #[cfg(not(unix))]
+        let _ = command;
+    }
+
+    /// Kill what is in reach of `leader`. Nothing may have waited for `leader` yet, because after
+    /// that its number can be the number of another group.
+    fn kill(self, leader: &mut Child) {
+        #[cfg(unix)]
+        if self == Self::Group {
+            let group = rustix::process::Pid::from_child(leader);
+            let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+            return;
+        }
+        let _ = leader.kill();
+    }
+}
+
+/// Has the process ended? On Unix this does not wait for it, so its number stays its own.
+#[cfg(unix)]
+#[expect(
+    clippy::needless_pass_by_ref_mut,
+    reason = "the signature it has elsewhere"
+)]
+fn has_ended(child: &mut Child) -> std::io::Result<bool> {
+    use rustix::process::WaitId;
+    use rustix::process::WaitIdOptions;
+    let pid = WaitId::Pid(rustix::process::Pid::from_child(child));
+    let look = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+    Ok(rustix::process::waitid(pid, look)?.is_some())
+}
+
+#[cfg(not(unix))]
+fn has_ended(child: &mut Child) -> std::io::Result<bool> {
+    Ok(child.try_wait()?.is_some())
+}
+
 /// How one oracle invocation ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Ended {
+pub enum Ended {
     Exited(i32),
     Signalled,
     /// Killed when its allowance ran out.
     OutOfTime(Duration),
 }
 
-/// What one invocation of the oracle, or of a shell, produced.
+/// What one invocation of the oracle, of a shell, of the `rshellcheck` command, or of the port in a
+/// process of its own, produced.
+#[derive(PartialEq, Eq)]
 pub struct Run {
-    ended: Ended,
+    pub ended: Ended,
     pub stdout: Vec<u8>,
-    stderr: Vec<u8>,
+    pub stderr: Vec<u8>,
 }
 
 impl Run {
     /// Did the oracle check every file it was given? ShellCheck exits 0
     /// without findings and 1 with them; any other ending means it gave up
     /// on some input, whatever it printed first.
-    const fn checked(&self) -> bool {
+    pub const fn checked(&self) -> bool {
         matches!(self.ended, Ended::Exited(0 | 1))
     }
 
-    /// Did the oracle run out of its allowance?
-    const fn out_of_time(&self) -> bool {
+    /// Was it killed when its time ran out?
+    pub const fn out_of_time(&self) -> bool {
         matches!(self.ended, Ended::OutOfTime(_))
     }
 
     /// The exit code, with -1 for a process a signal ended.
-    const fn code(&self) -> i32 {
+    pub const fn code(&self) -> i32 {
         match self.ended {
             Ended::Exited(code) => code,
             Ended::Signalled | Ended::OutOfTime(_) => -1,
@@ -215,7 +305,7 @@ impl Run {
 
     /// Why the oracle gave no usable report: how it ended and the first line
     /// it wrote to standard error, which is what names an upstream bug.
-    fn failure(&self) -> String {
+    pub fn failure(&self) -> String {
         let stderr = String::from_utf8_lossy(&self.stderr);
         let why = stderr
             .lines()
@@ -259,16 +349,32 @@ impl Oracle {
             dir,
             counter: std::cell::Cell::new(0),
             crashes: std::cell::RefCell::new(Vec::new()),
+            extended_analysis: std::cell::Cell::new(true),
+            unanswered_probe: std::cell::RefCell::new(None),
             allowance: Allowance::DEFAULT,
         })
     }
 
-    /// This oracle with `base` and `per_script` as its allowance, so a test
-    /// reaches the deadline without waiting a minute.
+    /// This oracle with `base` as its allowance and [`testing::AMPLE`] more for each kilobyte, so
+    /// a test reaches the deadline of a small script without waiting a minute.
     #[cfg(test)]
-    const fn with_allowance(mut self, base: Duration, per_script: Duration) -> Self {
-        self.allowance = Allowance { base, per_script };
+    pub const fn with_allowance(mut self, base: Duration) -> Self {
+        self.allowance = Allowance {
+            base,
+            per_script: Duration::ZERO,
+            per_kilobyte: testing::AMPLE,
+        };
         self
+    }
+
+    /// The file that is run.
+    pub fn binary(&self) -> &Path {
+        &self.binary
+    }
+
+    /// How long it may take for `script` alone.
+    pub fn allowance_for(&self, script: &str) -> Duration {
+        self.allowance.for_scripts(1, script.len())
     }
 
     /// The scratch directory, so callers can name files inside it.
@@ -305,6 +411,20 @@ impl Oracle {
         shell: Option<&str>,
         enable: Option<&str>,
     ) -> Result<HashMap<String, Vec<Value>>, String> {
+        let (out, gave_up) = self.check_while_answering(scripts, shell, enable)?;
+        gave_up.map_or(Ok(out), |gave_up| Err(gave_up.why))
+    }
+
+    /// As [`Oracle::check_with`], but an oracle that counts as broken ends the
+    /// run without an error: the answers it gave before stay, with how far it
+    /// got. A caller with a result for each script keeps those it has.
+    pub fn check_while_answering(
+        &self,
+        scripts: &[(String, String)],
+        shell: Option<&str>,
+        enable: Option<&str>,
+    ) -> Result<(Answers, Option<GaveUp>), String> {
+        let recorded = self.crashes.borrow().len();
         let mut out: HashMap<String, Vec<Value>> = HashMap::new();
         let mut hung = 0;
         for chunk in scripts.chunks(BATCH) {
@@ -312,7 +432,8 @@ impl Oracle {
             for (name, body) in chunk {
                 paths.push(self.place(name, body)?);
             }
-            let run = self.invoke(&paths, shell, enable);
+            let bytes = chunk.iter().map(|(_, body)| body.len()).sum();
+            let run = self.invoke(&paths, bytes, shell, enable);
             for p in &paths {
                 self.clear(p);
             }
@@ -346,14 +467,17 @@ impl Oracle {
                 };
                 self.crashes.borrow_mut().push((body.clone(), why.clone()));
                 if hung == HUNG_IN_A_ROW {
-                    return Err(format!(
+                    let why = format!(
                         "{}: {HUNG_IN_A_ROW} scripts in a row got no answer, the last: {why}",
                         self.binary.display()
-                    ));
+                    );
+                    // Each script so far has an answer or a recorded reason.
+                    let asked = out.len() + self.crashes.borrow().len() - recorded;
+                    return Ok((out, Some(GaveUp { asked, why })));
                 }
             }
         }
-        Ok(out)
+        Ok((out, None))
     }
 
     /// Write `body` under `name` in the scratch directory, creating the
@@ -390,6 +514,9 @@ impl Oracle {
         if let Some(e) = enable {
             cmd.arg(format!("--enable={e}"));
         }
+        if !self.extended_analysis.get() {
+            cmd.arg("--extended-analysis=false");
+        }
         cmd.env_remove("SHELLCHECK_OPTS");
         cmd
     }
@@ -399,23 +526,27 @@ impl Oracle {
     fn invoke(
         &self,
         paths: &[String],
+        bytes: usize,
         shell: Option<&str>,
         enable: Option<&str>,
     ) -> Result<Run, String> {
         let mut command = self.command(shell, enable);
         command.args(paths);
-        let limit = self.allowance.for_scripts(paths.len());
-        Self::run_within(&mut command, None, limit)
+        let limit = self.allowance.for_scripts(paths.len(), bytes);
+        Self::run_within(&mut command, None, limit, Reach::Leader)
     }
 
-    /// Run `command` with `input` on its standard input, killing it once
-    /// `limit` runs out. `Err` means it could not be started. A shell
-    /// that is asked about a script runs this way too.
+    /// Run `command` with `input` on its standard input, killing what `reach`
+    /// says once `limit` runs out. `Err` means it could not be started. The
+    /// port in a process of its own runs this way too, and so does a shell
+    /// that is asked about a script.
     pub fn run_within(
         command: &mut Command,
         input: Option<&[u8]>,
         limit: Duration,
+        reach: Reach,
     ) -> Result<Run, String> {
+        reach.prepare(command);
         let program = command.get_program().to_string_lossy().into_owned();
         let running = |e: std::io::Error| format!("running {program}: {e}");
         let mut child = command
@@ -437,28 +568,34 @@ impl Oracle {
         drain(child.stdout.take(), Stream::Out, sent.clone());
         drain(child.stderr.take(), Stream::Err, sent);
         let mut output = Output::default();
-        // The pipes close when the process exits, which wakes this thread
-        // without polling. A process that closes them and runs on is polled
-        // until the deadline.
-        output.collect(&drained, deadline);
-        let status: Option<ExitStatus> = loop {
-            if let Some(status) = child.try_wait().map_err(running)? {
-                break Some(status);
+        // The pipes close when the process exits, which wakes this thread at
+        // once. A process that closes them and runs on is polled until the
+        // deadline.
+        let in_time = loop {
+            output.collect(&drained, deadline.min(Instant::now() + LOOK_AGAIN));
+            if has_ended(&mut child).map_err(running)? {
+                break true;
             }
             if Instant::now() >= deadline {
-                break None;
+                break false;
             }
             std::thread::sleep(Duration::from_millis(1));
         };
-        if status.is_none() {
-            let _ = child.kill();
-            let _ = child.wait();
+        if !in_time || reach == Reach::Group {
+            // Also what it started and left running, which can hold the pipes.
+            reach.kill(&mut child);
         }
-        output.collect(&drained, Instant::now() + DRAIN_GRACE);
+        // A reader on a busy machine can take a while to get to what a
+        // process that ended in time printed.
+        let grace = Instant::now() + DRAIN_GRACE;
+        output.collect(&drained, if in_time { grace.max(deadline) } else { grace });
+        let status = child.wait().map_err(running)?;
         Ok(Run {
-            ended: status.map_or(Ended::OutOfTime(limit), |s| {
-                s.code().map_or(Ended::Signalled, Ended::Exited)
-            }),
+            ended: if in_time {
+                status.code().map_or(Ended::Signalled, Ended::Exited)
+            } else {
+                Ended::OutOfTime(limit)
+            },
             stdout: output.stdout.unwrap_or_default(),
             stderr: output.stderr.unwrap_or_default(),
         })
@@ -511,12 +648,57 @@ impl Oracle {
         enable: Option<&str>,
     ) -> Result<(Option<Vec<Value>>, Run), String> {
         let path = self.place(name, script)?;
-        let run = self.invoke(std::slice::from_ref(&path), shell, enable);
+        let run = self.invoke(std::slice::from_ref(&path), script.len(), shell, enable);
         self.clear(&path);
         let run = run?;
         let comments = json1_report(&run.stdout, std::slice::from_ref(&path))
             .and_then(|mut by_path| by_path.pop());
         Ok((comments, run))
+    }
+
+    /// What `ask` returns, where each question it asks this oracle leaves out the data flow
+    /// analysis. The answer then lacks some findings of the checks, and no parse note.
+    pub fn without_extended_analysis<T>(&self, ask: impl FnOnce() -> T) -> T {
+        self.extended_analysis.set(false);
+        let answer = ask();
+        self.extended_analysis.set(true);
+        answer
+    }
+
+    /// The diagnostics for `script` and the exit status. A deviation class asks
+    /// about it to decide on another script: a twin of it, or the same text in
+    /// another dialect. The script goes under `name`, so a recognised extension
+    /// in it still selects the dialect.
+    ///
+    /// `None` unless the oracle checked the script to its end. A run that was
+    /// killed at its deadline or that failed says nothing about the script,
+    /// whatever it printed first, and the class can't tell that from an
+    /// answer it does not accept. So the reason is kept for
+    /// [`Oracle::take_unanswered_probe`]. Until that takes it, the oracle is
+    /// not asked again: the script that the classes decide on stays undecided
+    /// whatever it says, and an oracle that hangs takes a minute to say nothing.
+    pub fn probe(
+        &self,
+        name: &str,
+        script: &str,
+        shell: Option<&str>,
+    ) -> Option<(Vec<Value>, i32)> {
+        if self.unanswered_probe.borrow().is_some() {
+            return None;
+        }
+        let why = match self.run_named(name, script, shell, None) {
+            Ok((Some(comments), run)) if run.checked() => return Some((comments, run.code())),
+            Ok((_, run)) => run.failure(),
+            Err(why) => why,
+        };
+        *self.unanswered_probe.borrow_mut() = Some(why);
+        None
+    }
+
+    /// Why a probe since the last call got no answer, if one did. The next probe
+    /// asks the oracle again.
+    pub fn take_unanswered_probe(&self) -> Option<String> {
+        self.unanswered_probe.borrow_mut().take()
     }
 
     /// Inputs the oracle could not answer for, as (script, reason) pairs.
@@ -776,6 +958,61 @@ fn oracle_for_tests(spec: &str, required: bool) -> Option<Oracle> {
 pub mod testing {
     use super::*;
 
+    /// The allowance of a process that a test expects to be killed. Such a process sleeps for
+    /// much longer, so that nothing but its deadline ends it.
+    pub const SHORT: Duration = Duration::from_millis(100);
+
+    /// The allowance of a process that a test expects to answer or to die. Starting a shell can
+    /// take a second on a loaded machine, and no load makes it take this long.
+    pub const AMPLE: Duration = Duration::from_secs(120);
+
+    /// `script` with a comment that makes it larger than a kilobyte. A process with
+    /// [`SHORT`] for any script and [`AMPLE`] for each kilobyte has the time to answer for it.
+    #[cfg(unix)]
+    pub fn with_ample_time(script: &str) -> String {
+        format!("{script}# {}\n", "-".repeat(1024))
+    }
+
+    /// The start of a fake oracle's body that fails at once when it is given several scripts.
+    /// Each is then checked alone, with the time that its own size gives it.
+    #[cfg(unix)]
+    pub const ONE_AT_A_TIME: &str = "[ $# -gt 3 ] && exit 3\n";
+
+    /// What `attempt` returns with the first allowance that is long enough for it to return
+    /// something, from [`SHORT`] on. It is for a process that has to get somewhere before its
+    /// deadline ends it. The error says what came instead.
+    #[cfg(unix)]
+    pub fn with_enough_time<T>(mut attempt: impl FnMut(Duration) -> Result<T, String>) -> T {
+        let mut allowance = SHORT;
+        loop {
+            match attempt(allowance) {
+                Ok(result) => return result,
+                Err(why) => assert!(allowance < AMPLE, "no result within {allowance:?}: {why}"),
+            }
+            allowance *= 2;
+        }
+    }
+
+    /// Does the process with the id `pid` end within [`AMPLE`]? One that is dead and not yet
+    /// waited for has ended. One that has not is killed, so that the test leaves none behind.
+    #[cfg(target_os = "linux")]
+    pub fn ends(pid: i32) -> bool {
+        let started = Instant::now();
+        while started.elapsed() < AMPLE {
+            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+            // The state is after the name of the program, which is in parentheses.
+            let state = stat.rsplit(") ").next().and_then(|s| s.chars().next());
+            if matches!(state, None | Some('X' | 'Z')) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        if let Some(pid) = rustix::process::Pid::from_raw(pid) {
+            let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
+        }
+        false
+    }
+
     /// A scratch directory removed when the test ends.
     pub struct Scratch(PathBuf);
 
@@ -855,6 +1092,27 @@ pub mod testing {
       esac
     done
     printf ']}\n'"#;
+
+    /// A script with one finding of the port that a deviation class decides by a question to
+    /// the oracle: the text in single quotes holds backticks and a line break.
+    #[cfg(unix)]
+    pub const BACKTICKS_OVER_LINES: &str = "#!/bin/sh\necho 'a\n`b`'\n";
+
+    /// A fake oracle body that finds nothing in [`BACKTICKS_OVER_LINES`]. Asked about the twin
+    /// with the text on one line, it prints the finding that sanctions the difference if
+    /// `answers`, and then runs `then`.
+    #[cfg(unix)]
+    pub fn asked_about_the_twin(answers: bool, then: &str) -> String {
+        let finding = r#"printf '{"comments":[{"file":"%s","line":2,"endLine":2,"column":6,"endColumn":13,"level":"info","code":2016,"message":"%s","fix":null}]}\n' "$f" "Expressions don't expand in single quotes, use double quotes for that.""#;
+        let answer = if answers { finding } else { ":" };
+        format!(
+            r#"for f; do
+              case $f in --*) continue ;; esac
+              case $(cat "$f") in *'a `b`'*) {answer}; {then} ;; esac
+            done
+            printf '{{"comments":[]}}\n'"#
+        )
+    }
 }
 
 #[cfg(test)]
@@ -1024,6 +1282,20 @@ mod tests {
         assert_eq!(o.check_one("true\n", None), Ok((Vec::new(), 1)));
     }
 
+    /// Only the questions asked inside leave out the data flow analysis.
+    #[cfg(unix)]
+    #[test]
+    fn a_question_can_leave_out_the_extended_analysis() {
+        let dir = Scratch::new("extended-analysis");
+        let body = r#"echo '{"comments":[]}'
+            case " $* " in *" --extended-analysis=false "*) exit 1 ;; esac"#;
+        let o = fake_oracle(dir.path(), body);
+        let status = || o.check_one("true\n", None).map(|(_, status)| status);
+        assert_eq!(status(), Ok(0));
+        assert_eq!(o.without_extended_analysis(status), Ok(1));
+        assert_eq!(status(), Ok(0));
+    }
+
     /// A single check that failed answers nothing, as a batch does, even
     /// when it printed a valid report first. A deviation class takes the
     /// answer as evidence.
@@ -1053,18 +1325,13 @@ mod tests {
     #[test]
     fn a_hung_oracle_is_killed_at_its_deadline() {
         // The second oracle closes its output first, so only polling sees it.
-        for body in ["exec sleep 30", "exec >&- 2>&-; exec sleep 30"] {
+        for body in ["exec sleep 300", "exec >&- 2>&-; exec sleep 300"] {
             let dir = Scratch::new("hung");
-            let o = fake_oracle(dir.path(), body)
-                .with_allowance(Duration::from_millis(100), Duration::ZERO);
+            let o = fake_oracle(dir.path(), body).with_allowance(SHORT);
             let batch = scripts(&o, &["true\n", "true\n"]);
             let started = Instant::now();
             let out = o.check(&batch, None).expect("check");
-            assert!(
-                started.elapsed() < Duration::from_secs(10),
-                "{body}: {:?}",
-                started.elapsed()
-            );
+            assert!(started.elapsed() < AMPLE, "{body}: {:?}", started.elapsed());
             assert!(out.is_empty(), "{body}: {out:?}");
             let crashes = o.crashes();
             assert_eq!(crashes.len(), 2, "{body}");
@@ -1082,15 +1349,14 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_process_holding_the_output_does_not_outlast_the_deadline() {
-        for body in ["sleep 20 & wait", r#"sleep 20 & echo '{"comments":[]}'"#] {
+        for body in ["sleep 90 & wait", r#"sleep 90 & echo '{"comments":[]}'"#] {
             let dir = Scratch::new("held-output");
-            let o = fake_oracle(dir.path(), body)
-                .with_allowance(Duration::from_millis(100), Duration::ZERO);
+            let o = fake_oracle(dir.path(), body).with_allowance(SHORT);
             let batch = scripts(&o, &["true\n", "true\n"]);
             let started = Instant::now();
             let out = o.check(&batch, None).expect("check");
             assert!(
-                started.elapsed() < Duration::from_secs(10),
+                started.elapsed() < Duration::from_secs(60),
                 "{body}: {:?}",
                 started.elapsed()
             );
@@ -1105,8 +1371,7 @@ mod tests {
     #[test]
     fn three_hung_scripts_in_a_row_fail_the_run() {
         let dir = Scratch::new("dead");
-        let o = fake_oracle(dir.path(), "exec sleep 30")
-            .with_allowance(Duration::from_millis(100), Duration::ZERO);
+        let o = fake_oracle(dir.path(), "exec sleep 300").with_allowance(SHORT);
         let batch = scripts(&o, &["true\n"; 5]);
         let err = o.check(&batch, None).expect_err("a dead oracle");
         assert!(err.contains("3 scripts in a row got no answer"), "{err}");
@@ -1119,13 +1384,11 @@ mod tests {
     #[test]
     fn hung_scripts_between_answers_are_each_recorded() {
         let dir = Scratch::new("some-hang");
-        let o = fake_oracle(
-            dir.path(),
-            r#"for f; do case $f in --*) ;; *) case $(cat "$f") in *hang*) exec sleep 30 ;; esac ;; esac; done
-echo '{"comments":[]}'"#,
-        )
-        .with_allowance(Duration::from_millis(100), Duration::ZERO);
-        let batch = scripts(&o, &["ok\n", "hang\n", "hang\n", "ok\n", "hang\n", "ok\n"]);
+        let hangs = r#"for f; do case $f in --*) ;; *) case $(cat "$f") in *hang*) exec sleep 300 ;; esac ;; esac; done
+echo '{"comments":[]}'"#;
+        let o = fake_oracle(dir.path(), &format!("{ONE_AT_A_TIME}{hangs}")).with_allowance(SHORT);
+        let ok = &with_ample_time("ok\n");
+        let batch = scripts(&o, &[ok, "hang\n", "hang\n", ok, "hang\n", ok]);
         let out = o.check(&batch, None).expect("check");
         assert_eq!(out.len(), 3, "{out:?}");
         let crashes = o.crashes();
@@ -1136,12 +1399,63 @@ echo '{"comments":[]}'"#,
         );
     }
 
+    /// A probe is an answer only from a run that checked the script to its end. A report that
+    /// a failed or a killed run printed first is none, and the reason is kept.
+    #[cfg(unix)]
+    #[test]
+    fn a_probe_takes_no_answer_from_a_run_that_did_not_end_well() {
+        let report = r#"echo '{"comments":[]}'"#;
+        for (then, allowance, why) in [
+            ("exit 1", AMPLE, None),
+            ("exit 2", AMPLE, Some("exit 2: ")),
+            ("kill -9 $$", AMPLE, Some("killed by a signal: ")),
+            ("exec sleep 300", SHORT, Some("no answer within 100ms: ")),
+        ] {
+            let dir = Scratch::new("probe");
+            let o = fake_oracle(dir.path(), &format!("{report}; {then}")).with_allowance(allowance);
+            let answer = o.probe(&o.name(), "true\n", None);
+            assert_eq!(answer.is_some(), why.is_none(), "{then}");
+            let recorded = o.take_unanswered_probe();
+            assert_eq!(
+                recorded
+                    .as_deref()
+                    .map(|recorded| recorded.starts_with(why.unwrap_or("-"))),
+                why.map(|_| true),
+                "{then}: {recorded:?}"
+            );
+        }
+    }
+
     #[test]
     fn the_allowance_grows_with_the_scripts_in_a_run() {
-        assert_eq!(Allowance::DEFAULT.for_scripts(1), Duration::from_secs(62));
         assert_eq!(
-            Allowance::DEFAULT.for_scripts(BATCH),
+            Allowance::DEFAULT.for_scripts(1, 0),
+            Duration::from_secs(62)
+        );
+        assert_eq!(
+            Allowance::DEFAULT.for_scripts(BATCH, 0),
             Duration::from_secs(460)
+        );
+    }
+
+    /// A deviation class asks ShellCheck about a variant of ble.sh's `keymap.vi.sh`, 289,940
+    /// bytes. That takes it 15 seconds on an idle machine. Under load it passed the 62 seconds
+    /// that any one script had.
+    #[test]
+    fn the_allowance_grows_with_the_size_of_the_scripts() {
+        let allowance = Allowance::DEFAULT;
+        assert_eq!(allowance.for_scripts(1, 1023), Duration::from_secs(62));
+        assert_eq!(
+            allowance.for_scripts(1, 289_940),
+            Duration::from_millis(62_000 + 283 * 500)
+        );
+        assert_eq!(
+            allowance.for_scripts(BATCH, 1 << 20),
+            Duration::from_secs(460 + 512)
+        );
+        assert!(
+            allowance.for_scripts(usize::MAX, usize::MAX)
+                >= Duration::from_secs(u64::from(u32::MAX))
         );
     }
 

@@ -154,6 +154,7 @@ dependencies = [
  "rshellcheck",
  "rshellcheck-core",
  "rshellcheck-wasm",
+ "rustix",
  "schemars",
  "serde",
  "serde_json",

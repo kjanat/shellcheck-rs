@@ -3,7 +3,6 @@
 //! The productions name the cause with [`Parser::blame`] where they fail. A cause never changes
 //! which failure the parser reports, or its comments. The rest follows from the open constructs.
 
-use super::AnnContext;
 use super::ContextStack;
 use super::Dashed;
 use super::Failure;
@@ -13,10 +12,12 @@ use super::Parser;
 use super::Position;
 use super::Severity;
 use super::Shell;
+use super::bash_refusals::after_continuations;
+use super::bash_refusals::end_of_the_word;
 use super::located_syntax_error::LocatedSyntaxError;
 use super::located_syntax_error::NestedText;
 use super::located_syntax_error::is_before;
-use crate::ast::Annotation;
+use super::located_syntax_error::past;
 use crate::ast_lib;
 use crate::interface::NoExternalSources;
 use crate::syntax_error::Construct;
@@ -42,6 +43,8 @@ pub(super) struct Blame {
 /// What the parser knows about a failure before it reads the text around it.
 struct PendingSyntaxError {
     blame: Option<Box<Blame>>,
+    /// `Failure::word`.
+    word: Option<Position>,
     leading_operator: Option<(Position, &'static str)>,
     /// The code and text of the first comment on the construct that failed.
     explanation: Option<(i64, String, Position)>,
@@ -50,7 +53,6 @@ struct PendingSyntaxError {
     stop: Position,
     at_end: bool,
     open: Vec<(Construct, Position)>,
-    annotations: Vec<AnnContext>,
 }
 
 impl PendingSyntaxError {
@@ -114,6 +116,17 @@ impl Parser {
         }
     }
 
+    /// The failure held now comes from the word at the cursor, which is not the keyword that belongs
+    /// there.
+    pub(super) const fn failure_is_in_the_word_here(&mut self) {
+        let start = self.pos();
+        if !self.committed
+            && let Some(failure) = &mut self.failure
+        {
+            failure.word = Some(start);
+        }
+    }
+
     pub(super) fn blame_unclosed(
         &mut self,
         start: Position,
@@ -124,19 +137,24 @@ impl Parser {
     }
 
     pub(super) fn blame_keyword(&mut self, kind: ErrorKind, start: Position, keyword: &str) {
-        self.blame(kind, start, after(start, keyword));
+        self.blame(kind, start, self.end_of_keyword(start, keyword));
+    }
+
+    /// Where the keyword at `start` ends. A line continuation can split it.
+    pub(super) fn end_of_keyword(&self, start: Position, keyword: &str) -> Position {
+        let mut keywords = self.keywords.iter();
+        keywords
+            .rfind(|(place, _)| *place == start)
+            .map_or_else(|| after(start, keyword), |(_, end)| *end)
     }
 
     /// The closing keyword or bracket at the cursor, which starts no command.
     pub(super) fn blame_unopened_closing(&mut self) {
-        let start = self.pos();
-        let rest: String = self.input[self.idx..].iter().take(4).collect();
-        if let Some((closing, openings)) = openings_of(|closing| rest.starts_with(closing)) {
-            self.blame(
-                ErrorKind::Unopened { closing, openings },
-                start,
-                after(start, closing),
-            );
+        if let Some((closing, openings, end)) = self.closing_at(self.idx) {
+            let start = self.pos();
+            let characters = self.input[self.idx..end].iter();
+            let end = characters.fold(start, |here, character| past(here, *character));
+            self.blame(ErrorKind::Unopened { closing, openings }, start, end);
         }
     }
 
@@ -152,11 +170,10 @@ impl Parser {
         use Construct::Subshell;
         use Construct::UntilLoop;
         use Construct::WhileLoop;
-        let closed: &[Construct] = match openings_of(|closing| self.starts_with(self.idx, closing))
-        {
+        let closed: &[Construct] = match self.closing_at(self.idx) {
             None if self.eof() => &[],
             None => return,
-            Some((_, openings)) => match openings {
+            Some((_, openings, _)) => match openings {
                 ["if"] => &[IfExpression],
                 ["case"] => &[CaseExpression],
                 ["{"] => &[BraceGroup],
@@ -200,12 +217,13 @@ impl Parser {
 
     /// The shell reads the directive as a comment, so the body is empty for it.
     pub(super) fn blame_empty_body_after_all(&mut self, start: Position, opening: &'static str) {
+        let end = self.end_of_keyword(start, opening);
         if let Some(failure) = &mut self.failure
             && let Some(blame) = &mut failure.blame
         {
             blame.kind = ErrorKind::EmptyBody { opening };
             blame.start = start;
-            blame.end = after(start, opening);
+            blame.end = end;
         }
     }
 
@@ -291,23 +309,21 @@ impl Parser {
             unread_rest: Some(code),
             ..self.pending(self.pos(), self.eof(), &self.contexts)
         };
-        stk.run(|stk| self.located(stk, pending)).await
+        let error = stk.run(|stk| self.located(stk, pending)).await;
+        let error = self.with_a_code_in_use(error);
+        (!self.code_is_disabled(error.code)).then_some(error)
     }
 
-    fn pending_syntax_error(
-        &self,
-        failure: &Failure,
-        stack: &ContextStack,
-    ) -> Option<PendingSyntaxError> {
+    fn pending_syntax_error(&self, failure: &Failure, stack: &ContextStack) -> PendingSyntaxError {
         let stop = Position {
             line: failure.pos.0,
             column: failure.pos.1,
         };
-        let pending = PendingSyntaxError {
+        PendingSyntaxError {
             blame: failure.blame.clone(),
+            word: failure.word,
             ..self.pending(stop, failure.at_end, stack)
-        };
-        (!self.code_is_disabled(1072)).then_some(pending)
+        }
     }
 
     fn pending(&self, stop: Position, at_end: bool, stack: &ContextStack) -> PendingSyntaxError {
@@ -337,17 +353,18 @@ impl Parser {
             });
         PendingSyntaxError {
             blame: None,
+            word: None,
             leading_operator: self.bad_break.filter(|(start, _)| *start == stop),
             explanation,
             unread_rest: None,
             stop,
             at_end,
             open,
-            annotations: self.ann_contexts.clone(),
         }
     }
 
-    /// The syntax error behind the failure that this parser holds.
+    /// The syntax error behind the failure that this parser holds. It asks no directive: that is
+    /// for the caller, as it is for the comments on the failure.
     pub(super) async fn failure_as_syntax_error(
         &self,
         stk: &mut Stk,
@@ -357,32 +374,54 @@ impl Parser {
             return error.as_deref().cloned();
         }
         let stack = self.frozen_contexts.as_ref().unwrap_or(&self.contexts);
-        let pending = self.pending_syntax_error(failure, stack)?;
-        stk.run(|stk| self.located(stk, pending)).await
+        let pending = self.pending_syntax_error(failure, stack);
+        Some(stk.run(|stk| self.located(stk, pending)).await)
     }
 
-    /// The syntax error of a script without a tree.
-    pub(super) async fn fatal_syntax_error(&self, stk: &mut Stk) -> Option<SyntaxError> {
+    /// The syntax error behind a failure that [`Parser::report_sub_failure`] reports. No directive
+    /// in scope hides SC1072 there.
+    pub(super) async fn reported_sub_failure(&self, stk: &mut Stk) -> Option<LocatedSyntaxError> {
         let error = self.failure_as_syntax_error(stk).await?;
+        Some(self.with_a_code_in_use(error))
+    }
+
+    /// The syntax error of a script without a tree. Where a directive hides the one that stopped the
+    /// parser, an earlier one of a sub-parse or past its last command is still reported.
+    pub(super) async fn fatal_syntax_error(&self, stk: &mut Stk) -> Option<SyntaxError> {
+        let error = if self.code_is_disabled(1072) {
+            None
+        } else {
+            self.reported_sub_failure(stk).await
+        };
+        let error = error.or_else(|| self.syntax_errors.first().cloned())?;
         Some(self.published(error))
     }
 
-    async fn located(
-        &self,
-        stk: &mut Stk,
-        pending: PendingSyntaxError,
-    ) -> Option<LocatedSyntaxError> {
+    /// The error with the code of the comment that every such error gets, where a directive
+    /// disables the precise one.
+    fn with_a_code_in_use(&self, error: LocatedSyntaxError) -> LocatedSyntaxError {
+        let code = if self.code_is_disabled(error.code) {
+            error.comment()
+        } else {
+            error.code
+        };
+        LocatedSyntaxError { code, ..error }
+    }
+
+    /// Whether the first error to show can be one that is found now, past the last command or in a
+    /// sub-parse that fails. A directive for the whole script hides the failures of all sub-parses
+    /// or of none, and only the end of the parse tells which.
+    pub(super) fn needs_error(&self, unread_rest: Option<i64>) -> bool {
+        let known = &self.syntax_errors;
+        let has_only_failures = known.iter().all(|error| error.unread_rest.is_none());
+        !self.committed && has_only_failures && (known.is_empty() || unread_rest.is_some())
+    }
+
+    async fn located(&self, stk: &mut Stk, pending: PendingSyntaxError) -> LocatedSyntaxError {
         let (kind, blamed, code) = self.kind_place_and_code(stk, &pending).await;
-        if pending
-            .annotations
-            .iter()
-            .any(|context| disables(context, code))
-        {
-            return None;
-        }
         let positions_of =
             |range: CharRange| (self.position_at(range.start), self.position_at(range.end));
-        Some(LocatedSyntaxError {
+        LocatedSyntaxError {
             stops_the_shell: self.shell_refuses(&kind, &blamed, &pending),
             kind,
             blamed: positions_of(blamed),
@@ -395,7 +434,8 @@ impl Parser {
             stop: pending.stop,
             open: pending.open,
             code,
-        })
+            unread_rest: pending.unread_rest,
+        }
     }
 
     /// The innermost construct in the text of this parser. Those around a sub-parse stand outside.
@@ -492,7 +532,10 @@ impl Parser {
         pending: &PendingSyntaxError,
         innermost: Option<(Construct, usize)>,
     ) -> (ErrorKind, CharRange, i64) {
-        let stop = self.index_of(pending.stop);
+        let mut stop = self.index_of(pending.stop);
+        if pending.word.is_some() {
+            stop = after_continuations(&self.input, stop);
+        }
         let nothing_left = pending.at_end || self.is_blank_from(stop);
         if let Some((construct, start)) = innermost
             && (nothing_left || construct == Construct::RegularExpressionGroup)
@@ -519,7 +562,15 @@ impl Parser {
             return (kind, place, 1073);
         }
         let mut token = self.token_at(stop);
-        if token.is_empty() {
+        let word = pending.word.map(|word| self.token_at(self.index_of(word)));
+        // An operator or a bracket right behind the word is a token of its own.
+        let is_in_the_word = |word: &CharRange| {
+            let end = after_continuations(&self.input, word.end);
+            word.contains(&stop) || token.is_empty() && end == stop
+        };
+        if let Some(word) = word.filter(is_in_the_word) {
+            token = word;
+        } else if token.is_empty() {
             token = self.word_before(stop);
         } else if !self.input[token.start..]
             .first()
@@ -566,7 +617,7 @@ impl Parser {
                     .iter()
                     .rev()
                     .find(|(construct, _)| *construct == Construct::CaseExpression)
-                    .map(|(_, start)| self.index_of(*start));
+                    .map(|(_, start)| *start);
                 if let Some(case) = case
                     && !matches!(
                         self.words_up_to(stk, start, "esac").await,
@@ -574,7 +625,8 @@ impl Parser {
                     )
                 {
                     let (opening, closing) = ("case", "esac");
-                    let place = case..case + opening.len();
+                    let end = self.end_of_keyword(case, opening);
+                    let place = self.index_of(case)..self.index_of(end);
                     return (ErrorKind::Unclosed { opening, closing }, place, 1073);
                 }
                 1085
@@ -748,7 +800,8 @@ impl Parser {
     }
 
     fn word_matches_exactly(&self, word: &str) -> bool {
-        self.starts_with(self.idx, word) && !self.word_goes_on_at(self.idx + word.len())
+        self.end_of_the_word_at(self.idx, word)
+            .is_some_and(|end| !self.word_goes_on_at(end))
     }
 
     /// Whether the character at an index belongs to the word before it. The shell removes a
@@ -913,31 +966,45 @@ impl Parser {
         blamed: &CharRange,
         pending: &PendingSyntaxError,
     ) -> bool {
-        let keyword = match self.innermost(pending) {
-            Some((Construct::ForLoop, start)) => start + "for".len(),
-            Some((Construct::SelectLoop, start)) => start + "select".len(),
+        let (start, keyword) = match self.innermost(pending) {
+            Some((Construct::ForLoop, start)) => (start, "for"),
+            Some((Construct::SelectLoop, start)) => (start, "select"),
             _ => return false,
         };
+        let end = self.end_of_keyword(self.position_at(start), keyword);
         self.parse_shell_type() == Shell::Bash
             && matches!(kind, ErrorKind::Unexpected { text } if !text.starts_with(['(', ')']))
-            && self.after_blanks(keyword) == blamed.start
+            && self.after_blanks(self.index_of(end)) == blamed.start
     }
 
-    fn after_blanks(&self, index: usize) -> usize {
-        let blanks = self
-            .input
-            .iter()
-            .skip(index)
-            .take_while(|character| character.is_whitespace());
-        index + blanks.count()
+    fn after_blanks(&self, mut index: usize) -> usize {
+        loop {
+            index = after_continuations(&self.input, index);
+            if self.input.get(index).is_none_or(|c| !c.is_whitespace()) {
+                return index;
+            }
+            index += 1;
+        }
+    }
+
+    /// The closing keyword or bracket at an index, what opens it, and where it ends.
+    fn closing_at(&self, index: usize) -> Option<(&'static str, &'static [&'static str], usize)> {
+        let (closing, openings) =
+            openings_of(|closing| self.end_of_the_word_at(index, closing).is_some())?;
+        Some((closing, openings, self.end_of_the_word_at(index, closing)?))
+    }
+
+    fn end_of_the_word_at(&self, index: usize, word: &str) -> Option<usize> {
+        let length = end_of_the_word(self.input.get(index..)?, word)?;
+        Some(index + length)
     }
 
     /// Whether a word like `}foo` or `fi[0]` stands at an index. The shell reads a closing keyword
     /// or `}` only as a word of its own.
     fn starts_a_longer_word(&self, index: usize) -> bool {
-        openings_of(|closing| closing != ")" && self.starts_with(index, closing)).is_some_and(
-            |(closing, _)| !closing.starts_with(';') && self.word_goes_on_at(index + closing.len()),
-        )
+        self.closing_at(index).is_some_and(|(closing, _, end)| {
+            closing != ")" && !closing.starts_with(';') && self.word_goes_on_at(end)
+        })
     }
 
     /// `[ a ] b`, where the shell passes `]` and `b` to `[` as arguments.
@@ -1011,11 +1078,13 @@ impl Parser {
     }
 
     fn text(&self, range: &CharRange) -> String {
-        self.input
+        let text: String = self
+            .input
             .get(range.clone())
             .unwrap_or_default()
             .iter()
-            .collect()
+            .collect();
+        text.replace("\\\n", "")
     }
 
     fn starts_with(&self, index: usize, text: &str) -> bool {
@@ -1071,13 +1140,21 @@ impl Parser {
         {
             return start..start + 1;
         }
-        let length = self
-            .input
-            .iter()
-            .skip(start)
-            .take_while(|character| !ends_a_word(**character))
-            .count();
-        start..start + length
+        let mut end = start;
+        let mut next = start;
+        let mut is_escape = false;
+        while let Some(character) = self.input.get(next)
+            && !ends_a_word(*character)
+        {
+            is_escape = *character == '\\' && !is_escape;
+            end = next + 1;
+            next = if is_escape {
+                end
+            } else {
+                after_continuations(&self.input, end)
+            };
+        }
+        start..end
     }
 
     fn length_of_the_word_before(&self, end: usize) -> usize {
@@ -1130,23 +1207,6 @@ pub(super) fn after(start: Position, text: &str) -> Position {
     Position {
         line: start.line,
         column: start.column + crate::interface::columns(text.len()),
-    }
-}
-
-/// The start of the keyword that ends at `end`.
-pub(super) fn keyword_before(end: Position, keyword: &str) -> Position {
-    Position {
-        line: end.line,
-        column: end.column - crate::interface::columns(keyword.len()),
-    }
-}
-
-fn disables(context: &AnnContext, code: i64) -> bool {
-    match context {
-        AnnContext::Annotations(annotations) => annotations.iter().any(|annotation| {
-            matches!(annotation, Annotation::DisableComment(from, to) if (*from..*to).contains(&code))
-        }),
-        AnnContext::Source(_) => false,
     }
 }
 

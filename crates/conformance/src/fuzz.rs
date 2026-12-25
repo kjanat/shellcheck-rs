@@ -191,6 +191,39 @@ fn with_a_letter_outside_ascii(script: String) -> String {
         .replace("$i", &format!("${letter}"))
 }
 
+/// The line that starts a here document, and what ends it. Backticks read the document with a
+/// parser of their own.
+const HERE_DOCUMENTS: [(&str, &str); 10] = [
+    ("cat <<EOF", "EOF"),
+    ("cat <<'EOF'", "EOF"),
+    ("cat <<\"EOF\"", "EOF"),
+    ("cat <<-EOF", "EOF"),
+    ("cat <<-EOF", "\tEOF"),
+    ("x=`cat <<EOF", "EOF`"),
+    ("x=`cat <<-EOF", "\tEOF\n`"),
+    ("echo \"`cat <<EOF", "EOF`\""),
+    ("x=`cat <<EOF; cat <<'END'", "EOF\n$var\nEND`"),
+    ("cat <<EOF\n`cat <<END", "END`\nEOF"),
+];
+
+/// The line of a here document. A line that starts with the end token and does not end the
+/// document gets a note, and a tab before the note moves its column.
+const HERE_LINES: [&str; 13] = [
+    "plain",
+    "$var",
+    "`cmd`",
+    "$var ${x:-$(cmd)} $((1+2)) $undefined",
+    "\\$var \\`cmd\\` \\\\",
+    "\"$var\" '$x'",
+    "\tEOF x",
+    "\t\tEOF #x",
+    "\tEOF;",
+    "\tEOF)",
+    "\tEOF ",
+    "EOF\tx",
+    "\t EOF",
+];
+
 // Generation
 fn word(r: &mut Rng, depth: usize) -> String {
     match r.below(100) {
@@ -347,12 +380,13 @@ fn compound(r: &mut Rng, depth: usize) -> String {
             ])
             .to_string(),
         "coproc" => format!("coproc {} {{ {body}; }}", r.pick(&["foo", "NAME"])),
-        _ => format!(
-            "cat <<{}\n{}\nEOF",
-            r.pick(&["EOF", "'EOF'", "\"EOF\"", "-EOF"]),
-            r.pick(&["plain", "$var", "`cmd`"])
-        ),
+        _ => here_document(r),
     }
+}
+
+fn here_document(r: &mut Rng) -> String {
+    let (start, end) = r.pick(&HERE_DOCUMENTS);
+    format!("{start}\n{}\n{end}", r.pick(&HERE_LINES))
 }
 
 fn stmt(r: &mut Rng, depth: usize) -> String {
@@ -473,6 +507,25 @@ fn mutate(r: &mut Rng, s: &str, seeds: &[String]) -> String {
     }
 }
 
+/// The script with a line continuation behind one of its letters, where a letter, a `(` or an
+/// operator follows. That splits a keyword, a name or a command, or parts it from what is next.
+/// Only [`run`] asks for it: the snapshot freezes the inputs of [`sample_scripts`]. ShellCheck keeps
+/// the line continuation in the word of a here document and drops it from a `$'..'`. The shell does
+/// the opposite, and no deviation class covers that, so a script with one of them stays as it is.
+fn with_a_line_continuation(script: &str) -> String {
+    let places: Vec<usize> = script
+        .match_indices(|c: char| c.is_ascii_alphanumeric() || "(;|&>".contains(c))
+        .map(|(place, _)| place)
+        .filter(|place| script[..*place].ends_with(|c: char| c.is_ascii_lowercase()))
+        .collect();
+    if places.is_empty() || script.contains("<<") || script.contains("$'") {
+        return script.to_string();
+    }
+    // The length picks, so the inputs after this one stay what they were.
+    let place = places[Rng::new(script.len() as u64).below(places.len())];
+    format!("{}\\\n{}", &script[..place], &script[place..])
+}
+
 // Divergence identity
 /// How one script's two answers differ, reduced to something groupable so a
 /// single root cause is reported once instead of five hundred times.
@@ -519,9 +572,10 @@ impl Shrinker<'_> {
         if keys_match(&pk, &ok) {
             return Ok(false);
         }
+        // A question of a class without an answer decides nothing, so it shows no divergence.
         Ok(signature(&pk, &ok, self.shell) == self.want
-            && crate::deviations::sanctioned(cand, &name, self.shell, &pk, &ok, Some(self.oracle))
-                .is_empty())
+            && crate::deviations::decided(cand, &name, self.shell, &pk, &ok, self.oracle)
+                .is_ok_and(|classes| classes.is_empty()))
     }
 
     fn shrink(&self, start: &str) -> Result<String, String> {
@@ -639,12 +693,13 @@ impl Search {
     ) -> Result<bool, String> {
         let (by_name, mut reasons) = crate::unanswered::check(oracle, batch, shell, None)?;
         let mut more = true;
+        // A generated script has no name of its own.
+        let input = shell.map_or_else(
+            || "a script".to_string(),
+            |shell| format!("a script with --shell={shell}"),
+        );
         for (name, source) in batch {
             let Some(ocomments) = by_name.get(name) else {
-                let input = shell.map_or_else(
-                    || "a script".to_string(),
-                    |shell| format!("a script with --shell={shell}"),
-                );
                 let why = reasons.of(source);
                 self.unanswered
                     .record(oracle, &input, source, shell, None, why);
@@ -662,8 +717,16 @@ impl Search {
             }
             // A difference the port is entitled to (see `deviations`) is not a
             // finding, however the generator spelled it.
-            let sanction =
-                crate::deviations::sanctioned(source, &path, shell, &pk, &ok, Some(oracle));
+            let sanction = match crate::deviations::decided(source, &path, shell, &pk, &ok, oracle)
+            {
+                Ok(sanction) => sanction,
+                Err(why) => {
+                    self.checked -= 1;
+                    self.unanswered
+                        .record(oracle, &input, source, shell, None, why);
+                    continue;
+                }
+            };
             if !sanction.is_empty() {
                 for d in sanction {
                     let inputs = self.sanctioned.entry(d.id).or_default();
@@ -740,8 +803,14 @@ pub fn run(args: &Args) -> Result<bool, String> {
         // Build a round of inputs, with the dialects it will be checked in.
         let shells = dialects(args.fuzzing.all_shells, &mut rng);
         let batch: Vec<(String, String)> = (0..size)
-            .map(|_| sample(&mut rng, &seeds))
-            .map(|input| (oracle.name(), with_a_letter_outside_ascii(input)))
+            .map(|input| {
+                let script = sample(&mut rng, &seeds);
+                let script = match input % 16 {
+                    0 => with_a_line_continuation(&script),
+                    _ => script,
+                };
+                (oracle.name(), with_a_letter_outside_ascii(script))
+            })
             .collect();
 
         generated += batch.len();
@@ -850,6 +919,15 @@ mod tests {
     }
 
     #[test]
+    fn a_line_continuation_stands_behind_a_letter_of_a_word() {
+        assert_eq!(with_a_line_continuation("f()"), "f\\\n()");
+        assert_eq!(with_a_line_continuation("$1; fi"), "$1; f\\\ni");
+        for script in ["F é", "cat <<foo | wc\nfoo\n", "$'foo'"] {
+            assert_eq!(with_a_line_continuation(script), script);
+        }
+    }
+
+    #[test]
     fn a_stopped_search_does_not_claim_every_dialect() {
         assert_eq!(
             all_shells_note(400, false),
@@ -886,6 +964,53 @@ mod tests {
             "the script after the stop is not compared"
         );
         assert_eq!(search.unanswered.unexplained(), 1);
+    }
+
+    /// A deviation class asks the oracle about a twin of the script. Without an answer the
+    /// script was not compared: it is no finding, and it does not count as checked.
+    #[cfg(unix)]
+    #[test]
+    fn a_class_question_without_an_answer_is_recorded_as_no_answer() {
+        use crate::oracle::testing::BACKTICKS_OVER_LINES;
+        use crate::oracle::testing::asked_about_the_twin;
+        use clap::Parser as _;
+
+        let args = Args::try_parse_from(["conformance", "fuzz", "--quiet"]).expect("args");
+        let round = |oracle: &str| {
+            let scratch = crate::oracle::testing::Scratch::new("fuzz-class-question");
+            let oracle = crate::oracle::testing::fake_oracle(scratch.path(), oracle);
+            let batch = [(oracle.name(), BACKTICKS_OVER_LINES.to_string())];
+            let mut search = Search::default();
+            assert_eq!(search.round(&oracle, &batch, None, &args), Ok(true));
+            let sanctioned: usize = search.sanctioned.values().sum();
+            let unanswered = search.unanswered.unexplained();
+            (search.checked, sanctioned, search.found.len(), unanswered)
+        };
+        assert_eq!(round(&asked_about_the_twin(true, "exit 1")), (1, 1, 0, 0));
+        assert_eq!(round(&asked_about_the_twin(false, "exit 3")), (0, 0, 0, 1));
+        assert_eq!(round(&asked_about_the_twin(true, "exit 2")), (0, 0, 0, 1));
+    }
+
+    /// A candidate that a class has no answer for shows no divergence, so the shrinker keeps the
+    /// larger script.
+    #[cfg(unix)]
+    #[test]
+    fn a_class_question_without_an_answer_is_no_reproducer() {
+        use crate::oracle::testing::BACKTICKS_OVER_LINES;
+        use crate::oracle::testing::asked_about_the_twin;
+
+        let diverges = |then: &str| {
+            let scratch = crate::oracle::testing::Scratch::new("fuzz-shrink-question");
+            let body = asked_about_the_twin(false, then);
+            let shrinker = Shrinker {
+                oracle: &crate::oracle::testing::fake_oracle(scratch.path(), &body),
+                shell: None,
+                want: "None|missing[]|extra[2016]".to_string(),
+            };
+            shrinker.diverges_the_same_way(BACKTICKS_OVER_LINES)
+        };
+        assert_eq!(diverges("printf '{\"comments\":[]}\\n'; exit 0"), Ok(true));
+        assert_eq!(diverges("exit 3"), Ok(false));
     }
 
     #[test]
@@ -935,6 +1060,25 @@ mod tests {
         }
         for input in named {
             assert!(!input.contains("var") && !input.contains("$i") && !input.contains("my_func"));
+        }
+    }
+
+    #[test]
+    fn here_documents_come_in_backticks_and_with_lines_that_almost_end_them() {
+        let mut r = Rng::new(1);
+        let documents: Vec<String> = (0..2000).map(|_| here_document(&mut r)).collect();
+        for document in [
+            "x=`cat <<EOF\n$var ${x:-$(cmd)} $((1+2)) $undefined\nEOF`",
+            "x=`cat <<-EOF\n\tEOF x\n\tEOF\n`",
+            "cat <<EOF\nEOF\tx\nEOF",
+        ] {
+            assert!(documents.iter().any(|d| d == document), "{document:?}");
+        }
+        // The port finds the end of each of them.
+        for (start, end) in HERE_DOCUMENTS {
+            let script = format!("{start}\nplain\n{end}\n");
+            let keys = port_keys(&script, "-", Some("bash")).expect("port");
+            assert!(keys.iter().all(|key| key.code != 1072), "{script:?}");
         }
     }
 

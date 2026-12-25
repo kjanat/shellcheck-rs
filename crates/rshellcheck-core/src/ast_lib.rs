@@ -87,11 +87,12 @@ fn literal_string(t: &Token, readers: &PartReaders<'_>) -> Option<String> {
 /// The value of a word without expansions, to compare with another one from the same script.
 ///
 /// Shells read some escapes in `$'..'` differently, such as `\cA`. A string with one stays as it
-/// is written, between two NULs, so it only equals the same text.
+/// is written, between two NULs, so it only equals the same text. With `control_characters`,
+/// `\c` and a letter is the control character that bash reads there.
 #[must_use]
-pub(crate) fn comparable_literal_string(t: &Token) -> Option<String> {
+pub(crate) fn comparable_literal_string(t: &Token, control_characters: bool) -> Option<String> {
     let ansi_c = |s: &str| {
-        let decoded = decode(s);
+        let decoded = decode(s, control_characters);
         if decoded.shells_agree {
             decoded.text
         } else {
@@ -114,7 +115,7 @@ pub(crate) fn comparable_literal_string(t: &Token) -> Option<String> {
 /// There is no `\c` (control char) case.
 #[must_use]
 pub fn decode_escapes(s: &str) -> String {
-    decode(s).text
+    decode(s, false).text
 }
 
 struct Decoded {
@@ -123,7 +124,7 @@ struct Decoded {
     shells_agree: bool,
 }
 
-fn decode(s: &str) -> Decoded {
+fn decode(s: &str, control_characters: bool) -> Decoded {
     let mut text = String::new();
     let mut shells_agree = true;
     let mut rest = s;
@@ -139,6 +140,14 @@ fn decode(s: &str) -> Decoded {
         if let Some(simple) = simple_escape(c) {
             text.push(simple);
             rest = after;
+            continue;
+        }
+        if control_characters
+            && c == 'c'
+            && let Some(letter) = after.bytes().next().filter(u8::is_ascii_alphabetic)
+        {
+            text.push(char::from(letter.to_ascii_uppercase() & 0x1F));
+            rest = &after[1..];
             continue;
         }
         let (digits, radix, width) = match c {
@@ -1010,7 +1019,7 @@ mod tests {
             "\\cA", "\\x", "\\z", "\\0", "\\400", "\\x80", "\\x414", "\\U1F600", "\\uD800",
         ] {
             assert_eq!(
-                comparable_literal_string(&dsq(escaped)),
+                comparable_literal_string(&dsq(escaped), false),
                 Some(format!("\0{escaped}\0"))
             );
         }
@@ -1021,8 +1030,30 @@ mod tests {
             ("\\e", "\u{1b}"),
         ] {
             assert_eq!(
-                comparable_literal_string(&dsq(escaped)).as_deref(),
+                comparable_literal_string(&dsq(escaped), false).as_deref(),
                 Some(decoded)
+            );
+        }
+    }
+
+    /// Bash gives the letter's code and 0x1f for `\c` and a letter, in upper and lower case.
+    #[test]
+    fn a_control_character_is_decoded_as_bash_reads_it() {
+        for (escaped, decoded) in [
+            ("\\cA", "\u{1}"),
+            ("\\ca", "\u{1}"),
+            ("\\cJx", "\nx"),
+            ("\\cZ\\x41", "\u{1a}A"),
+        ] {
+            assert_eq!(
+                comparable_literal_string(&dsq(escaped), true).as_deref(),
+                Some(decoded)
+            );
+        }
+        for escaped in ["\\c", "\\c@", "\\c?", "\\c1", "\\cA\\x80"] {
+            assert_eq!(
+                comparable_literal_string(&dsq(escaped), true),
+                Some(format!("\0{escaped}\0"))
             );
         }
     }

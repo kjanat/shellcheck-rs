@@ -22,6 +22,8 @@ pub(super) struct LocatedSyntaxError {
     pub(super) stop: Position,
     pub(super) open: Vec<(Construct, Position)>,
     pub(super) code: i64,
+    /// The code of `verifyEof`, for text past the last command.
+    pub(super) unread_rest: Option<i64>,
     pub(super) stops_the_shell: bool,
 }
 
@@ -55,6 +57,11 @@ impl NestedText {
 }
 
 impl LocatedSyntaxError {
+    /// The code of the comment that every such error gets.
+    pub(super) fn comment(&self) -> i64 {
+        self.unread_rest.unwrap_or(1072)
+    }
+
     /// The error as the script around the text has it.
     pub(super) fn in_nested_text(self, text: Option<NestedText>, shell: Shell) -> Self {
         let is_parsed_later = text.is_some_and(|text| text.is_parsed_later(shell));
@@ -254,7 +261,7 @@ pub(super) fn is_before(position: Position, other: Position) -> bool {
 }
 
 /// The position after a character. A tab reaches to the next multiple of 8.
-const fn past(position: Position, character: char) -> Position {
+pub(super) const fn past(position: Position, character: char) -> Position {
     match character {
         '\n' => Position {
             line: position.line + 1,

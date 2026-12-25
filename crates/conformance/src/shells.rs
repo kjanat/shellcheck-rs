@@ -53,6 +53,7 @@ use crate::corpus;
 use crate::fuzz::Rng;
 use crate::fuzz::generate;
 use crate::oracle::Oracle;
+use crate::oracle::Reach;
 use crate::port_keys;
 use crate::validity::docker;
 use crate::validity::docker::Container;
@@ -113,9 +114,14 @@ pub fn shell_parses(program: &str, args: &[&str], script: &str) -> Option<bool> 
         .spawn()
         .ok()?;
     child.stdin.as_mut()?.write_all(script.as_bytes()).ok()?;
-    match child.wait().ok()?.code()? {
+    verdict(child.wait().ok()?.code()?)
+}
+
+/// What the exit status of a shell with `-n` says: whether the script is valid. `None` for one that
+/// is no verdict. From 126 on, a shell says that it could not run something.
+pub const fn verdict(code: i32) -> Option<bool> {
+    match code {
         0 => Some(true),
-        // From 126 on, a shell says that it could not run something.
         1..126 => Some(false),
         _ => None,
     }
@@ -211,7 +217,7 @@ fn version_probe(bash: &std::path::Path) -> Command {
 }
 
 fn version_from(probe: &mut Command, limit: Duration) -> Option<String> {
-    let run = Oracle::run_within(probe, None, limit).ok()?;
+    let run = Oracle::run_within(probe, None, limit, Reach::Leader).ok()?;
     run.exit_code().ok()?;
     let version = String::from_utf8_lossy(&run.stdout).trim().to_string();
     (!version.is_empty()).then_some(version)

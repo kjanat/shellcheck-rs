@@ -19,10 +19,10 @@ use super::Severity;
 use super::Shell;
 use super::Token;
 use super::ast_lib;
-use super::columns;
 use super::is_cased_letter_outside_ascii;
 use super::is_upstream_variable_char;
 use super::located_syntax_error::NestedText;
+use super::located_syntax_error::past;
 use super::located_syntax_error::without_quotes;
 use crate::interface::ErrorMessage;
 use crate::syntax_error::Construct;
@@ -671,7 +671,7 @@ impl Parser {
         }
         if prefix < w.chars().count() {
             self.fail_past(prefix, "");
-        } else if !self.at_keyword_separator(stk, prefix).await {
+        } else if self.split_keyword(w).is_none() && !self.at_keyword_separator(stk, prefix).await {
             // The whole word is there and what refused is `keywordSeparator`,
             // whose `allspacingOrFail` is the only alternative in it with
             // anything to say.
@@ -685,6 +685,10 @@ impl Parser {
         // sharing a prefix with a shorter one still gets its own warning.
         let mut found = None;
         for w in WORDS {
+            if let Some(length) = self.split_keyword(w) {
+                found = found.or(Some(length));
+                continue;
+            }
             if !self.word_matches(w) {
                 self.keyword_attempt_failure(stk, w).await;
                 continue;
@@ -1319,6 +1323,7 @@ impl Parser {
             .push(super::AnnContext::Source(name.to_string()));
         sub.sys = std::rc::Rc::clone(&self.sys);
         sub.check_sourced = self.check_sourced;
+        sub.disables = self.disables;
         sub.root_filename.clone_from(&self.root_filename);
         // `pendingHereDocs = []`: the caller's unread here documents are not the
         // sourced file's business, and are put back afterwards.
@@ -1845,6 +1850,7 @@ impl Parser {
             });
             self.committed = true;
             self.frozen_contexts = Some(contexts);
+            self.ann_contexts.clone_from(&sub.ann_contexts);
             self.merge_sub(sub);
             None
         }
@@ -2804,7 +2810,7 @@ impl Parser {
                 }
                 Quoted::Unquoted => self.read_here_data(stk, &body, &doc_start).await?,
             };
-            self.heredoc_bodies.insert(hd.id, tokens);
+            self.heredoc_bodies.push((hd.id, tokens));
         }
         Ok(())
     }
@@ -2870,10 +2876,8 @@ impl Parser {
             return (true, false);
         }
 
-        let col = |offset: usize| Position {
-            line: line_pos.line,
-            column: line_pos.column + columns(offset),
-        };
+        // A tab in front of the place takes its columns, as in Parsec.
+        let col = |offset: usize| line.chars().take(offset).fold(*line_pos, past);
         let trailing_pos = col(leading.len() + hd.delim.chars().count());
         let trailer_pos = col(leading.len() + hd.delim.chars().count() + trailing.len());
         let mut ppt = |pos: Position, code: i64, msg: &str| {
@@ -3022,6 +3026,7 @@ impl Parser {
         } else {
             None
         };
+        let annotations = sub.ann_contexts.clone();
         self.merge_sub(sub);
         if let Ok(parts) = result {
             Ok(parts)
@@ -3030,6 +3035,7 @@ impl Parser {
             // straight back out, and the contexts it was left in -- the
             // here document's own among them -- are what gets reported.
             self.contexts.clone_from(&contexts);
+            self.ann_contexts = annotations;
             self.failure =
                 failure.map(|failure| Failure {
                     origin: FailureOrigin::SubParse(syntax_error.map(|error| {
@@ -3121,8 +3127,9 @@ impl Parser {
             )
         };
         self.problem_at(p, p, Severity::ErrorC, code, message);
-        if self.syntax_error.is_none() && !self.committed {
-            self.syntax_error = self.unread_rest(stk, code).await.map(Box::new);
+        if self.needs_error(Some(code)) {
+            let error = self.unread_rest(stk, code).await;
+            self.syntax_errors.extend(error);
         }
     }
 

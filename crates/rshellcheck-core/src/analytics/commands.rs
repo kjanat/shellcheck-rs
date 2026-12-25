@@ -798,14 +798,38 @@ fn is_safe_dir(t: &Token) -> bool {
 
 fn is_last_command_in_function(params: &Parameters, t: &Token) -> bool {
     let mut cur = t;
+    // Whether the status goes through a command where no run of the shell showed that it stays.
+    let mut unsettled = false;
     let ends_with = |commands: &[Token], child: &Token| {
         commands.last().is_some_and(|last| last.id() == child.id())
     };
     while let Some(parent) = params.parent(cur) {
+        if let InnerToken::T_DollarExpansion(commands) | InnerToken::T_Backticked(commands) =
+            &*parent.inner
+        {
+            // `x=$(cd dir)` returns the status of the `cd`.
+            match assignment_with_the_status_of(params, parent) {
+                Some(assignment) if ends_with(commands, cur) => {
+                    unsettled |= a_redirection_takes_the_status(params, assignment).is_none();
+                    cur = assignment;
+                }
+                _ => return false,
+            }
+            continue;
+        }
         // Each ancestor must preserve this command's return status. Being
         // somewhere inside the final compound statement is insufficient.
         let propagates = match &*parent.inner {
-            InnerToken::T_Function { body, .. } => return body.id() == cur.id(),
+            InnerToken::T_Function { body, .. } => {
+                // ShellCheck warns for a body that is a subshell. An unsettled status is no
+                // reason to differ.
+                let group = match &*body.inner {
+                    InnerToken::T_Redirecting { cmd, .. } => cmd,
+                    _ => body,
+                };
+                return body.id() == cur.id()
+                    && !(unsettled && matches!(&*group.inner, InnerToken::T_Subshell(_)));
+            }
             InnerToken::T_Redirecting { cmd, .. } => cmd.id() == cur.id(),
             InnerToken::T_Annotation { token, .. } => token.id() == cur.id(),
             InnerToken::T_SimpleCommand { words, .. } => {
@@ -843,6 +867,110 @@ fn is_last_command_in_function(params: &Parameters, t: &Token) -> bool {
         cur = parent;
     }
     false
+}
+
+/// The command that returns the status of `substitution`. It has assignments and no command
+/// name, and `substitution` is the last command substitution it runs, in the value of a plain
+/// `name=word`. Bash and dash agree on this. `None` for any other place, and where
+/// [`last_substitution_of_the_assignments`] gives none.
+fn assignment_with_the_status_of<'a>(
+    params: &'a Parameters,
+    substitution: &Token,
+) -> Option<&'a Token> {
+    let mut word = params.parent(substitution)?;
+    if matches!(&*word.inner, InnerToken::T_DoubleQuoted(_)) {
+        word = params.parent(word)?;
+    }
+    let assignment = params.parent(word)?;
+    let command = params.parent(assignment)?;
+    let (InnerToken::T_NormalWord(_), InnerToken::T_Assignment { value, .. }) =
+        (&*word.inner, &*assignment.inner)
+    else {
+        return None;
+    };
+    let InnerToken::T_SimpleCommand { assignments, words } = &*command.inner else {
+        return None;
+    };
+    if value.id() != word.id() || !words.is_empty() {
+        return None;
+    }
+    // Each substitution of the command asks, so the answer is kept.
+    let last = *params
+        .status_substitutions
+        .borrow_mut()
+        .entry(command.id())
+        .or_insert_with(|| last_substitution_of_the_assignments(params, command, assignments));
+    (last == Some(substitution.id())).then_some(command)
+}
+
+/// The last command substitution in the `assignments` of `command`. `None` where the command does
+/// not return its status, or where an index or a process substitution makes the order uncertain.
+///
+/// Bash runs the substitutions of the command's redirections after the ones of the values, so
+/// `x=$(cd dir) >$(cmd)` returns the status of `cmd` there. Dash returns the one of the `cd`.
+/// Where [`a_redirection_takes_the_status`] has no answer, this gives the command too, as
+/// ShellCheck reads it.
+fn last_substitution_of_the_assignments(
+    params: &Parameters,
+    command: &Token,
+    assignments: &[Token],
+) -> Option<Id> {
+    if a_redirection_takes_the_status(params, command) == Some(true) {
+        return None;
+    }
+    // The substitutions the command itself runs, in the order of the script.
+    let mut last = None;
+    let mut pending: Vec<&Token> = assignments.iter().rev().collect();
+    while let Some(t) = pending.pop() {
+        match &*t.inner {
+            InnerToken::T_Assignment { indices, .. } if !indices.is_empty() => return None,
+            InnerToken::T_ProcSub { .. } | InnerToken::T_DollarBraceCommandExpansion { .. } => {
+                return None;
+            }
+            InnerToken::T_DollarExpansion(_) | InnerToken::T_Backticked(_) => last = Some(t.id()),
+            _ => {
+                let first = pending.len();
+                t.inner.for_each_child(|c| pending.push(c));
+                pending[first..].reverse();
+            }
+        }
+    }
+    last
+}
+
+/// Whether `command`, which has no command name, returns the status that one of its redirections
+/// leaves and not the one of its assignments. `None` when no run of the shell settles it.
+fn a_redirection_takes_the_status(params: &Parameters, command: &Token) -> Option<bool> {
+    let Some(InnerToken::T_Redirecting { redirs, .. }) = params
+        .parent(command)
+        .map(|redirecting| &*redirecting.inner)
+    else {
+        return Some(false);
+    };
+    let mut taken = Some(false);
+    let mut pending: Vec<&Token> = redirs.iter().collect();
+    while let Some(t) = pending.pop() {
+        let answer = match &*t.inner {
+            InnerToken::T_DollarExpansion(_)
+            | InnerToken::T_Backticked(_)
+            | InnerToken::T_DollarBraceCommandExpansion { .. } => {
+                params.dialect.redirection_takes_the_status()
+            }
+            InnerToken::T_ProcSub { op, .. } => {
+                params.dialect.process_substitution_takes_the_status(op)
+            }
+            _ => {
+                t.inner.for_each_child(|c| pending.push(c));
+                continue;
+            }
+        };
+        match answer {
+            Some(true) => return answer,
+            Some(false) => {}
+            None => taken = None,
+        }
+    }
+    taken
 }
 
 /// Upstream's second `checkUncheckedCdPushdPopd` function-body case: `child`

@@ -2,6 +2,7 @@
 
 use rshellcheck_core::CheckSpec;
 use rshellcheck_core::ParsedScript;
+use rshellcheck_core::PositionedComment;
 use rshellcheck_core::Shell;
 use rshellcheck_core::SyntaxError;
 use rshellcheck_core::check_script;
@@ -236,6 +237,114 @@ fn each_form_that_bash_refuses_gets_one_error_at_its_text() {
             [(1, *column, message.to_string())],
             "{script}"
         );
+    }
+}
+
+/// Bash runs the first four, and stops at the `done` or the second `then` in the others.
+#[test]
+fn a_keyword_that_a_line_continuation_splits_is_no_command() {
+    let places = |script: &str| -> Vec<(i64, i64)> {
+        let refusals = refusals(&spec(script)).into_iter();
+        refusals.map(|(line, column, _)| (line, column)).collect()
+    };
+    for script in [
+        "i\\\nf true; th\\\nen echo ok; fi",
+        "true && i\\\nf true; th\\\nen echo ok; f\\\ni",
+        "whi\\\nle false; d\\\no echo ok; do\\\nne",
+        "time i\\\nf true; th\\\nen echo ok; fi",
+    ] {
+        assert_eq!(places(script), [], "{script}");
+        assert_eq!(syntax_error_in(script), None, "{script}");
+    }
+    for (script, stop) in [
+        ("i\\\nf true; th\\\nen echo ok; fi; done", 31..35),
+        ("i\\\nf true; th\\\nen echo ok; fi\ntrue; then a", 36..40),
+    ] {
+        assert_eq!(places(script), [], "{script}");
+        assert_eq!(syntax_error_in(script).unwrap().byte_range, stop);
+    }
+    // Bash reads each of these keywords, and stops at a later word or at the end.
+    for (script, blamed) in [
+        ("if true; then echo a; e\\\nlif false; echo b; fi", "elif"),
+        ("i\\\nf true; th\\\nen echo a", "if"),
+        ("whi\\\nle true; d\\\no echo a; }", "do"),
+        ("i\\\nf true; th\\\nen echo a; e\\\nlse echo b", "if"),
+        ("fo\\\nr x\nin a; do b; done; }", "}"),
+        ("echo $(i\\\nf true; th\\\nen echo a)", "if"),
+    ] {
+        assert_eq!(places(script), [], "{script}");
+        let range = syntax_error_in(script).unwrap().byte_range;
+        assert_eq!(script[range].replace("\\\n", ""), blamed, "{script}");
+    }
+    // Bash stops at the `then`, before it reads the `if`.
+    assert_eq!(places("a | th\\\nen b; i\\\nf x; done"), [(1, 5)]);
+    assert_eq!(places("true; th\\\nen echo ok"), [(1, 7)]);
+    assert_eq!(places("echo i\\\nf; th\\\nen echo ok"), [(2, 4)]);
+    assert_eq!(places("x=1 i\\\nf true; th\\\nen echo ok"), [(2, 9)]);
+    let error = syntax_error_in("i\\\nf true; th\\\nen fi").unwrap();
+    assert_eq!(error.byte_range, 11..17);
+}
+
+/// ShellCheck reads the split keyword as a command, and the script around it as valid. bash and dash
+/// stop, as at the same script without the line continuation.
+#[test]
+fn a_script_that_only_shellcheck_accepts_gets_the_errors_of_the_shell() {
+    for script in [
+        "while a; do b; d\\\none; done",
+        "if true; then a; e\\\nlif b; fi",
+        "if a; then b; f\\\ni; fi",
+        "f() { while a; do b; do\\\nne; done; }",
+    ] {
+        for shell in [Shell::Bash, Shell::Dash] {
+            let codes = |script: &str| -> Vec<i64> {
+                let spec = CheckSpec {
+                    shell_type_override: Some(shell),
+                    ..spec(script)
+                };
+                let comments = check_script(&spec).comments.into_iter();
+                comments.map(|comment| comment.comment.code).collect()
+            };
+            let codes_of_the_split_script = codes(script);
+            assert!(
+                [1072, 1089]
+                    .iter()
+                    .any(|code| codes_of_the_split_script.contains(code)),
+                "{script} {codes_of_the_split_script:?}"
+            );
+            assert_eq!(
+                codes_of_the_split_script,
+                codes(&script.replace("\\\n", "")),
+                "{script}"
+            );
+        }
+    }
+    // SC9003 names the word already where bash stops. After that word it proves nothing.
+    let places = |script: &str| -> Vec<(i64, i64)> {
+        let refusals = refusals(&spec(script)).into_iter();
+        refusals.map(|(line, column, _)| (line, column)).collect()
+    };
+    assert_eq!(places("{ a; d\\\none; }"), [(1, 6)]);
+    assert_eq!(places("while a; do b; d\\\none; done; a | then b"), []);
+    // A directive hides the errors, as in every script.
+    let hidden = "# shellcheck disable=SC1089\nwhile a; do b; d\\\none; done";
+    let is_1089 = |comment: &PositionedComment| comment.comment.code == 1089;
+    assert!(!check_script(&spec(hidden)).comments.iter().any(is_1089));
+}
+
+/// The parser reads the text of the trap without its quotes and escapes. There the `then` stands
+/// where the script has the one that bash refuses.
+#[test]
+fn a_keyword_in_the_text_of_a_trap_hides_no_refusal() {
+    for script in [
+        "trap $'if true;\\n    then :; fi' EXIT\na | then b",
+        "trap $'i\\\nf true;\\n    then :; fi' EXIT\na | then b",
+    ] {
+        let start = script.rfind("then").unwrap();
+        let line = i64::try_from(script.lines().count()).unwrap();
+        let message = "Bash can't read this script: `then` can't start a command.";
+        assert_eq!(refusals(&spec(script)), [(line, 5, message.to_string())]);
+        let error = syntax_error_in(script).unwrap();
+        assert_eq!(error.byte_range, start..start + "then".len());
     }
 }
 

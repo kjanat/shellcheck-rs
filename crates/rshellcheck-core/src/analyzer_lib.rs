@@ -72,6 +72,9 @@ pub struct Parameters {
     pub(crate) strict_quote_free_contexts: std::cell::RefCell<IdMap<Id, bool>>,
     /// Maps the id of a `&&` or `||` list to its [`Parameters::list_head`].
     list_heads: std::cell::RefCell<IdMap<Id, Token>>,
+    /// Maps the id of a command that has assignments only to the substitution whose status it
+    /// returns. The check for SC2164 fills it.
+    pub(crate) status_substitutions: std::cell::RefCell<IdMap<Id, Option<Id>>>,
 }
 
 impl Parameters {
@@ -607,7 +610,10 @@ pub fn named_dialect(root: &Token) -> Option<Dialect> {
     Dialect::from_name(&get_candidate(root))
 }
 
-fn get_candidate(mut t: &Token) -> String {
+/// The shell that the script's first `shell=` directive, else its shebang, names. Empty where
+/// neither names one.
+#[must_use]
+pub fn get_candidate(mut t: &Token) -> String {
     loop {
         t = match &*t.inner {
             InnerToken::T_Script { shebang, .. } => return from_shebang(shebang),
@@ -950,6 +956,7 @@ pub fn make_parameters_as(
         quote_free_contexts: std::cell::RefCell::default(),
         strict_quote_free_contexts: std::cell::RefCell::default(),
         list_heads: std::cell::RefCell::default(),
+        status_substitutions: std::cell::RefCell::default(),
     }
 }
 

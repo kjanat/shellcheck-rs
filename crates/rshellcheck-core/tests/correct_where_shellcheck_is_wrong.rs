@@ -50,15 +50,15 @@ fn two_tests_for_the_same_value_are_not_always_false() {
     }
 }
 
-/// Bash doesn't run `|| echo` in each of these.
+/// The test is false in each of these, so bash runs `|| echo`.
 #[test]
 fn two_tests_against_the_same_value_are_not_always_true() {
     for script in [
-        "a=1; [[ $a -ne 1 || $a -ne \"1\" ]]",
-        "a=1; [[ $a -ne 1 || $a -ne 01 ]]",
-        "a=x; [ \"$a\" != x ] || [ \"$a\" != 'x' ]",
-        "a=x; [ \"$a\" != x -o \"$a\" != 'x' ]",
-        "a=1; (( a != 1 || a != 01 ))",
+        "a=1; [[ $a -ne 1 || $a -ne \"1\" ]] || echo",
+        "a=1; [[ $a -ne 1 || $a -ne 01 ]] || echo",
+        "a=x; [ \"$a\" != x ] || [ \"$a\" != 'x' ] || echo",
+        "a=x; [ \"$a\" != x -o \"$a\" != 'x' ] || echo",
+        "a=1; (( a != 1 || a != 01 )) || echo",
     ] {
         let codes = codes(Shell::Bash, script);
         for code in [2055, 2056, 2252] {
@@ -68,13 +68,197 @@ fn two_tests_against_the_same_value_are_not_always_true() {
     for (script, code) in [
         ("[[ $a -ne 1 || $a -ne 2 ]]", 2055),
         ("[ $a != x ] || [ $a != y ]", 2252),
-        ("[[ $a != $b || $a != $c ]]", 2055),
-        ("(( a != b || a != c ))", 2056),
         ("[[ $a -ne 10 || $a -ne 010 ]]", 2055),
         ("[[ $a != $'\\cA' || $a != '\\cA' ]]", 2055),
     ] {
         let codes = codes(Shell::Bash, script);
         assert!(codes.contains(&code), "{script}: {codes:?}");
+    }
+}
+
+/// A sign belongs to a number that the script writes out. Bash gives true for every value of `a`
+/// in the first list, and false for `a=-1`, `a=1`, `a=0` and `a=-010` in the second one.
+#[test]
+fn a_number_with_a_sign_is_a_known_number() {
+    for (script, code) in [
+        ("[[ $a -ne -1 || $a -ne -2 ]]", 2055),
+        ("[[ $a -ne +1 || $a -ne 2 ]]", 2055),
+        ("[[ $a -ne -1 || $a -ne 1 ]]", 2055),
+        ("[[ $a -ne -010 || $a -ne -10 ]]", 2055),
+        ("[ $x -ne 0 ] || [ $x -ne -1 ]", 2252),
+        ("[ \"$a\" -ne -010 ] || [ \"$a\" -ne -8 ]", 2252),
+        ("(( a != -1 || a != 1 ))", 2056),
+        ("(( a != - 1 || a != -2 ))", 2056),
+        ("[[ $a -ne 1 || $a -ne 1000000000000000000 ]]", 2055),
+        ("[[ $a -ne 1 || $a -ne 9223372036854775807 ]]", 2055),
+    ] {
+        let codes = codes(Shell::Bash, script);
+        assert!(codes.contains(&code), "{script}: {codes:?}");
+    }
+    for script in [
+        "a=-1; [[ $a -ne -1 || $a -ne -01 ]] || echo",
+        "a=1; [[ $a -ne +1 || $a -ne 1 ]] || echo",
+        "a=0; [[ $a -ne -0 || $a -ne 0 ]] || echo",
+        "a=-8; [[ $a -ne -010 || $a -ne -8 ]] || echo",
+        "a=-1; (( a != -1 || a != -01 )) || echo",
+        "a=-1; [ \"$a\" -ne -1 ] || [ \"$a\" -ne -01 ] || echo",
+        "a=0; [ \"$a\" -ne -0 -o \"$a\" -ne 0 ] || echo",
+        "a=-010; [ \"$a\" -ne -10 ] || [[ \"$a\" -ne -010 ]] || echo",
+    ] {
+        let codes = codes(Shell::Bash, script);
+        for code in [2055, 2056, 2252] {
+            assert!(!codes.contains(&code), "{script}: {codes:?}");
+        }
+    }
+}
+
+/// `[ ]` refuses a number past 2^63 - 1 in bash and dash, so the test with it fails for every
+/// value. `[[ ]]` wraps around in bash: 2^64 + 1 is 1 there.
+#[test]
+fn a_number_past_the_range_is_refused_by_the_test_command() {
+    let large = "[ \"$a\" -eq 1 ] && [ \"$a\" -eq 18446744073709551617 ]";
+    for dialect in [Dialect::Bash, Dialect::Dash] {
+        assert!(
+            codes_as(Some(dialect), large).contains(&2333),
+            "{dialect:?}"
+        );
+    }
+    for script in [
+        "a=1; [ \"$a\" -ne 1 ] || [ \"$a\" -ne 9223372036854775808 ] || echo",
+        "a=1; [[ $a -ne 1 || $a -ne 18446744073709551617 ]] || echo",
+        "a=1; [[ $a -eq 1 && $a -eq 18446744073709551617 ]] && echo",
+    ] {
+        let codes = codes(Shell::Bash, script);
+        for code in [2055, 2252, 2333] {
+            assert!(!codes.contains(&code), "{script}: {codes:?}");
+        }
+    }
+}
+
+/// Bash reads -2^63, the smallest number, in `[ ]`, `[[ ]]` and `(( ))`. Dash reads it in `[ ]` and
+/// takes it for -2^63 + 1 in `$(( ))`. Both refuse one less in `[ ]`. In `[[ ]]` and `(( ))` of bash
+/// 2^63 and a step past the largest number wrap around to it.
+#[test]
+fn the_smallest_number_is_in_the_range() {
+    use Dialect::Bash;
+    use Dialect::Dash;
+    for (dialect, script, code) in [
+        (Bash, "[ \"$a\" -ne MIN ] || [ \"$a\" -ne 1 ]", 2252),
+        (Dash, "[ \"$a\" -ne MIN ] || [ \"$a\" -ne 1 ]", 2252),
+        (Bash, "[ \"$a\" -ne MIN ] || [ \"$a\" -ne MAX ]", 2252),
+        (Bash, "[ \"$a\" -ne 1 -o \"$a\" -ne MIN ]", 2055),
+        (Bash, "[[ $a -ne MIN || $a -ne 1 ]]", 2055),
+        (
+            Bash,
+            "[[ $a -ne MIN || $a -ne -0777777777777777777777 ]]",
+            2055,
+        ),
+        (Bash, "(( a != MIN || a != 1 ))", 2056),
+        (Bash, "(( a++ != MIN || a++ != MAX ))", 2056),
+    ] {
+        let script = with_limits(script);
+        let codes = codes_as(Some(dialect), &script);
+        assert!(codes.contains(&code), "{dialect:?} {script}: {codes:?}");
+    }
+    // The shell runs `echo`, or the `echo` prints 0.
+    for (dialect, script) in [
+        (
+            Bash,
+            "a=MIN; [ \"$a\" -ne MIN ] || [ \"$a\" -ne -09223372036854775808 ] || echo",
+        ),
+        (
+            Bash,
+            "a=MIN; [ \"$a\" -ne MIN ] || [ \"$a\" -ne -9223372036854775809 ] || echo",
+        ),
+        (
+            Dash,
+            "a=MIN; [ \"$a\" -ne MIN ] || [ \"$a\" -ne -9223372036854775809 ] || echo",
+        ),
+        (
+            Bash,
+            "a=MIN; [[ $a -ne MIN || $a -ne -01000000000000000000000 ]] || echo",
+        ),
+        (
+            Bash,
+            "a=MIN; [[ $a -ne MIN || $a -ne 9223372036854775808 ]] || echo",
+        ),
+        (
+            Bash,
+            "a=MIN; (( a != MIN || a != 9223372036854775808 )) || echo",
+        ),
+        (Bash, "a=MAX; (( a++ != MAX || a++ != MIN )) || echo"),
+        (Bash, "a=MIN; (( a-- != MIN || a-- != MAX )) || echo"),
+        (Dash, "a=-MAX; echo $(( a != MIN || a != -MAX ))"),
+    ] {
+        let script = with_limits(script);
+        let codes = codes_as(Some(dialect), &script);
+        for code in [2055, 2056, 2252] {
+            assert!(!codes.contains(&code), "{dialect:?} {script}: {codes:?}");
+        }
+    }
+}
+
+fn with_limits(script: &str) -> String {
+    script
+        .replace("MIN", "-9223372036854775808")
+        .replace("MAX", "9223372036854775807")
+}
+
+/// The test is false in each of these, so bash runs `|| echo`. What the value is compared with
+/// is only known when the script runs.
+#[test]
+fn two_tests_against_unknown_values_are_not_always_true() {
+    for script in [
+        "a=1 b=1 c=1; [[ $a != $b || $a != $c ]] || echo",
+        "a=1 b=1 c=1; [[ $a != \"$b\" || $a != \"$c\" ]] || echo",
+        "a=1 b=1 c=1; [ \"$a\" != \"$b\" -o \"$a\" != \"$c\" ] || echo",
+        "a=1 b=1 c=1; (( a != b || a != c )) || echo",
+        "a=1 b=1; (( a != 1 || a != b )) || echo",
+        "a=1 b=1; [[ $a != 1 || $a != $b ]] || echo",
+        "a=1 b=1 c=1; [[ $a -ne $b || $a -ne $c ]] || echo",
+        "lol=0; [[ $lol -ne cow || $lol -ne foo ]] || echo",
+        "a=0; (( a!=lol || a!=foo )) || echo",
+        "a=16; [[ $a -ne 16 || $a -ne 0x10 ]] || echo",
+        "a=-1; [[ $a -ne -1 || $a -ne -01 ]] || echo",
+        "a=1; [[ $a -ne 1 || $a -ne 18446744073709551617 ]] || echo",
+        "a=8; [[ $a -ne 8 || $a -ne 08 ]] || echo",
+        "a=0; [ \"$a\" -ne 0 ] || [ \"$a\" -ne '' ] || echo",
+        "a=1; [ $a -ne lol ] || [ $a -ne foo ] || echo",
+        "a=010; [ \"$a\" -ne 10 ] || [[ \"$a\" -ne 010 ]] || echo",
+    ] {
+        let codes = codes(Shell::Bash, script);
+        for code in [2055, 2056, 2252] {
+            assert!(!codes.contains(&code), "{script}: {codes:?}");
+        }
+    }
+}
+
+/// Bash runs `&& echo` in each of these.
+#[test]
+fn a_value_can_equal_two_numbers_that_the_shell_reads_as_one() {
+    for script in [
+        "a=1; [[ $a -eq 1 && $a -eq 18446744073709551617 ]] && echo",
+        "a=1; (( a == 1 && a == 18446744073709551617 )) && echo",
+        "a=010; [ \"$a\" -eq 10 ] && [[ \"$a\" -eq 010 ]] && echo",
+        "a=010; [[ \"$a\" -eq 8 ]] && [ \"$a\" -eq 10 ] && echo",
+        "a=010; [[ \"$a\" -eq 8 ]] && [ \"$a\" -eq 010 ] && echo",
+        "a=$'\\x01'; [[ $a == $'\\cA' && $a == $'\\x01' ]] && echo",
+        "a=$'\\x01'; [[ $a == $'\\ca' && $a == $'\\001' ]] && echo",
+    ] {
+        let codes = codes(Shell::Bash, script);
+        assert!(
+            !codes.contains(&2333) && !codes.contains(&2334),
+            "{script}: {codes:?}"
+        );
+    }
+    // No value is 1 for `[ ]` and 2 for `[[ ]]`, with or without a leading zero.
+    for script in [
+        "[ \"$a\" -eq 1 ] && [[ \"$a\" -eq 2 ]]",
+        "[[ \"$a\" -eq 8 ]] && [ \"$a\" -eq 11 ]",
+        "[[ $a == $'\\cA' && $a == $'\\x02' ]]",
+    ] {
+        let codes = codes(Shell::Bash, script);
+        assert!(codes.contains(&2333), "{script}: {codes:?}");
     }
 }
 
@@ -212,6 +396,21 @@ fn text_with_backticks_on_two_lines_is_not_an_expansion() {
     assert!(!codes(Shell::Bash, "f '\n# the `git\n# log` command\n'").contains(&2016));
     assert!(!codes(Shell::Bash, "echo 'a `b\nc'").contains(&2016));
     assert!(!codes(Shell::Bash, "echo 'a \\`b\nc\\`'").contains(&2016));
+    assert!(!codes(Shell::Bash, "echo 'The quotes are ` and \".\nUse ` here.'").contains(&2016));
+    assert!(!codes(Shell::Bash, "echo '`\n-- a\n`'").contains(&2016));
+    // An escaped backtick is other text, and so is a second pair.
+    assert!(!codes(Shell::Bash, "echo '`\nls\n`\n\\`'").contains(&2016));
+    assert!(!codes(Shell::Bash, "echo '`\nls\n`\n`\nls\n`'").contains(&2016));
+    // A line break after the backtick, inside other text. In double quotes bash would run
+    // `hello world` of the first one as a command.
+    for script in [
+        "node -e '\nconst s = `\n  hello world\n`;\nconsole.log(s)'",
+        "psql -c '\nSELECT `\n  name\n` FROM t'",
+        "git commit -m 'Fix the `\n  foo bar\n` thing'",
+        "echo 'Quote chars are \" and `\nuse them wisely, like ` here'",
+    ] {
+        assert!(!codes(Shell::Bash, script).contains(&2016), "{script:?}");
+    }
 }
 
 /// ShellCheck only finds a command in backticks on one line.
@@ -222,8 +421,23 @@ fn a_command_in_backticks_on_two_lines_is_an_expansion() {
         "echo '`./list\n--all`'",
         "echo 'a `b |\nc` d'",
         "echo '`printf hello\n# comment\n`'",
+        "echo '`\n  printf hello\n`'",
+        "echo '`\nprintf hello\n`'",
+        "echo '` \n\n\tprintf hello\n`'",
     ] {
         assert!(codes(Shell::Bash, script).contains(&2016), "{script:?}");
+    }
+}
+
+/// In double quotes bash runs the lines of the fence as commands. The text is Markdown.
+#[test]
+fn a_code_fence_of_markdown_is_not_an_expansion() {
+    for script in [
+        "gh pr comment --body '\nRun this:\n```sh\nmake test\n```\n'",
+        "gh pr comment --body '\nRun this:\n```\nmake test\n```\n'",
+        "echo '``printf hello\n``'",
+    ] {
+        assert!(!codes(Shell::Bash, script).contains(&2016), "{script:?}");
     }
 }
 
@@ -265,23 +479,6 @@ fn a_pattern_for_a_whole_argument_does_not_match_one_of_its_lines() {
     ] {
         assert!(codes(Shell::Bash, script).contains(&code), "{script:?}");
     }
-}
-
-/// ShellCheck gives these three codes for text in backticks or in a trap that does not parse,
-/// also where a directive disables them: when the file fails later, or the directive is not the
-/// file's own.
-#[test]
-fn a_directive_disables_the_parse_errors_of_text_in_backticks_and_traps() {
-    for script in [
-        "# shellcheck disable=all\necho `(`\nif",
-        "# shellcheck disable=SC1009,SC1072,SC1073\necho `(`\nif",
-        "echo hi\n# shellcheck disable=SC1009,SC1072,SC1073\necho `(`",
-        "echo hi\n# shellcheck disable=SC1009,SC1072,SC1073\ntrap '(' INT",
-        "# shellcheck disable=all\ntrap '(' INT\nif",
-    ] {
-        assert_eq!(codes(Shell::Sh, script), [0; 0], "{script:?}");
-    }
-    assert_eq!(codes(Shell::Sh, "echo `(`"), [1009, 1073, 1072]);
 }
 
 /// ShellCheck takes a `-` or a `?` after a line feed in an expansion for a default or an error
@@ -464,4 +661,52 @@ fn each_check_takes_the_whole_name_with_a_letter_outside_ascii() {
     // The other shells take no such name, and the findings stay those of ShellCheck.
     assert_eq!(codes_as(Some(Dialect::Bash), "read -r aé"), [0; 0]);
     assert!(findings(Dialect::Bash, "echo \"${aé}\"")[0].contains("a is referenced"));
+}
+
+/// dash and bash print `hi` and the first argument for each of these. ShellCheck finds no end of
+/// the here document: it takes both backslashes out of `\\EOF`, and keeps the line feed of a line
+/// continuation in the word.
+#[test]
+fn a_here_document_word_with_a_backslash_ends_where_the_shell_ends_it() {
+    for script in [
+        "cat <<\\\\EOF\nhi\n\\EOF\necho $1",
+        "cat << EO\\\nF\nhi\nEOF\necho $1",
+        "cat << EOF\\\n | tr a b\nhi\nEOF\necho $1",
+    ] {
+        for shell in [Shell::Dash, Shell::Bash] {
+            assert_eq!(codes(shell, script), [2086], "{script}");
+        }
+    }
+}
+
+/// dash and bash end a here document where the backticks around its word close, and run the lines
+/// below. ShellCheck takes those lines for the body: it has no `var` for the first script, no
+/// `unused` to report in the second, and no end of the document in the third.
+#[test]
+fn a_here_document_ends_where_its_backticks_close() {
+    for shell in [Shell::Dash, Shell::Bash] {
+        for (script, found) in [
+            ("x=`cat <<E`\nvar=1\nE\necho \"$var\" \"$x\"", vec![2006]),
+            ("x=`cat <<E`\nunused=1\nE\necho \"$x\"", vec![2006, 2034]),
+            ("echo `cat <<E` one\necho two", vec![2046, 2006]),
+        ] {
+            assert_eq!(codes(shell, script), found, "{script}");
+        }
+    }
+}
+
+/// dash and bash read `$((` to its `))` before the body of the here document: for the second
+/// script both print `hi` and `3`, and for the first `cat` looks for a file `3`. bash reads `((`
+/// so too, and prints `hi` and `3` for the last script. ShellCheck starts the body at the line
+/// feed inside and finds no `))`.
+#[test]
+fn a_here_document_starts_after_the_line_that_ends_the_arithmetic() {
+    let expansion = "cat <<E $(( 1 +\n 2 ))\nhi\nE\necho \"$1\"";
+    let after_the_command = "cat <<E; echo $(( 1 +\n 2 ))\nhi\nE\n";
+    for shell in [Shell::Dash, Shell::Bash] {
+        assert_eq!(codes(shell, expansion), [0; 0], "{shell:?}");
+        assert_eq!(codes(shell, after_the_command), [0; 0], "{shell:?}");
+    }
+    let command = "cat <<E; (( x = 1 +\n 2 ))\nhi\nE\necho \"$x\"";
+    assert_eq!(codes(Shell::Bash, command), [0; 0]);
 }
