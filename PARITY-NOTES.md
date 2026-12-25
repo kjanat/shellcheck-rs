@@ -564,9 +564,16 @@ and bash run the twin as they run the script. The port must find in the twin wha
 it finds in the script, the oracle must not, and the two answers for the twin
 must be equal or differ for another class. The oracle reads no end token after
 text in the backticks that it does not parse, as in ``x=`cat <<E)` ``. For that
-the harness asks about a second twin, with the end token below the line of the
-closing backtick, where the oracle reads it as the end of an empty document. The
-oracle's answer for that twin must equal the port's for the script.
+the harness asks about a second twin, with a line `)` and the end token below the
+line of the closing backtick, where the oracle reads them as a document. The
+oracle's answer for that twin must equal the port's for the script. A document
+that ends inside the backticks, as in ``x=`cat <<E``, `E`, `` ` ``, makes the `)` a
+command, which the oracle refuses. So the class explains no other difference in
+such a script.
+
+The findings to explain must be those the oracle gives when the harness asks it
+about the script again. A shifted or an added finding on either side breaks the
+sanction.
 
 A here document in the argument of `trap`, as in `trap "cat <<E" EXIT`, is read
 the same way by ShellCheck and has no class: the difference counts.
