@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from bench.measure import precheck
+from bench.measure import judged, precheck
 from bench.schema import Manifest, Scenario
 from tests.test_memory import SELFTEST_ORDERS, _synthetic_run
 
@@ -30,6 +30,7 @@ class JudgeTests(unittest.TestCase):
             judge.write_text(f"""#!{sys.executable}
 import json, pathlib, sys
 pathlib.Path({str(calls)!r}).write_text(json.dumps({{"argv": sys.argv[1:], "stdin": sys.stdin.read()}}))
+print("oracle: version 1", file=sys.stderr)
 print(json.dumps({{"files": {json.dumps(verdicts)}}}))
 sys.exit({exit_code})
 """)
@@ -69,7 +70,11 @@ sys.exit({exit_code})
             self.assertEqual(call["stdin"], "a.sh\nb.sh\n")
             self.assertEqual(checks["s"]["h2r"].parity, "identical")
             self.assertTrue((root / "precheck/s/rshellcheck.diff").is_file())
-            self.assertTrue((root / "precheck/s/rshellcheck.judge.json").is_file())
+            report = root / "precheck/s/rshellcheck.judge.json"
+            self.assertEqual(json.loads(report.read_text()), {"files": verdicts})
+            self.assertEqual(
+                report.with_suffix(".stderr").read_text(), "oracle: version 1\n"
+            )
             return checks["s"]["rshellcheck"]
 
     def test_sanctioned_files_make_the_output_comparable(self):
@@ -118,6 +123,36 @@ sys.exit({exit_code})
     def test_a_judge_that_fails_keeps_the_output_different(self):
         check = self.exercise([], 2)
         self.assertEqual(check.parity, "differs")
+
+    def test_a_judge_without_a_report_leaves_its_reason_and_no_json(self):
+        for commands, notes, warning in (
+            ("echo gone >&2; exit 2", "gone\n", "judge exited 2"),
+            ("echo gone >&2; echo '{'", "{\ngone\n", "judge returned invalid JSON"),
+            (
+                "echo gone >&2; echo '{'; exec sleep 60",
+                "{\ngone\n\njudge timed out\n",
+                "judge timed out after 2s",
+            ),
+        ):
+            with (
+                self.subTest(commands=commands),
+                tempfile.TemporaryDirectory() as directory,
+            ):
+                root = Path(directory)
+                judge = root / "judge"
+                judge.write_text(f"#!/bin/sh\n{commands}\n")
+                judge.chmod(0o755)
+                report = root / "port.judge.json"
+                report.write_text("of an earlier run")
+                scenario = Scenario(description="judged", args=["a.sh"], format="gcc")
+                said = io.StringIO()
+                with contextlib.redirect_stderr(said):
+                    verdict = judged(str(judge), "oracle", scenario, root, report, 2)
+                self.assertIsNone(verdict)
+                self.assertFalse(report.exists())
+                kept = root / "port.judge.stderr"
+                self.assertEqual(kept.read_text(), notes)
+                self.assertIn(f"{warning}; see {kept}", said.getvalue())
 
 
 if __name__ == "__main__":

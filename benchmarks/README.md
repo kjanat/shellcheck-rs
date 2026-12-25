@@ -90,7 +90,8 @@ run.json       immutable samples, settings, environment, and candidate identitie
 summary.json   derived statistics and quality flags
 report.md      compact comparison and investigation priorities
 raw/           hyperfine exports
-precheck/      outputs, errors, and diffs
+precheck/      outputs, errors, and diffs; the judge's verdicts (*.judge.json)
+               and its standard error (*.judge.stderr)
 ```
 
 `bench report` regenerates the report and statistics from `run.json`. For timing plots, use `uv run --no-project --with-editable "./benchmarks[plots]" bench report <run> --plots`. Archive a complete run under `benchmarks/results/`. The historical `2026-09-28-local` archive has no raw `run.json` and remains a historical snapshot.
