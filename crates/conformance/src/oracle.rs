@@ -177,25 +177,26 @@ fn json1_comment(comment: &Value) -> bool {
 
 /// How one oracle invocation ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Ended {
+pub enum Ended {
     Exited(i32),
     Signalled,
     /// Killed when its allowance ran out.
     OutOfTime(Duration),
 }
 
-/// What one oracle invocation produced.
-struct Run {
-    ended: Ended,
-    stdout: Vec<u8>,
-    stderr: Vec<u8>,
+/// What one invocation produced.
+#[derive(PartialEq, Eq)]
+pub struct Run {
+    pub ended: Ended,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
 }
 
 impl Run {
     /// Did the oracle check every file it was given? ShellCheck exits 0
     /// without findings and 1 with them; any other ending means it gave up
     /// on some input, whatever it printed first.
-    const fn checked(&self) -> bool {
+    pub const fn checked(&self) -> bool {
         matches!(self.ended, Ended::Exited(0 | 1))
     }
 
@@ -214,7 +215,7 @@ impl Run {
 
     /// Why the oracle gave no usable report: how it ended and the first line
     /// it wrote to standard error, which is what names an upstream bug.
-    fn failure(&self) -> String {
+    pub fn failure(&self) -> String {
         let stderr = String::from_utf8_lossy(&self.stderr);
         let why = stderr
             .lines()
@@ -259,6 +260,11 @@ impl Oracle {
     const fn with_allowance(mut self, base: Duration, per_script: Duration) -> Self {
         self.allowance = Allowance { base, per_script };
         self
+    }
+
+    /// The binary that every run starts.
+    pub fn binary(&self) -> &Path {
+        &self.binary
     }
 
     /// The scratch directory, so callers can name files inside it.
@@ -392,16 +398,22 @@ impl Oracle {
         shell: Option<&str>,
         enable: Option<&str>,
     ) -> Result<Run, String> {
-        let running = |e: std::io::Error| format!("running {}: {e}", self.binary.display());
-        let mut child = self
-            .command(shell, enable)
-            .args(paths)
+        let mut command = self.command(shell, enable);
+        command.args(paths);
+        Self::run_within(&mut command, self.allowance.for_scripts(paths.len()))
+    }
+
+    /// Run `command` without an input, killing it once `limit` runs out.
+    /// `Err` means it could not be started.
+    pub fn run_within(command: &mut Command, limit: Duration) -> Result<Run, String> {
+        let program = command.get_program().to_string_lossy().into_owned();
+        let running = |e: std::io::Error| format!("running {program}: {e}");
+        let mut child = command
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .map_err(running)?;
-        let limit = self.allowance.for_scripts(paths.len());
         let deadline = Instant::now() + limit;
         let (sent, drained) = std::sync::mpsc::channel();
         drain(child.stdout.take(), Stream::Out, sent.clone());

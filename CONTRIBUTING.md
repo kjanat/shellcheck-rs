@@ -82,6 +82,10 @@ report. So a run that stops early, or gets no answer from ShellCheck for a scrip
 that nothing was sanctioned. It writes to `FILE.partial` first, and tries that before it compares, so a `FILE` that it cannot
 write fails the run at once. `FILE` must be the path of a regular file, not a device or a link such as `/dev/stdout`.
 
+It also builds the `rshellcheck` command and runs it on every tenth script in every `--format`. Stdout, stderr and the exit
+status must be the bytes that ShellCheck gives, apart from the `sources` list in json1. A script with other findings in the two
+tools is skipped, and the last line counts those. `--formats-every 1` compares every script.
+
 ### Find your way
 
 To find the Rust file for a ShellCheck module, see the [source map](AGENTS.md#source-map).

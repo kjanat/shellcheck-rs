@@ -19,7 +19,8 @@
 //!   alone must never be read as "parity".
 //!
 //! The port runs in-process (`rshellcheck_core::check_script`); only the oracle
-//! costs a process, and those are batched.
+//! costs a process, and those are batched. [`formats`] is the exception: it
+//! compares what the `rshellcheck` command prints.
 //!
 //! A script that ShellCheck gives no answer for was not compared, and it fails
 //! either run with a harness error (see [`unanswered`]).
@@ -30,6 +31,7 @@ mod bench;
 mod corpus;
 mod delta;
 mod deviations;
+mod formats;
 mod fuzz;
 mod judge;
 mod oracle;
@@ -773,6 +775,15 @@ pub struct ScriptFileArgs {
     /// device and no link.
     #[arg(long, value_name = "FILE", help_heading = "Real scripts")]
     pub sanctioned_report: Option<std::path::PathBuf>,
+
+    /// Also compare the output of the `rshellcheck` command with ShellCheck's, byte for byte in
+    /// every `--format`, for every Nth script (real-scripts only). 1 takes every script.
+    #[arg(long, value_name = "N", help_heading = "Real scripts")]
+    pub formats_every: Option<std::num::NonZeroUsize>,
+
+    /// The `rshellcheck` binary for `--formats-every`. Unset, cargo builds it from this tree.
+    #[arg(long, value_name = "FILE", help_heading = "Real scripts")]
+    pub port_binary: Option<std::path::PathBuf>,
 }
 
 /// The options under the "Snapshot" heading.

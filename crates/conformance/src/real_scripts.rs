@@ -10,6 +10,9 @@
 //! writes each of those scripts with its classes and those findings to a file, for a reader to
 //! check them. The file is there only when the run compared every script and wrote all of it, so
 //! an empty file says that the run sanctioned nothing.
+//!
+//! `--formats-every` also compares what the two commands print for a part of the scripts (see
+//! [`crate::formats`]).
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -23,6 +26,7 @@ use actions_rs::Annotation;
 
 use crate::Args;
 use crate::CommentKey;
+use crate::formats;
 use crate::judge::Comparison;
 use crate::judge::compare;
 use crate::oracle;
@@ -111,6 +115,8 @@ fn run_with(args: &Args, any_version: bool) -> Result<bool, String> {
     }
     let workers = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
     let compared = compare_in_parallel(args.oracle(), &paths, args.shell.as_deref(), workers)?;
+    let every = args.script_files.formats_every;
+    let sample = every.map(|every| formats::Sample::of(&compared, every));
 
     let (mut identical, mut sanctioned, mut differing) = (0usize, 0usize, 0usize);
     let mut unanswered = 0usize;
@@ -180,14 +186,20 @@ fn run_with(args: &Args, any_version: bool) -> Result<bool, String> {
             ("left_out", &left_out),
         ],
     );
+    all_answered(args, paths.len(), unanswered)?;
+    let same_output = formats::run(args, sample.as_ref())?;
+    Ok(differing == 0 && same_output)
+}
+
+/// An error unless ShellCheck gave an answer for each of `scripts` scripts.
+fn all_answered(args: &Args, scripts: usize, unanswered: usize) -> Result<(), String> {
     if unanswered > 0 {
         return Err(format!(
-            "{} gives no answer for {unanswered} of {} scripts, so they were not compared",
-            args.oracle(),
-            paths.len()
+            "{} gives no answer for {unanswered} of {scripts} scripts, so they were not compared",
+            args.oracle()
         ));
     }
-    Ok(differing == 0)
+    Ok(())
 }
 
 /// The variables that git sets for a hook, as `git rev-parse --local-env-vars` lists them. With
@@ -476,7 +488,7 @@ fn found_line(directory: &Path, scripts: usize) -> String {
 /// break, and GitHub Actions reads a line that starts with `::` as a command. It drops the white
 /// space before the `::`, and a path starts with a directory of any name, so the first colon of
 /// such a start has an escape too.
-fn on_one_line(text: &str) -> String {
+pub fn on_one_line(text: &str) -> String {
     bytes_on_one_line(text.as_bytes())
 }
 
