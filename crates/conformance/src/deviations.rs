@@ -3052,6 +3052,7 @@ fn spellings(script: &str, filename: &str, shell: Option<&str>) -> Option<Vec<Sp
     parsed.root?.visit_preorder(&mut |token| {
         found.extend(function_without_braces(script, token, &span));
         found.extend(test_as_a_command(token, &span));
+        found.extend(arithmetic_for_upstream(token, &span));
     });
     found.into_iter().collect()
 }
@@ -3117,6 +3118,64 @@ fn test_as_a_command(
         place: (start, end),
     });
     vec![spelling]
+}
+
+/// `a ? (b = 1) : c` for `a ? b = 1 : c`, `""a${n}` for `a${n}`, and `${n}b$((i))` for `${n}b[i]`.
+fn arithmetic_for_upstream(
+    token: &Token,
+    span: &impl Fn(&Token) -> Option<Span>,
+) -> Vec<Option<Spelling>> {
+    use rshellcheck_core::ast::InnerToken;
+    let spelling = |token: &Token, probe: &str, edits: fn(Place, Place) -> Vec<Edit>| {
+        span(token).map(|(start, end)| Spelling {
+            probe: probe.to_string(),
+            edits: edits(start, end),
+            advice: &[],
+            place: (start, end),
+        })
+    };
+    match &*token.inner {
+        InnerToken::TA_Trinary { then, .. } => {
+            let InnerToken::TA_Sequence(list) = &*then.inner else {
+                return Vec::new();
+            };
+            let probe = if list.len() == 1 {
+                ": $((1 ? a = 2 : 3)); [ $a = 2 ]\n"
+            } else {
+                ": $((1 ? 3, a = 2 : 4)); [ $a = 2 ]\n"
+            };
+            let in_parentheses = |start, end| {
+                vec![
+                    Edit::new(start, "", "("),
+                    Edit::new(end, "", ")").closing(start, 1),
+                ]
+            };
+            vec![spelling(then, probe, in_parentheses)]
+        }
+        InnerToken::TA_Expansion(pieces) => {
+            let is_name = |piece: &&Token| {
+                matches!(&*piece.inner, InnerToken::T_Literal(text)
+                    if text.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_'))
+            };
+            let name = pieces.first().filter(|_| pieces.len() > 1).filter(is_name);
+            let probe = "n=b; ((a${n} = 2)); [ $ab = 2 ]\n";
+            let name = name
+                .map(|name| spelling(name, probe, |start, _| vec![Edit::before(start, "\"\"")]));
+            let is_index = |piece: &&Token| matches!(&*piece.inner, InnerToken::TA_Sequence(_));
+            let probe = "n=a; ((${n}b[1] = 2)); [ ${ab[1]} = 2 ]\n";
+            let expanded = |start, end: Place| {
+                vec![
+                    Edit::new(start, "[", "$(("),
+                    Edit::new((end.0, end.1 - 1), "]", "))").closing(start, 1),
+                ]
+            };
+            let indices = pieces.iter().filter(is_index);
+            name.into_iter()
+                .chain(indices.map(|index| spelling(index, probe, expanded)))
+                .collect()
+        }
+        _ => Vec::new(),
+    }
 }
 
 /// Where a compound command ends that `closing` ends. Its span can be that of its first keyword, and
@@ -5598,6 +5657,32 @@ mod tests {
         }
     }
 
+    /// The oracle refuses some of these and reads the others as subshells. It answers for
+    /// `${n}_list$((i))`, `""a${n}` and `a ? (b = 1) : c`.
+    #[test]
+    fn arithmetic_that_the_oracle_misreads_needs_its_answer_for_another_spelling() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        for script in [
+            "n=$1; ((${n}_list[x]=(i>=2?i:3)+1)); echo $x\n",
+            "n=$1; ((${n}_list[$(echo $x) + 1]=$(echo $x))); echo $x\n",
+            "n=$1; (( a${n} = x )); echo $x\n",
+            "n=$1; echo $((a${n}[x] + x)) $x\n",
+            "a=$1; echo $((a ? 3, b = x : x)) $b $x\n",
+        ] {
+            assert_only_the_exact_findings_are_sanctioned(&runner, "bash", script);
+        }
+        for script in [
+            "a=$1; echo $((a ? b = $(echo $x) : $(echo $x))) $b $x\n",
+            "a=$1; echo $((a ? a ? b = x : x : (1))) $b $x\n",
+        ] {
+            for shell in ["bash", "dash", "sh"] {
+                assert_only_the_exact_findings_are_sanctioned(&runner, shell, script);
+            }
+        }
+    }
+
     /// A failed run of the oracle on the twin is no answer.
     #[cfg(unix)]
     #[test]
@@ -5637,8 +5722,12 @@ mod tests {
                 "f()  { case a in\n\ta) command [ 1 $o 1 ] ;;\nesac; } >x\n",
             ),
             (
-                "f() { [ a = b ]; }; f() (echo)\n",
-                "f() { [ a = b ]; }; f() (echo)\n",
+                "function f (( a ? a${n}[1] = 2 : ${n}b[ i ] )); f\n",
+                "function f  { (( a ? (\"\"a${n}$((1)) = 2 ): ${n}b$(( i )) )); }; f\n",
+            ),
+            (
+                "f() { [ a = b ]; }; f() (echo); echo $((a ? b : c)) $((1$x))\n",
+                "f() { [ a = b ]; }; f() (echo); echo $((a ? b : c)) $((1$x))\n",
             ),
         ] {
             assert_eq!(twin(script), expected);
@@ -5662,6 +5751,7 @@ mod tests {
                 "bash",
                 "f() for ((;;)); do a; done; f() select a in b; do c; done; [ $a $b ]",
             ),
+            ("bash", "((a?b=1:2, a?b=1,c:2, ${n}a[1], a${n}))"),
             (
                 "dash",
                 "f() if a; then b; fi; f() while a; do b; done; f() until a; do b; done",
@@ -5670,6 +5760,7 @@ mod tests {
                 "dash",
                 "f() for a in b; do c; done; f() case a in b) ;; esac; [ $a $b ]",
             ),
+            ("dash", "echo $((a?b=1:2))"),
         ] {
             for spelling in spellings(script, "-", Some(shell)).expect("parses") {
                 assert_eq!(

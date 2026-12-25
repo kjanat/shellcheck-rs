@@ -112,6 +112,10 @@
   compares, and no longer gets SC2210 for a redirection.
 - A test that takes its operator from an expansion, such as `[ $code $op 0 ]` or
   `[ ! -$op "$file" ]`, is valid. ShellCheck and the parser refused the script.
+- Arithmetic takes an assignment in the middle of `?:`, such as
+  `((a < 0 ? a = 0 : 1))`, and in bash a variable whose name has an expansion in it,
+  such as `((${name}_list[i] = 3))`. ShellCheck and the parser refused the script,
+  or read a subshell and gave SC1105 with SC2276 and SC2211.
 
 ## [2.0.0] - 2026-12-12
 

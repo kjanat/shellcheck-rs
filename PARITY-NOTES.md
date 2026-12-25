@@ -805,6 +805,59 @@ upstream then reads as a command too. In `[ $op /bin ]`, upstream's SC1076
 
 ---
 
+### 18. Two kinds of assignment in arithmetic are read as subshells
+
+**Reproduce**
+
+```sh
+cat > arithmetic.sh <<'EOF'
+n=dict; i=1
+((${n}_list[i]=(i>=2?i:3)+1))
+echo $undefined
+EOF
+bash arithmetic.sh; shellcheck -s bash arithmetic.sh
+printf 'n=dict\n((${n}_list[1]=3))\n' | shellcheck -s bash -
+printf 'a=1\n((a?a=0:1))\necho $a\n' | bash
+```
+
+**What the shells do.** Bash expands the text and then evaluates it, so
+`${n}_list[i]` and `a${n}` name a variable. It reads the middle of `a ? b : c` as
+if it stood in parentheses, with assignments and commas, and the last script
+prints `0`. Dash also takes the assignment, without the comma, and has no arrays.
+Both refuse `a ? 1 : a = 2`.
+
+**You get**
+
+```
+-:2:1: error: Couldn't parse this ((..)) command. Fix to allow more checks. [SC1073]
+-:2:1: note: The mentioned syntax error was in this ((..)) command. [SC1009]
+-:2:12: error:  Fix any mentioned problems and try again. [SC1072]
+```
+
+Without parentheses inside, upstream can read the same command as a subshell in a
+subshell, and says so for the second and third script:
+
+```
+-:2:1: error: Shells disambiguate (( differently or not at all. For subshell, add spaces around ( . For ((, fix parsing errors. [SC1105]
+-:2:3: error: This is interpreted as a command name containing '='. Bad assignment or comparison? [SC2276]
+-:2:3: warning: This is a glob used as a command name. Was it supposed to be in ${..}, array, or is it missing quoting? [SC2211]
+```
+
+**Why.** `readExpansion` has no array index, `readVariable` ends at a `$`, and
+the middle operand of `?:` is `readTrinary`, which has no assignment.
+
+**Port: fixed, not reproduced.** Deviation `upstream-false-parse-error`. The port
+reads an index after `${n}` or `${n}_list`, and a name with an expansion in it,
+for bash. It reads an assignment in the middle of `?:` for bash, `sh` and `dash`,
+and a comma there for bash. `$n[0]` keeps SC1087, which asks for braces.
+
+The harness asks as in item 16. The twin has `${n}_list$((i))` for
+`${n}_list[i]`, `""a${n}` for `a${n}`, and `a ? (b = 1) : c` for
+`a ? b = 1 : c`. Upstream reads each of these, and the values it checks are the
+same.
+
+---
+
 ## Consistent but surprising
 
 ### 6. An error positioned inside quotes that were never quotes
@@ -1107,16 +1160,9 @@ ceiling. And a shell stops at its first error, which need not be where the port
 stops. The run names each script that the shells refuse, with the line where the
 port stops, for a reader to check.
 
-A shell accepts 2 of the 10 scripts that the port does not read to the end:
-
-| script                                            | line | text                                           |
-| ------------------------------------------------- | ---- | ---------------------------------------------- |
-| `akinomyoga/ble.sh/memo/benchmark/202607-dict.sh` | 777  | `((${dict}_deps[i]=(ldep>=rdep?ldep:rdep)+1))` |
-| `akinomyoga/ble.sh/src/util.sh`                   | 1774 | `((${dict}_deps[i]=(ldep>=rdep?ldep:rdep)+1))` |
-
-ShellCheck refuses both too. It stops earlier, at the `#` in a function name
-(lines 87 and 472). The run fails when the number rises above
-`--refused-ceiling` in `.cargo/config.toml`, and prints a note to lower it when the number falls.
+A shell accepts none of the 8 scripts that the port does not read to the end.
+The run fails when the number rises above `--refused-ceiling` in
+`.cargo/config.toml`, and prints a note to lower it when the number falls.
 
 ## Measuring the typed syntax errors: `conformance syntax-errors`
 

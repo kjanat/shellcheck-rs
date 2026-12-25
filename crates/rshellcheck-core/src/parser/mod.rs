@@ -506,8 +506,8 @@ enum Disables {
 
 /// Whether the parser reads what the shell reads and upstream refuses: a `!` with
 /// nothing to negate, for bash, a here document whose word is partly quoted, a
-/// keyword that a line continuation splits, a function body without braces, and a
-/// test whose operator comes from an expansion.
+/// keyword that a line continuation splits, a function body without braces, a test
+/// whose operator comes from an expansion, and two kinds of assignment in arithmetic.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ReadingOfTheShell {
     /// It may, and nothing has needed it yet.

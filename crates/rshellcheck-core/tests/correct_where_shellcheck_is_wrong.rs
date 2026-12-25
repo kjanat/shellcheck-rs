@@ -632,3 +632,46 @@ fn a_test_without_a_place_for_its_operator_still_does_not_parse() {
         assert!(!is_analysed(Shell::Bash, script), "{script}");
     }
 }
+
+/// Bash gives each of these its value.
+#[test]
+fn an_expansion_can_name_the_variable_of_an_arithmetic_command() {
+    for script in [
+        "((${1}_list[2]=3))",
+        "((${1}[2]=(3)+1))",
+        "((a${1}=3))",
+        "((a${1}[2]++))",
+        "echo \"$((${1}_list[2] + 1))\"",
+        "let \"${1}_list[2]=3\"",
+    ] {
+        assert!(is_analysed(Shell::Bash, script), "{script}");
+        let codes = codes(Shell::Bash, script);
+        assert!(
+            codes.iter().all(|code| *code == 2219),
+            "{script}: {codes:?}"
+        );
+    }
+    // The index is read, and an index that is no expression is an error.
+    let script = "((${1}_list[missing]=3))";
+    assert_eq!(codes(Shell::Bash, script), [2154]);
+    assert!(!is_analysed(Shell::Bash, "((${1}_list[(]=3))"));
+}
+
+/// Bash and dash read `a ? b = 1 : c` as `a ? (b = 1) : c`. Only bash has the comma.
+#[test]
+fn the_middle_of_a_conditional_expression_takes_an_assignment() {
+    for script in [
+        "echo \"$((1 ? a = 2 : 3)) $a\"",
+        "echo \"$((1 ? a += 2 : 3)) $a\"",
+        "echo \"$((1 ? 1 ? a = 2 : 3 : 4)) $a\"",
+    ] {
+        for shell in [Shell::Bash, Shell::Dash, Shell::Sh] {
+            assert_eq!(codes(shell, script), [0; 0], "{shell:?}: {script}");
+        }
+    }
+    let script = "((1 ? 3, a = 2 : 4)); echo \"$a\"";
+    assert_eq!(codes(Shell::Bash, script), [0; 0]);
+    assert!(codes(Shell::Dash, "echo \"$((1 ? 3, 4 : 5))\"").contains(&1102));
+    let script = "a=1; ((a < 0 ? a = 0 : (a > 3 && (a = 3)))); echo \"$a\"";
+    assert_eq!(codes(Shell::Bash, script), [0; 0]);
+}
