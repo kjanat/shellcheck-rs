@@ -1320,14 +1320,24 @@ and `lower` take every letter that Unicode gives a case. So ShellCheck reads
 and SC2296 calls each expansion wrong. A letter without a case, such as `日`, is
 never part of a name to it, which is wrong for ksh93, zsh and yash.
 
+ShellCheck's checks look for names in ASCII alone. So it cuts `aé` to `a` where
+it takes the name from the text of an expansion, and gives SC2154 for that `a`:
+
+```sh
+printf 'for aé in 1; do echo "${aé}"; done\n' | shellcheck -f gcc -s ksh -
+```
+
+```
+-:1:11: warning: This loop will only ever run once. Bad quoting or missing glob/expansion? [SC2043]
+-:1:23: warning: a is referenced but not assigned. [SC2154]
+```
+
 **Port: diverges.** Deviation `letters-outside-ascii`. In a script for ksh, zsh
-or yash the port takes the letter as ShellCheck does, but for the `$é` of yash,
-and gives no SC2296. The harness takes out an SC2296 of the oracle only where the
-port's own check lists it as left out, equally often. It makes no other allowance
-where the shell takes the letter, so a port that refuses such a name differs.
-Both tools are still wrong about three things in these shells. They reject
-`for 日 in`, give SC2276 for `日=1`, and give SC2154 for an `a` in `${aé}`. In ksh
-and zsh `$aé` has the same fault. yash reads that as `$a` and an `é`.
+or yash the port takes the letter in names, but for the `$é` of yash. Every check
+takes the whole name, so the findings for `aé` are those for a name in ASCII such
+as `aq`: no SC2296 for `${é}`, no SC2154 for the `a` above, and an SC2034 for an
+`aé=1` that nothing uses, and an SC2082 for `${é$x}`, which these shells refuse. Both tools are still wrong about a letter without a case
+in these shells: they reject `for 日 in` and give SC2276 for `日=1`.
 
 For every other shell the port gives the SC2276 of the second command for both.
 It rejects `for é in a; do :; done`, as both tools reject `for 日 in`. dash
@@ -1338,12 +1348,17 @@ both give SC3033 for `sh`).
 
 The harness writes `日` for each letter outside ASCII that has a case, except in
 the name of a function, which is a word before a `(` or after `function`. In a
-script for yash it writes `日` in `$é` alone, so a yash script such as
-`é=1; echo $é`, where ShellCheck gives no SC2086 because of the `é=1`, stays a
-difference. The port must answer the same for that twin. The oracle must answer
-the same when each letter is replaced by another one with a case, so that its
-answer depends on the case alone. Its answer for the twin is then compared with
-the port's.
+script for ksh or zsh it writes an ASCII letter of the same case that the script
+does not have, also in the name of a function. In a script for yash it does so
+too, but writes `日` in `$é` and keeps the name of a function, which SC3033 is
+about. The port must answer the same for that twin, so a port that refuses or cuts
+a name differs. The oracle must answer the same when each letter is replaced by
+another one with a case, so that its answer depends on the case alone. Its answer
+for the twin is then compared with the port's.
+
+Two kinds of script stay a difference where the shell takes the letter: one that
+has every ASCII letter, and one for yash where the `é` after a `$a` matters as the
+letter of a name, as in `$aé=1`.
 
 SC3049 is about the case of a letter in the name of a signal, and `日` has none.
 Both tools must give it for the script itself. For `trap 'echo' "$é"` in `sh`,

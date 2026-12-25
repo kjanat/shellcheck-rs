@@ -53,7 +53,9 @@ use crate::ast_lib::only_literal_string;
 use crate::ast_lib::oversimplify_concat;
 use crate::cfg::get_braced_modifier;
 use crate::cfg::get_braced_reference;
+use crate::cfg::is_variable_char;
 use crate::cfg::is_variable_name;
+use crate::dialect::Dialect;
 use crate::interface::Shell;
 
 /// `ForShell shells f`: runs `f` only when the script's dialect is one of
@@ -267,14 +269,14 @@ fn is_evaled(p: &Parameters, t: &Token) -> bool {
         .is_some_and(|cmd| crate::analyzer_lib::get_command_name(cmd).as_deref() == Some("eval"))
 }
 
-fn multi_dimensional_arrays(_p: &Parameters, t: &Token, out: &mut Out) {
+fn multi_dimensional_arrays(p: &Parameters, t: &Token, out: &mut Out) {
     match &*t.inner {
         InnerToken::T_Assignment { indices, .. } | InnerToken::T_IndexedElement { indices, .. }
             if indices.len() >= 2 =>
         {
             about(out, &indices[1]);
         }
-        InnerToken::T_DollarBraced { op, .. } if is_multi_dim(op) => {
+        InnerToken::T_DollarBraced { op, .. } if is_multi_dim(p.dialect, op) => {
             about(out, t);
         }
         _ => {}
@@ -291,8 +293,8 @@ fn about(out: &mut Out, t: &Token) {
 }
 
 /// `getBracedModifier (concat $ oversimplify l) matches ^\[.*\]\[.*\]`.
-fn is_multi_dim(l: &Token) -> bool {
-    let modifier = get_braced_modifier(&oversimplify_concat(l));
+fn is_multi_dim(dialect: Dialect, l: &Token) -> bool {
+    let modifier = get_braced_modifier(dialect, &oversimplify_concat(l));
     matches_bracket_bracket(&modifier)
 }
 
@@ -671,7 +673,7 @@ fn bashism(p: &Parameters, t: &Token, out: &mut Out) {
         T_Array(_) => warn_msg(out, p, id, 3030, "arrays are"),
         T_CoProc { .. } => warn_msg(out, p, id, 3032, "coproc is"),
 
-        T_Function { name, .. } if !is_variable_name(name) => {
+        T_Function { name, .. } if !is_variable_name(Dialect::Sh, name) => {
             warn_msg(
                 out,
                 p,
@@ -765,7 +767,12 @@ fn on_some_line(s: &[char], re: fn(&[char]) -> bool) -> bool {
 
 fn bashism_dollar_braced(p: &Parameters, id: Id, op: &Token, out: &mut Out) {
     let s = oversimplify_concat(op);
-    let cs: Vec<char> = s.chars().collect();
+    // The expressions below know the ASCII letters of a name.
+    let is_another_letter = |c: char| !c.is_ascii() && is_variable_char(p.dialect, c);
+    let cs: Vec<char> = s
+        .chars()
+        .map(|c| if is_another_letter(c) { 'a' } else { c })
+        .collect();
     if !is_busybox(p) {
         if on_some_line(&cs, re_3057) {
             warn_msg(out, p, id, 3057, "string indexing is");
@@ -792,7 +799,7 @@ fn bashism_dollar_braced(p: &Parameters, id: Id, op: &Token, out: &mut Out) {
     if on_some_line(&cs, re_3059) {
         warn_msg(out, p, id, 3059, "case modification is");
     }
-    let var = get_braced_reference(&s);
+    let var = get_braced_reference(p.dialect, &s);
     if is_bash_variable(p, &var) {
         warn_msg(out, p, id, 3028, &format!("{var} is"));
     }

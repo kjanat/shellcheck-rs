@@ -33,10 +33,11 @@ use crate::cfg::CFVariableProp;
 use crate::cfg::InternalError;
 use crate::cfg::Node;
 use crate::cfg::Scope;
-use crate::cfg::build_graph;
+use crate::cfg::build_graph_as;
 use crate::data::INTERNAL_VARIABLES;
 use crate::data::SPECIAL_INTEGER_VARIABLES;
 use crate::data::VARIABLES_WITHOUT_SPACES;
+use crate::dialect::Dialect;
 
 // The number of iterations for DFA to stabilize
 const ITERATION_COUNT: i64 = 1_000_000;
@@ -2033,7 +2034,16 @@ pub fn analyze_control_flow(
     params: &CFGParameters,
     t: &Token,
 ) -> Result<CFGAnalysis, InternalError> {
-    let cfg = build_graph(*params, t)?;
+    analyze_control_flow_as(*params, Dialect::Bash, t)
+}
+
+/// [`analyze_control_flow`] with the dialect that says which names are those of a variable.
+pub(crate) fn analyze_control_flow_as(
+    params: CFGParameters,
+    dialect: Dialect,
+    t: &Token,
+) -> Result<CFGAnalysis, InternalError> {
+    let cfg = build_graph_as(params, dialect, t)?;
     let Some(&(entry, exit)) = cfg.cf_id_to_range.get(&t.id) else {
         return Err(InternalError("Missing root"));
     };
@@ -2254,7 +2264,7 @@ mod tests {
             cf_pipefail: false,
             cf_source_as_boundary: false,
         };
-        let cfg = build_graph(params, &root).expect("the graph builds");
+        let cfg = build_graph_as(params, Dialect::Bash, &root).expect("the graph builds");
         let mut ctx = Ctx::new(&cfg.cf_graph);
         let mut reachable = new_internal_state();
         reachable.s_is_reachable = Some(true);

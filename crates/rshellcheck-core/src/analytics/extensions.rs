@@ -7,6 +7,7 @@ use crate::ast::InnerToken;
 use crate::ast::Token;
 use crate::ast_lib::get_literal_string;
 use crate::ast_lib::get_literal_string_ext;
+use crate::dialect::Dialect;
 
 /// Exactly one insertion, deletion, substitution, or adjacent transposition.
 /// Directory separators must stay intact: compare components, not path bytes.
@@ -89,17 +90,17 @@ pub(super) fn check_interpreter_path(_params: &Parameters, root: &Token, out: &m
 
 // Retain simple parameter identities when a double-quoted action expands at
 // trap registration. Unknown substitutions remain unknown, never executable.
-fn trap_action(token: &Token) -> Option<String> {
+fn trap_action(dialect: Dialect, token: &Token) -> Option<String> {
     get_literal_string_ext(token, &|part| {
         let InnerToken::T_DollarBraced { op, .. } = part else {
             return None;
         };
         let name = get_literal_string(op)?;
-        crate::cfg::is_variable_name(&name).then(|| format!("${{{name}}}"))
+        crate::cfg::is_variable_name(dialect, &name).then(|| format!("${{{name}}}"))
     })
 }
 
-fn trap(token: &Token) -> Option<(String, Vec<String>)> {
+fn trap(dialect: Dialect, token: &Token) -> Option<(String, Vec<String>)> {
     let InnerToken::T_SimpleCommand { words, .. } = &*token.inner else {
         return None;
     };
@@ -107,9 +108,9 @@ fn trap(token: &Token) -> Option<(String, Vec<String>)> {
         return None;
     }
     let mut args = words.iter().skip(1);
-    let mut action = trap_action(args.next()?)?;
+    let mut action = trap_action(dialect, args.next()?)?;
     if action == "--" {
-        action = trap_action(args.next()?)?;
+        action = trap_action(dialect, args.next()?)?;
     }
     if action.is_empty() || action == "-" {
         return None;
@@ -149,7 +150,7 @@ fn cleans_up(action: &str) -> bool {
     cleanup
 }
 
-pub(super) fn check_cleanup_traps(_params: &Parameters, root: &Token, out: &mut Out) {
+pub(super) fn check_cleanup_traps(params: &Parameters, root: &Token, out: &mut Out) {
     /// An execution scope that the walk is collecting. It holds the traps found
     /// so far and the tokens still to visit, with the last token first.
     struct Scope<'a> {
@@ -184,7 +185,7 @@ pub(super) fn check_cleanup_traps(_params: &Parameters, root: &Token, out: &mut 
                 scopes.push(Scope::new(token));
                 continue;
             }
-            if let Some((action, signals)) = trap(token) {
+            if let Some((action, signals)) = trap(params.dialect, token) {
                 scope.traps.push((token, action, signals));
             }
             let first = scope.pending.len();

@@ -68,7 +68,9 @@
 - In a script for ksh, zsh or yash such a letter is part of the name of a
   variable, as in these shells: `é=1; echo "${é}"` gets no SC2276, and
   `for é in a b` parses. ShellCheck gives SC2296 for the `${é}`, and the port
-  gives nothing. In other shells `é=1` is a command and still gets SC2276.
+  gives nothing. Every check takes the whole name: `for aé in 1; do echo "${aé}"; done`
+  gets no SC2154 for an `a`, and an unused `aé=1` gets SC2034. In other shells
+  `é=1` is a command and still gets SC2276.
 - `'Zा'a` gets no SC1011, as in ShellCheck. The vowel sign at the end of the
   string is no letter.
 - A function definition with a backslash and a line break between its name and

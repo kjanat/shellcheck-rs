@@ -2,7 +2,6 @@
 use super::ALMOST_SPACE_CHARS;
 use super::BRACED_QUOTABLE;
 use super::DOUBLE_QUOTABLE;
-use super::Dialect;
 use super::InnerToken;
 use super::PARAM_SUB_SPECIAL_CHARS;
 use super::PResult;
@@ -1404,9 +1403,9 @@ impl Parser {
                     },
                 ));
             }
-            // yash takes a letter outside ASCII in `${é}`, and prints `$é` as it stands.
-            let letters = self.parse_dialect.takes_letters_outside_ascii_in_names()
-                && self.parse_dialect != Dialect::Yash;
+            let letters = self
+                .parse_dialect
+                .takes_letters_outside_ascii_without_braces();
             if starts_a_name(c, letters) {
                 let name = self.read_name(letters)?;
                 let word = self.make_literal_word(&name, word_pos);

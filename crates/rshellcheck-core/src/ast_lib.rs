@@ -820,6 +820,7 @@ mod tests {
     use crate::cfg::get_index_references;
     use crate::cfg::get_offset_references;
     use crate::cfg::is_variable_name;
+    use crate::dialect::Dialect;
 
     fn lit(s: &str) -> Token {
         Token::new(Id(0), InnerToken::T_Literal(s.to_string()))
@@ -1152,137 +1153,149 @@ mod tests {
 
     #[test]
     fn prop_isVariableName1() {
-        assert!(is_variable_name("_fo123"));
+        assert!(is_variable_name(Dialect::Bash, "_fo123"));
     }
 
     #[test]
     fn prop_isVariableName2() {
-        assert!(!is_variable_name("4"));
+        assert!(!is_variable_name(Dialect::Bash, "4"));
     }
 
     #[test]
     fn prop_isVariableName3() {
-        assert!(!is_variable_name("test: "));
+        assert!(!is_variable_name(Dialect::Bash, "test: "));
     }
 
     #[test]
     fn prop_getBracedReference1() {
-        assert_eq!(get_braced_reference("foo"), "foo");
+        assert_eq!(get_braced_reference(Dialect::Bash, "foo"), "foo");
     }
 
     #[test]
     fn prop_getBracedReference2() {
-        assert_eq!(get_braced_reference("#foo"), "foo");
+        assert_eq!(get_braced_reference(Dialect::Bash, "#foo"), "foo");
     }
 
     #[test]
     fn prop_getBracedReference3() {
-        assert_eq!(get_braced_reference("#"), "#");
+        assert_eq!(get_braced_reference(Dialect::Bash, "#"), "#");
     }
 
     #[test]
     fn prop_getBracedReference4() {
-        assert_eq!(get_braced_reference("##"), "#");
+        assert_eq!(get_braced_reference(Dialect::Bash, "##"), "#");
     }
 
     #[test]
     fn prop_getBracedReference5() {
-        assert_eq!(get_braced_reference("#!"), "!");
+        assert_eq!(get_braced_reference(Dialect::Bash, "#!"), "!");
     }
 
     #[test]
     fn prop_getBracedReference6() {
-        assert_eq!(get_braced_reference("!#"), "#");
+        assert_eq!(get_braced_reference(Dialect::Bash, "!#"), "#");
     }
 
     #[test]
     fn prop_getBracedReference7() {
-        assert_eq!(get_braced_reference("!foo#?"), "foo");
+        assert_eq!(get_braced_reference(Dialect::Bash, "!foo#?"), "foo");
     }
 
     #[test]
     fn prop_getBracedReference8() {
-        assert_eq!(get_braced_reference("foo-bar"), "foo");
+        assert_eq!(get_braced_reference(Dialect::Bash, "foo-bar"), "foo");
     }
 
     #[test]
     fn prop_getBracedReference9() {
-        assert_eq!(get_braced_reference("foo:-bar"), "foo");
+        assert_eq!(get_braced_reference(Dialect::Bash, "foo:-bar"), "foo");
     }
 
     #[test]
     fn prop_getBracedReference10() {
-        assert_eq!(get_braced_reference("foo: -1"), "foo");
+        assert_eq!(get_braced_reference(Dialect::Bash, "foo: -1"), "foo");
     }
 
     #[test]
     fn prop_getBracedReference11() {
-        assert_eq!(get_braced_reference("!os*"), "");
+        assert_eq!(get_braced_reference(Dialect::Bash, "!os*"), "");
     }
 
     #[test]
     fn prop_getBracedReference11b() {
-        assert_eq!(get_braced_reference("!os@"), "");
+        assert_eq!(get_braced_reference(Dialect::Bash, "!os@"), "");
     }
 
     #[test]
     fn prop_getBracedReference12() {
-        assert_eq!(get_braced_reference("!os?bar**"), "");
+        assert_eq!(get_braced_reference(Dialect::Bash, "!os?bar**"), "");
     }
 
     #[test]
     fn prop_getBracedReference13() {
-        assert_eq!(get_braced_reference("foo[bar]"), "foo");
+        assert_eq!(get_braced_reference(Dialect::Bash, "foo[bar]"), "foo");
     }
 
     #[test]
     fn prop_getBracedModifier1() {
-        assert_eq!(get_braced_modifier("foo:bar:baz"), ":bar:baz");
+        assert_eq!(
+            get_braced_modifier(Dialect::Bash, "foo:bar:baz"),
+            ":bar:baz"
+        );
     }
 
     #[test]
     fn prop_getBracedModifier2() {
-        assert_eq!(get_braced_modifier("!var:-foo"), ":-foo");
+        assert_eq!(get_braced_modifier(Dialect::Bash, "!var:-foo"), ":-foo");
     }
 
     #[test]
     fn prop_getBracedModifier3() {
-        assert_eq!(get_braced_modifier("foo[bar]"), "[bar]");
+        assert_eq!(get_braced_modifier(Dialect::Bash, "foo[bar]"), "[bar]");
     }
 
     #[test]
     fn prop_getBracedModifier4() {
-        assert_eq!(get_braced_modifier("foo[@]@Q"), "[@]@Q");
+        assert_eq!(get_braced_modifier(Dialect::Bash, "foo[@]@Q"), "[@]@Q");
     }
 
     #[test]
     fn prop_getBracedModifier5() {
-        assert_eq!(get_braced_modifier("@@Q"), "@Q");
+        assert_eq!(get_braced_modifier(Dialect::Bash, "@@Q"), "@Q");
     }
 
     #[test]
     fn prop_getIndexReferences1() {
-        assert_eq!(get_index_references("var[x+y+1]"), ["x", "y"]);
+        assert_eq!(
+            get_index_references(Dialect::Bash, "var[x+y+1]"),
+            ["x", "y"]
+        );
     }
 
     #[test]
     fn prop_getOffsetReferences1() {
-        assert_eq!(get_offset_references(":bar"), ["bar"]);
+        assert_eq!(get_offset_references(Dialect::Bash, ":bar"), ["bar"]);
     }
 
     #[test]
     fn prop_getOffsetReferences2() {
-        assert_eq!(get_offset_references(":bar:baz"), ["bar", "baz"]);
+        assert_eq!(
+            get_offset_references(Dialect::Bash, ":bar:baz"),
+            ["bar", "baz"]
+        );
     }
 
     #[test]
     fn prop_getOffsetReferences3() {
-        assert_eq!(get_offset_references("[foo]:bar"), ["bar"]);
+        assert_eq!(get_offset_references(Dialect::Bash, "[foo]:bar"), ["bar"]);
     }
 
     #[test]
     fn prop_getOffsetReferences4() {
-        assert_eq!(get_offset_references("[foo]:bar:baz"), ["bar", "baz"]);
+        assert_eq!(
+            get_offset_references(Dialect::Bash, "[foo]:bar:baz"),
+            ["bar", "baz"]
+        );
     }
 
     // It is the path `/env` that makes a shebang an env shebang. A word `env`

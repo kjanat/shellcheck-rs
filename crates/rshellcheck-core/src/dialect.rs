@@ -142,6 +142,13 @@ impl Dialect {
         matches!(self, Self::Ksh | Self::Zsh | Self::Yash)
     }
 
+    /// Whether the shell takes such a letter in `$é` too. yash takes it in `${é}`, and prints `$é` as
+    /// it stands.
+    #[must_use]
+    pub const fn takes_letters_outside_ascii_without_braces(self) -> bool {
+        self.takes_letters_outside_ascii_in_names() && !matches!(self, Self::Yash)
+    }
+
     /// Resolves the name in a `shell=` directive or a shebang. Accepts every
     /// [`Dialect::name`] and upstream's `shellForExecutable` aliases.
     #[must_use]

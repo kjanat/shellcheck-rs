@@ -348,10 +348,10 @@ fn a_letter_outside_ascii_is_part_of_a_name_where_the_shell_takes_it() {
     for dialect in [Dialect::Ksh, Dialect::Zsh] {
         assert_eq!(codes_as(Some(dialect), "é=1; echo \"$é\""), [0; 0]);
     }
-    // yash prints `$é` as it stands, and an `é` after the value of `a`.
+    // yash prints `$é` as it stands, and an `é` after the value of `a`. Nothing uses the `é`.
     assert_eq!(
         codes_as(Some(Dialect::Yash), "é=1; echo \"$é\" \"$aé\""),
-        [2154]
+        [2034, 2154]
     );
     // The other shells run a command with the name `é=1`.
     for dialect in Dialect::ALL {
@@ -361,4 +361,101 @@ fn a_letter_outside_ascii_is_part_of_a_name_where_the_shell_takes_it() {
     // The script names its shell.
     let codes = codes_as(None, "#!/bin/sh\n# shellcheck shell=ksh\né=1; echo \"$é\"");
     assert_eq!(codes, [0; 0]);
+}
+
+/// The findings for a name with such a letter are those for a name in ASCII: each check takes the
+/// whole name. ksh93 1.0.8, zsh 5.9 and yash 2.55 give `aé` and `aq` the same value in the
+/// expansions, the assignments, `for`, `read` and the arithmetic.
+#[test]
+fn each_check_takes_the_whole_name_with_a_letter_outside_ascii() {
+    let findings = |dialect: Dialect, script: &str| -> Vec<String> {
+        let spec = CheckSpec {
+            script: format!("{script}\n"),
+            ..CheckSpec::default()
+        };
+        check_script_as(Rc::new(NoExternalSources), &spec, Some(dialect))
+            .comments
+            .iter()
+            .map(|comment| {
+                let place = (comment.start.column, comment.end.column);
+                let (code, message) = (comment.comment.code, &comment.comment.message);
+                format!("{place:?} SC{code} {message}").replace('é', "q")
+            })
+            .collect()
+    };
+    // Each script with the name for the `@`, and a code for the ones that must have a finding.
+    let with_braces = [
+        ("@=1; echo \"${@}\" \"${@:-x}\" \"${#@}\" \"${@%x}\"", None),
+        ("for @ in a b; do echo \"${@}\"; done", None),
+        ("read -r @; echo \"${@}\"", None),
+        ("f() { typeset @=1; echo \"${@}\"; }; f", None),
+        ("f() { local @; @=1; echo \"${@}\"; }; f", None),
+        ("@=1; echo $((@ + 1)); (( @ += 1 ))", None),
+        ("x=(a b); @=1; echo \"${x[@]}\" \"${x[@ + 1]}\"", None),
+        ("trap 'echo \"${@}\"' EXIT; @=1", None),
+        ("export @=1; readonly @", None),
+        ("echo \"${@}\"", Some(2154)),
+        ("echo $((@ + 1))", Some(2154)),
+        ("@=1", Some(2034)),
+        ("for @ in a b; do :; done", Some(2034)),
+        ("f() { typeset @=1; }; f", Some(2034)),
+        ("@='a b'; echo ${@}", None),
+        (": ${@:=x}", Some(2223)),
+        ("read -r ${@}", Some(2229)),
+        ("@=1; x=@+1; echo \"$x\"", Some(2100)),
+        ("@=1; (@=2); echo \"${@}\"", Some(2030)),
+        ("${@}=1", Some(2281)),
+        ("@=1; set @ 1", Some(2121)),
+        ("x=1; @=1; echo \"${@$x}\"", Some(2082)),
+        ("@=1; echo \"${\"@\"}\"", Some(2297)),
+    ];
+    let without_braces = [
+        ("for @ in 1; do echo \"$@\"; done", Some(2043)),
+        ("@=1; echo \"$@\" $(($@ + 1))", None),
+        ("PS1='$@'; @=1", None),
+        ("echo \"$@\"", Some(2154)),
+        ("@='a b'; echo $@", None),
+        ("@=1; echo '$@'", Some(2016)),
+        ("[[ $@ == $@ ]]", Some(2154)),
+    ];
+    let check = |dialect: Dialect, script: &str, code: Option<i64>| {
+        for (name, ascii) in [("aé", "aq"), ("éa", "qa"), ("é", "q")] {
+            let script = script.replace('@', name);
+            let found = findings(dialect, &script);
+            let place = format!("{} {script}", dialect.name());
+            assert_eq!(
+                found,
+                findings(dialect, &script.replace(name, ascii)),
+                "{place}"
+            );
+            match code {
+                Some(code) => {
+                    let code = format!(" SC{code} ");
+                    assert!(
+                        found.iter().any(|f| f.contains(&code)),
+                        "{place}: {found:?}"
+                    );
+                }
+                None => assert!(
+                    !found
+                        .iter()
+                        .any(|f| f.contains(" SC2154 ") || f.contains(" SC2034 ")),
+                    "{place}: {found:?}"
+                ),
+            }
+        }
+    };
+    for dialect in [Dialect::Ksh, Dialect::Zsh, Dialect::Yash] {
+        for (script, code) in with_braces {
+            check(dialect, script, code);
+        }
+    }
+    for dialect in [Dialect::Ksh, Dialect::Zsh] {
+        for (script, code) in without_braces {
+            check(dialect, script, code);
+        }
+    }
+    // The other shells take no such name, and the findings stay those of ShellCheck.
+    assert_eq!(codes_as(Some(Dialect::Bash), "read -r aé"), [0; 0]);
+    assert!(findings(Dialect::Bash, "echo \"${aé}\"")[0].contains("a is referenced"));
 }
