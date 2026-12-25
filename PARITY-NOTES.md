@@ -765,23 +765,23 @@ upstream reads one behind a `}`. The shells open it at each call, so both tools 
 SC2120 for `f() { echo; } >"$1"; f`, and the port also lacks it without braces.
 
 The harness asks the shell that the port checks the script as whether it accepts
-the script. A script that sets `extglob` gets that option there, if a plain `shopt
--s extglob` stands on a line above the first extended glob: bash parses a line before
-it runs it, and a backslash at its end adds the next one. All of this must hold too:
+the script. A script that sets `extglob` gets that option there, if bash certainly
+runs `shopt -s extglob` above the first extended glob. The harness accepts only this:
 
-- Only plain commands stand before it on its line. An error in an expansion or an
-  assignment, as in `echo $((1/0)); shopt -s extglob`, drops the rest of the line.
-- Its line has only printable ASCII characters and tabs. The parser takes a no-break
-  space for a space and drops a carriage return, and bash does neither.
-- No extended glob stands in a substitution above it, except behind `==`, `=` or `!=`
-  in `[[ .. ]]`. `bash -n` skips the commands in here documents, in backticks and in
-  `[[ .. ]]`.
-- Nothing can switch it off or keep bash from running it. No other text names `shopt`
-  or `extglob`. The whole text of an `eval` is one assignment, and a `trap` for
-  `DEBUG`, `ERR` or `RETURN` has no expansion. Above the option there is no `noexec`,
-  `set -n`, `expand_aliases`, `eval`, `mapfile`, `trap` except for `EXIT`, or command
-  with its name in an expansion. A sourced file, or a name put together from
-  variables, could still undo the option, and the harness does not look at that.
+- The option stands alone on its line. Each line above it is empty, a comment, `set`
+  with options such as `-e` or `-o pipefail`, `shopt` with options such as `nullglob`,
+  or an assignment of plain text and `$name`. Any other command there could stop bash,
+  as `eval "$x"`, a trap or an alias can.
+- No other text names `extglob` or posix mode, also not in a comment.
+- The whole text of an `eval` is one assignment, and a `trap` for `DEBUG`, `ERR` or
+  `RETURN` has no expansion.
+- The script has no no-break space, carriage return or other such character, which the
+  parser reads in another way than bash.
+
+A sourced file, a value in that assignment, or a name that is put together from
+variables or written with escapes could still undo the option, and the harness does not
+look at that. `-n` runs no `alias` either, so a script that has aliases and switches
+them on is never explained in this way.
 
 The shell also runs a function with a body of the same kind. The harness then asks
 the oracle about the same script with `{` before the body and `; }` behind it. The
