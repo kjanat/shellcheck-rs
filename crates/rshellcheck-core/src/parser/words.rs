@@ -15,6 +15,7 @@ use super::UNICODE_DOUBLE_QUOTES;
 use super::UNICODE_SINGLE_QUOTES;
 use super::ast_lib;
 use super::is_glob_class_terminator;
+use super::is_letter;
 use super::is_upstream_variable_char;
 use super::unescape_backtick;
 use crate::syntax_error::Construct;
@@ -239,7 +240,7 @@ impl Parser {
             .suspect_char_after_quotes()
             .or_else(|| self.peek().filter(|&c| c == '\''))
         {
-            if s.chars().next_back().is_some_and(char::is_alphabetic) && c.is_alphabetic() {
+            if s.chars().next_back().is_some_and(is_letter) && is_letter(c) {
                 self.problem_at(
                     end,
                     end,

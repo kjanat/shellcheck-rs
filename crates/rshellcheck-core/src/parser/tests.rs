@@ -2033,6 +2033,11 @@ mod keyword_separator_and_failure_tests {
             assert!(!has(&without_case, 1078, 1, 6), "{without_case:?}");
         }
         assert!(!has("echo 'it'日\n", 1011, 1, 9));
+        // Unicode calls a vowel sign alphabetic. It is no letter, and ShellCheck looks for one.
+        assert!(!has("echo 'Z\u{93e}'ж\n", 1011, 1, 9));
+        assert!(!has("echo 'Z\u{93e}'a\n", 1011, 1, 9));
+        assert!(has("echo 'a\nZ\u{93e}'ж\n", 1078, 1, 6));
+        assert!(has("echo '日'a\n", 1011, 1, 8));
     }
 
     // readGenericEscaped = ... return $ if x == '\n' then [] else ['\\', x]

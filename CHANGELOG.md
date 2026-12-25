@@ -52,16 +52,18 @@
   ShellCheck. `env` starts no shell for a text with an open quote or an empty
   first word. Such a line got no warning.
 - `curl http://h/a&été` gets SC1132, as in ShellCheck. The `&` ends the command
-  before a letter outside ASCII too.
+  before a letter outside ASCII that has a case too.
 - `echo 'l'été est lé'` gets SC1011, and `"foo`, a line feed and `bar"été` get
   SC1078 and SC1079, as in ShellCheck. A quote that ends before a letter outside
-  ASCII is suspect too. `"It costs $"é` gets SC1135.
+  ASCII that has a case is suspect too. `"It costs $"é` gets SC1135.
 - `\été` gets no SC1001. The backslash turns off an alias, as in `\ls`.
 - A line continuation in backticks, as in `` `a\ `` and ``b`c``, is no line
   feed. It got SC1078 and SC1079, and ShellCheck gives neither.
 - `é() { echo hi; }` and `function é { echo hi; }` parse, as in bash and
   ShellCheck. A letter outside ASCII that has a case is part of the name of a
   function. The parser stopped at it with SC1036 or SC1083.
+- `'Zा'a` gets no SC1011, as in ShellCheck. The vowel sign at the end of the
+  string is no letter.
 - A function definition with a backslash and a line break between its name and
   the parentheses, such as `foo \` and `() { echo hi; }`, is valid. The parser
   refused it with SC1036 and SC1088.

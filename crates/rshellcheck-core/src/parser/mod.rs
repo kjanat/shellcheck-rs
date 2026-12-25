@@ -1936,6 +1936,18 @@ pub fn parse_script_with(
 /// The codes that say the parse failed or stopped short of the end.
 const STOPPED_PARSE_CODES: [i64; 6] = [1009, 1070, 1072, 1073, 1088, 1089];
 
+/// Haskell's `isAlpha`: a letter of the Unicode categories L. `char::is_alphabetic` takes a vowel
+/// sign and a circled letter too.
+fn is_letter(c: char) -> bool {
+    static LETTER: std::sync::LazyLock<Option<regex::Regex>> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"^\p{L}$").ok());
+    c.is_ascii_alphabetic()
+        || !c.is_ascii()
+            && LETTER
+                .as_ref()
+                .is_some_and(|letter| letter.is_match(c.encode_utf8(&mut [0; 4])))
+}
+
 /// Whether Parsec's `upper <|> lower` takes a character outside ASCII: a letter of the Unicode
 /// categories Lu, Lt or Ll.
 ///
