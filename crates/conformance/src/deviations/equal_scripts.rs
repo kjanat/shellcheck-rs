@@ -1173,7 +1173,7 @@ mod tests {
             "#!/bin/bash\ncat <<E\n$(cd '/a\n')\n`cd '/b\n'`\nE\n",
             "#!/bin/bash\ncat <<E\n$(printf '%y\n*d' 1)\nE\n",
             "#!/bin/bash\ncat <<E\n${1:-x\n[1][2]}\nE\n",
-            "#!/bin/bash\ncat <<E\n${b:\n-3}\nE\n",
+            "#!/bin/bash\ncat <<E\n${b[\n1]:-x}\nE\n",
             // Both give SC2183, with another number of variables.
             "#!/bin/bash\nprintf '%s%y\n*d' 1\n",
         ] {

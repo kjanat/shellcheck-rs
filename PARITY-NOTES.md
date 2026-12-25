@@ -1687,6 +1687,7 @@ printf '%s\n' "echo '" "-e' x" | shellcheck -f gcc -s dash -
 printf '%s\n' 'echo "$1" | sed '"'s/a/b/" "p'" | shellcheck -f gcc -s bash -
 printf '%s\n' "printf '%y" "*d' 1" | shellcheck -f gcc -s bash -
 printf '%s\n' "set 'a" "-Z'" | shellcheck -f gcc -s sh -
+printf '%s\n' 'echo "${a[' '1]:-x}"' | shellcheck -f gcc -s bash -
 ```
 
 ```
@@ -1708,13 +1709,16 @@ printf '%s\n' "set 'a" "-Z'" | shellcheck -f gcc -s sh -
 -:1:5: warning: In POSIX sh, set flag -Z is undefined. [SC3041]
 ```
 
+```
+-:1:7: warning: a is referenced but not assigned. [SC2154]
+```
+
 It gives nothing for these:
 
 ```sh
 printf '%s\n' "cd '/tmp" "'" | shellcheck -f gcc -s bash -
 printf '%s\n' "mkdir -p -m 0755 'x/y" "../b'" | shellcheck -f gcc -s bash -
 printf '%s\n' 'a=(1 2); echo "${a[1' '][2]}"' | shellcheck -f gcc -s bash -
-printf '%s\n' 'echo "${a:' '-3}"' | shellcheck -f gcc -s bash -
 ```
 
 **What the shell does**
@@ -1729,9 +1733,9 @@ $ dash -c "echo '
 $ bash -c "cd '/tmp
 '"
 bash: line 2: cd: $'/tmp\n': No such file or directory
-$ bash -c 'a=hello; echo "${a:
--3}"'
-llo
+$ bash -c 'echo "${a[
+1]:-x}"'
+x
 ```
 
 dash and bash print `ok` for `set 'a`, `-Z'; echo ok`. bash runs `sed` with `s/a/b/`
@@ -1742,8 +1746,8 @@ the mode to the last one.
 **Port: diverges.** Deviation `text-over-lines`. In ShellCheck's patterns `^` and `$`
 match at each line of a text, and `.` matches no line feed. The port matches the
 whole text. So it does not give the findings above. It gives SC2164 at 1:1 for the
-`cd`, SC2174 at 1:10 for the `mkdir`, SC2180 at 1:16 for the array and SC2154 at 1:7
-for the last script.
+`cd`, SC2174 at 1:10 for the `mkdir` and SC2180 at 1:16 for the array. The SC2154 that
+only the port gives for `"${a:<LF>-3}"` belongs to `guard-after-line-feed`.
 
 The harness puts a space in place of each line feed in the text of such a finding and
 asks ShellCheck again. A `sed` script gets an `-e` for each line, as in
