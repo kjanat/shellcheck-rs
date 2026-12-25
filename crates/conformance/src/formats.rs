@@ -11,6 +11,7 @@
 //! sampled script whose findings differ is skipped, and the summary counts it. Those findings are
 //! what `real-scripts` reports.
 
+use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 use std::path::Path;
 use std::path::PathBuf;
@@ -270,13 +271,17 @@ fn compare(
 }
 
 /// Take the `sources` list out of a json1 document of the port. A comment can't hold the text
-/// that starts the list, because a string has a backslash before each quote.
+/// that starts the list, because a string has a backslash before each quote. Nothing is taken out
+/// when something else than the end of the document follows the list.
 fn drop_sources(document: &mut Vec<u8>) {
     const LIST: &[u8] = br#","sources":["#;
     if let Some(at) = document
         .windows(LIST.len())
         .rposition(|bytes| bytes == LIST)
-        && document.ends_with(b"]}\n")
+        && serde_json::from_slice::<BTreeMap<String, Vec<String>>>(
+            &[b"{", &document[at + 1..]].concat(),
+        )
+        .is_ok_and(|tail| tail.len() == 1)
     {
         document.truncate(at);
         document.extend_from_slice(b"}\n");
@@ -373,6 +378,10 @@ mod tests {
                 r#"{"comments":[{"message":",\"sources\":["}]}"#,
             ),
             (r#"{"comments":[]}"#, r#"{"comments":[]}"#),
+            (
+                r#"{"comments":[],"sources":[],"more":["a"]}"#,
+                r#"{"comments":[],"sources":[],"more":["a"]}"#,
+            ),
         ] {
             let mut document = format!("{document}\n").into_bytes();
             drop_sources(&mut document);
