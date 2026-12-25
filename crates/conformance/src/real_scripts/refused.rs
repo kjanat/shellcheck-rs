@@ -365,7 +365,12 @@ fn accepts(shell: &str, script: &[u8], limit: Duration) -> Result<bool, String> 
         let ask = |script: &[u8]| {
             Oracle::run_within(Command::new(shell).args(*options), Some(script), limit)
                 .and_then(|run| run.exit_code())
-                .map(|code| code == 0)
+                .and_then(|code| match code {
+                    0 => Ok(true),
+                    // From 126 on, a shell says that it could not run something.
+                    1..126 => Ok(false),
+                    _ => Err(format!("exit {code}")),
+                })
                 .map_err(|why| format!("{asked}: {why}"))
         };
         // Its exit status says something about the script only if it tells these two apart.
@@ -769,6 +774,11 @@ mod tests {
             (
                 "case $(cat) in :) exit 0 ;; if) exit 2 ;; esac; kill -9 $$",
                 "killed by a signal",
+            ),
+            // Status 126 is for a program that can't be run, and no answer about the syntax.
+            (
+                "case $(cat) in :) exit 0 ;; if) exit 2 ;; esac; exit 126",
+                "exit 126",
             ),
         ] {
             drop(fake_oracle(scratch.path(), body));
