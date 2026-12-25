@@ -68,6 +68,33 @@
 - Where such a script does not parse, the port says what ShellCheck says.
   `cat <<E $((` with nothing below it ends in "Here document was not correctly
   terminated." The message was empty.
+- SC2055, SC2056 and SC2252 ("always true") stay silent when the value is compared
+  with something that the script only knows when it runs, such as
+  `(( a != b || a != c ))` and `[[ $a != "$b" || $a != "$c" ]]`. Both tests are
+  false when `a`, `b` and `c` are all equal. ShellCheck warns there.
+- SC2333 and SC2334 ("always false") stay silent for
+  `[ "$a" -eq 10 ] && [[ "$a" -eq 010 ]]`, which is true for `a=010`, for a number
+  outside -2^63 to 2^63 - 1 in `[[ ]]` or `(( ))`, which can wrap around to the
+  other one, and in bash for `$'\cA'` and `$'\x01'`, which are the same character.
+- SC2016 also finds a command in backticks that starts on the line after the
+  backtick, with or without an indent, when the backticks hold the whole quoted
+  text. It stays silent for a Markdown code fence in a quoted text, such as
+  ` ```sh ` before the lines of an example.
+- SC2164 stays silent for a `cd` whose status a function returns through an
+  assignment, such as `f() { x=$(cd "$dir"); }`. The port warned there, and
+  ShellCheck does not. It still warns for `x=$(cd "$dir") >"$(mktemp)"` in bash,
+  ksh and yash, which return the status of `mktemp` there.
+- SC9002 stays silent when another trap of the same shell cleans up at EXIT, such
+  as `trap 'rm -f "$tmp"' EXIT` before `trap 'rm -f "$tmp"; exit 1' INT`, and when
+  the trap also names ERR, or RETURN inside a function. The EXIT trap can also call a
+  function of the script that cleans up, such as `finish`. An EXIT or RETURN trap in a
+  subshell does not count for the shell around it, nor does one in a pipeline, a
+  background command, a coprocess or a substitution. So `trap 'rm -f "$tmp"' INT` next
+  to `trap 'rm -f "$tmp"' EXIT | cat` now gets the warning. An EXIT trap also covers a
+  signal trap in a function, a pipeline or a background command below it, as in
+  `f() { trap 'rm -f "$tmp"' INT; }; trap 'rm -f "$tmp"' EXIT`. A handler that
+  only sends the signal again, such as `trap 'trap - INT; kill -INT $$' INT`, is
+  no cleanup.
 - A function definition with a backslash and a line break between its name and
   the parentheses, such as `foo \` and `() { echo hi; }`, is valid. The parser
   refused it with SC1036 and SC1088.

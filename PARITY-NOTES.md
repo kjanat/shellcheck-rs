@@ -1119,7 +1119,126 @@ two scripts give
 ```
 
 `f() { cd /missing; return; }` and a final `cd` in a status-preserving branch
-stay exempt, as upstream has them.
+stay exempt, as upstream has them. So does a `cd` that ends the last command
+substitution of a command with assignments only, because that command returns
+the status of the substitution:
+
+```
+$ bash -c 'f() { x=$(cd /missing); }; f; echo "status $?"'
+environment: line 1: cd: /missing: No such file or directory
+status 1
+$ bash -c 'f() { x=$(cd /missing; pwd); }; f; echo "status $?"'
+environment: line 1: cd: /missing: No such file or directory
+status 0
+```
+
+Dash gives status 2 and 0. The second one gets SC2164.
+
+A redirection that runs a command takes the status in bash, ksh93 and yash, so
+the port warns for these three. Dash, busybox, mksh, oksh, loksh, zsh and posh
+return the status of the `cd`, and the port is silent for them, as upstream is.
+Each of these shells was run at every version in `validity/sources.toml`, and
+all versions of a shell give the same status. The output below is of bash
+5.2.21, ksh93u+m 1.0.8, yash 2.55, dash 0.5.12, busybox 1.36.1, mksh R59c, oksh
+7.9, loksh 7.9, zsh 5.9 and posh 0.14.1:
+
+```
+$ bash -c 'f() { x=$(cd /missing) >$(echo /dev/null); }; f; echo "status $?"'
+environment: line 1: cd: /missing: No such file or directory
+status 0
+$ bash --posix -c 'f() { x=$(cd /missing) >$(echo /dev/null); }; f; echo "status $?"'
+environment: line 1: cd: /missing: No such file or directory
+status 0
+$ ksh93 -c 'f() { x=$(cd /missing) >$(echo /dev/null); }; f; echo "status $?"'
+ksh93: f[1]: cd: /missing: [No such file or directory]
+status 0
+$ yash -c 'f() { x=$(cd /missing) >$(echo /dev/null); }; f; echo "status $?"'
+cd: `/missing': No such file or directory
+status 0
+$ dash -c 'f() { x=$(cd /missing) >$(echo /dev/null); }; f; echo "status $?"'
+dash: 1: cd: can't cd to /missing
+status 2
+$ busybox sh -c 'f() { x=$(cd /missing) >$(echo /dev/null); }; f; echo "status $?"'
+sh: cd: line 0: can't cd to /missing: No such file or directory
+status 2
+$ mksh -c 'f() { x=$(cd /missing) >$(echo /dev/null); }; f; echo "status $?"'
+E: mksh: cd: /missing: No such file or directory
+status 2
+$ oksh -c 'f() { x=$(cd /missing) >$(echo /dev/null); }; f; echo "status $?"'
+oksh: cd: /missing - No such file or directory
+status 1
+$ loksh -c 'f() { x=$(cd /missing) >$(echo /dev/null); }; f; echo "status $?"'
+loksh: cd: /missing - No such file or directory
+status 1
+$ zsh -c 'f() { x=$(cd /missing) >$(echo /dev/null); }; f; echo "status $?"'
+f:cd: no such file or directory: /missing
+status 1
+$ zsh --emulate sh -c 'f() { x=$(cd /missing) >$(echo /dev/null); }; f; echo "status $?"'
+f:cd: no such file or directory: /missing
+status 1
+$ posh -c 'f() { x=$(cd /missing) >$(echo /dev/null); }; f; echo "status $?"'
+posh: cd: /missing - No such file or directory
+status 1
+```
+
+Backticks, `"${n:-$(echo /dev/null)}"` as the target and `$(true)` in a here
+document give the same status in each shell. `sh` is bash on one system and dash
+on the next, and bosh, osh, brush, FreeBSD sh and NetBSD sh were not run. For
+these the port gives what upstream gives. The table is
+`Dialect::redirection_takes_the_status`, which the check and the class both read.
+
+A process substitution in the redirection is another case, with a table of its
+own, `Dialect::process_substitution_takes_the_status`. Bash returns the status of
+the `cd` for `>( )` at every version. For `<( )` it does so up to 4.4.18, and
+returns 0 from 5.0 on:
+
+```
+$ bash-4.4.18 -c 'f() { x=$(cd /missing) 2> >(cat >&2); }; f; echo "status $?"'
+environment: line 0: cd: /missing: No such file or directory
+status 1
+$ bash-4.4.18 -c 'f() { x=$(cd /missing) < <(true); }; f; echo "status $?"'
+environment: line 0: cd: /missing: No such file or directory
+status 1
+$ bash-5.2.37 -c 'f() { x=$(cd /missing) 2> >(cat >&2); }; f; echo "status $?"'
+environment: line 1: cd: /missing: No such file or directory
+status 1
+$ bash-5.2.37 -c 'f() { x=$(cd /missing) < <(true); }; f; echo "status $?"'
+environment: line 1: cd: /missing: No such file or directory
+status 0
+$ ksh93 -c 'f() { x=$(cd /missing) 2> >(cat >&2); }; f; echo "status $?"'
+ksh93: f[1]: cd: /missing: [No such file or directory]
+status 0
+$ ksh93 -c 'f() { x=$(cd /missing) < <(true); }; f; echo "status $?"'
+ksh93: f[1]: cd: /missing: [No such file or directory]
+status 0
+```
+
+So the port warns in ksh for both and in bash for neither. It does not know the
+version of bash, so for `<( )` it gives what upstream gives. Zsh returns 1 and
+busybox from 1.34.1 on returns 2 for both. The other shells that were run refuse
+the script.
+
+Upstream's exemption asks for a body in braces. A subshell as the body returns
+the status of its last command in the same way, and upstream warns:
+
+```sh
+printf '%s\n' 'f() ( cd /missing )' | shellcheck -s bash -f gcc -
+```
+
+```
+-:1:7: warning: Use 'cd ... || exit' or 'cd ... || return' in case cd fails. [SC2164]
+```
+
+```
+$ bash -c 'f() ( cd /missing ); f; echo "status $?"'
+environment: line 1: cd: /missing: No such file or directory
+status 1
+$ dash -c 'f() ( cd /missing ); f; echo "status $?"'
+dash: 1: cd: can't cd to /missing
+status 2
+```
+
+The port gives nothing there, as for `f() { cd /missing; }`.
 
 The external oracle is pristine upstream. Rust unit tests and the frozen
 snapshot corpus preserve the correction. The differential harness sanctions
@@ -1129,8 +1248,18 @@ statement before a closing `return` or `exit`) and a subsequent command, loop
 iteration (including `select`), non-final pipeline position, negation,
 asynchronous execution, command substitution, or case fallthrough. A final
 pipeline command propagates its failure and does not earn an extra SC2164
-warning. All remaining diagnostics must agree exactly; other SC2164 differences
-still fail.
+warning. Neither does a command substitution that is the whole value of a lone
+assignment, as in `f() { x=$(cd /missing); }`, unless a redirection of that
+command runs a command and the two tables above say that it takes the status. The
+other way
+round, an SC2164 that only upstream gives is sanctioned at the exact span of a
+directory command whose status a function with a subshell as its body returns:
+every construct between the command and the body is a last list item, the only
+command of a pipeline, a branch end of `if`, the right side of `&&` or `||`, a
+redirected command, or the lone assignment above. A redirection of that
+assignment may run a command only where the two tables say that the status of the
+`cd` stays. All remaining diagnostics must agree exactly; other SC2164
+differences still fail.
 
 ## Follow-up diagnostics
 
@@ -1267,8 +1396,44 @@ findings when `withheld_equal_constant_warnings` in
 `crates/rshellcheck-core/src/analytics/mod.rs` reports the same one.
 
 A string with an escape that shells read differently, such as `$'\cA'`, only
-equals the same text. An empty number is 0 in `[ ]` in ksh, mksh, oksh,
+equals the same text. For bash the port reads `\c` and a letter as bash does, so
+`$'\cA'` equals `$'\x01'` there. An empty number is 0 in `[ ]` in ksh, mksh, oksh,
 loksh and zsh, and in `[[ ]]` outside yash and busybox. The others refuse it.
+With `!=` a test that the shell refuses fails, so the other test decides and
+the port gives no "always true".
+
+ShellCheck also warns where the script doesn't say what the value is compared
+with, and where the shell reads two numbers as one:
+
+```sh
+printf '%s\n' 'a=1 b=1 c=1; (( a != b || a != c )) || echo false' | shellcheck -f gcc -s bash -
+```
+
+```
+-:1:24: warning: You probably wanted && here, otherwise it's always true. [SC2056]
+```
+
+```
+$ bash -c 'a=1 b=1 c=1; (( a != b || a != c )) || echo false'
+false
+$ bash -c 'lol=0; [[ $lol -ne cow || $lol -ne foo ]] || echo false'
+false
+$ bash -c 'a=1; [[ $a -eq 1 && $a -eq 18446744073709551617 ]] && echo true'
+true
+$ bash -c 'a=010; [ "$a" -eq 10 ] && [[ "$a" -eq 010 ]] && echo true'
+true
+```
+
+The port gives no warning where a constant is an expansion, where a number is
+not written in digits with at most one sign before them (a variable name,
+`0x10`, `1+1`), where `[[ ]]` or `(( ))` gets a number outside -2^63 to
+2^63 - 1, and where `[ ]` and `[[ ]]` read one text with a leading zero as the two
+numbers. A sign is part of the number: `-1` and `-01` are one number, `-1` and `-2`
+are two. `[ ]` refuses a number outside that range in bash and dash, so a test with
+one fails for every value there. Dash reads `-9223372036854775808` as
+-9223372036854775807 in `$(( ))`, so the port takes it for unknown there. The
+second and third script are ShellCheck's own `prop_checkOrNeq2` and
+`prop_checkOrNeq1`.
 
 ShellCheck also warns about `(( a++ == 1 && a++ == 2 ))`, which is true for `a=1`.
 The port adds the step to the first constant. It gives no warning for a value with
@@ -1285,7 +1450,14 @@ ShellCheck gives nothing. With `printf hello` on one line it gives SC2016.
 **Port: diverges.** Deviation `backticks-over-lines`. The port gives SC2016 at 1:6
 for both. Backticks on different lines count when they come in pairs, a command
 name follows the first one, and it is not in a comment. So a drawing of a
-tree with `` `-- `` stays silent.
+tree with `` `-- `` stays silent. The name can stand on a later line with an
+indent, when nothing follows the backtick on its own line and the backticks
+hold the whole quoted text. Inside other text a line break after the backtick
+also opens a template literal of JavaScript or a name in SQL. The port stays
+silent there, and so misses a command that starts on the next line inside
+other text. A backtick next to
+another one counts for nothing: it is a code fence of Markdown, such as
+` ```sh `, and in double quotes bash would run the lines of the fence.
 The harness puts the text on one line and asks ShellCheck again. It must give
 SC2016 at the same place.
 
@@ -1364,6 +1536,92 @@ reports a warning with the same span and message for the script. That
 function runs the port's own SC9002 check over the AST. The rest must equal the
 oracle's findings, or satisfy another class. An unparsable script counts as a
 divergence.
+
+The class does not test whether an SC9002 is right. ShellCheck has no such
+warning, so the evidence is the port's own check, and every SC9002 the port
+gives is sanctioned. What decides is the shell. In these the cleanup also runs
+without a signal, or the handler only sends the signal again, and the port
+stays silent:
+
+```
+$ bash -c 'touch t; trap "rm -f t" EXIT; trap "rm -f t; trap - INT; kill -INT \$\$" INT'; ls t
+ls: cannot access 't': No such file or directory
+$ bash -c 'f() { touch t; trap "rm -f t; trap - RETURN" RETURN INT TERM; }; f; ls t'
+ls: cannot access 't': No such file or directory
+$ bash -c 'touch t; trap "rm -f t" ERR INT; false; ls t'
+ls: cannot access 't': No such file or directory
+$ bash -c 'trap "trap - INT EXIT; kill -INT \$BASHPID" EXIT INT; exit 0'; echo "exit $?"
+exit 130
+```
+
+The last one is the handler `trap - INT; kill -INT $BASHPID` with EXIT added, as
+the warning advised: a normal `exit 0` then dies of SIGINT.
+
+In a subshell `$$` is not the subshell but the shell that runs the script. The
+handler there stops the script at a signal, and the warning would again give bad
+advice:
+
+```
+$ bash -c '(trap "kill -TERM \$\$" INT); echo after'; echo "exit $?"
+after
+exit 0
+$ bash -c '(trap "kill -TERM \$\$" INT EXIT); echo after'; echo "exit $?"
+Terminated
+exit 143
+```
+
+A subshell does not keep the EXIT trap of the shell around it, and the EXIT trap of
+a subshell runs when that one ends. So an EXIT trap in a pipeline, a background
+command, a coprocess, a substitution or `( )` does not cover the shell around it,
+which keeps the warning. The other way round, the EXIT trap of the shell around a
+pipeline or a background command runs when that shell ends. An EXIT trap can also
+clean up in a function. In these the handlers only print what they do, and dash
+prints the same:
+
+```
+$ bash -c 'trap "echo clean" INT; trap "echo clean" EXIT | cat; echo made'
+clean
+made
+$ bash -c 'trap "echo clean" EXIT; { trap "echo clean" INT; echo made; } & wait'
+made
+clean
+$ bash -c 'finish() { echo clean; }; trap finish EXIT; trap "echo clean; exit 1" INT; echo made'
+made
+clean
+```
+
+The check does not follow values, and it follows a call only from an EXIT trap to a
+function. It stays silent, although the cleanup does not run at exit:
+
+- when the EXIT trap removes something else than the signal trap;
+- when `trap - EXIT` removes the EXIT trap again, a later EXIT trap replaces it, or the
+  script never reaches it;
+- when the EXIT trap calls a function that only a subshell defines, as in
+  `(finish() { rm -f "$tmp"; }); trap finish EXIT`, where the shell says that it finds no
+  `finish`;
+- when the trap also names ERR, as in `trap 'rm -f "$tmp"' ERR INT TERM`. Bash does not
+  run it at a normal end, at `exit 1`, or, without `set -E`, when a command fails in a
+  function;
+- when only a pipeline part, a background command, a coprocess or a process
+  substitution knows the file, as in
+  `{ tmp=$(mktemp); trap 'rm -f "$tmp"' INT; } | cat` below
+  `trap 'rm -f "$tmp"' EXIT`;
+- when the shell does not wait for a background command, and the EXIT trap runs too
+  early.
+
+It warns, although an EXIT trap does the work:
+
+- for a signal trap in `( )` or `$( )` below an EXIT trap that removes the same
+  file;
+- for an EXIT trap that a function sets, as in `init() { trap cleanup EXIT; }; init`;
+- for an EXIT trap in a process substitution that ends together with the script, as in
+  `exec > >(trap 'rm -f "$pipe"' EXIT; tee log)`;
+- for a signal trap in a function that a subshell with the EXIT trap calls, as in
+  `{ trap cleanup EXIT; f; } | cat`;
+- for an EXIT trap whose function calls another function to clean up, or comes from
+  another file, unless one of the two has the name `cleanup`;
+- for an EXIT trap with `sudo rm`, `xargs rm` or `find -delete`, for one in double
+  quotes with `$(...)` or `${tmp%/}`, and for the signal name `exit` in lower case.
 
 ## SC9003: scripts that bash refuses
 

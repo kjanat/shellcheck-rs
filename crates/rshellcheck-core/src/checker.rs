@@ -622,6 +622,19 @@ mod source_tests {
             "if true; then if true; then cd /missing; fi; echo continued; fi",
             "if true; then cd /missing; echo continued; fi; return",
             "if true; then cd /missing; echo continued; fi; exit $?",
+            "x=$(cd /missing; pwd)",
+            "x=$(cd /missing)$(true)",
+            "x=$(cd /missing) y=$(true)",
+            "x=$(cd /missing)${y:-$(true)}",
+            "x=$(cd /missing)$((1 + $(echo 1)))",
+            "x=($(cd /missing) $(true))",
+            "x[$(true)]=$(cd /missing)",
+            "local x=$(cd /missing)",
+            "export x=$(cd /missing)",
+            "x=$(cd /missing) true",
+            "echo $(cd /missing)",
+            "x=$(cd /missing | cat)",
+            "x=$(! cd /missing)",
         ] {
             let script = format!("#!/bin/bash\nf() {{ {body}; }}\n");
             assert!(check(&script).contains(&2164), "{script}");
@@ -644,9 +657,172 @@ mod source_tests {
             "set -o pipefail; printf x | cd /missing",
             "cd /missing || return 1; echo continued",
             "if cd /missing; then echo succeeded; fi",
+            // An assignment without a command returns the status of its last command
+            // substitution: 1 in bash and 2 in dash for each of these.
+            "x=$(cd /missing)",
+            "x=`cd /missing`",
+            "x=\"$(cd /missing)\"",
+            "x=a$(cd /missing)b",
+            "x=$(true)$(cd /missing)",
+            "x=$(true) y=$(cd /missing)",
+            "x=$(cd /missing) y=1",
+            "x=$(echo a; cd /missing)",
+            "x=$( (cd /missing) )",
+            "x=$(if true; then cd /missing; fi)",
+            "x=$(cd /missing) >/dev/null",
+            "x=$(x=$(cd /missing))",
+            "if true; then x=$(cd /missing); fi",
         ] {
             let script = format!("#!/bin/bash\nf() {{ {body}; }}\n");
             assert!(!check(&script).contains(&2164), "{script}");
+        }
+    }
+
+    /// Bash and dash return the status of the last substitution only, for each of these.
+    #[test]
+    fn only_the_last_cd_of_an_assignment_gives_its_status() {
+        for (command, warnings) in [
+            ("x=$(cd /a)$(cd /b)$(cd /c)", 2),
+            ("x=\"$(cd /a) $(cd /b)\" y=$(cd /c)", 2),
+            ("x=$(cd /a)$(cd /b) y=$(true)", 2),
+            ("x=$(cd /a)$(cd /b); y=$(cd /c)$(cd /d)", 3),
+        ] {
+            let script = format!("#!/bin/bash\nf() {{ {command}; }}\n");
+            let codes = check(&script);
+            let found = codes.iter().filter(|&&code| code == 2164).count();
+            assert_eq!(found, warnings, "{script}");
+        }
+    }
+
+    /// Bash, ksh93 and yash run the substitution of a redirection last and return its status, 0,
+    /// from `f`. Dash, busybox, mksh, oksh, loksh, zsh and posh return the failure of the `cd`.
+    /// The others follow ShellCheck: `sh` is bash on one system and dash on the next, and the
+    /// rest were not run.
+    #[test]
+    fn a_redirection_that_runs_a_command_loses_the_status_of_an_assignment() {
+        for function in [
+            "f() { x=$(cd /missing) >$(echo /dev/null); }",
+            "f() { x=$(cd /missing) 2>`echo /dev/null`; }",
+            "f() { x=$(cd /missing) > \"${n:-$(echo /dev/null)}\"; }",
+            "f() { x=$(cd /missing) <<EOF\n$(true)\nEOF\n}",
+        ] {
+            for dialect in Dialect::ALL {
+                let script = format!("# shellcheck shell={}\n{function}\n", dialect.name());
+                assert_eq!(
+                    check(&script).contains(&2164),
+                    matches!(dialect, Dialect::Bash | Dialect::Ksh | Dialect::Yash),
+                    "{script}"
+                );
+            }
+        }
+        // Dash cannot read these.
+        for function in [
+            "f() { x=$(cd /missing) <<<$(true); }",
+            "f() { x=$(cd /missing) <<<\"$(true)\"; }",
+            "f() { x=$(cd /missing) >$(echo /dev/null) 2> >(cat); }",
+            "f() { x=$(cd /missing) 2> >(cat) >$(echo /dev/null); }",
+        ] {
+            assert!(
+                check(&format!("#!/bin/bash\n{function}\n")).contains(&2164),
+                "{function}"
+            );
+        }
+        // No command runs for these, and bash returns 1.
+        for function in [
+            "f() { x=$(cd /missing) >/dev/null 2>&1; }",
+            "f() { x=$(cd /missing) >\"${nul:-/dev/null}\"; }",
+            "f() { x=$(cd /missing) <<EOF\nplain\nEOF\n}",
+            "f() { { x=$(cd /missing); } >$(echo /dev/null); }",
+        ] {
+            assert!(
+                !check(&format!("#!/bin/bash\n{function}\n")).contains(&2164),
+                "{function}"
+            );
+        }
+    }
+
+    /// Ksh93 returns 0 from `f` for a process substitution in either direction. Bash returns 1
+    /// for `>(...)`, and for `<(...)` up to 4.4. From 5.0 on it returns 0 for `<(...)`, so the
+    /// port follows ShellCheck there: silence for braces and SC2164 for a subshell.
+    #[test]
+    fn a_process_substitution_in_a_redirection_loses_the_status_only_where_a_run_showed_it() {
+        for (redirection, subshell_warns_in_bash) in [
+            ("2> >(cat >&2)", false),
+            ("> >(echo $(true))", false),
+            ("< <(true)", true),
+            ("< <(true) 2> >(cat)", true),
+        ] {
+            for (shell, brace_warns, subshell_warns) in [
+                ("ksh", true, true),
+                ("bash", false, subshell_warns_in_bash),
+                ("zsh", false, false),
+                ("busybox", false, false),
+                ("sh", false, true),
+            ] {
+                for (open, close, warns) in [("{", "; }", brace_warns), ("(", " )", subshell_warns)]
+                {
+                    let script = format!(
+                        "# shellcheck shell={shell}\nf() {open} x=$(cd /missing) {redirection}{close}\n"
+                    );
+                    assert_eq!(check(&script).contains(&2164), warns, "{script}");
+                }
+            }
+        }
+    }
+
+    /// ShellCheck warns for a body that is a subshell. The port is silent only where a run
+    /// showed that `f` returns the failure of the `cd`.
+    #[test]
+    fn a_subshell_body_keeps_the_warning_where_the_status_is_unknown() {
+        for dialect in Dialect::ALL {
+            let script = format!(
+                "# shellcheck shell={}\nf() ( x=$(cd /missing) >$(echo /dev/null) )\n",
+                dialect.name()
+            );
+            assert_eq!(
+                check(&script).contains(&2164),
+                !matches!(
+                    dialect,
+                    Dialect::Dash
+                        | Dialect::BusyboxSh
+                        | Dialect::Mksh
+                        | Dialect::Oksh
+                        | Dialect::Loksh
+                        | Dialect::Zsh
+                        | Dialect::Posh
+                ),
+                "{script}"
+            );
+        }
+    }
+
+    /// A subshell as the body returns the status of its last command as braces do: 1 in bash
+    /// and 2 in dash for each of the first list. ShellCheck gives SC2164 for them.
+    #[test]
+    fn a_subshell_as_the_function_body_returns_the_status_of_its_last_cd() {
+        for function in [
+            "f() ( cd /missing )",
+            "f() ( true; cd /missing )",
+            "f() ( { cd /missing; } )",
+            "f() ( if true; then cd /missing; fi )",
+            "f() ( false || cd /missing )",
+            "f() ( x=$(cd /missing) )",
+            "f() ( cd /missing ) >/dev/null",
+        ] {
+            assert!(
+                !check(&format!("#!/bin/bash\n{function}\n")).contains(&2164),
+                "{function}"
+            );
+        }
+        for function in [
+            "f() ( cd /missing; echo continued )",
+            "f() ( cd /missing | cat )",
+            "f() ( x=$(cd /missing) >$(echo /dev/null) )",
+        ] {
+            assert!(
+                check(&format!("#!/bin/bash\n{function}\n")).contains(&2164),
+                "{function}"
+            );
         }
     }
 
