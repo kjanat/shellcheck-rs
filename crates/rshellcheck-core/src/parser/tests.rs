@@ -1222,19 +1222,21 @@ mod coproc_glob_dollar_tests {
         assert!(!has_note("# hello\necho hi\n", 1017));
     }
 
+    /// The findings in a bash script, each with its line and column.
+    fn codes(script: &str) -> Vec<(i64, i64, i64)> {
+        crate::check_script(&crate::interface::CheckSpec {
+            script: script.to_string(),
+            shell_type_override: Some(Shell::Bash),
+            ..crate::interface::CheckSpec::default()
+        })
+        .comments
+        .iter()
+        .map(|c| (c.comment.code, c.start.line, c.start.column))
+        .collect()
+    }
+
     #[test]
     fn a_carriage_return_counts_where_the_grammar_has_whitespace() {
-        let codes = |script: &str| -> Vec<(i64, i64, i64)> {
-            crate::check_script(&crate::interface::CheckSpec {
-                script: script.to_string(),
-                shell_type_override: Some(Shell::Bash),
-                ..crate::interface::CheckSpec::default()
-            })
-            .comments
-            .iter()
-            .map(|c| (c.comment.code, c.start.line, c.start.column))
-            .collect()
-        };
         // Behind a keyword, and in the lookahead for the end of a brace literal.
         assert_eq!(codes("if\r\ntrue; then x; fi"), [(1017, 1, 3)]);
         assert_eq!(codes("function\rf { x; }"), [(1017, 1, 9)]);
@@ -1256,19 +1258,35 @@ mod coproc_glob_dollar_tests {
         );
     }
 
+    /// The shell keeps the backslash and the carriage return.
+    #[test]
+    fn a_carriage_return_behind_a_backslash_in_a_parameter_expansion_is_text() {
+        assert_eq!(
+            codes("x=1\necho \"${x#\\\r}\"\necho $y\n"),
+            [(1017, 2, 12), (2154, 3, 6), (2086, 3, 6)]
+        );
+        assert_eq!(
+            codes("x=1\necho ${x#a\\\rb\\\r}\necho $y\n"),
+            [(1017, 2, 12), (1017, 2, 15), (2154, 3, 6), (2086, 3, 6)]
+        );
+        let literals = |text: &str| -> Vec<String> {
+            let mut p = Parser::new("-", text);
+            let parts = reblessive::Stack::new()
+                .enter(|stk| p.read_braced_parts(stk))
+                .finish();
+            let parts = parts.expect("parts");
+            let literal = |part: &Token| match &*part.inner {
+                InnerToken::T_Literal(text) => Some(text.clone()),
+                _ => None,
+            };
+            parts.iter().filter_map(literal).collect()
+        };
+        assert_eq!(literals("x#\\\r"), ["x#\\\r"]);
+        assert_eq!(literals("x#\\\r\n"), ["x#"]);
+    }
+
     #[test]
     fn a_carriage_return_without_a_line_feed_ends_the_parse() {
-        let codes = |script: &str| -> Vec<(i64, i64, i64)> {
-            crate::check_script(&crate::interface::CheckSpec {
-                script: script.to_string(),
-                shell_type_override: Some(Shell::Bash),
-                ..crate::interface::CheckSpec::default()
-            })
-            .comments
-            .iter()
-            .map(|c| (c.comment.code, c.start.line, c.start.column))
-            .collect()
-        };
         assert_eq!(codes("echo hi \rx"), [(1017, 1, 9), (1072, 1, 10)]);
         // The directives do not cover the error, which comes before what they do cover.
         assert_eq!(

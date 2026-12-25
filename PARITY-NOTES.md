@@ -743,7 +743,7 @@ refuse the script. No class covers that: the difference counts.
 
 ---
 
-### 16. A carriage return in a directive ends the parse
+### 16. A carriage return in a directive or behind a backslash in `${..}` ends the parse
 
 **Reproduce**
 
@@ -784,9 +784,39 @@ The harness asks bash and dash whether such a line is a comment, and asks the
 oracle about the same script with blanks from each such carriage return to the end
 of its line. The other findings must be equal.
 
-A carriage return without a line feed between commands or in a plain comment,
-such as `# a\rb`, still ends the parse in both tools. The shell accepts both, so
-that is a bug to fix here.
+**The same behind a backslash in `${..}`.** The shell removes a backslash before a
+line feed. Before a carriage return it keeps both characters:
+
+```sh
+printf 'value=x\necho "${value#\\\r}"\necho $undefined\n' | shellcheck -s bash -
+```
+
+bash and dash print `x` and an empty line. ShellCheck prints:
+
+```
+-:2:6: note: The mentioned syntax error was in this double quoted string. [SC1009]
+-:2:7: error: Couldn't parse this parameter expansion. Fix to allow more checks. [SC1073]
+-:2:16: error: Literal carriage return. Run script through tr -d '\r' . [SC1017]
+-:2:17: error:  Fix any mentioned problems and try again. [SC1072]
+```
+
+`readBraceEscaped` tries the same `linefeed` behind the backslash. The port keeps
+both characters and goes on:
+
+```
+-:2:16: error: Literal carriage return. Run script through tr -d '\r' . [SC1017]
+-:3:6: warning: undefined is referenced but not assigned. [SC2154]
+-:3:6: note: Double quote to prevent globbing and word splitting. [SC2086]
+```
+
+The harness asks bash and dash for such an expansion, with and without quotes. The
+twin has a dot in place of the carriage return. A finding that quotes the text, such
+as the SC2163 of `export ${\<CR>x?}`, differs between the two, so that script counts
+as a divergence.
+
+A carriage return without a line feed between commands, in a plain comment such as
+`# a\rb`, or behind a backslash in double quotes, such as `"a\<CR>b"`, still ends
+the parse in both tools. The shell accepts all three, so that is a bug to fix here.
 
 ---
 

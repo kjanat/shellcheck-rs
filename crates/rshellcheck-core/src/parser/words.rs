@@ -1618,12 +1618,17 @@ impl Parser {
                         self.bump();
                         continue;
                     }
-                    // `linefeed` reads the one before a line feed, and fails
-                    // on one that stands alone.
+                    // The same with a carriage return before the line feed.
+                    // The shell keeps one that stands alone. Upstream's
+                    // `linefeed` refuses the script there.
                     Some('\r') => {
                         self.bump();
                         self.carriage_return()?;
-                        self.char('\n')?;
+                        if self.peek() == Some('\n') {
+                            self.bump();
+                        } else {
+                            s.push_str("\\\r");
+                        }
                         continue;
                     }
                     Some(n) if BRACED_QUOTABLE.contains(n) => {
