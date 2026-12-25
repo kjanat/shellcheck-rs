@@ -1144,6 +1144,11 @@ impl Parser {
         anns: &[Annotation],
         f: impl AsyncFnOnce(&mut Self, &mut Stk) -> PResult<T>,
     ) -> PResult<T> {
+        // Past a commitment the parse is over in Parsec: a directive read there
+        // has no say in the notes on the failure, and one around it stays in scope.
+        if self.committed {
+            return f(self, stk).await;
+        }
         let from = self.ann_contexts.len();
         let start_idx = self.idx;
         self.push_disables(anns);
@@ -1160,7 +1165,7 @@ impl Parser {
             }
         }
         let r = f(self, stk).await;
-        if (r.is_ok() || self.idx == start_idx) && !anns.is_empty() {
+        if (r.is_ok() || self.idx == start_idx) && !self.committed && !anns.is_empty() {
             self.pop_ctx();
         }
         r

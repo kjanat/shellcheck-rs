@@ -1432,6 +1432,32 @@ mod coproc_glob_dollar_tests {
         );
     }
 
+    /// The notes on a failure ask the directives in scope where the parse failed, not those that
+    /// this parser reads after it.
+    #[test]
+    fn a_directive_silences_a_failure_only_from_around_it() {
+        let codes = |script: &str| -> Vec<i64> {
+            let notes = fatal_notes(script);
+            notes.iter().map(|(code, ..)| *code).collect()
+        };
+        let reported = [1073, 1009, 1072];
+        for failing in ["cat <<E\n$(')\nE", "cat <(a |)", "x=$([ a)"] {
+            for below in ["f() { echo; }", "a >", "a[$(for i in a; done)]=1"] {
+                let script = format!("{failing}\n# shellcheck disable=all\n{below}\n");
+                assert_eq!(codes(&script), reported, "{script}");
+            }
+            let script = format!("echo hi\n# shellcheck disable=all\n{failing}\necho hi\n");
+            assert_eq!(codes(&script), [0; 0], "{script}");
+        }
+        // The directive is in a text that is parsed on its own.
+        for script in [
+            "cat <<E\n$(# shellcheck disable=all\n')\nE\n",
+            "a[$(# shellcheck disable=all\n')]=1\n",
+        ] {
+            assert_eq!(codes(script), [0; 0], "{script}");
+        }
+    }
+
     fn fatal_notes(script: &str) -> Vec<(i64, i64, String)> {
         parse_script("-", script)
             .notes

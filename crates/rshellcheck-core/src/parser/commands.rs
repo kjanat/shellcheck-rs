@@ -1840,6 +1840,7 @@ impl Parser {
             });
             self.committed = true;
             self.frozen_contexts = Some(contexts);
+            self.ann_contexts.clone_from(&sub.ann_contexts);
             self.merge_sub(sub);
             None
         }
@@ -3010,6 +3011,7 @@ impl Parser {
         } else {
             None
         };
+        let annotations = sub.ann_contexts.clone();
         self.merge_sub(sub);
         if let Ok(parts) = result {
             Ok(parts)
@@ -3018,6 +3020,7 @@ impl Parser {
             // straight back out, and the contexts it was left in -- the
             // here document's own among them -- are what gets reported.
             self.contexts.clone_from(&contexts);
+            self.ann_contexts = annotations;
             self.failure = failure.map(|failure| Failure {
                 origin: FailureOrigin::SubParse(syntax_error.map(|error| {
                     Box::new(

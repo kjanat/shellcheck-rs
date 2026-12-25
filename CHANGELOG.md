@@ -56,6 +56,10 @@
 - `ParsedScript::syntax_error` returns an error wherever SC1070, SC1072, SC1088
   or SC1089 is reported. It returned `None` where a `disable` directive hid only
   SC1073 or another more precise code, and for the backticks above.
+- A `disable` directive below a syntax error no longer hides the error, as in
+  `cat <(a |)` with `# shellcheck disable=all` and `f() { echo; }` below it. One
+  inside the `$(..)` of a here document or an array index now does hide an error
+  there. Both are as in ShellCheck.
 - A here document that waits for its body starts after the line that ends
   `$((..))`, as in the shells. For `cat <<E $(( 1 +` with ` 2 ))` on the next
   line, the body is what follows that line. The port reported SC1102 and SC2046
