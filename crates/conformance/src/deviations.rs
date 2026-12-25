@@ -3065,7 +3065,7 @@ fn starts_no_command(
 }
 
 /// The script with the command `:` below that many lines, each time in front of what is there. It
-/// takes two columns, which [`without_the_command_in_front`] takes off again.
+/// takes two columns, which [`without_commands_in_front`] takes off again.
 fn with_commands_below(script: &str, lines_above: &[usize]) -> String {
     let mut twin = String::new();
     let mut lines = script.split_inclusive('\n');
@@ -4202,17 +4202,20 @@ fn refused_carriage_returns(
     agree_or_explain(classes, &twin, filename, shell, &rest, &answer, runner)
 }
 
-/// A finding on the script of [`with_commands_below`], at its place in the script itself.
-fn without_the_command_in_front(key: CommentKey, lines_above: &[usize]) -> CommentKey {
+/// The findings on the script of [`with_commands_below`], at their places in the script itself.
+fn without_commands_in_front(keys: Vec<CommentKey>, lines_above: &[usize]) -> Vec<CommentKey> {
     let has_one = |line: i64| {
         let above = usize::try_from(line - 1);
         above.is_ok_and(|above| lines_above.contains(&above))
     };
-    with_each_place(key, |line, column| {
+    let place = |line: &mut i64, column: &mut i64| {
         if has_one(*line) && *column > 2 {
             *column -= 2;
         }
-    })
+    };
+    keys.into_iter()
+        .map(|key| with_each_place(key, place))
+        .collect()
 }
 
 /// The twin of [`refused_carriage_returns`], and what the port finds in it. `reported` is all that
@@ -4307,10 +4310,7 @@ fn twin_without_carriage_returns(
         );
         // The oracle still stops here at a carriage return that the port does not report.
         let answer = answer_for_a_twin(&before_commands, filename, shell, runner)?;
-        let answer: Vec<_> = answer
-            .into_iter()
-            .map(|key| without_the_command_in_front(key, &refused.lines_above_nothing))
-            .collect();
+        let answer = without_commands_in_front(answer, &refused.lines_above_nothing);
         // An answer that stops above them says nothing of them. Both tools read on behind an error
         // in backticks.
         let stops_above = |k: &CommentKey| match k.code {
