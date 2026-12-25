@@ -393,7 +393,8 @@ fn two_different_constants(params: &Parameters, t: &Token) -> Option<TwoConstant
         let message = format!("You probably wanted {connective} here, otherwise it's always true.");
         Some(TwoConstants {
             warning: make_comment(Severity::WarningC, t.id(), code, &message),
-            can_equal_both: can_equal_both(params, op == "-ne", value, first, second),
+            // A test with a number that the shell refuses fails, so the other one decides.
+            can_equal_both: can_equal_both(params, op == "-ne", true, value, first, second),
         })
     };
     match &*t.inner {
@@ -491,7 +492,7 @@ fn two_equal_constants(params: &Parameters, t: &Token) -> Option<TwoConstants> {
             format!("You probably wanted {connective} here, otherwise it's always false.");
         Some(TwoConstants {
             warning: make_comment(Severity::WarningC, t.id(), code, &message),
-            can_equal_both: can_equal_both(params, op == "-eq", value, first, second),
+            can_equal_both: can_equal_both(params, op == "-eq", false, value, first, second),
         })
     };
     match &*t.inner {
@@ -621,6 +622,36 @@ impl Reader {
         let value = u128::from_str_radix(digits, 8).ok()?;
         Some(value.to_string())
     }
+
+    /// The value of a written number, which is a sign and digits. `None` where the shell refuses it.
+    fn read(self, dialect: Dialect, (negative, digits): (bool, String)) -> Option<Value> {
+        let is_test_command = matches!(self, Self::Test(ConditionType::SingleBracket));
+        // `[ ]` refuses a number outside -2^63 to 2^63 - 1 in bash and dash. `[[ ]]` and `(( ))`
+        // wrap around in bash, so two such numbers can be the same one. The other shells were not
+        // asked.
+        let refuses_a_large_one =
+            is_test_command && matches!(dialect, Dialect::Bash | Dialect::Dash);
+        let large = (!refuses_a_large_one).then_some(Value::Unknown);
+        // 2^63 has 22 digits in octal.
+        if digits.trim_start_matches('0').len() > 22 {
+            return large;
+        }
+        let digits = self.number(dialect, &digits)?;
+        let sign = if negative { "-" } else { "" };
+        match format!("{sign}0{digits}").parse() {
+            // Dash reads -2^63 as -2^63 + 1 in `$(( ))`, and mksh has fewer bits.
+            Ok(i64::MIN) if dialect != Dialect::Bash && !refuses_a_large_one => large,
+            Ok(value) => Some(Value::Known(value)),
+            Err(_) => large,
+        }
+    }
+}
+
+/// What a shell reads from a written number.
+enum Value {
+    Known(i64),
+    /// A number that is too large, and wraps around in some way.
+    Unknown,
 }
 
 /// What a second evaluation of a value gives.
@@ -655,11 +686,13 @@ fn counts_in_an_index(braced: &Token) -> bool {
         .is_some_and(|(index, _)| index.contains("++") || index.contains("--"))
 }
 
-/// Whether `value` can equal the first constant and then the second one. It can't where a constant
-/// is unknown.
+/// Whether `value` can equal the first constant and then the second one. It can where the script
+/// doesn't say what a constant is, as in `$a != $b || $a != $c`. `when_refused` is the answer
+/// where the shell reads no number from a constant.
 fn can_equal_both(
     params: &Parameters,
     are_numbers: bool,
+    when_refused: bool,
     value: &Token,
     (reader1, constant1): (Reader, &Token),
     (reader2, constant2): (Reader, &Token),
@@ -667,31 +700,65 @@ fn can_equal_both(
     let SecondValue::Step(step) = second_value(value) else {
         return true;
     };
-    let (Some(first), Some(second)) = (
-        ast_lib::comparable_literal_string(constant1),
-        ast_lib::comparable_literal_string(constant2),
-    ) else {
-        return false;
-    };
     if !are_numbers {
-        return first == second;
+        // Bash reads `$'\cA'` as the byte 1. The other shells were not asked.
+        let control_characters = params.dialect == Dialect::Bash;
+        return match (
+            ast_lib::comparable_literal_string(constant1, control_characters),
+            ast_lib::comparable_literal_string(constant2, control_characters),
+        ) {
+            (Some(first), Some(second)) => first == second,
+            _ => true,
+        };
     }
+    // The shell computes any other number: `b` is a variable, `0x10` is 16 and `1+1` is 2.
+    let (Some(written1), Some(written2)) = (written_number(constant1), written_number(constant2))
+    else {
+        return true;
+    };
     let (Some(first), Some(second)) = (
-        reader1.number(params.dialect, &first),
-        reader2.number(params.dialect, &second),
+        reader1.read(params.dialect, written1),
+        reader2.read(params.dialect, written2),
     ) else {
-        return false;
+        return when_refused;
     };
-    if step == 0 {
-        return first == second;
+    let (Value::Known(first), Value::Known(second)) = (first, second) else {
+        return true;
+    };
+    let octal = |reader: Reader| reader.reads_octal(params.dialect);
+    if octal(reader1) != octal(reader2) {
+        // `[ $a -eq 10 ] && [[ $a -eq 010 ]]` holds for `a=010`: one test reads it as 10 and
+        // the other one as 8.
+        let (decimal, as_octal) = if octal(reader2) {
+            (first, second)
+        } else {
+            (second, first)
+        };
+        let with_a_zero = i64::from_str_radix(&decimal.to_string(), 8);
+        return step != 0 || first == second || with_a_zero == Ok(as_octal);
     }
-    let value_of = |digits: &str| match digits {
-        "" => Some(0),
-        _ => digits.parse::<i128>().ok(),
+    // A step past the largest number gives the smallest one.
+    first.wrapping_add(step.into()) == second
+}
+
+/// A number that the script writes out: whether a `-` stands before it, and its digits. `None`
+/// for anything the shell has to compute, and for an escape that shells read differently.
+fn written_number(constant: &Token) -> Option<(bool, String)> {
+    let (sign, number) = match &*constant.inner {
+        // `(( a != -1 ))` has the sign as an operator.
+        InnerToken::TA_Unary { op, operand } if op == "-" || op == "+" => {
+            (Some(op.as_str()), operand)
+        }
+        _ => (None, constant),
     };
-    value_of(&first)
-        .and_then(|first| first.checked_add(step.into()))
-        .is_some_and(|next| value_of(&second) == Some(next))
+    let text = ast_lib::comparable_literal_string(number, false)?;
+    let (sign, digits) = match (sign, text.strip_prefix(['-', '+'])) {
+        (None, Some(digits)) => (Some(&text[..1]), digits),
+        _ => (sign, text.as_str()),
+    };
+    let is_written_out =
+        digits.bytes().all(|b| b.is_ascii_digit()) && !(sign.is_some() && digits.is_empty());
+    is_written_out.then(|| (sign == Some("-"), digits.to_string()))
 }
 
 /// SC2050 / SC2193 — `checkConstantIfs`.
@@ -3755,9 +3822,11 @@ mod tests {
 
     // SC2055/2056/2252 checkOrNeq
 
+    // ShellCheck verifies the first two. Bash reads `cow`, `foo` and `lol` as variables there,
+    // and with `lol=0` or `a=0` both tests are false.
     #[test]
     fn prop_checkOrNeq1() {
-        assert!(emits(
+        assert!(!emits(
             check_or_neq,
             "if [[ $lol -ne cow || $lol -ne foo ]]; then echo foo; fi"
         ));
@@ -3765,7 +3834,7 @@ mod tests {
 
     #[test]
     fn prop_checkOrNeq2() {
-        assert!(emits(check_or_neq, "(( a!=lol || a!=foo ))"));
+        assert!(!emits(check_or_neq, "(( a!=lol || a!=foo ))"));
     }
 
     #[test]

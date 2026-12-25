@@ -37,10 +37,14 @@ path deliberately resembling a standard location can be excluded with
 ## SC9002
 
 The default cleanup-trap check spots cleanup handlers registered for INT, TERM, or HUP
-without the same action registered for EXIT (or signal 0) in the same execution
-scope. It recognizes `rm`, `rmdir`, `kill`, `cleanup`, and Docker/Podman
+when no trap of the same shell cleans up at EXIT (or signal 0). It
+recognizes `rm`, `rmdir`, `kill`, `cleanup`, and Docker/Podman
 `stop`, `rm`, or `kill`, including a variable used as the container engine.
 Literal actions and actions containing simple parameter expansions are supported.
+A `kill` that names only `$$` or `$BASHPID`, such as `kill -INT $$`, passes the
+signal on and is no cleanup. In a subshell `$$` is the shell that runs the script.
+There an EXIT trap with `kill -TERM $$` would stop the script each time the
+subshell ends.
 
 ```sh
 trap '"$ENGINE" stop "$CONTAINER_ID"' INT       # warns
@@ -53,12 +57,39 @@ Cleanup handlers may run twice when registered for both EXIT and a signal, so ma
 them idempotent, or have the signal handler exit and leave cleanup to EXIT.
 
 This is a focused heuristic, not resource-lifetime or trap-reachability analysis.
-Matching actions in separate EXIT registrations are recognized textually. It does
-not prove that registration executes, remains installed, or releases a resource.
-Functions, subshells, and command substitutions are treated separately. Arbitrary
-helper names, dynamically assembled actions, and resources without any cleanup
-trap remain outside its coverage. Suppress SC9002 when signal-only cleanup is
-intentional.
+An EXIT trap of the same shell with a recognized cleanup counts, whatever it
+cleans up. So does one that calls a function of the script with such a command in
+it, whatever its name. The check does not look at what that function calls in turn.
+
+A trap that also names ERR, or RETURN inside a function, is left alone: bash runs it
+when a command fails or the function returns, so it is not signal-only. EXIT still
+covers more. An `exit` inside the function skips a RETURN trap. An ERR trap does not run
+at a normal end or at `exit 1`, nor for a command that fails in a function without
+`set -E`. Outside a function a RETURN trap only runs when a sourced file ends, so it
+does not count. Nor does one that a subshell in a function sets: bash does not run it
+when the subshell ends or when the function returns.
+
+A subshell is `( )`, a command or process substitution, a part of a pipeline, a
+background command or a coprocess. With `shopt -s lastpipe` the last part of a
+pipeline is none. An EXIT trap in a subshell covers nothing outside it. An EXIT trap
+covers the signal traps in the pipelines, background commands, coprocesses and
+process substitutions below it. `( )` and `$( )` need an EXIT trap of their own.
+
+```sh
+trap 'rm -f "$tmp"' EXIT
+{ trap 'rm -f "$tmp"; exit 1' INT; work; } | tee log  # covered
+(trap 'rm -f "$tmp"; exit 1' INT; work)               # warns
+```
+
+A function runs in the shell that calls it: an EXIT trap of the shell or function
+that defines it covers a signal trap set inside it. An EXIT trap set inside a
+function covers nothing outside, because the function may never be called.
+
+The check does not prove that registration executes, remains installed, or
+releases a resource. Arbitrary helper names in a signal trap, dynamically assembled
+actions, and resources without any cleanup trap remain outside its coverage.
+[PARITY-NOTES](../PARITY-NOTES.md) lists its known limits. Suppress SC9002 when
+signal-only cleanup is intentional.
 
 ## SC9003
 
