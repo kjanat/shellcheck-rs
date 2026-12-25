@@ -191,7 +191,7 @@ fn up_to_the_shebang(script: &str, filename: &str) -> Option<String> {
         let mut shebang_id = None;
         parsed.root?.visit_preorder(&mut |token| {
             if let InnerToken::T_Script { shebang, .. } = &*token.inner {
-                shebang_id = shebang_id.or(Some(shebang.id()));
+                shebang_id = Some(shebang.id());
             }
         });
         let (_, end) = parsed.positions.get(&shebang_id?)?;
@@ -4916,7 +4916,7 @@ mod tests {
                 assert_eq!(sanctions(&port, &oracle), [""; 0], "{script}");
             }
             // Only the refusal that the oracle gives for those lines counts.
-            let mut another = oracle.clone();
+            let mut another = oracle;
             another[refusal].message.push('.');
             assert_eq!(sanctions(&port, &another), [""; 0], "{script}");
         }
