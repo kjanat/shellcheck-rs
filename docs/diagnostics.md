@@ -81,8 +81,11 @@ shell of the [validity matrix](validity.md). bash 4.0 to 5.3 refuse all of them.
 `a=(1 [b)`.
 
 The check reads scripts for bash only. It skips backticks and the text of a here document, which bash
-parses when the command runs. It also skips the commands of `${ ..; }` up to the first `}`, which bash
-5.2 reads as the text of a parameter expansion; a `$(..)` in there is still checked.
+parses when the command runs. It also skips the text of `${ ..; }`, which bash 5.2 reads as a
+parameter expansion. The first `}` ends that text, unless it is quoted, as in `'}'`, `"}"` and `\}`,
+or belongs to an expansion inside, as in `${b}`. What follows that `}` is checked as commands, so
+`echo ${ { a; } | then b; }` gets SC9003. Inside double quotes the rest is text too, and
+`echo "${ { a; } | then b; }"` gets nothing. A `$(..)` is checked in both places.
 
 The check reports nothing when it can't tell how bash reads the text. `a[ # $(b | then) ]` is an
 example: the parser reads a comment, and bash reads a command substitution in an array index.

@@ -435,6 +435,8 @@ fn text_in_a_brace_command_expansion_gets_no_sc9003() {
         "echo ${ a \\} | then b; }",
         "echo ${ a \"${b}\" \"}\" | then b; }",
         "echo ${ a $(b '}') | then b; }",
+        "echo ${ $(( ${ a; } )); b | then c; }",
+        "echo ${ x[$[${ a; }]]=1; b | then c; }",
         // The first `}` does, and the rest is text in the quotes.
         "echo \"${ { a; } | then b; }\"",
     ] {
@@ -462,6 +464,13 @@ fn text_after_the_first_brace_of_a_command_expansion_gets_sc9003() {
         ("echo ${ { a | then b; } | then b; }", 27, then),
         ("echo ${ { a; }; a=(1 (2)); }", 22, array),
         ("echo ${ a() { b; }; a=(1 (2 3)); }", 26, array),
+        // The `}` in the arithmetic is not the first one of the text.
+        ("echo ${ $(( ${ a; } )); { b; } | then c; }", 34, then),
+        ("echo ${ $[ ${ a; } ]; { b; } | then c; }", 32, then),
+        ("echo ${ x[$(( ${ a; } ))]=1; { b; } | then c; }", 39, then),
+        // Bash looks for the end of the `$(` in the comment too, and finds none.
+        ("echo ${ a | then b; # $((\n }", 13, then),
+        ("echo ${ a | then b; # $(if)\n }", 13, then),
     ] {
         assert_eq!(
             refusals(&spec(script)),

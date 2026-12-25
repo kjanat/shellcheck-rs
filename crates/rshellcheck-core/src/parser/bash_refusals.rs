@@ -103,7 +103,7 @@ pub fn refusals_of_bash(script: &str, parsed: &ParseOutput) -> Vec<Refusal> {
         let is_text = matches!(
             &*token.inner,
             InnerToken::T_DollarBraceCommandExpansion { .. }
-        ) && (place.is_in_double_quotes || !text.has_commands_of_bash(token));
+        ) && (place.is_in_double_quotes || text.is_text_to_bash(token));
         if is_a_list_of_words || is_text || text.is_something_else_in_bash(token) {
             let substitutions = text.substitutions_below(token).into_iter();
             pending.extend(substitutions.map(|(substitution, is_disabled)| {
@@ -346,26 +346,25 @@ impl Text<'_> {
 
     /// bash before 5.3 reads `${ a; }` as the text of a parameter expansion, and stops when the
     /// command runs. The first `}` ends that text: in `${ { a; } | then b; }` bash reads the rest
-    /// as commands.
-    fn has_commands_of_bash(&self, expansion: &Token) -> bool {
+    /// as commands. Where the parser can't read a `$(..)` in the text, neither can bash, and the
+    /// text is no evidence that bash accepts what is in it.
+    fn is_text_to_bash(&self, expansion: &Token) -> bool {
         let Some((start, end)) = self.span_of(expansion) else {
-            return false;
+            return true;
         };
         let (characters, offsets) = self.read();
-        let end_of_a_substitution = |at: usize| {
-            let in_the_tree = self.ends_of_substitutions().get(&(start + at)).copied();
-            Some(in_the_tree? - start)
-        };
-        let IndexEnd::At(length) = end_of_the_index(&characters[start..end], end_of_a_substitution)
-        else {
-            return false;
-        };
-        if start + length == end {
-            return false;
+        let end_of_a_substitution =
+            |at: usize| Some(self.end_of_a_substitution(start + at)? - start);
+        let text = &characters[start..end];
+        match end_of_matched_pair(text, Versions::Before5_3, end_of_a_substitution) {
+            PairEnd::At(length) if start + length < end => {
+                let word = offsets.byte_at(start)..offsets.byte_at(start + length);
+                self.words_of_bash.borrow_mut().push(word);
+                false
+            }
+            PairEnd::At(_) | PairEnd::Never => true,
+            PairEnd::Unclear => false,
         }
-        let word = offsets.byte_at(start)..offsets.byte_at(start + length);
-        self.words_of_bash.borrow_mut().push(word);
-        true
     }
 
     /// `$\<newline>(a)` in an array. bash joins the lines into a command substitution, and the parser
@@ -528,21 +527,19 @@ impl Text<'_> {
         if bracket > self.end.get() || characters.get(bracket) != Some(&'[') {
             return None;
         }
-        let end_of_a_substitution = |start: usize| {
-            let start = bracket + start;
-            let in_the_tree = self.ends_of_substitutions().get(&start).copied();
-            let end = in_the_tree.or_else(|| self.end_of_a_hidden_substitution(start))?;
-            Some(end - bracket)
-        };
-        let end = match end_of_the_index(&characters[bracket..], end_of_a_substitution) {
-            IndexEnd::At(length) => Some(bracket + length),
-            IndexEnd::Unclear if characters[..end_of_the_word].ends_with(&[']']) => return None,
-            IndexEnd::Unclear => {
-                self.end.set(bracket);
-                Some(characters.len())
-            }
-            IndexEnd::Never => None,
-        };
+        let end_of_a_substitution =
+            |start: usize| Some(self.end_of_a_substitution(bracket + start)? - bracket);
+        let end =
+            match end_of_matched_pair(&characters[bracket..], Versions::All, end_of_a_substitution)
+            {
+                PairEnd::At(length) => Some(bracket + length),
+                PairEnd::Unclear if characters[..end_of_the_word].ends_with(&[']']) => return None,
+                PairEnd::Unclear => {
+                    self.end.set(bracket);
+                    Some(characters.len())
+                }
+                PairEnd::Never => None,
+            };
         if let Some(end) = end {
             if end > end_of_the_word {
                 let word = offsets.byte_at(bracket)..offsets.byte_at(end);
@@ -842,6 +839,11 @@ impl Text<'_> {
         })
     }
 
+    fn end_of_a_substitution(&self, start: usize) -> Option<usize> {
+        let in_the_tree = self.ends_of_substitutions().get(&start).copied();
+        in_the_tree.or_else(|| self.end_of_a_hidden_substitution(start))
+    }
+
     fn end_of_a_hidden_substitution(&self, start: usize) -> Option<usize> {
         let mut cached = self.parser.borrow_mut();
         let mut parser = cached.take().unwrap_or_else(|| {
@@ -976,13 +978,21 @@ fn is_a_unary_operator(operator: &str) -> bool {
         .is_some_and(|letter| letter.len() == 1 && UNARY_OPERATORS.contains(letter))
 }
 
-/// Where the `]` of an array index stands.
-enum IndexEnd {
-    /// The length of the text up to and with the `]`.
+/// Where the `]` of an array index or the `}` of an expansion stands.
+enum PairEnd {
+    /// The length of the text up to and with it.
     At(usize),
     Never,
-    /// The parser can't read a command substitution in the index, or versions of bash differ.
+    /// The parser can't read a command substitution in the text, or the versions of bash differ.
     Unclear,
+}
+
+/// The versions of bash that a text is read for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Versions {
+    All,
+    /// Those that read `${ b; }` as text.
+    Before5_3,
 }
 
 /// What `parse_matched_pair` of bash is inside of. Each kind opens other kinds.
@@ -1000,11 +1010,13 @@ enum Opening {
     Backticks,
 }
 
-/// The `]` for the `[` at the start of the text, as `parse_matched_pair` of bash counts them.
-fn end_of_the_index(
+/// The end of the pair that the `[` or the `${` at the start of the text opens, as
+/// `parse_matched_pair` of bash counts them.
+fn end_of_matched_pair(
     text: &[char],
+    versions: Versions,
     end_of_a_substitution: impl Fn(usize) -> Option<usize>,
-) -> IndexEnd {
+) -> PairEnd {
     use Opening::Arithmetic;
     use Opening::Backticks;
     use Opening::DoubleQuotes;
@@ -1033,16 +1045,17 @@ fn end_of_the_index(
             }
             // bash 5.3 reads `${ b; }` in arithmetic, and older versions read it as text.
             (Some(Arithmetic | Parentheses), '$', Some('{'))
-                if after_next().is_some_and(|c| " \t\n|".contains(*c)) =>
+                if versions == Versions::All
+                    && after_next().is_some_and(|c| " \t\n|".contains(*c)) =>
             {
-                return IndexEnd::Unclear;
+                return PairEnd::Unclear;
             }
             (Some(Backticks), _, _) | (Some(Arithmetic | Parentheses), '$', Some('{')) => {}
             (_, '$', Some(opening @ ('(' | '{' | '['))) if !has_escapes => {
                 is_after_a_dollar = false;
                 if *opening == '(' && after_next() != Some(&'(') {
                     let Some(end) = end_of_a_substitution(at) else {
-                        return IndexEnd::Unclear;
+                        return PairEnd::Unclear;
                     };
                     index = end;
                     continue;
@@ -1056,7 +1069,7 @@ fn end_of_the_index(
             }
             (Some(Index | Parameter), '<' | '>', Some('(')) => {
                 let Some(end) = end_of_a_substitution(at) else {
-                    return IndexEnd::Unclear;
+                    return PairEnd::Unclear;
                 };
                 index = end;
             }
@@ -1065,7 +1078,7 @@ fn end_of_the_index(
             (_, '"', _) => open.push(DoubleQuotes),
             (_, '\'', _) => {
                 let Some(end) = end_of_single_quotes(text, index, has_escapes) else {
-                    return IndexEnd::Never;
+                    return PairEnd::Never;
                 };
                 index = end + 1;
             }
@@ -1074,7 +1087,7 @@ fn end_of_the_index(
             | (Some(Parameter), '}', _) => {
                 open.pop();
                 if open.is_empty() {
-                    return IndexEnd::At(index);
+                    return PairEnd::At(index);
                 }
             }
             (None, '[', _) => open.push(Index),
@@ -1085,9 +1098,9 @@ fn end_of_the_index(
         }
     }
     if open.contains(&Parentheses) {
-        IndexEnd::Unclear
+        PairEnd::Unclear
     } else {
-        IndexEnd::Never
+        PairEnd::Never
     }
 }
 
