@@ -6,14 +6,15 @@ a faithful port and gating it against the Haskell binary as an oracle.
 Correct output comes first. An entry's **Port** line says whether the port
 already differs. An entry that the port still reproduces is a bug to fix here.
 A difference needs a *sanctioned deviation*, a class that the conformance
-harness proves from evidence it gathers while comparing. Today there are thirteen
+harness proves from evidence it gathers while comparing. Today there are fourteen
 classes: `upstream-false-parse-error` (the oracle rejects the file, the port
 does not, `<shell> -n` agrees with the port, and the oracle gives the port's
 findings for a twin of the script that it does parse), `interpreter-path-typo`,
 `upstream-function-tail-cd`, `completed-statement-notes`, `unclosed-test-quote`,
 `added-dialect`, `stable-trap-variables`, `equal-constants`,
 `backticks-over-lines`, `backticks-end-here-document`,
-`signal-only-cleanup-trap`, `refused-by-bash` and `split-keyword`. See
+`signal-only-cleanup-trap`, `refused-by-bash`, `split-keyword` and
+`text-over-lines`. See
 `crates/conformance/src/deviations.rs`; missing evidence means the difference
 counts as a divergence, so each class fails closed.
 
@@ -1461,6 +1462,83 @@ another one counts for nothing: it is a code fence of Markdown, such as
 ` ```sh `, and in double quotes bash would run the lines of the fence.
 The harness puts the text on one line and asks ShellCheck again. It must give
 SC2016 at the same place.
+
+## SC2001, SC2164 and others: one line of a text taken for the whole text
+
+```sh
+printf '%s\n' "echo '" "-e' x" | shellcheck -f gcc -s dash -
+printf '%s\n' 'echo "$1" | sed '"'s/a/b/" "p'" | shellcheck -f gcc -s bash -
+printf '%s\n' "printf '%y" "*d' 1" | shellcheck -f gcc -s bash -
+printf '%s\n' "set 'a" "-Z'" | shellcheck -f gcc -s sh -
+```
+
+```
+-:1:6: error: In dash, echo flags besides -n not supported. [SC3036]
+```
+
+```
+-:1:1: note: See if you can use ${variable//search/replace} instead. [SC2001]
+```
+
+```
+-:1:8: warning: This format string has 2 variables, but is passed 1 argument. [SC2183]
+```
+
+```
+-:1:5: warning: In POSIX sh, set flag -
+ is undefined. [SC3041]
+-:1:5: warning: In POSIX sh, set flag -- is undefined. [SC3041]
+-:1:5: warning: In POSIX sh, set flag -Z is undefined. [SC3041]
+```
+
+It gives nothing for these:
+
+```sh
+printf '%s\n' "cd '/tmp" "'" | shellcheck -f gcc -s bash -
+printf '%s\n' "mkdir -p -m 0755 'x/y" "../b'" | shellcheck -f gcc -s bash -
+printf '%s\n' 'a=(1 2); echo "${a[1' '][2]}"' | shellcheck -f gcc -s bash -
+printf '%s\n' 'echo "${a:' '-3}"' | shellcheck -f gcc -s bash -
+```
+
+**What the shell does**
+
+An argument is one text. No line of it is an option, a command or a path by itself:
+
+```
+$ dash -c "echo '
+-e' x"
+
+-e x
+$ bash -c "cd '/tmp
+'"
+bash: line 2: cd: $'/tmp\n': No such file or directory
+$ bash -c 'a=hello; echo "${a:
+-3}"'
+llo
+```
+
+dash and bash print `ok` for `set 'a`, `-Z'; echo ok`. bash runs `sed` with `s/a/b/`
+and `p`, which `${variable//search/replace}` can't do, and says
+``printf: `y': invalid format character``. `mkdir` makes three directories and gives
+the mode to the last one.
+
+**Port: diverges.** Deviation `text-over-lines`. In ShellCheck's patterns `^` and `$`
+match at each line of a text, and `.` matches no line feed. The port matches the
+whole text. So it does not give the findings above. It gives SC2164 at 1:1 for the
+`cd`, SC2174 at 1:10 for the `mkdir`, SC2180 at 1:16 for the array and SC2154 at 1:7
+for the last script.
+
+The harness puts a space in place of each line feed in the text of such a finding and
+asks ShellCheck again. A `sed` script gets an `-e` for each line, as in
+`sed -e 's/a/b/' -e 'p'`, which is the same script to `sed`. The port must find the
+same there, each finding at its place, and ShellCheck's answer must equal that or
+satisfy another class. The class covers SC2001, SC2154, SC2164, SC2174, SC2180, SC2183,
+SC3036, SC3037, SC3040, SC3041 and SC3042. ShellCheck's other findings must be the same
+for both scripts.
+
+A `sed` script with one command and blank lines around it, such as `s/a/b/` and an
+empty line, has no class. ShellCheck is right to give SC2001 for it, and the port
+misses it.
 
 ## SC2141: an escape after a short one
 

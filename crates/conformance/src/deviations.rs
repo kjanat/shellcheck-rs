@@ -33,6 +33,8 @@ use rshellcheck_core::syntax_error::ErrorKind;
 use crate::CommentKey;
 use crate::oracle::Oracle;
 
+mod equal_scripts;
+
 /// The codes ShellCheck emits when a script does not parse: SC1073 names the
 /// construct, SC1009 the enclosing one, SC1072 ends the run. Nothing else is
 /// reported, and no analysis happens.
@@ -125,6 +127,12 @@ const BACKTICKS_END_HERE_DOCUMENT: Deviation = Deviation {
     id: "backticks-end-here-document",
     what: "the port ends a here document where the backticks around its word close, as dash and \
            bash do, and upstream takes the lines below for its body",
+};
+
+const TEXT_OVER_LINES: Deviation = Deviation {
+    id: "text-over-lines",
+    what: "the port reads a text over several lines as one text, and upstream takes one of its \
+           lines for all of it",
 };
 
 /// The codes upstream emits for an unknown interpreter: SC1071 for a shell on
@@ -2092,9 +2100,10 @@ fn codes(keys: &[CommentKey]) -> Vec<i64> {
     keys.iter().map(|k| k.code).collect()
 }
 
-const CLASSES: [&Deviation; 13] = [
+const CLASSES: [&Deviation; 14] = [
     &BACKTICKS_END_HERE_DOCUMENT,
     &SPLIT_KEYWORD,
+    &TEXT_OVER_LINES,
     &INTERPRETER_PATH_TYPO,
     &SIGNAL_ONLY_CLEANUP_TRAP,
     &REFUSED_BY_BASH,
@@ -2198,7 +2207,7 @@ type OnATwin = fn(
     Option<&Oracle>,
 ) -> Option<Vec<&'static Deviation>>;
 
-const ON_A_TWIN: [(&Deviation, OnATwin); 5] = [
+const ON_A_TWIN: [(&Deviation, OnATwin); 6] = [
     (&SPLIT_KEYWORD, keywords_over_lines),
     (&FALSE_PARSE_ERROR, hash_in_a_function_name),
     (&FALSE_PARSE_ERROR, nothing_to_negate),
@@ -2207,6 +2216,7 @@ const ON_A_TWIN: [(&Deviation, OnATwin); 5] = [
         &BACKTICKS_END_HERE_DOCUMENT,
         here_document_ended_by_backticks,
     ),
+    (&TEXT_OVER_LINES, equal_scripts::text_over_lines),
 ];
 
 fn explain(
@@ -2911,11 +2921,11 @@ fn false_parse_error(
 mod tests {
     use super::*;
 
-    fn ids(deviations: &[&Deviation]) -> Vec<&'static str> {
+    pub(super) fn ids(deviations: &[&Deviation]) -> Vec<&'static str> {
         deviations.iter().map(|d| d.id).collect()
     }
 
-    fn key(code: i64) -> CommentKey {
+    pub(super) fn key(code: i64) -> CommentKey {
         CommentKey {
             line: 1,
             column: 1,
@@ -2989,7 +2999,7 @@ mod tests {
 
     /// The classes for a difference, where the oracle's answer to each probe is one of `answers`.
     #[cfg(unix)]
-    fn sanctions_with_answers(
+    pub(super) fn sanctions_with_answers(
         test: &str,
         (script, filename, shell): (&str, &str, Option<&str>),
         port: &[CommentKey],

@@ -469,6 +469,11 @@ fn a_pattern_for_a_whole_argument_does_not_match_one_of_its_lines() {
         (Shell::BusyboxSh, "echo '\n-s' x", 3036),
         (Shell::Bash, "x=$(echo \"$a\" | sed 's/a/b/\np')", 2001),
         (Shell::Bash, "printf '%y\n*d' 1", 2183),
+        (Shell::Sh, "set 'a\n-o' x", 3040),
+        (Shell::Sh, "set 'a\n-Z'", 3041),
+        (Shell::Sh, "set 'a\n--foo'", 3042),
+        (Shell::Bash, "echo \"${1:-x\n[1][2]}\"", 2180),
+        (Shell::Bash, "echo \"${a[\n1]:-x}\"", 2154),
     ] {
         assert!(!codes(shell, script).contains(&code), "{script:?}");
     }
@@ -476,6 +481,7 @@ fn a_pattern_for_a_whole_argument_does_not_match_one_of_its_lines() {
         ("cd '/a\n'", 2164),
         ("mkdir -p -m 0755 'x/y\n../b'", 2174),
         ("echo ${a[1\n][2]}", 2180),
+        ("echo \"${a:\n-3}\"", 2154),
     ] {
         assert!(codes(Shell::Bash, script).contains(&code), "{script:?}");
     }
