@@ -1,11 +1,12 @@
 //! Classes that ask the oracle about the script with other characters where it misreads some.
 //!
 //! A class changes only the characters that the oracle misreads: a line feed inside a text to a
-//! space, a short escape to a full one, a Unicode dash to a minus. What the port finds must not
+//! space or another character, a short escape to a full one, a Unicode dash to a minus. What the port finds must not
 //! depend on them, so it must find the same in both scripts, each finding at its place. The
 //! oracle's answer for the changed script is the evidence: it must equal the port's, or differ
 //! only by what another class explains.
 
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::collections::HashSet;
 use std::ops::Range;
@@ -36,6 +37,17 @@ const ESCAPE_CODES: [i64; 6] = [1001, 1012, 2020, 2028, 2141, 2289];
 
 /// ShellCheck's warnings that quote an option or a flag of `set`, which can have a line feed.
 const QUOTES_AN_OPTION: [i64; 3] = [3040, 3041, 3042];
+
+/// ShellCheck's warning on a word that names one letter of it, so that a word can have several.
+const NAMES_A_LETTER: i64 = 3041;
+
+/// What a line feed becomes, for one character of it and for the two of `\n`: the first of these
+/// that its word lacks. A letter that the word has too would make one finding of two.
+const FILLERS: [&str; 6] = ["  ", "%%", ",,", "..", "//", "::"];
+
+/// ShellCheck's note on spaces between the arguments of `echo`. It counts columns, and a tab after
+/// a text that changes can have another width in the edited script.
+const REPEATED_SPACES: i64 = 2291;
 
 /// The port's error for a Unicode dash where a minus belongs.
 const UNICODE_DASH: i64 = 1100;
@@ -84,8 +96,9 @@ impl Difference<'_> {
 
     /// The classes of what else differs on the script with `edits`. `expected` is what the port
     /// must find there, at the places of this script, and `changes` says which findings the
-    /// oracle may give for one of the two scripts alone. `None` where the other classes explain
-    /// this script without the edits.
+    /// oracle may give for one of the two scripts alone. [`REPEATED_SPACES`] may differ between the
+    /// scripts where both tools agree on it. `None` where the other classes explain this script
+    /// without the edits.
     fn on_the_edited_script(
         &self,
         others: &[&'static Deviation],
@@ -99,7 +112,13 @@ impl Difference<'_> {
         let twin = edits.applied_to(self.script)?;
         let places = Places::of(self.script, &twin, edits);
         let keys = crate::port_keys(&twin, self.filename, self.shell).ok()?;
-        if places.moved(expected)? != keys {
+        let of_spaces = |keys: &[CommentKey], is_one| {
+            let is_there = |key: &&CommentKey| (key.code == REPEATED_SPACES) == is_one;
+            keys.iter().filter(is_there).cloned().collect::<Vec<_>>()
+        };
+        let expected = places.moved(expected)?;
+        let is_the_same = expected == keys;
+        if !is_the_same && of_spaces(&expected, false) != of_spaces(&keys, false) {
             return None;
         }
         let explain = |script, port, oracle| {
@@ -110,9 +129,16 @@ impl Difference<'_> {
             return None;
         }
         let answer = oracle_on_a_twin(self.runner?, &twin, self.filename, self.shell)?;
-        let stays = |key: &&CommentKey| !changes.allow_without(key, &places);
+        // Where SC2291 differs between the scripts, the tools must agree on it in each of them.
+        let agree = |port, oracle| of_spaces(port, true) == of_spaces(oracle, true);
+        let agree_on_each = || agree(self.port, self.oracle) && agree(&keys, &answer);
+        if !is_the_same && !agree_on_each() {
+            return None;
+        }
+        let counts = |key: &CommentKey| is_the_same || key.code != REPEATED_SPACES;
+        let stays = |key: &&CommentKey| counts(key) && !changes.allow_without(key, &places);
         let kept: Vec<_> = self.oracle.iter().filter(stays).cloned().collect();
-        let stays = |key: &&CommentKey| !changes.allow_with(key, &places);
+        let stays = |key: &&CommentKey| counts(key) && !changes.allow_with(key, &places);
         let answered: Vec<_> = answer.iter().filter(stays).cloned().collect();
         if places.moved(&kept)? != answered {
             return None;
@@ -125,8 +151,8 @@ impl Difference<'_> {
 ///
 /// The level, the message and the fix of such a finding stay unread, and so does its place on the
 /// misread text: it comes from the misreading, and the oracle gives it nowhere else. No finding of
-/// the port gets past the comparison this way. The port must find in both scripts the same, and in
-/// the edited one what the oracle finds there.
+/// the port gets past the comparison this way. The port must find in both scripts the same, but for
+/// an SC2291 that the oracle gives too, and in the edited one what the oracle finds there.
 #[derive(Default)]
 struct Changes {
     /// The commands and the texts that it misreads, as bytes of the script.
@@ -200,18 +226,19 @@ fn bytes_of(lines: &Lines, key: &CommentKey) -> Option<Range<usize>> {
     Some(start..exact_byte(lines, (key.end_line, key.end_column))?)
 }
 
-/// Whether the findings are in ShellCheck's order, each of them once: by place, level, code and
-/// message.
-fn is_a_report(keys: &[CommentKey]) -> bool {
+/// ShellCheck's order of findings: by place, level, code and message.
+fn order(a: &CommentKey, b: &CommentKey) -> Ordering {
     let level = |key: &CommentKey| {
         let levels = ["error", "warning", "info", "style"];
         levels.iter().position(|level| *level == key.level)
     };
-    let order = |a: &CommentKey, b: &CommentKey| {
-        let by_place = (a.line, a.column).cmp(&(b.line, b.column));
-        let by_kind = || (level(a), a.code, &a.message).cmp(&(level(b), b.code, &b.message));
-        by_place.then_with(by_kind)
-    };
+    let by_place = (a.line, a.column).cmp(&(b.line, b.column));
+    let by_kind = || (level(a), a.code, &a.message).cmp(&(level(b), b.code, &b.message));
+    by_place.then_with(by_kind)
+}
+
+/// Whether the findings are in ShellCheck's order, each of them once.
+fn is_a_report(keys: &[CommentKey]) -> bool {
     keys.is_sorted_by(|a, b| order(a, b).is_le())
         && keys.chunk_by(|a, b| order(a, b).is_eq()).all(|equal| {
             let is_new = |(index, key)| !equal[..index].contains(key);
@@ -298,24 +325,28 @@ impl<'a> Places<'a> {
         before > 0 && at < self.changed[before - 1].0.end
     }
 
-    /// The message of a finding in the edited script, with a space for each line feed of an option
-    /// that it quotes. `None` where it quotes a space or a line feed that is not in the script.
+    /// The message of a finding in the edited script, where an option that it quotes has another
+    /// character for each line feed. `None` where it quotes a space or a line feed that is not in
+    /// the script.
     fn message(&self, key: &CommentKey) -> Option<String> {
         let found = bytes_of(&self.script, key)?;
-        let changed = self.changed.iter().map(|(old, _)| old);
-        let line_feeds = changed.filter(|old| holds(&found, old));
+        let line_feeds = self.changed.iter().filter(|(old, _)| holds(&found, old));
         // As in `In POSIX sh, set flag -x is undefined.`
         let option = || {
             let (_, option) = key.message.split_once(", set ")?.1.split_once(' ')?;
             Some(option.rsplit_once(" is ")?.0)
         };
-        let is_one = QUOTES_AN_OPTION.contains(&key.code) && line_feeds.clone().next().is_some();
+        let Some(&(_, end)) = line_feeds.clone().next() else {
+            return Some(key.message.clone());
+        };
+        let is_one = QUOTES_AN_OPTION.contains(&key.code);
         let Some(option) = option().filter(|text| is_one && text.contains([' ', '\n'])) else {
             return Some(key.message.clone());
         };
+        let filler = self.edited.script.get(end - 1..end)?;
         let mut text = String::new();
         let mut from = found.start;
-        for old in line_feeds {
+        for (old, _) in line_feeds {
             text.push_str(self.script.script.get(from..old.start)?);
             text.push('\n');
             from = old.end;
@@ -323,15 +354,18 @@ impl<'a> Places<'a> {
         text.push_str(self.script.script.get(from..found.end)?);
         // SC3041 is on one letter, with a dash that is not at its side in the script.
         let written = match key.code {
-            3041 => option.strip_prefix('-')?,
+            NAMES_A_LETTER => option.strip_prefix('-')?,
             _ => option,
         };
-        let on_one_line = || key.message.replacen(option, &option.replace('\n', " "), 1);
+        let on_one_line = || {
+            key.message
+                .replacen(option, &option.replace('\n', filler), 1)
+        };
         text.contains(written).then(on_one_line)
     }
 
-    /// The findings with their fixes at their places in the edited script. `None` where one is at
-    /// no place of the script, or inside a text that changes.
+    /// The findings with their fixes at their places in the edited script, and in its order. `None`
+    /// where one is at no place of the script, or inside a text that changes.
     fn moved(&self, keys: &[CommentKey]) -> Option<Vec<CommentKey>> {
         let place = |place: (i64, i64), is_an_end| {
             let byte = exact_byte(&self.script, place)?;
@@ -370,14 +404,17 @@ impl<'a> Places<'a> {
                 ..key.clone()
             })
         };
-        keys.iter().map(moved).collect()
+        let mut found: Vec<_> = keys.iter().map(moved).collect::<Option<_>>()?;
+        // Another character in a message can change its place among those of one word.
+        found.sort_by(order);
+        Some(found)
     }
 }
 
 /// The classes of what else differs, where the oracle takes a line of a text for the whole text.
 /// `^` and `$` match at each line in its patterns, and `.` matches no line feed. The evidence is
-/// the oracle's answer on the script with a space for each line feed in that text, or for the
-/// script of a `sed` with an option for each of its lines.
+/// the oracle's answer on the script with one of [`FILLERS`] for each line feed in that text, or
+/// for the script of a `sed` with an option for each of its lines.
 pub(super) fn text_over_lines(
     classes: &[&'static Deviation],
     script: &str,
@@ -399,7 +436,7 @@ pub(super) fn text_over_lines(
     if findings.is_empty() {
         return None;
     }
-    let (edits, misread) = on_one_line(script, &difference.parsed(), &findings);
+    let (edits, misread) = on_one_line(&difference, &findings);
     let others = super::except(classes, &super::TEXT_OVER_LINES);
     let changes = Changes {
         misread,
@@ -410,11 +447,9 @@ pub(super) fn text_over_lines(
 }
 
 /// The edits that put the texts of these findings on one line, and the commands with them.
-fn on_one_line(
-    script: &str,
-    parsed: &ParseOutput,
-    findings: &[&CommentKey],
-) -> (Edits, Vec<Range<usize>>) {
+fn on_one_line(difference: &Difference, findings: &[&CommentKey]) -> (Edits, Vec<Range<usize>>) {
+    let script = difference.script;
+    let parsed = difference.parsed();
     let mut edits = Edits::default();
     let mut misread = Vec::new();
     let Some(root) = &parsed.root else {
@@ -454,6 +489,19 @@ fn on_one_line(
             _ => {}
         }
     });
+    // The words with a letter that either tool names, and what a line feed of each becomes.
+    let mut fillers = Vec::new();
+    for key in difference.port.iter().chain(difference.oracle) {
+        if key.code == NAMES_A_LETTER
+            && let Some(found) = bytes_of(&lines, key)
+        {
+            let is_it = |word: &&Token| place(word.id()).as_ref() == Some(&found);
+            let word = words_of.iter().flatten().find(is_it);
+            let word = word.and_then(get_literal_string).unwrap_or_default();
+            let is_new = |filler: &&&str| !word.contains(&filler[1..]);
+            fillers.push((found, FILLERS.iter().find(is_new)));
+        }
+    }
     for finding in findings {
         let Some(found) = bytes_of(&lines, finding) else {
             continue;
@@ -483,8 +531,15 @@ fn on_one_line(
         if !spaces.is_empty() {
             misread.push(around);
         }
-        for (range, text) in spaces {
-            edits.0.entry(range).or_insert(text);
+        for ((start, end), space) in spaces {
+            let is_around = |(word, _): &&(Range<usize>, _)| holds(word, &(start..end));
+            let text = match fillers.iter().find(is_around) {
+                Some((_, Some(filler))) => &filler[..end - start],
+                // The word has them all.
+                Some((_, None)) => continue,
+                None => space,
+            };
+            edits.0.entry((start, end)).or_insert(text);
         }
     }
     (edits, misread)
@@ -730,7 +785,11 @@ pub(super) fn unicode_minus(
         runner,
     };
     let parsed = difference.parsed();
-    let (dashes, arithmetic) = unicode_operators(script, &parsed);
+    let Operators {
+        dashes,
+        arithmetic,
+        expressions,
+    } = unicode_operators(script, &parsed);
     let lines = Lines::of(script);
     let mut edits = Edits::default();
     let mut rest = Vec::new();
@@ -758,17 +817,19 @@ pub(super) fn unicode_minus(
         let mut dashes = edits.0.keys().map(|&(start, end)| start..end);
         dashes.any(|dash| holds(range, &dash))
     };
-    let arithmetic: Vec<_> = arithmetic.into_iter().filter(has_a_dash).collect();
-    let is_misread = |range: &&Range<usize>| is_reported(&READ_AS_A_COMMAND, range.start);
-    let misread: Vec<_> = arithmetic.iter().filter(is_misread).cloned().collect();
+    let is_misread =
+        |range: &Range<usize>| has_a_dash(range) && is_reported(&READ_AS_A_COMMAND, range.start);
+    let misread: Vec<_> = arithmetic.into_iter().filter(is_misread).collect();
     let mut dashes = edits.0.keys().map(|dash| dash.0);
     let changes = Changes {
         codes: None,
         variables: if misread.is_empty() {
             HashSet::new()
         } else {
-            // It gives nothing for a dash without spaces, as in `$((x–1))`, and reads a word.
-            variables_of(script, &parsed, &arithmetic, &[port, oracle].concat())
+            // It gives nothing for a dash without spaces, as in `$((x–1))`, nor for one in an index
+            // or in `${a:1 – x}`, and reads a word.
+            let expressions: Vec<_> = expressions.into_iter().filter(has_a_dash).collect();
+            variables_of(script, &parsed, &expressions, &[port, oracle].concat())
         },
         misread,
         stops: dashes.find(|&dash| is_reported(&[1072], dash)),
@@ -777,16 +838,22 @@ pub(super) fn unicode_minus(
     difference.on_the_edited_script(&others, &edits, &rest, &changes)
 }
 
-/// The place of each `-` in arithmetic that is another character in the script, and that of each
-/// `$((..))` and `((..))`. A dash that is a word of a command, as in `$((echo – a) )`, is none.
-fn unicode_operators(
-    script: &str,
-    parsed: &ParseOutput,
-) -> (Vec<(usize, usize)>, Vec<Range<usize>>) {
-    let mut found = Vec::new();
-    let mut arithmetic = Vec::new();
+/// The arithmetic of a script, as bytes of it.
+#[derive(Default)]
+struct Operators {
+    /// Each `-` that is another character in the script. A dash that is a word of a command, as in
+    /// `$((echo – a) )`, is none.
+    dashes: Vec<(usize, usize)>,
+    /// Each `$((..))` and `((..))`.
+    arithmetic: Vec<Range<usize>>,
+    /// The expression in each of those, in `$[..]`, in an index and in `${a:1:2}`.
+    expressions: Vec<Range<usize>>,
+}
+
+fn unicode_operators(script: &str, parsed: &ParseOutput) -> Operators {
+    let mut found = Operators::default();
     let Some(root) = &parsed.root else {
-        return (found, arithmetic);
+        return found;
     };
     let lines = Lines::of(script);
     root.visit_preorder(&mut |token| {
@@ -796,19 +863,22 @@ fn unicode_operators(
         };
         match &*token.inner {
             InnerToken::T_DollarArithmetic(_) | InnerToken::T_Arithmetic(_) => {
-                arithmetic.extend(place());
+                found.arithmetic.extend(place());
             }
+            InnerToken::TA_Sequence(_) => found.expressions.extend(place()),
             InnerToken::TA_Binary { op, .. } | InnerToken::TA_Unary { op, .. } if op == "-" => {
-                found.extend(place().map(|p| (p.start, p.end)).filter(|&(start, end)| {
-                    let mut written = script.get(start..end).unwrap_or_default().chars();
-                    let is_a_dash = |c| UNICODE_DASHES.contains(c);
-                    written.next().is_some_and(is_a_dash) && written.next().is_none()
-                }));
+                found
+                    .dashes
+                    .extend(place().map(|p| (p.start, p.end)).filter(|&(start, end)| {
+                        let mut written = script.get(start..end).unwrap_or_default().chars();
+                        let is_a_dash = |c| UNICODE_DASHES.contains(c);
+                        written.next().is_some_and(is_a_dash) && written.next().is_none()
+                    }));
             }
             _ => {}
         }
     });
-    (found, arithmetic)
+    found
 }
 
 /// The variables that arithmetic with a Unicode dash can change: those it names, and each that
@@ -1054,8 +1124,13 @@ mod tests {
             "#!/bin/bash\na=(1 2); echo \"${a[1\n][2]}\"\n",
             "#!/bin/sh\nset '-a\nb'\n",
             "#!/bin/sh\necho $1; set '-a\nb' x\n",
+            // A space is a letter of its own.
+            "#!/bin/sh\nset '-e\n '\n",
+            "#!/bin/sh\nset $'-e % ,\\n' '-e\n '; echo a\t$1\n",
             // Only ShellCheck gives these.
             "#!/bin/bash\nprintf '%y\n*d' 1; echo $1\n",
+            // Both tools give SC2291 for one of the two scripts, where the tab is wider.
+            "#!/bin/bash\nprintf '%y\n*d' 1; echo a\t$1\n",
             "#!/bin/sh\necho '\n-e' \"é\nb\"; echo $1\n",
             "#!/bin/busybox sh\necho '\n-s' x; echo $1\n",
             "#!/bin/sh\nset 'a\n-o' x; echo $1\n",
@@ -1156,6 +1231,91 @@ mod tests {
         }
     }
 
+    /// SC3041 is on the word, and names one letter of it. With a space for the line feed, two
+    /// findings would be one, and the port could miss either of them.
+    #[test]
+    fn a_letter_of_set_that_the_port_misses_is_a_divergence() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        for script in [
+            "#!/bin/sh\nset '-e \n'\n",
+            "#!/bin/sh\nset -u '- \n'\n",
+            "#!/bin/sh\nset '-e \n'; cd '/a\n'\n",
+            "#!/bin/sh\nset '-e \n'; echo $((1 – 2))\n",
+            "#!/bin/sh\nset '-e\n '\n",
+            "#!/bin/sh\nset '-e %\n'\n",
+            "#!/bin/sh\nset '-e %,./:\n'; cd '/a\n'\n",
+            "#!/bin/sh\nset $'-e \\n'\n",
+            "#!/bin/sh\nset $'-e\\x20\\n'\n",
+            "#!/bin/sh\nset $'-e\\x20\\x25\\n'\n",
+        ] {
+            let (port, oracle) = answers(&runner, script, "-");
+            for (index, missed) in port.iter().enumerate() {
+                if missed.code != NAMES_A_LETTER {
+                    continue;
+                }
+                let fewer = [&port[..index], &port[index + 1..]].concat();
+                let found = sanctioned(script, "-", None, &fewer, &oracle, Some(&runner));
+                assert_eq!(ids(&found), [""; 0], "{script}: {missed:?}");
+            }
+        }
+    }
+
+    /// SC2291 can differ between the two scripts, but not between the tools.
+    #[test]
+    fn a_note_on_repeated_spaces_of_one_tool_is_a_divergence() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        let (mut with_a_note, mut without) = (0, 0);
+        for script in [
+            "#!/bin/bash\nIFS=$'\\x1\\n'; echo a\t$1\n",
+            "#!/bin/bash\nIFS=$'\\x1\\n'; echo aa\t$1\n",
+            "#!/bin/bash\nIFS=$'\\x1\\n'; echo a    $1\n",
+            "#!/bin/bash\nprintf '%y\n*d' 1; echo a\t$1\n",
+        ] {
+            let (port, oracle) = answers(&runner, script, "-");
+            let sanctions = |port: &[CommentKey], oracle: &[CommentKey]| {
+                !sanctioned(script, "-", None, port, oracle, Some(&runner)).is_empty()
+            };
+            assert!(sanctions(&port, &oracle), "{script}");
+            let is_a_note = |key: &&CommentKey| key.code == REPEATED_SPACES;
+            let notes = |keys: &[CommentKey]| keys.iter().filter(is_a_note).count();
+            let other = |keys: &[CommentKey]| {
+                if notes(keys) > 0 {
+                    return keys.iter().filter(|k| !is_a_note(k)).cloned().collect();
+                }
+                let echo = script.find("echo").expect("an echo");
+                let end = script.len() - 1;
+                let lines = Lines::of(script);
+                let ((line, column), (end_line, end_column)) = (
+                    lines.place_at(echo).expect("a place"),
+                    lines.place_at(end).expect("a place"),
+                );
+                let note = CommentKey {
+                    line,
+                    column,
+                    end_line,
+                    end_column,
+                    level: "info".to_string(),
+                    message: "Quote repeated spaces to avoid them collapsing into one.".to_string(),
+                    ..key(REPEATED_SPACES)
+                };
+                let at = keys.partition_point(|k| (k.line, k.column) < (line, column));
+                [&keys[..at], &[note], &keys[at..]].concat()
+            };
+            *(if notes(&port) > 0 {
+                &mut with_a_note
+            } else {
+                &mut without
+            }) += 1;
+            assert!(!sanctions(&other(&port), &oracle), "{script}");
+            assert!(!sanctions(&port, &other(&oracle)), "{script}");
+        }
+        assert!(with_a_note > 0 && without > 0);
+    }
+
     /// The oracle's answer on the edited script is the evidence. A run that failed gives none.
     #[cfg(unix)]
     #[test]
@@ -1180,6 +1340,7 @@ mod tests {
         for script in [
             "#!/bin/bash\nIFS=$'\\x1\\n' read -r a <<< \"$1\"; echo $a\n",
             "#!/bin/bash\nIFS=$'\\1\\n'; echo $1\n",
+            "#!/bin/bash\nIFS=$'\\x1\\n'; echo a\t$1\n",
             "#!/bin/bash\nIFS=$'\\u1\\t\\U1f\\n'; echo $1\n",
             "#!/bin/bash\necho $'\\x1\\n' $1\n",
             "#!/bin/bash\ntrap $'\\x1\\n' EXIT; echo $1\n",
@@ -1246,6 +1407,8 @@ mod tests {
             "#!/bin/bash\na[1 – 1]=3; echo ${a[0]}\n",
             "#!/bin/bash\ncat <<E\n$((1 – 2))\nE\n",
             "#!/bin/bash\necho $((1 – 2)); echo $[1 – 2] $1\n",
+            "#!/bin/bash\necho $((1 – 2))    $1\n",
+            "#!/bin/bash\necho $((1 – 2)) a; echo b\t$1\n",
             // The oracle has a command for `x`, so it misses a use or a value of it.
             "#!/bin/bash\nx=1; echo $((x – 1))\n",
             "#!/bin/bash\n((x = 1 – 2)); echo \"$x\"\n",
@@ -1253,6 +1416,11 @@ mod tests {
             "#!/bin/bash\nfoo_bar=1; ((FOO_BAR = 1 – 2)); echo \"$FOO_BAR\" \"$foo_bar\"\n",
             "#!/bin/bash\n((foo_bar = 1 – 2)); echo $foo_baz\n",
             "#!/bin/bash\n(( x = 3 )); echo $((1 – 2)) $((x–1))\n",
+            // It sees no `x` in the index and in the substring.
+            "#!/bin/bash\na[2 – x]=1; echo \"${a[0]}\" \"$x\"; echo $((1 – 2))\n",
+            "#!/bin/bash\na[2–x]=1; echo \"${a[0]}\" \"$x\"; echo $((1 – 2))\n",
+            "#!/bin/bash\necho \"${1:2–x}\" \"$x\"; echo $((1 – 2))\n",
+            "#!/bin/bash\nx=$((1 – 2)); echo $x; for y in 1 $[2—n]; do echo $y; done\n",
             // It has the output of a command for `x`, and for what gets its value.
             "#!/bin/bash\nx=$((1 – 2)); y=$x; echo $y ${z:=$y}; echo $z\n",
             "#!/bin/bash\nfor i in $((1 – 2)); do echo $i; done\n",
