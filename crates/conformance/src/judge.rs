@@ -15,7 +15,9 @@
 //! produced nothing parseable for is `differs`: the judge fails closed. A run
 //! without a path judged nothing, which is a harness error. The
 //! oracle is whatever `--oracle` names, at any version, since the caller picks
-//! the build it compares against.
+//! the build it compares against. Standard error names that build, and says
+//! when its version is not the pinned one. It also names the shells that the
+//! deviation classes ask for evidence.
 //!
 //! Exit codes: 0 = no file differs, 1 = at least one does, 2 = harness error.
 
@@ -72,6 +74,8 @@ fn run_on(args: &Args, input: impl BufRead, out: &mut impl Write) -> Result<bool
         return Err("judge: no path on standard input, so nothing was compared".to_string());
     }
     let oracle = oracle::Oracle::new(args.oracle())?;
+    eprintln!("{}", oracle::describe(&oracle));
+    eprintln!("{}", crate::shells::evidence());
     let files = judge(&oracle, &paths, args.shell.as_deref())?;
     let json = serde_json::to_string(&Report { files: &files }).map_err(|e| e.to_string())?;
     writeln!(out, "{json}").map_err(|e| format!("writing the report: {e}"))?;
@@ -81,8 +85,13 @@ fn run_on(args: &Args, input: impl BufRead, out: &mut impl Write) -> Result<bool
 /// What both tools found in one file.
 pub enum Comparison {
     Identical,
-    /// They differ by deviations of these classes only, outermost first.
-    Sanctioned(Vec<&'static str>),
+    /// They differ by deviations of these classes only, outermost first. The findings of both
+    /// tools say what the classes excuse.
+    Sanctioned {
+        classes: Vec<&'static str>,
+        port: Vec<CommentKey>,
+        oracle: Vec<CommentKey>,
+    },
     Differs {
         port: Vec<CommentKey>,
         oracle: Vec<CommentKey>,
@@ -95,7 +104,7 @@ impl From<(String, Comparison)> for Judgement {
     fn from((path, comparison): (String, Comparison)) -> Self {
         let (verdict, deviations) = match comparison {
             Comparison::Identical => (Verdict::Identical, Vec::new()),
-            Comparison::Sanctioned(ids) => (Verdict::Sanctioned, ids),
+            Comparison::Sanctioned { classes, .. } => (Verdict::Sanctioned, classes),
             Comparison::Differs { .. } | Comparison::NoOracleAnswer(_) => {
                 (Verdict::Differs, Vec::new())
             }
@@ -180,7 +189,11 @@ pub fn compare(
                     oracle: ok,
                 }
             } else {
-                Comparison::Sanctioned(ids)
+                Comparison::Sanctioned {
+                    classes: ids,
+                    port: pk,
+                    oracle: ok,
+                }
             })
         })
         .collect()

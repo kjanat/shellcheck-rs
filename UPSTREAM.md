@@ -11,10 +11,11 @@ The December sync reviews [all changes after 919d37c](https://github.com/koalama
 72 ordinary commits and 43 merge commits. The 50 behavioral commits listed
 below are implemented in Rust with their `prop_` tests. The frozen snapshot was
 regenerated against the unchanged 4,067 inputs: 205 rows changed. The oracle
-gate covers 2,251 upstream properties and 24 optional-check examples: 2,274
-agree, none diverge, and one has the sanctioned added-dialect difference.
+gate covers 2,287 upstream properties and 24 optional-check examples: 2,305
+agree, none diverge, and six have a sanctioned difference. The 121 properties
+about an optional check run with that check enabled in both tools.
 `cargo conformance-fuzz` reports `2000 inputs checked, 0 distinct
-divergences`. The full property extractor skips 324 properties without a
+divergences`. The full property extractor skips 288 properties without a
 replayable script. `PINNED` in `crates/conformance/src/corpus.rs` records
 these counts, and the gate stops on a tree that gives others.
 

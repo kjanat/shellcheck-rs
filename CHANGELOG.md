@@ -61,6 +61,9 @@
 - Where such a script does not parse, the port says what ShellCheck says.
   `cat <<E $((` with nothing below it ends in "Here document was not correctly
   terminated." The message was empty.
+- A function definition with a backslash and a line break between its name and
+  the parentheses, such as `foo \` and `() { echo hi; }`, is valid. The parser
+  refused it with SC1036 and SC1088.
 
 ## [2.0.0] - 2026-12-12
 
