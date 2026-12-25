@@ -1188,6 +1188,25 @@ exit 130
 The last one is the handler `trap - INT; kill -INT $BASHPID` with EXIT added, as
 the warning advised: a normal `exit 0` then dies of SIGINT.
 
+A shell runs only the EXIT trap that it has set itself. So one in a pipeline does
+not cover the shell around it, which keeps the warning. One around a subshell runs
+after the subshell has ended, and reaches what the script has named outside it. An
+EXIT trap in the subshell would then remove the file too early:
+
+```
+$ bash -c 'trap "rm -f t" INT; trap "rm -f t" EXIT | cat; touch t'; ls t
+t
+$ bash -c 'trap "rm -f t" EXIT; { trap "rm -f t" INT; touch t; } & wait'; ls t
+ls: cannot access 't': No such file or directory
+$ bash -c 'trap "rm -f t" EXIT; { trap "rm -f t" INT EXIT; touch t; } & wait; ls t'
+ls: cannot access 't': No such file or directory
+$ bash -c 'trap "rm -f \$f" EXIT; { f=t; trap "rm -f \$f" INT; touch t; } & wait'; ls t
+t
+```
+
+In the third one the `ls` is still in the script. In the last one only the
+subshell knows the name, so the signal trap in it keeps the warning.
+
 ## SC9003: scripts that bash refuses
 
 SC9003 is an additive diagnostic ([SC9003](docs/diagnostics.md)). Upstream's

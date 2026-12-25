@@ -2,13 +2,18 @@
 use crate::analyzer_lib::Out;
 use crate::analyzer_lib::Parameters;
 use crate::analyzer_lib::Scope as StackScope;
+use crate::analyzer_lib::StackData;
 use crate::analyzer_lib::get_command_name;
 use crate::analyzer_lib::lead_type;
+use crate::analyzer_lib::token_variable_flow;
 use crate::analyzer_lib::warn;
 use crate::ast::InnerToken;
 use crate::ast::Token;
 use crate::ast_lib::get_literal_string;
 use crate::ast_lib::get_literal_string_ext;
+use crate::ast_lib::oversimplify_concat;
+use crate::cfg::get_braced_reference;
+use std::collections::HashSet;
 
 /// Exactly one insertion, deletion, substitution, or adjacent transposition.
 /// Directory separators must stay intact: compare components, not path bytes.
@@ -156,36 +161,71 @@ fn only_signals_the_shell(words: &[Token]) -> bool {
     targets > 0
 }
 
-fn cleans_up(action: &str) -> bool {
+/// The part of a handler that stops or removes something.
+struct Cleanup {
+    /// The variables that name what it cleans up. `None` where they don't tell: for a function
+    /// `cleanup`, and for `$!`, `$1`, `$BASHPID` or `$(jobs -p)`.
+    variables: Option<Vec<String>>,
+}
+
+fn cleanup_of(action: &str) -> Option<Cleanup> {
     let parsed =
         crate::parser::parse_script_with("-", action, true, Some(crate::interface::Shell::Bash));
-    let Some(root) = parsed.root else {
-        return false;
-    };
-    let mut cleanup = false;
-    root.visit_preorder(&mut |t| {
+    let mut cleans_up = false;
+    let mut variables = Some(Vec::new());
+    parsed.root?.visit_preorder(&mut |t| {
         let InnerToken::T_SimpleCommand { words, .. } = &*t.inner else {
             return;
         };
         let name = get_command_name(t);
-        cleanup |= matches!(name.as_deref(), Some("rm" | "rmdir" | "cleanup"));
-        cleanup |= name.as_deref() == Some("kill") && !only_signals_the_shell(words);
-        let engine = matches!(name.as_deref(), Some("docker" | "podman"))
-            || (name.is_none()
-                && words.first().is_some_and(|word| {
-                    let mut variable = false;
-                    word.visit_preorder(&mut |part| {
-                        variable |= matches!(&*part.inner, InnerToken::T_DollarBraced { .. });
-                    });
-                    variable
-                }));
-        cleanup |= engine
-            && words
-                .get(1)
-                .and_then(get_literal_string)
-                .is_some_and(|verb| matches!(verb.as_str(), "stop" | "rm" | "kill"));
+        let cleans = match name.as_deref() {
+            Some("rm" | "rmdir") => true,
+            Some("cleanup") => {
+                variables = None;
+                true
+            }
+            Some("kill") => !only_signals_the_shell(words),
+            Some("docker" | "podman") => has_engine_verb(words),
+            Some(_) => false,
+            None => words.first().is_some_and(has_variable) && has_engine_verb(words),
+        };
+        if !cleans {
+            return;
+        }
+        cleans_up = true;
+        for word in words {
+            word.visit_preorder(&mut |part| match &*part.inner {
+                InnerToken::T_DollarBraced { op, .. } => {
+                    let name = get_braced_reference(&oversimplify_concat(op));
+                    // `$$` is the same in every subshell, and `$BASHPID` is not.
+                    if name == "BASHPID" || !(name == "$" || crate::cfg::is_variable_name(&name)) {
+                        variables = None;
+                    } else if let Some(known) = &mut variables {
+                        known.push(name);
+                    }
+                }
+                InnerToken::T_DollarExpansion(_) | InnerToken::T_Backticked(_) => variables = None,
+                _ => {}
+            });
+        }
     });
-    cleanup
+    cleans_up.then_some(Cleanup { variables })
+}
+
+fn has_variable(word: &Token) -> bool {
+    let mut variable = false;
+    word.visit_preorder(&mut |part| {
+        variable |= matches!(&*part.inner, InnerToken::T_DollarBraced { .. });
+    });
+    variable
+}
+
+/// Whether a container engine with these words stops or removes a container.
+fn has_engine_verb(words: &[Token]) -> bool {
+    words
+        .get(1)
+        .and_then(get_literal_string)
+        .is_some_and(|verb| matches!(verb.as_str(), "stop" | "rm" | "kill"))
 }
 
 /// Whether a subshell runs what `token` holds: a part of a pipeline, a background command, a
@@ -207,115 +247,153 @@ fn ends_the_shell(signal: &str) -> bool {
     )
 }
 
-pub(super) fn check_cleanup_traps(params: &Parameters, root: &Token, out: &mut Out) {
-    struct Trap<'a> {
-        token: &'a Token,
-        action: String,
-        signals: Vec<String>,
-        /// Whether a subshell sets it, and not the shell of the scope.
-        in_subshell: bool,
-    }
-    /// An execution scope that the walk is collecting. It holds the traps found
-    /// so far and the tokens still to visit, with the last token first. A token
-    /// comes with whether a subshell inside the scope runs it.
-    struct Scope<'a> {
-        traps: Vec<Trap<'a>>,
-        pending: Vec<(&'a Token, bool)>,
-        /// A function runs in the shell that calls it, so an EXIT trap of the scope around it
-        /// covers a signal trap that the function sets.
-        is_function: bool,
-        /// The signal traps of functions defined here that found no cleanup at exit there.
-        from_functions: Vec<&'a Token>,
-    }
-    impl<'a> Scope<'a> {
-        fn new(root: &'a Token) -> Self {
-            let mut pending = Vec::new();
-            root.inner.for_each_child(|c| pending.push((c, false)));
-            pending.reverse();
-            Self {
-                traps: Vec::new(),
-                pending,
-                is_function: matches!(&*root.inner, InnerToken::T_Function { .. }),
-                from_functions: Vec::new(),
-            }
+/// Whether `signal` is EXIT, by name or by number.
+fn is_exit(signal: &str) -> bool {
+    matches!(signal, "EXIT" | "0")
+}
+
+/// A trap that cleans up at a signal, and at no exit of the scopes that the walk has left.
+struct SignalTrap<'a> {
+    token: &'a Token,
+    cleanup: Cleanup,
+}
+
+/// The part of a script that one shell runs, or the body of a function. The walk is collecting it.
+#[derive(Default)]
+struct TrapScope<'a> {
+    is_function: bool,
+    traps: Vec<(&'a Token, String, Vec<String>)>,
+    /// The tokens still to visit, with the last token first.
+    pending: Vec<&'a Token>,
+    /// The tokens that its shell runs, with those of the functions defined here.
+    visited: Vec<&'a Token>,
+    /// The traps of the subshells and functions directly below that an EXIT trap here covers too.
+    /// With a function comes whether it counts in `subshell_exits`.
+    from_subshells: Vec<SignalTrap<'a>>,
+    from_functions: Vec<(bool, Vec<SignalTrap<'a>>)>,
+    /// How many subshells and functions directly below have an EXIT trap that cleans up in a
+    /// subshell. For a function that is a subshell in it.
+    subshell_exits: usize,
+}
+
+impl<'a> TrapScope<'a> {
+    fn new(root: &'a Token) -> Self {
+        let mut pending = Vec::new();
+        root.inner.for_each_child(|c| pending.push(c));
+        pending.reverse();
+        Self {
+            is_function: matches!(&*root.inner, InnerToken::T_Function { .. }),
+            pending,
+            ..Self::default()
         }
     }
+
+    /// The signal traps of a finished scope that no EXIT trap in it covers.
+    fn uncovered(&mut self) -> Vec<SignalTrap<'a>> {
+        let mut uncovered = std::mem::take(&mut self.from_subshells);
+        for (counts, traps) in std::mem::take(&mut self.from_functions) {
+            // A function runs in the shell that calls it, and the check does not follow calls. Any
+            // subshell outside the function may call it, so an EXIT trap there covers its traps: a
+            // missed warning is better than a false one.
+            if self.subshell_exits == usize::from(counts) {
+                uncovered.extend(traps);
+            }
+        }
+        for (token, action, signals) in &self.traps {
+            // RETURN and ERR are no signals: the trap also runs when a function returns or a
+            // command fails. Outside a function a RETURN trap only runs in a sourced file, and a
+            // subshell of a function does not run it.
+            let no_signal = |s: &String| s == "ERR" || (self.is_function && s == "RETURN");
+            if !signals.iter().any(|s| is_exit(s) || no_signal(s))
+                && signals.iter().any(|s| ends_the_shell(s))
+                && let Some(cleanup) = cleanup_of(action)
+            {
+                uncovered.push(SignalTrap { token, cleanup });
+            }
+        }
+        uncovered
+    }
+
+    /// The variables that the shell of this scope sets.
+    fn variables(&self, params: &Parameters) -> HashSet<String> {
+        let assignments = |token| {
+            token_variable_flow(
+                &params.parent_map,
+                &params.id_map,
+                params.has_lastpipe(),
+                token,
+            )
+            .into_iter()
+            .filter_map(|event| match event {
+                StackData::Assignment(_, _, name, _) => Some(name),
+                _ => None,
+            })
+        };
+        self.visited.iter().copied().flat_map(assignments).collect()
+    }
+}
+
+pub(super) fn check_cleanup_traps(params: &Parameters, root: &Token, out: &mut Out) {
     // The walk reports a nested scope as soon as it finishes collecting it,
     // before the scope around it.
-    let mut scopes = vec![Scope::new(root)];
+    let mut scopes = vec![TrapScope::new(root)];
     while let Some(scope) = scopes.last_mut() {
-        if let Some((token, in_subshell)) = scope.pending.pop() {
-            // A trap in a subshell or a substitution cannot establish an EXIT
-            // handler in the enclosing execution scope. One in a function does
-            // so only when the function is called.
-            if matches!(
-                &*token.inner,
-                InnerToken::T_Function { .. }
-                    | InnerToken::T_Subshell(_)
-                    | InnerToken::T_DollarExpansion(_)
-                    | InnerToken::T_Backticked(_)
-            ) {
-                scopes.push(Scope::new(token));
+        if let Some(token) = scope.pending.pop() {
+            // A trap in a subshell cannot establish an EXIT handler in the
+            // shell around it. One in a function does so only when the
+            // function is called.
+            if matches!(&*token.inner, InnerToken::T_Function { .. })
+                || runs_in_a_subshell(params, token)
+            {
+                scopes.push(TrapScope::new(token));
                 continue;
             }
             if let Some((action, signals)) = trap(token) {
-                scope.traps.push(Trap {
-                    token,
-                    action,
-                    signals,
-                    in_subshell,
-                });
+                scope.traps.push((token, action, signals));
             }
-            let in_subshell = in_subshell || runs_in_a_subshell(params, token);
+            scope.visited.push(token);
             let first = scope.pending.len();
-            token
-                .inner
-                .for_each_child(|c| scope.pending.push((c, in_subshell)));
+            token.inner.for_each_child(|c| scope.pending.push(c));
             scope.pending[first..].reverse();
             continue;
         }
-        let Some(Scope {
-            traps,
-            is_function,
-            from_functions,
-            ..
-        }) = scopes.pop()
-        else {
+        let Some(mut scope) = scopes.pop() else {
             break;
         };
-        let exit = |s: &String| matches!(s.as_str(), "EXIT" | "0");
-        // Whether a trap of this scope cleans up at exit. Parsed once, and only when asked.
-        let cleans_up_at_exit = std::cell::LazyCell::new(|| {
-            traps
-                .iter()
-                .any(|trap| trap.signals.iter().any(exit) && cleans_up(&trap.action))
+        let cleans_up_at_exit = scope.traps.iter().any(|(_, action, signals)| {
+            signals.iter().any(|s| is_exit(s)) && cleanup_of(action).is_some()
         });
-        let mut uncovered = from_functions;
-        for trap in &traps {
-            // RETURN and ERR are no signals: the trap also runs when a function returns or a
-            // command fails. Outside a function a RETURN trap only runs in a sourced file, and
-            // a function does not run the RETURN trap that a subshell in it sets.
-            let returns = is_function && !trap.in_subshell;
-            let no_signal = |s: &String| exit(s) || s == "ERR" || (returns && s == "RETURN");
-            let signals = &trap.signals;
-            if signals.iter().any(no_signal) || !signals.iter().any(|s| ends_the_shell(s)) {
+        let mut uncovered = if cleans_up_at_exit {
+            Vec::new()
+        } else {
+            scope.uncovered()
+        };
+        if let Some(outer) = scopes.last_mut() {
+            let counts = scope.subshell_exits > 0 || (cleans_up_at_exit && !scope.is_function);
+            outer.subshell_exits += usize::from(counts);
+            if scope.is_function {
+                outer.visited.append(&mut scope.visited);
+                outer.from_functions.push((counts, uncovered));
                 continue;
             }
-            if cleans_up(&trap.action) {
-                uncovered.push(trap.token);
+            if !uncovered.is_empty() {
+                // The shell around a subshell can clean up what the subshell has not named itself,
+                // and it still runs its own EXIT trap later. An EXIT trap in the subshell would
+                // even be wrong: it removes the file while the shell around it still uses it.
+                let own = scope.variables(params);
+                let is_known_outside = |trap: &SignalTrap| {
+                    let variables = trap.cleanup.variables.as_ref();
+                    variables.is_some_and(|names| !names.iter().any(|name| own.contains(name)))
+                };
+                let (known, unknown) = uncovered.into_iter().partition(is_known_outside);
+                outer.from_subshells.extend::<Vec<_>>(known);
+                uncovered = unknown;
             }
         }
-        if uncovered.is_empty() || *cleans_up_at_exit {
-            continue;
-        }
-        if is_function && let Some(outer) = scopes.last_mut() {
-            outer.from_functions.extend(uncovered);
-            continue;
-        }
-        for token in uncovered {
+        for trap in uncovered {
             warn(
                 out,
-                token.id(),
+                trap.token.id(),
                 9002,
                 "This cleanup trap only handles signals. Consider EXIT to also clean up after errors, end of input, and normal exit.",
             );
@@ -539,5 +617,127 @@ ${ENGINE} stop "${CONTAINER_ID}" 2>/dev/null || true
         ] {
             assert!(!codes(script, &[]).contains(&9002), "{script}");
         }
+    }
+
+    fn assert_9002(warned: &[&str], silent: &[&str]) {
+        let count = |script| codes(script, &[]).iter().filter(|&&c| c == 9002).count();
+        for script in warned {
+            assert_eq!(count(script), 1, "{script}");
+        }
+        for script in silent {
+            assert_eq!(count(script), 0, "{script}");
+        }
+    }
+
+    /// With `rm -f "$tmp"` as the cleanup, bash leaves the file at a normal exit in the first list:
+    /// the EXIT trap belongs to another shell than the signal trap, and runs when that one ends.
+    /// Where both shells run at once, the file only goes when it is there by then. Bash removes it
+    /// in the second list. Dash does the same for the shapes that it reads.
+    #[test]
+    fn an_exit_trap_belongs_to_the_shell_that_sets_it() {
+        assert_9002(
+            &[
+                "trap 'rm -f \"$tmp\"' INT; trap 'rm -f -- \"$tmp\"' EXIT | cat; touch \"$tmp\"",
+                "trap 'cleanup' INT; true | trap 'cleanup' EXIT; work",
+                "trap 'cleanup' INT; { trap 'cleanup' EXIT; } |& cat; work",
+                "trap 'cleanup' INT; trap 'cleanup' EXIT & wait; work",
+                "trap 'cleanup' INT; true | trap 'cleanup' EXIT & wait; work",
+                "trap 'cleanup' INT; true | while read -r _; do trap 'cleanup' EXIT; done; work",
+                "trap 'cleanup' INT; cat < <(trap 'cleanup' EXIT); work",
+                "trap 'cleanup' INT; true > >(trap 'cleanup' EXIT); work",
+                "trap 'cleanup' INT; coproc { trap 'cleanup' EXIT; }; wait; work",
+                "{ trap 'cleanup' INT; work; } | { trap 'cleanup' EXIT; }",
+                "{ trap 'cleanup' EXIT; } | { trap 'cleanup' INT; work; }",
+                "{ trap 'rm -f \"$tmp\"' EXIT; } | { trap 'rm -f \"$tmp\"' INT; work; }",
+                "{ trap 'cleanup' EXIT; } & { trap 'cleanup' INT; work; } & wait",
+                "{ trap 'cleanup' INT; { trap 'cleanup' EXIT; } | cat; work; } & wait",
+                "f() { trap 'cleanup' INT; trap 'cleanup' EXIT | cat; work; }; f",
+                "shopt -s lastpipe; trap 'cleanup' INT; trap 'cleanup' EXIT | true; work",
+            ],
+            &[
+                "{ trap 'cleanup' INT; trap 'cleanup' EXIT; work; } | cat",
+                "true | { trap 'cleanup' INT; trap 'cleanup' EXIT; work; }",
+                "{ trap 'cleanup' INT; trap 'cleanup' EXIT; work; } & wait",
+                "cat < <(trap 'cleanup' INT; trap 'cleanup' EXIT; work)",
+                "coproc { trap 'cleanup' INT; trap 'cleanup' EXIT; work; }; wait",
+                "{ { trap 'cleanup' INT; trap 'cleanup' EXIT; work; } | cat; } & wait",
+                "shopt -s lastpipe; trap 'cleanup' INT; true | trap 'cleanup' EXIT; work",
+                "shopt -s lastpipe; { trap 'cleanup' INT; true | trap 'cleanup' EXIT; work; } & wait",
+            ],
+        );
+    }
+
+    /// The shell around a subshell runs its own EXIT trap when the subshell has ended. Bash and
+    /// dash remove the file at a normal exit in the second list, where the script names it outside
+    /// the subshell. An EXIT trap in the subshell would remove it too early. They leave the file or
+    /// the process in the first list, where only the subshell knows it. What a function `cleanup` or `$!`
+    /// names is not known, so the subshell needs its own EXIT trap there.
+    #[test]
+    fn an_exit_trap_covers_what_a_subshell_has_not_named_itself() {
+        let exit = "trap 'rm -f \"$tmp\"' EXIT; ";
+        let own = [
+            "{ trap 'rm -f \"$tmp\"' INT; tmp=$(mktemp); } | cat",
+            "true | { read -r tmp; trap 'rm -f \"$tmp\"' INT; }",
+            "{ tmp=$(mktemp); trap 'rm -f \"$tmp\"; exit 1' INT; } & wait",
+            "(tmp=$(mktemp); trap 'rm -f \"$tmp\"' INT)",
+            "cat < <(tmp=$(mktemp); trap 'rm -f \"$tmp\"' INT)",
+            "coproc { tmp=$(mktemp); trap 'rm -f \"$tmp\"' INT; }; wait",
+            "{ set_name() { tmp=$(mktemp); }; set_name; trap 'rm -f \"$tmp\"' INT; } & wait",
+            "{ sleep 9 & child=$!; trap 'kill \"$child\"' TERM; wait; } | cat",
+            "{ sleep 9 & trap 'kill $!' TERM; wait; } | cat",
+            "{ sleep 9 & trap 'kill $(jobs -p)' TERM; wait; } | cat",
+            "{ sleep 9 & trap 'kill -- -$BASHPID' TERM; wait; } | cat",
+            "{ tmp=$(mktemp); { trap 'rm -f \"$tmp\"' INT; work; } & wait; } | cat",
+            "f() { { tmp=$(mktemp); trap 'rm -f \"$tmp\"' INT; } & wait; }; f",
+            "f() { { trap 'cleanup' INT; } & wait; }; f",
+            "{ trap 'cleanup' INT; work; } | cat",
+        ];
+        let known = [
+            "{ trap 'rm -f \"$tmp\"' INT; work; } | cat",
+            "{ trap 'rm -f \"$tmp\"; trap - INT; kill -INT $$' INT; work; } & wait",
+            "(trap 'rm -f \"$tmp\"; exit 1' INT; work)",
+            "x=$(trap 'rm -f \"$tmp\"' INT; work)",
+            "cat < <(trap 'rm -f \"$tmp\"' INT; work)",
+            "coproc { trap 'rm -f \"$tmp\"' INT; work; }; wait",
+            "{ { trap 'rm -f \"$tmp\"' INT; work; } | cat; } & wait",
+            "{ trap 'rm -f /tmp/lock' INT; work; } | cat",
+            "f() { { trap 'rm -f \"$tmp\"' INT; work; } & wait; }; f",
+            "(f() { trap 'rm -f \"$tmp\"' INT; }; f; work)",
+        ];
+        for script in own {
+            assert_9002(
+                &[&format!("{exit}{script}"), &format!("{script}; {exit}")],
+                &[],
+            );
+        }
+        for script in known {
+            assert_9002(
+                &[script],
+                &[&format!("{exit}{script}"), &format!("{script}; {exit}")],
+            );
+        }
+    }
+
+    /// Bash and dash remove the file at a normal exit in the first five, where the subshell with
+    /// the EXIT trap calls `f`. They leave it in the sixth, where the shell itself calls `f`. The
+    /// check does not follow calls, so it stays silent for all of them. A function that sets an
+    /// EXIT trap may never be called, so it covers nothing.
+    #[test]
+    fn an_exit_trap_in_a_subshell_may_cover_a_function_that_it_calls() {
+        assert_9002(
+            &[
+                "f() { trap 'cleanup' INT; }; { g() { trap 'cleanup' EXIT; }; f; } | cat",
+                "f() { trap 'cleanup' INT; }; { f; } | cat",
+            ],
+            &[
+                "f() { trap 'cleanup' INT; work; }; { trap 'cleanup' EXIT; f; } | cat",
+                "f() { trap 'cleanup' INT; work; }; { trap 'cleanup' EXIT; f; } & wait",
+                "f() { trap 'cleanup' INT; work; }; (trap 'cleanup' EXIT; f)",
+                "f() { trap 'cleanup' INT; work; }; g() { f; }; { trap 'cleanup' EXIT; g; } | cat",
+                "f() { trap 'cleanup' INT; work; }; g() { { trap 'cleanup' EXIT; f; } | cat; }; g",
+                "f() { trap 'cleanup' INT; work; }; { trap 'cleanup' EXIT; } | cat; f",
+                "f() { trap 'cleanup' INT; work; }; trap 'cleanup' EXIT; { f; } | cat",
+            ],
+        );
     }
 }

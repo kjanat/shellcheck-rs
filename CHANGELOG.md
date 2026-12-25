@@ -59,13 +59,15 @@
   assignment, such as `f() { x=$(cd "$dir"); }`. The port warned there, and
   ShellCheck does not. It still warns for `x=$(cd "$dir") >"$(mktemp)"` in bash,
   ksh and yash, which return the status of `mktemp` there.
-- SC9002 stays silent when another trap of the same scope cleans up at EXIT, such
+- SC9002 stays silent when another trap of the same shell cleans up at EXIT, such
   as `trap 'rm -f "$tmp"' EXIT` before `trap 'rm -f "$tmp"; exit 1' INT`, and when
-  the trap also names ERR, or RETURN inside a function. A RETURN trap in a subshell
-  there does not count, nor does one in a pipeline, a background command, a
-  coprocess or a substitution. An EXIT trap also covers a signal trap that a
-  function of the same scope sets, as in
-  `f() { trap 'rm -f "$tmp"' INT; }; trap 'rm -f "$tmp"' EXIT`. A handler that
+  the trap also names ERR, or RETURN inside a function. An EXIT or RETURN trap in a
+  subshell there does not count, nor does one in a pipeline, a background command,
+  a coprocess or a substitution. An EXIT trap also covers a signal trap that a
+  function of the same shell sets, as in
+  `f() { trap 'rm -f "$tmp"' INT; }; trap 'rm -f "$tmp"' EXIT`, and one in a
+  subshell that has not set `tmp` itself, as in
+  `trap 'rm -f "$tmp"' EXIT; (trap 'rm -f "$tmp"' INT; work)`. A handler that
   only sends the signal again, such as `trap 'trap - INT; kill -INT $$' INT`, is
   no cleanup.
 - A function definition with a backslash and a line break between its name and
