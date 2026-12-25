@@ -279,7 +279,7 @@ Per phase after round 2 (`conformance bench --input`): medium total 131 ms = par
 
 ### Later (measure first, after WP-R5)
 
-- Parser (23 % of large now): `Vec<Context>::clone` 176 M (`try_parse`, `sub_parser`, `read_pending_heredocs`): restore the context stack by truncating to its saved length where the attempt is balanced; `pending_heredocs`/`heredoc_bodies` are cloned per `try_parse` too. `read_term_more`/`read_and_or` self costs next.
+- Parser (23 % of large now): `Vec<Context>::clone` 176 M (`try_parse`, `sub_parser`, `read_pending_heredocs`): restore the context stack by truncating to its saved length where the attempt is balanced; `pending_heredocs` is cloned per `try_parse` too. `read_term_more`/`read_and_or` self costs next.
 - CFG (40 %): `build_graph` 0.67 G, of which `remove_unnecessary_structural_nodes` 0.30 G and 498 479 `BTreeSet<Node>` inserts for `id_to_nodes` (a sorted `Vec<Node>` per id built once is cheaper); `memcmp` on `Rc<str>` keys inside `OrdMap` (9 %).
 - Checks (27 %): `caai_get_associative_arrays` (104 M, walks the tree per call?), `check_pipe_to_nowhere` 46 M, `check_redirect_to_same` 32 M, `check_number_comparisons` 29 M; `ForShell` as one check resolving the shell once.
 

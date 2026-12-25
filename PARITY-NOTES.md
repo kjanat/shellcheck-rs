@@ -6,14 +6,14 @@ a faithful port and gating it against the Haskell binary as an oracle.
 Correct output comes first. An entry's **Port** line says whether the port
 already differs. An entry that the port still reproduces is a bug to fix here.
 A difference needs a *sanctioned deviation*, a class that the conformance
-harness proves from evidence it gathers while comparing. Today there are twelve
+harness proves from evidence it gathers while comparing. Today there are thirteen
 classes: `upstream-false-parse-error` (the oracle rejects the file, the port
 does not, `<shell> -n` agrees with the port, and the oracle gives the port's
 findings for a twin of the script that it does parse), `interpreter-path-typo`,
 `upstream-function-tail-cd`, `completed-statement-notes`, `unclosed-test-quote`,
 `added-dialect`, `stable-trap-variables`, `equal-constants`,
-`backticks-over-lines`, `signal-only-cleanup-trap`, `refused-by-bash` and
-`split-keyword`. See
+`backticks-over-lines`, `backticks-end-here-document`,
+`signal-only-cleanup-trap`, `refused-by-bash` and `split-keyword`. See
 `crates/conformance/src/deviations.rs`; missing evidence means the difference
 counts as a divergence, so each class fails closed.
 
@@ -158,8 +158,9 @@ note must be the oracle's too. The oracle stops at the first such `!`, as in
 about the script with ` :` after every other `!`. The answer must hold the note
 at its place, and beside the fatal codes nothing that the port lacks. Each tool
 must give the note as often as the other. For a
-dialect beyond upstream's, such as zsh, the harness has no shell to ask, and the
-difference counts as a divergence.
+dialect beyond upstream's, such as zsh, or a shell that the port does not know,
+such as lksh, the harness has no shell to ask, and the difference counts as a
+divergence.
 
 **Why.** The code is `void spacing1 <|> parseProblemAt pos ErrorC 1035 ...`.
 `spacing` consumes a trailing comment while returning no whitespace, so
@@ -432,6 +433,282 @@ not parse gets upstream's comments, as in item 2.
 
 ---
 
+### 12. A here document whose word has an escaped backslash or a line continuation never ends
+
+**Reproduce**
+
+```sh
+printf 'cat <<\\\\EOF\nhello\n\\EOF\necho $undefined\n' | bash; echo "bash: $?"
+printf 'cat <<\\\\EOF\nhello\n\\EOF\necho $undefined\n' | shellcheck -s bash -
+printf 'cat <<EO\\\nF\nhello\nEOF\necho $undefined\n' | bash; echo "bash: $?"
+printf 'cat <<EO\\\nF\nhello\nEOF\necho $undefined\n' | shellcheck -s bash -
+printf 'cat <<EOF\\\n | tr a-z A-Z\nhello\nEOF\necho $undefined\n' | bash; echo "bash: $?"
+printf 'cat <<EOF\\\n | tr a-z A-Z\nhello\nEOF\necho $undefined\n' | shellcheck -s bash -
+```
+
+The three scripts are `cat <<\\EOF` with the end line `\EOF`, `cat <<EO\` with `F` on
+the next line, and `cat <<EOF\` with ` | tr a-z A-Z` on the next line.
+
+**What the shell does**
+
+```
+hello
+
+bash: 0            # `\\` is one backslash, so the line `\EOF` ends the document
+hello
+
+bash: 0            # the shell joins the two lines, so the word is `EOF`
+HELLO
+
+bash: 0            # the line continuation is no part of the word
+```
+
+dash prints the same.
+
+**You get**
+
+```
+-:1:1: note: The mentioned syntax error was in this simple command. [SC1009]
+-:1:5: error: Couldn't parse this here document. Fix to allow more checks. [SC1073]
+-:1:7: error: Found 'EOF' further down, but not on a separate line. [SC1041]
+-:1:7: error: Close matches include '\\EOF' (!= 'EOF'). [SC1042]
+-:5:1: error: Here document was not correctly terminated. Fix any mentioned problems and try again. [SC1072]
+```
+
+```
+-:1:1: note: The mentioned syntax error was in this simple command. [SC1009]
+-:1:5: error: Couldn't parse this here document. Fix to allow more checks. [SC1073]
+-:1:7: error: Couldn't find end token `EO\nF' in the here document. [SC1044]
+-:6:1: error: Here document was not correctly terminated. Fix any mentioned problems and try again. [SC1072]
+```
+
+```
+-:1:1: note: The mentioned syntax error was in this simple command. [SC1009]
+-:1:5: error: Couldn't parse this here document. Fix to allow more checks. [SC1073]
+-:1:7: error: Found 'EOF\n' further down, but not on a separate line. [SC1041]
+-:6:1: error: Here document was not correctly terminated. Fix any mentioned problems and try again. [SC1072]
+```
+
+**Why.** `unquote` in `readHereDoc` takes every backslash out of a word that is
+not in one pair of quotes, so `\\EOF` becomes `EOF`. A line continuation in the
+word, or right after it, is part of what `readNormalWord` reads. `unquote` removes
+its backslash and keeps the line feed, and no line holds a line feed.
+
+**Port: fixed, not reproduced.** Deviation `upstream-false-parse-error`, with a
+twin of the script as in item 11. An escaped backslash leaves no room for the
+quotes, so the twin has the end token without its backslashes, in the word and
+on the line that ends the document: `cat <<'EOF'` and `EOF`. The twin of a word
+with a line continuation has the two lines as one, and the harness puts each
+finding of the oracle back where it stands in the script before it compares.
+The port gives, for the first script and for the other two:
+
+```
+-:4:6: warning: undefined is referenced but not assigned. [SC2154]
+-:4:6: note: Double quote to prevent globbing and word splitting. [SC2086]
+```
+
+```
+-:5:6: warning: undefined is referenced but not assigned. [SC2154]
+-:5:6: note: Double quote to prevent globbing and word splitting. [SC2086]
+```
+
+The third script also gets SC2018 and SC2019 for `tr a-z A-Z`.
+
+---
+
+### 13. A here document that backticks leave open takes the lines below them
+
+**Reproduce**
+
+```sh
+printf 'x=`cat <<E`\nvar=1\nE\necho "$var" "$x"\n' | dash; echo "dash: $?"
+printf 'x=`cat <<E`\nvar=1\nE\necho "$var" "$x"\n' | shellcheck -s sh -
+printf 'echo `cat <<E` one\necho two\n' | dash; echo "dash: $?"
+printf 'echo `cat <<E` one\necho two\n' | shellcheck -s sh -
+```
+
+**What the shell does**
+
+```
+dash: 3: E: not found
+1 
+dash: 0            # the document ends where the backticks close, so `var=1` is a command
+one
+two
+dash: 0            # no line ends the document, and the script runs
+```
+
+bash prints the same, and before it
+``warning: here-document at line 1 delimited by end-of-file (wanted `E')``. ksh93
+1.0.4, busybox sh 1.35 and zsh 5.9 print it without the warning. mksh and lksh R59
+stop at the first line of each script with `here document 'E' unclosed`. oksh 7.8,
+loksh 7.8, posh and yash refuse the command in the backticks, say that the document
+is missing, and run the lines below.
+
+**You get**
+
+```
+-:1:3: note: Use $(...) notation instead of legacy backticks `...`. [SC2006]
+-:4:7: warning: var is referenced but not assigned. [SC2154]
+```
+
+```
+-:1:7: note: The mentioned syntax error was in this simple command. [SC1009]
+-:1:11: error: Couldn't parse this here document. Fix to allow more checks. [SC1073]
+-:1:13: error: Found E further down, but with wrong casing. [SC1043]
+-:3:1: error: Here document was not correctly terminated. Fix any mentioned problems and try again. [SC1072]
+```
+
+**Why.** `readBackTicked` parses the text between the backticks with `subParse`,
+which changes the input and the position and keeps the user state. The here
+documents still to read are in that state. A `<<E` with no line feed after it in
+the backticks is still to read when they close, and `linefeed` reads it at the
+next line feed of the script. So the lines below are its body: `var=1` assigns
+nothing in the first script, and the second has no line `E`.
+
+**Port: fixed, not reproduced.** Deviation `backticks-end-here-document`. The port
+ends the document where the backticks close:
+
+```
+-:1:3: note: Use $(...) notation instead of legacy backticks `...`. [SC2006]
+```
+
+```
+-:1:6: warning: Quote this to prevent word splitting. [SC2046]
+-:1:6: note: Use $(...) notation instead of legacy backticks `...`. [SC2006]
+```
+
+The harness asks the oracle about a twin of the script that has the end token on
+a line of its own before the closing backtick: ``x=`cat <<E``, `E`, `` ` ``. dash
+and bash run the twin as they run the script. The port must find in the twin what
+it finds in the script, the oracle must not, and the two answers for the twin
+must be equal or differ for another class. Where the oracle refuses the twin and
+the port does not, it must have refused the script too, and what else it finds
+there the port must find. A refusal says nothing of the rest of a script.
+
+The oracle reads no end token after text in the backticks that it does not parse,
+as in ``x=`cat <<E)` ``. For that the harness asks about a second twin, with the
+end token below the line of the closing backtick, where the oracle starts the
+body. The oracle's answer for that twin must equal the port's for the script.
+
+The oracle must read each end token of a twin as the end of a here document. For
+that the harness asks about the twin with a space after each of them. The oracle
+gives SC1118, "Delete whitespace after the here-doc end token", there and only
+there. In ``x=`cat <<E``, `E`, `` ` `` the document has its end. One more `E` is a
+command, text in quotes or the body of another document, and gets no SC1118.
+
+SC1118 says that a here document ends at the line, and not which one. In
+``x=`cat <<E``, `E`, `` `; cat <<E `` one more `E` ends the second document. So the
+class explains nothing where another document with the same end token starts before
+the added line and does not end before this one starts. Where the oracle does not
+read one of the added lines as an end, the class needs end tokens that all differ.
+
+The oracle can read a here document that the port does not, as in the argument of
+`trap`. So the harness asks where a document ends with `< ` in place of each such `<<`.
+ShellCheck ends a document with the word `<<\\E` at `E`, and the class explains
+nothing for an end token `E` beside it. Some scripts with an open document and a second
+one with its end token count as a difference for all that.
+
+The findings to explain must be those that each tool gives when the harness asks it
+about the script again. So a refusal of a twin by the oracle explains none that the
+port does not give for the script. A shifted or an added finding on either side breaks the
+sanction. The class covers the shells that read the document as the port does: sh,
+dash, bash, ksh, busybox sh and zsh. In a script for mksh, oksh, loksh, posh or
+yash the port is wrong, and the difference counts. It counts for the shells that
+were not run too: osh, brush, bosh, FreeBSD sh and NetBSD sh. Both tools read a
+script with another name in the shebang, such as `#!/bin/lksh`, as bash. That is no
+evidence for its shell, so the difference counts there. A script that names no shell
+is bash to both.
+
+The port keeps an error of ShellCheck for a document whose body starts inside the
+backticks and has no end there, as in ``x=`cat <<E``, `hi`, `` ` ``. Both give
+SC1044 and refuse the script. dash, bash, ksh93, busybox sh and zsh end that
+document where the backticks close too, and bash warns.
+
+A here document in the argument of `trap`, as in `trap "cat <<E" EXIT`, is read
+the same way by ShellCheck and has no class: the difference counts.
+
+---
+
+### 14. A here document starts at a line feed inside `$((..))`
+
+**Reproduce**
+
+```sh
+printf 'cat <<E $(( 1 +\n 2 ))\nhi\nE\necho "$1"\n' | dash; echo "dash: $?"
+printf 'cat <<E $(( 1 +\n 2 ))\nhi\nE\necho "$1"\n' | shellcheck -s sh -
+printf 'cat <<E; (( x = 1 +\n 2 ))\nhi\nE\necho "$x"\n' | bash; echo "bash: $?"
+printf 'cat <<E; (( x = 1 +\n 2 ))\nhi\nE\necho "$x"\n' | shellcheck -s bash -
+```
+
+**What the shell does**
+
+```
+cat: 3: No such file or directory
+
+dash: 0            # ` 2 ))` ends the arithmetic, `hi` is the body, and `echo` runs
+hi
+3
+bash: 0
+```
+
+bash prints the same as dash for the first script. dash reads `((` as two
+subshells and refuses the second script, as ShellCheck does. ksh93 1.0.4, mksh
+R59, oksh 7.8, loksh 7.8 and zsh 5.9 read both scripts as bash does. busybox sh 1.35,
+posh and yash read them as dash does. osh, brush, bosh, FreeBSD sh and NetBSD sh were
+not run. The port reads a script for them as one for bash (osh and brush) or sh.
+
+**You get**
+
+```
+-:1:9: error: Couldn't parse this $((..)) expression. Fix to allow more checks. [SC1073]
+-:1:9: note: The mentioned syntax error was in this $((..)) expression. [SC1009]
+-:5:6: error:  Fix any mentioned problems and try again. [SC1072]
+```
+
+```
+-:1:10: error: Couldn't parse this ((..)) command. Fix to allow more checks. [SC1073]
+-:1:10: note: The mentioned syntax error was in this ((..)) command. [SC1009]
+-:5:6: error:  Fix any mentioned problems and try again. [SC1072]
+```
+
+**Why.** `linefeed` reads the here documents that wait wherever the parser reads
+a line feed, and the spacing inside arithmetic reads one. The body then starts
+with ` 2 ))`, runs to the line `E`, and nothing closes the `$((`. `readAmbiguous`
+tries arithmetic, then `$( (`, then arithmetic again, and `try` gives each attempt
+the same documents to read. The message of SC1072 is empty.
+
+**Port: fixed, not reproduced.** Deviation `upstream-false-parse-error`. The port
+first reads `$((` to its `))` and leaves the document for the line feed after it.
+For bash and ksh it reads `((` so too. Both scripts above then give nothing. Where the arithmetic does not
+close that way, and where the script parses in neither reading, the port reads as
+upstream does and gives upstream's comments, as in item 2: `cat <<E $((` with
+nothing below it gives SC1044 and "Here document was not correctly terminated."
+
+The port keeps an error of ShellCheck for other forms with a line feed inside while
+a document waits, such as `for ((i=0;`, `$[ 1 +`, `$(echo -`, `<(echo a` and
+`[[ a == @(a|` on the line of the `<<E`. The same goes for a `$((` that is no
+arithmetic, as in `$((echo a)`, `(echo b))`, and for arithmetic with a here document
+of its own, as in `$(( 1 + $(cat <<F`. bash runs all of them, and both tools refuse
+them.
+
+The harness asks the script's own shell with `-n`, and the oracle about the same
+script with a space for each such line feed: `cat <<E $(( 1 +  2 ))`. The space
+means the same there, and no body starts in it. The shell must accept the script.
+The port's findings on that twin must be its findings on the script, moved to the
+joined line, and the oracle's findings on the twin must equal them or satisfy
+another class. A line feed in something else inside the parentheses, such as
+`$(echo 2`, `echo 3)`, can end a command, so such a script has no twin and the
+difference counts. It counts too in a script for a dialect beyond upstream's: bash
+accepts scripts that mksh, oksh and loksh refuse, such as one with `for ((`. A
+machine without ksh or busybox has no answer for a script for that shell.
+
+A line of the arithmetic can be the end token itself, as in `cat <<E; echo $(( 1 +`,
+`E`, `))`. ShellCheck ends the document there, reads the rest otherwise and does not
+refuse the script. No class covers that: the difference counts.
+
+---
+
 ## Consistent but surprising
 
 ### 6. An error positioned inside quotes that were never quotes
@@ -614,6 +891,46 @@ when the parse fails, while `parseProblem` is emitted unconditionally. The
 intent is to avoid drowning a syntax error in notes derived from a
 misunderstanding of the code. The cost is that which SC1xxx you see depends on
 unrelated lines.
+
+---
+
+### 15. A directive on a command does not silence a syntax error in its backticks
+
+**Reproduce**
+
+```sh
+printf 'echo hi\n# shellcheck disable=SC1072,SC1073,SC1009\nx=`'"'"'`\n' | shellcheck -s sh -
+printf 'echo hi\n# shellcheck disable=SC1072,SC1073,SC1009\nx=$('"'"')\n' | shellcheck -s sh -
+```
+
+The scripts are `echo hi`, the directive, and ``x=`'` `` or `x=$(')`.
+
+**You get**
+
+```
+-:3:1: warning: x appears unused. Verify use (or export if used externally). [SC2034]
+-:3:4: error: Couldn't parse this single quoted string. Fix to allow more checks. [SC1073]
+-:3:4: note: The mentioned syntax error was in this simple command. [SC1009]
+-:3:5: error: Expected end of single quoted string. Fix any mentioned problems and try again. [SC1072]
+```
+
+and nothing for the second script.
+
+**What a reader sees.** The three codes are disabled on that command and reported
+all the same, for backticks and not for `$(..)`. The errors are true: bash says
+``unexpected EOF while looking for matching `''`` for both, and dash stops at
+both with `Syntax error: Unterminated quoted string`. A directive for the whole
+script silences them.
+
+**Why.** `tryWithErrors` runs the text between the backticks in a parser of its
+own and reports its failure with `addParseProblem`, which asks no directive. The
+filter for the whole script runs at the end, and only when the script parses.
+`$(..)` is parsed in place, where the failure ends the parse and the directives
+in scope are asked.
+
+**Port: reproduced.** A user who disabled the three codes on one command gets
+them from the port as from ShellCheck. The typed `SyntaxError` of the crate is
+there wherever SC1072 is reported, here and elsewhere.
 
 ---
 

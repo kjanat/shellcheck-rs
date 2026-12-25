@@ -480,3 +480,51 @@ fn a_pattern_for_a_whole_argument_does_not_match_one_of_its_lines() {
         assert!(codes(Shell::Bash, script).contains(&code), "{script:?}");
     }
 }
+
+/// dash and bash print `hi` and the first argument for each of these. ShellCheck finds no end of
+/// the here document: it takes both backslashes out of `\\EOF`, and keeps the line feed of a line
+/// continuation in the word.
+#[test]
+fn a_here_document_word_with_a_backslash_ends_where_the_shell_ends_it() {
+    for script in [
+        "cat <<\\\\EOF\nhi\n\\EOF\necho $1",
+        "cat << EO\\\nF\nhi\nEOF\necho $1",
+        "cat << EOF\\\n | tr a b\nhi\nEOF\necho $1",
+    ] {
+        for shell in [Shell::Dash, Shell::Bash] {
+            assert_eq!(codes(shell, script), [2086], "{script}");
+        }
+    }
+}
+
+/// dash and bash end a here document where the backticks around its word close, and run the lines
+/// below. ShellCheck takes those lines for the body: it has no `var` for the first script, no
+/// `unused` to report in the second, and no end of the document in the third.
+#[test]
+fn a_here_document_ends_where_its_backticks_close() {
+    for shell in [Shell::Dash, Shell::Bash] {
+        for (script, found) in [
+            ("x=`cat <<E`\nvar=1\nE\necho \"$var\" \"$x\"", vec![2006]),
+            ("x=`cat <<E`\nunused=1\nE\necho \"$x\"", vec![2006, 2034]),
+            ("echo `cat <<E` one\necho two", vec![2046, 2006]),
+        ] {
+            assert_eq!(codes(shell, script), found, "{script}");
+        }
+    }
+}
+
+/// dash and bash read `$((` to its `))` before the body of the here document: for the second
+/// script both print `hi` and `3`, and for the first `cat` looks for a file `3`. bash reads `((`
+/// so too, and prints `hi` and `3` for the last script. ShellCheck starts the body at the line
+/// feed inside and finds no `))`.
+#[test]
+fn a_here_document_starts_after_the_line_that_ends_the_arithmetic() {
+    let expansion = "cat <<E $(( 1 +\n 2 ))\nhi\nE\necho \"$1\"";
+    let after_the_command = "cat <<E; echo $(( 1 +\n 2 ))\nhi\nE\n";
+    for shell in [Shell::Dash, Shell::Bash] {
+        assert_eq!(codes(shell, expansion), [0; 0], "{shell:?}");
+        assert_eq!(codes(shell, after_the_command), [0; 0], "{shell:?}");
+    }
+    let command = "cat <<E; (( x = 1 +\n 2 ))\nhi\nE\necho \"$x\"";
+    assert_eq!(codes(Shell::Bash, command), [0; 0]);
+}
