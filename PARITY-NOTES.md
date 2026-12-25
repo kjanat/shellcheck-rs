@@ -793,9 +793,10 @@ The Rust port intentionally differs from upstream in three additional cases:
   runs on the incomplete AST, and notes inside unfinished compounds or unread
   heredocs are not promoted.
 
-The conformance harness requires exact independent prefix diagnostics for added
-parse notes, and Bash syntax-only confirmation of an unterminated quote for the
-changed test-operator error. Other diagnostic differences remain failures.
+The conformance harness requires that ShellCheck itself gives each added parse
+note on the script up to the end of the statement, and Bash syntax-only
+confirmation of an unterminated quote for the changed test-operator error. Other
+diagnostic differences remain failures.
 Seven snapshot inputs change: six retain earlier source-resolution notes and one
 identifies the actual unterminated quote at EOF. Zero-width insertion-point spans
 remain unchanged. Haskell crashes and valid-Bash negation handling still require
