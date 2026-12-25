@@ -117,12 +117,11 @@ fn run_with(args: &Args, any_version: bool) -> Result<bool, String> {
     }
     let workers = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
     let compared = compare_in_parallel(args.oracle(), &paths, args.shell.as_deref(), workers)?;
-    let refused = refused::Refused::among(&compared, args.shell.as_deref(), workers)?;
 
     let (mut identical, mut sanctioned, mut differing) = (0usize, 0usize, 0usize);
     let mut unanswered = 0usize;
     let mut excused = Sanctions::default();
-    for (path, comparison) in compared {
+    for (path, comparison) in &compared {
         let path = path_on_one_line(path);
         match comparison {
             Comparison::Identical => identical += 1,
@@ -132,11 +131,11 @@ fn run_with(args: &Args, any_version: bool) -> Result<bool, String> {
                 oracle,
             } => {
                 sanctioned += 1;
-                excused.add(&path, &ids, &port, &oracle);
+                excused.add(&path, ids, port, oracle);
             }
             Comparison::Differs { port, oracle } => {
                 differing += 1;
-                let difference = difference(&path, &port, &oracle);
+                let difference = difference(&path, port, oracle);
                 println!("\n{difference}");
                 if crate::reports_to_ci() {
                     Annotation::new()
@@ -146,7 +145,7 @@ fn run_with(args: &Args, any_version: bool) -> Result<bool, String> {
             }
             Comparison::NoOracleAnswer(why) => {
                 unanswered += 1;
-                print_no_answer("ShellCheck", &path, &why);
+                print_no_answer("ShellCheck", &path, why);
             }
         }
     }
@@ -165,6 +164,8 @@ fn run_with(args: &Args, any_version: bool) -> Result<bool, String> {
             file.display()
         );
     }
+    // After the report: it is complete, whatever this meets.
+    let refused = refused::Refused::among(&compared, args.shell.as_deref(), workers)?;
     refused.print();
     let summary = format!(
         "real scripts: {} scripts, {identical} identical, {sanctioned} sanctioned, {differing} differ, {unanswered} without an answer from ShellCheck, {left_out} left out",
@@ -1494,6 +1495,22 @@ mod tests {
         drop(fake_oracle(scratch.path(), "exit 1"));
         assert_eq!(report_for(&scratch, &[], &file), (2, None));
         assert_eq!(files_in(scratch.path()), ["oracle", "scripts"]);
+    }
+
+    /// The check of the refused scripts reads each file again, after all of them are compared. A
+    /// file that is gone by then is an error of the run, and the report is of the comparison.
+    #[cfg(unix)]
+    #[test]
+    fn a_script_that_cannot_be_read_again_fails_the_run_and_leaves_the_report() {
+        let scratch = Scratch::new("real-report-gone");
+        let script = scratch.path().join("scripts/trap.sh");
+        let removes = format!("rm -f '{}'\n{SILENT_ORACLE}", script.display());
+        drop(fake_oracle(scratch.path(), &removes));
+        let file = scratch.path().join("sanctioned.txt");
+        let (status, report) = report_for(&scratch, &[("trap.sh", CLEANUP_TRAP)], &file);
+        assert_eq!(status, 2, "{report:?}");
+        let report = report.expect("a report");
+        assert!(report.contains("/trap.sh\n  sanctioned by "), "{report}");
     }
 
     /// The names of the files and directories in `directory`, sorted.
