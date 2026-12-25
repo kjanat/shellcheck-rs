@@ -35,7 +35,6 @@ use crate::ast_lib;
 use crate::cfg::get_unquoted_literal;
 use crate::cfg::will_become_multiple_args;
 use crate::data::COMMON_COMMANDS;
-use crate::dialect::Dialect;
 use crate::interface::Fix;
 use crate::interface::Shell;
 
@@ -794,6 +793,8 @@ fn is_safe_dir(t: &Token) -> bool {
 
 fn is_last_command_in_function(params: &Parameters, t: &Token) -> bool {
     let mut cur = t;
+    // Whether the status goes through a command where no run of the shell showed that it stays.
+    let mut unsettled = false;
     let ends_with = |commands: &[Token], child: &Token| {
         commands.last().is_some_and(|last| last.id() == child.id())
     };
@@ -803,7 +804,11 @@ fn is_last_command_in_function(params: &Parameters, t: &Token) -> bool {
         {
             // `x=$(cd dir)` returns the status of the `cd`.
             match assignment_with_the_status_of(params, parent) {
-                Some(assignment) if ends_with(commands, cur) => cur = assignment,
+                Some(assignment) if ends_with(commands, cur) => {
+                    unsettled |= params.dialect.redirection_takes_the_status().is_none()
+                        && a_redirection_runs_a_command(params, assignment);
+                    cur = assignment;
+                }
                 _ => return false,
             }
             continue;
@@ -811,7 +816,16 @@ fn is_last_command_in_function(params: &Parameters, t: &Token) -> bool {
         // Each ancestor must preserve this command's return status. Being
         // somewhere inside the final compound statement is insufficient.
         let propagates = match &*parent.inner {
-            InnerToken::T_Function { body, .. } => return body.id() == cur.id(),
+            InnerToken::T_Function { body, .. } => {
+                // ShellCheck warns for a body that is a subshell. An unsettled status is no
+                // reason to differ.
+                let group = match &*body.inner {
+                    InnerToken::T_Redirecting { cmd, .. } => cmd,
+                    _ => body,
+                };
+                return body.id() == cur.id()
+                    && !(unsettled && matches!(&*group.inner, InnerToken::T_Subshell(_)));
+            }
             InnerToken::T_Redirecting { cmd, .. } => cmd.id() == cur.id(),
             InnerToken::T_Annotation { token, .. } => token.id() == cur.id(),
             InnerToken::T_SimpleCommand { words, .. } => {
@@ -858,7 +872,10 @@ fn is_last_command_in_function(params: &Parameters, t: &Token) -> bool {
 ///
 /// Bash runs the substitutions of the command's redirections after the ones of the values, so
 /// `x=$(cd dir) >$(cmd)` returns the status of `cmd` there. Dash returns the one of the `cd`.
-/// The other shells were not asked and are read as bash.
+/// See [`redirection_takes_the_status`] for the other shells. One without an answer gets the
+/// command too, as ShellCheck reads it.
+///
+/// [`redirection_takes_the_status`]: crate::dialect::Dialect::redirection_takes_the_status
 fn assignment_with_the_status_of<'a>(
     params: &'a Parameters,
     substitution: &Token,
@@ -880,10 +897,8 @@ fn assignment_with_the_status_of<'a>(
     if value.id() != word.id() || !words.is_empty() {
         return None;
     }
-    if params.dialect != Dialect::Dash
-        && let Some(redirecting) = params.parent(command)
-        && let InnerToken::T_Redirecting { redirs, .. } = &*redirecting.inner
-        && redirs.iter().any(runs_a_command)
+    if params.dialect.redirection_takes_the_status() == Some(true)
+        && a_redirection_runs_a_command(params, command)
     {
         return None;
     }
@@ -905,6 +920,16 @@ fn assignment_with_the_status_of<'a>(
         }
     }
     (last == Some(substitution.id())).then_some(command)
+}
+
+/// Whether expanding a redirection of `command` runs a command.
+fn a_redirection_runs_a_command(params: &Parameters, command: &Token) -> bool {
+    params.parent(command).is_some_and(|redirecting| {
+        matches!(
+            &*redirecting.inner,
+            InnerToken::T_Redirecting { redirs, .. } if redirs.iter().any(runs_a_command)
+        )
+    })
 }
 
 /// Whether expanding `t` runs a command, as `>$(cmd)` and `< <(cmd)` do.

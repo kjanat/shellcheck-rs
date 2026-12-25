@@ -135,6 +135,28 @@ impl Dialect {
         )
     }
 
+    /// Whether `x=$(a) >$(b)`, a command without a name, returns the status of `b` and not the
+    /// one of `a`. Each shell with an answer was run: bash 5.2.21, ksh93u+m 1.0.8 and yash 2.55
+    /// return the one of `b`; dash 0.5.12, busybox 1.36.1, mksh R59c, zsh 5.9 and posh 0.14.1
+    /// the one of `a`.
+    ///
+    /// `None` where no run settles it. `sh` is one of these: bash and dash both go by that name.
+    #[must_use]
+    pub const fn redirection_takes_the_status(self) -> Option<bool> {
+        match self {
+            Self::Bash | Self::Ksh | Self::Yash => Some(true),
+            Self::Dash | Self::BusyboxSh | Self::Mksh | Self::Zsh | Self::Posh => Some(false),
+            Self::Sh
+            | Self::Oksh
+            | Self::Loksh
+            | Self::Bosh
+            | Self::Osh
+            | Self::Brush
+            | Self::FreebsdSh
+            | Self::NetbsdSh => None,
+        }
+    }
+
     /// Resolves the name in a `shell=` directive or a shebang. Accepts every
     /// [`Dialect::name`] and upstream's `shellForExecutable` aliases.
     #[must_use]

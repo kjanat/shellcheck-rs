@@ -396,6 +396,18 @@ fn only_sc2164_differs<'a>(
         .then_some((extra, missing))
 }
 
+/// Whether `command` is a `cd`, a `pushd` or a `popd`.
+fn changes_directory(command: &rshellcheck_core::ast::Token) -> bool {
+    use rshellcheck_core::ast::InnerToken;
+    let InnerToken::T_SimpleCommand { words, .. } = &*command.inner else {
+        return false;
+    };
+    words
+        .first()
+        .and_then(rshellcheck_core::ast_lib::get_literal_string)
+        .is_some_and(|name| matches!(name.as_str(), "cd" | "pushd" | "popd"))
+}
+
 // Recognize the upstream predicate AND an ancestor that can overwrite the
 // command's status. Match the precise diagnostic span; never waive SC2164 by code.
 //
@@ -413,8 +425,10 @@ fn function_tail_cd(
         return false;
     };
     // Dash returns the status of the `cd` from `x=$(cd dir) >$(cmd)`, and bash the one of `cmd`.
-    let dash = std::cell::LazyCell::new(|| {
-        port_parameters(script, filename, shell).is_some_and(|p| p.dialect == Dialect::Dash)
+    // A difference counts only in a dialect that is known to do what it needs.
+    let taken = std::cell::LazyCell::new(|| {
+        port_parameters(script, filename, shell)
+            .and_then(|p| p.dialect.redirection_takes_the_status())
     });
     let parsed = rshellcheck_core::parser::parse_script_with(
         filename,
@@ -428,15 +442,7 @@ fn function_tail_cd(
     let (parents, tokens) = rshellcheck_core::analyzer_lib::build_maps(&root);
     extra.iter().chain(&missing).all(|finding| {
         tokens.values().any(|command| {
-            if !matches!(&*command.inner, InnerToken::T_SimpleCommand { .. })
-                || !(match &*command.inner {
-                    InnerToken::T_SimpleCommand { words, .. } => words
-                        .first()
-                        .and_then(rshellcheck_core::ast_lib::get_literal_string),
-                    _ => None,
-                })
-                .is_some_and(|name| matches!(name.as_str(), "cd" | "pushd" | "popd"))
-            {
+            if !changes_directory(command) {
                 return false;
             }
             let Some((start, end)) = parsed.positions.get(&command.id()) else {
@@ -448,7 +454,7 @@ fn function_tail_cd(
                 return false;
             }
             if missing.contains(finding) {
-                return ends_a_subshell_function(command, &parents, &tokens, *dash);
+                return ends_a_subshell_function(command, &parents, &tokens, *taken != Some(false));
             }
             let mut child = command;
             let mut overwritten = false;
@@ -487,8 +493,13 @@ fn function_tail_cd(
                     InnerToken::T_DollarExpansion(commands)
                     | InnerToken::T_Backticked(commands) => {
                         overwritten |= follows(commands)
-                            || assignment_with_the_status_of(parent, &parents, &tokens, *dash)
-                                .is_none();
+                            || assignment_with_the_status_of(
+                                parent,
+                                &parents,
+                                &tokens,
+                                *taken == Some(true),
+                            )
+                            .is_none();
                     }
                     InnerToken::T_Banged(_)
                     | InnerToken::T_Backgrounded(_)
@@ -512,7 +523,8 @@ fn function_tail_cd(
 /// The command whose status is the status of `substitution`: `x=$(cd dir)` and no more. The
 /// substitution is the whole value of the only assignment, and no command name follows. Bash
 /// and dash return the status of the `cd` there, so an SC2164 for it corrects nothing. A
-/// redirection that runs a command takes the status in bash, so only `dash` passes with one.
+/// redirection that runs a command takes the status in some shells: with `redirection_takes_it`
+/// a command that has one is refused.
 ///
 /// The port follows more shapes, such as `x=a$(cd dir)b` and `x=$(true) y=$(cd dir)`. Its unit
 /// tests hold those: an SC2164 for one of them would be sanctioned here.
@@ -523,7 +535,7 @@ fn assignment_with_the_status_of<'a>(
         rshellcheck_core::ast::Id,
         rshellcheck_core::ast::Token,
     >,
-    dash: bool,
+    redirection_takes_it: bool,
 ) -> Option<&'a rshellcheck_core::ast::Token> {
     use rshellcheck_core::ast::InnerToken;
     use rshellcheck_core::ast::Token;
@@ -562,7 +574,7 @@ fn assignment_with_the_status_of<'a>(
         });
         found
     };
-    let status_is_taken = !dash
+    let status_is_taken = redirection_takes_it
         && parent(command).is_some_and(|redirecting| {
             matches!(
                 &*redirecting.inner,
@@ -591,7 +603,7 @@ fn ends_a_subshell_function(
         rshellcheck_core::ast::Id,
         rshellcheck_core::ast::Token,
     >,
-    dash: bool,
+    redirection_takes_it: bool,
 ) -> bool {
     use rshellcheck_core::ast::InnerToken;
     use rshellcheck_core::ast::Token;
@@ -617,7 +629,8 @@ fn ends_a_subshell_function(
                 rhs.id() == child.id()
             }
             InnerToken::T_DollarExpansion(commands) | InnerToken::T_Backticked(commands) => {
-                let returned = assignment_with_the_status_of(parent, parents, tokens, dash);
+                let returned =
+                    assignment_with_the_status_of(parent, parents, tokens, redirection_takes_it);
                 match returned.filter(|_| last(commands)) {
                     Some(assignment) => {
                         child = assignment;
@@ -1515,17 +1528,44 @@ mod tests {
         }
     }
 
-    /// Bash returns 0 from `f` and dash 2: only bash lets the redirection take the status.
+    /// Bash and ksh93 return 0 from `f`, dash and busybox 2. `sh` is bash or dash.
     #[test]
-    fn a_redirection_that_runs_a_command_takes_the_status_in_bash_only() {
+    fn a_redirection_that_runs_a_command_takes_the_status_only_where_a_run_showed_it() {
         let script = "f() { x=$(cd /missing) >$(echo /dev/null); }";
         let port = crate::port_keys(script, "-", Some("bash")).expect("port");
         assert!(port.iter().any(|k| k.code == 2164), "{port:?}");
         let oracle: Vec<_> = port.iter().filter(|k| k.code != 2164).cloned().collect();
-        assert!(function_tail_cd(script, "-", Some("bash"), &port, &oracle));
-        assert!(!function_tail_cd(script, "-", Some("dash"), &port, &oracle));
-        let in_dash = crate::port_keys(script, "-", Some("dash")).expect("port");
-        assert!(in_dash.iter().all(|k| k.code != 2164), "{in_dash:?}");
+        for shell in ["bash", "ksh", "yash"] {
+            assert!(
+                function_tail_cd(script, "-", Some(shell), &port, &oracle),
+                "{shell}"
+            );
+        }
+        for shell in ["dash", "busybox", "mksh", "zsh", "posh", "sh", "oksh"] {
+            assert!(
+                !function_tail_cd(script, "-", Some(shell), &port, &oracle),
+                "{shell}"
+            );
+            let own = crate::port_keys(script, "-", Some(shell)).expect("port");
+            assert!(own.iter().all(|k| k.code != 2164), "{shell}: {own:?}");
+        }
+    }
+
+    /// ShellCheck warns for a subshell as the body. Only dash is known to return the status of
+    /// the `cd` here: bash returns 0, and `sh` is bash or dash.
+    #[test]
+    fn a_subshell_body_may_lack_the_warning_only_where_a_run_showed_the_status() {
+        let script = "f() ( x=$(cd /missing) >$(echo /dev/null) )";
+        let oracle = crate::port_keys(script, "-", Some("bash")).expect("port");
+        assert!(oracle.iter().any(|k| k.code == 2164), "{oracle:?}");
+        let port: Vec<_> = oracle.iter().filter(|k| k.code != 2164).cloned().collect();
+        for (shell, accepted) in [("dash", true), ("bash", false), ("sh", false)] {
+            assert_eq!(
+                function_tail_cd(script, "-", Some(shell), &port, &oracle),
+                accepted,
+                "{shell}"
+            );
+        }
     }
 
     fn unsupported(code: i64, message: &str) -> CommentKey {

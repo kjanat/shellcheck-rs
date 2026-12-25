@@ -664,29 +664,37 @@ mod source_tests {
         }
     }
 
-    /// Bash runs the substitution of a redirection last and returns its status, 0, from `f`.
-    /// Dash returns 2, the status of the `cd`, for the ones it can read.
+    /// Bash, ksh93 and yash run the substitution of a redirection last and return its status, 0,
+    /// from `f`. Dash, busybox, mksh, zsh and posh return the failure of the `cd`. The others
+    /// follow ShellCheck: `sh` is bash on one system and dash on the next, and the rest were
+    /// not run.
     #[test]
     fn a_redirection_that_runs_a_command_loses_the_status_of_an_assignment() {
-        for (function, dash_reads_it) in [
-            ("f() { x=$(cd /missing) >$(echo /dev/null); }", true),
-            ("f() { x=$(cd /missing) 2>`echo /dev/null`; }", true),
-            ("f() { x=$(cd /missing) > \"${f:-$(mktemp)}\"; }", true),
-            ("f() { x=$(cd /missing) <<EOF\n$(true)\nEOF\n}", true),
-            ("f() { x=$(cd /missing) <<<$(true); }", false),
-            ("f() { x=$(cd /missing) <<<\"$(true)\"; }", false),
-            ("f() { x=$(cd /missing) < <(true); }", false),
+        for function in [
+            "f() { x=$(cd /missing) >$(echo /dev/null); }",
+            "f() { x=$(cd /missing) 2>`echo /dev/null`; }",
+            "f() { x=$(cd /missing) > \"${n:-$(echo /dev/null)}\"; }",
+            "f() { x=$(cd /missing) <<EOF\n$(true)\nEOF\n}",
+        ] {
+            for dialect in Dialect::ALL {
+                let script = format!("# shellcheck shell={}\n{function}\n", dialect.name());
+                assert_eq!(
+                    check(&script).contains(&2164),
+                    matches!(dialect, Dialect::Bash | Dialect::Ksh | Dialect::Yash),
+                    "{script}"
+                );
+            }
+        }
+        // Dash cannot read these.
+        for function in [
+            "f() { x=$(cd /missing) <<<$(true); }",
+            "f() { x=$(cd /missing) <<<\"$(true)\"; }",
+            "f() { x=$(cd /missing) < <(true); }",
         ] {
             assert!(
                 check(&format!("#!/bin/bash\n{function}\n")).contains(&2164),
                 "{function}"
             );
-            if dash_reads_it {
-                assert!(
-                    !check(&format!("#!/bin/dash\n{function}\n")).contains(&2164),
-                    "{function}"
-                );
-            }
         }
         // No command runs for these, and bash returns 1.
         for function in [
@@ -698,6 +706,30 @@ mod source_tests {
             assert!(
                 !check(&format!("#!/bin/bash\n{function}\n")).contains(&2164),
                 "{function}"
+            );
+        }
+    }
+
+    /// ShellCheck warns for a body that is a subshell. The port is silent only where a run
+    /// showed that `f` returns the failure of the `cd`.
+    #[test]
+    fn a_subshell_body_keeps_the_warning_where_the_status_is_unknown() {
+        for dialect in Dialect::ALL {
+            let script = format!(
+                "# shellcheck shell={}\nf() ( x=$(cd /missing) >$(echo /dev/null) )\n",
+                dialect.name()
+            );
+            assert_eq!(
+                check(&script).contains(&2164),
+                !matches!(
+                    dialect,
+                    Dialect::Dash
+                        | Dialect::BusyboxSh
+                        | Dialect::Mksh
+                        | Dialect::Zsh
+                        | Dialect::Posh
+                ),
+                "{script}"
             );
         }
     }
