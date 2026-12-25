@@ -56,6 +56,9 @@
 - `é() { echo hi; }` and `function é { echo hi; }` parse, as in bash and
   ShellCheck. A letter outside ASCII that has a case is part of the name of a
   function. The parser stopped at it with SC1036 or SC1083.
+- A function definition with a backslash and a line break between its name and
+  the parentheses, such as `foo \` and `() { echo hi; }`, is valid. The parser
+  refused it with SC1036 and SC1088.
 
 ## [2.0.0] - 2026-12-12
 

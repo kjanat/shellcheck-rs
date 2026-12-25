@@ -1352,7 +1352,8 @@ impl Parser {
     }
 
     /// Non-consuming lookahead for a POSIX function definition:
-    /// `name` (spaces) `(` (spaces) `)`.
+    /// `name` (spaces) `(` (spaces) `)`. The spaces before the `(` are what
+    /// `spacing` reads, so a line continuation counts as one.
     pub(super) fn looks_like_posix_function(&self) -> bool {
         let mut i = self.idx;
         let is_letter = |c: char| c.is_ascii_alphanumeric() || is_cased_letter_outside_ascii(c);
@@ -1370,8 +1371,12 @@ impl Parser {
         if name == "time" {
             return false;
         }
-        while matches!(self.input.get(i), Some(' ' | '\t')) {
-            i += 1;
+        loop {
+            match (self.input.get(i), self.input.get(i + 1)) {
+                (Some(' ' | '\t'), _) => i += 1,
+                (Some('\\'), Some('\n')) => i += 2,
+                _ => break,
+            }
         }
         if self.input.get(i) != Some(&'(') {
             return false;
@@ -1855,6 +1860,19 @@ mod tests {
             "foo   (){ command foo --lol \"$@\"; }",
             Parser::read_function_def
         ));
+    }
+    // Bash and dash run both. `spacing` takes the line continuation.
+    #[test]
+    fn a_line_continuation_may_stand_between_a_function_name_and_its_parentheses() {
+        assert!(is_ok("foo\\\n() { echo hi; }", Parser::read_function_def));
+        assert!(is_ok(
+            "foo \\\n  () { echo hi; }",
+            Parser::read_function_def
+        ));
+        let script = "#!/bin/sh\nfoo\\\n() { echo hi; }\nfoo\n";
+        let parsed = crate::parser::parse_script_with("-", script, false, None);
+        assert!(parsed.root.is_some());
+        assert!(parsed.notes.is_empty());
     }
     #[test]
     fn prop_readFunctionDefinition4() {
