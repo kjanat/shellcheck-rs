@@ -725,7 +725,8 @@ pub(super) fn short_escapes(
 
 /// The edits that give each escape in `$'..'` all its digits, where the oracle takes a backslash
 /// for one of them: `\x1\n` becomes `\x01\n`. It takes 3 characters for an octal escape, 2 after
-/// `\x`, 4 after `\u` and 8 after `\U`. And the commands with such an escape.
+/// `\x`, 4 after `\u` and 8 after `\U`. And the commands with such an escape. Text with a control
+/// escape of a backslash, as in `\c\x1\n`, stays as it is: shells differ on where that one ends.
 fn with_full_escapes(script: &str, parsed: &ParseOutput) -> (Edits, Vec<Range<usize>>) {
     let mut edits = Edits::default();
     let Some(root) = &parsed.root else {
@@ -751,10 +752,13 @@ fn with_full_escapes(script: &str, parsed: &ParseOutput) -> (Edits, Vec<Range<us
             commands.push(range);
             return;
         }
-        let edits_before = edits.0.len();
+        let mut zeros = Vec::new();
         let mut rest = text;
         while let Some(at) = rest.find('\\') {
             rest = &rest[at + 1..];
+            if rest.starts_with(r"c\") {
+                return;
+            }
             let (digits, radix, width) = match rest.chars().next() {
                 Some('x') => (&rest[1..], 16, 2),
                 Some('u') => (&rest[1..], 16, 4),
@@ -765,13 +769,14 @@ fn with_full_escapes(script: &str, parsed: &ParseOutput) -> (Edits, Vec<Range<us
             let count = taken.clone().take_while(|c| c.is_digit(radix)).count();
             if count > 0 && taken.skip(count).any(|c| c == '\\') {
                 let start = range.end - digits.len();
-                edits.0.insert((start, start), &"0000000"[..width - count]);
+                zeros.push(((start, start), &"0000000"[..width - count]));
             }
             // An escaped backslash starts no escape.
             let next = rest.chars().next().map_or(0, char::len_utf8);
             rest = &rest[next..];
         }
-        if edits.0.len() > edits_before {
+        if !zeros.is_empty() {
+            edits.0.extend(zeros);
             texts.push(range);
         }
     });
@@ -912,6 +917,18 @@ fn unicode_operators(script: &str, parsed: &ParseOutput) -> Operators {
     found
 }
 
+/// The variable that `${a:=b}` or `${a[1]=b}` gives a value.
+fn variable_with_a_default(text: &str) -> Option<&str> {
+    let text = text.strip_prefix("${")?;
+    let name = names_in(text).next()?;
+    let mut rest = text.strip_prefix(name)?;
+    if rest.starts_with('[') {
+        rest = &rest[rest.find(']')? + 1..];
+    }
+    let rest = rest.strip_prefix(':').unwrap_or(rest);
+    rest.starts_with('=').then_some(name)
+}
+
 /// The variables that arithmetic with a Unicode dash can change: those it names, and each that
 /// gets a value from it or from one of them. A finding of `keys` on a variable without a value can
 /// name one with a value and a similar name, and then the first one is another of them.
@@ -925,35 +942,52 @@ fn variables_of(
     let names = |text: &str| names_in(text).map(str::to_string).collect::<Vec<_>>();
     let written = |range: &Range<usize>| script.get(range.clone()).unwrap_or_default();
     let mut found: HashSet<String> = arithmetic.iter().flat_map(|r| names(written(r))).collect();
-    // The names in the source of a value, whether it has such arithmetic, and what gets it.
+    // The variables in the source of a value, whether it has such arithmetic, and what gets it.
     let mut values: Vec<(Vec<String>, bool, Vec<String>)> = Vec::new();
     for key in keys.iter().filter(|key| matches!(key.code, 2153 | 2154)) {
         if let Some(range) = bytes_of(&lines, key) {
             values.push((names(&key.message), false, names(written(&range))));
         }
     }
-    let mut add = |token: &Token, variables: Option<&String>| {
-        let range = parsed
-            .positions
-            .get(&token.id())
-            .and_then(|(from, to)| Some(lines.byte_of(from)?..lines.byte_of(to)?));
-        if let Some(range) = range {
-            let source = names(written(&range));
-            let targets = variables.map_or_else(|| source.clone(), |name| vec![name.clone()]);
+    let place = |token: &Token| {
+        let (from, to) = parsed.positions.get(&token.id())?;
+        Some(lines.byte_of(from)?..lines.byte_of(to)?)
+    };
+    // The text `x` in `y=x` is no variable.
+    let variables_in = |token: &Token| {
+        let mut found = Vec::new();
+        token.visit_preorder(&mut |token| match &*token.inner {
+            InnerToken::T_DollarBraced { .. } => {
+                found.extend(
+                    place(token).and_then(|range| names(written(&range)).into_iter().next()),
+                );
+            }
+            InnerToken::TA_Variable { name, .. } => found.push(name.clone()),
+            _ => {}
+        });
+        found
+    };
+    let mut add = |token: &Token, variable: &str| {
+        if let Some(range) = place(token) {
             let has_a_dash = arithmetic.iter().any(|text| holds(&range, text));
-            values.push((source, has_a_dash, targets));
+            values.push((variables_in(token), has_a_dash, vec![variable.to_string()]));
         }
     };
     if let Some(root) = &parsed.root {
         root.visit_preorder(&mut |token| match &*token.inner {
-            InnerToken::T_Assignment { var, value, .. } => add(value, Some(var)),
+            InnerToken::T_Assignment { var, value, .. } => add(value, var),
             InnerToken::T_ForIn { var, items, .. } | InnerToken::T_SelectIn { var, items, .. } => {
                 for item in items {
-                    add(item, Some(var));
+                    add(item, var);
                 }
             }
             // As in `${a:=$b}`.
-            InnerToken::T_DollarBraced { braced: true, .. } => add(token, None),
+            InnerToken::T_DollarBraced { braced: true, .. } => {
+                let text = place(token).map(|range| written(&range));
+                if let Some(variable) = text.and_then(variable_with_a_default) {
+                    add(token, variable);
+                }
+            }
             _ => {}
         });
     }
@@ -1418,6 +1452,11 @@ mod tests {
             (r"\x1n\n", None),
             (r"\\x1\n", None),
             (r"\x\n\x1", None),
+            (r"\cA\x1\n", Some(r"\cA\x01\n")),
+            (r"\\c\x1\n", Some(r"\\c\x01\n")),
+            // The backslash behind `\c` belongs to it.
+            (r"\c\x1\n", None),
+            (r"\x1\n\c\x1\n", None),
         ] {
             let script = format!("a=$'{text}'\n");
             let parsed = rshellcheck_core::parser::parse_script_with("-", &script, true, None);
@@ -1519,6 +1558,22 @@ mod tests {
         assert!(!is_sanctioned_with(&runner, case, one_later));
     }
 
+    #[test]
+    fn only_a_default_that_is_assigned_gives_a_variable_a_value() {
+        for (text, variable) in [
+            ("${a:=$b}", Some("a")),
+            ("${a=b}", Some("a")),
+            ("${a[x]:=b}", Some("a")),
+            ("${a:-$b}", None),
+            ("${a:-b=c}", None),
+            ("${a#=}", None),
+            ("${!a}", None),
+            ("$a", None),
+        ] {
+            assert_eq!(variable_with_a_default(text), variable, "{text}");
+        }
+    }
+
     /// The oracle can miss a use or a value of a variable of the arithmetic, and of no other one.
     #[test]
     fn a_variable_that_no_unicode_minus_changes_is_a_divergence() {
@@ -1529,6 +1584,9 @@ mod tests {
             "#!/bin/bash\nx=1; echo $((x – 1)); y=2\n",
             "#!/bin/bash\nx=$((1 – 2)); echo $x; y=$1\n",
             "#!/bin/bash\nx=1; echo $((x – 1)); echo \"$y\"\n",
+            // The text `x` is no use of the variable.
+            "#!/bin/bash\nx=1; echo $((x – 1)); y=x\n",
+            "#!/bin/bash\nx=1; echo $((x – 1)); y=(x \"${z:-x}\")\n",
         ] {
             let (port, oracle) = answers(&runner, script, "-");
             let sanctions = |oracle: &[CommentKey]| {
