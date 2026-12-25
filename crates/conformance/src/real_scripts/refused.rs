@@ -12,8 +12,8 @@
 
 use std::path::Path;
 use std::process::Command;
-use std::process::Stdio;
 use std::rc::Rc;
+use std::time::Duration;
 
 use actions_rs::Annotation;
 use rshellcheck_core::ast_lib::executable_from_shebang;
@@ -27,7 +27,7 @@ use super::on_one_line;
 use super::path_on_one_line;
 use crate::deviations;
 use crate::judge::Comparison;
-use crate::shells::shell_parses;
+use crate::oracle::Oracle;
 
 /// The scripts that the port does not read to the end.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -195,13 +195,13 @@ fn judge(path: &Path, shell: Option<&str>) -> Result<Option<Judged>, String> {
 /// `native` refuses need not be where the port stops, and bash has the last word: `a=(1 2)` ends a
 /// script for dash, and the port goes on to the next lines.
 fn answer(native: &str, path: &Path) -> Result<(bool, String), String> {
-    if accepts(native, path)? {
+    if accepts(native, path, SHELL_LIMIT)? {
         return Ok((true, format!("{native} accepts it")));
     }
     if native == "bash" {
         return Ok((false, "bash refuses it too".to_string()));
     }
-    Ok(if accepts("bash", path)? {
+    Ok(if accepts("bash", path, SHELL_LIMIT)? {
         (true, format!("bash accepts it, {native} does not"))
     } else {
         (false, format!("{native} and bash refuse it too"))
@@ -311,33 +311,30 @@ fn options(shell: &str) -> &'static [&'static [&'static str]] {
     }
 }
 
-/// Whether `shell` accepts the script at `path`, or why it gives no answer.
-fn accepts(shell: &str, path: &Path) -> Result<bool, String> {
+/// How long a shell may take for one script. It needs well under a second for the largest one.
+const SHELL_LIMIT: Duration = Duration::from_secs(60);
+
+/// Whether `shell` accepts the script at `path`, or why it gives no answer. Each time that it is
+/// asked, it has `limit` to answer.
+fn accepts(shell: &str, path: &Path, limit: Duration) -> Result<bool, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let script = decode_bytes(&bytes);
     for options in options(shell) {
         let asked = format!("{shell} {}", options.join(" "));
+        let ask = |script: &str| {
+            Oracle::run_within(Command::new(shell).args(*options), Some(script), limit)
+                .and_then(|run| run.exit_code())
+                .map(|code| code == 0)
+                .map_err(|why| format!("{asked}: {why}"))
+        };
         // Its exit status says something about the script only if it tells these two apart.
         for (script, valid) in [(":\n", true), ("if\n", false)] {
-            match shell_parses(shell, options, script) {
-                Some(answer) if answer == valid => {}
-                Some(_) => return Err(format!("{asked} gives a wrong answer for {script:?}")),
-                None => return Err(format!("{asked} does not run")),
+            if ask(script)? != valid {
+                return Err(format!("{asked} gives a wrong answer for {script:?}"));
             }
         }
-        // The shell reads the file itself. A shell that refuses a script stops before its end, and
-        // would close a pipe on whoever writes to it.
-        let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let status = Command::new(shell)
-            .args(*options)
-            .stdin(file)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .map_err(|e| format!("{asked}: {e}"))?;
-        if status.success() {
+        if ask(&script)? {
             return Ok(true);
-        }
-        if status.code().is_none() {
-            return Err(format!("{asked}: {status}"));
         }
     }
     Ok(false)
@@ -638,11 +635,14 @@ mod tests {
     fn a_shell_that_is_missing_or_answers_wrong_accepts_nothing() {
         let scratch = Scratch::new("refused-shells");
         let path = write(&scratch, "valid.sh", VALID);
-        assert_eq!(accepts("dash", &path), Ok(true));
-        assert_eq!(accepts("bash", &path), Ok(true));
+        assert_eq!(accepts("dash", &path, SHELL_LIMIT), Ok(true));
+        assert_eq!(accepts("bash", &path, SHELL_LIMIT), Ok(true));
         assert_eq!(
-            accepts("/absent/shell", &path),
-            Err("/absent/shell -n does not run".to_string())
+            accepts("/absent/shell", &path, SHELL_LIMIT),
+            Err(
+                "/absent/shell -n: running /absent/shell: No such file or directory (os error 2)"
+                    .to_string()
+            )
         );
         // Shells that accept everything, refuse everything, and die at this script alone.
         for (body, expected) in [
@@ -653,15 +653,34 @@ mod tests {
             ),
             (
                 "case $(cat) in :) exit 0 ;; if) exit 2 ;; esac; kill -9 $$",
-                "signal: 9",
+                "killed by a signal",
             ),
         ] {
             drop(fake_oracle(scratch.path(), body));
             let shell = scratch.path().join("oracle");
-            let why = accepts(&shell.to_string_lossy(), &path).expect_err("no answer");
+            let why = accepts(&shell.to_string_lossy(), &path, SHELL_LIMIT).expect_err("no answer");
             assert!(why.contains(expected), "{why}");
         }
-        assert!(accepts("dash", &scratch.path().join("absent")).is_err());
+        assert!(accepts("dash", &scratch.path().join("absent"), SHELL_LIMIT).is_err());
+    }
+
+    /// A shell can start and never end, for the control scripts or for this script alone.
+    #[test]
+    fn a_shell_that_does_not_answer_in_time_accepts_nothing() {
+        let scratch = Scratch::new("refused-shell-hangs");
+        let path = write(&scratch, "valid.sh", VALID);
+        for body in [
+            "exec sleep 30",
+            "case $(cat) in :) exit 0 ;; if) exit 2 ;; esac; exec sleep 30",
+        ] {
+            drop(fake_oracle(scratch.path(), body));
+            let shell = scratch.path().join("oracle");
+            let shell = shell.to_string_lossy();
+            assert_eq!(
+                accepts(&shell, &path, Duration::from_secs(2)),
+                Err(format!("{shell} -n: no answer within 2s"))
+            );
+        }
     }
 
     #[test]

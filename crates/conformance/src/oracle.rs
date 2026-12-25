@@ -12,6 +12,7 @@
 
 use std::collections::HashMap;
 use std::io::Read;
+use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
@@ -184,8 +185,8 @@ enum Ended {
     OutOfTime(Duration),
 }
 
-/// What one oracle invocation produced.
-struct Run {
+/// What one invocation of the oracle, or of a shell, produced.
+pub struct Run {
     ended: Ended,
     stdout: Vec<u8>,
     stderr: Vec<u8>,
@@ -225,6 +226,15 @@ impl Run {
             Ended::Exited(code) => format!("exit {code}: {why}"),
             Ended::Signalled => format!("killed by a signal: {why}"),
             Ended::OutOfTime(limit) => format!("no answer within {limit:?}: {why}"),
+        }
+    }
+
+    /// The exit code, or how the run ended without one.
+    pub fn exit_code(&self) -> Result<i32, String> {
+        match self.ended {
+            Ended::Exited(code) => Ok(code),
+            Ended::Signalled => Err("killed by a signal".to_string()),
+            Ended::OutOfTime(limit) => Err(format!("no answer within {limit:?}")),
         }
     }
 }
@@ -392,17 +402,37 @@ impl Oracle {
         shell: Option<&str>,
         enable: Option<&str>,
     ) -> Result<Run, String> {
-        let running = |e: std::io::Error| format!("running {}: {e}", self.binary.display());
-        let mut child = self
-            .command(shell, enable)
-            .args(paths)
-            .stdin(Stdio::null())
+        let mut command = self.command(shell, enable);
+        command.args(paths);
+        let limit = self.allowance.for_scripts(paths.len());
+        Self::run_within(&mut command, None, limit)
+    }
+
+    /// Run `command` with `input` on its standard input, killing it once
+    /// `limit` runs out. `Err` means it could not be started. A shell
+    /// that is asked about a script runs this way too.
+    pub fn run_within(
+        command: &mut Command,
+        input: Option<&str>,
+        limit: Duration,
+    ) -> Result<Run, String> {
+        let program = command.get_program().to_string_lossy().into_owned();
+        let running = |e: std::io::Error| format!("running {program}: {e}");
+        let mut child = command
+            .stdin(input.map_or_else(Stdio::null, |_| Stdio::piped()))
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .map_err(running)?;
-        let limit = self.allowance.for_scripts(paths.len());
         let deadline = Instant::now() + limit;
+        // A process that reads none of its input must not hold this thread at
+        // a full pipe. The writer ends when the process does.
+        if let (Some(mut stdin), Some(input)) = (child.stdin.take(), input) {
+            let input = input.to_string();
+            std::thread::spawn(move || {
+                let _ = stdin.write_all(input.as_bytes());
+            });
+        }
         let (sent, drained) = std::sync::mpsc::channel();
         drain(child.stdout.take(), Stream::Out, sent.clone());
         drain(child.stderr.take(), Stream::Err, sent);
