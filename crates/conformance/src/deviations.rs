@@ -14,6 +14,7 @@
 //! explaining what upstream does and why the port refuses to, and a test in the
 //! port pinning the better behaviour.
 
+use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::collections::hash_map::Entry;
@@ -1870,33 +1871,116 @@ fn is_a_signal_with_a_case(script: &str, k: &CommentKey) -> bool {
             })
 }
 
-/// Whether the oracle gives the port's SC3049 on a letter outside ASCII as often as the port: for
-/// the script, or, where the text has a `$` that starts an expansion for the oracle alone, for
-/// the script with a `\` before each such `$`.
-fn is_a_signal_of_the_oracle(
+/// The places of each `$` that starts an expansion for the oracle alone, in the words of the
+/// commands that can be a `trap`. The port reads the letter outside ASCII after it as text.
+fn dollars_in_traps(script: &str, filename: &str, shell: Option<&str>) -> BTreeSet<usize> {
+    use rshellcheck_core::ast::InnerToken;
+    let parsed = rshellcheck_core::parser::parse_script_with(
+        filename,
+        script,
+        shell.is_some(),
+        shell_hint(filename, shell),
+    );
+    let lines = Lines::of(script);
+    let mut dollars = BTreeSet::new();
+    let Some(root) = &parsed.root else {
+        return dollars;
+    };
+    root.visit_preorder(&mut |token| {
+        let InnerToken::T_SimpleCommand { words, .. } = &*token.inner else {
+            return;
+        };
+        let is_trap = |word| {
+            rshellcheck_core::ast_lib::get_literal_string(word).is_some_and(|name| name == "trap")
+        };
+        if !words.iter().any(is_trap) {
+            return;
+        }
+        for word in words {
+            let place = parsed.positions.get(&word.id());
+            let Some((from, to)) =
+                place.and_then(|(from, to)| lines.byte_of(from).zip(lines.byte_of(to)))
+            else {
+                continue;
+            };
+            let text = &script[from..to];
+            let starts_an_expansion = |at: usize| {
+                let backslashes = text[..at].bytes().rev().take_while(|b| *b == b'\\').count();
+                backslashes % 2 == 0
+                    && text[at + 1..]
+                        .starts_with(rshellcheck_core::parser::is_cased_letter_outside_ascii)
+            };
+            dollars.extend(
+                text.match_indices('$')
+                    .filter(|(at, _)| starts_an_expansion(*at))
+                    .map(|(at, _)| from + at),
+            );
+        }
+    });
+    dollars
+}
+
+/// The SC3049 that a script must have on each text with a letter outside ASCII that has a case:
+/// those of the oracle for the script with a `\` before each `$` that starts an expansion for the
+/// oracle alone, at their places in the script. The findings of the port have no part in it.
+/// `None` where the oracle can't read that script.
+fn signals_with_a_case(
     script: &str,
-    port: &[CommentKey],
+    filename: &str,
+    shell: Option<&str>,
     oracle: &[CommentKey],
     ask: impl Fn(&str) -> Option<Vec<CommentKey>>,
-    k: &CommentKey,
-) -> Option<bool> {
-    if oracle.contains(k) {
-        return Some(times(oracle, k) == times(port, k));
-    }
-    let start = byte_at(script, k.line, k.column)?;
-    let text = script.get(start..byte_at(script, k.end_line, k.end_column)?)?;
-    let starts_an_expansion = |at: usize| {
-        text[at + 1..].starts_with(rshellcheck_core::parser::is_cased_letter_outside_ascii)
+) -> Option<Vec<CommentKey>> {
+    let takes_the_letter =
+        port_dialect(script, filename, shell).takes_letters_outside_ascii_without_braces();
+    let dollars = if takes_the_letter {
+        BTreeSet::new()
+    } else {
+        dollars_in_traps(script, filename, shell)
     };
-    let mut twin = script.to_string();
-    let mut moved = k.clone();
-    for (at, _) in text.rmatch_indices('$') {
-        if starts_an_expansion(at) {
-            twin.insert(start + at, '\\');
-            moved.end_column += 1;
+    let findings = if dollars.is_empty() {
+        oracle.to_vec()
+    } else {
+        let mut twin = script.to_string();
+        for at in dollars.iter().rev() {
+            twin.insert(*at, '\\');
         }
-    }
-    Some(moved != *k && times(&ask(&twin)?, &moved) == times(port, k))
+        let answer = ask(&twin)?;
+        if codes(&answer).contains(&1072) != codes(oracle).contains(&1072) {
+            return None;
+        }
+        answer
+    };
+    let place = |at: usize| {
+        let start = script[..at].rfind('\n').map_or(0, |end| end + 1);
+        let line = script[..at].matches('\n').count() + 1;
+        let column = script[start..at].chars().count() + 1;
+        Some((i64::try_from(line).ok()?, i64::try_from(column).ok()?))
+    };
+    let dollars: Vec<_> = dollars.into_iter().filter_map(place).collect();
+    // From the first `\` on, each one moved what comes after it.
+    let without = |line: i64, column: i64| {
+        dollars
+            .iter()
+            .filter(|(on, _)| *on == line)
+            .fold(
+                column,
+                |column, (_, at)| {
+                    if *at < column { column - 1 } else { column }
+                },
+            )
+    };
+    Some(
+        findings
+            .into_iter()
+            .map(|k| CommentKey {
+                column: without(k.line, k.column),
+                end_column: without(k.end_line, k.end_column),
+                ..k
+            })
+            .filter(|k| is_a_signal_with_a_case(script, k))
+            .collect(),
+    )
 }
 
 /// The classes of what else differs, where the oracle takes a letter outside ASCII in the name
@@ -1944,15 +2028,12 @@ fn explain_letters(
     // Both tools must give the same.
     let ask_told = |text: &str| ask(text, told);
     let is_a_signal = |k: &&CommentKey| is_a_signal_with_a_case(script, k) && !keys.contains(k);
-    let agrees = |k: &CommentKey| {
-        is_a_signal_of_the_oracle(script, port, &for_the_script, ask_told, k) == Some(true)
-    };
-    let is_the_ports = |k: &CommentKey| {
-        port.contains(k) || (refuses && !named_dialect_keeps(script, filename, k.code))
-    };
-    if !port.iter().filter(is_a_signal).all(agrees)
-        || !for_the_script.iter().filter(is_a_signal).all(is_the_ports)
-    {
+    let mut signals = signals_with_a_case(script, filename, told, &for_the_script, ask_told)?;
+    if refuses && !named_dialect_keeps(script, filename, 3049) {
+        signals.clear();
+    }
+    let agrees = |k: &CommentKey| times(&signals, k) == times(port, k);
+    if !port.iter().chain(&signals).filter(is_a_signal).all(agrees) {
         return None;
     }
     let rest: Vec<_> = port.iter().filter(|k| !is_a_signal(k)).cloned().collect();
@@ -5197,6 +5278,57 @@ mod tests {
                 let classes = sanctioned(script, "-", None, &without, &oracle, Some(&runner));
                 assert!(classes.is_empty(), "{script}: {code} {:?}", ids(&classes));
             }
+        }
+    }
+
+    /// The oracle reads `$é` as an expansion, and gives no SC3049 for it. sh, dash and busybox read
+    /// text there, as in `\$é`, and the text is a signal with a small letter.
+    #[test]
+    fn a_letter_explains_no_missing_sc3049() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        let mut accepted = Vec::new();
+        for script in [
+            "#!/bin/sh\ntrap 'echo' \"$é\"\n",
+            "#!/bin/sh\ntrap 'echo' $é INT \"a$É\" \\$é '$é' é\n",
+            "#!/bin/sh\nx() {\n\ttrap \"echo $é\" \"$aé$é\" \"$é\"; echo \"$(trap - $é)\"\n}\n",
+            "#!/bin/sh\ncommand trap 'echo' \"$é\"\ntrap - \"$é\"\n",
+        ] {
+            let (port, oracle) = both(script, None, &runner);
+            let sanctions = |port: &[CommentKey]| {
+                ids(&sanctioned(script, "-", None, port, &oracle, Some(&runner)))
+            };
+            assert_eq!(sanctions(&port), ["letters-outside-ascii"], "{script}");
+            let signals: Vec<_> = (0..port.len())
+                .filter(|at| port[*at].code == 3049)
+                .collect();
+            assert!(!signals.is_empty(), "{script}");
+            for at in signals {
+                let mut without = port.clone();
+                without.remove(at);
+                if !sanctions(&without).is_empty() {
+                    accepted.push(format!("{script}: no {:?}", port[at]));
+                }
+                let mut twice = port.clone();
+                twice.insert(at, port[at].clone());
+                if !sanctions(&twice).is_empty() {
+                    accepted.push(format!("{script}: twice {:?}", port[at]));
+                }
+            }
+        }
+        assert!(accepted.is_empty(), "{}", accepted.join("\n"));
+        // bash knows no such finding, and ksh reads an expansion.
+        for script in [
+            "#!/bin/bash\ntrap 'echo' \"$é\"\n",
+            "#!/bin/ksh\ntrap 'echo' \"$é\"\n",
+        ] {
+            let (mut port, oracle) = both(script, None, &runner);
+            assert!(!sanctioned(script, "-", None, &port, &oracle, Some(&runner)).is_empty());
+            let (signal, _) = both("#!/bin/sh\ntrap 'echo' \"$é\"\n", None, &runner);
+            port.extend(signal.into_iter().filter(|k| k.code == 3049));
+            let classes = sanctioned(script, "-", None, &port, &oracle, Some(&runner));
+            assert!(classes.is_empty(), "{script}: {:?}", ids(&classes));
         }
     }
 

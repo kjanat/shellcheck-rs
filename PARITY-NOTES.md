@@ -1335,9 +1335,10 @@ printf 'for aé in 1; do echo "${aé}"; done\n' | shellcheck -f gcc -s ksh -
 **Port: diverges.** Deviation `letters-outside-ascii`. In a script for ksh, zsh
 or yash the port takes the letter in names, but for the `$é` of yash. Every check
 takes the whole name, so the findings for `aé` are those for a name in ASCII such
-as `aq`: no SC2296 for `${é}`, no SC2154 for the `a` above, and an SC2034 for an
-`aé=1` that nothing uses, and an SC2082 for `${é$x}`, which these shells refuse. Both tools are still wrong about a letter without a case
-in these shells: they reject `for 日 in` and give SC2276 for `日=1`.
+as `aq`: no SC2296 for `${é}`, no SC2154 for the `a` above, an SC2034 for an
+`aé=1` that nothing uses, and an SC2082 for `${é$x}`, which these shells refuse.
+Both tools are still wrong about a letter without a case in these shells: they
+reject `for 日 in` and give SC2276 for `日=1`.
 
 For every other shell the port gives the SC2276 of the second command for both.
 It rejects `for é in a; do :; done`, as both tools reject `for 日 in`. dash
@@ -1361,10 +1362,10 @@ has every ASCII letter, and one for yash where the `é` after a `$a` matters as 
 letter of a name, as in `$aé=1`.
 
 SC3049 is about the case of a letter in the name of a signal, and `日` has none.
-Both tools must give it for the script itself. For `trap 'echo' "$é"` in `sh`,
-where ShellCheck reads an expansion, it must give the port's SC3049 with a `\`
-before the `$`. The harness does not ask whether the port misses an SC3049 for
-such a text.
+Both tools must give it for the script itself. For `trap 'echo' "$é"` in `sh`
+ShellCheck reads an expansion and gives none. So the harness asks it about the
+script with a `\` before each such `$` of a `trap`, and the port must give the same
+SC3049, equally often. A port that misses one differs.
 
 The deviation covers names of variables only. `variableChars` also tells what
 comes after a quote, a `&` or a `\`, and there the port takes the letters that
