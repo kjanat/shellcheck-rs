@@ -124,7 +124,12 @@ impl Parser {
     }
 
     pub(super) fn blame_keyword(&mut self, kind: ErrorKind, start: Position, keyword: &str) {
-        self.blame(kind, start, after(start, keyword));
+        let split = &self.keywords_of_the_shell;
+        let end = split
+            .iter()
+            .find(|(place, _)| *place == start)
+            .map_or_else(|| after(start, keyword), |(_, end)| *end);
+        self.blame(kind, start, end);
     }
 
     /// The closing keyword or bracket at the cursor, which starts no command.

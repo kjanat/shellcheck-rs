@@ -23,7 +23,6 @@ use crate::parser;
 use crate::parser::DetailedParse;
 use crate::parser::ParseNote;
 use crate::parser::ParseOutput;
-use crate::syntax_error::ErrorKind;
 use crate::syntax_error::SyntaxError;
 use std::rc::Rc;
 
@@ -62,17 +61,6 @@ pub struct ParsedScript<'spec> {
     spec: &'spec CheckSpec,
     dialect: Option<Dialect>,
     parsed: DetailedParse,
-}
-
-/// A `then` or `done` that a line continuation splits, before the syntax error that stops the
-/// parser. Such a script is read again as ShellCheck reads it, which misses the `if` or `for` that
-/// belongs to it.
-fn is_a_keyword_bash_reads(refusal: &SyntaxError, stop: Option<usize>) -> bool {
-    let ErrorKind::Unopened { closing, .. } = refusal.kind else {
-        return false;
-    };
-    refusal.byte_range.len() > closing.len()
-        && stop.is_some_and(|stop| refusal.byte_range.start < stop)
 }
 
 impl<'spec> ParsedScript<'spec> {
@@ -114,9 +102,8 @@ impl<'spec> ParsedScript<'spec> {
         });
         if is_for_bash {
             let mut errors = Vec::from_iter(parsed.syntax_error.take());
-            let stop = errors.first().map(|error| error.byte_range.start);
             for refusal in parser::refusals_of_bash(&spec.script, &parsed.output) {
-                if is_a_keyword_bash_reads(&refusal.error, stop) {
+                if parsed.has_keyword_of_the_shell_at(&refusal.note.start) {
                     continue;
                 }
                 parsed.output.notes.push(refusal.note);

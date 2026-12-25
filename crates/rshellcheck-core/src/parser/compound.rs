@@ -382,9 +382,11 @@ impl Parser {
 
     pub(super) async fn consume_keyword(&mut self, stk: &mut Stk, kw: &str) -> PResult<()> {
         if let Some(length) = self.split_keyword(kw) {
+            let start = self.pos();
             for _ in 0..length {
                 self.bump();
             }
+            self.keywords_of_the_shell.push((start, self.pos()));
             return Ok(());
         }
         if self.word_matches(kw) {

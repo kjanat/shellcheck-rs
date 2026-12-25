@@ -281,6 +281,18 @@ pub struct DetailedParse {
     /// to it: ShellCheck keeps the commands before an unmatched keyword. A
     /// `disable=` directive for the comments on the error hides it.
     pub syntax_error: Option<SyntaxError>,
+    /// `Parser::keywords_of_the_shell` of the parse that reads as the shell does.
+    keywords_of_the_shell: Vec<(Position, Position)>,
+}
+
+impl DetailedParse {
+    /// Whether the shell reads a keyword here that upstream misses. `output` can hold it as the name
+    /// of a command: a script that does not parse is read again as upstream reads it.
+    pub(crate) fn has_keyword_of_the_shell_at(&self, place: &FilePosition) -> bool {
+        self.keywords_of_the_shell
+            .iter()
+            .any(|(start, _)| (start.line, start.column) == (place.line, place.column))
+    }
 }
 
 /// Cursor snapshot for backtracking.
@@ -413,6 +425,9 @@ pub struct Parser {
     script_file: ScriptFile,
     /// What this parse does where upstream misreads the script.
     reading_of_the_shell: ReadingOfTheShell,
+    /// Where the keywords of compound commands start and end that upstream misses because of a line
+    /// continuation. See `split_keyword`.
+    keywords_of_the_shell: Vec<(Position, Position)>,
     /// `rcAnnotations`, which only the top-level `readScriptFile` reads.
     rc_annotations: Vec<Annotation>,
     /// The parse notes `readConfigFile` added from the rc file. Like every
@@ -605,6 +620,7 @@ impl Parser {
             parse_shell_type: Shell::Bash,
             script_file: ScriptFile::Checked,
             reading_of_the_shell: ReadingOfTheShell::Allowed,
+            keywords_of_the_shell: Vec::new(),
             rc_annotations: Vec::new(),
             rc_notes: Vec::new(),
             sys: Rc::new(NoExternalSources),
@@ -1256,6 +1272,7 @@ impl Parser {
         if sub.reading_of_the_shell == ReadingOfTheShell::Taken {
             self.reading_of_the_shell = ReadingOfTheShell::Taken;
         }
+        self.keywords_of_the_shell.extend(sub.keywords_of_the_shell);
         for (k, v) in sub.positions {
             self.positions.entry(k).or_insert(v);
         }
@@ -1952,7 +1969,7 @@ fn finish_parse(parser: impl Fn() -> Parser) -> DetailedParse {
         strict.sources = parsed.output.sources;
         return DetailedParse {
             output: parse_to_output(&mut strict).output,
-            syntax_error: parsed.syntax_error,
+            ..parsed
         };
     }
     parsed
@@ -1994,6 +2011,7 @@ async fn parse_to_output_on(p: &mut Parser, stk: &mut Stk) -> DetailedParse {
                 sources: std::mem::take(&mut p.sources),
             },
             syntax_error,
+            keywords_of_the_shell: std::mem::take(&mut p.keywords_of_the_shell),
         };
     }
     // Reattach here-doc bodies collected during parsing.
@@ -2021,6 +2039,7 @@ async fn parse_to_output_on(p: &mut Parser, stk: &mut Stk) -> DetailedParse {
                 sources: std::mem::take(&mut p.sources),
             },
             syntax_error,
+            keywords_of_the_shell: std::mem::take(&mut p.keywords_of_the_shell),
         };
     }
     // Parse succeeded (we always return a tree in the slice); emit notes+problems.
@@ -2049,6 +2068,7 @@ async fn parse_to_output_on(p: &mut Parser, stk: &mut Stk) -> DetailedParse {
             sources: std::mem::take(&mut p.sources),
         },
         syntax_error,
+        keywords_of_the_shell: std::mem::take(&mut p.keywords_of_the_shell),
     }
 }
 

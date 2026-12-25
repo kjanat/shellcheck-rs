@@ -262,11 +262,25 @@ fn a_keyword_that_a_line_continuation_splits_is_no_command() {
         assert_eq!(places(script), [], "{script}");
         assert_eq!(syntax_error_in(script).unwrap().byte_range, stop);
     }
+    // Bash reads each of these keywords, and stops at a later word or at the end.
+    for (script, blamed) in [
+        ("if true; then echo a; e\\\nlif false; echo b; fi", "elif"),
+        ("i\\\nf true; th\\\nen echo a", "if"),
+        ("whi\\\nle true; d\\\no echo a; }", "do"),
+        ("i\\\nf true; th\\\nen echo a; e\\\nlse echo b", "if"),
+        ("echo $(i\\\nf true; th\\\nen echo a)", "if"),
+    ] {
+        assert_eq!(places(script), [], "{script}");
+        let range = syntax_error_in(script).unwrap().byte_range;
+        assert_eq!(script[range].replace("\\\n", ""), blamed, "{script}");
+    }
+    // Bash stops at the `then`, before it reads the `if`.
+    assert_eq!(places("a | th\\\nen b; i\\\nf x; done"), [(1, 5)]);
     assert_eq!(places("true; th\\\nen echo ok"), [(1, 7)]);
     assert_eq!(places("echo i\\\nf; th\\\nen echo ok"), [(2, 4)]);
     assert_eq!(places("x=1 i\\\nf true; th\\\nen echo ok"), [(2, 9)]);
     let error = syntax_error_in("i\\\nf true; th\\\nen fi").unwrap();
-    assert_eq!(error.byte_range, 11..15);
+    assert_eq!(error.byte_range, 11..17);
 }
 
 #[test]

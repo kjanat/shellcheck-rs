@@ -1088,6 +1088,10 @@ for `t2`.
 reports nothing for the three scripts. A script that still does not parse is parsed
 again as ShellCheck reads it, so its errors stay ShellCheck's.
 
+That leaves a script without an error where ShellCheck reads the split keyword as the
+name of a command. Bash refuses `if a; then b; e\` and `lif c; fi` for its missing
+`then`, and both tools accept it. `ParsedScript::syntax_error` still returns that error.
+
 The harness writes a twin of the script with each keyword in one piece, and spaces
 in place of the letters on the later lines. The port must find the same in both, and
 ShellCheck's findings on the twin must equal the port's, or satisfy another class.
