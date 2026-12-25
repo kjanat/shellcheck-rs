@@ -622,6 +622,36 @@ impl Reader {
         let value = u128::from_str_radix(digits, 8).ok()?;
         Some(value.to_string())
     }
+
+    /// The value of a written number, which is a sign and digits. `None` where the shell refuses it.
+    fn read(self, dialect: Dialect, (negative, digits): (bool, String)) -> Option<Value> {
+        let is_test_command = matches!(self, Self::Test(ConditionType::SingleBracket));
+        // `[ ]` refuses a number outside -2^63 to 2^63 - 1 in bash and dash. `[[ ]]` and `(( ))`
+        // wrap around in bash, so two such numbers can be the same one. The other shells were not
+        // asked.
+        let refuses_a_large_one =
+            is_test_command && matches!(dialect, Dialect::Bash | Dialect::Dash);
+        let large = (!refuses_a_large_one).then_some(Value::Unknown);
+        // 2^63 has 22 digits in octal.
+        if digits.trim_start_matches('0').len() > 22 {
+            return large;
+        }
+        let digits = self.number(dialect, &digits)?;
+        let sign = if negative { "-" } else { "" };
+        match format!("{sign}0{digits}").parse() {
+            // Dash reads -2^63 as -2^63 + 1 in `$(( ))`, and mksh has fewer bits.
+            Ok(i64::MIN) if dialect != Dialect::Bash && !refuses_a_large_one => large,
+            Ok(value) => Some(Value::Known(value)),
+            Err(_) => large,
+        }
+    }
+}
+
+/// What a shell reads from a written number.
+enum Value {
+    Known(i64),
+    /// A number that is too large, and wraps around in some way.
+    Unknown,
 }
 
 /// What a second evaluation of a value gives.
@@ -682,63 +712,33 @@ fn can_equal_both(
         };
     }
     // The shell computes any other number: `b` is a variable, `0x10` is 16 and `1+1` is 2.
-    let (Some((negative1, digits1)), Some((negative2, digits2))) =
-        (written_number(constant1), written_number(constant2))
+    let (Some(written1), Some(written2)) = (written_number(constant1), written_number(constant2))
     else {
         return true;
     };
-    // `[ ]` refuses a number past 2^63 - 1 in bash and dash. `[[ ]]` and `(( ))` wrap around
-    // in bash, so two such numbers can be the same one. The other shells were not asked.
-    let refuses_a_large_one = |reader: Reader| {
-        matches!(reader, Reader::Test(ConditionType::SingleBracket))
-            && matches!(params.dialect, Dialect::Bash | Dialect::Dash)
-    };
-    let read = |reader: Reader, digits: &str| {
-        // 2^63 - 1 has 21 digits in octal.
-        if digits.trim_start_matches('0').len() > 21 {
-            return (!refuses_a_large_one(reader)).then_some(None);
-        }
-        let number = reader.number(params.dialect, digits)?;
-        if number.is_empty() || number.parse::<i64>().is_ok() {
-            Some(Some(number))
-        } else {
-            (!refuses_a_large_one(reader)).then_some(None)
-        }
-    };
-    let (Some(first), Some(second)) = (read(reader1, &digits1), read(reader2, &digits2)) else {
+    let (Some(first), Some(second)) = (
+        reader1.read(params.dialect, written1),
+        reader2.read(params.dialect, written2),
+    ) else {
         return when_refused;
     };
-    let (Some(first), Some(second)) = (first, second) else {
+    let (Value::Known(first), Value::Known(second)) = (first, second) else {
         return true;
     };
-    // `-0` is 0.
-    let same_sign = (negative1 && !first.is_empty()) == (negative2 && !second.is_empty());
     let octal = |reader: Reader| reader.reads_octal(params.dialect);
     if octal(reader1) != octal(reader2) {
         // `[ $a -eq 10 ] && [[ $a -eq 010 ]]` holds for `a=010`: one test reads it as 10 and
         // the other one as 8.
         let (decimal, as_octal) = if octal(reader2) {
-            (&first, &second)
+            (first, second)
         } else {
-            (&second, &first)
+            (second, first)
         };
-        let with_a_zero = u128::from_str_radix(decimal, 8).map(|value| value.to_string());
-        return step != 0
-            || (same_sign && (first == second || with_a_zero.as_ref() == Ok(as_octal)));
+        let with_a_zero = i64::from_str_radix(&decimal.to_string(), 8);
+        return step != 0 || first == second || with_a_zero == Ok(as_octal);
     }
-    if step == 0 {
-        return same_sign && first == second;
-    }
-    let value_of = |negative: bool, digits: &str| {
-        let value = match digits {
-            "" => Some(0),
-            _ => digits.parse::<i128>().ok(),
-        };
-        value.map(|value| if negative { -value } else { value })
-    };
-    value_of(negative1, &first)
-        .and_then(|first| first.checked_add(step.into()))
-        .is_some_and(|next| value_of(negative2, &second) == Some(next))
+    // A step past the largest number gives the smallest one.
+    first.wrapping_add(step.into()) == second
 }
 
 /// A number that the script writes out: whether a `-` stands before it, and its digits. `None`

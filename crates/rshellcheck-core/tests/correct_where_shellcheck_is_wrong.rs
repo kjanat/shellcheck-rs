@@ -135,6 +135,75 @@ fn a_number_past_the_range_is_refused_by_the_test_command() {
     }
 }
 
+/// Bash reads -2^63, the smallest number, in `[ ]`, `[[ ]]` and `(( ))`. Dash reads it in `[ ]` and
+/// takes it for -2^63 + 1 in `$(( ))`. Both refuse one less in `[ ]`. In `[[ ]]` and `(( ))` of bash
+/// 2^63 and a step past the largest number wrap around to it.
+#[test]
+fn the_smallest_number_is_in_the_range() {
+    use Dialect::Bash;
+    use Dialect::Dash;
+    for (dialect, script, code) in [
+        (Bash, "[ \"$a\" -ne MIN ] || [ \"$a\" -ne 1 ]", 2252),
+        (Dash, "[ \"$a\" -ne MIN ] || [ \"$a\" -ne 1 ]", 2252),
+        (Bash, "[ \"$a\" -ne MIN ] || [ \"$a\" -ne MAX ]", 2252),
+        (Bash, "[ \"$a\" -ne 1 -o \"$a\" -ne MIN ]", 2055),
+        (Bash, "[[ $a -ne MIN || $a -ne 1 ]]", 2055),
+        (
+            Bash,
+            "[[ $a -ne MIN || $a -ne -0777777777777777777777 ]]",
+            2055,
+        ),
+        (Bash, "(( a != MIN || a != 1 ))", 2056),
+        (Bash, "(( a++ != MIN || a++ != MAX ))", 2056),
+    ] {
+        let script = with_limits(script);
+        let codes = codes_as(Some(dialect), &script);
+        assert!(codes.contains(&code), "{dialect:?} {script}: {codes:?}");
+    }
+    // The shell runs `echo`, or the `echo` prints 0.
+    for (dialect, script) in [
+        (
+            Bash,
+            "a=MIN; [ \"$a\" -ne MIN ] || [ \"$a\" -ne -09223372036854775808 ] || echo",
+        ),
+        (
+            Bash,
+            "a=MIN; [ \"$a\" -ne MIN ] || [ \"$a\" -ne -9223372036854775809 ] || echo",
+        ),
+        (
+            Dash,
+            "a=MIN; [ \"$a\" -ne MIN ] || [ \"$a\" -ne -9223372036854775809 ] || echo",
+        ),
+        (
+            Bash,
+            "a=MIN; [[ $a -ne MIN || $a -ne -01000000000000000000000 ]] || echo",
+        ),
+        (
+            Bash,
+            "a=MIN; [[ $a -ne MIN || $a -ne 9223372036854775808 ]] || echo",
+        ),
+        (
+            Bash,
+            "a=MIN; (( a != MIN || a != 9223372036854775808 )) || echo",
+        ),
+        (Bash, "a=MAX; (( a++ != MAX || a++ != MIN )) || echo"),
+        (Bash, "a=MIN; (( a-- != MIN || a-- != MAX )) || echo"),
+        (Dash, "a=-MAX; echo $(( a != MIN || a != -MAX ))"),
+    ] {
+        let script = with_limits(script);
+        let codes = codes_as(Some(dialect), &script);
+        for code in [2055, 2056, 2252] {
+            assert!(!codes.contains(&code), "{dialect:?} {script}: {codes:?}");
+        }
+    }
+}
+
+fn with_limits(script: &str) -> String {
+    script
+        .replace("MIN", "-9223372036854775808")
+        .replace("MAX", "9223372036854775807")
+}
+
 /// The test is false in each of these, so bash runs `|| echo`. What the value is compared with
 /// is only known when the script runs.
 #[test]
