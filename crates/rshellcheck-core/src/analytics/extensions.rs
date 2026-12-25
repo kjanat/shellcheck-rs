@@ -246,7 +246,6 @@ pub(super) fn check_cleanup_traps(_params: &Parameters, root: &Token, out: &mut 
         else {
             break;
         };
-        let in_a_function = is_function || scopes.iter().any(|scope| scope.is_function);
         let exit = |s: &String| matches!(s.as_str(), "EXIT" | "0");
         // Whether a trap of this scope cleans up at exit. Parsed once, and only when asked.
         let cleans_up_at_exit = std::cell::LazyCell::new(|| {
@@ -257,8 +256,9 @@ pub(super) fn check_cleanup_traps(_params: &Parameters, root: &Token, out: &mut 
         let mut uncovered = from_functions;
         for (token, action, signals) in &traps {
             // RETURN and ERR are no signals: the trap also runs when a function returns or a
-            // command fails. Outside a function a RETURN trap only runs in a sourced file.
-            let no_signal = |s: &String| exit(s) || s == "ERR" || (in_a_function && s == "RETURN");
+            // command fails. Outside a function a RETURN trap only runs in a sourced file, and
+            // the function around a subshell or a substitution does not run the traps of it.
+            let no_signal = |s: &String| exit(s) || s == "ERR" || (is_function && s == "RETURN");
             if signals.iter().any(no_signal)
                 || !signals.iter().any(|s| {
                     matches!(
@@ -472,5 +472,26 @@ ${ENGINE} stop "${CONTAINER_ID}" 2>/dev/null || true
     fn a_return_trap_outside_a_function_is_no_cleanup_at_exit() {
         assert!(codes("trap 'rm -f \"$tmp\"' RETURN INT TERM", &[]).contains(&9002));
         assert!(!codes("f() { trap 'rm -f \"$tmp\"' RETURN INT TERM; }", &[]).contains(&9002));
+    }
+
+    /// Bash leaves the file in the first list: the RETURN trap of a subshell or a substitution
+    /// does not run when that ends, nor when the function around it returns. It removes the
+    /// file in the second list, where the function that sets the trap returns.
+    #[test]
+    fn a_return_trap_in_a_subshell_of_a_function_is_no_cleanup_at_exit() {
+        for script in [
+            "f() { (trap 'rm -f \"$tmp\"' RETURN INT); }; f",
+            "f() { x=$(trap 'rm -f \"$tmp\"' RETURN INT; echo x); }; f",
+            "f() { x=`trap 'rm -f \"$tmp\"' RETURN INT; echo x`; }; f",
+            "f() ( trap 'rm -f \"$tmp\"' RETURN INT ); f",
+        ] {
+            assert!(codes(script, &[]).contains(&9002), "{script}");
+        }
+        for script in [
+            "f() { (g() { trap 'rm -f \"$tmp\"' RETURN INT; }; g); }; f",
+            "f() { if true; then { trap 'rm -f \"$tmp\"' RETURN INT; }; fi; }; f",
+        ] {
+            assert!(!codes(script, &[]).contains(&9002), "{script}");
+        }
     }
 }
