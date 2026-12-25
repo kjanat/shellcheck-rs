@@ -811,9 +811,11 @@ The port prints:
 
 The same goes for a directive that sets nothing, such as `# shellcheck foo=bar\rb`.
 
-The twin has blanks for the whole directive then, and for the ones next to it. Without
-the carriage return, both tools still refuse such a directive with SC1072. The shell
-accepts it, so that is a bug to fix here.
+The twin has blanks for the whole directive then, and for the ones next to it. What the
+port says of these directives, such as SC1107 for `foo=bar`, must be in the oracle's
+answer on the script with a `:` below them and blanks from the carriage return on.
+Without the carriage return, both tools still refuse such a directive with SC1072. The
+shell accepts it, so that is a bug to fix here.
 
 The body of a here document starts below the line of the directive, in ShellCheck too:
 
@@ -854,14 +856,19 @@ The harness asks bash and dash for such an expansion, with and without quotes. T
 twin has a vertical tab in place of the carriage return. These scripts have no such
 twin, or an answer of the oracle that it does not explain, and count as a divergence:
 
+- A directive with a carriage return before nothing, with another false parse error of
+  ShellCheck in the script. The answer that the harness needs for the directive can stop
+  at that one.
 - A finding quotes the text, such as the SC2163 of `export ${\<CR>x?}`.
 - The expansion is in backticks, and a later line uses the same variable. ShellCheck
   drops what is in the backticks and goes on behind them. For ``x=`echo ${v#\<CR>}` ``
   and `echo "$v"` it gives SC2154 on the second line, the port on the first.
 - The expansion is in backticks and has a line continuation before the place. SC1017 names
   another line there.
-- A `[ -n "${v\<CR>}" ]` or `[[ .. ]]` below a directive that disables SC1072. The harness
-  allows ShellCheck's extra SC1019 only before the SC1072 that it can see.
+- The expansion is below a directive that disables SC1072 for that command alone, so the
+  harness does not see where ShellCheck stopped. For the whole script that is fine, except
+  in `[ -n "${v\<CR>}" ]` or `[[ .. ]]`: the harness allows ShellCheck's extra SC1019 only
+  before the SC1072 that it can see.
 - ShellCheck reads a `{` before the place as text, such as the one in
   `coproc { echo ${v#\<CR>}; }`, and adds SC1083.
 - A directive disables SC1017 for that command alone. One for the whole script is fine.
