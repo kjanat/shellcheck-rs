@@ -41,8 +41,10 @@ when no trap of the same shell cleans up at EXIT (or signal 0). It
 recognizes `rm`, `rmdir`, `kill`, `cleanup`, and Docker/Podman
 `stop`, `rm`, or `kill`, including a variable used as the container engine.
 Literal actions and actions containing simple parameter expansions are supported.
-A `kill` that names only the shell itself, such as `kill -INT $$`, sends the
-signal again and is no cleanup.
+A `kill` that names only `$$` or `$BASHPID`, such as `kill -INT $$`, passes the
+signal on and is no cleanup. In a subshell `$$` is the shell that runs the script.
+There an EXIT trap with that `kill` would stop the script each time the subshell
+ends.
 
 ```sh
 trap '"$ENGINE" stop "$CONTAINER_ID"' INT       # warns

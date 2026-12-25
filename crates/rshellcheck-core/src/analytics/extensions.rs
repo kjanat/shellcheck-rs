@@ -125,12 +125,16 @@ fn trap(token: &Token) -> Option<(String, Vec<String>)> {
     Some((action, signals?))
 }
 
-/// Whether a `kill` names only the shell that runs it, as `kill -INT $$` does. A handler sends
-/// itself the signal again with it, after it has reset the trap. It stops nothing else.
+/// Whether a `kill` only passes the signal on to a shell of the script, as `kill -INT $$` does. A
+/// handler sends the signal again with it, after it has reset the trap.
+///
+/// `$BASHPID` is the shell that has the trap. In a subshell `$$` is the shell that runs the script,
+/// so the handler stops that one too. It is no cleanup there either: with EXIT added, bash and dash
+/// stop the whole script each time that the subshell ends.
 ///
 /// Only the first `-word` names the signal. After it, or after `--`, bash reads `-12345` as the
 /// process group 12345.
-fn only_signals_the_shell(words: &[Token]) -> bool {
+fn only_passes_the_signal_on(words: &[Token]) -> bool {
     let mut targets = 0;
     let mut signal = false;
     let mut operands = false;
@@ -184,7 +188,7 @@ fn cleanup_of(action: &str) -> Option<Cleanup> {
                 variables = None;
                 true
             }
-            Some("kill") => !only_signals_the_shell(words),
+            Some("kill") => !only_passes_the_signal_on(words),
             Some("docker" | "podman") => has_engine_verb(words),
             Some(_) => false,
             None => words.first().is_some_and(has_variable) && has_engine_verb(words),
@@ -739,5 +743,40 @@ ${ENGINE} stop "${CONTAINER_ID}" 2>/dev/null || true
                 "f() { trap 'cleanup' INT; work; }; trap 'cleanup' EXIT; { f; } | cat",
             ],
         );
+    }
+
+    /// In a subshell `$$` is the shell that runs the script and `$BASHPID` is the subshell. Bash
+    /// stops the script when a handler with `$$` gets the signal, and only the subshell for
+    /// `$BASHPID`. With EXIT added to the trap, it does the same at every normal end, so neither
+    /// handler is a cleanup that misses EXIT.
+    #[test]
+    fn a_handler_that_passes_the_signal_on_is_no_cleanup_in_a_subshell() {
+        for target in ["$$", "$BASHPID"] {
+            for action in [
+                format!("trap 'kill -TERM {target}' INT"),
+                format!("trap 'trap - INT; kill -INT {target}' INT"),
+            ] {
+                assert_9002(
+                    &[],
+                    &[
+                        &format!("{action}; work"),
+                        &format!("({action}; work)"),
+                        &format!("x=$({action}; work)"),
+                        &format!("{{ {action}; work; }} | cat"),
+                        &format!("true | {{ {action}; work; }}"),
+                        &format!("{{ {action}; work; }} & wait"),
+                        &format!("cat < <({action}; work)"),
+                        &format!("coproc {{ {action}; work; }}; wait"),
+                        &format!("shopt -s lastpipe; true | {{ {action}; work; }}"),
+                    ],
+                );
+            }
+            assert_9002(
+                &[&format!(
+                    "(trap 'rm -f \"$tmp\"; trap - INT; kill -INT {target}' INT; work)"
+                )],
+                &[],
+            );
+        }
     }
 }

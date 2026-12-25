@@ -1188,6 +1188,19 @@ exit 130
 The last one is the handler `trap - INT; kill -INT $BASHPID` with EXIT added, as
 the warning advised: a normal `exit 0` then dies of SIGINT.
 
+In a subshell `$$` is not the subshell but the shell that runs the script. The
+handler there stops the script at a signal, and the warning would again give bad
+advice:
+
+```
+$ bash -c '(trap "kill -TERM \$\$" INT); echo after'; echo "exit $?"
+after
+exit 0
+$ bash -c '(trap "kill -TERM \$\$" INT EXIT); echo after'; echo "exit $?"
+Terminated
+exit 143
+```
+
 A shell runs only the EXIT trap that it has set itself. So one in a pipeline does
 not cover the shell around it, which keeps the warning. One around a subshell runs
 after the subshell has ended, and reaches what the script has named outside it. An
