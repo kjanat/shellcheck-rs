@@ -83,7 +83,13 @@ that nothing was sanctioned. It writes to `FILE.partial` first, and tries that b
 write fails the run at once. `FILE` must be the path of a regular file, not a device or a link such as `/dev/stdout`.
 
 CI also runs `cargo conformance-syntax --scripts .cache/real-scripts`. It needs bash and no ShellCheck, and it fails for
-each fetched bash script on which the port and `bash -n` disagree about whether it stops the shell.
+each bash script that it compares and on which the port and `bash -n` disagree about whether it stops the shell.
+
+That check passes without a verdict on the scripts that the command leaves out: those larger than 420,000 bytes, those with a
+NUL byte, and what is behind a link or in a directory that holds no source, such as `.git`. It prints a count for each
+reason, and the path of each script that is too large or has a NUL byte. In the fetched repositories it leaves out one bash
+script, `src/edit.sh` of ble.sh, which has 426,135 bytes. It takes a file for a bash script by its first line, or without a
+`#!` line by the extension `.sh` or `.bash`.
 
 ### Find your way
 

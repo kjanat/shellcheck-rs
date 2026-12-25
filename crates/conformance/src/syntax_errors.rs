@@ -5,7 +5,7 @@
 //!
 //! * the property scripts and generated shell, where each disagreement is listed by kind;
 //! * the bash scripts below each `--scripts` directory, where each disagreement fails the run and
-//!   names the script.
+//!   names the script. The run prints what [`script_files`] leaves out, and passes without it.
 //!
 //! An error whose offsets don't cut the script at characters fails the run as well. A run without
 //! a script, or a directory without a bash script, compared nothing and ends with an error. So

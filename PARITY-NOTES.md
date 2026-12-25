@@ -692,11 +692,18 @@ cargo conformance-syntax --iterations 9000 --scripts /usr/bin --scripts /usr/sha
 
 `--seed`, `--iterations` and `--max-findings` work as for `fuzz`.
 
+A script that the run leaves out fails nothing: one larger than 420,000 bytes,
+one with a NUL byte, and one behind a link or in a directory that holds no
+source, such as `.git`. The run prints a count for each reason.
+
 CI runs it on the repositories that `tools/real-scripts.sh` fetches, with
-`cargo conformance-syntax --scripts .cache/real-scripts`. A run without a
-script, and a directory without a bash script, compared nothing and ends with
-an error. So does a run in which bash ends without a verdict, for example
-because a signal killed it.
+`cargo conformance-syntax --scripts .cache/real-scripts`. It leaves out one
+bash script there, `src/edit.sh` of ble.sh with 426,135 bytes, so a passing
+check says nothing about that one.
+
+A run without a script, and a directory without a bash script, compared nothing
+and ends with an error. So does a run in which bash ends without a verdict, for
+example because a signal killed it.
 
 ## Reporting upstream
 
