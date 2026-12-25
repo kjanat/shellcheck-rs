@@ -414,6 +414,292 @@ mod redirect_heredoc_tests {
         // spurious problem (e.g. SC1044 unterminated).
         assert!(!has_problem("cat << EOF\n$(date)\nEOF\n", 1044));
     }
+
+    #[test]
+    fn a_here_document_in_backticks_keeps_its_body() {
+        let variables = |script: &str| {
+            spans_of(script, |i| matches!(i, InnerToken::T_DollarBraced { .. })).len()
+        };
+        assert_eq!(variables("x=`cat <<E\n$a $b\nE`\n"), 2);
+        assert_eq!(variables("x=`cat <<E; cat <<F\n$a\nE\n$b\nF`\n"), 2);
+        assert_eq!(variables("x=`cat <<'E'\n$a\nE`\n"), 0);
+    }
+
+    /// dash and bash end a here document where the backticks that hold its word close, and run the
+    /// lines below as commands. ShellCheck takes those lines for the body.
+    #[test]
+    fn a_here_document_ends_where_its_backticks_close() {
+        let commands = |script: &str| {
+            spans_of(script, |i| matches!(i, InnerToken::T_SimpleCommand { .. })).len()
+        };
+        // `x=..`, `cat`, `var=1`, `E` and `echo`.
+        assert_eq!(commands("x=`cat <<E`\nvar=1\nE\necho \"$x\"\n"), 5);
+        assert_eq!(commands("x=\"`cat <<-E`\"\n\tvar=1\n\tE\necho \"$x\"\n"), 5);
+        for script in ["x=`cat <<E`", "echo `cat <<E` one\necho two\n"] {
+            assert_eq!(parse_script("-", script).notes.len(), 0, "{script}");
+        }
+    }
+
+    /// ShellCheck tries `$((` as arithmetic, then as `$( (`, then as arithmetic again for the
+    /// error. `try` puts the here documents still to read back each time, so each attempt
+    /// reads them at the line feed, and the body starts inside the parentheses. The port reads
+    /// a script so where the shell does, and where the script parses in no other way.
+    #[test]
+    fn each_attempt_at_an_ambiguous_paren_reads_the_open_here_document() {
+        let failure = |script: &str| -> Vec<String> {
+            let mut messages: Vec<_> = parse_script("-", script)
+                .notes
+                .iter()
+                .filter(|note| [1072, 1102].contains(&note.code))
+                .map(|note| format!("{} {}", note.code, note.message))
+                .collect();
+            messages.dedup();
+            messages
+        };
+        let unterminated = [
+            "1072 Here document was not correctly terminated. Fix any mentioned problems and try again.",
+        ];
+        assert_eq!(failure("cat <<E $((\n"), unterminated);
+        assert_eq!(failure("cat <<E; ((\n"), unterminated);
+        // ` 2 ))` is the body, and nothing closes the `$((`.
+        let unclosed = ["1072  Fix any mentioned problems and try again."];
+        // dash and busybox sh read `((` as two subshells, and the body starts at the line feed in
+        // them.
+        for shell in ["dash", "busybox sh"] {
+            let script = format!("#!/bin/{shell}\ncat <<E; (( x = 1 +\n 2 ))\nE\n");
+            assert_eq!(failure(&script), unclosed);
+        }
+        // The `if` has no end, whatever the body is.
+        assert_eq!(failure("cat <<E $(( 1 +\n 2 ))\nE\nif\n"), unclosed);
+        assert_eq!(failure("cat <<E $((1+1))\n$((2\n+2))\nE\n"), [""; 0]);
+    }
+
+    /// Each here document of the script with the text and the variables of its body, in the order
+    /// of the words after `<<`.
+    fn documents(script: &str) -> Vec<(String, String)> {
+        let out = parse_script("-", script);
+        let mut found = Vec::new();
+        let root = out.root.expect("parse produced a tree");
+        root.visit_preorder(&mut |t| {
+            let InnerToken::T_HereDoc { delim, body, .. } = &*t.inner else {
+                return;
+            };
+            let mut text = String::new();
+            for part in body {
+                part.visit_preorder(&mut |t| match &*t.inner {
+                    InnerToken::T_Literal(literal) => text.push_str(literal),
+                    InnerToken::T_DollarBraced { .. } => text.push('$'),
+                    _ => {}
+                });
+            }
+            let start = &out.positions[&t.id].0;
+            found.push(((start.line, start.column), delim.clone(), text));
+        });
+        found.sort();
+        found
+            .into_iter()
+            .map(|(_, delim, text)| (delim, text))
+            .collect()
+    }
+
+    /// The parser tries one reading after the other, and each one that crosses a line feed reads
+    /// the here documents that wait. Every document has its body in the tree, whatever was tried
+    /// after the document or across it.
+    #[test]
+    fn an_attempt_that_fails_leaves_every_here_document_its_body() {
+        for (script, expected) in [
+            // `((` is two subshells, and both readings cross the body of `E`.
+            (
+                "cat <<A\na$a\nA\ncat <<E; ((echo b\n$e\nE\n) )\ncat <<Z\nz\nZ\n",
+                &[("A", "a$a\n"), ("E", "$e\n"), ("Z", "z\n")][..],
+            ),
+            // The same for `$((`, with one attempt inside the other.
+            (
+                "cat <<A\na\nA\ncat <<E $((echo $((echo b\n$e\nE\n) ) ) )\n",
+                &[("A", "a\n"), ("E", "$e\n")],
+            ),
+            // The reading as arithmetic opens `F` too, and fails.
+            (
+                "cat <<A\na\nA\necho $((cat <<F\nf\nF\n) )\n",
+                &[("A", "a\n"), ("F", "f\n")],
+            ),
+            (
+                "cat <<E $((cat <<F\ne\nE\nf\nF\n) )\n",
+                &[("E", "e\n"), ("F", "f\n")],
+            ),
+            (
+                "cat <<E <<F; cat <<G $((echo b\ne\nE\n$f\nF\ng\nG\n) )\n",
+                &[("E", "e\n"), ("F", "$f\n"), ("G", "g\n")],
+            ),
+            // Backticks have a parser of their own, and a document before it in the outer one.
+            (
+                "cat <<A\na\nA\nx=`cat <<E; ((echo b\n$e\nE\n) )`\ncat <<Z\nz\nZ\n",
+                &[("A", "a\n"), ("E", "$e\n"), ("Z", "z\n")],
+            ),
+            (
+                "cat <<A; ((x=`cat <<E\n$e\nE\n`\na\nA\n) )\n",
+                &[("A", "a\n"), ("E", "$e\n")],
+            ),
+            // The line feed after `fi` is read once to see that the keyword ends there.
+            (
+                "cat <<A\na\nA\nif cat <<E; then cat <<F; fi\n$e\nE\nf\nF\n",
+                &[("A", "a\n"), ("E", "$e\n"), ("F", "f\n")],
+            ),
+            // The word after `builtin` is read once to see which command it is.
+            (
+                "cat <<A\na\nA\ncat <<E; builtin \"$(echo\n$e\nE\n)\"\n",
+                &[("A", "a\n"), ("E", "$e\n")],
+            ),
+        ] {
+            let script = format!("#!/bin/dash\n{script}");
+            let found = documents(&script);
+            let found: Vec<_> = found
+                .iter()
+                .map(|(delim, text)| (delim.as_str(), text.as_str()))
+                .collect();
+            assert_eq!(found, expected, "{script}");
+        }
+    }
+
+    /// `try` and `lookAhead` put back Parsec's state, which holds the here documents that wait and
+    /// the bodies read so far.
+    #[test]
+    fn going_back_drops_the_bodies_of_an_attempt_and_no_other() {
+        let state = |p: &Parser| {
+            let waiting: Vec<_> = p.pending_heredocs.iter().map(|hd| hd.id).collect();
+            (p.idx, waiting, format!("{:?}", p.heredoc_bodies))
+        };
+        // Reads the body of `B`, and the document `C`, which starts after it.
+        let read_on = async |p: &mut Parser, stk: &mut Stk| -> PResult<()> {
+            let bodies = p.heredoc_bodies.len();
+            p.linefeed(stk).await?;
+            assert_eq!(p.heredoc_bodies.len(), bodies + 1);
+            let after_b = state(p);
+            // An attempt inside the attempt keeps the body of `B`.
+            let nested: PResult<()> = p
+                .try_parse(stk, async |p, stk| {
+                    p.read_and_or(stk).await?;
+                    p.linefeed(stk).await?;
+                    assert_eq!(p.heredoc_bodies.len(), bodies + 2);
+                    Err(())
+                })
+                .await;
+            assert_eq!(nested, Err(()));
+            assert_eq!(state(p), after_b);
+            p.read_and_or(stk).await?;
+            p.linefeed(stk).await.map(|_| ())
+        };
+        let script = "cat <<A\na\nA\ncat <<B\nb\nB\ncat <<C\nc\nC\n";
+        reblessive::Stack::new()
+            .enter(async |stk| {
+                let mut p = Parser::new("-", script);
+                p.read_and_or(stk).await?;
+                p.linefeed(stk).await?;
+                p.read_and_or(stk).await?;
+                let before = state(&p);
+                assert_eq!((p.pending_heredocs.len(), p.heredoc_bodies.len()), (1, 1));
+
+                let tried: PResult<()> = p
+                    .try_parse(stk, async |p, stk| {
+                        read_on(p, stk).await?;
+                        Err(())
+                    })
+                    .await;
+                assert_eq!(tried, Err(()));
+                assert_eq!(state(&p), before);
+
+                assert_eq!(p.peek_ahead(stk, read_on).await, Some(()));
+                assert_eq!(state(&p), before);
+
+                assert!(p.at_keyword_separator(stk, 0).await);
+                assert_eq!(state(&p), before);
+
+                // As in bash: arithmetic to its end, arithmetic, two subshells, and arithmetic for
+                // the error. The first passes the line feed without a body, so it reads one that
+                // starts and ends in backticks.
+                let starts = std::cell::RefCell::new(Vec::new());
+                let attempt = async |p: &mut Parser, stk: &mut Stk| -> PResult<Token> {
+                    starts.borrow_mut().push(state(p));
+                    let nested = "`cat <<D\nd\nD`";
+                    let bodies = p.heredoc_bodies.len();
+                    p.read_here_data(stk, nested, &p.pos()).await?;
+                    assert_eq!(p.heredoc_bodies.len(), bodies + 1);
+                    if p.line_feed_passed.is_none() {
+                        read_on(p, stk).await?;
+                    }
+                    Err(())
+                };
+                let read = p.read_ambiguous(stk, attempt, attempt, |_, _| {}).await;
+                assert!(read.is_err());
+                assert_eq!(starts.into_inner(), vec![before; 4]);
+                Ok::<(), ()>(())
+            })
+            .finish()
+            .expect("the commands and the here documents are read");
+    }
+
+    /// The shells read `$((` to its `))` before the body of a here document that waits, and bash
+    /// and ksh93 read `((` so too. The line `hi` is the body, and no command.
+    #[test]
+    fn a_here_document_waits_for_the_end_of_the_parentheses() {
+        for script in [
+            "cat <<E $(( 1 +\n 2 ))\nhi\nE\necho\n",
+            "#!/bin/dash\ncat <<E $(( 1 +\n 2 ))\nhi\nE\necho\n",
+            "#!/bin/ksh\ncat <<E $(( 1 +\n 2 ))\nhi\nE\necho\n",
+            "#!/bin/busybox sh\ncat <<E $(( 1 +\n 2 ))\nhi\nE\necho\n",
+            "#!/bin/ksh\ncat <<E; (( x = 1 +\n 2 ))\nhi\nE\necho\n",
+            "cat <<E; (( x = 1 +\n 2 ))\nhi\nE\necho\n",
+            "cat <<E; (( x = $(( 1 +\n 2 )) ))\nhi\nE\necho\n",
+        ] {
+            let commands = spans_of(script, |i| matches!(i, InnerToken::T_SimpleCommand { .. }));
+            assert_eq!(commands.len(), 2, "{script}");
+            assert_eq!(parse_script("-", script).notes.len(), 0, "{script}");
+        }
+        // A here document that starts inside the parentheses is read inside them.
+        let inside = "cat <<E $(( $(cat <<F\nf\nF\n) +\n 2 ))\nhi\nE\necho\n";
+        assert_ne!(parse_script("-", inside).notes.len(), 0);
+    }
+
+    /// A column counts a tab as 8, and a report counts it as 1. ShellCheck reports the five
+    /// places below as columns 6, 5, 5, 6 and 5 of line 2, and the last one as column 5.
+    #[test]
+    fn a_note_on_an_end_line_counts_the_tabs_before_it() {
+        let place = |script: &str| -> Vec<(i64, i64, i64)> {
+            let mut places: Vec<_> = parse_script("-", script)
+                .notes
+                .iter()
+                .filter(|note| (1118..=1122).contains(&note.code))
+                .map(|note| (note.code, note.start.line, note.start.column))
+                .collect();
+            places.dedup();
+            places
+        };
+        assert_eq!(place("cat <<-EOF\n\tEOF x\n\tEOF\n"), [(1122, 2, 13)]);
+        assert_eq!(place("cat <<-EOF\n\tEOF \n"), [(1118, 2, 12)]);
+        assert_eq!(place("cat <<-EOF\n\tEOF)\n\tEOF\n"), [(1119, 2, 12)]);
+        assert_eq!(place("cat <<-EOF\n\tEOF #x\n\tEOF\n"), [(1120, 2, 13)]);
+        assert_eq!(place("cat <<-EOF\n\tEOF;\n\tEOF\n"), [(1121, 2, 12)]);
+        assert_eq!(place("cat <<EOF\nEOF\tx\nEOF\n"), [(1122, 2, 9)]);
+        assert_eq!(place("cat <<EOF\nEOF x\nEOF\n"), [(1122, 2, 5)]);
+    }
+
+    /// dash and bash print 1 for the first script, so `KEY` is used.
+    #[test]
+    fn a_here_document_in_backticks_is_analysed() {
+        let codes = |script: &str| -> Vec<i64> {
+            let spec = crate::interface::CheckSpec {
+                script: format!("#!/bin/sh\n{script}\necho \"${{x}}\"\n"),
+                ..crate::interface::CheckSpec::default()
+            };
+            crate::check_script(&spec)
+                .comments
+                .iter()
+                .map(|comment| comment.comment.code)
+                .collect()
+        };
+        assert_eq!(codes("KEY=1\nx=`cat << EOD\n\"$KEY\"\nEOD`"), [2006]);
+        assert_eq!(codes("x=`cat << EOD\n$undefined\nEOD`"), [2006, 2154]);
+    }
 }
 
 #[cfg(test)]
@@ -1116,6 +1402,62 @@ mod coproc_glob_dollar_tests {
         assert!(outside.notes.iter().any(|note| note.code == 1072));
     }
 
+    /// `tryWithErrors` reports with `addParseProblem`, which asks no directive. One for the
+    /// whole script silences the report at the end, and only if the script parses.
+    #[test]
+    fn a_directive_on_a_command_does_not_silence_a_failed_sub_parse() {
+        let codes = |script: &str| -> Vec<(i64, i64)> {
+            let mut codes: Vec<_> = fatal_notes(script)
+                .iter()
+                .map(|(code, column, _)| (*code, *column))
+                .collect();
+            codes.sort_unstable();
+            codes.dedup();
+            codes
+        };
+        let reported = [(1009, 4), (1072, 5), (1073, 4)];
+        assert_eq!(
+            codes("echo hi\n# shellcheck disable=all\nx=`'`\n"),
+            reported
+        );
+        assert_eq!(
+            codes("f() {\n# shellcheck disable=SC1072\nx=`'`\n}\n"),
+            reported
+        );
+        assert_eq!(codes("# shellcheck disable=all\necho hi\nx=`'`\n"), []);
+        // The second pair of backticks never closes, so the script does not parse.
+        assert_eq!(
+            codes("#shellcheck disable=all\n`'``"),
+            [(1009, 2), (1072, 3), (1073, 2)]
+        );
+    }
+
+    /// The notes on a failure ask the directives in scope where the parse failed, not those that
+    /// this parser reads after it.
+    #[test]
+    fn a_directive_silences_a_failure_only_from_around_it() {
+        let codes = |script: &str| -> Vec<i64> {
+            let notes = fatal_notes(script);
+            notes.iter().map(|(code, ..)| *code).collect()
+        };
+        let reported = [1073, 1009, 1072];
+        for failing in ["cat <<E\n$(')\nE", "cat <(a |)", "x=$([ a)"] {
+            for below in ["f() { echo; }", "a >", "a[$(for i in a; done)]=1"] {
+                let script = format!("{failing}\n# shellcheck disable=all\n{below}\n");
+                assert_eq!(codes(&script), reported, "{script}");
+            }
+            let script = format!("echo hi\n# shellcheck disable=all\n{failing}\necho hi\n");
+            assert_eq!(codes(&script), [0; 0], "{script}");
+        }
+        // The directive is in a text that is parsed on its own.
+        for script in [
+            "cat <<E\n$(# shellcheck disable=all\n')\nE\n",
+            "a[$(# shellcheck disable=all\n')]=1\n",
+        ] {
+            assert_eq!(codes(script), [0; 0], "{script}");
+        }
+    }
+
     fn fatal_notes(script: &str) -> Vec<(i64, i64, String)> {
         parse_script("-", script)
             .notes
@@ -1574,12 +1916,16 @@ mod coproc_glob_dollar_tests {
             "cat <<'a'b\n$x\nab",
             "cat <<\"a\"'b'\n$x\nab",
             "cat <<-\"a \"\\$b\n$x\n\ta $b",
+            // An escaped backslash is a backslash in the end token.
+            "cat <<\\\\EOF\n$x\n\\EOF",
+            "cat <<-E\\\\OF\n$x\n\tE\\OF",
         ] {
             assert_eq!(codes(script), [2154, 2086], "{script:?}");
         }
         assert_eq!(codes("cat <<'EOF'\r\n$x\nEOF\r"), [1017, 2154, 2086]);
         // A line continuation in the word leaves the body unquoted.
         assert_eq!(codes("cat <<E\\\nOF\n$x\nEOF"), [2154, 2154, 2086]);
+        assert_eq!(codes("cat <<EOF\\\n\n$x\nEOF"), [2154, 2154, 2086]);
         // Upstream's end token still ends a document that the shell leaves open.
         assert_eq!(codes("cat <<'a'b\nx\n'a'b"), [2154, 2086]);
     }

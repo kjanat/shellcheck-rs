@@ -46,6 +46,31 @@
   `IFS=$'\x1\n'` as `\x1` and a line feed. ShellCheck finds a backslash there.
 - A here document with a partly quoted word, such as `<<'a'b`, ends at the line
   `ab`, as in the shell. ShellCheck 0.12.0 reads it as unterminated.
+- The body of a here document inside backticks is analysed, as in
+  ``x=`cat <<EOF`` with the line `$KEY` below it. The body was dropped, so `KEY`
+  got SC2034 ("appears unused") and a variable without a value got no SC2154.
+- SC1118 to SC1122, the notes on a line that almost ends a here document, stand
+  where ShellCheck puts them when a tab comes first. For the line `<tab>EOF x`
+  under `<<-EOF`, SC1122 was reported at column 1. It is now at column 6, the `x`.
+- A `disable` directive on one command no longer hides the syntax error inside
+  its backticks, as in ``x=`'` `` under `# shellcheck disable=SC1072`.
+  ShellCheck reports SC1072, SC1073 and SC1009 there, and so does the port now.
+  A directive for the whole script still hides them.
+- `ParsedScript::syntax_error` returns an error wherever SC1070, SC1072, SC1088
+  or SC1089 is reported. It returned `None` where a `disable` directive hid only
+  SC1073 or another more precise code, and for the backticks above.
+- A `disable` directive below a syntax error no longer hides the error, as in
+  `cat <(a |)` with `# shellcheck disable=all` and `f() { echo; }` below it. One
+  inside the `$(..)` of a here document or an array index now does hide an error
+  there. Both are as in ShellCheck.
+- A here document that waits for its body starts after the line that ends
+  `$((..))`, as in the shells. For `cat <<E $(( 1 +` with ` 2 ))` on the next
+  line, the body is what follows that line. The port reported SC1102 and SC2046
+  for it, and ShellCheck 0.12.0 refuses the script. bash and ksh read `((..))`
+  the same way.
+- Where such a script does not parse, the port says what ShellCheck says.
+  `cat <<E $((` with nothing below it ends in "Here document was not correctly
+  terminated." The message was empty.
 - SC2055, SC2056 and SC2252 ("always true") stay silent when the value is compared
   with something that the script only knows when it runs, such as
   `(( a != b || a != c ))` and `[[ $a != "$b" || $a != "$c" ]]`. Both tests are

@@ -46,7 +46,9 @@ pub struct SyntaxError {
     pub stopped_at: usize,
     /// What the parser was reading, outermost first.
     pub open_constructs: Vec<OpenConstruct>,
-    /// The ShellCheck code that names the problem most precisely.
+    /// The ShellCheck code that names the problem most precisely. Where a `disable=` directive
+    /// disables that one, it is the code of the comment that the parse stopped: SC1072, or SC1070,
+    /// SC1088 or SC1089 for text that no command starts with.
     pub code: Code,
     /// Whether the shell refuses to run the script past this point. It is `false` where the shell
     /// only warns, where it drops one command with the list or compound command around it and goes
