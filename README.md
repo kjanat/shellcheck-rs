@@ -123,7 +123,7 @@ rshellcheck --format=diff deploy.sh | git apply
 ## Compared with ShellCheck
 
 `rshellcheck` follows ShellCheck 0.12.0: the same codes, messages, positions and order. CI runs both on the scripts from
-ShellCheck's own tests. Of those 2,275 checks, 2,269 give the same output and 6 differ on purpose. CI also compares them on
+ShellCheck's own tests. Of those 2,311 checks, 2,305 give the same output and 6 differ on purpose. CI also compares them on
 2,000 generated scripts.
 
 On the 1,228 Omarchy scripts, three findings differ. Each of them is a documented choice.

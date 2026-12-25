@@ -210,7 +210,7 @@ impl Unanswered {
     /// Print each script without an answer, at most `max` of a kind, and one line for each class
     /// of known crash.
     pub fn report(&self, max: usize, quiet: bool) {
-        let ci = actions_rs::env::is_github_actions();
+        let ci = crate::reports_to_ci();
         if !quiet {
             for (name, script, why) in self.unexplained.iter().take(max) {
                 println!("NO ANSWER for {name} ({why})");

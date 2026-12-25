@@ -4,8 +4,16 @@
 //! hold spellings neither contains. A finding that only one tool gives fails the run, unless
 //! [`crate::deviations`] sanctions it. A script that ShellCheck gives no answer for was not
 //! compared, and it fails the run with an error.
+//!
+//! A sanction is where the comparison trusts the port. The run prints, for each class, how many
+//! scripts it sanctioned and how many findings only one tool gives in them. `--sanctioned-report`
+//! writes each of those scripts with its classes and those findings to a file, for a reader to
+//! check them. The file is there only when the run compared every script and wrote all of it, so
+//! an empty file says that the run sanctioned nothing.
 
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::fmt::Write as _;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
@@ -77,6 +85,9 @@ pub fn run(args: &Args) -> Result<bool, String> {
 /// set. The pin is the one this binary was built with: the mode reads nothing below `--repo`, so
 /// it runs in any directory.
 fn run_with(args: &Args, any_version: bool) -> Result<bool, String> {
+    if let Some(file) = &args.script_files.sanctioned_report {
+        clear_report(file)?;
+    }
     let named = oracle::Oracle::new(args.oracle())?;
     println!("{}", oracle::verify_pinned(&named, any_version)?);
     drop(named);
@@ -86,7 +97,7 @@ fn run_with(args: &Args, any_version: bool) -> Result<bool, String> {
     let mut left_out = 0usize;
     for directory in &args.script_files.scripts {
         let found = script_files::below(directory, is_shell_script)?;
-        println!("{}: {} scripts", directory.display(), found.scripts.len());
+        println!("{}", found_line(directory, found.scripts.len()));
         println!("{}", found.reasons().join("\n"));
         left_out += found.left_out();
         let scripts: Vec<PathBuf> = found.scripts.into_iter().map(|(path, _)| path).collect();
@@ -103,22 +114,24 @@ fn run_with(args: &Args, any_version: bool) -> Result<bool, String> {
 
     let (mut identical, mut sanctioned, mut differing) = (0usize, 0usize, 0usize);
     let mut unanswered = 0usize;
-    let mut classes: BTreeMap<&'static str, usize> = BTreeMap::new();
+    let mut excused = Sanctions::default();
     for (path, comparison) in compared {
-        let path = path.display();
+        let path = path_on_one_line(path);
         match comparison {
             Comparison::Identical => identical += 1,
-            Comparison::Sanctioned(ids) => {
+            Comparison::Sanctioned {
+                classes: ids,
+                port,
+                oracle,
+            } => {
                 sanctioned += 1;
-                for id in ids {
-                    *classes.entry(id).or_default() += 1;
-                }
+                excused.add(&path, &ids, &port, &oracle);
             }
             Comparison::Differs { port, oracle } => {
                 differing += 1;
-                let difference = difference(&path.to_string(), &port, &oracle);
+                let difference = difference(&path, &port, &oracle);
                 println!("\n{difference}");
-                if actions_rs::env::is_github_actions() {
+                if crate::reports_to_ci() {
                     Annotation::new()
                         .title(format!("Divergence in {path}"))
                         .error(difference);
@@ -126,8 +139,9 @@ fn run_with(args: &Args, any_version: bool) -> Result<bool, String> {
             }
             Comparison::NoOracleAnswer(why) => {
                 unanswered += 1;
+                let why = on_one_line(&why);
                 println!("\n{path}\n  ShellCheck gives no answer: {why}");
-                if actions_rs::env::is_github_actions() {
+                if crate::reports_to_ci() {
                     Annotation::new()
                         .title(format!("No answer from ShellCheck for {path}"))
                         .error(why);
@@ -136,8 +150,19 @@ fn run_with(args: &Args, any_version: bool) -> Result<bool, String> {
         }
     }
     println!();
-    for (id, scripts) in &classes {
-        println!("sanctioned deviation [{id}]: {scripts} scripts");
+    for line in sanctioned_lines(&excused.classes) {
+        println!("{line}");
+    }
+    // The report does not name a script without an answer, so it would pass for one of a run that
+    // compared every script.
+    if unanswered == 0
+        && let Some(file) = &args.script_files.sanctioned_report
+    {
+        write_report(file, &excused.report)?;
+        println!(
+            "each sanctioned script and what was excused: {}",
+            file.display()
+        );
     }
     let summary = format!(
         "real scripts: {} scripts, {identical} identical, {sanctioned} sanctioned, {differing} differ, {unanswered} without an answer from ShellCheck, {left_out} left out",
@@ -330,6 +355,67 @@ fn pinned_repositories(
     ))
 }
 
+/// The file beside `file` that holds its report until all of it is written.
+fn unfinished(file: &Path) -> PathBuf {
+    let mut name = file.as_os_str().to_owned();
+    name.push(".partial");
+    PathBuf::from(name)
+}
+
+/// Write `text` to a new file at `file`, in place of what an earlier run left there.
+fn write_new(file: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write as _;
+    match std::fs::remove_file(file) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    let mut new = std::fs::File::create_new(file)?;
+    new.write_all(text.as_bytes())
+}
+
+/// Write `text` to the file beside `file`, and `finish` with that file. If either fails, no file
+/// stays beside `file`.
+fn by_way_of_unfinished(
+    file: &Path,
+    text: &str,
+    finish: impl FnOnce(&Path) -> std::io::Result<()>,
+) -> Result<(), String> {
+    let partial = unfinished(file);
+    let failed = |at: &Path, error: std::io::Error| format!("write {}: {error}", at.display());
+    write_new(&partial, text)
+        .map_err(|error| failed(&partial, error))
+        .and_then(|()| finish(&partial).map_err(|error| failed(file, error)))
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&partial);
+        })
+}
+
+/// Leave no report at `file` before the scripts are compared, so that a run that stops early has
+/// none: not the report of an earlier run, and not an empty one.
+///
+/// A path that takes no report fails here, before the comparison and not after it. The file
+/// beside it, which [`write_report`] writes first, is written with a line and removed again: an
+/// empty write would pass where no content fits. `file` has to be the path of a regular file,
+/// there or not: a report that is put in place would replace a device such as `/dev/null`, or the
+/// link that `/dev/stdout` is.
+fn clear_report(file: &Path) -> Result<(), String> {
+    let failed = |error: std::io::Error| format!("write {}: {error}", file.display());
+    match std::fs::symlink_metadata(file) {
+        Ok(found) if found.is_file() => std::fs::remove_file(file).map_err(failed)?,
+        Ok(_) => return Err(format!("write {}: not a regular file", file.display())),
+        Err(error)
+            if error.kind() == std::io::ErrorKind::NotFound && file.file_name().is_some() => {}
+        Err(error) => return Err(failed(error)),
+    }
+    by_way_of_unfinished(file, "\n", |partial| std::fs::remove_file(partial))
+}
+
+/// Put `report` at `file` once all of it is written: a write that fails leaves no file there, and
+/// none beside it.
+fn write_report(file: &Path, report: &str) -> Result<(), String> {
+    by_way_of_unfinished(file, report, |partial| std::fs::rename(partial, file))
+}
+
 /// Each path with its comparison, in order. A worker takes every `workers`th path and has an oracle
 /// of its own.
 fn compare_in_parallel<'path>(
@@ -379,25 +465,168 @@ fn is_shell_script(path: &Path, first_line: &str) -> bool {
         .is_some_and(|extension| crate::parse_dialect(extension).is_some())
 }
 
+/// The line that says how many scripts were found below `directory`. Like the path of each script,
+/// it starts with what `--scripts` named.
+fn found_line(directory: &Path, scripts: usize) -> String {
+    format!("{}: {scripts} scripts", path_on_one_line(directory))
+}
+
+/// `text` with an escape for each character that ends a line or steers a terminal, and for each
+/// backslash, so that two file names never print as the same text. A file name may hold a line
+/// break, and GitHub Actions reads a line that starts with `::` as a command. It drops the white
+/// space before the `::`, and a path starts with a directory of any name, so the first colon of
+/// such a start has an escape too.
+fn on_one_line(text: &str) -> String {
+    bytes_on_one_line(text.as_bytes())
+}
+
+/// `path` as [`on_one_line`] gives text. A file name need not be UTF-8, and [`Path::display`]
+/// gives U+FFFD for each byte that is not, as it does for a name that holds that character.
+pub fn path_on_one_line(path: &Path) -> String {
+    bytes_on_one_line(path.as_os_str().as_encoded_bytes())
+}
+
+/// What [`on_one_line`] gives, with `\x` and two digits for each byte that is not UTF-8.
+fn bytes_on_one_line(bytes: &[u8]) -> String {
+    let mut shown = String::with_capacity(bytes.len());
+    for chunk in bytes.utf8_chunks() {
+        for character in chunk.valid().chars() {
+            if character.is_control() || matches!(character, '\\' | '\u{2028}' | '\u{2029}') {
+                shown.extend(character.escape_default());
+            } else {
+                shown.push(character);
+            }
+        }
+        for byte in chunk.invalid() {
+            let _ = write!(shown, "\\x{byte:02x}");
+        }
+    }
+    let start = shown.len() - shown.trim_start().len();
+    if shown[start..].starts_with("::") {
+        shown.replace_range(start..=start, "\\u{3a}");
+    }
+    without_command(&shown)
+}
+
+/// `text` with an escape for the `[` of each `##[`. GitHub Actions also reads `##[name]` as a
+/// command, wherever it stands in a line. A file name can hold one, and so can a message that
+/// quotes the script.
+fn without_command(text: &str) -> String {
+    text.replace("##[", "##\\u{5b}")
+}
+
+/// The findings of `given` that `other` lacks. A finding that `given` holds more often is there
+/// once for each copy that `other` lacks.
+fn beyond<'key>(given: &'key [CommentKey], other: &[CommentKey]) -> Vec<&'key CommentKey> {
+    let mut unmatched: Vec<&CommentKey> = other.iter().collect();
+    let has_no_match = |key: &&CommentKey| {
+        let matched = unmatched.iter().position(|candidate| candidate == key);
+        matched.map(|at| unmatched.swap_remove(at)).is_none()
+    };
+    given.iter().filter(has_no_match).collect()
+}
+
 /// One line for each finding that only one of the tools gives.
-fn difference(path: &str, port: &[CommentKey], oracle: &[CommentKey]) -> String {
+fn one_sided(port: &[CommentKey], oracle: &[CommentKey]) -> Vec<String> {
     let only = |tool: &str, these: &[CommentKey], those: &[CommentKey]| -> Vec<String> {
-        these
-            .iter()
-            .filter(|key| !those.contains(key))
+        beyond(these, those)
+            .into_iter()
             .map(|key| {
-                format!(
-                    "  only {tool}: {}",
-                    crate::render_keys(std::slice::from_ref(key))
-                )
+                let finding = crate::render_keys(std::slice::from_ref(key));
+                format!("  only {tool}: {}", without_command(&finding))
             })
             .collect()
     };
     let mut lines = only("ShellCheck", oracle, port);
     lines.extend(only("rshellcheck", port, oracle));
+    lines
+}
+
+/// The lines of [`one_sided`], or the one line that says there are none.
+fn or_another_order(mut lines: Vec<String>) -> Vec<String> {
     if lines.is_empty() {
         lines.push("  the same findings in another order".to_string());
     }
+    lines
+}
+
+/// What a class of [`crate::deviations`] excused: the scripts that it sanctioned, and the findings
+/// in them that only one tool gives. A script that several classes sanction counts for each of
+/// them, with all its findings, and `shared` says for how many scripts of the class that holds.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Excused {
+    scripts: usize,
+    findings: usize,
+    shared: usize,
+}
+
+/// What a run sanctioned: for each class what it excused, and the report of each script.
+#[derive(Default)]
+struct Sanctions {
+    classes: BTreeMap<&'static str, Excused>,
+    report: String,
+}
+
+impl Sanctions {
+    /// Count the script at `path` for each of its classes, with the findings that only one tool
+    /// gives in it, and add it to the report. A class that `ids` names twice counts it once.
+    fn add(
+        &mut self,
+        path: &str,
+        ids: &[&'static str],
+        port: &[CommentKey],
+        oracle: &[CommentKey],
+    ) {
+        let findings = one_sided(port, oracle);
+        let classes: BTreeSet<&'static str> = ids.iter().copied().collect();
+        for id in &classes {
+            let excused = self.classes.entry(id).or_default();
+            excused.scripts += 1;
+            excused.findings += findings.len();
+            excused.shared += usize::from(classes.len() > 1);
+        }
+        self.report.push_str(&sanction(path, ids, findings));
+    }
+}
+
+/// One line for each deviation class with what it excused.
+fn sanctioned_lines(classes: &BTreeMap<&'static str, Excused>) -> Vec<String> {
+    classes
+        .iter()
+        .map(|(id, excused)| {
+            let Excused {
+                scripts,
+                findings,
+                shared,
+            } = excused;
+            let mut line = format!(
+                "sanctioned deviation [{id}]: {scripts} scripts, with {findings} findings that \
+                 only one tool gives"
+            );
+            if *shared > 0 {
+                let _ = write!(
+                    line,
+                    "; another class sanctions {shared} of these scripts too"
+                );
+            }
+            line
+        })
+        .collect()
+}
+
+/// A sanctioned script for the report: its path, its classes with the outermost first, and every
+/// line of `findings`.
+fn sanction(path: &str, classes: &[&'static str], findings: Vec<String>) -> String {
+    format!(
+        "{path}\n  sanctioned by {}\n{}\n",
+        classes.join(", "),
+        or_another_order(findings).join("\n")
+    )
+}
+
+/// The path of a script that differs, and up to [`SHOWN_PER_SCRIPT`] lines of [`one_sided`].
+fn difference(path: &str, port: &[CommentKey], oracle: &[CommentKey]) -> String {
+    let mut lines = or_another_order(one_sided(port, oracle));
     let hidden = lines.len().saturating_sub(SHOWN_PER_SCRIPT);
     if hidden > 0 {
         lines.truncate(SHOWN_PER_SCRIPT);
@@ -458,6 +687,107 @@ mod tests {
         let many = difference("a.sh", &vec![first.clone(); SHOWN_PER_SCRIPT + 2], &[]);
         assert_eq!(many.lines().count(), SHOWN_PER_SCRIPT + 2, "{many}");
         assert!(many.ends_with("\n  and 2 more"), "{many}");
+    }
+
+    /// ShellCheck gives a finding once. A tool that gave it twice would differ by the second copy.
+    #[test]
+    fn a_difference_counts_each_copy_of_a_finding() {
+        let port = crate::port_keys("echo $x\n", "-", Some("sh")).expect("port");
+        let twice = [port.clone(), port.clone()].concat();
+        let more = difference("a.sh", &twice, &port);
+        assert_eq!(more.lines().count(), 1 + port.len(), "{more}");
+        assert!(
+            more.lines()
+                .skip(1)
+                .all(|line| line.starts_with("  only rshellcheck: ")),
+            "{more}"
+        );
+        let fewer = difference("a.sh", &port, &twice);
+        assert_eq!(fewer.lines().count(), 1 + port.len(), "{fewer}");
+        assert!(
+            fewer
+                .lines()
+                .skip(1)
+                .all(|line| line.starts_with("  only ShellCheck: ")),
+            "{fewer}"
+        );
+        let [first, second, ..] = port.as_slice() else {
+            panic!("fewer than two findings");
+        };
+        let these = [first.clone(), second.clone(), first.clone()];
+        assert_eq!(beyond(&these, &port[..2]), [first]);
+        assert_eq!(beyond(&these, &these), Vec::<&CommentKey>::new());
+    }
+
+    #[test]
+    fn a_file_name_with_a_line_break_stays_on_one_line() {
+        let name = "x\n::error title=injected::from a file name\r\u{1b}[2J\u{2028}é.sh";
+        let shown = on_one_line(name);
+        assert_eq!(
+            shown,
+            "x\\n::error title=injected::from a file name\\r\\u{1b}[2J\\u{2028}é.sh"
+        );
+        let port = crate::port_keys("echo $x\n", "-", Some("sh")).expect("port");
+        let report = difference(&shown, &port, &[]);
+        assert_eq!(report.lines().count(), 1 + port.len(), "{report}");
+        assert!(
+            !report.lines().any(|line| line.starts_with("::")),
+            "{report}"
+        );
+    }
+
+    /// The older form of a command needs no line break: `##[error]` counts anywhere in a line.
+    #[test]
+    fn a_file_name_with_a_command_in_brackets_is_no_command() {
+        assert_eq!(
+            on_one_line("a##[error]b###[add-mask]c##[[d#[e]##.sh"),
+            "a##\\u{5b}error]b###\\u{5b}add-mask]c##\\u{5b}[d#[e]##.sh"
+        );
+        let port = crate::port_keys("echo $x\n", "-", Some("sh")).expect("port");
+        let mut quoting = port[0].clone();
+        quoting.message = "Not following: a##[error]b was not specified as input".to_string();
+        let report = difference(&on_one_line("a##[error]b.sh"), &[quoting], &port);
+        assert_eq!(report.lines().count(), 1 + 1 + port.len(), "{report}");
+        assert!(report.contains("Not following: a##\\u{5b}error]b was"));
+        assert!(!report.contains("##["), "{report}");
+    }
+
+    /// The directory of `--scripts` starts each path, and GitHub Actions drops the white space
+    /// before the `::` of a command.
+    #[test]
+    fn a_path_that_starts_with_two_colons_is_no_command() {
+        assert_eq!(on_one_line("::error::x/a.sh"), "\\u{3a}:error::x/a.sh");
+        assert_eq!(on_one_line(" \u{a0}::error::x"), " \u{a0}\\u{3a}:error::x");
+        assert_eq!(on_one_line("\t::error::x"), "\\t::error::x");
+        assert_eq!(on_one_line("a::error::x :b"), "a::error::x :b");
+        assert_ne!(on_one_line("::a"), on_one_line("\\u{3a}:a"));
+        let port = crate::port_keys("echo $x\n", "-", Some("sh")).expect("port");
+        for directory in ["::error::x", "  ::warning title=a::x"] {
+            let report = difference(&on_one_line(&format!("{directory}/a.sh")), &port, &[]);
+            assert_eq!(report.lines().count(), 1 + port.len(), "{report}");
+            let commands = report.lines().map(str::trim_start);
+            assert_eq!(commands.filter(|line| line.starts_with("::")).count(), 0);
+        }
+        assert_eq!(
+            found_line(Path::new("::error::x\n::error::y"), 3),
+            "\\u{3a}:error::x\\n::error::y: 3 scripts"
+        );
+        assert_eq!(found_line(Path::new("x"), 0), "x: 0 scripts");
+    }
+
+    /// The escape of a line break is not what a file name with a backslash and an `n` prints as.
+    #[test]
+    fn two_file_names_never_print_as_the_same_text() {
+        let shown = ["back\nslash.sh", "back\\nslash.sh", "back\\\\nslash.sh"].map(on_one_line);
+        assert_eq!(
+            shown,
+            [
+                "back\\nslash.sh",
+                "back\\\\nslash.sh",
+                "back\\\\\\\\nslash.sh"
+            ]
+        );
+        assert_ne!(on_one_line("##[a]"), on_one_line("##\\u{5b}a]"));
     }
 
     #[cfg(unix)]
@@ -934,6 +1264,362 @@ mod tests {
         assert_eq!(status_for("real-dirty", DIRTY_ORACLE, &[clean, dirty]), 1);
         let notes = ("notes.txt", "dirty\n");
         assert_eq!(status_for("real-none", DIRTY_ORACLE, &[notes]), 2);
+    }
+
+    #[test]
+    fn each_deviation_class_has_what_it_excused() {
+        let port = crate::port_keys("echo $x\n", "-", Some("sh")).expect("port");
+        let [first, second] = port.as_slice() else {
+            panic!("not two findings");
+        };
+        let mut excused = Sanctions::default();
+        excused.add("a.sh", &["stable-trap-variables"], &port, &[]);
+        let both = ["added-dialect", "stable-trap-variables"];
+        excused.add("b.sh", &both, &port[..1], &port[1..]);
+        excused.add("c.sh", &["stable-trap-variables"], &port, &port[..1]);
+        let twice = ["equal-constants", "equal-constants"];
+        excused.add("d.sh", &twice, &[], &port[1..]);
+        let counted = |scripts, findings, shared| Excused {
+            scripts,
+            findings,
+            shared,
+        };
+        assert_eq!(
+            excused.classes,
+            BTreeMap::from([
+                ("added-dialect", counted(1, 2, 1)),
+                ("equal-constants", counted(1, 1, 0)),
+                ("stable-trap-variables", counted(3, 5, 1)),
+            ])
+        );
+        assert_eq!(
+            sanctioned_lines(&excused.classes),
+            [
+                "sanctioned deviation [added-dialect]: 1 scripts, with 2 findings that only one \
+                 tool gives; another class sanctions 1 of these scripts too",
+                "sanctioned deviation [equal-constants]: 1 scripts, with 1 findings that only one \
+                 tool gives",
+                "sanctioned deviation [stable-trap-variables]: 3 scripts, with 5 findings that \
+                 only one tool gives; another class sanctions 1 of these scripts too"
+            ]
+        );
+        assert_eq!(sanctioned_lines(&BTreeMap::new()), Vec::<String>::new());
+        let (first, second) = (
+            crate::render_keys(std::slice::from_ref(first)),
+            crate::render_keys(std::slice::from_ref(second)),
+        );
+        assert_eq!(
+            excused.report,
+            format!(
+                "a.sh\n  sanctioned by stable-trap-variables\n  only rshellcheck: {first}\n  only \
+                 rshellcheck: {second}\nb.sh\n  sanctioned by added-dialect, \
+                 stable-trap-variables\n  only ShellCheck: {second}\n  only rshellcheck: \
+                 {first}\nc.sh\n  sanctioned by stable-trap-variables\n  only rshellcheck: \
+                 {second}\nd.sh\n  sanctioned by equal-constants, equal-constants\n  only \
+                 ShellCheck: {second}\n"
+            )
+        );
+    }
+
+    /// An oracle that finds nothing in any script.
+    #[cfg(unix)]
+    const SILENT_ORACLE: &str = r#"printf '{"comments":[]}\n'"#;
+
+    /// A script that only the port has a finding for, which `signal-only-cleanup-trap` sanctions.
+    #[cfg(unix)]
+    const CLEANUP_TRAP: &str = "#!/bin/sh\ntrap 'rm -f /tmp/x' INT TERM\n";
+
+    /// `conformance real-scripts` with `--sanctioned-report`, over `scripts` in `scratch/scripts`
+    /// and with the oracle that `scratch` holds. Returns the exit status, and the report when the
+    /// run left one.
+    #[cfg(unix)]
+    fn report_for(
+        scratch: &Scratch,
+        scripts: &[(&str, &str)],
+        report: &Path,
+    ) -> (u8, Option<String>) {
+        let directory = scratch.path().join("scripts");
+        std::fs::create_dir_all(&directory).expect("create the directory");
+        for (name, text) in scripts {
+            std::fs::write(directory.join(name), text).expect("write a script");
+        }
+        let oracle = scratch.path().join("oracle");
+        let args = Args::try_parse_from([
+            "conformance".as_ref(),
+            "real-scripts".as_ref(),
+            "--oracle".as_ref(),
+            oracle.as_os_str(),
+            "--scripts".as_ref(),
+            directory.as_os_str(),
+            "--sanctioned-report".as_ref(),
+            report.as_os_str(),
+        ])
+        .expect("args");
+        // The oracle of the test names no version.
+        let status = crate::status(&run_with(&args, true));
+        let left = report.is_file().then(|| std::fs::read_to_string(report));
+        (status, left.map(|text| text.expect("read the report")))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_report_names_each_sanctioned_script_and_what_was_excused() {
+        let scratch = Scratch::new("real-report");
+        drop(fake_oracle(scratch.path(), SILENT_ORACLE));
+        let file = scratch.path().join("sanctioned.txt");
+        let scripts = [
+            ("clean.sh", "#!/bin/sh\ntrue\n"),
+            ("trap.sh", CLEANUP_TRAP),
+            (
+                "x\n::error title=injected::from a file name.sh",
+                CLEANUP_TRAP,
+            ),
+        ];
+        let (status, report) = report_for(&scratch, &scripts, &file);
+        let report = report.expect("a report");
+        assert_eq!(status, 0, "{report}");
+        let port = crate::port_keys(CLEANUP_TRAP, "-", None).expect("port");
+        assert_eq!(port.iter().map(|key| key.code).collect::<Vec<_>>(), [9002]);
+        let excused = format!(
+            "  sanctioned by signal-only-cleanup-trap\n  only rshellcheck: {}\n",
+            crate::render_keys(&port)
+        );
+        let directory = scratch.path().join("scripts");
+        let directory = directory.display();
+        assert_eq!(
+            report,
+            format!(
+                "{directory}/trap.sh\n{excused}{directory}/x\\n::error title=injected::from a \
+                 file name.sh\n{excused}"
+            )
+        );
+    }
+
+    /// `Path::display` gives U+FFFD for each byte that is not UTF-8, and a file name can hold that
+    /// character too.
+    #[cfg(unix)]
+    #[test]
+    fn two_file_names_that_differ_in_a_byte_that_is_not_utf_8_print_differently() {
+        use std::os::unix::ffi::OsStrExt;
+        let scratch = Scratch::new("real-report-bytes");
+        drop(fake_oracle(scratch.path(), SILENT_ORACLE));
+        let directory = scratch.path().join("scripts");
+        std::fs::create_dir_all(&directory).expect("create the directory");
+        for name in [&b"caf\xe9.sh"[..], "caf\u{fffd}.sh".as_bytes()] {
+            let path = directory.join(std::ffi::OsStr::from_bytes(name));
+            std::fs::write(path, CLEANUP_TRAP).expect("write a script");
+        }
+        let shown = |name: &[u8]| path_on_one_line(Path::new(std::ffi::OsStr::from_bytes(name)));
+        assert_eq!(
+            shown(b"\xff\n\xe2\x82/\xe2\x82\xac"),
+            "\\xff\\n\\xe2\\x82/\u{20ac}"
+        );
+        assert_eq!(shown(b"\\xff"), "\\\\xff");
+        assert_eq!(shown(b"##\xff[a]##[b]"), "##\\xff[a]##\\u{5b}b]");
+        let file = scratch.path().join("sanctioned.txt");
+        let (status, report) = report_for(&scratch, &[], &file);
+        let report = report.expect("a report");
+        assert_eq!(status, 0, "{report}");
+        let names = report.lines().filter(|line| !line.starts_with(' '));
+        let directory = directory.display();
+        assert_eq!(
+            names.collect::<Vec<_>>(),
+            [
+                format!("{directory}/caf\\xe9.sh"),
+                format!("{directory}/caf\u{fffd}.sh")
+            ]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_run_without_a_sanction_writes_an_empty_report() {
+        let scratch = Scratch::new("real-report-empty");
+        drop(fake_oracle(scratch.path(), SILENT_ORACLE));
+        let file = scratch.path().join("sanctioned.txt");
+        std::fs::write(&file, "of an earlier run\n").expect("write a report");
+        let clean = ("clean.sh", "#!/bin/sh\ntrue\n");
+        let empty = Some(String::new());
+        assert_eq!(report_for(&scratch, &[clean], &file), (0, empty));
+    }
+
+    /// An empty report says that the run sanctioned nothing, so a run that stops early leaves no
+    /// file at all: not the report of an earlier run, and not an empty one.
+    #[cfg(unix)]
+    #[test]
+    fn a_run_that_stops_early_leaves_no_report() {
+        let scratch = Scratch::new("real-report-stale");
+        drop(fake_oracle(scratch.path(), SILENT_ORACLE));
+        let file = scratch.path().join("sanctioned.txt");
+        std::fs::write(&file, "of an earlier run\n").expect("write a report");
+        let notes = ("notes.txt", "no script\n");
+        assert_eq!(report_for(&scratch, &[notes], &file), (2, None));
+        assert_eq!(files_in(scratch.path()), ["oracle", "scripts"]);
+    }
+
+    /// A script that ShellCheck gives no answer for is not in the report, so a report would not
+    /// say that the run did not compare it. A script that differs was compared.
+    #[cfg(unix)]
+    #[test]
+    fn a_run_with_a_script_without_an_answer_leaves_no_report() {
+        let scratch = Scratch::new("real-report-mute");
+        let file = scratch.path().join("sanctioned.txt");
+        drop(fake_oracle(scratch.path(), DIRTY_ORACLE));
+        let scripts = [
+            ("trap.sh", CLEANUP_TRAP),
+            ("dirty.sh", "#!/bin/sh\n# dirty\n"),
+        ];
+        let (status, report) = report_for(&scratch, &scripts, &file);
+        let report = report.expect("a report");
+        assert_eq!(status, 1, "{report}");
+        assert!(report.contains("/trap.sh\n  sanctioned by "), "{report}");
+        drop(fake_oracle(scratch.path(), MUTE_ORACLE));
+        let mute = ("mute.sh", "#!/bin/sh\n# mute\n");
+        assert_eq!(report_for(&scratch, &[mute], &file), (2, None));
+        drop(fake_oracle(scratch.path(), "exit 1"));
+        assert_eq!(report_for(&scratch, &[], &file), (2, None));
+        assert_eq!(files_in(scratch.path()), ["oracle", "scripts"]);
+    }
+
+    /// The names of the files and directories in `directory`, sorted.
+    #[cfg(unix)]
+    fn files_in(directory: &Path) -> Vec<String> {
+        let entries = std::fs::read_dir(directory).expect("read the directory");
+        let mut names: Vec<String> = entries
+            .map(|entry| {
+                entry
+                    .expect("an entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// An oracle that finds nothing, and leaves a file behind when it is asked about a script.
+    #[cfg(unix)]
+    const ASKED_ORACLE: &str = ": > \"$0.asked\"\nprintf '{\"comments\":[]}\\n'";
+
+    #[cfg(unix)]
+    #[test]
+    fn a_report_that_cannot_be_written_fails_the_run_before_it_compares() {
+        let scratch = Scratch::new("real-report-unwritable");
+        drop(fake_oracle(scratch.path(), ASKED_ORACLE));
+        let asked = scratch.path().join("oracle.asked");
+        let scripts = [("trap.sh", CLEANUP_TRAP)];
+        let file = scratch.path().join("absent/sanctioned.txt");
+        assert_eq!(report_for(&scratch, &scripts, &file), (2, None));
+        assert!(!asked.exists(), "the oracle was asked about a script");
+        let file = scratch.path().join("sanctioned.txt");
+        assert_eq!(report_for(&scratch, &scripts, &file).0, 0);
+        assert!(asked.exists(), "the oracle was not asked about a script");
+        assert_eq!(
+            files_in(scratch.path()),
+            ["oracle", "oracle.asked", "sanctioned.txt", "scripts"]
+        );
+    }
+
+    /// `/dev/full` takes an empty file and no report. A report that is put in place when it is
+    /// complete would replace `/dev/null`, or the link that `/dev/stdout` is, so a path that names
+    /// anything but a regular file is refused.
+    #[cfg(unix)]
+    #[test]
+    fn a_report_that_is_no_regular_file_fails_the_run_before_it_compares() {
+        let scratch = Scratch::new("real-report-device");
+        drop(fake_oracle(scratch.path(), ASKED_ORACLE));
+        let asked = scratch.path().join("oracle.asked");
+        let scripts = [("trap.sh", CLEANUP_TRAP)];
+        let linked = scratch.path().join("linked.txt");
+        std::fs::write(&linked, "of an earlier run\n").expect("write a report");
+        let link = scratch.path().join("link.txt");
+        std::os::unix::fs::symlink(&linked, &link).expect("link the report");
+        // For a device such as `/dev/null`: no test gives a file of the machine to the run.
+        let socket = scratch.path().join("socket");
+        let _listener = std::os::unix::net::UnixListener::bind(&socket).expect("make a socket");
+        for file in [scratch.path(), &link, &socket] {
+            let kind = std::fs::symlink_metadata(file)
+                .expect("the file")
+                .file_type();
+            assert_eq!(report_for(&scratch, &scripts, file).0, 2, "{file:?}");
+            assert!(!asked.exists(), "the oracle was asked with {file:?}");
+            let left = std::fs::symlink_metadata(file)
+                .expect("the file")
+                .file_type();
+            assert_eq!(left, kind, "{file:?}");
+        }
+        let left = std::fs::read_to_string(&linked).expect("read the report");
+        assert_eq!(left, "of an earlier run\n");
+        assert_eq!(
+            files_in(scratch.path()),
+            ["link.txt", "linked.txt", "oracle", "scripts", "socket"]
+        );
+    }
+
+    /// Names the scratch directory of the test below for the process that it starts.
+    #[cfg(unix)]
+    const LIMITED_SCRATCH: &str = "CONFORMANCE_TEST_LIMITED_SCRATCH";
+
+    /// A file size limit of 0 lets a file be made and takes no content, as a full disk does. The
+    /// limit holds for a whole process, so this test runs itself again in one that has it.
+    #[cfg(unix)]
+    #[test]
+    fn a_report_file_that_takes_no_content_is_refused_and_leaves_no_part_of_it() {
+        if let Some(scratch) = std::env::var_os(LIMITED_SCRATCH) {
+            let file = Path::new(&scratch).join("sanctioned.txt");
+            assert!(clear_report(&file).is_err(), "a line fits in the file");
+            assert!(write_report(&file, "a report\n").is_err(), "a report fits");
+            return;
+        }
+        let scratch = Scratch::new("real-report-limited");
+        let name = "real_scripts::tests::\
+                    a_report_file_that_takes_no_content_is_refused_and_leaves_no_part_of_it";
+        let limited = std::process::Command::new("sh")
+            .args([
+                "-c",
+                "trap '' XFSZ; ulimit -f 0; exec \"$0\" --exact \"$1\"",
+            ])
+            .arg(std::env::current_exe().expect("the test program"))
+            .arg(name)
+            .env(LIMITED_SCRATCH, scratch.path())
+            .output()
+            .expect("run the test program");
+        let output = String::from_utf8_lossy(&limited.stdout);
+        assert!(limited.status.success(), "{output}");
+        assert!(output.contains("1 passed"), "{output}");
+        assert_eq!(files_in(scratch.path()), Vec::<String>::new());
+    }
+
+    /// An oracle that finds nothing, and puts a directory where the report of the run goes.
+    #[cfg(unix)]
+    const IN_THE_WAY_ORACLE: &str =
+        "mkdir -p \"${0%/*}/sanctioned.txt\"\nprintf '{\"comments\":[]}\\n'";
+
+    #[cfg(unix)]
+    #[test]
+    fn a_report_that_cannot_be_put_in_place_fails_the_run_and_leaves_no_part_of_it() {
+        let scratch = Scratch::new("real-report-in-the-way");
+        drop(fake_oracle(scratch.path(), IN_THE_WAY_ORACLE));
+        let file = scratch.path().join("sanctioned.txt");
+        let scripts = [("trap.sh", CLEANUP_TRAP)];
+        assert_eq!(report_for(&scratch, &scripts, &file), (2, None));
+        assert!(file.is_dir(), "the oracle was not asked about a script");
+        assert_eq!(
+            files_in(scratch.path()),
+            ["oracle", "sanctioned.txt", "scripts"]
+        );
+    }
+
+    #[test]
+    fn a_directory_in_the_way_of_the_unfinished_report_is_named() {
+        let scratch = Scratch::new("real-report-unfinished-in-the-way");
+        let partial = scratch.path().join("sanctioned.txt.partial");
+        std::fs::create_dir(&partial).expect("create the directory");
+        let refusal = clear_report(&scratch.path().join("sanctioned.txt")).expect_err("a refusal");
+        let start = format!("write {}: ", partial.display());
+        assert!(refusal.starts_with(&start), "{refusal}");
+        assert!(partial.is_dir());
     }
 
     #[cfg(unix)]

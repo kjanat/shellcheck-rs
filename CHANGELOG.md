@@ -43,6 +43,9 @@
   `IFS=$'\x1\n'` as `\x1` and a line feed. ShellCheck finds a backslash there.
 - A here document with a partly quoted word, such as `<<'a'b`, ends at the line
   `ab`, as in the shell. ShellCheck 0.12.0 reads it as unterminated.
+- A function definition with a backslash and a line break between its name and
+  the parentheses, such as `foo \` and `() { echo hi; }`, is valid. The parser
+  refused it with SC1036 and SC1088.
 
 ## [2.0.0] - 2026-12-12
 
