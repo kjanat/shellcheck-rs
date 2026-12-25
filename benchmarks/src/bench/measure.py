@@ -645,7 +645,8 @@ def judged(
         warn(f"judge timed out after {timeout:g}s; see {notes}")
         return None
     if proc.returncode != 0:
-        if proc.returncode != 1:
+        # The judge ends with 1 after a report with a difference.
+        if proc.returncode != 1 or verdicts is None:
             warn(f"judge exited {proc.returncode}; see {notes}")
         return None
     if verdicts is None:

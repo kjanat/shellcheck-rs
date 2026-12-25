@@ -127,6 +127,7 @@ sys.exit({exit_code})
     def test_a_judge_without_a_report_leaves_its_reason_and_no_json(self):
         for commands, notes, warning in (
             ("echo gone >&2; exit 2", "gone\n", "judge exited 2"),
+            ("echo gone >&2; exit 1", "gone\n", "judge exited 1"),
             ("echo gone >&2; echo '{'", "{\ngone\n", "judge returned invalid JSON"),
             (
                 "echo gone >&2; echo '{'; exec sleep 60",

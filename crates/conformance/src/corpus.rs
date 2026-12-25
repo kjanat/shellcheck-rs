@@ -300,6 +300,17 @@ fn string_literals(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// True for a helper the gate replays, and for a variant that Haskell names after one, such as
+/// `verify'` or `verifyTree2`. The gate replays no variant, so a property with one is reported.
+fn names_a_helper(identifier: &str) -> bool {
+    identifier == CHECK
+        || HELPERS.iter().any(|helper| {
+            identifier
+                .strip_prefix(helper)
+                .is_some_and(|rest| !rest.starts_with(char::is_alphabetic))
+        })
+}
+
 /// How often `pieces` name a helper the gate replays, outside the literals.
 fn helper_uses(pieces: &[Piece]) -> usize {
     pieces
@@ -309,7 +320,7 @@ fn helper_uses(pieces: &[Piece]) -> usize {
             Piece::Literal(_) => None,
         })
         .flat_map(|code| code.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '\'')))
-        .filter(|identifier| HELPERS.contains(identifier) || *identifier == CHECK)
+        .filter(|identifier| names_a_helper(identifier))
         .count()
 }
 
@@ -1145,6 +1156,9 @@ mod tests {
             r#"verifyTreeFix checkFoo ("a" ++ "b") "c""#,
             r#"verifyTreeFix checkFoo "a" "b" "c""#,
             r#"verifyTreeFix checkFoo "only""#,
+            r#"verify' checkFoo "a""#,
+            r#"verify_ checkFoo "a""#,
+            r#"verifyTree2 checkFoo "a""#,
         ] {
             let text = format!("prop_x = {form}\n");
             assert_eq!(extract_text("X.hs", &text), Vec::<Entry>::new(), "{form}");
