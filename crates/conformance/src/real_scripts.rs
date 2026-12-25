@@ -136,6 +136,22 @@ fn write_new(file: &Path, text: &str) -> std::io::Result<()> {
     new.write_all(text.as_bytes())
 }
 
+/// Write `text` to the file beside `file`, and `finish` with that file. If either fails, no file
+/// stays beside `file`.
+fn by_way_of_unfinished(
+    file: &Path,
+    text: &str,
+    finish: impl FnOnce(&Path) -> std::io::Result<()>,
+) -> Result<(), String> {
+    let partial = unfinished(file);
+    write_new(&partial, text)
+        .and_then(|()| finish(&partial))
+        .map_err(|error| {
+            let _ = std::fs::remove_file(&partial);
+            format!("write {}: {error}", file.display())
+        })
+}
+
 /// Leave no report at `file` before the scripts are compared, so that a run that stops early has
 /// none: not the report of an earlier run, and not an empty one.
 ///
@@ -153,22 +169,13 @@ fn clear_report(file: &Path) -> Result<(), String> {
             if error.kind() == std::io::ErrorKind::NotFound && file.file_name().is_some() => {}
         Err(error) => return Err(failed(error)),
     }
-    let partial = unfinished(file);
-    write_new(&partial, "\n")
-        .and_then(|()| std::fs::remove_file(&partial))
-        .map_err(failed)
+    by_way_of_unfinished(file, "\n", |partial| std::fs::remove_file(partial))
 }
 
 /// Put `report` at `file` once all of it is written: a write that fails leaves no file there, and
 /// none beside it.
 fn write_report(file: &Path, report: &str) -> Result<(), String> {
-    let partial = unfinished(file);
-    write_new(&partial, report)
-        .and_then(|()| std::fs::rename(&partial, file))
-        .map_err(|error| {
-            let _ = std::fs::remove_file(&partial);
-            format!("write {}: {error}", file.display())
-        })
+    by_way_of_unfinished(file, report, |partial| std::fs::rename(partial, file))
 }
 
 /// Each path with its comparison, in order. A worker takes every `workers`th path and has an oracle
@@ -933,6 +940,39 @@ mod tests {
             files_in(scratch.path()),
             ["link.txt", "linked.txt", "oracle", "scripts"]
         );
+    }
+
+    /// Names the scratch directory of the test below for the process that it starts.
+    #[cfg(unix)]
+    const LIMITED_SCRATCH: &str = "CONFORMANCE_TEST_LIMITED_SCRATCH";
+
+    /// A file size limit of 0 lets a file be made and takes no content, as a full disk does. The
+    /// limit holds for a whole process, so this test runs itself again in one that has it.
+    #[cfg(unix)]
+    #[test]
+    fn a_report_file_that_takes_no_content_is_refused_and_leaves_no_part_of_it() {
+        if let Some(scratch) = std::env::var_os(LIMITED_SCRATCH) {
+            let file = Path::new(&scratch).join("sanctioned.txt");
+            assert!(clear_report(&file).is_err(), "a line fits in the file");
+            return;
+        }
+        let scratch = Scratch::new("real-report-limited");
+        let name = "real_scripts::tests::\
+                    a_report_file_that_takes_no_content_is_refused_and_leaves_no_part_of_it";
+        let limited = std::process::Command::new("sh")
+            .args([
+                "-c",
+                "trap '' XFSZ; ulimit -f 0; exec \"$0\" --exact \"$1\"",
+            ])
+            .arg(std::env::current_exe().expect("the test program"))
+            .arg(name)
+            .env(LIMITED_SCRATCH, scratch.path())
+            .output()
+            .expect("run the test program");
+        let output = String::from_utf8_lossy(&limited.stdout);
+        assert!(limited.status.success(), "{output}");
+        assert!(output.contains("1 passed"), "{output}");
+        assert_eq!(files_in(scratch.path()), Vec::<String>::new());
     }
 
     /// An oracle that finds nothing, and puts a directory where the report of the run goes.
