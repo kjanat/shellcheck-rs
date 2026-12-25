@@ -148,6 +148,9 @@ jobs:
         run: cargo test -p rshellcheck
 
       - name: Test the conformance harness
+        # Without this a test that asks the oracle or reads the upstream tree
+        # passes unrun when that is not where the test looks for it.
+        env: { CONFORMANCE_REQUIRE_ORACLE: "1" }
         run: cargo test --locked -p conformance
 
       - name: Conformance gate
@@ -161,7 +164,19 @@ jobs:
         run: tools/real-scripts.sh
 
       - name: Compare real scripts
-        run: cargo conformance-real
+        id: real
+        run: cargo conformance-real --sanctioned-report "${RUNNER_TEMP}/sanctioned-real-scripts.txt"
+
+      # Each sanctioned script, its deviation classes and what they excused, for a reader to check.
+      # The comparison puts the file there only when it compared every script and wrote all of it:
+      # the artifact is a whole report, and a comparison that ran and left none gets a warning here.
+      - name: Keep the sanctioned real scripts
+        if: ${{ !cancelled() && steps.real.conclusion != 'skipped' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sanctioned-real-scripts
+          path: ${{ runner.temp }}/sanctioned-real-scripts.txt
+          if-no-files-found: warn
 
   package:
     name: Package crates

@@ -8,7 +8,8 @@ already differs. An entry that the port still reproduces is a bug to fix here.
 A difference needs a *sanctioned deviation*, a class that the conformance
 harness proves from evidence it gathers while comparing. Today there are eleven
 classes: `upstream-false-parse-error` (the oracle rejects the file, the port
-does not, and `<shell> -n` agrees with the port), `interpreter-path-typo`,
+does not, `<shell> -n` agrees with the port, and the oracle gives the port's
+findings for a twin of the script that it does parse), `interpreter-path-typo`,
 `upstream-function-tail-cd`, `completed-statement-notes`, `unclosed-test-quote`,
 `added-dialect`, `stable-trap-variables`, `equal-constants`,
 `backticks-over-lines`, `signal-only-cleanup-trap` and `refused-by-bash`. See
@@ -143,6 +144,21 @@ with the `!` accepted is parsed again without it, so `!;done` gets upstream's
 error at the `!`. This is the port's only dialect-aware
 parse decision; the parser learns the dialect from `--shell`, else a file-wide
 `shell=` directive, else the shebang, else bash.
+
+The harness asks the shell that the port checks the script as, so a `shell=`
+directive counts, and sanctions the difference only when that shell accepts the
+script. It then asks the oracle about the same script with ` :` after each such
+`!`, which has the same exit status. The port's findings on that twin must be
+its findings on the script, two columns further on behind each `!`, and the
+oracle's findings on the twin must equal them or satisfy another class. The
+twin has a space after each `!`, so it lacks an SC1035 for a missing one. That
+note must be the oracle's too. The oracle stops at the first such `!`, as in
+`! # c` followed by `!;true`, so for the note at a later one the harness asks it
+about the script with ` :` after every other `!`. The answer must hold the note
+at its place, and beside the fatal codes nothing that the port lacks. Each tool
+must give the note as often as the other. For a
+dialect beyond upstream's, such as zsh, the harness has no shell to ask, and the
+difference counts as a divergence.
 
 **Why.** The code is `void spacing1 <|> parseProblemAt pos ErrorC 1035 ...`.
 `spacing` consumes a trailing comment while returning no whitespace, so
@@ -1036,7 +1052,27 @@ t3: line 1: `a=(1 (2 3))'
 ```
 
 The harness removes an SC9003 that the oracle lacks when a new check of the
-script gives the same finding and `bash -n` refuses the script. The rest must equal the oracle's findings, or
+script gives the same finding and the first error of `bash -n` is in the text of
+that finding. Bash names a line and no column, so the harness cuts the script
+off: at the end of the finding bash gives the same error, and at its start it
+does not. `time || a` needs the word after the finding. There the cuts are at the
+end and the start of that word, and the error must change when the finding is
+taken out. An error at a later word doesn't count. The line that bash names must
+be one of the finding, or the one of the next word where only line continuations
+stand between the two: after `time \` and a line break, bash stops at the `||`
+on the next line.
+
+Bash stops at its first error. To reach the next finding, the harness asks again
+with `:` in place of what bash refused. An error that is no finding's goes the
+same way, with the smallest command around it, as the port reads the commands.
+A finding inside text that bash refused for another reason gets no evidence.
+
+Bash reads `declare a=([k]=(1))` without an error, and refuses the assignment
+when the command runs. For a finding in an assignment that is a word of a
+command, the harness also asks about the script with spaces for all but that
+word.
+
+The class gets one pass. The rest must equal the oracle's findings, or
 satisfy another class. Without bash the difference counts as a divergence.
 
 `cargo conformance-syntax` lists the scripts that bash refuses and that get no

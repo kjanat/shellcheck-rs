@@ -228,8 +228,7 @@ pub fn run(args: &Args) -> Result<bool, String> {
         )
     } else {
         let src = Path::new(&args.repo).join("src/ShellCheck");
-        let seeds: Vec<String> =
-            corpus::extract(&src).map_or_default(|e| e.into_iter().map(|x| x.script).collect());
+        let seeds = corpus::seeds(&src)?;
         (
             generate_input(&seeds, args.fuzzing.seed, args.bench.lines),
             format!(
