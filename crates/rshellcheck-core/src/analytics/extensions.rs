@@ -166,14 +166,20 @@ fn only_passes_the_signal_on(words: &[Token]) -> bool {
     targets > 0
 }
 
-/// The text of a trap, which the shell of the script reads when the trap runs.
+/// The text of a trap, which the shell of the script reads when the trap runs. ksh93 takes a `!`
+/// with nothing to negate, as bash does, and the parser accepts one for bash alone.
 fn parse_action(dialect: Dialect, action: &str) -> Option<Token> {
     let spec = ParseSpec {
         filename: "-".to_string(),
         script: action.to_string(),
         ..ParseSpec::default()
     };
-    parse_script_as(&spec, Some(dialect)).output.root
+    let parse = |dialect| parse_script_as(&spec, Some(dialect)).output.root;
+    parse(dialect).or_else(|| {
+        (dialect == Dialect::Ksh)
+            .then(|| parse(Dialect::Bash))
+            .flatten()
+    })
 }
 
 /// Whether a command below `root` stops or removes something, or has the name of one of the
@@ -478,6 +484,25 @@ ${ENGINE} stop "${CONTAINER_ID}" 2>/dev/null || true
     /// Bash removes the file at a normal exit in the first three, when `f` returns in the fourth
     /// and when a command fails in the fifth. The last two handlers send the signal again and
     /// stop nothing.
+    /// ksh93 runs the `rm` in the first trap. dash, mksh and yash refuse the text, and run nothing.
+    #[test]
+    fn a_trap_with_nothing_to_negate_cleans_up_where_the_shell_takes_it() {
+        let warns = |shell: &str| {
+            let script = format!("#!/bin/{shell}\ntrap '!; rm -f \"$tmp\"' INT\n");
+            let spec = CheckSpec {
+                script,
+                ..CheckSpec::default()
+            };
+            let comments = check_script(&spec).comments;
+            comments.iter().any(|c| c.comment.code == 9002)
+        };
+        assert!(warns("bash"));
+        assert!(warns("ksh"));
+        for shell in ["dash", "mksh", "yash"] {
+            assert!(!warns(shell), "{shell}");
+        }
+    }
+
     #[test]
     fn a_trap_that_is_not_the_only_cleanup_is_left_alone() {
         for script in [

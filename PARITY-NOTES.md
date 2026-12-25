@@ -140,7 +140,8 @@ bash, so the rest of the file is analysed —
 ```
 
 — and still fails for `sh`, `dash`, `ksh` and `busybox`, where dash's error is
-the correct one. It also still fails for every shape bash itself rejects: `! &`,
+the correct one. ksh93 accepts the `!` too, so for a ksh93 script that error is
+wrong in both tools. Only the SC9002 check takes it, in the text of a trap. It also still fails for every shape bash itself rejects: `! &`,
 `! ;;`, `! | true`, `! && true`, `( ! )`. A script that still does not parse
 with the `!` accepted is parsed again without it, so `!;done` gets upstream's
 error at the `!`. This is the port's only dialect-aware
