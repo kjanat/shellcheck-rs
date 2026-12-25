@@ -10,6 +10,10 @@
 //! comparison time — by examining the AST or asking the shell itself. If the evidence is unavailable (no such shell installed), the
 //! difference counts as a divergence: this fails closed, never open.
 //!
+//! A class that asks the oracle about a twin of the script can get no answer: the
+//! oracle ran out of time, or it crashed. That is no evidence for either side.
+//! [`decided`] reports it, and the run counts a script without an answer.
+//!
 //! Adding a deviation means adding a class here, an entry in `PARITY-NOTES.md`
 //! explaining what upstream does and why the port refuses to, and a test in the
 //! port pinning the better behaviour.
@@ -211,7 +215,7 @@ fn added_dialect(
         return None;
     }
     let floor_name = Dialect::from(dialect.floor()).name();
-    let (comments, _) = runner?.check_one(script, Some(floor_name)).ok()?;
+    let comments = runner?.probe(script, Some(floor_name))?;
     let floor = crate::oracle_keys(&comments);
     // Upstream still checks the shebang of a body it refuses.
     if refused
@@ -1232,8 +1236,8 @@ fn without_backticks_over_lines(
         is_added(k)
             && on_one_line(script, k).is_some_and(|(twin, finding)| {
                 runner
-                    .and_then(|runner| runner.check_one(&twin, Some(floor)).ok())
-                    .is_some_and(|(comments, _)| crate::oracle_keys(&comments).contains(&finding))
+                    .and_then(|runner| runner.probe(&twin, Some(floor)))
+                    .is_some_and(|comments| crate::oracle_keys(&comments).contains(&finding))
             })
     };
     let rest: Vec<_> = port.iter().filter(|k| !is_ours(k)).cloned().collect();
@@ -1991,8 +1995,8 @@ fn reads_hashes_as_comments(
         }
     }
     runner
-        .check_one(&with_comments, shell)
-        .is_ok_and(|(comments, _)| crate::oracle_keys(&comments) == oracle)
+        .probe(&with_comments, shell)
+        .is_some_and(|comments| crate::oracle_keys(&comments) == oracle)
 }
 
 /// Where the names with a `#` that follow the word `function` are.
@@ -2063,6 +2067,14 @@ const CLASSES: [&Deviation; 13] = [
     &FALSE_PARSE_ERROR,
 ];
 
+/// The id of the class that has this one, for an id that another process printed.
+pub fn id_of(id: &str) -> Option<&'static str> {
+    CLASSES
+        .iter()
+        .map(|class| class.id)
+        .find(|class| *class == id)
+}
+
 /// Is this difference one the port is entitled to?
 ///
 /// `filename` is the name the port checked the script under, so a dialect its
@@ -2087,6 +2099,28 @@ pub fn sanctioned(
     runner: Option<&Oracle>,
 ) -> Vec<&'static Deviation> {
     explain(&CLASSES, script, filename, shell, port, oracle, runner).unwrap_or_default()
+}
+
+/// The classes of [`sanctioned`], or ShellCheck's reason where it gave no answer to a question
+/// that a class asked about the script.
+///
+/// Such a difference is not decided. Counting it as a divergence would blame the port for a
+/// ShellCheck that ran out of time, and the same script would be sanctioned in the next run. So the
+/// first question without an answer is also the last one that the classes ask about the script.
+pub fn decided(
+    script: &str,
+    filename: &str,
+    shell: Option<&str>,
+    port: &[CommentKey],
+    oracle: &[CommentKey],
+    runner: &Oracle,
+) -> Result<Vec<&'static Deviation>, String> {
+    let classes = sanctioned(script, filename, shell, port, oracle, Some(runner));
+    runner.take_unanswered_probe().map_or(Ok(classes), |why| {
+        Err(format!(
+            "on a variant of the script that a deviation class asks about: {why}"
+        ))
+    })
 }
 
 /// The classes without one of them.
@@ -2377,7 +2411,7 @@ fn hash_in_a_function_name(
     if !reads_hashes_as_comments(script, shell, oracle, runner?) {
         return None;
     }
-    let (answer, _) = runner?.check_one(&twin, shell).ok()?;
+    let answer = runner?.probe(&twin, shell)?;
     let answer = crate::oracle_keys(&answer);
     // The names stand in a comment or a text, and the difference has another cause.
     if answer == oracle {
@@ -2679,7 +2713,7 @@ fn oracle_on_a_twin(
 ) -> Option<Vec<CommentKey>> {
     let base = std::path::Path::new(filename).file_name()?.to_str()?;
     let name = format!("{}/{base}", runner.name());
-    let (comments, status) = runner.check_named(&name, twin, shell, None).ok()?;
+    let (comments, status) = runner.probe_as(&name, twin, shell)?;
     // ShellCheck ends with 1 after a report with findings, and with 0 after one without.
     (status == i32::from(!comments.is_empty())).then(|| crate::oracle_keys(&comments))
 }
@@ -4560,6 +4594,59 @@ mod tests {
             )),
             ["upstream-false-parse-error"]
         );
+    }
+
+    /// The twin of a script with a bare `!` has the script's own file name. The oracle can leave the
+    /// question about it open like any other, and then the difference is not decided.
+    #[cfg(unix)]
+    #[test]
+    fn a_negation_of_nothing_is_not_decided_without_an_answer_on_the_twin() {
+        use crate::oracle::testing::Scratch;
+        use crate::oracle::testing::fake_oracle;
+        let decide = |answer: &str| {
+            let scratch = Scratch::new("negation-question");
+            let runner = fake_oracle(scratch.path(), answer);
+            decided("! # c", "-", Some("bash"), &[], &[key(1072)], &runner)
+                .map(|classes| ids(&classes))
+        };
+        assert_eq!(
+            decide(r#"echo '{"comments":[]}'"#),
+            Ok(vec!["upstream-false-parse-error"])
+        );
+        let why = decide("exit 3").expect_err("no answer");
+        assert!(why.contains("exit 3: "), "{why}");
+    }
+
+    /// One question without an answer leaves the script undecided, so the classes ask no more about
+    /// it: an oracle that hangs costs its allowance once, and not once for each finding. The next
+    /// script gets its questions again.
+    #[cfg(unix)]
+    #[test]
+    fn a_question_without_an_answer_is_the_last_one_about_its_script() {
+        use crate::oracle::testing::Scratch;
+        use crate::oracle::testing::asked_about_the_twin;
+        use crate::oracle::testing::fake_oracle;
+        let script = format!("#!/bin/sh\n{}", "echo 'a\n`b`'\n".repeat(4));
+        let port = crate::port_keys(&script, "-", None).expect("port");
+        assert_eq!(codes(&port), [2016; 4]);
+        let scratch = Scratch::new("one-question");
+        let then = r#"echo asked >>"$0.log"; [ -e "$0.answers" ] || exit 3; exit 1"#;
+        let runner = fake_oracle(scratch.path(), &asked_about_the_twin(true, then));
+        let asked = || {
+            let log = std::fs::read_to_string(scratch.path().join("oracle.log"));
+            log.expect("the questions").lines().count()
+        };
+        let decide =
+            || decided(&script, "-", None, &port, &[], &runner).map(|classes| ids(&classes));
+        for scripts in 1..=2 {
+            let why = decide().expect_err("no answer");
+            assert!(why.contains("exit 3: "), "{why}");
+            assert_eq!(asked(), scripts);
+        }
+        std::fs::write(scratch.path().join("oracle.answers"), "").expect("let it answer");
+        // It confirms the first text alone.
+        assert_eq!(decide(), Ok(Vec::new()));
+        assert_eq!(asked(), 2 + 4);
     }
 
     /// The oracle stops at the `!`, and the port's findings after it still count.

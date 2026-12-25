@@ -443,6 +443,8 @@ pub struct Parser {
     /// `Environment.checkSourced`: whether diagnostics from inside a sourced
     /// file are kept (`-a`).
     check_sourced: bool,
+    /// Whether a directive can disable a code.
+    disables: Disables,
     /// `Environment.currentFilename`: the script the check started from, which
     /// stays put while sourced files are read -- `SCRIPTDIR` is relative to it,
     /// not to whichever file the `source` was written in.
@@ -473,6 +475,13 @@ enum ScriptFile {
     Checked,
     /// A file the checked script sources.
     Sourced,
+}
+
+/// What a `disable=` of a directive does. See [`parse_script_ignoring_disables`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Disables {
+    Applied,
+    Ignored,
 }
 
 /// Whether the parser reads what the shell reads and upstream refuses: a `!` with
@@ -634,6 +643,7 @@ impl Parser {
             rc_notes: Vec::new(),
             sys: Rc::new(NoExternalSources),
             check_sourced: false,
+            disables: Disables::Applied,
             root_filename: filename.to_string(),
             sources: Vec::new(),
             syntax_errors: Vec::new(),
@@ -1191,8 +1201,12 @@ impl Parser {
     /// frame. An empty list pushes nothing (`if null anns then p else ..`).
     pub(super) fn push_disables(&mut self, anns: &[Annotation]) {
         if !anns.is_empty() {
-            self.ann_contexts
-                .push(AnnContext::Annotations(anns.to_vec()));
+            let mut annotations = anns.to_vec();
+            if self.disables == Disables::Ignored {
+                annotations
+                    .retain(|annotation| !matches!(annotation, Annotation::DisableComment(..)));
+            }
+            self.ann_contexts.push(AnnContext::Annotations(annotations));
         }
     }
 
@@ -1337,6 +1351,7 @@ impl Parser {
         sub.ann_contexts.clone_from(&self.ann_contexts);
         sub.sys = Rc::clone(&self.sys);
         sub.check_sourced = self.check_sourced;
+        sub.disables = self.disables;
         sub.root_filename.clone_from(&self.root_filename);
         sub
     }
@@ -2005,21 +2020,34 @@ pub fn parse_script_spec(spec: &ParseSpec) -> ParseOutput {
 /// [`parse_script_spec`] with the syntax error as data.
 #[must_use]
 pub fn parse_script_detailed(spec: &ParseSpec) -> DetailedParse {
+    finish_parse(|| parser_for(spec))
+}
+
+/// [`parse_script_detailed`] as if no directive disabled a code. It returns the syntax error that a
+/// `disable=` hides.
+#[must_use]
+pub fn parse_script_ignoring_disables(spec: &ParseSpec) -> DetailedParse {
     finish_parse(|| {
-        let mut p = Parser::with_shell_flag(
-            &spec.filename,
-            &spec.script,
-            spec.shell_flag_specified,
-            spec.shell_hint,
-        );
-        p.sys = Rc::clone(&spec.sys);
-        p.rc_annotations.clone_from(&spec.rc_annotations);
-        p.rc_notes.clone_from(&spec.rc_notes);
-        p.problems.extend(spec.rc_problems.iter().cloned());
-        p.check_sourced = spec.check_sourced;
-        p.root_filename.clone_from(&spec.filename);
+        let mut p = parser_for(spec);
+        p.disables = Disables::Ignored;
         p
     })
+}
+
+fn parser_for(spec: &ParseSpec) -> Parser {
+    let mut p = Parser::with_shell_flag(
+        &spec.filename,
+        &spec.script,
+        spec.shell_flag_specified,
+        spec.shell_hint,
+    );
+    p.sys = Rc::clone(&spec.sys);
+    p.rc_annotations.clone_from(&spec.rc_annotations);
+    p.rc_notes.clone_from(&spec.rc_notes);
+    p.problems.extend(spec.rc_problems.iter().cloned());
+    p.check_sourced = spec.check_sourced;
+    p.root_filename.clone_from(&spec.filename);
+    p
 }
 
 /// Parse a script, telling the parser whether the caller supplied `--shell`,
@@ -2152,7 +2180,7 @@ async fn parse_to_output_on(p: &mut Parser, stk: &mut Stk) -> DetailedParse {
     notes.append(&mut p.rc_notes);
     // `isScriptLevelDisabled`: a script-level directive also covers what was
     // reported before it was read, such as a problem with the shebang.
-    if let Some(r) = &root {
+    if let Some(r) = root.as_ref().filter(|_| p.disables == Disables::Applied) {
         notes.retain(|n| !ast_lib::is_annotation_ignoring_code(n.code, r));
         // An error in unread text asked this directive when it was found.
         let hides_failures = ast_lib::is_annotation_ignoring_code(1072, r);
