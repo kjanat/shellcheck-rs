@@ -77,6 +77,73 @@ pub enum NumericalStatus {
     NumericalStatusDefinitely,
 }
 
+/// The text of a value, as far as the analysis needs it: whether two texts are
+/// the same. It holds the length and a polynomial hash instead of the text.
+///
+/// `x="$x$x"` doubles the text each time. Upstream has a lazy list there and
+/// builds it only when it compares two texts. Here the text of forty such lines
+/// would fill the memory, while appending two of these takes the same time for
+/// any length.
+///
+/// The empty text is the smallest one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct LiteralText {
+    /// The length in bytes, or `u64::MAX` for anything longer.
+    len: u64,
+    /// The hash for each of the bases.
+    hash: [u64; 2],
+    /// Each base to the power of the length: what an append multiplies the
+    /// hash of the text before it with.
+    power: [u64; 2],
+}
+
+impl LiteralText {
+    /// The hashes are numbers modulo this prime.
+    const PRIME: u64 = (1 << 61) - 1;
+    /// Two arbitrary numbers below the prime. Two texts of the same length have
+    /// the same hash for both with a chance of about `(length / PRIME)^2`.
+    const BASES: [u64; 2] = [0x0d1b_54a3_2d19_2ed0, 0x135_7aea_2e62_a9c5];
+
+    const EMPTY: Self = Self {
+        len: 0,
+        hash: [0; 2],
+        power: [1; 2],
+    };
+
+    fn new(text: &str) -> Self {
+        let mut out = Self::EMPTY;
+        for byte in text.bytes() {
+            out = out.append(Self {
+                len: 1,
+                hash: [u64::from(byte); 2],
+                power: Self::BASES,
+            });
+        }
+        out
+    }
+
+    fn append(self, next: Self) -> Self {
+        let mut out = Self {
+            len: self.len.saturating_add(next.len),
+            ..Self::EMPTY
+        };
+        for i in 0..Self::BASES.len() {
+            out.hash[i] =
+                (Self::multiply(self.hash[i], next.power[i]) + next.hash[i]) % Self::PRIME;
+            out.power[i] = Self::multiply(self.power[i], next.power[i]);
+        }
+        out
+    }
+
+    /// `a * b` modulo the prime.
+    fn multiply(a: u64, b: u64) -> u64 {
+        // 2^61 is 1 modulo the prime, so the bits from 61 on count as ones.
+        let product = u128::from(a) * u128::from(b);
+        let folded = (product & u128::from(Self::PRIME)) + (product >> 61);
+        u64::try_from(folded).unwrap_or(0) % Self::PRIME
+    }
+}
+
 /// The set of possible sets of properties for this variable.
 pub type VariableProperties = BTreeSet<BTreeSet<CFVariableProp>>;
 
@@ -84,7 +151,7 @@ pub type VariableProperties = BTreeSet<BTreeSet<CFVariableProp>>;
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct VariableValue {
     /// For debugging only; censored to `None` in externally exposed states.
-    pub literal_value: Option<String>,
+    pub literal_value: Option<LiteralText>,
     /// Whether the value needs quoting.
     pub space_status: SpaceStatus,
     /// Whether the value is an integer.
@@ -360,6 +427,10 @@ enum StateDependency {
     DepExitCodes(OrdSet<Id>),
 }
 
+/// The dependencies of a frame. A lookup makes each frame that it passes depend
+/// on the same result, and those frames share it.
+type Dependencies = BTreeSet<Rc<StateDependency>>;
+
 /// A `Map` that keeps an integer version to quickly determine if it changed.
 /// * Version -1 means unknown (presumably changed)
 /// * Version 0 means empty
@@ -453,8 +524,22 @@ fn vm_eq<V: Eq>(a: &VMap<V>, b: &VMap<V>) -> bool {
 /// keys in both. Costs O(m log n) for the smaller map's m entries.
 /// (`OrdMap::union` is not usable: it keeps the other map's value when the
 /// other map is the larger.)
-fn union_left<K: Ord + Clone, V: Clone>(pref: &OrdMap<K, V>, other: &OrdMap<K, V>) -> OrdMap<K, V> {
-    if pref.len() <= other.len() {
+///
+/// Of two maps of about the same size one often comes from the other, such as
+/// the functions before and after a call. Their diff skips what they share.
+fn union_left<K: Ord + Clone, V: Clone + PartialEq>(
+    pref: &OrdMap<K, V>,
+    other: &OrdMap<K, V>,
+) -> OrdMap<K, V> {
+    if pref.len() / 2 <= other.len() && other.len() / 2 <= pref.len() {
+        let mut out = pref.clone();
+        for item in pref.diff(other) {
+            if let DiffItem::Add(k, v) = item {
+                out.insert(k.clone(), v.clone());
+            }
+        }
+        out
+    } else if pref.len() <= other.len() {
         let mut out = other.clone();
         for (k, v) in pref {
             out.insert(k.clone(), v.clone());
@@ -518,6 +603,24 @@ fn state_is_slow_equal(a: &InternalState, b: &InternalState) -> bool {
         && a.s_is_reachable == b.s_is_reachable
 }
 
+/// Whether the states are copies of one state.
+fn state_is_shared(a: &InternalState, b: &InternalState) -> bool {
+    fn shared<V>(a: &VMap<V>, b: &VMap<V>) -> bool {
+        a.version == b.version && a.storage.ptr_eq(&b.storage)
+    }
+    let exit_codes = match (&a.s_exit_codes, &b.s_exit_codes) {
+        (Some(x), Some(y)) => x.ptr_eq(y),
+        (x, y) => x.is_none() && y.is_none(),
+    };
+    exit_codes
+        && a.version == b.version
+        && a.s_is_reachable == b.s_is_reachable
+        && shared(&a.s_global_values, &b.s_global_values)
+        && shared(&a.s_local_values, &b.s_local_values)
+        && shared(&a.s_prefix_values, &b.s_prefix_values)
+        && shared(&a.s_function_targets, &b.s_function_targets)
+}
+
 fn state_eq(a: &InternalState, b: &InternalState) -> bool {
     state_is_quick_equal(a, b) || state_is_slow_equal(a, b)
 }
@@ -533,7 +636,7 @@ const fn unknown_variable_value() -> VariableValue {
 }
 const fn empty_variable_value() -> VariableValue {
     VariableValue {
-        literal_value: Some(String::new()),
+        literal_value: Some(LiteralText::EMPTY),
         space_status: SpaceStatus::SpaceStatusEmpty,
         numerical_status: NumericalStatus::NumericalStatusEmpty,
     }
@@ -613,7 +716,7 @@ const fn merge_numerical_status(a: NumericalStatus, b: NumericalStatus) -> Numer
 fn merge_variable_value(a: &VariableValue, b: &VariableValue) -> VariableValue {
     VariableValue {
         literal_value: if a.literal_value == b.literal_value {
-            a.literal_value.clone()
+            a.literal_value
         } else {
             None
         },
@@ -632,6 +735,24 @@ fn merge_variable_state(a: &VariableState, b: &VariableState) -> VariableState {
     }
 }
 
+/// [`merge_variable_state`], which shares a side that already is the result.
+fn merge_shared_variable_state(a: &Rc<VariableState>, b: &Rc<VariableState>) -> Rc<VariableState> {
+    if Rc::ptr_eq(a, b) {
+        return Rc::clone(a);
+    }
+    let value = merge_variable_value(&a.variable_value, &b.variable_value);
+    let holds = |x: &VariableState, y: &VariableState| {
+        x.variable_value == value && y.variable_properties.is_subset(&x.variable_properties)
+    };
+    if holds(a, b) {
+        Rc::clone(a)
+    } else if holds(b, a) {
+        Rc::clone(b)
+    } else {
+        Rc::new(merge_variable_state(a, b))
+    }
+}
+
 const fn append_numerical_status(a: NumericalStatus, b: NumericalStatus) -> NumericalStatus {
     use NumericalStatus::NumericalStatusDefinitely;
     use NumericalStatus::NumericalStatusEmpty;
@@ -646,10 +767,10 @@ const fn append_numerical_status(a: NumericalStatus, b: NumericalStatus) -> Nume
 }
 fn append_variable_value(a: &VariableValue, b: &VariableValue) -> VariableValue {
     VariableValue {
-        literal_value: match (&a.literal_value, &b.literal_value) {
-            (Some(x), Some(y)) => Some(format!("{x}{y}")),
-            _ => None,
-        },
+        literal_value: a
+            .literal_value
+            .zip(b.literal_value)
+            .map(|(x, y)| x.append(y)),
         space_status: merge_space_status(a.space_status, b.space_status),
         numerical_status: append_numerical_status(a.numerical_status, b.numerical_status),
     }
@@ -677,7 +798,7 @@ fn literal_to_numerical_status(s: &str) -> NumericalStatus {
 }
 fn literal_to_variable_value(s: &str) -> VariableValue {
     VariableValue {
-        literal_value: Some(s.to_string()),
+        literal_value: Some(LiteralText::new(s)),
         space_status: literal_to_space_status(s),
         numerical_status: literal_to_numerical_status(s),
     }
@@ -743,7 +864,7 @@ fn get_variable_with_scope(s: &InternalState, name: &str) -> Option<(VariableSta
 
 // patch / vmPatch
 
-fn vm_patch<V>(base: &VMap<V>, diff: &VMap<V>) -> VMap<V> {
+fn vm_patch<V: Eq>(base: &VMap<V>, diff: &VMap<V>) -> VMap<V> {
     if base.version == 0 {
         return diff.clone();
     }
@@ -835,7 +956,7 @@ struct StackEntry {
     is_function_call: bool,
     /// `callSite` of this frame, then those of every frame below it.
     calls: CallSites,
-    dependencies: BTreeSet<StateDependency>,
+    dependencies: Dependencies,
     stack_state: InternalState,
 }
 
@@ -914,7 +1035,59 @@ impl Drop for CallSite {
     }
 }
 
-type StateMap = BTreeMap<Node, (InternalState, InternalState)>;
+/// The state before a node and the state after it.
+type NodeStates = (InternalState, InternalState);
+type StateMap = BTreeMap<Node, NodeStates>;
+
+/// The last merge of the states that flow into a node, for the nodes where many
+/// meet.
+///
+/// The end of a `case` comes before the branches in the order of the nodes. It
+/// is processed after each branch, with the states of the branches before it
+/// and a new one. Only the new one is merged into the last result. The merge is
+/// the least upper bound, so it may come in any order, with one exception: see
+/// [`InputMerges::any_order`].
+#[derive(Default)]
+struct InputMerges(IdMap<Node, (Vec<InternalState>, InternalState)>);
+
+impl InputMerges {
+    /// With fewer states than this a merge from the start costs less than the
+    /// comparison and the copies.
+    const MANY: usize = 8;
+
+    /// Whether the merge of `inputs` is the same in any order. `merge_state`
+    /// returns the first of two states with the same version, and after a subshell
+    /// those can have other exit codes. The merge of two states with different
+    /// versions has none, so only the first two inputs decide.
+    const fn any_order(inputs: &[&InternalState]) -> bool {
+        !matches!(inputs, [a, b, ..] if state_is_quick_equal(a, b))
+    }
+
+    /// The last merge for the node and the `inputs` that are not in it, if all
+    /// the states in it are among them.
+    fn last<'a>(
+        &self,
+        node: Node,
+        inputs: &[&'a InternalState],
+    ) -> Option<(InternalState, Vec<&'a InternalState>)> {
+        let (merged, result) = self.0.get(&node).filter(|_| Self::any_order(inputs))?;
+        let mut merged = merged.iter().peekable();
+        let mut new = Vec::new();
+        for input in inputs {
+            if merged.next_if(|m| state_is_shared(m, input)).is_none() {
+                new.push(*input);
+            }
+        }
+        merged.next().is_none().then(|| (result.clone(), new))
+    }
+
+    fn record(&mut self, node: Node, inputs: &[&InternalState], result: &InternalState) {
+        if inputs.len() >= Self::MANY && Self::any_order(inputs) {
+            let inputs = inputs.iter().copied().cloned().collect();
+            self.0.insert(node, (inputs, result.clone()));
+        }
+    }
+}
 
 /// Which environment fallback reader to use for a single-map merge.
 #[derive(Clone, Copy)]
@@ -929,11 +1102,11 @@ struct Ctx {
     output: InternalState,
     stack: Vec<StackEntry>,
     counter: i64,
-    cache: IdMap<Node, Vec<(BTreeSet<StateDependency>, InternalState)>>,
+    cache: IdMap<Node, Vec<(Rc<Dependencies>, InternalState)>>,
     enable_cache: bool,
     // Invocation paths determine the order of state merges, as in Haskell's
     // Data.Map. Randomized iteration must not decide state/version ordering.
-    invocations: BTreeMap<(Node, Node, CallSites), (BTreeSet<StateDependency>, StateMap)>,
+    invocations: BTreeMap<(Node, Node, CallSites), (Rc<Dependencies>, StateMap)>,
     // Graph adjacency, derived from CFGraph.
     labels: IdMap<Node, CFNode>,
     pred_flow: IdMap<Node, Vec<Node>>,
@@ -1026,9 +1199,11 @@ impl Ctx {
                 break;
             }
         }
-        for i in idxs {
-            let d = make_dep(&result);
-            self.stack[i].dependencies.insert(d);
+        if !idxs.is_empty() {
+            let dependency = Rc::new(make_dep(&result));
+            for i in idxs {
+                self.stack[i].dependencies.insert(Rc::clone(&dependency));
+            }
         }
         result
     }
@@ -1530,7 +1705,7 @@ impl Ctx {
         stk: &mut Stk,
         node: Node,
         is_call: bool,
-    ) -> (StateMap, BTreeSet<StateDependency>) {
+    ) -> (StateMap, Rc<Dependencies>) {
         let call_site = self.node;
         let state = self.output.clone();
         let calls = self
@@ -1561,7 +1736,7 @@ impl Ctx {
         self.input = saved_input;
         self.output = saved_output;
         self.node = saved_node;
-        (x, deps)
+        (x, Rc::new(deps))
     }
 
     fn would_be_recursive(&mut self, node: Node) -> bool {
@@ -1574,24 +1749,18 @@ impl Ctx {
                 break;
             }
         }
+        let dependency = Rc::new(StateDependency::DepIsRecursive(node, res));
         for i in idxs {
-            self.stack[i]
-                .dependencies
-                .insert(StateDependency::DepIsRecursive(node, res));
+            self.stack[i].dependencies.insert(Rc::clone(&dependency));
         }
         res
     }
 
-    fn register_flow_result(
-        &mut self,
-        entry: Node,
-        states: StateMap,
-        deps: &BTreeSet<StateDependency>,
-    ) {
+    fn register_flow_result(&mut self, entry: Node, states: StateMap, deps: &Rc<Dependencies>) {
         let current = self.node;
         let calls = self.stack.last().map_or_default(|s| s.calls.clone());
         self.invocations
-            .insert((entry, current, calls), (deps.clone(), states));
+            .insert((entry, current, calls), (Rc::clone(deps), states));
     }
 
     // cache
@@ -1627,7 +1796,7 @@ impl Ctx {
         }
     }
 
-    fn fulfills_dependencies(&self, entry: Node, deps: &BTreeSet<StateDependency>) -> bool {
+    fn fulfills_dependencies(&self, entry: Node, deps: &Dependencies) -> bool {
         deps.iter().all(|d| self.fulfills_dependency(entry, d))
     }
 
@@ -1635,13 +1804,11 @@ impl Ctx {
         if !self.enable_cache {
             return None;
         }
-        let entries = self.cache.get(&node).cloned().unwrap_or_default();
-        for (deps, value) in entries {
-            if self.fulfills_dependencies(node, &deps) {
-                return Some(value);
-            }
-        }
-        None
+        self.cache
+            .get(&node)?
+            .iter()
+            .find(|(deps, _)| self.fulfills_dependencies(node, deps))
+            .map(|(_, value)| value.clone())
     }
 
     /// The first half of `runCached`. With a cached result for `node`, it
@@ -1658,11 +1825,7 @@ impl Ctx {
 
     /// The second half of `runCached`. It stores a computed result and patches
     /// it in.
-    fn cache_result(
-        &mut self,
-        node: Node,
-        (deps, diff): (BTreeSet<StateDependency>, InternalState),
-    ) {
+    fn cache_result(&mut self, node: Node, (deps, diff): (Rc<Dependencies>, InternalState)) {
         let old = self.cache.remove(&node).unwrap_or_default();
         let mut newlist = vec![(deps, diff.clone())];
         newlist.extend(old.into_iter().take(CACHE_ENTRIES));
@@ -1719,7 +1882,7 @@ impl Ctx {
         stk: &mut Stk,
         entry: Node,
         exit: Node,
-    ) -> (BTreeSet<StateDependency>, InternalState) {
+    ) -> (Rc<Dependencies>, InternalState) {
         let (states, deps) = self.dataflow_in_new_frame(stk, entry, false).await;
         let res = states.get(&exit).map_or_else(
             || {
@@ -1775,7 +1938,7 @@ impl Ctx {
         stk: &mut Stk,
         entry: Node,
         exit: Node,
-    ) -> (BTreeSet<StateDependency>, InternalState) {
+    ) -> (Rc<Dependencies>, InternalState) {
         let (states, deps) = self.dataflow_in_new_frame(stk, entry, true).await;
         let res = match states.get(&exit) {
             Some((_input, output)) => {
@@ -1792,8 +1955,32 @@ impl Ctx {
 
     // the iterative DFA
 
-    async fn process(&mut self, stk: &mut Stk, states: &mut StateMap, node: Node) -> Vec<Node> {
-        let incoming = self.pred_flow.get(&node).cloned().unwrap_or_default();
+    /// The merge of the states that flow into `node`, of which there is one at
+    /// least.
+    fn merge_inputs(
+        &mut self,
+        merges: &mut InputMerges,
+        node: Node,
+        inputs: &[&InternalState],
+    ) -> InternalState {
+        let (mut acc, new) = merges
+            .last(node, inputs)
+            .unwrap_or_else(|| (inputs[0].clone(), inputs[1..].to_vec()));
+        for x in new {
+            acc = self.merge_state(&acc, x);
+        }
+        merges.record(node, inputs, &acc);
+        acc
+    }
+
+    async fn process(
+        &mut self,
+        stk: &mut Stk,
+        states: &mut StateMap,
+        merges: &mut InputMerges,
+        node: Node,
+    ) -> Vec<Node> {
+        let incoming = self.pred_flow.get(&node).map_or(&[][..], Vec::as_slice);
         let outgoing = self.succ_all.get(&node).cloned().unwrap_or_default();
         let label = self
             .labels
@@ -1801,20 +1988,15 @@ impl Ctx {
             .cloned()
             .unwrap_or(CFNode::CFStructuralNode);
 
-        let mut inputs = incoming
+        let inputs: Vec<&InternalState> = incoming
             .iter()
-            .filter_map(|c| states.get(c).map(|x| x.1.clone()))
-            .filter(|c| c.s_is_reachable != Some(false));
-        let input = match inputs.next() {
-            None if incoming.is_empty() => new_internal_state(),
-            None => unreachable_state(),
-            Some(first) => {
-                let mut acc = first;
-                for x in inputs {
-                    acc = self.merge_state(&acc, &x);
-                }
-                acc
-            }
+            .filter_map(|c| states.get(c).map(|x| &x.1))
+            .filter(|c| c.s_is_reachable != Some(false))
+            .collect();
+        let input = match inputs[..] {
+            [] if incoming.is_empty() => new_internal_state(),
+            [] => unreachable_state(),
+            _ => self.merge_inputs(merges, node, &inputs),
         };
 
         self.input = input.clone();
@@ -1845,6 +2027,7 @@ impl Ctx {
         let mut pending: BTreeSet<Node> = BTreeSet::new();
         pending.insert(entry);
         let mut states: StateMap = BTreeMap::new();
+        let mut merges = InputMerges::default();
         let saved_in = self.input.clone();
         let saved_out = self.output.clone();
         let mut n = ITERATION_COUNT;
@@ -1862,7 +2045,7 @@ impl Ctx {
                 break;
             };
             pending.remove(&next);
-            let nexts = self.process(stk, &mut states, next).await;
+            let nexts = self.process(stk, &mut states, &mut merges, next).await;
             for x in nexts {
                 pending.insert(x);
             }
@@ -1937,12 +2120,15 @@ fn insert_in(
     }
 }
 
-/// Create an `InternalState` that fulfills the given dependencies.
-fn deps_to_state(deps: &BTreeSet<StateDependency>) -> InternalState {
+/// Create an `InternalState` that fulfills the given dependencies. It has no
+/// function targets, because no state that a caller can see has them, but its
+/// version says that there are some.
+fn deps_to_state(deps: &Dependencies) -> InternalState {
     let mut state = new_internal_state();
     for dep in deps {
-        state = match dep {
-            StateDependency::DepFunction(name, val) => insert_function(name, val.clone(), &state),
+        state = match &**dep {
+            StateDependency::DepFunction(_, _) => modified(state),
+            StateDependency::DepIsRecursive(_, _) => state,
             StateDependency::DepState(scope, name, val) => {
                 insert_in(true, *scope, name, val.clone(), &state)
             }
@@ -1953,7 +2139,6 @@ fn deps_to_state(deps: &BTreeSet<StateDependency>) -> InternalState {
                 };
                 insert_in(false, *scope, name, vs, &state)
             }
-            StateDependency::DepIsRecursive(_, _) => state,
             StateDependency::DepExitCodes(s) => set_exit_codes(s.clone(), &state),
         };
     }
@@ -2007,6 +2192,133 @@ fn patched_to_external(base: &InternalState, diff: &InternalState) -> ProgramSta
             .cloned()
             .unwrap_or_default(),
         state_is_reachable: diff.s_is_reachable.or(base.s_is_reachable).unwrap_or(true),
+    }
+}
+
+/// The variables of one scope of a state.
+type ScopeOf = fn(&InternalState) -> &VMap<VariableState>;
+
+/// What the nodes that occur in the same invocations get as their states: for
+/// each invocation the state patched onto the dependency base of it, merged.
+///
+/// The merge of two values is their least upper bound, so its order does not
+/// matter, and a name can be merged alone. The bases are merged once. For a
+/// node only the names that an invocation wrote are merged again, which are few
+/// next to those that a function reads.
+///
+/// The exit codes are merged in order. The state after a subshell has other exit
+/// codes than the state before it, and the same version, as upstream has it. So
+/// `patch_state` and `merge_state` can take the two for one state.
+struct MergedInvocations<'a> {
+    bases: Vec<&'a InternalState>,
+    global_values: VMap<VariableState>,
+    local_values: VMap<VariableState>,
+    prefix_values: VMap<VariableState>,
+    /// The value of a name that an invocation does not have. No frame is open
+    /// any more, so there is no other state to read it from.
+    unknown: Rc<VariableState>,
+}
+
+impl<'a> MergedInvocations<'a> {
+    fn new(bases: Vec<&'a InternalState>) -> Self {
+        let mut out = Self {
+            bases,
+            global_values: VMap::empty(),
+            local_values: VMap::empty(),
+            prefix_values: VMap::empty(),
+            unknown: Rc::new(unknown_variable_state()),
+        };
+        let merge = |scope: ScopeOf| {
+            let names: BTreeSet<&Rc<str>> = out
+                .bases
+                .iter()
+                .flat_map(|base| scope(base).storage.keys())
+                .collect();
+            VMap::from_entries(
+                names
+                    .into_iter()
+                    .map(|name| (Rc::clone(name), out.value(name, scope, &[]))),
+            )
+        };
+        let global_values = merge(|s| &s.s_global_values);
+        let local_values = merge(|s| &s.s_local_values);
+        let prefix_values = merge(|s| &s.s_prefix_values);
+        out.global_values = global_values;
+        out.local_values = local_values;
+        out.prefix_values = prefix_values;
+        out
+    }
+
+    /// The merged value of `name`, where the invocations in order have
+    /// `states` over their bases.
+    fn value(&self, name: &str, scope: ScopeOf, states: &[&InternalState]) -> Rc<VariableState> {
+        let of = |i: usize| {
+            states
+                .get(i)
+                .and_then(|state| scope(state).storage.get(name))
+                .or_else(|| scope(self.bases[i]).storage.get(name))
+                .unwrap_or(&self.unknown)
+        };
+        (1..self.bases.len()).fold(Rc::clone(of(0)), |merged, i| {
+            merge_shared_variable_state(&merged, of(i))
+        })
+    }
+
+    fn scope(
+        &self,
+        bases: &VMap<VariableState>,
+        scope: ScopeOf,
+        states: &[&InternalState],
+    ) -> ScopeValues {
+        let names: BTreeSet<&Rc<str>> = states
+            .iter()
+            .flat_map(|state| scope(state).storage.keys())
+            .collect();
+        let mut storage = bases.storage.clone();
+        for name in names {
+            storage.insert(Rc::clone(name), self.value(name, scope, states));
+        }
+        ScopeValues::flat(&VMap {
+            version: -1,
+            storage,
+        })
+    }
+
+    /// The merge for a node that has `states` in the invocations in order.
+    fn merge(&self, ctx: &mut Ctx, states: &[&InternalState]) -> ProgramState {
+        if states.iter().any(|state| state.s_is_reachable.is_some()) {
+            // Two unreachable states merge to one without variables, so here
+            // the order matters.
+            return internal_to_external(&self.merge_in_order(ctx, states, InternalState::clone));
+        }
+        let merged = self.merge_in_order(ctx, states, |state| InternalState {
+            version: state.version,
+            s_exit_codes: state.s_exit_codes.clone(),
+            ..new_internal_state()
+        });
+        ProgramState {
+            global_values: self.scope(&self.global_values, |s| &s.s_global_values, states),
+            local_values: self.scope(&self.local_values, |s| &s.s_local_values, states),
+            prefix_values: self.scope(&self.prefix_values, |s| &s.s_prefix_values, states),
+            exit_codes: merged.s_exit_codes.unwrap_or_default(),
+            state_is_reachable: true,
+        }
+    }
+
+    /// Patches and merges what `part` takes from the bases and the states.
+    fn merge_in_order(
+        &self,
+        ctx: &mut Ctx,
+        states: &[&InternalState],
+        part: fn(&InternalState) -> InternalState,
+    ) -> InternalState {
+        let patched: Vec<InternalState> = self
+            .bases
+            .iter()
+            .zip(states)
+            .map(|(base, state)| patch_state(&part(base), &part(state)))
+            .collect();
+        ctx.merge_states_nonempty(&patched)
     }
 }
 
@@ -2089,46 +2401,47 @@ pub(crate) fn analyze_control_flow_as(
     // flattenByNode ∘ groupByNode ∘ addDeps, then internalToExternal.
     //
     // `addDeps` patches every state of an invocation onto that invocation's
-    // dependency base. A node that occurs in one invocation only needs no
-    // merge, so its patched state goes straight to `internalToExternal`, and
-    // `patched_to_external` leaves the patch as two layers instead of building
-    // the union (O(1) instead of O(|base| log n) per state). Nodes that occur
-    // in several invocations are patched and merged as before, in the same
-    // order, so the version counter sees the same merges.
+    // dependency base, and `flattenByNode` merges what a node has in each. A
+    // node that occurs in one invocation only needs no merge, so its patched
+    // state goes straight to `internalToExternal`, and `patched_to_external`
+    // leaves the patch as two layers instead of building the union.
     let invocations = std::mem::take(&mut ctx.invocations);
-    let mut occurrences: IdMap<Node, usize> = IdMap::default();
-    for (_, m) in invocations.values() {
-        for node in m.keys() {
-            *occurrences.entry(*node).or_default() += 1;
+    let bases: Vec<InternalState> = invocations
+        .values()
+        .map(|(deps, _)| deps_to_state(deps))
+        .collect();
+    let mut occurrences: BTreeMap<Node, Vec<(usize, &NodeStates)>> = BTreeMap::new();
+    for (i, (_, m)) in invocations.values().enumerate() {
+        for (node, states) in m {
+            occurrences.entry(*node).or_default().push((i, states));
         }
     }
 
+    // The nodes of a function occur in the same invocations of it, nearly all
+    // of them, and share the merged bases.
+    let mut together: BTreeMap<Vec<usize>, Vec<Node>> = BTreeMap::new();
     let mut node_to_data: IdMap<Node, (ProgramState, ProgramState)> = IdMap::default();
-    let mut grouped: BTreeMap<Node, Vec<(InternalState, InternalState)>> = BTreeMap::new();
-    for (deps, m) in invocations.values() {
-        let base = deps_to_state(deps);
-        for (node, (a, b)) in m {
-            if occurrences[node] == 1 {
-                let data = (patched_to_external(&base, a), patched_to_external(&base, b));
-                node_to_data.insert(*node, data);
-            } else {
-                let pa = patch_state(&base, a);
-                let pb = patch_state(&base, b);
-                grouped.entry(*node).or_default().push((pa, pb));
-            }
+    for (node, list) in &occurrences {
+        if let [(i, (pre, post))] = list[..] {
+            let data = (
+                patched_to_external(&bases[i], pre),
+                patched_to_external(&bases[i], post),
+            );
+            node_to_data.insert(*node, data);
+        } else {
+            let of = list.iter().map(|(i, _)| *i).collect();
+            together.entry(of).or_default().push(*node);
         }
     }
-
-    // flattenByNode: merge all pre/post states per node.
-    for (node, list) in grouped {
-        let pres: Vec<InternalState> = list.iter().map(|x| x.0.clone()).collect();
-        let posts: Vec<InternalState> = list.iter().map(|x| x.1.clone()).collect();
-        let pre = ctx.merge_states_nonempty(&pres);
-        let post = ctx.merge_states_nonempty(&posts);
-        node_to_data.insert(
-            node,
-            (internal_to_external(&pre), internal_to_external(&post)),
-        );
+    for (of, nodes) in together {
+        let merged = MergedInvocations::new(of.iter().map(|i| &bases[*i]).collect());
+        for node in nodes {
+            let states = occurrences[&node].iter().map(|(_, states)| states);
+            let pre: Vec<_> = states.clone().map(|(pre, _)| pre).collect();
+            let post: Vec<_> = states.map(|(_, post)| post).collect();
+            let data = (merged.merge(&mut ctx, &pre), merged.merge(&mut ctx, &post));
+            node_to_data.insert(node, data);
+        }
     }
 
     if let Some(e) = ctx.internal_error {
@@ -2210,6 +2523,30 @@ mod tests {
     }
 
     #[test]
+    fn literal_texts_are_equal_exactly_when_the_strings_are() {
+        let texts = [
+            "", "a", "b", "ab", "ba", "aa", "aab", "aba", "\0", "\0\0", "é",
+        ];
+        for a in texts {
+            for b in texts {
+                let (x, y) = (LiteralText::new(a), LiteralText::new(b));
+                assert_eq!(x == y, a == b, "{a:?} {b:?}");
+                assert_eq!(x.append(y), LiteralText::new(&format!("{a}{b}")));
+            }
+            assert!(LiteralText::EMPTY <= LiteralText::new(a));
+        }
+    }
+
+    #[test]
+    fn a_variable_that_doubles_on_each_line_takes_no_memory_for_its_text() {
+        for double in ["x=\"$x$x\"\n", "x=$x$x\n", "x+=$x\n", "y=$x$x; x=$y$y\n"] {
+            let src = format!("x=a\n{}echo \"$x\"\n", double.repeat(200));
+            let state = outgoing(&src);
+            assert_eq!(state.space_status("x"), Some(SpaceStatus::SpaceStatusClean));
+        }
+    }
+
+    #[test]
     fn exit_code_snapshots_share_storage_without_changing_older_states() {
         let original = set_exit_code(Id(1), &new_internal_state());
         let snapshot = original.clone();
@@ -2253,6 +2590,186 @@ mod tests {
         );
         assert_eq!(large, OrdSet::from(vec![Id(1), Id(2)]));
         assert_eq!(other, OrdSet::from(vec![Id(2), Id(3)]));
+    }
+
+    #[test]
+    fn a_union_prefers_the_values_of_its_first_map() {
+        let map = |keys: std::ops::Range<i32>, value: char| -> OrdMap<i32, char> {
+            keys.map(|k| (k, value)).collect()
+        };
+        for (pref, other) in [
+            (0..100, 50..150),
+            (0..100, 0..100),
+            (0..100, 0..3),
+            (0..100, 98..103),
+            (0..3, 0..100),
+            (0..0, 0..100),
+            (0..100, 0..0),
+            (0..0, 0..0),
+        ] {
+            let mut expected = map(other.clone(), 'o');
+            expected.extend(map(pref.clone(), 'p'));
+            let union = union_left(&map(pref, 'p'), &map(other, 'o'));
+            assert_eq!(union, expected);
+        }
+        let grown = map(0..100, 'p').update(7, 'q').update(200, 'q');
+        assert_eq!(union_left(&map(0..100, 'p'), &grown).get(&7), Some(&'p'));
+        assert_eq!(union_left(&map(0..100, 'p'), &grown).get(&200), Some(&'q'));
+    }
+
+    #[test]
+    fn merged_invocations_equal_the_merge_of_the_patched_states() {
+        let mut seed: u64 = 7;
+        let mut next = |bound: u64| {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            usize::try_from((seed >> 33) % bound).unwrap_or(0)
+        };
+        let versioned = InternalState {
+            version: 5,
+            ..insert_global("x", unknown_variable_state(), &new_internal_state())
+        };
+        let mut state = |deps: bool| {
+            let mut s = new_internal_state();
+            for _ in 0..next(6) {
+                let value = [
+                    unknown_variable_value(),
+                    empty_variable_value(),
+                    unknown_integer_value(),
+                    literal_to_variable_value("a"),
+                    literal_to_variable_value("b c"),
+                    append_variable_value(&unknown_integer_value(), &unknown_variable_value()),
+                ][next(6)]
+                .clone();
+                let mut variable = VariableState {
+                    variable_value: value,
+                    variable_properties: default_properties(),
+                };
+                if next(2) == 0 {
+                    let props = [CFVariableProp::CFVPExport, CFVariableProp::CFVPInteger];
+                    let props = props[next(2)];
+                    variable = add_properties(&BTreeSet::from([props]), &variable);
+                }
+                let insert = [insert_global, insert_local, insert_prefix][next(3)];
+                s = insert(["x", "y", "z"][next(3)], variable, &s);
+            }
+            if deps && next(3) == 0 {
+                s = modified(s);
+            }
+            if !deps && next(3) == 0 {
+                s = [new_internal_state(), versioned.clone()][next(2)].clone();
+            }
+            if next(2) == 0 {
+                let version = s.version;
+                s = set_exit_code([Id(1), Id(2), Id(3)][next(3)], &s);
+                if next(2) == 0 {
+                    // As after a subshell.
+                    s.version = version;
+                }
+            }
+            if !deps && next(5) == 0 {
+                s = patch_state(&s, &unreachable_state());
+            }
+            s
+        };
+        let cfg = CFGraph::mk_graph(Vec::new(), Vec::new());
+        for round in 0..2000 {
+            let count = 2 + round % 4;
+            let bases: Vec<_> = (0..count).map(|_| state(true)).collect();
+            let states: Vec<_> = (0..count).map(|_| state(false)).collect();
+            let patched: Vec<_> = bases
+                .iter()
+                .zip(&states)
+                .map(|(base, state)| patch_state(base, state))
+                .collect();
+            let mut ctx = Ctx::new(&cfg);
+            let expected = internal_to_external(&ctx.merge_states_nonempty(&patched));
+            let merged = MergedInvocations::new(bases.iter().collect())
+                .merge(&mut ctx, &states.iter().collect::<Vec<_>>());
+            for scope in [
+                |s: &ProgramState| s.global_values.clone(),
+                |s: &ProgramState| s.local_values.clone(),
+                |s: &ProgramState| s.prefix_values.clone(),
+            ] {
+                assert_eq!(scope(&merged).top.storage, scope(&expected).top.storage);
+            }
+            assert_eq!(merged.exit_codes, expected.exit_codes);
+            assert_eq!(merged.state_is_reachable, expected.state_is_reachable);
+        }
+    }
+
+    #[test]
+    fn a_merge_goes_on_only_from_the_states_it_has() {
+        let states: Vec<InternalState> = (0..20)
+            .map(|id| set_exit_code(Id(id), &new_internal_state()))
+            .collect();
+        let inputs: Vec<&InternalState> = states.iter().collect();
+        let ids = |s: &InternalState| s.s_exit_codes.clone().unwrap_or_default();
+        let mut merges = InputMerges::default();
+        let new = |merges: &InputMerges, node: Node, inputs: &[&InternalState]| {
+            merges
+                .last(node, inputs)
+                .map(|(_, new)| new.into_iter().map(ids).collect::<Vec<_>>())
+        };
+        merges.record(1, &inputs[5..10], &states[0]);
+        assert_eq!(new(&merges, 1, &inputs[5..10]), None, "few states");
+
+        merges.record(1, &inputs[5..15], &states[0]);
+        assert_eq!(new(&merges, 1, &inputs[5..15]), Some(vec![]));
+        assert_eq!(
+            new(&merges, 1, &inputs[4..16]),
+            Some(vec![ids(&states[4]), ids(&states[15])])
+        );
+        assert_eq!(new(&merges, 2, &inputs[5..15]), None, "another node");
+        assert_eq!(new(&merges, 1, &inputs[5..14]), None, "one state gone");
+        let equal = set_exit_code(Id(7), &new_internal_state());
+        let mut other = inputs[5..16].to_vec();
+        other[2] = &equal;
+        assert_eq!(new(&merges, 1, &other), None, "one state replaced");
+    }
+
+    #[test]
+    fn merged_inputs_equal_the_merge_from_the_start() {
+        let mut seed: u64 = 11;
+        let mut next = |bound: u64| {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            usize::try_from((seed >> 33) % bound).unwrap_or(0)
+        };
+        let cfg = CFGraph::mk_graph(Vec::new(), Vec::new());
+        for _ in 0..200 {
+            let mut ctx = Ctx::new(&cfg);
+            let forked = ctx.version_state(insert_global(
+                "x",
+                unset_variable_state(),
+                &new_internal_state(),
+            ));
+            let mut merges = InputMerges::default();
+            let mut inputs: Vec<InternalState> = Vec::new();
+            let changed = next(3);
+            for id in 0..20 {
+                let mut state = set_exit_code(Id(id), &forked);
+                if next(3) < changed {
+                    let name = ["x", "y", "z"][next(3)];
+                    state = insert_global(name, unknown_variable_state(), &state);
+                } else {
+                    // As after a subshell.
+                    state.version = forked.version;
+                }
+                if inputs.is_empty() || next(8) > 0 {
+                    inputs.insert(next(inputs.len() as u64 + 1), state);
+                } else {
+                    let i = next(inputs.len() as u64);
+                    inputs[i] = state;
+                }
+                let got = ctx.merge_inputs(&mut merges, 1, &inputs.iter().collect::<Vec<_>>());
+                let expected = ctx.merge_states_nonempty(&inputs);
+                assert!(state_is_slow_equal(&got, &expected));
+                assert_eq!(got.s_exit_codes, expected.s_exit_codes);
+            }
+        }
     }
 
     #[test]
@@ -2530,7 +3047,7 @@ mod tests {
             int_props,
         ));
         deps.insert(StateDependency::DepExitCodes(OrdSet::unit(Id(7))));
-        let base = deps_to_state(&deps);
+        let base = deps_to_state(&deps.into_iter().map(Rc::new).collect());
 
         let diff = insert_global("a", val("a b"), &new_internal_state());
         let diff = insert_local("b", val("2"), &diff);

@@ -558,28 +558,35 @@ struct Shrinker<'a> {
     want: String,
 }
 
+/// What the port and the oracle give for one script.
+type Answers = (Vec<CommentKey>, Vec<CommentKey>);
+
 impl Shrinker<'_> {
-    fn diverges_the_same_way(&self, cand: &str) -> Result<bool, String> {
+    /// Both answers for `cand` where they differ as those for the whole script do. A tool without
+    /// an answer shows no divergence.
+    fn diverges_the_same_way(&self, cand: &str) -> Option<Answers> {
         if cand.trim().is_empty() {
-            return Ok(false);
+            return None;
         }
-        let Ok((ocomments, _)) = self.oracle.check_one(cand, self.shell) else {
-            return Ok(false);
-        };
+        let (ocomments, _) = self.oracle.check_one(cand, self.shell).ok()?;
         let ok = crate::oracle_keys(&ocomments);
         let name = format!("{}/x", self.oracle.dir().display());
-        let pk = port_keys(cand, &name, self.shell)?;
+        let pk = port_keys(cand, &name, self.shell).ok()?;
         if keys_match(&pk, &ok) {
-            return Ok(false);
+            return None;
         }
         // A question of a class without an answer decides nothing, so it shows no divergence.
-        Ok(signature(&pk, &ok, self.shell) == self.want
+        let diverges = signature(&pk, &ok, self.shell) == self.want
             && crate::deviations::decided(cand, &name, self.shell, &pk, &ok, self.oracle)
-                .is_ok_and(|classes| classes.is_empty()))
+                .is_ok_and(|classes| classes.is_empty());
+        diverges.then_some((pk, ok))
     }
 
-    fn shrink(&self, start: &str) -> Result<String, String> {
+    /// The smallest script found that differs as `start` does, with both answers for it. Nothing is
+    /// asked again for the report, so an oracle that fails by then takes no finding with it.
+    fn shrink(&self, start: &str, answers: Answers) -> (String, Answers) {
         let mut cur = start.to_string();
+        let mut answers = answers;
         let mut budget = 200;
         // Whole lines first: the biggest wins, and keeps the result readable.
         let mut progress = true;
@@ -594,8 +601,8 @@ impl Shrinker<'_> {
                 let mut cand: Vec<String> = lines.clone();
                 cand.remove(i);
                 let cand = cand.join("\n");
-                if self.diverges_the_same_way(&cand)? {
-                    cur = cand;
+                if let Some(smaller) = self.diverges_the_same_way(&cand) {
+                    (cur, answers) = (cand, smaller);
                     progress = true;
                     break;
                 }
@@ -613,15 +620,15 @@ impl Shrinker<'_> {
                     continue;
                 }
                 let cand = format!("{}{}", &cur[..i], &cur[end..]);
-                if self.diverges_the_same_way(&cand)? {
-                    cur = cand;
+                if let Some(smaller) = self.diverges_the_same_way(&cand) {
+                    (cur, answers) = (cand, smaller);
                 } else {
                     i += size;
                 }
             }
             size /= 2;
         }
-        Ok(cur)
+        (cur, answers)
     }
 }
 
@@ -846,7 +853,7 @@ pub fn run(args: &Args) -> Result<bool, String> {
         }
     }
     println!("{summary_line}");
-    report_findings(&oracle, &found)?;
+    report_findings(&oracle, &found);
     unanswered.report(args.fuzzing.max_findings, args.quiet);
     crate::job_summary(
         &summary_line,
@@ -872,22 +879,18 @@ fn sanctioned_lines(sanctioned: &BTreeMap<&'static str, usize>) -> Vec<String> {
 }
 
 /// Each finding shrunk to a small reproducer, with both tools' answers on it.
-fn report_findings(oracle: &Oracle, found: &[Finding]) -> Result<(), String> {
-    for (sig, shell, source, _, _) in found {
+fn report_findings(oracle: &Oracle, found: &[Finding]) {
+    for (sig, shell, source, pk, ok) in found {
         let sh = shell.as_deref();
         let sm = Shrinker {
             oracle,
             shell: sh,
             want: sig.clone(),
         };
-        let small = sm.shrink(source)?;
-        let (ocomments, oexit) = oracle.check_one(&small, sh)?;
-        let ok = crate::oracle_keys(&ocomments);
-        let path = oracle.dir().join("x");
-        let pk = port_keys(&small, &path.to_string_lossy(), sh)?;
+        let (small, (pk, ok)) = sm.shrink(source, (pk.clone(), ok.clone()));
         println!("\n--- {sig}");
         println!("  script: {small:?}");
-        println!("  oracle (exit {oexit}): {}", render_keys(&ok));
+        println!("  oracle: {}", render_keys(&ok));
         println!("  port:   {}", render_keys(&pk));
         // A generated script exists nowhere in the repository, so the
         // annotation carries the shrunk reproducer instead of a location.
@@ -901,7 +904,6 @@ fn report_findings(oracle: &Oracle, found: &[Finding]) -> Result<(), String> {
                 ));
         }
     }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -1007,10 +1009,37 @@ mod tests {
                 shell: None,
                 want: "None|missing[]|extra[2016]".to_string(),
             };
-            shrinker.diverges_the_same_way(BACKTICKS_OVER_LINES)
+            let answers = shrinker.diverges_the_same_way(BACKTICKS_OVER_LINES);
+            answers.is_some()
         };
-        assert_eq!(diverges("printf '{\"comments\":[]}\\n'; exit 0"), Ok(true));
-        assert_eq!(diverges("exit 3"), Ok(false));
+        assert!(diverges("printf '{\"comments\":[]}\\n'; exit 0"));
+        assert!(!diverges("exit 3"));
+    }
+
+    /// The report shows the answers for the script that it shows. An oracle that answered in the
+    /// search and fails now leaves the finding as the search made it.
+    #[cfg(unix)]
+    #[test]
+    fn a_finding_keeps_its_answers_when_the_oracle_fails_later() {
+        let script = "true\necho $1\n";
+        let port = |script: &str| port_keys(script, "x", None).expect("port");
+        let shrink = |body: &str| {
+            let scratch = crate::oracle::testing::Scratch::new("fuzz-shrink-failure");
+            let shrinker = Shrinker {
+                oracle: &crate::oracle::testing::fake_oracle(scratch.path(), body),
+                shell: None,
+                want: signature(&port(script), &[], None),
+            };
+            shrinker.shrink(script, (port(script), Vec::new()))
+        };
+        for body in ["exit 2", "kill -9 $$", "echo no report"] {
+            let (small, answers) = shrink(body);
+            assert_eq!(small, script, "{body}");
+            assert_eq!(answers, (port(script), Vec::new()), "{body}");
+        }
+        let (small, answers) = shrink("echo '{\"comments\":[]}'");
+        assert!(small.len() < script.len(), "{small:?}");
+        assert_eq!(answers, (port(&small), Vec::new()));
     }
 
     #[test]

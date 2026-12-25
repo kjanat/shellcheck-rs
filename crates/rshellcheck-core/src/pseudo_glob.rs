@@ -148,7 +148,9 @@ pub fn pseudo_glob_is_superset_of(x: &[PseudoGlob], y: &[PseudoGlob]) -> bool {
     let mut seen = std::collections::HashSet::new();
     let mut pending = vec![(0, 0)];
     while let Some((i, j)) = pending.pop() {
-        if !seen.insert((i, j)) {
+        // Two paths can meet only at a `*` in `x`. Any other place is reached
+        // from one place.
+        if x.get(i) == Some(&PseudoGlob::Many) && !seen.insert((i, j)) {
             continue;
         }
         match (x.get(i), y.get(j)) {
