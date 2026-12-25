@@ -398,6 +398,9 @@ fn text_with_backticks_on_two_lines_is_not_an_expansion() {
     assert!(!codes(Shell::Bash, "echo 'a \\`b\nc\\`'").contains(&2016));
     assert!(!codes(Shell::Bash, "echo 'The quotes are ` and \".\nUse ` here.'").contains(&2016));
     assert!(!codes(Shell::Bash, "echo '`\n-- a\n`'").contains(&2016));
+    // An escaped backtick is other text, and so is a second pair.
+    assert!(!codes(Shell::Bash, "echo '`\nls\n`\n\\`'").contains(&2016));
+    assert!(!codes(Shell::Bash, "echo '`\nls\n`\n`\nls\n`'").contains(&2016));
     // A line break after the backtick, inside other text. In double quotes bash would run
     // `hello world` of the first one as a command.
     for script in [
