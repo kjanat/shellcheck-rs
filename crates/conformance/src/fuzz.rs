@@ -495,9 +495,10 @@ impl Shrinker<'_> {
         if keys_match(&pk, &ok) {
             return Ok(false);
         }
+        // A question of a class without an answer decides nothing, so it shows no divergence.
         Ok(signature(&pk, &ok, self.shell) == self.want
-            && crate::deviations::sanctioned(cand, &name, self.shell, &pk, &ok, Some(self.oracle))
-                .is_empty())
+            && crate::deviations::decided(cand, &name, self.shell, &pk, &ok, self.oracle)
+                .is_ok_and(|classes| classes.is_empty()))
     }
 
     fn shrink(&self, start: &str) -> Result<String, String> {
@@ -895,6 +896,28 @@ mod tests {
         assert_eq!(round(&asked_about_the_twin(true, "exit 1")), (1, 1, 0, 0));
         assert_eq!(round(&asked_about_the_twin(false, "exit 3")), (0, 0, 0, 1));
         assert_eq!(round(&asked_about_the_twin(true, "exit 2")), (0, 0, 0, 1));
+    }
+
+    /// A candidate that a class has no answer for shows no divergence, so the shrinker keeps the
+    /// larger script.
+    #[cfg(unix)]
+    #[test]
+    fn a_class_question_without_an_answer_is_no_reproducer() {
+        use crate::oracle::testing::BACKTICKS_OVER_LINES;
+        use crate::oracle::testing::asked_about_the_twin;
+
+        let diverges = |then: &str| {
+            let scratch = crate::oracle::testing::Scratch::new("fuzz-shrink-question");
+            let body = asked_about_the_twin(false, then);
+            let shrinker = Shrinker {
+                oracle: &crate::oracle::testing::fake_oracle(scratch.path(), &body),
+                shell: None,
+                want: "None|missing[]|extra[2016]".to_string(),
+            };
+            shrinker.diverges_the_same_way(BACKTICKS_OVER_LINES)
+        };
+        assert_eq!(diverges("printf '{\"comments\":[]}\\n'; exit 0"), Ok(true));
+        assert_eq!(diverges("exit 3"), Ok(false));
     }
 
     #[test]
