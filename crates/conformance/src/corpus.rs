@@ -432,6 +432,7 @@ fn replayable(property: &Property) -> Option<Replay> {
         return None;
     }
     let body = pieces(&property.body);
+    let local = pieces(&property.local);
     // The helper is the leading identifier of the body.
     let leading = match body.first() {
         Some(Piece::Code(code)) => code.trim_start(),
@@ -451,13 +452,12 @@ fn replayable(property: &Property) -> Option<Replay> {
         })
         .collect();
     // Two helpers in one property are two scripts, and one entry would lose
-    // the other. No property has them, and `unreadable` reports one that
-    // does.
-    if helper_uses(&body) > 1 {
+    // the other, also where a `where` block holds them. No property has them,
+    // and `unreadable` reports one that does.
+    if helper_uses(&body) + helper_uses(&local) > 1 {
         return None;
     }
     let Some(helper) = helper.copied() else {
-        let local = pieces(&property.local);
         let mut checked = checked_literals(&body);
         checked.extend(checked_literals(&local));
         let [script] = checked[..] else {
@@ -1176,10 +1176,19 @@ mod tests {
                     prop_and = verify checkFoo \"a\" && verifyNot checkFoo \"b\"\n\
                     prop_twice = check \"a\" == check \"b\"\n\
                     prop_negated = not (isOk readFoo \"x\")\n\
+                    prop_where = null result\n  where\n    result = check \"a\" ++ check (\"b\")\n\
+                    prop_mixed = check \"a\" == other\n  where\n    other = check (\"b\")\n\
                     prop_pure = groupByLink (==) \"ab\" == [\"a\", \"b\"]\n";
         assert_eq!(
             unreadable(text),
-            ["prop_both", "prop_and", "prop_twice", "prop_negated"]
+            [
+                "prop_both",
+                "prop_and",
+                "prop_twice",
+                "prop_negated",
+                "prop_where",
+                "prop_mixed"
+            ]
         );
     }
 
