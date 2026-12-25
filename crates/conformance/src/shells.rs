@@ -114,6 +114,95 @@ pub fn shell_parses(program: &str, args: &[&str], script: &str) -> Option<bool> 
     Some(child.wait().ok()?.success())
 }
 
+/// One line that names the shells which give a deviation class its evidence, as `PATH` has them.
+/// A class sanctions nothing when its shell is missing, and another version of a shell can give
+/// another answer, so a run says which shells answered.
+pub fn evidence() -> String {
+    evidence_on(&std::env::var_os("PATH").unwrap_or_default())
+}
+
+/// [`evidence`] for the directories that `path` lists.
+fn evidence_on(path: &std::ffi::OsStr) -> String {
+    let shells: Vec<String> = ["bash", "dash", "ksh", "busybox"]
+        .iter()
+        .map(|shell| {
+            let found = std::env::split_paths(path)
+                .map(|directory| directory.join(shell))
+                .find(|file| is_program(file) && starts(file));
+            let Some(found) = found else {
+                return format!("no {shell}");
+            };
+            // Bash holds its version in a variable. The other shells have no such common way.
+            let version = (*shell == "bash")
+                .then(|| bash_version(&found))
+                .flatten()
+                .map_or_else(String::new, |version| format!(" {version}"));
+            format!("{shell}{version} at {}", found.display())
+        })
+        .collect();
+    format!("shells: {}", shells.join(", "))
+}
+
+fn is_program(file: &std::path::Path) -> bool {
+    let Ok(metadata) = file.metadata() else {
+        return false;
+    };
+    #[cfg(unix)]
+    let runs = std::os::unix::fs::PermissionsExt::mode(&metadata.permissions()) & 0o111 != 0;
+    #[cfg(not(unix))]
+    let runs = true;
+    metadata.is_file() && runs
+}
+
+/// Whether a start by the name stops at `file`. It goes on to the next directory when this process
+/// may not start the file, as when the right is another user's alone, and when the file names a
+/// program to run it that is not there. The line would then name a shell that gave no answer.
+/// Nothing but a start says which it is: the shell gets no script to read.
+fn starts(file: &std::path::Path) -> bool {
+    use std::io::ErrorKind;
+    let started = Command::new(file)
+        .arg("-n")
+        .env_remove("BASH_ENV")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    !started.is_err_and(|error| {
+        matches!(
+            error.kind(),
+            ErrorKind::PermissionDenied | ErrorKind::NotFound | ErrorKind::NotADirectory
+        )
+    })
+}
+
+fn bash_version(bash: &std::path::Path) -> Option<String> {
+    version_from(&mut version_probe(bash))
+}
+
+/// The command that has `bash` print its version. `-p` is there for what the environment can add
+/// to the answer: bash then reads no file that `BASH_ENV` names and takes no function from the
+/// environment, so neither runs for the probe or prints into the version.
+fn version_probe(bash: &std::path::Path) -> Command {
+    let mut probe = Command::new(bash);
+    probe
+        .args([
+            "--noprofile",
+            "--norc",
+            "-p",
+            "-c",
+            "printf %s \"$BASH_VERSION\"",
+        ])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null());
+    probe
+}
+
+fn version_from(probe: &mut Command) -> Option<String> {
+    let output = probe.output().ok()?;
+    let version = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    (!version.is_empty()).then_some(version)
+}
+
 fn tool_parses(codes: &[i64]) -> bool {
     !codes.iter().any(|c| FATAL.contains(c))
 }
@@ -391,6 +480,128 @@ fn report(tallies: &Tallies<'_>, missing: &[&str]) {
 mod tests {
     use super::*;
     use crate::validity::matrix::SourcePin;
+
+    #[cfg(unix)]
+    #[test]
+    fn the_evidence_line_names_each_shell_that_the_path_has() {
+        use std::os::unix::fs::PermissionsExt;
+        let scratch = crate::oracle::testing::Scratch::new("shells-evidence");
+        let (first, second) = (scratch.path().join("first"), scratch.path().join("second"));
+        for directory in [&first, &second] {
+            std::fs::create_dir_all(directory).expect("create a directory");
+        }
+        // The real bash under the name, so that the version is one bash gives.
+        let bash = installed_bash();
+        std::os::unix::fs::symlink(&bash, second.join("bash")).expect("link bash");
+        // The owner may not start the first dash, so a start by the name goes on to the second.
+        let others = first.join("dash");
+        for (file, mode) in [
+            (second.join("dash"), 0o755),
+            (first.join("ksh"), 0o644),
+            (others.clone(), 0o011),
+        ] {
+            std::fs::write(&file, "").expect("write a file");
+            std::fs::set_permissions(&file, PermissionsExt::from_mode(mode)).expect("set the mode");
+        }
+        // Root starts a file that anyone may start, and no test builds one that it may not.
+        let denied = Command::new(&others)
+            .status()
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::PermissionDenied);
+        if !denied {
+            std::fs::remove_file(&others).expect("remove a file");
+        }
+        let path = std::env::join_paths([&first, &second]).expect("a path");
+        let line = evidence_on(&path);
+        let version = bash_version(&bash).expect("bash names its version");
+        assert_eq!(
+            line,
+            format!(
+                "shells: bash {version} at {0}/bash, dash at {0}/dash, no ksh, no busybox",
+                second.display()
+            )
+        );
+        assert_eq!(
+            evidence_on(std::ffi::OsStr::new("")),
+            "shells: no bash, no dash, no ksh, no busybox"
+        );
+    }
+
+    /// A file can have the name of a shell and every right, and name a program to run it that is
+    /// not there. A start by the name goes on to the next directory then, and so does the line.
+    #[cfg(unix)]
+    #[test]
+    fn the_evidence_line_passes_a_file_that_a_start_by_the_name_passes() {
+        use std::os::unix::fs::PermissionsExt;
+        let scratch = crate::oracle::testing::Scratch::new("shells-passed");
+        let (first, second) = (scratch.path().join("first"), scratch.path().join("second"));
+        for directory in [&first, &second] {
+            std::fs::create_dir_all(directory).expect("create a directory");
+        }
+        // The program is missing for the first, and below a file for the second.
+        for (shell, program) in [("dash", "/absent/shell"), ("ksh", "/dev/null/shell")] {
+            for (file, text) in [
+                (first.join(shell), format!("#!{program}\n")),
+                (second.join(shell), "#!/bin/sh\necho second\n".to_string()),
+            ] {
+                std::fs::write(&file, text).expect("write a file");
+                std::fs::set_permissions(&file, PermissionsExt::from_mode(0o755))
+                    .expect("set the mode");
+            }
+        }
+        let path = std::env::join_paths([&first, &second]).expect("a path");
+        for shell in ["dash", "ksh"] {
+            // It tries both files, so the line below finds neither of them busy.
+            let started = crate::oracle::testing::started(Command::new(shell).env("PATH", &path));
+            assert_eq!(
+                String::from_utf8_lossy(&started.stdout),
+                "second\n",
+                "{shell}"
+            );
+        }
+        assert_eq!(
+            evidence_on(&path),
+            format!(
+                "shells: no bash, dash at {0}/dash, ksh at {0}/ksh, no busybox",
+                second.display()
+            )
+        );
+    }
+
+    /// The first bash that `PATH` has.
+    #[cfg(unix)]
+    fn installed_bash() -> std::path::PathBuf {
+        std::env::split_paths(&std::env::var_os("PATH").expect("a PATH"))
+            .map(|directory| directory.join("bash"))
+            .find(|file| is_program(file))
+            .expect("bash is installed")
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_version_of_bash_is_not_what_its_environment_has_it_print() {
+        let scratch = crate::oracle::testing::Scratch::new("shells-bash-env");
+        let (startup, ran) = (
+            scratch.path().join("startup.sh"),
+            scratch.path().join("ran"),
+        );
+        std::fs::write(
+            &startup,
+            format!("echo startup-banner\n: >'{}'\n", ran.display()),
+        )
+        .expect("write a startup file");
+        let bash = installed_bash();
+        let version = bash_version(&bash).expect("bash names its version");
+        assert!(version.starts_with(|first: char| first.is_ascii_digit()));
+        assert_eq!(version.lines().count(), 1, "{version}");
+        // A test can't set a variable of its own process, so the probe gets them here.
+        let mut probe = version_probe(&bash);
+        probe.env("BASH_ENV", &startup);
+        assert_eq!(version_from(&mut probe), Some(version.clone()));
+        assert!(!ran.exists(), "the startup file ran");
+        let mut probe = version_probe(&bash);
+        probe.env("BASH_FUNC_printf%%", "() { echo a-function; }");
+        assert_eq!(version_from(&mut probe), Some(version));
+    }
 
     fn cell(shell: &str, version: &str, dialect: Option<&str>) -> Cell {
         Cell {
