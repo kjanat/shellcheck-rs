@@ -5,6 +5,10 @@
 //! [`crate::deviations`] sanctions it. A script that ShellCheck gives no answer for was not
 //! compared, and it fails the run with an error.
 //!
+//! Two tools that stop at the same place in a script agree, and neither has looked at the rest of
+//! it. [`refused`] asks the shell about each script that the port does not read to the end. The run
+//! names each of them, and fails when a shell accepts more of them than `--refused-ceiling`.
+//!
 //! A sanction is where the comparison trusts the port. The run prints, for each class, how many
 //! scripts it sanctioned and how many findings only one tool gives in them. `--sanctioned-report`
 //! writes each of those scripts with its classes and those findings to a file, for a reader to
@@ -27,6 +31,8 @@ use crate::judge::Comparison;
 use crate::judge::compare;
 use crate::oracle;
 use crate::script_files;
+
+mod refused;
 
 /// A parse error in one tool can hide hundreds of findings in it.
 const SHOWN_PER_SCRIPT: usize = 10;
@@ -115,7 +121,7 @@ fn run_with(args: &Args, any_version: bool) -> Result<bool, String> {
     let (mut identical, mut sanctioned, mut differing) = (0usize, 0usize, 0usize);
     let mut unanswered = 0usize;
     let mut excused = Sanctions::default();
-    for (path, comparison) in compared {
+    for (path, comparison) in &compared {
         let path = path_on_one_line(path);
         match comparison {
             Comparison::Identical => identical += 1,
@@ -125,11 +131,11 @@ fn run_with(args: &Args, any_version: bool) -> Result<bool, String> {
                 oracle,
             } => {
                 sanctioned += 1;
-                excused.add(&path, &ids, &port, &oracle);
+                excused.add(&path, ids, port, oracle);
             }
             Comparison::Differs { port, oracle } => {
                 differing += 1;
-                let difference = difference(&path, &port, &oracle);
+                let difference = difference(&path, port, oracle);
                 println!("\n{difference}");
                 if crate::reports_to_ci() {
                     Annotation::new()
@@ -139,13 +145,7 @@ fn run_with(args: &Args, any_version: bool) -> Result<bool, String> {
             }
             Comparison::NoOracleAnswer(why) => {
                 unanswered += 1;
-                let why = on_one_line(&why);
-                println!("\n{path}\n  ShellCheck gives no answer: {why}");
-                if crate::reports_to_ci() {
-                    Annotation::new()
-                        .title(format!("No answer from ShellCheck for {path}"))
-                        .error(why);
-                }
+                print_no_answer("ShellCheck", &path, why);
             }
         }
     }
@@ -164,6 +164,9 @@ fn run_with(args: &Args, any_version: bool) -> Result<bool, String> {
             file.display()
         );
     }
+    // After the report: it is complete, whatever this meets.
+    let refused = refused::Refused::among(&compared, args.shell.as_deref(), workers)?;
+    refused.print();
     let summary = format!(
         "real scripts: {} scripts, {identical} identical, {sanctioned} sanctioned, {differing} differ, {unanswered} without an answer from ShellCheck, {left_out} left out",
         paths.len()
@@ -178,6 +181,7 @@ fn run_with(args: &Args, any_version: bool) -> Result<bool, String> {
             ("differing", &differing),
             ("unanswered", &unanswered),
             ("left_out", &left_out),
+            ("refused_but_valid", &refused.valid.len()),
         ],
     );
     if unanswered > 0 {
@@ -187,7 +191,19 @@ fn run_with(args: &Args, any_version: bool) -> Result<bool, String> {
             paths.len()
         ));
     }
-    Ok(differing == 0)
+    let within = refused.within(args.script_files.refused_ceiling)?;
+    Ok(differing == 0 && within)
+}
+
+/// Say that `tool` gave no answer for the script at `path`.
+fn print_no_answer(tool: &str, path: &str, why: &str) {
+    let why = on_one_line(why);
+    println!("\n{path}\n  {tool} gives no answer: {why}");
+    if crate::reports_to_ci() {
+        Annotation::new()
+            .title(format!("No answer from {tool} for {path}"))
+            .error(why);
+    }
 }
 
 /// The variables that git sets for a hook, as `git rev-parse --local-env-vars` lists them. With
@@ -1479,6 +1495,22 @@ mod tests {
         drop(fake_oracle(scratch.path(), "exit 1"));
         assert_eq!(report_for(&scratch, &[], &file), (2, None));
         assert_eq!(files_in(scratch.path()), ["oracle", "scripts"]);
+    }
+
+    /// The check of the refused scripts reads each file again, after all of them are compared. A
+    /// file that is gone by then is an error of the run, and the report is of the comparison.
+    #[cfg(unix)]
+    #[test]
+    fn a_script_that_cannot_be_read_again_fails_the_run_and_leaves_the_report() {
+        let scratch = Scratch::new("real-report-gone");
+        let script = scratch.path().join("scripts/trap.sh");
+        let removes = format!("rm -f '{}'\n{SILENT_ORACLE}", script.display());
+        drop(fake_oracle(scratch.path(), &removes));
+        let file = scratch.path().join("sanctioned.txt");
+        let (status, report) = report_for(&scratch, &[("trap.sh", CLEANUP_TRAP)], &file);
+        assert_eq!(status, 2, "{report:?}");
+        let report = report.expect("a report");
+        assert!(report.contains("/trap.sh\n  sanctioned by "), "{report}");
     }
 
     /// The names of the files and directories in `directory`, sorted.
