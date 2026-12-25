@@ -1148,7 +1148,8 @@ mod tests {
             shell,
             want: signature(&ours, &theirs, shell),
         };
-        assert_eq!(shrinker.shrink(script).expect("shrinks"), ":\r\n");
+        let (small, _) = shrinker.shrink(script, (ours, theirs));
+        assert_eq!(small, ":\r\n");
     }
 
     #[test]
