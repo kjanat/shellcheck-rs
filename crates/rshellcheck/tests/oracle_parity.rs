@@ -456,6 +456,13 @@ parity! {
             ],
         )
     };
+    several_messages_of_one_code_in_two_files = files(
+        &["-f", "tty", "a.sh", "b.sh"],
+        &[
+            ("a.sh", b"#!/bin/sh\necho \"$c\"\necho \"$b\"\n"),
+            ("b.sh", b"#!/bin/sh\necho \"$a\"\nd=1\nC=2\n"),
+        ],
+    );
     #[cfg(unix)]
     an_input_below_a_file = files(
         &["-f", "json1", "a.sh/b.sh"],

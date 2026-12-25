@@ -50,6 +50,9 @@
   `rshellcheck a.sh/x` now says `openBinaryFile: inappropriate type (Not a directory)`.
   A link to itself, a name that is too long, a socket and a failed read changed too,
   also in SC1091.
+- "For more information" shows the same message as ShellCheck when a code has several.
+  For `echo "$b" "$a"` it is now `a is referenced but not assigned`, the first in the
+  order of the characters, and no longer the first in the script.
 
 ## [2.0.0] - 2026-12-12
 
