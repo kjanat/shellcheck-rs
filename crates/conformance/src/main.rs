@@ -41,6 +41,8 @@ mod snapshot;
 mod syntax_errors;
 mod unanswered;
 mod validity;
+#[cfg(test)]
+mod workflow;
 
 use std::process::ExitCode;
 use std::rc::Rc;
