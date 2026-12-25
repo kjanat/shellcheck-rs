@@ -822,7 +822,7 @@ fn report_findings(oracle: &Oracle, found: &[Finding]) -> Result<(), String> {
         println!("  port:   {}", render_keys(&pk));
         // A generated script exists nowhere in the repository, so the
         // annotation carries the shrunk reproducer instead of a location.
-        if actions_rs::env::is_github_actions() {
+        if crate::reports_to_ci() {
             Annotation::new()
                 .title(format!("Divergence: {sig} on {small:?}"))
                 .error(format!(
