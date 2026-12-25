@@ -33,6 +33,9 @@ const WHOLE_TEXT_CODES: [i64; 11] = [
 /// The codes that depend on what `$'..'` stands for: a backslash, a line feed or a letter in it.
 const ESCAPE_CODES: [i64; 6] = [1001, 1012, 2020, 2028, 2141, 2289];
 
+/// The port's error for a Unicode dash where a minus belongs.
+const UNICODE_DASH: i64 = 1100;
+
 /// A script and what both tools say of it.
 struct Difference<'a> {
     script: &'a str,
@@ -469,6 +472,79 @@ fn with_full_escapes(script: &str, parsed: &ParseOutput) -> Edits {
     edits
 }
 
+/// The classes of what else differs, where the port reads a Unicode dash in arithmetic as a minus
+/// with SC1100, and the oracle reads no arithmetic. The evidence is the oracle's answer on the
+/// script with an ASCII minus for each such dash: the port must find there what it finds in the
+/// script, but for the SC1100.
+pub(super) fn unicode_minus(
+    classes: &[&'static Deviation],
+    script: &str,
+    filename: &str,
+    shell: Option<&str>,
+    port: &[CommentKey],
+    oracle: &[CommentKey],
+    runner: Option<&Oracle>,
+) -> Option<Vec<&'static Deviation>> {
+    let is_added = |key: &CommentKey| key.code == UNICODE_DASH && !oracle.contains(key);
+    if !port.iter().any(is_added) {
+        return None;
+    }
+    let difference = Difference {
+        script,
+        filename,
+        shell,
+        port,
+        oracle,
+        runner,
+    };
+    let dashes = unicode_operators(script, &difference.parsed());
+    let lines = Lines::of(script);
+    let mut edits = Edits::default();
+    let mut rest = Vec::new();
+    for key in port {
+        let place = || {
+            let start = lines.byte_at(key.line, key.column)?;
+            Some((start, lines.byte_at(key.end_line, key.end_column)?))
+        };
+        let dash = place().filter(|place| is_added(key) && dashes.contains(place));
+        // The port gives it once for each dash.
+        if dash.is_none_or(|dash| edits.0.insert(dash, "-").is_some()) {
+            rest.push(key.clone());
+        }
+    }
+    let others = super::except(classes, &super::UNICODE_MINUS);
+    // The oracle reads a command where the arithmetic is, or stops there.
+    difference.on_the_edited_script(&others, &edits, &rest, |_| true)
+}
+
+/// The place of each `-` in arithmetic that is another character in the script. A dash that is a
+/// word of a command, as in `$((echo – a) )`, is none.
+fn unicode_operators(script: &str, parsed: &ParseOutput) -> Vec<(usize, usize)> {
+    let mut found = Vec::new();
+    let Some(root) = &parsed.root else {
+        return found;
+    };
+    let lines = Lines::of(script);
+    root.visit_preorder(&mut |token| {
+        let (InnerToken::TA_Binary { op, .. } | InnerToken::TA_Unary { op, .. }) = &*token.inner
+        else {
+            return;
+        };
+        if op != "-" {
+            return;
+        }
+        let place = parsed
+            .positions
+            .get(&token.id())
+            .and_then(|(from, to)| Some((lines.byte_of(from)?, lines.byte_of(to)?)));
+        found.extend(place.filter(|&(start, end)| {
+            let mut written = script.get(start..end).unwrap_or_default().chars();
+            written.next().is_some_and(|c| !c.is_ascii()) && written.next().is_none()
+        }));
+    });
+    found
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::sanctioned;
@@ -698,6 +774,68 @@ mod tests {
             let edited = with_full_escapes(&script, &parsed).applied_to(&script);
             assert_eq!(edited, full.map(|full| format!("a=$'{full}'\n")), "{text}");
         }
+    }
+
+    #[test]
+    fn a_unicode_minus_needs_the_oracles_answer_for_an_ascii_one() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        for script in [
+            "#!/bin/bash\necho $((1 – 2)); echo $1\n",
+            "#!/bin/sh\necho $((1–2)) $((−2 — $1)); echo $1\n",
+            "#!/bin/bash\nif ((1 — 2)); then echo $1; fi\n",
+            "#!/bin/bash\necho $[1 – 2]; echo $1\n",
+            "#!/bin/bash\nfor ((i = 1; i – 3; i++)); do echo $1; done\n",
+            "#!/bin/bash\nx=$((1 – 2)); echo $x $1\n",
+            "#!/bin/bash\na[1 – 1]=3; echo ${a[0]}\n",
+        ] {
+            assert_eq!(classes_of(&runner, script), ["unicode-minus"], "{script}");
+        }
+        let both = "#!/bin/zsh\necho $((1 – 2))\n";
+        let classes = ["unicode-minus", "added-dialect"];
+        assert_eq!(classes_of(&runner, both), classes);
+    }
+
+    /// bash prints `– a` here: the dash is a word of `echo`, and the SC1100 is a false alarm.
+    #[test]
+    fn a_dash_in_a_command_is_no_unicode_minus() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        for script in [
+            "#!/bin/bash\necho \"$((echo – a) )\"\n",
+            "#!/bin/bash\n((echo – a); echo)\n",
+            "#!/bin/bash\necho – $((1 - 2))\n",
+        ] {
+            let (mut port, oracle) = answers(&runner, script, "-");
+            let column = script.lines().nth(1).expect("a line").find('–');
+            let column = i64::try_from(column.expect("a dash")).expect("a column") + 1;
+            port.retain(|k| k.code != UNICODE_DASH);
+            assert_eq!(port, oracle, "{script}");
+            port.push(CommentKey {
+                line: 2,
+                column,
+                end_line: 2,
+                end_column: column + 1,
+                ..key(UNICODE_DASH)
+            });
+            let found = sanctioned(script, "-", None, &port, &oracle, Some(&runner));
+            assert_eq!(ids(&found), [""; 0], "{script}");
+        }
+    }
+
+    #[test]
+    fn a_unicode_minus_that_the_port_reports_twice_is_a_divergence() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        let script = "#!/bin/bash\necho $((1 – 2))\n";
+        let (mut port, oracle) = answers(&runner, script, "-");
+        assert_eq!(super::super::codes(&port), [UNICODE_DASH]);
+        port.push(port[0].clone());
+        let found = sanctioned(script, "-", None, &port, &oracle, Some(&runner));
+        assert_eq!(ids(&found), [""; 0]);
     }
 
     #[test]

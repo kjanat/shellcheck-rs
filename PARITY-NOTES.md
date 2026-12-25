@@ -6,7 +6,7 @@ a faithful port and gating it against the Haskell binary as an oracle.
 Correct output comes first. An entry's **Port** line says whether the port
 already differs. An entry that the port still reproduces is a bug to fix here.
 A difference needs a *sanctioned deviation*, a class that the conformance
-harness proves from evidence it gathers while comparing. Today there are fifteen
+harness proves from evidence it gathers while comparing. Today there are sixteen
 classes: `upstream-false-parse-error` (the oracle rejects the file, the port
 does not, `<shell> -n` agrees with the port, and the oracle gives the port's
 findings for a twin of the script that it does parse), `interpreter-path-typo`,
@@ -14,7 +14,7 @@ findings for a twin of the script that it does parse), `interpreter-path-typo`,
 `added-dialect`, `stable-trap-variables`, `equal-constants`,
 `backticks-over-lines`, `backticks-end-here-document`,
 `signal-only-cleanup-trap`, `refused-by-bash`, `split-keyword`,
-`text-over-lines` and `short-escape`. See
+`text-over-lines`, `short-escape` and `unicode-minus`. See
 `crates/conformance/src/deviations.rs`; missing evidence means the difference
 counts as a divergence, so each class fails closed.
 
@@ -221,6 +221,23 @@ operator, not inside `$((..))`.
 `readDollarExpansion` when the arithmetic parse fails, and then reports SC1102.
 Once it is a command substitution, the ordinary command-substitution checks fire
 on it. Nothing on that path looks at *why* the arithmetic failed.
+
+**Port: diverges.** Deviation `unicode-minus`. The port reads the dash as a minus and
+gives one finding for the script above:
+
+```
+-:1:11: error: This is a unicode dash. Delete and retype as ASCII minus. [SC1100]
+```
+
+It does the same in `((1 – 2))`, for which ShellCheck gives SC1105, and in `$[1 – 2]`
+and `for ((i = 1; i – 3; i++))`, where ShellCheck stops with SC1072. dash refuses the
+arithmetic too, with `arithmetic expression: expecting EOF: "1 – 2"`.
+
+The harness puts an ASCII minus in place of each such dash and asks ShellCheck again.
+The port must find the same there but for the SC1100, each finding at its place, and
+ShellCheck's answer must equal that or satisfy another class. A dash counts only where
+the port reads an operator of arithmetic. In `$((echo – a) )` it is a word of a command,
+and an SC1100 there is a divergence.
 
 ---
 

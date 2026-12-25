@@ -141,6 +141,11 @@ const SHORT_ESCAPE: Deviation = Deviation {
            leaves its backslash",
 };
 
+const UNICODE_MINUS: Deviation = Deviation {
+    id: "unicode-minus",
+    what: "the port names a Unicode dash in arithmetic, where upstream reads a command or stops",
+};
+
 /// The codes upstream emits for an unknown interpreter: SC1071 for a shell on
 /// its refusal list, SC1008 for any other shebang, SC1103 for a `shell=`
 /// directive.
@@ -2106,11 +2111,12 @@ fn codes(keys: &[CommentKey]) -> Vec<i64> {
     keys.iter().map(|k| k.code).collect()
 }
 
-const CLASSES: [&Deviation; 15] = [
+const CLASSES: [&Deviation; 16] = [
     &BACKTICKS_END_HERE_DOCUMENT,
     &SPLIT_KEYWORD,
     &TEXT_OVER_LINES,
     &SHORT_ESCAPE,
+    &UNICODE_MINUS,
     &INTERPRETER_PATH_TYPO,
     &SIGNAL_ONLY_CLEANUP_TRAP,
     &REFUSED_BY_BASH,
@@ -2214,7 +2220,7 @@ type OnATwin = fn(
     Option<&Oracle>,
 ) -> Option<Vec<&'static Deviation>>;
 
-const ON_A_TWIN: [(&Deviation, OnATwin); 7] = [
+const ON_A_TWIN: [(&Deviation, OnATwin); 8] = [
     (&SPLIT_KEYWORD, keywords_over_lines),
     (&FALSE_PARSE_ERROR, hash_in_a_function_name),
     (&FALSE_PARSE_ERROR, nothing_to_negate),
@@ -2225,6 +2231,7 @@ const ON_A_TWIN: [(&Deviation, OnATwin); 7] = [
     ),
     (&TEXT_OVER_LINES, equal_scripts::text_over_lines),
     (&SHORT_ESCAPE, equal_scripts::short_escapes),
+    (&UNICODE_MINUS, equal_scripts::unicode_minus),
 ];
 
 fn explain(
