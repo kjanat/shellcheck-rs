@@ -1934,13 +1934,12 @@ fn here_document_end(
     let is_the_refusal = |key: &CommentKey| {
         key.code == UNTERMINATED_HERE_DOCUMENT || FATAL_PARSE_CODES.contains(&key.code)
     };
-    let count_in = |keys: &[CommentKey], key| keys.iter().filter(|k| *k == key).count();
     [1072, UNTERMINATED_HERE_DOCUMENT]
         .iter()
         .all(|code| codes(oracle).contains(code))
         && oracle
             .iter()
-            .all(|key| is_the_refusal(key) || count_in(oracle, key) <= count_in(port, key))
+            .all(|key| is_the_refusal(key) || times(oracle, key) <= times(port, key))
         && here_document_twin(script, filename, shell)
             .and_then(|twin| ask_the_oracle(&twin))
             .is_some_and(|keys| keys == port)
@@ -4621,6 +4620,7 @@ mod tests {
             sanctioned("! # c", "-", Some("bash"), &[key(1072)], &[key(1072)], None).is_empty()
         );
     }
+
     /// The port's and the oracle's findings for a script that names its own dialect.
     fn both(
         script: &str,
