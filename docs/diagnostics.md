@@ -58,46 +58,36 @@ them idempotent, or have the signal handler exit and leave cleanup to EXIT.
 
 This is a focused heuristic, not resource-lifetime or trap-reachability analysis.
 An EXIT trap of the same shell with a recognized cleanup counts, whatever it
-cleans up. The cleanup may be in a function of the script that the trap calls, with
-any name, and behind another command, such as `sudo rm` or `xargs rm`. A trap that also names ERR, or RETURN inside a function, is left
-alone: bash runs it when a command fails or the function returns, so it is not
-signal-only. An `exit` inside the function still skips a RETURN trap. Outside a
+cleans up. So does one that calls a function of the script with such a command in
+it, whatever its name. The check does not look at what that function calls in turn.
+
+A trap that also names ERR, or RETURN inside a function, is left alone: bash runs it
+when a command fails or the function returns, so it is not signal-only. An `exit` inside the function still skips a RETURN trap. Outside a
 function a RETURN trap only runs when a sourced file ends, so it does not count.
 Nor does one that a subshell in a function sets: bash does not run it when the
 subshell ends or when the function returns.
 
 A subshell is `( )`, a command or process substitution, a part of a pipeline, a
 background command or a coprocess. With `shopt -s lastpipe` the last part of a
-pipeline is none. Each subshell is a shell of its own: an EXIT trap in it covers
-no signal trap of the shell around it or of another subshell. An EXIT trap of the
-shell around it covers a signal trap in the subshell when it names all that the
-handler cleans up, and the subshell has not changed the variables in it. The
-subshell can change them itself, in a function that it calls, or with a literal
-`eval`. Two names with a common variable count as the same thing, so an EXIT trap
-with `rm -r "$dir"` also covers `"$dir/file"`. The check reads the functions that a
-handler calls. A function `cleanup` that the script does not define does not say
-what it cleans up. Then the EXIT trap has to call it too, and a subshell that has
-taken a value from a command, as in `tmp=$(mktemp)`, needs its own EXIT trap.
+pipeline is none. An EXIT trap in a subshell covers nothing outside it. An EXIT trap
+covers the signal traps in the pipelines, background commands, coprocesses and
+process substitutions below it. `( )` and `$( )` need an EXIT trap of their own.
 
 ```sh
 trap 'rm -f "$tmp"' EXIT
-{ trap 'rm -f "$tmp"; exit 1' INT; work; } | tee log                   # covered
-{ tmp=$(mktemp); trap 'rm -f "$tmp"; exit 1' INT; work; } | tee log    # warns
-{ trap 'rm -f "$lock"; exit 1' INT; work; } | tee log                  # warns
+{ trap 'rm -f "$tmp"; exit 1' INT; work; } | tee log  # covered
+(trap 'rm -f "$tmp"; exit 1' INT; work)               # warns
 ```
 
-A function runs in the shell that calls it. An EXIT trap covers a signal trap in a
-function when each shell that calls the function has one, or a shell around it as
-above. An EXIT trap that a function sets counts for the shell that calls the
-function. The check looks at the name of a command to find the calls. A function
-without a call is taken to run in the shell that defines it, and an EXIT trap in it
-covers nothing outside.
+A function runs in the shell that calls it: an EXIT trap of the shell or function
+that defines it covers a signal trap set inside it. An EXIT trap set inside a
+function covers nothing outside, because the function may never be called.
 
 The check does not prove that registration executes, remains installed, or
-releases a resource. Arbitrary
-helper names in a signal trap, dynamically assembled actions, and resources without any cleanup
-trap remain outside its coverage. Suppress SC9002 when signal-only cleanup is
-intentional.
+releases a resource. Arbitrary helper names in a signal trap, dynamically assembled
+actions, and resources without any cleanup trap remain outside its coverage.
+[PARITY-NOTES](../PARITY-NOTES.md) lists its known limits. Suppress SC9002 when
+signal-only cleanup is intentional.
 
 ## SC9003
 

@@ -60,16 +60,13 @@
   ShellCheck does not. It still warns for `x=$(cd "$dir") >"$(mktemp)"` in bash,
   ksh and yash, which return the status of `mktemp` there.
 - SC9002 stays silent when another trap of the same shell cleans up at EXIT, such
-  as `trap 'rm -f "$tmp"' EXIT` before `trap 'rm -f "$tmp"; exit 1' INT`, also in a
-  function of the script with any name, as in `trap finish EXIT`, and when
-  the trap also names ERR, or RETURN inside a function. An EXIT or RETURN trap in a
-  subshell there does not count, nor does one in a pipeline, a background command,
-  a coprocess or a substitution. An EXIT trap also covers a signal trap that a
-  function sets when the same shell calls it, as in
-  `f() { trap 'rm -f "$tmp"' INT; }; trap 'rm -f "$tmp"' EXIT; f`. It covers one in a
-  subshell when it names the same file and the subshell has not set `tmp` itself, as in
-  `trap 'rm -f "$tmp"' EXIT; (trap 'rm -f "$tmp"' INT; work)`, also through a function
-  `cleanup` that the script defines. A handler that
+  as `trap 'rm -f "$tmp"' EXIT` before `trap 'rm -f "$tmp"; exit 1' INT`, and when
+  the trap also names ERR, or RETURN inside a function. The EXIT trap can also call a
+  function of the script that cleans up, such as `finish`. An EXIT or RETURN trap in a
+  subshell does not count for the shell around it, nor does one in a pipeline, a
+  background command, a coprocess or a substitution. An EXIT trap also covers a
+  signal trap in a function, a pipeline or a background command below it, as in
+  `f() { trap 'rm -f "$tmp"' INT; }; trap 'rm -f "$tmp"' EXIT`. A handler that
   only sends the signal again, such as `trap 'trap - INT; kill -INT $$' INT`, is
   no cleanup.
 - A function definition with a backslash and a line break between its name and

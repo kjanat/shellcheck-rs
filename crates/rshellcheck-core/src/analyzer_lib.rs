@@ -1730,7 +1730,7 @@ fn mark_as_checked(place: &Token, token: &Token) -> Vec<(Token, Token, String, D
     out
 }
 
-pub(crate) fn get_modified_variables(t: &Token) -> Vec<(Token, Token, String, DataType)> {
+fn get_modified_variables(t: &Token) -> Vec<(Token, Token, String, DataType)> {
     use DataSource::SourceChecked;
     use DataSource::SourceExternal;
     use DataSource::SourceFrom;
