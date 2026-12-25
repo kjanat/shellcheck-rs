@@ -9,7 +9,6 @@
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::io::IsTerminal;
-use std::io::Read;
 use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
@@ -31,8 +30,9 @@ use rshellcheck::options::Outcome;
 use rshellcheck::options::RunConfig;
 use rshellcheck::paths::combine;
 use rshellcheck::paths::drop_file_name;
-use rshellcheck::paths::io_error_message;
 use rshellcheck::paths::normalize_path;
+use rshellcheck::paths::read_file;
+use rshellcheck::paths::read_stdin;
 use rshellcheck::rc;
 use rshellcheck::rc::ConfigLookup;
 use rshellcheck_core::Dialect;
@@ -250,16 +250,9 @@ fn input_file(file: &str, path: &std::ffi::OsStr) -> Result<(String, bool), Erro
     // not valid UTF-8. Reading into a `String` directly would instead reject the
     // file, so read bytes and decode them the same way.
     if file == "-" {
-        let mut bytes = Vec::new();
-        std::io::stdin()
-            .read_to_end(&mut bytes)
-            .map_err(|e| io_error_message(file, &e))?;
-        return Ok((decode_bytes(&bytes), true));
+        return Ok((decode_bytes(&read_stdin()?), true));
     }
-    match std::fs::read(path) {
-        Ok(bytes) => Ok((decode_bytes(&bytes), false)),
-        Err(e) => Err(io_error_message(file, &e)),
-    }
+    Ok((decode_bytes(&read_file(file, path)?), false))
 }
 
 /// `System.FilePath.Posix.splitDrive`: the leading run of slashes, then the rest.
@@ -713,6 +706,12 @@ fn write_checkstyle(loaded: &[Input], out: &mut impl Write) {
     for i in loaded {
         match i {
             Input::Ok(l) => {
+                // `outputResults`: an input without comments is still listed.
+                if l.comments.is_empty() && l.failure.is_none() {
+                    let mut buf = String::new();
+                    checkstyle::render_file(&l.name, "", &[], &mut buf);
+                    let _ = out.write_all(buf.as_bytes());
+                }
                 for (file, comments) in file_groups(&l.comments) {
                     let contents = group_contents(&l.sys, &file);
                     let mut buf = String::new();
@@ -1095,6 +1094,10 @@ mod tests {
             out.contains(&checkstyle::render_failure("c.sh", MESSAGE)),
             "{out}"
         );
+
+        // `b.sh` has no findings, and `c.sh` has none because its analysis failed.
+        assert_eq!(out.matches("<file name='b.sh' >\n</file>\n").count(), 1);
+        assert_eq!(out.matches("<file name='c.sh' >").count(), 1);
 
         let (mut out, mut err) = (Vec::new(), Vec::new());
         write_tty(&injected(), false, 3, &mut out, &mut err);

@@ -1011,18 +1011,19 @@ ceiling. And a shell stops at its first error, which need not be where the port
 stops. The run names each script that the shells refuse, with the line where the
 port stops, for a reader to check.
 
-A shell accepts 4 of the 12 scripts that the port does not read to the end:
+A shell accepts 5 of the 13 scripts that the port does not read to the end:
 
-| script                                              | line | text                                           |
-| --------------------------------------------------- | ---- | ---------------------------------------------- |
-| `akinomyoga/ble.sh/archive/getopt1.sh`              | 51   | `if [ ! -$type "$oarg" ]; then`                |
-| `akinomyoga/ble.sh/memo/benchmark/202607-dict.sh`   | 777  | `((${dict}_deps[i]=(ldep>=rdep?ldep:rdep)+1))` |
-| `akinomyoga/ble.sh/src/util.sh`                     | 1774 | `((${dict}_deps[i]=(ldep>=rdep?ldep:rdep)+1))` |
-| `pyenv/pyenv/plugins/python-build/bin/python-build` | 150  | `[ $# -eq 0 ] \|\| [ "$(osx_version)" "$@" ]`  |
+| script                                              | line  | text                                                                       |
+| --------------------------------------------------- | ----- | -------------------------------------------------------------------------- |
+| `akinomyoga/ble.sh/archive/getopt1.sh`              | 51    | `if [ ! -$type "$oarg" ]; then`                                            |
+| `akinomyoga/ble.sh/memo/benchmark/202607-dict.sh`   | 777   | `((${dict}_deps[i]=(ldep>=rdep?ldep:rdep)+1))`                             |
+| `akinomyoga/ble.sh/src/edit.sh`                     | 12120 | `((_ble_edit_ind<0?_ble_edit_ind=0:(_ble_edit_ind>N&&(_ble_edit_ind=N))))` |
+| `akinomyoga/ble.sh/src/util.sh`                     | 1774  | `((${dict}_deps[i]=(ldep>=rdep?ldep:rdep)+1))`                             |
+| `pyenv/pyenv/plugins/python-build/bin/python-build` | 150   | `[ $# -eq 0 ] \|\| [ "$(osx_version)" "$@" ]`                              |
 
-ShellCheck refuses all four too. It stops at the same place in the first and the
-last. In the other two it stops earlier, at the `#` in a function name (lines 87
-and 472). The run fails when the number rises above `--refused-ceiling` in
+ShellCheck refuses all five too. It stops at the same place in the first and the
+last. In the other three it stops earlier, at the `#` in a function name (lines
+87, 378 and 472). The run fails when the number rises above `--refused-ceiling` in
 `.cargo/config.toml`, and prints a note to lower it when the number falls.
 
 ## Measuring the typed syntax errors: `conformance syntax-errors`
@@ -1045,13 +1046,12 @@ cargo conformance-syntax --iterations 9000 --scripts /usr/bin --scripts /usr/sha
 `--seed`, `--iterations` and `--max-findings` work as for `fuzz`.
 
 A script below such a directory that the run leaves out fails nothing: one larger
-than 420,000 bytes, one with a NUL byte, and one behind a link or in a directory
+than 500,000 bytes, one with a NUL byte, and one behind a link or in a directory
 that holds no source, such as `.git`. The run prints a count for each reason.
 
 CI runs it on the repositories that `tools/real-scripts.sh` fetches, with
-`cargo conformance-syntax --scripts .cache/real-scripts`. It leaves out one
-bash script there, `src/edit.sh` of ble.sh with 426,135 bytes, so a passing
-check says nothing about that one.
+`cargo conformance-syntax --scripts .cache/real-scripts`. It leaves out no bash
+script there for its size.
 
 A run without a script, and a directory without a bash script, compared nothing
 and ends with an error. So does a run in which bash ends without a verdict, for
@@ -1289,9 +1289,10 @@ The Rust port intentionally differs from upstream in three additional cases:
   runs on the incomplete AST, and notes inside unfinished compounds or unread
   heredocs are not promoted.
 
-The conformance harness requires exact independent prefix diagnostics for added
-parse notes, and Bash syntax-only confirmation of an unterminated quote for the
-changed test-operator error. Other diagnostic differences remain failures.
+The conformance harness requires that ShellCheck itself gives each added parse
+note on the script up to the end of the statement, and Bash syntax-only
+confirmation of an unterminated quote for the changed test-operator error. Other
+diagnostic differences remain failures.
 Seven snapshot inputs change: six retain earlier source-resolution notes and one
 identifies the actual unterminated quote at EOF. Zero-width insertion-point spans
 remain unchanged. Haskell crashes and valid-Bash negation handling still require
@@ -1792,6 +1793,26 @@ A section such as `[[z-a]]` ends upstream with regex-tdfa's
 for any other rejected EditorConfig file. Its globs compile through
 `crates/rshellcheck-core/src/tdfa.rs`, which accepts and rejects exactly what
 regex-tdfa's parser does, so this applies only to the globs upstream dies on.
+
+## Results and failures in one stream
+
+With several inputs, some of which cannot be read, ShellCheck writes its results
+to stdout and its failures to stderr. Haskell holds back stdout when it is not a
+terminal, so with `2>&1` in a pipe or a file the failures come first:
+
+```console
+$ shellcheck -f gcc a.sh nosuch.sh b.sh 2>&1 | cat
+nosuch.sh: nosuch.sh: openBinaryFile: does not exist (No such file or directory)
+a.sh:2:6: note: Double quote to prevent globbing and word splitting. [SC2086]
+b.sh:2:6: note: Double quote to prevent globbing and word splitting. [SC2086]
+```
+
+On a terminal ShellCheck prints them in the order of the inputs. The port prints
+them in that order everywhere. Each stream on its own holds the same bytes,
+apart from the reason in brackets of some failures. That is the text of the C
+library, and it differs between builds of ShellCheck too: for a link to itself
+the release binary says `Symbolic link loop` (musl), and a build with glibc says
+`Too many levels of symbolic links`, as the port does there.
 
 ## An internal error in the dataflow analysis
 

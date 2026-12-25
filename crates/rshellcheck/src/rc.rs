@@ -43,8 +43,8 @@ use rshellcheck_core::parser::unknown_disable_value_message;
 
 use crate::paths::app_user_data_directory;
 use crate::paths::does_file_exist;
-use crate::paths::io_error_message;
 use crate::paths::normalize_path;
+use crate::paths::read_file;
 use crate::paths::xdg_config_file;
 
 /// The directives of one rc file.
@@ -781,10 +781,10 @@ fn read_config_with(
     }
     // `readConfig` goes through `inputFile`, so an rc file is decoded exactly
     // like a script: bytes, with an ISO-8859-1 fallback for invalid UTF-8.
-    let contents = match std::fs::read(file) {
+    let contents = match read_file(file, file) {
         Ok(bytes) => decode_bytes(&bytes),
-        Err(e) => {
-            eprintln!("{file}: {}", io_error_message(file, &e));
+        Err(message) => {
+            eprintln!("{file}: {message}");
             on_read_failure();
             String::new()
         }

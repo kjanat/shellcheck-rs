@@ -139,3 +139,22 @@ fn a_native_directory_survives_scriptdir_source_resolution() {
     assert!(output.contains("SC2154"), "{output}");
     assert!(!output.contains("SC1091"), "{output}");
 }
+
+/// ShellCheck 0.12.0 prints the same line. `openBinaryFile` refuses a directory by name, and
+/// here the shell has opened it.
+#[test]
+fn a_directory_on_standard_input_fails_where_it_is_read() {
+    let fixture = Fixture::new();
+    let directory = std::fs::File::open(&fixture.0).unwrap_or_else(|e| panic!("open: {e}"));
+    let output = Command::new(env!("CARGO_BIN_EXE_rshellcheck"))
+        .env_remove("SHELLCHECK_OPTS")
+        .args(["--norc", "-"])
+        .stdin(directory)
+        .output()
+        .unwrap_or_else(|e| panic!("run CLI: {e}"));
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "-: <stdin>: hGetContents: inappropriate type (Is a directory)\n"
+    );
+}

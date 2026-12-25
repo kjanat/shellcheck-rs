@@ -234,12 +234,16 @@ fn added_dialect(
     )
 }
 
+/// Whether every finding that only the port has is a parse note on a complete statement before the
+/// parse error of both tools. The evidence is the oracle's own answer on the script up to there: it
+/// parses that text, and gives each of the notes as often as the port does.
 fn completed_statement_notes(
     script: &str,
     filename: &str,
     shell: Option<&str>,
     port: &[CommentKey],
     oracle: &[CommentKey],
+    runner: Option<&Oracle>,
 ) -> bool {
     if !oracle.iter().any(|k| k.code == 1072) {
         return false;
@@ -255,30 +259,67 @@ fn completed_statement_notes(
     if !port.iter().filter(|k| !extra.contains(k)).eq(oracle.iter()) {
         return false;
     }
-    // Demand a complete, independently parsable prefix that reproduces every
+    // Demand a prefix that the oracle parses, and on which it reproduces every
     // extra finding exactly. Never waive an arbitrary added SC1xxx diagnostic.
-    script
-        .char_indices()
-        .filter(|(_, c)| matches!(c, ';' | '\n' | '&'))
-        .any(|(i, c)| {
-            let prefix = &script[..i + c.len_utf8()];
-            let parsed = rshellcheck_core::parser::parse_script_with(
-                filename,
-                prefix,
-                shell.is_some(),
-                shell_hint(filename, shell),
-            );
-            if parsed.root.is_none()
-                || parsed
-                    .notes
-                    .iter()
-                    .any(|n| FATAL_PARSE_CODES.contains(&n.code))
-            {
-                return false;
-            }
-            crate::port_keys(prefix, filename, shell)
-                .is_ok_and(|keys| extra.iter().all(|k| keys.contains(k)))
+    let Some(prefix) = completed_prefix(script, filename, shell, &extra) else {
+        return false;
+    };
+    // The oracle refuses a dialect that it lacks. `added_dialect` compares with its answer for the
+    // floor of that dialect, so this asks for the floor too. A parse note needs no data flow
+    // analysis, which takes most of ShellCheck's time on a long script.
+    let floor = parsed_root(prefix, filename)
+        .and_then(|root| rshellcheck_core::analyzer_lib::named_dialect(&root))
+        .filter(|dialect| dialect.is_added())
+        .map(|dialect| Dialect::from(dialect.floor()).name());
+    let times = |keys: &[CommentKey], k: &CommentKey| keys.iter().filter(|o| *o == k).count();
+    runner
+        .and_then(|runner| {
+            runner.without_extended_analysis(|| {
+                oracle_on_a_twin(runner, prefix, filename, shell.or(floor))
+            })
         })
+        .is_some_and(|answer| {
+            !answer.iter().any(|k| FATAL_PARSE_CODES.contains(&k.code))
+                && extra.iter().all(|k| times(&answer, k) == times(port, k))
+        })
+}
+
+/// The script up to where the last statement with one of `notes` is complete. `None` where the
+/// port does not give all of them there.
+///
+/// Each prefix is parsed with an `if` after it that has no command, so the parser stops there or
+/// before and gives only the notes of complete top-level statements. It keeps such a note whatever
+/// follows. So the prefixes that give all of `notes` come after those that do not, and a binary
+/// search finds the first one. A parse of each prefix in turn takes time that grows with the square
+/// of the length. Without the `if` the order fails at an array index that is no expression: the
+/// parser reads those last, in a script that it has read to the end, and then gives no notes.
+/// A cut inside `&&` breaks the order too: `echo $10 &` is complete and `echo $10 &&` is not. The
+/// search ends at a prefix that gives all of `notes` there too.
+fn completed_prefix<'a>(
+    script: &'a str,
+    filename: &str,
+    shell: Option<&str>,
+    notes: &[&CommentKey],
+) -> Option<&'a str> {
+    let hint = shell_hint(filename, shell);
+    let gives_each_note = |end: &usize| {
+        let stopped = format!("{}\nif\n", &script[..*end]);
+        let parsed =
+            rshellcheck_core::parser::parse_script_with(filename, &stopped, shell.is_some(), hint);
+        notes.iter().all(|k| {
+            parsed.notes.iter().any(|note| {
+                note.code == k.code
+                    && note.start.line == k.line
+                    && reported_place(script, &note.start) == Some((k.line, k.column))
+            })
+        })
+    };
+    let ends: Vec<usize> = script
+        .match_indices([';', '\n', '&'])
+        .map(|(start, separator)| start + separator.len())
+        .collect();
+    let end = *ends.get(ends.partition_point(|end| !gives_each_note(end)))?;
+    Some(&script[..end])
 }
 
 fn unclosed_test_quote(script: &str, port: &[CommentKey], oracle: &[CommentKey]) -> bool {
@@ -2261,7 +2302,7 @@ fn explain(
         );
     }
     if enabled(&COMPLETED_PARSE_NOTES)
-        && completed_statement_notes(script, filename, shell, port, oracle)
+        && completed_statement_notes(script, filename, shell, port, oracle, runner)
     {
         return Some(vec![&COMPLETED_PARSE_NOTES]);
     }
@@ -3049,36 +3090,156 @@ mod tests {
         assert_eq!(sanctions(true), [""; 0]);
     }
 
+    /// The oracle has to give the note on the complete statement, at its place, as often as the
+    /// port does, and without a parse error. A run that failed gives none.
+    #[cfg(unix)]
     #[test]
-    fn completed_notes_require_exact_independent_prefix_evidence() {
-        let script = "echo $10\nif\n";
-        let port = crate::port_keys(script, "-", Some("bash")).expect("port");
-        let oracle: Vec<_> = port.iter().filter(|k| k.code != 1037).cloned().collect();
-        assert!(completed_statement_notes(
-            script,
-            "-",
-            Some("bash"),
-            &port,
-            &oracle
-        ));
-        let mut shifted = port.clone();
-        shifted.iter_mut().find(|k| k.code == 1037).unwrap().column += 1;
-        assert!(!completed_statement_notes(
-            script,
-            "-",
-            Some("bash"),
-            &shifted,
-            &oracle
-        ));
-        let mut unrelated = port;
-        unrelated.push(key(1100));
-        assert!(!completed_statement_notes(
-            script,
-            "-",
-            Some("bash"),
-            &unrelated,
-            &oracle
-        ));
+    fn a_completed_note_needs_the_oracles_answer_for_its_statement() {
+        let shell = Some("bash");
+        for (script, statement) in [
+            ("echo $10\nif\n", "echo $10\n"),
+            // The oracle lacks this dialect, and checks the script as bash.
+            ("#!/bin/zsh\necho $10\nif\n", "#!/bin/zsh\necho $10\n"),
+        ] {
+            let shell = shell.filter(|_| !script.starts_with('#'));
+            let port = crate::port_keys(script, "-", shell).expect("port");
+            let oracle: Vec<_> = port.iter().filter(|k| k.code != 1037).cloned().collect();
+            assert_ne!(oracle, port);
+            let on_the_statement = crate::port_keys(statement, "-", shell).expect("port");
+            let others: Vec<_> = on_the_statement
+                .iter()
+                .filter(|k| k.code != 1037)
+                .cloned()
+                .collect();
+            let mut shifted = on_the_statement.clone();
+            shifted.iter_mut().find(|k| k.code == 1037).unwrap().column += 1;
+            let twice = [&on_the_statement[..], &on_the_statement].concat();
+            let fatal = [&on_the_statement[..], &[key(1072)]].concat();
+            let is_sanctioned = |port: &[CommentKey], answer: &[CommentKey], fails| {
+                let scratch = crate::oracle::testing::Scratch::new("probe-completed-note");
+                // The answer for the whole script is no evidence.
+                let answers = [("if", &[][..], false), ("echo $10", answer, fails)];
+                let runner = answering(&scratch, &answers);
+                completed_statement_notes(script, "-", shell, port, &oracle, Some(&runner))
+            };
+            assert!(is_sanctioned(&port, &on_the_statement, false), "{script}");
+            for answer in [&[], &others[..], &shifted, &twice, &fatal] {
+                assert!(!is_sanctioned(&port, answer, false), "{script}: {answer:?}");
+            }
+            assert!(!is_sanctioned(&port, &on_the_statement, true), "{script}");
+            assert!(
+                !completed_statement_notes(script, "-", shell, &port, &oracle, None),
+                "{script}"
+            );
+            let mut shifted = port.clone();
+            shifted.iter_mut().find(|k| k.code == 1037).unwrap().column += 1;
+            assert!(!is_sanctioned(&shifted, &on_the_statement, false));
+            let mut unrelated = port;
+            unrelated.push(key(1100));
+            assert!(!is_sanctioned(&unrelated, &on_the_statement, false));
+        }
+    }
+
+    #[test]
+    fn the_oracle_gives_a_completed_note_on_its_statement_alone() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        for (script, shell, classes) in [
+            (
+                "echo $10\nif\n",
+                Some("bash"),
+                &["completed-statement-notes"][..],
+            ),
+            (
+                "f() {\n\techo $10\n}\n. ./gone; if\n",
+                None,
+                &["completed-statement-notes"],
+            ),
+            (
+                "echo $10\nopts[-]=1\ntrue\nif\n",
+                None,
+                &["completed-statement-notes"],
+            ),
+            (
+                "#!/bin/zsh\necho $10\nif\n",
+                None,
+                &["added-dialect", "completed-statement-notes"],
+            ),
+        ] {
+            let port = crate::port_keys(script, "-", shell).expect("port");
+            let (comments, _) = runner.check_one(script, shell).expect("oracle runs");
+            let oracle = crate::oracle_keys(&comments);
+            let sanctions = |port: &[CommentKey]| {
+                ids(&sanctioned(
+                    script,
+                    "-",
+                    shell,
+                    port,
+                    &oracle,
+                    Some(&runner),
+                ))
+            };
+            assert_eq!(sanctions(&port), classes, "{script}");
+            let mut shifted = port.clone();
+            shifted.iter_mut().find(|k| k.code == 1037).unwrap().column += 1;
+            assert_eq!(sanctions(&shifted), [""; 0], "{script}");
+            let mut unrelated = port;
+            unrelated.push(key(1100));
+            assert_eq!(sanctions(&unrelated), [""; 0], "{script}");
+        }
+    }
+
+    /// The port's SC1037 on a script, and the prefix for it.
+    fn prefix_for_sc1037(script: &str) -> Option<&str> {
+        let shell = Some("bash");
+        let port = crate::port_keys(script, "-", shell).expect("port");
+        let notes: Vec<_> = port.iter().filter(|k| k.code == 1037).collect();
+        assert_eq!(notes.len(), 1, "{script}: {port:?}");
+        completed_prefix(script, "-", shell, &notes)
+    }
+
+    #[test]
+    fn the_prefix_for_a_note_ends_with_its_statement() {
+        for (complete, rest) in [
+            ("echo $10\n", "if\n"),
+            ("echo $10;", " if"),
+            ("echo $10 &", " if"),
+            ("true\necho \"$(a; b)\" $10;", " true; if\n"),
+            ("f() {\n\techo $10 # a; b\n\ttrue\n}\n", "true\nif\n"),
+            ("cat <<E; echo $10\na; b\nE\n", "true\nif\n"),
+            // The parser reads an array index after the whole script, and fails on these.
+            ("echo $10\n", "a[1 +]=x\ntrue\nif\n"),
+            ("echo $10\n", "true\nopts[-]=1\nif\n"),
+        ] {
+            let script = format!("{complete}{rest}");
+            assert_eq!(prefix_for_sc1037(&script), Some(complete), "{script}");
+        }
+        // No separator ends this statement.
+        assert_eq!(prefix_for_sc1037("true; echo $10"), None);
+    }
+
+    /// A parse of every prefix takes as long as hundreds of parses of the script, and the search as
+    /// long as a dozen.
+    #[test]
+    fn a_long_script_does_not_need_a_parse_of_every_prefix() {
+        let lines = "true\n".repeat(1000);
+        let function = format!("f() {{\necho $10\n{lines}}}\n");
+        let last = format!("{lines}echo $10\n");
+        for complete in [function, last] {
+            let script = format!("{complete}if\n");
+            let port = crate::port_keys(&script, "-", Some("bash")).expect("port");
+            let notes: Vec<_> = port.iter().filter(|k| k.code == 1037).collect();
+            let start = std::time::Instant::now();
+            let parsed =
+                rshellcheck_core::parser::parse_script_with("-", &script, true, Some(Shell::Bash));
+            let limit = start.elapsed() * 100;
+            assert!(parsed.root.is_none());
+            let start = std::time::Instant::now();
+            let prefix = completed_prefix(&script, "-", Some("bash"), &notes);
+            assert!(start.elapsed() < limit, "{:?}", start.elapsed());
+            assert_eq!(prefix, Some(complete.as_str()));
+        }
     }
 
     /// ShellCheck reads a quote in the place of a test operator as a quoted operator, and has four
@@ -3174,6 +3335,7 @@ mod tests {
         assert_eq!(sanctions(&unrelated), [""; 0]);
     }
 
+    #[cfg(unix)]
     #[test]
     fn an_unclosed_test_quote_after_a_completed_note_needs_both_classes() {
         if Command::new("bash").arg("--version").output().is_err() {
@@ -3186,21 +3348,25 @@ mod tests {
         assert_ne!(oracle, port);
         oracle.iter_mut().find(|k| k.code == 1072).unwrap().message =
             "Expected comparison operator (don't wrap commands in []/[[]]). Fix any mentioned problems and try again.".into();
+        let note: Vec<_> = port.iter().filter(|k| k.code == 1037).cloned().collect();
+        let scratch = crate::oracle::testing::Scratch::new("quote-after-a-note");
+        let runner = answering(&scratch, &[("echo $10", &note, false)]);
+        let runner = Some(&runner);
         assert_eq!(
-            ids(&sanctioned(script, "-", shell, &port, &oracle, None)),
+            ids(&sanctioned(script, "-", shell, &port, &oracle, runner)),
             ["unclosed-test-quote", "completed-statement-notes"]
         );
         for excluded in [&UNCLOSED_TEST_QUOTE, &COMPLETED_PARSE_NOTES] {
             let classes = without(&[excluded]);
             assert!(
-                explain(&classes, script, "-", shell, &port, &oracle, None).is_none(),
+                explain(&classes, script, "-", shell, &port, &oracle, runner).is_none(),
                 "{}",
                 excluded.id
             );
         }
         let mut unrelated = port;
         unrelated.push(key(9999));
-        assert!(sanctioned(script, "-", shell, &unrelated, &oracle, None).is_empty());
+        assert!(sanctioned(script, "-", shell, &unrelated, &oracle, runner).is_empty());
     }
 
     #[test]
