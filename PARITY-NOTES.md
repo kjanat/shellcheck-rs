@@ -589,8 +589,7 @@ there the port must find. A refusal says nothing of the rest of a script.
 The oracle reads no end token after text in the backticks that it does not parse,
 as in ``x=`cat <<E)` ``. For that the harness asks about a second twin, with the
 end token below the line of the closing backtick, where the oracle starts the
-body. The oracle's answer for that twin must equal the port's for the script. Where
-the oracle refuses the twin, the port must refuse the twin with the same comments.
+body. The oracle's answer for that twin must equal the port's for the script.
 
 The oracle must read each end token of a twin as the end of a here document. For
 that the harness asks about the twin with a space after each of them. The oracle
@@ -610,8 +609,9 @@ ShellCheck ends a document with the word `<<\\E` at `E`, and the class explains
 nothing for an end token `E` beside it. Some scripts with an open document and a second
 one with its end token count as a difference for all that.
 
-The findings to explain must be those the oracle gives when the harness asks it
-about the script again. A shifted or an added finding on either side breaks the
+The findings to explain must be those that each tool gives when the harness asks it
+about the script again. So a refusal of a twin by the oracle explains none that the
+port does not give for the script. A shifted or an added finding on either side breaks the
 sanction. The class covers the shells that read the document as the port does: sh,
 dash, bash, ksh, busybox sh and zsh. In a script for mksh, oksh, loksh, posh or
 yash the port is wrong, and the difference counts. It counts for the shells that
