@@ -551,10 +551,8 @@ mod tests {
         }
         let path = std::env::join_paths([&first, &second]).expect("a path");
         for shell in ["dash", "ksh"] {
-            let started = Command::new(shell)
-                .env("PATH", &path)
-                .output()
-                .expect("a start by the name");
+            // It tries both files, so the line below finds neither of them busy.
+            let started = crate::oracle::testing::started(Command::new(shell).env("PATH", &path));
             assert_eq!(
                 String::from_utf8_lossy(&started.stdout),
                 "second\n",

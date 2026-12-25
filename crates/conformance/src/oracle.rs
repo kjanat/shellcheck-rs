@@ -739,6 +739,24 @@ pub mod testing {
         pinned_version().expect("the pin")
     }
 
+    /// What `command` gives, when it starts a file that this test has just written.
+    ///
+    /// A child another test thread forked while the write was open holds the descriptor until it
+    /// execs, and exec fails with ETXTBSY until then. Once one exec succeeds, no process can hold
+    /// it any more.
+    #[cfg(unix)]
+    pub fn started(command: &mut Command) -> std::process::Output {
+        for _ in 0..100 {
+            match command.output() {
+                Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                ran => return ran.expect("start the file"),
+            }
+        }
+        panic!("{command:?} stays busy")
+    }
+
     /// A shell script in `dir` standing in for the oracle, running `body` for
     /// every invocation except `--version`. It reports the pinned version.
     #[cfg(unix)]
@@ -754,20 +772,7 @@ pub mod testing {
         std::fs::write(&fake, format!("#!/bin/sh\n{banner}\n{body}\n")).expect("write oracle");
         std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755))
             .expect("chmod oracle");
-        // A child another test thread forked while the write was open holds
-        // the descriptor until it execs, and exec fails with ETXTBSY until
-        // then. Once one exec succeeds, no process can hold it any more.
-        for _ in 0..100 {
-            match Command::new(&fake).arg("--version").output() {
-                Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
-                    std::thread::sleep(std::time::Duration::from_millis(10));
-                }
-                ran => {
-                    ran.expect("run fake oracle");
-                    break;
-                }
-            }
-        }
+        started(Command::new(&fake).arg("--version"));
         Oracle::new(&fake.to_string_lossy()).expect("oracle")
     }
 
