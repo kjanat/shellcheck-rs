@@ -1258,6 +1258,19 @@ impl<'script> Lines<'script> {
         Some(start + in_the_line)
     }
 
+    /// The line and the column of a report for a byte of the script.
+    fn place_at(&self, byte: usize) -> Option<(i64, i64)> {
+        let line = self.starts.partition_point(|&(start, _)| start <= byte);
+        let &(start, is_plain) = self.starts.get(line.checked_sub(1)?)?;
+        let before = self.script.get(start..byte)?;
+        let column = if is_plain {
+            before.len()
+        } else {
+            before.chars().count()
+        };
+        Some((i64::try_from(line).ok()?, i64::try_from(column).ok()? + 1))
+    }
+
     /// The byte of the script at a position of the parser, where a tab reaches to the next
     /// multiple of 8.
     fn byte_of(&self, position: &Position) -> Option<usize> {

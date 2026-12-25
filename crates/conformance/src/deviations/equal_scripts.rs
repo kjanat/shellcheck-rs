@@ -16,10 +16,10 @@ use rshellcheck_core::ast_lib::get_literal_string;
 use rshellcheck_core::parser::ParseOutput;
 
 use super::Deviation;
+use super::FATAL_PARSE_CODES;
 use super::Lines;
 use super::agree_or_explain;
 use super::oracle_on_a_twin;
-use super::past;
 use super::shell_hint;
 use crate::CommentKey;
 use crate::oracle::Oracle;
@@ -35,6 +35,13 @@ const ESCAPE_CODES: [i64; 6] = [1001, 1012, 2020, 2028, 2141, 2289];
 
 /// The port's error for a Unicode dash where a minus belongs.
 const UNICODE_DASH: i64 = 1100;
+
+/// ShellCheck's errors for arithmetic that it reads as a command.
+const READ_AS_A_COMMAND: [i64; 2] = [1102, 1105];
+
+/// The codes that follow what happens to a variable, so that arithmetic which ShellCheck reads as
+/// a command changes them at another place of the script.
+const VARIABLE_CODES: [i64; 5] = [2031, 2034, 2086, 2153, 2154];
 
 /// A script and what both tools say of it.
 struct Difference<'a> {
@@ -67,7 +74,7 @@ impl Difference<'_> {
     }
 
     /// The classes of what else differs on the script with `edits`. `expected` is what the port
-    /// must find there, at the places of this script, and `may_change` says which findings the
+    /// must find there, at the places of this script, and `changes` says which findings the
     /// oracle may give for one of the two scripts alone. `None` where the other classes explain
     /// this script without the edits.
     fn on_the_edited_script(
@@ -75,12 +82,12 @@ impl Difference<'_> {
         others: &[&'static Deviation],
         edits: &Edits,
         expected: &[CommentKey],
-        may_change: impl Fn(&CommentKey) -> bool,
+        changes: &Changes,
     ) -> Option<Vec<&'static Deviation>> {
         let twin = edits.applied_to(self.script)?;
+        let places = Places::of(self.script, &twin, edits);
         let keys = crate::port_keys(&twin, self.filename, self.shell).ok()?;
-        let moved = |keys: &[CommentKey]| edits.moved(self.script, &twin, keys);
-        if moved(expected)? != with_one_line_messages(&keys) {
+        if places.moved(expected)? != with_one_line_messages(&keys) {
             return None;
         }
         let explain = |script, port, oracle| {
@@ -91,14 +98,77 @@ impl Difference<'_> {
             return None;
         }
         let answer = oracle_on_a_twin(self.runner?, &twin, self.filename, self.shell)?;
-        let kept = |keys: Vec<CommentKey>| -> Vec<CommentKey> {
-            keys.into_iter().filter(|key| !may_change(key)).collect()
-        };
-        if kept(moved(self.oracle)?) != kept(with_one_line_messages(&answer)) {
+        let stays = |key: &&CommentKey| !changes.allow_without(key, &places);
+        let kept: Vec<_> = self.oracle.iter().filter(stays).cloned().collect();
+        let stays = |key: &&CommentKey| !changes.allow_with(key, &places);
+        let answered: Vec<_> = answer.iter().filter(stays).cloned().collect();
+        if places.moved(&kept)? != with_one_line_messages(&answered) {
             return None;
         }
         explain(&twin, &keys, &answer)
     }
+}
+
+/// The findings that the oracle may give for the script alone, or for the edited one alone.
+#[derive(Default)]
+struct Changes {
+    /// The commands and the texts that it misreads, as bytes of the script.
+    misread: Vec<Range<usize>>,
+    /// The codes that can change there, or `None` for all of them.
+    codes: Option<&'static [i64]>,
+    /// The codes that can change all over the script.
+    anywhere: &'static [i64],
+    /// Whether it stops in the script at a character that changes, and so says nothing of the rest.
+    stops: bool,
+}
+
+impl Changes {
+    /// Whether the oracle may give this finding for the script and not for the edited one.
+    fn allow_without(&self, key: &CommentKey, places: &Places) -> bool {
+        (self.stops && FATAL_PARSE_CODES.contains(&key.code))
+            || self.allow(key, &places.script, Clone::clone)
+    }
+
+    /// Whether the oracle may give this finding for the edited script and not for the script.
+    fn allow_with(&self, key: &CommentKey, places: &Places) -> bool {
+        let edited =
+            |range: &Range<usize>| places.byte(range.start, false)..places.byte(range.end, true);
+        self.stops || self.allow(key, &places.edited, edited)
+    }
+
+    /// Whether the finding is on a part of a misread text or on something with all of it.
+    fn allow(
+        &self,
+        key: &CommentKey,
+        lines: &Lines,
+        place: impl Fn(&Range<usize>) -> Range<usize>,
+    ) -> bool {
+        if self.anywhere.contains(&key.code) {
+            return true;
+        }
+        if self.codes.is_some_and(|codes| !codes.contains(&key.code)) {
+            return false;
+        }
+        bytes_of(lines, key).is_some_and(|found| {
+            let is_there = |text: &Range<usize>| holds(text, &found) || holds(&found, text);
+            self.misread.iter().map(place).any(|text| is_there(&text))
+        })
+    }
+}
+
+/// The bytes of a finding.
+fn bytes_of(lines: &Lines, key: &CommentKey) -> Option<Range<usize>> {
+    Some(lines.byte_at(key.line, key.column)?..lines.byte_at(key.end_line, key.end_column)?)
+}
+
+const fn holds(outer: &Range<usize>, inner: &Range<usize>) -> bool {
+    outer.start <= inner.start && inner.end <= outer.end
+}
+
+/// The smallest of these commands that holds a text.
+fn command_around(commands: &[Range<usize>], text: &Range<usize>) -> Option<Range<usize>> {
+    let around = commands.iter().filter(|command| holds(command, text));
+    around.min_by_key(|command| command.len()).cloned()
 }
 
 /// The findings with a space for each line feed in a message. SC3041 quotes a flag of `set`, and
@@ -128,35 +198,62 @@ impl Edits {
         edited.push_str(script.get(copied..)?);
         (!self.0.is_empty()).then_some(edited)
     }
+}
+
+/// A script, the edited one, and which place of one is which of the other.
+struct Places<'a> {
+    script: Lines<'a>,
+    edited: Lines<'a>,
+    /// The bytes of the script that change, in their order, each with the end of the text that takes
+    /// their place in the edited script.
+    changed: Vec<(Range<usize>, usize)>,
+}
+
+impl<'a> Places<'a> {
+    fn of(script: &'a str, edited: &'a str, edits: &Edits) -> Self {
+        let (mut from, mut to) = (0, 0);
+        let mut changed = Vec::new();
+        for (&(start, end), text) in &edits.0 {
+            to += start - from + text.len();
+            from = end;
+            changed.push((start..end, to));
+        }
+        Self {
+            script: Lines::of(script),
+            edited: Lines::of(edited),
+            changed,
+        }
+    }
 
     /// The byte of the edited script for a byte of the script. What starts where a text goes in
     /// starts after that text, and what ends there ends before it.
     fn byte(&self, at: usize, is_an_end: bool) -> usize {
-        let is_before = |&(&(start, end), _): &(&(usize, usize), &&str)| {
-            end <= at && !(is_an_end && start == end && end == at)
+        let is_before = |(old, _): &(Range<usize>, usize)| {
+            old.end <= at && !(is_an_end && old.is_empty() && old.end == at)
         };
-        self.0
-            .iter()
-            .take_while(is_before)
-            .fold(at, |byte, (&(start, end), text)| {
-                byte + text.len() - (end - start)
-            })
+        let before = self.changed.partition_point(is_before);
+        match before.checked_sub(1).map(|last| &self.changed[last]) {
+            Some((old, end)) => end + (at - old.end),
+            None => at,
+        }
+    }
+
+    /// Whether a byte of the script is inside a text that changes.
+    fn is_inside(&self, at: usize) -> bool {
+        let before = self.changed.partition_point(|(old, _)| old.start < at);
+        before > 0 && at < self.changed[before - 1].0.end
     }
 
     /// The findings with their fixes at their places in the edited script. `None` where one is at
     /// no place of the script, or inside a text that changes.
-    fn moved(&self, script: &str, twin: &str, keys: &[CommentKey]) -> Option<Vec<CommentKey>> {
-        let lines = Lines::of(script);
+    fn moved(&self, keys: &[CommentKey]) -> Option<Vec<CommentKey>> {
         let place = |place: (i64, i64), is_an_end| {
-            let byte = lines.byte_at(place.0, place.1)?;
+            let byte = self.script.byte_at(place.0, place.1)?;
             // A column past the end of its line has the byte of that end.
-            let line = lines.line(place.0)?.0;
-            let is_there = past((place.0, 1), &script[line..byte]) == place;
-            let is_inside = |&(start, end): &(usize, usize)| start < byte && byte < end;
-            if !is_there || self.0.keys().any(is_inside) {
+            if self.script.place_at(byte)? != place || self.is_inside(byte) {
                 return None;
             }
-            Some(past((1, 1), twin.get(..self.byte(byte, is_an_end))?))
+            self.edited.place_at(self.byte(byte, is_an_end))
         };
         let moved = |key: CommentKey| {
             let (line, column) = place((key.line, key.column), false)?;
@@ -219,17 +316,26 @@ pub(super) fn text_over_lines(
     if findings.is_empty() {
         return None;
     }
-    let edits = on_one_line(script, &difference.parsed(), &findings);
+    let (edits, misread) = on_one_line(script, &difference.parsed(), &findings);
     let others = super::except(classes, &super::TEXT_OVER_LINES);
-    let is_of_a_text = |key: &CommentKey| WHOLE_TEXT_CODES.contains(&key.code);
-    difference.on_the_edited_script(&others, &edits, port, is_of_a_text)
+    let changes = Changes {
+        misread,
+        codes: Some(&WHOLE_TEXT_CODES),
+        ..Changes::default()
+    };
+    difference.on_the_edited_script(&others, &edits, port, &changes)
 }
 
-/// The edits that put the texts of these findings on one line.
-fn on_one_line(script: &str, parsed: &ParseOutput, findings: &[&CommentKey]) -> Edits {
+/// The edits that put the texts of these findings on one line, and the commands with them.
+fn on_one_line(
+    script: &str,
+    parsed: &ParseOutput,
+    findings: &[&CommentKey],
+) -> (Edits, Vec<Range<usize>>) {
     let mut edits = Edits::default();
+    let mut misread = Vec::new();
     let Some(root) = &parsed.root else {
-        return edits;
+        return (edits, misread);
     };
     let lines = Lines::of(script);
     let place = |id: Id| {
@@ -238,73 +344,67 @@ fn on_one_line(script: &str, parsed: &ParseOutput, findings: &[&CommentKey]) -> 
     };
     let mut line_feeds = Vec::new();
     let mut commands = Vec::new();
-    // The body of a here document is no argument.
-    let documents = std::cell::Cell::new(0);
-    let is_a_document = |token: &Token| matches!(&*token.inner, InnerToken::T_HereDoc { .. });
-    root.visit_stack(
-        &mut |token| {
-            documents.set(documents.get() + usize::from(is_a_document(token)));
-            let Some(range) = place(token.id()).filter(|_| documents.get() == 0) else {
-                return;
-            };
-            match &*token.inner {
-                InnerToken::T_SimpleCommand { words, .. } => commands.push((range, words)),
-                InnerToken::T_SingleQuoted(_) => {
-                    line_feeds.extend(line_feeds_in(script, range, Escapes::None));
-                }
-                InnerToken::T_DollarSingleQuoted(_) => {
-                    line_feeds.extend(line_feeds_in(script, range, Escapes::Decoded));
-                }
-                InnerToken::T_Literal(_) => {
-                    line_feeds.extend(line_feeds_in(script, range, Escapes::Kept));
-                }
-                _ => {}
+    let mut words_of = Vec::new();
+    // The text of a here document is no argument. A command or an expansion in it has its own.
+    let mut of_a_document = std::collections::HashSet::new();
+    root.visit_preorder(&mut |token| {
+        if let InnerToken::T_HereDoc { body, .. } = &*token.inner {
+            of_a_document.extend(body.iter().map(Token::id));
+        }
+        let Some(range) = place(token.id()) else {
+            return;
+        };
+        match &*token.inner {
+            InnerToken::T_SimpleCommand { words, .. } => {
+                commands.push(range);
+                words_of.push(words.clone());
             }
-        },
-        &mut |token| documents.set(documents.get() - usize::from(is_a_document(token))),
-    );
-    let holds = |outer: &Range<usize>, start, end| outer.start <= start && end <= outer.end;
+            InnerToken::T_SingleQuoted(_) => {
+                line_feeds.extend(line_feeds_in(script, range, Escapes::None));
+            }
+            InnerToken::T_DollarSingleQuoted(_) => {
+                line_feeds.extend(line_feeds_in(script, range, Escapes::Decoded));
+            }
+            InnerToken::T_Literal(_) if !of_a_document.contains(&token.id()) => {
+                line_feeds.extend(line_feeds_in(script, range, Escapes::Kept));
+            }
+            _ => {}
+        }
+    });
     for finding in findings {
-        let (Some(start), Some(end)) = (
-            lines.byte_at(finding.line, finding.column),
-            lines.byte_at(finding.end_line, finding.end_column),
-        ) else {
+        let Some(found) = bytes_of(&lines, finding) else {
             continue;
         };
         if finding.code == 2001 {
-            let of_sed = commands.iter().filter(|(range, _)| {
-                // The pipeline or the command with its redirections.
-                holds(&(start..end), range.start, range.end)
-            });
-            for (_, words) in of_sed {
-                edits.0.extend(
-                    with_an_option_for_each_line(script, words, &place).unwrap_or_default(),
-                );
+            // The finding is on the pipeline or on the command with its redirections.
+            for (command, words) in commands.iter().zip(&words_of) {
+                if holds(&found, command)
+                    && let Some(options) = with_an_option_for_each_line(script, words, &place)
+                {
+                    edits.0.extend(options);
+                    misread.push(command.clone());
+                }
             }
             continue;
         }
-        let mut texts = start..end;
-        let has_a_line_feed = |texts: &Range<usize>| {
-            line_feeds
-                .iter()
-                .any(|((from, to), _)| holds(texts, *from, *to))
+        let in_a_text = |text: &Range<usize>| {
+            let is_there = |&&((start, end), _): &&((usize, usize), _)| holds(text, &(start..end));
+            line_feeds.iter().filter(is_there).copied().collect()
         };
-        if !has_a_line_feed(&texts) {
+        let around = command_around(&commands, &found).unwrap_or_else(|| found.clone());
+        let mut spaces: Vec<((usize, usize), &'static str)> = in_a_text(&found);
+        if spaces.is_empty() {
             // SC2174 is on the option, and SC3040 on the word after it.
-            let around = commands
-                .iter()
-                .map(|(range, _)| range)
-                .filter(|range| holds(range, start, end))
-                .min_by_key(|range| range.len());
-            texts = around.cloned().unwrap_or(texts);
+            spaces = in_a_text(&around);
         }
-        for ((from, to), text) in &line_feeds {
-            if holds(&texts, *from, *to) {
-                edits.0.entry((*from, *to)).or_insert(text);
-            }
+        if !spaces.is_empty() {
+            misread.push(around);
+        }
+        for (range, text) in spaces {
+            edits.0.entry(range).or_insert(text);
         }
     }
-    edits
+    (edits, misread)
 }
 
 /// What a backslash does in a text.
@@ -347,9 +447,9 @@ fn line_feeds_in(
 
 /// The edits that give `sed` its script as one `-e` for each line: `'a<line feed>b'` becomes
 /// `-e 'a' -e 'b'`. `sed` puts a line feed between the texts of two `-e`, so it runs the same
-/// script. A line feed with only blank lines before it or after it becomes a space: the oracle is
-/// right about a script with one command. `None` where the words are no `sed` with one quoted
-/// script over several lines.
+/// script. A line feed with only blank lines before it or after it becomes a space. `None` where
+/// the words are no `sed` with one script over several lines, and where only one of the lines has
+/// a command: the oracle is right about that script.
 fn with_an_option_for_each_line(
     script: &str,
     words: &[Token],
@@ -364,33 +464,55 @@ fn with_an_option_for_each_line(
     let InnerToken::T_NormalWord(parts) = &*argument.inner else {
         return None;
     };
-    let [quoted] = parts.as_slice() else {
-        return None;
-    };
-    let whole = place(quoted.id())?;
-    let (line_feeds, between) = match &*quoted.inner {
-        InnerToken::T_SingleQuoted(_) => {
-            let line_feeds = line_feeds_in(script, whole.clone(), Escapes::None);
-            (line_feeds, "' -e '")
+    // The script may be of several parts, as in `'s/a/'"$b"'/'`.
+    let mut lines = vec![String::new()];
+    let mut line_feeds = Vec::new();
+    let mut add = |text: Range<usize>, escapes, between: Option<&'static str>| {
+        let mut from = text.start;
+        for ((start, end), space) in line_feeds_in(script, text.clone(), escapes) {
+            lines.last_mut()?.push_str(script.get(from..start)?);
+            lines.push(String::new());
+            line_feeds.push(((start, end), space, between?));
+            from = end;
         }
-        InnerToken::T_DoubleQuoted(parts) => {
-            let texts = parts
-                .iter()
-                .filter(|part| matches!(&*part.inner, InnerToken::T_Literal(_)))
-                .filter_map(|part| place(part.id()));
-            let in_a_text = |range| line_feeds_in(script, range, Escapes::Kept);
-            (texts.flat_map(in_a_text).collect(), "\" -e \"")
-        }
-        _ => return None,
+        lines.last_mut()?.push_str(script.get(from..text.end)?);
+        Some(())
     };
-    let is_blank = |text: Range<usize>| script.get(text).is_none_or(|t| t.trim().is_empty());
-    let mut edits = Vec::new();
-    for ((start, end), space) in line_feeds {
-        let is_an_end = is_blank(whole.start + 1..start) || is_blank(end..whole.end - 1);
-        edits.push(((start, end), if is_an_end { space } else { between }));
+    for part in parts {
+        let whole = place(part.id())?;
+        match &*part.inner {
+            InnerToken::T_SingleQuoted(_) => {
+                add(
+                    whole.start + 1..whole.end - 1,
+                    Escapes::None,
+                    Some("' -e '"),
+                )?;
+            }
+            InnerToken::T_DoubleQuoted(parts) => {
+                for part in parts {
+                    let is_a_text = matches!(&*part.inner, InnerToken::T_Literal(_));
+                    let between = is_a_text.then_some("\" -e \"");
+                    add(place(part.id())?, Escapes::Kept, between)?;
+                }
+            }
+            // Outside quotes a line feed ends the word.
+            _ => add(whole, Escapes::Kept, None)?,
+        }
     }
-    if !edits.iter().any(|(_, text)| *text == between) {
+    let is_blank = |line: &String| line.trim().is_empty();
+    // A group has its commands in other lines, and a comment has none.
+    let has_a_command = |line: &&String| {
+        let line = line.trim_start_matches(|c: char| c.is_whitespace() || "{};".contains(c));
+        !line.is_empty() && !line.starts_with('#')
+    };
+    if lines.iter().filter(has_a_command).count() < 2 {
         return None;
+    }
+    let mut edits = Vec::new();
+    for (index, (range, space, between)) in line_feeds.into_iter().enumerate() {
+        let (before, after) = lines.split_at(index + 1);
+        let is_an_end = before.iter().all(is_blank) || after.iter().all(is_blank);
+        edits.push((range, if is_an_end { space } else { between }));
     }
     if !has_the_option {
         let start = place(argument.id())?.start;
@@ -422,23 +544,30 @@ pub(super) fn short_escapes(
     if difference.findings(&ESCAPE_CODES).is_empty() {
         return None;
     }
-    let edits = with_full_escapes(script, &difference.parsed());
+    let (edits, misread) = with_full_escapes(script, &difference.parsed());
     let others = super::except(classes, &super::SHORT_ESCAPE);
-    let is_of_an_escape = |key: &CommentKey| ESCAPE_CODES.contains(&key.code);
-    difference.on_the_edited_script(&others, &edits, port, is_of_an_escape)
+    let changes = Changes {
+        misread,
+        codes: Some(&ESCAPE_CODES),
+        ..Changes::default()
+    };
+    difference.on_the_edited_script(&others, &edits, port, &changes)
 }
 
 /// The edits that give each escape in `$'..'` all its digits, where the oracle takes a backslash
 /// for one of them: `\x1\n` becomes `\x01\n`. It takes 3 characters for an octal escape, 2 after
-/// `\x`, 4 after `\u` and 8 after `\U`.
-fn with_full_escapes(script: &str, parsed: &ParseOutput) -> Edits {
+/// `\x`, 4 after `\u` and 8 after `\U`. And the commands with such an escape.
+fn with_full_escapes(script: &str, parsed: &ParseOutput) -> (Edits, Vec<Range<usize>>) {
     let mut edits = Edits::default();
     let Some(root) = &parsed.root else {
-        return edits;
+        return (edits, Vec::new());
     };
     let lines = Lines::of(script);
+    let mut commands = Vec::new();
+    let mut texts = Vec::new();
     root.visit_preorder(&mut |token| {
-        if !matches!(&*token.inner, InnerToken::T_DollarSingleQuoted(_)) {
+        let is_a_command = matches!(&*token.inner, InnerToken::T_SimpleCommand { .. });
+        if !is_a_command && !matches!(&*token.inner, InnerToken::T_DollarSingleQuoted(_)) {
             return;
         }
         let range = parsed
@@ -449,6 +578,11 @@ fn with_full_escapes(script: &str, parsed: &ParseOutput) -> Edits {
         else {
             return;
         };
+        if is_a_command {
+            commands.push(range);
+            return;
+        }
+        let edits_before = edits.0.len();
         let mut rest = text;
         while let Some(at) = rest.find('\\') {
             rest = &rest[at + 1..];
@@ -468,8 +602,12 @@ fn with_full_escapes(script: &str, parsed: &ParseOutput) -> Edits {
             let next = rest.chars().next().map_or(0, char::len_utf8);
             rest = &rest[next..];
         }
+        if edits.0.len() > edits_before {
+            texts.push(range);
+        }
     });
-    edits
+    let around = |text| command_around(&commands, &text).unwrap_or(text);
+    (edits, texts.into_iter().map(around).collect())
 }
 
 /// The classes of what else differs, where the port reads a Unicode dash in arithmetic as a minus
@@ -497,7 +635,7 @@ pub(super) fn unicode_minus(
         oracle,
         runner,
     };
-    let dashes = unicode_operators(script, &difference.parsed());
+    let (dashes, arithmetic) = unicode_operators(script, &difference.parsed());
     let lines = Lines::of(script);
     let mut edits = Edits::default();
     let mut rest = Vec::new();
@@ -512,37 +650,65 @@ pub(super) fn unicode_minus(
             rest.push(key.clone());
         }
     }
+    // The oracle says so where it reads a command in place of arithmetic, and stops at a dash in
+    // `$[..]` and in the head of a loop.
+    let is_reported = |codes: &[i64], start| {
+        let is_there = |key: &CommentKey| lines.byte_at(key.line, key.column) == Some(start);
+        oracle
+            .iter()
+            .any(|k| codes.contains(&k.code) && is_there(k))
+    };
+    let is_misread = |range: &Range<usize>| {
+        let mut dashes = edits.0.keys().map(|&(start, end)| start..end);
+        dashes.any(|dash| holds(range, &dash)) && is_reported(&READ_AS_A_COMMAND, range.start)
+    };
+    let misread: Vec<_> = arithmetic.into_iter().filter(is_misread).collect();
+    let stops = edits.0.keys().any(|dash| is_reported(&[1072], dash.0));
+    let changes = Changes {
+        codes: None,
+        anywhere: if misread.is_empty() {
+            &[]
+        } else {
+            &VARIABLE_CODES
+        },
+        misread,
+        stops,
+    };
     let others = super::except(classes, &super::UNICODE_MINUS);
-    // The oracle reads a command where the arithmetic is, or stops there.
-    difference.on_the_edited_script(&others, &edits, &rest, |_| true)
+    difference.on_the_edited_script(&others, &edits, &rest, &changes)
 }
 
-/// The place of each `-` in arithmetic that is another character in the script. A dash that is a
-/// word of a command, as in `$((echo – a) )`, is none.
-fn unicode_operators(script: &str, parsed: &ParseOutput) -> Vec<(usize, usize)> {
+/// The place of each `-` in arithmetic that is another character in the script, and that of each
+/// `$((..))` and `((..))`. A dash that is a word of a command, as in `$((echo – a) )`, is none.
+fn unicode_operators(
+    script: &str,
+    parsed: &ParseOutput,
+) -> (Vec<(usize, usize)>, Vec<Range<usize>>) {
     let mut found = Vec::new();
+    let mut arithmetic = Vec::new();
     let Some(root) = &parsed.root else {
-        return found;
+        return (found, arithmetic);
     };
     let lines = Lines::of(script);
     root.visit_preorder(&mut |token| {
-        let (InnerToken::TA_Binary { op, .. } | InnerToken::TA_Unary { op, .. }) = &*token.inner
-        else {
-            return;
+        let place = || {
+            let (from, to) = parsed.positions.get(&token.id())?;
+            Some(lines.byte_of(from)?..lines.byte_of(to)?)
         };
-        if op != "-" {
-            return;
+        match &*token.inner {
+            InnerToken::T_DollarArithmetic(_) | InnerToken::T_Arithmetic(_) => {
+                arithmetic.extend(place());
+            }
+            InnerToken::TA_Binary { op, .. } | InnerToken::TA_Unary { op, .. } if op == "-" => {
+                found.extend(place().map(|p| (p.start, p.end)).filter(|&(start, end)| {
+                    let mut written = script.get(start..end).unwrap_or_default().chars();
+                    written.next().is_some_and(|c| !c.is_ascii()) && written.next().is_none()
+                }));
+            }
+            _ => {}
         }
-        let place = parsed
-            .positions
-            .get(&token.id())
-            .and_then(|(from, to)| Some((lines.byte_of(from)?, lines.byte_of(to)?)));
-        found.extend(place.filter(|&(start, end)| {
-            let mut written = script.get(start..end).unwrap_or_default().chars();
-            written.next().is_some_and(|c| !c.is_ascii()) && written.next().is_none()
-        }));
     });
-    found
+    (found, arithmetic)
 }
 
 #[cfg(test)]
@@ -582,6 +748,14 @@ mod tests {
             let found = sanctions(&shifted, &oracle, Some(runner));
             assert_eq!(found, [""; 0], "{script}: {shifted:?}");
         }
+        // The oracle's answer for the edited script lacks these, and they are not on a text that
+        // it misreads.
+        for code in [9999, 2164, 2028] {
+            let mut unrelated = oracle.clone();
+            unrelated.push(key(code));
+            let found = sanctions(&port, &unrelated, Some(runner));
+            assert_eq!(found, [""; 0], "{script}: SC{code}");
+        }
         classes
     }
 
@@ -614,6 +788,11 @@ mod tests {
             "#!/bin/sh\nset 'a\n--foo'\n",
             "#!/bin/bash\necho \"${1:-x\n[1][2]}\" $1\n",
             "#!/bin/bash\ndeclare -a a; echo \"${a[\n1]:-x}${b[\n1]:-x}\"\n",
+            // In a here document.
+            "#!/bin/bash\ncat <<E\n$(cd '/a\n')\n`cd '/b\n'`\nE\n",
+            "#!/bin/bash\ncat <<E\n$(printf '%y\n*d' 1)\nE\n",
+            "#!/bin/bash\ncat <<E\n${1:-x\n[1][2]}\nE\n",
+            "#!/bin/bash\ncat <<E\n${b:\n-3}\nE\n",
             // Both give SC2183, with another number of variables.
             "#!/bin/bash\nprintf '%s%y\n*d' 1\n",
         ] {
@@ -632,6 +811,10 @@ mod tests {
             "#!/bin/bash\necho \"$1\" | sed -e '\n  s/a/b/\ns/c/d/\n'; echo $1\n",
             "#!/bin/bash\nx=1; echo \"$x\" | sed \"s/a/$x/\np\"; echo $1\n",
             "#!/bin/bash\nsed 's/a/b/\np' <<< \"$1\"; echo $1\n",
+            "#!/bin/bash\necho \"$1\" | sed '# c\ns/a/b/\np'; echo $1\n",
+            "#!/bin/bash\nx=1; echo \"$1\" | sed 's/a/'\"$x\"'/\np'; echo $1\n",
+            "#!/bin/bash\nx=1; echo \"$1\" | sed 's/'\"$x\"'/'$x\"/g\ns/c/$x/\"\n",
+            "#!/bin/bash\ncat <<E\n$(echo \"$1\" | sed 's/a/b/\np')\nE\n",
         ] {
             assert_eq!(classes_of(&runner, script), ["text-over-lines"], "{script}");
         }
@@ -639,6 +822,9 @@ mod tests {
         for script in [
             "#!/bin/bash\necho \"$1\" | sed 's/a/b/\n'\n",
             "#!/bin/bash\necho \"$1\" | sed '\ns/a/b/'\n",
+            "#!/bin/bash\necho \"$1\" | sed '# c\ns/a/b/'\n",
+            "#!/bin/bash\necho \"$1\" | sed 's/a/b/ # c\n# d'\n",
+            "#!/bin/bash\necho \"$1\" | sed '{\ns/a/b/\n}'\n",
         ] {
             assert_eq!(classes_of(&runner, script), [""; 0], "{script}");
         }
@@ -672,12 +858,6 @@ mod tests {
         ] {
             assert_eq!(classes_of(&runner, script), classes, "{script}");
         }
-        // The oracle gives an unrelated finding for the script alone.
-        let script = "#!/bin/bash\ncd '/a\n'\n";
-        let (port, mut oracle) = answers(&runner, script, "-");
-        oracle.push(key(9999));
-        let found = sanctioned(script, "-", None, &port, &oracle, Some(&runner));
-        assert_eq!(ids(&found), [""; 0]);
     }
 
     /// The port must find on the script what it finds with the text on one line.
@@ -771,7 +951,7 @@ mod tests {
         ] {
             let script = format!("a=$'{text}'\n");
             let parsed = rshellcheck_core::parser::parse_script_with("-", &script, true, None);
-            let edited = with_full_escapes(&script, &parsed).applied_to(&script);
+            let edited = with_full_escapes(&script, &parsed).0.applied_to(&script);
             assert_eq!(edited, full.map(|full| format!("a=$'{full}'\n")), "{text}");
         }
     }
@@ -789,6 +969,13 @@ mod tests {
             "#!/bin/bash\nfor ((i = 1; i – 3; i++)); do echo $1; done\n",
             "#!/bin/bash\nx=$((1 – 2)); echo $x $1\n",
             "#!/bin/bash\na[1 – 1]=3; echo ${a[0]}\n",
+            "#!/bin/bash\ncat <<E\n$((1 – 2))\nE\n",
+            "#!/bin/bash\necho $((1 – 2)); echo $[1 – 2] $1\n",
+            // The oracle has a command for `x`, so it misses a use or a value of it.
+            "#!/bin/bash\nx=1; echo $((x – 1))\n",
+            "#!/bin/bash\n((x = 1 – 2)); echo \"$x\"\n",
+            "#!/bin/bash\necho | ((x = 1 – 2)); echo \"$x\"\n",
+            "#!/bin/bash\nfoo_bar=1; ((FOO_BAR = 1 – 2)); echo \"$FOO_BAR\" \"$foo_bar\"\n",
         ] {
             assert_eq!(classes_of(&runner, script), ["unicode-minus"], "{script}");
         }
@@ -867,7 +1054,7 @@ mod tests {
                 end_column: to.1,
                 ..key(1000)
             };
-            let moved = edits.moved(script, &twin, &[key])?;
+            let moved = Places::of(script, &twin, &edits).moved(&[key])?;
             let k = &moved[0];
             Some(((k.line, k.column), (k.end_line, k.end_column)))
         };

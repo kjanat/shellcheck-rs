@@ -239,6 +239,15 @@ ShellCheck's answer must equal that or satisfy another class. A dash counts only
 the port reads an operator of arithmetic. In `$((echo – a) )` it is a word of a command,
 and an SC1100 there is a divergence.
 
+What ShellCheck finds in only one of the two scripts must come from the dash. Where it
+gives SC1102 or SC1105 at the arithmetic with the dash, it may change its findings there,
+and SC2031, SC2034, SC2086, SC2153 and SC2154 anywhere: with `x=1; echo $((x – 1))` it
+calls `x` unused. Where it stops with SC1072 at the dash, it has read nothing below. Any
+other finding must be the same for both scripts.
+
+No class covers a dash in `((x –= 2))`, `((x––))` or `((x—))`. The port gives ShellCheck's
+SC1105 and also SC1100, and that still counts as a divergence. bash refuses all three.
+
 ---
 
 ### 4. `coproc` inside a command substitution crashed ShellCheck 0.11.0
@@ -1550,12 +1559,12 @@ asks ShellCheck again. A `sed` script gets an `-e` for each line, as in
 `sed -e 's/a/b/' -e 'p'`, which is the same script to `sed`. The port must find the
 same there, each finding at its place, and ShellCheck's answer must equal that or
 satisfy another class. The class covers SC2001, SC2154, SC2164, SC2174, SC2180, SC2183,
-SC3036, SC3037, SC3040, SC3041 and SC3042. ShellCheck's other findings must be the same
-for both scripts.
+SC3036, SC3037, SC3040, SC3041 and SC3042. ShellCheck's findings with other codes must be
+the same for both scripts, and so must those outside the commands with such a text.
 
-A `sed` script with one command and blank lines around it, such as `s/a/b/` and an
-empty line, has no class. ShellCheck is right to give SC2001 for it, and the port
-misses it.
+A `sed` script with one command has no class, also where blank lines, comments or the
+braces of a group stand on lines of their own, such as `# c` and `s/a/b/`. ShellCheck is
+right to give SC2001 for it, and the port misses it.
 
 ## SC2141: an escape after a short one
 
@@ -1586,7 +1595,7 @@ The harness puts zeros in front of the digits of each such escape, as in `\x01\n
 and asks ShellCheck again. The shell reads the same text. The port must find the same
 there, each finding at its place, and ShellCheck's answer must equal that or satisfy
 another class. ShellCheck's findings with other codes must be the same for both
-scripts.
+scripts, and so must those outside the commands with such an escape.
 
 ## SC9002: signal-only cleanup traps
 
