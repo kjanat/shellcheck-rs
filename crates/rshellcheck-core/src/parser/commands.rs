@@ -1314,6 +1314,7 @@ impl Parser {
             .push(super::AnnContext::Source(name.to_string()));
         sub.sys = std::rc::Rc::clone(&self.sys);
         sub.check_sourced = self.check_sourced;
+        sub.disables = self.disables;
         sub.root_filename.clone_from(&self.root_filename);
         // `pendingHereDocs = []`: the caller's unread here documents are not the
         // sourced file's business, and are put back afterwards.
