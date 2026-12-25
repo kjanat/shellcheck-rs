@@ -5437,7 +5437,8 @@ mod tests {
 
     /// The oracle gives no SC2164 for a `cd` that it takes for the end of a function. A command
     /// below the `cd` changes that, and no here document does. The port gives none for a `cd` that
-    /// ends a function whose body is a subshell, and the oracle does.
+    /// ends a function whose body is a subshell, and the oracle does. The class for that does not
+    /// follow a `case`.
     #[test]
     fn a_here_document_in_backticks_hides_no_other_difference() {
         let Some(runner) = crate::oracle::test_oracle() else {
@@ -5445,9 +5446,9 @@ mod tests {
         };
         let in_a_function = |command: &str| format!("#!/bin/sh\nf() {{\n  {command}\n}}\nf x\n");
         let below_a_function =
-            |rest: &str| format!("#!/bin/sh\nf() ( if true; then cd /a; fi )\nf\n{rest}");
+            |rest: &str| format!("#!/bin/sh\nf() ( case x in (x) cd /a ;; esac )\nf\n{rest}");
         let with_a_function = |command: &str| {
-            let function = "f() ( if true; then cd /a; fi ); f )";
+            let function = "f() ( case x in (x) cd /a ;; esac ); f )";
             format!("#!/bin/sh\n{}\n", command.replace("REST", function))
         };
         let document = "\"`cat <<E\nE\n`\"";
@@ -5881,7 +5882,8 @@ mod tests {
     }
 
     /// The answer of bash is no evidence for mksh, oksh and loksh, which refuse the `for ((`, nor
-    /// for a shell that the port does not know. The oracle's SC2164 for the `cd` has no class.
+    /// for a shell that the port does not know. The oracle's SC2164 for the `cd` has no class,
+    /// because the one for a function does not follow a `case`.
     #[test]
     fn arithmetic_over_lines_hides_no_other_difference() {
         let Some(runner) = crate::oracle::test_oracle() else {
@@ -5900,7 +5902,7 @@ mod tests {
             // dash refuses the loop.
             (with_a_loop("dash"), vec![]),
             (
-                format!("#!/bin/sh\nf() ( if true; then cd /a; fi )\nf\n{arithmetic}"),
+                format!("#!/bin/sh\nf() ( case x in (x) cd /a ;; esac )\nf\n{arithmetic}"),
                 vec![],
             ),
             (
