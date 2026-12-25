@@ -130,6 +130,9 @@ A `$(..)` in any of these is checked, except in a group outside double quotes. C
 in it: `echo "$(echo ${ { a; } | then b; })"` gets SC9003. The same goes for `<(..)` and `>(..)`,
 except in arithmetic, where they are text.
 
+The check misses a `${ ..; }` in arithmetic that itself stands in the text of another `${ ..; }`.
+Bash reads no arithmetic in that text, and refuses `${ (( x = (${ { a; } | then b; }) )); }`.
+
 The check reports nothing when it can't tell how bash reads the text. `a[ # $(b | then) ]` is an
 example: the parser reads a comment, and bash reads a command substitution in an array index.
 

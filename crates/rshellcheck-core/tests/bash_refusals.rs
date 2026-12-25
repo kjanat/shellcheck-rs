@@ -591,6 +591,15 @@ fn text_in_a_brace_command_expansion_gets_no_sc9003() {
     );
 }
 
+/// Bash 5.2 refuses this: the inner `${ ..; }` ends the text of the outer one, so the `then` and the
+/// `))` are read as commands. The check takes the arithmetic for one and gives nothing, a limit
+/// that `docs/diagnostics.md` names.
+#[test]
+fn arithmetic_in_the_text_of_a_command_expansion_gets_no_sc9003() {
+    let script = "${ (( x = (${ { a; } | then b; }) )); }";
+    assert_eq!(refusals(&spec(script)), []);
+}
+
 /// Bash 5.2 ends `${ ..; }` at the first `}` and reads the rest as commands. `bash -n` names the
 /// reported token for each of these.
 #[test]
