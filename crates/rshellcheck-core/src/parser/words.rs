@@ -1017,6 +1017,11 @@ impl Parser {
         // collect raw until closing backtick, then unescape + subparse
         let sub_start = self.pos();
         let mut raw = String::new();
+        // What upstream's `subString` starts with, and whether it holds a line
+        // feed. `readGenericEscaped` drops a line continuation from it, so a
+        // command continued over two lines does not span lines.
+        let mut first_literal = None;
+        let mut holds_a_line_feed = false;
         while let Some(c) = self.peek() {
             // `readGenericLiteral "`´"`: either tick ends the expansion.
             if c == '`' || c == '´' {
@@ -1025,13 +1030,17 @@ impl Parser {
             if c == '\\' {
                 self.bump();
                 raw.push('\\');
-                if let Some(n) = self.bump() {
-                    raw.push(n);
+                let escaped = self.bump();
+                raw.extend(escaped);
+                if escaped != Some('\n') {
+                    first_literal.get_or_insert('\\');
                 }
                 continue;
             }
             self.bump();
             raw.push(c);
+            first_literal.get_or_insert(c);
+            holds_a_line_feed |= c == '\n';
         }
         let end = self.pos();
         if self.backtick().is_err() {
@@ -1041,8 +1050,8 @@ impl Parser {
             return self.fail_with("");
         }
         if self.suspect_char_after_quotes().is_some()
-            && raw.contains('\n')
-            && !raw.starts_with('\n')
+            && holds_a_line_feed
+            && first_literal != Some('\n')
         {
             self.suggest_forgot_closing_quote(&start, &end, "backtick expansion");
         }

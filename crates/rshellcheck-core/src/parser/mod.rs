@@ -44,6 +44,7 @@ use crate::syntax_error::Construct;
 use crate::syntax_error::SyntaxError;
 use reblessive::Stk;
 use std::collections::BTreeMap;
+use std::ops::Range;
 use std::rc::Rc;
 
 mod arithmetic;
@@ -281,6 +282,14 @@ pub struct DetailedParse {
     /// to it: ShellCheck keeps the commands before an unmatched keyword. A
     /// `disable=` directive for the comments on the error hides it.
     pub syntax_error: Option<SyntaxError>,
+    /// The bytes of each keyword of a compound command that the shell reads, in a script that
+    /// upstream misreads. Empty for another script. `output` can hold a keyword as the name of a
+    /// command: a script that does not parse is read again as upstream reads it, which misses a
+    /// keyword that a line continuation splits, and with a `for` the `in` that belongs to it.
+    pub keywords: Vec<Range<usize>>,
+    /// What the parser made of the script as the shell reads it, where that reading stops the shell
+    /// and `output` holds upstream's reading, which finds no end to the script.
+    pub(crate) refused_by_the_shell: Option<Box<ParseOutput>>,
 }
 
 /// Cursor snapshot for backtracking.
@@ -411,8 +420,10 @@ pub struct Parser {
     /// Whether this parser reads the checked script or a file it sources
     /// (`readScriptFile sourced`).
     script_file: ScriptFile,
-    /// What this parse does with a `!` that has nothing to negate.
+    /// What this parse does where upstream misreads the script.
     reading_of_the_shell: ReadingOfTheShell,
+    /// Where each keyword starts and ends that [`Parser::consume_keyword`] read.
+    keywords: Vec<(Position, Position)>,
     /// `rcAnnotations`, which only the top-level `readScriptFile` reads.
     rc_annotations: Vec<Annotation>,
     /// The parse notes `readConfigFile` added from the rc file. Like every
@@ -455,7 +466,8 @@ enum ScriptFile {
 }
 
 /// Whether the parser reads what the shell reads and upstream refuses: a `!` with
-/// nothing to negate, for bash, and a here document whose word is partly quoted.
+/// nothing to negate, for bash, a here document whose word is partly quoted, and a
+/// keyword that a line continuation splits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ReadingOfTheShell {
     /// It may, and nothing has needed it yet.
@@ -513,6 +525,9 @@ pub(super) struct Failure {
     at_end: bool,
     /// What the production that failed blames. It stays out of the ranking.
     blame: Option<Box<Blame>>,
+    /// Where the word starts that stands in the place of a keyword. The failure is as deep in it as
+    /// the letters match, and a line continuation can stand before that.
+    word: Option<Position>,
     origin: FailureOrigin,
 }
 
@@ -604,6 +619,7 @@ impl Parser {
             parse_shell_type: Shell::Bash,
             script_file: ScriptFile::Checked,
             reading_of_the_shell: ReadingOfTheShell::Allowed,
+            keywords: Vec::new(),
             rc_annotations: Vec::new(),
             rc_notes: Vec::new(),
             sys: Rc::new(NoExternalSources),
@@ -1252,7 +1268,9 @@ impl Parser {
         sub
     }
 
-    /// Take back what a sub-parser produced: ids, spans and diagnostics.
+    /// Take back what a sub-parser produced: ids, spans and diagnostics. Its keywords stay with it.
+    /// They have the positions of the text it read, which can stand elsewhere in the script: a
+    /// `$'..'` in a `trap` can write a line feed as `\n`.
     pub(super) fn merge_sub(&mut self, sub: Self) {
         self.next_id = sub.next_id;
         self.next_serial = sub.next_serial;
@@ -1345,6 +1363,7 @@ impl Parser {
                 explicit,
                 at_end: self.eof(),
                 blame: None,
+                word: None,
                 origin: FailureOrigin::ThisInput,
             });
         }
@@ -1949,22 +1968,24 @@ const STOPPED_PARSE_CODES: [i64; 6] = [1009, 1070, 1072, 1073, 1088, 1089];
 fn finish_parse(parser: impl Fn() -> Parser) -> DetailedParse {
     let mut lenient = parser();
     let parsed = parse_to_output(&mut lenient);
-    if lenient.reading_of_the_shell == ReadingOfTheShell::Taken
-        && parsed
-            .output
-            .notes
-            .iter()
-            .any(|n| STOPPED_PARSE_CODES.contains(&n.code))
-    {
-        let mut strict = parser();
-        strict.reading_of_the_shell = ReadingOfTheShell::Refused;
-        strict.sources = parsed.output.sources;
-        return DetailedParse {
-            output: parse_to_output(&mut strict).output,
-            syntax_error: parsed.syntax_error,
-        };
+    let has_stopped = |output: &ParseOutput| {
+        let mut notes = output.notes.iter();
+        notes.any(|n| STOPPED_PARSE_CODES.contains(&n.code))
+    };
+    if lenient.reading_of_the_shell != ReadingOfTheShell::Taken || !has_stopped(&parsed.output) {
+        return parsed;
     }
-    parsed
+    let mut strict = parser();
+    strict.reading_of_the_shell = ReadingOfTheShell::Refused;
+    strict.sources.clone_from(&parsed.output.sources);
+    let output = parse_to_output(&mut strict).output;
+    let error = parsed.syntax_error.as_ref();
+    let is_missed = !has_stopped(&output) && error.is_some_and(|error| error.stops_the_shell);
+    DetailedParse {
+        output,
+        refused_by_the_shell: is_missed.then(|| Box::new(parsed.output)),
+        ..parsed
+    }
 }
 
 fn parse_to_output(p: &mut Parser) -> DetailedParse {
@@ -1973,6 +1994,19 @@ fn parse_to_output(p: &mut Parser) -> DetailedParse {
     reblessive::Stack::new()
         .enter(|stk| parse_to_output_on(p, stk))
         .finish()
+}
+
+/// `DetailedParse::keywords`.
+fn keywords_of(p: &Parser) -> Vec<Range<usize>> {
+    if p.reading_of_the_shell != ReadingOfTheShell::Taken {
+        return Vec::new();
+    }
+    let offsets = p.offsets();
+    let byte = |position: Position| offsets.byte_at(offsets.index_of(position));
+    let keywords = p.keywords.iter();
+    keywords
+        .map(|(start, end)| byte(*start)..byte(*end))
+        .collect()
 }
 
 /// [`parse_to_output`], on the heap stack `stk`.
@@ -2003,6 +2037,8 @@ async fn parse_to_output_on(p: &mut Parser, stk: &mut Stk) -> DetailedParse {
                 sources: std::mem::take(&mut p.sources),
             },
             syntax_error,
+            keywords: keywords_of(p),
+            refused_by_the_shell: None,
         };
     }
     // Reattach here-doc bodies collected during parsing.
@@ -2030,6 +2066,8 @@ async fn parse_to_output_on(p: &mut Parser, stk: &mut Stk) -> DetailedParse {
                 sources: std::mem::take(&mut p.sources),
             },
             syntax_error,
+            keywords: keywords_of(p),
+            refused_by_the_shell: None,
         };
     }
     // Parse succeeded (we always return a tree in the slice); emit notes+problems.
@@ -2058,6 +2096,8 @@ async fn parse_to_output_on(p: &mut Parser, stk: &mut Stk) -> DetailedParse {
             sources: std::mem::take(&mut p.sources),
         },
         syntax_error,
+        keywords: keywords_of(p),
+        refused_by_the_shell: None,
     }
 }
 
