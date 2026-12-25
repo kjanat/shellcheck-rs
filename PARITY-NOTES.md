@@ -1141,8 +1141,9 @@ ShellCheck's findings on the twin must equal the port's, or satisfy another clas
 Only a word that the port read as a keyword changes, or the word that its error blames
 where the shell stops, such as a `done` without a loop. The same letters in a comment or a
 string stay as they are. So does a keyword in the text of a `trap` or a here document,
-and one at which the shell stops while the error blames another word, as the `fi` of
-`while a; do b; f\` and `i`. The harness reports such a script as different.
+and one at which the shell stops while the error blames another word, as the `elif` of
+`if a; then b; else c; e\` and `lif d; fi`. The harness reports such a script as
+different.
 
 Both tools still miss `[[` with a line continuation between the brackets.
 
