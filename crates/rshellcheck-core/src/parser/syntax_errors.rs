@@ -1133,14 +1133,6 @@ pub(super) fn after(start: Position, text: &str) -> Position {
     }
 }
 
-/// The start of the keyword that ends at `end`.
-pub(super) fn keyword_before(end: Position, keyword: &str) -> Position {
-    Position {
-        line: end.line,
-        column: end.column - crate::interface::columns(keyword.len()),
-    }
-}
-
 fn disables(context: &AnnContext, code: i64) -> bool {
     match context {
         AnnContext::Annotations(annotations) => annotations.iter().any(|annotation| {

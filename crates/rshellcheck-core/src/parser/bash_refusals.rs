@@ -894,7 +894,7 @@ fn is_a_word_boundary(character: char) -> bool {
     character.is_whitespace() || "|&;()<>`".contains(character)
 }
 
-fn after_continuations(text: &[char], mut index: usize) -> usize {
+pub(super) fn after_continuations(text: &[char], mut index: usize) -> usize {
     while text
         .get(index..)
         .is_some_and(|rest| rest.starts_with(&['\\', '\n']))

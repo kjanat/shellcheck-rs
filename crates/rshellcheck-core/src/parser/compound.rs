@@ -7,11 +7,12 @@ use super::InnerToken;
 use super::PResult;
 use super::Parser;
 use super::Position;
+use super::ReadingOfTheShell;
 use super::Severity;
 use super::Token;
+use super::bash_refusals::after_continuations;
 use super::columns;
 use super::syntax_errors::after;
-use super::syntax_errors::keyword_before;
 use crate::syntax_error::Construct;
 use crate::syntax_error::ErrorKind;
 use reblessive::Stk;
@@ -231,7 +232,44 @@ impl Parser {
 
     /// True if the upcoming token is exactly `kw` followed by a word boundary.
     pub(super) async fn keyword_ahead(&mut self, stk: &mut Stk, kw: &str) -> bool {
+        self.split_keyword(kw).is_some() || self.whole_keyword_ahead(stk, kw).await
+    }
+
+    async fn whole_keyword_ahead(&mut self, stk: &mut Stk, kw: &str) -> bool {
         self.word_matches(kw) && self.at_keyword_separator(stk, kw.chars().count()).await
+    }
+
+    /// How many characters write `kw` at the cursor, where upstream misses it because of a line
+    /// continuation: in the middle, as in `i\` and `f true`, or between it and an operator, as in
+    /// `fi\` and `; true`. The shell removes the continuation before it looks for keywords. See
+    /// PARITY-NOTES.md, `split-keyword`.
+    pub(super) fn split_keyword(&mut self, kw: &str) -> Option<usize> {
+        if self.reading_of_the_shell == ReadingOfTheShell::Refused {
+            return None;
+        }
+        let text = &self.input[self.idx..];
+        let mut length = 0;
+        for character in kw.chars() {
+            if length > 0 {
+                length = after_continuations(text, length);
+            }
+            if text.get(length) != Some(&character) {
+                return None;
+            }
+            length += 1;
+        }
+        let next = after_continuations(text, length);
+        let is_split = length > kw.len();
+        let is_a_keyword = match text.get(next) {
+            Some(' ' | '\t' | '\n') => is_split,
+            Some(';' | '(' | ')' | '<' | '>' | '&' | '|') | None => is_split || next > length,
+            Some(_) => false,
+        };
+        if !is_a_keyword {
+            return None;
+        }
+        self.reading_of_the_shell = ReadingOfTheShell::Taken;
+        Some(length)
     }
 
     /// `keywordSeparator = eof <|> void (try allspacingOrFail) <|> void (oneOf
@@ -330,7 +368,25 @@ impl Parser {
         );
     }
 
+    /// The line continuations between `function` and the whitespace that upstream wants there.
+    fn skip_continuations_of_the_shell(&mut self) {
+        let length = after_continuations(&self.input[self.idx..], 0);
+        if length == 0 || self.reading_of_the_shell == ReadingOfTheShell::Refused {
+            return;
+        }
+        self.reading_of_the_shell = ReadingOfTheShell::Taken;
+        for _ in 0..length {
+            self.bump();
+        }
+    }
+
     pub(super) async fn consume_keyword(&mut self, stk: &mut Stk, kw: &str) -> PResult<()> {
+        if let Some(length) = self.split_keyword(kw) {
+            for _ in 0..length {
+                self.bump();
+            }
+            return Ok(());
+        }
         if self.word_matches(kw) {
             self.warn_keyword_needs_space(kw);
         }
@@ -714,6 +770,7 @@ impl Parser {
             if p.has_committed_failure() {
                 return Err(());
             }
+            let then = p.pos();
             if p.consume_keyword(stk, "then").await.is_err() {
                 let here = p.pos();
                 p.problem_at(here, here, Severity::ErrorC, 1050, "Expected 'then'.");
@@ -721,7 +778,6 @@ impl Parser {
                 p.blame_keyword(ErrorKind::Missing { expected: "then" }, pos, "if");
                 return r;
             }
-            let then = keyword_before(p.pos(), "then");
             p.accept_but_warn_semi(1051, "then");
             p.allspacing(stk).await;
             p.verify_not_empty_if(stk, "then").await;
@@ -747,11 +803,11 @@ impl Parser {
                 );
             }
             p.allspacing(stk).await;
+            let then = p.pos();
             if p.consume_keyword(stk, "then").await.is_err() {
                 p.blame_keyword(ErrorKind::Missing { expected: "then" }, pos, "elif");
                 return Err(());
             }
-            let then = keyword_before(p.pos(), "then");
             p.accept_but_warn_semi(1052, "then");
             p.allspacing(stk).await;
             p.verify_not_empty_if(stk, "then").await;
@@ -1055,7 +1111,7 @@ impl Parser {
                 break;
             }
         }
-        if self.keyword_ahead(stk, "do").await {
+        if self.whole_keyword_ahead(stk, "do").await {
             let pos = self.pos();
             self.note_at(
                 pos,
@@ -1083,7 +1139,8 @@ impl Parser {
         match self.peek() {
             Some(';') => self.peek_at(1) != Some(';'),
             Some('\n' | '\r') => true,
-            _ => self.keyword_ahead(stk, "do").await,
+            // The shell reads a `do` here as an item.
+            _ => self.whole_keyword_ahead(stk, "do").await,
         }
     }
 
@@ -1490,7 +1547,14 @@ impl Parser {
                 // missing-space warning of its own, and the one whitespace
                 // character it requires may be a line feed -- `function\nfoo\n{`
                 // is a function definition whose `{` is missing.
-                p.string("function")?;
+                if let Some(length) = p.split_keyword("function") {
+                    for _ in 0..length {
+                        p.bump();
+                    }
+                } else {
+                    p.string("function")?;
+                }
+                p.skip_continuations_of_the_shell();
                 p.whitespace(stk).await?;
                 keyword_read = true;
                 p.spacing();

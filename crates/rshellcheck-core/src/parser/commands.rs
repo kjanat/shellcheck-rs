@@ -672,6 +672,10 @@ impl Parser {
         // sharing a prefix with a shorter one still gets its own warning.
         let mut found = None;
         for w in WORDS {
+            if let Some(length) = self.split_keyword(w) {
+                found = found.or(Some(length));
+                continue;
+            }
             if !self.word_matches(w) {
                 self.keyword_attempt_failure(stk, w).await;
                 continue;

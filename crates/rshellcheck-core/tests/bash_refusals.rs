@@ -239,6 +239,36 @@ fn each_form_that_bash_refuses_gets_one_error_at_its_text() {
     }
 }
 
+/// Bash runs the first four, and stops at the `done` or the second `then` in the others.
+#[test]
+fn a_keyword_that_a_line_continuation_splits_is_no_command() {
+    let places = |script: &str| -> Vec<(i64, i64)> {
+        let refusals = refusals(&spec(script)).into_iter();
+        refusals.map(|(line, column, _)| (line, column)).collect()
+    };
+    for script in [
+        "i\\\nf true; th\\\nen echo ok; fi",
+        "true && i\\\nf true; th\\\nen echo ok; f\\\ni",
+        "whi\\\nle false; d\\\no echo ok; do\\\nne",
+        "time i\\\nf true; th\\\nen echo ok; fi",
+    ] {
+        assert_eq!(places(script), [], "{script}");
+        assert_eq!(syntax_error_in(script), None, "{script}");
+    }
+    for (script, stop) in [
+        ("i\\\nf true; th\\\nen echo ok; fi; done", 31..35),
+        ("i\\\nf true; th\\\nen echo ok; fi\ntrue; then a", 36..40),
+    ] {
+        assert_eq!(places(script), [], "{script}");
+        assert_eq!(syntax_error_in(script).unwrap().byte_range, stop);
+    }
+    assert_eq!(places("true; th\\\nen echo ok"), [(1, 7)]);
+    assert_eq!(places("echo i\\\nf; th\\\nen echo ok"), [(2, 4)]);
+    assert_eq!(places("x=1 i\\\nf true; th\\\nen echo ok"), [(2, 9)]);
+    let error = syntax_error_in("i\\\nf true; th\\\nen fi").unwrap();
+    assert_eq!(error.byte_range, 11..15);
+}
+
 #[test]
 fn nothing_after_an_unclosed_index_gets_an_error() {
     let places = |script: &str| -> Vec<(i64, i64)> {

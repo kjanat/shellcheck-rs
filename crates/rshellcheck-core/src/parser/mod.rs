@@ -411,7 +411,7 @@ pub struct Parser {
     /// Whether this parser reads the checked script or a file it sources
     /// (`readScriptFile sourced`).
     script_file: ScriptFile,
-    /// What this parse does with a `!` that has nothing to negate.
+    /// What this parse does where upstream misreads the script.
     reading_of_the_shell: ReadingOfTheShell,
     /// `rcAnnotations`, which only the top-level `readScriptFile` reads.
     rc_annotations: Vec<Annotation>,
@@ -455,7 +455,8 @@ enum ScriptFile {
 }
 
 /// Whether the parser reads what the shell reads and upstream refuses: a `!` with
-/// nothing to negate, for bash, and a here document whose word is partly quoted.
+/// nothing to negate, for bash, a here document whose word is partly quoted, and a
+/// keyword that a line continuation splits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ReadingOfTheShell {
     /// It may, and nothing has needed it yet.
