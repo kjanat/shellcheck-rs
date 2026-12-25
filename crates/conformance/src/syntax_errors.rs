@@ -106,16 +106,19 @@ pub fn run(args: &Args) -> Result<bool, String> {
     }
 
     for directory in &args.script_files.scripts {
-        let files = script_files::below(directory, is_bash_script)?;
+        let selection = script_files::below(directory, is_bash_script)?;
+        let files = &selection.scripts;
         if files.is_empty() {
             return Err(format!(
-                "{} holds no bash script, so nothing below it was compared with bash",
-                directory.display()
+                "{} holds no bash script, so nothing below it was compared with bash\n{}",
+                directory.display(),
+                selection.reasons().join("\n")
             ));
         }
         let texts: Vec<String> = files.iter().map(|(_, text)| text.clone()).collect();
         println!();
         let (judged, offsets_fit) = report(&directory.display().to_string(), &texts)?;
+        println!("{}", selection.reasons().join("\n"));
         passed &= offsets_fit;
         for found in judged.values().flatten() {
             if let Some(failure) = found.outcome.failure() {
