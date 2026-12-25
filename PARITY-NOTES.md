@@ -640,8 +640,10 @@ disagreement by kind, with the shortest scripts first and what bash says about
 them. "Bash stops, no error at all" is the list of syntax errors that a user is
 not told about.
 
-`--scripts DIR` adds the bash scripts below a directory. A script that bash
-accepts and the port says stops the shell fails the run:
+`--scripts DIR` adds the bash scripts below a directory. Each script on which
+bash and the port disagree fails the run. `FALSE STOP` names one that bash
+accepts and the port says stops the shell. `MISSED STOP` names one that bash
+refuses and the port doesn't say stops the shell:
 
 ```sh
 cargo conformance-syntax --iterations 9000 --scripts /usr/bin --scripts /usr/share
@@ -652,7 +654,8 @@ cargo conformance-syntax --iterations 9000 --scripts /usr/bin --scripts /usr/sha
 CI runs it on the repositories that `tools/real-scripts.sh` fetches, with
 `cargo conformance-syntax --scripts .cache/real-scripts`. A run without a
 script, and a directory without a bash script, compared nothing and ends with
-an error.
+an error. So does a run in which bash ends without a verdict, for example
+because a signal killed it.
 
 ## Reporting upstream
 
