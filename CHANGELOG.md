@@ -109,6 +109,10 @@
 - A script that doubles a variable line after line, such as forty lines `x="$x$x"`,
   is checked at once. The port built the text of the variable, ran out of memory and
   aborted.
+- A script with functions that are called from many places takes much less time and
+  memory. The file `src/history.sh` of ble.sh takes 0.6 s and 139 MiB, down from
+  6 s and 477 MiB. So do a `case` with thousands of branches and a long chain of
+  functions that call each other.
 
 ## [2.0.0] - 2026-12-12
 

@@ -2,6 +2,35 @@
 
 Measured facts, the fast loops, and the work packages, in that order. Each measurement section names its baseline and method; compare within a section rather than across machines.
 
+## 2026-12-25: calls from many places, long case commands and doubled variables
+
+Compared with our own release binary at [kjanat/shellcheck-rs@<tt>ae0a3de7</tt>](https://github.com/kjanat/shellcheck-rs/commit/ae0a3de7). CPU time (user and system) and peak RSS of one run each, `--norc -f json1`, on a shared machine with 4 CPUs. The ShellCheck column is the 0.12.0 release. It stops at a function name with a `#` in the ble.sh sources, so those have no time. The other empty cells were not measured.
+
+| Workload                                     | Before |  After | ShellCheck | RSS before → after |
+| -------------------------------------------- | -----: | -----: | ---------: | -----------------: |
+| ble.sh `src/history.sh`                      | 6.15 s | 0.62 s |            |      477 → 139 MiB |
+| ble.sh `src/decode.sh`                       | 7.59 s | 1.50 s |            |     1000 → 261 MiB |
+| ble.sh `lib/keymap.vi.sh`                    | 5.09 s | 1.20 s |            |      628 → 338 MiB |
+| ble.sh `src/canvas.sh`                       | 1.05 s | 0.51 s |            |      346 → 181 MiB |
+| `case` with 4000 branches `i) echo i ;;`     | 9.81 s | 1.83 s |     6.98 s |        92 → 95 MiB |
+| 1000 functions, each calls the one before it | 1.93 s | 0.25 s |     1.83 s |       847 → 63 MiB |
+| 4000 functions, each called once             | 8.00 s | 1.47 s |            |     1352 → 356 MiB |
+| 28 lines `x="$x$x"`                          | 0.77 s | 0.01 s |            |        791 → 9 MiB |
+| 40 lines `x="$x$x"`                          | aborts | 0.01 s |     0.03 s |              9 MiB |
+| 10000 lines `x="${x}0123456789"`             | 1.38 s | 0.69 s |     6.89 s |     1091 → 293 MiB |
+
+All of it is in `cfg_analysis`:
+
+- `VariableValue::literal_value` is a length and a hash that can be appended to, not a `String`. The analysis only compares it.
+- The end of the analysis merges the states that a node has in each call of its function. It built a map for each and merged the maps one after the other: 90 % of the instructions on the first 1922 lines of `history.sh`, and the data flow itself 4 %. `MergedInvocations` merges what the calls read once for all nodes of the function, and for a node only the names that a call wrote.
+- `Dependencies` holds `Rc`s, which the frames of nested calls, the cache and the list of invocations share.
+- `InputMerges` keeps the last merge at a node where eight or more states meet, so the end of a `case` merges each branch once. The order counts when the first two states have the same version, and then it merges from the start.
+- `union_left` goes through the diff of two maps of about the same size, which skips the subtrees they share.
+
+Two shapes are left. The end of a `case` still compares its list of states after each branch, and SC2221 compares each pattern with each later one, so both are quadratic with a small factor. Nested `$((` that turn out to be command substitutions double the parse time per level, as in ShellCheck: 14 levels take 0.8 s here and 26 s in ShellCheck.
+
+Output: `-f json1 -o all` is the same byte for byte before and after on 7,230 pinned real scripts. In a build for that run each new merge was also compared with the old one, and no two differed.
+
 ## 2026-10-11: bounded workers, shared snapshots and fewer parser allocations
 
 Compared with our own release binary at [kjanat/shellcheck-rs@<tt>3ad86e1</tt>](https://github.com/kjanat/shellcheck-rs/commit/3ad86e183c3662a142cff5909a9d03b1498daaab). Five shuffled before/after runs per workload, one warm-up per binary, pinned to CPU 0; full analysis with `--norc`. Times are medians, with no confidence intervals or significance claim. Every measured output and exit status agrees with the baseline. Omarchy is pinned to [omacom/omarchy@<tt>077ac1d</tt>](https://github.com/omacom/omarchy/commit/077ac1da939de00d061c1035e1a1d00587a119b8): **1,228 shell files, 119,468 lines**.
