@@ -310,6 +310,22 @@ struct Mark {
     committed: bool,
 }
 
+/// The state of the parser at one place, for [`Parser::go_back_to`].
+struct Checkpoint {
+    mark: Mark,
+    notes: usize,
+    problems: usize,
+    contexts: ContextStack,
+    annotations: Vec<AnnContext>,
+    committed: bool,
+    frozen: Option<ContextStack>,
+    failure: Option<Failure>,
+    pending: Vec<PendingHereDoc>,
+    bodies: usize,
+    syntax_errors: usize,
+    keywords: usize,
+}
+
 type PResult<T> = Result<T, ()>;
 
 // Speculation and failures retain complete context stacks. Persistent vectors
@@ -421,10 +437,10 @@ pub struct Parser {
     /// `readScriptFile` settles it before reading the body, and a sourced
     /// file is parsed as the dialect of the file that sources it.
     ///
-    /// Two parse decisions consult it: a ksh `|&` (see
-    /// `ksh_coprocess_op_ahead`), and a `!` with nothing to negate, which
-    /// upstream's parser rejects for every dialect (see `empty_negation_ok`
-    /// and `PARITY-NOTES.md`).
+    /// The parse decisions that consult it are a ksh `|&` (see
+    /// `ksh_coprocess_op_ahead`), and what the shell reads and upstream's
+    /// parser rejects for every dialect (see `ReadingOfTheShell` and
+    /// `PARITY-NOTES.md`).
     parse_shell_type: Shell,
     /// Whether this parser reads the checked script or a file it sources
     /// (`readScriptFile sourced`).
@@ -485,8 +501,8 @@ enum Disables {
 }
 
 /// Whether the parser reads what the shell reads and upstream refuses: a `!` with
-/// nothing to negate, for bash, a here document whose word is partly quoted, and a
-/// keyword that a line continuation splits.
+/// nothing to negate, for bash, a here document whose word is partly quoted, a
+/// keyword that a line continuation splits, and a function body without braces.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ReadingOfTheShell {
     /// It may, and nothing has needed it yet.
@@ -1118,32 +1134,49 @@ impl Parser {
         stk: &mut Stk,
         f: impl AsyncFnOnce(&mut Self, &mut Stk) -> PResult<T>,
     ) -> Option<T> {
-        let m = self.mark();
-        let notes = self.notes.len();
-        let problems = self.problems.len();
-        let contexts = self.contexts.clone();
-        let annotations = self.ann_contexts.clone();
-        let committed = self.committed;
-        let frozen = self.frozen_contexts.clone();
-        let failure = self.failure.clone();
-        let pending = self.pending_heredocs.clone();
-        let bodies = self.heredoc_bodies.len();
-        let syntax_errors = self.syntax_errors.len();
+        let before = self.checkpoint();
         let out = f(self, stk).await.ok();
-        if out.is_some() {
+        let failure = self.failure.take();
+        let has_failed = out.is_none();
+        self.go_back_to(before);
+        if has_failed {
             self.failure = failure;
         }
-        self.reset(m);
-        self.notes.truncate(notes);
-        self.problems.truncate(problems);
-        self.contexts = contexts;
-        self.ann_contexts = annotations;
-        self.committed = committed;
-        self.frozen_contexts = frozen;
-        self.pending_heredocs = pending;
-        self.heredoc_bodies.truncate(bodies);
-        self.syntax_errors.truncate(syntax_errors);
         out
+    }
+
+    /// What [`Parser::go_back_to`] needs to undo everything read from here on.
+    fn checkpoint(&self) -> Checkpoint {
+        Checkpoint {
+            mark: self.mark(),
+            notes: self.notes.len(),
+            problems: self.problems.len(),
+            contexts: self.contexts.clone(),
+            annotations: self.ann_contexts.clone(),
+            committed: self.committed,
+            frozen: self.frozen_contexts.clone(),
+            failure: self.failure.clone(),
+            pending: self.pending_heredocs.clone(),
+            bodies: self.heredoc_bodies.len(),
+            syntax_errors: self.syntax_errors.len(),
+            keywords: self.keywords.len(),
+        }
+    }
+
+    /// Undo everything read since `before`, the failures and the problems too.
+    fn go_back_to(&mut self, before: Checkpoint) {
+        self.committed = before.committed;
+        self.reset(before.mark);
+        self.notes.truncate(before.notes);
+        self.problems.truncate(before.problems);
+        self.contexts = before.contexts;
+        self.ann_contexts = before.annotations;
+        self.frozen_contexts = before.frozen;
+        self.failure = before.failure;
+        self.pending_heredocs = before.pending;
+        self.heredoc_bodies.truncate(before.bodies);
+        self.syntax_errors.truncate(before.syntax_errors);
+        self.keywords.truncate(before.keywords);
     }
 
     /// `shouldIgnoreCode`: any frame in scope that disables this code, where a

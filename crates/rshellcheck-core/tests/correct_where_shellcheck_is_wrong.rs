@@ -528,3 +528,67 @@ fn a_here_document_starts_after_the_line_that_ends_the_arithmetic() {
     let command = "cat <<E; (( x = 1 +\n 2 ))\nhi\nE\necho \"$x\"";
     assert_eq!(codes(Shell::Bash, command), [0; 0]);
 }
+
+/// The codes of a script that ends with an unquoted `$end`, and whether the script parses.
+fn is_analysed(shell: Shell, script: &str) -> bool {
+    let codes = codes(shell, &format!("{script}\necho $end"));
+    !codes.contains(&1072) && codes.contains(&2154)
+}
+
+/// Bash runs each of these functions. Dash runs those with its own compound commands.
+#[test]
+fn a_function_body_is_any_compound_command() {
+    for script in [
+        "f() if true; then echo; fi",
+        "f() while false; do echo; done",
+        "f() until true; do echo; done",
+        "f() for i in 1; do echo; done",
+        "f() case $1 in a) echo ;; esac",
+        "f()\n# comment\ncase $1 in a) echo ;; esac",
+        "f() if true; then echo; fi > /dev/null",
+    ] {
+        for shell in [Shell::Bash, Shell::Dash, Shell::Sh] {
+            assert!(is_analysed(shell, script), "{shell:?}: {script}");
+        }
+        let with_keyword = format!("function {script}");
+        assert!(is_analysed(Shell::Bash, &with_keyword), "{with_keyword}");
+        assert!(!is_analysed(Shell::Dash, &with_keyword), "{with_keyword}");
+    }
+    for script in [
+        "f() [[ $1 ]]",
+        "function f [[ $1 ]]",
+        "f() for ((i = 0; i < 1; i++)); do echo; done",
+        "f() select i in 1; do echo; done",
+    ] {
+        assert!(is_analysed(Shell::Bash, script), "{script}");
+        assert!(!is_analysed(Shell::Dash, script), "{script}");
+    }
+    assert_eq!(
+        codes(Shell::Bash, "f() if true; then echo $1; fi; f a"),
+        [2086]
+    );
+}
+
+/// Bash compares in `f() (( 2 > 1 ))`, and dash runs a command in two subshells. Where the text is
+/// no arithmetic, bash runs subshells too.
+#[test]
+fn a_function_body_in_double_parentheses_is_arithmetic_in_bash() {
+    assert_eq!(codes(Shell::Bash, "f() (( $1 > 2 )); f 1"), [0; 0]);
+    assert_eq!(codes(Shell::Bash, "function f (( $1 > 2 )); f 1"), [0; 0]);
+    assert!(codes(Shell::Dash, "f() (( $1 > 2 )); f 1").contains(&2210));
+    assert_eq!(codes(Shell::Bash, "f() ((echo $1); (echo)); f 1"), [2086]);
+}
+
+/// Bash refuses each of these too, and the error is the one of ShellCheck.
+#[test]
+fn a_function_without_a_body_still_does_not_parse() {
+    for script in [
+        "f() echo",
+        "f() [ a = b ]",
+        "f() ! true",
+        "f() if true; then echo; fi foo",
+        "f() if true; then echo; fi\nif",
+    ] {
+        assert_eq!(codes(Shell::Bash, script), [1073, 1064, 1072], "{script}");
+    }
+}

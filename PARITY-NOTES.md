@@ -7,10 +7,11 @@ Correct output comes first. An entry's **Port** line says whether the port
 already differs. An entry that the port still reproduces is a bug to fix here.
 A difference needs a *sanctioned deviation*, a class that the conformance
 harness proves from evidence it gathers while comparing. Today there are thirteen
-classes: `upstream-false-parse-error` (the oracle rejects the file, the port
-does not, `<shell> -n` agrees with the port, and the oracle gives the port's
-findings for a twin of the script that it does parse), `interpreter-path-typo`,
-`upstream-function-tail-cd`, `completed-statement-notes`, `unclosed-test-quote`,
+classes: `upstream-false-parse-error` (the oracle rejects or misreads the file,
+the port does not, the shell agrees with the port, and the oracle gives the
+port's findings for a twin of the script that it does parse),
+`interpreter-path-typo`, `upstream-function-tail-cd`,
+`completed-statement-notes`, `unclosed-test-quote`,
 `added-dialect`, `stable-trap-variables`, `equal-constants`,
 `backticks-over-lines`, `backticks-end-here-document`,
 `signal-only-cleanup-trap`, `refused-by-bash` and `split-keyword`. See
@@ -142,8 +143,7 @@ bash, so the rest of the file is analysed —
 the correct one. It also still fails for every shape bash itself rejects: `! &`,
 `! ;;`, `! | true`, `! && true`, `( ! )`. A script that still does not parse
 with the `!` accepted is parsed again without it, so `!;done` gets upstream's
-error at the `!`. This is the port's only dialect-aware
-parse decision; the parser learns the dialect from `--shell`, else a file-wide
+error at the `!`. The parser learns the dialect from `--shell`, else a file-wide
 `shell=` directive, else the shebang, else bash.
 
 The harness asks the shell that the port checks the script as, so a `shell=`
@@ -706,6 +706,63 @@ machine without ksh or busybox has no answer for a script for that shell.
 A line of the arithmetic can be the end token itself, as in `cat <<E; echo $(( 1 +`,
 `E`, `))`. ShellCheck ends the document there, reads the rest otherwise and does not
 refuse the script. No class covers that: the difference counts.
+
+---
+
+### 16. A function body without braces does not parse
+
+**Reproduce**
+
+```sh
+cat > body.sh <<'EOF'
+f() case $1 in
+  a) echo ok ;;
+esac
+f a
+echo $undefined
+EOF
+bash body.sh; dash body.sh; shellcheck -s bash body.sh
+printf 'f() (( 2 > 1 ))\nf && echo yes\n' | bash
+printf 'f() (( 2 > 1 ))\nf && echo yes\n' | shellcheck -s bash -
+```
+
+**What the shells do.** Both print `ok`. POSIX has any compound command as the
+body of a function. Bash takes `if`, `while`, `until`, `for`, `case`, `select`,
+`[[ .. ]]` and `(( .. ))` there, also after the keyword `function`. Dash takes
+the first five, and has no such keyword. The second script prints `yes`: bash
+reads arithmetic, and two subshells only where the text is none. Neither ksh nor
+busybox was at hand to ask.
+
+**You get**
+
+```
+-:1:1: error: Couldn't parse this function. Fix to allow more checks. [SC1073]
+-:1:5: error: Expected a { to open the function definition. [SC1064]
+-:1:5: error:  Fix any mentioned problems and try again. [SC1072]
+```
+
+```
+-:1:10: warning: This is a file redirection. Was it supposed to be a comparison or fd operation? [SC2210]
+```
+
+**Why.** `readFunctionDefinition` looks for a `{` or a `(`, and then reads
+`readBraceGroup <|> readSubshell`.
+
+**Port: fixed, not reproduced.** Deviation `upstream-false-parse-error`. The port
+reads what bash takes for bash, and what dash takes for `sh` and `dash`. For the
+other dialects it keeps upstream's error. It also keeps it for the bodies that
+bash refuses, such as `f() echo`, `f() [ a = b ]` and `f() ! true`, which dash
+partly takes. A script that still does not parse gets upstream's comments, as in
+item 2.
+
+The harness runs a function with a body of the same kind in the shell that the
+port checks the script as. It then asks the oracle about the same script with
+`{` before the body and `; }` after it. The port's findings on that twin must
+be its findings on the script, moved by the added text. The oracle's findings on
+the twin must equal them or satisfy another class. What the oracle finds in the
+script beside the refusal and its advice there (SC1064, SC1065), the port must
+find too. Where the oracle refuses nothing, as for `f() (( 2 > 1 ))`, its
+findings must be the ones that it gives when asked again about the script.
 
 ---
 

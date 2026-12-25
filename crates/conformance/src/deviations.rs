@@ -24,6 +24,7 @@ use std::process::Stdio;
 
 use rshellcheck_core::Dialect;
 use rshellcheck_core::Shell;
+use rshellcheck_core::ast::Token;
 use rshellcheck_core::data::shell_from_filename;
 use rshellcheck_core::interface::Position;
 use rshellcheck_core::parser::ParseSpec;
@@ -2157,11 +2158,12 @@ type OnATwin = fn(
     Option<&Oracle>,
 ) -> Option<Vec<&'static Deviation>>;
 
-const ON_A_TWIN: [(&Deviation, OnATwin); 5] = [
+const ON_A_TWIN: [(&Deviation, OnATwin); 6] = [
     (&SPLIT_KEYWORD, keywords_over_lines),
     (&FALSE_PARSE_ERROR, hash_in_a_function_name),
     (&FALSE_PARSE_ERROR, nothing_to_negate),
     (&FALSE_PARSE_ERROR, arithmetic_over_lines),
+    (&FALSE_PARSE_ERROR, spelled_for_upstream),
     (
         &BACKTICKS_END_HERE_DOCUMENT,
         here_document_ended_by_backticks,
@@ -2786,15 +2788,26 @@ fn with_commands_after(script: &str, bangs: &[(i64, i64)]) -> Option<String> {
 
 /// A finding and its fix at their place in the twin that has ` :` after each `!` of `bangs`.
 fn in_the_twin(bangs: &[(i64, i64)], k: &CommentKey) -> CommentKey {
-    let (column, end_column) =
-        columns_in_the_twin(bangs, (k.line, k.column), (k.end_line, k.end_column));
+    let columns = |start, end| columns_in_the_twin(bangs, start, end);
+    moved_to(k, columns, |_, _| 0)
+}
+
+/// A finding and its fix, with the start and end columns that `columns` gives for a range. Each
+/// replacement gets the precedence that `deeper` adds for its range.
+fn moved_to(
+    k: &CommentKey,
+    columns: impl Fn((i64, i64), (i64, i64)) -> (i64, i64),
+    deeper: impl Fn((i64, i64), (i64, i64)) -> i64,
+) -> CommentKey {
+    let (column, end_column) = columns((k.line, k.column), (k.end_line, k.end_column));
     let fix = k.fix.as_ref().map(|replacements| {
         let moved = |r: &crate::ReplacementKey| {
-            let (column, end_column) =
-                columns_in_the_twin(bangs, (r.line, r.column), (r.end_line, r.end_column));
+            let (start, end) = ((r.line, r.column), (r.end_line, r.end_column));
+            let (column, end_column) = columns(start, end);
             crate::ReplacementKey {
                 column,
                 end_column,
+                precedence: r.precedence + deeper(start, end),
                 ..r.clone()
             }
         };
@@ -2851,6 +2864,277 @@ fn empty_negations(script: &str, filename: &str, shell: Option<&str>) -> Vec<(i6
         }
     });
     bangs
+}
+
+/// A text of the script that upstream can't read, and what stands in its place in the twin.
+struct Spelling {
+    /// A script that uses the same form and ends with 0 in a shell that has it.
+    probe: String,
+    edits: Vec<Edit>,
+    /// What upstream says about the form beside the error that stops it.
+    advice: &'static [i64],
+    /// Where the form starts and ends.
+    place: Span,
+}
+
+/// A line and a column of a report.
+type Place = (i64, i64);
+
+/// Where a token starts and ends.
+type Span = (Place, Place);
+
+/// One replacement on one line.
+struct Edit {
+    /// The line and column where the replaced text starts.
+    at: Place,
+    replaced: &'static str,
+    by: &'static str,
+    /// The column from which on a position moves.
+    moves_from: i64,
+    /// Where the form starts, for its last edit. A range that starts before the form and ends with
+    /// it holds the new text too.
+    closes: Option<Place>,
+    /// How much deeper in the tree the form stands in the twin. The precedence of a fix is the
+    /// depth of its token.
+    deeper: i64,
+}
+
+impl Edit {
+    fn new(at: Place, replaced: &'static str, by: &'static str) -> Self {
+        Self {
+            at,
+            replaced,
+            by,
+            moves_from: at.1 + width(replaced),
+            closes: None,
+            deeper: 0,
+        }
+    }
+
+    const fn closing(self, start: Place, deeper: i64) -> Self {
+        Self {
+            closes: Some(start),
+            deeper,
+            ..self
+        }
+    }
+}
+
+/// The classes of what else differs, where the oracle can't read one of the [`spellings`] that the
+/// shell takes. The evidence is the oracle's own answer on the twin of the script, which has another
+/// spelling of the same thing in each of those places. What the port finds there, it must find in
+/// the script too, and the shell must run each form.
+fn spelled_for_upstream(
+    classes: &[&'static Deviation],
+    script: &str,
+    filename: &str,
+    shell: Option<&str>,
+    port: &[CommentKey],
+    oracle: &[CommentKey],
+    runner: Option<&Oracle>,
+) -> Option<Vec<&'static Deviation>> {
+    let is_fatal = |k: &CommentKey| FATAL_PARSE_CODES.contains(&k.code);
+    let spellings = spellings(script, filename, shell)?;
+    if spellings.is_empty() || port.iter().any(is_fatal) {
+        return None;
+    }
+    let edits: Vec<&Edit> = spellings.iter().flat_map(|s| &s.edits).collect();
+    let is_advice = |k: &CommentKey| {
+        let holds = |(start, end)| (start..=end).contains(&(k.line, k.column));
+        let gives = |form: &Spelling| form.advice.contains(&k.code) && holds(form.place);
+        spellings.iter().any(gives)
+    };
+    let is_the_refusal = |k: &CommentKey| is_fatal(k) || is_advice(k);
+    // Where the oracle refuses the script, the port must have the rest of its findings. Where it
+    // reads something else there, they must be the ones that it gives for this script.
+    let times = |keys: &[CommentKey], k: &CommentKey| keys.iter().filter(|o| *o == k).count();
+    let is_explained = if codes(oracle).contains(&1072) {
+        oracle
+            .iter()
+            .all(|k| is_the_refusal(k) || times(oracle, k) <= times(port, k))
+    } else {
+        oracle_on_a_twin(runner?, script, filename, shell)? == oracle
+    };
+    let twin = with_edits(script, &edits)?;
+    let keys = crate::port_keys(&twin, filename, shell).ok()?;
+    let moved = |k: &CommentKey| {
+        let columns = |start, end| columns_after_edits(&edits, start, end);
+        moved_to(k, columns, |start, end| {
+            depth_after_edits(&edits, start, end)
+        })
+    };
+    if !is_explained
+        || !port.iter().map(moved).eq(keys.iter().cloned())
+        || !self::spellings(&twin, filename, shell)?.is_empty()
+    {
+        return None;
+    }
+    let interpreter = interpreter(script, filename, shell)?;
+    let runs = |s: &Spelling| crate::shells::shell_parses(interpreter, &[], &s.probe) == Some(true);
+    if !spellings.iter().all(runs) {
+        return None;
+    }
+    let answer = oracle_on_a_twin(runner?, &twin, filename, shell)?;
+    agree_or_explain(classes, &twin, filename, shell, &keys, &answer, runner)
+}
+
+/// The script with each edit. `None` where the text that an edit replaces is not there.
+fn with_edits(script: &str, edits: &[&Edit]) -> Option<String> {
+    let mut places = Vec::new();
+    for edit in edits {
+        let start = byte_at(script, edit.at.0, edit.at.1)?;
+        script[start..].starts_with(edit.replaced).then_some(())?;
+        places.push((start, *edit));
+    }
+    // The last edit of a form follows those inside the form.
+    places.sort_by_key(|(start, _)| *start);
+    let mut twin = script.to_string();
+    for (start, edit) in places.into_iter().rev() {
+        twin.replace_range(start..start + edit.replaced.len(), edit.by);
+    }
+    Some(twin)
+}
+
+/// The columns that the text of an edit takes.
+fn width(text: &str) -> i64 {
+    text.bytes().map(|_| 1).sum()
+}
+
+/// The start and end column of a range in the twin.
+fn columns_after_edits(edits: &[&Edit], start: Place, end: Place) -> (i64, i64) {
+    let mut moved = (start.1, end.1);
+    for edit in edits {
+        let from = (edit.at.0, edit.moves_from);
+        let added = width(edit.by) - width(edit.replaced);
+        if start.0 == from.0 && start >= from {
+            moved.0 += added;
+        }
+        let holds_the_edit = start >= from || edit.closes.is_some_and(|opening| start < opening);
+        if end.0 == from.0 && (end > from || end == from && holds_the_edit) {
+            moved.1 += added;
+        }
+    }
+    moved
+}
+
+/// How much deeper in the tree a range stands in the twin.
+fn depth_after_edits(edits: &[&Edit], start: Place, end: Place) -> i64 {
+    let holds = |edit: &&&Edit| {
+        let after = (edit.at.0, edit.moves_from);
+        edit.closes
+            .is_some_and(|opening| opening <= start && end <= after)
+    };
+    edits.iter().filter(holds).map(|edit| edit.deeper).sum()
+}
+
+/// The forms in a script that the port reads and upstream does not, each with a spelling that
+/// upstream reads as the port reads the form. `None` where the port can't parse the script.
+fn spellings(script: &str, filename: &str, shell: Option<&str>) -> Option<Vec<Spelling>> {
+    let parsed = rshellcheck_core::parser::parse_script_with(
+        filename,
+        script,
+        shell.is_some(),
+        shell_hint(filename, shell),
+    );
+    let span = |token: &Token| {
+        let (start, end) = parsed.positions.get(&token.id())?;
+        Some((reported_place(script, start)?, reported_place(script, end)?))
+    };
+    let mut found = Vec::new();
+    parsed.root?.visit_preorder(&mut |token| {
+        found.extend(function_without_braces(script, token, &span));
+    });
+    found.into_iter().collect()
+}
+
+/// A function whose body is another compound command than a group: `f() { if ..; fi; }` for
+/// `f() if ..; fi`.
+fn function_without_braces(
+    script: &str,
+    token: &Token,
+    span: &impl Fn(&Token) -> Option<Span>,
+) -> Vec<Option<Spelling>> {
+    use rshellcheck_core::ast::InnerToken;
+    let InnerToken::T_Function { keyword, body, .. } = &*token.inner else {
+        return Vec::new();
+    };
+    let Some((example, closing)) = compound_command_like(body) else {
+        return Vec::new();
+    };
+    let place = span(token).zip(span(body));
+    let place = place.and_then(|((_, after), (start, _))| {
+        Some((start, end_before(script, body, after, closing, span)?))
+    });
+    let header = if *keyword { "function f" } else { "f()" };
+    let spelling = place.map(|(start, end)| Spelling {
+        probe: format!("{header} {example}\nf\n"),
+        edits: vec![
+            Edit::new(start, "", " { "),
+            Edit::new(end, "", "; }").closing(start, 3),
+        ],
+        // SC1065 reads the `((` after `function name` as parameters.
+        advice: &[1064, 1065],
+        place: (start, end),
+    });
+    vec![spelling]
+}
+
+/// Where a compound command ends that `closing` ends. Its span can be that of its first keyword, and
+/// the function around it ends at `after`, which is behind any spacing and comment.
+fn end_before(
+    script: &str,
+    command: &Token,
+    after: Place,
+    closing: &[&str],
+    span: &impl Fn(&Token) -> Option<Span>,
+) -> Option<Place> {
+    let mut inside = span(command)?.0;
+    command.visit_preorder(&mut |token| {
+        // A here document can stand behind the function.
+        let end = span(token).map(|(_, end)| end).filter(|end| *end <= after);
+        if token.id() != command.id()
+            && let Some(end) = end
+        {
+            inside = inside.max(end);
+        }
+    });
+    let from = byte_at(script, inside.0, inside.1)?;
+    let text = script.get(from..byte_at(script, after.0, after.1)?)?;
+    let is_spacing = |text: &str| {
+        let text = text.replace("\\\n", "");
+        let text = text.trim_start_matches([' ', '\t']);
+        text.is_empty() || text.starts_with('#') && !text.contains('\n')
+    };
+    let ends = closing.iter().flat_map(|closing| {
+        let ends = text.match_indices(closing);
+        ends.map(|(at, _)| from + at + closing.len())
+    });
+    let end = ends
+        .filter(|end| is_spacing(&script[*end..from + text.len()]))
+        .min()?;
+    let before = &script[..end];
+    let line = before.matches('\n').count() + 1;
+    let column = before.rsplit('\n').next()?.chars().count() + 1;
+    Some((i64::try_from(line).ok()?, i64::try_from(column).ok()?))
+}
+
+/// A command of the same kind as the body of a function, where the body is no group, and what ends
+/// it. The command ends with 0 at once. Bash also takes braces around the commands of a `for` or
+/// `select` loop.
+fn compound_command_like(body: &Token) -> Option<(&'static str, &'static [&'static str])> {
+    use rshellcheck_core::ast::InnerToken;
+    Some(match &*body.inner {
+        InnerToken::T_IfExpression { .. } => ("if :; then :; fi", &["fi"]),
+        InnerToken::T_WhileExpression { .. } => ("while ! :; do :; done", &["done"]),
+        InnerToken::T_UntilExpression { .. } => ("until :; do :; done", &["done"]),
+        InnerToken::T_ForIn { .. } => ("for i in 1; do :; done", &["done", "}"]),
+        InnerToken::T_ForArithmetic { .. } => ("for ((; 0; )); do :; done", &["done", "}"]),
+        InnerToken::T_SelectIn { .. } => ("select i in; do :; done", &["done", "}"]),
+        InnerToken::T_CaseExpression { .. } => ("case a in a) ;; esac", &["esac"]),
+        InnerToken::T_Condition { .. } => ("[[ a ]]", &["]]"]),
+        InnerToken::T_Arithmetic(_) => ("(( 2 > 1 ))", &["))"]),
+        _ => return None,
+    })
 }
 
 /// The parse-error class of [`sanctioned`], where the oracle misses the end of a here document.
@@ -5183,6 +5467,164 @@ mod tests {
             ["a#b", "a#g"]
         );
         assert_eq!(names("function #a\nfunction"), Vec::<&str>::new());
+    }
+
+    /// The port's and the oracle's findings, and the classes for a changed pair of them.
+    fn assert_only_the_exact_findings_are_sanctioned(runner: &Oracle, shell: &str, script: &str) {
+        let port = crate::port_keys(script, "-", Some(shell)).expect("port");
+        let (comments, _) = runner.check_one(script, Some(shell)).expect("oracle runs");
+        let oracle = crate::oracle_keys(&comments);
+        assert_ne!(port, oracle, "{shell}: {script}");
+        assert!(!codes(&port).contains(&1072), "{shell}: {script}");
+        let sanctions = |port: &[CommentKey], oracle: &[CommentKey], runner| {
+            ids(&sanctioned(script, "-", Some(shell), port, oracle, runner))
+        };
+        assert_eq!(
+            sanctions(&port, &oracle, Some(runner)),
+            ["upstream-false-parse-error"],
+            "{shell}: {script}"
+        );
+        assert_eq!(sanctions(&port, &oracle, None), [""; 0], "{script}");
+        let unrelated = |keys: &[CommentKey]| [keys, &[key(9999)]].concat();
+        let changed = [
+            (unrelated(&port), oracle.clone()),
+            (port.clone(), unrelated(&oracle)),
+        ];
+        for (port, oracle) in changed {
+            assert_eq!(sanctions(&port, &oracle, Some(runner)), [""; 0], "{script}");
+        }
+        for index in 0..port.len() {
+            let mut shifted = port.clone();
+            shifted[index].column += 1;
+            assert_eq!(
+                sanctions(&shifted, &oracle, Some(runner)),
+                [""; 0],
+                "{script}"
+            );
+        }
+    }
+
+    /// The oracle answers for `f() { if ..; fi; }`. `$x` stands behind each place that has another
+    /// text there, and SC2120 spans the whole function.
+    #[test]
+    fn a_function_body_without_braces_needs_the_oracles_answer_with_them() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        for script in [
+            "f() if true; then echo $1; fi; f; echo $x\n",
+            "f() while false; do echo $1; done >$x; f; echo $x\n",
+            "f()\nuntil true; do echo $x; done; f; echo $x\n",
+            "\tf() for i in $1; do\n\techo $i; done; f; echo $x\n",
+            "f() case $1 in a) echo $x ;; esac; f a; echo $x\n",
+            "f() for i in 1; do echo $i; done # done\necho $x\n",
+            "f() case $1 in a) echo $x ;; esac \\\n >$x # comment\nf; echo $x\n",
+            "f() if g() while $a; do echo $x; done; then echo $x; fi; f; echo $x\n",
+        ] {
+            for shell in ["bash", "dash", "sh"] {
+                assert_only_the_exact_findings_are_sanctioned(&runner, shell, script);
+            }
+        }
+        for script in [
+            "f() [[ $1 == $x ]]; f a; echo $x\n",
+            "function f [[ $1 == $x ]]; f a; echo $x\n",
+            "f() for ((i = 0; i < $1; i++)); do echo $i; done; f a; echo $x\n",
+            "f() select i in $1; do echo $x; done; f a; echo $x\n",
+            "f() for i in $1; { echo $x; } # comment\nf a; echo $x\n",
+            "f() (( $1 > x )) # comment\nf; echo $x\n",
+            "function f (( $1 > x )); f 1; echo $x\n",
+            "function f(( $1 > x )); f 1; echo $x\n",
+        ] {
+            assert_only_the_exact_findings_are_sanctioned(&runner, "bash", script);
+        }
+    }
+
+    /// A failed run of the oracle on the twin is no answer.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_run_of_the_oracle_explains_no_other_spelling() {
+        let script = "f() if true; then echo $x; fi\n";
+        let shell = Some("bash");
+        let port = crate::port_keys(script, "-", shell).expect("port");
+        let twin = "f()  { if true; then echo $x; fi; }";
+        let on_the_twin = crate::port_keys(&format!("{twin}\n"), "-", shell).expect("port");
+        let no_body = CommentKey {
+            column: 5,
+            ..key(1064)
+        };
+        let oracle = [key(1073), no_body, key(1072)];
+        let sanctions = |oracle: &[CommentKey], fails| {
+            let answers: [(&str, &[CommentKey], bool); 1] = [(twin, &on_the_twin, fails)];
+            let script = (script, "-", shell);
+            sanctions_with_answers("probe-spelling", script, &port, oracle, &answers)
+        };
+        assert_eq!(sanctions(&oracle, false), ["upstream-false-parse-error"]);
+        assert_eq!(sanctions(&oracle, true), [""; 0]);
+        // SC1064 somewhere else is not about this function.
+        let elsewhere = [key(1073), key(1064), key(1072)];
+        assert_eq!(sanctions(&elsewhere, false), [""; 0]);
+    }
+
+    #[test]
+    fn the_twin_spells_each_form_for_upstream() {
+        let twin = |script: &str| {
+            let found = spellings(script, "-", Some("bash")).expect("parses");
+            let edits: Vec<&Edit> = found.iter().flat_map(|s| &s.edits).collect();
+            with_edits(script, &edits).expect("a twin")
+        };
+        for (script, expected) in [
+            (
+                "f() case a in\n\ta) [ $x ] ;;\nesac >x\n",
+                "f()  { case a in\n\ta) [ $x ] ;;\nesac; } >x\n",
+            ),
+            (
+                "f() { [ a = b ]; }; f() (echo)\n",
+                "f() { [ a = b ]; }; f() (echo)\n",
+            ),
+        ] {
+            assert_eq!(twin(script), expected);
+        }
+        assert!(spellings("if\n", "-", Some("bash")).is_none());
+    }
+
+    /// A shell that runs none of the forms gives no evidence.
+    #[test]
+    fn each_probe_ends_with_0_in_the_shells_that_have_its_form() {
+        for (shell, script) in [
+            (
+                "bash",
+                "function f if a; then b; fi; f() while a; do b; done; f() until a; do b; done",
+            ),
+            (
+                "bash",
+                "f() for a in b; do c; done; f() case a in b) ;; esac; f() [[ a ]]; f() ((a))",
+            ),
+            (
+                "bash",
+                "f() for ((;;)); do a; done; f() select a in b; do c; done",
+            ),
+            (
+                "dash",
+                "f() if a; then b; fi; f() while a; do b; done; f() until a; do b; done",
+            ),
+            (
+                "dash",
+                "f() for a in b; do c; done; f() case a in b) ;; esac",
+            ),
+        ] {
+            for spelling in spellings(script, "-", Some(shell)).expect("parses") {
+                assert_eq!(
+                    crate::shells::shell_parses(shell, &[], &spelling.probe),
+                    Some(true),
+                    "{shell}: {}",
+                    spelling.probe
+                );
+            }
+        }
+        assert_eq!(
+            crate::shells::shell_parses("dash", &[], "function f [[ a ]]\nf\n"),
+            Some(false)
+        );
     }
 
     #[test]

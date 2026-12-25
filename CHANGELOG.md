@@ -106,6 +106,10 @@
 - A keyword over a line continuation, such as `i\` and `f true; then`, is a keyword,
   as in the shell. So is one with the line continuation right behind it, such as
   `done\` and `| sort`. The parser refused both, as ShellCheck does.
+- A function body without braces, such as `f() case $1 in a) ;; esac` or
+  `f() [[ $1 ]]`, is valid in bash, and the first one in `sh` and `dash` too.
+  ShellCheck and the parser refused the script. In bash, `f() (( $1 > 2 ))`
+  compares, and no longer gets SC2210 for a redirection.
 
 ## [2.0.0] - 2026-12-12
 
