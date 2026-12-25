@@ -3118,10 +3118,14 @@ fn function_without_braces(
         probe: format!("{header} {example}\nf\n"),
         edits: vec![
             Edit::new(start, "", " { "),
-            Edit::new(end, "", "; }").closing(start, 3),
+            Edit::new(end, "", "; } ").closing(start, 3),
         ],
-        // SC1065 reads the `((` after `function name` as parameters.
-        advice: &[1064, 1065],
+        advice: if matches!(&*body.inner, InnerToken::T_Arithmetic(_)) {
+            // Upstream reads the `((` as subshells, and after `function name` as parameters.
+            &[1036, 1044, 1064, 1065, 1141]
+        } else {
+            &[1064]
+        },
         place: (start, end),
     });
     vec![spelling]
@@ -3217,7 +3221,8 @@ fn arithmetic_for_upstream(
 }
 
 /// Where a compound command ends that `closing` ends. Its span can be that of its first keyword, and
-/// the function around it ends at `after`, which is behind any spacing and comment.
+/// the function around it ends at `after`, which is behind any spacing and comment. A finding on the
+/// whole command spans the spacing too, so the end is there where no comment stands before it.
 fn end_before(
     script: &str,
     command: &Token,
@@ -3249,6 +3254,9 @@ fn end_before(
     let end = ends
         .filter(|end| is_spacing(&script[*end..from + text.len()]))
         .min()?;
+    if !script[end..from + text.len()].contains('#') {
+        return Some(after);
+    }
     let before = &script[..end];
     let line = before.matches('\n').count() + 1;
     let column = before.rsplit('\n').next()?.chars().count() + 1;
@@ -5657,6 +5665,10 @@ mod tests {
             "f() for i in 1; do echo $i; done # done\necho $x\n",
             "f() case $1 in a) echo $x ;; esac \\\n >$x # comment\nf; echo $x\n",
             "f() if g() while $a; do echo $x; done; then echo $x; fi; f; echo $x\n",
+            // SC2095 spans the space before the `<`, and what a line continuation puts there.
+            "f() while read -r x; do ssh h \"$x\"; done < $1; f a\n",
+            "f() while read -r x; do ssh h \"$x\"; done 2> $1; f a\n",
+            "f() while read -r x; do ssh h \"$x\"; done \\\n  < $1; f a\n",
         ] {
             for shell in ["bash", "dash", "sh"] {
                 assert_only_the_exact_findings_are_sanctioned(&runner, shell, script);
@@ -5671,6 +5683,10 @@ mod tests {
             "f() (( $1 > x )) # comment\nf; echo $x\n",
             "function f (( $1 > x )); f 1; echo $x\n",
             "function f(( $1 > x )); f 1; echo $x\n",
+            // The oracle has advice for each of these beside its refusal.
+            "f() (( (1 + 2) * 3 > $1 )); f 1; echo $x\n",
+            "f() (( $1 * (1 + 2) )); f 1; echo $x\n",
+            "f() (( $1 << 2 )); f 1; echo $x\n",
         ] {
             assert_only_the_exact_findings_are_sanctioned(&runner, "bash", script);
         }
@@ -5763,7 +5779,7 @@ mod tests {
         let script = "f() if true; then echo $x; fi\n";
         let shell = Some("bash");
         let port = crate::port_keys(script, "-", shell).expect("port");
-        let twin = "f()  { if true; then echo $x; fi; }";
+        let twin = "f()  { if true; then echo $x; fi; } ";
         let on_the_twin = crate::port_keys(&format!("{twin}\n"), "-", shell).expect("port");
         let no_body = CommentKey {
             column: 5,
@@ -5792,11 +5808,11 @@ mod tests {
         for (script, expected) in [
             (
                 "f() case a in\n\ta) [ 1 $o 1 ] ;;\nesac >x\n",
-                "f()  { case a in\n\ta) command [ 1 $o 1 ] ;;\nesac; } >x\n",
+                "f()  { case a in\n\ta) command [ 1 $o 1 ] ;;\nesac ; } >x\n",
             ),
             (
                 "function f (( a ? a${n}[1] = 2 : ${n}b[ i ] )); f\n",
-                "function f  { (( a ? (\"\"a${n}$((1)) = 2 ): ${n}b$(( i )) )); }; f\n",
+                "function f  { (( a ? (\"\"a${n}$((1)) = 2 ): ${n}b$(( i )) )); } ; f\n",
             ),
             (
                 "f() { [ a = b ]; }; f() (echo); echo $((a ? b : c)) $((1$x))\n",
