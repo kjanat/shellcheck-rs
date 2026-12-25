@@ -435,7 +435,8 @@ impl Oracle {
     }
 
     /// Check a single script, also returning the process exit status, which a
-    /// batch cannot attribute to one file.
+    /// batch cannot attribute to one file. As in a batch, a run that ended
+    /// another way than with 0 or 1 answers nothing, whatever it printed.
     pub fn check_one(
         &self,
         script: &str,
@@ -464,7 +465,9 @@ impl Oracle {
         enable: Option<&str>,
     ) -> Result<(Vec<Value>, i32), String> {
         let (comments, run) = self.run_named(name, script, shell, enable)?;
-        let comments = comments.ok_or_else(|| run.failure())?;
+        let comments = comments
+            .filter(|_| run.checked())
+            .ok_or_else(|| run.failure())?;
         Ok((comments, run.code()))
     }
 
@@ -987,8 +990,31 @@ mod tests {
     #[test]
     fn a_single_check_returns_the_exit_status_with_the_report() {
         let dir = Scratch::new("single-status");
-        let o = fake_oracle(dir.path(), r#"echo '{"comments":[]}'; exit 2"#);
-        assert_eq!(o.check_one("true\n", None), Ok((Vec::new(), 2)));
+        let o = fake_oracle(dir.path(), r#"echo '{"comments":[]}'; exit 1"#);
+        assert_eq!(o.check_one("true\n", None), Ok((Vec::new(), 1)));
+    }
+
+    /// A single check that failed answers nothing, as a batch does, even
+    /// when it printed a valid report first. A deviation class takes the
+    /// answer as evidence.
+    #[cfg(unix)]
+    #[test]
+    fn a_single_check_from_a_failed_run_answers_nothing() {
+        for (body, why) in [
+            (r#"echo '{"comments":[]}'; exit 2"#, "exit 2: "),
+            (
+                r#"echo '{"comments":[]}'; kill -9 $$"#,
+                "killed by a signal: ",
+            ),
+        ] {
+            let dir = Scratch::new("single-failed");
+            let o = fake_oracle(dir.path(), body);
+            let answer = o.check_one("true\n", None);
+            assert!(
+                answer.as_ref().is_err_and(|e| e.starts_with(why)),
+                "{body}: {answer:?}"
+            );
+        }
     }
 
     /// An oracle that hangs is killed when its allowance runs out, and the
