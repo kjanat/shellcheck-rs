@@ -523,10 +523,10 @@ dash: 0            # no line ends the document, and the script runs
 
 bash prints the same, and before it
 ``warning: here-document at line 1 delimited by end-of-file (wanted `E')``. ksh93
-1.0.4, busybox sh 1.35 and zsh 5.9 print it without the warning. mksh R59 stops at
-the first line of each script with `here document 'E' unclosed`. oksh 7.8, posh and
-yash refuse the command in the backticks, say that the document is missing, and run
-the lines below.
+1.0.4, busybox sh 1.35 and zsh 5.9 print it without the warning. mksh and lksh R59
+stop at the first line of each script with `here document 'E' unclosed`. oksh 7.8,
+loksh 7.8, posh and yash refuse the command in the backticks, say that the document
+is missing, and run the lines below.
 
 **You get**
 
@@ -577,16 +577,28 @@ body. The oracle's answer for that twin must equal the port's for the script.
 The oracle must read each end token of a twin as the end of a here document. For
 that the harness asks about the twin with a space after each of them. The oracle
 gives SC1118, "Delete whitespace after the here-doc end token", there and only
-there. In ``x=`cat <<E``, `E`, `` ` `` the document has its end, and one more `E` is
-a command, text in quotes or the body of another document. None of them gets
-SC1118, so the class explains no difference in such a script.
+there. In ``x=`cat <<E``, `E`, `` ` `` the document has its end. One more `E` is a
+command, text in quotes or the body of another document, and gets no SC1118.
+
+SC1118 says that a here document ends at the line, and not which one. In
+``x=`cat <<E``, `E`, `` `; cat <<E `` one more `E` ends the second document. So the
+class explains nothing where another document with the same end token starts before
+the added line and does not end before this one starts. It explains nothing where a
+`<<` with that word is no document of the script to the port, as in the argument of
+`trap`, in a comment, or for `<<\\E`, which ShellCheck ends at `E`. And where the
+oracle does not read one of the added lines as an end, the class needs end tokens
+that all differ. Some scripts with an open document and a second one with its end
+token count as a difference for that.
 
 The findings to explain must be those the oracle gives when the harness asks it
 about the script again. A shifted or an added finding on either side breaks the
 sanction. The class covers the shells that read the document as the port does: sh,
 dash, bash, ksh, busybox sh and zsh. In a script for mksh, oksh, loksh, posh or
 yash the port is wrong, and the difference counts. It counts for the shells that
-were not run too: osh, brush, bosh, FreeBSD sh and NetBSD sh.
+were not run too: osh, brush, bosh, FreeBSD sh and NetBSD sh. Both tools read a
+script with another name in the shebang, such as `#!/bin/lksh`, as bash. That is no
+evidence for its shell, so the difference counts there. A script that names no shell
+is bash to both.
 
 The port keeps an error of ShellCheck for a document whose body starts inside the
 backticks and has no end there, as in ``x=`cat <<E``, `hi`, `` ` ``. Both give
@@ -622,8 +634,9 @@ bash: 0
 
 bash prints the same as dash for the first script. dash reads `((` as two
 subshells and refuses the second script, as ShellCheck does. ksh93 1.0.4, mksh
-R59, oksh 7.8 and zsh 5.9 read both scripts as bash does. busybox sh 1.35, posh and
-yash read them as dash does.
+R59, oksh 7.8, loksh 7.8 and zsh 5.9 read both scripts as bash does. busybox sh 1.35,
+posh and yash read them as dash does. osh, brush, bosh, FreeBSD sh and NetBSD sh were
+not run. The port reads a script for them as one for bash (osh and brush) or sh.
 
 **You get**
 
@@ -652,9 +665,16 @@ close that way, and where the script parses in neither reading, the port reads a
 upstream does and gives upstream's comments, as in item 2: `cat <<E $((` with
 nothing below it gives SC1044 and "Here document was not correctly terminated."
 
-The port keeps an error of ShellCheck for the other forms with a line feed inside
-while a document waits: `for ((i=0;`, `$[ 1 +` and `$(echo -` on the line of the
-`<<E`. bash runs all three, and both tools refuse them.
+The port keeps an error of ShellCheck for other forms with a line feed inside while
+a document waits, such as `for ((i=0;`, `$[ 1 +`, `$(echo -`, `<(echo a` and
+`[[ a == @(a|` on the line of the `<<E`. The same goes for a `$((` that is no
+arithmetic, as in `$((echo a)`, `(echo b))`, and for arithmetic with a here document
+of its own, as in `$(( 1 + $(cat <<F`. bash runs all of them, and both tools refuse
+them.
+
+A line of the arithmetic can be the end token itself, as in `cat <<E; echo $(( 1 +`,
+`E`, `))`. ShellCheck ends the document there, reads the rest otherwise and does not
+refuse the script. No class covers that: the difference counts.
 
 ---
 

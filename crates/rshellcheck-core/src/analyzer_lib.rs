@@ -608,7 +608,10 @@ pub fn named_dialect(root: &Token) -> Option<Dialect> {
     Dialect::from_name(&get_candidate(root))
 }
 
-fn get_candidate(mut t: &Token) -> String {
+/// The shell that the script's first `shell=` directive, else its shebang, names. Empty where
+/// neither names one.
+#[must_use]
+pub fn get_candidate(mut t: &Token) -> String {
     loop {
         t = match &*t.inner {
             InnerToken::T_Script { shebang, .. } => return from_shebang(shebang),
