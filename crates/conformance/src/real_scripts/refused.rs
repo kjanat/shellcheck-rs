@@ -271,8 +271,10 @@ fn hidden_error(
     None
 }
 
-/// `line` with 0 for each code that a directive in it disables, which is the code of nothing. The
-/// line keeps its length, and a value that the parser can't read stays one.
+/// `line` with the code of nothing for each code that a directive in it disables: 0 for a range,
+/// and else the code without its thousands. So the end of a here document and a line in it stay
+/// two texts when both read like a directive, unless they differ in the thousands alone. The line
+/// keeps its length, and a value that the parser can't read stays one.
 fn disabling_nothing(line: &str) -> String {
     const KEY: &str = "disable=";
     if !line.contains("shellcheck") {
@@ -290,7 +292,12 @@ fn disabling_nothing(line: &str) -> String {
             .split(',')
             .map(|codes| match codes {
                 "all" => "SC0".to_string(),
-                codes => codes.replace(|c: char| c.is_ascii_digit(), "0"),
+                range if range.contains('-') => range.replace(|c: char| c.is_ascii_digit(), "0"),
+                code => {
+                    let hundreds = code.len().saturating_sub(3);
+                    let (thousands, rest) = code.split_at(hundreds);
+                    thousands.replace(|c: char| c.is_ascii_digit(), "0") + rest
+                }
             })
             .collect();
         changed.push_str(&codes.join(","));
@@ -612,12 +619,14 @@ mod tests {
 
     /// Here documents that end with a line that reads like a directive, each with that line last:
     /// the text of the word, and words that write it in parts.
-    const DOCUMENTS: [&str; 6] = [
+    const DOCUMENTS: [&str; 7] = [
         "cat <<'# shellcheck disable=all'\n# shellcheck disable=foo\n# shellcheck disable=all\n",
         "cat <<'# shell''check disable=all'\n\n# shellcheck disable=all\n",
         "cat <<-'# shellcheck dis''able=all'\n\n\t# shellcheck disable=all\n",
         "cat <<'# shellcheck disable=SC10''72'\n\n# shellcheck disable=SC1072\n",
         "a=$(cat <<'# shell''check disable=all'\n# shellcheck disable=all\n)\n",
+        "cat <<'# shellcheck disable=SC1000'\n# shellcheck disable=SC1072\n)\n\
+         # shellcheck disable=SC1000\n",
         "cat <<'# shell''check disable=1'; cat <<'# shell''check disable=1'\n\
          # shellcheck disable=1\n# shellcheck disable=1\n",
     ];
