@@ -230,28 +230,47 @@ fn completed_statement_notes(
     }
     // Demand a complete, independently parsable prefix that reproduces every
     // extra finding exactly. Never waive an arbitrary added SC1xxx diagnostic.
-    script
-        .char_indices()
-        .filter(|(_, c)| matches!(c, ';' | '\n' | '&'))
-        .any(|(i, c)| {
-            let prefix = &script[..i + c.len_utf8()];
-            let parsed = rshellcheck_core::parser::parse_script_with(
-                filename,
-                prefix,
-                shell.is_some(),
-                shell_hint(filename, shell),
-            );
-            if parsed.root.is_none()
-                || parsed
-                    .notes
-                    .iter()
-                    .any(|n| FATAL_PARSE_CODES.contains(&n.code))
-            {
-                return false;
-            }
-            crate::port_keys(prefix, filename, shell)
-                .is_ok_and(|keys| extra.iter().all(|k| keys.contains(k)))
+    completed_prefix(script, filename, shell, &extra)
+        .and_then(|prefix| crate::port_keys(prefix, filename, shell).ok())
+        .is_some_and(|keys| extra.iter().all(|k| keys.contains(k)))
+}
+
+/// The script up to where the last statement with one of `notes` is complete. `None` where that
+/// text does not parse.
+///
+/// The parser keeps a note from the end of its top-level statement on, whatever follows. So the
+/// prefixes that give all of `notes` come after those that do not, and a binary search finds the
+/// first one. A parse of each prefix in turn takes time that grows with the square of the length.
+fn completed_prefix<'a>(
+    script: &'a str,
+    filename: &str,
+    shell: Option<&str>,
+    notes: &[&CommentKey],
+) -> Option<&'a str> {
+    let hint = shell_hint(filename, shell);
+    let parse = |end: usize| {
+        let prefix = &script[..end];
+        rshellcheck_core::parser::parse_script_with(filename, prefix, shell.is_some(), hint)
+    };
+    let gives_each_note = |end: &usize| {
+        let given = parse(*end).notes;
+        notes.iter().all(|k| {
+            given.iter().any(|note| {
+                note.code == k.code
+                    && note.start.line == k.line
+                    && reported_place(script, &note.start) == Some((k.line, k.column))
+            })
         })
+    };
+    let ends: Vec<usize> = script
+        .match_indices([';', '\n', '&'])
+        .map(|(start, separator)| start + separator.len())
+        .collect();
+    let end = *ends.get(ends.partition_point(|end| !gives_each_note(end)))?;
+    let parsed = parse(end);
+    let is_fatal = |code| FATAL_PARSE_CODES.contains(&code);
+    let is_complete = parsed.root.is_some() && !parsed.notes.iter().any(|note| is_fatal(note.code));
+    is_complete.then(|| &script[..end])
 }
 
 fn unclosed_test_quote(script: &str, port: &[CommentKey], oracle: &[CommentKey]) -> bool {
@@ -1878,6 +1897,55 @@ mod tests {
             &unrelated,
             &oracle
         ));
+    }
+
+    /// The port's SC1037 on a script, and the prefix for it.
+    fn prefix_for_sc1037(script: &str) -> Option<&str> {
+        let shell = Some("bash");
+        let port = crate::port_keys(script, "-", shell).expect("port");
+        let notes: Vec<_> = port.iter().filter(|k| k.code == 1037).collect();
+        assert_eq!(notes.len(), 1, "{script}: {port:?}");
+        completed_prefix(script, "-", shell, &notes)
+    }
+
+    #[test]
+    fn the_prefix_for_a_note_ends_with_its_statement() {
+        for (complete, rest) in [
+            ("echo $10\n", "if\n"),
+            ("echo $10;", " if"),
+            ("echo $10 &", " if"),
+            ("true\necho \"$(a; b)\" $10;", " true; if\n"),
+            ("f() {\n\techo $10 # a; b\n\ttrue\n}\n", "true\nif\n"),
+            ("cat <<E; echo $10\na; b\nE\n", "true\nif\n"),
+        ] {
+            let script = format!("{complete}{rest}");
+            assert_eq!(prefix_for_sc1037(&script), Some(complete), "{script}");
+        }
+        // No separator ends this statement.
+        assert_eq!(prefix_for_sc1037("true; echo $10"), None);
+    }
+
+    /// A parse of every prefix takes as long as hundreds of parses of the script, and the search as
+    /// long as a dozen.
+    #[test]
+    fn a_long_script_does_not_need_a_parse_of_every_prefix() {
+        let lines = "true\n".repeat(1000);
+        let function = format!("f() {{\necho $10\n{lines}}}\n");
+        let last = format!("{lines}echo $10\n");
+        for complete in [function, last] {
+            let script = format!("{complete}if\n");
+            let port = crate::port_keys(&script, "-", Some("bash")).expect("port");
+            let notes: Vec<_> = port.iter().filter(|k| k.code == 1037).collect();
+            let start = std::time::Instant::now();
+            let parsed =
+                rshellcheck_core::parser::parse_script_with("-", &script, true, Some(Shell::Bash));
+            let limit = start.elapsed() * 100;
+            assert!(parsed.root.is_none());
+            let start = std::time::Instant::now();
+            let prefix = completed_prefix(&script, "-", Some("bash"), &notes);
+            assert!(start.elapsed() < limit, "{:?}", start.elapsed());
+            assert_eq!(prefix, Some(complete.as_str()));
+        }
     }
 
     /// ShellCheck reads a quote in the place of a test operator as a quoted operator, and has four
