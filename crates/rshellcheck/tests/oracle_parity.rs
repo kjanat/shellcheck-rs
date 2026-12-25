@@ -463,6 +463,18 @@ parity! {
             ("b.sh", b"#!/bin/sh\necho \"$a\"\nd=1\nC=2\n"),
         ],
     );
+    checkstyle_lists_clean_files_among_others = files(
+        &["-f", "checkstyle", "clean.sh", "a.sh", "clean.sh"],
+        &[("clean.sh", b"#!/bin/sh\necho hi\n"), ("a.sh", b"#!/bin/sh\necho $1\n")],
+    );
+    checkstyle_lists_clean_standard_input = Case {
+        args: &["-f", "checkstyle", "-"],
+        ..script(b"#!/bin/sh\necho hi\n")
+    };
+    checkstyle_lists_a_file_with_every_finding_excluded = files(
+        &["-f", "checkstyle", "-e", "SC2086", "a.sh"],
+        &[("a.sh", b"#!/bin/sh\necho $1\n")],
+    );
     #[cfg(unix)]
     an_input_below_a_file = files(
         &["-f", "json1", "a.sh/b.sh"],

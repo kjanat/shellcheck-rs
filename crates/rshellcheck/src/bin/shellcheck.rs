@@ -706,6 +706,12 @@ fn write_checkstyle(loaded: &[Input], out: &mut impl Write) {
     for i in loaded {
         match i {
             Input::Ok(l) => {
+                // `outputResults`: an input without comments is still listed.
+                if l.comments.is_empty() && l.failure.is_none() {
+                    let mut buf = String::new();
+                    checkstyle::render_file(&l.name, "", &[], &mut buf);
+                    let _ = out.write_all(buf.as_bytes());
+                }
                 for (file, comments) in file_groups(&l.comments) {
                     let contents = group_contents(&l.sys, &file);
                     let mut buf = String::new();
@@ -1088,6 +1094,10 @@ mod tests {
             out.contains(&checkstyle::render_failure("c.sh", MESSAGE)),
             "{out}"
         );
+
+        // `b.sh` has no findings, and `c.sh` has none because its analysis failed.
+        assert_eq!(out.matches("<file name='b.sh' >\n</file>\n").count(), 1);
+        assert_eq!(out.matches("<file name='c.sh' >").count(), 1);
 
         let (mut out, mut err) = (Vec::new(), Vec::new());
         write_tty(&injected(), false, 3, &mut out, &mut err);

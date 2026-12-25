@@ -53,6 +53,8 @@
 - "For more information" shows the same message as ShellCheck when a code has several.
   For `echo "$b" "$a"` it is now `a is referenced but not assigned`, the first in the
   order of the characters, and no longer the first in the script.
+- `--format=checkstyle` lists a file without findings as an empty `<file>` element, as
+  ShellCheck does. The port left such a file out.
 
 ## [2.0.0] - 2026-12-12
 
