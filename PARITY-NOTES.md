@@ -7,10 +7,11 @@ Correct output comes first. An entry's **Port** line says whether the port
 already differs. An entry that the port still reproduces is a bug to fix here.
 A difference needs a *sanctioned deviation*, a class that the conformance
 harness proves from evidence it gathers while comparing. Today there are nineteen
-classes: `upstream-false-parse-error` (the oracle rejects the file, the port
-does not, `<shell> -n` agrees with the port, and the oracle gives the port's
-findings for a twin of the script that it does parse), `interpreter-path-typo`,
-`upstream-function-tail-cd`, `completed-statement-notes`, `unclosed-test-quote`,
+classes: `upstream-false-parse-error` (the oracle rejects or misreads the file,
+the port does not, the shell agrees with the port, and the oracle gives the
+port's findings for a twin of the script that it does parse),
+`interpreter-path-typo`, `upstream-function-tail-cd`,
+`completed-statement-notes`, `unclosed-test-quote`,
 `added-dialect`, `stable-trap-variables`, `equal-constants`,
 `backticks-over-lines`, `backticks-end-here-document`,
 `signal-only-cleanup-trap`, `refused-by-bash`, `split-keyword`,
@@ -145,8 +146,7 @@ the correct one. ksh93 accepts the `!` too, so for a ksh93 script that error is
 wrong in both tools. Only the SC9002 check takes it, in the text of a trap. It also still fails for every shape bash itself rejects: `! &`,
 `! ;;`, `! | true`, `! && true`, `( ! )`. A script that still does not parse
 with the `!` accepted is parsed again without it, so `!;done` gets upstream's
-error at the `!`. This is the port's only dialect-aware
-parse decision; the parser learns the dialect from `--shell`, else a file-wide
+error at the `!`. The parser learns the dialect from `--shell`, else a file-wide
 `shell=` directive, else the shebang, else bash.
 
 The harness asks the shell that the port checks the script as, so a `shell=`
@@ -750,6 +750,192 @@ refuse the script. No class covers that: the difference counts.
 
 ---
 
+### 16. A function body without braces does not parse
+
+**Reproduce**
+
+```sh
+cat > body.sh <<'EOF'
+f() case $1 in
+  a) echo ok ;;
+esac
+f a
+echo $undefined
+EOF
+bash body.sh; dash body.sh; shellcheck -s bash body.sh
+printf 'f() (( 2 > 1 ))\nf && echo yes\n' | bash
+printf 'f() (( 2 > 1 ))\nf && echo yes\n' | shellcheck -s bash -
+```
+
+**What the shells do.** Both print `ok`. POSIX has any compound command as the
+body of a function. Bash takes `if`, `while`, `until`, `for`, `case`, `select`,
+`[[ .. ]]` and `(( .. ))` there, also after the keyword `function`. Dash takes
+the first five, and has no such keyword. The second script prints `yes`: bash
+reads arithmetic, and two subshells only where the text is none. Neither ksh nor
+busybox was at hand to ask.
+
+**You get**
+
+```
+-:1:1: error: Couldn't parse this function. Fix to allow more checks. [SC1073]
+-:1:5: error: Expected a { to open the function definition. [SC1064]
+-:1:5: error:  Fix any mentioned problems and try again. [SC1072]
+```
+
+```
+-:1:10: warning: This is a file redirection. Was it supposed to be a comparison or fd operation? [SC2210]
+```
+
+**Why.** `readFunctionDefinition` looks for a `{` or a `(`, and then reads
+`readBraceGroup <|> readSubshell`.
+
+**Port: fixed, not reproduced.** Deviation `upstream-false-parse-error`. The port
+reads what bash takes for bash, and what dash takes for `sh` and `dash`. For the
+other dialects it keeps upstream's error. It also keeps it for the bodies that
+bash refuses, such as `f() echo`, `f() [ a = b ]` and `f() ! true`, which dash
+partly takes. The same goes for a loop with braces around its commands in `sh` and
+`dash`, and for a function right after `coproc`, where bash takes none. A script
+that still does not parse gets upstream's comments, as in item 2.
+
+The body gets the findings that it would get between braces. So SC2264 does not
+warn of `f() for i in "$@"; do f; done`: without arguments, the loop runs nothing.
+A redirection behind the body counts as outside the function, as
+upstream reads one behind a `}`. The shells open it at each call, so both tools lack
+SC2120 for `f() { echo; } >"$1"; f`, and the port also lacks it without braces.
+
+The harness asks the shell that the port checks the script as whether it accepts
+the script. A script that sets `extglob` gets that option there, if bash certainly
+runs `shopt -s extglob` above the first extended glob. The harness accepts only this:
+
+- The option stands alone on its line. Each line above it is empty, a comment, `set`
+  with options such as `-e` or `-o pipefail`, `shopt` with options such as `nullglob`,
+  or an assignment of plain text or `"$IFS"`. Any other command there could stop bash,
+  as `eval "$x"`, a trap, an alias or an unset variable can.
+- No other text names `extglob` or posix mode, and `shopt` stands only where it is a
+  command. That goes for comments too.
+- The whole text of an `eval` is one assignment. A `trap` for `DEBUG`, `ERR` or
+  `RETURN` and each `shopt` have no expansion.
+- The script has no no-break space, carriage return or other such character, which the
+  parser reads in another way than bash.
+
+A sourced file, a value in that assignment, or a command whose own name comes from
+variables or escapes could still undo the option, and the harness does not look at
+that. `-n` runs no `alias` either, so a script that has aliases and switches
+them on is never explained in this way.
+
+The shell also runs a function with a body of the same kind. The harness then asks
+the oracle about the same script with `{` before the body and `; }` behind it. The
+port's findings on that twin must be its findings on the script, moved by the added
+text. The oracle's findings on the twin must equal them or satisfy another class.
+What the oracle finds in the script beside the refusal and its advice there (SC1064,
+and for `((` also SC1036, SC1044, SC1065 and SC1141), the port must find too. Where
+the oracle refuses nothing, as for `f() (( 2 > 1 ))`, its findings must be the ones
+that it gives when asked again about the script. A finding on a whole loop also spans
+a comment behind it. The twin has none there, so that difference counts.
+
+---
+
+### 17. A test whose operator comes from an expansion does not parse
+
+**Reproduce**
+
+```sh
+cat > operator.sh <<'EOF'
+code=0; cop=-eq
+[ $code $cop 0 ] && echo equal
+echo $undefined
+EOF
+bash operator.sh; dash operator.sh; shellcheck -s bash operator.sh
+```
+
+**What the shells do.** Both print `equal`. `[` is an ordinary command, and gets
+its operator after the expansion. This also holds for `[ $op x ]`,
+`[ ! -$op x ]` and `[ "$a" "$@" ]`. In `[[ 1 $cop 1 ]]` the operator is part of
+the grammar, and bash refuses it: `conditional binary operator expected`.
+
+**You get**
+
+```
+-:2:1: error: Couldn't parse this test expression. Fix to allow more checks. [SC1073]
+-:2:9: error: Expected test to end here (don't wrap commands in []/[[]]). Fix any mentioned problems and try again. [SC1072]
+```
+
+**Port: fixed, not reproduced.** Deviation `upstream-false-parse-error`. For
+bash, `sh` and `dash`, the port reads such a test as a command with the name `[`,
+so SC2086 and SC2154 look at each word. It does so only where the words make a
+test: `$op`, `"$op"` or `-$op` is the second of three words or the first of two,
+after any `!`, between any `-a` and `-o`. Where upstream is right to refuse, the
+port keeps its error: `[ $a eq 0 ]`, `[ -f $a $b ]`, `[ $a/x $b ]`, and
+`[ grep $x file ]`, which is a command between brackets.
+
+The harness asks as in item 16. The twin has `command ` before the `[`, which
+upstream then reads as a command too. In `[ $op /bin ]`, upstream's SC1076
+(*"Trying to do math?"*) counts as part of the refusal.
+
+---
+
+### 18. Two kinds of assignment in arithmetic are read as subshells
+
+**Reproduce**
+
+```sh
+cat > arithmetic.sh <<'EOF'
+n=dict; i=1
+((${n}_list[i]=(i>=2?i:3)+1))
+echo $undefined
+EOF
+bash arithmetic.sh; shellcheck -s bash arithmetic.sh
+printf 'n=dict\n((${n}_list[1]=3))\n' | shellcheck -s bash -
+printf 'a=1\n((a?a=0:1))\necho $a\n' | bash
+```
+
+**What the shells do.** Bash expands the text and then evaluates it, so
+`${n}_list[i]` and `a${n}` name a variable. It reads the middle of `a ? b : c` as
+if it stood in parentheses, with assignments and commas, and the last script
+prints `0`. Dash also takes the assignment, without the comma, and has no arrays.
+
+**You get**
+
+```
+-:2:1: error: Couldn't parse this ((..)) command. Fix to allow more checks. [SC1073]
+-:2:1: note: The mentioned syntax error was in this ((..)) command. [SC1009]
+-:2:12: error:  Fix any mentioned problems and try again. [SC1072]
+```
+
+Without parentheses inside, upstream can read the same command as a subshell in a
+subshell, and says so for the second and third script:
+
+```
+-:2:1: error: Shells disambiguate (( differently or not at all. For subshell, add spaces around ( . For ((, fix parsing errors. [SC1105]
+-:2:3: error: This is interpreted as a command name containing '='. Bad assignment or comparison? [SC2276]
+-:2:3: warning: This is a glob used as a command name. Was it supposed to be in ${..}, array, or is it missing quoting? [SC2211]
+```
+
+**Why.** `readExpansion` has no array index, `readVariable` ends at a `$`, and
+the middle operand of `?:` is `readTrinary`, which has no assignment.
+
+**Port: fixed, not reproduced.** Deviation `upstream-false-parse-error`. The port
+reads an index after `${n}` or `${n}_list`, and a name with an expansion in it,
+for bash. It reads an assignment in the middle of `?:` for bash, `sh` and `dash`,
+and a comma there for bash. `$n[0]` keeps SC1087, which asks for braces.
+
+Both shells refuse `a ? b = 1 : c = 2`, an assignment to the whole expression. The
+port gives upstream's SC1102 or SC1105 there. Upstream takes such an assignment
+where the middle has none, as in `a ? 1 : c = 2`, and the port still does too.
+
+The port reads each index as arithmetic. So it gives SC2154 for the `key` of
+`${n}_map[key]` also where that is an associative array: the script does not say
+which variable `${n}_map` names.
+
+The harness asks as in item 16. The twin has `${n}_list$((i))` for
+`${n}_list[i]`, `""a${n}` for `a${n}`, and `a ? (b = 1) : c` for
+`a ? b = 1 : c`. Upstream reads each of these, and the values it checks are the
+same. In a redirection, such as the body of a here document, SC2257 warns of the
+assignment without parentheses and says nothing of the twin's. That difference
+counts.
+
+---
+
 ## Consistent but surprising
 
 ### 6. An error positioned inside quotes that were never quotes
@@ -1054,19 +1240,8 @@ ceiling. And a shell stops at its first error, which need not be where the port
 stops. The run names each script that the shells refuse, with the line where the
 port stops, for a reader to check.
 
-A shell accepts 5 of the 13 scripts that the port does not read to the end:
-
-| script                                              | line  | text                                                                       |
-| --------------------------------------------------- | ----- | -------------------------------------------------------------------------- |
-| `akinomyoga/ble.sh/archive/getopt1.sh`              | 51    | `if [ ! -$type "$oarg" ]; then`                                            |
-| `akinomyoga/ble.sh/memo/benchmark/202607-dict.sh`   | 777   | `((${dict}_deps[i]=(ldep>=rdep?ldep:rdep)+1))`                             |
-| `akinomyoga/ble.sh/src/edit.sh`                     | 12120 | `((_ble_edit_ind<0?_ble_edit_ind=0:(_ble_edit_ind>N&&(_ble_edit_ind=N))))` |
-| `akinomyoga/ble.sh/src/util.sh`                     | 1774  | `((${dict}_deps[i]=(ldep>=rdep?ldep:rdep)+1))`                             |
-| `pyenv/pyenv/plugins/python-build/bin/python-build` | 150   | `[ $# -eq 0 ] \|\| [ "$(osx_version)" "$@" ]`                              |
-
-ShellCheck refuses all five too. It stops at the same place in the first and the
-last. In the other three it stops earlier, at the `#` in a function name (lines
-87, 378 and 472). The run fails when the number rises above `--refused-ceiling` in
+A shell accepts none of the 8 scripts that the port does not read to the end.
+The run fails when the number rises above `--refused-ceiling` in
 `.cargo/config.toml`, and prints a note to lower it when the number falls.
 
 ## Measuring the typed syntax errors: `conformance syntax-errors`

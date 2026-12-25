@@ -5,12 +5,81 @@ use super::InnerToken;
 use super::PResult;
 use super::Parser;
 use super::Position;
+use super::ReadingOfTheShell;
 use super::Severity;
+use super::Shell;
 use super::Token;
 use super::ast_lib;
 use super::columns;
 use crate::syntax_error::Construct;
 use reblessive::Stk;
+
+/// Whether the words between `[` and `]` are tests, joined by `-a` and `-o`,
+/// and the operator of at least one of them comes from an expansion.
+fn has_unknown_operator(words: &[Token]) -> bool {
+    let is_literal =
+        |word: &Token, ops: &[&str]| literal(word).is_some_and(|text| ops.contains(&text));
+    let mut is_unknown = false;
+    let mut is_test = |test: &[Token]| {
+        let negations = test.iter().take_while(|word| is_literal(word, &["!"]));
+        match &test[negations.count()..] {
+            [_] => true,
+            [op, _] if may_be_an_operator(op) => {
+                is_unknown = true;
+                true
+            }
+            // A command between brackets, as in `[ grep $x file ]`.
+            [a, op, _] if may_be_an_operator(op) && !is_literal(a, COMMON_COMMANDS) => {
+                is_unknown = true;
+                true
+            }
+            [op, _] => literal(op).is_some_and(|op| op.len() == 2 && op.starts_with('-')),
+            [_, op, _] => is_literal(op, crate::data::BINARY_TEST_OPS),
+            _ => false,
+        }
+    };
+    words
+        .split(|word| is_literal(word, &["-a", "-o"]))
+        .all(&mut is_test)
+        && is_unknown
+}
+
+/// `$op`, `"$op"` and `-$op`. In `$dir/file` the text around the expansion
+/// makes no operator.
+fn may_be_an_operator(word: &Token) -> bool {
+    let InnerToken::T_NormalWord(parts) = &*word.inner else {
+        return false;
+    };
+    let parts = match parts.as_slice() {
+        [part] if let InnerToken::T_DoubleQuoted(parts) = &*part.inner => parts,
+        _ => parts,
+    };
+    let is_dash = |part: &Token| matches!(&*part.inner, InnerToken::T_Literal(s) if s == "-");
+    let expansions = match parts.as_slice() {
+        [dash, rest @ ..] if is_dash(dash) => rest,
+        all => all,
+    };
+    !expansions.is_empty()
+        && expansions.iter().all(|part| {
+            matches!(
+                &*part.inner,
+                InnerToken::T_DollarBraced { .. }
+                    | InnerToken::T_DollarExpansion(_)
+                    | InnerToken::T_Backticked(_)
+            )
+        })
+}
+
+/// The text of a word without quotes and expansions.
+fn literal(word: &Token) -> Option<&str> {
+    match &*word.inner {
+        InnerToken::T_NormalWord(parts) => match parts.as_slice() {
+            [part] if let InnerToken::T_Literal(text) = &*part.inner => Some(text),
+            _ => None,
+        },
+        _ => None,
+    }
+}
 
 impl Parser {
     /// `readConditionCommand`: a condition plus optional redirects, wrapped in
@@ -19,7 +88,25 @@ impl Parser {
     pub(super) async fn read_condition_command(&mut self, stk: &mut Stk) -> PResult<Token> {
         let m = self.mark();
         let start = self.pos();
-        let Ok(cond) = self.read_condition(stk).await else {
+        if self.tests_by_word.contains(&m.idx) {
+            return self.read_simple_command(stk).await;
+        }
+        let is_single = self.peek() == Some('[') && self.peek_at(1) != Some('[');
+        let before = is_single.then(|| self.checkpoint());
+        let mut cond = self.read_condition(stk).await;
+        if cond.is_err()
+            && self.unknown_test_operator.take() == Some(m.idx)
+            && let Some(before) = before
+        {
+            self.go_back_to(before);
+            if self.is_test_with_an_unknown_operator(stk).await {
+                self.reading_of_the_shell = ReadingOfTheShell::Taken;
+                self.tests_by_word.insert(m.idx);
+                return self.read_simple_command(stk).await;
+            }
+            cond = self.read_condition(stk).await;
+        }
+        let Ok(cond) = cond else {
             // As in `readCommand`'s `choice`: once the test expression has
             // consumed input there is no falling back to a simple command.
             if self.idx != m.idx {
@@ -97,6 +184,52 @@ impl Parser {
             id,
             InnerToken::T_Redirecting { redirs, cmd: cond },
         ))
+    }
+
+    /// Whether `[ $a $op $b ]` is next: a test whose operator the shell learns
+    /// when it runs it. Upstream needs to read the operator, and refuses the
+    /// script. `[` is an ordinary command, so the test is then read as one. See
+    /// PARITY-NOTES.md, `upstream-false-parse-error`.
+    async fn is_test_with_an_unknown_operator(&mut self, stk: &mut Stk) -> bool {
+        self.peek_ahead(stk, async |p, stk| {
+            let command = p.read_simple_command(stk).await?;
+            let InnerToken::T_Redirecting { cmd, .. } = &*command.inner else {
+                return Err(());
+            };
+            let InnerToken::T_SimpleCommand { words, .. } = &*cmd.inner else {
+                return Err(());
+            };
+            let [bracket, operands @ .., end] = words.as_slice() else {
+                return Err(());
+            };
+            // `[$a` is another command.
+            let is_test = literal(bracket) == Some("[")
+                && literal(end) == Some("]")
+                && has_unknown_operator(operands);
+            is_test.then_some(()).ok_or(())
+        })
+        .await
+        .is_some()
+    }
+
+    /// Remember the innermost `[` where a word with an expansion stands in the
+    /// place of an operator: the next word, or `x` before another word.
+    fn note_unknown_test_operator(&mut self, x: &Token) {
+        let has_operands = matches!(
+            self.parse_shell_type(),
+            Shell::Bash | Shell::Sh | Shell::Dash
+        ) && self.reading_of_the_shell != ReadingOfTheShell::Refused;
+        let is_followed = !matches!(self.peek(), None | Some(']' | ')' | '\\' | '\n'));
+        if has_operands && is_followed && (may_be_an_operator(x) || self.expansion_ahead()) {
+            self.unknown_test_operator = self.open_starts.last().copied();
+        }
+    }
+
+    /// `$op`, `"$op"` or `-$op`.
+    fn expansion_ahead(&self) -> bool {
+        let mut offset = usize::from(self.peek() == Some('"'));
+        offset += usize::from(self.peek_at(offset) == Some('-'));
+        matches!(self.peek_at(offset), Some('$' | '`'))
     }
 
     pub(super) async fn read_condition(&mut self, stk: &mut Stk) -> PResult<Token> {
@@ -725,6 +858,9 @@ impl Parser {
                 1108,
                 &format!("You need a space before and after the {op} ."),
             );
+        }
+        if single {
+            self.note_unknown_test_operator(&x);
         }
         let typ = Self::cond_typ(single);
         let id = self.next_id_between(start, self.pos());

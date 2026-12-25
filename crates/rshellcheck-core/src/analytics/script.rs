@@ -387,12 +387,12 @@ pub(super) fn check_blatant_recursion(params: &Parameters, t: &Token, out: &mut 
     let InnerToken::T_Function { name, body, .. } = &*t.inner else {
         return;
     };
-    let seqs = get_command_sequences(body);
-    let first_seq = match seqs.as_slice() {
-        [seq] => *seq,
-        _ => return,
+    // The commands of a loop, a body that upstream refuses, need not run.
+    let (InnerToken::T_BraceGroup(commands) | InnerToken::T_Subshell(commands)) = &*body.inner
+    else {
+        return;
     };
-    let Some(first) = first_seq.first() else {
+    let Some(first) = commands.first() else {
         return;
     };
     recursion_check_list(params, name, first, out);

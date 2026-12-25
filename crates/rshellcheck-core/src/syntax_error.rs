@@ -128,7 +128,7 @@ pub enum ErrorKind {
     /// reads it as a comment.
     DirectiveWithoutCommand,
     /// A test that has its closing bracket and that this parser cannot read, such as
-    /// `[ "$a" $operator "$b" ]`. The shell may accept it.
+    /// `[ "$a" eq "$b" ]`. The shell may accept it.
     UnreadableTest,
     /// A problem that a ShellCheck comment of its own explains.
     Explained {
