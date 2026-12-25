@@ -16,9 +16,18 @@ const WORKFLOW: &str = ".github/workflows/rust.yml";
 /// The trigger is read in one form: `branches: [master]` or nothing, then `paths:` or nothing, with
 /// one `- "pattern"` per line. Blank lines and comment lines are skipped. A trigger with anything
 /// else in it, or a pattern that `matches` does not read, gives no path at all: a part of a list
-/// can lack an exclusion.
+/// can lack an exclusion. So does a workflow with a character that ends a line for some readers of
+/// YAML and not for `str::lines`, because a comment then hides what they read behind it.
 fn push_paths(workflow: &str) -> Option<Vec<String>> {
-    let is_text = |line: &&str| !line.trim().is_empty() && !line.trim_start().starts_with('#');
+    let other_line_ends = ['\r', '\u{85}', '\u{2028}', '\u{2029}'];
+    if workflow.replace("\r\n", "\n").contains(other_line_ends) {
+        return Some(Vec::new());
+    }
+    // Only spaces and tabs are blank in YAML. A no-break space is text.
+    let is_text = |line: &&str| {
+        let text = line.trim_start_matches([' ', '\t']);
+        !text.is_empty() && !text.starts_with('#')
+    };
     // The next key of `on`, or of the workflow, ends the trigger. Another indentation does not.
     let is_next_key = |line: &str| {
         let key = line.strip_prefix("  ").unwrap_or(line);
@@ -55,7 +64,7 @@ fn pattern_of(line: &str) -> Option<String> {
         .and_then(|rest| rest.strip_suffix('"'));
     let pattern = quoted.or_else(|| (!item.starts_with('*')).then_some(item))?;
     let is_read = |c: char| c.is_ascii_alphanumeric() || "._/-*".contains(c);
-    pattern.chars().all(is_read).then(|| pattern.to_string())
+    (!pattern.is_empty() && pattern.chars().all(is_read)).then(|| pattern.to_string())
 }
 
 /// Whether a path filter of GitHub Actions matches a path: `*` stops at a `/`, `**` does not, and
@@ -201,6 +210,7 @@ fn a_push_trigger_in_a_form_that_is_not_read_gives_no_path() {
         "    paths:\n      - a\n      -\tb\n",
         "    paths:\n      - a\n      -\n        b\n",
         "    paths:\n      - a\n        b\n",
+        "    paths:\n      - a\n      - \n",
         "    paths:\n      - a\n    tags: [v1]\n",
         "    paths:\n      - a\n      - 'b'\n",
         "    paths:\n      - a\n      - \"b\" # why\n",
@@ -211,6 +221,14 @@ fn a_push_trigger_in_a_form_that_is_not_read_gives_no_path() {
         "    paths:\n      - a\n      - \"b?\"\n",
         "    paths:\n      - a\n      - \"b+\"\n",
         "    paths:\n      - a\n      - \"[bc]\"\n",
+        // A no-break space is text in YAML, so this line goes on with the pattern above it.
+        "    paths:\n      - a\n        \u{a0}\n",
+        "    paths:\n      - a\n        \u{3000}\n",
+        // Some readers of YAML end the comment at these characters, and read the exclusion.
+        "    paths:\n      - a\n    # why\r      - \"!a\"\n",
+        "    paths:\n      - a\n    # why\u{85}      - \"!a\"\n",
+        "    paths:\n      - a\n    # why\u{2028}      - \"!a\"\n",
+        "    paths:\n      - a\n    # why\u{2029}      - \"!a\"\n",
     ] {
         let workflow = format!("on:\n  push:\n{trigger}  pull_request: null\n");
         assert_eq!(push_paths(&workflow), Some(Vec::new()), "{workflow}");
