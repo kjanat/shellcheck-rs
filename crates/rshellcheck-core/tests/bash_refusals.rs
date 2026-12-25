@@ -430,6 +430,13 @@ fn text_in_a_brace_command_expansion_gets_no_sc9003() {
         "echo ${\nl[\n}",
         "echo ${ a=(1 (2 3)); }",
         "echo ${ echo $(echo ${ a | then b; }); }",
+        // None of these `}` ends the text.
+        "echo ${ a '}' | then b; }",
+        "echo ${ a \\} | then b; }",
+        "echo ${ a \"${b}\" \"}\" | then b; }",
+        "echo ${ a $(b '}') | then b; }",
+        // The first `}` does, and the rest is text in the quotes.
+        "echo \"${ { a; } | then b; }\"",
     ] {
         assert_eq!(refusals(&spec(script)), [], "{script:?}");
     }
@@ -441,6 +448,27 @@ fn text_in_a_brace_command_expansion_gets_no_sc9003() {
             "Bash can't read this script: `then` can't start a command.".to_string()
         )]
     );
+}
+
+/// Bash 5.2 ends `${ ..; }` at the first `}` and reads the rest as commands. `bash -n` names the
+/// reported token for each of these.
+#[test]
+fn text_after_the_first_brace_of_a_command_expansion_gets_sc9003() {
+    let then = "Bash can't read this script: `then` can't start a command.";
+    let array = "Bash refuses this assignment: an array can't hold another array.";
+    for (script, column, message) in [
+        ("echo ${ { a; } | then b; }", 18, then),
+        ("echo ${ a {b,c} | then b; }", 19, then),
+        ("echo ${ { a | then b; } | then b; }", 27, then),
+        ("echo ${ { a; }; a=(1 (2)); }", 22, array),
+        ("echo ${ a() { b; }; a=(1 (2 3)); }", 26, array),
+    ] {
+        assert_eq!(
+            refusals(&spec(script)),
+            [(1, column, message.to_string())],
+            "{script:?}"
+        );
+    }
 }
 
 #[test]

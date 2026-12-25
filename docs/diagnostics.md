@@ -81,8 +81,8 @@ shell of the [validity matrix](validity.md). bash 4.0 to 5.3 refuse all of them.
 `a=(1 [b)`.
 
 The check reads scripts for bash only. It skips backticks and the text of a here document, which bash
-parses when the command runs. It also skips the commands of `${ ..; }`, which bash 5.2 reads as the
-text of a parameter expansion; a `$(..)` in there is still checked.
+parses when the command runs. It also skips the commands of `${ ..; }` up to the first `}`, which bash
+5.2 reads as the text of a parameter expansion; a `$(..)` in there is still checked.
 
 The check reports nothing when it can't tell how bash reads the text. `a[ # $(b | then) ]` is an
 example: the parser reads a comment, and bash reads a command substitution in an array index.

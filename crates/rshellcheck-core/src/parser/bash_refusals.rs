@@ -56,6 +56,7 @@ struct Place {
     substitution: Option<usize>,
     /// A directive disables the code here. The walk still learns which text is an array index.
     is_disabled: bool,
+    is_in_double_quotes: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -89,6 +90,7 @@ pub fn refusals_of_bash(script: &str, parsed: &ParseOutput) -> Vec<Refusal> {
             command: CommandPlace::Start,
             substitution: None,
             is_disabled: false,
+            is_in_double_quotes: false,
         },
     )];
     while let Some((token, mut place)) = pending.pop() {
@@ -98,7 +100,11 @@ pub fn refusals_of_bash(script: &str, parsed: &ParseOutput) -> Vec<Refusal> {
         place.is_disabled |= is_annotation_ignoring_code(REFUSED_BY_BASH, token);
         let is_a_list_of_words = place.command == CommandPlace::Arguments
             && matches!(&*token.inner, InnerToken::T_Condition { .. });
-        if is_a_list_of_words || text.is_something_else_in_bash(token) {
+        let is_text = matches!(
+            &*token.inner,
+            InnerToken::T_DollarBraceCommandExpansion { .. }
+        ) && (place.is_in_double_quotes || !text.has_commands_of_bash(token));
+        if is_a_list_of_words || is_text || text.is_something_else_in_bash(token) {
             let substitutions = text.substitutions_below(token).into_iter();
             pending.extend(substitutions.map(|(substitution, is_disabled)| {
                 let is_disabled = is_disabled || place.is_disabled;
@@ -120,6 +126,10 @@ pub fn refusals_of_bash(script: &str, parsed: &ParseOutput) -> Vec<Refusal> {
             }
             _ => place.substitution,
         };
+        let is_in_double_quotes = matches!(
+            &*token.inner,
+            InnerToken::T_DoubleQuoted(_) | InnerToken::T_DollarDoubleQuoted(_)
+        );
         let children = pending.len();
         token.inner.for_each_child(|child| {
             if !text.is_in_single_quotes(token, child) {
@@ -129,6 +139,7 @@ pub fn refusals_of_bash(script: &str, parsed: &ParseOutput) -> Vec<Refusal> {
                     Place {
                         command,
                         substitution,
+                        is_in_double_quotes,
                         ..place
                     },
                 ));
@@ -311,8 +322,7 @@ impl Text<'_> {
     }
 
     /// `(( a[$i ))` and `$((a) b)`, which this parser reads as subshells where bash reads
-    /// arithmetic, and `[[[ a ]]` and `!a`, whose first word is an ordinary command. bash before
-    /// 5.3 reads `${ a; }` as the text of a parameter expansion, and stops when the command runs.
+    /// arithmetic, and `[[[ a ]]` and `!a`, whose first word is an ordinary command.
     fn is_something_else_in_bash(&self, token: &Token) -> bool {
         let starts_with = |opening: &str| {
             let (start, _) = self.span_of(token)?;
@@ -322,7 +332,6 @@ impl Text<'_> {
             InnerToken::T_Subshell(_) => starts_with("((").is_some(),
             InnerToken::T_DollarExpansion(_) => starts_with("$((").is_some(),
             InnerToken::T_Array(_) => self.is_a_joined_substitution(token),
-            InnerToken::T_DollarBraceCommandExpansion { .. } => true,
             InnerToken::T_Banged(_) => {
                 starts_with("!").is_some_and(|(_, end)| !self.ends_a_word(end))
             }
@@ -333,6 +342,30 @@ impl Text<'_> {
                 .is_some_and(|(start, end)| !self.stands_apart(start) || !self.ends_a_word(end)),
             _ => false,
         }
+    }
+
+    /// bash before 5.3 reads `${ a; }` as the text of a parameter expansion, and stops when the
+    /// command runs. The first `}` ends that text: in `${ { a; } | then b; }` bash reads the rest
+    /// as commands.
+    fn has_commands_of_bash(&self, expansion: &Token) -> bool {
+        let Some((start, end)) = self.span_of(expansion) else {
+            return false;
+        };
+        let (characters, offsets) = self.read();
+        let end_of_a_substitution = |at: usize| {
+            let in_the_tree = self.ends_of_substitutions().get(&(start + at)).copied();
+            Some(in_the_tree? - start)
+        };
+        let IndexEnd::At(length) = end_of_the_index(&characters[start..end], end_of_a_substitution)
+        else {
+            return false;
+        };
+        if start + length == end {
+            return false;
+        }
+        let word = offsets.byte_at(start)..offsets.byte_at(start + length);
+        self.words_of_bash.borrow_mut().push(word);
+        true
     }
 
     /// `$\<newline>(a)` in an array. bash joins the lines into a command substitution, and the parser
