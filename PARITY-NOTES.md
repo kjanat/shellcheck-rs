@@ -603,8 +603,9 @@ bash: 0
 ```
 
 bash prints the same as dash for the first script. dash reads `((` as two
-subshells and refuses the second script, as ShellCheck does. ksh and busybox sh
-were not run.
+subshells and refuses the second script, as ShellCheck does. ksh93 1.0.4, mksh
+R59, oksh 7.8 and zsh 5.9 read both scripts as bash does. busybox sh 1.35, posh and
+yash read them as dash does.
 
 **You get**
 
@@ -626,15 +627,16 @@ with ` 2 ))`, runs to the line `E`, and nothing closes the `$((`. `readAmbiguous
 tries arithmetic, then `$( (`, then arithmetic again, and `try` gives each attempt
 the same documents to read. The message of SC1072 is empty.
 
-**Port: fixed for dash and bash, not reproduced.** Deviation
-`upstream-false-parse-error`. For sh, dash and bash the port first reads `$((` to
-its `))` and leaves the document for the line feed after it. For bash it reads
-`((` so too. Both scripts above then give nothing. Where the arithmetic does not
+**Port: fixed, not reproduced.** Deviation `upstream-false-parse-error`. The port
+first reads `$((` to its `))` and leaves the document for the line feed after it.
+For bash and ksh it reads `((` so too. Both scripts above then give nothing. Where the arithmetic does not
 close that way, and where the script parses in neither reading, the port reads as
 upstream does and gives upstream's comments, as in item 2: `cat <<E $((` with
 nothing below it gives SC1044 and "Here document was not correctly terminated."
-A ksh or busybox sh script keeps upstream's reading, because those shells were
-not run.
+
+The port keeps an error of ShellCheck for the other forms with a line feed inside
+while a document waits: `for ((i=0;`, `$[ 1 +` and `$(echo -` on the line of the
+`<<E`. bash runs all three, and both tools refuse them.
 
 ---
 

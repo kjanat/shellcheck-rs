@@ -924,14 +924,14 @@ impl Parser {
     }
 
     /// Whether the shell reads all of the `$((` or `((` here before the body of a here document
-    /// that waits, where ShellCheck starts the body at the first line feed inside. dash and bash
-    /// do for `$((`. bash does for `((`, which dash reads as two subshells. No other shell was
-    /// run, and their scripts keep ShellCheck's reading.
+    /// that waits, where ShellCheck starts the body at the first line feed inside. All of them do
+    /// for `$((`: dash, bash, ksh93, busybox sh, and mksh, oksh, zsh, yash and posh, which are
+    /// checked as one of those. bash and ksh do for `((`, which dash and busybox sh read as two
+    /// subshells.
     fn reads_parentheses_before_heredocs(&self) -> bool {
         let is_read_first = match self.parse_shell_type {
-            Shell::Bash => true,
-            Shell::Sh | Shell::Dash => self.peek() == Some('$'),
-            Shell::Ksh | Shell::BusyboxSh => false,
+            Shell::Bash | Shell::Ksh => true,
+            Shell::Sh | Shell::Dash | Shell::BusyboxSh => self.peek() == Some('$'),
         };
         is_read_first
             && !self.pending_heredocs.is_empty()

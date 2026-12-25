@@ -443,7 +443,7 @@ mod redirect_heredoc_tests {
     /// ShellCheck tries `$((` as arithmetic, then as `$( (`, then as arithmetic again for the
     /// error. `try` puts the here documents still to read back each time, so each attempt
     /// reads them at the line feed, and the body starts inside the parentheses. The port reads
-    /// a script so where it has not run the shell, and where the script parses in no other way.
+    /// a script so where the shell does, and where the script parses in no other way.
     #[test]
     fn each_attempt_at_an_ambiguous_paren_reads_the_open_here_document() {
         let failure = |script: &str| -> Vec<String> {
@@ -463,24 +463,27 @@ mod redirect_heredoc_tests {
         assert_eq!(failure("cat <<E; ((\n"), unterminated);
         // ` 2 ))` is the body, and nothing closes the `$((`.
         let unclosed = ["1072  Fix any mentioned problems and try again."];
-        assert_eq!(failure("#!/bin/ksh\ncat <<E $(( 1 +\n 2 ))\nE\n"), unclosed);
-        // dash reads `((` as two subshells, and the body starts at the line feed in them.
-        assert_eq!(
-            failure("#!/bin/dash\ncat <<E; (( x = 1 +\n 2 ))\nE\n"),
-            unclosed
-        );
+        // dash and busybox sh read `((` as two subshells, and the body starts at the line feed in
+        // them.
+        for shell in ["dash", "busybox sh"] {
+            let script = format!("#!/bin/{shell}\ncat <<E; (( x = 1 +\n 2 ))\nE\n");
+            assert_eq!(failure(&script), unclosed);
+        }
         // The `if` has no end, whatever the body is.
         assert_eq!(failure("cat <<E $(( 1 +\n 2 ))\nE\nif\n"), unclosed);
         assert_eq!(failure("cat <<E $((1+1))\n$((2\n+2))\nE\n"), [""; 0]);
     }
 
-    /// dash and bash read `$((` to its `))` before the body of a here document that waits, and
-    /// bash reads `((` so too. The line `hi` is the body, and no command.
+    /// The shells read `$((` to its `))` before the body of a here document that waits, and bash
+    /// and ksh93 read `((` so too. The line `hi` is the body, and no command.
     #[test]
     fn a_here_document_waits_for_the_end_of_the_parentheses() {
         for script in [
             "cat <<E $(( 1 +\n 2 ))\nhi\nE\necho\n",
             "#!/bin/dash\ncat <<E $(( 1 +\n 2 ))\nhi\nE\necho\n",
+            "#!/bin/ksh\ncat <<E $(( 1 +\n 2 ))\nhi\nE\necho\n",
+            "#!/bin/busybox sh\ncat <<E $(( 1 +\n 2 ))\nhi\nE\necho\n",
+            "#!/bin/ksh\ncat <<E; (( x = 1 +\n 2 ))\nhi\nE\necho\n",
             "cat <<E; (( x = 1 +\n 2 ))\nhi\nE\necho\n",
             "cat <<E; (( x = $(( 1 +\n 2 )) ))\nhi\nE\necho\n",
         ] {
