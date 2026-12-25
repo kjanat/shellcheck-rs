@@ -1358,9 +1358,16 @@ a name differs. The oracle must answer the same when each letter is replaced by
 another one with a case, so that its answer depends on the case alone. Its answer
 for the twin is then compared with the port's.
 
-Two kinds of script stay a difference where the shell takes the letter: one that
-has every ASCII letter, and one for yash where the `é` after a `$a` matters as the
-letter of a name, as in `$aé=1`.
+Three kinds of script stay a difference where the shell takes the letter:
+
+- One that has every ASCII letter.
+- One for yash where the `é` after a `$a` matters as the letter of a name, as in
+  `$aé=1`.
+- One for yash where a function shares its name with a variable or an alias, and
+  that one stands where the harness sees only a word: `read -r aé` or
+  `$((aé + 1))` next to `aé() { :; }`, or a call of the alias. The twin keeps such
+  a word as the name of the function. It changes the name in `aé=1`, `for aé in`
+  and `${aé}`, and in each finding but SC2119 and SC2120, which name the function.
 
 SC3049 is about the case of a letter in the name of a signal, and `日` has none.
 Both tools must give it for the script itself. For `trap 'echo' "$é"` in `sh`

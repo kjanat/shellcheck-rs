@@ -1674,6 +1674,9 @@ fn with_other_letters(
 /// or a `$"` (SC1135) where it has a case, and don't say about one without. It is no name there.
 const CODES_BEFORE_A_LETTER: [i64; 5] = [1132, 1011, 1078, 1079, 1135];
 
+/// `aé references arguments, but none are ever passed` and the finding at its call.
+const CODES_WITH_THE_NAME_OF_A_FUNCTION: [i64; 2] = [2119, 2120];
+
 /// The letters outside ASCII with a case that a twin of a script changes.
 struct ChangedLetters<'script> {
     script: &'script str,
@@ -1735,10 +1738,10 @@ impl<'script> ChangedLetters<'script> {
         }
     }
 
-    /// The text with the letters of the twin.
-    fn with_twins(&self, text: &str, kept_after: &[char]) -> String {
+    /// The text with the letters of the twin, except in the names.
+    fn with_twins(&self, text: &str, names: &HashSet<&str>, kept_after: &[char]) -> String {
         let change = |text: &str, only_after, other: &dyn Fn(char) -> char| {
-            with_other_letters(text, &self.names, kept_after, only_after, other)
+            with_other_letters(text, names, kept_after, only_after, other)
         };
         let twin_of = |letter: char| {
             let ascii = self.ascii.get(&letter).copied();
@@ -1766,7 +1769,7 @@ impl<'script> ChangedLetters<'script> {
 
     /// The script with the letters of the twin.
     fn twin(&self) -> String {
-        self.with_twins(self.script, self.kept_after)
+        self.with_twins(self.script, &self.names, self.kept_after)
     }
 
     /// The script with the neighbour of each of the letters.
@@ -1774,29 +1777,38 @@ impl<'script> ChangedLetters<'script> {
         self.with_neighbours(self.script, self.kept_after)
     }
 
-    /// The findings with the letters of the twin in their messages.
+    /// The findings with the letters of the twin in their messages. Where the shell takes the
+    /// letters, a word in a message is the name of a variable, also where a function has the same
+    /// name, but for the codes about a function.
     fn for_the_twin(&self, keys: &[CommentKey]) -> Vec<CommentKey> {
-        Self::renamed(keys, |message| {
-            self.with_twins(message, Self::AFTER_A_BACKSLASH)
+        let takes_names = !self.ascii.is_empty();
+        let none = HashSet::new();
+        Self::renamed(keys, |code, message| {
+            let names = if takes_names && !CODES_WITH_THE_NAME_OF_A_FUNCTION.contains(&code) {
+                &none
+            } else {
+                &self.names
+            };
+            self.with_twins(message, names, Self::AFTER_A_BACKSLASH)
         })
     }
 
     /// The findings with the neighbour of each of the letters in their messages.
     fn for_the_neighbour(&self, keys: &[CommentKey]) -> Vec<CommentKey> {
-        Self::renamed(keys, |message| {
+        Self::renamed(keys, |_, message| {
             self.with_neighbours(message, Self::AFTER_A_BACKSLASH)
         })
     }
 
     /// The findings with their messages changed. SC1001 names the letter after a `\`. A message
     /// about a letter of the script that stays changes too, so the script stays a difference.
-    fn renamed(keys: &[CommentKey], change: impl Fn(&str) -> String) -> Vec<CommentKey> {
+    fn renamed(keys: &[CommentKey], change: impl Fn(i64, &str) -> String) -> Vec<CommentKey> {
         keys.iter()
             .map(|k| CommentKey {
                 message: if k.code == 1001 {
                     k.message.clone()
                 } else {
-                    change(&k.message)
+                    change(k.code, &k.message)
                 },
                 ..k.clone()
             })
@@ -5360,6 +5372,43 @@ mod tests {
                 assert_eq!(cut.len(), 1);
                 cut.extend(port.iter().cloned());
                 assert_eq!(sanctions(&cut), [""; 0], "{script}");
+            }
+        }
+    }
+
+    /// yash keeps variables apart from functions, so the function is no use of the variable. Its name
+    /// stays in the twin and in the findings about it, and the variable gets another one.
+    #[test]
+    fn a_letter_in_the_name_of_a_function_and_of_a_variable_is_sanctioned() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        for (body, code) in [
+            ("aé() { :; }; aé x; aé=1\n", 2034),
+            ("aé() { echo \"$1\"; }; aé; aé=1\n", 2034),
+            ("aé() { :; }; aé x; for aé in a b; do :; done\n", 2034),
+            ("aé() { :; }; aé x; echo \"${aé}\"\n", 2154),
+        ] {
+            let script = format!("#!/bin/yash\n{body}");
+            let (port, oracle) = both(&script, None, &runner);
+            let sanctions = |port: &[CommentKey]| {
+                let classes = sanctioned(&script, "-", None, port, &oracle, Some(&runner));
+                ids(&classes)
+            };
+            let classes = sanctions(&port);
+            assert!(classes.contains(&"letters-outside-ascii"), "{script}");
+            let mut renamed = port.clone();
+            let finding = renamed.iter_mut().find(|k| k.code == code);
+            let message = &mut finding.expect("a finding about the variable").message;
+            *message = message.replace("aé", "ab");
+            assert_eq!(sanctions(&renamed), [""; 0], "{script}");
+            let mut fewer = port.clone();
+            fewer.retain(|k| k.code != 3033);
+            assert_eq!(sanctions(&fewer), [""; 0], "{script}");
+            for code in [code, 3033] {
+                for port in changed(&port, &[code]) {
+                    assert_eq!(sanctions(&port), [""; 0], "{script}");
+                }
             }
         }
     }
