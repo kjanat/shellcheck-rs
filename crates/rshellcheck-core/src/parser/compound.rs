@@ -14,6 +14,7 @@ use super::Token;
 use super::bash_refusals::after_continuations;
 use super::bash_refusals::end_of_the_word;
 use super::columns;
+use super::is_cased_letter_outside_ascii;
 use super::syntax_errors::after;
 use crate::syntax_error::Construct;
 use crate::syntax_error::ErrorKind;
@@ -1413,8 +1414,9 @@ impl Parser {
     /// `spacing` reads, so a line continuation counts as one.
     pub(super) fn looks_like_posix_function(&self) -> bool {
         let mut i = self.idx;
-        let is_start = |c: char| c.is_ascii_alphanumeric() || "_:+?-./^@,".contains(c);
-        let is_cont = |c: char| c.is_ascii_alphanumeric() || "_#:+?-./^@,".contains(c);
+        let is_letter = |c: char| c.is_ascii_alphanumeric() || is_cased_letter_outside_ascii(c);
+        let is_start = |c: char| is_letter(c) || "_:+?-./^@,".contains(c);
+        let is_cont = |c: char| is_letter(c) || "_#:+?-./^@,".contains(c);
         match self.input.get(i) {
             Some(&c) if is_start(c) => i += 1,
             _ => return false,
@@ -1526,7 +1528,7 @@ impl Parser {
     /// `((` opens no arithmetic, bash reads it as a subshell too.
     async fn read_arithmetic_body(&mut self, stk: &mut Stk) -> Option<Token> {
         let start = self.idx;
-        if self.parse_shell_type != Shell::Bash
+        if self.parse_shell_type() != Shell::Bash
             || self.reading_of_the_shell == ReadingOfTheShell::Refused
             || !self.string_peek("((")
             || self.subshells_by_word.contains(&start)
@@ -1556,8 +1558,8 @@ impl Parser {
         stk: &mut Stk,
         has_keyword: bool,
     ) -> PResult<Option<Token>> {
-        let is_bash = self.parse_shell_type == Shell::Bash;
-        let is_posix = matches!(self.parse_shell_type, Shell::Sh | Shell::Dash);
+        let is_bash = self.parse_shell_type() == Shell::Bash;
+        let is_posix = matches!(self.parse_shell_type(), Shell::Sh | Shell::Dash);
         if self.reading_of_the_shell == ReadingOfTheShell::Refused
             || !(is_bash || is_posix && !has_keyword)
         {
@@ -1721,10 +1723,9 @@ impl Parser {
 
     pub(super) fn read_function_name_ext(&mut self, extended: bool) -> PResult<String> {
         let extra = if extended { "[]*=!" } else { "" };
-        let is_start =
-            |c: char| c.is_ascii_alphanumeric() || "_:+?-./^@,".contains(c) || extra.contains(c);
-        let is_cont =
-            |c: char| c.is_ascii_alphanumeric() || "_#:+?-./^@,".contains(c) || extra.contains(c);
+        let is_letter = |c: char| c.is_ascii_alphanumeric() || is_cased_letter_outside_ascii(c);
+        let is_start = |c: char| is_letter(c) || "_:+?-./^@,".contains(c) || extra.contains(c);
+        let is_cont = |c: char| is_letter(c) || "_#:+?-./^@,".contains(c) || extra.contains(c);
         let mut s = String::new();
         match self.peek() {
             Some(c) if is_start(c) => {
@@ -2021,10 +2022,15 @@ mod tests {
             "foo \\\n  () { echo hi; }",
             Parser::read_function_def
         ));
-        let script = "#!/bin/sh\nfoo\\\n() { echo hi; }\nfoo\n";
-        let parsed = crate::parser::parse_script_with("-", script, false, None);
-        assert!(parsed.root.is_some());
-        assert!(parsed.notes.is_empty());
+        // A whole script reaches the reader through `looks_like_posix_function`.
+        for script in [
+            "#!/bin/sh\nfoo\\\n() { echo hi; }\nfoo\n",
+            "#!/bin/sh\nfoo \\\n  () { echo hi; }\nfoo\n",
+        ] {
+            let parsed = crate::parser::parse_script_with("-", script, false, None);
+            assert!(parsed.root.is_some(), "{script}");
+            assert!(parsed.notes.is_empty(), "{script}");
+        }
     }
     #[test]
     fn prop_readFunctionDefinition4() {

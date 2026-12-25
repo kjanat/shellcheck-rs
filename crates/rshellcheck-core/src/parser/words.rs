@@ -14,13 +14,22 @@ use super::Token;
 use super::UNICODE_DOUBLE_QUOTES;
 use super::UNICODE_SINGLE_QUOTES;
 use super::ast_lib;
+use super::is_cased_letter_outside_ascii;
 use super::is_glob_class_terminator;
+use super::is_letter;
+use super::is_upstream_variable_char;
 use super::unescape_backtick;
 use crate::syntax_error::Construct;
 use reblessive::Stk;
 
 use super::located_syntax_error::NestedText;
 use super::located_syntax_error::TextInTheScript;
+
+/// Whether `c` starts the name of a variable. `letters` says whether a letter outside ASCII that
+/// has a case does.
+fn starts_a_name(c: char, letters: bool) -> bool {
+    c == '_' || c.is_ascii_alphabetic() || letters && is_cased_letter_outside_ascii(c)
+}
 
 impl Parser {
     // words
@@ -238,7 +247,7 @@ impl Parser {
             .suspect_char_after_quotes()
             .or_else(|| self.peek().filter(|&c| c == '\''))
         {
-            if s.chars().next_back().is_some_and(char::is_alphabetic) && c.is_alphabetic() {
+            if s.chars().next_back().is_some_and(is_letter) && is_letter(c) {
                 self.problem_at(
                     end,
                     end,
@@ -1004,11 +1013,9 @@ impl Parser {
         // collect raw until closing backtick, then unescape + subparse
         let sub_start = self.pos();
         let mut raw = String::new();
-        // What upstream's `subString` starts with, and whether it holds a line
-        // feed. `readGenericEscaped` drops a line continuation from it, so a
-        // command continued over two lines does not span lines.
-        let mut first_literal = None;
-        let mut holds_a_line_feed = false;
+        // `readGenericEscaped` drops a line continuation, so its line feed counts for neither.
+        let mut first = None;
+        let mut has_line_feed = false;
         while let Some(c) = self.peek() {
             // `readGenericLiteral "`´"`: either tick ends the expansion.
             if c == '`' || c == '´' {
@@ -1020,14 +1027,14 @@ impl Parser {
                 let escaped = self.bump();
                 raw.extend(escaped);
                 if escaped != Some('\n') {
-                    first_literal.get_or_insert('\\');
+                    first.get_or_insert(c);
                 }
                 continue;
             }
             self.bump();
             raw.push(c);
-            first_literal.get_or_insert(c);
-            holds_a_line_feed |= c == '\n';
+            first.get_or_insert(c);
+            has_line_feed |= c == '\n';
         }
         let end = self.pos();
         if self.backtick().is_err() {
@@ -1036,10 +1043,7 @@ impl Parser {
             // `called` production with `fail ""`.
             return self.fail_with("");
         }
-        if self.suspect_char_after_quotes().is_some()
-            && holds_a_line_feed
-            && first_literal != Some('\n')
-        {
+        if self.suspect_char_after_quotes().is_some() && has_line_feed && first != Some('\n') {
             self.suggest_forgot_closing_quote(&start, &end, "backtick expansion");
         }
         // `unEscape`: process backtick escapes (`\$` `` \` `` `\\`, line splices,
@@ -1398,8 +1402,11 @@ impl Parser {
                     },
                 ));
             }
-            if c == '_' || c.is_ascii_alphabetic() {
-                let name = self.read_variable_name()?;
+            let letters = self
+                .parse_dialect
+                .takes_letters_outside_ascii_without_braces();
+            if starts_a_name(c, letters) {
+                let name = self.read_name(letters)?;
                 let word = self.make_literal_word(&name, word_pos);
                 let id = self.next_id_between(start, self.pos());
                 if self.peek() == Some('[') {
@@ -1426,9 +1433,14 @@ impl Parser {
     }
 
     pub(super) fn read_variable_name(&mut self) -> PResult<String> {
+        self.read_name(self.parse_dialect.takes_letters_outside_ascii_in_names())
+    }
+
+    /// `letters` says whether a letter outside ASCII that has a case is part of the name.
+    fn read_name(&mut self, letters: bool) -> PResult<String> {
         let mut s = String::new();
         match self.peek() {
-            Some(c) if c == '_' || c.is_ascii_alphabetic() => {
+            Some(c) if starts_a_name(c, letters) => {
                 self.bump();
                 s.push(c);
             }
@@ -1441,7 +1453,7 @@ impl Parser {
             }
         }
         while let Some(c) = self.peek() {
-            if c == '_' || c.is_ascii_alphanumeric() {
+            if starts_a_name(c, letters) || c.is_ascii_digit() {
                 self.bump();
                 s.push(c);
             } else {
@@ -1477,7 +1489,7 @@ impl Parser {
         if self.char('"').is_ok() {
             let _ = self.char('"');
             if let Some(c) = self.peek() {
-                let any_var = c == '_' || c.is_ascii_alphanumeric() || "-$?!#@*".contains(c);
+                let any_var = is_upstream_variable_char(c) || "-$?!#@*".contains(c);
                 ok = any_var && c != '*' && c != '$';
             }
         }

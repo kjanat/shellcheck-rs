@@ -28,6 +28,7 @@ use crate::deviations;
 use crate::judge::Comparison;
 use crate::oracle::Oracle;
 use crate::oracle::Reach;
+use crate::shells;
 use crate::shells::SHELL_LIMIT;
 
 /// The scripts that the port does not read to the end.
@@ -210,14 +211,15 @@ fn answer(native: &str, script: &[u8]) -> Result<(bool, String), String> {
 
 /// Where the port stops before the end of `script`, and why. `None` when it reads all of it.
 fn stop(script: &str, filename: &str, shell: Option<&str>) -> Option<String> {
-    let parsed = parse_script_ignoring_disables(&ParseSpec {
+    let spec = ParseSpec {
         filename: filename.to_string(),
         script: script.to_string(),
         shell_flag_specified: shell.is_some(),
         shell_hint: deviations::shell_hint(filename, shell),
         sys: Rc::new(NoExternalSources),
         ..ParseSpec::default()
-    });
+    };
+    let parsed = parse_script_ignoring_disables(&spec, shell.and_then(crate::parse_dialect));
     let Some(error) = parsed.syntax_error else {
         let has_tree = parsed.output.root.is_some();
         return (!has_tree).then(|| "without an error".to_string());
@@ -297,12 +299,7 @@ fn accepts(shell: &str, script: &[u8], limit: Duration) -> Result<bool, String> 
                 Reach::Leader,
             )
             .and_then(|run| run.exit_code())
-            .and_then(|code| match code {
-                0 => Ok(true),
-                // From 126 on, a shell says that it could not run something.
-                1..126 => Ok(false),
-                _ => Err(format!("exit {code}")),
-            })
+            .and_then(|code| shells::verdict(code).ok_or_else(|| format!("exit {code}")))
             .map_err(|why| format!("{asked}: {why}"))
         };
         // Its exit status says something about the script only if it tells these two apart.

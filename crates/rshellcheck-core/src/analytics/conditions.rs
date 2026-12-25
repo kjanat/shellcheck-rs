@@ -1186,7 +1186,7 @@ pub(super) fn check_empty_condition(_params: &Parameters, t: &Token, out: &mut O
 /// anything in it assigns, and what its path to the root holds. Asked per
 /// subshell, each answer costs the nesting depth. The walk computes the
 /// first two answers from the bottom up and holds the ancestors on a stack.
-pub(super) fn check_subshelled_tests(_params: &Parameters, root: &Token, out: &mut Out) {
+pub(super) fn check_subshelled_tests(params: &Parameters, root: &Token, out: &mut Out) {
     /// An open token.
     struct Frame<'a> {
         token: &'a Token,
@@ -1215,7 +1215,7 @@ pub(super) fn check_subshelled_tests(_params: &Parameters, root: &Token, out: &m
             });
             frames.push(Frame {
                 token: t,
-                assigns: sst_is_assignment_node(t),
+                assigns: sst_is_assignment_node(params.dialect, t),
                 decider,
                 order: entered,
             });
@@ -1688,7 +1688,7 @@ fn is_num(params: &Parameters, t: &Token) -> bool {
             InnerToken::T_DollarBraced { op: content, .. } => {
                 let id = parts[0].id();
                 let str = oversimplify(content).concat();
-                let var = get_braced_reference(&str);
+                let var = get_braced_reference(params.dialect, &str);
                 return (|| {
                     let cfga = params.cfg_analysis.as_ref()?;
                     let state = cfga.get_incoming_state(id)?;
@@ -1737,7 +1737,7 @@ fn check_decimals(params: &Parameters, hs: &Token, out: &mut Out) {
 }
 
 fn check_string(
-    _params: &Parameters,
+    params: &Parameters,
     typ: ConditionType,
     op: &str,
     t: &Token,
@@ -1745,7 +1745,7 @@ fn check_string(
     out: &mut Out,
 ) {
     let as_string = get_literal_string_def("\0", t);
-    let is_var = is_variable_name(&as_string);
+    let is_var = is_variable_name(params.dialect, &as_string);
     let kind = if is_var {
         "a variable"
     } else {
@@ -1992,13 +1992,13 @@ fn sst_skippable(t: &Token) -> bool {
     }
 }
 
-fn sst_is_assignment_node(t: &Token) -> bool {
+fn sst_is_assignment_node(dialect: Dialect, t: &Token) -> bool {
     match &*t.inner {
         InnerToken::TA_Assignment { .. } | InnerToken::T_DollarBraceCommandExpansion { .. } => true,
         InnerToken::TA_Unary { op, .. } => op.contains("++") || op.contains("--"),
         InnerToken::T_DollarBraced { op, .. } => {
             let str = crate::ast_lib::oversimplify(op).concat();
-            let modifier = crate::cfg::get_braced_modifier(&str);
+            let modifier = crate::cfg::get_braced_modifier(dialect, &str);
             modifier.starts_with('=') || modifier.starts_with(":=")
         }
         _ => false,
@@ -3399,7 +3399,7 @@ mod tests {
                 return;
             };
             let mut assigns = false;
-            t.visit_preorder(&mut |n| assigns |= sst_is_assignment_node(n));
+            t.visit_preorder(&mut |n| assigns |= sst_is_assignment_node(Dialect::Bash, n));
             if !list.iter().all(is_test_structure) || assigns {
                 return;
             }

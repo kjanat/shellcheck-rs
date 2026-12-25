@@ -665,9 +665,10 @@ impl Oracle {
         answer
     }
 
-    /// The diagnostics for `script`, which a deviation class asks about to
-    /// decide on another script: a twin of it, or the same text in another
-    /// dialect.
+    /// The diagnostics for `script` and the exit status. A deviation class asks
+    /// about it to decide on another script: a twin of it, or the same text in
+    /// another dialect. The script goes under `name`, so a recognised extension
+    /// in it still selects the dialect.
     ///
     /// `None` unless the oracle checked the script to its end. A run that was
     /// killed at its deadline or that failed says nothing about the script,
@@ -676,14 +677,7 @@ impl Oracle {
     /// [`Oracle::take_unanswered_probe`]. Until that takes it, the oracle is
     /// not asked again: the script that the classes decide on stays undecided
     /// whatever it says, and an oracle that hangs takes a minute to say nothing.
-    pub fn probe(&self, script: &str, shell: Option<&str>) -> Option<Vec<Value>> {
-        let (comments, _) = self.probe_as(&self.name(), script, shell)?;
-        Some(comments)
-    }
-
-    /// As [`Oracle::probe`], under `name`, so a recognised extension in it still
-    /// selects the dialect. Also returns the exit status.
-    pub fn probe_as(
+    pub fn probe(
         &self,
         name: &str,
         script: &str,
@@ -1419,7 +1413,7 @@ echo '{"comments":[]}'"#;
         ] {
             let dir = Scratch::new("probe");
             let o = fake_oracle(dir.path(), &format!("{report}; {then}")).with_allowance(allowance);
-            let answer = o.probe("true\n", None);
+            let answer = o.probe(&o.name(), "true\n", None);
             assert_eq!(answer.is_some(), why.is_none(), "{then}");
             let recorded = o.take_unanswered_probe();
             assert_eq!(

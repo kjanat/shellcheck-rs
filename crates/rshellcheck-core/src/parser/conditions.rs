@@ -215,8 +215,10 @@ impl Parser {
     /// Remember the innermost `[` where a word with an expansion stands in the
     /// place of an operator: the next word, or `x` before another word.
     fn note_unknown_test_operator(&mut self, x: &Token) {
-        let has_operands = matches!(self.parse_shell_type, Shell::Bash | Shell::Sh | Shell::Dash)
-            && self.reading_of_the_shell != ReadingOfTheShell::Refused;
+        let has_operands = matches!(
+            self.parse_shell_type(),
+            Shell::Bash | Shell::Sh | Shell::Dash
+        ) && self.reading_of_the_shell != ReadingOfTheShell::Refused;
         let is_followed = !matches!(self.peek(), None | Some(']' | ')' | '\\' | '\n'));
         if has_operands && is_followed && (may_be_an_operator(x) || self.expansion_ahead()) {
             self.unknown_test_operator = self.open_starts.last().copied();

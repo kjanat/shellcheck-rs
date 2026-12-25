@@ -42,6 +42,7 @@ use crate::cfg::is_variable_char;
 use crate::cfg::will_become_multiple_args;
 use crate::cfg::will_concat_in_assignment;
 use crate::data::VARIABLES_WITHOUT_SPACES;
+use crate::dialect::Dialect;
 use crate::interface::Shell;
 use crate::regex_lib::mk_regex;
 use std::collections::HashMap;
@@ -121,7 +122,9 @@ pub(super) fn check_dollar_star(params: &Parameters, t: &Token, out: &mut Out) {
                 );
             }
             let head = s.chars().next().unwrap_or('!');
-            if get_braced_modifier(&s).starts_with("[*]") && is_variable_char(head) {
+            if get_braced_modifier(params.dialect, &s).starts_with("[*]")
+                && is_variable_char(params.dialect, head)
+            {
                 warn(
                     out,
                     id,
@@ -139,7 +142,7 @@ pub(super) fn check_unquoted_dollar_at(params: &Parameters, t: &Token, out: &mut
             return;
         }
         if let Some(x) = parts.iter().find(|p| is_array_expansion(p))
-            && !is_quoted_alternative_reference(x)
+            && !is_quoted_alternative_reference(params.dialect, x)
         {
             err(
                 out,
@@ -246,7 +249,7 @@ pub(super) fn check_single_quoted_variables(params: &Parameters, t: &Token, out:
     let InnerToken::T_SingleQuoted(s) = &*t.inner else {
         return;
     };
-    if !matches_expansion_re(s) {
+    if !matches_expansion_re(params.dialect, s) {
         return;
     }
 
@@ -276,7 +279,7 @@ pub(super) fn check_single_quoted_variables(params: &Parameters, t: &Token, out:
     };
 
     if command_name == "sed" {
-        if !matches_sed_contra(s) {
+        if !matches_sed_contra(params.dialect, s) {
             show(out);
         }
         return;
@@ -478,7 +481,7 @@ pub(super) fn check_translated_string_variable(params: &Parameters, t: &Token, o
     if let InnerToken::T_DollarDoubleQuoted(list) = &*t.inner
         && list.len() == 1
         && let InnerToken::T_Literal(s) = &*list[0].inner
-        && s.chars().all(cfg::is_variable_char)
+        && s.chars().all(|c| cfg::is_variable_char(params.dialect, c))
         && translated_assignments(params).contains(s)
     {
         let fix = fix_with(vec![replace_start(params, t.id(), 2, "\"$")]);
@@ -502,7 +505,8 @@ pub(super) fn check_unquoted_parameter_expansion_pattern(
     {
         // T_NormalWord _ (T_Literal _ s : rest@(_:_))
         if word_parts.len() >= 2 && matches!(&*word_parts[0].inner, InnerToken::T_Literal(_)) {
-            let modifier = cfg::get_braced_modifier(&ast_lib::oversimplify_concat(op));
+            let modifier =
+                cfg::get_braced_modifier(params.dialect, &ast_lib::oversimplify_concat(op));
             if modifier.starts_with('%') || modifier.starts_with('#') {
                 for r in &word_parts[1..] {
                     upep_check(params, r, out);
@@ -551,9 +555,15 @@ fn is_strictly_quote_free(params: &Parameters, t: &Token) -> bool {
 }
 
 /// Text that expands in double quotes.
-fn matches_expansion_re(s: &str) -> bool {
+fn matches_expansion_re(dialect: Dialect, s: &str) -> bool {
     static RE: LazyLock<regex::Regex> = LazyLock::new(|| mk_regex(r"\$[{(0-9a-zA-Z_]|`[^`]+`"));
-    RE.is_match(s) || has_backticked_command_on_several_lines(s)
+    let has_another_letter = || {
+        dialect.takes_letters_outside_ascii_without_braces()
+            && s.split('$')
+                .skip(1)
+                .any(|rest| rest.starts_with(|c| cfg::is_variable_start_char(dialect, c)))
+    };
+    RE.is_match(s) || has_another_letter() || has_backticked_command_on_several_lines(s)
 }
 
 /// Text over several lines can hold backticks that belong to no command, as in the drawing of a
@@ -604,13 +614,22 @@ fn starts_with_a_command_name(text: &str, is_the_whole_text: bool) -> bool {
             .is_some_and(|line| NAME.is_match(line.trim_start()))
 }
 
-/// Upstream's sed address/command exceptions to SC2016.
-fn matches_sed_contra(s: &str) -> bool {
-    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    RE.get_or_init(|| {
+/// Upstream's sed address/command exceptions to SC2016. A letter outside ASCII that the dialect
+/// takes in a name is part of the name in `$pé`, as `q` is in `$pq`.
+fn matches_sed_contra(dialect: Dialect, s: &str) -> bool {
+    static RE: LazyLock<regex::Regex> = LazyLock::new(|| {
         mk_regex(r"\$[acdgGilpPsxy]($|[^a-zA-Z])|\$\{[[:space:]]*($|/|[acdgGilpPsxy]($|[^a-zA-Z]))")
+    });
+    if !dialect.takes_letters_outside_ascii_in_names() || s.is_ascii() {
+        return RE.is_match(s);
+    }
+    let without_braces = dialect.takes_letters_outside_ascii_without_braces();
+    RE.find_iter(s).any(|exception| {
+        let is_a_name = exception
+            .as_str()
+            .ends_with(|c: char| !c.is_ascii() && cfg::is_variable_start_char(dialect, c));
+        !is_a_name || !(without_braces || exception.as_str().starts_with("${"))
     })
-    .is_match(s)
 }
 
 fn get_find_command(cmd: &Token) -> String {
@@ -774,10 +793,12 @@ fn check_splitting_part(params: &Parameters, part: &Token, out: &mut Out) {
             warn(out, part.id(), 2207, msg);
         }
         InnerToken::T_DollarBraced { op, .. } => {
-            let reference =
-                crate::cfg::get_braced_reference(&crate::ast_lib::oversimplify(op).concat());
+            let reference = crate::cfg::get_braced_reference(
+                params.dialect,
+                &crate::ast_lib::oversimplify(op).concat(),
+            );
             if !is_counting_reference(part)
-                && !is_quoted_alternative_reference(part)
+                && !is_quoted_alternative_reference(params.dialect, part)
                 && !VARIABLES_WITHOUT_SPACES.contains(&reference.as_str())
             {
                 let msg = if params.shell == Shell::Ksh {
@@ -907,7 +928,7 @@ fn translated_assignments(params: &Parameters) -> std::collections::HashSet<Stri
     let mut set = std::collections::HashSet::new();
     for sd in &params.variable_flow {
         if let StackData::Assignment(_, _, name, _) = sd
-            && cfg::is_variable_name(name)
+            && cfg::is_variable_name(params.dialect, name)
         {
             set.insert(name.clone());
         }
@@ -947,7 +968,10 @@ pub(super) fn check_variable_braces(params: &Parameters, t: &Token, out: &mut Ou
     let InnerToken::T_DollarBraced { braced: false, op } = &*t.inner else {
         return;
     };
-    let name = crate::cfg::get_braced_reference(&crate::ast_lib::oversimplify(op).concat());
+    let name = crate::cfg::get_braced_reference(
+        params.dialect,
+        &crate::ast_lib::oversimplify(op).concat(),
+    );
     if is_unbraced_variable(&name) || super::flow::quotes_may_conflict_with_sc2281(params, t) {
         return;
     }

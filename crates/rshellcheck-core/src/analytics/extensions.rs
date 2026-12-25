@@ -9,6 +9,9 @@ use crate::ast::InnerToken;
 use crate::ast::Token;
 use crate::ast_lib::get_literal_string;
 use crate::ast_lib::get_literal_string_ext;
+use crate::dialect::Dialect;
+use crate::parser::ParseSpec;
+use crate::parser::parse_script_as;
 use std::cell::LazyCell;
 use std::collections::HashSet;
 
@@ -93,17 +96,17 @@ pub(super) fn check_interpreter_path(_params: &Parameters, root: &Token, out: &m
 
 // Retain simple parameter identities when a double-quoted action expands at
 // trap registration. Unknown substitutions remain unknown, never executable.
-fn trap_action(token: &Token) -> Option<String> {
+fn trap_action(dialect: Dialect, token: &Token) -> Option<String> {
     get_literal_string_ext(token, &|part| {
         let InnerToken::T_DollarBraced { op, .. } = part else {
             return None;
         };
         let name = get_literal_string(op)?;
-        crate::cfg::is_variable_name(&name).then(|| format!("${{{name}}}"))
+        crate::cfg::is_variable_name(dialect, &name).then(|| format!("${{{name}}}"))
     })
 }
 
-fn trap(token: &Token) -> Option<(String, Vec<String>)> {
+fn trap(dialect: Dialect, token: &Token) -> Option<(String, Vec<String>)> {
     let InnerToken::T_SimpleCommand { words, .. } = &*token.inner else {
         return None;
     };
@@ -111,9 +114,9 @@ fn trap(token: &Token) -> Option<(String, Vec<String>)> {
         return None;
     }
     let mut args = words.iter().skip(1);
-    let mut action = trap_action(args.next()?)?;
+    let mut action = trap_action(dialect, args.next()?)?;
     if action == "--" {
-        action = trap_action(args.next()?)?;
+        action = trap_action(dialect, args.next()?)?;
     }
     if action.is_empty() || action == "-" {
         return None;
@@ -163,8 +166,20 @@ fn only_passes_the_signal_on(words: &[Token]) -> bool {
     targets > 0
 }
 
-fn parse_action(action: &str) -> Option<Token> {
-    crate::parser::parse_script_with("-", action, true, Some(crate::interface::Shell::Bash)).root
+/// The text of a trap, which the shell of the script reads when the trap runs. ksh93 takes a `!`
+/// with nothing to negate, as bash does, and the parser accepts one for bash alone.
+fn parse_action(dialect: Dialect, action: &str) -> Option<Token> {
+    let spec = ParseSpec {
+        filename: "-".to_string(),
+        script: action.to_string(),
+        ..ParseSpec::default()
+    };
+    let parse = |dialect| parse_script_as(&spec, Some(dialect)).output.root;
+    parse(dialect).or_else(|| {
+        (dialect == Dialect::Ksh)
+            .then(|| parse(Dialect::Bash))
+            .flatten()
+    })
 }
 
 /// Whether a command below `root` stops or removes something, or has the name of one of the
@@ -277,7 +292,7 @@ pub(super) fn check_cleanup_traps(params: &Parameters, root: &Token, out: &mut O
                 scopes.push(Scope::new(token));
                 continue;
             }
-            if let Some((action, signals)) = trap(token) {
+            if let Some((action, signals)) = trap(params.dialect, token) {
                 scope.traps.push(Trap {
                     token,
                     action,
@@ -304,7 +319,8 @@ pub(super) fn check_cleanup_traps(params: &Parameters, root: &Token, out: &mut O
         let cleans_up_at_exit = LazyCell::new(|| {
             traps.iter().any(|trap| {
                 trap.signals.iter().any(exit)
-                    && parse_action(&trap.action).is_some_and(|root| cleans_up(&root, &functions))
+                    && parse_action(params.dialect, &trap.action)
+                        .is_some_and(|root| cleans_up(&root, &functions))
             })
         });
         let mut uncovered = from_inside;
@@ -317,7 +333,9 @@ pub(super) fn check_cleanup_traps(params: &Parameters, root: &Token, out: &mut O
             if signals.iter().any(no_signal) || !signals.iter().any(|s| ends_the_shell(s)) {
                 continue;
             }
-            if parse_action(&trap.action).is_some_and(|root| cleans_up(&root, &HashSet::new())) {
+            if parse_action(params.dialect, &trap.action)
+                .is_some_and(|root| cleans_up(&root, &HashSet::new()))
+            {
                 uncovered.push(trap.token);
             }
         }
@@ -461,6 +479,25 @@ ${ENGINE} stop "${CONTAINER_ID}" 2>/dev/null || true
         }
         assert!(codes("trap 'cleanup' INT", &[]).contains(&9002));
         assert!(!codes("# shellcheck disable=9002\ntrap 'cleanup' INT", &[]).contains(&9002));
+    }
+
+    /// ksh93 runs the `rm` in the first trap. dash, mksh and yash refuse the text, and run nothing.
+    #[test]
+    fn a_trap_with_nothing_to_negate_cleans_up_where_the_shell_takes_it() {
+        let warns = |shell: &str| {
+            let script = format!("#!/bin/{shell}\ntrap '!; rm -f \"$tmp\"' INT\n");
+            let spec = CheckSpec {
+                script,
+                ..CheckSpec::default()
+            };
+            let comments = check_script(&spec).comments;
+            comments.iter().any(|c| c.comment.code == 9002)
+        };
+        assert!(warns("bash"));
+        assert!(warns("ksh"));
+        for shell in ["dash", "mksh", "yash"] {
+            assert!(!warns(shell), "{shell}");
+        }
     }
 
     /// Bash removes the file at a normal exit in the first three, when `f` returns in the fourth

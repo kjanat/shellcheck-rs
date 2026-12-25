@@ -31,6 +31,7 @@ use crate::ast_lib::oversimplify;
 use crate::cfg::get_braced_modifier;
 use crate::cfg::get_unquoted_literal;
 use crate::cfg::is_variable_name;
+use crate::dialect::Dialect;
 use crate::interface::Shell;
 use crate::regex_lib::mk_regex;
 use std::collections::BTreeMap;
@@ -539,10 +540,10 @@ fn is_default_value_modifier(s: &str) -> bool {
 }
 
 /// `hasDefaultValue t` — such as `${1-x}` or `${1:-x}`.
-fn has_default_value(t: &Token) -> bool {
+fn has_default_value(dialect: Dialect, t: &Token) -> bool {
     if let InnerToken::T_DollarBraced { braced: true, op } = &*t.inner {
         let str = oversimplify(op).concat();
-        is_default_value_modifier(&get_braced_modifier(&str))
+        is_default_value_modifier(&get_braced_modifier(dialect, &str))
     } else {
         false
     }
@@ -580,12 +581,17 @@ fn positional_use(params: &Parameters, root: &Token) -> Vec<(String, Token, bool
     root.visit_stack(
         &mut |t| {
             let (frames, found) = &mut *open.borrow_mut();
-            let flow =
-                token_variable_flow(&params.parent_map, &params.id_map, params.has_lastpipe(), t);
+            let flow = token_variable_flow(
+                &params.parent_map,
+                &params.id_map,
+                params.has_lastpipe(),
+                params.dialect,
+                t,
+            );
             for entry in &flow {
                 match entry {
                     StackData::Reference(_, tok, str)
-                        if is_positional(str) && !has_default_value(tok) =>
+                        if is_positional(str) && !has_default_value(params.dialect, tok) =>
                     {
                         // `isDirectChildOf`. The search walks up from the reference to
                         // the first function or script. Above `t`, the innermost open
@@ -692,7 +698,7 @@ fn process_alias_node(
     match get_unquoted_literal(cmd).as_deref() {
         Some("alias") => {
             for arg in args {
-                add_alias(arg, aliases);
+                add_alias(params.dialect, arg, aliases);
             }
         }
         Some(name) if !name.contains('/') => {
@@ -717,12 +723,12 @@ fn process_alias_node(
     }
 }
 
-fn add_alias(arg: &Token, aliases: &mut HashMap<String, Token>) {
+fn add_alias(dialect: Dialect, arg: &Token, aliases: &mut HashMap<String, Token>) {
     let full = get_literal_string_def("-", arg);
     let (name, value) = full
         .find('=')
         .map_or((full.as_str(), ""), |i| (&full[..i], &full[i..]));
-    if is_variable_name(name) && !value.is_empty() {
+    if is_variable_name(dialect, name) && !value.is_empty() {
         // insertWith (\new old -> old): keep the first inserted.
         aliases
             .entry(name.to_string())

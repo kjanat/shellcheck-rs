@@ -399,6 +399,14 @@ pub const SUPPORTED_SHELL_DIALECTS: [&str; 5] = ["sh", "bash", "dash", "ksh", "b
 /// resolves to its upstream floor.
 #[must_use]
 pub fn shell_from_annotations(annotations: &[Annotation], executable: &str) -> Option<Shell> {
+    dialect_from_annotations(annotations, executable).map(Dialect::floor)
+}
+
+/// [`shell_from_annotations`], with the dialect itself for one that the port adds.
+pub(crate) fn dialect_from_annotations(
+    annotations: &[Annotation],
+    executable: &str,
+) -> Option<Dialect> {
     let name = annotations
         .iter()
         .find_map(|a| match a {
@@ -406,7 +414,7 @@ pub fn shell_from_annotations(annotations: &[Annotation], executable: &str) -> O
             _ => None,
         })
         .unwrap_or(executable);
-    Dialect::from_name(name).map(Dialect::floor)
+    Dialect::from_name(name)
 }
 
 /// `shellFromFilename`: infer a fallback shell from the file extension.

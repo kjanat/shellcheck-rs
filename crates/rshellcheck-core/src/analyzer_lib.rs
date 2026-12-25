@@ -30,7 +30,6 @@ use crate::interface::PositionMap;
 use crate::interface::Severity;
 use crate::interface::Shell;
 use crate::interface::TokenComment;
-use crate::regex_lib::mk_regex;
 
 /// Precomputed analysis context (`ShellCheck.AnalyzerLib.Parameters`).
 ///
@@ -909,7 +908,7 @@ pub fn make_parameters_as(
     };
 
     // Linear variable-flow analysis (does not depend on itself or the CFG).
-    let variable_flow = get_variable_flow(&parent_map, &id_map, has_lastpipe, &root);
+    let variable_flow = get_variable_flow(&parent_map, &id_map, has_lastpipe, dialect, &root);
 
     // Control Flow Graph data-flow analysis, gated on extended analysis. The
     // spec override (CLI/rc) wins over a `# shellcheck extended-analysis=...`
@@ -928,7 +927,7 @@ pub fn make_parameters_as(
             // mutually-sourcing trees). See CFG.cfSourceAsBoundary.
             cf_source_as_boundary: extended_analysis_mode == ExtendedAnalysisMode::Local,
         };
-        match analyze_control_flow(cf_params, &root) {
+        match analyze_control_flow(cf_params, dialect, &root) {
             Ok(analysis) => (Some(analysis), None),
             Err(e) => (None, Some(e)),
         }
@@ -986,12 +985,16 @@ thread_local! {
         const { std::cell::Cell::new(None) };
 }
 
-fn analyze_control_flow(params: CFGParameters, root: &Token) -> Result<CFGAnalysis, InternalError> {
+fn analyze_control_flow(
+    params: CFGParameters,
+    dialect: Dialect,
+    root: &Token,
+) -> Result<CFGAnalysis, InternalError> {
     #[cfg(test)]
     if let Some(error) = INJECTED_DATAFLOW_ERROR.with(std::cell::Cell::take) {
         return Err(error);
     }
-    cfg_analysis::analyze_control_flow(&params, root)
+    cfg_analysis::analyze_control_flow_as(params, dialect, root)
 }
 
 /// `getExtendedAnalysisDirective`: the first `extended-analysis=` annotation, if any.
@@ -1298,10 +1301,10 @@ pub(crate) fn is_counting_reference(t: &Token) -> bool {
 }
 
 /// `isQuotedAlternativeReference` — `${x:+..}` / `${x[i]:+..}`.
-pub(crate) fn is_quoted_alternative_reference(t: &Token) -> bool {
+pub(crate) fn is_quoted_alternative_reference(dialect: Dialect, t: &Token) -> bool {
     match &*t.inner {
         InnerToken::T_DollarBraced { op, .. } => {
-            let m = get_braced_modifier(&oversimplify_concat(op));
+            let m = get_braced_modifier(dialect, &oversimplify_concat(op));
             // (^|\]):?\+
             if m.starts_with('+') || m.starts_with(":+") {
                 return true;
@@ -1479,17 +1482,23 @@ pub(crate) fn dist(a: &str, b: &str) -> usize {
 
 // getVariablesFromLiteral(Token)
 
-fn get_variables_from_literal(s: &str) -> Vec<String> {
-    use std::sync::OnceLock;
-    static RE: OnceLock<regex::Regex> = OnceLock::new();
-    let re = RE.get_or_init(|| mk_regex(r"\$\{?([A-Za-z0-9_]+)"));
-    re.captures_iter(s)
-        .filter_map(|c| c.get(1).map(|m| m.as_str().to_string()))
+/// The group of each match of `\$\{?([A-Za-z0-9_]+)`, with the letters of the dialect.
+fn get_variables_from_literal(dialect: Dialect, s: &str) -> Vec<String> {
+    s.split('$')
+        .skip(1)
+        .map(|rest| {
+            let name = rest.strip_prefix('{').unwrap_or(rest);
+            let takes_all = name != rest || dialect.takes_letters_outside_ascii_without_braces();
+            name.chars()
+                .take_while(|c| (takes_all || c.is_ascii()) && is_variable_char(dialect, *c))
+                .collect()
+        })
+        .filter(|name: &String| !name.is_empty())
         .collect()
 }
 
-fn get_variables_from_literal_token(t: &Token) -> Vec<String> {
-    get_variables_from_literal(&get_literal_string_def(" ", t))
+fn get_variables_from_literal_token(dialect: Dialect, t: &Token) -> Vec<String> {
+    get_variables_from_literal(dialect, &get_literal_string_def(" ", t))
 }
 
 // special variable data (ShellCheck.Data)
@@ -1504,6 +1513,7 @@ struct FlowCtx<'a> {
     // upstream exactly as Haskell's `hasLastpipe`; `shellType` itself is not used
     // by getVariableFlow (see AnalyzerLib.hs `leadType`/`causesSubshell`).
     has_lastpipe: bool,
+    dialect: Dialect,
 }
 
 impl FlowCtx<'_> {
@@ -1540,12 +1550,14 @@ pub(crate) fn get_variable_flow(
     parent_map: &IdMap<Id, Id>,
     id_map: &IdMap<Id, Token>,
     has_lastpipe: bool,
+    dialect: Dialect,
     root: &Token,
 ) -> Vec<StackData> {
     let ctx = FlowCtx {
         parent_map,
         id_map,
         has_lastpipe,
+        dialect,
     };
     let mut out = Vec::new();
     stack_analysis(&ctx, root, &mut out);
@@ -1559,18 +1571,20 @@ pub(crate) fn token_variable_flow(
     parent_map: &IdMap<Id, Id>,
     id_map: &IdMap<Id, Token>,
     has_lastpipe: bool,
+    dialect: Dialect,
     t: &Token,
 ) -> Vec<StackData> {
     let ctx = FlowCtx {
         parent_map,
         id_map,
         has_lastpipe,
+        dialect,
     };
     let mut out: Vec<StackData> = get_referenced_variables(&ctx, t)
         .into_iter()
         .map(|(b, tok, name)| StackData::Reference(b, tok, name))
         .collect();
-    push_modified(t, &mut out);
+    push_modified(dialect, t, &mut out);
     out
 }
 
@@ -1605,7 +1619,7 @@ fn stack_analysis(ctx: &FlowCtx, root: &Token, out: &mut Vec<StackData>) {
                 }
                 let af = assign_first(t);
                 if af {
-                    push_modified(t, out);
+                    push_modified(ctx.dialect, t, out);
                 }
                 pending.push(Step::Leave {
                     t,
@@ -1627,7 +1641,7 @@ fn stack_analysis(ctx: &FlowCtx, root: &Token, out: &mut Vec<StackData>) {
                     out.push(StackData::Reference(b, tok, name));
                 }
                 if !assign_first {
-                    push_modified(t, out);
+                    push_modified(ctx.dialect, t, out);
                 }
                 if has_scope {
                     out.push(StackData::StackScopeEnd);
@@ -1637,8 +1651,8 @@ fn stack_analysis(ctx: &FlowCtx, root: &Token, out: &mut Vec<StackData>) {
     }
 }
 
-fn push_modified(t: &Token, out: &mut Vec<StackData>) {
-    for (b, tok, name, dt) in get_modified_variables(t) {
+fn push_modified(dialect: Dialect, t: &Token, out: &mut Vec<StackData>) {
+    for (b, tok, name, dt) in get_modified_variables(dialect, t) {
         out.push(StackData::Assignment(b, tok, name, dt));
     }
 }
@@ -1702,25 +1716,29 @@ pub(crate) fn is_closing_file_op(op: &Token) -> bool {
 }
 
 /// `getVariableForTestDashV`.
-fn get_variable_for_test_dash_v(t: &Token) -> Option<String> {
+fn get_variable_for_test_dash_v(dialect: Dialect, t: &Token) -> Option<String> {
     let full = ast_lib::get_literal_string_ext(t, &|inner| match inner {
         InnerToken::T_Glob(s) => Some(s.clone()),
         _ => Some("\0".to_string()),
     })?;
     let str: String = full.chars().take_while(|c| *c != '[').collect();
-    if is_variable_name(&str) {
+    if is_variable_name(dialect, &str) {
         Some(str)
     } else {
         None
     }
 }
 
-fn mark_as_checked(place: &Token, token: &Token) -> Vec<(Token, Token, String, DataType)> {
+fn mark_as_checked(
+    dialect: Dialect,
+    place: &Token,
+    token: &Token,
+) -> Vec<(Token, Token, String, DataType)> {
     let mut out = Vec::new();
     for part in word_parts(token) {
         if let InnerToken::T_DollarBraced { op, .. } = &*part.inner {
-            let str = get_braced_reference(&oversimplify_concat(op));
-            if is_variable_name(&str) {
+            let str = get_braced_reference(dialect, &oversimplify_concat(op));
+            if is_variable_name(dialect, &str) {
                 out.push((
                     place.clone(),
                     part.clone(),
@@ -1733,7 +1751,7 @@ fn mark_as_checked(place: &Token, token: &Token) -> Vec<(Token, Token, String, D
     out
 }
 
-fn get_modified_variables(t: &Token) -> Vec<(Token, Token, String, DataType)> {
+fn get_modified_variables(dialect: Dialect, t: &Token) -> Vec<(Token, Token, String, DataType)> {
     use DataSource::SourceChecked;
     use DataSource::SourceExternal;
     use DataSource::SourceFrom;
@@ -1766,7 +1784,7 @@ fn get_modified_variables(t: &Token) -> Vec<(Token, Token, String, DataType)> {
                 _ => None,
             })
             .collect(),
-        T_SimpleCommand { words, .. } => get_modified_variable_command(t, words),
+        T_SimpleCommand { words, .. } => get_modified_variable_command(dialect, t, words),
 
         TA_Unary { .. } | TA_Assignment { .. } => get_modified_arithmetic_variable(t),
 
@@ -1778,19 +1796,21 @@ fn get_modified_variables(t: &Token) -> Vec<(Token, Token, String, DataType)> {
             own("stderr_lines".into(), DataArray(SourceExternal)),
         ],
 
-        TC_Unary { op, token, .. } if op == "-v" => get_variable_for_test_dash_v(token)
+        TC_Unary { op, token, .. } if op == "-v" => get_variable_for_test_dash_v(dialect, token)
             .map(|str| (t.clone(), token.clone(), str, DataString(SourceChecked)))
             .into_iter()
             .collect(),
-        TC_Unary { op, token, .. } if op == "-n" || op == "-z" => mark_as_checked(t, token),
-        TC_Nullary { token, .. } => mark_as_checked(t, token),
+        TC_Unary { op, token, .. } if op == "-n" || op == "-z" => {
+            mark_as_checked(dialect, t, token)
+        }
+        TC_Nullary { token, .. } => mark_as_checked(dialect, t, token),
 
         T_DollarBraced { op, .. } => {
             let string = oversimplify_concat(op);
-            let modifier = get_braced_modifier(&string);
+            let modifier = get_braced_modifier(dialect, &string);
             if modifier.starts_with('=') || modifier.starts_with(":=") {
                 vec![own(
-                    get_braced_reference(&string),
+                    get_braced_reference(dialect, &string),
                     DataString(SourceFrom(vec![op.clone()])),
                 )]
             } else {
@@ -1864,6 +1884,7 @@ fn get_modified_arithmetic_variable(t: &Token) -> Vec<(Token, Token, String, Dat
 
 /// `getModifierParam def t`.
 fn get_modifier_param(
+    dialect: Dialect,
     def: &DefCtor,
     base: &Token,
     t: &Token,
@@ -1883,7 +1904,7 @@ fn get_modifier_param(
             // time it gets here, and a word that merely looks like one
             // (`declare a\=b`, `declare 'f=1'`) declares nothing.
             match ast_lib::get_literal_string(t) {
-                Some(name) if is_variable_name(&name) => vec![(
+                Some(name) if is_variable_name(dialect, &name) => vec![(
                     base.clone(),
                     t.clone(),
                     name,
@@ -1896,8 +1917,12 @@ fn get_modifier_param(
     }
 }
 
-fn get_modifier_param_string(base: &Token, t: &Token) -> Vec<(Token, Token, String, DataType)> {
-    get_modifier_param(&DefCtor::Str, base, t)
+fn get_modifier_param_string(
+    dialect: Dialect,
+    base: &Token,
+    t: &Token,
+) -> Vec<(Token, Token, String, DataType)> {
+    get_modifier_param(dialect, &DefCtor::Str, base, t)
 }
 
 /// `getLiteralOfDataType`.
@@ -1920,12 +1945,16 @@ fn get_literal_array_c(base: &Token, t: &Token) -> Option<(Token, Token, String,
     get_literal_of_data_type(base, t, DataType::DataArray(DataSource::SourceExternal))
 }
 
-fn let_param_to_literal(base: &Token, token: &Token) -> Vec<(Token, Token, String, DataType)> {
+fn let_param_to_literal(
+    dialect: Dialect,
+    base: &Token,
+    token: &Token,
+) -> Vec<(Token, Token, String, DataType)> {
     let s = oversimplify_concat(token);
     let after_sign: String = s.chars().skip_while(|c| *c == '+' || *c == '-').collect();
     let var: String = after_sign
         .chars()
-        .take_while(|c| is_variable_char(*c))
+        .take_while(|c| is_variable_char(dialect, *c))
         .collect();
     if var.is_empty() {
         vec![]
@@ -1987,7 +2016,11 @@ fn get_flag_assigned_variable(
     Some((base.clone(), value.clone(), base_name, dt))
 }
 
-fn get_mapfile_array(base: &Token, rest: &[Token]) -> Option<(Token, Token, String, DataType)> {
+fn get_mapfile_array(
+    dialect: Dialect,
+    base: &Token,
+    rest: &[Token],
+) -> Option<(Token, Token, String, DataType)> {
     let parse_args = || -> Option<(Token, Token, String, DataType)> {
         let args = cfg_get_gnu_opts("d:n:O:s:u:C:c:t", rest)?;
         let non_opts: Vec<&(String, (Token, Token))> =
@@ -2001,7 +2034,7 @@ fn get_mapfile_array(base: &Token, rest: &[Token]) -> Option<(Token, Token, Stri
             )),
             Some((_, (_, y))) => {
                 let name = ast_lib::get_literal_string(y)?;
-                if !is_variable_name(&name) {
+                if !is_variable_name(dialect, &name) {
                     return None;
                 }
                 Some((
@@ -2016,7 +2049,7 @@ fn get_mapfile_array(base: &Token, rest: &[Token]) -> Option<(Token, Token, Stri
     let fallback = || -> Option<(Token, Token, String, DataType)> {
         for tok in rest.iter().rev() {
             if let Some(name) = ast_lib::get_literal_string(tok)
-                && is_variable_name(&name)
+                && is_variable_name(dialect, &name)
             {
                 return Some((
                     base.clone(),
@@ -2068,11 +2101,15 @@ fn get_printf_variable(base: &Token, rest: &[Token]) -> Option<(Token, Token, St
 
 /// `getCompgenArray`: compgen -V arr stores the completions in the array arr
 /// rather than printing them.
-fn get_compgen_array(base: &Token, rest: &[Token]) -> Option<(Token, Token, String, DataType)> {
+fn get_compgen_array(
+    dialect: Dialect,
+    base: &Token,
+    rest: &[Token],
+) -> Option<(Token, Token, String, DataType)> {
     let flags = cfg_get_generic_opts(rest);
     let (_, (_, value)) = flags.iter().find(|(f, _)| f == "V")?;
     let name = ast_lib::get_literal_string(value)?;
-    if !crate::cfg::is_variable_name(&name) {
+    if !crate::cfg::is_variable_name(dialect, &name) {
         return None;
     }
     Some((
@@ -2095,6 +2132,7 @@ fn get_wait_variable(base: &Token, rest: &[Token]) -> Option<(Token, Token, Stri
 
 /// `forDeclare`, with its `declaredVars`.
 fn for_declare(
+    dialect: Dialect,
     base: &Token,
     rest: &[Token],
     has: &dyn Fn(&str) -> bool,
@@ -2108,7 +2146,7 @@ fn for_declare(
         DefCtor::Str
     };
     rest.iter()
-        .flat_map(|t| get_modifier_param(&def, base, t))
+        .flat_map(|t| get_modifier_param(dialect, &def, base, t))
         .collect()
 }
 
@@ -2169,6 +2207,7 @@ fn get_bats_run_variables(args: &[Token]) -> Vec<(&'static str, DataType)> {
 
 /// `getModifiedVariableCommand` — `base` is the `T_SimpleCommand`, `words[0]` its name.
 fn get_modified_variable_command(
+    dialect: Dialect,
     base: &Token,
     mut words: &[Token],
 ) -> Vec<(Token, Token, String, DataType)> {
@@ -2202,28 +2241,28 @@ fn get_modified_variable_command(
         }
         "let" => rest
             .iter()
-            .flat_map(|t| let_param_to_literal(base, t))
+            .flat_map(|t| let_param_to_literal(dialect, base, t))
             .collect(),
         "export" => {
             if has("f") {
                 vec![]
             } else {
                 rest.iter()
-                    .flat_map(|t| get_modifier_param_string(base, t))
+                    .flat_map(|t| get_modifier_param_string(dialect, base, t))
                     .collect()
             }
         }
-        "declare" | "typeset" => for_declare(base, rest, &has),
+        "declare" | "typeset" => for_declare(dialect, base, rest, &has),
         "local" => rest
             .iter()
-            .flat_map(|t| get_modifier_param_string(base, t))
+            .flat_map(|t| get_modifier_param_string(dialect, base, t))
             .collect(),
         "readonly" => {
             if has("f") || has("p") {
                 vec![]
             } else {
                 rest.iter()
-                    .flat_map(|t| get_modifier_param_string(base, t))
+                    .flat_map(|t| get_modifier_param_string(dialect, base, t))
                     .collect()
             }
         }
@@ -2240,8 +2279,8 @@ fn get_modified_variable_command(
             .collect(),
         "printf" => get_printf_variable(base, rest).into_iter().collect(),
         "wait" => get_wait_variable(base, rest).into_iter().collect(),
-        "mapfile" | "readarray" => get_mapfile_array(base, rest).into_iter().collect(),
-        "compgen" => get_compgen_array(base, rest).into_iter().collect(),
+        "mapfile" | "readarray" => get_mapfile_array(dialect, base, rest).into_iter().collect(),
+        "compgen" => get_compgen_array(dialect, base, rest).into_iter().collect(),
         "DEFINE_boolean" | "DEFINE_float" | "DEFINE_integer" | "DEFINE_string" => {
             get_flag_variable(base, rest).into_iter().collect()
         }
@@ -2262,17 +2301,32 @@ fn is_arithmetic_assignment(ctx: &FlowCtx, t: &Token) -> bool {
     })
 }
 
-fn get_if_reference(context: &Token, token: &Token) -> Vec<(Token, Token, String)> {
-    get_variable_for_test_dash_v(token)
-        .map(|str| (context.clone(), token.clone(), get_braced_reference(&str)))
+fn get_if_reference(
+    dialect: Dialect,
+    context: &Token,
+    token: &Token,
+) -> Vec<(Token, Token, String)> {
+    get_variable_for_test_dash_v(dialect, token)
+        .map(|str| {
+            (
+                context.clone(),
+                token.clone(),
+                get_braced_reference(dialect, &str),
+            )
+        })
         .into_iter()
         .collect()
 }
 
-fn special_references(name: &str, base: &Token, word: &Token) -> Vec<(Token, Token, String)> {
+fn special_references(
+    dialect: Dialect,
+    name: &str,
+    base: &Token,
+    word: &Token,
+) -> Vec<(Token, Token, String)> {
     const PROMPTS: &[&str] = &["PS1", "PS2", "PS3", "PS4", "PROMPT_COMMAND"];
     if PROMPTS.contains(&name) {
-        get_variables_from_literal_token(word)
+        get_variables_from_literal_token(dialect, word)
             .into_iter()
             .map(|x| (base.clone(), base.clone(), x))
             .collect()
@@ -2288,13 +2342,17 @@ fn get_referenced_variables(ctx: &FlowCtx, t: &Token) -> Vec<(Token, Token, Stri
     use InnerToken::TA_Variable;
     use InnerToken::TC_Binary;
     use InnerToken::TC_Unary;
+    let dialect = ctx.dialect;
     match &*t.inner {
         T_DollarBraced { op, .. } => {
             let str = oversimplify_concat(op);
-            let mut out = vec![(t.clone(), t.clone(), get_braced_reference(&str))];
+            let mut out = vec![(t.clone(), t.clone(), get_braced_reference(dialect, &str))];
             let l = op.clone();
-            let mut idx = get_index_references(&str);
-            idx.extend(get_offset_references(&get_braced_modifier(&str)));
+            let mut idx = get_index_references(dialect, &str);
+            idx.extend(get_offset_references(
+                dialect,
+                &get_braced_modifier(dialect, &str),
+            ));
             for x in idx {
                 out.push((l.clone(), l.clone(), x));
             }
@@ -2314,10 +2372,12 @@ fn get_referenced_variables(ctx: &FlowCtx, t: &Token) -> Vec<(Token, Token, Stri
             if *mode == AssignmentMode::Append {
                 out.push((t.clone(), t.clone(), var.clone()));
             }
-            out.extend(special_references(var, t, value));
+            out.extend(special_references(dialect, var, t, value));
             out
         }
-        TC_Unary { op, token, .. } if op == "-v" || op == "-R" => get_if_reference(t, token),
+        TC_Unary { op, token, .. } if op == "-v" || op == "-R" => {
+            get_if_reference(dialect, t, token)
+        }
         TC_Binary {
             typ: ConditionType::DoubleBracket,
             op,
@@ -2325,8 +2385,8 @@ fn get_referenced_variables(ctx: &FlowCtx, t: &Token) -> Vec<(Token, Token, Stri
             rhs,
         } => {
             if crate::data::ARITHMETIC_BINARY_TEST_OPS.contains(&op.as_str()) {
-                let mut out = get_if_reference(t, lhs);
-                out.extend(get_if_reference(t, rhs));
+                let mut out = get_if_reference(dialect, t, lhs);
+                out.extend(get_if_reference(dialect, t, rhs));
                 out
             } else {
                 vec![]
@@ -2340,7 +2400,7 @@ fn get_referenced_variables(ctx: &FlowCtx, t: &Token) -> Vec<(Token, Token, Stri
                 vec![]
             }
         }
-        _ => get_referenced_variable_command(t),
+        _ => get_referenced_variable_command(dialect, t),
     }
 }
 
@@ -2362,7 +2422,7 @@ fn get_reference(t: &Token) -> Vec<(Token, Token, String)> {
 }
 
 /// `getReferencedVariableCommand`.
-fn get_referenced_variable_command(base: &Token) -> Vec<(Token, Token, String)> {
+fn get_referenced_variable_command(dialect: Dialect, base: &Token) -> Vec<(Token, Token, String)> {
     let words = match &*base.inner {
         InnerToken::T_SimpleCommand { words, .. } if !words.is_empty() => words,
         _ => return vec![],
@@ -2397,7 +2457,7 @@ fn get_referenced_variable_command(base: &Token) -> Vec<(Token, Token, String)> 
             }
         }
         "trap" => rest.first().map_or_else(Vec::new, |head| {
-            get_variables_from_literal_token(head)
+            get_variables_from_literal_token(dialect, head)
                 .into_iter()
                 .map(|v| (base.clone(), head.clone(), v))
                 .collect()
@@ -2405,7 +2465,7 @@ fn get_referenced_variable_command(base: &Token) -> Vec<(Token, Token, String)> 
         "alias" => rest
             .iter()
             .flat_map(|token| {
-                get_variables_from_literal_token(token)
+                get_variables_from_literal_token(dialect, token)
                     .into_iter()
                     .map(move |name| (base.clone(), token.clone(), name))
             })
@@ -3162,7 +3222,7 @@ mod tests {
     #[test]
     fn prop_getVariablesFromLiteral1() {
         assert_eq!(
-            get_variables_from_literal("$foo${bar//a/b}$BAZ"),
+            get_variables_from_literal(Dialect::Bash, "$foo${bar//a/b}$BAZ"),
             ["foo", "bar", "BAZ"]
         );
     }
