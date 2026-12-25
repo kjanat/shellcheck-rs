@@ -1478,7 +1478,10 @@ fn with_documents_ended(
         let end = &document.end;
         // A `<<-` document takes the tabs off a line, so another token can end there.
         let is_writable = !end.is_empty() && !end.contains('\n') && !end.starts_with('\t');
-        if !is_there || is_shared || !is_writable || !names_only(script, end, &documents) {
+        // Without a line feed between the word and the backtick no body starts, and the document is
+        // open there. Otherwise it may have its end, and only the oracle's note says that it is open.
+        let is_told_apart = word.line == close.line || names_only(script, end, &documents);
+        if !is_there || is_shared || !is_writable || !is_told_apart {
             return None;
         }
         ends.entry((index, backtick)).or_default().push(end.clone());
@@ -1573,21 +1576,22 @@ fn here_documents(script: &str, filename: &str, shell: Option<&str>) -> Option<V
     Some(documents)
 }
 
-/// Whether every `<<` of a script with a word that starts with `end` is one of `documents`. The
-/// oracle can read another one as a here document: it parses the argument of `trap`, and it takes
-/// other backslashes out of a word. Quotes and backslashes do not count.
+/// Whether every `<<` of a script with a word that starts with `end`, without its quotes and
+/// backslashes, is one of `documents` with an end token that starts so. The oracle can read another
+/// one as a here document with this end token: it parses the argument of `trap`, and it takes every
+/// backslash out of a word.
 fn names_only(script: &str, end: &str, documents: &[HereDocument]) -> bool {
     let plain = |text: &str| text.replace(['\'', '"', '\\'], "");
-    let (text, end) = (plain(script), plain(end));
+    let (text, word) = (plain(script), plain(end));
     let is_word = |start: usize| {
         let rest = &text[start..];
-        rest.strip_prefix("<<").is_some_and(|word| {
-            let word = word.strip_prefix('-').unwrap_or(word);
-            word.trim_start().starts_with(&end)
+        rest.strip_prefix("<<").is_some_and(|rest| {
+            let rest = rest.strip_prefix('-').unwrap_or(rest);
+            rest.trim_start().starts_with(&word)
         })
     };
     let words = text.match_indices('<').filter(|(start, _)| is_word(*start));
-    let is_named = |document: &&HereDocument| plain(&document.end).starts_with(&end);
+    let is_named = |document: &&HereDocument| document.end.starts_with(end);
     words.count() == documents.iter().filter(is_named).count()
 }
 
@@ -4522,6 +4526,10 @@ mod tests {
             ),
             ("#!/bin/sh\nx=`<<E(`", vec!["backticks-end-here-document"]),
             ("#!/bin/sh\nx=`<<E(\n`", vec!["backticks-end-here-document"]),
+            (
+                "#!/bin/sh\nx=`<<E(<<E`",
+                vec!["backticks-end-here-document"],
+            ),
             // The first document ends inside its backticks, and the second does not.
             (
                 "#!/bin/sh\nx=`cat <<A\nA\n` y=`cat <<B)`\nvar=1\nB\necho \"$var$x$y\"\n",
@@ -4858,14 +4866,16 @@ mod tests {
             below("x=`cat <<E\nE\n`\ncat <<E\nhi\nE\n").as_deref(),
             Some("x=`cat <<E\nE\n`\nE\ncat <<E\nhi\nE\n")
         );
-        // The oracle parses the argument of `trap`, and its end token for `\\\\E` is `E`.
-        assert_eq!(below("x=`cat <<E)`; trap 'cat <<E' 0\n"), None);
-        assert_eq!(below("x=`cat <<E)`; trap 'cat <<\"E\"' 0\n"), None);
-        assert_eq!(below("x=`cat <<E)`; cat <<\\\\E\nhi\n\\E\n"), None);
+        // The oracle parses the argument of `trap`, and its end token for `\\E` is `E`.
+        assert_eq!(below("x=`cat <<E\nE\n`; trap 'cat <<E' 0\n"), None);
+        assert_eq!(below("x=`cat <<E\nE\n`; trap 'cat <<\"E\"' 0\n"), None);
+        assert_eq!(below("x=`cat <<E\nE\n`; cat <<\\\\E\nhi\n\\E\n"), None);
         assert_eq!(
-            below("x=`cat <<E)`; trap 'cat <<F' 0\n").as_deref(),
-            Some("x=`cat <<E)`; trap 'cat <<F' 0\nE\n")
+            below("x=`cat <<E\nE\n`; trap 'cat <<F' 0\n").as_deref(),
+            Some("x=`cat <<E\nE\n`; trap 'cat <<F' 0\nE\n")
         );
+        // This document is open for certain, whatever the text after it says.
+        assert_eq!(below("x=`<<E(<<E`\n").as_deref(), Some("x=`<<E(<<E`\nE\n"));
         // A `<<-` document ends at a tab and `E`.
         assert_eq!(below("x=`cat <<'\tE')`; cat <<-F\nF\n"), None);
     }

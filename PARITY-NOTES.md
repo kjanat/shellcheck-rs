@@ -600,12 +600,15 @@ command, text in quotes or the body of another document, and gets no SC1118.
 SC1118 says that a here document ends at the line, and not which one. In
 ``x=`cat <<E``, `E`, `` `; cat <<E `` one more `E` ends the second document. So the
 class explains nothing where another document with the same end token starts before
-the added line and does not end before this one starts. It explains nothing where a
-`<<` with that word is no document of the script to the port, as in the argument of
-`trap`, in a comment, or for `<<\\E`, which ShellCheck ends at `E`. And where the
-oracle does not read one of the added lines as an end, the class needs end tokens
-that all differ. Some scripts with an open document and a second one with its end
-token count as a difference for that.
+the added line and does not end before this one starts. Where the oracle does not
+read one of the added lines as an end, the class needs end tokens that all differ.
+
+A document with no line feed between its word and the closing backtick is open for
+certain. One with a line feed there may have its end, and only SC1118 says that it is
+open. Then the class explains nothing where a `<<` with that word is no document of
+the script to the port, as in the argument of `trap`, in a comment, or for `<<\\E`,
+which ShellCheck ends at `E`. Some scripts with an open document and a second one with
+its end token count as a difference for all that.
 
 The findings to explain must be those the oracle gives when the harness asks it
 about the script again. A shifted or an added finding on either side breaks the
