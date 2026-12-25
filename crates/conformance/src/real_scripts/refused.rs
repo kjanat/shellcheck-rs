@@ -247,7 +247,15 @@ fn hidden_error(
     error_in: impl Fn(&str) -> Option<SyntaxError>,
 ) -> Option<SyntaxError> {
     let lines: Vec<&str> = script.split_inclusive('\n').collect();
-    let mut changed: Vec<String> = lines.iter().map(|line| disabling_nothing(line)).collect();
+    // A key that the script does not have, so a changed line is equal to none that stays. A script
+    // with all of these keys gets one that it has.
+    let mut keys = ('a'..='z').map(|file| format!("source={file}"));
+    let key = keys.find(|key| !script.contains(key));
+    let key = key.unwrap_or_else(|| "source=x".to_string());
+    let mut changed: Vec<String> = lines
+        .iter()
+        .map(|line| disabling_nothing(line, &key))
+        .collect();
     let without_ends = |line: &str| {
         let line = line.strip_suffix('\n').unwrap_or(line);
         line.trim_matches([' ', '\t']).to_string()
@@ -272,13 +280,12 @@ fn hidden_error(
     None
 }
 
-/// `line` with `source=x` for each `disable=` in it: still a directive that needs a command, and one
-/// that hides nothing. Two lines that differ stay different, so a changed line ends no here
-/// document that the line does not end. The line keeps its length, and a directive that the parser
-/// can't read stays one.
-fn disabling_nothing(line: &str) -> String {
+/// `line` with `source` for each `disable=` in it. That is `source=` and a letter: still a directive
+/// that needs a command, and one that hides nothing. Lines that differ stay different when none has
+/// `source` yet, so a changed line ends no here document that the line does not end. The line keeps
+/// its length, and a directive that the parser can't read stays one.
+fn disabling_nothing(line: &str, source: &str) -> String {
     const KEY: &str = "disable=";
-    const SOURCE: &str = "source=x";
     if !line.contains("shellcheck") {
         return line.to_string();
     }
@@ -286,7 +293,7 @@ fn disabling_nothing(line: &str) -> String {
     let mut changed = parts.next().unwrap_or_default().to_string();
     for part in parts {
         changed.push_str(if has_readable_codes(part) {
-            SOURCE
+            source
         } else {
             KEY
         });
@@ -623,7 +630,7 @@ mod tests {
 
     /// Here documents that end with a line that reads like a directive, each with that line last:
     /// the text of the word, and words that write it in parts.
-    const DOCUMENTS: [&str; 8] = [
+    const DOCUMENTS: [&str; 10] = [
         "cat <<'# shellcheck disable=all'\n# shellcheck disable=foo\n# shellcheck disable=all\n",
         "cat <<'# shell''check disable=all'\n\n# shellcheck disable=all\n",
         "cat <<-'# shellcheck dis''able=all'\n\n\t# shellcheck disable=all\n",
@@ -633,6 +640,11 @@ mod tests {
          # shellcheck disable=SC2072\n",
         "cat <<'# shellcheck disable=SC1000-SC1099'\n# shellcheck disable=SC1000-SC1050\n)\n\
          # shellcheck disable=SC1000-SC1099\n",
+        // The line that a rewritten one could become is there already.
+        "cat <<'# shellcheck disable=SC2072'\n# shellcheck source=xSC2072\n)\n\
+         # shellcheck disable=SC2072\n",
+        "cat <<'# shellcheck source=xSC1072'\n# shellcheck disable=SC1072\n)\n\
+         # shellcheck source=xSC1072\n",
         "cat <<'# shell''check disable=1'; cat <<'# shell''check disable=1'\n\
          # shellcheck disable=1\n# shellcheck disable=1\n",
     ];
