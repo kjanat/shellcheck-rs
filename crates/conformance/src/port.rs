@@ -239,8 +239,10 @@ impl Port {
                 command.arg("--oracle").arg(oracle.binary());
                 command.env_remove("CONFORMANCE_SHELL");
                 // Its oracle puts scripts in a directory that a killed process leaves behind.
-                // Here the oracle of this process removes it.
-                command.env("TMPDIR", oracle.dir());
+                // Here the oracle of this process removes it. Windows reads the last two.
+                for name in ["TMPDIR", "TMP", "TEMP"] {
+                    command.env(name, oracle.dir());
+                }
                 if let Some(shell) = shell {
                     command.args(["--shell", shell]);
                 }

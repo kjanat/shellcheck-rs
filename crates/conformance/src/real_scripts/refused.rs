@@ -21,6 +21,7 @@ use rshellcheck_core::interface::NoExternalSources;
 use rshellcheck_core::interface::decode_bytes;
 use rshellcheck_core::parser::ParseSpec;
 use rshellcheck_core::parser::parse_script_detailed;
+use rshellcheck_core::parser::read_disable_list;
 use rshellcheck_core::syntax_error::ErrorKind;
 use rshellcheck_core::syntax_error::SyntaxError;
 
@@ -271,39 +272,42 @@ fn hidden_error(
     None
 }
 
-/// `line` with the code of nothing for each code that a directive in it disables: 0 for a range,
-/// and else the code without its thousands. So the end of a here document and a line in it stay
-/// two texts when both read like a directive, unless they differ in the thousands alone. The line
-/// keeps its length, and a value that the parser can't read stays one.
+/// `line` with `source=x` for each `disable=` in it: still a directive that needs a command, and one
+/// that hides nothing. Two lines that differ stay different, so a changed line ends no here
+/// document that the line does not end. The line keeps its length, and a directive that the parser
+/// can't read stays one.
 fn disabling_nothing(line: &str) -> String {
     const KEY: &str = "disable=";
+    const SOURCE: &str = "source=x";
     if !line.contains("shellcheck") {
         return line.to_string();
     }
     let mut parts = line.split(KEY);
     let mut changed = parts.next().unwrap_or_default().to_string();
     for part in parts {
-        changed.push_str(KEY);
-        let value = part.strip_prefix(['"', '\'']).unwrap_or(part);
-        changed.push_str(&part[..part.len() - value.len()]);
-        let is_in_the_value = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | ',');
-        let end = value.find(|c| !is_in_the_value(c)).unwrap_or(value.len());
-        let codes: Vec<String> = value[..end]
-            .split(',')
-            .map(|codes| match codes {
-                "all" => "SC0".to_string(),
-                range if range.contains('-') => range.replace(|c: char| c.is_ascii_digit(), "0"),
-                code => {
-                    let hundreds = code.len().saturating_sub(3);
-                    let (thousands, rest) = code.split_at(hundreds);
-                    thousands.replace(|c: char| c.is_ascii_digit(), "0") + rest
-                }
-            })
-            .collect();
-        changed.push_str(&codes.join(","));
-        changed.push_str(&value[end..]);
+        changed.push_str(if has_readable_codes(part) {
+            SOURCE
+        } else {
+            KEY
+        });
+        changed.push_str(part);
     }
     changed
+}
+
+/// Whether the parser finds codes in the value of the `disable=` that stands before `text`. It takes
+/// letters right after the value for the next key.
+fn has_readable_codes(text: &str) -> bool {
+    let is_in_a_value = |c: char| c.is_alphanumeric() || matches!(c, '-' | ',');
+    let (value, rest) = match text.chars().next() {
+        Some(quote @ ('"' | '\'')) => match text[1..].split_once(quote) {
+            Some(parts) => parts,
+            None => return false,
+        },
+        _ => text.split_at(text.find(|c| !is_in_a_value(c)).unwrap_or(text.len())),
+    };
+    read_disable_list(value).is_some_and(|codes| !codes.is_empty())
+        && !rest.starts_with(is_in_a_value)
 }
 
 /// The shell that `script` is written for. The port has no tree for a script that it can't parse,
@@ -619,14 +623,16 @@ mod tests {
 
     /// Here documents that end with a line that reads like a directive, each with that line last:
     /// the text of the word, and words that write it in parts.
-    const DOCUMENTS: [&str; 7] = [
+    const DOCUMENTS: [&str; 8] = [
         "cat <<'# shellcheck disable=all'\n# shellcheck disable=foo\n# shellcheck disable=all\n",
         "cat <<'# shell''check disable=all'\n\n# shellcheck disable=all\n",
         "cat <<-'# shellcheck dis''able=all'\n\n\t# shellcheck disable=all\n",
         "cat <<'# shellcheck disable=SC10''72'\n\n# shellcheck disable=SC1072\n",
         "a=$(cat <<'# shell''check disable=all'\n# shellcheck disable=all\n)\n",
-        "cat <<'# shellcheck disable=SC1000'\n# shellcheck disable=SC1072\n)\n\
-         # shellcheck disable=SC1000\n",
+        "cat <<'# shellcheck disable=SC2072'\n# shellcheck disable=SC1072\n)\n\
+         # shellcheck disable=SC2072\n",
+        "cat <<'# shellcheck disable=SC1000-SC1099'\n# shellcheck disable=SC1000-SC1050\n)\n\
+         # shellcheck disable=SC1000-SC1099\n",
         "cat <<'# shell''check disable=1'; cat <<'# shell''check disable=1'\n\
          # shellcheck disable=1\n# shellcheck disable=1\n",
     ];
@@ -663,6 +669,11 @@ mod tests {
             (
                 "if true; then true\n# shellcheck disable=SC2034\nfi\n",
                 "no command after this directive",
+            ),
+            // This one disables nothing, and the port names what comes after it.
+            (
+                "if true; then true\n# shellcheck disable=\nfi\n",
+                "`fi` without a matching `if`",
             ),
             (
                 "cat <<'# shell''check disable=all'\n# shellcheck disable=1\n",
