@@ -3987,7 +3987,7 @@ fn accepts_where_it_runs(
         && (shell_accepts(script, interpreter) == Some(true)
             || interpreter == "bash"
                 && sets_extglob(script)
-                && !runs_hidden_texts(script, filename, shell)
+                && !may_undo_extglob(script, filename, shell)
                 && crate::shells::shell_parses(options[0], &options[1..], script) == Some(true))
 }
 
@@ -4124,8 +4124,10 @@ fn words_from(name: &str, words: &[Token]) -> Vec<Option<String>> {
         .collect()
 }
 
-/// Whether [`runs_a_hidden_text`] holds for a command of a script.
-fn runs_hidden_texts(script: &str, filename: &str, shell: Option<&str>) -> bool {
+/// Whether a command of a script [`runs_a_hidden_text`], or is a `shopt` with a word that is not all
+/// there to read. Two of them can name `extglob` where one writes it with an escape. No other text
+/// may name `shopt`: it can become a command.
+fn may_undo_extglob(script: &str, filename: &str, shell: Option<&str>) -> bool {
     use rshellcheck_core::ast::InnerToken;
     let parsed = rshellcheck_core::parser::parse_script_with(
         filename,
@@ -4133,14 +4135,20 @@ fn runs_hidden_texts(script: &str, filename: &str, shell: Option<&str>) -> bool 
         shell.is_some(),
         shell_hint(filename, shell),
     );
-    let mut runs_one = false;
+    let mut is_hidden = false;
+    let mut commands = 0;
+    let mut names = 0;
     parsed.root.is_none_or(|root| {
         root.visit_preorder(&mut |token| {
             if let InnerToken::T_SimpleCommand { words, .. } = &*token.inner {
-                runs_one |= runs_a_hidden_text(words);
+                let options = words_from("shopt", words);
+                is_hidden |= runs_a_hidden_text(words) || options.iter().any(Option::is_none);
+                commands += usize::from(!options.is_empty());
+                let is_extglob = |word: &&Option<String>| word.as_deref() == Some("extglob");
+                names += options.iter().filter(is_extglob).count();
             }
         });
-        runs_one
+        is_hidden || names > 1 || without_quotes(script).matches("shopt").count() != commands
     })
 }
 
@@ -7312,6 +7320,12 @@ mod tests {
         "#!/usr/bin/env -S bash -o noexec\nshopt -s extglob\n",
         "set -eo noexec\nshopt -s extglob\n",
         "BASH_COMPAT=31\nshopt -s extglob\n",
+        "shopt -s extglob\no=ext\nshopt -u \"${o}glob\"\n",
+        "shopt -s extglob\ng() { builtin shopt -u ${1}glob; }\ng ext\n",
+        "shopt -s extglob\nshopt -u ext{glob,quote}\n",
+        "shopt -s extglob\nshopt -u $'ext\\x67lob'\n",
+        "shopt -s extglob\nx=shopt o=ext\n$x -u ${o}glob\n",
+        "shopt -s extglob\n$'sho\\x70t' -u $'ext\\x67lob'\n",
         "shopt -s extglob\nset -eo posix\n",
         "x=1; set -n\nshopt -s extglob\n",
         "x=\"$(set -n)\" set -n\nshopt -s extglob\n",

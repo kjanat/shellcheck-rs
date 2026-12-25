@@ -772,15 +772,16 @@ runs `shopt -s extglob` above the first extended glob. The harness accepts only 
   with options such as `-e` or `-o pipefail`, `shopt` with options such as `nullglob`,
   or an assignment of plain text and `$name`. Any other command there could stop bash,
   as `eval "$x"`, a trap or an alias can.
-- No other text names `extglob` or posix mode, also not in a comment.
-- The whole text of an `eval` is one assignment, and a `trap` for `DEBUG`, `ERR` or
-  `RETURN` has no expansion.
+- No other text names `extglob` or posix mode, and `shopt` stands only where it is a
+  command. That goes for comments too.
+- The whole text of an `eval` is one assignment. A `trap` for `DEBUG`, `ERR` or
+  `RETURN` and each `shopt` have no expansion.
 - The script has no no-break space, carriage return or other such character, which the
   parser reads in another way than bash.
 
-A sourced file, a value in that assignment, or a name that is put together from
-variables or written with escapes could still undo the option, and the harness does not
-look at that. `-n` runs no `alias` either, so a script that has aliases and switches
+A sourced file, a value in that assignment, or a command whose own name comes from
+variables or escapes could still undo the option, and the harness does not look at
+that. `-n` runs no `alias` either, so a script that has aliases and switches
 them on is never explained in this way.
 
 The shell also runs a function with a body of the same kind. The harness then asks
