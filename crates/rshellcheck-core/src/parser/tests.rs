@@ -1721,6 +1721,28 @@ mod keyword_separator_and_failure_tests {
         assert!(has("if x;then y;else\\\n fi", 1073, 1, 13));
     }
 
+    /// `readGenericEscaped` drops the line continuation before `readBackTicked` looks for a line
+    /// feed.
+    #[test]
+    fn a_line_continuation_does_not_make_a_backtick_expansion_span_lines() {
+        let codes = |script: &str| -> Vec<i64> {
+            let codes = notes(script).into_iter().map(|(code, ..)| code);
+            codes.filter(|code| [1078, 1079].contains(code)).collect()
+        };
+        for script in [
+            "echo `foo \\\n  bar`baz",
+            "x=`echo a \\\n  b`c",
+            "echo \"`foo \\\n  bar`baz\"",
+            "echo `echo \"a\\\nb\"`c",
+            "echo `\\\n\nfoo`baz",
+        ] {
+            assert_eq!(codes(script), [], "{script:?}");
+        }
+        for script in ["echo `foo\n  bar`baz", "echo `foo \\\n  bar\n`baz"] {
+            assert_eq!(codes(script), [1078, 1079], "{script:?}");
+        }
+    }
+
     #[test]
     fn a_pending_here_document_makes_the_keyword_a_word() {
         // `allspacingOrFail`'s `linefeed` reads the pending body, so `;fi`
