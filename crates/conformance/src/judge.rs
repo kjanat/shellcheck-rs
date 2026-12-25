@@ -84,8 +84,13 @@ fn run_on(args: &Args, input: impl BufRead, out: &mut impl Write) -> Result<bool
 /// What both tools found in one file.
 pub enum Comparison {
     Identical,
-    /// They differ by deviations of these classes only, outermost first.
-    Sanctioned(Vec<&'static str>),
+    /// They differ by deviations of these classes only, outermost first. The findings of both
+    /// tools say what the classes excuse.
+    Sanctioned {
+        classes: Vec<&'static str>,
+        port: Vec<CommentKey>,
+        oracle: Vec<CommentKey>,
+    },
     Differs {
         port: Vec<CommentKey>,
         oracle: Vec<CommentKey>,
@@ -106,7 +111,7 @@ impl From<(String, Comparison)> for Judgement {
     fn from((path, comparison): (String, Comparison)) -> Self {
         let (verdict, deviations) = match comparison {
             Comparison::Identical => (Verdict::Identical, Vec::new()),
-            Comparison::Sanctioned(ids) => (Verdict::Sanctioned, ids),
+            Comparison::Sanctioned { classes, .. } => (Verdict::Sanctioned, classes),
             Comparison::Differs { .. }
             | Comparison::NoOracleAnswer(_)
             | Comparison::NotAsked(_)
@@ -230,7 +235,9 @@ fn say_if_unanswered(path: &Path, comparison: Comparison) -> Comparison {
         Comparison::NoPortAnswer(why) => ("rshellcheck", why),
         _ => return comparison,
     };
-    eprintln!("{}: {tool} gives no answer: {why}", path.display());
+    let path = crate::real_scripts::path_on_one_line(path);
+    let why = crate::real_scripts::on_one_line(why);
+    eprintln!("{path}: {tool} gives no answer: {why}");
     comparison
 }
 
@@ -260,7 +267,11 @@ fn against_port(
             port: difference.port,
             oracle: difference.oracle,
         },
-        Decision::Classes(ids) => Comparison::Sanctioned(ids),
+        Decision::Classes(classes) => Comparison::Sanctioned {
+            classes,
+            port: difference.port,
+            oracle: difference.oracle,
+        },
         Decision::NoOracleAnswer(why) => Comparison::NoOracleAnswer(why),
         Decision::NoAnswer(why) => Comparison::NoPortAnswer(why),
     })
@@ -503,7 +514,7 @@ mod tests {
         };
         assert!(matches!(
             compared(true, "exit 1"),
-            Comparison::Sanctioned(classes) if classes == ["backticks-over-lines"]
+            Comparison::Sanctioned { classes, .. } if classes == ["backticks-over-lines"]
         ));
         assert!(matches!(
             compared(false, "printf '{\"comments\":[]}\\n'; exit 0"),
@@ -592,7 +603,8 @@ mod tests {
         ));
         assert!(matches!(
             compared(r#"echo '{"Ok":["added-dialect","equal-constants"]}'"#),
-            Ok(Comparison::Sanctioned(ids)) if ids == ["added-dialect", "equal-constants"]
+            Ok(Comparison::Sanctioned { classes, port, oracle })
+                if port.len() == 1 && oracle.is_empty() && classes == ["added-dialect", "equal-constants"]
         ));
         assert!(matches!(
             compared(r#"echo '{"Err":"no twin"}'"#),

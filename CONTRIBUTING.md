@@ -69,7 +69,16 @@ cargo conformance-real
 
 `tools/oracle.sh` builds the exact ShellCheck version that this port follows. `tools/real-scripts.sh` fetches the repositories
 whose scripts `cargo conformance-real` reads, and undoes each change that you made in them. The `cargo` commands run both tools
-on the same scripts and print each difference. Each also fails when ShellCheck gives no answer for a script.
+on the same scripts and print each difference. Each also fails when ShellCheck gives no answer for a script, and
+`cargo conformance-real` when the port gives none in time.
+
+`cargo conformance-real` prints how many scripts each deviation class sanctioned. To see which scripts, and the findings that
+only one tool gives in them, add `--sanctioned-report FILE`. CI keeps that file as the artifact `sanctioned-real-scripts`.
+
+The command removes `FILE` before it compares, and puts it in place when it has compared every script and written the whole
+report. So a run that stops early, or gets no answer from either tool for a script, leaves no file, and an empty file means
+that nothing was sanctioned. It writes to `FILE.partial` first, and tries that before it compares, so a `FILE` that it cannot
+write fails the run at once. `FILE` must be the path of a regular file, not a device or a link such as `/dev/stdout`.
 
 ### Find your way
 
