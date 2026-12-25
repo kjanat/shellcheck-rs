@@ -1,6 +1,8 @@
 //! The `System.FilePath.Posix` and `System.Directory` behaviour the driver
 //! relies on, on path strings.
 
+use std::io::ErrorKind;
+use std::io::Read;
 use std::path::Component;
 use std::path::Path;
 use std::path::PathBuf;
@@ -212,12 +214,42 @@ pub fn normalize_path(path: &Path) -> PathBuf {
     out
 }
 
+/// `inputFile`: the bytes at `path`, or the text of the exception that opening
+/// or reading `file` throws.
+///
+/// # Errors
+///
+/// When the file cannot be opened or read.
+pub fn read_file(file: &str, path: impl AsRef<Path>) -> Result<Vec<u8>, String> {
+    let mut handle = std::fs::File::open(path).map_err(|e| io_error_message(file, &e))?;
+    let mut bytes = Vec::new();
+    match handle.read_to_end(&mut bytes) {
+        Ok(_) => Ok(bytes),
+        // `openBinaryFile` refuses a directory, which `open(2)` accepts.
+        Err(e) if e.kind() == ErrorKind::IsADirectory => Err(io_error_message(file, &e)),
+        Err(e) => Err(read_error_message(file, &e)),
+    }
+}
+
+/// `inputFile "-"`: the bytes on standard input, which its exceptions call
+/// `<stdin>`.
+///
+/// # Errors
+///
+/// When standard input cannot be read.
+pub fn read_stdin() -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    std::io::stdin()
+        .read_to_end(&mut bytes)
+        .map_err(|e| read_error_message("<stdin>", &e))?;
+    Ok(bytes)
+}
+
 /// `show (ex :: IOException)` for what `openBinaryFile` throws, which is the
 /// text that reaches the user after "Not following: " and after a failing
 /// input's name.
 #[must_use]
 pub fn io_error_message(file: &str, e: &std::io::Error) -> String {
-    use std::io::ErrorKind;
     let detail = match e.kind() {
         ErrorKind::NotFound => "does not exist (No such file or directory)".to_string(),
         ErrorKind::PermissionDenied => "permission denied (Permission denied)".to_string(),
@@ -225,10 +257,41 @@ pub fn io_error_message(file: &str, e: &std::io::Error) -> String {
         // `read_to_string` on a directory reports this on some platforms.
         _ if Path::new(file).is_dir() => "inappropriate type (is a directory)".to_string(),
         ErrorKind::InvalidData => "invalid byte sequence".to_string(),
-        _ => e.to_string(),
+        _ => os_error_detail(e),
     };
     format!("{file}: openBinaryFile: {detail}")
 }
+
+/// [`io_error_message`] for what `hGetContents` throws once `file` is open.
+fn read_error_message(file: &str, e: &std::io::Error) -> String {
+    format!("{file}: hGetContents: {}", os_error_detail(e))
+}
+
+/// The `IOErrorType` that `errnoToIOError` gives an error of the operating
+/// system, and the C library's text for it. The text differs between C
+/// libraries, in ShellCheck too. An error of another type keeps Rust's text.
+fn os_error_detail(e: &std::io::Error) -> String {
+    let text = e.to_string();
+    let error_type = match (e.kind(), e.raw_os_error()) {
+        (ErrorKind::NotADirectory | ErrorKind::IsADirectory, _) => "inappropriate type",
+        (ErrorKind::InvalidFilename, _) => "invalid argument",
+        // Rust has no stable kind for these: `EIO`, `ENXIO` and `ELOOP`.
+        #[cfg(unix)]
+        (_, Some(5)) => "hardware fault",
+        #[cfg(unix)]
+        (_, Some(6)) => "does not exist",
+        #[cfg(unix)]
+        (_, Some(ELOOP)) => "invalid argument",
+        _ => return text,
+    };
+    let reason = text.rsplit_once(" (os error ").map_or(&*text, |(r, _)| r);
+    format!("{error_type} ({reason})")
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const ELOOP: i32 = 40;
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
+const ELOOP: i32 = 62;
 
 #[cfg(test)]
 mod tests {
@@ -373,5 +436,67 @@ mod tests {
             io_error_message("x", &e),
             "x: openBinaryFile: permission denied (Permission denied)"
         );
+    }
+
+    /// The words for the kind are Haskell's, and those in brackets come from the C library.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_does_not_open_or_read_gives_the_haskell_exception() {
+        let dir = std::env::temp_dir().join(format!("rshellcheck-io-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("create the directory");
+        let named = |name: &str| dir.join(name).to_string_lossy().into_owned();
+        std::fs::write(named("a.sh"), "true\n").expect("write a script");
+        std::os::unix::fs::symlink("loop.sh", named("loop.sh")).expect("link");
+        let socket = std::os::unix::net::UnixListener::bind(named("socket")).expect("bind");
+        let long = "x".repeat(300);
+        let mut wrong = Vec::new();
+        for (name, expected) in [
+            (
+                "a.sh/x",
+                "openBinaryFile: inappropriate type (Not a directory)",
+            ),
+            (
+                "loop.sh",
+                "openBinaryFile: invalid argument (Too many levels of symbolic links|Symbolic link loop)",
+            ),
+            (
+                &long,
+                "openBinaryFile: invalid argument (File name too long|Filename too long)",
+            ),
+            ("", "openBinaryFile: inappropriate type (is a directory)"),
+            (
+                "absent",
+                "openBinaryFile: does not exist (No such file or directory)",
+            ),
+            #[cfg(target_os = "linux")]
+            (
+                "socket",
+                "openBinaryFile: does not exist (No such device or address)",
+            ),
+            #[cfg(target_os = "linux")]
+            (
+                "/proc/self/mem",
+                "hGetContents: hardware fault (Input/output error|I/O error)",
+            ),
+        ] {
+            let file = if name.starts_with('/') {
+                name.to_string()
+            } else {
+                named(name)
+            };
+            let message = read_file(&file, &file).expect_err(name);
+            let (kind, reasons) = expected.split_once(" (").expect("a reason");
+            let known = reasons
+                .trim_end_matches(')')
+                .split('|')
+                .any(|reason| message == format!("{file}: {kind} ({reason})"));
+            if !known {
+                wrong.push(message);
+            }
+        }
+        drop(socket);
+        assert_eq!(read_file("a.sh", named("a.sh")), Ok(b"true\n".to_vec()));
+        std::fs::remove_dir_all(&dir).expect("remove the directory");
+        assert_eq!(wrong, Vec::<String>::new());
     }
 }

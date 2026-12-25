@@ -9,7 +9,6 @@
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::io::IsTerminal;
-use std::io::Read;
 use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
@@ -31,8 +30,9 @@ use rshellcheck::options::Outcome;
 use rshellcheck::options::RunConfig;
 use rshellcheck::paths::combine;
 use rshellcheck::paths::drop_file_name;
-use rshellcheck::paths::io_error_message;
 use rshellcheck::paths::normalize_path;
+use rshellcheck::paths::read_file;
+use rshellcheck::paths::read_stdin;
 use rshellcheck::rc;
 use rshellcheck::rc::ConfigLookup;
 use rshellcheck_core::Dialect;
@@ -250,16 +250,9 @@ fn input_file(file: &str, path: &std::ffi::OsStr) -> Result<(String, bool), Erro
     // not valid UTF-8. Reading into a `String` directly would instead reject the
     // file, so read bytes and decode them the same way.
     if file == "-" {
-        let mut bytes = Vec::new();
-        std::io::stdin()
-            .read_to_end(&mut bytes)
-            .map_err(|e| io_error_message(file, &e))?;
-        return Ok((decode_bytes(&bytes), true));
+        return Ok((decode_bytes(&read_stdin()?), true));
     }
-    match std::fs::read(path) {
-        Ok(bytes) => Ok((decode_bytes(&bytes), false)),
-        Err(e) => Err(io_error_message(file, &e)),
-    }
+    Ok((decode_bytes(&read_file(file, path)?), false))
 }
 
 /// `System.FilePath.Posix.splitDrive`: the leading run of slashes, then the rest.

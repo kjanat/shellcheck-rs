@@ -46,6 +46,10 @@
 - A function definition with a backslash and a line break between its name and
   the parentheses, such as `foo \` and `() { echo hi; }`, is valid. The parser
   refused it with SC1036 and SC1088.
+- A file that does not open or read gets ShellCheck's error text for more reasons.
+  `rshellcheck a.sh/x` now says `openBinaryFile: inappropriate type (Not a directory)`.
+  A link to itself, a name that is too long, a socket and a failed read changed too,
+  also in SC1091.
 
 ## [2.0.0] - 2026-12-12
 

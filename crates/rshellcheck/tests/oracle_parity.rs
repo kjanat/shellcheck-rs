@@ -456,6 +456,16 @@ parity! {
             ],
         )
     };
+    #[cfg(unix)]
+    an_input_below_a_file = files(
+        &["-f", "json1", "a.sh/b.sh"],
+        &[("a.sh", b"#!/bin/sh\necho $1\n")],
+    );
+    #[cfg(unix)]
+    a_sourced_file_below_a_file = files(
+        &["-x", "-f", "gcc", "a.sh"],
+        &[("a.sh", b"#!/bin/sh\n. ./a.sh/b.sh\n")],
+    );
     latin1_bytes_in_a_script = script(b"#!/bin/sh\n# caf\xe9\necho \"\xe9\" $1\n");
     shellcheckrc_key_without_equals = files(
         &["-f", "json1", "x.sh"],
