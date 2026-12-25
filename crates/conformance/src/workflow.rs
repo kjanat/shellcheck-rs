@@ -131,6 +131,7 @@ fn files_read() -> Vec<String> {
         validity::REPORT.to_string(),
         validity::RULES.to_string(),
         below(validity::SPECS),
+        "mise.toml".to_string(),
         "clippy.toml".to_string(),
         "kprint.toml".to_string(),
         "rustfmt.toml".to_string(),
