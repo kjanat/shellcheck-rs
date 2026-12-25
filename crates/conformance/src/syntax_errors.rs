@@ -90,7 +90,7 @@ pub fn run(args: &Args) -> Result<bool, String> {
     let generated = sample_scripts(&scripts, args.fuzzing.seed, args.fuzzing.iterations);
     scripts.extend(generated);
     scripts.retain(|script| is_for_bash(script));
-    crate::compared_something("syntax-errors", scripts.len())?;
+    let mut compared = scripts.len();
     let (judged, mut passed) = report("generated and property scripts", &scripts)?;
     for (outcome, found) in &judged {
         if *outcome == Outcome::Agree {
@@ -115,6 +115,7 @@ pub fn run(args: &Args) -> Result<bool, String> {
                 selection.reasons().join("\n")
             ));
         }
+        compared += files.len();
         let texts: Vec<String> = files.iter().map(|(_, text)| text.clone()).collect();
         println!();
         let (judged, offsets_fit) = report(&directory.display().to_string(), &texts)?;
@@ -128,6 +129,7 @@ pub fn run(args: &Args) -> Result<bool, String> {
             }
         }
     }
+    crate::compared_something("syntax-errors", compared)?;
     Ok(passed)
 }
 
@@ -443,6 +445,17 @@ mod tests {
         let notes = ("notes.txt", "echo c\n");
         assert_eq!(status_for("syntax-bash", &generated, &[bash, dash]), 0);
         assert_eq!(status_for("syntax-other", &generated, &[dash, notes]), 2);
+    }
+
+    #[test]
+    fn a_run_with_scripts_only_below_a_directory_compares_them() {
+        let nothing_else = ["--iterations", "0"];
+        let read = ("a.sh", "echo a\n");
+        let refused = ("b.sh", "?(){ foo; }\n");
+        let notes = ("notes.txt", "echo c\n");
+        assert_eq!(status_for("syntax-only", &nothing_else, &[read]), 0);
+        assert_eq!(status_for("syntax-only-b", &nothing_else, &[refused]), 1);
+        assert_eq!(status_for("syntax-only-c", &nothing_else, &[notes]), 2);
     }
 
     #[test]
