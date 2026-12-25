@@ -1665,6 +1665,46 @@ mod coproc_glob_dollar_tests {
     }
 
     #[test]
+    fn a_parse_that_ignores_disables_shows_what_a_directive_hides() {
+        for (script, code) in [
+            ("# shellcheck disable=all\ntrue\n)", 1089),
+            ("true\n# shellcheck disable=SC1072\nif", 1072),
+            // The error is in a sub-parse, and there is a tree.
+            ("# shellcheck disable=all\necho `true; fi`", 1089),
+            (
+                "# shellcheck disable=all\ntrue\necho \u{201c}a\u{201d}",
+                1110,
+            ),
+        ] {
+            let spec = ParseSpec {
+                script: script.to_string(),
+                ..ParseSpec::default()
+            };
+            let is_reported =
+                |parsed: &DetailedParse| parsed.output.notes.iter().any(|note| note.code == code);
+            let hidden = parse_script_detailed(&spec);
+            assert!(
+                hidden.syntax_error.is_none() && !is_reported(&hidden),
+                "{script}"
+            );
+            let shown = parse_script_ignoring_disables(&spec);
+            assert!(is_reported(&shown), "{script}: {:?}", shown.output.notes);
+            assert_eq!(shown.syntax_error.is_some(), code != 1110, "{script}");
+        }
+        // The other keys of a directive stay in use.
+        let sourced = parse_script_ignoring_disables(&ParseSpec {
+            script: "# shellcheck disable=all source=other\n. \"$b\"".to_string(),
+            ..ParseSpec::default()
+        });
+        let notes = sourced.output.notes;
+        assert!(
+            notes
+                .iter()
+                .any(|note| note.code == 1091 && note.message.contains("other"))
+        );
+    }
+
+    #[test]
     fn sub_parses_know_the_dialect() {
         let rejects = |shell: Shell, script: &str| {
             parse_script_with("-", script, true, Some(shell))
