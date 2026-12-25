@@ -1880,6 +1880,18 @@ mod source_tests {
     }
 
     #[test]
+    fn the_lines_before_the_shebang_can_end_with_carriage_returns() {
+        for before in ["# Copyright\r\n", "\r\n"] {
+            let script = format!("{before}#!/bin/sh\r\necho b\n");
+            assert_eq!(check_file("-", &script), [1017, 1017, 1128], "{script:?}");
+        }
+        assert_eq!(
+            check_file("file.sh", "# Copyright\r\necho b\n"),
+            [1017, 2148]
+        );
+    }
+
+    #[test]
     fn prop_canDisableAllWarnings() {
         assert_eq!(
             check_file(

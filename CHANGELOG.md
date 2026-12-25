@@ -46,6 +46,9 @@
 - A function definition with a backslash and a line break between its name and
   the parentheses, such as `foo \` and `() { echo hi; }`, is valid. The parser
   refused it with SC1036 and SC1088.
+- In a script with Windows line endings, a `#!/bin/sh` below a comment such as
+  `# Copyright` gets SC1128, and the script is checked for that shell. It got SC2148
+  before. A `# shellcheck shell=sh` on the first line gets SC1017, as other lines do.
 
 ## [2.0.0] - 2026-12-12
 
