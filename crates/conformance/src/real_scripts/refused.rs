@@ -253,14 +253,17 @@ fn hidden_error(
     error_in: impl Fn(&str) -> Option<SyntaxError>,
 ) -> Option<(usize, SyntaxError)> {
     let lines: Vec<&str> = script.split_inclusive('\n').collect();
-    // A key that the script does not have, so a changed line is equal to none that stays.
-    let mut key = "source=x".to_string();
-    while script.contains(&key) {
-        key.push('x');
+    // A file that no directive of the script has, so a changed line is equal to none that stays.
+    let mut file = "x".to_string();
+    while ["", "'", "\""]
+        .iter()
+        .any(|quote| script.contains(&format!("source={quote}{file}")))
+    {
+        file.push('x');
     }
     let mut changed: Vec<String> = lines
         .iter()
-        .map(|line| disabling_nothing(line, &key))
+        .map(|line| disabling_nothing(line, &file))
         .collect();
     let without_ends = |line: &str| {
         let line = line.strip_suffix('\n').unwrap_or(line);
@@ -286,11 +289,13 @@ fn hidden_error(
     None
 }
 
-/// `line` with `source` for each `disable=` in it. That is `source=` and a text: still a directive
-/// that needs a command, and one that hides nothing. Lines that differ stay different when none has
-/// `source` yet, so a changed line ends no here document that the line does not end. A directive
-/// that the parser can't read stays one.
-fn disabling_nothing(line: &str, source: &str) -> String {
+/// `line` with `source=` and `file` before the codes of each `disable=` in it: still a directive that
+/// needs a command, and one that hides nothing. A quote stays the start of the value, so the parser
+/// finds the next key where it did.
+///
+/// Lines that differ stay different when none has `source=` and `file` yet, so a changed line ends
+/// no here document that the line does not end. A directive that the parser can't read stays one.
+fn disabling_nothing(line: &str, file: &str) -> String {
     const KEY: &str = "disable=";
     if !line.contains("shellcheck") {
         return line.to_string();
@@ -298,29 +303,27 @@ fn disabling_nothing(line: &str, source: &str) -> String {
     let mut parts = line.split(KEY);
     let mut changed = parts.next().unwrap_or_default().to_string();
     for part in parts {
-        changed.push_str(if has_readable_codes(part) {
-            source
+        if has_readable_codes(part) {
+            let (quote, codes) = part.split_at(usize::from(part.starts_with(['"', '\''])));
+            changed.extend(["source=", quote, file, codes]);
         } else {
-            KEY
-        });
-        changed.push_str(part);
+            changed.extend([KEY, part]);
+        }
     }
     changed
 }
 
-/// Whether the parser finds codes in the value of the `disable=` that stands before `text`. It takes
-/// letters right after the value for the next key.
+/// Whether the parser finds codes in the value of the `disable=` that stands before `text`.
 fn has_readable_codes(text: &str) -> bool {
     let is_in_a_value = |c: char| c.is_alphanumeric() || matches!(c, '-' | ',');
-    let (value, rest) = match text.chars().next() {
+    let value = match text.chars().next() {
         Some(quote @ ('"' | '\'')) => match text[1..].split_once(quote) {
-            Some(parts) => parts,
+            Some((value, _)) => value,
             None => return false,
         },
-        _ => text.split_at(text.find(|c| !is_in_a_value(c)).unwrap_or(text.len())),
+        _ => &text[..text.find(|c| !is_in_a_value(c)).unwrap_or(text.len())],
     };
     read_disable_list(value).is_some_and(|codes| !codes.is_empty())
-        && !rest.starts_with(is_in_a_value)
 }
 
 /// The shell that `script` is written for. The port has no tree for a script that it can't parse,
@@ -700,7 +703,16 @@ mod tests {
                 "missing here-document end `# shellcheck disable=all`",
             ),
         ];
-        for disabled in ["all", "1000-9999", "'SC1000-SC1200,SC2034'", "SC2034,all"] {
+        let values = [
+            "all",
+            "1000-9999",
+            "'SC1000-SC1200,SC2034'",
+            "SC2034,all",
+            // The next key can stand right after the quote.
+            "'all'shell=bash",
+            "\"all\"disable='SC2034'enable=all",
+        ];
+        for disabled in values {
             for before in DOCUMENTS.into_iter().chain(["true\n"]) {
                 for (rest, error) in errors {
                     let shown = stop(&format!("# a comment\n{before}{rest}"), "-", None);
