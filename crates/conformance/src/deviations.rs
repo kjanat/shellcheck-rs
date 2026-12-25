@@ -255,10 +255,13 @@ fn completed_statement_notes(
 /// The script up to where the last statement with one of `notes` is complete. `None` where the
 /// port does not give all of them there.
 ///
-/// The parser keeps a note from the end of its top-level statement on, whatever follows. So the
-/// prefixes that give all of `notes` come after those that do not, and a binary search finds the
-/// first one. A parse of each prefix in turn takes time that grows with the square of the length.
-/// A cut inside `&&` breaks that order: `echo $10 &` is complete and `echo $10 &&` is not. The
+/// Each prefix is parsed with an `if` after it that has no command, so the parser stops there or
+/// before and gives only the notes of complete top-level statements. It keeps such a note whatever
+/// follows. So the prefixes that give all of `notes` come after those that do not, and a binary
+/// search finds the first one. A parse of each prefix in turn takes time that grows with the square
+/// of the length. Without the `if` the order fails at an array index that is no expression: the
+/// parser reads those last, in a script that it has read to the end, and then gives no notes.
+/// A cut inside `&&` breaks the order too: `echo $10 &` is complete and `echo $10 &&` is not. The
 /// search ends at a prefix that gives all of `notes` there too.
 fn completed_prefix<'a>(
     script: &'a str,
@@ -268,9 +271,9 @@ fn completed_prefix<'a>(
 ) -> Option<&'a str> {
     let hint = shell_hint(filename, shell);
     let gives_each_note = |end: &usize| {
-        let prefix = &script[..*end];
+        let stopped = format!("{}\nif\n", &script[..*end]);
         let parsed =
-            rshellcheck_core::parser::parse_script_with(filename, prefix, shell.is_some(), hint);
+            rshellcheck_core::parser::parse_script_with(filename, &stopped, shell.is_some(), hint);
         notes.iter().all(|k| {
             parsed.notes.iter().any(|note| {
                 note.code == k.code
@@ -1948,6 +1951,11 @@ mod tests {
                 &["completed-statement-notes"],
             ),
             (
+                "echo $10\nopts[-]=1\ntrue\nif\n",
+                None,
+                &["completed-statement-notes"],
+            ),
+            (
                 "#!/bin/zsh\necho $10\nif\n",
                 None,
                 &["added-dialect", "completed-statement-notes"],
@@ -1994,6 +2002,9 @@ mod tests {
             ("true\necho \"$(a; b)\" $10;", " true; if\n"),
             ("f() {\n\techo $10 # a; b\n\ttrue\n}\n", "true\nif\n"),
             ("cat <<E; echo $10\na; b\nE\n", "true\nif\n"),
+            // The parser reads an array index after the whole script, and fails on these.
+            ("echo $10\n", "a[1 +]=x\ntrue\nif\n"),
+            ("echo $10\n", "true\nopts[-]=1\nif\n"),
         ] {
             let script = format!("{complete}{rest}");
             assert_eq!(prefix_for_sc1037(&script), Some(complete), "{script}");
