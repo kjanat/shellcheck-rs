@@ -4361,10 +4361,7 @@ mod tests {
                 ["disabled-parse-errors"],
                 "{script}"
             );
-            // `sh -n` reads no text of a trap, so without the oracle another class would answer.
-            if !script.contains("trap") {
-                assert!(sanctioned(script, "-", None, &port, &oracle, None).is_empty());
-            }
+            assert!(sanctioned(script, "-", None, &port, &oracle, None).is_empty());
             for oracle in changed(&oracle, &FATAL_PARSE_CODES) {
                 assert_eq!(sanctions(&port, &oracle), [""; 0], "{script}");
             }
@@ -4409,6 +4406,13 @@ mod tests {
             let classes = sanctioned(script, "-", None, &port, &oracle, Some(&runner));
             assert!(classes.is_empty(), "{script}");
         }
+        // `sh -n` reads no text of a trap and accepts this script. That is no reason to leave out
+        // the errors of the text.
+        let script = "#!/bin/sh\ntrap '(' INT\n";
+        let (complete, oracle) = both(script, None, &runner);
+        assert_eq!(complete, oracle);
+        assert_eq!(codes(&oracle), [1009, 1073, 1072]);
+        assert!(sanctioned(script, "-", None, &[], &oracle, Some(&runner)).is_empty());
     }
 
     #[test]
