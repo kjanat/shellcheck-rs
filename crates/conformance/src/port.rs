@@ -47,6 +47,7 @@ const MEMORY: u64 = 4 << 30;
 
 /// How much longer than its deadline a process may compute. The harness kills it at the deadline.
 /// This ends it, and the ShellCheck it may have started, when the harness is gone.
+#[cfg(target_os = "linux")]
 const PAST_THE_DEADLINE: Duration = Duration::from_secs(60);
 
 /// How many scripts of a run may keep the port past its deadline before the run stops asking it.
@@ -329,6 +330,10 @@ fn decide_here(
 
 /// What a process of the port has a limit on.
 #[derive(Clone, Copy)]
+#[cfg_attr(
+    not(target_os = "linux"),
+    expect(dead_code, reason = "only Linux has the limits")
+)]
 enum Limited {
     /// Its address space, which is held to [`MEMORY`]. An allocation past it aborts this process
     /// and no other.
