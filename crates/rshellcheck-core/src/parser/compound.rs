@@ -71,13 +71,13 @@ impl Parser {
                 } else if self.keyword_ahead(stk, "function").await
                     || self.string_peek("function\r")
                 {
-                    self.read_function_def(stk).await
+                    stk.run(|stk| self.read_function_def(stk)).await
                 } else if self.peek() == Some('(') && self.peek_at(1) == Some('(') {
                     self.read_ambiguous_arithmetic(stk).await
                 } else if self.string_peek("@test ") {
                     self.read_bats_test(stk).await
                 } else if self.looks_like_posix_function() {
-                    self.read_posix_function(stk).await
+                    stk.run(|stk| self.read_posix_function(stk)).await
                 } else {
                     Err(())
                 }

@@ -210,9 +210,8 @@ impl Parser {
         // carriage return outlives the backtrack.
         if is_a_directive {
             self.end_of_directive_line();
-        } else {
-            let _ = self.carriage_return();
         }
+        let _ = self.carriage_return();
         if self.char('\n').is_ok() {
             return true;
         }
@@ -901,12 +900,15 @@ impl Parser {
                 }
             }
         }
-        match self.read_condition_command(stk).await {
-            Ok(t) => return Ok(t),
-            Err(()) => {
-                if self.idx != m.idx {
-                    self.commit();
-                    return Err(());
+        // Only a `[` starts the large future for a test.
+        if self.peek() == Some('[') {
+            match stk.run(|stk| self.read_condition_command(stk)).await {
+                Ok(t) => return Ok(t),
+                Err(()) => {
+                    if self.idx != m.idx {
+                        self.commit();
+                        return Err(());
+                    }
                 }
             }
         }
@@ -1837,6 +1839,7 @@ impl Parser {
     ) -> Option<Token> {
         let mut sub = self.sub_parser(src, pos);
         sub.nested_text = Some(NestedText::ArrayIndex);
+        sub.lone_carriage_returns = None;
         let r = sub
             .called(stk, Construct::ArithmeticArrayIndex, async |p, stk| {
                 let _ = p.one_of(" \t\n\r");
@@ -1885,6 +1888,7 @@ impl Parser {
     ) -> Option<Token> {
         let mut sub = self.sub_parser(src, pos);
         sub.nested_text = Some(NestedText::ArrayIndex);
+        sub.lone_carriage_returns = None;
         let start = sub.pos();
         let parts = sub
             .called(stk, Construct::AssociativeArrayIndex, async |p, stk| {

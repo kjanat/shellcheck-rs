@@ -2180,6 +2180,37 @@ mod coproc_glob_dollar_tests {
         );
     }
 
+    /// Only the reading of the shell takes these.
+    #[test]
+    fn upstreams_reading_refuses_what_the_shell_reads() {
+        for (script, place) in [
+            ("echo ${x#\\\r}", (1, 12)),
+            ("echo \"${x#\\\r}\"; x=1", (1, 13)),
+            ("# shellcheck disable=2086\rz\necho $x", (1, 27)),
+            ("{ a\n# shellcheck disable=2086\r\r\n}", (2, 27)),
+            ("!", (1, 2)),
+            ("cat <<'a'b\nab", (3, 1)),
+        ] {
+            let spec = ParseSpec {
+                script: format!("{script}\n"),
+                ..ParseSpec::default()
+            };
+            let stop = |parsed: &DetailedParse| {
+                let mut notes = parsed.output.notes.iter();
+                let note = notes.find(|note| note.code == 1072)?;
+                Some((note.start.line, note.start.column))
+            };
+            assert_eq!(stop(&parse_script_as(&spec, None)), None, "{script:?}");
+            let upstream = parse_script_as_upstream(&spec, None);
+            assert_eq!(stop(&upstream), Some(place), "{script:?}");
+        }
+        let spec = ParseSpec {
+            script: "echo ${x#\\\r\n}\n# shellcheck disable=2086\r\necho $x\n".to_string(),
+            ..ParseSpec::default()
+        };
+        assert!(parse_script_as_upstream(&spec, None).output.root.is_some());
+    }
+
     #[test]
     fn sub_parses_know_the_dialect() {
         let rejects = |shell: Shell, script: &str| {

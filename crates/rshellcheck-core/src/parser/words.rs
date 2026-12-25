@@ -9,6 +9,7 @@ use super::Parser;
 use super::Piped;
 use super::Position;
 use super::QUOTABLE_CHARS;
+use super::ReadingOfTheShell;
 use super::Severity;
 use super::Token;
 use super::UNICODE_DOUBLE_QUOTES;
@@ -1636,9 +1637,12 @@ impl Parser {
                     // `linefeed` refuses the script there.
                     Some('\r') => {
                         self.bump();
-                        self.carriage_return()?;
+                        self.carriage_return_before_a_line_feed()?;
                         if self.peek() == Some('\n') {
                             self.bump();
+                        } else if self.reading_of_the_shell == ReadingOfTheShell::Refused {
+                            self.commit();
+                            return Err(());
                         } else {
                             s.push_str("\\\r");
                         }

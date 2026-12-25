@@ -5,6 +5,7 @@ use super::Mark;
 use super::PResult;
 use super::Parser;
 use super::Position;
+use super::ReadingOfTheShell;
 use super::Severity;
 use crate::interface::ExtendedAnalysisMode;
 use crate::syntax_error::Construct;
@@ -119,7 +120,11 @@ impl Parser {
     /// comment up to the line feed. Upstream refuses the script when that is not the next
     /// character.
     pub(super) fn end_of_directive_line(&mut self) {
-        if self.carriage_return().is_ok() {
+        // Upstream's `linefeed` comes next.
+        if self.reading_of_the_shell == ReadingOfTheShell::Refused {
+            return;
+        }
+        if self.carriage_return_before_a_line_feed().is_ok() {
             let after_the_carriage_return = self.idx;
             while matches!(self.peek(), Some(c) if c != '\n') {
                 self.bump();
@@ -136,6 +141,7 @@ impl Parser {
     /// the command that is not there. For the shell they are all comments.
     pub(super) async fn are_idle_directives(&mut self, stk: &mut Stk, start: usize) -> bool {
         self.idx != start
+            && self.reading_of_the_shell != ReadingOfTheShell::Refused
             && self
                 .end_of_a_lone_directive
                 .is_some_and(|end| (start..=self.idx).contains(&end))

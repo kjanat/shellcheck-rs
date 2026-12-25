@@ -16,6 +16,9 @@
 - `rshellcheck_core::parser::parse_script_ignoring_disables` parses a script as
   `parse_script_as` does, but as if no directive disabled a code. So it also returns
   the syntax error that a `disable=` hides.
+- `rshellcheck_core::parser::parse_script_as_upstream` and
+  `ParsedScript::parse_as_upstream` refuse a script wherever ShellCheck does, also where
+  the shell reads on.
 - SC9003, an error for a bash script that ShellCheck accepts and bash refuses,
   such as `git[ "$a"`, `a | then b`, `a=(1 (2 3))` and `[[ $a -xz $b ]]`.
   `ParsedScript::syntax_error` returns it too.

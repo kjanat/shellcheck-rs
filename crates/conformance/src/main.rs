@@ -63,6 +63,7 @@ use clap::ValueEnum;
 use rshellcheck::formatter::fixer;
 use rshellcheck::formatter::json1;
 use rshellcheck::options::parse_dialect;
+use rshellcheck_core::checker::ParsedScript;
 use rshellcheck_core::interface::CheckSpec;
 use rshellcheck_core::interface::NoExternalSources;
 use rshellcheck_core::interface::PositionedComment;
@@ -224,6 +225,26 @@ pub fn port_keys_with(
         script,
         filename,
     )
+}
+
+/// As [`port_keys`], where the port refuses all that upstream refuses.
+///
+/// # Errors
+///
+/// When a comment does not serialize to json1.
+pub fn port_keys_as_upstream(
+    script: &str,
+    filename: &str,
+    shell: Option<&str>,
+) -> Result<Vec<CommentKey>, String> {
+    let spec = CheckSpec {
+        filename: filename.to_string(),
+        script: script.to_string(),
+        ..CheckSpec::default()
+    };
+    let dialect = shell.and_then(parse_dialect);
+    let parsed = ParsedScript::parse_as_upstream(Rc::new(NoExternalSources), &spec, dialect);
+    json1_keys(&parsed.check().comments, script, filename)
 }
 
 /// The port's comments on `script`, which [`port_keys_with`] turns into keys.

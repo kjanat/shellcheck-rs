@@ -388,6 +388,9 @@ pub struct Parser {
     /// Notes from complete, separated top-level statements survive later failures.
     completed_notes: usize,
     problems: Vec<ParseNote>,
+    /// The problems of carriage returns that upstream refuses and the shell reads. `None` in an
+    /// array index that the parser reads for the second time.
+    lone_carriage_returns: Option<Vec<ParseNote>>,
     /// Where the last directive ends that has a carriage return in it or a here document that starts
     /// below it.
     end_of_a_lone_directive: Option<usize>,
@@ -523,7 +526,8 @@ enum Disables {
 /// Whether the parser reads what the shell reads and upstream refuses: a `!` with
 /// nothing to negate, for bash, a here document whose word is partly quoted, a
 /// keyword that a line continuation splits, a function body without braces, a test
-/// whose operator comes from an expansion, and two kinds of assignment in arithmetic.
+/// whose operator comes from an expansion, two kinds of assignment in arithmetic, and a
+/// carriage return in a directive or behind a backslash in `${..}`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ReadingOfTheShell {
     /// It may, and nothing has needed it yet.
@@ -705,6 +709,7 @@ impl Parser {
             notes: Vec::new(),
             completed_notes: 0,
             problems: Vec::new(),
+            lone_carriage_returns: Some(Vec::new()),
             end_of_a_lone_directive: None,
             end_of_idle_directives: None,
             pending_heredocs: Vec::new(),
@@ -1346,7 +1351,8 @@ impl Parser {
 
     /// `readStringForParser p`: the raw text `p` would consume, with everything
     /// it read and everything it reported forgotten -- `inSeparateContext
-    /// $ lookAhead (p >> getPosition)`, then `anyChar` up to that position.
+    /// $ lookAhead (p >> getPosition)`, then `anyChar` up to that position. Upstream does not come
+    /// here for a carriage return that it refuses, so the reports of those stay.
     pub(super) async fn read_string_for_parser(
         &mut self,
         stk: &mut Stk,
@@ -1361,6 +1367,7 @@ impl Parser {
         let committed = self.committed;
         let frozen = self.frozen_contexts.clone();
         let syntax_errors = self.syntax_errors.len();
+        let lone_carriage_returns = self.lone_carriage_returns.as_ref().map_or(0, Vec::len);
         let r = f(self, stk).await;
         let failed = r.is_err() || self.committed != committed;
         let end = self.idx;
@@ -1385,6 +1392,10 @@ impl Parser {
             return Err(());
         }
         self.failure = failure;
+        if let Some(reported) = &self.lone_carriage_returns {
+            self.problems
+                .extend_from_slice(&reported[lone_carriage_returns..]);
+        }
         let str: String = self.input[m.idx..end].iter().collect();
         while self.idx < end {
             self.bump();
@@ -1417,6 +1428,9 @@ impl Parser {
         sub.ann_contexts.clone_from(&self.ann_contexts);
         sub.sys = Rc::clone(&self.sys);
         sub.check_sourced = self.check_sourced;
+        if self.lone_carriage_returns.is_none() {
+            sub.lone_carriage_returns = None;
+        }
         sub.disables = self.disables;
         sub.root_filename.clone_from(&self.root_filename);
         sub
@@ -1438,6 +1452,9 @@ impl Parser {
             self.sourced_positions.entry(k).or_insert(v);
         }
         self.notes.extend(sub.notes);
+        if let Some(reported) = &mut self.lone_carriage_returns {
+            reported.extend(sub.lone_carriage_returns.into_iter().flatten());
+        }
         // `hereDocMap` is in the state that `subParse` shares, so a here
         // document read inside backticks gets its body back like any other.
         self.heredoc_bodies.extend(sub.heredoc_bodies);
@@ -1895,6 +1912,22 @@ impl Parser {
         Ok('\r')
     }
 
+    /// A carriage return where upstream's `linefeed` refuses the script unless a line feed follows.
+    /// The first reading of an index reports the others: the second one knows no directives, so it
+    /// would also report one that a directive disables.
+    fn carriage_return_before_a_line_feed(&mut self) -> PResult<char> {
+        if self.peek() != Some('\r') || self.peek_at(1) == Some('\n') {
+            return self.carriage_return();
+        }
+        let before = self.problems.len();
+        self.carriage_return()?;
+        match &mut self.lone_carriage_returns {
+            Some(reported) => reported.extend_from_slice(&self.problems[before..]),
+            None => self.problems.truncate(before),
+        }
+        Ok('\r')
+    }
+
     async fn linefeed(&mut self, stk: &mut Stk) -> PResult<char> {
         // optional carriage return, then '\n', then read pending heredocs
         let _ = self.carriage_return();
@@ -2109,6 +2142,16 @@ pub fn parse_script_ignoring_disables(spec: &ParseSpec, dialect: Option<Dialect>
     finish_parse(|| {
         let mut p = parser_for(spec, dialect);
         p.disables = Disables::Ignored;
+        p
+    })
+}
+
+/// [`parse_script_as`], with a syntax error wherever upstream refuses what the shell reads.
+#[must_use]
+pub fn parse_script_as_upstream(spec: &ParseSpec, dialect: Option<Dialect>) -> DetailedParse {
+    finish_parse(|| {
+        let mut p = parser_for(spec, dialect);
+        p.reading_of_the_shell = ReadingOfTheShell::Refused;
         p
     })
 }

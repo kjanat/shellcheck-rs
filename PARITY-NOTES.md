@@ -1042,27 +1042,28 @@ both characters and goes on:
 
 The harness asks bash and dash for such an expansion, with and without quotes. The
 twin has a vertical tab in place of the carriage return. These scripts have no such
-twin, or an answer of the oracle that it does not explain, and count as a divergence:
+twin, and count as a divergence:
 
 - A directive with a carriage return before nothing, with another false parse error of
   ShellCheck in the script. The answer that the harness needs for the directive can stop
   at that one.
 - A finding quotes the text, such as the SC2163 of `export ${\<CR>x?}`.
-- The expansion is in backticks, and a later line uses the same variable. ShellCheck
-  drops what is in the backticks and goes on behind them. For ``x=`echo ${v#\<CR>}` ``
-  and `echo "$v"` it gives SC2154 on the second line, the port on the first.
-- The expansion is in backticks and has a line continuation before the place. SC1017 names
-  another line there.
-- The expansion is below a directive that disables SC1072 for that command alone, so the
-  harness does not see where ShellCheck stopped. For the whole script that is fine.
-- ShellCheck reads a `{` before the place as text, such as the one in
-  `coproc { echo ${v#\<CR>}; }`, and adds SC1083.
+- The expansion is in backticks, with an escape or a line continuation before it on that line.
+  SC1017 names another place there.
+- The expansion is in a command that ShellCheck takes for arithmetic, such as
+  `((ls "${1#\<CR>}"); ls )`. It gives no SC1017 then.
 - A directive disables SC1017 for that command alone. One for the whole script is fine.
 
 In both cases the port must give exactly one SC1017 for each place, and none where the
-script disables it. ShellCheck's own SC1072, SC1073, SC1009 and SC1019 must be the ones that
-belong to that place: the port gives the same ones for the script up to there. Another one,
-or one in another place, is a divergence.
+script disables it. ShellCheck must confirm each one. For a place that its answer says
+nothing of, the harness asks it about the script with that place alone. ShellCheck reads
+some text a second way when the first one fails, as in `$(( a=1 echo ${u:="a"\<CR>} ))`,
+and then gives no SC1017. That counts as a divergence.
+
+The port can also read a script as ShellCheck does, and refuse each of these carriage
+returns. The harness asks for that too, and it must give all that ShellCheck gives, with the
+same SC1072, SC1073, SC1009 and SC1019. Another finding, or one in another place, is a
+divergence.
 
 This says that the shell reads on behind the carriage return, not that it accepts the
 whole script. Below that place both tools can refuse the script for another reason, and
