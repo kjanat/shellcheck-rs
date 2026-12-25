@@ -46,7 +46,7 @@
 - SC2055, SC2056 and SC2252 ("always true") stay silent when the value is compared
   with something that the script only knows when it runs, such as
   `(( a != b || a != c ))` and `[[ $a != "$b" || $a != "$c" ]]`. Both tests are
-  false when `b` equals `c`. ShellCheck warns there.
+  false when `a`, `b` and `c` are all equal. ShellCheck warns there.
 - SC2333 and SC2334 ("always false") stay silent for
   `[ "$a" -eq 10 ] && [[ "$a" -eq 010 ]]`, which is true for `a=010`, for a number
   past 2^63 - 1 in `[[ ]]` or `(( ))`, which can wrap around to the other one, and
