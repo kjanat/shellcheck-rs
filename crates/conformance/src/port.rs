@@ -286,7 +286,7 @@ fn deadline(allowance: Duration, per_kilobyte: Duration, script: &str) -> Durati
 
 /// `conformance port`: the port's findings on the script on standard input, as a `json1` report.
 pub fn run(args: &Args) -> Result<bool, String> {
-    end_with(args.harness);
+    end_with(args.harness)?;
     limit(Limited::Memory)?;
     let script = read_input()?;
     limit(Limited::Time(deadline(
@@ -300,7 +300,7 @@ pub fn run(args: &Args) -> Result<bool, String> {
 /// `conformance classes`: what the deviation classes say about the [`Difference`] on standard
 /// input, as JSON.
 pub fn run_classes(args: &Args) -> Result<bool, String> {
-    end_with(args.harness);
+    end_with(args.harness)?;
     // ShellCheck gets the limits of the process that starts it. It needs 1.5 gigabytes for the
     // hungriest question about a pinned script.
     limit(Limited::Memory)?;
@@ -342,10 +342,18 @@ fn decide_here(
 /// End the group of this process once `harness` is gone, the process that started it as the
 /// leader of the group. Ctrl-C at a terminal reaches only the group of the harness, and a harness
 /// that is killed can end nothing.
+///
+/// It is an error when this process leads no group: the one it is in holds the process that
+/// started it.
 #[cfg(unix)]
-fn end_with(harness: Option<u32>) {
+fn end_with(harness: Option<u32>) -> Result<(), String> {
     // Without one, somebody else started this process, and the group can hold more than its own.
-    let Some(harness) = harness else { return };
+    let Some(harness) = harness else {
+        return Ok(());
+    };
+    if rustix::process::getpgrp() != rustix::process::getpid() {
+        return Err("--harness is for a process that leads a group of its own".to_string());
+    }
     std::thread::spawn(move || {
         // A process gets another parent when its own is gone.
         while std::os::unix::process::parent_id() == harness {
@@ -353,11 +361,15 @@ fn end_with(harness: Option<u32>) {
         }
         let _ = rustix::process::kill_current_process_group(rustix::process::Signal::KILL);
     });
+    Ok(())
 }
 
 /// Elsewhere there is no group, and Ctrl-C reaches every process of the console.
 #[cfg(not(unix))]
-const fn end_with(_: Option<u32>) {}
+#[expect(clippy::unnecessary_wraps, reason = "the signature it has on Unix")]
+const fn end_with(_: Option<u32>) -> Result<(), String> {
+    Ok(())
+}
 
 /// What a process of the port has a limit on.
 #[derive(Clone, Copy)]
@@ -621,25 +633,34 @@ mod tests {
             let scratch = Scratch::new("port-starts");
             let port = fake_port(&scratch, body, allowance);
             let answer = port.keys("true\n", "/tmp/a", None).expect("starts");
-            assert!(answer.is_err_and(|why| why.starts_with("no answer within ")));
-            started_by_the_port(&scratch)
+            let why = answer.expect_err("no answer");
+            assert!(why.starts_with("no answer within "), "{why}");
+            started_by_the_port(&scratch).ok_or(why)
         });
         assert!(oracle::testing::ends(started));
     }
 
-    /// Nor may they go on after it ends by itself, with an answer or without.
+    /// Nor may they go on after it ends by itself, with an answer or without. One that holds the
+    /// output of the port open does not keep the answer back either.
     #[cfg(target_os = "linux")]
     #[test]
     fn what_a_port_process_started_does_not_outlive_it() {
-        for (then, answers) in [
-            (r#"echo '{"comments":[]}'"#, true),
-            ("kill -KILL $$", false),
+        let answer = r#"echo '{"comments":[]}'"#;
+        for (output, then, answers) in [
+            (">/dev/null 2>&1", answer, true),
+            (">/dev/null 2>&1", "kill -KILL $$", false),
+            ("", answer, true),
         ] {
             let scratch = Scratch::new("port-leaves");
-            let body = format!(r#"sleep 600 >/dev/null 2>&1 & echo $! >"$0.started"; {then}"#);
+            let body = format!(r#"sleep 600 {output} & echo $! >"$0.started"; {then}"#);
+            let begun = std::time::Instant::now();
             let port = fake_port(&scratch, &body, AMPLE);
             let answer = port.keys("true\n", "/tmp/a", None).expect("starts");
             assert_eq!(answer.is_ok(), answers, "{answer:?}");
+            assert!(
+                begun.elapsed() < AMPLE,
+                "{then}: it took the whole deadline"
+            );
             let started = started_by_the_port(&scratch).expect("the process it started");
             assert!(oracle::testing::ends(started), "{then}");
         }

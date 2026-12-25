@@ -3,6 +3,8 @@
 #![cfg(target_os = "linux")]
 
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
+use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
@@ -34,6 +36,14 @@ fn harness(name: &str, script: &str, first: &str) -> std::io::Result<(PathBuf, C
     let body = format!("#!/bin/sh\n{version}\n{first}\necho '{{\"comments\":[]}}'\n");
     std::fs::write(&oracle, body)?;
     std::fs::set_permissions(&oracle, std::fs::Permissions::from_mode(0o755))?;
+    // A process that another test forks can hold the new file open until it runs its own program,
+    // and until then the oracle does not start.
+    wait_for(|| {
+        let started = Command::new(&oracle).arg("--version").output();
+        let busy = std::io::ErrorKind::ExecutableFileBusy;
+        (!started.is_err_and(|error| error.kind() == busy)).then_some(())
+    })
+    .ok_or(std::io::ErrorKind::ExecutableFileBusy)?;
     let mut command = Command::new(HARNESS);
     command.arg("real-scripts").arg("--oracle").arg(oracle);
     command.arg("--any-oracle-version");
@@ -120,7 +130,11 @@ fn a_harness_that_is_killed_leaves_no_process_behind() {
     for file in ["twin", "direct", "go"] {
         let _ = std::fs::remove_file(scratch.join(file));
     }
+    // A harness that is killed can't remove its directories.
+    let temporary = scratch.join("temporary");
+    std::fs::create_dir_all(&temporary).expect("create a directory");
     let mut harness = command
+        .env("TMPDIR", &temporary)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
@@ -152,10 +166,49 @@ fn a_harness_that_is_killed_leaves_no_process_behind() {
         }
         assert!(ended.is_some(), "process {pid} goes on");
     }
+    std::fs::remove_dir_all(&temporary).expect("remove the directory");
     let group = |of: Option<(char, u32, u32)>| of.expect("a running process").2;
     assert_eq!(group(of_direct), group(of_harness));
     assert_ne!(classes, harness.id());
     assert_eq!((group(of_twin), group(of_classes)), (classes, classes));
+}
+
+/// Each process of the port ends itself once the harness that `--harness` names is not its
+/// parent, also while it waits for its input.
+#[test]
+fn a_port_process_ends_without_its_harness() {
+    let mut gone = Command::new("true").spawn().expect("start a process");
+    gone.wait().expect("the process ends");
+    for mode in ["port", "classes"] {
+        let mut port = Command::new(HARNESS)
+            .args([mode, "--as", "a.sh", "--harness", &gone.id().to_string()])
+            .process_group(0)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .expect("start the port");
+        let ended = wait_for(|| port.try_wait().expect("look at the port"));
+        port.kill().expect("stop the port");
+        port.wait().expect("the port ends");
+        let signal = ended.expect("the port ends by itself").signal();
+        assert_eq!(signal, Some(9), "{mode}");
+    }
+}
+
+/// Without a group of its own it would end the group of the process that started it.
+#[test]
+fn a_port_process_with_a_harness_needs_a_group_of_its_own() {
+    for mode in ["port", "classes"] {
+        let refused = Command::new(HARNESS)
+            .args([mode, "--as", "a.sh"])
+            .args(["--harness", &std::process::id().to_string()])
+            .stdin(Stdio::null())
+            .output()
+            .expect("run the port");
+        let said = String::from_utf8_lossy(&refused.stderr);
+        assert_eq!(refused.status.code(), Some(2), "{mode}: {said}");
+        assert!(said.contains("a group of its own"), "{mode}: {said}");
+    }
 }
 
 /// The process limits its memory before it reads the script.

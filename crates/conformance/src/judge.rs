@@ -86,6 +86,7 @@ fn run_on(args: &Args, input: impl BufRead, out: &mut impl Write) -> Result<bool
 }
 
 /// What both tools found in one file.
+#[derive(Debug)]
 pub enum Comparison {
     Identical,
     /// They differ by deviations of these classes only, outermost first. The findings of both
@@ -558,10 +559,10 @@ mod tests {
                     panic!("the file has a verdict");
                 };
                 // The answer about the file itself has to come within the same allowance.
-                let why = why.strip_prefix(question)?;
+                let why = why.strip_prefix(question).ok_or_else(|| why.clone())?;
                 let reason = format!("no answer within {allowance:?}: ");
                 assert!(why.starts_with(&reason), "{why}");
-                Some(())
+                Ok(())
             });
         }
     }
@@ -658,12 +659,12 @@ mod tests {
             let compared = within(allowance, "exec sleep 300").expect("compare");
             // ShellCheck and the port have to answer for both files within the same allowance.
             let [Comparison::NoPortAnswer(why), Comparison::Identical] = &compared[..] else {
-                return None;
+                return Err(format!("{compared:?}"));
             };
-            let why = why.strip_prefix(while_tried)?;
+            let why = why.strip_prefix(while_tried).ok_or_else(|| why.clone())?;
             let reason = format!("no answer within {:?}: ", 2 * allowance);
             assert!(why.starts_with(&reason), "{why}");
-            Some(())
+            Ok(())
         });
     }
 

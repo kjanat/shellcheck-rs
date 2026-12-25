@@ -41,10 +41,14 @@ pub struct Oracle {
     allowance: Allowance,
 }
 
-/// How long the output of a finished or killed run may take to arrive. A
+/// How long the output of a run may take to arrive after its deadline. A
 /// killed oracle's pipes close at once, unless a process it started still
 /// holds them, which [`Reach::Leader`] leaves running with its reader.
 const DRAIN_GRACE: Duration = Duration::from_secs(1);
+
+/// How often a run whose pipes are open is asked whether it has ended. A process
+/// that it started can hold them after that.
+const LOOK_AGAIN: Duration = Duration::from_millis(20);
 
 /// How many scripts in a row may run out of time before the oracle counts as
 /// broken. One stuck input is a finding about it. Three in a row mean the
@@ -209,7 +213,8 @@ pub enum Reach {
     Leader,
     /// Also each process that this one started, whether it is killed or ends by itself. On Unix
     /// it leads a group of its own for that, which Ctrl-C does not reach, so it has to see for
-    /// itself that the harness is gone. Elsewhere this is as [`Reach::Leader`].
+    /// itself that the harness is gone. A process that leaves the group survives. Elsewhere this
+    /// is as [`Reach::Leader`].
     Group,
 }
 
@@ -544,11 +549,11 @@ impl Oracle {
         drain(child.stdout.take(), Stream::Out, sent.clone());
         drain(child.stderr.take(), Stream::Err, sent);
         let mut output = Output::default();
-        // The pipes close when the process exits, which wakes this thread
-        // without polling. A process that closes them and runs on is polled
-        // until the deadline.
-        output.collect(&drained, deadline);
+        // The pipes close when the process exits, which wakes this thread at
+        // once. A process that closes them and runs on is polled until the
+        // deadline.
         let in_time = loop {
+            output.collect(&drained, deadline.min(Instant::now() + LOOK_AGAIN));
             if has_ended(&mut child).map_err(running)? {
                 break true;
             }
@@ -557,14 +562,14 @@ impl Oracle {
             }
             std::thread::sleep(Duration::from_millis(1));
         };
-        if !in_time {
+        if !in_time || reach == Reach::Group {
+            // Also what it started and left running, which can hold the pipes.
             reach.kill(&mut child);
         }
-        output.collect(&drained, Instant::now() + DRAIN_GRACE);
-        if in_time && reach == Reach::Group {
-            // What it started and left running.
-            reach.kill(&mut child);
-        }
+        // A reader on a busy machine can take a while to get to what a
+        // process that ended in time printed.
+        let grace = Instant::now() + DRAIN_GRACE;
+        output.collect(&drained, if in_time { grace.max(deadline) } else { grace });
         let status = child.wait().map_err(running)?;
         Ok(Run {
             ended: if in_time {
@@ -952,15 +957,15 @@ pub mod testing {
 
     /// What `attempt` returns with the first allowance that is long enough for it to return
     /// something, from [`SHORT`] on. It is for a process that has to get somewhere before its
-    /// deadline ends it.
+    /// deadline ends it. The error says what came instead.
     #[cfg(unix)]
-    pub fn with_enough_time<T>(mut attempt: impl FnMut(Duration) -> Option<T>) -> T {
+    pub fn with_enough_time<T>(mut attempt: impl FnMut(Duration) -> Result<T, String>) -> T {
         let mut allowance = SHORT;
         loop {
-            if let Some(result) = attempt(allowance) {
-                return result;
+            match attempt(allowance) {
+                Ok(result) => return result,
+                Err(why) => assert!(allowance < AMPLE, "no result within {allowance:?}: {why}"),
             }
-            assert!(allowance < AMPLE, "no result within {allowance:?}");
             allowance *= 2;
         }
     }
