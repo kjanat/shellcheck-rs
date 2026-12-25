@@ -123,13 +123,6 @@ pub fn judge(
     shell: Option<&str>,
 ) -> Result<Vec<Judgement>, String> {
     let comparisons = compare(oracle, paths, shell)?;
-    // The report has no verdict for a file that the oracle was never asked about.
-    if let Some(why) = comparisons.iter().find_map(|comparison| match comparison {
-        Comparison::NotAsked(why) => Some(why),
-        _ => None,
-    }) {
-        return Err(why.clone());
-    }
     // `differs` is the verdict for a file without an answer too. The reason tells them apart.
     for (path, comparison) in paths.iter().zip(&comparisons) {
         match comparison {
@@ -141,6 +134,13 @@ pub fn judge(
             }
             _ => {}
         }
+    }
+    // The report has no verdict for a file that the oracle was never asked about.
+    if let Some(why) = comparisons.iter().find_map(|comparison| match comparison {
+        Comparison::NotAsked(why) => Some(why),
+        _ => None,
+    }) {
+        return Err(why.clone());
     }
     Ok(paths
         .iter()
