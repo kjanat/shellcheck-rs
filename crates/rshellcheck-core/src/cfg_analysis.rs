@@ -587,6 +587,24 @@ fn state_is_slow_equal(a: &InternalState, b: &InternalState) -> bool {
         && a.s_is_reachable == b.s_is_reachable
 }
 
+/// Whether the states are copies of one state.
+fn state_is_shared(a: &InternalState, b: &InternalState) -> bool {
+    fn shared<V>(a: &VMap<V>, b: &VMap<V>) -> bool {
+        a.version == b.version && a.storage.ptr_eq(&b.storage)
+    }
+    let exit_codes = match (&a.s_exit_codes, &b.s_exit_codes) {
+        (Some(x), Some(y)) => x.ptr_eq(y),
+        (x, y) => x.is_none() && y.is_none(),
+    };
+    exit_codes
+        && a.version == b.version
+        && a.s_is_reachable == b.s_is_reachable
+        && shared(&a.s_global_values, &b.s_global_values)
+        && shared(&a.s_local_values, &b.s_local_values)
+        && shared(&a.s_prefix_values, &b.s_prefix_values)
+        && shared(&a.s_function_targets, &b.s_function_targets)
+}
+
 fn state_eq(a: &InternalState, b: &InternalState) -> bool {
     state_is_quick_equal(a, b) || state_is_slow_equal(a, b)
 }
@@ -1004,6 +1022,56 @@ impl Drop for CallSite {
 /// The state before a node and the state after it.
 type NodeStates = (InternalState, InternalState);
 type StateMap = BTreeMap<Node, NodeStates>;
+
+/// The last merge of the states that flow into a node, for the nodes where many
+/// meet.
+///
+/// The end of a `case` comes before the branches in the order of the nodes. It
+/// is processed after each branch, with the states of the branches before it
+/// and a new one. Only the new one is merged into the last result. The merge is
+/// the least upper bound, so it may come in any order, with one exception: see
+/// [`InputMerges::any_order`].
+#[derive(Default)]
+struct InputMerges(IdMap<Node, (Vec<InternalState>, InternalState)>);
+
+impl InputMerges {
+    /// With fewer states than this a merge from the start costs less than the
+    /// comparison and the copies.
+    const MANY: usize = 8;
+
+    /// Whether the merge of `inputs` is the same in any order. `merge_state`
+    /// returns the first of two states with the same version, and after a subshell
+    /// those can have other exit codes. The merge of two states with different
+    /// versions has none, so only the first two inputs decide.
+    const fn any_order(inputs: &[&InternalState]) -> bool {
+        !matches!(inputs, [a, b, ..] if state_is_quick_equal(a, b))
+    }
+
+    /// The last merge for the node and the `inputs` that are not in it, if all
+    /// the states in it are among them.
+    fn last<'a>(
+        &self,
+        node: Node,
+        inputs: &[&'a InternalState],
+    ) -> Option<(InternalState, Vec<&'a InternalState>)> {
+        let (merged, result) = self.0.get(&node).filter(|_| Self::any_order(inputs))?;
+        let mut merged = merged.iter().peekable();
+        let mut new = Vec::new();
+        for input in inputs {
+            if merged.next_if(|m| state_is_shared(m, input)).is_none() {
+                new.push(*input);
+            }
+        }
+        merged.next().is_none().then(|| (result.clone(), new))
+    }
+
+    fn record(&mut self, node: Node, inputs: &[&InternalState], result: &InternalState) {
+        if inputs.len() >= Self::MANY && Self::any_order(inputs) {
+            let inputs = inputs.iter().copied().cloned().collect();
+            self.0.insert(node, (inputs, result.clone()));
+        }
+    }
+}
 
 /// Which environment fallback reader to use for a single-map merge.
 #[derive(Clone, Copy)]
@@ -1871,8 +1939,32 @@ impl Ctx {
 
     // the iterative DFA
 
-    async fn process(&mut self, stk: &mut Stk, states: &mut StateMap, node: Node) -> Vec<Node> {
-        let incoming = self.pred_flow.get(&node).cloned().unwrap_or_default();
+    /// The merge of the states that flow into `node`, of which there is one at
+    /// least.
+    fn merge_inputs(
+        &mut self,
+        merges: &mut InputMerges,
+        node: Node,
+        inputs: &[&InternalState],
+    ) -> InternalState {
+        let (mut acc, new) = merges
+            .last(node, inputs)
+            .unwrap_or_else(|| (inputs[0].clone(), inputs[1..].to_vec()));
+        for x in new {
+            acc = self.merge_state(&acc, x);
+        }
+        merges.record(node, inputs, &acc);
+        acc
+    }
+
+    async fn process(
+        &mut self,
+        stk: &mut Stk,
+        states: &mut StateMap,
+        merges: &mut InputMerges,
+        node: Node,
+    ) -> Vec<Node> {
+        let incoming = self.pred_flow.get(&node).map_or(&[][..], Vec::as_slice);
         let outgoing = self.succ_all.get(&node).cloned().unwrap_or_default();
         let label = self
             .labels
@@ -1880,20 +1972,15 @@ impl Ctx {
             .cloned()
             .unwrap_or(CFNode::CFStructuralNode);
 
-        let mut inputs = incoming
+        let inputs: Vec<&InternalState> = incoming
             .iter()
-            .filter_map(|c| states.get(c).map(|x| x.1.clone()))
-            .filter(|c| c.s_is_reachable != Some(false));
-        let input = match inputs.next() {
-            None if incoming.is_empty() => new_internal_state(),
-            None => unreachable_state(),
-            Some(first) => {
-                let mut acc = first;
-                for x in inputs {
-                    acc = self.merge_state(&acc, &x);
-                }
-                acc
-            }
+            .filter_map(|c| states.get(c).map(|x| &x.1))
+            .filter(|c| c.s_is_reachable != Some(false))
+            .collect();
+        let input = match inputs[..] {
+            [] if incoming.is_empty() => new_internal_state(),
+            [] => unreachable_state(),
+            _ => self.merge_inputs(merges, node, &inputs),
         };
 
         self.input = input.clone();
@@ -1924,6 +2011,7 @@ impl Ctx {
         let mut pending: BTreeSet<Node> = BTreeSet::new();
         pending.insert(entry);
         let mut states: StateMap = BTreeMap::new();
+        let mut merges = InputMerges::default();
         let saved_in = self.input.clone();
         let saved_out = self.output.clone();
         let mut n = ITERATION_COUNT;
@@ -1941,7 +2029,7 @@ impl Ctx {
                 break;
             };
             pending.remove(&next);
-            let nexts = self.process(stk, &mut states, next).await;
+            let nexts = self.process(stk, &mut states, &mut merges, next).await;
             for x in nexts {
                 pending.insert(x);
             }
@@ -2558,6 +2646,79 @@ mod tests {
             }
             assert_eq!(merged.exit_codes, expected.exit_codes);
             assert_eq!(merged.state_is_reachable, expected.state_is_reachable);
+        }
+    }
+
+    #[test]
+    fn a_merge_goes_on_only_from_the_states_it_has() {
+        let states: Vec<InternalState> = (0..20)
+            .map(|id| set_exit_code(Id(id), &new_internal_state()))
+            .collect();
+        let inputs: Vec<&InternalState> = states.iter().collect();
+        let ids = |s: &InternalState| s.s_exit_codes.clone().unwrap_or_default();
+        let mut merges = InputMerges::default();
+        let new = |merges: &InputMerges, node: Node, inputs: &[&InternalState]| {
+            merges
+                .last(node, inputs)
+                .map(|(_, new)| new.into_iter().map(ids).collect::<Vec<_>>())
+        };
+        merges.record(1, &inputs[5..10], &states[0]);
+        assert_eq!(new(&merges, 1, &inputs[5..10]), None, "few states");
+
+        merges.record(1, &inputs[5..15], &states[0]);
+        assert_eq!(new(&merges, 1, &inputs[5..15]), Some(vec![]));
+        assert_eq!(
+            new(&merges, 1, &inputs[4..16]),
+            Some(vec![ids(&states[4]), ids(&states[15])])
+        );
+        assert_eq!(new(&merges, 2, &inputs[5..15]), None, "another node");
+        assert_eq!(new(&merges, 1, &inputs[5..14]), None, "one state gone");
+        let equal = set_exit_code(Id(7), &new_internal_state());
+        let mut other = inputs[5..16].to_vec();
+        other[2] = &equal;
+        assert_eq!(new(&merges, 1, &other), None, "one state replaced");
+    }
+
+    #[test]
+    fn merged_inputs_equal_the_merge_from_the_start() {
+        let mut seed: u64 = 11;
+        let mut next = |bound: u64| {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            usize::try_from((seed >> 33) % bound).unwrap_or(0)
+        };
+        let cfg = CFGraph::mk_graph(Vec::new(), Vec::new());
+        for _ in 0..200 {
+            let mut ctx = Ctx::new(&cfg);
+            let forked = ctx.version_state(insert_global(
+                "x",
+                unset_variable_state(),
+                &new_internal_state(),
+            ));
+            let mut merges = InputMerges::default();
+            let mut inputs: Vec<InternalState> = Vec::new();
+            let changed = next(3);
+            for id in 0..20 {
+                let mut state = set_exit_code(Id(id), &forked);
+                if next(3) < changed {
+                    let name = ["x", "y", "z"][next(3)];
+                    state = insert_global(name, unknown_variable_state(), &state);
+                } else {
+                    // As after a subshell.
+                    state.version = forked.version;
+                }
+                if inputs.is_empty() || next(8) > 0 {
+                    inputs.insert(next(inputs.len() as u64 + 1), state);
+                } else {
+                    let i = next(inputs.len() as u64);
+                    inputs[i] = state;
+                }
+                let got = ctx.merge_inputs(&mut merges, 1, &inputs.iter().collect::<Vec<_>>());
+                let expected = ctx.merge_states_nonempty(&inputs);
+                assert!(state_is_slow_equal(&got, &expected));
+                assert_eq!(got.s_exit_codes, expected.s_exit_codes);
+            }
         }
     }
 
