@@ -674,4 +674,14 @@ fn the_middle_of_a_conditional_expression_takes_an_assignment() {
     assert!(codes(Shell::Dash, "echo \"$((1 ? 3, 4 : 5))\"").contains(&1102));
     let script = "a=1; ((a < 0 ? a = 0 : (a > 3 && (a = 3)))); echo \"$a\"";
     assert_eq!(codes(Shell::Bash, script), [0; 0]);
+    // Both refuse an assignment to the whole expression.
+    for script in [
+        "echo \"$((1 ? a = 2 : b = 3)) $a\"",
+        "echo \"$((1 ? 1 ? a = 2 : b = 3 : 4)) $a\"",
+        "echo \"$((1 ? 2 : 1 ? a = 2 : b = 3)) $a\"",
+    ] {
+        for shell in [Shell::Bash, Shell::Dash, Shell::Sh] {
+            assert!(codes(shell, script).contains(&1102), "{shell:?}: {script}");
+        }
+    }
 }

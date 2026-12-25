@@ -824,7 +824,6 @@ printf 'a=1\n((a?a=0:1))\necho $a\n' | bash
 `${n}_list[i]` and `a${n}` name a variable. It reads the middle of `a ? b : c` as
 if it stood in parentheses, with assignments and commas, and the last script
 prints `0`. Dash also takes the assignment, without the comma, and has no arrays.
-Both refuse `a ? 1 : a = 2`.
 
 **You get**
 
@@ -851,10 +850,20 @@ reads an index after `${n}` or `${n}_list`, and a name with an expansion in it,
 for bash. It reads an assignment in the middle of `?:` for bash, `sh` and `dash`,
 and a comma there for bash. `$n[0]` keeps SC1087, which asks for braces.
 
+Both shells refuse `a ? b = 1 : c = 2`, an assignment to the whole expression. The
+port gives upstream's SC1102 or SC1105 there. Upstream takes such an assignment
+where the middle has none, as in `a ? 1 : c = 2`, and the port still does too.
+
+The port reads each index as arithmetic. So it gives SC2154 for the `key` of
+`${n}_map[key]` also where that is an associative array: the script does not say
+which variable `${n}_map` names.
+
 The harness asks as in item 16. The twin has `${n}_list$((i))` for
 `${n}_list[i]`, `""a${n}` for `a${n}`, and `a ? (b = 1) : c` for
 `a ? b = 1 : c`. Upstream reads each of these, and the values it checks are the
-same.
+same. In a redirection, such as the body of a here document, SC2257 warns of the
+assignment without parentheses and says nothing of the twin's. That difference
+counts.
 
 ---
 

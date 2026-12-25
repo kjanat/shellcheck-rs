@@ -10,6 +10,18 @@ use super::Shell;
 use super::Token;
 use reblessive::Stk;
 
+/// Whether an operand is a `?:` that `read_arith_rest_of_middle` read, or has one in it.
+fn has_an_assignment_in_the_middle(operand: &Token) -> bool {
+    let mut has_one = false;
+    if matches!(&*operand.inner, InnerToken::TA_Trinary { .. }) {
+        operand.visit_preorder(&mut |part| {
+            has_one |= matches!(&*part.inner, InnerToken::TA_Trinary { then, .. }
+                if matches!(&*then.inner, InnerToken::TA_Sequence(_)));
+        });
+    }
+    has_one
+}
+
 impl Parser {
     /// `spacing` local to arithmetic: many (whitespace | "\\\n").
     pub(super) async fn arith_spacing(&mut self, stk: &mut Stk) {
@@ -215,6 +227,12 @@ impl Parser {
             )
             .await
         {
+            // Upstream takes any operand. The shell refuses `a ? b = 1 : c = 2`,
+            // and so does upstream, at the first `=`.
+            if has_an_assignment_in_the_middle(&x) {
+                self.reset(m);
+                return Ok(x);
+            }
             // chainr1: right-recurse
             let y = stk.run(|stk| self.read_arith_assignment(stk)).await?;
             Ok(Token::new(
