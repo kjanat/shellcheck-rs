@@ -522,8 +522,11 @@ dash: 0            # no line ends the document, and the script runs
 ```
 
 bash prints the same, and before it
-``warning: here-document at line 1 delimited by end-of-file (wanted `E')``. ksh and
-busybox sh were not run.
+``warning: here-document at line 1 delimited by end-of-file (wanted `E')``. ksh93
+1.0.4, busybox sh 1.35 and zsh 5.9 print it without the warning. mksh R59 stops at
+the first line of each script with `here document 'E' unclosed`. oksh 7.8, posh and
+yash refuse the command in the backticks, say that the document is missing, and run
+the lines below.
 
 **You get**
 
@@ -562,18 +565,33 @@ The harness asks the oracle about a twin of the script that has the end token on
 a line of its own before the closing backtick: ``x=`cat <<E``, `E`, `` ` ``. dash
 and bash run the twin as they run the script. The port must find in the twin what
 it finds in the script, the oracle must not, and the two answers for the twin
-must be equal or differ for another class. The oracle reads no end token after
-text in the backticks that it does not parse, as in ``x=`cat <<E)` ``. For that
-the harness asks about a second twin, with a line `)` and the end token below the
-line of the closing backtick, where the oracle reads them as a document. The
-oracle's answer for that twin must equal the port's for the script. A document
-that ends inside the backticks, as in ``x=`cat <<E``, `E`, `` ` ``, makes the `)` a
-command, which the oracle refuses. So the class explains no other difference in
-such a script.
+must be equal or differ for another class. Where the oracle refuses the twin and
+the port does not, it must have refused the script too, and what else it finds
+there the port must find. A refusal says nothing of the rest of a script.
+
+The oracle reads no end token after text in the backticks that it does not parse,
+as in ``x=`cat <<E)` ``. For that the harness asks about a second twin, with the
+end token below the line of the closing backtick, where the oracle starts the
+body. The oracle's answer for that twin must equal the port's for the script.
+
+The oracle must read each end token of a twin as the end of a here document. For
+that the harness asks about the twin with a space after each of them. The oracle
+gives SC1118, "Delete whitespace after the here-doc end token", there and only
+there. In ``x=`cat <<E``, `E`, `` ` `` the document has its end, and one more `E` is
+a command, text in quotes or the body of another document. None of them gets
+SC1118, so the class explains no difference in such a script.
 
 The findings to explain must be those the oracle gives when the harness asks it
 about the script again. A shifted or an added finding on either side breaks the
-sanction.
+sanction. The class covers the shells that read the document as the port does: sh,
+dash, bash, ksh, busybox sh and zsh. In a script for mksh, oksh, loksh, posh or
+yash the port is wrong, and the difference counts. It counts for the shells that
+were not run too: osh, brush, bosh, FreeBSD sh and NetBSD sh.
+
+The port keeps an error of ShellCheck for a document whose body starts inside the
+backticks and has no end there, as in ``x=`cat <<E``, `hi`, `` ` ``. Both give
+SC1044 and refuse the script. dash, bash, ksh93, busybox sh and zsh end that
+document where the backticks close too, and bash warns.
 
 A here document in the argument of `trap`, as in `trap "cat <<E" EXIT`, is read
 the same way by ShellCheck and has no class: the difference counts.

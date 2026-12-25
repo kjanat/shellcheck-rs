@@ -35,6 +35,13 @@ const FATAL_PARSE_CODES: [i64; 3] = [1073, 1009, 1072];
 /// token, SC1041 and SC1042 where one holds it with something else.
 const UNTERMINATED_HERE_DOCUMENT: [i64; 3] = [1044, 1041, 1042];
 
+/// What ShellCheck says of a here document that no line ends, where one holds the end token in
+/// another case.
+const END_TOKEN_IN_ANOTHER_CASE: i64 = 1043;
+
+/// ShellCheck's note on a space after the end token of a here document, which it ends there.
+const SPACE_AFTER_END_TOKEN: i64 = 1118;
+
 pub struct Deviation {
     /// Stable id, quoted in gate/fuzz output and in `PARITY-NOTES.md`.
     pub id: &'static str,
@@ -103,8 +110,8 @@ const BACKTICKS_OVER_LINES: Deviation = Deviation {
 
 const BACKTICKS_END_HERE_DOCUMENT: Deviation = Deviation {
     id: "backticks-end-here-document",
-    what: "the port ends a here document where the backticks around its word close, as the shell \
-           does, and upstream takes the lines below for its body",
+    what: "the port ends a here document where the backticks around its word close, as dash and \
+           bash do, and upstream takes the lines below for its body",
 };
 
 /// The codes upstream emits for an unknown interpreter: SC1071 for a shell on
@@ -982,18 +989,17 @@ enum EndToken {
     /// Before the closing backtick. dash and bash end the document where the backticks close, so
     /// the twin is the same script to them.
     InTheBackticks,
-    /// Below the line of the closing backtick, where the oracle starts the body, after a body of
-    /// one `)`. Where the document has its end inside the backticks, the oracle reads the two
-    /// lines as commands and refuses the `)`.
+    /// Below the line of the closing backtick, where the oracle starts the body.
     BelowTheLine,
 }
 
 /// The script with each here document that backticks leave open ended by its end token on a line
 /// of its own, and where each line of the twin comes from. The parser gives such a document no
-/// body, and a document that ends inside the backticks with nothing in it looks the same. Only
-/// the oracle's answer for the second twin tells the two apart. `None` where the script has no
-/// such document, where one has no end token to write, or where a closing backtick is not at the
-/// place the parser gives.
+/// body, and a document that ends inside the backticks with nothing in it looks the same, so the
+/// twin has a line for it too. [`is_read_as_an_end`] tells the two apart. `None` where the script
+/// has no such document, where one has no end token to write, where a closing backtick is not at
+/// the place the parser gives, or where a document outside the backticks with the same end token
+/// may end at the line.
 fn with_documents_ended(
     script: &str,
     filename: &str,
@@ -1017,6 +1023,16 @@ fn with_documents_ended(
     // The backticks right around each here document without a body. A pair inside another comes
     // after it.
     let mut documents = std::collections::BTreeMap::new();
+    let mut others = Vec::new();
+    root.visit_preorder(&mut |token| {
+        if let InnerToken::T_HereDoc { delim, body, .. } = &*token.inner {
+            others.push((
+                token.id(),
+                delim.clone(),
+                body.last().map(rshellcheck_core::ast::Token::id),
+            ));
+        }
+    });
     for pair in &backticks {
         pair.visit_preorder(&mut |token| {
             if let InnerToken::T_HereDoc { delim, body, .. } = &*token.inner
@@ -1026,6 +1042,15 @@ fn with_documents_ended(
             }
         });
     }
+    others.retain(|(id, ..)| !documents.contains_key(id));
+    // Whether a document outside the backticks is read before their end or starts after it.
+    let at = |position: &Position| (position.line, position.column);
+    let is_elsewhere = |id, last: &Option<_>, close: &Position| {
+        let start = parsed.positions.get(id).map(|(start, _)| at(start));
+        let last = last.as_ref().and_then(|last| parsed.positions.get(last));
+        start.is_some_and(|start| start > at(close))
+            || last.is_some_and(|(_, end)| at(end) <= at(close))
+    };
     let lines: Vec<Vec<char>> = script
         .split('\n')
         .map(|line| line.chars().collect())
@@ -1046,7 +1071,10 @@ fn with_documents_ended(
         let is_there = line.get(backtick) == Some(&'`')
             && backtick.checked_sub(1).and_then(|before| line.get(before)) != Some(&'\\')
             && (word.line < close.line || index_at_column(line, word.column) <= backtick);
-        if !is_there || end.is_empty() || end.contains('\n') {
+        let is_shared = others
+            .iter()
+            .any(|(id, other, last)| *other == end && !is_elsewhere(id, last, close));
+        if !is_there || is_shared || end.is_empty() || end.contains('\n') {
             return None;
         }
         ends.entry((index, backtick)).or_default().push(end);
@@ -1062,7 +1090,7 @@ fn with_documents_ended(
         let mut below = Vec::new();
         for ((_, backtick), ends) in ends.range((index, 0)..(index + 1, 0)) {
             if place == EndToken::BelowTheLine {
-                below.extend(ends.iter().flat_map(|end| [")".to_string(), end.clone()]));
+                below.extend(ends.iter().cloned());
                 continue;
             }
             twin.push(line[start..*backtick].iter().collect::<String>());
@@ -1083,6 +1111,78 @@ fn with_documents_ended(
         twin.extend(below);
     }
     Some((twin.join("\n"), origins))
+}
+
+/// For each line of a twin that the script lacks, whether the oracle ends a here document there. The
+/// evidence is SC1118, which the oracle gives for a space after an end token and for nothing else.
+/// A line that it reads as a command, as text in quotes or as the body of another document gets no
+/// such note. `ask_the_oracle` gets the twin with a space after each of those lines.
+fn is_read_as_an_end(
+    twin: &str,
+    lines: &[TwinLine],
+    ask_the_oracle: impl Fn(&str) -> Option<Vec<CommentKey>>,
+) -> Option<Vec<bool>> {
+    let spaced: Vec<String> = twin
+        .split('\n')
+        .zip(lines)
+        .map(|(line, origin)| match origin {
+            TwinLine::Added => format!("{line} "),
+            TwinLine::Script { .. } => line.to_string(),
+        })
+        .collect();
+    let answer = ask_the_oracle(&spaced.join("\n"))?;
+    let is_noted = |(index, line): (usize, &String)| {
+        // The note stands at the space.
+        let place = (index + 1, line.chars().count());
+        answer.iter().any(|key| {
+            key.code == SPACE_AFTER_END_TOKEN
+                && usize::try_from(key.line) == Ok(place.0)
+                && usize::try_from(key.column) == Ok(place.1)
+        })
+    };
+    Some(
+        spaced
+            .iter()
+            .enumerate()
+            .zip(lines)
+            .filter(|(_, origin)| **origin == TwinLine::Added)
+            .map(|(line, _)| is_noted(line))
+            .collect(),
+    )
+}
+
+/// The twin with only those of its own lines that the oracle reads as the end of a here document.
+/// `None` where it reads none so, or where it reads one otherwise once the rest are gone.
+fn with_ends_read(
+    twin: &str,
+    lines: &[TwinLine],
+    ask_the_oracle: impl Fn(&str) -> Option<Vec<CommentKey>>,
+) -> Option<(String, Vec<TwinLine>)> {
+    let is_read = is_read_as_an_end(twin, lines, &ask_the_oracle)?;
+    if !is_read.contains(&true) {
+        return None;
+    }
+    if !is_read.contains(&false) {
+        return Some((twin.to_string(), lines.to_vec()));
+    }
+    let mut is_read = is_read.into_iter();
+    let mut kept: Vec<(String, TwinLine)> = Vec::new();
+    for (text, origin) in twin.split('\n').zip(lines) {
+        match (origin, kept.last_mut()) {
+            (TwinLine::Added, _) if is_read.next() != Some(true) => {}
+            // The rest of a line of the script, with nothing between the two any more.
+            (TwinLine::Script { before, .. }, Some((start, TwinLine::Script { .. })))
+                if *before > 0 =>
+            {
+                start.push_str(text);
+            }
+            _ => kept.push((text.to_string(), *origin)),
+        }
+    }
+    let (texts, lines): (Vec<String>, Vec<TwinLine>) = kept.into_iter().unzip();
+    let twin = texts.join("\n");
+    let is_read = is_read_as_an_end(&twin, &lines, ask_the_oracle)?;
+    (!is_read.contains(&false)).then_some((twin, lines))
 }
 
 /// A finding on a twin with the lines `lines`, at its place in the script. `None` where it touches
@@ -1407,18 +1507,42 @@ fn hash_in_a_function_name(
     agree_or_explain(classes, &twin, filename, shell, &keys, &answer, runner)
 }
 
+/// Whether the script's own shell ends a here document where the backticks around its word close and
+/// runs the command in them. dash, bash, ksh93, busybox sh and zsh do. mksh refuses the script.
+/// oksh, posh and yash refuse the command in the backticks. No other shell was run, and the port's
+/// reading has no evidence there.
+fn ends_here_documents_with_backticks(script: &str, filename: &str, shell: Option<&str>) -> bool {
+    let named = || {
+        rshellcheck_core::analyzer_lib::named_dialect(&parsed_root(script, filename)?)
+            .or_else(|| shell_from_filename(filename).map(Dialect::from))
+    };
+    let dialect = shell.map_or_else(named, crate::parse_dialect);
+    // A script that names no shell is read as bash.
+    matches!(
+        dialect.unwrap_or(Dialect::Bash),
+        Dialect::Sh
+            | Dialect::Dash
+            | Dialect::Bash
+            | Dialect::Ksh
+            | Dialect::BusyboxSh
+            | Dialect::Zsh
+    )
+}
+
 /// The classes of what else differs, where the oracle takes the lines after a pair of backticks for
 /// the body of a here document that the backticks leave open. The evidence is a twin that ends
-/// each such document, and holds only against what the oracle itself finds in the script.
+/// each such document, and holds only against what the oracle itself finds in the script. The
+/// oracle must read each line that the twin adds as the end of a here document, so a line that it
+/// reads otherwise is left out.
 ///
 /// The first twin ends it inside the backticks. The port must find in that twin what it finds in
 /// the script, and the oracle must not. What the two tools find in the twin must be equal, or
-/// differ for another class.
+/// differ for another class. Where the oracle refuses the twin and the port does not, the refusal must
+/// hide nothing that the oracle finds in the script.
 ///
 /// The oracle reads no end token after text in the backticks that it does not parse, as in
-/// `` `cat <<E)` ``. The second twin gives the document a body and an end below the line, and the
-/// oracle's answer for it must equal the port's for the script. That answer differs from the one
-/// for the script, because the port's does, and the oracle has read the added lines as a document.
+/// `` `cat <<E)` ``. The second twin ends the document below the line, and the oracle's answer for
+/// it must equal the port's for the script.
 fn here_document_ended_by_backticks(
     classes: &[&'static Deviation],
     script: &str,
@@ -1445,7 +1569,9 @@ fn here_document_ended_by_backticks(
     let twin_with = |place| with_documents_ended(script, filename, shell, place);
     let in_the_backticks = twin_with(EndToken::InTheBackticks);
     let below_the_line = twin_with(EndToken::BelowTheLine);
-    if in_the_backticks.is_none() && below_the_line.is_none() {
+    if in_the_backticks.is_none() && below_the_line.is_none()
+        || !ends_here_documents_with_backticks(script, filename, shell)
+    {
         return None;
     }
     // Nothing below compares the oracle's findings with the port's, so findings that are not the
@@ -1453,13 +1579,17 @@ fn here_document_ended_by_backticks(
     if answer_for(script)? != oracle {
         return None;
     }
-    if let Some((twin, lines)) = in_the_backticks {
+    let read = |(twin, lines): (String, Vec<TwinLine>)| with_ends_read(&twin, &lines, answer_for);
+    if let Some((twin, lines)) = in_the_backticks.and_then(read) {
         let answer = answer_for(&twin)?;
         let keys = crate::port_keys(&twin, filename, shell).ok()?;
         // Where the oracle reads the script as it reads this twin, the twin shows nothing.
         let is_read_otherwise =
             in_the_script(&answer, &lines).is_none_or(|answer| answer != oracle);
-        if is_read_otherwise && in_the_script(&keys, &lines).is_some_and(|keys| keys == port) {
+        if is_read_otherwise
+            && !hides_a_finding(port, oracle, &answer)
+            && in_the_script(&keys, &lines).is_some_and(|keys| keys == port)
+        {
             let others: Vec<_> = classes
                 .iter()
                 .copied()
@@ -1471,9 +1601,25 @@ fn here_document_ended_by_backticks(
             }
         }
     }
-    let (twin, lines) = below_the_line?;
+    let (twin, lines) = below_the_line.and_then(read)?;
     let answer = in_the_script(&answer_for(&twin)?, &lines)?;
     (answer == port).then(Vec::new)
+}
+
+/// Whether the oracle's refusal of a twin can hide what it finds in the script itself, and what the
+/// port does not find. After a refusal the oracle says nothing of the rest of the script.
+fn hides_a_finding(port: &[CommentKey], oracle: &[CommentKey], twin: &[CommentKey]) -> bool {
+    let is_refused = |keys: &[CommentKey]| codes(keys).contains(&1072);
+    let is_the_refusal = |key: &CommentKey| {
+        FATAL_PARSE_CODES.contains(&key.code)
+            || UNTERMINATED_HERE_DOCUMENT.contains(&key.code)
+            || key.code == END_TOKEN_IN_ANOTHER_CASE
+    };
+    let is_silent = is_refused(oracle)
+        && oracle
+            .iter()
+            .all(|key| is_the_refusal(key) || port.contains(key));
+    is_refused(twin) && !is_refused(port) && !is_silent
 }
 
 /// The oracle's answer for a twin of a script. The oracle refuses a dialect that upstream lacks, and
@@ -2524,6 +2670,25 @@ mod tests {
             ),
             ("#!/bin/sh\nx=`<<E(`", vec!["backticks-end-here-document"]),
             ("#!/bin/sh\nx=`<<E(\n`", vec!["backticks-end-here-document"]),
+            // The first document ends inside its backticks, and the second does not.
+            (
+                "#!/bin/sh\nx=`cat <<A\nA\n` y=`cat <<B)`\nvar=1\nB\necho \"$var$x$y\"\n",
+                vec!["backticks-end-here-document"],
+            ),
+            // Two documents with one end token, on lines of their own.
+            (
+                "#!/bin/sh\nx=`cat <<E)`\nvar=1\nE\ny=`cat <<E)`\nE\necho \"$var$x$y\"\n",
+                vec!["backticks-end-here-document"],
+            ),
+            // ksh93 and busybox sh end the document as dash does.
+            (
+                "#!/bin/ksh\nx=`cat <<E`\nvar=1\nE\necho \"$var\" \"$x\"\n",
+                vec!["backticks-end-here-document"],
+            ),
+            (
+                "#!/bin/busybox sh\nx=`cat <<E`\nvar=1\nE\necho \"$var\" \"$x\"\n",
+                vec!["backticks-end-here-document"],
+            ),
             // The oracle refuses the dialect, and its answer for bash stands in.
             (
                 "#!/bin/zsh\nx=`cat <<E`\nvar=1\nE\necho \"$var\" \"$x\"\n",
@@ -2569,8 +2734,11 @@ mod tests {
         for script in [
             "#!/bin/sh\nx=`cat <<E\nE\n`\necho \"$x\"\n",
             "#!/bin/sh\nx=$(cat <<E\nE\n)\necho $x\n",
-            // The line below the backticks is text in the quotes.
+            // The line below the backticks is text in the quotes. The comparison is always false
+            // where the text has one more line, and `x` is used where the line is `$x`.
             "#!/bin/sh\necho \"`cat <<E\nE\n`\nx\"\n",
+            "#!/bin/sh\n[ \"`cat <<E\nE\n`\nz\" = \"foo\nz\" ] && true\n",
+            "#!/bin/sh\nx=1\necho \"`cat <<$x\n$x\n`\nz\"\n",
             // The oracle reads the same in the script and in its twin: the lines below are no
             // body, because the backticks never close.
             "#!/bin/sh\necho `cat <<E` `\nvar=1\n",
@@ -2582,7 +2750,23 @@ mod tests {
             unrelated.push(key(9999));
             let mut shifted = port.clone();
             shifted[0].column += 1;
-            for other in [&unrelated, &shifted] {
+            let mut others = vec![unrelated, shifted];
+            others.extend((0..port.len()).map(|missing| {
+                let mut port = port.clone();
+                port.remove(missing);
+                port
+            }));
+            // What the oracle finds in the twin is no evidence of its own.
+            if let Some((twin, lines)) =
+                with_documents_ended(script, "-", None, EndToken::BelowTheLine)
+            {
+                let (comments, _) = runner.check_one(&twin, None).expect("oracle runs");
+                let answer = crate::oracle_keys(&comments).into_iter();
+                let answer: Option<Vec<_>> =
+                    answer.map(|key| out_of_the_twin(key, &lines)).collect();
+                others.extend(answer);
+            }
+            for other in others.iter().filter(|other| **other != port) {
                 for (port, oracle) in [(other, &port), (&port, other)] {
                     let classes = sanctioned(script, "-", None, port, oracle, Some(&runner));
                     assert!(
@@ -2595,31 +2779,120 @@ mod tests {
     }
 
     /// The oracle gives no SC2164 for a `cd` that it takes for the end of a function. A command
-    /// below the `cd` changes that, and no here document does.
+    /// below the `cd` changes that, and no here document does. The port gives none for a `cd` that
+    /// ends a function whose body is a subshell, and the oracle does.
     #[test]
-    fn a_here_document_that_ends_inside_its_backticks_hides_no_other_difference() {
+    fn a_here_document_in_backticks_hides_no_other_difference() {
         let Some(runner) = crate::oracle::test_oracle() else {
             return;
         };
-        for (command, classes) in [
+        let in_a_function = |command: &str| format!("#!/bin/sh\nf() {{\n  {command}\n}}\nf x\n");
+        let below_a_function =
+            |rest: &str| format!("#!/bin/sh\nf() ( if true; then cd /a; fi )\nf\n{rest}");
+        let with_a_function = |command: &str| {
+            let function = "f() ( if true; then cd /a; fi ); f )";
+            format!("#!/bin/sh\n{}\n", command.replace("REST", function))
+        };
+        let document = "\"`cat <<E\nE\n`\"";
+        for (script, classes) in [
             (
-                "while true; do cd DIR; done",
+                in_a_function("while true; do cd /a; done"),
                 vec!["upstream-function-tail-cd"],
             ),
-            // No class allows this one.
-            ("if cd DIR; [ -n \"$1\" ]; then :; fi", vec![]),
+            (
+                in_a_function(&format!("while true; do cd {document}; done")),
+                vec!["upstream-function-tail-cd"],
+            ),
+            // No class allows the rest.
+            (in_a_function("if cd /a; [ -n \"$1\" ]; then :; fi"), vec![]),
+            (
+                in_a_function(&format!("if cd {document}; [ -n \"$1\" ]; then :; fi")),
+                vec![],
+            ),
+            (below_a_function(""), vec![]),
+            // Another line `$(set -e)` in the string or in the outer document is a command, and
+            // then the oracle has no SC2164 either.
+            (
+                below_a_function("echo \"`cat <<$(set -e)\n$(set -e)\n`\nz\"\n"),
+                vec![],
+            ),
+            (
+                below_a_function("cat <<Z\n`cat <<$(set -e)\n$(set -e)\n`\nZ\n"),
+                vec![],
+            ),
+            // A `)` below the backticks closes the first parenthesis, and the function is text.
+            (
+                with_a_function(&format!("x=\"$( (echo {document}\n); REST\"\necho \"$x\"")),
+                vec![],
+            ),
+            (
+                with_a_function(&format!("cat <<A\n$( (echo {document}\n); REST\nA")),
+                vec![],
+            ),
+            // The document is open here. The oracle refuses the `$((` that it takes for the body,
+            // and says nothing of the function in the twin.
+            (
+                below_a_function("x=`cat <<E`\ncat <<F $(( 1 +\n 2 ))\nhi\nF\nE\necho \"$x\"\n"),
+                vec![],
+            ),
         ] {
-            for directory in ["/a", "\"`cat <<E\nE\n`\""] {
-                let command = command.replace("DIR", directory);
-                let script = format!("#!/bin/sh\nf() {{\n  {command}\n}}\nf x\n");
+            let port = crate::port_keys(&script, "-", None).expect("port");
+            let (comments, _) = runner.check_one(&script, None).expect("oracle runs");
+            let oracle = crate::oracle_keys(&comments);
+            assert_ne!(port, oracle, "{script}");
+            let found = sanctioned(&script, "-", None, &port, &oracle, Some(&runner));
+            assert_eq!(ids(&found), classes, "{script}");
+        }
+    }
+
+    /// mksh refuses the script. oksh, posh and yash refuse the command in the backticks and say
+    /// that the here document is missing. The port reads the document as dash does there too, and
+    /// the class does not cover that.
+    #[test]
+    fn a_shell_that_refuses_an_open_here_document_has_no_class_for_it() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        for shell in ["mksh", "oksh", "loksh", "posh", "yash", "brush"] {
+            for header in [
+                format!("#!/bin/{shell}"),
+                format!("#!/bin/sh\n# shellcheck shell={shell}"),
+            ] {
+                let script = format!("{header}\nx=`cat <<E`\nvar=1\nE\necho \"$x$var\"\n");
                 let port = crate::port_keys(&script, "-", None).expect("port");
                 let (comments, _) = runner.check_one(&script, None).expect("oracle runs");
                 let oracle = crate::oracle_keys(&comments);
                 assert_ne!(port, oracle, "{script}");
-                let found = sanctioned(&script, "-", None, &port, &oracle, Some(&runner));
-                assert_eq!(ids(&found), classes, "{script}");
+                let classes = sanctioned(&script, "-", None, &port, &oracle, Some(&runner));
+                assert_eq!(ids(&classes), [""; 0], "{script}");
             }
         }
+    }
+
+    #[test]
+    fn a_line_of_a_twin_counts_only_where_it_ends_a_here_document() {
+        // The port gives SC1118 where the oracle does.
+        let read = |script: &str, place| {
+            let (twin, lines) = with_documents_ended(script, "-", None, place)?;
+            let (twin, _) =
+                with_ends_read(&twin, &lines, |twin| crate::port_keys(twin, "-", None).ok())?;
+            Some(twin)
+        };
+        assert_eq!(
+            read("x=`cat <<E; cat <<F`\n", EndToken::InTheBackticks).as_deref(),
+            Some("x=`cat <<E; cat <<F\nE\nF\n`\n")
+        );
+        // The line of the second document is in a text that no one parses, and is left out.
+        assert_eq!(
+            read("x=`cat <<E` y=`cat <<F)`\n", EndToken::InTheBackticks).as_deref(),
+            Some("x=`cat <<E\nE\n` y=`cat <<F)`\n")
+        );
+        // A command, and text in quotes.
+        assert_eq!(read("x=`cat <<E\nE\n`\n", EndToken::BelowTheLine), None);
+        assert_eq!(
+            read("x=\"`cat <<E\nE\n`\nz\"\n", EndToken::BelowTheLine),
+            None
+        );
     }
 
     #[test]
@@ -2644,6 +2917,13 @@ mod tests {
         assert_eq!(twin("x=`cat <<E\nvar\nE`\n"), None);
         assert_eq!(twin("x=$(cat <<E)\n"), None);
         assert_eq!(twin("cat <<E\nE\n"), None);
+        // The outer document has the same end token, and would end at the line in the twin.
+        assert_eq!(twin("cat <<E\n`cat <<E`\nE\n"), None);
+        assert_eq!(twin("cat <<E `cat <<E`\nE\n"), None);
+        assert_eq!(
+            twin("cat <<E\nhi\nE\nx=`cat <<E`\n").as_deref(),
+            Some("cat <<E\nhi\nE\nx=`cat <<E\nE\n`\n")
+        );
         // The shell ends no document at an empty line that the twin could add.
         assert_eq!(twin("x=`cat <<''`\n"), None);
         let below = |script: &str| {
@@ -2651,11 +2931,11 @@ mod tests {
         };
         assert_eq!(
             below("x=`cat <<A)` `cat <<B`\ny\n").as_deref(),
-            Some("x=`cat <<A)` `cat <<B`\n)\nA\n)\nB\ny\n")
+            Some("x=`cat <<A)` `cat <<B`\nA\nB\ny\n")
         );
-        assert_eq!(below("x=`<<E(`").as_deref(), Some("x=`<<E(`\n)\nE"));
+        assert_eq!(below("x=`<<E(`").as_deref(), Some("x=`<<E(`\nE"));
         // The commands stop at the `(`, before the line feed that would start the body.
-        assert_eq!(below("x=`<<E(\n`").as_deref(), Some("x=`<<E(\n`\n)\nE"));
+        assert_eq!(below("x=`<<E(\n`").as_deref(), Some("x=`<<E(\n`\nE"));
         assert_eq!(below("x=`cat <<E\nvar\nE\n`\n"), None);
     }
 
@@ -2698,10 +2978,9 @@ mod tests {
             out_of_the_twin(finding, &lines).map(|k| (k.line, k.column))
         };
         assert_eq!(place(2, 23), Some((2, 23)));
-        for line in 3..=6 {
-            assert_eq!(place(line, 1), None);
-        }
-        assert_eq!(place(7, 1), Some((3, 1)));
+        assert_eq!(place(3, 1), None);
+        assert_eq!(place(4, 1), None);
+        assert_eq!(place(5, 1), Some((3, 1)));
     }
 
     #[test]
