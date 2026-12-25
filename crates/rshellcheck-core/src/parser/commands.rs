@@ -796,8 +796,9 @@ impl Parser {
         match self.peek() {
             // End of input only ends the list when nothing is still open:
             // `(!` is a syntax error in bash as much as anywhere, because the
-            // subshell never closes, and upstream's reading of it is right.
-            None => self.contexts.is_empty(),
+            // subshell never closes, and upstream's reading of it is right. The
+            // frame of a directive is not such a construct.
+            None => self.contexts.iter().all(|c| c.construct.is_none()),
             Some('\n' | '\r') => true,
             Some(';') => self.peek_at(1) != Some(';'),
             _ => false,

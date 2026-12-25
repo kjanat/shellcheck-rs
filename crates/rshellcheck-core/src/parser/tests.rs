@@ -1941,6 +1941,7 @@ mod coproc_glob_dollar_tests {
             "! !",
             "if ! ; then echo a; fi",
             "f() { ! ; }",
+            "a\n# shellcheck disable=2086\n!",
         ] {
             assert!(
                 parses_as(Some(Shell::Bash), script),

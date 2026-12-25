@@ -110,6 +110,8 @@
 - A carriage return inside a `# shellcheck` directive does not end the line: what is
   behind it still belongs to the comment, as in the shell. The parser read the `x` in
   `# shellcheck disable=2086\rx` as a command.
+- A `!` alone at the end of a bash script is valid below a directive too, such as
+  `# shellcheck disable=SC2034`. The parser refused it with SC1072.
 - SC1017 reports a carriage return behind a backslash in a parameter expansion, such
   as `${x#\` before a line break with Windows line endings.
 - A backslash and a line break next to a quote or an expansion inside `${..}`, such as
