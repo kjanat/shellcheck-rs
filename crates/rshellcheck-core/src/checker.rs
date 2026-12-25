@@ -664,6 +664,22 @@ mod source_tests {
         }
     }
 
+    /// Bash and dash return the status of the last substitution only, for each of these.
+    #[test]
+    fn only_the_last_cd_of_an_assignment_gives_its_status() {
+        for (command, warnings) in [
+            ("x=$(cd /a)$(cd /b)$(cd /c)", 2),
+            ("x=\"$(cd /a) $(cd /b)\" y=$(cd /c)", 2),
+            ("x=$(cd /a)$(cd /b) y=$(true)", 2),
+            ("x=$(cd /a)$(cd /b); y=$(cd /c)$(cd /d)", 3),
+        ] {
+            let script = format!("#!/bin/bash\nf() {{ {command}; }}\n");
+            let codes = check(&script);
+            let found = codes.iter().filter(|&&code| code == 2164).count();
+            assert_eq!(found, warnings, "{script}");
+        }
+    }
+
     /// Bash, ksh93 and yash run the substitution of a redirection last and return its status, 0,
     /// from `f`. Dash, busybox, mksh, oksh, loksh, zsh and posh return the failure of the `cd`.
     /// The others follow ShellCheck: `sh` is bash on one system and dash on the next, and the

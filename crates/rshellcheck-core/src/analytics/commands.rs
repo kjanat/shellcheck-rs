@@ -866,13 +866,8 @@ fn is_last_command_in_function(params: &Parameters, t: &Token) -> bool {
 
 /// The command that returns the status of `substitution`. It has assignments and no command
 /// name, and `substitution` is the last command substitution it runs, in the value of a plain
-/// `name=word`. Bash and dash agree on this. `None` for any other place, and where an index or a
-/// process substitution makes the order uncertain.
-///
-/// Bash runs the substitutions of the command's redirections after the ones of the values, so
-/// `x=$(cd dir) >$(cmd)` returns the status of `cmd` there. Dash returns the one of the `cd`.
-/// Where [`a_redirection_takes_the_status`] has no answer, this gives the command too, as
-/// ShellCheck reads it.
+/// `name=word`. Bash and dash agree on this. `None` for any other place, and where
+/// [`last_substitution_of_the_assignments`] gives none.
 fn assignment_with_the_status_of<'a>(
     params: &'a Parameters,
     substitution: &Token,
@@ -894,6 +889,27 @@ fn assignment_with_the_status_of<'a>(
     if value.id() != word.id() || !words.is_empty() {
         return None;
     }
+    // Each substitution of the command asks, so the answer is kept.
+    let last = *params
+        .status_substitutions
+        .borrow_mut()
+        .entry(command.id())
+        .or_insert_with(|| last_substitution_of_the_assignments(params, command, assignments));
+    (last == Some(substitution.id())).then_some(command)
+}
+
+/// The last command substitution in the `assignments` of `command`. `None` where the command does
+/// not return its status, or where an index or a process substitution makes the order uncertain.
+///
+/// Bash runs the substitutions of the command's redirections after the ones of the values, so
+/// `x=$(cd dir) >$(cmd)` returns the status of `cmd` there. Dash returns the one of the `cd`.
+/// Where [`a_redirection_takes_the_status`] has no answer, this gives the command too, as
+/// ShellCheck reads it.
+fn last_substitution_of_the_assignments(
+    params: &Parameters,
+    command: &Token,
+    assignments: &[Token],
+) -> Option<Id> {
     if a_redirection_takes_the_status(params, command) == Some(true) {
         return None;
     }
@@ -914,7 +930,7 @@ fn assignment_with_the_status_of<'a>(
             }
         }
     }
-    (last == Some(substitution.id())).then_some(command)
+    last
 }
 
 /// Whether `command`, which has no command name, returns the status that one of its redirections
