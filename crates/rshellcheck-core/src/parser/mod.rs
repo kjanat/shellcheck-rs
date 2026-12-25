@@ -434,9 +434,8 @@ pub struct Parser {
     /// `Environment.checkSourced`: whether diagnostics from inside a sourced
     /// file are kept (`-a`).
     check_sourced: bool,
-    /// Whether the codes that a directive disables stay in use. See
-    /// [`parse_script_ignoring_disables`].
-    ignores_disables: bool,
+    /// Whether a directive can disable a code.
+    disables: Disables,
     /// `Environment.currentFilename`: the script the check started from, which
     /// stays put while sourced files are read -- `SCRIPTDIR` is relative to it,
     /// not to whichever file the `source` was written in.
@@ -466,6 +465,13 @@ enum ScriptFile {
     Checked,
     /// A file the checked script sources.
     Sourced,
+}
+
+/// What a `disable=` of a directive does. See [`parse_script_ignoring_disables`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Disables {
+    Applied,
+    Ignored,
 }
 
 /// Whether the parser reads what the shell reads and upstream refuses: a `!` with
@@ -627,7 +633,7 @@ impl Parser {
             rc_notes: Vec::new(),
             sys: Rc::new(NoExternalSources),
             check_sourced: false,
-            ignores_disables: false,
+            disables: Disables::Applied,
             root_filename: filename.to_string(),
             sources: Vec::new(),
             syntax_error: None,
@@ -1125,7 +1131,7 @@ impl Parser {
     pub(super) fn push_disables(&mut self, anns: &[Annotation]) {
         if !anns.is_empty() {
             let mut annotations = anns.to_vec();
-            if self.ignores_disables {
+            if self.disables == Disables::Ignored {
                 annotations
                     .retain(|annotation| !matches!(annotation, Annotation::DisableComment(..)));
             }
@@ -1268,7 +1274,7 @@ impl Parser {
         sub.ann_contexts.clone_from(&self.ann_contexts);
         sub.sys = Rc::clone(&self.sys);
         sub.check_sourced = self.check_sourced;
-        sub.ignores_disables = self.ignores_disables;
+        sub.disables = self.disables;
         sub.root_filename.clone_from(&self.root_filename);
         sub
     }
@@ -1937,7 +1943,7 @@ pub fn parse_script_detailed(spec: &ParseSpec) -> DetailedParse {
 pub fn parse_script_ignoring_disables(spec: &ParseSpec) -> DetailedParse {
     finish_parse(|| {
         let mut p = parser_for(spec);
-        p.ignores_disables = true;
+        p.disables = Disables::Ignored;
         p
     })
 }
@@ -2088,7 +2094,7 @@ async fn parse_to_output_on(p: &mut Parser, stk: &mut Stk) -> DetailedParse {
     notes.append(&mut p.rc_notes);
     // `isScriptLevelDisabled`: a script-level directive also covers what was
     // reported before it was read, such as a problem with the shebang.
-    if let Some(r) = root.as_ref().filter(|_| !p.ignores_disables) {
+    if let Some(r) = root.as_ref().filter(|_| p.disables == Disables::Applied) {
         notes.retain(|n| !ast_lib::is_annotation_ignoring_code(n.code, r));
     }
     let mut positions: BTreeMap<Id, (FilePosition, FilePosition)> =
