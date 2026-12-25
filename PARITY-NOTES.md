@@ -1247,8 +1247,9 @@ name is empty, and `readBraceGroup` reads the rest.
 
 The harness sanctions this when the port's SC1073 stands at an `@test` whose
 line has no name, its SC1072 at the `{`, and `bash -n` refuses the text from
-that `@test` to the `}` of its group. An error of bash elsewhere in the script
-doesn't count, and `bash -n` on the script says nothing about a test in
+that `@test` to the `}` of its group. Bash must name the error: one that a signal
+ends has refused nothing. An error of bash elsewhere in the script doesn't count,
+and `bash -n` on the script says nothing about a test in
 backticks, whose text it doesn't read.
 
 The port has no tree of such a file, so ShellCheck answers for two others.

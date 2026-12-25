@@ -1479,9 +1479,9 @@ impl NamelessTest {
         )
     }
 
-    /// Whether bash refuses the test, alone. An error elsewhere in the script says nothing about
-    /// it, and `bash -n` reads no text in backticks. The test ends at the first `}` where the
-    /// oracle reads the text from the `{` on as a whole.
+    /// Whether bash refuses the test, alone, and says so. An error elsewhere in the script says
+    /// nothing about it, and `bash -n` reads no text in backticks. The test ends at the first `}`
+    /// where the oracle reads the text from the `{` on as a whole.
     fn is_refused_by_bash(
         &self,
         script: &str,
@@ -1496,7 +1496,10 @@ impl NamelessTest {
                 oracle_on_a_twin(runner, &script[self.brace..*end], filename, shell)
                     .is_some_and(|answer| !codes(&answer).contains(&1072))
             })
-            .is_some_and(|end| shell_accepts(&script[self.start..end], "bash") == Some(false))
+            .is_some_and(|end| {
+                let refusal = crate::syntax_errors::bash_refusal(&script[self.start..end]);
+                matches!(refusal, Ok(Some(_)))
+            })
     }
 }
 

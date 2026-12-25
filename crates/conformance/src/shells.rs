@@ -102,7 +102,8 @@ type OracleCodes = Vec<Option<Vec<i64>>>;
 type AskOracle<'a> = &'a dyn Fn(&str, &[String]) -> Result<OracleCodes, String>;
 
 /// Ask a shell whether a script parses. `None` when the shell cannot be run at
-/// all, which the caller reports rather than silently treating as agreement.
+/// all or ends without an answer, which the caller reports rather than silently
+/// treating as agreement or as a refusal.
 pub fn shell_parses(program: &str, args: &[&str], script: &str) -> Option<bool> {
     let mut child = Command::new(program)
         .args(args)
@@ -112,7 +113,12 @@ pub fn shell_parses(program: &str, args: &[&str], script: &str) -> Option<bool> 
         .spawn()
         .ok()?;
     child.stdin.as_mut()?.write_all(script.as_bytes()).ok()?;
-    Some(child.wait().ok()?.success())
+    match child.wait().ok()?.code()? {
+        0 => Some(true),
+        // From 126 on, a shell says that it could not run something.
+        1..126 => Some(false),
+        _ => None,
+    }
 }
 
 /// One line that names the shells which give a deviation class its evidence, as `PATH` has them.
@@ -488,6 +494,26 @@ fn report(tallies: &Tallies<'_>, missing: &[&str]) {
 mod tests {
     use super::*;
     use crate::validity::matrix::SourcePin;
+
+    /// A shell that a signal ends, as one that is out of memory, says nothing about the script.
+    #[cfg(unix)]
+    #[test]
+    fn a_shell_that_ends_without_an_answer_refuses_nothing() {
+        for (end, answer) in [
+            ("exit 0", Some(true)),
+            ("exit 1", Some(false)),
+            ("exit 2", Some(false)),
+            ("exit 126", None),
+            ("exit 127", None),
+            ("exit 137", None),
+            ("kill -KILL $$", None),
+            ("kill -TERM $$", None),
+        ] {
+            let shell = format!("while read -r line; do :; done; {end}");
+            assert_eq!(shell_parses("sh", &["-c", &shell], ":\n"), answer, "{end}");
+        }
+        assert_eq!(shell_parses("/no/such/shell", &["-n"], ":\n"), None);
+    }
 
     #[cfg(unix)]
     #[test]
