@@ -20,6 +20,9 @@
 //! writes each of those scripts with its classes and those findings to a file, for a reader to
 //! check them. The file is there only when the run compared every script and wrote all of it, so
 //! an empty file says that the run sanctioned nothing.
+//!
+//! `--formats-every` also compares what the two commands print for a part of the scripts (see
+//! [`crate::formats`]).
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -33,6 +36,7 @@ use actions_rs::Annotation;
 
 use crate::Args;
 use crate::CommentKey;
+use crate::formats;
 use crate::judge::Comparison;
 use crate::judge::compare_with;
 use crate::oracle;
@@ -53,7 +57,7 @@ type Pinned<'pin> = (&'pin str, &'pin str, usize);
 /// were not compared.
 const PINNED_SCRIPTS: [(&str, usize); 10] = [
     ("Bash-it/bash-it", 384),
-    ("akinomyoga/ble.sh", 158),
+    ("akinomyoga/ble.sh", 159),
     ("community-scripts/ProxmoxVE", 1591),
     ("dokku/dokku", 680),
     ("git/git", 1356),
@@ -200,8 +204,13 @@ fn run_with(args: &Args, workers: usize, tools: &Tools) -> Result<bool, String> 
         ],
     );
     all_answered(args, paths.len(), unanswered, port_unanswered)?;
-    let within = refused.within(args.script_files.refused_ceiling)?;
-    Ok(differing == 0 && within)
+    let every = args.script_files.formats_every;
+    let sample = every.map(|every| formats::Sample::of(&compared, every));
+    // Both run before either error ends the run, so neither hides what the other finds.
+    let within = refused.within(args.script_files.refused_ceiling);
+    let same_output = formats::run(args, sample.as_ref());
+    let (within, same_output) = (within?, same_output?);
+    Ok(differing == 0 && within && same_output)
 }
 
 /// The scripts below each `--scripts` directory, and how many are left out.

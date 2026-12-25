@@ -89,13 +89,17 @@ report. So a run that stops early, or gets no answer from either tool for a scri
 that nothing was sanctioned. It writes to `FILE.partial` first, and tries that before it compares, so a `FILE` that it cannot
 write fails the run at once. `FILE` must be the path of a regular file, not a device or a link such as `/dev/stdout`.
 
+It also builds the `rshellcheck` command and runs it on every tenth script in every `--format`. Stdout, stderr and the exit
+status must be the bytes that ShellCheck gives, apart from the `sources` list in json1. A script with other findings in the two
+tools is skipped, and the last line counts those. `--formats-every 1` compares every script.
+
 CI also runs `cargo conformance-syntax --scripts .cache/real-scripts`. It needs bash and no ShellCheck, and it fails for
 each bash script that it compares and on which the port and `bash -n` disagree about whether it stops the shell.
 
-That check passes without a verdict on the scripts that the command leaves out: those larger than 420,000 bytes, those with a
+That check passes without a verdict on the scripts that the command leaves out: those larger than 500,000 bytes, those with a
 NUL byte, and what is behind a link or in a directory that holds no source, such as `.git`. It prints a count for each
-reason, and the path of each script that is too large or has a NUL byte. In the fetched repositories it leaves out one bash
-script, `src/edit.sh` of ble.sh, which has 426,135 bytes. It takes a file for a bash script by its first line, or without a
+reason, and the path of each script that is too large or has a NUL byte. In the fetched repositories it leaves out no
+script for its size. It takes a file for a bash script by its first line, or without a
 `#!` line by the extension `.sh` or `.bash`.
 
 ### Find your way

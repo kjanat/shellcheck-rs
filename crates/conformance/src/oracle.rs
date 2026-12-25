@@ -36,6 +36,8 @@ pub struct Oracle {
     /// implementation that dies on an input is a finding about *it* — and a
     /// run that stops there tells us nothing about the rest of the corpus.
     crashes: std::cell::RefCell<Vec<(String, String)>>,
+    /// Cleared by [`Oracle::without_extended_analysis`].
+    extended_analysis: std::cell::Cell<bool>,
     /// Why an [`Oracle::probe`] got no answer, until [`Oracle::take_unanswered_probe`].
     unanswered_probe: std::cell::RefCell<Option<String>>,
     allowance: Allowance,
@@ -264,25 +266,27 @@ fn has_ended(child: &mut Child) -> std::io::Result<bool> {
 
 /// How one oracle invocation ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Ended {
+pub enum Ended {
     Exited(i32),
     Signalled,
     /// Killed when its allowance ran out.
     OutOfTime(Duration),
 }
 
-/// What one invocation of the oracle, of a shell, or of the port in a process of its own, produced.
+/// What one invocation of the oracle, of a shell, of the `rshellcheck` command, or of the port in a
+/// process of its own, produced.
+#[derive(PartialEq, Eq)]
 pub struct Run {
-    ended: Ended,
+    pub ended: Ended,
     pub stdout: Vec<u8>,
-    stderr: Vec<u8>,
+    pub stderr: Vec<u8>,
 }
 
 impl Run {
     /// Did the oracle check every file it was given? ShellCheck exits 0
     /// without findings and 1 with them; any other ending means it gave up
     /// on some input, whatever it printed first.
-    const fn checked(&self) -> bool {
+    pub const fn checked(&self) -> bool {
         matches!(self.ended, Ended::Exited(0 | 1))
     }
 
@@ -345,6 +349,7 @@ impl Oracle {
             dir,
             counter: std::cell::Cell::new(0),
             crashes: std::cell::RefCell::new(Vec::new()),
+            extended_analysis: std::cell::Cell::new(true),
             unanswered_probe: std::cell::RefCell::new(None),
             allowance: Allowance::DEFAULT,
         })
@@ -509,6 +514,9 @@ impl Oracle {
         if let Some(e) = enable {
             cmd.arg(format!("--enable={e}"));
         }
+        if !self.extended_analysis.get() {
+            cmd.arg("--extended-analysis=false");
+        }
         cmd.env_remove("SHELLCHECK_OPTS");
         cmd
     }
@@ -646,6 +654,15 @@ impl Oracle {
         let comments = json1_report(&run.stdout, std::slice::from_ref(&path))
             .and_then(|mut by_path| by_path.pop());
         Ok((comments, run))
+    }
+
+    /// What `ask` returns, where each question it asks this oracle leaves out the data flow
+    /// analysis. The answer then lacks some findings of the checks, and no parse note.
+    pub fn without_extended_analysis<T>(&self, ask: impl FnOnce() -> T) -> T {
+        self.extended_analysis.set(false);
+        let answer = ask();
+        self.extended_analysis.set(true);
+        answer
     }
 
     /// The diagnostics for `script`, which a deviation class asks about to
@@ -1269,6 +1286,20 @@ mod tests {
         let dir = Scratch::new("single-status");
         let o = fake_oracle(dir.path(), r#"echo '{"comments":[]}'; exit 1"#);
         assert_eq!(o.check_one("true\n", None), Ok((Vec::new(), 1)));
+    }
+
+    /// Only the questions asked inside leave out the data flow analysis.
+    #[cfg(unix)]
+    #[test]
+    fn a_question_can_leave_out_the_extended_analysis() {
+        let dir = Scratch::new("extended-analysis");
+        let body = r#"echo '{"comments":[]}'
+            case " $* " in *" --extended-analysis=false "*) exit 1 ;; esac"#;
+        let o = fake_oracle(dir.path(), body);
+        let status = || o.check_one("true\n", None).map(|(_, status)| status);
+        assert_eq!(status(), Ok(0));
+        assert_eq!(o.without_extended_analysis(status), Ok(1));
+        assert_eq!(status(), Ok(0));
     }
 
     /// A single check that failed answers nothing, as a batch does, even
