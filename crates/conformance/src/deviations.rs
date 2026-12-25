@@ -2123,7 +2123,8 @@ fn ends_here_documents_with_backticks(script: &str, filename: &str, shell: Optio
 ///
 /// The oracle reads no end token after text in the backticks that it does not parse, as in
 /// `` `cat <<E)` ``. The second twin ends the document below the line, and the oracle's answer for
-/// it must equal the port's for the script.
+/// it must equal the port's for the script. A refusal in that answer must be the port's for the
+/// twin too, since the shell can accept what the oracle refuses there.
 fn here_document_ended_by_backticks(
     classes: &[&'static Deviation],
     script: &str,
@@ -2178,8 +2179,13 @@ fn here_document_ended_by_backticks(
         }
     }
     let (twin, lines) = below_the_line.and_then(read)?;
-    let answer = in_the_script(&answer_for(&twin)?, &lines)?;
-    (answer == port).then(Vec::new)
+    let answer = answer_for(&twin)?;
+    let refusal = |keys: &[CommentKey]| {
+        let fatal = keys.iter().filter(|k| FATAL_PARSE_CODES.contains(&k.code));
+        fatal.cloned().collect::<Vec<_>>()
+    };
+    let keys = crate::port_keys(&twin, filename, shell).ok()?;
+    (refusal(&answer) == refusal(&keys) && in_the_script(&answer, &lines)? == port).then(Vec::new)
 }
 
 /// Whether the oracle's refusal of a twin can hide what it finds in the script itself, and what the
@@ -4798,6 +4804,50 @@ mod tests {
             assert_ne!(port, oracle, "{script}");
             let found = sanctioned(&script, "-", None, &port, &oracle, Some(&runner));
             assert_eq!(ids(&found), classes, "{script}");
+        }
+    }
+
+    /// The oracle refuses the twin with the end token below the line, for the line feed in the
+    /// `$((` or for the lone quote. That refusal explains one of the script only where the port
+    /// refuses the twin so too. bash runs the first script, and it reports the quote in the others.
+    #[test]
+    fn a_refusal_of_a_twin_explains_only_a_refusal_that_both_tools_have() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        let ask = |script: &str| {
+            let (comments, _) = runner.check_one(script, None).expect("oracle runs");
+            crate::oracle_keys(&comments)
+        };
+        let refusal_and_classes = |document: &str, below: &str| {
+            let script = format!("#!/bin/bash\nx=`cat <<{document}`\n{below}\necho \"$x\"\n");
+            let place = EndToken::BelowTheLine;
+            let twin = with_documents_ended(&script, "-", None, place).expect("a twin");
+            let refusal = ask(&twin.text).into_iter();
+            let refusal: Vec<_> = refusal
+                .map(|key| out_of_the_twin(key, &twin.lines).expect("a place in the script"))
+                .collect();
+            assert!(codes(&refusal).contains(&1072), "{script}");
+            let oracle = ask(&script);
+            let classes = sanctioned(&script, "-", None, &refusal, &oracle, Some(&runner));
+            let port = crate::port_keys(&script, "-", None).expect("port");
+            (port == refusal, ids(&classes))
+        };
+        // The answer for the twin is not what the port finds in the script.
+        let found = refusal_and_classes("E", "cat <<F $(( 1 +\n 2 ))\nhi\nF\nE");
+        assert_eq!(found, (false, vec![]));
+        for (document, below) in [
+            ("E", "y=`'`\nE"),
+            ("E)", "y=`'`\nE"),
+            ("'a b')", "y=`'`\na b"),
+            ("'$q')", "y=`'`\n$q"),
+        ] {
+            let found = refusal_and_classes(document, below);
+            assert_eq!(
+                found,
+                (true, vec!["backticks-end-here-document"]),
+                "{document}"
+            );
         }
     }
 

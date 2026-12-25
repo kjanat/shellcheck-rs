@@ -589,7 +589,8 @@ there the port must find. A refusal says nothing of the rest of a script.
 The oracle reads no end token after text in the backticks that it does not parse,
 as in ``x=`cat <<E)` ``. For that the harness asks about a second twin, with the
 end token below the line of the closing backtick, where the oracle starts the
-body. The oracle's answer for that twin must equal the port's for the script.
+body. The oracle's answer for that twin must equal the port's for the script. Where
+the oracle refuses the twin, the port must refuse the twin with the same comments.
 
 The oracle must read each end token of a twin as the end of a here document. For
 that the harness asks about the twin with a space after each of them. The oracle
