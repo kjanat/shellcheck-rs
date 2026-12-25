@@ -287,6 +287,9 @@ pub struct DetailedParse {
     /// command: a script that does not parse is read again as upstream reads it, which misses a
     /// keyword that a line continuation splits, and with a `for` the `in` that belongs to it.
     pub keywords: Vec<Range<usize>>,
+    /// What the parser made of the script as the shell reads it, where that reading stops the shell
+    /// and `output` holds upstream's reading, which finds no end to the script.
+    pub(crate) refused_by_the_shell: Option<Box<ParseOutput>>,
 }
 
 /// Cursor snapshot for backtracking.
@@ -1955,22 +1958,24 @@ const STOPPED_PARSE_CODES: [i64; 6] = [1009, 1070, 1072, 1073, 1088, 1089];
 fn finish_parse(parser: impl Fn() -> Parser) -> DetailedParse {
     let mut lenient = parser();
     let parsed = parse_to_output(&mut lenient);
-    if lenient.reading_of_the_shell == ReadingOfTheShell::Taken
-        && parsed
-            .output
-            .notes
-            .iter()
-            .any(|n| STOPPED_PARSE_CODES.contains(&n.code))
-    {
-        let mut strict = parser();
-        strict.reading_of_the_shell = ReadingOfTheShell::Refused;
-        strict.sources = parsed.output.sources;
-        return DetailedParse {
-            output: parse_to_output(&mut strict).output,
-            ..parsed
-        };
+    let has_stopped = |output: &ParseOutput| {
+        let mut notes = output.notes.iter();
+        notes.any(|n| STOPPED_PARSE_CODES.contains(&n.code))
+    };
+    if lenient.reading_of_the_shell != ReadingOfTheShell::Taken || !has_stopped(&parsed.output) {
+        return parsed;
     }
-    parsed
+    let mut strict = parser();
+    strict.reading_of_the_shell = ReadingOfTheShell::Refused;
+    strict.sources.clone_from(&parsed.output.sources);
+    let output = parse_to_output(&mut strict).output;
+    let error = parsed.syntax_error.as_ref();
+    let is_missed = !has_stopped(&output) && error.is_some_and(|error| error.stops_the_shell);
+    DetailedParse {
+        output,
+        refused_by_the_shell: is_missed.then(|| Box::new(parsed.output)),
+        ..parsed
+    }
 }
 
 fn parse_to_output(p: &mut Parser) -> DetailedParse {
@@ -2023,6 +2028,7 @@ async fn parse_to_output_on(p: &mut Parser, stk: &mut Stk) -> DetailedParse {
             },
             syntax_error,
             keywords: keywords_of(p),
+            refused_by_the_shell: None,
         };
     }
     // Reattach here-doc bodies collected during parsing.
@@ -2051,6 +2057,7 @@ async fn parse_to_output_on(p: &mut Parser, stk: &mut Stk) -> DetailedParse {
             },
             syntax_error,
             keywords: keywords_of(p),
+            refused_by_the_shell: None,
         };
     }
     // Parse succeeded (we always return a tree in the slice); emit notes+problems.
@@ -2080,6 +2087,7 @@ async fn parse_to_output_on(p: &mut Parser, stk: &mut Stk) -> DetailedParse {
         },
         syntax_error,
         keywords: keywords_of(p),
+        refused_by_the_shell: None,
     }
 }
 

@@ -1129,16 +1129,20 @@ for `t2`.
 reports nothing for the three scripts. A script that still does not parse is parsed
 again as ShellCheck reads it, so its errors stay ShellCheck's.
 
-That leaves a script without an error where ShellCheck reads the split keyword as the
-name of a command. Bash refuses `if a; then b; e\` and `lif c; fi` for its missing
-`then`, and both tools accept it. `ParsedScript::syntax_error` still returns that error.
+ShellCheck can accept a script that the shell refuses, where it reads the split keyword
+as the name of a command. Bash and dash stop at `if a; then b; e\` and `lif c; fi` for its
+missing `then`. There the port gives the errors of the first parse, which are those of
+the same script on one line. An SC9003 at the word where bash stops takes their place, as
+for `{ a; d\` and `one; }`.
 
 The harness writes a twin of the script with each keyword in one piece, and spaces
 in place of the letters on the later lines. The port must find the same in both, and
 ShellCheck's findings on the twin must equal the port's, or satisfy another class.
-Only a word that the port read as a keyword changes. The same letters in a comment or a
+Only a word that the port read as a keyword changes, or the word that its error blames
+where the shell stops, such as a `done` without a loop. The same letters in a comment or a
 string stay as they are. So does a keyword in the text of a `trap` or a here document,
-and the harness reports such a script as different.
+and one at which the shell stops while the error blames another word, as the `fi` of
+`while a; do b; f\` and `i`. The harness reports such a script as different.
 
 Both tools still miss `[[` with a line continuation between the brackets.
 

@@ -24,6 +24,7 @@ use rshellcheck_core::data::shell_from_filename;
 use rshellcheck_core::interface::Position;
 use rshellcheck_core::parser::ParseSpec;
 use rshellcheck_core::parser::parse_script_detailed;
+use rshellcheck_core::syntax_error::ErrorKind;
 
 use crate::CommentKey;
 use crate::oracle::Oracle;
@@ -1523,8 +1524,9 @@ struct SplitKeyword {
 /// The script with each keyword in one piece that a line continuation splits, or that stands right
 /// before one. The keyword stays at its start, with a space after it, and spaces take the place of
 /// its letters on later lines. So what follows it keeps its place. `None` without such a keyword.
-/// The port says where the shell reads a keyword. The same letters can stand in a comment or a
-/// string, where a line continuation joins nothing or the added space is text.
+/// The port says where the shell reads a keyword, and at which word it stops. The same letters can
+/// stand in a comment or a string, where a line continuation joins nothing or the added space is
+/// text.
 fn twin_with_whole_keywords(
     script: &str,
     filename: &str,
@@ -1538,6 +1540,17 @@ fn twin_with_whole_keywords(
         ..ParseSpec::default()
     });
     let mut places = parsed.keywords;
+    // A keyword that belongs to nothing stops the shell and is none that the parser read.
+    let error = parsed.syntax_error.filter(|error| error.stops_the_shell);
+    places.extend(error.and_then(|error| {
+        let word = match &error.kind {
+            ErrorKind::Unopened { closing, .. } => closing,
+            ErrorKind::Unexpected { text } => text.as_str(),
+            _ => return None,
+        };
+        let is_plain = word.chars().all(|c| c.is_ascii_lowercase());
+        is_plain.then_some(error.byte_range)
+    }));
     places.sort_by_key(|place| place.start);
     places.dedup();
     let mut twin = String::with_capacity(script.len());
@@ -3639,6 +3652,16 @@ mod tests {
                 "#!/bin/bash\nf() {\n  i\\\nf true; then (cd $1; echo); fi\n}\nf\n",
                 vec!["split-keyword", "upstream-function-tail-cd"],
             ),
+            // ShellCheck accepts these, and the shell stops as at the script on one line.
+            (
+                "#!/bin/bash\nwhile a; do b; d\\\none; done\n",
+                vec!["split-keyword"],
+            ),
+            (
+                "#!/bin/sh\nif a; then b; e\\\nlif c; fi\n",
+                vec!["split-keyword"],
+            ),
+            ("#!/bin/sh\necho $1; d\\\none\n", vec!["split-keyword"]),
             // ShellCheck refuses the shell, with the keyword in one piece as well.
             (
                 "#!/bin/zsh\ni\\\nf true; then echo $undefined; fi\n",
@@ -3705,6 +3728,12 @@ mod tests {
             twin("a \"$(i\\\nf a; then b; fi)\"").as_deref(),
             Some("a \"$(if \\\n  a; then b; fi)\"")
         );
+        // The shell stops at the word.
+        assert_eq!(twin("a; d\\\none").as_deref(), Some("a; done \\\n   "));
+        assert_eq!(
+            twin("for x in a; do\\\nne").as_deref(),
+            Some("for x in a; done \\\n  ")
+        );
         for script in [
             "if a; then b; fi",
             "fi\\\nle",
@@ -3720,6 +3749,8 @@ mod tests {
             "a <<E\ni\\\nf\nE\n",
             "a i\\\nf",
             "for x in a d\\\no; do b; done",
+            "a; d\\\none\\\nx",
+            "trap 'a; d\\\none' EXIT",
         ] {
             assert_eq!(twin(script), None, "{script:?}");
         }

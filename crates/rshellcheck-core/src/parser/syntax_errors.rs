@@ -121,7 +121,7 @@ impl Parser {
 
     /// The failure held now comes from the word at the cursor, which is not the keyword that belongs
     /// there.
-    pub(super) fn failure_is_in_the_word_here(&mut self) {
+    pub(super) const fn failure_is_in_the_word_here(&mut self) {
         let start = self.pos();
         if !self.committed
             && let Some(failure) = &mut self.failure
