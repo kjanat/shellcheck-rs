@@ -29,6 +29,7 @@ use super::path_on_one_line;
 use crate::deviations;
 use crate::judge::Comparison;
 use crate::oracle::Oracle;
+use crate::shells::SHELL_LIMIT;
 
 /// The scripts that the port does not read to the end.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -350,9 +351,6 @@ fn options(shell: &str) -> &'static [&'static [&'static str]] {
         _ => &[&["-n"]],
     }
 }
-
-/// How long a shell may take for one script. It needs well under a second for the largest one.
-const SHELL_LIMIT: Duration = Duration::from_secs(60);
 
 /// Whether `shell` accepts `script`, or why it gives no answer. Each time that it is asked, it has
 /// `limit` to answer.

@@ -188,7 +188,7 @@ enum Ended {
 /// What one invocation of the oracle, or of a shell, produced.
 pub struct Run {
     ended: Ended,
-    stdout: Vec<u8>,
+    pub stdout: Vec<u8>,
     stderr: Vec<u8>,
 }
 
