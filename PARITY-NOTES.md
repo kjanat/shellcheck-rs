@@ -770,8 +770,8 @@ runs `shopt -s extglob` above the first extended glob. The harness accepts only 
 
 - The option stands alone on its line. Each line above it is empty, a comment, `set`
   with options such as `-e` or `-o pipefail`, `shopt` with options such as `nullglob`,
-  or an assignment of plain text and `$name`. Any other command there could stop bash,
-  as `eval "$x"`, a trap or an alias can.
+  or an assignment of plain text or `"$IFS"`. Any other command there could stop bash,
+  as `eval "$x"`, a trap, an alias or an unset variable can.
 - No other text names `extglob` or posix mode, and `shopt` stands only where it is a
   command. That goes for comments too.
 - The whole text of an `eval` is one assignment. A `trap` for `DEBUG`, `ERR` or

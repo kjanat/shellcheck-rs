@@ -1584,7 +1584,9 @@ impl Parser {
             return Ok(None);
         };
         self.reading_of_the_shell = ReadingOfTheShell::Taken;
-        self.loop_with_do = (!is_bash).then(|| self.pos());
+        // A command substitution in this loop can hold a function of its own.
+        let own_loop = (!is_bash).then(|| self.pos());
+        let outer_loop = std::mem::replace(&mut self.loop_with_do, own_loop);
         let body = match keyword {
             "if" => self.read_if_clause(stk).await,
             "while" => self.read_while_clause(stk).await,
@@ -1593,7 +1595,9 @@ impl Parser {
             "case" => self.read_case_clause(stk).await,
             "select" => self.read_select_clause(stk).await,
             _ => self.read_condition(stk).await,
-        }?;
+        };
+        self.loop_with_do = outer_loop;
+        let body = body?;
         if !is_bash && matches!(&*body.inner, InnerToken::T_ForArithmetic { .. }) {
             return self.fail_with("");
         }

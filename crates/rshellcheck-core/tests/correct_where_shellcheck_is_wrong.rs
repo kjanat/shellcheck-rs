@@ -846,6 +846,13 @@ fn a_loop_in_braces_is_a_function_body_in_bash_only() {
     assert!(is_analysed(Shell::Bash, script));
     assert_eq!(codes(Shell::Dash, script), [1073, 1064, 1072]);
     assert_eq!(codes(Shell::Sh, script), [1073, 1064, 1072]);
+    // Another function inside the loop changes nothing for it.
+    for (body, taken) in [("{ :; }", false), ("do :; done", true)] {
+        let script = format!("f() for i in \"$(g() if true; then :; fi)\"; {body}");
+        assert!(is_analysed(Shell::Bash, &script), "{script}");
+        assert_eq!(is_analysed(Shell::Dash, &script), taken, "{script}");
+        assert_eq!(is_analysed(Shell::Sh, &script), taken, "{script}");
+    }
 }
 
 /// Each reading of a body reads those inside it, so two of them per level would take 2^40 steps.
@@ -923,6 +930,10 @@ fn an_expansion_can_name_the_variable_of_an_arithmetic_command() {
     let script = "((${1}_list[missing]=3))";
     assert_eq!(codes(Shell::Bash, script), [2154]);
     assert!(!is_analysed(Shell::Bash, "((${1}_list[(]=3))"));
+    // Bash takes one index.
+    assert!(is_analysed(Shell::Bash, "((${1}[1]=3))"));
+    assert!(codes(Shell::Bash, "((${1}[1][2]=3))").contains(&1105));
+    assert!(codes(Shell::Bash, "((${1}[1]a[2]=3))").contains(&1105));
 }
 
 /// Bash and dash read `a ? b = 1 : c` as `a ? (b = 1) : c`. Only bash has the comma.

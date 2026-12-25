@@ -680,6 +680,10 @@ impl Parser {
     fn can_have_an_index(&self, operand: &[Token]) -> bool {
         self.parse_shell_type() == Shell::Bash
             && self.reading_of_the_shell != ReadingOfTheShell::Refused
+            // Bash refuses `${name}[1][2]`.
+            && !operand
+                .iter()
+                .any(|piece| matches!(&*piece.inner, InnerToken::TA_Sequence(_)))
             && operand
                 .iter()
                 .any(|piece| !matches!(&*piece.inner, InnerToken::T_Literal(_)))

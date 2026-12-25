@@ -4072,7 +4072,8 @@ fn is_shopt(line: &str, with_extglob: bool) -> bool {
 }
 
 /// Whether a line is one command that can't stop the ones below it: a [`is_shopt`], a `set` of
-/// options such as `errexit`, or an assignment of plain text and `$name`.
+/// options such as `errexit`, or an assignment of plain text. Another variable may be unset, and
+/// then `nounset` stops bash. It sets `IFS` itself.
 fn is_harmless_command(line: &str) -> bool {
     let is_name = |text: &str| {
         text.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
@@ -4084,16 +4085,10 @@ fn is_harmless_command(line: &str) -> bool {
         let quoted = value.strip_prefix('"').and_then(|v| v.strip_suffix('"'));
         let is_text = quoted.map_or_else(
             || value.bytes().all(is_plain),
-            |text| {
-                let is_plain = |part: &str| part.bytes().all(|c| c == b' ' || is_plain(c));
-                let mut parts = text.split('$');
-                parts.next().is_some_and(is_plain)
-                    && parts.all(|part| {
-                        is_plain(part) && part.starts_with(|c: char| is_name(&c.to_string()))
-                    })
-            },
+            |text| text == "$IFS" || text.bytes().all(|c| c == b' ' || is_plain(c)),
         );
-        return is_name(name) && !name.starts_with("BASH") && is_text;
+        let is_readonly = ["EUID", "PPID", "SHELLOPTS", "UID"].contains(&name);
+        return is_name(name) && !name.starts_with("BASH") && !is_readonly && is_text;
     }
     let mut words = line.split_whitespace();
     if words.next() != Some("set") {
@@ -7190,7 +7185,7 @@ mod tests {
     /// Bash runs each of these and then reads an extended glob.
     const STARTS_WITH_EXTGLOB: &[&str] = &[
         "shopt -s extglob\n",
-        "#!/usr/bin/env bash\n# \u{e9} \\\n\nx=1\ny=\"$x a:$x\"\nset -E\nset -euo pipefail\n shopt -s nullglob extglob \n",
+        "#!/usr/bin/env bash\n# \u{e9} \\\n\nx=1\ny=\"$IFS\"\nz=\"a b\"\nset -E\nset -euo pipefail\n shopt -s nullglob extglob \n",
         "#!/bin/bash -eu\nshopt -u nullglob\nshopt -s extglob\n",
         // None of these can switch the option off.
         "shopt -s extglob\nset -n\n",
@@ -7212,6 +7207,7 @@ mod tests {
         "shopt -s extglob # comment\n",
         "# a\r\nshopt -s extglob\n",
         "echo extglob\nshopt -s extglob\n",
+        "x=1\ny=\"$x\"\nshopt -s extglob\n",
     ];
 
     /// Bash refuses these where it runs them, or an extended glob behind them, or may do so.
@@ -7320,6 +7316,12 @@ mod tests {
         "#!/usr/bin/env -S bash -o noexec\nshopt -s extglob\n",
         "set -eo noexec\nshopt -s extglob\n",
         "BASH_COMPAT=31\nshopt -s extglob\n",
+        "set -u\nx=\"$definitely_unset_237\"\nshopt -s extglob\n",
+        "#!/bin/bash -u\nx=\"$IFSx\"\nshopt -s extglob\n",
+        "set -e\nUID=0\nshopt -s extglob\n",
+        "set -e\nEUID=0\nshopt -s extglob\n",
+        "set -e\nPPID=1\nshopt -s extglob\n",
+        "set -e\nSHELLOPTS=x\nshopt -s extglob\n",
         "shopt -s extglob\no=ext\nshopt -u \"${o}glob\"\n",
         "shopt -s extglob\ng() { builtin shopt -u ${1}glob; }\ng ext\n",
         "shopt -s extglob\nshopt -u ext{glob,quote}\n",
