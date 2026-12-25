@@ -1,18 +1,24 @@
 //! Diagnostics beyond the upstream rule set (SC9001–SC9002).
+use crate::analyzer_lib::DataSource;
+use crate::analyzer_lib::DataType;
 use crate::analyzer_lib::Out;
 use crate::analyzer_lib::Parameters;
 use crate::analyzer_lib::Scope as StackScope;
-use crate::analyzer_lib::StackData;
 use crate::analyzer_lib::get_command_name;
+use crate::analyzer_lib::get_modified_variables;
+use crate::analyzer_lib::has_flag;
 use crate::analyzer_lib::lead_type;
-use crate::analyzer_lib::token_variable_flow;
 use crate::analyzer_lib::warn;
 use crate::ast::InnerToken;
 use crate::ast::Token;
 use crate::ast_lib::get_literal_string;
 use crate::ast_lib::get_literal_string_ext;
+use crate::ast_lib::oversimplify;
 use crate::ast_lib::oversimplify_concat;
 use crate::cfg::get_braced_reference;
+use std::cell::OnceCell;
+use std::collections::BTreeSet;
+use std::collections::HashMap;
 use std::collections::HashSet;
 
 /// Exactly one insertion, deletion, substitution, or adjacent transposition.
@@ -129,8 +135,9 @@ fn trap(token: &Token) -> Option<(String, Vec<String>)> {
 /// handler sends the signal again with it, after it has reset the trap.
 ///
 /// `$BASHPID` is the shell that has the trap. In a subshell `$$` is the shell that runs the script,
-/// so the handler stops that one too. It is no cleanup there either: with EXIT added, bash and dash
-/// stop the whole script each time that the subshell ends.
+/// so the handler stops that one too. It is no cleanup there either: with EXIT added,
+/// `kill -TERM $$` stops the whole script each time that the subshell ends. For INT, dash does the
+/// same and bash goes on.
 ///
 /// Only the first `-word` names the signal. After it, or after `--`, bash reads `-12345` as the
 /// process group 12345.
@@ -165,55 +172,29 @@ fn only_passes_the_signal_on(words: &[Token]) -> bool {
     targets > 0
 }
 
-/// The part of a handler that stops or removes something.
-struct Cleanup {
-    /// The variables that name what it cleans up. `None` where they don't tell: for a function
-    /// `cleanup`, and for `$!`, `$1`, `$BASHPID` or `$(jobs -p)`.
-    variables: Option<Vec<String>>,
+/// Whether a command with this name and these words stops or removes something.
+fn cleans_up(name: Option<&str>, words: &[Token]) -> bool {
+    match name {
+        Some("rm" | "rmdir" | "cleanup") => true,
+        Some("kill") => !only_passes_the_signal_on(words),
+        Some("docker" | "podman") => has_engine_verb(words),
+        Some(_) => false,
+        None => words.first().is_some_and(has_variable) && has_engine_verb(words),
+    }
 }
 
-fn cleanup_of(action: &str) -> Option<Cleanup> {
+/// The parsed handler `action`, when it stops or removes something.
+fn cleanup_handler(action: &str) -> Option<Token> {
     let parsed =
         crate::parser::parse_script_with("-", action, true, Some(crate::interface::Shell::Bash));
-    let mut cleans_up = false;
-    let mut variables = Some(Vec::new());
-    parsed.root?.visit_preorder(&mut |t| {
-        let InnerToken::T_SimpleCommand { words, .. } = &*t.inner else {
-            return;
-        };
-        let name = get_command_name(t);
-        let cleans = match name.as_deref() {
-            Some("rm" | "rmdir") => true,
-            Some("cleanup") => {
-                variables = None;
-                true
-            }
-            Some("kill") => !only_passes_the_signal_on(words),
-            Some("docker" | "podman") => has_engine_verb(words),
-            Some(_) => false,
-            None => words.first().is_some_and(has_variable) && has_engine_verb(words),
-        };
-        if !cleans {
-            return;
-        }
-        cleans_up = true;
-        for word in words {
-            word.visit_preorder(&mut |part| match &*part.inner {
-                InnerToken::T_DollarBraced { op, .. } => {
-                    let name = get_braced_reference(&oversimplify_concat(op));
-                    // `$$` is the same in every subshell, and `$BASHPID` is not.
-                    if name == "BASHPID" || !(name == "$" || crate::cfg::is_variable_name(&name)) {
-                        variables = None;
-                    } else if let Some(known) = &mut variables {
-                        known.push(name);
-                    }
-                }
-                InnerToken::T_DollarExpansion(_) | InnerToken::T_Backticked(_) => variables = None,
-                _ => {}
-            });
+    let root = parsed.root?;
+    let mut cleanup = false;
+    root.visit_preorder(&mut |t| {
+        if let InnerToken::T_SimpleCommand { words, .. } = &*t.inner {
+            cleanup |= cleans_up(get_command_name(t).as_deref(), words);
         }
     });
-    cleans_up.then_some(Cleanup { variables })
+    cleanup.then_some(root)
 }
 
 fn has_variable(word: &Token) -> bool {
@@ -251,156 +232,698 @@ fn ends_the_shell(signal: &str) -> bool {
     )
 }
 
-/// Whether `signal` is EXIT, by name or by number.
-fn is_exit(signal: &str) -> bool {
-    matches!(signal, "EXIT" | "0")
+/// What the positional parameters are called here. `shift` and `set --` change them all.
+const POSITIONAL: &str = "@";
+/// What the background commands of a shell are called here. A new one changes `$!` and the jobs.
+const JOBS: &str = "!";
+
+/// The variables that the text of `token` depends on. `$$` and `$0` are the same in every subshell.
+fn variables_in(token: &Token) -> Vec<String> {
+    let mut names = Vec::new();
+    token.visit_preorder(&mut |part| match &*part.inner {
+        InnerToken::T_DollarBraced { op, .. } => {
+            let name = get_braced_reference(&oversimplify_concat(op));
+            match name.as_str() {
+                "$" | "0" => {}
+                "*" | "#" => names.push(POSITIONAL.into()),
+                _ if is_positional(&name) => names.push(POSITIONAL.into()),
+                _ => names.push(name),
+            }
+        }
+        InnerToken::TA_Variable { name, .. } => names.push(name.clone()),
+        InnerToken::T_SimpleCommand { .. } if get_command_name(part).as_deref() == Some("jobs") => {
+            names.push(JOBS.into());
+        }
+        _ => {}
+    });
+    names
 }
 
-/// A trap that cleans up at a signal, and at no exit of the scopes that the walk has left.
-struct SignalTrap<'a> {
+fn is_positional(name: &str) -> bool {
+    name == POSITIONAL || (!name.is_empty() && name.bytes().all(|c| c.is_ascii_digit()))
+}
+
+/// The name in a text that is one variable and nothing else, as `${name}`.
+fn only_variable(text: &str) -> Option<&str> {
+    let name = text.strip_prefix("${")?.strip_suffix('}')?;
+    (crate::cfg::is_variable_name(name) || is_positional(name)).then_some(name)
+}
+
+/// What stands between the braces of an expansion. `${tmp:?}` and `${tmp:-text}` are the value of
+/// `tmp` too.
+fn expanded(op: &Token) -> String {
+    let text = oversimplify_concat(op);
+    let name = get_braced_reference(&text);
+    let is_value = text.strip_prefix(name.as_str()).is_some_and(|rest| {
+        rest.strip_prefix(':')
+            .unwrap_or(rest)
+            .starts_with(['?', '-', '='])
+    });
+    if is_value { name } else { text }
+}
+
+/// The text of a word without its quotes, with each variable as `${name}`. Two words with the same
+/// text and the same variables name the same thing.
+fn text_of(word: &Token) -> String {
+    get_literal_string_ext(word, &|part| {
+        Some(match part {
+            InnerToken::T_DollarBraced { op, .. } => format!("${{{}}}", expanded(op)),
+            InnerToken::T_Glob(glob) => glob.clone(),
+            other => {
+                let mut words = Vec::new();
+                other.for_each_child(|c| words.extend(oversimplify(c)));
+                format!("$({})", words.join(" "))
+            }
+        })
+    })
+    .unwrap_or_default()
+}
+
+/// A word of a handler, or of a function that it calls.
+#[derive(Clone, Copy)]
+struct HandlerWord<'a> {
     token: &'a Token,
-    cleanup: Cleanup,
+    /// Whether a function holds it. There `$1` is an argument of the function.
+    in_function: bool,
+    /// Whether its command may remove more than what the word names, as `rm -r` and `find` do.
+    wide: bool,
 }
 
-/// The part of a script that one shell runs, or the body of a function. The walk is collecting it.
-#[derive(Default)]
+/// Something that a handler names.
+struct Named {
+    text: String,
+    /// The variables that it depends on, without those that the handler sets itself.
+    variables: Vec<String>,
+    wide: bool,
+    /// Whether it is a pattern or a changed value, such as `$tmp.*` and `${files[@]}`.
+    pattern: bool,
+}
+
+struct Cleanup {
+    /// What the handler stops or removes.
+    targets: Vec<Named>,
+    /// All that it names.
+    named: Vec<Named>,
+    /// Whether it calls a function `cleanup` that the script doesn't define.
+    unknown: bool,
+}
+
+/// What a command that is no `cleanup` stops or removes.
+fn targets_of<'w>(name: Option<&str>, words: &'w [Token]) -> Vec<&'w Token> {
+    let removes_files = matches!(name, Some("rm" | "rmdir"));
+    let operands = words.iter().skip(match name {
+        Some("rm" | "rmdir" | "kill") => 1,
+        _ => 2,
+    });
+    let (variable, literal): (Vec<_>, Vec<_>) = operands.partition(|word| has_expansion(word));
+    let literal = literal
+        .into_iter()
+        .filter(|word| !text_of(word).starts_with('-'));
+    if removes_files {
+        variable.into_iter().chain(literal).collect()
+    } else if variable.is_empty() {
+        literal.collect()
+    } else {
+        // The literal ones are a signal or a timeout.
+        variable
+    }
+}
+
+fn has_expansion(word: &Token) -> bool {
+    get_literal_string(word).is_none()
+}
+
+fn is_recursive(words: &[Token]) -> bool {
+    words.iter().skip(1).any(|word| {
+        get_literal_string(word).is_some_and(|flag| {
+            flag == "--recursive"
+                || (flag.starts_with('-') && !flag.starts_with("--") && flag.contains(['r', 'R']))
+        })
+    })
+}
+
+/// The part of a script that one shell runs, or the body of a function.
 struct TrapScope<'a> {
-    is_function: bool,
-    traps: Vec<(&'a Token, String, Vec<String>)>,
-    /// The tokens still to visit, with the last token first.
-    pending: Vec<&'a Token>,
-    /// The tokens that its shell runs, with those of the functions defined here.
-    visited: Vec<&'a Token>,
-    /// The traps of the subshells and functions directly below that an EXIT trap here covers too.
-    /// With a function comes whether it counts in `subshell_exits`.
-    from_subshells: Vec<SignalTrap<'a>>,
-    from_functions: Vec<(bool, Vec<SignalTrap<'a>>)>,
-    /// How many subshells and functions directly below have an EXIT trap that cleans up in a
-    /// subshell. For a function that is a subshell in it.
-    subshell_exits: usize,
+    token: &'a Token,
+    /// The scope around it.
+    parent: Option<usize>,
+    /// The tokens in it, without those of the scopes in it.
+    tokens: Vec<&'a Token>,
+    /// The handlers of its EXIT traps that clean up.
+    exits: Vec<Token>,
+    /// The traps that clean up at a signal, and not without one.
+    signal_traps: Vec<(&'a Token, Token)>,
 }
 
 impl<'a> TrapScope<'a> {
-    fn new(root: &'a Token) -> Self {
-        let mut pending = Vec::new();
-        root.inner.for_each_child(|c| pending.push(c));
-        pending.reverse();
+    fn new(token: &'a Token, parent: Option<usize>) -> Self {
         Self {
-            is_function: matches!(&*root.inner, InnerToken::T_Function { .. }),
-            pending,
-            ..Self::default()
+            token,
+            parent,
+            tokens: Vec::new(),
+            exits: Vec::new(),
+            signal_traps: Vec::new(),
         }
     }
 
-    /// The signal traps of a finished scope that no EXIT trap in it covers.
-    fn uncovered(&mut self) -> Vec<SignalTrap<'a>> {
-        let mut uncovered = std::mem::take(&mut self.from_subshells);
-        for (counts, traps) in std::mem::take(&mut self.from_functions) {
-            // A function runs in the shell that calls it, and the check does not follow calls. Any
-            // subshell outside the function may call it, so an EXIT trap there covers its traps: a
-            // missed warning is better than a false one.
-            if self.subshell_exits == usize::from(counts) {
-                uncovered.extend(traps);
-            }
-        }
-        for (token, action, signals) in &self.traps {
-            // RETURN and ERR are no signals: the trap also runs when a function returns or a
-            // command fails. Outside a function a RETURN trap only runs in a sourced file, and a
-            // subshell of a function does not run it.
-            let no_signal = |s: &String| s == "ERR" || (self.is_function && s == "RETURN");
-            if !signals.iter().any(|s| is_exit(s) || no_signal(s))
-                && signals.iter().any(|s| ends_the_shell(s))
-                && let Some(cleanup) = cleanup_of(action)
-            {
-                uncovered.push(SignalTrap { token, cleanup });
-            }
-        }
-        uncovered
+    fn is_function(&self) -> bool {
+        matches!(&*self.token.inner, InnerToken::T_Function { .. })
     }
 
-    /// The variables that the shell of this scope sets.
-    fn variables(&self, params: &Parameters) -> HashSet<String> {
-        let assignments = |token| {
-            token_variable_flow(
-                &params.parent_map,
-                &params.id_map,
-                params.has_lastpipe(),
-                token,
-            )
-            .into_iter()
-            .filter_map(|event| match event {
-                StackData::Assignment(_, _, name, _) => Some(name),
-                _ => None,
-            })
+    fn visit(&mut self, token: &'a Token) {
+        self.tokens.push(token);
+        let Some((action, signals)) = trap(token) else {
+            return;
         };
-        self.visited.iter().copied().flat_map(assignments).collect()
+        if signals.iter().any(|s| matches!(s.as_str(), "EXIT" | "0")) {
+            self.exits.extend(cleanup_handler(&action));
+            return;
+        }
+        // RETURN and ERR are no signals: the trap also runs when a function returns or a command
+        // fails. Outside a function a RETURN trap only runs in a sourced file, and a subshell of a
+        // function does not run it.
+        let no_signal = |s: &String| s == "ERR" || (self.is_function() && s == "RETURN");
+        if !signals.iter().any(no_signal)
+            && signals.iter().any(|s| ends_the_shell(s))
+            && let Some(handler) = cleanup_handler(&action)
+        {
+            self.signal_traps.push((token, handler));
+        }
     }
 }
 
-pub(super) fn check_cleanup_traps(params: &Parameters, root: &Token, out: &mut Out) {
-    // The walk reports a nested scope as soon as it finishes collecting it,
-    // before the scope around it.
-    let mut scopes = vec![TrapScope::new(root)];
-    while let Some(scope) = scopes.last_mut() {
-        if let Some(token) = scope.pending.pop() {
-            // A trap in a subshell cannot establish an EXIT handler in the
-            // shell around it. One in a function does so only when the
-            // function is called.
-            if matches!(&*token.inner, InnerToken::T_Function { .. })
-                || runs_in_a_subshell(params, token)
+fn trap_scopes<'a>(params: &Parameters, root: &'a Token) -> Vec<TrapScope<'a>> {
+    let mut scopes = vec![TrapScope::new(root, None)];
+    let mut pending = Vec::new();
+    root.inner.for_each_child(|c| pending.push((c, 0)));
+    while let Some((token, mut scope)) = pending.pop() {
+        if matches!(&*token.inner, InnerToken::T_Function { .. })
+            || runs_in_a_subshell(params, token)
+        {
+            scopes.push(TrapScope::new(token, Some(scope)));
+            scope = scopes.len() - 1;
+        } else {
+            scopes[scope].visit(token);
+        }
+        token.inner.for_each_child(|c| pending.push((c, scope)));
+    }
+    scopes
+}
+
+/// What the shell of a scope does to the variables, and which functions it calls.
+#[derive(Default)]
+struct ScopeFacts {
+    sets: HashSet<String>,
+    /// The variables that a function declares for itself.
+    locals: HashSet<String>,
+    callees: Vec<usize>,
+    callers: Vec<usize>,
+    /// The scope and the functions that its shell calls, and what their EXIT traps clean up.
+    run: OnceCell<Vec<usize>>,
+    exits: OnceCell<Vec<Cleanup>>,
+    /// The variables that they set in the shell.
+    changes: OnceCell<HashSet<String>>,
+}
+
+/// The scopes of a script with what it takes to compare the traps of two shells.
+struct TrapScopes<'a> {
+    scopes: Vec<TrapScope<'a>>,
+    facts: Vec<ScopeFacts>,
+    functions: HashMap<&'a str, Vec<usize>>,
+    /// The variables that the values of a variable are made from.
+    origins: HashMap<String, HashSet<String>>,
+}
+
+impl<'a> TrapScopes<'a> {
+    fn new(scopes: Vec<TrapScope<'a>>) -> Self {
+        let mut functions: HashMap<&str, Vec<usize>> = HashMap::new();
+        for (index, scope) in scopes.iter().enumerate() {
+            if let InnerToken::T_Function { name, .. } = &*scope.token.inner {
+                functions.entry(name).or_default().push(index);
+            }
+        }
+        let facts = scopes.iter().map(|_| ScopeFacts::default()).collect();
+        let mut this = Self {
+            scopes,
+            facts,
+            functions,
+            origins: HashMap::new(),
+        };
+        // `${tmp:=value}` sets nothing when the script has set `tmp` elsewhere.
+        let mut defaults = Vec::new();
+        for index in 0..this.scopes.len() {
+            this.collect(index, &mut defaults);
+        }
+        if !defaults.is_empty() {
+            let sets = this.facts.iter().flat_map(|facts| &facts.sets);
+            let assigned: HashSet<String> = sets.cloned().collect();
+            defaults.retain(|(_, name)| !assigned.contains(name));
+        }
+        for (index, name) in defaults {
+            this.facts[index].sets.insert(name);
+        }
+        this
+    }
+
+    fn collect(&mut self, index: usize, defaults: &mut Vec<(usize, String)>) {
+        let scope = &self.scopes[index];
+        let is_function = scope.is_function();
+        if let Some(parent) = scope.parent
+            && matches!(
+                &*scope.token.inner,
+                InnerToken::T_Backgrounded(_) | InnerToken::T_CoProcBody(_)
+            )
+        {
+            self.facts[parent].sets.insert(JOBS.into());
+        }
+        let mut called = HashSet::new();
+        for token in &scope.tokens {
+            let name = get_command_name(token);
+            let declares_local = is_function
+                && matches!(name.as_deref(), Some("local" | "declare" | "typeset"))
+                && !has_flag(token, "g");
+            for (_, _, variable, data) in get_modified_variables(token) {
+                let (DataType::DataString(source) | DataType::DataArray(source)) = data;
+                if let DataSource::SourceFrom(values) = &source {
+                    let origins = self.origins.entry(variable.clone()).or_default();
+                    origins.extend(values.iter().flat_map(variables_in));
+                }
+                if declares_local {
+                    self.facts[index].locals.insert(variable);
+                } else if matches!(&*token.inner, InnerToken::T_DollarBraced { .. }) {
+                    defaults.push((index, variable));
+                } else if !matches!(
+                    source,
+                    DataSource::SourceDeclaration | DataSource::SourceChecked
+                ) {
+                    self.facts[index].sets.insert(variable);
+                }
+            }
+            let facts = &mut self.facts[index];
+            match (name.as_deref(), &*token.inner) {
+                (Some("shift"), _) => {
+                    facts.sets.insert(POSITIONAL.into());
+                }
+                (Some("eval"), InnerToken::T_SimpleCommand { words, .. }) => {
+                    facts.sets.extend(set_by_eval(words));
+                }
+                _ => {}
+            }
+            for &callee in name
+                .and_then(|name| self.functions.get(name.as_str()))
+                .into_iter()
+                .flatten()
             {
-                scopes.push(TrapScope::new(token));
+                // A function that calls itself has another caller, or none.
+                if callee != index && called.insert(callee) {
+                    self.facts[index].callees.push(callee);
+                    self.facts[callee].callers.push(index);
+                }
+            }
+        }
+    }
+
+    /// The scope and the functions that its shell calls.
+    fn with_callees(&self, scope: usize) -> Vec<usize> {
+        let mut found = vec![scope];
+        let mut seen = HashSet::from([scope]);
+        let mut next = 0;
+        while let Some(&index) = found.get(next) {
+            next += 1;
+            let callees = self.facts[index].callees.iter().copied();
+            found.extend(callees.filter(|&callee| seen.insert(callee)));
+        }
+        found
+    }
+
+    /// The variables that the values of `names` are made from.
+    fn origins_of(&self, names: &[String]) -> HashSet<&str> {
+        let mut found = HashSet::new();
+        let mut pending: Vec<&str> = names.iter().map(String::as_str).collect();
+        while let Some(name) = pending.pop() {
+            for origin in self.origins.get(name).into_iter().flatten() {
+                if found.insert(origin.as_str()) {
+                    pending.push(origin);
+                }
+            }
+        }
+        found
+    }
+
+    /// Reads what a handler cleans up, also in the functions of the script that it calls.
+    fn cleanup(&self, handler: &Token) -> Cleanup {
+        // The words that the handler sets a variable to. An argument of a function is one too.
+        let mut values: HashMap<&str, Vec<HandlerWord>> = HashMap::new();
+        let mut targets = Vec::new();
+        let mut named = Vec::new();
+        let mut unknown = false;
+        let mut seen = HashSet::new();
+        let mut pending = vec![(handler, false)];
+        while let Some((token, in_function)) = pending.pop() {
+            let word = |token, wide| HandlerWord {
+                token,
+                in_function,
+                wide,
+            };
+            match &*token.inner {
+                InnerToken::T_ForIn { var, items, .. }
+                | InnerToken::T_SelectIn { var, items, .. } => {
+                    let items = items.iter().map(|item| word(item, false));
+                    named.extend(items.clone());
+                    values.entry(var).or_default().extend(items);
+                }
+                InnerToken::T_Assignment { var, value, .. } => {
+                    named.push(word(value, false));
+                    values.entry(var).or_default().push(word(value, false));
+                }
+                InnerToken::T_SimpleCommand { words, .. } => {
+                    let name = get_command_name(token);
+                    let name = name.as_deref();
+                    let functions = name.and_then(|name| self.functions.get(name));
+                    let arguments = words.iter().skip(1);
+                    if let Some(functions) = functions {
+                        let arguments = arguments.clone().map(|argument| word(argument, false));
+                        values.entry(POSITIONAL).or_default().extend(arguments);
+                        for &function in functions {
+                            if seen.insert(function) {
+                                self.scopes[function]
+                                    .token
+                                    .inner
+                                    .for_each_child(|c| pending.push((c, true)));
+                            }
+                        }
+                    } else if name == Some("cleanup") {
+                        unknown = true;
+                    } else if cleans_up(name, words) {
+                        targets.extend(targets_of(name, words).into_iter().map(|t| word(t, false)));
+                    }
+                    let wide = match name {
+                        Some("rm") => is_recursive(words),
+                        Some(
+                            "rmdir" | "kill" | "docker" | "podman" | "echo" | "printf" | "trap"
+                            | "exit" | "return" | "cd" | "[" | "test" | "wait" | "local"
+                            | "declare" | "typeset",
+                        )
+                        | None => false,
+                        Some(_) => functions.is_none(),
+                    };
+                    if !matches!(name, Some("echo" | "printf")) {
+                        named.extend(arguments.map(|argument| word(argument, wide)));
+                    }
+                }
+                _ => {}
+            }
+            token
+                .inner
+                .for_each_child(|c| pending.push((c, in_function)));
+        }
+        if targets.is_empty() {
+            // Only the name of a function `cleanup` tells that it cleans up.
+            targets.extend(named.iter().filter(|word| has_expansion(word.token)));
+        }
+        Cleanup {
+            targets: resolve(targets, &values),
+            named: resolve(named, &values),
+            unknown,
+        }
+    }
+
+    /// Whether the EXIT trap `exit` of a shell around cleans up `target`. `own` holds what the
+    /// shells between them have set.
+    fn covers(&self, exit: &Cleanup, target: &Named, own: &BTreeSet<&str>) -> bool {
+        // Whether the variables have the same value in both shells.
+        let same_values = !target
+            .variables
+            .iter()
+            .any(|name| own.contains(name.as_str()));
+        if same_values && exit.unknown {
+            return true;
+        }
+        let origins = self.origins_of(&target.variables);
+        exit.named.iter().any(|named| {
+            // `rm -r "$dir"` removes a file with a name made from `$dir`, wherever it was set.
+            let holds = (named.pattern || (named.wide && only_variable(&named.text).is_some()))
+                && named
+                    .variables
+                    .iter()
+                    .any(|name| origins.contains(name.as_str()) && !own.contains(name.as_str()));
+            holds || (same_values && self.names(named, target))
+        })
+    }
+
+    /// Whether `named` names `target` too, where the variables have the same values for both.
+    fn names(&self, named: &Named, target: &Named) -> bool {
+        let shares = |names: &[String]| names.iter().any(|name| target.variables.contains(name));
+        (named.text == target.text && named.variables == target.variables)
+            // A file in a directory.
+            || (named.wide
+                && !named.text.is_empty()
+                && named.variables.iter().all(|name| target.variables.contains(name))
+                && target
+                    .text
+                    .strip_prefix(&named.text)
+                    .is_some_and(|rest| rest.starts_with('/')))
+            || (named.pattern && (shares(&named.variables) || starts_like(&named.text, target)))
+            // A list of files, such as `files=("$tmp")`.
+            || {
+                let origins = self.origins_of(&named.variables);
+                target.variables.iter().any(|name| origins.contains(name.as_str()))
+            }
+    }
+
+    fn callees(&self, scope: usize) -> &[usize] {
+        self.facts[scope]
+            .run
+            .get_or_init(|| self.with_callees(scope))
+    }
+
+    /// What the EXIT traps clean up that a scope and the functions that it calls set.
+    fn exit_cleanups(&self, scope: usize) -> &[Cleanup] {
+        self.facts[scope].exits.get_or_init(|| {
+            let run = self.callees(scope).iter();
+            run.flat_map(|&s| &self.scopes[s].exits)
+                .map(|handler| self.cleanup(handler))
+                .collect()
+        })
+    }
+
+    /// Whether every shell that runs the trap `handler` of `scope` cleans up at its normal end, or
+    /// a shell around it does.
+    ///
+    /// An EXIT trap of the same shell counts whatever it cleans up. One of a shell around it has to
+    /// name the same things, and the shells between them must not have changed the variables.
+    fn is_covered(&self, scope: usize, handler: &Token) -> bool {
+        let cleanup = self.cleanup(handler);
+        let mut depends_on: HashSet<&str> = HashSet::new();
+        for target in &cleanup.targets {
+            depends_on.extend(target.variables.iter().map(String::as_str));
+            depends_on.extend(self.origins_of(&target.variables));
+        }
+        let mut seen = HashSet::new();
+        // The scopes still to look at. With each comes which of the variables have another value
+        // around the scopes that led to it, and whether one of these is a subshell.
+        let mut pending = vec![(scope, BTreeSet::new(), false)];
+        while let Some((index, mut own, in_subshell)) = pending.pop() {
+            if !seen.insert((index, own.clone(), in_subshell)) {
                 continue;
             }
-            if let Some((action, signals)) = trap(token) {
-                scope.traps.push((token, action, signals));
+            let run = self.callees(index);
+            if !in_subshell && run.iter().any(|&s| !self.scopes[s].exits.is_empty()) {
+                continue;
             }
-            scope.visited.push(token);
-            let first = scope.pending.len();
-            token.inner.for_each_child(|c| scope.pending.push(c));
-            scope.pending[first..].reverse();
+            if in_subshell {
+                let exits = self.exit_cleanups(index);
+                let covered = |t| exits.iter().any(|exit| self.covers(exit, t, &own));
+                if !exits.is_empty() && cleanup.targets.iter().all(covered) {
+                    continue;
+                }
+            }
+            let scope = &self.scopes[index];
+            let Some(parent) = scope.parent else {
+                return false;
+            };
+            if scope.is_function() {
+                let locals = &self.facts[index].locals;
+                let is_own = |name: &&str| *name == POSITIONAL || locals.contains(*name);
+                own.extend(depends_on.iter().copied().filter(is_own));
+                // The shell that calls it runs it. Without a call, that is taken to be the shell
+                // that defines it.
+                let callers = &self.facts[index].callers;
+                let callers = if callers.is_empty() {
+                    std::slice::from_ref(&parent)
+                } else {
+                    callers
+                };
+                pending.extend(callers.iter().map(|&c| (c, own.clone(), in_subshell)));
+            } else {
+                if cleanup.unknown {
+                    return false;
+                }
+                let changes = self.changes(index);
+                let is_own = |name: &&str| *name == "BASHPID" || changes.contains(*name);
+                own.extend(depends_on.iter().copied().filter(is_own));
+                pending.push((parent, own, true));
+            }
+        }
+        true
+    }
+
+    /// The variables that `scope` and the functions that it calls set in its shell.
+    fn changes(&self, scope: usize) -> &HashSet<String> {
+        self.facts[scope].changes.get_or_init(|| {
+            let mut changes = self.facts[scope].sets.clone();
+            for &callee in self.callees(scope).iter().skip(1) {
+                let ScopeFacts { sets, locals, .. } = &self.facts[callee];
+                let is_global = |name: &&String| *name != POSITIONAL && !locals.contains(*name);
+                changes.extend(sets.iter().filter(is_global).cloned());
+            }
+            changes
+        })
+    }
+}
+
+/// The variables that `eval` sets in a text that the script holds.
+fn set_by_eval(words: &[Token]) -> Vec<String> {
+    let text: Vec<_> = words.iter().skip(1).map(text_of).collect();
+    let parsed = crate::parser::parse_script_with(
+        "-",
+        &text.join(" "),
+        true,
+        Some(crate::interface::Shell::Bash),
+    );
+    let mut names = Vec::new();
+    if let Some(root) = parsed.root {
+        root.visit_preorder(&mut |t| {
+            if let InnerToken::T_Assignment { var, .. } = &*t.inner {
+                names.push(var.clone());
+            }
+        });
+    }
+    names
+}
+
+/// The words with the variables that the handler sets replaced by their values.
+fn resolve(words: Vec<HandlerWord>, values: &HashMap<&str, Vec<HandlerWord>>) -> Vec<Named> {
+    let values_of = |name: &str, in_function: bool| {
+        if !is_positional(name) {
+            values.get(name)
+        } else if in_function {
+            values.get(POSITIONAL)
+        } else {
+            None
+        }
+    };
+    let mut named = Vec::new();
+    let mut seen = HashSet::new();
+    let mut pending = words;
+    while let Some(word) = pending.pop() {
+        if let InnerToken::T_Array(elements) = &*word.token.inner {
+            pending.extend(elements.iter().map(|token| HandlerWord { token, ..word }));
             continue;
         }
-        let Some(mut scope) = scopes.pop() else {
-            break;
-        };
-        let cleans_up_at_exit = scope.traps.iter().any(|(_, action, signals)| {
-            signals.iter().any(|s| is_exit(s)) && cleanup_of(action).is_some()
-        });
-        let mut uncovered = if cleans_up_at_exit {
-            Vec::new()
-        } else {
-            scope.uncovered()
-        };
-        if let Some(outer) = scopes.last_mut() {
-            let counts = scope.subshell_exits > 0 || (cleans_up_at_exit && !scope.is_function);
-            outer.subshell_exits += usize::from(counts);
-            if scope.is_function {
-                outer.visited.append(&mut scope.visited);
-                outer.from_functions.push((counts, uncovered));
-                continue;
+        let mut text = text_of(word.token);
+        if let Some(name) = only_variable(&text)
+            && let Some(values) = values_of(name, word.in_function)
+        {
+            if seen.insert((name.to_string(), word.wide)) {
+                pending.extend(values.iter().map(|value| HandlerWord {
+                    wide: word.wide || value.wide,
+                    ..*value
+                }));
             }
-            if !uncovered.is_empty() {
-                // The shell around a subshell can clean up what the subshell has not named itself,
-                // and it still runs its own EXIT trap later. An EXIT trap in the subshell would
-                // even be wrong: it removes the file while the shell around it still uses it.
-                let own = scope.variables(params);
-                let is_known_outside = |trap: &SignalTrap| {
-                    let variables = trap.cleanup.variables.as_ref();
-                    variables.is_some_and(|names| !names.iter().any(|name| own.contains(name)))
-                };
-                let (known, unknown) = uncovered.into_iter().partition(is_known_outside);
-                outer.from_subshells.extend::<Vec<_>>(known);
-                uncovered = unknown;
+            continue;
+        }
+        let mut variables = Vec::new();
+        let mut replaced = HashSet::new();
+        let mut names: Vec<_> = variables_in(word.token)
+            .into_iter()
+            .map(|name| (name, word.in_function))
+            .collect();
+        names.reverse();
+        while let Some((name, in_function)) = names.pop() {
+            if let Some(values) = values_of(&name, in_function) {
+                if replaced.insert(name) {
+                    names.extend(values.iter().flat_map(|value| {
+                        let names = variables_in(value.token).into_iter();
+                        names.map(|name| (name, value.in_function))
+                    }));
+                }
+            } else {
+                variables.push(name);
             }
         }
-        for trap in uncovered {
-            warn(
-                out,
-                trap.token.id(),
-                9002,
-                "This cleanup trap only handles signals. Consider EXIT to also clean up after errors, end of input, and normal exit.",
-            );
+        // `kill -- "-$pid"` stops the group of the process.
+        if !variables.is_empty()
+            && let Some(rest) = text.strip_prefix('-')
+        {
+            text = rest.into();
+        }
+        if text.len() > 1 && text.ends_with('/') {
+            text.pop();
+        }
+        // A job number.
+        if text.starts_with('%') {
+            variables.push(JOBS.into());
+        }
+        named.push(Named {
+            pattern: is_pattern(word.token),
+            wide: word.wide,
+            text,
+            variables,
+        });
+    }
+    named
+}
+
+/// Whether the text before the first glob character of `pattern` starts the target.
+fn starts_like(pattern: &str, target: &Named) -> bool {
+    let start = pattern.split(['*', '?', '[', '{', '$']).next();
+    start.is_some_and(|start| !start.is_empty() && target.text.starts_with(start))
+}
+
+/// Whether a word is more than text and the values of variables.
+fn is_pattern(word: &Token) -> bool {
+    let mut pattern = false;
+    word.visit_preorder(&mut |part| {
+        pattern |= match &*part.inner {
+            InnerToken::T_DollarBraced { op, .. } => {
+                let name = expanded(op);
+                name != "$" && !crate::cfg::is_variable_name(&name) && !is_positional(&name)
+            }
+            InnerToken::T_Glob(_)
+            | InnerToken::T_Extglob { .. }
+            | InnerToken::T_BraceExpansion(_)
+            | InnerToken::T_DollarExpansion(_)
+            | InnerToken::T_Backticked(_) => true,
+            _ => false,
+        };
+    });
+    pattern
+}
+
+pub(super) fn check_cleanup_traps(params: &Parameters, root: &Token, out: &mut Out) {
+    let mut scopes = trap_scopes(params, root);
+    let mut has_exits = false;
+    for scope in &mut scopes {
+        if !scope.exits.is_empty() {
+            has_exits = true;
+            scope.signal_traps.clear();
+        }
+    }
+    if scopes.iter().all(|scope| scope.signal_traps.is_empty()) {
+        return;
+    }
+    let scopes = TrapScopes::new(scopes);
+    for (index, scope) in scopes.scopes.iter().enumerate() {
+        for (token, handler) in &scope.signal_traps {
+            if !has_exits || !scopes.is_covered(index, handler) {
+                warn(
+                    out,
+                    token.id(),
+                    9002,
+                    "This cleanup trap only handles signals. Consider EXIT to also clean up after errors, end of input, and normal exit.",
+                );
+            }
         }
     }
 }
@@ -671,11 +1194,11 @@ ${ENGINE} stop "${CONTAINER_ID}" 2>/dev/null || true
         );
     }
 
-    /// The shell around a subshell runs its own EXIT trap when the subshell has ended. Bash and
-    /// dash remove the file at a normal exit in the second list, where the script names it outside
-    /// the subshell. An EXIT trap in the subshell would remove it too early. They leave the file or
-    /// the process in the first list, where only the subshell knows it. What a function `cleanup` or `$!`
-    /// names is not known, so the subshell needs its own EXIT trap there.
+    /// The shell around a subshell runs its own EXIT trap later. Bash and dash remove the file at a
+    /// normal exit in the second list, where the script names it outside the subshell. An EXIT trap
+    /// in the subshell would remove it too early. They leave the file or the process in the first
+    /// list, where only the subshell knows it or the EXIT trap names something else. What a function
+    /// `cleanup` does that the script doesn't define is not known, so it warns there.
     #[test]
     fn an_exit_trap_covers_what_a_subshell_has_not_named_itself() {
         let exit = "trap 'rm -f \"$tmp\"' EXIT; ";
@@ -695,6 +1218,7 @@ ${ENGINE} stop "${CONTAINER_ID}" 2>/dev/null || true
             "f() { { tmp=$(mktemp); trap 'rm -f \"$tmp\"' INT; } & wait; }; f",
             "f() { { trap 'cleanup' INT; } & wait; }; f",
             "{ trap 'cleanup' INT; work; } | cat",
+            "{ trap 'rm -f /tmp/lock' INT; work; } | cat",
         ];
         let known = [
             "{ trap 'rm -f \"$tmp\"' INT; work; } | cat",
@@ -704,7 +1228,6 @@ ${ENGINE} stop "${CONTAINER_ID}" 2>/dev/null || true
             "cat < <(trap 'rm -f \"$tmp\"' INT; work)",
             "coproc { trap 'rm -f \"$tmp\"' INT; work; }; wait",
             "{ { trap 'rm -f \"$tmp\"' INT; work; } | cat; } & wait",
-            "{ trap 'rm -f /tmp/lock' INT; work; } | cat",
             "f() { { trap 'rm -f \"$tmp\"' INT; work; } & wait; }; f",
             "(f() { trap 'rm -f \"$tmp\"' INT; }; f; work)",
         ];
@@ -722,32 +1245,184 @@ ${ENGINE} stop "${CONTAINER_ID}" 2>/dev/null || true
         }
     }
 
-    /// Bash and dash remove the file at a normal exit in the first five, where the subshell with
-    /// the EXIT trap calls `f`. They leave it in the sixth, where the shell itself calls `f`. The
-    /// check does not follow calls, so it stays silent for all of them. A function that sets an
-    /// EXIT trap may never be called, so it covers nothing.
+    /// Bash and dash leave the file at a normal exit in the first list, and remove it in the second
+    /// one. An EXIT trap in a subshell only covers the functions that this subshell calls. A
+    /// function that sets an EXIT trap may never be called, so it covers nothing without a call.
     #[test]
-    fn an_exit_trap_in_a_subshell_may_cover_a_function_that_it_calls() {
+    fn an_exit_trap_covers_the_functions_that_its_shell_calls() {
+        let script = |main: &str| {
+            format!("cleanup() {{ rm -f \"$tmp\"; }}; f() {{ trap 'cleanup' INT; work; }}; {main}")
+        };
+        for main in [
+            "{ g() { trap 'cleanup' EXIT; }; f; } | cat",
+            "{ f; } | cat",
+            "{ trap 'cleanup' EXIT; } | cat; f",
+            "f; (trap 'rm -f ./other' EXIT; work)",
+            "g() { (trap 'rm -f ./other' EXIT; work); }; g; f",
+            "x=$(trap 'rm -f ./other' EXIT; work); f",
+            "(trap 'cleanup' EXIT; f); f",
+            "g() { h() { trap 'cleanup' INT; }; (trap 'rm -f ./other' EXIT); h; }; g",
+        ] {
+            assert!(codes(&script(main), &[]).contains(&9002), "{main}");
+        }
+        assert_9002(
+            &["f() { trap 'cleanup' INT; }; trap 'cleanup' EXIT; { f; } | cat"],
+            &[
+                &script("{ trap 'cleanup' EXIT; f; } | cat"),
+                &script("{ trap 'cleanup' EXIT; f; } & wait"),
+                &script("(trap 'cleanup' EXIT; f)"),
+                &script("g() { f; }; { trap 'cleanup' EXIT; g; } | cat"),
+                &script("g() { { trap 'cleanup' EXIT; f; } | cat; }; g"),
+                &script("trap 'cleanup' EXIT; { f; } | cat"),
+                &script("g() { trap 'cleanup' EXIT; f; }; g"),
+                &script("g() { trap 'cleanup' EXIT; }; g; f"),
+                &script("f() { trap 'cleanup' INT; [ \"$1\" ] || f 1; }; trap 'cleanup' EXIT; f"),
+            ],
+        );
+    }
+
+    /// The handlers in a subshell and around it run the function `cleanup` that the script defines.
+    /// Bash and dash remove the file at a normal exit in the second list, and leave it in the first.
+    #[test]
+    fn a_defined_cleanup_function_tells_what_it_cleans_up() {
+        let around = "cleanup() { rm -f \"$tmp\"; }; trap cleanup EXIT; ";
+        for subshell in [
+            "{ BODY } | cat",
+            "true | { BODY }",
+            "{ BODY } & wait",
+            "(BODY)",
+            "x=$(BODY)",
+            "cat < <(BODY)",
+            "coproc { BODY }; wait",
+            "echo a | while read -r l; do BODY done",
+            "f() { { BODY } | cat; }; f",
+            "f() { BODY }; f | cat",
+        ] {
+            let script = |body: &str| format!("{around}{}", subshell.replace("BODY", body));
+            assert_9002(
+                &[&script("tmp=$(mktemp); trap 'cleanup; exit 1' INT; work;")],
+                &[
+                    &script("trap cleanup INT TERM; work;"),
+                    &script("trap 'cleanup; exit 1' INT; work;"),
+                    &script("trap 'rm -f \"$tmp\"' INT; work;"),
+                ],
+            );
+        }
+        let below = "{ trap cleanup INT; work; } | cat";
+        for body in [
+            "remove; }; remove() { rm -f \"$tmp\"",
+            "local file=$tmp; rm -f \"$file\"",
+            "for file in \"$tmp\" \"$log\"; do rm -f \"$file\"; done",
+            "status=$?; rm -f \"$tmp\"; exit $status",
+            "find \"$tmp\" -delete",
+        ] {
+            let function = format!("cleanup() {{ {body}; }}; trap cleanup EXIT; ");
+            assert_9002(
+                &[&format!("{function}{{ tmp=$(mktemp); {below}; }} & wait")],
+                &[
+                    &format!("{function}{below}"),
+                    &format!("{function}{{ status=1; {below}; }} & wait"),
+                ],
+            );
+        }
+        assert_9002(
+            &[],
+            &[
+                "cleanup() { rm -f \"$1\"; }; trap 'cleanup \"$tmp\"' EXIT; { trap 'cleanup \"$tmp\"' INT; work; } | cat",
+                "f() { trap cleanup EXIT; { trap cleanup INT; work; } | cat; }; cleanup() { rm -f \"$tmp\"; }; f",
+            ],
+        );
+    }
+
+    /// Bash and dash leave the file at a normal exit in the first list, where the EXIT trap around
+    /// the subshell removes something else. They remove it in the second list.
+    #[test]
+    fn an_exit_trap_around_a_subshell_has_to_name_the_same_thing() {
         assert_9002(
             &[
-                "f() { trap 'cleanup' INT; }; { g() { trap 'cleanup' EXIT; }; f; } | cat",
-                "f() { trap 'cleanup' INT; }; { f; } | cat",
+                "trap 'rm -f ./o' EXIT; (trap 'rm -f ./lock' INT; touch ./lock)",
+                "trap 'rm -f ./o' EXIT; x=$(trap 'rm -f ./lock; exit 1' INT; touch ./lock)",
+                "trap 'rm -f \"$other\"' EXIT; (trap 'rm -f \"$tmp\"; exit 1' INT; work)",
+                "trap 'kill \"$child\"' EXIT; (trap 'rm -f \"$tmp\"; exit 1' INT; work)",
+                "trap 'rm -f \"$tmp\"' EXIT; (trap 'rm -f \"$tmp.part\"; exit 1' INT; work)",
+                "trap 'rm -f \"$tmp\"' EXIT; { trap 'rm -f \"$tmp\" ./lock' INT; work; } | cat",
+                "trap 'echo \"$tmp\"; rm -f ./o' EXIT; { trap 'rm -f \"$tmp\"' INT; work; } | cat",
+                "a=$dir/a b=$dir/b; trap 'rm -rf \"$a\"' EXIT; (trap 'rm -f \"$b\"' INT; work)",
+                "trap 'rm -rf ./w*' EXIT; { trap 'rm -f ./v1' INT; work; } | cat",
             ],
             &[
-                "f() { trap 'cleanup' INT; work; }; { trap 'cleanup' EXIT; f; } | cat",
-                "f() { trap 'cleanup' INT; work; }; { trap 'cleanup' EXIT; f; } & wait",
-                "f() { trap 'cleanup' INT; work; }; (trap 'cleanup' EXIT; f)",
-                "f() { trap 'cleanup' INT; work; }; g() { f; }; { trap 'cleanup' EXIT; g; } | cat",
-                "f() { trap 'cleanup' INT; work; }; g() { { trap 'cleanup' EXIT; f; } | cat; }; g",
-                "f() { trap 'cleanup' INT; work; }; { trap 'cleanup' EXIT; } | cat; f",
-                "f() { trap 'cleanup' INT; work; }; trap 'cleanup' EXIT; { f; } | cat",
+                "trap 'rm -f ./lock ./o' EXIT; { trap 'rm -f ./lock' INT; work; } | cat",
+                "trap 'rm -f \"$tmp\"' EXIT; { trap 'rm -f -- ${tmp:?}; exit 1' INT; work; } | cat",
+                "trap 'rm -f \"$tmp\" \"$tmp\".*' EXIT; { trap 'rm -f \"$tmp.part\"' INT; work; } | cat",
+                "trap 'rm -rf ./d' EXIT; { trap 'rm -f ./d/x' INT; work; } | cat",
+                "trap 'rm -rf \"$d\"' EXIT; { trap 'rm -f \"$d/x\"' INT; work; } | cat",
+                "trap 'rm -rf \"${d:?}/\"' EXIT; { trap 'rm -f \"$d/x\"' INT; work; } | cat",
+                "trap 'rm -rf \"$d\"' EXIT; x=$d/x; { trap 'rm -f \"$x\"' INT; work; } | cat",
+                "trap 'rm -rf \"$d\"' EXIT; { x=$(mktemp -p \"$d\"); trap 'rm -f \"$x\"' INT; } | cat",
+                "files=(\"$tmp\" ./b); trap 'rm -f \"${files[@]}\"' EXIT; { trap 'rm -f \"$tmp\"' INT; work; } | cat",
+                "trap 'for f in \"$tmp\" ./b; do rm -f \"$f\"; done' EXIT; { trap 'rm -f \"$tmp\"' INT; work; } | cat",
+                "trap 'rm -rf ./w*' EXIT; { trap 'rm -f ./w1' INT; work; } | cat",
+                "trap 'kill \"$child\"' EXIT; { trap 'kill -s TERM -- \"-$child\"' INT; work; } | cat",
+            ],
+        );
+    }
+
+    /// Bash leaves the file at a normal exit in the first list, where the subshell changes a
+    /// variable of the handler, itself or in a function. It removes the file in the second list,
+    /// where the value stays.
+    #[test]
+    fn a_subshell_that_changes_a_variable_of_the_handler_names_it_itself() {
+        let exit = "trap 'rm -f \"$tmp\"' EXIT; ";
+        for script in [
+            "new() { tmp=$(mktemp); }; (new; trap 'rm -f \"$tmp\"; exit 1' INT; work)",
+            "new() { tmp=$(mktemp); }; g() { new; }; { g; trap 'rm -f \"$tmp\"; exit 1' INT; } | cat",
+            "f() { tmp=$(mktemp); (trap 'rm -f \"$tmp\"; exit 1' INT; work); }; (f)",
+            "f() { local tmp; tmp=$(mktemp); (trap 'rm -f \"$tmp\"; exit 1' INT; work); }; f",
+            "(trap 'rm -f \"$tmp\"; exit 1' INT; eval \"tmp=./z\"; work)",
+            "(a=./a b=./b; trap 'for f in \"$a\" \"$b\"; do rm -f \"$f\"; done; exit 1' INT; work)",
+            "f() { trap 'rm -f \"$tmp\"' INT; work; }; (tmp=./z; f)",
+        ] {
+            assert_9002(&[&format!("{exit}{script}")], &[]);
+        }
+        for script in [
+            "f() { tmp=$(mktemp); (trap 'rm -f \"$tmp\"; exit 1' INT; work); }; f",
+            "{ export tmp; trap 'rm -f \"$tmp\"' INT; work; } | cat",
+            "{ readonly tmp; trap 'rm -f \"$tmp\"' INT; work; } | cat",
+            "{ h() { local tmp=1; }; h; trap 'rm -f \"$tmp\"' INT; work; } | cat",
+            "tmp=./T; { : \"${tmp:=./x}\"; trap 'rm -f \"$tmp\"' INT; work; } | cat",
+            "{ [ -n \"$tmp\" ] && trap 'rm -f \"$tmp\"' INT; work; } | cat",
+        ] {
+            assert_9002(&[], &[&format!("{exit}{script}")]);
+        }
+        let both = |remove: &str, before: &str| {
+            format!("trap '{remove}' EXIT; {{ {before} trap '{remove}' INT; work; }} | cat")
+        };
+        assert_9002(
+            &[
+                &both("rm -f \"$1\"", "set -- ./b;"),
+                &both("rm -f \"$1\"", "shift;"),
+                &both("rm -f \"$x\"", ": \"${x:=./x}\";"),
+                &both("kill $!", "sleep 9 &"),
+                &both("kill %1", "sleep 9 &"),
+                &both("kill $(jobs -p)", "sleep 9 &"),
+                &both("rm -f \"./x.$BASHPID\"", ""),
+                "f() { trap 'rm -f \"$1\"' INT; work; }; trap 'rm -f \"$1\"' EXIT; { f ./b; } | cat",
+            ],
+            &[
+                &both("rm -f \"$1\"", ""),
+                &both("kill $!", ""),
+                &both("kill %1", ""),
+                &both("kill $(jobs -p)", ""),
+                &both("rm -f \"./${0##*/}.lock\"", ""),
+                &both("rm -f \"./$(basename \"$0\").$$\"", "set -- ./b;"),
+                "f() { trap 'rm -f \"$1\"' EXIT; { trap 'rm -f \"$1\"' INT; work; } | cat; exit; }; f ./b",
             ],
         );
     }
 
     /// In a subshell `$$` is the shell that runs the script and `$BASHPID` is the subshell. Bash
-    /// stops the script when a handler with `$$` gets the signal, and only the subshell for
-    /// `$BASHPID`. With EXIT added to the trap, it does the same at every normal end, so neither
+    /// stops the script when a handler with `kill -TERM $$` gets the signal, and only the subshell
+    /// for `$BASHPID`. With EXIT added to the trap, it does the same at every normal end. Neither
     /// handler is a cleanup that misses EXIT.
     #[test]
     fn a_handler_that_passes_the_signal_on_is_no_cleanup_in_a_subshell() {

@@ -43,8 +43,8 @@ recognizes `rm`, `rmdir`, `kill`, `cleanup`, and Docker/Podman
 Literal actions and actions containing simple parameter expansions are supported.
 A `kill` that names only `$$` or `$BASHPID`, such as `kill -INT $$`, passes the
 signal on and is no cleanup. In a subshell `$$` is the shell that runs the script.
-There an EXIT trap with that `kill` would stop the script each time the subshell
-ends.
+There an EXIT trap with `kill -TERM $$` would stop the script each time the
+subshell ends.
 
 ```sh
 trap '"$ENGINE" stop "$CONTAINER_ID"' INT       # warns
@@ -69,22 +69,27 @@ A subshell is `( )`, a command or process substitution, a part of a pipeline, a
 background command or a coprocess. With `shopt -s lastpipe` the last part of a
 pipeline is none. Each subshell is a shell of its own: an EXIT trap in it covers
 no signal trap of the shell around it or of another subshell. An EXIT trap of the
-shell around it covers a signal trap in the subshell when that one cleans up
-something that the subshell has not named itself. The subshell needs its own EXIT
-trap when it sets a variable that the handler uses, and when the handler does not
-say what it cleans up, as with a function `cleanup`, `$!` or `$(jobs -p)`.
+shell around it covers a signal trap in the subshell when it names all that the
+handler cleans up, and the subshell has not changed the variables in it. The
+subshell can change them itself, in a function that it calls, or with a literal
+`eval`. An EXIT trap with `rm -r "$dir"` also covers the files in that directory.
+The check reads the functions that a handler calls. A handler with a function
+`cleanup` that the script does not define does not say what it cleans up, so the
+subshell needs its own EXIT trap.
 
 ```sh
 trap 'rm -f "$tmp"' EXIT
 { trap 'rm -f "$tmp"; exit 1' INT; work; } | tee log                   # covered
 { tmp=$(mktemp); trap 'rm -f "$tmp"; exit 1' INT; work; } | tee log    # warns
+{ trap 'rm -f "$lock"; exit 1' INT; work; } | tee log                  # warns
 ```
 
-A function runs in the shell that calls it: an EXIT trap of the shell that
-defines the function covers a signal trap set inside it. The check does not
-follow calls, so an EXIT trap in a subshell outside the function covers it too. An
-EXIT trap set inside a function covers nothing outside, because the function may
-never be called.
+A function runs in the shell that calls it. An EXIT trap covers a signal trap in a
+function when each shell that calls the function has one, or a shell around it as
+above. An EXIT trap that a function sets counts for the shell that calls the
+function. The check looks at the name of a command to find the calls. A function
+without a call is taken to run in the shell that defines it, and an EXIT trap in it
+covers nothing outside.
 
 The check does not prove that registration executes, remains installed, or
 releases a resource. Arbitrary

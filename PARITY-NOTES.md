@@ -1205,8 +1205,9 @@ exit 143
 
 A shell runs only the EXIT trap that it has set itself. So one in a pipeline does
 not cover the shell around it, which keeps the warning. One around a subshell runs
-after the subshell has ended, and reaches what the script has named outside it. An
-EXIT trap in the subshell would then remove the file too early:
+when that shell ends, after a subshell that it has waited for. It removes what it
+names, with the values that its own shell has. An EXIT trap in the subshell would
+then remove the file too early:
 
 ```
 $ bash -c 'trap "rm -f t" INT; trap "rm -f t" EXIT | cat; touch t'; ls t
@@ -1217,10 +1218,34 @@ $ bash -c 'trap "rm -f t" EXIT; { trap "rm -f t" INT EXIT; touch t; } & wait; ls
 ls: cannot access 't': No such file or directory
 $ bash -c 'trap "rm -f \$f" EXIT; { f=t; trap "rm -f \$f" INT; touch t; } & wait'; ls t
 t
+$ bash -c 'trap "rm -f o" EXIT; (trap "rm -f t" INT; touch t)'; ls t
+t
 ```
 
-In the third one the `ls` is still in the script. In the last one only the
-subshell knows the name, so the signal trap in it keeps the warning.
+In the third one the `ls` is still in the script. In the fourth one only the
+subshell knows the name, and in the last one the EXIT trap names another file, so
+the signal trap keeps the warning. `$1` changes with `set --` and `shift`, `$!`
+with a background command, and `$BASHPID` in every subshell.
+
+A function `cleanup` names what its commands name. So the check reads the functions
+that a handler calls, and looks at which functions a shell calls:
+
+```
+$ bash -c 'cleanup() { rm -f t; }; trap cleanup EXIT; { trap cleanup INT; touch t; } | cat'; ls t
+ls: cannot access 't': No such file or directory
+$ bash -c 'f() { trap "rm -f t" INT; touch t; }; (trap "rm -f t" EXIT; f); ls t'
+ls: cannot access 't': No such file or directory
+$ bash -c 'f() { trap "rm -f t" INT; touch t; }; f; (trap "rm -f o" EXIT; true)'; ls t
+t
+```
+
+The check has these limits. It does not follow a variable that the same shell sets
+again after the subshell, as in `for tmp in a b; do (trap 'rm -f "$tmp"' INT); done`
+below `trap 'rm -f "$tmp"' EXIT`, and stays silent. It stays silent too for a
+background command that the shell does not wait for, where the EXIT trap runs too
+early. It warns for a copy that the subshell makes, as in
+`t2=$tmp; trap 'rm -f "$t2"' INT`, and for a function `cleanup` from a file that
+the script sources without `-x`.
 
 ## SC9003: scripts that bash refuses
 
