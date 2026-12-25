@@ -51,8 +51,10 @@
   before. A `# shellcheck shell=sh` on the first line gets SC1017, as other lines do.
 - SC1017 also reports a carriage return after `${`, and after a keyword that is out
   of place, such as `fi` without `if`. SC1101 reports `\` and a space at the end of a
-  line that has a carriage return. A carriage return without a line feed ends the
-  parse in and after a `# shellcheck` directive, as it does elsewhere.
+  line that has a carriage return.
+- A carriage return inside a `# shellcheck` directive does not end the line: what is
+  behind it still belongs to the comment, as in the shell. The parser read the `x` in
+  `# shellcheck disable=2086\rx` as a command.
 
 ## [2.0.0] - 2026-12-12
 

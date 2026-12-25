@@ -201,10 +201,15 @@ impl Parser {
         }
         self.reset(sm);
         self.skip_line_whitespace();
+        let is_a_directive = self.at_annotation_prefix();
         let _ = self.read_any_comment();
         // `linefeed`, with no here document to read yet. What it reports for a
         // carriage return outlives the backtrack.
-        let _ = self.carriage_return();
+        if is_a_directive {
+            self.end_of_directive_line();
+        } else {
+            let _ = self.carriage_return();
+        }
         if self.char('\n').is_ok() {
             return true;
         }

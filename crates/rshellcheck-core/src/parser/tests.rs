@@ -993,10 +993,6 @@ mod coproc_glob_dollar_tests {
             codes("x\n#shellcheck disable=all\n\rx"),
             [(1017, 3, 1), (1072, 3, 2)]
         );
-        assert_eq!(
-            codes("#shellcheck disable=2086\rx"),
-            [(1073, 1, 1), (1017, 1, 25), (1072, 1, 26)]
-        );
         // The index of an array is read a second time, and that is what fails.
         assert_eq!(
             codes("a[b\r<]=1"),

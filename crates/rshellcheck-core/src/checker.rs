@@ -1891,6 +1891,27 @@ mod source_tests {
         );
     }
 
+    /// The shell reads a comment up to the line feed. ShellCheck refuses all but the last.
+    #[test]
+    fn a_carriage_return_in_a_directive_ends_nothing() {
+        for (before, codes) in [
+            ("# shellcheck disable=2154\r)\n", &[1017, 2086, 2148][..]),
+            (
+                "# shellcheck disable=2154 # a\rb\r\n",
+                &[1017, 2086, 2148][..],
+            ),
+            // The shebang ends what is above it, the directive too.
+            (
+                "# shellcheck disable=2154\r)\n#!/bin/sh\n",
+                &[1017, 1128, 2086, 2154],
+            ),
+            ("# shellcheck disable=2154\r\n", &[1017, 2086, 2148][..]),
+        ] {
+            let script = format!("{before}echo $x\n");
+            assert_eq!(check_file("-", &script), codes, "{script:?}");
+        }
+    }
+
     #[test]
     fn prop_canDisableAllWarnings() {
         assert_eq!(

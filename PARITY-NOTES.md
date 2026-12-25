@@ -456,11 +456,59 @@ ends of it, so the quotes stay. The port reports the carriage return and goes on
 -:4:6: note: Double quote to prevent globbing and word splitting. [SC2086]
 ```
 
-`unquote` takes all backslashes out of a word that does not start and end with
-the same quote. So the twin has backslashes in place of the quotes, `<<\\EOF`,
-and its columns stay the same. A word with a backslash of its own, and one with
-too few quotes for the backslashes it needs, have no twin and count as a
-divergence.
+Both tools end `<<\EOF` with a carriage return where the shell does. So the twin
+has backslashes in place of the quotes, and spaces before the word that keep the
+columns: `<< \EOF`. An empty word, one with a backslash of its own, and one with
+too few quotes for the backslashes it needs have no twin and count as a divergence.
+The evidence is the oracle's answer on the twin alone. The shell can still refuse the
+script for another carriage return, such as the one after `f() {`.
+
+---
+
+### 12. A carriage return in a directive ends the parse
+
+**Reproduce**
+
+```sh
+printf '# shellcheck disable=SC1090\r (note)\necho $undefined\n' | bash; echo "bash: $?"
+printf '# shellcheck disable=SC1090\r (note)\necho $undefined\n' | shellcheck -s bash -
+```
+
+**What the shell does**
+
+```
+bash: 0            # a comment ends at the line feed, so `(note)` belongs to it
+```
+
+dash does the same.
+
+**You get**
+
+```
+-:1:1: error: Couldn't parse this shellcheck directive. Fix to allow more checks. [SC1073]
+-:1:28: error: Literal carriage return. Run script through tr -d '\r' . [SC1017]
+-:1:29: error:  Fix any mentioned problems and try again. [SC1072]
+```
+
+**Why.** `readAnnotationWithoutPrefix` ends with `linefeed`, which reads an
+optional carriage return and then needs a line feed.
+
+**Port: fixed, not reproduced.** Deviation `upstream-false-parse-error`. The
+port reports the carriage return and skips the rest of the line:
+
+```
+-:1:28: error: Literal carriage return. Run script through tr -d '\r' . [SC1017]
+-:2:6: warning: undefined is referenced but not assigned. [SC2154]
+-:2:6: note: Double quote to prevent globbing and word splitting. [SC2086]
+```
+
+The harness asks bash and dash whether such a line is a comment, and asks the
+oracle about the same script with blanks from each such carriage return to the end
+of its line. The other findings must be equal.
+
+A carriage return without a line feed between commands or in a plain comment,
+such as `# a\rb`, still ends the parse in both tools. The shell accepts both, so
+that is a bug to fix here.
 
 ---
 

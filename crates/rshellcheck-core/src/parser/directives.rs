@@ -102,14 +102,21 @@ impl Parser {
                 self.bump();
             }
         }
-        // consume trailing newline; a carriage return alone fails `linefeed`
-        if self.carriage_return().is_ok() {
-            self.char('\n')?;
-        } else {
-            let _ = self.char('\n');
-        }
+        self.end_of_directive_line();
+        let _ = self.char('\n');
         while self.line_whitespace().is_ok() {}
         Ok(out)
+    }
+
+    /// The carriage return at the end of a directive, and what is behind it. The shell reads a
+    /// comment up to the line feed. Upstream refuses the script when that is not the next
+    /// character.
+    pub(super) fn end_of_directive_line(&mut self) {
+        if self.carriage_return().is_ok() {
+            while matches!(self.peek(), Some(c) if c != '\n') {
+                self.bump();
+            }
+        }
     }
 
     /// `many1 (letter <|> char '-')`, and Parsec's `letter` is `isAlpha`.
