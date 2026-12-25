@@ -425,6 +425,10 @@ enum StateDependency {
     DepExitCodes(OrdSet<Id>),
 }
 
+/// The dependencies of a frame. A lookup makes each frame that it passes depend
+/// on the same result, and those frames share it.
+type Dependencies = BTreeSet<Rc<StateDependency>>;
+
 /// A `Map` that keeps an integer version to quickly determine if it changed.
 /// * Version -1 means unknown (presumably changed)
 /// * Version 0 means empty
@@ -918,7 +922,7 @@ struct StackEntry {
     is_function_call: bool,
     /// `callSite` of this frame, then those of every frame below it.
     calls: CallSites,
-    dependencies: BTreeSet<StateDependency>,
+    dependencies: Dependencies,
     stack_state: InternalState,
 }
 
@@ -1014,11 +1018,11 @@ struct Ctx {
     output: InternalState,
     stack: Vec<StackEntry>,
     counter: i64,
-    cache: IdMap<Node, Vec<(BTreeSet<StateDependency>, InternalState)>>,
+    cache: IdMap<Node, Vec<(Rc<Dependencies>, InternalState)>>,
     enable_cache: bool,
     // Invocation paths determine the order of state merges, as in Haskell's
     // Data.Map. Randomized iteration must not decide state/version ordering.
-    invocations: BTreeMap<(Node, Node, CallSites), (BTreeSet<StateDependency>, StateMap)>,
+    invocations: BTreeMap<(Node, Node, CallSites), (Rc<Dependencies>, StateMap)>,
     // Graph adjacency, derived from CFGraph.
     labels: IdMap<Node, CFNode>,
     pred_flow: IdMap<Node, Vec<Node>>,
@@ -1111,9 +1115,11 @@ impl Ctx {
                 break;
             }
         }
-        for i in idxs {
-            let d = make_dep(&result);
-            self.stack[i].dependencies.insert(d);
+        if !idxs.is_empty() {
+            let dependency = Rc::new(make_dep(&result));
+            for i in idxs {
+                self.stack[i].dependencies.insert(Rc::clone(&dependency));
+            }
         }
         result
     }
@@ -1615,7 +1621,7 @@ impl Ctx {
         stk: &mut Stk,
         node: Node,
         is_call: bool,
-    ) -> (StateMap, BTreeSet<StateDependency>) {
+    ) -> (StateMap, Rc<Dependencies>) {
         let call_site = self.node;
         let state = self.output.clone();
         let calls = self
@@ -1646,7 +1652,7 @@ impl Ctx {
         self.input = saved_input;
         self.output = saved_output;
         self.node = saved_node;
-        (x, deps)
+        (x, Rc::new(deps))
     }
 
     fn would_be_recursive(&mut self, node: Node) -> bool {
@@ -1659,24 +1665,18 @@ impl Ctx {
                 break;
             }
         }
+        let dependency = Rc::new(StateDependency::DepIsRecursive(node, res));
         for i in idxs {
-            self.stack[i]
-                .dependencies
-                .insert(StateDependency::DepIsRecursive(node, res));
+            self.stack[i].dependencies.insert(Rc::clone(&dependency));
         }
         res
     }
 
-    fn register_flow_result(
-        &mut self,
-        entry: Node,
-        states: StateMap,
-        deps: &BTreeSet<StateDependency>,
-    ) {
+    fn register_flow_result(&mut self, entry: Node, states: StateMap, deps: &Rc<Dependencies>) {
         let current = self.node;
         let calls = self.stack.last().map_or_default(|s| s.calls.clone());
         self.invocations
-            .insert((entry, current, calls), (deps.clone(), states));
+            .insert((entry, current, calls), (Rc::clone(deps), states));
     }
 
     // cache
@@ -1712,7 +1712,7 @@ impl Ctx {
         }
     }
 
-    fn fulfills_dependencies(&self, entry: Node, deps: &BTreeSet<StateDependency>) -> bool {
+    fn fulfills_dependencies(&self, entry: Node, deps: &Dependencies) -> bool {
         deps.iter().all(|d| self.fulfills_dependency(entry, d))
     }
 
@@ -1720,13 +1720,11 @@ impl Ctx {
         if !self.enable_cache {
             return None;
         }
-        let entries = self.cache.get(&node).cloned().unwrap_or_default();
-        for (deps, value) in entries {
-            if self.fulfills_dependencies(node, &deps) {
-                return Some(value);
-            }
-        }
-        None
+        self.cache
+            .get(&node)?
+            .iter()
+            .find(|(deps, _)| self.fulfills_dependencies(node, deps))
+            .map(|(_, value)| value.clone())
     }
 
     /// The first half of `runCached`. With a cached result for `node`, it
@@ -1743,11 +1741,7 @@ impl Ctx {
 
     /// The second half of `runCached`. It stores a computed result and patches
     /// it in.
-    fn cache_result(
-        &mut self,
-        node: Node,
-        (deps, diff): (BTreeSet<StateDependency>, InternalState),
-    ) {
+    fn cache_result(&mut self, node: Node, (deps, diff): (Rc<Dependencies>, InternalState)) {
         let old = self.cache.remove(&node).unwrap_or_default();
         let mut newlist = vec![(deps, diff.clone())];
         newlist.extend(old.into_iter().take(CACHE_ENTRIES));
@@ -1804,7 +1798,7 @@ impl Ctx {
         stk: &mut Stk,
         entry: Node,
         exit: Node,
-    ) -> (BTreeSet<StateDependency>, InternalState) {
+    ) -> (Rc<Dependencies>, InternalState) {
         let (states, deps) = self.dataflow_in_new_frame(stk, entry, false).await;
         let res = states.get(&exit).map_or_else(
             || {
@@ -1860,7 +1854,7 @@ impl Ctx {
         stk: &mut Stk,
         entry: Node,
         exit: Node,
-    ) -> (BTreeSet<StateDependency>, InternalState) {
+    ) -> (Rc<Dependencies>, InternalState) {
         let (states, deps) = self.dataflow_in_new_frame(stk, entry, true).await;
         let res = match states.get(&exit) {
             Some((_input, output)) => {
@@ -2025,10 +2019,10 @@ fn insert_in(
 /// Create an `InternalState` that fulfills the given dependencies. It has no
 /// function targets, because no state that a caller can see has them, but its
 /// version says that there are some.
-fn deps_to_state(deps: &BTreeSet<StateDependency>) -> InternalState {
+fn deps_to_state(deps: &Dependencies) -> InternalState {
     let mut state = new_internal_state();
     for dep in deps {
-        state = match dep {
+        state = match &**dep {
             StateDependency::DepFunction(_, _) => modified(state),
             StateDependency::DepIsRecursive(_, _) => state,
             StateDependency::DepState(scope, name, val) => {
@@ -2842,7 +2836,7 @@ mod tests {
             int_props,
         ));
         deps.insert(StateDependency::DepExitCodes(OrdSet::unit(Id(7))));
-        let base = deps_to_state(&deps);
+        let base = deps_to_state(&deps.into_iter().map(Rc::new).collect());
 
         let diff = insert_global("a", val("a b"), &new_internal_state());
         let diff = insert_local("b", val("2"), &diff);
