@@ -10,6 +10,8 @@ use crate::ast::Token;
 use crate::ast_lib::get_literal_string;
 use crate::ast_lib::get_literal_string_ext;
 use crate::dialect::Dialect;
+use crate::parser::ParseSpec;
+use crate::parser::parse_script_as;
 use std::cell::LazyCell;
 use std::collections::HashSet;
 
@@ -164,8 +166,14 @@ fn only_passes_the_signal_on(words: &[Token]) -> bool {
     targets > 0
 }
 
-fn parse_action(action: &str) -> Option<Token> {
-    crate::parser::parse_script_with("-", action, true, Some(crate::interface::Shell::Bash)).root
+/// The text of a trap, which the shell of the script reads when the trap runs.
+fn parse_action(dialect: Dialect, action: &str) -> Option<Token> {
+    let spec = ParseSpec {
+        filename: "-".to_string(),
+        script: action.to_string(),
+        ..ParseSpec::default()
+    };
+    parse_script_as(&spec, Some(dialect)).output.root
 }
 
 /// Whether a command below `root` stops or removes something, or has the name of one of the
@@ -305,7 +313,8 @@ pub(super) fn check_cleanup_traps(params: &Parameters, root: &Token, out: &mut O
         let cleans_up_at_exit = LazyCell::new(|| {
             traps.iter().any(|trap| {
                 trap.signals.iter().any(exit)
-                    && parse_action(&trap.action).is_some_and(|root| cleans_up(&root, &functions))
+                    && parse_action(params.dialect, &trap.action)
+                        .is_some_and(|root| cleans_up(&root, &functions))
             })
         });
         let mut uncovered = from_inside;
@@ -318,7 +327,9 @@ pub(super) fn check_cleanup_traps(params: &Parameters, root: &Token, out: &mut O
             if signals.iter().any(no_signal) || !signals.iter().any(|s| ends_the_shell(s)) {
                 continue;
             }
-            if parse_action(&trap.action).is_some_and(|root| cleans_up(&root, &HashSet::new())) {
+            if parse_action(params.dialect, &trap.action)
+                .is_some_and(|root| cleans_up(&root, &HashSet::new()))
+            {
                 uncovered.push(trap.token);
             }
         }

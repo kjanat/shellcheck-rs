@@ -590,6 +590,11 @@ fn each_check_takes_the_whole_name_with_a_letter_outside_ascii() {
         ("@=1; echo $((@ + 1)); (( @ += 1 ))", None),
         ("x=(a b); @=1; echo \"${x[@]}\" \"${x[@ + 1]}\"", None),
         ("trap 'echo \"${@}\"' EXIT; @=1", None),
+        ("trap 'for @ in a; do rm \"${@}\"; done' INT", Some(9002)),
+        (
+            "trap 'for @ in a; do rm \"${@}\"; done' EXIT; trap 'rm x' INT",
+            Some(2154),
+        ),
         ("export @=1; readonly @", None),
         ("echo \"${@}\"", Some(2154)),
         ("echo $((@ + 1))", Some(2154)),
