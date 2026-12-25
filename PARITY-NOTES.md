@@ -1256,7 +1256,8 @@ different: bash runs `é() { echo hi; }; é`, and both tools take the letter
 there (dash refuses it, and both give SC3033 for `sh`).
 
 The harness writes `日` for each letter outside ASCII that has a case, except in
-the name of a function. The port must answer the same for that twin. The oracle
+the name of a function, which is a word before a `(` or after `function`. The
+port must answer the same for that twin. The oracle
 must answer the same when each letter is replaced by another one with a case, so
 that its answer depends on the case alone. Its answer for the twin is then
 compared with the port's. SC3049 is about the case of a letter in the name of a

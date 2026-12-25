@@ -1577,7 +1577,8 @@ fn after_spacing(text: &str) -> &str {
 }
 
 /// The words that name a function and hold a letter outside ASCII that has a case: each one
-/// before `()` or after `function`. The shells and both tools take the letter there.
+/// before a `(` or after `function`. The shells and both tools take the letter there, and both
+/// tools look for parameters after any `(` (SC1065).
 fn function_names_with_a_case(script: &str) -> HashSet<&str> {
     let mut names = HashSet::new();
     let mut follows_function = false;
@@ -1591,10 +1592,7 @@ fn function_names_with_a_case(script: &str) -> HashSet<&str> {
         if word
             .chars()
             .any(rshellcheck_core::parser::is_cased_letter_outside_ascii)
-            && (follows_function
-                || after_spacing(tail)
-                    .strip_prefix('(')
-                    .is_some_and(|inside| after_spacing(inside).starts_with(')')))
+            && (follows_function || after_spacing(tail).starts_with('('))
         {
             names.insert(word);
         }
@@ -5068,6 +5066,36 @@ mod tests {
         }
     }
 
+    /// Both tools read a function before any `(`, and give SC1065 for what is inside. A port that
+    /// takes no such letter gives the findings that it gives for `日`.
+    #[test]
+    fn a_letter_explains_no_refusal_of_a_function_with_parameters() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        for script in [
+            "#!/bin/bash\né(a) { :; }\n",
+            "#!/bin/sh\né(a, b) { :; }; rm $x\n",
+            "#!/bin/bash\né(",
+            "#!/bin/ksh\nif é \\\n (a) { :; }; then :; fi\n",
+            "#!/bin/bash\ntime É(a) { :; }\n",
+        ] {
+            let (port, oracle) = both(script, None, &runner);
+            assert_eq!(port, oracle, "{script}");
+            let (without_the_letter, _) = both(&script.replace(['é', 'É'], "日"), None, &runner);
+            assert_ne!(without_the_letter, port, "{script}");
+            let classes = sanctioned(
+                script,
+                "-",
+                None,
+                &without_the_letter,
+                &oracle,
+                Some(&runner),
+            );
+            assert!(classes.is_empty(), "{script}: {:?}", ids(&classes));
+        }
+    }
+
     /// Both tools read `\é` as an escape of a character, but not where it starts a command.
     #[test]
     fn a_letter_explains_no_sc1001_on_the_name_of_a_command() {
@@ -5091,7 +5119,7 @@ mod tests {
         let script = "É() { ß=1; }; function  ǆ { É \"$É\" aÉ; }\nfunction\nǅ (\n)\n日=é";
         assert_eq!(
             function_names_with_a_case(script),
-            HashSet::from(["É", "ǆ"])
+            HashSet::from(["É", "ǆ", "ǅ"])
         );
         // A line can continue wherever a blank can stand.
         assert_eq!(
@@ -5100,14 +5128,19 @@ mod tests {
             ),
             HashSet::from(["é", "É"])
         );
+        // Both tools look for parameters after any `(`.
+        assert_eq!(
+            function_names_with_a_case("é(a) { :; }; É \\\n(; ß=(a)"),
+            HashSet::from(["é", "É"])
+        );
         let names = function_names_with_a_case(script);
         assert_eq!(
             with_other_letters(script, &names, &[], |_| '日'),
-            "É() { 日=1; }; function  ǆ { É \"$日\" a日; }\nfunction\n日 (\n)\n日=日"
+            "É() { 日=1; }; function  ǆ { É \"$日\" a日; }\nfunction\nǅ (\n)\n日=日"
         );
         assert_eq!(
             with_other_letters(script, &names, &[], neighbour_with_the_same_case),
-            "É() { à=1; }; function  ǆ { É \"$Ê\" aÊ; }\nfunction\nǄ (\n)\n日=ê"
+            "É() { à=1; }; function  ǆ { É \"$Ê\" aÊ; }\nfunction\nǅ (\n)\n日=ê"
         );
         assert_eq!(neighbour_with_the_same_case('ÿ'), 'þ');
         let script = "\\été \"\\$é\" \\é=é 'é'été a&é";
