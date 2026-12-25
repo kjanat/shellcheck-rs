@@ -419,9 +419,13 @@ fn from_split_env(mut rest: &str) -> Option<String> {
         if let Some(payload) = payload {
             let words = crate::env_split::split_prefix(payload);
             let args: Vec<&str> = words.iter().map(String::as_str).collect();
-            // Without a complete first word `env` starts no shell: the text is as upstream
-            // reads it, and no name of an interpreter.
-            return Some(basename(&from_env_args(&args))).filter(|name| !name.is_empty());
+            // Where the program comes from a variable, its name is unknown. Without a complete
+            // first word `env` starts no shell: the text is as upstream reads it, and no name
+            // of an interpreter.
+            let is_unknown =
+                !args.contains(&"") && crate::env_split::stops_at_an_expansion(payload);
+            return Some(basename(&from_env_args(&args)))
+                .filter(|name| is_unknown || !name.is_empty());
         }
         if !matches!(word, "-i" | "--ignore-environment" | "-v" | "--debug") {
             return None;
@@ -1126,7 +1130,8 @@ mod tests {
         // without a name, or runs nothing. The text is no name of a shell, so SC1008 follows.
         for (shebang, text) in [
             ("/usr/bin/env -S 'zsh", "'zsh"),
-            ("/usr/bin/env -S z${SHELL}", "z${SHELL}"),
+            ("/usr/bin/env -S $SHELL", "$SHELL"),
+            ("/usr/bin/env -S '' ${SHELL}", "''"),
             ("/usr/bin/env -S # zsh", "#"),
             ("/usr/bin/env -S '' zsh", "''"),
             ("/usr/bin/env -S'", "'"),
@@ -1134,6 +1139,15 @@ mod tests {
             assert_eq!(executable_from_shebang(shebang), text, "{shebang}");
         }
         assert_eq!(executable_from_shebang("/usr/bin/env -S"), "");
+        // `env` runs these with the value of the variable, and nothing here knows it.
+        for shebang in [
+            "/usr/bin/env -S z${SHELL}",
+            "/usr/bin/env -S ${SHELL} -e",
+            "/usr/bin/env -S -i ${B}/bash",
+            "/usr/bin/env -S A=1 ${SHELL}",
+        ] {
+            assert!(executable_from_shebang(shebang).is_empty(), "{shebang}");
+        }
     }
 
     #[test]
