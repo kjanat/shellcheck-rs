@@ -1265,14 +1265,15 @@ impl Parser {
         sub
     }
 
-    /// Take back what a sub-parser produced: ids, spans and diagnostics.
+    /// Take back what a sub-parser produced: ids, spans and diagnostics. Its keywords stay with it.
+    /// They have the positions of the text it read, which can stand elsewhere in the script: a
+    /// `$'..'` in a `trap` can write a line feed as `\n`.
     pub(super) fn merge_sub(&mut self, sub: Self) {
         self.next_id = sub.next_id;
         self.next_serial = sub.next_serial;
         if sub.reading_of_the_shell == ReadingOfTheShell::Taken {
             self.reading_of_the_shell = ReadingOfTheShell::Taken;
         }
-        self.keywords.extend(sub.keywords);
         for (k, v) in sub.positions {
             self.positions.entry(k).or_insert(v);
         }

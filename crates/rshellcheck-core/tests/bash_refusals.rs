@@ -284,6 +284,23 @@ fn a_keyword_that_a_line_continuation_splits_is_no_command() {
     assert_eq!(error.byte_range, 11..17);
 }
 
+/// The parser reads the text of the trap without its quotes and escapes. There the `then` stands
+/// where the script has the one that bash refuses.
+#[test]
+fn a_keyword_in_the_text_of_a_trap_hides_no_refusal() {
+    for script in [
+        "trap $'if true;\\n    then :; fi' EXIT\na | then b",
+        "trap $'i\\\nf true;\\n    then :; fi' EXIT\na | then b",
+    ] {
+        let start = script.rfind("then").unwrap();
+        let line = i64::try_from(script.lines().count()).unwrap();
+        let message = "Bash can't read this script: `then` can't start a command.";
+        assert_eq!(refusals(&spec(script)), [(line, 5, message.to_string())]);
+        let error = syntax_error_in(script).unwrap();
+        assert_eq!(error.byte_range, start..start + "then".len());
+    }
+}
+
 #[test]
 fn nothing_after_an_unclosed_index_gets_an_error() {
     let places = |script: &str| -> Vec<(i64, i64)> {
