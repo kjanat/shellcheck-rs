@@ -3,7 +3,7 @@
 //! Both tools often stop at the same place, and such a script counts as identical or sanctioned
 //! although neither tool looked at the rest of it. So the port parses each script here, and the
 //! shell that the script is written for says whether the port is right to stop. The parser says
-//! where it stopped, and not the findings: a `disable=` directive can hide them.
+//! where it stopped, also where a `disable=` directive hides it, and not the findings.
 //!
 //! A shell reads the script with `-n`, which runs nothing. So a test that fails when it runs, such
 //! as `[ -z $1]`, counts as accepted. A shell that refuses a script can do so for another construct
@@ -20,15 +20,14 @@ use rshellcheck_core::ast_lib::executable_from_shebang;
 use rshellcheck_core::interface::NoExternalSources;
 use rshellcheck_core::interface::decode_bytes;
 use rshellcheck_core::parser::ParseSpec;
-use rshellcheck_core::parser::parse_script_detailed;
-use rshellcheck_core::syntax_error::ErrorKind;
-use rshellcheck_core::syntax_error::SyntaxError;
+use rshellcheck_core::parser::parse_script_ignoring_disables;
 
 use super::on_one_line;
 use super::path_on_one_line;
 use crate::deviations;
 use crate::judge::Comparison;
 use crate::oracle::Oracle;
+use crate::oracle::Reach;
 use crate::shells::SHELL_LIMIT;
 
 /// The scripts that the port does not read to the end.
@@ -211,91 +210,21 @@ fn answer(native: &str, script: &[u8]) -> Result<(bool, String), String> {
 
 /// Where the port stops before the end of `script`, and why. `None` when it reads all of it.
 fn stop(script: &str, filename: &str, shell: Option<&str>) -> Option<String> {
-    let parse = |script: &str| {
-        parse_script_detailed(&ParseSpec {
-            filename: filename.to_string(),
-            script: script.to_string(),
-            shell_flag_specified: shell.is_some(),
-            shell_hint: deviations::shell_hint(filename, shell),
-            sys: Rc::new(NoExternalSources),
-            ..ParseSpec::default()
-        })
-    };
-    let parsed = parse(script);
-    let error = parsed
-        .syntax_error
-        .or_else(|| hidden_error(script, |script| parse(script).syntax_error));
-    let Some(error) = error else {
+    let parsed = parse_script_ignoring_disables(&ParseSpec {
+        filename: filename.to_string(),
+        script: script.to_string(),
+        shell_flag_specified: shell.is_some(),
+        shell_hint: deviations::shell_hint(filename, shell),
+        sys: Rc::new(NoExternalSources),
+        ..ParseSpec::default()
+    });
+    let Some(error) = parsed.syntax_error else {
         let has_tree = parsed.output.root.is_some();
         return (!has_tree).then(|| "without an error".to_string());
     };
     let before = script.get(..error.stopped_at).unwrap_or(script);
     let line = before.matches('\n').count() + 1;
     Some(format!("at line {line}: {error}"))
-}
-
-/// The error in `script` that a directive hides, because it disables the code of the error. The
-/// parser can keep a tree then, so this parses the text again with directives that disable nothing.
-///
-/// Such a text can also end a here document, whose word can be written in parts:
-/// `<<'# shell''check disable=all'`. The changed line ends it no longer, so the line stays as it is
-/// when a here document misses it.
-fn hidden_error(
-    script: &str,
-    error_in: impl Fn(&str) -> Option<SyntaxError>,
-) -> Option<SyntaxError> {
-    let lines: Vec<&str> = script.split_inclusive('\n').collect();
-    let mut changed: Vec<String> = lines.iter().map(|line| disabling_nothing(line)).collect();
-    let without_ends = |line: &str| {
-        let line = line.strip_suffix('\n').unwrap_or(line);
-        line.trim_matches([' ', '\t']).to_string()
-    };
-    // Each round puts one line back.
-    while changed != lines {
-        let error = error_in(&changed.concat())?;
-        let ErrorKind::UnterminatedHereDocument { end_token, .. } = &error.kind else {
-            return Some(error);
-        };
-        let before = script.get(..error.byte_range.start).unwrap_or_default();
-        let opening = before.matches('\n').count();
-        let is_missed = |index: &usize| {
-            changed[*index] != lines[*index]
-                && (*index == opening || without_ends(lines[*index]) == without_ends(end_token))
-        };
-        let Some(end) = (opening..lines.len()).find(is_missed) else {
-            return Some(error);
-        };
-        changed[end] = lines[end].to_string();
-    }
-    None
-}
-
-/// `line` with 0 for each code that a directive in it disables, which is the code of nothing. The
-/// line keeps its length, and a value that the parser can't read stays one.
-fn disabling_nothing(line: &str) -> String {
-    const KEY: &str = "disable=";
-    if !line.contains("shellcheck") {
-        return line.to_string();
-    }
-    let mut parts = line.split(KEY);
-    let mut changed = parts.next().unwrap_or_default().to_string();
-    for part in parts {
-        changed.push_str(KEY);
-        let value = part.strip_prefix(['"', '\'']).unwrap_or(part);
-        changed.push_str(&part[..part.len() - value.len()]);
-        let is_in_the_value = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | ',');
-        let end = value.find(|c| !is_in_the_value(c)).unwrap_or(value.len());
-        let codes: Vec<String> = value[..end]
-            .split(',')
-            .map(|codes| match codes {
-                "all" => "SC0".to_string(),
-                codes => codes.replace(|c: char| c.is_ascii_digit(), "0"),
-            })
-            .collect();
-        changed.push_str(&codes.join(","));
-        changed.push_str(&value[end..]);
-    }
-    changed
 }
 
 /// The shell that `script` is written for. The port has no tree for a script that it can't parse,
@@ -361,15 +290,20 @@ fn accepts(shell: &str, script: &[u8], limit: Duration) -> Result<bool, String> 
     for options in options(shell) {
         let asked = format!("{shell} {}", options.join(" "));
         let ask = |script: &[u8]| {
-            Oracle::run_within(Command::new(shell).args(*options), Some(script), limit)
-                .and_then(|run| run.exit_code())
-                .and_then(|code| match code {
-                    0 => Ok(true),
-                    // From 126 on, a shell says that it could not run something.
-                    1..126 => Ok(false),
-                    _ => Err(format!("exit {code}")),
-                })
-                .map_err(|why| format!("{asked}: {why}"))
+            Oracle::run_within(
+                Command::new(shell).args(*options),
+                Some(script),
+                limit,
+                Reach::Leader,
+            )
+            .and_then(|run| run.exit_code())
+            .and_then(|code| match code {
+                0 => Ok(true),
+                // From 126 on, a shell says that it could not run something.
+                1..126 => Ok(false),
+                _ => Err(format!("exit {code}")),
+            })
+            .map_err(|why| format!("{asked}: {why}"))
         };
         // Its exit status says something about the script only if it tells these two apart.
         for (known, valid) in [(":\n", true), ("if\n", false)] {
@@ -606,12 +540,23 @@ mod tests {
 
     /// Here documents that end with a line that reads like a directive, each with that line last:
     /// the text of the word, and words that write it in parts.
-    const DOCUMENTS: [&str; 6] = [
+    const DOCUMENTS: [&str; 11] = [
         "cat <<'# shellcheck disable=all'\n# shellcheck disable=foo\n# shellcheck disable=all\n",
         "cat <<'# shell''check disable=all'\n\n# shellcheck disable=all\n",
         "cat <<-'# shellcheck dis''able=all'\n\n\t# shellcheck disable=all\n",
         "cat <<'# shellcheck disable=SC10''72'\n\n# shellcheck disable=SC1072\n",
         "a=$(cat <<'# shell''check disable=all'\n# shellcheck disable=all\n)\n",
+        "cat <<'# shellcheck disable=SC2072'\n# shellcheck disable=SC1072\n)\n\
+         # shellcheck disable=SC2072\n",
+        "cat <<'# shellcheck disable=SC1000-SC1099'\n# shellcheck disable=SC1000-SC1050\n)\n\
+         # shellcheck disable=SC1000-SC1099\n",
+        // The line that a rewritten one could become is there already.
+        "cat <<'# shellcheck disable=SC2072'\n# shellcheck source=xSC2072\n)\n\
+         # shellcheck disable=SC2072\n",
+        "cat <<'# shellcheck source=xSC1072'\n# shellcheck disable=SC1072\n)\n\
+         # shellcheck source=xSC1072\n",
+        "cat <<'# shellcheck disable=SC2072'\n# shellcheck source=xSC2072\n)\n\
+         # shellcheck source=xxSC2072\n)\n# shellcheck disable=SC2072\n",
         "cat <<'# shell''check disable=1'; cat <<'# shell''check disable=1'\n\
          # shellcheck disable=1\n# shellcheck disable=1\n",
     ];
@@ -649,12 +594,28 @@ mod tests {
                 "if true; then true\n# shellcheck disable=SC2034\nfi\n",
                 "no command after this directive",
             ),
+            // This one disables nothing, and the port names what comes after it.
+            (
+                "if true; then true\n# shellcheck disable=\nfi\n",
+                "`fi` without a matching `if`",
+            ),
             (
                 "cat <<'# shell''check disable=all'\n# shellcheck disable=1\n",
                 "missing here-document end `# shellcheck disable=all`",
             ),
         ];
-        for disabled in ["all", "1000-9999", "'SC1000-SC1200,SC2034'", "SC2034,all"] {
+        let values = [
+            "all",
+            "1000-9999",
+            "'SC1000-SC1200,SC2034'",
+            "SC2034,all",
+            // The next key can stand right after the quote.
+            "'all'shell=bash",
+            "\"all\"disable='SC2034'enable=all",
+            // The value ends at the `#`, and the rest is a comment.
+            "all# ignored text",
+        ];
+        for disabled in values {
             for before in DOCUMENTS.into_iter().chain(["true\n"]) {
                 for (rest, error) in errors {
                     let shown = stop(&format!("# a comment\n{before}{rest}"), "-", None);

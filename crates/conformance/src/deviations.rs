@@ -10,6 +10,10 @@
 //! comparison time — by examining the AST or asking the shell itself. If the evidence is unavailable (no such shell installed), the
 //! difference counts as a divergence: this fails closed, never open.
 //!
+//! A class that asks the oracle about a twin of the script can get no answer: the
+//! oracle ran out of time, or it crashed. That is no evidence for either side.
+//! [`decided`] reports it, and the run counts a script without an answer.
+//!
 //! Adding a deviation means adding a class here, an entry in `PARITY-NOTES.md`
 //! explaining what upstream does and why the port refuses to, and a test in the
 //! port pinning the better behaviour.
@@ -57,7 +61,8 @@ const INTERPRETER_PATH_TYPO: Deviation = Deviation {
 
 const FUNCTION_TAIL_CD: Deviation = Deviation {
     id: "upstream-function-tail-cd",
-    what: "upstream suppresses unchecked directory changes inside a final compound statement",
+    what: "upstream exempts a directory change by its place in a function, the port by \
+           whether its status reaches the end",
 };
 
 const COMPLETED_PARSE_NOTES: Deviation = Deviation {
@@ -196,7 +201,7 @@ fn added_dialect(
         return None;
     }
     let floor_name = Dialect::from(dialect.floor()).name();
-    let (comments, _) = runner?.check_one(script, Some(floor_name)).ok()?;
+    let comments = runner?.probe(script, Some(floor_name))?;
     let floor = crate::oracle_keys(&comments);
     // Upstream still checks the shebang of a body it refuses.
     if refused
@@ -442,8 +447,42 @@ fn precedes_status_passthrough(
     }
 }
 
+/// The SC2164 findings that only the port gives, and the ones that only the oracle gives.
+/// `None` where nothing or anything else differs.
+fn only_sc2164_differs<'a>(
+    port: &'a [CommentKey],
+    oracle: &'a [CommentKey],
+) -> Option<(Vec<&'a CommentKey>, Vec<&'a CommentKey>)> {
+    let extra: Vec<_> = port.iter().filter(|k| !oracle.contains(k)).collect();
+    let missing: Vec<_> = oracle.iter().filter(|k| !port.contains(k)).collect();
+    if (extra.is_empty() && missing.is_empty())
+        || extra.iter().chain(&missing).any(|k| k.code != 2164)
+    {
+        return None;
+    }
+    let remaining = port.iter().filter(|k| !extra.contains(k));
+    remaining
+        .eq(oracle.iter().filter(|k| !missing.contains(k)))
+        .then_some((extra, missing))
+}
+
+/// Whether `command` is a `cd`, a `pushd` or a `popd`.
+fn changes_directory(command: &rshellcheck_core::ast::Token) -> bool {
+    use rshellcheck_core::ast::InnerToken;
+    let InnerToken::T_SimpleCommand { words, .. } = &*command.inner else {
+        return false;
+    };
+    words
+        .first()
+        .and_then(rshellcheck_core::ast_lib::get_literal_string)
+        .is_some_and(|name| matches!(name.as_str(), "cd" | "pushd" | "popd"))
+}
+
 // Recognize the upstream predicate AND an ancestor that can overwrite the
 // command's status. Match the precise diagnostic span; never waive SC2164 by code.
+//
+// The other way round, an SC2164 that only the oracle gives must stand at a command whose
+// status a function with a subshell as its body returns, as in `f() ( cd dir )`.
 fn function_tail_cd(
     script: &str,
     filename: &str,
@@ -452,14 +491,13 @@ fn function_tail_cd(
     oracle: &[CommentKey],
 ) -> bool {
     use rshellcheck_core::ast::InnerToken;
-    let extra: Vec<_> = port.iter().filter(|k| !oracle.contains(k)).collect();
-    if extra.is_empty() || extra.iter().any(|k| k.code != 2164) {
+    let Some((extra, missing)) = only_sc2164_differs(port, oracle) else {
         return false;
-    }
-    let remaining: Vec<_> = port.iter().filter(|k| !extra.contains(k)).collect();
-    if !remaining.iter().copied().eq(oracle.iter()) {
-        return false;
-    }
+    };
+    // Dash returns the status of the `cd` from `x=$(cd dir) >$(cmd)`, and bash the one of `cmd`.
+    // A difference counts only in a dialect that is known to do what it needs.
+    let dialect =
+        std::cell::LazyCell::new(|| port_parameters(script, filename, shell).map(|p| p.dialect));
     let parsed = rshellcheck_core::parser::parse_script_with(
         filename,
         script,
@@ -470,17 +508,9 @@ fn function_tail_cd(
         return false;
     };
     let (parents, tokens) = rshellcheck_core::analyzer_lib::build_maps(&root);
-    extra.iter().all(|finding| {
+    extra.iter().chain(&missing).all(|finding| {
         tokens.values().any(|command| {
-            if !matches!(&*command.inner, InnerToken::T_SimpleCommand { .. })
-                || !(match &*command.inner {
-                    InnerToken::T_SimpleCommand { words, .. } => words
-                        .first()
-                        .and_then(rshellcheck_core::ast_lib::get_literal_string),
-                    _ => None,
-                })
-                .is_some_and(|name| matches!(name.as_str(), "cd" | "pushd" | "popd"))
-            {
+            if !changes_directory(command) {
                 return false;
             }
             let Some((start, end)) = parsed.positions.get(&command.id()) else {
@@ -490,6 +520,9 @@ fn function_tail_cd(
                 || reported_place(script, end) != Some((finding.end_line, finding.end_column))
             {
                 return false;
+            }
+            if missing.contains(finding) {
+                return ends_a_subshell_function(command, &parents, &tokens, *dialect);
             }
             let mut child = command;
             let mut overwritten = false;
@@ -525,9 +558,18 @@ fn function_tail_cd(
                                     && body.iter().any(|t| t.id() == child.id()))
                         });
                     }
-                    InnerToken::T_DollarExpansion(_)
-                    | InnerToken::T_Backticked(_)
-                    | InnerToken::T_Banged(_)
+                    InnerToken::T_DollarExpansion(commands)
+                    | InnerToken::T_Backticked(commands) => {
+                        overwritten |= follows(commands)
+                            || assignment_with_the_status_of(
+                                parent,
+                                &parents,
+                                &tokens,
+                                |redirection| takes_the_status(redirection, *dialect) == Some(true),
+                            )
+                            .is_none();
+                    }
+                    InnerToken::T_Banged(_)
                     | InnerToken::T_Backgrounded(_)
                     | InnerToken::T_KshCoprocess(_)
                     | InnerToken::T_CoProc { .. }
@@ -544,6 +586,152 @@ fn function_tail_cd(
             false
         })
     })
+}
+
+/// The command whose status is the status of `substitution`: `x=$(cd dir)` and no more. The
+/// substitution is the whole value of the only assignment, and no command name follows. Bash
+/// and dash return the status of the `cd` there, so an SC2164 for it corrects nothing. A
+/// redirection that runs a command takes the status in some shells: a command with one that
+/// `takes_it` accepts is refused.
+///
+/// The port follows more shapes, such as `x=a$(cd dir)b` and `x=$(true) y=$(cd dir)`. Its unit
+/// tests hold those: an SC2164 for one of them would be sanctioned here.
+fn assignment_with_the_status_of<'a>(
+    substitution: &rshellcheck_core::ast::Token,
+    parents: &rshellcheck_core::idhash::IdMap<rshellcheck_core::ast::Id, rshellcheck_core::ast::Id>,
+    tokens: &'a rshellcheck_core::idhash::IdMap<
+        rshellcheck_core::ast::Id,
+        rshellcheck_core::ast::Token,
+    >,
+    takes_it: impl Fn(&rshellcheck_core::ast::Token) -> bool,
+) -> Option<&'a rshellcheck_core::ast::Token> {
+    use rshellcheck_core::ast::InnerToken;
+    use rshellcheck_core::ast::Token;
+    let parent = |t: &Token| parents.get(&t.id()).and_then(|id| tokens.get(id));
+    let only = |parts: &[Token], part: &Token| matches!(parts, [one] if one.id() == part.id());
+    let mut part = substitution;
+    let mut up = parent(part);
+    if let Some(quoted) = up
+        && let InnerToken::T_DoubleQuoted(parts) = &*quoted.inner
+    {
+        if !only(parts, part) {
+            return None;
+        }
+        part = quoted;
+        up = parent(quoted);
+    }
+    let word = up?;
+    let (Some(assignment), InnerToken::T_NormalWord(parts)) = (parent(word), &*word.inner) else {
+        return None;
+    };
+    let (Some(command), InnerToken::T_Assignment { indices, value, .. }) =
+        (parent(assignment), &*assignment.inner)
+    else {
+        return None;
+    };
+    let status_is_taken = parent(command).is_some_and(|redirecting| {
+        matches!(
+            &*redirecting.inner,
+            InnerToken::T_Redirecting { redirs, .. } if redirs.iter().any(takes_it)
+        )
+    });
+    let returned = only(parts, part)
+        && indices.is_empty()
+        && value.id() == word.id()
+        && !status_is_taken
+        && matches!(
+            &*command.inner,
+            InnerToken::T_SimpleCommand { assignments, words }
+                if words.is_empty() && only(assignments, assignment)
+        );
+    returned.then_some(command)
+}
+
+/// Whether `redirection` of a command without a name leaves its own status in `dialect`. `None`
+/// when it runs a command and no run of that shell settles what the status is.
+fn takes_the_status(
+    redirection: &rshellcheck_core::ast::Token,
+    dialect: Option<rshellcheck_core::Dialect>,
+) -> Option<bool> {
+    use rshellcheck_core::Dialect;
+    use rshellcheck_core::ast::InnerToken;
+    let mut answers = Vec::new();
+    let mut pending = vec![redirection];
+    while let Some(t) = pending.pop() {
+        match &*t.inner {
+            InnerToken::T_DollarExpansion(_)
+            | InnerToken::T_Backticked(_)
+            | InnerToken::T_DollarBraceCommandExpansion { .. } => {
+                answers.push(dialect.and_then(Dialect::redirection_takes_the_status));
+            }
+            InnerToken::T_ProcSub { op, .. } => {
+                answers.push(dialect.and_then(|d| d.process_substitution_takes_the_status(op)));
+            }
+            _ => t.inner.for_each_child(|c| pending.push(c)),
+        }
+    }
+    if answers.contains(&Some(true)) {
+        return Some(true);
+    }
+    (!answers.contains(&None)).then_some(false)
+}
+
+/// Whether the status of `command` is the status of a function whose body is a subshell, as
+/// in `f() ( cd dir )`. ShellCheck exempts the last `cd` of a body in braces only. Every
+/// construct on the way up must hand the status on, and any other one refuses.
+fn ends_a_subshell_function(
+    command: &rshellcheck_core::ast::Token,
+    parents: &rshellcheck_core::idhash::IdMap<rshellcheck_core::ast::Id, rshellcheck_core::ast::Id>,
+    tokens: &rshellcheck_core::idhash::IdMap<
+        rshellcheck_core::ast::Id,
+        rshellcheck_core::ast::Token,
+    >,
+    dialect: Option<rshellcheck_core::Dialect>,
+) -> bool {
+    use rshellcheck_core::ast::InnerToken;
+    use rshellcheck_core::ast::Token;
+    let mut child = command;
+    while let Some(parent) = parents.get(&child.id()).and_then(|id| tokens.get(id)) {
+        let last = |commands: &[Token]| commands.last().is_some_and(|t| t.id() == child.id());
+        let hands_on = match &*parent.inner {
+            InnerToken::T_Function { body, .. } => {
+                let group = match &*child.inner {
+                    InnerToken::T_Redirecting { cmd, .. } => cmd,
+                    _ => child,
+                };
+                return body.id() == child.id()
+                    && matches!(&*group.inner, InnerToken::T_Subshell(_));
+            }
+            InnerToken::T_Redirecting { cmd, .. } => cmd.id() == child.id(),
+            InnerToken::T_Pipeline { commands, .. } => commands.len() == 1,
+            InnerToken::T_Subshell(commands) | InnerToken::T_BraceGroup(commands) => last(commands),
+            InnerToken::T_IfExpression { clauses, elses } => {
+                clauses.iter().any(|(_, body)| last(body)) || last(elses)
+            }
+            InnerToken::T_AndIf { rhs, .. } | InnerToken::T_OrIf { rhs, .. } => {
+                rhs.id() == child.id()
+            }
+            InnerToken::T_DollarExpansion(commands) | InnerToken::T_Backticked(commands) => {
+                let returned =
+                    assignment_with_the_status_of(parent, parents, tokens, |redirection| {
+                        takes_the_status(redirection, dialect) != Some(false)
+                    });
+                match returned.filter(|_| last(commands)) {
+                    Some(assignment) => {
+                        child = assignment;
+                        continue;
+                    }
+                    None => false,
+                }
+            }
+            _ => false,
+        };
+        if !hands_on {
+            return false;
+        }
+        child = parent;
+    }
+    false
 }
 
 fn port_parameters(
@@ -1075,8 +1263,8 @@ fn without_backticks_over_lines(
         is_added(k)
             && on_one_line(script, k).is_some_and(|(twin, finding)| {
                 runner
-                    .and_then(|runner| runner.check_one(&twin, Some(floor)).ok())
-                    .is_some_and(|(comments, _)| crate::oracle_keys(&comments).contains(&finding))
+                    .and_then(|runner| runner.probe(&twin, Some(floor)))
+                    .is_some_and(|comments| crate::oracle_keys(&comments).contains(&finding))
             })
     };
     let rest: Vec<_> = port.iter().filter(|k| !is_ours(k)).cloned().collect();
@@ -1265,8 +1453,8 @@ fn reads_hashes_as_comments(
         }
     }
     runner
-        .check_one(&with_comments, shell)
-        .is_ok_and(|(comments, _)| crate::oracle_keys(&comments) == oracle)
+        .probe(&with_comments, shell)
+        .is_some_and(|comments| crate::oracle_keys(&comments) == oracle)
 }
 
 /// Where the names with a `#` that follow the word `function` are.
@@ -1336,6 +1524,14 @@ const CLASSES: [&Deviation; 12] = [
     &FALSE_PARSE_ERROR,
 ];
 
+/// The id of the class that has this one, for an id that another process printed.
+pub fn id_of(id: &str) -> Option<&'static str> {
+    CLASSES
+        .iter()
+        .map(|class| class.id)
+        .find(|class| *class == id)
+}
+
 /// Is this difference one the port is entitled to?
 ///
 /// `filename` is the name the port checked the script under, so a dialect its
@@ -1360,6 +1556,28 @@ pub fn sanctioned(
     runner: Option<&Oracle>,
 ) -> Vec<&'static Deviation> {
     explain(&CLASSES, script, filename, shell, port, oracle, runner).unwrap_or_default()
+}
+
+/// The classes of [`sanctioned`], or ShellCheck's reason where it gave no answer to a question
+/// that a class asked about the script.
+///
+/// Such a difference is not decided. Counting it as a divergence would blame the port for a
+/// ShellCheck that ran out of time, and the same script would be sanctioned in the next run. So the
+/// first question without an answer is also the last one that the classes ask about the script.
+pub fn decided(
+    script: &str,
+    filename: &str,
+    shell: Option<&str>,
+    port: &[CommentKey],
+    oracle: &[CommentKey],
+    runner: &Oracle,
+) -> Result<Vec<&'static Deviation>, String> {
+    let classes = sanctioned(script, filename, shell, port, oracle, Some(runner));
+    runner.take_unanswered_probe().map_or(Ok(classes), |why| {
+        Err(format!(
+            "on a variant of the script that a deviation class asks about: {why}"
+        ))
+    })
 }
 
 /// The classes without one of them.
@@ -1645,7 +1863,7 @@ fn hash_in_a_function_name(
     if !reads_hashes_as_comments(script, shell, oracle, runner?) {
         return None;
     }
-    let (answer, _) = runner?.check_one(&twin, shell).ok()?;
+    let answer = runner?.probe(&twin, shell)?;
     let answer = crate::oracle_keys(&answer);
     // The names stand in a comment or a text, and the difference has another cause.
     if answer == oracle {
@@ -1693,7 +1911,7 @@ fn oracle_on_a_twin(
 ) -> Option<Vec<CommentKey>> {
     let base = std::path::Path::new(filename).file_name()?.to_str()?;
     let name = format!("{}/{base}", runner.name());
-    let (comments, status) = runner.check_named(&name, twin, shell, None).ok()?;
+    let (comments, status) = runner.probe_as(&name, twin, shell)?;
     // ShellCheck ends with 1 after a report with findings, and with 0 after one without.
     (status == i32::from(!comments.is_empty())).then(|| crate::oracle_keys(&comments))
 }
@@ -1843,7 +2061,7 @@ fn false_parse_error(
     runner: Option<&Oracle>,
 ) -> bool {
     let ask_the_oracle = |twin: &str| {
-        let (comments, _) = runner?.check_one(twin, shell).ok()?;
+        let comments = runner?.probe(twin, shell)?;
         Some(crate::oracle_keys(&comments))
     };
     here_document_end(script, filename, shell, port, oracle, ask_the_oracle)
@@ -2347,6 +2565,11 @@ mod tests {
             "!/zsh\nf(){coproc select x in `` do cd<'';done }",
             "r(){coproc N select x in `` do cd<'';done;}",
             "f() { echo $(cd /missing); }",
+            "f() { x=$(cd /missing; pwd); }",
+            "f() { local x=$(cd /missing); }",
+            "f() { x=$(cd /missing) true; }",
+            "f() { x=$(cd /missing) >$(echo /dev/null); }",
+            "f() { x=$(cd /missing) <<<\"$(true)\"; }",
             "f() { coproc { cd /missing; }; }",
             "f() { cd /missing & }",
             "f() { case x in x) cd /missing; echo continued;; esac; }",
@@ -2397,6 +2620,189 @@ mod tests {
             assert!(
                 !function_tail_cd(script, "-", Some("bash"), &port, &oracle),
                 "{script}"
+            );
+        }
+    }
+
+    /// Bash and dash return the status of the `cd` from `f` in the first script of each pair. The
+    /// second one loses it, and gives the same SC2164 at the same place.
+    #[test]
+    fn a_cd_whose_status_an_assignment_returns_is_not_sanctioned() {
+        for (returned, lost) in [
+            ("f() { x=$(cd /missing); }", "f() { : $(cd /missing); }"),
+            ("f() { x=`cd /missing`; }", "f() { : `cd /missing`; }"),
+            (
+                "f() { x=\"$(cd /missing)\"; }",
+                "f() { : \"$(cd /missing)\"; }",
+            ),
+        ] {
+            let port = crate::port_keys(lost, "-", Some("bash")).expect("port");
+            assert!(port.iter().any(|k| k.code == 2164), "{lost}: {port:?}");
+            let oracle: Vec<_> = port.iter().filter(|k| k.code != 2164).cloned().collect();
+            assert!(function_tail_cd(lost, "-", Some("bash"), &port, &oracle));
+            assert!(
+                !function_tail_cd(returned, "-", Some("bash"), &port, &oracle),
+                "{returned}"
+            );
+        }
+    }
+
+    /// Bash and dash return the status of the `cd` from `f` in the first script of each pair,
+    /// and ShellCheck gives SC2164 for it. The second script loses the status, and gives the
+    /// port the same SC2164 at the same place.
+    #[test]
+    fn only_a_cd_that_ends_a_subshell_function_may_lack_its_warning() {
+        let with_the_warning_of = |script: &str, twin: &str| {
+            let port = crate::port_keys(script, "-", Some("bash")).expect("port");
+            assert!(port.iter().all(|k| k.code != 2164), "{script}: {port:?}");
+            let twin = crate::port_keys(twin, "-", Some("bash")).expect("port");
+            let mut oracle = port.clone();
+            oracle.extend(twin.into_iter().filter(|k| k.code == 2164));
+            assert_eq!(oracle.len(), port.len() + 1, "{script}");
+            (port, oracle)
+        };
+        for (script, twin) in [
+            ("f() ( cd /missing )", "f() ( cd /missing; a)"),
+            ("f() ( pushd /missing )", "f() ( pushd /missing; a)"),
+            ("f() ( true; cd /missing )", "f() ( true; cd /missing; a)"),
+            ("f() ( { cd /missing; } )", "f() ( { cd /missing; a; } )"),
+            ("f() ( (cd /missing) )", "f() ( (cd /missing; a) )"),
+            (
+                "f() ( if true; then cd /missing; fi )",
+                "f() ( if true; then cd /missing; a; fi )",
+            ),
+            (
+                "f() ( true && cd /missing )",
+                "f() ( true && cd /missing; a)",
+            ),
+            (
+                "f() ( false || cd /missing )",
+                "f() ( false || cd /missing; a)",
+            ),
+            ("f() ( x=$(cd /missing) )", "f() ( x=$(cd /missing; a) )"),
+            ("f() ( x=`cd /missing` )", "f() ( x=`cd /missing; a` )"),
+            (
+                "f() ( cd /missing >/dev/null )",
+                "f() ( cd /missing >/dev/null; a)",
+            ),
+            (
+                "f() ( cd /missing ) >/dev/null",
+                "f() ( cd /missing; a) >/dev/null",
+            ),
+        ] {
+            let (port, oracle) = with_the_warning_of(script, twin);
+            assert!(
+                function_tail_cd(script, "-", Some("bash"), &port, &oracle),
+                "{script}"
+            );
+            let mut unrelated = port.clone();
+            unrelated.push(key(9999));
+            assert!(
+                !function_tail_cd(script, "-", Some("bash"), &unrelated, &oracle),
+                "{script}"
+            );
+            let mut shifted = oracle;
+            shifted
+                .iter_mut()
+                .filter(|k| k.code == 2164)
+                .for_each(|k| k.column += 1);
+            assert!(
+                !function_tail_cd(script, "-", Some("bash"), &port, &shifted),
+                "{script}"
+            );
+        }
+        // A body in braces, and a construct that the harness does not follow.
+        for (script, twin) in [
+            ("f() { cd /missing; }", "f() { cd /missing; a; }"),
+            ("f() { ( cd /missing ); }", "f() { ( cd /missing; a); }"),
+            (
+                "f() ( case x in x) cd /missing;; esac )",
+                "f() ( case x in x) cd /missing; a;; esac )",
+            ),
+        ] {
+            let (port, oracle) = with_the_warning_of(script, twin);
+            assert!(
+                !function_tail_cd(script, "-", Some("bash"), &port, &oracle),
+                "{script}"
+            );
+        }
+    }
+
+    /// Bash and ksh93 return 0 from `f`, dash and busybox 2. `sh` is bash or dash.
+    #[test]
+    fn a_redirection_that_runs_a_command_takes_the_status_only_where_a_run_showed_it() {
+        let script = "f() { x=$(cd /missing) >$(echo /dev/null); }";
+        let port = crate::port_keys(script, "-", Some("bash")).expect("port");
+        assert!(port.iter().any(|k| k.code == 2164), "{port:?}");
+        let oracle: Vec<_> = port.iter().filter(|k| k.code != 2164).cloned().collect();
+        for shell in ["bash", "ksh", "yash"] {
+            assert!(
+                function_tail_cd(script, "-", Some(shell), &port, &oracle),
+                "{shell}"
+            );
+        }
+        for shell in [
+            "dash", "busybox", "mksh", "oksh", "loksh", "zsh", "posh", "sh", "osh",
+        ] {
+            assert!(
+                !function_tail_cd(script, "-", Some(shell), &port, &oracle),
+                "{shell}"
+            );
+            let own = crate::port_keys(script, "-", Some(shell)).expect("port");
+            assert!(own.iter().all(|k| k.code != 2164), "{shell}: {own:?}");
+        }
+    }
+
+    /// Every bash returns the failure of the `cd` for `>(...)`, and only the ones up to 4.4 do
+    /// for `<(...)`. Ksh93 returns 0 for both.
+    #[test]
+    fn a_process_substitution_in_a_redirection_takes_the_status_only_in_ksh() {
+        for script in [
+            "f() { x=$(cd /missing) 2> >(cat >&2); }",
+            "f() { x=$(cd /missing) < <(true); }",
+        ] {
+            let port = crate::port_keys(script, "-", Some("ksh")).expect("port");
+            assert!(port.iter().any(|k| k.code == 2164), "{script}: {port:?}");
+            let oracle: Vec<_> = port.iter().filter(|k| k.code != 2164).cloned().collect();
+            for (shell, accepted) in [("ksh", true), ("bash", false), ("sh", false)] {
+                assert_eq!(
+                    function_tail_cd(script, "-", Some(shell), &port, &oracle),
+                    accepted,
+                    "{shell}: {script}"
+                );
+            }
+        }
+        for (script, accepted) in [
+            ("f() ( x=$(cd /missing) 2> >(cat >&2) )", true),
+            ("f() ( x=$(cd /missing) < <(true) )", false),
+        ] {
+            let oracle = crate::port_keys(script, "-", Some("ksh")).expect("port");
+            assert!(
+                oracle.iter().any(|k| k.code == 2164),
+                "{script}: {oracle:?}"
+            );
+            let port: Vec<_> = oracle.iter().filter(|k| k.code != 2164).cloned().collect();
+            assert_eq!(
+                function_tail_cd(script, "-", Some("bash"), &port, &oracle),
+                accepted,
+                "{script}"
+            );
+        }
+    }
+
+    /// ShellCheck warns for a subshell as the body. Dash returns the status of the `cd` here and
+    /// bash returns 0. `sh` is either of them.
+    #[test]
+    fn a_subshell_body_may_lack_the_warning_only_where_a_run_showed_the_status() {
+        let script = "f() ( x=$(cd /missing) >$(echo /dev/null) )";
+        let oracle = crate::port_keys(script, "-", Some("bash")).expect("port");
+        assert!(oracle.iter().any(|k| k.code == 2164), "{oracle:?}");
+        let port: Vec<_> = oracle.iter().filter(|k| k.code != 2164).cloned().collect();
+        for (shell, accepted) in [("dash", true), ("bash", false), ("sh", false)] {
+            assert_eq!(
+                function_tail_cd(script, "-", Some(shell), &port, &oracle),
+                accepted,
+                "{shell}"
             );
         }
     }
@@ -2516,6 +2922,10 @@ mod tests {
             "#!/bin/bash\na=x; [ \"$a\" != x ] || [ \"$a\" != 'x' ]\n",
             "#!/bin/bash\na=1; (( a != 1 || a != 01 ))\n",
             "#!/bin/bash\na=1; (( a++ == 1 && a++ == 2 ))\n",
+            "#!/bin/bash\na=1 b=1 c=1; (( a != b || a != c ))\n",
+            "#!/bin/bash\na=1 b=1 c=1; [[ $a != \"$b\" || $a != \"$c\" ]]\n",
+            "#!/bin/bash\na=010; [ \"$a\" -eq 10 ] && [[ \"$a\" -eq 010 ]]\n",
+            "#!/bin/bash\na=1; [[ $a -eq 1 && $a -eq 18446744073709551617 ]]\n",
         ] {
             let port = crate::port_keys(script, "-", None).expect("port");
             assert_eq!(port, [], "{script}");
@@ -2551,6 +2961,11 @@ mod tests {
                 vec!["backticks-over-lines"],
             ),
             ("echo '`a\nb`'", "a.bash", vec!["backticks-over-lines"]),
+            (
+                "echo '`\n  printf hello\n`'",
+                "a.bash",
+                vec!["backticks-over-lines"],
+            ),
             (
                 "#!/bin/zsh\necho '`a\nb`'",
                 "-",
@@ -3479,6 +3894,59 @@ mod tests {
             )),
             ["upstream-false-parse-error"]
         );
+    }
+
+    /// The twin of a script with a bare `!` has the script's own file name. The oracle can leave the
+    /// question about it open like any other, and then the difference is not decided.
+    #[cfg(unix)]
+    #[test]
+    fn a_negation_of_nothing_is_not_decided_without_an_answer_on_the_twin() {
+        use crate::oracle::testing::Scratch;
+        use crate::oracle::testing::fake_oracle;
+        let decide = |answer: &str| {
+            let scratch = Scratch::new("negation-question");
+            let runner = fake_oracle(scratch.path(), answer);
+            decided("! # c", "-", Some("bash"), &[], &[key(1072)], &runner)
+                .map(|classes| ids(&classes))
+        };
+        assert_eq!(
+            decide(r#"echo '{"comments":[]}'"#),
+            Ok(vec!["upstream-false-parse-error"])
+        );
+        let why = decide("exit 3").expect_err("no answer");
+        assert!(why.contains("exit 3: "), "{why}");
+    }
+
+    /// One question without an answer leaves the script undecided, so the classes ask no more about
+    /// it: an oracle that hangs costs its allowance once, and not once for each finding. The next
+    /// script gets its questions again.
+    #[cfg(unix)]
+    #[test]
+    fn a_question_without_an_answer_is_the_last_one_about_its_script() {
+        use crate::oracle::testing::Scratch;
+        use crate::oracle::testing::asked_about_the_twin;
+        use crate::oracle::testing::fake_oracle;
+        let script = format!("#!/bin/sh\n{}", "echo 'a\n`b`'\n".repeat(4));
+        let port = crate::port_keys(&script, "-", None).expect("port");
+        assert_eq!(codes(&port), [2016; 4]);
+        let scratch = Scratch::new("one-question");
+        let then = r#"echo asked >>"$0.log"; [ -e "$0.answers" ] || exit 3; exit 1"#;
+        let runner = fake_oracle(scratch.path(), &asked_about_the_twin(true, then));
+        let asked = || {
+            let log = std::fs::read_to_string(scratch.path().join("oracle.log"));
+            log.expect("the questions").lines().count()
+        };
+        let decide =
+            || decided(&script, "-", None, &port, &[], &runner).map(|classes| ids(&classes));
+        for scripts in 1..=2 {
+            let why = decide().expect_err("no answer");
+            assert!(why.contains("exit 3: "), "{why}");
+            assert_eq!(asked(), scripts);
+        }
+        std::fs::write(scratch.path().join("oracle.answers"), "").expect("let it answer");
+        // It confirms the first text alone.
+        assert_eq!(decide(), Ok(Vec::new()));
+        assert_eq!(asked(), 2 + 4);
     }
 
     /// The oracle stops at the `!`, and the port's findings after it still count.
