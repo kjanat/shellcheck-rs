@@ -279,7 +279,7 @@ pub(super) fn check_single_quoted_variables(params: &Parameters, t: &Token, out:
     };
 
     if command_name == "sed" {
-        if !matches_sed_contra(s) {
+        if !matches_sed_contra(params.dialect, s) {
             show(out);
         }
         return;
@@ -599,13 +599,22 @@ fn starts_with_a_command_name(text: &str) -> bool {
     text.lines().next().is_some_and(|line| NAME.is_match(line))
 }
 
-/// Upstream's sed address/command exceptions to SC2016.
-fn matches_sed_contra(s: &str) -> bool {
-    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    RE.get_or_init(|| {
+/// Upstream's sed address/command exceptions to SC2016. A letter outside ASCII that the dialect
+/// takes in a name is part of the name in `$pé`, as `q` is in `$pq`.
+fn matches_sed_contra(dialect: Dialect, s: &str) -> bool {
+    static RE: LazyLock<regex::Regex> = LazyLock::new(|| {
         mk_regex(r"\$[acdgGilpPsxy]($|[^a-zA-Z])|\$\{[[:space:]]*($|/|[acdgGilpPsxy]($|[^a-zA-Z]))")
+    });
+    if !dialect.takes_letters_outside_ascii_in_names() || s.is_ascii() {
+        return RE.is_match(s);
+    }
+    let without_braces = dialect.takes_letters_outside_ascii_without_braces();
+    RE.find_iter(s).any(|exception| {
+        let is_a_name = exception
+            .as_str()
+            .ends_with(|c: char| !c.is_ascii() && cfg::is_variable_start_char(dialect, c));
+        !is_a_name || !(without_braces || exception.as_str().starts_with("${"))
     })
-    .is_match(s)
 }
 
 fn get_find_command(cmd: &Token) -> String {

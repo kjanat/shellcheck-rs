@@ -408,6 +408,7 @@ fn each_check_takes_the_whole_name_with_a_letter_outside_ascii() {
         ("@=1; set @ 1", Some(2121)),
         ("x=1; @=1; echo \"${@$x}\"", Some(2082)),
         ("@=1; echo \"${\"@\"}\"", Some(2297)),
+        ("sed 's/x/${p@}/' f", Some(2016)),
     ];
     let without_braces = [
         ("for @ in 1; do echo \"$@\"; done", Some(2043)),
@@ -417,6 +418,8 @@ fn each_check_takes_the_whole_name_with_a_letter_outside_ascii() {
         ("@='a b'; echo $@", None),
         ("@=1; echo '$@'", Some(2016)),
         ("[[ $@ == $@ ]]", Some(2154)),
+        ("sed 's/x/$p@/' f", Some(2016)),
+        ("sed '$p;s/x/$p@/' f", None),
     ];
     let check = |dialect: Dialect, script: &str, code: Option<i64>| {
         for (name, ascii) in [("aé", "aq"), ("éa", "qa"), ("é", "q")] {
@@ -455,6 +458,9 @@ fn each_check_takes_the_whole_name_with_a_letter_outside_ascii() {
             check(dialect, script, code);
         }
     }
+    // yash reads `$pé` as `$p` and an `é`, and bash reads `${pé}` so too. `$p` is a command of `sed`.
+    assert_eq!(codes_as(Some(Dialect::Yash), "sed 's/x/$pé/' f"), [0; 0]);
+    assert_eq!(codes_as(Some(Dialect::Bash), "sed 's/x/${pé}/' f"), [0; 0]);
     // The other shells take no such name, and the findings stay those of ShellCheck.
     assert_eq!(codes_as(Some(Dialect::Bash), "read -r aé"), [0; 0]);
     assert!(findings(Dialect::Bash, "echo \"${aé}\"")[0].contains("a is referenced"));
