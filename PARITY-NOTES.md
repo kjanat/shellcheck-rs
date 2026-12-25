@@ -878,6 +878,10 @@ twin, or an answer of the oracle that it does not explain, and count as a diverg
 In both cases the port must give exactly one SC1017 for each place, and none where the
 script disables it.
 
+This says that the shell reads on behind the carriage return, not that it accepts the
+whole script. Below that place both tools can refuse the script for another reason, and
+then they must do so with the same findings on the twin.
+
 A carriage return without a line feed between commands, in a plain comment such as
 `# a\rb`, or behind a backslash in double quotes, such as `"a\<CR>b"`, still ends
 the parse in both tools. The shell accepts all three, so that is a bug to fix here.

@@ -2445,8 +2445,8 @@ fn without_continued_words(
 /// A finding on a script without the line continuations at `joins`, at its place in the script
 /// with them. What followed a backslash stands on the next line, and so does what is at or after
 /// any other column in `joins`.
-fn in_the_script(mut key: CommentKey, joins: &[(i64, i64)]) -> CommentKey {
-    let place = |line: &mut i64, column: &mut i64| {
+fn in_the_script(key: CommentKey, joins: &[(i64, i64)]) -> CommentKey {
+    with_each_place(key, |line, column| {
         for (joined, backslash) in joins {
             if *line == *joined && *column >= *backslash {
                 *column -= backslash - 1;
@@ -2455,7 +2455,11 @@ fn in_the_script(mut key: CommentKey, joins: &[(i64, i64)]) -> CommentKey {
                 *line += 1;
             }
         }
-    };
+    })
+}
+
+/// A finding with each line and column of it and of its fix changed.
+fn with_each_place(mut key: CommentKey, place: impl Fn(&mut i64, &mut i64)) -> CommentKey {
     place(&mut key.line, &mut key.column);
     place(&mut key.end_line, &mut key.end_column);
     for replacement in key.fix.iter_mut().flatten() {
@@ -3060,7 +3064,8 @@ fn starts_no_command(
         || ["then", "else", "elif", "fi", "do", "done", "esac"].contains(&word)
 }
 
-/// The script with the command `:` below that many lines, each time in front of what is there.
+/// The script with the command `:` below that many lines, each time in front of what is there. It
+/// takes two columns, which [`without_the_command_in_front`] takes off again.
 fn with_commands_below(script: &str, lines_above: &[usize]) -> String {
     let mut twin = String::new();
     let mut lines = script.split_inclusive('\n');
@@ -4197,6 +4202,19 @@ fn refused_carriage_returns(
     agree_or_explain(classes, &twin, filename, shell, &rest, &answer, runner)
 }
 
+/// A finding on the script of [`with_commands_below`], at its place in the script itself.
+fn without_the_command_in_front(key: CommentKey, lines_above: &[usize]) -> CommentKey {
+    let has_one = |line: i64| {
+        let above = usize::try_from(line - 1);
+        above.is_ok_and(|above| lines_above.contains(&above))
+    };
+    with_each_place(key, |line, column| {
+        if has_one(*line) && *column > 2 {
+            *column -= 2;
+        }
+    })
+}
+
 /// The twin of [`refused_carriage_returns`], and what the port finds in it. `reported` is all that
 /// the port finds in the script. Another class can have taken some of that out of `port`. What the
 /// port says of a directive that the twin lacks must be in the oracle's answer on the script with a
@@ -4289,6 +4307,10 @@ fn twin_without_carriage_returns(
         );
         // The oracle still stops here at a carriage return that the port does not report.
         let answer = answer_for_a_twin(&before_commands, filename, shell, runner)?;
+        let answer: Vec<_> = answer
+            .into_iter()
+            .map(|key| without_the_command_in_front(key, &refused.lines_above_nothing))
+            .collect();
         // An answer that stops above them says nothing of them. Both tools read on behind an error
         // in backticks.
         let stops_above = |k: &CommentKey| match k.code {
@@ -8114,6 +8136,9 @@ mod tests {
                  # shellcheck enable=\r\n;; esac\nx=`# shellcheck foo=bar\rz\n`\n",
             "#!/bin/bash\n# shellcheck disable=1107\n{ a\n# shellcheck foo=bar\rz\n}\necho $y\n",
             "#!/bin/sh\n# shellcheck shell=bash\n# shellcheck disable=2\rz\n",
+            // The command below the first directive moves the second one, and its SC1107.
+            "case x in\na) b\n# shellcheck disable=2\rz\n;; c) # shellcheck foo=bar\rz\n;; esac\n",
+            "if a; then b\n# shellcheck disable=2\rz\nfi # shellcheck foo=bar\rz\n",
         ] {
             assert_a_false_parse_error(&runner, script, "");
         }
@@ -8131,6 +8156,11 @@ mod tests {
                 2,
             ),
             ("{ a\n# shellcheck foo=bar\n# shellcheck foo=bar\rz\n}\n", 3),
+            // The command below the first directive moves the second one.
+            (
+                "if a; then b\n# shellcheck disable=2\rz\nfi # shellcheck foo=bar\rz\n",
+                3,
+            ),
         ] {
             let port = crate::port_keys(script, "-", Some("bash")).expect("port");
             assert_eq!(port.len(), places, "{script:?}");
@@ -8145,6 +8175,11 @@ mod tests {
                 let mut lost = port.clone();
                 lost.remove(finding);
                 assert!(!has_a_twin(&lost), "{script:?}");
+                for columns in [-2, 2] {
+                    let mut shifted = port.clone();
+                    shifted[finding].column += columns;
+                    assert!(!has_a_twin(&shifted), "{script:?}");
+                }
             }
         }
         // Here the oracle stops at a here document above the directives, and says nothing of them.
