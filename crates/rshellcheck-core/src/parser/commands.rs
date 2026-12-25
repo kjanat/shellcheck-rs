@@ -20,6 +20,7 @@ use super::Token;
 use super::ast_lib;
 use super::columns;
 use super::is_cased_letter_outside_ascii;
+use super::is_upstream_variable_char;
 use super::located_syntax_error::NestedText;
 use super::located_syntax_error::without_quotes;
 use crate::interface::ErrorMessage;
@@ -1548,11 +1549,7 @@ impl Parser {
         // escape and reports nothing.
         let bm = self.mark();
         if self.char('\\').is_ok() {
-            if !matches!(self.peek(), Some(c) if c == '_'
-                || c.is_ascii_alphanumeric()
-                || c == ':'
-                || c == '.')
-            {
+            if !matches!(self.peek(), Some(c) if is_upstream_variable_char(c) || ":.".contains(c)) {
                 self.reset(bm);
             }
         } else {

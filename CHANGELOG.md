@@ -53,6 +53,10 @@
   first word. Such a line got no warning.
 - `curl http://h/a&été` gets SC1132, as in ShellCheck. The `&` ends the command
   before a letter outside ASCII too.
+- `echo 'l'été est lé'` gets SC1011, and `"foo`, a line feed and `bar"été` get
+  SC1078 and SC1079, as in ShellCheck. A quote that ends before a letter outside
+  ASCII is suspect too. `"It costs $"é` gets SC1135.
+- `\été` gets no SC1001. The backslash turns off an alias, as in `\ls`.
 - A line continuation in backticks, as in `` `a\ `` and ``b`c``, is no line
   feed. It got SC1078 and SC1079, and ShellCheck gives neither.
 - `é() { echo hi; }` and `function é { echo hi; }` parse, as in bash and

@@ -1610,8 +1610,13 @@ fn function_names_with_a_case(script: &str) -> HashSet<&str> {
 
 /// `text` with another letter for each letter outside ASCII that has a case, except in a word
 /// that is one of `names`. Such a word still names a variable after `$`, `${`, `for` or
-/// `select`, and before `=` or `[`.
-fn with_other_letters(text: &str, names: &HashSet<&str>, other: impl Fn(char) -> char) -> String {
+/// `select`, and before `=` or `[`. A letter right after one of `kept_after` stays too.
+fn with_other_letters(
+    text: &str,
+    names: &HashSet<&str>,
+    kept_after: &[char],
+    other: impl Fn(char) -> char,
+) -> String {
     let mut changed = String::with_capacity(text.len());
     let mut rest = text;
     let mut follows_loop = false;
@@ -1625,12 +1630,11 @@ fn with_other_letters(text: &str, names: &HashSet<&str>, other: impl Fn(char) ->
         if names.contains(word) && !names_a_variable {
             changed.push_str(word);
         } else {
+            let mut is_kept = changed.ends_with(kept_after);
             changed.extend(word.chars().map(|c| {
-                if rshellcheck_core::parser::is_cased_letter_outside_ascii(c) {
-                    other(c)
-                } else {
-                    c
-                }
+                let stays = std::mem::take(&mut is_kept)
+                    || !rshellcheck_core::parser::is_cased_letter_outside_ascii(c);
+                if stays { c } else { other(c) }
             }));
         }
         let Some(separator) = tail.chars().next() else {
@@ -1644,6 +1648,75 @@ fn with_other_letters(text: &str, names: &HashSet<&str>, other: impl Fn(char) ->
         };
         changed.push_str(&tail[..tail.len() - rest.len()]);
     }
+}
+
+/// What both tools say about the letter after a `&` (SC1132), a quote (SC1011, SC1078 and SC1079)
+/// or a `$"` (SC1135) where it has a case, and don't say about one without. It is no name there.
+const CODES_BEFORE_A_LETTER: [i64; 5] = [1132, 1011, 1078, 1079, 1135];
+
+/// The letters outside ASCII with a case that a twin of a script changes.
+struct ChangedLetters<'script> {
+    script: &'script str,
+    /// The words that name a function.
+    names: HashSet<&'script str>,
+    /// The characters with a letter after them that stays.
+    kept_after: &'static [char],
+    /// The codes that both tools must give at the same places for the script itself, because the
+    /// twin has another letter there.
+    apart: &'static [i64],
+}
+
+impl<'script> ChangedLetters<'script> {
+    /// A letter after a `\` is part of no name of a variable: both tools read an escape there, or
+    /// the name of a command that is no alias.
+    const AFTER_A_BACKSLASH: &'static [char] = &['\\'];
+
+    fn all(script: &'script str) -> Self {
+        Self {
+            script,
+            names: function_names_with_a_case(script),
+            kept_after: Self::AFTER_A_BACKSLASH,
+            apart: &CODES_BEFORE_A_LETTER,
+        }
+    }
+
+    /// All but the letters that the [`CODES_BEFORE_A_LETTER`] are about, so that the comparison
+    /// covers these codes too, also behind a loop that ends the port's reading of the script.
+    fn in_names(script: &'script str) -> Self {
+        Self {
+            kept_after: &['\\', '\'', '"', '`', '&'],
+            apart: &[],
+            ..Self::all(script)
+        }
+    }
+
+    /// The script with `other` for each of the letters.
+    fn twin(&self, other: impl Fn(char) -> char) -> String {
+        with_other_letters(self.script, &self.names, self.kept_after, other)
+    }
+
+    /// The findings with `other` for the letters in their messages. SC1001 names the letter after
+    /// a `\`.
+    fn renamed(&self, keys: &[CommentKey], other: impl Fn(char) -> char) -> Vec<CommentKey> {
+        let message = |k: &CommentKey| {
+            if k.code == 1001 {
+                k.message.clone()
+            } else {
+                with_other_letters(&k.message, &self.names, Self::AFTER_A_BACKSLASH, &other)
+            }
+        };
+        keys.iter()
+            .map(|k| CommentKey {
+                message: message(k),
+                ..k.clone()
+            })
+            .collect()
+    }
+}
+
+/// A letter that has no case, for each letter.
+const fn without_case(_: char) -> char {
+    '日'
 }
 
 /// The letter next to this one that has the same case, or the letter itself where none is.
@@ -1712,37 +1785,23 @@ fn is_a_signal_of_the_oracle(
 /// of a variable because it has a case. The twin of the script has a letter without a case for
 /// each one. The port must answer the same for both. The oracle must answer the same for another
 /// letter with a case, so its answer depends on the case alone, and what it answers for the twin
-/// is compared with the port. An SC1132 is no part of the difference: the `&` before such a letter
-/// ends the command, and both tools must say so at the same places.
-fn letters_with_a_case(
+/// is compared with the port. A code that is apart is no part of the difference: both tools must
+/// give the same ones for the script itself.
+fn explain_letters(
     classes: &[&'static Deviation],
-    script: &str,
+    letters: &ChangedLetters,
     filename: &str,
     shell: Option<&str>,
     port: &[CommentKey],
     oracle: &[CommentKey],
     runner: Option<&Oracle>,
 ) -> Option<Vec<&'static Deviation>> {
-    if !script.contains(rshellcheck_core::parser::is_cased_letter_outside_ascii) {
-        return None;
-    }
-    let names = function_names_with_a_case(script);
-    let without_case = |text: &str| with_other_letters(text, &names, |_| '日');
-    let with_neighbours =
-        |text: &str| with_other_letters(text, &names, neighbour_with_the_same_case);
-    let twin = without_case(script);
-    let neighbour = with_neighbours(script);
+    let script = letters.script;
+    let twin = letters.twin(without_case);
+    let neighbour = letters.twin(neighbour_with_the_same_case);
     if twin == script || neighbour == script {
         return None;
     }
-    let renamed = |keys: &[CommentKey], letters: &dyn Fn(&str) -> String| -> Vec<CommentKey> {
-        keys.iter()
-            .map(|k| CommentKey {
-                message: letters(&k.message),
-                ..k.clone()
-            })
-            .collect()
-    };
     let ask = |text: &str, shell: Option<&str>| oracle_on_a_twin(runner?, text, filename, shell);
     // Where the oracle refuses the dialect, its answers for the floor tell how it reads the
     // letters.
@@ -1778,16 +1837,14 @@ fn letters_with_a_case(
         return None;
     }
     let rest: Vec<_> = port.iter().filter(|k| !is_a_signal(k)).cloned().collect();
-    let without_ampersands = |keys: &[CommentKey]| -> Vec<CommentKey> {
-        keys.iter().filter(|k| k.code != 1132).cloned().collect()
+    let only = |apart: bool, keys: &[CommentKey]| -> Vec<CommentKey> {
+        let is_one = |k: &&CommentKey| letters.apart.contains(&k.code) == apart;
+        keys.iter().filter(is_one).cloned().collect()
     };
-    let ampersands = |keys: &[CommentKey]| -> Vec<CommentKey> {
-        keys.iter().filter(|k| k.code == 1132).cloned().collect()
-    };
-    if without_ampersands(&keys) != renamed(&without_ampersands(&rest), &without_case) {
+    if only(false, &keys) != letters.renamed(&only(false, &rest), without_case) {
         return None;
     }
-    if ask(&neighbour, shell)? != renamed(oracle, &with_neighbours) {
+    if ask(&neighbour, shell)? != letters.renamed(oracle, neighbour_with_the_same_case) {
         return None;
     }
     let answer = ask(&twin, shell)?;
@@ -1797,12 +1854,37 @@ fn letters_with_a_case(
     } else {
         answer.clone()
     };
-    let reads_them_the_same = renamed(&without_ampersands(&for_the_script), &without_case)
-        == without_ampersands(&for_the_twin);
-    if reads_them_the_same || ampersands(port) != ampersands(&for_the_script) {
+    let reads_them_the_same =
+        letters.renamed(&only(false, &for_the_script), without_case) == only(false, &for_the_twin);
+    if reads_them_the_same || only(true, port) != only(true, &for_the_script) {
         return None;
     }
     agree_or_explain(classes, &twin, filename, shell, &keys, &answer, runner)
+}
+
+/// The evidence of [`explain_letters`] for one of the two ways to change the letters. Each one is
+/// enough.
+fn letters_with_a_case(
+    classes: &[&'static Deviation],
+    script: &str,
+    filename: &str,
+    shell: Option<&str>,
+    port: &[CommentKey],
+    oracle: &[CommentKey],
+    runner: Option<&Oracle>,
+) -> Option<Vec<&'static Deviation>> {
+    if !script.contains(rshellcheck_core::parser::is_cased_letter_outside_ascii) {
+        return None;
+    }
+    let explain = |letters: &ChangedLetters| {
+        explain_letters(classes, letters, filename, shell, port, oracle, runner)
+    };
+    let in_names = ChangedLetters::in_names(script);
+    explain(&in_names).or_else(|| {
+        let all = ChangedLetters::all(script);
+        let is_another = all.twin(without_case) != in_names.twin(without_case);
+        is_another.then(|| explain(&all)).flatten()
+    })
 }
 
 /// The interpreter to ask about a script: the one for the shell that the port checks it as, so
@@ -4672,6 +4754,13 @@ mod tests {
             "#!/bin/sh\ntrap 'echo' \"$é\" ${é}\n",
             // Both tools give SC1132 for each `&`, and neither gives one in the twin.
             "#!/bin/bash\necho a&é=1\ntrap 'a&ß=1' EXIT; echo a&b\n",
+            // The same for what comes after a quote, and for a `\` that turns off an alias.
+            "#!/bin/bash\necho 'l'été 'a\nb1'é \"c\nd\"É \"$\"é `e\nf`é \"$é\"\n",
+            "#!/bin/bash\n\\été \"$é\" \\é `\\\\É \\\\ß`\né=1 \\é\n",
+            // The port stops at the loop, and the oracle goes on to the quotes and the `&`.
+            "for ß in \"3\n\"\"",
+            "#!/bin/dash\nfor Σ in \"a\n\"é",
+            "#!/bin/bash\nfor É in 'l'été a&é",
             // A line can continue between the parts of the function's head, and after `for`.
             "#!/bin/bash\né \\\n() { echo; }\né=1; é\n",
             "#!/bin/bash\nmy_é\\\n \\\n ( \\\n ) { echo; }; my_é \"$é\"\n",
@@ -4708,20 +4797,51 @@ mod tests {
         }
     }
 
+    /// Both tools give these for a letter that has a case, and neither for one without. None of
+    /// them is about the name of a variable.
     #[test]
-    fn a_letter_explains_no_missing_sc1132() {
+    fn a_letter_explains_no_missing_finding_beside_a_name() {
         let Some(runner) = crate::oracle::test_oracle() else {
             return;
         };
-        for script in [
-            "#!/bin/bash\ncurl http://h/a&été\n",
-            "#!/bin/bash\ncurl http://h/?a=1&été=2\n",
-            "#!/bin/zsh\ncurl http://h/?a=1&été=2\n",
+        for (script, codes) in [
+            ("#!/bin/bash\ncurl http://h/a&été\n", &[1132][..]),
+            ("#!/bin/bash\ncurl http://h/?a=1&été=2\n", &[1132]),
+            ("#!/bin/zsh\ncurl http://h/?a=1&été=2\n", &[1132]),
+            ("#!/bin/bash\necho 'l'été est lé'\n", &[1011]),
+            ("#!/bin/sh\necho 'it'ß \"$ß\"\n", &[1011]),
+            (
+                "#!/bin/bash\nx=\"foo\nbar\"été\necho \"$x\"\n",
+                &[1078, 1079],
+            ),
+            ("#!/bin/zsh\necho 'foo\nba1'été \"$é\"\n", &[1078, 1079]),
+            ("#!/bin/bash\necho `foo\necho `été\n", &[1078, 1079]),
+            ("#!/bin/bash\necho \"It costs $\"été\n", &[1135]),
         ] {
             let (port, oracle) = both(script, None, &runner);
-            let without: Vec<_> = port.iter().filter(|k| k.code != 1132).cloned().collect();
-            assert!(without.len() < port.len(), "{script}");
-            let classes = sanctioned(script, "-", None, &without, &oracle, Some(&runner));
+            for code in codes {
+                let without: Vec<_> = port.iter().filter(|k| k.code != *code).cloned().collect();
+                assert!(without.len() < port.len(), "{script}: {code}");
+                let classes = sanctioned(script, "-", None, &without, &oracle, Some(&runner));
+                assert!(classes.is_empty(), "{script}: {code} {:?}", ids(&classes));
+            }
+        }
+    }
+
+    /// Both tools read `\é` as an escape of a character, but not where it starts a command.
+    #[test]
+    fn a_letter_explains_no_sc1001_on_the_name_of_a_command() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        for script in ["#!/bin/bash\n\\été a\n", "#!/bin/sh\n\\été \"$é\" $x\n"] {
+            let (mut port, oracle) = both(script, None, &runner);
+            assert!(!codes(&port).contains(&1001) && !codes(&oracle).contains(&1001));
+            let (letter, _) = both("#!/bin/bash\n\\日té a\n", None, &runner);
+            let mut extra = letter.into_iter().find(|k| k.code == 1001).expect("SC1001");
+            extra.message = extra.message.replace('日', "é");
+            port.insert(0, extra);
+            let classes = sanctioned(script, "-", None, &port, &oracle, Some(&runner));
             assert!(classes.is_empty(), "{script}: {:?}", ids(&classes));
         }
     }
@@ -4742,19 +4862,29 @@ mod tests {
         );
         let names = function_names_with_a_case(script);
         assert_eq!(
-            with_other_letters(script, &names, |_| '日'),
+            with_other_letters(script, &names, &[], |_| '日'),
             "É() { 日=1; }; function  ǆ { É \"$日\" a日; }\nfunction\n日 (\n)\n日=日"
         );
         assert_eq!(
-            with_other_letters(script, &names, neighbour_with_the_same_case),
+            with_other_letters(script, &names, &[], neighbour_with_the_same_case),
             "É() { à=1; }; function  ǆ { É \"$Ê\" aÊ; }\nfunction\nǄ (\n)\n日=ê"
         );
         assert_eq!(neighbour_with_the_same_case('ÿ'), 'þ');
+        let script = "\\été \"\\$é\" \\é=é 'é'été a&é";
+        assert_eq!(
+            ChangedLetters::all(script).twin(without_case),
+            "\\ét日 \"\\$日\" \\é=日 '日'日t日 a&日"
+        );
+        assert_eq!(
+            ChangedLetters::in_names(script).twin(without_case),
+            "\\ét日 \"\\$日\" \\é=日 'é'ét日 a&é"
+        );
         // The name of a function is the name of a variable in these places.
         assert_eq!(
             with_other_letters(
                 "É=1 É+=2 É[1]=3; for  É in ${É} ${!É}; do É; done",
                 &HashSet::from(["É"]),
+                &[],
                 |_| '日'
             ),
             "日=1 日+=2 日[1]=3; for  日 in ${日} ${!日}; do É; done"
@@ -4936,7 +5066,15 @@ mod tests {
                 "letters-outside-ascii",
             ),
             (
+                "#!/bin/bash\necho 'l'été 'a\nb1'é \"c\nd\"É \"$\"é \"$é\"\n\\été \\é\n",
+                "letters-outside-ascii",
+            ),
+            (
                 "#!/bin/bash\né \\\n() { echo; }\né=1; é $1\n",
+                "letters-outside-ascii",
+            ),
+            (
+                "#!/bin/bash\nfor É in 'l'été \"a\nb\"É",
                 "letters-outside-ascii",
             ),
             (

@@ -1221,9 +1221,24 @@ that its answer depends on the case alone. Its answer for the twin is then
 compared with the port's. SC3049 is about the case of a letter in the name of a
 signal, and `日` has none. Both tools must give it for the script itself. For
 `trap 'echo' "$é"` in `sh`, where ShellCheck reads an expansion, it must give
-the port's SC3049 with a `\` before the `$`. SC1132 for the `&` in `a&é=1` is no
-part of the difference, since every shell ends the command there: both tools
-must give the same ones for the script itself.
+the port's SC3049 with a `\` before the `$`.
+
+The deviation covers names of variables only. `variableChars` also tells what
+comes after a quote, a `&` or a `\`, and there the port takes the letters that
+ShellCheck takes:
+
+- SC1132 for the `&` in `a&é=1`, since every shell ends the command there.
+- SC1011 for `echo 'l'été est lé'`, where bash finds no end of the last quote,
+  and SC1078 and SC1079 for `"foo`, a line feed and `bar"été`.
+- SC1135 for `"It costs $"é`.
+- No SC1001 for `\été a`, where the `\` turns off an alias.
+
+Both tools must give the same SC1132, SC1011, SC1078, SC1079 and SC1135 for the
+script itself. Where ShellCheck reads on behind a `for é in` at which the port
+stops, it can give more of them. The harness then leaves the letters after a
+quote and after a `&` in the twin, and compares these codes as all others. A
+letter after a `\` always stays in the twin, so an SC1001 of one tool alone stays
+a difference.
 
 ## A filename that starts with `-`
 

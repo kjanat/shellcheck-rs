@@ -1503,7 +1503,7 @@ impl Parser {
     /// closing quote, suggests the quote was meant to stay open.
     pub(super) fn suspect_char_after_quotes(&self) -> Option<char> {
         match self.peek() {
-            Some(c) if c.is_ascii_alphanumeric() || c == '_' || c == '%' => Some(c),
+            Some(c) if is_upstream_variable_char(c) || c == '%' => Some(c),
             _ => None,
         }
     }
@@ -1940,7 +1940,8 @@ const STOPPED_PARSE_CODES: [i64; 6] = [1009, 1070, 1072, 1073, 1088, 1089];
 /// categories Lu, Lt or Ll.
 ///
 /// `variableStart` and `variableChars` take one. The shells take it in the name of a function,
-/// and never in the name of a variable, so the port reads it in the first only.
+/// and never in the name of a variable, so the port reads it in the first, and as the start of a
+/// word after a quote, a `&` or a `\`.
 #[must_use]
 pub fn is_cased_letter_outside_ascii(c: char) -> bool {
     static CASED: std::sync::LazyLock<Option<regex::Regex>> =
@@ -1949,6 +1950,12 @@ pub fn is_cased_letter_outside_ascii(c: char) -> bool {
         && CASED
             .as_ref()
             .is_some_and(|cased| cased.is_match(c.encode_utf8(&mut [0; 4])))
+}
+
+/// `variableChars`, for the places that look for the start of a word and not for the name of a
+/// variable.
+fn is_upstream_variable_char(c: char) -> bool {
+    c == '_' || c.is_ascii_alphanumeric() || is_cased_letter_outside_ascii(c)
 }
 
 /// Parse as the shell reads, and again as upstream reads when the script still

@@ -15,6 +15,7 @@ use super::UNICODE_DOUBLE_QUOTES;
 use super::UNICODE_SINGLE_QUOTES;
 use super::ast_lib;
 use super::is_glob_class_terminator;
+use super::is_upstream_variable_char;
 use super::unescape_backtick;
 use crate::syntax_error::Construct;
 use reblessive::Stk;
@@ -1473,7 +1474,7 @@ impl Parser {
         if self.char('"').is_ok() {
             let _ = self.char('"');
             if let Some(c) = self.peek() {
-                let any_var = c == '_' || c.is_ascii_alphanumeric() || "-$?!#@*".contains(c);
+                let any_var = is_upstream_variable_char(c) || "-$?!#@*".contains(c);
                 ok = any_var && c != '*' && c != '$';
             }
         }

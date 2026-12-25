@@ -2014,6 +2014,27 @@ mod keyword_separator_and_failure_tests {
         assert!(!has("echo a & été\n", 1132, 1, 8));
     }
 
+    // suspectCharAfterQuotes = variableChars <|> char '%'
+
+    /// Bash finds no end of the last quote in the first script, and joins the two parts of each
+    /// other word. A letter without a case, such as `日`, says nothing to `ShellCheck`.
+    #[test]
+    fn a_quote_that_ends_before_a_letter_outside_ascii_is_suspect() {
+        assert!(has("echo 'l'été est lé'\n", 1011, 1, 8));
+        assert!(has("echo 'it'ß\n", 1011, 1, 9));
+        for (script, end) in [
+            ("echo \"foo\nbar\"été\n", 4),
+            ("echo 'foo\nba1'Été\n", 4),
+            ("echo `foo\necho `été\n", 6),
+        ] {
+            assert!(has(script, 1078, 1, 6), "{script:?}");
+            assert!(has(script, 1079, 2, end), "{script:?}");
+            let without_case = script.replace(['é', 'É'], "日");
+            assert!(!has(&without_case, 1078, 1, 6), "{without_case:?}");
+        }
+        assert!(!has("echo 'it'日\n", 1011, 1, 9));
+    }
+
     // readGenericEscaped = ... return $ if x == '\n' then [] else ['\\', x]
 
     /// A line continuation in backticks puts no line feed in the text.
@@ -2025,6 +2046,26 @@ mod keyword_separator_and_failure_tests {
         for script in ["echo `a\\\n\n`b\n", "echo `\\\\\n`b\n"] {
             assert!(has(script, 1078, 1, 6), "{script:?}");
         }
+    }
+
+    // quoteForEscape: anyVar = variableStart <|> digit <|> specialVariable
+
+    #[test]
+    fn a_quote_that_ends_for_a_dollar_before_a_letter_outside_ascii_is_an_escape() {
+        assert!(has("echo \"It costs $\"été\n", 1135, 1, 16));
+        assert!(has("echo \"foo $\"\"été\"\n", 1135, 1, 11));
+        assert!(!has("echo \"It costs $\"日\n", 1135, 1, 16));
+    }
+
+    // readCmdName = ... optional . try $ char '\\' >> lookAhead (variableChars <|> oneOf ":.")
+
+    /// `\été` runs the command `été` and no alias with that name.
+    #[test]
+    fn a_backslash_before_a_command_outside_ascii_is_no_escape() {
+        for script in ["\\été a\n", "été() { :; }; \\été\n", "\\É\n"] {
+            assert!(parses(script) && notes(script).is_empty(), "{script:?}");
+        }
+        assert!(has("echo \\été\n", 1001, 1, 6));
     }
 
     // functionChars = variableChars <|> ..., and variableChars = upper <|> lower <|> ...
