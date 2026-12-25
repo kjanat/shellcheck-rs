@@ -3042,29 +3042,45 @@ fn accepts_where_it_runs(
     if shell_accepts(script, interpreter) == Some(true) {
         return true;
     }
-    let lines = (interpreter == "bash").then(|| lines_until_extglob(script, filename, shell));
-    lines.flatten().is_some_and(|lines| {
-        let mut rest = script.split_inclusive('\n');
-        let mut start: String = rest.by_ref().take(lines).collect();
-        // Bash drops a zero byte from a script.
-        while start.replace('\0', "").ends_with("\\\n")
-            && let Some(line) = rest.next()
-        {
-            start.push_str(line);
+    // Bash drops a zero byte from a script, and the parser does not.
+    if interpreter != "bash" || script.contains('\0') {
+        return false;
+    }
+    let Some(option) = lines_that_set_extglob(script, filename, shell) else {
+        return false;
+    };
+    let lines: Vec<&str> = script.split_inclusive('\n').collect();
+    let (Some(above), Some(own)) = (lines.get(..option.start), lines.get(option.clone())) else {
+        return false;
+    };
+    let above = above.concat();
+    let mut start = format!("{above}{}", own.concat());
+    for line in &lines[option.end..] {
+        if !start.ends_with("\\\n") {
+            break;
         }
-        let args = ["-O", "extglob", "-n"];
-        // The parser drops a carriage return, which makes another option or command of the word.
-        !start.contains('\r')
-            && shell_accepts(&start, interpreter) == Some(true)
-            && crate::shells::shell_parses(interpreter, &args, script) == Some(true)
-    })
+        start.push_str(line);
+    }
+    // The parser drops a carriage return and takes a no-break space for a space. Bash does neither.
+    let is_plain = |byte| matches!(byte, b'\t' | b'\n' | b' '..=b'~');
+    let accepts = |text: &str| shell_accepts(text, interpreter) == Some(true);
+    own.concat().bytes().all(is_plain)
+        && !above.ends_with("\\\n")
+        // A command starts on that line: in a quote or a here document, bash would take the `)` too.
+        && accepts(&above)
+        && !accepts(&format!("{above})\n"))
+        && accepts(&start)
+        && crate::shells::shell_parses(interpreter, &["-O", "extglob", "-n"], script) == Some(true)
 }
 
-/// How many lines a script has up to the end of the first `shopt -s extglob` that always runs: one
-/// in no function, condition, list, pipeline or subshell. `None` without one, and where another
-/// `shopt` can switch the option off. Also `None` with an extended glob in a substitution before it:
-/// `-n` reads none in a here document, in backticks or in `[[ .. ]]`.
-fn lines_until_extglob(script: &str, filename: &str, shell: Option<&str>) -> Option<usize> {
+/// The lines, counted from 0, of the first `shopt -s extglob` that always runs: one in no function,
+/// condition, list, pipeline or subshell, and behind no command that can end its line. `None`
+/// without one, and where [`leaves_extglob_on`] or [`reads_an_extended_glob`] says so.
+fn lines_that_set_extglob(
+    script: &str,
+    filename: &str,
+    shell: Option<&str>,
+) -> Option<std::ops::Range<usize>> {
     use rshellcheck_core::ast::InnerToken;
     let parsed = rshellcheck_core::parser::parse_script_with(
         filename,
@@ -3072,31 +3088,7 @@ fn lines_until_extglob(script: &str, filename: &str, shell: Option<&str>) -> Opt
         shell.is_some(),
         shell_hint(filename, shell),
     );
-    let literal = rshellcheck_core::ast_lib::get_literal_string;
-    let sets = |words: &[Option<String>]| {
-        let words: Option<Vec<&str>> = words.iter().map(Option::as_deref).collect();
-        words.is_some_and(|words| match words.as_slice() {
-            ["shopt", "-s", options @ ..] => {
-                options.contains(&"extglob") && !options.iter().any(|o| o.starts_with('-'))
-            }
-            _ => false,
-        })
-    };
     let root = parsed.root?;
-    let mut is_certain = true;
-    root.visit_preorder(&mut |token| match &*token.inner {
-        InnerToken::T_Function { name, .. } => is_certain &= name != "shopt",
-        InnerToken::T_SimpleCommand { words, .. } => {
-            let words: Vec<_> = words.iter().map(literal).collect();
-            let is = |word: &Option<String>, expected| word.as_deref() == Some(expected);
-            let only_sets = words.get(1).is_some_and(|word| is(word, "-s"));
-            let names = |word: &Option<String>| word.is_none() || is(word, "extglob");
-            is_certain &= !words.iter().any(|word| is(word, "shopt"))
-                || is(&words[0], "shopt") && only_sets
-                || !words.iter().any(names);
-        }
-        _ => {}
-    });
     let mut top = &root;
     while let InnerToken::T_Annotation { token, .. } = &*top.inner {
         top = token;
@@ -3104,7 +3096,8 @@ fn lines_until_extglob(script: &str, filename: &str, shell: Option<&str>) -> Opt
     let InnerToken::T_Script { commands, .. } = &*top.inner else {
         return None;
     };
-    let (index, line) = commands.iter().enumerate().find_map(|(index, command)| {
+    let line = |position: &Position| usize::try_from(position.line).ok()?.checked_sub(1);
+    let (index, lines) = commands.iter().enumerate().find_map(|(index, command)| {
         let mut command = command;
         loop {
             command = match &*command.inner {
@@ -3114,29 +3107,230 @@ fn lines_until_extglob(script: &str, filename: &str, shell: Option<&str>) -> Opt
                 },
                 InnerToken::T_Redirecting { redirs, cmd } if redirs.is_empty() => cmd,
                 InnerToken::T_SimpleCommand { assignments, words } if assignments.is_empty() => {
-                    let texts: Vec<_> = words.iter().map(literal).collect();
-                    let last = words.last().filter(|_| sets(&texts))?;
-                    return Some((index, parsed.positions.get(&last.id())?.1.line));
+                    shopt_that_keeps_extglob(words).filter(|sets| *sets)?;
+                    let start = line(&parsed.positions.get(&words.first()?.id())?.0)?;
+                    let end = line(&parsed.positions.get(&words.last()?.id())?.1)?;
+                    return Some((index, start..end + 1));
                 }
                 _ => return None,
             };
         }
     })?;
-    for command in &commands[..index] {
-        command.visit_preorder(&mut |token| {
-            if matches!(
-                &*token.inner,
-                InnerToken::T_DollarExpansion(_)
-                    | InnerToken::T_DollarBraceCommandExpansion { .. }
-                    | InnerToken::T_Backticked(_)
-            ) {
-                token.visit_preorder(&mut |token| {
-                    is_certain &= !matches!(&*token.inner, InnerToken::T_Extglob { .. });
-                });
-            }
+    let mut functions = Vec::new();
+    root.visit_preorder(&mut |token| {
+        if let InnerToken::T_Function { name, .. } = &*token.inner {
+            functions.push(name.clone());
+        }
+    });
+    let is_above = |command: &Token| {
+        let end = parsed.positions.get(&command.id());
+        let end = end.and_then(|(_, end)| line(end));
+        end.is_some_and(|end| end < lines.start)
+    };
+    let before = &commands[..index];
+    let is_certain = leaves_extglob_on(&root, &functions)
+        && !before.iter().any(reads_an_extended_glob)
+        && before
+            .iter()
+            .all(|command| is_above(command) || never_ends_its_line(command, &functions));
+    is_certain.then_some(lines)
+}
+
+/// Whether a command is a plain `shopt` that leaves `extglob` as it is (`false`) or sets it (`true`).
+/// `None` for each other command, and for the option that lets an alias replace one.
+fn shopt_that_keeps_extglob(words: &[Token]) -> Option<bool> {
+    let words = words
+        .iter()
+        .map(rshellcheck_core::ast_lib::get_literal_string);
+    let words: Vec<String> = words.collect::<Option<_>>()?;
+    let [name, mode, options @ ..] = words.as_slice() else {
+        return None;
+    };
+    let has = |name: &str| options.iter().any(|option| option == name);
+    let is_plain = name == "shopt"
+        && matches!(mode.as_str(), "-s" | "-u" | "-q" | "-p")
+        && !options.is_empty()
+        && !options.iter().any(|option| option.starts_with('-'))
+        && !has("expand_aliases")
+        && (mode == "-s" || !has("extglob"));
+    is_plain.then(|| has("extglob"))
+}
+
+/// Whether nothing in a script can keep `shopt -s extglob` from its work, or undo it: no other text
+/// names `shopt`, the option or `noexec`, and no command runs a text that the parser does not read.
+fn leaves_extglob_on(root: &Token, functions: &[String]) -> bool {
+    use rshellcheck_core::ast::InnerToken;
+    use rshellcheck_core::ast_lib::get_literal_string_ext;
+    let names_it = |text: &str| {
+        let mut names = ["shopt", "extglob", "noexec"].iter();
+        names.any(|name| text.contains(name))
+    };
+    let named = |token: &Token| {
+        let mut count = 0;
+        token.visit_preorder(&mut |token| {
+            count += usize::from(match &*token.inner {
+                InnerToken::T_Literal(text)
+                | InnerToken::T_SingleQuoted(text)
+                | InnerToken::T_DollarSingleQuoted(text) => names_it(text),
+                // The name can have quotes within, as in `sho"pt"`.
+                InnerToken::T_NormalWord(_) => {
+                    get_literal_string_ext(token, &|_| Some(String::new()))
+                        .is_some_and(|text| names_it(&text))
+                }
+                _ => false,
+            });
         });
-    }
-    usize::try_from(line).ok().filter(|_| is_certain)
+        count
+    };
+    let mut allowed = 0;
+    let mut is_certain = !functions.iter().any(|name| name == "shopt");
+    root.visit_preorder(&mut |token| match &*token.inner {
+        InnerToken::T_Script { shebang, .. } => {
+            if let InnerToken::T_Literal(text) = &*shebang.inner {
+                is_certain &= !text.split_whitespace().any(is_noexec_flag);
+            }
+        }
+        InnerToken::T_SimpleCommand { words, .. } => {
+            if shopt_that_keeps_extglob(words).is_some() {
+                allowed += named(token);
+            }
+            is_certain &= runs_only_what_it_shows(words);
+        }
+        _ => {}
+    });
+    is_certain && named(root) == allowed
+}
+
+/// `-n`, also among other letters.
+fn is_noexec_flag(word: &str) -> bool {
+    word.starts_with('-') && word.contains('n')
+}
+
+/// `false` for `eval`, for a `trap` that runs between two commands, and for a `set` that may switch
+/// `noexec` on. The name can stand behind another one, such as `builtin`.
+fn runs_only_what_it_shows(words: &[Token]) -> bool {
+    let words = words
+        .iter()
+        .map(rshellcheck_core::ast_lib::get_literal_string);
+    let words: Vec<Option<String>> = words.collect();
+    let after = |name: &str| {
+        let place = words.iter().position(|word| word.as_deref() == Some(name));
+        place.map_or(&[][..], |place| &words[place..])
+    };
+    let is_late = |signal: &Option<String>| {
+        let signal = signal.as_ref().map(|signal| signal.to_uppercase());
+        signal.is_some_and(|signal| !["DEBUG", "ERR", "RETURN"].contains(&signal.as_str()))
+    };
+    after("eval").is_empty()
+        && after("trap").iter().skip(2).all(is_late)
+        && after("set")
+            .iter()
+            .take_while(|word| word.as_deref() != Some("--"))
+            .all(|word| word.as_deref().is_some_and(|word| !is_noexec_flag(word)))
+}
+
+/// Whether a command that runs before the option may have an extended glob in a substitution. `-n`
+/// does not read all of them: none in a here document, in backticks or in `[[ .. ]]`. Bash always
+/// reads such a glob behind `==`, `=` or `!=` in `[[ .. ]]`. The parser reads no `<(` in `${x:-<(..)}`.
+fn reads_an_extended_glob(command: &Token) -> bool {
+    use rshellcheck_core::ast::ConditionType;
+    use rshellcheck_core::ast::InnerToken;
+    let is_substitution = |token: &Token| {
+        matches!(
+            &*token.inner,
+            InnerToken::T_DollarExpansion(_)
+                | InnerToken::T_DollarBraceCommandExpansion { .. }
+                | InnerToken::T_Backticked(_)
+                | InnerToken::T_ProcSub { .. }
+        )
+    };
+    let count = |token: &Token, is: &dyn Fn(&Token) -> bool| {
+        let mut count = 0;
+        token.visit_preorder(&mut |token| count += usize::from(is(token)));
+        count
+    };
+    let is_glob = |token: &Token| matches!(&*token.inner, InnerToken::T_Extglob { .. });
+    let mut reads_one = false;
+    command.visit_preorder(&mut |token| {
+        if let InnerToken::T_Literal(text) = &*token.inner {
+            reads_one |= text.contains("<(") || text.contains(">(");
+        }
+        if is_substitution(token) {
+            let mut patterns = 0;
+            token.visit_preorder(&mut |token| {
+                if let InnerToken::TC_Binary { typ, op, rhs, .. } = &*token.inner
+                    && *typ == ConditionType::DoubleBracket
+                    && matches!(op.as_str(), "==" | "=" | "!=")
+                    && count(rhs, &is_substitution) == 0
+                {
+                    patterns += count(rhs, &is_glob);
+                }
+            });
+            reads_one |= count(token, &is_glob) > patterns;
+        }
+    });
+    reads_one
+}
+
+/// Whether a command cannot make bash drop the rest of its line, as an error in an expansion or an
+/// assignment does. Only a few commands with plain words count, and a `[[ .. ]]` that compares texts.
+fn never_ends_its_line(command: &Token, functions: &[String]) -> bool {
+    use rshellcheck_core::ast::ConditionType;
+    use rshellcheck_core::ast::InnerToken;
+    let literal = rshellcheck_core::ast_lib::get_literal_string;
+    let is_safe = |word: &Token| {
+        literal(word).is_some_and(|name| {
+            [":", "cat", "echo", "set", "shopt", "true"].contains(&name.as_str())
+                && !functions.contains(&name)
+        })
+    };
+    let mut is_plain = true;
+    command.visit_preorder(&mut |token| {
+        is_plain &= match &*token.inner {
+            InnerToken::T_Pipeline { commands, .. } => commands.len() == 1,
+            InnerToken::T_SimpleCommand { assignments, words } => {
+                assignments.is_empty()
+                    && words.first().is_some_and(is_safe)
+                    && words.iter().all(|word| literal(word).is_some())
+            }
+            InnerToken::T_FdRedirect { fd, .. } => fd.bytes().all(|byte| byte.is_ascii_digit()),
+            InnerToken::T_Condition { typ, .. } => *typ == ConditionType::DoubleBracket,
+            InnerToken::TC_Binary { op, .. } => matches!(op.as_str(), "==" | "=" | "!="),
+            InnerToken::T_DollarBraced { op, .. } => is_plain_reference(op),
+            InnerToken::T_Redirecting { .. }
+            | InnerToken::T_HereDoc { .. }
+            | InnerToken::T_NormalWord(_)
+            | InnerToken::T_DoubleQuoted(_)
+            | InnerToken::T_SingleQuoted(_)
+            | InnerToken::T_ParamSubSpecialChar(_)
+            | InnerToken::T_Extglob { .. }
+            | InnerToken::T_Literal(_) => true,
+            _ => false,
+        };
+    });
+    is_plain
+}
+
+/// Whether the text between `${` and `}` is a name, alone or with `-` or `:-` behind it. That mark is
+/// a part of its own, but in a here document it stands in the first one.
+fn is_plain_reference(op: &Token) -> bool {
+    use rshellcheck_core::ast::InnerToken;
+    let InnerToken::T_NormalWord(parts) = &*op.inner else {
+        return false;
+    };
+    let Some(InnerToken::T_Literal(first)) = parts.first().map(|part| &*part.inner) else {
+        return false;
+    };
+    let mark = first.trim_start_matches(|c: char| c.is_ascii_alphanumeric() || c == '_');
+    let has_name = first.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_');
+    let gives_default = |mark: &str| mark.starts_with('-') || mark.starts_with(":-");
+    let is_mark = |part: &Token| matches!(&*part.inner, InnerToken::T_ParamSubSpecialChar(mark) if gives_default(mark));
+    has_name
+        && if mark.is_empty() {
+            parts.get(1).is_none_or(is_mark)
+        } else {
+            gives_default(mark)
+        }
 }
 
 /// The script with each edit. `None` where the text that an edit replaces is not there.
@@ -5934,6 +6128,116 @@ mod tests {
         }
     }
 
+    /// Bash runs each of these and then reads an extended glob.
+    const STARTS_WITH_EXTGLOB: &[&str] = &[
+        "shopt -s extglob\n",
+        "echo; shopt -s nullglob extglob; echo\n\n",
+        "if :; then\n  shopt -s nullglob\nfi\nshopt -s extglob\n",
+        "shopt -s \\\nextglob\n",
+        "shopt -s extglob; \\\n:\n",
+        "shopt -s extglob; echo \\\\ \n",
+        "shopt -s extglob # comment\\\n\n",
+        "shopt -s extglob; cat <<E\n$(echo !(b)) \\\nE\nE\n",
+        "[[ a == !(b) ]]; cat <<E; shopt -s extglob\n${x:-!(b)}\nE\n",
+        "set -eu; shopt -s nullglob; shopt -s extglob\n",
+        "echo $((1/0))\nx=1\nshopt -s extglob\n",
+        "trap 'echo \"$x\"' EXIT\nshopt -s extglob\n",
+        // Bash reads this pattern without the option.
+        "x=$([[ $OSTYPE == @(linux|darwin)* ]] && echo 1)\nshopt -s extglob\n",
+        // These characters make another line than the parser reads, but not the option's.
+        "# a\r\nshopt -s extglob\n",
+        "echo a\u{a0}b\nshopt -s extglob\n",
+    ];
+
+    /// Bash refuses these where it runs them, or an extended glob behind them, or may do so.
+    const STARTS_WITHOUT_EXTGLOB: &[&str] = &[
+        "shopt -s extglob; ",
+        "g() { shopt -s extglob; }\n",
+        "if :; then shopt -s extglob; fi\n",
+        "false && shopt -s extglob\n",
+        "(shopt -s extglob)\n",
+        "shopt -s extglob | cat\n",
+        "shopt -s extglob &\n",
+        "! shopt -s extglob\n",
+        "shopt -s extglob </nonexistent\n",
+        "shopt -s -o extglob\n",
+        "shopt -s extglob\nshopt -u extglob\n",
+        "shopt -s extglob\nbuiltin shopt -u extglob\n",
+        "o=extglob\nshopt -s extglob\nshopt -u \"$o\"\n",
+        "shopt() { :; }\nshopt -s extglob\n",
+        "echo !(b)\nshopt -s extglob\n",
+        // The next line goes with the one that has the option.
+        "shopt -s extglob; \\\n",
+        "shopt -s extglob; \\\n: \\\n; ",
+        "shopt -s extglob;\\\n",
+        "shopt -s extglob; echo \\\\; \\\n",
+        "shopt -s extglob; f() { :; }; \\\n",
+        "shopt -s extglob; \\\0\n",
+        "shopt -s extglob\r\n",
+        "shopt -s extglob; echo $(\n:); ",
+        "shopt -s extglob; echo '\n'; ",
+        "shopt -s extglob; echo \"\\\n\"; ",
+        "shopt -s extglob; {\n:; }; ",
+        "shopt -s extglob; : &&\n",
+        // Bash reads these before it runs the option, and `-n` does not.
+        "cat <<E; shopt -s extglob\n$(echo !(b))\nE\n",
+        "cat <<E; shopt -s extglob\n`echo !(b)`\nE\n",
+        "echo `echo !(b)`\nshopt -s extglob\n",
+        "[[ a == $(echo !(b)) ]]\nshopt -s extglob\n",
+        "[[ a == <(echo !(b)) ]]; shopt -s extglob\n",
+        "[[ a == <(echo !(b)) ]]\nshopt -s extglob\n",
+        "[[ a == !(<(echo !(b))) ]]\nshopt -s extglob\n",
+        "cat <<E; shopt -s extglob\n${x:-<(echo !(b))}\nE\n",
+        "cat <<E; shopt -s extglob\n${x:-`echo !(b)`}\nE\n",
+        "cat <<E; shopt -s extglob\n${x:-$(echo !(b))}\nE\n",
+        "cat <<E\n${x:-<(echo !(b))}\nE\nshopt -s extglob\n",
+        "[[ a == $([ a = @(b) ]) ]]\nshopt -s extglob\n",
+        // The parser reads these characters as a space, or as nothing.
+        "shopt\u{a0}-s extglob\n",
+        "shopt -s\u{a0}extglob\n",
+        "shopt -s extglob\u{a0}\n",
+        "\u{a0}shopt -s extglob\n",
+        "\u{feff}shopt -s extglob\n",
+        "shopt\u{2003}-s extglob\n",
+        "shopt -s extglob\nsho\0pt -u ext\0glob\n",
+        // Bash is still in the here document at the option.
+        "cat <<E\r\nE\nshopt -s extglob\nE\r\n",
+        "cat <<E\u{a0}\nE\nshopt -s extglob\nE\u{a0}\n",
+        // An error in the first command drops the rest of its line.
+        "echo ${x!}; shopt -s extglob\n",
+        "echo $((1/0)); shopt -s extglob\n",
+        "echo $((1/0)); \\\nshopt -s extglob\n",
+        "x=$((1/0)) \\\n; shopt -s extglob\n",
+        "UID=0; shopt -s extglob\n",
+        "a[-1]=1; shopt -s extglob\n",
+        ": <<E; shopt -s extglob\n$((1/0))\nE\n",
+        ": <<E; shopt -s extglob\n${x!}\nE\n",
+        ": {UID}<<E; shopt -s extglob\nE\n",
+        "shopt -s failglob; echo *.nosuch; shopt -s extglob\n",
+        "test -v 'a[1/0]'; shopt -s extglob\n",
+        "echo() { x=$((1/0)); }; echo; shopt -s extglob\n",
+        "echo() { x=$((1/0)); }\necho; shopt -s extglob\n",
+        "if :; then\n  x=$((1/0)); fi; shopt -s extglob\n",
+        // Bash does not run the option, or something else switches it off.
+        "enable -n shopt\nshopt -s extglob\n",
+        "enable -n sho\"pt\"\nshopt -s extglob\n",
+        "shopt -s expand_aliases\nalias shopt=:\nshopt -s extglob\n",
+        "x=pt\nshopt -s expand_aliases\nalias \"sho$x=:\"\nshopt -s extglob\n",
+        "shopt -s extdebug\ntrap false DEBUG\nshopt -s extglob\n",
+        "shopt -s extglob\neval \"shopt -u extglob\"\n",
+        "x='pt -u ext' y=glob\nshopt -s extglob\neval \"sho$x$y\"\n",
+        "x='pt -u ext' y=glob\nshopt -s extglob\ntrap \"sho$x$y\" DEBUG\n:\n",
+        "x=shopt\nshopt -s extglob\n$x -u extglob\n",
+        "shopt -s extglob\ntrap 'shopt -u extglob' debug\n:\n",
+        "set -n\nshopt -s extglob\n",
+        "set -en\nshopt -s extglob\n",
+        "builtin set -o noexec\nshopt -s extglob\n",
+        "set -o \"no\"exec\nshopt -s extglob\n",
+        "x=-n\nset $x\nshopt -s extglob\n",
+        "shopt -so noexec\nshopt -s extglob\n",
+        "#!/bin/bash -n\nshopt -s extglob\n",
+    ];
+
     /// The oracle reads the rest of each of these too, and so does the port.
     #[test]
     fn a_function_body_without_braces_explains_no_script_that_the_shell_refuses() {
@@ -5965,57 +6269,12 @@ mod tests {
         // `-n` accepts the last one only with the option.
         let script = "f() if true; then echo !(a); fi\n";
         assert_eq!(sanctions("bash", script), [""; 0]);
-        for start in [
-            "shopt -s extglob\n",
-            "echo; shopt -s nullglob extglob; echo\n\n",
-            "if :; then\n  shopt -s nullglob\nfi\nshopt -s extglob\n",
-            "shopt -s \\\nextglob\n",
-            "shopt -s extglob; \\\n:\n",
-            "shopt -s extglob; echo \\\\ \n",
-            "shopt -s extglob # comment\\\n\n",
-            "shopt -s extglob; cat <<E\n$(echo !(b)) \\\nE\nE\n",
-            "[[ a == !(b) ]]; cat <<E; shopt -s extglob\n${x:-!(b)}\nE\n",
-        ] {
+        for start in STARTS_WITH_EXTGLOB {
             let script = format!("{start}{script}");
             let expected = ["upstream-false-parse-error"];
             assert_eq!(sanctions("bash", &script), expected, "{start}");
         }
-        // Bash refuses these where it runs them, or may do so.
-        for start in [
-            "shopt -s extglob; ",
-            "g() { shopt -s extglob; }\n",
-            "if :; then shopt -s extglob; fi\n",
-            "false && shopt -s extglob\n",
-            "(shopt -s extglob)\n",
-            "shopt -s extglob | cat\n",
-            "shopt -s extglob &\n",
-            "! shopt -s extglob\n",
-            "shopt -s extglob </nonexistent\n",
-            "shopt -s -o extglob\n",
-            "shopt -s extglob\nshopt -u extglob\n",
-            "shopt -s extglob\nbuiltin shopt -u extglob\n",
-            "o=extglob\nshopt -s extglob\nshopt -u \"$o\"\n",
-            "shopt() { :; }\nshopt -s extglob\n",
-            "echo !(b)\nshopt -s extglob\n",
-            // The next line goes with the one that has the option.
-            "shopt -s extglob; \\\n",
-            "shopt -s extglob; \\\n: \\\n; ",
-            "shopt -s extglob;\\\n",
-            "shopt -s extglob; echo \\\\; \\\n",
-            "shopt -s extglob; f() { :; }; \\\n",
-            "shopt -s extglob; \\\0\n",
-            "shopt -s extglob\r\n",
-            "shopt -s extglob; echo $(\n:); ",
-            "shopt -s extglob; echo '\n'; ",
-            "shopt -s extglob; echo \"\\\n\"; ",
-            "shopt -s extglob; {\n:; }; ",
-            "shopt -s extglob; : &&\n",
-            // Bash reads these before it runs the option, and `-n` does not.
-            "cat <<E; shopt -s extglob\n$(echo !(b))\nE\n",
-            "cat <<E; shopt -s extglob\n`echo !(b)`\nE\n",
-            "echo `echo !(b)`\nshopt -s extglob\n",
-            "[[ a == $(echo !(b)) ]]\nshopt -s extglob\n",
-        ] {
+        for start in STARTS_WITHOUT_EXTGLOB {
             let script = format!("{start}{script}");
             assert_eq!(sanctions("bash", &script), [""; 0], "{start}");
         }

@@ -764,19 +764,29 @@ SC2120 for `f() { echo; } >"$1"; f`, and the port also lacks it without braces.
 
 The harness asks the shell that the port checks the script as whether it accepts
 the script. A script that sets `extglob` gets that option there, if a plain `shopt
--s extglob` stands on a line above the first extended glob and no other `shopt` can
-switch the option off: bash parses a line before it runs it, and a backslash at its
-end adds the next one. `bash -n` skips the commands in here documents and backticks,
-so an extended glob there must follow the option too. The shell also runs a
-function with a body of the same kind. The harness then asks the oracle about the
-same script with `{` before the body and `; }` behind it. The port's findings on
-that twin must be its findings on the script, moved by the added text. The oracle's
-findings on the twin must equal them or satisfy another class. What the oracle
-finds in the script beside the refusal and its advice there (SC1064, and for `((`
-also SC1036, SC1044, SC1065 and SC1141), the port must find too. Where the oracle
-refuses nothing, as for `f() (( 2 > 1 ))`, its findings must be the ones that it
-gives when asked again about the script. A finding on a whole loop also spans a
-comment behind it. The twin has none there, so that difference counts.
+-s extglob` stands on a line above the first extended glob: bash parses a line before
+it runs it, and a backslash at its end adds the next one. All of this must hold too:
+
+- Only plain commands stand before it on its line. An error in an expansion or an
+  assignment, as in `echo $((1/0)); shopt -s extglob`, drops the rest of the line.
+- Its line has only printable ASCII characters and tabs. The parser takes a no-break
+  space for a space and drops a carriage return, and bash does neither.
+- No extended glob stands in a substitution above it, except behind `==`, `=` or `!=`
+  in `[[ .. ]]`. `bash -n` skips the commands in here documents, in backticks and in
+  `[[ .. ]]`.
+- Nothing else names `shopt`, `extglob` or `noexec`, and there is no `eval`, `set -n`
+  or `trap` for `DEBUG`, `ERR` or `RETURN`. Each could disable or undo the option. A
+  sourced file could too, and the harness does not look at that.
+
+The shell also runs a function with a body of the same kind. The harness then asks
+the oracle about the same script with `{` before the body and `; }` behind it. The
+port's findings on that twin must be its findings on the script, moved by the added
+text. The oracle's findings on the twin must equal them or satisfy another class.
+What the oracle finds in the script beside the refusal and its advice there (SC1064,
+and for `((` also SC1036, SC1044, SC1065 and SC1141), the port must find too. Where
+the oracle refuses nothing, as for `f() (( 2 > 1 ))`, its findings must be the ones
+that it gives when asked again about the script. A finding on a whole loop also spans
+a comment behind it. The twin has none there, so that difference counts.
 
 ---
 
