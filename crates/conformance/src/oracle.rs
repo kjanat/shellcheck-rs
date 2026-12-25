@@ -279,14 +279,14 @@ impl Oracle {
         })
     }
 
-    /// This oracle with `base` and `per_script` as its allowance, so a test
-    /// reaches the deadline without waiting a minute.
+    /// This oracle with `base` as its allowance and [`testing::AMPLE`] more for each kilobyte, so
+    /// a test reaches the deadline of a small script without waiting a minute.
     #[cfg(test)]
-    pub const fn with_allowance(mut self, base: Duration, per_script: Duration) -> Self {
+    pub const fn with_allowance(mut self, base: Duration) -> Self {
         self.allowance = Allowance {
             base,
-            per_script,
-            per_kilobyte: Duration::ZERO,
+            per_script: Duration::ZERO,
+            per_kilobyte: testing::AMPLE,
         };
         self
     }
@@ -806,6 +806,41 @@ fn oracle_for_tests(spec: &str, required: bool) -> Option<Oracle> {
 pub mod testing {
     use super::*;
 
+    /// The allowance of a process that a test expects to be killed. Such a process sleeps for
+    /// much longer, so that nothing but its deadline ends it.
+    pub const SHORT: Duration = Duration::from_millis(100);
+
+    /// The allowance of a process that a test expects to answer or to die. Starting a shell can
+    /// take a second on a loaded machine, and no load makes it take this long.
+    pub const AMPLE: Duration = Duration::from_secs(120);
+
+    /// `script` with a comment that makes it larger than a kilobyte. A process with
+    /// [`SHORT`] for any script and [`AMPLE`] for each kilobyte has the time to answer for it.
+    #[cfg(unix)]
+    pub fn with_ample_time(script: &str) -> String {
+        format!("{script}# {}\n", "-".repeat(1024))
+    }
+
+    /// The start of a fake oracle's body that fails at once when it is given several scripts.
+    /// Each is then checked alone, with the time that its own size gives it.
+    #[cfg(unix)]
+    pub const ONE_AT_A_TIME: &str = "[ $# -gt 3 ] && exit 3\n";
+
+    /// What `attempt` returns with the first allowance that is long enough for it to return
+    /// something, from [`SHORT`] on. It is for a process that has to get somewhere before its
+    /// deadline ends it.
+    #[cfg(unix)]
+    pub fn with_enough_time<T>(mut attempt: impl FnMut(Duration) -> Option<T>) -> T {
+        let mut allowance = SHORT;
+        loop {
+            if let Some(result) = attempt(allowance) {
+                return result;
+            }
+            assert!(allowance < AMPLE, "no result within {allowance:?}");
+            allowance *= 2;
+        }
+    }
+
     /// A scratch directory removed when the test ends.
     pub struct Scratch(PathBuf);
 
@@ -1070,18 +1105,13 @@ mod tests {
     #[test]
     fn a_hung_oracle_is_killed_at_its_deadline() {
         // The second oracle closes its output first, so only polling sees it.
-        for body in ["exec sleep 30", "exec >&- 2>&-; exec sleep 30"] {
+        for body in ["exec sleep 300", "exec >&- 2>&-; exec sleep 300"] {
             let dir = Scratch::new("hung");
-            let o = fake_oracle(dir.path(), body)
-                .with_allowance(Duration::from_millis(100), Duration::ZERO);
+            let o = fake_oracle(dir.path(), body).with_allowance(SHORT);
             let batch = scripts(&o, &["true\n", "true\n"]);
             let started = Instant::now();
             let out = o.check(&batch, None).expect("check");
-            assert!(
-                started.elapsed() < Duration::from_secs(10),
-                "{body}: {:?}",
-                started.elapsed()
-            );
+            assert!(started.elapsed() < AMPLE, "{body}: {:?}", started.elapsed());
             assert!(out.is_empty(), "{body}: {out:?}");
             let crashes = o.crashes();
             assert_eq!(crashes.len(), 2, "{body}");
@@ -1099,15 +1129,14 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_process_holding_the_output_does_not_outlast_the_deadline() {
-        for body in ["sleep 20 & wait", r#"sleep 20 & echo '{"comments":[]}'"#] {
+        for body in ["sleep 90 & wait", r#"sleep 90 & echo '{"comments":[]}'"#] {
             let dir = Scratch::new("held-output");
-            let o = fake_oracle(dir.path(), body)
-                .with_allowance(Duration::from_millis(100), Duration::ZERO);
+            let o = fake_oracle(dir.path(), body).with_allowance(SHORT);
             let batch = scripts(&o, &["true\n", "true\n"]);
             let started = Instant::now();
             let out = o.check(&batch, None).expect("check");
             assert!(
-                started.elapsed() < Duration::from_secs(10),
+                started.elapsed() < Duration::from_secs(60),
                 "{body}: {:?}",
                 started.elapsed()
             );
@@ -1122,8 +1151,7 @@ mod tests {
     #[test]
     fn three_hung_scripts_in_a_row_fail_the_run() {
         let dir = Scratch::new("dead");
-        let o = fake_oracle(dir.path(), "exec sleep 30")
-            .with_allowance(Duration::from_millis(100), Duration::ZERO);
+        let o = fake_oracle(dir.path(), "exec sleep 300").with_allowance(SHORT);
         let batch = scripts(&o, &["true\n"; 5]);
         let err = o.check(&batch, None).expect_err("a dead oracle");
         assert!(err.contains("3 scripts in a row got no answer"), "{err}");
@@ -1136,13 +1164,11 @@ mod tests {
     #[test]
     fn hung_scripts_between_answers_are_each_recorded() {
         let dir = Scratch::new("some-hang");
-        let o = fake_oracle(
-            dir.path(),
-            r#"for f; do case $f in --*) ;; *) case $(cat "$f") in *hang*) exec sleep 30 ;; esac ;; esac; done
-echo '{"comments":[]}'"#,
-        )
-        .with_allowance(Duration::from_millis(100), Duration::ZERO);
-        let batch = scripts(&o, &["ok\n", "hang\n", "hang\n", "ok\n", "hang\n", "ok\n"]);
+        let hangs = r#"for f; do case $f in --*) ;; *) case $(cat "$f") in *hang*) exec sleep 300 ;; esac ;; esac; done
+echo '{"comments":[]}'"#;
+        let o = fake_oracle(dir.path(), &format!("{ONE_AT_A_TIME}{hangs}")).with_allowance(SHORT);
+        let ok = &with_ample_time("ok\n");
+        let batch = scripts(&o, &[ok, "hang\n", "hang\n", ok, "hang\n", ok]);
         let out = o.check(&batch, None).expect("check");
         assert_eq!(out.len(), 3, "{out:?}");
         let crashes = o.crashes();
@@ -1159,15 +1185,14 @@ echo '{"comments":[]}'"#,
     #[test]
     fn a_probe_takes_no_answer_from_a_run_that_did_not_end_well() {
         let report = r#"echo '{"comments":[]}'"#;
-        for (then, why) in [
-            ("exit 1", None),
-            ("exit 2", Some("exit 2: ")),
-            ("kill -9 $$", Some("killed by a signal: ")),
-            ("exec sleep 30", Some("no answer within 100ms: ")),
+        for (then, allowance, why) in [
+            ("exit 1", AMPLE, None),
+            ("exit 2", AMPLE, Some("exit 2: ")),
+            ("kill -9 $$", AMPLE, Some("killed by a signal: ")),
+            ("exec sleep 300", SHORT, Some("no answer within 100ms: ")),
         ] {
             let dir = Scratch::new("probe");
-            let o = fake_oracle(dir.path(), &format!("{report}; {then}"))
-                .with_allowance(Duration::from_millis(100), Duration::ZERO);
+            let o = fake_oracle(dir.path(), &format!("{report}; {then}")).with_allowance(allowance);
             let answer = o.probe("true\n", None);
             assert_eq!(answer.is_some(), why.is_none(), "{then}");
             assert_eq!(o.unanswered_probes(), usize::from(why.is_some()), "{then}");

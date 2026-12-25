@@ -123,14 +123,14 @@ impl Port {
         Ok(Self::here(crate::port_keys))
     }
 
-    /// A port that is a process of `program` for each script, killed after `allowance`,
-    /// whatever the size of the script.
+    /// A port that is a process of `program` for each script, killed after `allowance` and
+    /// [`oracle::testing::AMPLE`] for each kilobyte of the script.
     #[cfg(test)]
     pub const fn process(program: PathBuf, allowance: Duration) -> Self {
         Self::new(How::Process {
             program,
             allowance,
-            per_kilobyte: Duration::ZERO,
+            per_kilobyte: oracle::testing::AMPLE,
         })
     }
 
@@ -392,6 +392,10 @@ fn run_on(args: &Args, script: &str, out: &mut impl Write) -> Result<bool, Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use crate::oracle::testing::AMPLE;
+    #[cfg(unix)]
+    use crate::oracle::testing::SHORT;
     use crate::oracle::testing::Scratch;
     use clap::Parser;
 
@@ -457,11 +461,11 @@ mod tests {
         assert_eq!(read.oracle, difference.oracle);
     }
 
-    /// A port that is the shell script `body`, with a tenth of a second for each script.
+    /// A port that is the shell script `body`, with `allowance` for a small script.
     #[cfg(unix)]
-    fn fake_port(scratch: &Scratch, body: &str) -> Port {
+    fn fake_port(scratch: &Scratch, body: &str, allowance: Duration) -> Port {
         drop(oracle::testing::fake_oracle(scratch.path(), body));
-        Port::process(scratch.path().join("oracle"), Duration::from_millis(100))
+        Port::process(scratch.path().join("oracle"), allowance)
     }
 
     /// The body of a port that finds nothing in the file that `--as` names.
@@ -472,12 +476,12 @@ mod tests {
     #[test]
     fn a_port_process_answers_with_its_report() {
         let scratch = Scratch::new("port-answers");
-        let port = fake_port(&scratch, FINDS_NOTHING);
+        let port = fake_port(&scratch, FINDS_NOTHING, AMPLE);
         assert_eq!(port.keys("true\n", "/tmp/a", None), Ok(Ok(Vec::new())));
         let reports = r#"[ "$1 $2" = "port --as" ] || exit 9
           printf '{"comments":[{"file":"%s","line":1,"endLine":1,"column":1,"endColumn":2,"level":"style","code":2086,"message":"%s","fix":null}]}\n' "$3" "$4 $5: $(cat)""#;
         let scratch = Scratch::new("port-reports");
-        let port = fake_port(&scratch, reports);
+        let port = fake_port(&scratch, reports, AMPLE);
         let keys = port.keys("true", "/tmp/a", Some("dash")).expect("starts");
         let keys = keys.expect("an answer");
         assert_eq!(keys.len(), 1);
@@ -489,29 +493,37 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_port_process_without_an_answer_has_the_reason() {
-        for (body, why) in [
-            ("exec sleep 30", "no answer within 100ms: "),
+        for (body, allowance, why) in [
+            ("exec sleep 300", SHORT, "no answer within 100ms: "),
             (
                 "echo 'memory allocation of 1073741824 bytes failed' >&2; kill -ABRT $$",
+                AMPLE,
                 "killed by a signal: memory allocation of 1073741824 bytes failed",
             ),
             (
                 "echo \"thread 'main' panicked at src/a.rs:1:1:\" >&2; exit 101",
+                AMPLE,
                 "exit 101: thread 'main' panicked at src/a.rs:1:1:",
             ),
-            ("echo nothing", "exit 0: no json1 report for the file"),
-            (r#"echo '{"comments":[]}'; exit 1"#, "exit 1: "),
             (
-                r#"echo '{"comments":[]}'; exec sleep 30"#,
+                "echo nothing",
+                AMPLE,
+                "exit 0: no json1 report for the file",
+            ),
+            (r#"echo '{"comments":[]}'; exit 1"#, AMPLE, "exit 1: "),
+            (
+                r#"echo '{"comments":[]}'; exec sleep 300"#,
+                SHORT,
                 "no answer within 100ms: ",
             ),
             (
                 r#"echo '{"comments":[{"file":"/tmp/b","line":1,"endLine":1,"column":1,"endColumn":2,"level":"style","code":2086,"message":"m","fix":null}]}'"#,
+                AMPLE,
                 "exit 0: no json1 report for the file",
             ),
         ] {
             let scratch = Scratch::new("port-no-answer");
-            let port = fake_port(&scratch, body);
+            let port = fake_port(&scratch, body, allowance);
             let answer = port.keys("true\n", "/tmp/a", None).expect("starts");
             let reason = answer.expect_err("no answer");
             assert!(reason.starts_with(why), "{body}: {reason}");
@@ -524,29 +536,32 @@ mod tests {
     #[test]
     fn a_port_process_that_reads_nothing_does_not_outlast_the_deadline() {
         let scratch = Scratch::new("port-reads-nothing");
-        let port = fake_port(&scratch, "exec sleep 30");
+        drop(oracle::testing::fake_oracle(
+            scratch.path(),
+            "exec sleep 300",
+        ));
+        // Whatever the size of the script.
+        let port = Port::new(How::Process {
+            program: scratch.path().join("oracle"),
+            allowance: SHORT,
+            per_kilobyte: Duration::ZERO,
+        });
         let script = "true\n".repeat(200_000);
         let started = std::time::Instant::now();
         let answer = port.keys(&script, "/tmp/a", None).expect("starts");
         assert!(answer.is_err_and(|why| why.starts_with("no answer within 100ms: ")));
-        assert!(started.elapsed() < Duration::from_secs(10));
+        assert!(started.elapsed() < AMPLE);
     }
 
-    /// A large script has more time: a process that outlasts the allowance of a small one still
-    /// answers for a script of two kilobytes.
+    /// A large script has more time. The process does not end for a small one, and still answers
+    /// for one of two kilobytes after it outlasts the allowance of the small one.
     #[cfg(unix)]
     #[test]
     fn the_deadline_of_a_port_process_grows_with_the_script() {
         let scratch = Scratch::new("port-large-script");
-        drop(oracle::testing::fake_oracle(
-            scratch.path(),
-            r#"cat >/dev/null; sleep 0.5; echo '{"comments":[]}'"#,
-        ));
-        let port = Port::new(How::Process {
-            program: scratch.path().join("oracle"),
-            allowance: Duration::from_millis(100),
-            per_kilobyte: Duration::from_secs(10),
-        });
+        let body =
+            r#"[ "$(wc -c)" -lt 1024 ] && exec sleep 300; sleep 0.5; echo '{"comments":[]}'"#;
+        let port = fake_port(&scratch, body, SHORT);
         let small = port.keys("true\n", "/tmp/a", None).expect("starts");
         assert!(small.is_err_and(|why| why.starts_with("no answer within 100ms: ")));
         let large = "true\n".repeat(500);

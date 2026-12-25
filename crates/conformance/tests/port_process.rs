@@ -97,7 +97,7 @@ fn the_port_process_limits_its_memory() {
         if soft.is_some_and(|soft| soft <= 4 << 30) {
             break true;
         }
-        if started.elapsed() > Duration::from_secs(10) {
+        if started.elapsed() > Duration::from_secs(60) {
             break false;
         }
         std::thread::sleep(Duration::from_millis(5));

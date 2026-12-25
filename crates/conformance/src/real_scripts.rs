@@ -499,8 +499,14 @@ fn difference(path: &str, port: &[CommentKey], oracle: &[CommentKey]) -> String 
 mod tests {
     use super::*;
     use crate::oracle::testing::DIRTY_ORACLE;
+    #[cfg(unix)]
+    use crate::oracle::testing::ONE_AT_A_TIME;
+    #[cfg(unix)]
+    use crate::oracle::testing::SHORT;
     use crate::oracle::testing::Scratch;
     use crate::oracle::testing::fake_oracle;
+    #[cfg(unix)]
+    use crate::oracle::testing::with_ample_time;
     use clap::Parser;
 
     #[test]
@@ -760,7 +766,7 @@ mod tests {
     #[cfg(unix)]
     const HANGING_ORACLE: &str = r#"for f; do
       case $f in --*) continue ;; esac
-      case $(cat "$f") in *hang*) exec sleep 30 ;; esac
+      case $(cat "$f") in *hang*) exec sleep 300 ;; esac
     done
     printf '{"comments":[]}\n'"#;
 
@@ -770,14 +776,17 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn scripts_that_the_oracle_was_not_asked_about_fail_the_run() {
-        use std::time::Duration;
         let scratch = Scratch::new("real-not-asked");
-        drop(fake_oracle(scratch.path(), HANGING_ORACLE));
+        let hangs = format!("{ONE_AT_A_TIME}{HANGING_ORACLE}");
+        drop(fake_oracle(scratch.path(), &hangs));
         let directory = scratch.path().join("scripts");
         std::fs::create_dir_all(&directory).expect("create the directory");
         let texts = ["true", "# hang", "# hang", "# hang", "true"];
         for (index, text) in texts.iter().enumerate() {
-            let script = format!("#!/bin/sh\n{text}\n");
+            let mut script = format!("#!/bin/sh\n{text}\n");
+            if *text == "true" {
+                script = with_ample_time(&script);
+            }
             std::fs::write(directory.join(format!("{index}.sh")), script).expect("write a script");
         }
         let oracle = scratch.path().join("oracle");
@@ -792,7 +801,7 @@ mod tests {
         .expect("args");
         let quick = || {
             let oracle = oracle::Oracle::new(&oracle.to_string_lossy())?;
-            Ok(oracle.with_allowance(Duration::from_millis(100), Duration::ZERO))
+            Ok(oracle.with_allowance(SHORT))
         };
         let tools = Tools {
             new_oracle: &quick,
@@ -810,28 +819,27 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_script_the_port_gives_no_answer_for_fails_the_run_with_an_error() {
-        use std::time::Duration;
         let scratch = Scratch::new("real-port-hangs");
         drop(fake_oracle(scratch.path(), DIRTY_ORACLE));
         let port_scratch = Scratch::new("real-port-hangs-port");
         drop(fake_oracle(
             port_scratch.path(),
-            r#"case $(cat) in *hang*) exec sleep 30 ;; esac; echo '{"comments":[]}'"#,
+            r#"case $(cat) in *hang*) exec sleep 300 ;; esac; echo '{"comments":[]}'"#,
         ));
         let oracle = scratch.path().join("oracle");
         let tools = Tools {
             new_oracle: &|| oracle::Oracle::new(&oracle.to_string_lossy()),
-            port: &Port::process(
-                port_scratch.path().join("oracle"),
-                Duration::from_millis(100),
-            ),
+            port: &Port::process(port_scratch.path().join("oracle"), SHORT),
         };
         let report = scratch.path().join("sanctioned.txt");
         let run_on = |scripts: &[&str]| {
             let directory = scratch.path().join(format!("scripts-{}", scripts.len()));
             std::fs::create_dir_all(&directory).expect("create the directory");
             for (index, text) in scripts.iter().enumerate() {
-                let script = format!("#!/bin/sh\n{text}\n");
+                let mut script = format!("#!/bin/sh\n{text}\n");
+                if *text == "true" {
+                    script = with_ample_time(&script);
+                }
                 std::fs::write(directory.join(format!("{index}.sh")), script).expect("write");
             }
             let args = Args::try_parse_from([
@@ -863,26 +871,26 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_port_that_hangs_on_many_scripts_is_given_up_on() {
-        use std::time::Duration;
         let scratch = Scratch::new("real-port-given-up");
         drop(fake_oracle(scratch.path(), DIRTY_ORACLE));
         let port_scratch = Scratch::new("real-port-given-up-port");
-        let body = r#"case $(cat) in *hang*) exec sleep 30 ;; esac; echo '{"comments":[]}'"#;
+        let body = r#"case $(cat) in *hang*) exec sleep 300 ;; esac; echo '{"comments":[]}'"#;
         drop(fake_oracle(port_scratch.path(), body));
         let paths: Vec<PathBuf> = (0..13)
             .map(|index| {
                 let path = scratch.path().join(format!("{index}.sh"));
                 // A script with an answer among those that hang starts no new count.
-                let text = if index == 5 { "true" } else { "# hang" };
-                std::fs::write(&path, format!("#!/bin/sh\n{text}\n")).expect("write a script");
+                let script = if index == 5 {
+                    with_ample_time("#!/bin/sh\ntrue\n")
+                } else {
+                    "#!/bin/sh\n# hang\n".to_string()
+                };
+                std::fs::write(&path, script).expect("write a script");
                 path
             })
             .collect();
         let oracle = scratch.path().join("oracle");
-        let port = Port::process(
-            port_scratch.path().join("oracle"),
-            Duration::from_millis(100),
-        );
+        let port = Port::process(port_scratch.path().join("oracle"), SHORT);
         let tools = Tools {
             new_oracle: &|| oracle::Oracle::new(&oracle.to_string_lossy()),
             port: &port,
