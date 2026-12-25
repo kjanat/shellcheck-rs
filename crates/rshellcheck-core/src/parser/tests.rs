@@ -1285,6 +1285,51 @@ mod coproc_glob_dollar_tests {
         assert_eq!(literals("x#\\\r\n"), ["x#"]);
     }
 
+    /// The shell reads such a directive as a comment, so it needs no command.
+    #[test]
+    fn a_directive_with_a_carriage_return_in_it_can_stand_before_nothing() {
+        let directive = "# shellcheck disable=2086\rz\n";
+        let rest = [(2154, 9, 6), (2086, 9, 6)];
+        for (before, after) in [
+            ("f() {\na\n", "}"),
+            ("if a; then b\n\n", "fi"),
+            ("if a; then b\n\n", "else c; fi"),
+            ("if a; then b\n\n", "elif c; then d; fi"),
+            ("if a; then\nif b\n", "then c; fi; fi"),
+            ("while a\n\n", "do b; done"),
+            ("while a; do\nb\n", "done"),
+            ("(a\n\n", ")"),
+            ("b \"$(a\n\n", ")\""),
+            ("b \"$(\n\n", ")\""),
+            ("b <(a\n\n", ")"),
+            ("case $1 in b) c\n\n", ";; esac"),
+            ("case $1 in b) c\n\n", ";& *) d; esac"),
+            ("case $1 in b) c\n\n", "esac"),
+            ("case $1 in b)\n\n", ";; esac"),
+            ("case $1 in b)\n\n", "esac"),
+        ] {
+            let script = format!("{before}{directive}{after}\n\n\n\n\necho $y\n");
+            let expected = [&[(1017, 3, 26)], &rest[..]].concat();
+            assert_eq!(codes(&script), expected, "{script:?}");
+            // One directive like that is enough.
+            let other = "# shellcheck disable=2086\n";
+            let script = format!("{before}{directive}{other}{after}\n\n\n\necho $y\n");
+            assert_eq!(codes(&script), expected, "{script:?}");
+        }
+        let in_backticks = format!("b \"`a\n{directive}`\"\necho $y\n");
+        assert_eq!(
+            codes(&in_backticks),
+            [(2006, 1, 4), (1017, 2, 26), (2154, 4, 6), (2086, 4, 6)]
+        );
+        assert_eq!(codes(&format!("a\n{directive}")), [(1017, 2, 26)]);
+        assert_eq!(codes("a\n# shellcheck disable=2086\r"), [(1017, 2, 26)]);
+        // It still covers the command that follows it, and no other.
+        assert_eq!(
+            codes(&format!("a\n{directive}echo $y\necho $y\n")),
+            [(1017, 2, 26), (2154, 3, 6), (2086, 4, 6)]
+        );
+    }
+
     /// A line continuation alone between two parts of the expansion was a parse error.
     #[test]
     fn a_line_continuation_beside_a_quote_in_a_parameter_expansion_is_nothing() {

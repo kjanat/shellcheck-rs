@@ -109,7 +109,8 @@
   line that has a carriage return.
 - A carriage return inside a `# shellcheck` directive does not end the line: what is
   behind it still belongs to the comment, as in the shell. The parser read the `x` in
-  `# shellcheck disable=2086\rx` as a command.
+  `# shellcheck disable=2086\rx` as a command. Such a directive can also stand before
+  `fi`, `}` or the end of the script, where any other one is refused.
 - A `!` alone at the end of a bash script is valid below a directive too, such as
   `# shellcheck disable=SC2034`. The parser refused it with SC1072.
 - SC1017 reports a carriage return behind a backslash in a parameter expansion, such

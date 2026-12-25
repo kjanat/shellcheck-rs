@@ -416,18 +416,13 @@ impl Parser {
     async fn read_compound_list(&mut self, stk: &mut Stk, top_level: bool) -> Vec<Token> {
         self.allspacing(stk).await;
         let m = self.mark();
-        if let Some(t) = self.read_term_inner(stk, top_level).await {
-            t
-        } else {
-            // `readTerm <|> return []` only recovers a failure that
-            // consumed nothing.
-            if self.idx == m.idx {
-                self.reset(m);
-            } else {
-                self.commit();
-            }
-            Vec::new()
+        let term = self.read_term_inner(stk, top_level).await;
+        // `readTerm <|> return []` only recovers a failure that consumed
+        // nothing.
+        if term.is_none() && !self.read_no_command_from(m) {
+            self.commit();
         }
+        term.unwrap_or_default()
     }
 
     pub(super) async fn read_term(&mut self, stk: &mut Stk) -> Option<Vec<Token>> {
@@ -488,10 +483,9 @@ impl Parser {
                 // `option (T_EOF id) readAndOr`: a failure that consumed
                 // input is out of reach of that `option`, and of the
                 // `<|> return [current]` around it.
-                if self.idx != m.idx {
+                if !self.read_no_command_from(m) {
                     return Err(());
                 }
-                self.reset(m);
                 return Ok(terms);
             }
         }
@@ -499,13 +493,18 @@ impl Parser {
 
     pub(super) async fn read_and_or(&mut self, stk: &mut Stk) -> PResult<Token> {
         let ann_start = self.pos();
-        let annotations = self.read_annotations(stk).await;
+        let start = self.idx;
+        let mut annotations = self.read_annotations(stk).await;
         // The parse failed before `withAnnotations`, so none of them covers the
         // error.
         if self.committed {
             return Err(());
         }
         self.allspacing_no_newline();
+        if !annotations.is_empty() && self.are_idle_directives(stk, start).await {
+            self.end_of_idle_directives = Some(self.idx);
+            annotations.clear();
+        }
         // `withAnnotations annotations $ chainl1 readPipeline ..`: the
         // directives cover the command they precede, and what it reports.
         // `unless (null annotations) $ optional $ do { try . lookAhead $

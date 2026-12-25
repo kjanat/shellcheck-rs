@@ -1422,13 +1422,14 @@ impl Parser {
         }
         let m = self.mark();
         if let Some(list) = self.read_term(stk).await {
-            Ok(list)
-        } else {
-            if self.idx != m.idx {
-                self.commit();
-            }
-            Err(())
+            return Ok(list);
         }
+        if !self.read_no_command_from(m) {
+            self.commit();
+        } else if self.at_case_terminator() || self.keyword_ahead(stk, "esac").await {
+            return Ok(Vec::new());
+        }
+        Err(())
     }
 
     /// Non-consuming lookahead for a POSIX function definition:

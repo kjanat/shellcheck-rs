@@ -1,6 +1,7 @@
 //! ShellCheck directive annotations (`# shellcheck ...`).
 use super::ALMOST_SPACE_CHARS;
 use super::Annotation;
+use super::Mark;
 use super::PResult;
 use super::Parser;
 use super::Position;
@@ -113,10 +114,34 @@ impl Parser {
     /// character.
     pub(super) fn end_of_directive_line(&mut self) {
         if self.carriage_return().is_ok() {
+            let after_the_carriage_return = self.idx;
             while matches!(self.peek(), Some(c) if c != '\n') {
                 self.bump();
             }
+            if self.idx != after_the_carriage_return || self.eof() {
+                self.end_of_a_split_directive = Some(self.idx);
+            }
         }
+    }
+
+    /// Whether the directives from `start` to the cursor stand before the end of the script or of a
+    /// construct, and one of them has a carriage return in it. Upstream refuses such a directive for
+    /// what is behind the carriage return, and any other one for the command that is not there. For
+    /// the shell both are comments.
+    pub(super) async fn are_idle_directives(&mut self, stk: &mut Stk, start: usize) -> bool {
+        self.end_of_a_split_directive
+            .is_some_and(|end| (start..=self.idx).contains(&end))
+            && (self.eof() || self.at_case_terminator() || self.keyword_len(stk).await.is_some())
+    }
+
+    /// Whether what failed to start at `m` read nothing, or only directives that count as comments.
+    /// `<|>` recovers from that alone.
+    pub(super) fn read_no_command_from(&mut self, m: Mark) -> bool {
+        if self.idx == m.idx {
+            self.reset(m);
+            return true;
+        }
+        self.end_of_idle_directives == Some(self.idx)
     }
 
     /// `many1 (letter <|> char '-')`, and Parsec's `letter` is `isAlpha`.

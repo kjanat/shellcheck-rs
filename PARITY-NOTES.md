@@ -784,6 +784,35 @@ The harness asks bash and dash whether such a line is a comment, and asks the
 oracle about the same script with blanks from each such carriage return to the end
 of its line. The other findings must be equal.
 
+A directive must stand before a command, in both tools. One with such a carriage return
+does not have to: before `fi`, `}`, `done`, `)`, `;;`, a closing backtick or the end of
+the script, the port reads it as the comment that it is for the shell.
+
+```sh
+printf '{ echo a\n# shellcheck disable=2086\rb\n}\necho $undefined\n' | shellcheck -s bash -
+```
+
+bash and dash print `a` and an empty line. ShellCheck prints:
+
+```
+-:1:1: note: The mentioned syntax error was in this brace group. [SC1009]
+-:2:1: error: Couldn't parse this shellcheck directive. Fix to allow more checks. [SC1073]
+-:2:26: error: Literal carriage return. Run script through tr -d '\r' . [SC1017]
+-:2:27: error:  Fix any mentioned problems and try again. [SC1072]
+```
+
+The port prints:
+
+```
+-:2:26: error: Literal carriage return. Run script through tr -d '\r' . [SC1017]
+-:4:6: warning: undefined is referenced but not assigned. [SC2154]
+-:4:6: note: Double quote to prevent globbing and word splitting. [SC2086]
+```
+
+The twin has blanks for the whole directive then, and for the ones next to it. Without
+the carriage return, both tools still refuse such a directive with SC1072. The shell
+accepts it, so that is a bug to fix here.
+
 **The same behind a backslash in `${..}`.** The shell removes a backslash before a
 line feed. Before a carriage return it keeps both characters:
 
@@ -810,9 +839,23 @@ both characters and goes on:
 ```
 
 The harness asks bash and dash for such an expansion, with and without quotes. The
-twin has a dot in place of the carriage return. A finding that quotes the text, such
-as the SC2163 of `export ${\<CR>x?}`, differs between the two, so that script counts
-as a divergence.
+twin has a vertical tab in place of the carriage return. These scripts have no such
+twin, or an answer of the oracle that it does not explain, and count as a divergence:
+
+- A finding quotes the text, such as the SC2163 of `export ${\<CR>x?}`.
+- The expansion is in backticks, and a later line uses the same variable. ShellCheck
+  drops what is in the backticks and goes on behind them. For ``x=`echo ${v#\<CR>}` ``
+  and `echo "$v"` it gives SC2154 on the second line, the port on the first.
+- The expansion is in backticks and has a line continuation before the place. SC1017 names
+  another line there.
+- A `[ -n "${v\<CR>}" ]` or `[[ .. ]]` below a directive that disables SC1072. The harness
+  allows ShellCheck's extra SC1019 only before the SC1072 that it can see.
+- ShellCheck reads a `{` before the place as text, such as the one in
+  `coproc { echo ${v#\<CR>}; }`, and adds SC1083.
+- A directive disables SC1017 for that command alone. One for the whole script is fine.
+
+In both cases the port must give exactly one SC1017 for each place, and none where the
+script disables it.
 
 A carriage return without a line feed between commands, in a plain comment such as
 `# a\rb`, or behind a backslash in double quotes, such as `"a\<CR>b"`, still ends
