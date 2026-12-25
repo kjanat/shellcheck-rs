@@ -1039,11 +1039,18 @@ them afterwards only for a directive of the whole file, and only when the file
 parses.
 
 **Port: diverges.** Deviation `disabled-parse-errors`. The port asks the
-directives for these errors too, so both commands print nothing, and the
-second one prints the two codes that it does not disable. The harness removes
-an SC1009, SC1072 or SC1073 that only the oracle gives when the script holds
-backticks or a trap and the port gives that finding at that place once every
-`disable=` is spelt `disablE=`. The rest must be equal.
+directives for these errors too, so the first command prints nothing, and the
+second prints SC1009 and SC1073 only. The harness removes an SC1009, SC1072 or
+SC1073 that only the oracle gives when all of this holds:
+
+- The port gives that finding at that place once each `disable=` that names one
+  of the three codes is spelt `disablE=`.
+- The SC1072 stands between two backticks or in the first argument of a `trap`.
+- A directive that names the code holds for that text. ShellCheck tells: with
+  `a&b` as the text it gives SC1132, and it gives none once the directives that
+  name the code name SC1132.
+
+The rest must be equal.
 
 ## SC2154: a `-` or a `?` after a line feed in an expansion
 
@@ -1112,9 +1119,11 @@ name is empty, and `readBraceGroup` reads the rest.
 ```
 
 The harness sanctions this when the port's SC1073 stands at an `@test` whose
-line has no name, `bash -n` refuses the script, and both tools reject the same
-script with `_test` for that word in the same way. The port then has no tree,
-so what ShellCheck finds in the rest of such a file is not compared.
+line has no name, its SC1072 at the `{`, and `bash -n` refuses the script. The
+port has no tree of such a file, so the harness writes `@test a {` for that
+`@test {`. ShellCheck must find the same in both files, apart from the two
+columns that the name takes. What it finds in the file with the name is then
+compared with the port.
 
 ## A letter outside ASCII in the name of a variable
 

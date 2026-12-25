@@ -25,6 +25,7 @@ use rshellcheck_core::data::shell_from_filename;
 use rshellcheck_core::interface::Position;
 
 use crate::CommentKey;
+use crate::ReplacementKey;
 use crate::oracle::Oracle;
 
 /// The codes ShellCheck emits when a script does not parse: SC1073 names the
@@ -763,80 +764,268 @@ fn without_guards(script: &str, finding: &CommentKey) -> Option<String> {
 
 /// The oracle's findings without the parse errors that a directive disables and the port leaves
 /// out. Upstream gives them for text in backticks or in a trap, where the file fails later or
-/// the directive is not the file's own. The evidence is the port's answer with no directive that
-/// disables a code: it must give each of them at the same place. `None` where none qualifies.
+/// the directive is not the file's own. The port must give each of them at the same place once
+/// the directives that name such a code are misspelt, and [`covers_the_place`] asks the oracle
+/// whether they hold there. `None` where none qualifies.
 fn without_disabled_parse_errors(
     script: &str,
     filename: &str,
     shell: Option<&str>,
     port: &[CommentKey],
     oracle: &[CommentKey],
+    runner: Option<&Oracle>,
 ) -> Option<Vec<CommentKey>> {
     let is_missing = |k: &CommentKey| FATAL_PARSE_CODES.contains(&k.code) && !port.contains(k);
-    // A directive of the same length that no tool knows.
-    let undisabled = script.replace("disable=", "disablE=");
-    let has_nested_text = script.contains('`') || script.contains("trap");
-    if !oracle.iter().any(is_missing) || !has_nested_text || undisabled == script {
+    if !oracle.iter().any(is_missing) {
+        return None;
+    }
+    let undisabled = with_directives(script, |value| {
+        let names_one = FATAL_PARSE_CODES.iter().any(|code| disables(value, *code));
+        names_one.then_some("disablE=all")
+    });
+    if undisabled == script {
         return None;
     }
     let reported = crate::port_keys(&undisabled, filename, shell).ok()?;
-    let rest: Vec<_> = oracle
+    let nested: Vec<_> = reported
         .iter()
-        .filter(|k| !is_missing(k) || !reported.contains(k))
-        .cloned()
+        .filter(|k| k.code == 1072)
+        .filter_map(|k| byte_at(script, k.line, k.column))
+        .flat_map(|error| nested_text_around(script, error))
         .collect();
+    // SC1072 stands in the text. SC1009 and SC1073 name what is around it, which starts earlier,
+    // so they belong to the first text that ends after them.
+    let text_of = |k: &CommentKey| {
+        let at = byte_at(script, k.line, k.column)?;
+        let text = nested.iter().filter(|text| at <= text.end);
+        text.min_by_key(|text| text.end)
+            .filter(|text| k.code != 1072 || at + 1 >= text.start)
+    };
+    let is_disabled = |k: &CommentKey| {
+        is_missing(k)
+            && reported.contains(k)
+            && text_of(k)
+                .is_some_and(|text| covers_the_place(script, filename, shell, k.code, text, runner))
+    };
+    let rest: Vec<_> = oracle.iter().filter(|k| !is_disabled(k)).cloned().collect();
     (rest.len() < oracle.len()).then_some(rest)
 }
 
-/// Whether the port alone rejects the file at a bats `@test` without a name. Bats reads a test
-/// only where a name stands before the `{`, and bash refuses what is left. The oracle's own
-/// evidence is its answer with `_test` for the word: it must reject that file as the port does.
-/// What the oracle finds in the script itself, the port has no tree to find.
+/// Whether a directive that names a code holds for a text in backticks or in a trap. The oracle
+/// tells: for the text `a&b` it gives SC1132, and none once these directives name SC1132.
+fn covers_the_place(
+    script: &str,
+    filename: &str,
+    shell: Option<&str>,
+    code: i64,
+    text: &std::ops::Range<usize>,
+    runner: Option<&Oracle>,
+) -> bool {
+    // Upstream reads no body for a dialect it lacks.
+    let floor = parsed_root(script, filename)
+        .and_then(|root| rshellcheck_core::analyzer_lib::named_dialect(&root))
+        .filter(|dialect| shell.is_none() && dialect.is_added())
+        .map(|dialect| Dialect::from(dialect.floor()).name());
+    let is_quoted = script[..text.start].ends_with(['`', '\'', '"']);
+    let probe = format!(
+        "{}{}{}",
+        &script[..text.start],
+        if is_quoted { "a&b" } else { "a\\&b" },
+        &script[text.end..]
+    );
+    let before = script[..text.start].rsplit('\n').next().unwrap_or_default();
+    let (Ok(line), Ok(column)) = (
+        i64::try_from(script[..text.start].matches('\n').count() + 1),
+        i64::try_from(before.chars().count() + 1),
+    ) else {
+        return false;
+    };
+    // Upstream counts the columns of a quoted trap from the quote.
+    let warns =
+        |names_the_code: &'static str| {
+            let twin = with_directives(&probe, |value| {
+                if disables(value, code) {
+                    Some(names_the_code)
+                } else {
+                    disables(value, 1132).then_some("disablE=all")
+                }
+            });
+            let (comments, _) = runner?.check_one(&twin, floor.or(shell)).ok()?;
+            Some(crate::oracle_keys(&comments).iter().any(|k| {
+                k.code == 1132 && k.line == line && (column..=column + 2).contains(&k.column)
+            }))
+        };
+    warns("disablE=all") == Some(true) && warns("disable=SC1132") == Some(false)
+}
+
+/// The texts that upstream parses apart and that hold a place: between two backticks, and the
+/// first argument of a `trap`.
+fn nested_text_around(script: &str, at: usize) -> Vec<std::ops::Range<usize>> {
+    let is_escaped = |index: usize| {
+        let backslashes = script[..index].bytes().rev().take_while(|b| *b == b'\\');
+        backslashes.count() % 2 == 1
+    };
+    let backticks: Vec<usize> = script
+        .match_indices('`')
+        .map(|(index, _)| index)
+        .filter(|index| !is_escaped(*index))
+        .collect();
+    let closing = backticks.partition_point(|index| *index < at);
+    let in_backticks = closing
+        .checked_sub(1)
+        .zip(backticks.get(closing))
+        .map(|(opening, end)| backticks[opening] + 1..*end);
+    let in_traps = script.match_indices("trap").filter_map(|(command, name)| {
+        let after = &script[command + name.len()..];
+        let argument = after.trim_start_matches([' ', '\t']);
+        if argument.len() == after.len() {
+            return None;
+        }
+        let argument = argument.strip_prefix('$').unwrap_or(argument);
+        let start = script.len() - argument.len();
+        let quote = argument.chars().next().filter(|c| ['\'', '"'].contains(c));
+        let start = start + quote.map_or(0, char::len_utf8);
+        let (end, _) = script[start..].char_indices().find(|(index, c)| {
+            quote.map_or_else(
+                || c.is_whitespace() || ";&|()<>".contains(*c),
+                |quote| *c == quote,
+            ) && (quote == Some('\'') || !is_escaped(start + index))
+        })?;
+        Some(start..start + end)
+    });
+    in_backticks
+        .into_iter()
+        .chain(in_traps)
+        .filter(|text| (text.start..=text.end).contains(&(at + usize::from(at < text.start))))
+        .collect()
+}
+
+/// Whether the value of a `disable=` names a code. The end of a range is not in it.
+fn disables(value: &str, code: i64) -> bool {
+    let number = |text: &str| text.strip_prefix("SC").unwrap_or(text).parse::<i64>().ok();
+    value
+        .split(',')
+        .any(|element| match element.split_once('-') {
+            Some((from, to)) => number(from)
+                .zip(number(to))
+                .is_some_and(|(from, to)| (from..to).contains(&code)),
+            None => element == "all" || number(element) == Some(code),
+        })
+}
+
+/// The script with another key and value for each `disable=` in a directive that `other` gives
+/// one for its value.
+fn with_directives(script: &str, other: impl Fn(&str) -> Option<&'static str>) -> String {
+    let is_blank = [' ', '\t'];
+    let mut changed = String::with_capacity(script.len());
+    for line in script.split_inclusive('\n') {
+        let directive = line.match_indices('#').find_map(|(hash, _)| {
+            let keys = line[hash + 1..]
+                .trim_start_matches(is_blank)
+                .strip_prefix("shellcheck")?;
+            keys.starts_with(is_blank).then(|| line.len() - keys.len())
+        });
+        let (before, mut keys) = line.split_at(directive.unwrap_or(line.len()));
+        changed.push_str(before);
+        while let Some((key, tail)) = keys.split_once("disable=") {
+            changed.push_str(key);
+            let quote = tail.chars().next().filter(|c| ['\'', '"'].contains(c));
+            let text = &tail[quote.map_or(0, char::len_utf8)..];
+            let end = text
+                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == ','))
+                .unwrap_or(text.len());
+            let (value, rest) = text.split_at(end);
+            let rest = quote
+                .and_then(|quote| rest.strip_prefix(quote))
+                .unwrap_or(rest);
+            if key.ends_with(is_blank)
+                && let Some(new) = other(value)
+            {
+                changed.push_str(new);
+            } else {
+                changed.push_str("disable=");
+                changed.push_str(&tail[..tail.len() - rest.len()]);
+            }
+            keys = rest;
+        }
+        changed.push_str(keys);
+    }
+    changed
+}
+
+/// The classes of what else differs, where the port alone rejects the file at a bats `@test`
+/// without a name. Bats reads a test only where a name stands before the `{`, and bash refuses
+/// what is left. The twin has the name `a` there, and both tools can read it. The oracle must
+/// find the same in both, and what it finds in the twin is compared with the port.
 fn bats_test_without_name(
+    classes: &[&'static Deviation],
     script: &str,
     filename: &str,
     shell: Option<&str>,
     port: &[CommentKey],
     oracle: &[CommentKey],
     runner: Option<&Oracle>,
-) -> bool {
+) -> Option<Vec<&'static Deviation>> {
     let rejection = "Couldn't parse this bats @test. Fix to allow more checks.";
-    let Some(start) = port
+    let test = port
         .iter()
-        .find(|k| k.code == 1073 && k.message == rejection)
-        .and_then(|k| byte_at(script, k.line, k.column))
-    else {
-        return false;
-    };
-    let line = script[start..].lines().next().unwrap_or_default();
-    let is_blank = |c: char| c == ' ' || c == '\t';
+        .find(|k| k.code == 1073 && k.message == rejection)?;
+    let start = byte_at(script, test.line, test.column)?;
+    let line = script[start..].lines().next()?;
+    let is_blank = [' ', '\t'];
     // `@test[[:blank:]]+(.*[^[:blank:]])[[:blank:]]+\{(.*)$` is what bats reads as a test.
-    let has_no_name = line.strip_prefix("@test").is_some_and(|rest| {
-        let body = rest.trim_start_matches(is_blank);
-        body.len() < rest.len()
-            && body.starts_with('{')
-            && !body.contains(" {")
-            && !body.contains("\t{")
-    });
+    let after = line.strip_prefix("@test")?;
+    let body = after.trim_start_matches(is_blank);
+    if body.len() == after.len()
+        || !body.starts_with('{')
+        || body.contains(" {")
+        || body.contains("\t{")
+    {
+        return None;
+    }
+    let brace = start + line.len() - body.len();
+    let column = test.column + i64::try_from(line.len() - body.len()).ok()?;
+    let is_the_rejection =
+        |k: &CommentKey| k == test || (k.code == 1072 && (k.line, k.column) == (test.line, column));
     let only_the_port_rejects = codes(port).contains(&1072)
         && !codes(oracle).contains(&1072)
         && port
             .iter()
-            .all(|k| FATAL_PARSE_CODES.contains(&k.code) || oracle.contains(k));
-    if !has_no_name || !only_the_port_rejects || shell_accepts(script, "bash") != Some(false) {
-        return false;
+            .all(|k| is_the_rejection(k) || k.code == 1009 || oracle.contains(k));
+    if !only_the_port_rejects || shell_accepts(script, "bash") != Some(false) {
+        return None;
     }
-    let twin = format!("{}_{}", &script[..start], &script[start + 1..]);
-    let answer = runner
-        .and_then(|runner| runner.check_one(&twin, shell).ok())
-        .map(|(comments, _)| crate::oracle_keys(&comments));
-    // SC1089 says that the parser stopped at a `}` that closes nothing.
-    answer.is_some_and(|answer| {
-        codes(&answer)
-            .iter()
-            .any(|code| [1072, 1089].contains(code))
-            && crate::port_keys(&twin, filename, shell) == Ok(answer)
-    })
+    let twin = format!("{}a {}", &script[..brace], &script[brace..]);
+    let (answer, _) = runner?.check_one(&twin, shell).ok()?;
+    let answer = crate::oracle_keys(&answer);
+    // The name and its space take two columns.
+    let place = |at_line: i64, at: i64| {
+        if at_line == test.line && at >= column {
+            (at - 2).max(column)
+        } else {
+            at
+        }
+    };
+    let without_the_name = answer.iter().map(|k| CommentKey {
+        column: place(k.line, k.column),
+        end_column: place(k.end_line, k.end_column),
+        fix: k.fix.as_ref().map(|replacements| {
+            replacements
+                .iter()
+                .map(|r| ReplacementKey {
+                    column: place(r.line, r.column),
+                    end_column: place(r.end_line, r.end_column),
+                    ..r.clone()
+                })
+                .collect()
+        }),
+        ..k.clone()
+    });
+    if !without_the_name.eq(oracle.iter().cloned()) {
+        return None;
+    }
+    let keys = crate::port_keys(&twin, filename, shell).ok()?;
+    agree_or_explain(classes, &twin, filename, shell, &keys, &answer, runner)
 }
 
 /// Whether a character can stand in the name of a function, for the port and for upstream.
@@ -1388,7 +1577,8 @@ fn explain(
         }
     }
     if enabled(&DISABLED_PARSE_ERRORS)
-        && let Some(rest) = without_disabled_parse_errors(script, filename, shell, port, oracle)
+        && let Some(rest) =
+            without_disabled_parse_errors(script, filename, shell, port, oracle, runner)
     {
         return with(
             &DISABLED_PARSE_ERRORS,
@@ -1437,9 +1627,10 @@ fn explain_as_a_whole(
         return Some(vec![&FUNCTION_TAIL_CD]);
     }
     if enabled(&BATS_TEST_WITHOUT_NAME)
-        && bats_test_without_name(script, filename, shell, port, oracle, runner)
+        && let Some(rest) =
+            bats_test_without_name(classes, script, filename, shell, port, oracle, runner)
     {
-        return Some(vec![&BATS_TEST_WITHOUT_NAME]);
+        return with(&BATS_TEST_WITHOUT_NAME, Some(rest));
     }
     if !enabled(&FALSE_PARSE_ERROR) {
         return None;
@@ -2474,6 +2665,8 @@ mod tests {
             "#!/bin/sh\n# shellcheck disable=SC1072\necho `(`\nif\n",
             "#!/bin/sh\necho hi\n# shellcheck disable=SC1072\necho `(`\n",
             "#!/bin/sh\necho hi\n# shellcheck disable=all\ntrap '(' INT\necho $1\n",
+            "#!/bin/sh\necho hi\n# shellcheck disable=SC1000-SC1100\ntrap \\( INT\n",
+            "#!/bin/sh\nf() {\n  # shellcheck disable='SC1073'\n  echo \"`b; (`\"; echo `(`\n}\n",
         ] {
             let (port, oracle) = both(script, None, &runner);
             assert_ne!(port, oracle, "{script}");
@@ -2485,18 +2678,79 @@ mod tests {
                 ["disabled-parse-errors"],
                 "{script}"
             );
+            // `sh -n` reads no text of a trap, so without the oracle another class would answer.
+            if !script.contains("trap") {
+                assert!(sanctioned(script, "-", None, &port, &oracle, None).is_empty());
+            }
             for oracle in changed(&oracle, &FATAL_PARSE_CODES) {
                 assert_eq!(sanctions(&port, &oracle), [""; 0], "{script}");
             }
             let [unrelated, _] = changed(&port, &[]);
             assert_eq!(sanctions(&unrelated, &oracle), [""; 0], "{script}");
         }
-        // Without a directive the port has no reason to leave an error out.
-        let script = "#!/bin/sh\necho `(`\n";
-        let (complete, oracle) = both(script, None, &runner);
-        assert_eq!(complete, oracle);
-        let port: Vec<_> = oracle.iter().filter(|k| k.code != 1072).cloned().collect();
-        assert!(sanctioned(script, "-", None, &port, &oracle, Some(&runner)).is_empty());
+        // The oracle gives the errors with SC1008, and again when it is told to read ksh.
+        let script = "#!/bin/mksh\n# shellcheck disable=SC1072\necho `(`\nif\n";
+        let (port, oracle) = both(script, None, &runner);
+        assert_eq!(
+            ids(&sanctioned(
+                script,
+                "-",
+                None,
+                &port,
+                &oracle,
+                Some(&runner)
+            )),
+            [
+                "disabled-parse-errors",
+                "added-dialect",
+                "disabled-parse-errors"
+            ]
+        );
+        // Without a directive that names the code and holds for the command, the port has no
+        // reason to leave an error out.
+        for script in [
+            "#!/bin/sh\necho `(`\n",
+            "#!/bin/sh\n# shellcheck disable=SC2086\necho `(`\n",
+            "#!/bin/sh\n# shellcheck disable=SC1009,SC1073\necho `(`\nif\n",
+            "#!/bin/sh\necho\n# shellcheck disable=SC1000-SC1072\necho `(`\n",
+            "#!/bin/sh\necho\n# shellcheck disable=SC1072\necho a\necho `(`\n",
+            "#!/bin/sh\necho\n# shellcheck disable=all\necho a; trap '(' INT\n",
+        ] {
+            let (complete, oracle) = both(script, None, &runner);
+            let port: Vec<_> = complete
+                .iter()
+                .filter(|k| k.code != 1072)
+                .cloned()
+                .collect();
+            assert!(port.len() < complete.len(), "{script}");
+            let classes = sanctioned(script, "-", None, &port, &oracle, Some(&runner));
+            assert!(classes.is_empty(), "{script}");
+        }
+    }
+
+    #[test]
+    fn a_directive_changes_only_where_it_names_the_code() {
+        for value in [
+            "all",
+            "SC1072",
+            "1072",
+            "SC2086,SC1072",
+            "SC1000-SC1073",
+            "1000-1073",
+        ] {
+            assert!(disables(value, 1072), "{value}");
+        }
+        for value in ["", "SC1073", "SC1000-SC1072", "SC10720", "SC2086,SC1009"] {
+            assert!(!disables(value, 1072), "{value}");
+        }
+        let script = "a disable=all\n#shellcheck x=y disable=SC1072 disable='all' # b\n\
+                      { # shellcheck  disable=SC2086,SC1009\n# shellcheckdisable=all\n";
+        let changed = with_directives(script, |value| disables(value, 1072).then_some("new=1"));
+        assert_eq!(
+            changed,
+            "a disable=all\n#shellcheck x=y new=1 new=1 # b\n\
+             { # shellcheck  disable=SC2086,SC1009\n# shellcheckdisable=all\n"
+        );
     }
 
     #[test]
@@ -2554,7 +2808,7 @@ mod tests {
     }
 
     #[test]
-    fn a_bats_test_without_a_name_needs_bash_and_the_oracles_answer_without_the_test() {
+    fn a_bats_test_without_a_name_needs_the_oracles_answer_for_one_with_a_name() {
         let Some(runner) = crate::oracle::test_oracle() else {
             return;
         };
@@ -2565,22 +2819,54 @@ mod tests {
                 "#!/usr/bin/env bats\nload x\n@test  \t{ run a; }\necho $1\n",
                 None,
             ),
+            (
+                "#!/bin/bash\necho $1; @test { x=$1; cd a; }; echo $x\n@test {\n  cd b\n}\n",
+                None,
+            ),
         ] {
             let (port, oracle) = both(script, shell, &runner);
             assert_ne!(port, oracle, "{script}");
-            let sanctions = |port: &[CommentKey], runner| {
-                ids(&sanctioned(script, "-", shell, port, &oracle, runner))
+            let sanctions = |port: &[CommentKey], oracle: &[CommentKey], runner| {
+                ids(&sanctioned(script, "-", shell, port, oracle, runner))
             };
+            let tests = script.matches("@test").count();
             assert_eq!(
-                sanctions(&port, Some(&runner)),
-                ["bats-test-without-name"],
+                sanctions(&port, &oracle, Some(&runner)),
+                vec!["bats-test-without-name"; tests],
                 "{script}"
             );
-            assert_eq!(sanctions(&port, None), [""; 0]);
-            for port in changed(&port, &[1073]) {
-                assert_eq!(sanctions(&port, Some(&runner)), [""; 0], "{script}");
+            assert_eq!(sanctions(&port, &oracle, None), [""; 0]);
+            let mut changes = Vec::from(changed(&port, &[1073]).map(|port| (port, oracle.clone())));
+            changes.extend(changed(&port, &[1072]).map(|port| (port, oracle.clone())));
+            // The port has no tree to say what the oracle must find in the rest.
+            let any = codes(&oracle);
+            changes.extend(changed(&oracle, &any).map(|oracle| (port.clone(), oracle)));
+            if !oracle.is_empty() {
+                changes.push((port, oracle[1..].to_vec()));
+            }
+            for (port, oracle) in changes {
+                assert_eq!(
+                    sanctions(&port, &oracle, Some(&runner)),
+                    [""; 0],
+                    "{script}\n{port:?}\n{oracle:?}"
+                );
             }
         }
+        // What the port finds in a test with a name is compared as well: here a warning that
+        // only the port gives.
+        let script = "#!/bin/bash\n@test { trap 'rm a' INT; }\n";
+        let (port, oracle) = both(script, None, &runner);
+        assert_eq!(
+            ids(&sanctioned(
+                script,
+                "-",
+                None,
+                &port,
+                &oracle,
+                Some(&runner)
+            )),
+            ["bats-test-without-name", "signal-only-cleanup-trap"]
+        );
         // Both tools read a test with a name, and bats does too.
         let (port, oracle) = both(
             "#!/usr/bin/env bats\n@test \"a\" { true; }\n",
