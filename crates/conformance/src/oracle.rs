@@ -535,7 +535,7 @@ impl Oracle {
 
     /// As [`Oracle::check_one_enabled`], under `name`, so a recognised
     /// extension in it still selects the dialect.
-    fn check_named(
+    pub fn check_named(
         &self,
         name: &str,
         script: &str,
@@ -575,8 +575,20 @@ impl Oracle {
     /// answer it does not accept. So the reason is recorded, and
     /// [`Oracle::unanswered_probes`] counts it.
     pub fn probe(&self, script: &str, shell: Option<&str>) -> Option<Vec<Value>> {
-        let why = match self.run_named(&self.name(), script, shell, None) {
-            Ok((Some(comments), run)) if run.checked() => return Some(comments),
+        let (comments, _) = self.probe_as(&self.name(), script, shell)?;
+        Some(comments)
+    }
+
+    /// As [`Oracle::probe`], under `name`, so a recognised extension in it still
+    /// selects the dialect. Also returns the exit status.
+    pub fn probe_as(
+        &self,
+        name: &str,
+        script: &str,
+        shell: Option<&str>,
+    ) -> Option<(Vec<Value>, i32)> {
+        let why = match self.run_named(name, script, shell, None) {
+            Ok((Some(comments), run)) if run.checked() => return Some((comments, run.code())),
             Ok((_, run)) => run.failure(),
             Err(why) => why,
         };
