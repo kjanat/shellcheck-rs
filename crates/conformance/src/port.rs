@@ -4,8 +4,9 @@
 //! A script that people wrote can make the port run for minutes, use up the memory, or panic.
 //! In the process of the harness that ends the run without a word about the script, or never
 //! ends it. So `real-scripts` and `judge` start this binary again for each script, as
-//! `conformance port`, and kill it at a deadline, as they do with ShellCheck. A script that the
-//! port gives no answer for is named with the reason, and the run goes on to the next.
+//! `conformance port`, and kill it at a deadline, as they do with ShellCheck. On Linux the process
+//! also has a limit on its memory. A script that the port gives no answer for is named with the
+//! reason, and the run goes on to the next.
 //!
 //! The process reads the script from standard input and prints the port's findings as a `json1`
 //! report, the format that the harness reads from ShellCheck.
@@ -27,6 +28,12 @@ use crate::oracle;
 /// ([`oracle::PER_KILOBYTE`]). The slowest of the pinned real scripts takes it about ten
 /// seconds on an idle machine, and ShellCheck has a minute for one script.
 const ALLOWANCE: Duration = Duration::from_secs(120);
+
+/// How much address space the port's process may have. The hungriest of the pinned real scripts
+/// takes it one gigabyte. Without a limit, a script that needs more than the machine has can end
+/// the run, or the machine, before the deadline does.
+#[cfg(target_os = "linux")]
+const MEMORY: u64 = 4 << 30;
 
 /// The port's findings on a script, or why it has none.
 pub type Answer = Result<Vec<CommentKey>, String>;
@@ -135,7 +142,31 @@ impl Port {
 
 /// `conformance port`: the port's findings on the script on standard input, as a `json1` report.
 pub fn run(args: &Args) -> Result<bool, String> {
+    limit_memory()?;
     run_on(args, std::io::stdin().lock(), &mut std::io::stdout().lock())
+}
+
+/// Hold this process to [`MEMORY`], or to the limit it was started with if that is lower. An
+/// allocation past it aborts this process and no other.
+#[cfg(target_os = "linux")]
+fn limit_memory() -> Result<(), String> {
+    use rustix::process::Resource;
+    use rustix::process::Rlimit;
+    let given = rustix::process::getrlimit(Resource::As);
+    let current = given.current.map_or(MEMORY, |given| given.min(MEMORY));
+    let limit = Rlimit {
+        current: Some(current),
+        maximum: given.maximum,
+    };
+    rustix::process::setrlimit(Resource::As, limit)
+        .map_err(|e| format!("port: limiting the memory: {e}"))
+}
+
+/// Elsewhere only the deadline holds.
+#[cfg(not(target_os = "linux"))]
+#[expect(clippy::unnecessary_wraps, reason = "the signature it has on Linux")]
+const fn limit_memory() -> Result<(), String> {
+    Ok(())
 }
 
 /// [`run`], reading the script from `input` and writing the report to `out`.
