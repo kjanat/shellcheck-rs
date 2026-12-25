@@ -148,11 +148,12 @@ fn by_way_of_unfinished(
     finish: impl FnOnce(&Path) -> std::io::Result<()>,
 ) -> Result<(), String> {
     let partial = unfinished(file);
+    let failed = |at: &Path, error: std::io::Error| format!("write {}: {error}", at.display());
     write_new(&partial, text)
-        .and_then(|()| finish(&partial))
-        .map_err(|error| {
+        .map_err(|error| failed(&partial, error))
+        .and_then(|()| finish(&partial).map_err(|error| failed(file, error)))
+        .inspect_err(|_| {
             let _ = std::fs::remove_file(&partial);
-            format!("write {}: {error}", file.display())
         })
 }
 
@@ -949,9 +950,10 @@ mod tests {
         std::fs::write(&linked, "of an earlier run\n").expect("write a report");
         let link = scratch.path().join("link.txt");
         std::os::unix::fs::symlink(&linked, &link).expect("link the report");
-        let devices = ["/dev/full", "/dev/null"].map(Path::new);
-        let devices = devices.into_iter().filter(|device| device.exists());
-        for file in devices.chain([scratch.path(), &link]) {
+        // For a device such as `/dev/null`: no test gives a file of the machine to the run.
+        let socket = scratch.path().join("socket");
+        let _listener = std::os::unix::net::UnixListener::bind(&socket).expect("make a socket");
+        for file in [scratch.path(), &link, &socket] {
             let kind = std::fs::symlink_metadata(file)
                 .expect("the file")
                 .file_type();
@@ -966,7 +968,7 @@ mod tests {
         assert_eq!(left, "of an earlier run\n");
         assert_eq!(
             files_in(scratch.path()),
-            ["link.txt", "linked.txt", "oracle", "scripts"]
+            ["link.txt", "linked.txt", "oracle", "scripts", "socket"]
         );
     }
 
@@ -1022,6 +1024,17 @@ mod tests {
             files_in(scratch.path()),
             ["oracle", "sanctioned.txt", "scripts"]
         );
+    }
+
+    #[test]
+    fn a_directory_in_the_way_of_the_unfinished_report_is_named() {
+        let scratch = Scratch::new("real-report-unfinished-in-the-way");
+        let partial = scratch.path().join("sanctioned.txt.partial");
+        std::fs::create_dir(&partial).expect("create the directory");
+        let refusal = clear_report(&scratch.path().join("sanctioned.txt")).expect_err("a refusal");
+        let start = format!("write {}: ", partial.display());
+        assert!(refusal.starts_with(&start), "{refusal}");
+        assert!(partial.is_dir());
     }
 
     #[cfg(unix)]
