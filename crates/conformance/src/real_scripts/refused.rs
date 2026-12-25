@@ -172,7 +172,7 @@ fn judge(path: &Path, shell: Option<&str>) -> Result<Option<Judged>, String> {
     let Some(stop) = stop(&script, &filename, shell) else {
         return Ok(None);
     };
-    let answer = shell_for(path, &script, shell).and_then(|native| answer(native, path));
+    let answer = shell_for(path, &script, shell).and_then(|native| answer(native, &script));
     let (judged, said): (fn(String) -> Judged, _) = match answer {
         Ok((true, said)) => (Judged::Valid, said),
         Ok((false, said)) => (Judged::Invalid, said),
@@ -188,20 +188,19 @@ fn judge(path: &Path, shell: Option<&str>) -> Result<Option<Judged>, String> {
     ))))
 }
 
-/// Whether a shell accepts the script at `path`, which is written for `native`, and which shell
-/// says so.
+/// Whether a shell accepts `script`, which is written for `native`, and which shell says so.
 ///
 /// The port reads the syntax of bash in a script for any shell, and only warns about it. So what
 /// `native` refuses need not be where the port stops, and bash has the last word: `a=(1 2)` ends a
 /// script for dash, and the port goes on to the next lines.
-fn answer(native: &str, path: &Path) -> Result<(bool, String), String> {
-    if accepts(native, path, SHELL_LIMIT)? {
+fn answer(native: &str, script: &str) -> Result<(bool, String), String> {
+    if accepts(native, script, SHELL_LIMIT)? {
         return Ok((true, format!("{native} accepts it")));
     }
     if native == "bash" {
         return Ok((false, "bash refuses it too".to_string()));
     }
-    Ok(if accepts("bash", path, SHELL_LIMIT)? {
+    Ok(if accepts("bash", script, SHELL_LIMIT)? {
         (true, format!("bash accepts it, {native} does not"))
     } else {
         (false, format!("{native} and bash refuse it too"))
@@ -314,11 +313,11 @@ fn options(shell: &str) -> &'static [&'static [&'static str]] {
 /// How long a shell may take for one script. It needs well under a second for the largest one.
 const SHELL_LIMIT: Duration = Duration::from_secs(60);
 
-/// Whether `shell` accepts the script at `path`, or why it gives no answer. Each time that it is
-/// asked, it has `limit` to answer.
-fn accepts(shell: &str, path: &Path, limit: Duration) -> Result<bool, String> {
-    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let script = decode_bytes(&bytes);
+/// Whether `shell` accepts `script`, or why it gives no answer. Each time that it is asked, it has
+/// `limit` to answer.
+///
+/// It gets the text that the port read, and not the file, which can change in between.
+fn accepts(shell: &str, script: &str, limit: Duration) -> Result<bool, String> {
     for options in options(shell) {
         let asked = format!("{shell} {}", options.join(" "));
         let ask = |script: &str| {
@@ -328,12 +327,12 @@ fn accepts(shell: &str, path: &Path, limit: Duration) -> Result<bool, String> {
                 .map_err(|why| format!("{asked}: {why}"))
         };
         // Its exit status says something about the script only if it tells these two apart.
-        for (script, valid) in [(":\n", true), ("if\n", false)] {
-            if ask(script)? != valid {
-                return Err(format!("{asked} gives a wrong answer for {script:?}"));
+        for (known, valid) in [(":\n", true), ("if\n", false)] {
+            if ask(known)? != valid {
+                return Err(format!("{asked} gives a wrong answer for {known:?}"));
             }
         }
-        if ask(&script)? {
+        if ask(script)? {
             return Ok(true);
         }
     }
@@ -608,6 +607,26 @@ mod tests {
         }
     }
 
+    /// A file can change while it is judged. The named pipe gives another text each time that it is
+    /// read, and the shell refuses the later ones.
+    #[test]
+    fn the_shell_reads_the_text_that_the_port_read() {
+        let scratch = Scratch::new("refused-changes");
+        let pipe = scratch.path().join("a");
+        let made = Command::new("mkfifo").arg(&pipe).status();
+        assert!(made.expect("start mkfifo").success());
+        let writes = pipe.clone();
+        std::thread::spawn(move || {
+            for text in [VALID, "fi\n", "fi\n"] {
+                let _ = std::fs::write(&writes, text);
+                // The reader sees the end of this text before the next one is there.
+                std::thread::sleep(Duration::from_secs(5));
+            }
+        });
+        let judged = judge(&pipe, None).expect("read the script");
+        assert!(matches!(judged, Some(Judged::Valid(_))));
+    }
+
     /// Dash stops at the array, which the port reads. So its answer says nothing about the test,
     /// where the port stops.
     #[test]
@@ -634,11 +653,10 @@ mod tests {
     #[test]
     fn a_shell_that_is_missing_or_answers_wrong_accepts_nothing() {
         let scratch = Scratch::new("refused-shells");
-        let path = write(&scratch, "valid.sh", VALID);
-        assert_eq!(accepts("dash", &path, SHELL_LIMIT), Ok(true));
-        assert_eq!(accepts("bash", &path, SHELL_LIMIT), Ok(true));
+        assert_eq!(accepts("dash", VALID, SHELL_LIMIT), Ok(true));
+        assert_eq!(accepts("bash", VALID, SHELL_LIMIT), Ok(true));
         assert_eq!(
-            accepts("/absent/shell", &path, SHELL_LIMIT),
+            accepts("/absent/shell", VALID, SHELL_LIMIT),
             Err(
                 "/absent/shell -n: running /absent/shell: No such file or directory (os error 2)"
                     .to_string()
@@ -658,17 +676,15 @@ mod tests {
         ] {
             drop(fake_oracle(scratch.path(), body));
             let shell = scratch.path().join("oracle");
-            let why = accepts(&shell.to_string_lossy(), &path, SHELL_LIMIT).expect_err("no answer");
+            let why = accepts(&shell.to_string_lossy(), VALID, SHELL_LIMIT).expect_err("no answer");
             assert!(why.contains(expected), "{why}");
         }
-        assert!(accepts("dash", &scratch.path().join("absent"), SHELL_LIMIT).is_err());
     }
 
     /// A shell can start and never end, for the control scripts or for this script alone.
     #[test]
     fn a_shell_that_does_not_answer_in_time_accepts_nothing() {
         let scratch = Scratch::new("refused-shell-hangs");
-        let path = write(&scratch, "valid.sh", VALID);
         for body in [
             "exec sleep 30",
             "case $(cat) in :) exit 0 ;; if) exit 2 ;; esac; exec sleep 30",
@@ -677,7 +693,7 @@ mod tests {
             let shell = scratch.path().join("oracle");
             let shell = shell.to_string_lossy();
             assert_eq!(
-                accepts(&shell, &path, Duration::from_secs(2)),
+                accepts(&shell, VALID, Duration::from_secs(2)),
                 Err(format!("{shell} -n: no answer within 2s"))
             );
         }
