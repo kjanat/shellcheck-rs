@@ -19,6 +19,16 @@ Compared with our own release binary at [kjanat/shellcheck-rs@<tt>ae0a3de7</tt>]
 | 40 lines `x="$x$x"`                          | aborts | 0.01 s |     0.03 s |              9 MiB |
 | 10000 lines `x="${x}0123456789"`             | 1.38 s | 0.69 s |     6.89 s |     1091 → 293 MiB |
 
+`conformance bench` has none of these as a case. These lines write the made ones, with `n` lines, branches or functions:
+
+```sh
+{ echo 'a=$1'; echo 'case "$a" in'; for i in $(seq 0 $((n - 1))); do echo "$i) echo $i ;;"; done; echo esac; }
+{ echo 'f0() { x=1; }'; for i in $(seq $((n - 1))); do echo "f$i() { f$((i - 1)); }"; done; echo "f$((n - 1))"; }
+{ for i in $(seq "$n"); do echo "f$i() { x$i=1; echo \"\$x$i\"; }"; done; for i in $(seq "$n"); do echo "f$i"; done; }
+{ echo x=a; for i in $(seq "$n"); do echo 'x="$x$x"'; done; echo 'echo "$x"'; }
+{ echo x=a; for i in $(seq "$n"); do echo 'x="${x}0123456789"'; done; echo 'echo "$x"'; }
+```
+
 All of it is in `cfg_analysis`:
 
 - `VariableValue::literal_value` is a length and a hash that can be appended to, not a `String`. The analysis only compares it.

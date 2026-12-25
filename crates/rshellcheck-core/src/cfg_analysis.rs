@@ -80,8 +80,9 @@ pub enum NumericalStatus {
 /// the same. It holds the length and a polynomial hash instead of the text.
 ///
 /// `x="$x$x"` doubles the text each time. Upstream has a lazy list there and
-/// never builds it. Here the text of forty such lines would fill the memory,
-/// while appending two of these takes the same time for any length.
+/// builds it only when it compares two texts. Here the text of forty such lines
+/// would fill the memory, while appending two of these takes the same time for
+/// any length.
 ///
 /// The empty text is the smallest one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

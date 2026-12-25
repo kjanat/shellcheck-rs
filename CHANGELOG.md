@@ -22,6 +22,13 @@
 - The Go WASM binding has the package `rshellcheck`:
   `github.com/kjanat/shellcheck-rs/bindings/wasm/go/v2/rshellcheck`.
 
+### Changed
+
+- `rshellcheck_core::cfg_analysis::VariableValue::literal_value` is an
+  `Option<LiteralText>`, a length and a hash, and no longer an `Option<String>`.
+  Code that names the old type must change. The value is still `None` in every
+  state that a caller gets.
+
 ### Deprecated
 
 - Package `shellcheck` in the root of the Go WASM binding. It still works. Import
@@ -120,8 +127,8 @@
   aborted.
 - A script with functions that are called from many places takes much less time and
   memory. The file `src/history.sh` of ble.sh takes 0.6 s and 139 MiB, down from
-  6 s and 477 MiB. So do a `case` with thousands of branches and a long chain of
-  functions that call each other.
+  6 s and 477 MiB. So does a long chain of functions that call each other. A `case`
+  with thousands of branches takes less time.
 
 ## [2.0.0] - 2026-12-12
 
