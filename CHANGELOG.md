@@ -110,6 +110,8 @@
   `f() [[ $1 ]]`, is valid in bash, and the first one in `sh` and `dash` too.
   ShellCheck and the parser refused the script. In bash, `f() (( $1 > 2 ))`
   compares, and no longer gets SC2210 for a redirection.
+- A test that takes its operator from an expansion, such as `[ $code $op 0 ]` or
+  `[ ! -$op "$file" ]`, is valid. ShellCheck and the parser refused the script.
 
 ## [2.0.0] - 2026-12-12
 

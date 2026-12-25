@@ -592,3 +592,43 @@ fn a_function_without_a_body_still_does_not_parse() {
         assert_eq!(codes(Shell::Bash, script), [1073, 1064, 1072], "{script}");
     }
 }
+
+/// Bash and dash take the operator from the expansion.
+#[test]
+fn a_test_can_take_its_operator_from_an_expansion() {
+    for script in [
+        "[ 1 $1 0 ]",
+        "[ 1 \"$1\" 0 ]",
+        "[ \"$(version)\" \"$@\" ]",
+        "[ $1 x ]",
+        "[ $1 /bin ]",
+        "[ ! -$1 \"$2\" ]",
+        "[ \"$1\" \"$2\" x -a -n \"$3\" ]",
+        "if [ $# $1 0 ] && [ 1 ]; then echo; fi",
+    ] {
+        for shell in [Shell::Bash, Shell::Dash, Shell::Sh] {
+            assert!(is_analysed(shell, script), "{shell:?}: {script}");
+        }
+    }
+    let script = "a=$1; o=$2; [ $a $o 0 ]";
+    assert_eq!(codes(Shell::Bash, script), [2086, 2086]);
+}
+
+/// Bash refuses the operator in `[[ .. ]]`. The other tests fail, whatever the expansions hold in
+/// a script that means them, and `[ grep $1 file ]` is a command between brackets.
+#[test]
+fn a_test_without_a_place_for_its_operator_still_does_not_parse() {
+    for script in [
+        "[[ 1 $1 0 ]]",
+        "[ $1 eq 0 ]",
+        "[ $1 $2 0 1 ]",
+        "[ $1 $2 0 ] x",
+        "[ -f $1 $2 ]",
+        "[ grep $1 file ]",
+        "[ $1/file $2 ]",
+        "[ $1 $2 0",
+        "[$1 $2 0 ]",
+    ] {
+        assert!(!is_analysed(Shell::Bash, script), "{script}");
+    }
+}

@@ -598,7 +598,18 @@ fn leading_number_msg(out: &mut Out, id: Id) {
     );
 }
 
-pub(super) fn check_command_with_trailing_symbol(_params: &Parameters, t: &Token, out: &mut Out) {
+/// Whether the command starts with a bare `[`. The parser reads those as a test,
+/// or as a command where the operator comes from an expansion.
+fn is_test_command(params: &Parameters, t: &Token, cmd: &Token) -> bool {
+    let span = |token: &Token| params.token_positions.get(&token.id());
+    let (Some((command, _)), Some((start, end))) = (span(t), span(cmd)) else {
+        return false;
+    };
+    let is_bare = (start.line, start.column + 1) == (end.line, end.column);
+    command == start && is_bare && get_literal_string_def("", cmd) == "["
+}
+
+pub(super) fn check_command_with_trailing_symbol(params: &Parameters, t: &Token, out: &mut Out) {
     let InnerToken::T_SimpleCommand { words, .. } = &*t.inner else {
         return;
     };
@@ -609,6 +620,7 @@ pub(super) fn check_command_with_trailing_symbol(_params: &Parameters, t: &Token
     let last = str.chars().last().unwrap_or('x');
     match str.as_str() {
         "." | ":" | " " | "//" => {}
+        "[" if is_test_command(params, t, cmd) => {}
         "" => err(
             out,
             cmd.id(),

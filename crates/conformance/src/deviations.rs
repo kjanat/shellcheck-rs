@@ -2911,6 +2911,14 @@ impl Edit {
         }
     }
 
+    /// `by` before the word that starts there. The word moves as a whole.
+    fn before(at: Place, by: &'static str) -> Self {
+        Self {
+            moves_from: at.1 + 1,
+            ..Self::new(at, "", by)
+        }
+    }
+
     const fn closing(self, start: Place, deeper: i64) -> Self {
         Self {
             closes: Some(start),
@@ -3043,6 +3051,7 @@ fn spellings(script: &str, filename: &str, shell: Option<&str>) -> Option<Vec<Sp
     let mut found = Vec::new();
     parsed.root?.visit_preorder(&mut |token| {
         found.extend(function_without_braces(script, token, &span));
+        found.extend(test_as_a_command(token, &span));
     });
     found.into_iter().collect()
 }
@@ -3074,6 +3083,37 @@ fn function_without_braces(
         ],
         // SC1065 reads the `((` after `function name` as parameters.
         advice: &[1064, 1065],
+        place: (start, end),
+    });
+    vec![spelling]
+}
+
+/// A test that the port reads as a command: `command [ $a $op $b ]`. Upstream reads `[` as a command
+/// only where something else stands before it.
+fn test_as_a_command(
+    token: &Token,
+    span: &impl Fn(&Token) -> Option<Span>,
+) -> Vec<Option<Spelling>> {
+    use rshellcheck_core::ast::InnerToken;
+    let InnerToken::T_SimpleCommand { assignments, words } = &*token.inner else {
+        return Vec::new();
+    };
+    let is_bare = |token: &Token, text: &str| {
+        rshellcheck_core::ast_lib::get_literal_string(token).as_deref() == Some(text)
+            && span(token).is_some_and(|(start, end)| (start.0, start.1 + 1) == end)
+    };
+    let [bracket, .., end] = words.as_slice() else {
+        return Vec::new();
+    };
+    if !assignments.is_empty() || !is_bare(bracket, "[") || !is_bare(end, "]") {
+        return Vec::new();
+    }
+    let place = span(bracket).zip(span(end));
+    let spelling = place.map(|((start, _), (_, end))| Spelling {
+        probe: "o=-eq; [ 1 $o 1 ]\n".to_string(),
+        edits: vec![Edit::before(start, "command ")],
+        // SC1076 takes the `/` of `[ $op /bin ]` for arithmetic.
+        advice: &[1076],
         place: (start, end),
     });
     vec![spelling]
@@ -5539,6 +5579,25 @@ mod tests {
         }
     }
 
+    /// The oracle answers for `command [ $a $o 0 ]`.
+    #[test]
+    fn an_operator_from_an_expansion_needs_the_oracles_answer_for_a_command() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        for script in [
+            "if [ $a $o 0 ]; then echo $x; fi\n",
+            "[ ! -$o \"$a\" ] || echo $x\n",
+            "[ \"$(v)\" \"$@\" ]; echo $x\n",
+            "[ $o /bin ]; echo $x\n",
+            "\t[ $a $o $( [ $b $o 1 ]; echo $x ) ]; echo $x\n",
+        ] {
+            for shell in ["bash", "dash", "sh"] {
+                assert_only_the_exact_findings_are_sanctioned(&runner, shell, script);
+            }
+        }
+    }
+
     /// A failed run of the oracle on the twin is no answer.
     #[cfg(unix)]
     #[test]
@@ -5574,8 +5633,8 @@ mod tests {
         };
         for (script, expected) in [
             (
-                "f() case a in\n\ta) [ $x ] ;;\nesac >x\n",
-                "f()  { case a in\n\ta) [ $x ] ;;\nesac; } >x\n",
+                "f() case a in\n\ta) [ 1 $o 1 ] ;;\nesac >x\n",
+                "f()  { case a in\n\ta) command [ 1 $o 1 ] ;;\nesac; } >x\n",
             ),
             (
                 "f() { [ a = b ]; }; f() (echo)\n",
@@ -5601,7 +5660,7 @@ mod tests {
             ),
             (
                 "bash",
-                "f() for ((;;)); do a; done; f() select a in b; do c; done",
+                "f() for ((;;)); do a; done; f() select a in b; do c; done; [ $a $b ]",
             ),
             (
                 "dash",
@@ -5609,7 +5668,7 @@ mod tests {
             ),
             (
                 "dash",
-                "f() for a in b; do c; done; f() case a in b) ;; esac",
+                "f() for a in b; do c; done; f() case a in b) ;; esac; [ $a $b ]",
             ),
         ] {
             for spelling in spellings(script, "-", Some(shell)).expect("parses") {

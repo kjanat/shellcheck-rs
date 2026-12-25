@@ -328,8 +328,8 @@ mod tests {
     use crate::oracle::testing::fake_oracle;
     use clap::Parser;
 
-    /// Bash and dash run this, and both tools stop at the operator.
-    const VALID: &str = "#!/bin/sh\nt=n\n[ ! -$t \"$1\" ]\n";
+    /// Bash and dash accept this with `-n`, and both tools stop at the operator.
+    const VALID: &str = "#!/bin/sh\nt=n\n[ \"$1\" eq 1 ]\n";
 
     fn write(scratch: &Scratch, name: &str, text: &str) -> std::path::PathBuf {
         let path = scratch.path().join(name);
@@ -430,14 +430,14 @@ mod tests {
             // Bash reads the pattern once the script has run its first command, and `-n` runs none.
             (
                 "extglob.sh",
-                "#!/bin/bash\nshopt -s extglob\necho !(a)\n[ ! -$t \"$1\" ]\n",
+                "#!/bin/bash\nshopt -s extglob\necho !(a)\n[ \"$1\" eq 1 ]\n",
             ),
             // The parser stops and has a tree of what came before.
             ("rest.sh", "#!/bin/bash\ntrue\n)\n"),
             // A directive hides both the error and the finding.
             (
                 "silent.sh",
-                "#!/bin/bash\n# shellcheck disable=all\n[ ! -$t \"$1\" ]\n",
+                "#!/bin/bash\n# shellcheck disable=all\n[ \"$1\" eq 1 ]\n",
             ),
             (
                 "silent-rest.sh",
@@ -449,8 +449,8 @@ mod tests {
                 "#!/bin/sh\n# shellcheck disable=foo\ntrue\n",
             ),
             // Bash refuses the end of the test, and only Bats knows whether it is valid.
-            ("a.bats", "@test \"a\" {\n  [ ! -$t \"$1\" ]\n}\n"),
-            ("by-bats", "#!/usr/bin/env bats\n[ ! -$t \"$1\" ]\n"),
+            ("a.bats", "@test \"a\" {\n  [ \"$1\" eq 1 ]\n}\n"),
+            ("by-bats", "#!/usr/bin/env bats\n[ \"$1\" eq 1 ]\n"),
             ("no-answer.sh", VALID),
         ];
         let compared: Vec<_> = scripts
@@ -580,7 +580,7 @@ mod tests {
     fn a_hidden_error_keeps_its_place_and_its_text() {
         const DIRECTIVE: &str = "invalid ShellCheck directive";
         let errors = [
-            ("[ ! -$t \"$1\" ]\n", "unsupported test expression"),
+            ("[ \"$1\" eq 1 ]\n", "unsupported test expression"),
             ("true\n)\n", "`)` without a matching `(`"),
             // The parser keeps a tree of each of these.
             ("[ a ] b\n", "unexpected `b`"),
@@ -695,7 +695,7 @@ mod tests {
         let scratch = Scratch::new("refused-by-dash");
         for (script, valid, expected) in [
             (
-                "#!/bin/sh\nfoo=(1 2)\n[ ! -$t \"$1\" ]\n",
+                "#!/bin/sh\nfoo=(1 2)\n[ \"$1\" eq 1 ]\n",
                 true,
                 "bash accepts it, dash does not, and rshellcheck stops at line 3: unsupported test \
                  expression",
@@ -807,7 +807,7 @@ mod tests {
             ("a", "#!/bin/bats\n", None, None),
             ("a.bats", "", None, None),
         ] {
-            let script = format!("{script}[ ! -$t \"$1\" ]\n# shellcheck shell=ksh\n");
+            let script = format!("{script}[ \"$1\" eq 1 ]\n# shellcheck shell=ksh\n");
             assert_eq!(
                 shell_for(Path::new(name), &script, shell).ok(),
                 expected,

@@ -766,6 +766,45 @@ findings must be the ones that it gives when asked again about the script.
 
 ---
 
+### 17. A test whose operator comes from an expansion does not parse
+
+**Reproduce**
+
+```sh
+cat > operator.sh <<'EOF'
+code=0; cop=-eq
+[ $code $cop 0 ] && echo equal
+echo $undefined
+EOF
+bash operator.sh; dash operator.sh; shellcheck -s bash operator.sh
+```
+
+**What the shells do.** Both print `equal`. `[` is an ordinary command, and gets
+its operator after the expansion. This also holds for `[ $op x ]`,
+`[ ! -$op x ]` and `[ "$a" "$@" ]`. In `[[ 1 $cop 1 ]]` the operator is part of
+the grammar, and bash refuses it: `conditional binary operator expected`.
+
+**You get**
+
+```
+-:2:1: error: Couldn't parse this test expression. Fix to allow more checks. [SC1073]
+-:2:9: error: Expected test to end here (don't wrap commands in []/[[]]). Fix any mentioned problems and try again. [SC1072]
+```
+
+**Port: fixed, not reproduced.** Deviation `upstream-false-parse-error`. For
+bash, `sh` and `dash`, the port reads such a test as a command with the name `[`,
+so SC2086 and SC2154 look at each word. It does so only where the words make a
+test: `$op`, `"$op"` or `-$op` is the second of three words or the first of two,
+after any `!`, between any `-a` and `-o`. Where upstream is right to refuse, the
+port keeps its error: `[ $a eq 0 ]`, `[ -f $a $b ]`, `[ $a/x $b ]`, and
+`[ grep $x file ]`, which is a command between brackets.
+
+The harness asks as in item 16. The twin has `command ` before the `[`, which
+upstream then reads as a command too. In `[ $op /bin ]`, upstream's SC1076
+(*"Trying to do math?"*) counts as part of the refusal.
+
+---
+
 ## Consistent but surprising
 
 ### 6. An error positioned inside quotes that were never quotes
@@ -1068,19 +1107,16 @@ ceiling. And a shell stops at its first error, which need not be where the port
 stops. The run names each script that the shells refuse, with the line where the
 port stops, for a reader to check.
 
-A shell accepts 4 of the 12 scripts that the port does not read to the end:
+A shell accepts 2 of the 10 scripts that the port does not read to the end:
 
-| script                                              | line | text                                           |
-| --------------------------------------------------- | ---- | ---------------------------------------------- |
-| `akinomyoga/ble.sh/archive/getopt1.sh`              | 51   | `if [ ! -$type "$oarg" ]; then`                |
-| `akinomyoga/ble.sh/memo/benchmark/202607-dict.sh`   | 777  | `((${dict}_deps[i]=(ldep>=rdep?ldep:rdep)+1))` |
-| `akinomyoga/ble.sh/src/util.sh`                     | 1774 | `((${dict}_deps[i]=(ldep>=rdep?ldep:rdep)+1))` |
-| `pyenv/pyenv/plugins/python-build/bin/python-build` | 150  | `[ $# -eq 0 ] \|\| [ "$(osx_version)" "$@" ]`  |
+| script                                            | line | text                                           |
+| ------------------------------------------------- | ---- | ---------------------------------------------- |
+| `akinomyoga/ble.sh/memo/benchmark/202607-dict.sh` | 777  | `((${dict}_deps[i]=(ldep>=rdep?ldep:rdep)+1))` |
+| `akinomyoga/ble.sh/src/util.sh`                   | 1774 | `((${dict}_deps[i]=(ldep>=rdep?ldep:rdep)+1))` |
 
-ShellCheck refuses all four too. It stops at the same place in the first and the
-last. In the other two it stops earlier, at the `#` in a function name (lines 87
-and 472). The run fails when the number rises above `--refused-ceiling` in
-`.cargo/config.toml`, and prints a note to lower it when the number falls.
+ShellCheck refuses both too. It stops earlier, at the `#` in a function name
+(lines 87 and 472). The run fails when the number rises above
+`--refused-ceiling` in `.cargo/config.toml`, and prints a note to lower it when the number falls.
 
 ## Measuring the typed syntax errors: `conformance syntax-errors`
 

@@ -482,6 +482,10 @@ pub struct Parser {
     /// Where the text after the last `[ .. ]` starts. The shell passes that text
     /// to `[` as arguments.
     after_single_bracket_test: Option<Position>,
+    /// The index of the last `[` with an expansion in the place of an operator.
+    unknown_test_operator: Option<usize>,
+    /// The index of each `[` whose test is read as a plain command.
+    tests_by_word: std::collections::BTreeSet<usize>,
 }
 
 /// The `sourced` argument of `readScriptFile`.
@@ -502,7 +506,8 @@ enum Disables {
 
 /// Whether the parser reads what the shell reads and upstream refuses: a `!` with
 /// nothing to negate, for bash, a here document whose word is partly quoted, a
-/// keyword that a line continuation splits, and a function body without braces.
+/// keyword that a line continuation splits, a function body without braces, and a
+/// test whose operator comes from an expansion.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ReadingOfTheShell {
     /// It may, and nothing has needed it yet.
@@ -668,6 +673,8 @@ impl Parser {
             bad_break: None,
             suspect_quotes: Vec::new(),
             after_single_bracket_test: None,
+            unknown_test_operator: None,
+            tests_by_word: std::collections::BTreeSet::new(),
             input: script.chars().collect(),
             idx: 0,
             line: 1,
