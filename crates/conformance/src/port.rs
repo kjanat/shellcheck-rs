@@ -171,7 +171,7 @@ impl Port {
         limit: Duration,
     ) -> Result<oracle::Run, String> {
         command.args(["--harness", &std::process::id().to_string()]);
-        let run = Oracle::run_within(command, Some(input), limit, Reach::Group)?;
+        let run = Oracle::run_within(command, Some(input.as_bytes()), limit, Reach::Group)?;
         if run.out_of_time() {
             self.hung.fetch_add(1, Ordering::Relaxed);
         }

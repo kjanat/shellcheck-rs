@@ -55,6 +55,8 @@ cargo conformance-snapshot
 `cargo conformance-snapshot` fails when the output changes for any of 4,067 recorded scripts. If your change means to do that,
 run `cargo conformance-snapshot --write` and commit `rust/snapshot.txt` with it.
 
+The tests of the conformance harness ask `bash` and `dash`, and fail when one of them is not installed.
+
 ### Compare with ShellCheck
 
 CI does this for every pull request. To do it yourself you need GHC, Cabal, `jq` and a signed-in `gh`:
@@ -73,6 +75,11 @@ on the same scripts and print each difference. Each also fails when ShellCheck g
 `cargo conformance-real` fails too when the port gives none in time, when it can't read a file, and when a fetched repository
 holds a file that is not as its revision has it or that git is told not to look at, or has another number of scripts than
 `real_scripts.rs` pins for it. It prints what it leaves out, and names each script that is too large to compare.
+
+When both tools stop at the same place in a script, they agree, and neither has looked at the rest of it. So
+`cargo conformance-real` asks bash or dash about each script that the port does not read to the end. It names each one with
+the answer, and fails when a shell accepts more of them than `--refused-ceiling` in `.cargo/config.toml` allows, or when no
+shell gives an answer. Lower that number when a parser fix makes it too high: the run prints a note then.
 
 `cargo conformance-real` prints how many scripts each deviation class sanctioned. To see which scripts, and the findings that
 only one tool gives in them, add `--sanctioned-report FILE`. CI keeps that file as the artifact `sanctioned-real-scripts`.

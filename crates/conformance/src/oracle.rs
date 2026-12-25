@@ -207,9 +207,10 @@ fn json1_comment(comment: &Value) -> bool {
 /// Which processes [`Oracle::run_within`] kills.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reach {
-    /// The process that it started. This is for ShellCheck, which starts none itself. It stays in
-    /// the group of the process that asks it. So Ctrl-C at a terminal ends it with the harness,
-    /// and what ends the group of the deviation classes ends their ShellCheck too.
+    /// The process that it started. This is for ShellCheck and for a shell with `-n`, which start
+    /// none themselves. It stays in the group of the process that asks it. So Ctrl-C at a terminal
+    /// ends it with the harness, and what ends the group of the deviation classes ends their
+    /// ShellCheck too.
     Leader,
     /// Also each process that this one started, whether it is killed or ends by itself. On Unix
     /// it leads a group of its own for that, which Ctrl-C does not reach, so it has to see for
@@ -270,7 +271,7 @@ enum Ended {
     OutOfTime(Duration),
 }
 
-/// What one invocation of the oracle, or of the port in a process of its own, produced.
+/// What one invocation of the oracle, of a shell, or of the port in a process of its own, produced.
 pub struct Run {
     ended: Ended,
     pub stdout: Vec<u8>,
@@ -311,6 +312,15 @@ impl Run {
             Ended::Exited(code) => format!("exit {code}: {why}"),
             Ended::Signalled => format!("killed by a signal: {why}"),
             Ended::OutOfTime(limit) => format!("no answer within {limit:?}: {why}"),
+        }
+    }
+
+    /// The exit code, or how the run ended without one.
+    pub fn exit_code(&self) -> Result<i32, String> {
+        match self.ended {
+            Ended::Exited(code) => Ok(code),
+            Ended::Signalled => Err("killed by a signal".to_string()),
+            Ended::OutOfTime(limit) => Err(format!("no answer within {limit:?}")),
         }
     }
 }
@@ -520,10 +530,11 @@ impl Oracle {
 
     /// Run `command` with `input` on its standard input, killing what `reach`
     /// says once `limit` runs out. `Err` means it could not be started. The
-    /// port in a process of its own runs this way too.
+    /// port in a process of its own runs this way too, and so does a shell
+    /// that is asked about a script.
     pub fn run_within(
         command: &mut Command,
-        input: Option<&str>,
+        input: Option<&[u8]>,
         limit: Duration,
         reach: Reach,
     ) -> Result<Run, String> {
@@ -540,9 +551,9 @@ impl Oracle {
         // A process that reads none of its input must not hold this thread at
         // a full pipe. The writer ends when the process does.
         if let (Some(mut stdin), Some(input)) = (child.stdin.take(), input) {
-            let input = input.to_string();
+            let input = input.to_vec();
             std::thread::spawn(move || {
-                let _ = stdin.write_all(input.as_bytes());
+                let _ = stdin.write_all(&input);
             });
         }
         let (sent, drained) = std::sync::mpsc::channel();
