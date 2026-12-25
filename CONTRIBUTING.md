@@ -55,6 +55,8 @@ cargo conformance-snapshot
 `cargo conformance-snapshot` fails when the output changes for any of 4,067 recorded scripts. If your change means to do that,
 run `cargo conformance-snapshot --write` and commit `rust/snapshot.txt` with it.
 
+The tests of the conformance harness ask `bash` and `dash`, and fail when one of them is not installed.
+
 ### Compare with ShellCheck
 
 CI does this for every pull request. To do it yourself you need GHC, Cabal, `jq` and a signed-in `gh`:
