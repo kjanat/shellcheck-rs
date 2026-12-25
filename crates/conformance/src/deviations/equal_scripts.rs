@@ -1,10 +1,10 @@
 //! Classes that ask the oracle about the script with other characters where it misreads some.
 //!
 //! A class changes only the characters that the oracle misreads: a line feed inside a text to a
-//! space or another character, a short escape to a full one, a Unicode dash to a minus. What the port finds must not
-//! depend on them, so it must find the same in both scripts, each finding at its place. The
-//! oracle's answer for the changed script is the evidence: it must equal the port's, or differ
-//! only by what another class explains.
+//! space or another character, a short escape to a full one, a Unicode dash to a minus. What the
+//! port finds must not depend on them, so it must find the same in both scripts, each finding at
+//! its place. The oracle's answer for the changed script is the evidence: it must equal the
+//! port's, or differ only by what another class explains.
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
