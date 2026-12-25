@@ -45,10 +45,6 @@ const NAMES_A_LETTER: i64 = 3041;
 /// that its word lacks. A letter that the word has too would make one finding of two.
 const FILLERS: [&str; 6] = ["  ", "%%", ",,", "..", "//", "::"];
 
-/// ShellCheck's note on spaces between the arguments of `echo`. It counts columns, and a tab after
-/// a text that changes can have another width in the edited script.
-const REPEATED_SPACES: i64 = 2291;
-
 /// The port's error for a Unicode dash where a minus belongs.
 const UNICODE_DASH: i64 = 1100;
 
@@ -96,9 +92,8 @@ impl Difference<'_> {
 
     /// The classes of what else differs on the script with `edits`. `expected` is what the port
     /// must find there, at the places of this script, and `changes` says which findings the
-    /// oracle may give for one of the two scripts alone. [`REPEATED_SPACES`] may differ between the
-    /// scripts where both tools agree on it. `None` where the other classes explain this script
-    /// without the edits.
+    /// oracle may give for one of the two scripts alone. `None` where the other classes explain
+    /// this script without the edits.
     fn on_the_edited_script(
         &self,
         others: &[&'static Deviation],
@@ -109,16 +104,11 @@ impl Difference<'_> {
         if !is_a_report(self.port) || !is_a_report(self.oracle) {
             return None;
         }
+        let edits = edits.with_the_same_tabs(self.script, &self.parsed());
         let twin = edits.applied_to(self.script)?;
-        let places = Places::of(self.script, &twin, edits);
+        let places = Places::of(self.script, &twin, &edits);
         let keys = crate::port_keys(&twin, self.filename, self.shell).ok()?;
-        let of_spaces = |keys: &[CommentKey], is_one| {
-            let is_there = |key: &&CommentKey| (key.code == REPEATED_SPACES) == is_one;
-            keys.iter().filter(is_there).cloned().collect::<Vec<_>>()
-        };
-        let expected = places.moved(expected)?;
-        let is_the_same = expected == keys;
-        if !is_the_same && of_spaces(&expected, false) != of_spaces(&keys, false) {
+        if places.moved(expected)? != keys {
             return None;
         }
         let explain = |script, port, oracle| {
@@ -129,16 +119,9 @@ impl Difference<'_> {
             return None;
         }
         let answer = oracle_on_a_twin(self.runner?, &twin, self.filename, self.shell)?;
-        // Where SC2291 differs between the scripts, the tools must agree on it in each of them.
-        let agree = |port, oracle| of_spaces(port, true) == of_spaces(oracle, true);
-        let agree_on_each = || agree(self.port, self.oracle) && agree(&keys, &answer);
-        if !is_the_same && !agree_on_each() {
-            return None;
-        }
-        let counts = |key: &CommentKey| is_the_same || key.code != REPEATED_SPACES;
-        let stays = |key: &&CommentKey| counts(key) && !changes.allow_without(key, &places);
+        let stays = |key: &&CommentKey| !changes.allow_without(key, &places);
         let kept: Vec<_> = self.oracle.iter().filter(stays).cloned().collect();
-        let stays = |key: &&CommentKey| counts(key) && !changes.allow_with(key, &places);
+        let stays = |key: &&CommentKey| !changes.allow_with(key, &places);
         let answered: Vec<_> = answer.iter().filter(stays).cloned().collect();
         if places.moved(&kept)? != answered {
             return None;
@@ -151,8 +134,8 @@ impl Difference<'_> {
 ///
 /// The level, the message and the fix of such a finding stay unread, and so does its place on the
 /// misread text: it comes from the misreading, and the oracle gives it nowhere else. No finding of
-/// the port gets past the comparison this way. The port must find in both scripts the same, but for
-/// an SC2291 that the oracle gives too, and in the edited one what the oracle finds there.
+/// the port gets past the comparison this way. The port must find in both scripts the same, and in
+/// the edited one what the oracle finds there.
 #[derive(Default)]
 struct Changes {
     /// The commands and the texts that it misreads, as bytes of the script.
@@ -278,6 +261,54 @@ impl Edits {
         }
         edited.push_str(script.get(copied..)?);
         (!self.0.is_empty()).then_some(edited)
+    }
+
+    /// These edits, and spaces for each tab between words that would get another width: a tab
+    /// reaches to the next multiple of 8. SC2291 counts the columns between the arguments of
+    /// `echo`, and must be the same for both scripts.
+    fn with_the_same_tabs(&self, script: &str, parsed: &ParseOutput) -> Self {
+        let lines = Lines::of(script);
+        let mut texts = Vec::new();
+        if let Some(root) = &parsed.root {
+            root.visit_preorder(&mut |token| {
+                if let InnerToken::T_Literal(_)
+                | InnerToken::T_SingleQuoted(_)
+                | InnerToken::T_DollarSingleQuoted(_) = &*token.inner
+                    && let Some((from, to)) = parsed.positions.get(&token.id())
+                    && let Some((from, to)) = lines.byte_of(from).zip(lines.byte_of(to))
+                {
+                    texts.push(from..to);
+                }
+            });
+        }
+        let mut edits = self.0.clone();
+        let mut rest = self.0.iter().peekable();
+        // The columns in the script and in the edited one, and the end of the text that changes.
+        let (mut old, mut new, mut end) = (0, 0, 0);
+        for (at, character) in script.char_indices() {
+            while let Some((&(_, to), text)) = rest.next_if(|((start, _), _)| *start == at) {
+                new += text.len();
+                end = to;
+            }
+            let after = |column: usize| match character {
+                '\n' => 0,
+                '\t' => column + 8 - column % 8,
+                _ => column + 1,
+            };
+            let width = after(old).saturating_sub(old);
+            old = after(old);
+            if at < end {
+                continue;
+            }
+            let is_kept = after(new) == new + width || texts.iter().any(|text| text.contains(&at));
+            if character == '\t' && !is_kept {
+                edits.insert((at, at + 1), &"        "[..width]);
+                new += width;
+            } else {
+                new = after(new);
+            }
+        }
+        Self(edits)
     }
 }
 
@@ -1129,7 +1160,7 @@ mod tests {
             "#!/bin/sh\nset $'-e % ,\\n' '-e\n '; echo a\t$1\n",
             // Only ShellCheck gives these.
             "#!/bin/bash\nprintf '%y\n*d' 1; echo $1\n",
-            // Both tools give SC2291 for one of the two scripts, where the tab is wider.
+            // Both tools give SC2291 by the width of the tab.
             "#!/bin/bash\nprintf '%y\n*d' 1; echo a\t$1\n",
             "#!/bin/sh\necho '\n-e' \"é\nb\"; echo $1\n",
             "#!/bin/busybox sh\necho '\n-s' x; echo $1\n",
@@ -1262,58 +1293,61 @@ mod tests {
         }
     }
 
-    /// SC2291 can differ between the two scripts, but not between the tools.
+    /// SC2291 counts columns. A tab after the edited text keeps its width, so that the port can
+    /// miss no such note, also where ShellCheck stops before it.
     #[test]
-    fn a_note_on_repeated_spaces_of_one_tool_is_a_divergence() {
+    fn a_note_on_repeated_spaces_that_the_port_misses_is_a_divergence() {
         let Some(runner) = crate::oracle::test_oracle() else {
             return;
         };
-        let (mut with_a_note, mut without) = (0, 0);
-        for script in [
-            "#!/bin/bash\nIFS=$'\\x1\\n'; echo a\t$1\n",
-            "#!/bin/bash\nIFS=$'\\x1\\n'; echo aa\t$1\n",
-            "#!/bin/bash\nIFS=$'\\x1\\n'; echo a    $1\n",
-            "#!/bin/bash\nprintf '%y\n*d' 1; echo a\t$1\n",
-        ] {
-            let (port, oracle) = answers(&runner, script, "-");
-            let sanctions = |port: &[CommentKey], oracle: &[CommentKey]| {
-                !sanctioned(script, "-", None, port, oracle, Some(&runner)).is_empty()
-            };
-            assert!(sanctions(&port, &oracle), "{script}");
-            let is_a_note = |key: &&CommentKey| key.code == REPEATED_SPACES;
-            let notes = |keys: &[CommentKey]| keys.iter().filter(is_a_note).count();
-            let other = |keys: &[CommentKey]| {
-                if notes(keys) > 0 {
-                    return keys.iter().filter(|k| !is_a_note(k)).cloned().collect();
-                }
-                let echo = script.find("echo").expect("an echo");
-                let end = script.len() - 1;
-                let lines = Lines::of(script);
-                let ((line, column), (end_line, end_column)) = (
-                    lines.place_at(echo).expect("a place"),
-                    lines.place_at(end).expect("a place"),
-                );
-                let note = CommentKey {
-                    line,
-                    column,
-                    end_line,
-                    end_column,
-                    level: "info".to_string(),
-                    message: "Quote repeated spaces to avoid them collapsing into one.".to_string(),
-                    ..key(REPEATED_SPACES)
+        let mut missed = 0;
+        for word in ["b", "bb", "bbb", "bbbb", "bbbbb", "bbbbbb", "bbbbbbb"] {
+            for before in [
+                r"IFS=$'\x1\n'",
+                "cd '/a\n'",
+                "echo $[1 – 2]; cd '/a\n'",
+                "echo $((1 – 2)); cd '/a\n'",
+                "echo $[1 – 2]; printf '%y\n*d' 1",
+            ] {
+                let script = format!("#!/bin/bash\n{before}; echo {word}\t$1\n");
+                let (mut port, oracle) = answers(&runner, &script, "-");
+                let sanctions = |port: &[CommentKey]| {
+                    ids(&sanctioned(
+                        &script,
+                        "-",
+                        None,
+                        port,
+                        &oracle,
+                        Some(&runner),
+                    ))
                 };
-                let at = keys.partition_point(|k| (k.line, k.column) < (line, column));
-                [&keys[..at], &[note], &keys[at..]].concat()
-            };
-            *(if notes(&port) > 0 {
-                &mut with_a_note
-            } else {
-                &mut without
-            }) += 1;
-            assert!(!sanctions(&other(&port), &oracle), "{script}");
-            assert!(!sanctions(&port, &other(&oracle)), "{script}");
+                assert_ne!(sanctions(&port), [""; 0], "{script}");
+                let all = port.len();
+                port.retain(|key| key.code != 2291);
+                if port.len() < all {
+                    missed += 1;
+                    assert_eq!(sanctions(&port), [""; 0], "{script}");
+                }
+            }
         }
-        assert!(with_a_note > 0 && without > 0);
+        assert!(missed > 0);
+    }
+
+    #[test]
+    fn a_tab_between_words_keeps_its_width() {
+        for (script, edit, expected) in [
+            ("a b\tc\td\n", ((1, 1), "0"), "a0 b     c       d\n"),
+            // It has the same width.
+            ("a b\tc\n", ((1, 2), "-"), "a-b\tc\n"),
+            // It is a character of a text, and the next one has the same width again.
+            ("a 'b\tc'\td\n", ((1, 1), "0"), "a0 'b\tc'\td\n"),
+            ("a 'b\n'\tc\n\td\n", ((4, 5), " "), "a 'b '       c\n\td\n"),
+        ] {
+            let parsed = rshellcheck_core::parser::parse_script_with("-", script, true, None);
+            let edits = Edits([edit].into());
+            let edited = edits.with_the_same_tabs(script, &parsed).applied_to(script);
+            assert_eq!(edited.as_deref(), Some(expected), "{script}");
+        }
     }
 
     /// The oracle's answer on the edited script is the evidence. A run that failed gives none.

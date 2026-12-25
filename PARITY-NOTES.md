@@ -1579,10 +1579,10 @@ The class covers SC2001, SC2154, SC2164, SC2174, SC2180, SC2183, SC3036, SC3037,
 SC3041 and SC3042. ShellCheck's findings with other codes must be the same for both
 scripts, and so must those outside the commands with such a text.
 
-SC2291 counts columns, in which a tab reaches to the next multiple of 8. With the text on
-one line, a tab behind it can have another width, as in `echo a<tab>$1`. So SC2291 may differ
-between the two scripts where both tools give the same SC2291 for each of them. This holds
-for the deviations `short-escape` and `unicode-minus` too.
+SC2291 counts columns, in which a tab reaches to the next multiple of 8. A tab between words
+that would get another width behind the text gets as many spaces as it had columns, here and
+for `short-escape`. Four spaces right after a text over lines, as in `echo '`, `-e'    x`,
+still count as a divergence: both tools give SC2291 only for the text on one line.
 
 A `sed` script with one command has no class, also where blank lines, comments or the
 braces of a group stand on lines of their own, such as `# c` and `s/a/b/`. ShellCheck is
