@@ -68,6 +68,9 @@
   `f() { trap 'rm -f "$tmp"' INT; }; trap 'rm -f "$tmp"' EXIT`. A handler that
   only sends the signal again, such as `trap 'trap - INT; kill -INT $$' INT`, is
   no cleanup.
+- A function definition with a backslash and a line break between its name and
+  the parentheses, such as `foo \` and `() { echo hi; }`, is valid. The parser
+  refused it with SC1036 and SC1088.
 
 ## [2.0.0] - 2026-12-12
 
