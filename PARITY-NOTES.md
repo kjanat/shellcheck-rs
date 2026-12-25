@@ -1945,6 +1945,26 @@ for any other rejected EditorConfig file. Its globs compile through
 `crates/rshellcheck-core/src/tdfa.rs`, which accepts and rejects exactly what
 regex-tdfa's parser does, so this applies only to the globs upstream dies on.
 
+## Results and failures in one stream
+
+With several inputs, some of which cannot be read, ShellCheck writes its results
+to stdout and its failures to stderr. Haskell holds back stdout when it is not a
+terminal, so with `2>&1` in a pipe or a file the failures come first:
+
+```console
+$ shellcheck -f gcc a.sh nosuch.sh b.sh 2>&1 | cat
+nosuch.sh: nosuch.sh: openBinaryFile: does not exist (No such file or directory)
+a.sh:2:6: note: Double quote to prevent globbing and word splitting. [SC2086]
+b.sh:2:6: note: Double quote to prevent globbing and word splitting. [SC2086]
+```
+
+On a terminal ShellCheck prints them in the order of the inputs. The port prints
+them in that order everywhere. Each stream on its own holds the same bytes,
+apart from the reason in brackets of some failures. That is the text of the C
+library, and it differs between builds of ShellCheck too: for a link to itself
+the release binary says `Symbolic link loop` (musl), and a build with glibc says
+`Too many levels of symbolic links`, as the port does there.
+
 ## An internal error in the dataflow analysis
 
 Where an invariant of the control flow graph or of its dataflow analysis does

@@ -266,25 +266,27 @@ fn has_ended(child: &mut Child) -> std::io::Result<bool> {
 
 /// How one oracle invocation ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Ended {
+pub enum Ended {
     Exited(i32),
     Signalled,
     /// Killed when its allowance ran out.
     OutOfTime(Duration),
 }
 
-/// What one invocation of the oracle, of a shell, or of the port in a process of its own, produced.
+/// What one invocation of the oracle, of a shell, of the `rshellcheck` command, or of the port in a
+/// process of its own, produced.
+#[derive(PartialEq, Eq)]
 pub struct Run {
-    ended: Ended,
+    pub ended: Ended,
     pub stdout: Vec<u8>,
-    stderr: Vec<u8>,
+    pub stderr: Vec<u8>,
 }
 
 impl Run {
     /// Did the oracle check every file it was given? ShellCheck exits 0
     /// without findings and 1 with them; any other ending means it gave up
     /// on some input, whatever it printed first.
-    const fn checked(&self) -> bool {
+    pub const fn checked(&self) -> bool {
         matches!(self.ended, Ended::Exited(0 | 1))
     }
 

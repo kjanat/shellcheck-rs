@@ -186,9 +186,10 @@ pub fn render_file(
 /// `outputWiki`: the trailing "For more information:" list. Consumes the
 /// accumulated entries.
 pub fn render_wiki(entries: &[WikiEntry], wiki_link_count: usize, out: &mut String) {
-    // sort by ranking, then nub by ranking (keep first), then take N.
+    // Sort the whole entry, nub by ranking (keep first), then take N: of a code
+    // with several messages, the smallest message stays.
     let mut sorted = entries.to_vec();
-    sorted.sort_by_key(|e| e.ranking);
+    sorted.sort_by(|a, b| (a.ranking, a.code, &a.message).cmp(&(b.ranking, b.code, &b.message)));
     let mut seen: Vec<(char, Severity, i64)> = Vec::new();
     let mut deduped: Vec<&WikiEntry> = Vec::new();
     for e in &sorted {
@@ -220,5 +221,33 @@ fn shorten(msg: &str) -> String {
     } else {
         let head: String = msg.chars().take(LIMIT - 3).collect();
         format!("{head}...")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_wiki_list_shows_the_smallest_message_of_a_code() {
+        let entry = |code, message: &str| WikiEntry {
+            ranking: ('A', Severity::WarningC, code),
+            code,
+            message: message.to_string(),
+        };
+        let entries = [
+            entry(2154, "b is referenced but not assigned."),
+            entry(2034, "x appears unused."),
+            entry(2154, "a is referenced but not assigned."),
+            entry(2034, "Y appears unused."),
+        ];
+        let mut out = String::new();
+        render_wiki(&entries, 3, &mut out);
+        assert_eq!(
+            out,
+            "For more information:\n  \
+             https://www.shellcheck.net/wiki/SC2034 -- Y appears unused.\n  \
+             https://www.shellcheck.net/wiki/SC2154 -- a is referenced but not assigned.\n"
+        );
     }
 }
