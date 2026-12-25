@@ -13,9 +13,12 @@ use super::Parser;
 use super::Position;
 use super::Severity;
 use super::Shell;
+use super::bash_refusals::after_continuations;
+use super::bash_refusals::end_of_the_word;
 use super::located_syntax_error::LocatedSyntaxError;
 use super::located_syntax_error::NestedText;
 use super::located_syntax_error::is_before;
+use super::located_syntax_error::past;
 use crate::ast::Annotation;
 use crate::ast_lib;
 use crate::interface::NoExternalSources;
@@ -124,23 +127,24 @@ impl Parser {
     }
 
     pub(super) fn blame_keyword(&mut self, kind: ErrorKind, start: Position, keyword: &str) {
+        self.blame(kind, start, self.end_of_keyword(start, keyword));
+    }
+
+    /// Where the keyword at `start` ends. A line continuation can split it.
+    pub(super) fn end_of_keyword(&self, start: Position, keyword: &str) -> Position {
         let mut keywords = self.keywords.iter();
-        let end = keywords
+        keywords
             .rfind(|(place, _)| *place == start)
-            .map_or_else(|| after(start, keyword), |(_, end)| *end);
-        self.blame(kind, start, end);
+            .map_or_else(|| after(start, keyword), |(_, end)| *end)
     }
 
     /// The closing keyword or bracket at the cursor, which starts no command.
     pub(super) fn blame_unopened_closing(&mut self) {
-        let start = self.pos();
-        let rest: String = self.input[self.idx..].iter().take(4).collect();
-        if let Some((closing, openings)) = openings_of(|closing| rest.starts_with(closing)) {
-            self.blame(
-                ErrorKind::Unopened { closing, openings },
-                start,
-                after(start, closing),
-            );
+        if let Some((closing, openings, end)) = self.closing_at(self.idx) {
+            let start = self.pos();
+            let characters = self.input[self.idx..end].iter();
+            let end = characters.fold(start, |here, character| past(here, *character));
+            self.blame(ErrorKind::Unopened { closing, openings }, start, end);
         }
     }
 
@@ -156,11 +160,10 @@ impl Parser {
         use Construct::Subshell;
         use Construct::UntilLoop;
         use Construct::WhileLoop;
-        let closed: &[Construct] = match openings_of(|closing| self.starts_with(self.idx, closing))
-        {
+        let closed: &[Construct] = match self.closing_at(self.idx) {
             None if self.eof() => &[],
             None => return,
-            Some((_, openings)) => match openings {
+            Some((_, openings, _)) => match openings {
                 ["if"] => &[IfExpression],
                 ["case"] => &[CaseExpression],
                 ["{"] => &[BraceGroup],
@@ -204,12 +207,13 @@ impl Parser {
 
     /// The shell reads the directive as a comment, so the body is empty for it.
     pub(super) fn blame_empty_body_after_all(&mut self, start: Position, opening: &'static str) {
+        let end = self.end_of_keyword(start, opening);
         if let Some(failure) = &mut self.failure
             && let Some(blame) = &mut failure.blame
         {
             blame.kind = ErrorKind::EmptyBody { opening };
             blame.start = start;
-            blame.end = after(start, opening);
+            blame.end = end;
         }
     }
 
@@ -570,7 +574,7 @@ impl Parser {
                     .iter()
                     .rev()
                     .find(|(construct, _)| *construct == Construct::CaseExpression)
-                    .map(|(_, start)| self.index_of(*start));
+                    .map(|(_, start)| *start);
                 if let Some(case) = case
                     && !matches!(
                         self.words_up_to(stk, start, "esac").await,
@@ -578,7 +582,8 @@ impl Parser {
                     )
                 {
                     let (opening, closing) = ("case", "esac");
-                    let place = case..case + opening.len();
+                    let end = self.end_of_keyword(case, opening);
+                    let place = self.index_of(case)..self.index_of(end);
                     return (ErrorKind::Unclosed { opening, closing }, place, 1073);
                 }
                 1085
@@ -752,7 +757,8 @@ impl Parser {
     }
 
     fn word_matches_exactly(&self, word: &str) -> bool {
-        self.starts_with(self.idx, word) && !self.word_goes_on_at(self.idx + word.len())
+        self.end_of_the_word_at(self.idx, word)
+            .is_some_and(|end| !self.word_goes_on_at(end))
     }
 
     /// Whether the character at an index belongs to the word before it. The shell removes a
@@ -917,31 +923,45 @@ impl Parser {
         blamed: &CharRange,
         pending: &PendingSyntaxError,
     ) -> bool {
-        let keyword = match self.innermost(pending) {
-            Some((Construct::ForLoop, start)) => start + "for".len(),
-            Some((Construct::SelectLoop, start)) => start + "select".len(),
+        let (start, keyword) = match self.innermost(pending) {
+            Some((Construct::ForLoop, start)) => (start, "for"),
+            Some((Construct::SelectLoop, start)) => (start, "select"),
             _ => return false,
         };
+        let end = self.end_of_keyword(self.position_at(start), keyword);
         self.parse_shell_type == Shell::Bash
             && matches!(kind, ErrorKind::Unexpected { text } if !text.starts_with(['(', ')']))
-            && self.after_blanks(keyword) == blamed.start
+            && self.after_blanks(self.index_of(end)) == blamed.start
     }
 
-    fn after_blanks(&self, index: usize) -> usize {
-        let blanks = self
-            .input
-            .iter()
-            .skip(index)
-            .take_while(|character| character.is_whitespace());
-        index + blanks.count()
+    fn after_blanks(&self, mut index: usize) -> usize {
+        loop {
+            index = after_continuations(&self.input, index);
+            if self.input.get(index).is_none_or(|c| !c.is_whitespace()) {
+                return index;
+            }
+            index += 1;
+        }
+    }
+
+    /// The closing keyword or bracket at an index, what opens it, and where it ends.
+    fn closing_at(&self, index: usize) -> Option<(&'static str, &'static [&'static str], usize)> {
+        let (closing, openings) =
+            openings_of(|closing| self.end_of_the_word_at(index, closing).is_some())?;
+        Some((closing, openings, self.end_of_the_word_at(index, closing)?))
+    }
+
+    fn end_of_the_word_at(&self, index: usize, word: &str) -> Option<usize> {
+        let length = end_of_the_word(self.input.get(index..)?, word)?;
+        Some(index + length)
     }
 
     /// Whether a word like `}foo` or `fi[0]` stands at an index. The shell reads a closing keyword
     /// or `}` only as a word of its own.
     fn starts_a_longer_word(&self, index: usize) -> bool {
-        openings_of(|closing| closing != ")" && self.starts_with(index, closing)).is_some_and(
-            |(closing, _)| !closing.starts_with(';') && self.word_goes_on_at(index + closing.len()),
-        )
+        self.closing_at(index).is_some_and(|(closing, _, end)| {
+            closing != ")" && !closing.starts_with(';') && self.word_goes_on_at(end)
+        })
     }
 
     /// `[ a ] b`, where the shell passes `]` and `b` to `[` as arguments.
@@ -1015,11 +1035,13 @@ impl Parser {
     }
 
     fn text(&self, range: &CharRange) -> String {
-        self.input
+        let text: String = self
+            .input
             .get(range.clone())
             .unwrap_or_default()
             .iter()
-            .collect()
+            .collect();
+        text.replace("\\\n", "")
     }
 
     fn starts_with(&self, index: usize, text: &str) -> bool {
@@ -1075,13 +1097,21 @@ impl Parser {
         {
             return start..start + 1;
         }
-        let length = self
-            .input
-            .iter()
-            .skip(start)
-            .take_while(|character| !ends_a_word(**character))
-            .count();
-        start..start + length
+        let mut end = start;
+        let mut next = start;
+        let mut is_escape = false;
+        while let Some(character) = self.input.get(next)
+            && !ends_a_word(*character)
+        {
+            is_escape = *character == '\\' && !is_escape;
+            end = next + 1;
+            next = if is_escape {
+                end
+            } else {
+                after_continuations(&self.input, end)
+            };
+        }
+        start..end
     }
 
     fn length_of_the_word_before(&self, end: usize) -> usize {

@@ -852,15 +852,9 @@ impl Text<'_> {
     /// Where a word ends that starts at an index, over the line continuations in and after it.
     fn end_of_unquoted(&self, word: &str, start: usize) -> Option<usize> {
         let characters = &self.read().0;
-        let mut index = start;
-        for character in word.chars() {
-            index = after_continuations(characters, index);
-            if characters.get(index) != Some(&character) {
-                return None;
-            }
-            index += 1;
-        }
-        Some(after_continuations(characters, index))
+        let start = after_continuations(characters, start);
+        let length = end_of_the_word(characters.get(start..)?, word)?;
+        Some(after_continuations(characters, start + length))
     }
 
     /// Whether a word starts at an index. The span of `\then` starts after the backslash, and that
@@ -902,6 +896,21 @@ pub(super) fn after_continuations(text: &[char], mut index: usize) -> usize {
         index += 2;
     }
     index
+}
+
+/// Where a word ends that the text starts with, over the line continuations in it.
+pub(super) fn end_of_the_word(text: &[char], word: &str) -> Option<usize> {
+    let mut end = 0;
+    for character in word.chars() {
+        if end > 0 {
+            end = after_continuations(text, end);
+        }
+        if text.get(end) != Some(&character) {
+            return None;
+        }
+        end += 1;
+    }
+    Some(end)
 }
 
 /// Whether the text ends with a backslash that escapes the character after it.

@@ -11,6 +11,7 @@ use super::ReadingOfTheShell;
 use super::Severity;
 use super::Token;
 use super::bash_refusals::after_continuations;
+use super::bash_refusals::end_of_the_word;
 use super::columns;
 use super::syntax_errors::after;
 use crate::syntax_error::Construct;
@@ -248,16 +249,7 @@ impl Parser {
             return None;
         }
         let text = &self.input[self.idx..];
-        let mut length = 0;
-        for character in kw.chars() {
-            if length > 0 {
-                length = after_continuations(text, length);
-            }
-            if text.get(length) != Some(&character) {
-                return None;
-            }
-            length += 1;
-        }
+        let length = end_of_the_word(text, kw)?;
         let next = after_continuations(text, length);
         let is_split = length > kw.len();
         let is_a_keyword = match text.get(next) {
@@ -602,7 +594,7 @@ impl Parser {
             let r = self.fail_with("Expected 'do'");
             // More text on the line of the loop keyword is the mistake itself,
             // as in `for x of a b; do`.
-            if here.line != kw.0.line || self.eof() {
+            if here.line != kw.1.line || self.eof() {
                 self.blame(ErrorKind::Missing { expected: "do" }, kw.0, kw.1);
             }
             return r;
@@ -736,7 +728,8 @@ impl Parser {
                 "Expected 'fi' matching previously mentioned 'if'.",
             );
             let r = self.fail_with("Expected 'fi'");
-            if let Some((start, end)) = else_if {
+            if let Some((start, start_of_if)) = else_if {
+                let end = self.end_of_keyword(start_of_if, "if");
                 self.blame(ErrorKind::ElseIf, start, end);
             } else {
                 self.blame_unclosed(pos, "if", "fi");
@@ -833,10 +826,10 @@ impl Parser {
             let m = p.mark();
             p.spacing();
             let nested_if = p.keyword_ahead(stk, "if").await;
-            let nested_if_end = after(p.pos(), "if");
+            let start_of_if = p.pos();
             p.reset(m);
             if nested_if {
-                *else_if = Some((pos, nested_if_end));
+                *else_if = Some((pos, start_of_if));
                 p.problem_at(
                     pos,
                     pos,

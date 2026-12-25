@@ -73,6 +73,40 @@ fn a_syntax_error_blames_the_opening_or_the_token_that_breaks_the_script() {
     assert_eq!(actual, SCRIPTS_WITH_THEIR_ERRORS);
 }
 
+/// The shell reads both forms of the script as the same.
+#[test]
+fn a_line_continuation_in_a_keyword_changes_nothing_in_the_error() {
+    for script in [
+        // The opening keyword.
+        "if a; then b; else i\\\nf c; then d; fi",
+        "if a; th\\\nen\n# shellcheck disable=SC2086\nfi",
+        "ca\\\nse x in a) b;; c d) e",
+        "func\\\ntion f() if a; then b",
+        "fo\\\nr @f in a; do b; done",
+        "sel\\\nect @f in a; do b; done",
+        "for\\\n @f in a; do b; done",
+        "fo\\\nr x of a b; do c; done",
+        // The closing keyword.
+        "a; do\\\nne",
+        "while a; b; do\\\nne",
+        "case x in a) b;; c d) e;; es\\\nac",
+        "if a; then b\n# shellcheck disable=SC2086\nf\\\ni",
+    ] {
+        let without_continuations = |text: &str| text.replace("\\\n", "");
+        let described = |script: &str| {
+            let error = syntax_error_in(script).unwrap();
+            let start = without_continuations(&script[..error.byte_range.start]).len();
+            let blamed = without_continuations(&script[error.byte_range]);
+            (error.kind, error.code, error.stops_the_shell, start, blamed)
+        };
+        let whole = without_continuations(script);
+        assert_eq!(described(script), described(&whole), "{script}");
+    }
+    // The first backslash escapes the second one, so the word ends with the line.
+    let error = syntax_error_in("for x of\\\\\nb; do c; done").unwrap();
+    assert_eq!(error.byte_range, 6..10);
+}
+
 #[test]
 fn a_parsed_script_gives_the_error_and_then_the_comments_of_one_parse() {
     for script in ["echo $a\n", "echo $a\nfi\n", "if a; then\n"] {
