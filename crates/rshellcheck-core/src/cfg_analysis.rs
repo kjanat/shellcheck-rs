@@ -522,8 +522,22 @@ fn vm_eq<V: Eq>(a: &VMap<V>, b: &VMap<V>) -> bool {
 /// keys in both. Costs O(m log n) for the smaller map's m entries.
 /// (`OrdMap::union` is not usable: it keeps the other map's value when the
 /// other map is the larger.)
-fn union_left<K: Ord + Clone, V: Clone>(pref: &OrdMap<K, V>, other: &OrdMap<K, V>) -> OrdMap<K, V> {
-    if pref.len() <= other.len() {
+///
+/// Of two maps of about the same size one often comes from the other, such as
+/// the functions before and after a call. Their diff skips what they share.
+fn union_left<K: Ord + Clone, V: Clone + PartialEq>(
+    pref: &OrdMap<K, V>,
+    other: &OrdMap<K, V>,
+) -> OrdMap<K, V> {
+    if pref.len() / 2 <= other.len() && other.len() / 2 <= pref.len() {
+        let mut out = pref.clone();
+        for item in pref.diff(other) {
+            if let DiffItem::Add(k, v) = item {
+                out.insert(k.clone(), v.clone());
+            }
+        }
+        out
+    } else if pref.len() <= other.len() {
         let mut out = other.clone();
         for (k, v) in pref {
             out.insert(k.clone(), v.clone());
@@ -848,7 +862,7 @@ fn get_variable_with_scope(s: &InternalState, name: &str) -> Option<(VariableSta
 
 // patch / vmPatch
 
-fn vm_patch<V>(base: &VMap<V>, diff: &VMap<V>) -> VMap<V> {
+fn vm_patch<V: Eq>(base: &VMap<V>, diff: &VMap<V>) -> VMap<V> {
     if base.version == 0 {
         return diff.clone();
     }
@@ -2565,6 +2579,31 @@ mod tests {
         );
         assert_eq!(large, OrdSet::from(vec![Id(1), Id(2)]));
         assert_eq!(other, OrdSet::from(vec![Id(2), Id(3)]));
+    }
+
+    #[test]
+    fn a_union_prefers_the_values_of_its_first_map() {
+        let map = |keys: std::ops::Range<i32>, value: char| -> OrdMap<i32, char> {
+            keys.map(|k| (k, value)).collect()
+        };
+        for (pref, other) in [
+            (0..100, 50..150),
+            (0..100, 0..100),
+            (0..100, 0..3),
+            (0..100, 98..103),
+            (0..3, 0..100),
+            (0..0, 0..100),
+            (0..100, 0..0),
+            (0..0, 0..0),
+        ] {
+            let mut expected = map(other.clone(), 'o');
+            expected.extend(map(pref.clone(), 'p'));
+            let union = union_left(&map(pref, 'p'), &map(other, 'o'));
+            assert_eq!(union, expected);
+        }
+        let grown = map(0..100, 'p').update(7, 'q').update(200, 'q');
+        assert_eq!(union_left(&map(0..100, 'p'), &grown).get(&7), Some(&'p'));
+        assert_eq!(union_left(&map(0..100, 'p'), &grown).get(&200), Some(&'q'));
     }
 
     #[test]
