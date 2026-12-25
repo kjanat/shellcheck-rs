@@ -809,6 +809,8 @@ The port prints:
 -:4:6: note: Double quote to prevent globbing and word splitting. [SC2086]
 ```
 
+The same goes for a directive that sets nothing, such as `# shellcheck foo=bar\rb`.
+
 The twin has blanks for the whole directive then, and for the ones next to it. Without
 the carriage return, both tools still refuse such a directive with SC1072. The shell
 accepts it, so that is a bug to fix here.

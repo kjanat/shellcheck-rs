@@ -129,8 +129,10 @@ impl Parser {
     /// what is behind the carriage return, and any other one for the command that is not there. For
     /// the shell both are comments.
     pub(super) async fn are_idle_directives(&mut self, stk: &mut Stk, start: usize) -> bool {
-        self.end_of_a_split_directive
-            .is_some_and(|end| (start..=self.idx).contains(&end))
+        self.idx != start
+            && self
+                .end_of_a_split_directive
+                .is_some_and(|end| (start..=self.idx).contains(&end))
             && (self.eof() || self.at_case_terminator() || self.keyword_len(stk).await.is_some())
     }
 

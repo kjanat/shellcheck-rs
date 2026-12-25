@@ -501,7 +501,7 @@ impl Parser {
             return Err(());
         }
         self.allspacing_no_newline();
-        if !annotations.is_empty() && self.are_idle_directives(stk, start).await {
+        if self.are_idle_directives(stk, start).await {
             self.end_of_idle_directives = Some(self.idx);
             annotations.clear();
         }

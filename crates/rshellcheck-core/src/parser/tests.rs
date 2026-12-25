@@ -1323,6 +1323,27 @@ mod coproc_glob_dollar_tests {
         );
         assert_eq!(codes(&format!("a\n{directive}")), [(1017, 2, 26)]);
         assert_eq!(codes("a\n# shellcheck disable=2086\r"), [(1017, 2, 26)]);
+        // Also when it sets nothing.
+        for (keys, code) in [
+            ("foo=bar", Some((1107, 3, 14))),
+            ("ignore=2086 ", Some((1107, 3, 14))),
+            ("external-sources=true", Some((1144, 3, 31))),
+            ("external-sources=x", Some((1145, 3, 31))),
+            ("extended-analysis=no", Some((1146, 3, 32))),
+            ("disable=", None),
+            ("enable=", None),
+        ] {
+            let end = 14 + i64::try_from(keys.len()).expect("a short text");
+            let expected: Vec<_> = code.into_iter().chain([(1017, 3, end)]).collect();
+            for (before, after) in [
+                ("{ a\n\n", "}\n"),
+                ("if a; then\nb\n", "fi\n"),
+                ("a\n\n", ""),
+            ] {
+                let script = format!("{before}# shellcheck {keys}\rz\n{after}");
+                assert_eq!(codes(&script), expected, "{script:?}");
+            }
+        }
         // It still covers the command that follows it, and no other.
         assert_eq!(
             codes(&format!("a\n{directive}echo $y\necho $y\n")),
