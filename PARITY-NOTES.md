@@ -1163,9 +1163,9 @@ follows the name. With regex-tdfa `^` also matches after each line feed, so a
 guard after the name only, and gives SC2154 at 1:7 for all three. The harness
 removes an SC2154 over several lines that the oracle lacks when the oracle
 gives it for the same script with `_` for the `-` or the `?`, as often as the
-port. The rest of that answer must be its answer for the script. The class does
-not cover a reference to the same variable before such an expansion, where
-ShellCheck is silent as well.
+port. The rest of that answer must be its answer for the script. Both tools look
+only at the first reference to a variable, so an `$a` before such an expansion
+gets the SC2154 from both.
 
 ## A bats `@test` without a name
 
