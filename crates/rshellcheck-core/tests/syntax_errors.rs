@@ -92,6 +92,20 @@ fn a_line_continuation_in_a_keyword_changes_nothing_in_the_error() {
         "while a; b; done\\\n; c",
         "case x in a) b;; c d) e;; es\\\nac",
         "if a; then b\n# shellcheck disable=SC2086\nf\\\ni",
+        // A word in the place of a `do` or an `in`.
+        "for x in a; d\\\none",
+        "for x in a; do\\\nne",
+        "for x in a; d\\\no\\\nn\\\ne # c",
+        "for x; don\\\ne",
+        "select x in a; do\\\nne",
+        "for ((i=0;;)); d\\\none",
+        "for ((i=0;;)) do\\\nne",
+        "for x i\\\nf a; do b; done",
+        "select x i\\\nf a; do b; done",
+        "case x i\\\nf a) b;; esac",
+        "for x in a; d\\\n",
+        "for x in a; d\\\n b; done",
+        "for x in a; do\\\n{ b; }; done",
     ] {
         let without_continuations = |text: &str| text.replace("\\\n", "");
         let described = |script: &str| {

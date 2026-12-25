@@ -522,6 +522,9 @@ pub(super) struct Failure {
     at_end: bool,
     /// What the production that failed blames. It stays out of the ranking.
     blame: Option<Box<Blame>>,
+    /// Where the word starts that stands in the place of a keyword. The failure is as deep in it as
+    /// the letters match, and a line continuation can stand before that.
+    word: Option<Position>,
     origin: FailureOrigin,
 }
 
@@ -1353,6 +1356,7 @@ impl Parser {
                 explicit,
                 at_end: self.eof(),
                 blame: None,
+                word: None,
                 origin: FailureOrigin::ThisInput,
             });
         }

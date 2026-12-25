@@ -592,6 +592,7 @@ impl Parser {
             let here = self.pos();
             self.problem_at(here, here, Severity::ErrorC, 1058, "Expected 'do'.");
             let r = self.fail_with("Expected 'do'");
+            self.failure_is_in_the_word_here();
             // More text on the line of the loop keyword is the mistake itself,
             // as in `for x of a b; do`.
             if here.line != kw.1.line || self.eof() {
@@ -1204,6 +1205,7 @@ impl Parser {
                 } else {
                     self.reset(m);
                     if !matches!(self.peek(), Some('\n' | '\r')) {
+                        self.failure_is_in_the_word_here();
                         return Err(());
                     }
                     self.newline_list(stk).await;
@@ -1230,7 +1232,9 @@ impl Parser {
         let word = self.read_normal_word(stk).await?;
         self.allspacing(stk).await;
         if self.consume_keyword(stk, "in").await.is_err() {
-            return self.fail_with("Expected 'in'");
+            let r = self.fail_with("Expected 'in'");
+            self.failure_is_in_the_word_here();
+            return r;
         }
         self.spacing();
         self.skip_annotation_and_warn();

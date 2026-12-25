@@ -45,6 +45,8 @@ pub(super) struct Blame {
 /// What the parser knows about a failure before it reads the text around it.
 struct PendingSyntaxError {
     blame: Option<Box<Blame>>,
+    /// `Failure::word`.
+    word: Option<Position>,
     leading_operator: Option<(Position, &'static str)>,
     /// The code and text of the first comment on the construct that failed.
     explanation: Option<(i64, String, Position)>,
@@ -114,6 +116,17 @@ impl Parser {
                 .is_none_or(|blame| matches!(blame.kind, ErrorKind::Unopened { .. }))
         {
             failure.blame = Some(Box::new(cause));
+        }
+    }
+
+    /// The failure held now comes from the word at the cursor, which is not the keyword that belongs
+    /// there.
+    pub(super) fn failure_is_in_the_word_here(&mut self) {
+        let start = self.pos();
+        if !self.committed
+            && let Some(failure) = &mut self.failure
+        {
+            failure.word = Some(start);
         }
     }
 
@@ -313,6 +326,7 @@ impl Parser {
         };
         let pending = PendingSyntaxError {
             blame: failure.blame.clone(),
+            word: failure.word,
             ..self.pending(stop, failure.at_end, stack)
         };
         (!self.code_is_disabled(1072)).then_some(pending)
@@ -345,6 +359,7 @@ impl Parser {
             });
         PendingSyntaxError {
             blame: None,
+            word: None,
             leading_operator: self.bad_break.filter(|(start, _)| *start == stop),
             explanation,
             unread_rest: None,
@@ -500,7 +515,10 @@ impl Parser {
         pending: &PendingSyntaxError,
         innermost: Option<(Construct, usize)>,
     ) -> (ErrorKind, CharRange, i64) {
-        let stop = self.index_of(pending.stop);
+        let mut stop = self.index_of(pending.stop);
+        if pending.word.is_some() {
+            stop = after_continuations(&self.input, stop);
+        }
         let nothing_left = pending.at_end || self.is_blank_from(stop);
         if let Some((construct, start)) = innermost
             && (nothing_left || construct == Construct::RegularExpressionGroup)
@@ -527,7 +545,15 @@ impl Parser {
             return (kind, place, 1073);
         }
         let mut token = self.token_at(stop);
-        if token.is_empty() {
+        let word = pending.word.map(|word| self.token_at(self.index_of(word)));
+        // An operator or a bracket right behind the word is a token of its own.
+        let is_in_the_word = |word: &CharRange| {
+            let end = after_continuations(&self.input, word.end);
+            word.contains(&stop) || token.is_empty() && end == stop
+        };
+        if let Some(word) = word.filter(is_in_the_word) {
+            token = word;
+        } else if token.is_empty() {
             token = self.word_before(stop);
         } else if !self.input[token.start..]
             .first()
