@@ -313,7 +313,7 @@ impl Parser {
         let frozen = self.frozen_contexts.clone();
         let failure = self.failure.clone();
         let pending = self.pending_heredocs.clone();
-        let bodies = self.heredoc_bodies.clone();
+        let bodies = self.heredoc_bodies.len();
         for _ in 0..offset {
             self.bump();
         }
@@ -336,7 +336,7 @@ impl Parser {
             self.restore_failure(failure);
         }
         self.pending_heredocs = pending;
-        self.heredoc_bodies = bodies;
+        self.heredoc_bodies.truncate(bodies);
         ok
     }
 

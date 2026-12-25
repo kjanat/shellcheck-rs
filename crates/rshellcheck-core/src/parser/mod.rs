@@ -279,8 +279,13 @@ pub struct DetailedParse {
     /// What [`parse_script_spec`] returns for the same script.
     pub output: ParseOutput,
     /// The syntax error that stopped the parser. `output.root` can be there next
-    /// to it: ShellCheck keeps the commands before an unmatched keyword. A
-    /// `disable=` directive for the comments on the error hides it.
+    /// to it: ShellCheck keeps the commands before an unmatched keyword.
+    ///
+    /// It is there wherever `output.notes` has SC1070, SC1072, SC1088 or SC1089.
+    /// A `disable=` directive hides it with that comment, and then a later error
+    /// can be the first one. SC1133 is a second comment on some errors past the
+    /// last command, and those are there with either. A directive on a command
+    /// does not hide SC1072 inside its backticks.
     pub syntax_error: Option<SyntaxError>,
     /// The bytes of each keyword of a compound command that the shell reads, in a script that
     /// upstream misreads. Empty for another script. `output` can hold a keyword as the name of a
@@ -365,8 +370,12 @@ pub struct Parser {
     completed_notes: usize,
     problems: Vec<ParseNote>,
     pending_heredocs: Vec<PendingHereDoc>,
-    // body text collected for each pending heredoc, keyed by id
-    heredoc_bodies: BTreeMap<Id, Vec<Token>>,
+    /// While `$((` or `((` is tried as the shell reads it: whether a line feed went by with a here
+    /// document waiting. `None` at any other time, when such a line feed starts the body.
+    line_feed_passed: Option<bool>,
+    /// The body of each here document read so far, by the id of its token. Bodies are only added at
+    /// the end, so an attempt goes back by cutting off what it added.
+    heredoc_bodies: Vec<(Id, Vec<Token>)>,
     /// The productions currently being parsed, innermost last. Haskell keeps
     /// the same stack as `ContextName pos str` and reports the innermost two
     /// when a parse fails (`notesForContext`).
@@ -441,9 +450,10 @@ pub struct Parser {
     /// not to whichever file the `source` was written in.
     root_filename: String,
     sources: Vec<String>,
-    /// The first syntax error of a sub-parse or past the last command. An error
-    /// that ends the parse outranks it.
-    syntax_error: Option<Box<LocatedSyntaxError>>,
+    /// The syntax errors of sub-parses and past the last command that can be the
+    /// first one shown. See [`Parser::needs_error`]. An error that ends the parse
+    /// outranks them.
+    syntax_errors: Vec<LocatedSyntaxError>,
     /// Where the input starts in the script.
     start: Position,
     /// Which text of the script the input is, where the shell can read it later.
@@ -636,7 +646,7 @@ impl Parser {
             disables: Disables::Applied,
             root_filename: filename.to_string(),
             sources: Vec::new(),
-            syntax_error: None,
+            syntax_errors: Vec::new(),
             start: Position { line: 1, column: 1 },
             nested_text: None,
             bad_break: None,
@@ -654,7 +664,8 @@ impl Parser {
             completed_notes: 0,
             problems: Vec::new(),
             pending_heredocs: Vec::new(),
-            heredoc_bodies: BTreeMap::new(),
+            line_feed_passed: None,
+            heredoc_bodies: Vec::new(),
             contexts: ContextStack::new(),
             open_starts: Vec::new(),
             ann_contexts: Vec::new(),
@@ -871,11 +882,45 @@ impl Parser {
         // `try` rewinds Parsec's own state, which holds the buffered notes.
         let notes = self.notes.len();
         let failure = self.failure.clone();
-        let syntax_error = self.syntax_error.clone();
+        let syntax_errors = self.syntax_errors.len();
         // Both attempts sit behind `try`, so a consuming failure in either is
         // caught rather than propagated: the parse is not over.
         let committed = self.committed;
         let frozen = self.frozen_contexts.clone();
+        // The here documents still to read are in Parsec's state too, so each
+        // attempt that crosses a line feed reads them again.
+        let pending = self.pending_heredocs.clone();
+        let bodies = self.heredoc_bodies.len();
+        if self.reads_parentheses_before_heredocs() {
+            let problems = self.problems.len();
+            let contexts = self.contexts.clone();
+            let annotations = self.ann_contexts.clone();
+            self.line_feed_passed = Some(false);
+            let read = expected(self, stk).await;
+            let passed = self.line_feed_passed.take() == Some(true);
+            // A here document that starts inside is read inside, and this reading has no place
+            // for it.
+            if let Ok(t) = read
+                && self.committed == committed
+                && self.pending_heredocs.len() == pending.len()
+            {
+                if passed {
+                    self.reading_of_the_shell = ReadingOfTheShell::Taken;
+                }
+                return Ok(t);
+            }
+            self.committed = committed;
+            self.reset(m);
+            self.pending_heredocs.clone_from(&pending);
+            self.heredoc_bodies.truncate(bodies);
+            self.notes.truncate(notes);
+            self.problems.truncate(problems);
+            self.contexts = contexts;
+            self.ann_contexts = annotations;
+            self.failure.clone_from(&failure);
+            self.syntax_errors.truncate(syntax_errors);
+            self.frozen_contexts.clone_from(&frozen);
+        }
         if let Ok(t) = expected(self, stk).await
             && self.committed == committed
         {
@@ -883,8 +928,10 @@ impl Parser {
         }
         self.committed = committed;
         self.reset(m);
+        self.pending_heredocs.clone_from(&pending);
+        self.heredoc_bodies.truncate(bodies);
         self.notes.truncate(notes);
-        self.syntax_error.clone_from(&syntax_error);
+        self.syntax_errors.truncate(syntax_errors);
         self.frozen_contexts.clone_from(&frozen);
         // Problems and contexts live outside Parsec, so the first attempt's
         // survive: `forgetOnFailure` only rewinds what the *alternative* adds.
@@ -904,11 +951,30 @@ impl Parser {
         // Both attempts sat behind `try`, so neither error escapes; the last
         // run consumes input and its error alone is what Parsec propagates.
         self.failure = failure;
-        self.syntax_error = syntax_error;
+        self.syntax_errors.truncate(syntax_errors);
         self.committed = committed;
         self.frozen_contexts = frozen;
         self.reset(m);
+        self.pending_heredocs = pending;
+        self.heredoc_bodies.truncate(bodies);
         expected(self, stk).await
+    }
+
+    /// Whether the shell reads all of the `$((` or `((` here before the body of a here document
+    /// that waits, where ShellCheck starts the body at the first line feed inside. For `$((` dash,
+    /// bash, ksh93 and busybox sh do, and so do mksh, oksh, loksh, zsh, yash and posh, which are
+    /// checked as one of those. bash and ksh do for `((`, which dash and busybox sh read as two
+    /// subshells. osh, brush, bosh, FreeBSD sh and NetBSD sh were not run. They get the reading of
+    /// the shell that they are checked as.
+    fn reads_parentheses_before_heredocs(&self) -> bool {
+        let is_read_first = match self.parse_shell_type {
+            Shell::Bash | Shell::Ksh => true,
+            Shell::Sh | Shell::Dash | Shell::BusyboxSh => self.peek() == Some('$'),
+        };
+        is_read_first
+            && !self.pending_heredocs.is_empty()
+            && self.line_feed_passed.is_none()
+            && self.reading_of_the_shell != ReadingOfTheShell::Refused
     }
 
     /// Fail the current production outright, Haskell `fail "msg"`. The message
@@ -1020,11 +1086,11 @@ impl Parser {
     ) -> PResult<T> {
         let m = self.mark();
         let notes = self.notes.len();
-        let syntax_error = self.syntax_error.clone();
+        let syntax_errors = self.syntax_errors.len();
         let committed = self.committed;
         let frozen = self.frozen_contexts.clone();
         let pending = self.pending_heredocs.clone();
-        let bodies = self.heredoc_bodies.clone();
+        let bodies = self.heredoc_bodies.len();
         if let Ok(v) = f(self, stk).await
             && self.committed == committed
         {
@@ -1033,10 +1099,10 @@ impl Parser {
             self.committed = committed;
             self.reset(m);
             self.notes.truncate(notes);
-            self.syntax_error = syntax_error;
+            self.syntax_errors.truncate(syntax_errors);
             self.frozen_contexts = frozen;
             self.pending_heredocs = pending;
-            self.heredoc_bodies = bodies;
+            self.heredoc_bodies.truncate(bodies);
             Err(())
         }
     }
@@ -1065,8 +1131,8 @@ impl Parser {
         let frozen = self.frozen_contexts.clone();
         let failure = self.failure.clone();
         let pending = self.pending_heredocs.clone();
-        let bodies = self.heredoc_bodies.clone();
-        let syntax_error = self.syntax_error.clone();
+        let bodies = self.heredoc_bodies.len();
+        let syntax_errors = self.syntax_errors.len();
         let out = f(self, stk).await.ok();
         if out.is_some() {
             self.failure = failure;
@@ -1079,8 +1145,8 @@ impl Parser {
         self.committed = committed;
         self.frozen_contexts = frozen;
         self.pending_heredocs = pending;
-        self.heredoc_bodies = bodies;
-        self.syntax_error = syntax_error;
+        self.heredoc_bodies.truncate(bodies);
+        self.syntax_errors.truncate(syntax_errors);
         out
     }
 
@@ -1108,6 +1174,11 @@ impl Parser {
         anns: &[Annotation],
         f: impl AsyncFnOnce(&mut Self, &mut Stk) -> PResult<T>,
     ) -> PResult<T> {
+        // Past a commitment the parse is over in Parsec: a directive read there
+        // has no say in the notes on the failure, and one around it stays in scope.
+        if self.committed {
+            return f(self, stk).await;
+        }
         let from = self.ann_contexts.len();
         let start_idx = self.idx;
         self.push_disables(anns);
@@ -1124,7 +1195,7 @@ impl Parser {
             }
         }
         let r = f(self, stk).await;
-        if (r.is_ok() || self.idx == start_idx) && !anns.is_empty() {
+        if (r.is_ok() || self.idx == start_idx) && !self.committed && !anns.is_empty() {
             self.pop_ctx();
         }
         r
@@ -1147,6 +1218,14 @@ impl Parser {
     /// productions as SC1073 / SC1009, and the failure itself as SC1072.
     /// Mirrors `notesForContext ++ [makeErrorFor err]`.
     fn failure_notes(&self) -> Vec<ParseNote> {
+        let mut out = self.unfiltered_failure_notes();
+        // `isIgnored`: a `disable=` directive in scope silences these too.
+        out.retain(|n| !self.code_is_disabled(n.code));
+        out
+    }
+
+    /// [`Parser::failure_notes`] before any directive has its say.
+    fn unfiltered_failure_notes(&self) -> Vec<ParseNote> {
         let Some(f) = &self.failure else {
             return Vec::new();
         };
@@ -1201,8 +1280,6 @@ impl Parser {
             code: 1072,
             message: format!("{detail} Fix any mentioned problems and try again."),
         });
-        // `isIgnored`: a `disable=` directive in scope silences these too.
-        out.retain(|n| !self.code_is_disabled(n.code));
         out
     }
 
@@ -1222,12 +1299,12 @@ impl Parser {
         let failure = self.failure.clone();
         let committed = self.committed;
         let frozen = self.frozen_contexts.clone();
-        let syntax_error = self.syntax_error.clone();
+        let syntax_errors = self.syntax_errors.len();
         let r = f(self, stk).await;
         let failed = r.is_err() || self.committed != committed;
         let end = self.idx;
         self.reset(m);
-        self.syntax_error = syntax_error;
+        self.syntax_errors.truncate(syntax_errors);
         self.notes.truncate(notes);
         self.problems.truncate(problems);
         self.contexts = contexts;
@@ -1299,6 +1376,9 @@ impl Parser {
             self.sourced_positions.entry(k).or_insert(v);
         }
         self.notes.extend(sub.notes);
+        // `hereDocMap` is in the state that `subParse` shares, so a here
+        // document read inside backticks gets its body back like any other.
+        self.heredoc_bodies.extend(sub.heredoc_bodies);
         for name in sub.sources {
             self.record_source(&name);
         }
@@ -1310,10 +1390,11 @@ impl Parser {
             self.problems.extend(sub.problems);
             let nested = sub.nested_text;
             let shell = self.parse_shell_type;
-            self.syntax_error = self.syntax_error.take().or_else(|| {
-                sub.syntax_error
-                    .map(|error| Box::new(error.in_nested_text(nested, shell)))
-            });
+            for error in sub.syntax_errors {
+                if self.needs_error(error.unread_rest) {
+                    self.syntax_errors.push(error.in_nested_text(nested, shell));
+                }
+            }
         }
     }
 
@@ -1330,11 +1411,12 @@ impl Parser {
         // froze when it committed.
         let outer = self.frozen_contexts.replace(contexts);
         let saved = std::mem::replace(&mut self.failure, failure);
-        let notes = self.failure_notes();
+        let notes = self.unfiltered_failure_notes();
         self.frozen_contexts = outer;
         self.failure = saved;
         // `addParseProblem (makeErrorFor err)` then `notesForContext`, so the
-        // error comes first.
+        // error comes first. `addParseProblem` asks no directive, so only one
+        // for the whole script silences these, and only if the script parses.
         if let Some(err) = notes.iter().find(|n| n.code == 1072) {
             self.problems.push(err.clone());
         }
@@ -1758,7 +1840,11 @@ impl Parser {
         // Most line feeds have no here-document waiting. Only one that has
         // starts a future for the bodies.
         if !self.pending_heredocs.is_empty() && !self.committed {
-            stk.run(|stk| self.read_pending_heredocs(stk)).await?;
+            if let Some(passed) = &mut self.line_feed_passed {
+                *passed = true;
+            } else {
+                stk.run(|stk| self.read_pending_heredocs(stk)).await?;
+            }
         }
         Ok('\n')
     }
@@ -2106,6 +2192,10 @@ async fn parse_to_output_on(p: &mut Parser, stk: &mut Stk) -> DetailedParse {
     // reported before it was read, such as a problem with the shebang.
     if let Some(r) = root.as_ref().filter(|_| p.disables == Disables::Applied) {
         notes.retain(|n| !ast_lib::is_annotation_ignoring_code(n.code, r));
+        // An error in unread text asked this directive when it was found.
+        let hides_failures = ast_lib::is_annotation_ignoring_code(1072, r);
+        p.syntax_errors
+            .retain(|error| error.unread_rest.is_some() || !hides_failures);
     }
     let mut positions: BTreeMap<Id, (FilePosition, FilePosition)> =
         std::mem::take(&mut p.positions)
@@ -2115,7 +2205,8 @@ async fn parse_to_output_on(p: &mut Parser, stk: &mut Stk) -> DetailedParse {
     for (id, span) in std::mem::take(&mut p.sourced_positions) {
         positions.entry(id).or_insert(span);
     }
-    let syntax_error = p.syntax_error.take().map(|error| p.published(*error));
+    let syntax_error = p.syntax_errors.first().cloned();
+    let syntax_error = syntax_error.map(|error| p.published(error));
     DetailedParse {
         output: ParseOutput {
             root,
@@ -2166,12 +2257,16 @@ fn unescape_backtick(raw: &str, quoted: bool) -> Vec<(char, std::ops::Range<usiz
 }
 
 /// `reattachHereDocs`, bottom up as `doTransform` runs.
-fn reattach_heredocs(mut t: Token, bodies: &BTreeMap<Id, Vec<Token>>) -> Token {
-    reattach_in_place(&mut t, bodies);
+fn reattach_heredocs(mut t: Token, bodies: &[(Id, Vec<Token>)]) -> Token {
+    let bodies = bodies
+        .iter()
+        .map(|(id, body)| (*id, body.as_slice()))
+        .collect();
+    reattach_in_place(&mut t, &bodies);
     t
 }
 
-fn reattach_in_place(t: &mut Token, bodies: &BTreeMap<Id, Vec<Token>>) {
+fn reattach_in_place(t: &mut Token, bodies: &BTreeMap<Id, &[Token]>) {
     // The walk fills a here-document after it has visited the document's
     // children. The body arrives after that visit, and the walk never
     // enters it.
@@ -2183,7 +2278,7 @@ fn reattach_in_place(t: &mut Token, bodies: &BTreeMap<Id, Vec<Token>>) {
             && let Some(list) = bodies.get(&id)
         {
             if let InnerToken::T_HereDoc { body, .. } = t.inner_mut() {
-                body.clone_from(list);
+                body.extend_from_slice(list);
             }
             continue;
         }

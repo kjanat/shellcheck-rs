@@ -167,6 +167,39 @@ const INSERTS: [&str; 34] = [
     " \\\n ",
 ];
 
+/// The line that starts a here document, and what ends it. Backticks read the document with a
+/// parser of their own.
+const HERE_DOCUMENTS: [(&str, &str); 10] = [
+    ("cat <<EOF", "EOF"),
+    ("cat <<'EOF'", "EOF"),
+    ("cat <<\"EOF\"", "EOF"),
+    ("cat <<-EOF", "EOF"),
+    ("cat <<-EOF", "\tEOF"),
+    ("x=`cat <<EOF", "EOF`"),
+    ("x=`cat <<-EOF", "\tEOF\n`"),
+    ("echo \"`cat <<EOF", "EOF`\""),
+    ("x=`cat <<EOF; cat <<'END'", "EOF\n$var\nEND`"),
+    ("cat <<EOF\n`cat <<END", "END`\nEOF"),
+];
+
+/// The line of a here document. A line that starts with the end token and does not end the
+/// document gets a note, and a tab before the note moves its column.
+const HERE_LINES: [&str; 13] = [
+    "plain",
+    "$var",
+    "`cmd`",
+    "$var ${x:-$(cmd)} $((1+2)) $undefined",
+    "\\$var \\`cmd\\` \\\\",
+    "\"$var\" '$x'",
+    "\tEOF x",
+    "\t\tEOF #x",
+    "\tEOF;",
+    "\tEOF)",
+    "\tEOF ",
+    "EOF\tx",
+    "\t EOF",
+];
+
 // Generation
 fn word(r: &mut Rng, depth: usize) -> String {
     match r.below(100) {
@@ -323,12 +356,13 @@ fn compound(r: &mut Rng, depth: usize) -> String {
             ])
             .to_string(),
         "coproc" => format!("coproc {} {{ {body}; }}", r.pick(&["foo", "NAME"])),
-        _ => format!(
-            "cat <<{}\n{}\nEOF",
-            r.pick(&["EOF", "'EOF'", "\"EOF\"", "-EOF"]),
-            r.pick(&["plain", "$var", "`cmd`"])
-        ),
+        _ => here_document(r),
     }
+}
+
+fn here_document(r: &mut Rng) -> String {
+    let (start, end) = r.pick(&HERE_DOCUMENTS);
+    format!("{start}\n{}\n{end}", r.pick(&HERE_LINES))
 }
 
 fn stmt(r: &mut Rng, depth: usize) -> String {
@@ -1011,6 +1045,25 @@ mod tests {
         let mut r = Rng::new(1);
         for _ in 0..50 {
             assert_ne!(script(&mut r).trim(), "");
+        }
+    }
+
+    #[test]
+    fn here_documents_come_in_backticks_and_with_lines_that_almost_end_them() {
+        let mut r = Rng::new(1);
+        let documents: Vec<String> = (0..2000).map(|_| here_document(&mut r)).collect();
+        for document in [
+            "x=`cat <<EOF\n$var ${x:-$(cmd)} $((1+2)) $undefined\nEOF`",
+            "x=`cat <<-EOF\n\tEOF x\n\tEOF\n`",
+            "cat <<EOF\nEOF\tx\nEOF",
+        ] {
+            assert!(documents.iter().any(|d| d == document), "{document:?}");
+        }
+        // The port finds the end of each of them.
+        for (start, end) in HERE_DOCUMENTS {
+            let script = format!("{start}\nplain\n{end}\n");
+            let keys = port_keys(&script, "-", Some("bash")).expect("port");
+            assert!(keys.iter().all(|key| key.code != 1072), "{script:?}");
         }
     }
 
