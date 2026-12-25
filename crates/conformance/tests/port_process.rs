@@ -4,6 +4,7 @@
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
+use std::path::PathBuf;
 use std::process::Command;
 use std::process::Output;
 use std::process::Stdio;
@@ -19,6 +20,11 @@ fn real_scripts(name: &str, script: &str) -> std::io::Result<Output> {
 
 /// [`real_scripts`], with an oracle that runs `first` before it answers.
 fn real_scripts_with(name: &str, script: &str, first: &str) -> std::io::Result<Output> {
+    harness(name, script, first)?.1.output()
+}
+
+/// The command that [`real_scripts_with`] runs, and the directory that holds the oracle.
+fn harness(name: &str, script: &str, first: &str) -> std::io::Result<(PathBuf, Command)> {
     let scratch = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
     let scripts = scratch.join("scripts");
     std::fs::create_dir_all(&scripts)?;
@@ -27,13 +33,10 @@ fn real_scripts_with(name: &str, script: &str, first: &str) -> std::io::Result<O
     let body = format!("#!/bin/sh\n{first}\necho '{{\"comments\":[]}}'\n");
     std::fs::write(&oracle, body)?;
     std::fs::set_permissions(&oracle, std::fs::Permissions::from_mode(0o755))?;
-    Command::new(HARNESS)
-        .arg("real-scripts")
-        .arg("--oracle")
-        .arg(oracle)
-        .arg("--scripts")
-        .arg(scripts)
-        .output()
+    let mut command = Command::new(HARNESS);
+    command.arg("real-scripts").arg("--oracle").arg(oracle);
+    command.arg("--scripts").arg(scripts);
+    Ok((scratch, command))
 }
 
 /// The run takes the findings from a process of its own binary: a clean script is identical, and
@@ -74,6 +77,83 @@ fn a_run_reads_the_classes_of_a_difference_from_a_process() {
     // The oracle has the limits of the process that asks it: a minute more than the 120 seconds
     // of the port and the 62 seconds of ShellCheck, and 4 gigabytes.
     assert!(said.contains("exit 3: limits 242 4194304"), "{said}");
+}
+
+/// The state, the parent and the group of a process, or none once it is gone.
+fn process(pid: u32) -> Option<(char, u32, u32)> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // The name of the program comes before them, in parentheses.
+    let mut fields = stat.rsplit(") ").next()?.split(' ');
+    let state = fields.next()?.chars().next()?;
+    let mut number = || fields.next()?.parse().ok();
+    Some((state, number()?, number()?))
+}
+
+/// Wait until `what` returns something.
+fn wait_for<T>(mut what: impl FnMut() -> Option<T>) -> Option<T> {
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_secs(60) {
+        if let Some(result) = what() {
+            return Some(result);
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    None
+}
+
+/// Ctrl-C reaches the group of the harness: the harness and the ShellCheck that it asks. The
+/// process that runs the classes has a group of its own, with the ShellCheck that it asks. That
+/// group ends when the harness is gone, however it went.
+#[test]
+fn a_harness_that_is_killed_leaves_no_process_behind() {
+    // The first ShellCheck writes its id and waits for the file `go`. The one that a class asks
+    // about the twin of the script writes its id and hangs.
+    let first = "here=${0%/*}
+        for f; do :; done
+        if grep -q 'a `b`' \"$f\"; then echo $$ >\"$here/twin\"; exec sleep 600; fi
+        echo $$ >\"$here/direct\"
+        until [ -e \"$here/go\" ]; do sleep 0.01; done";
+    let backticks = "#!/bin/sh\necho 'a\n`b`'\n";
+    let (scratch, mut command) = harness("harness-killed", backticks, first).expect("prepare");
+    for file in ["twin", "direct", "go"] {
+        let _ = std::fs::remove_file(scratch.join(file));
+    }
+    let mut harness = command
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("start the harness");
+    let asked = |file: &str| {
+        let id = wait_for(|| {
+            let id = std::fs::read_to_string(scratch.join(file)).ok()?;
+            id.trim().parse().ok()
+        });
+        id.expect("the id of a ShellCheck")
+    };
+    let direct: u32 = asked("direct");
+    let of_direct = process(direct);
+    let of_harness = process(harness.id());
+    std::fs::write(scratch.join("go"), "").expect("let the first ShellCheck answer");
+    let twin: u32 = asked("twin");
+    let of_twin = process(twin);
+    let classes = of_twin.map_or(0, |(_, parent, _)| parent);
+    let of_classes = process(classes);
+    harness.kill().expect("kill the harness");
+    harness.wait().expect("the harness ends");
+    for pid in [twin, classes] {
+        let ended = wait_for(|| process(pid).is_none_or(|it| it.0 == 'Z').then_some(()));
+        if ended.is_none() {
+            // The test leaves none behind either.
+            let _ = Command::new("kill")
+                .args(["-KILL", &pid.to_string()])
+                .status();
+        }
+        assert!(ended.is_some(), "process {pid} goes on");
+    }
+    let group = |of: Option<(char, u32, u32)>| of.expect("a running process").2;
+    assert_eq!(group(of_direct), group(of_harness));
+    assert_ne!(classes, harness.id());
+    assert_eq!((group(of_twin), group(of_classes)), (classes, classes));
 }
 
 /// The process limits its memory before it reads the script.

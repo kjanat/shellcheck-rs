@@ -15,8 +15,8 @@ use std::io::Read;
 use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
+use std::process::Child;
 use std::process::Command;
-use std::process::ExitStatus;
 use std::process::Stdio;
 use std::sync::mpsc::Receiver;
 use std::sync::mpsc::Sender;
@@ -43,7 +43,7 @@ pub struct Oracle {
 
 /// How long the output of a finished or killed run may take to arrive. A
 /// killed oracle's pipes close at once, unless a process it started still
-/// holds them; that process is left running with its reader.
+/// holds them, which [`Reach::Leader`] leaves running with its reader.
 const DRAIN_GRACE: Duration = Duration::from_secs(1);
 
 /// How many scripts in a row may run out of time before the oracle counts as
@@ -198,6 +198,62 @@ fn json1_comment(comment: &Value) -> bool {
                 })
             }),
     }
+}
+
+/// Which processes [`Oracle::run_within`] kills.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reach {
+    /// The process that it started. This is for ShellCheck, which starts none itself. It stays in
+    /// the group of the process that asks it. So Ctrl-C at a terminal ends it with the harness,
+    /// and what ends the group of the deviation classes ends their ShellCheck too.
+    Leader,
+    /// Also each process that this one started, whether it is killed or ends by itself. On Unix
+    /// it leads a group of its own for that, which Ctrl-C does not reach, so it has to see for
+    /// itself that the harness is gone. Elsewhere this is as [`Reach::Leader`].
+    Group,
+}
+
+impl Reach {
+    /// Have the process of `command` lead a group of its own, if this is to kill one.
+    fn prepare(self, command: &mut Command) {
+        #[cfg(unix)]
+        if self == Self::Group {
+            std::os::unix::process::CommandExt::process_group(command, 0);
+        }
+        #[cfg(not(unix))]
+        let _ = command;
+    }
+
+    /// Kill what is in reach of `leader`. Nothing may have waited for `leader` yet, because after
+    /// that its number can be the number of another group.
+    fn kill(self, leader: &mut Child) {
+        #[cfg(unix)]
+        if self == Self::Group {
+            let group = rustix::process::Pid::from_child(leader);
+            let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+            return;
+        }
+        let _ = leader.kill();
+    }
+}
+
+/// Has the process ended? On Unix this does not wait for it, so its number stays its own.
+#[cfg(unix)]
+#[expect(
+    clippy::needless_pass_by_ref_mut,
+    reason = "the signature it has elsewhere"
+)]
+fn has_ended(child: &mut Child) -> std::io::Result<bool> {
+    use rustix::process::WaitId;
+    use rustix::process::WaitIdOptions;
+    let pid = WaitId::Pid(rustix::process::Pid::from_child(child));
+    let look = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+    Ok(rustix::process::waitid(pid, look)?.is_some())
+}
+
+#[cfg(not(unix))]
+fn has_ended(child: &mut Child) -> std::io::Result<bool> {
+    Ok(child.try_wait()?.is_some())
 }
 
 /// How one oracle invocation ended.
@@ -454,17 +510,19 @@ impl Oracle {
         let mut command = self.command(shell, enable);
         command.args(paths);
         let limit = self.allowance.for_scripts(paths.len(), bytes);
-        Self::run_within(&mut command, None, limit)
+        Self::run_within(&mut command, None, limit, Reach::Leader)
     }
 
-    /// Run `command` with `input` on its standard input, killing it once
-    /// `limit` runs out. `Err` means it could not be started. The port in a
-    /// process of its own runs this way too.
+    /// Run `command` with `input` on its standard input, killing what `reach`
+    /// says once `limit` runs out. `Err` means it could not be started. The
+    /// port in a process of its own runs this way too.
     pub fn run_within(
         command: &mut Command,
         input: Option<&str>,
         limit: Duration,
+        reach: Reach,
     ) -> Result<Run, String> {
+        reach.prepare(command);
         let program = command.get_program().to_string_lossy().into_owned();
         let running = |e: std::io::Error| format!("running {program}: {e}");
         let mut child = command
@@ -490,24 +548,30 @@ impl Oracle {
         // without polling. A process that closes them and runs on is polled
         // until the deadline.
         output.collect(&drained, deadline);
-        let status: Option<ExitStatus> = loop {
-            if let Some(status) = child.try_wait().map_err(running)? {
-                break Some(status);
+        let in_time = loop {
+            if has_ended(&mut child).map_err(running)? {
+                break true;
             }
             if Instant::now() >= deadline {
-                break None;
+                break false;
             }
             std::thread::sleep(Duration::from_millis(1));
         };
-        if status.is_none() {
-            let _ = child.kill();
-            let _ = child.wait();
+        if !in_time {
+            reach.kill(&mut child);
         }
         output.collect(&drained, Instant::now() + DRAIN_GRACE);
+        if in_time && reach == Reach::Group {
+            // What it started and left running.
+            reach.kill(&mut child);
+        }
+        let status = child.wait().map_err(running)?;
         Ok(Run {
-            ended: status.map_or(Ended::OutOfTime(limit), |s| {
-                s.code().map_or(Ended::Signalled, Ended::Exited)
-            }),
+            ended: if in_time {
+                status.code().map_or(Ended::Signalled, Ended::Exited)
+            } else {
+                Ended::OutOfTime(limit)
+            },
             stdout: output.stdout.unwrap_or_default(),
             stderr: output.stderr.unwrap_or_default(),
         })
@@ -839,6 +903,26 @@ pub mod testing {
             assert!(allowance < AMPLE, "no result within {allowance:?}");
             allowance *= 2;
         }
+    }
+
+    /// Does the process with the id `pid` end within [`AMPLE`]? One that is dead and not yet
+    /// waited for has ended. One that has not is killed, so that the test leaves none behind.
+    #[cfg(target_os = "linux")]
+    pub fn ends(pid: i32) -> bool {
+        let started = Instant::now();
+        while started.elapsed() < AMPLE {
+            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+            // The state is after the name of the program, which is in parentheses.
+            let state = stat.rsplit(") ").next().and_then(|s| s.chars().next());
+            if matches!(state, None | Some('X' | 'Z')) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        if let Some(pid) = rustix::process::Pid::from_raw(pid) {
+            let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
+        }
+        false
     }
 
     /// A scratch directory removed when the test ends.

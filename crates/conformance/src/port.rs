@@ -14,6 +14,11 @@
 //! Where the findings differ, the deviation classes run the port again, on variants and on parts
 //! of the script. That work has a process and a deadline too, `conformance classes`. It reads the
 //! script and the findings of both tools as JSON.
+//!
+//! The classes also start ShellCheck and bash, and only their process holds those to a deadline.
+//! So on Unix each process of the port leads a group ([`Reach::Group`]), which is killed when the
+//! process ends or reaches its deadline. The group ends itself when the harness is gone
+//! ([`end_with`]).
 
 use std::io::Read;
 use std::io::Write;
@@ -33,6 +38,7 @@ use crate::CommentKey;
 use crate::deviations;
 use crate::oracle;
 use crate::oracle::Oracle;
+use crate::oracle::Reach;
 
 /// How long the port may take for one script, before what each kilobyte of the script adds
 /// ([`oracle::PER_KILOBYTE`]). The slowest of the pinned real scripts takes it about ten
@@ -46,7 +52,8 @@ const ALLOWANCE: Duration = Duration::from_secs(120);
 const MEMORY: u64 = 4 << 30;
 
 /// How much longer than its deadline a process may compute. The harness kills it at the deadline.
-/// This ends it, and the ShellCheck it may have started, when the harness is gone.
+/// This ends it when the harness can't, because the harness itself is stopped (Ctrl-Z). ShellCheck
+/// gets the same limit from the process that starts it.
 #[cfg(target_os = "linux")]
 const PAST_THE_DEADLINE: Duration = Duration::from_secs(60);
 
@@ -155,14 +162,16 @@ impl Port {
             .then(|| format!("rshellcheck ran out of time for {HUNG} scripts"))
     }
 
-    /// Run `command` with `input` until `limit`, and count a run that is killed there.
+    /// Run `command`, a process of the port, with `input` until `limit`, and count a run that is
+    /// killed there. What the process started ends with it.
     fn run_within(
         &self,
         command: &mut Command,
         input: &str,
         limit: Duration,
     ) -> Result<oracle::Run, String> {
-        let run = Oracle::run_within(command, Some(input), limit)?;
+        command.args(["--harness", &std::process::id().to_string()]);
+        let run = Oracle::run_within(command, Some(input), limit, Reach::Group)?;
         if run.out_of_time() {
             self.hung.fetch_add(1, Ordering::Relaxed);
         }
@@ -277,6 +286,7 @@ fn deadline(allowance: Duration, per_kilobyte: Duration, script: &str) -> Durati
 
 /// `conformance port`: the port's findings on the script on standard input, as a `json1` report.
 pub fn run(args: &Args) -> Result<bool, String> {
+    end_with(args.harness);
     limit(Limited::Memory)?;
     let script = read_input()?;
     limit(Limited::Time(deadline(
@@ -290,6 +300,7 @@ pub fn run(args: &Args) -> Result<bool, String> {
 /// `conformance classes`: what the deviation classes say about the [`Difference`] on standard
 /// input, as JSON.
 pub fn run_classes(args: &Args) -> Result<bool, String> {
+    end_with(args.harness);
     // ShellCheck gets the limits of the process that starts it. It needs 1.3 gigabytes for the
     // hungriest question about a pinned script.
     limit(Limited::Memory)?;
@@ -327,6 +338,26 @@ fn decide_here(
     let classes = deviations::decided(script, filename, shell, port, found, oracle)?;
     Ok(classes.iter().map(|class| class.id.to_string()).collect())
 }
+
+/// End the group of this process once `harness` is gone, the process that started it as the
+/// leader of the group. Ctrl-C at a terminal reaches only the group of the harness, and a harness
+/// that is killed can end nothing.
+#[cfg(unix)]
+fn end_with(harness: Option<u32>) {
+    // Without one, somebody else started this process, and the group can hold more than its own.
+    let Some(harness) = harness else { return };
+    std::thread::spawn(move || {
+        // A process gets another parent when its own is gone.
+        while std::os::unix::process::parent_id() == harness {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let _ = rustix::process::kill_current_process_group(rustix::process::Signal::KILL);
+    });
+}
+
+/// Elsewhere there is no group, and Ctrl-C reaches every process of the console.
+#[cfg(not(unix))]
+const fn end_with(_: Option<u32>) {}
 
 /// What a process of the port has a limit on.
 #[derive(Clone, Copy)]
@@ -571,6 +602,47 @@ mod tests {
         assert!(small.is_err_and(|why| why.starts_with("no answer within 100ms: ")));
         let large = "true\n".repeat(500);
         assert_eq!(port.keys(&large, "/tmp/a", None), Ok(Ok(Vec::new())));
+    }
+
+    /// The process that a [`fake_port`] started and named in the file `started`.
+    #[cfg(target_os = "linux")]
+    fn started_by_the_port(scratch: &Scratch) -> Option<i32> {
+        let started = std::fs::read_to_string(scratch.path().join("oracle.started")).ok()?;
+        started.trim().parse().ok()
+    }
+
+    /// The classes run ShellCheck and bash. Those must not go on without the process that holds
+    /// them to a deadline, when it is killed at its own.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn what_a_port_process_started_is_killed_with_it_at_the_deadline() {
+        let body = r#"sleep 600 & echo $! >"$0.started"; wait"#;
+        let started = oracle::testing::with_enough_time(|allowance| {
+            let scratch = Scratch::new("port-starts");
+            let port = fake_port(&scratch, body, allowance);
+            let answer = port.keys("true\n", "/tmp/a", None).expect("starts");
+            assert!(answer.is_err_and(|why| why.starts_with("no answer within ")));
+            started_by_the_port(&scratch)
+        });
+        assert!(oracle::testing::ends(started));
+    }
+
+    /// Nor may they go on after it ends by itself, with an answer or without.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn what_a_port_process_started_does_not_outlive_it() {
+        for (then, answers) in [
+            (r#"echo '{"comments":[]}'"#, true),
+            ("kill -KILL $$", false),
+        ] {
+            let scratch = Scratch::new("port-leaves");
+            let body = format!(r#"sleep 600 >/dev/null 2>&1 & echo $! >"$0.started"; {then}"#);
+            let port = fake_port(&scratch, &body, AMPLE);
+            let answer = port.keys("true\n", "/tmp/a", None).expect("starts");
+            assert_eq!(answer.is_ok(), answers, "{answer:?}");
+            let started = started_by_the_port(&scratch).expect("the process it started");
+            assert!(oracle::testing::ends(started), "{then}");
+        }
     }
 
     #[test]

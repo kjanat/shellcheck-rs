@@ -730,6 +730,10 @@ pub struct Args {
     #[arg(long = "as", value_name = "NAME", hide = true)]
     checked_as: Option<String>,
 
+    /// The process that started `port` or `classes`. They end when it is gone.
+    #[arg(long, value_name = "PID", hide = true)]
+    harness: Option<u32>,
+
     /// Print only the verdict.
     #[arg(long, env = "QUIET")]
     quiet: bool,
