@@ -1484,7 +1484,8 @@ fn keywords_over_lines(
     let keys = crate::port_keys(&twin, filename, shell).ok()?;
     let moved = port.iter().map(|k| {
         let is_the_keyword = |keyword: &&SplitKeyword| {
-            (k.line, k.column) == keyword.start && (k.end_line, k.end_column) == keyword.end
+            (k.line, k.column) == keyword.start
+                && keyword.ends.contains(&(k.end_line, k.end_column))
         };
         let mut k = k.clone();
         if let Some(keyword) = keywords.iter().find(is_the_keyword) {
@@ -1511,7 +1512,8 @@ fn keywords_over_lines(
 #[derive(Debug, PartialEq, Eq)]
 struct SplitKeyword {
     start: (i64, i64),
-    end: (i64, i64),
+    /// Right after the last letter, and after the line continuations behind it, where a word ends.
+    ends: [(i64, i64); 2],
     end_in_the_twin: (i64, i64),
 }
 
@@ -1543,10 +1545,18 @@ fn twin_with_whole_keywords(script: &str) -> Option<(String, Vec<SplitKeyword>)>
                 .iter()
                 .skip_while(|c| **c != '\\');
             twin.extend(later.map(|c| if c.is_ascii_lowercase() { ' ' } else { *c }));
+            let behind = text[index + length..]
+                .chunks(2)
+                .take_while(|c| **c == ['\\', '\n'])
+                .count();
+            let after_the_word = match i64::try_from(behind).ok()? {
+                0 => here,
+                lines => (here.0 + lines, 1),
+            };
             let end_in_the_twin = (start.0, start.1 + i64::try_from(keyword.len()).ok()?);
             keywords.push(SplitKeyword {
                 start,
-                end: here,
+                ends: [here, after_the_word],
                 end_in_the_twin,
             });
         } else {
@@ -3408,6 +3418,11 @@ mod tests {
                 "#!/bin/bash\nif true; then echo $1; fi\\\n; echo b\n",
                 vec!["split-keyword"],
             ),
+            // SC2034 has the span of a word that is no keyword, with the line continuation behind it.
+            (
+                "#!/bin/bash\ni\\\nf read -r if\\\n ; then echo; fi\n",
+                vec!["split-keyword"],
+            ),
             // The `cd` is a difference of its own.
             (
                 "#!/bin/bash\nf() {\n  i\\\nf true; then (cd $1; echo); fi\n}\nf\n",
@@ -3471,7 +3486,7 @@ mod tests {
             keywords,
             [SplitKeyword {
                 start: (1, 3),
-                end: (2, 2),
+                ends: [(2, 2), (2, 2)],
                 end_in_the_twin: (1, 6),
             }]
         );
