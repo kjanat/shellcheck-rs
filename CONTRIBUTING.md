@@ -74,6 +74,11 @@ on the same scripts and print each difference. Each also fails when ShellCheck g
 revision has it or that git is told not to look at, or has another number of scripts than `real_scripts.rs` pins for it. It
 prints what it leaves out, and names each script that is too large to compare.
 
+When both tools stop at the same place in a script, they agree, and neither has looked at the rest of it. So
+`cargo conformance-real` asks bash or dash about each script that the port does not read to the end. It names those that the
+shell accepts, and fails when there are more than `--refused-ceiling` in `.cargo/config.toml` allows, or when no shell gives an
+answer. Lower that number when a parser fix makes it too high: the run prints a note then.
+
 `cargo conformance-real` prints how many scripts each deviation class sanctioned. To see which scripts, and the findings that
 only one tool gives in them, add `--sanctioned-report FILE`. CI keeps that file as the artifact `sanctioned-real-scripts`.
 

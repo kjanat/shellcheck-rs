@@ -5,6 +5,10 @@
 //! [`crate::deviations`] sanctions it. A script that ShellCheck gives no answer for was not
 //! compared, and it fails the run with an error.
 //!
+//! Two tools that stop at the same place in a script agree, and neither has looked at the rest of
+//! it. [`refused`] asks the shell about each script that the port does not read to the end. The run
+//! names those that the shell accepts, and fails when there are more than `--refused-ceiling`.
+//!
 //! A sanction is where the comparison trusts the port. The run prints, for each class, how many
 //! scripts it sanctioned and how many findings only one tool gives in them. `--sanctioned-report`
 //! writes each of those scripts with its classes and those findings to a file, for a reader to
@@ -27,6 +31,8 @@ use crate::judge::Comparison;
 use crate::judge::compare;
 use crate::oracle;
 use crate::script_files;
+
+mod refused;
 
 /// A parse error in one tool can hide hundreds of findings in it.
 const SHOWN_PER_SCRIPT: usize = 10;
@@ -111,6 +117,7 @@ fn run_with(args: &Args, any_version: bool) -> Result<bool, String> {
     }
     let workers = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
     let compared = compare_in_parallel(args.oracle(), &paths, args.shell.as_deref(), workers)?;
+    let refused = refused::Refused::among(&compared, args.shell.as_deref(), workers)?;
 
     let (mut identical, mut sanctioned, mut differing) = (0usize, 0usize, 0usize);
     let mut unanswered = 0usize;
@@ -139,13 +146,7 @@ fn run_with(args: &Args, any_version: bool) -> Result<bool, String> {
             }
             Comparison::NoOracleAnswer(why) => {
                 unanswered += 1;
-                let why = on_one_line(&why);
-                println!("\n{path}\n  ShellCheck gives no answer: {why}");
-                if crate::reports_to_ci() {
-                    Annotation::new()
-                        .title(format!("No answer from ShellCheck for {path}"))
-                        .error(why);
-                }
+                print_no_answer("ShellCheck", &path, &why);
             }
         }
     }
@@ -164,6 +165,7 @@ fn run_with(args: &Args, any_version: bool) -> Result<bool, String> {
             file.display()
         );
     }
+    refused.print();
     let summary = format!(
         "real scripts: {} scripts, {identical} identical, {sanctioned} sanctioned, {differing} differ, {unanswered} without an answer from ShellCheck, {left_out} left out",
         paths.len()
@@ -178,6 +180,7 @@ fn run_with(args: &Args, any_version: bool) -> Result<bool, String> {
             ("differing", &differing),
             ("unanswered", &unanswered),
             ("left_out", &left_out),
+            ("refused_but_valid", &refused.valid.len()),
         ],
     );
     if unanswered > 0 {
@@ -187,7 +190,19 @@ fn run_with(args: &Args, any_version: bool) -> Result<bool, String> {
             paths.len()
         ));
     }
-    Ok(differing == 0)
+    let within = refused.within(args.script_files.refused_ceiling)?;
+    Ok(differing == 0 && within)
+}
+
+/// Say that `tool` gave no answer for the script at `path`.
+fn print_no_answer(tool: &str, path: &str, why: &str) {
+    let why = on_one_line(why);
+    println!("\n{path}\n  {tool} gives no answer: {why}");
+    if crate::reports_to_ci() {
+        Annotation::new()
+            .title(format!("No answer from {tool} for {path}"))
+            .error(why);
+    }
 }
 
 /// The variables that git sets for a hook, as `git rev-parse --local-env-vars` lists them. With

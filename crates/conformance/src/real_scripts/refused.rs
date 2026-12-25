@@ -1,0 +1,568 @@
+//! The scripts that rshellcheck does not read to the end although their shell accepts them.
+//!
+//! Both tools often stop at the same place, and such a script counts as identical or sanctioned
+//! although neither tool looked at the rest of it. So the port parses each script here, and the
+//! shell that the script is written for says whether the port is right to stop. The parser says
+//! where it stopped, and not the findings: a `disable=` directive can hide them.
+//!
+//! A shell reads the script with `-n`, which runs nothing. A script that no shell gives an answer
+//! for fails the run with an error, because it may be one of those that this counts.
+
+use std::path::Path;
+use std::process::Command;
+use std::process::Stdio;
+use std::rc::Rc;
+
+use actions_rs::Annotation;
+use rshellcheck_core::ast_lib::executable_from_shebang;
+use rshellcheck_core::interface::NoExternalSources;
+use rshellcheck_core::interface::decode_bytes;
+use rshellcheck_core::parser::ParseSpec;
+use rshellcheck_core::parser::parse_script_detailed;
+
+use super::on_one_line;
+use super::path_on_one_line;
+use crate::deviations;
+use crate::judge::Comparison;
+use crate::shells::shell_parses;
+
+/// The scripts that the port does not read to the end.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Refused {
+    /// Those that their shell accepts, each with its report.
+    pub valid: Vec<String>,
+    /// Those that no shell gives an answer for, each with its report.
+    pub unjudged: Vec<String>,
+    /// How many their shell refuses too.
+    pub invalid: usize,
+}
+
+impl Refused {
+    /// Find them among the scripts of `compared`, with `workers` workers. A script that got no
+    /// comparison is left out: it fails the run on its own.
+    pub fn among(
+        compared: &[(&Path, Comparison)],
+        shell: Option<&str>,
+        workers: usize,
+    ) -> Result<Self, String> {
+        let paths: Vec<&Path> = compared
+            .iter()
+            .filter(|(_, comparison)| {
+                matches!(
+                    comparison,
+                    Comparison::Identical
+                        | Comparison::Sanctioned { .. }
+                        | Comparison::Differs { .. }
+                )
+            })
+            .map(|(path, _)| *path)
+            .collect();
+        let judge_share = |worker: usize| -> Result<Vec<_>, String> {
+            let share = paths.iter().enumerate().skip(worker).step_by(workers);
+            share
+                .filter_map(|(index, path)| {
+                    let judged = judge(path, shell).transpose()?;
+                    Some(judged.map(|judged| (index, judged)))
+                })
+                .collect()
+        };
+        let shares: Result<Vec<_>, String> = std::thread::scope(|scope| {
+            let mut running = Vec::with_capacity(workers);
+            for worker in 0..workers {
+                let judge_share = &judge_share;
+                running.push(scope.spawn(move || judge_share(worker)));
+            }
+            running
+                .into_iter()
+                .map(|worker| {
+                    worker
+                        .join()
+                        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+                })
+                .collect()
+        });
+        let mut judged = shares?.concat();
+        judged.sort_by_key(|(index, _)| *index);
+        let mut refused = Self::default();
+        for (_, judged) in judged {
+            match judged {
+                Judged::Valid(report) => refused.valid.push(report),
+                Judged::Unjudged(report) => refused.unjudged.push(report),
+                Judged::Invalid => refused.invalid += 1,
+            }
+        }
+        Ok(refused)
+    }
+
+    /// Print each script that its shell accepts or gives no answer for, and how many there are.
+    pub fn print(&self) {
+        for report in self.valid.iter().chain(&self.unjudged) {
+            println!("\n{report}");
+        }
+        println!("\n{}", self.headline());
+    }
+
+    fn headline(&self) -> String {
+        let (valid, unjudged) = (self.valid.len(), self.unjudged.len());
+        format!(
+            "rshellcheck does not read {} scripts to the end: their shell accepts {valid}, refuses \
+             {} and gives no answer for {unjudged}",
+            valid + unjudged + self.invalid,
+            self.invalid
+        )
+    }
+
+    /// Whether the shells accept at most `ceiling` of the scripts. It is an error when a shell
+    /// gave no answer: the number is not known then.
+    pub fn within(&self, ceiling: usize) -> Result<bool, String> {
+        if !self.unjudged.is_empty() {
+            return Err(format!(
+                "no shell says whether rshellcheck is right to refuse {} scripts: {}",
+                self.unjudged.len(),
+                self.unjudged.join("; ").replace("\n  ", ": ")
+            ));
+        }
+        let valid = self.valid.len();
+        if valid == ceiling {
+            return Ok(true);
+        }
+        let too_many = valid > ceiling;
+        let counted = if too_many {
+            format!(
+                "rshellcheck refuses {valid} scripts that their shell accepts, and \
+                 --refused-ceiling allows {ceiling}"
+            )
+        } else {
+            format!(
+                "note: --refused-ceiling {ceiling} is too high now: lower it to {valid} where this \
+                 run gets it (.cargo/config.toml for cargo conformance-real)"
+            )
+        };
+        println!("{counted}");
+        if crate::reports_to_ci() {
+            let annotation = Annotation::new().title("Valid scripts that rshellcheck refuses");
+            let listed = format!("{counted}\n{}", self.valid.join("\n"));
+            if too_many {
+                annotation.error(listed);
+            } else {
+                annotation.notice(listed);
+            }
+        }
+        Ok(!too_many)
+    }
+}
+
+/// What the shell says about a script that the port does not read to the end.
+#[derive(Clone)]
+enum Judged {
+    Valid(String),
+    Unjudged(String),
+    Invalid,
+}
+
+/// Ask the shell about the script at `path`. `None` when the port reads it to the end.
+fn judge(path: &Path, shell: Option<&str>) -> Result<Option<Judged>, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let script = decode_bytes(&bytes);
+    let filename = path.to_string_lossy();
+    let Some(stop) = stop(&script, &filename, shell) else {
+        return Ok(None);
+    };
+    let answer = shell_for(path, &script, shell).and_then(|interpreter| {
+        let accepts = accepts(interpreter, path)?;
+        Ok(accepts.then_some(interpreter))
+    });
+    let said = match &answer {
+        Ok(None) => return Ok(Some(Judged::Invalid)),
+        Ok(Some(interpreter)) => format!("{interpreter} accepts it"),
+        Err(why) => format!("no shell gives an answer ({why})"),
+    };
+    let report = format!(
+        "{}\n  {}",
+        path_on_one_line(path),
+        on_one_line(&format!("{said}, and rshellcheck stops {stop}"))
+    );
+    Ok(Some(match answer {
+        Ok(_) => Judged::Valid(report),
+        Err(_) => Judged::Unjudged(report),
+    }))
+}
+
+/// Where the port stops before the end of `script`, and why. `None` when it reads all of it.
+///
+/// A directive that disables the code of the error hides the error as well. So a script with such
+/// a directive is parsed again without it.
+fn stop(script: &str, filename: &str, shell: Option<&str>) -> Option<String> {
+    let stop_in = |script: &str| {
+        let parsed = parse_script_detailed(&ParseSpec {
+            filename: filename.to_string(),
+            script: script.to_string(),
+            shell_flag_specified: shell.is_some(),
+            shell_hint: deviations::shell_hint(filename, shell),
+            sys: Rc::new(NoExternalSources),
+            ..ParseSpec::default()
+        });
+        let Some(error) = parsed.syntax_error else {
+            let gone = parsed.output.root.is_none();
+            return gone.then(|| "without an error".to_string());
+        };
+        let before = script.get(..error.stopped_at).unwrap_or(script);
+        let line = before.matches('\n').count() + 1;
+        Some(format!("at line {line}: {error}"))
+    };
+    let shown = without_disable(script).and_then(|script| stop_in(&script));
+    // The second is for a `disable=` that is itself what the port can't parse.
+    shown.or_else(|| stop_in(script))
+}
+
+/// `script` with another key in place of each `disable=` of a directive: the parser skips a key
+/// that it does not know. `None` when there is none.
+fn without_disable(script: &str) -> Option<String> {
+    let changed: String = script
+        .split_inclusive('\n')
+        .map(|line| {
+            if line.trim_start().starts_with('#') && line.contains("shellcheck") {
+                line.replace("disable=", "ignored=")
+            } else {
+                line.to_string()
+            }
+        })
+        .collect();
+    (changed != script).then_some(changed)
+}
+
+/// The shell that `script` is written for. The port has no tree for a script that it can't parse,
+/// so this has it read the comments at the top: the shebang and the directives.
+fn shell_for(path: &Path, script: &str, shell: Option<&str>) -> Result<&'static str, String> {
+    let is_bats = |name: &str| name == "bats";
+    let first_line = script.lines().next().unwrap_or_default();
+    if path
+        .extension()
+        .and_then(std::ffi::OsStr::to_str)
+        .is_some_and(is_bats)
+        || first_line
+            .strip_prefix("#!")
+            .is_some_and(|interpreter| is_bats(&executable_from_shebang(interpreter.trim())))
+    {
+        return Err("Bats rewrites a script before bash reads it".to_string());
+    }
+    let mut top: String = script
+        .lines()
+        .take_while(|line| line.trim().is_empty() || line.trim_start().starts_with('#'))
+        .flat_map(|line| [line, "\n"])
+        .collect();
+    top.push_str(":\n");
+    let top = without_disable(&top).unwrap_or(top);
+    deviations::interpreter(&top, &path.to_string_lossy(), shell)
+        .ok_or_else(|| "none is asked for the dialect that its first comments name".to_string())
+}
+
+/// The options that have a shell read a script and run nothing. Bash has two sets, and a script
+/// is valid when it accepts one of them: a script can switch `extglob` on, which `-n` does not do.
+fn options(shell: &str) -> &'static [&'static [&'static str]] {
+    match shell {
+        "bash" => &[
+            &["--noprofile", "--norc", "-n"],
+            &["--noprofile", "--norc", "-O", "extglob", "-n"],
+        ],
+        "busybox" => &[&["sh", "-n"]],
+        _ => &[&["-n"]],
+    }
+}
+
+/// Whether `shell` accepts the script at `path`, or why it gives no answer.
+fn accepts(shell: &str, path: &Path) -> Result<bool, String> {
+    for options in options(shell) {
+        let asked = format!("{shell} {}", options.join(" "));
+        // Its exit status says something about the script only if it tells these two apart.
+        for (script, valid) in [(":\n", true), ("if\n", false)] {
+            match shell_parses(shell, options, script) {
+                Some(answer) if answer == valid => {}
+                Some(_) => return Err(format!("{asked} gives a wrong answer for {script:?}")),
+                None => return Err(format!("{asked} does not run")),
+            }
+        }
+        // The shell reads the file itself. A shell that refuses a script stops before its end, and
+        // would close a pipe on whoever writes to it.
+        let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let status = Command::new(shell)
+            .args(*options)
+            .stdin(file)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map_err(|e| format!("{asked}: {e}"))?;
+        if status.success() {
+            return Ok(true);
+        }
+        if status.code().is_none() {
+            return Err(format!("{asked}: {status}"));
+        }
+    }
+    Ok(false)
+}
+
+#[cfg(unix)]
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Args;
+    use crate::CommentKey;
+    use crate::oracle::testing::Scratch;
+    use crate::oracle::testing::fake_oracle;
+    use clap::Parser;
+
+    /// Bash and dash run this, and both tools stop at the operator.
+    const VALID: &str = "#!/bin/sh\nt=n\n[ ! -$t \"$1\" ]\n";
+
+    fn write(scratch: &Scratch, name: &str, text: &str) -> std::path::PathBuf {
+        let path = scratch.path().join(name);
+        std::fs::write(&path, text).expect("write a script");
+        path
+    }
+
+    /// The exit status of `conformance real-scripts` over one script, with an oracle that gives
+    /// `findings` for it.
+    fn status(test: &str, script: &str, findings: &[CommentKey], flags: &[&str]) -> u8 {
+        let comments: Vec<String> = findings
+            .iter()
+            .map(|key| {
+                format!(
+                    r#"{{"file":"%s","line":{},"endLine":{},"column":{},"endColumn":{},"level":"{}","code":{},"message":{:?},"fix":null}}"#,
+                    key.line, key.end_line, key.column, key.end_column, key.level, key.code,
+                    key.message
+                )
+                .replace('\'', r"'\''")
+            })
+            .collect();
+        let print = comments.iter().enumerate().map(|(index, comment)| {
+            let comma = if index == 0 { "" } else { "," };
+            format!("printf '{comma}{comment}' \"$file\"\n")
+        });
+        let scratch = Scratch::new(test);
+        drop(fake_oracle(
+            scratch.path(),
+            &format!(
+                "for file; do :; done\nprintf '{{\"comments\":['\n{}printf ']}}\\n'",
+                print.collect::<String>()
+            ),
+        ));
+        let scripts = scratch.path().join("scripts");
+        std::fs::create_dir_all(&scripts).expect("create the directory");
+        std::fs::write(scripts.join("a"), script).expect("write a script");
+        let oracle = scratch.path().join("oracle");
+        let mut args = vec![
+            "conformance".as_ref(),
+            "real-scripts".as_ref(),
+            "--oracle".as_ref(),
+            oracle.as_os_str(),
+            "--scripts".as_ref(),
+            scripts.as_os_str(),
+        ];
+        args.extend(flags.iter().map(std::ffi::OsStr::new));
+        crate::status(&super::super::run(
+            &Args::try_parse_from(args).expect("args"),
+        ))
+    }
+
+    #[test]
+    fn a_valid_script_that_both_tools_refuse_fails_the_run() {
+        let port = crate::port_keys(VALID, "-", None).expect("port");
+        assert!(port.iter().any(|key| key.code == 1072), "{port:?}");
+        assert_eq!(status("refused-both", VALID, &port, &[]), 1);
+        for (ceiling, expected) in [("0", 1), ("1", 0), ("2", 0)] {
+            let flags = ["--refused-ceiling", ceiling];
+            assert_eq!(status("refused-ceiling", VALID, &port, &flags), expected);
+        }
+        // The shell refuses this one too.
+        let invalid = "#!/bin/sh\nif true; then\n";
+        let port = crate::port_keys(invalid, "-", None).expect("port");
+        assert!(port.iter().any(|key| key.code == 1072), "{port:?}");
+        assert_eq!(status("refused-by-all", invalid, &port, &[]), 0);
+    }
+
+    /// A directive can hide each finding of a parser that stops, so the findings of both tools are
+    /// those of a clean script.
+    #[test]
+    fn a_refusal_without_a_finding_fails_the_run() {
+        let silent = VALID.replacen('\n', "\n# shellcheck disable=all\n", 1);
+        let port = crate::port_keys(&silent, "-", None).expect("port");
+        assert_eq!(port, []);
+        assert_eq!(status("refused-silently", &silent, &port, &[]), 1);
+        assert_eq!(status("refused-clean", "#!/bin/sh\ntrue\n", &[], &[]), 0);
+    }
+
+    /// The harness asks no zsh, so nothing says whether this script is one of those that count.
+    #[test]
+    fn a_refused_script_that_no_shell_judges_is_an_error() {
+        let script = VALID.replacen("sh", "zsh", 1);
+        let port = crate::port_keys(&script, "-", None).expect("port");
+        assert!(port.iter().any(|key| key.code == 1072), "{port:?}");
+        let flags = ["--refused-ceiling", "9"];
+        assert_eq!(status("refused-unjudged", &script, &port, &flags), 2);
+    }
+
+    #[test]
+    fn each_refused_script_has_the_answer_of_its_shell() {
+        let scratch = Scratch::new("refused-answers");
+        // The shell stops at the first line, before a pipe could take the rest.
+        let long = format!("#!/bin/bash\nfi\n{}", "# a comment\n".repeat(20_000));
+        let scripts = [
+            ("clean.sh", "#!/bin/sh\ntrue\n"),
+            ("valid.sh", VALID),
+            ("long.sh", &long),
+            // Bash reads the pattern once the script has run its first command, and `-n` runs none.
+            (
+                "extglob.sh",
+                "#!/bin/bash\nshopt -s extglob\necho !(a)\n[ ! -$t \"$1\" ]\n",
+            ),
+            // The parser stops and has a tree of what came before.
+            ("rest.sh", "#!/bin/bash\ntrue\n)\n"),
+            // A directive hides both the error and the finding.
+            (
+                "silent.sh",
+                "#!/bin/bash\n# shellcheck disable=all\n[ ! -$t \"$1\" ]\n",
+            ),
+            (
+                "silent-rest.sh",
+                "#!/bin/bash\n# shellcheck disable=all\ntrue\n)\n",
+            ),
+            // The parser stops in the directive, and the shell reads a comment.
+            (
+                "directive.sh",
+                "#!/bin/sh\n# shellcheck disable=foo\ntrue\n",
+            ),
+            // Bash refuses the end of the test, and only Bats knows whether it is valid.
+            ("a.bats", "@test \"a\" {\n  [ ! -$t \"$1\" ]\n}\n"),
+            ("by-bats", "#!/usr/bin/env bats\n[ ! -$t \"$1\" ]\n"),
+            ("no-answer.sh", VALID),
+        ];
+        let compared: Vec<_> = scripts
+            .iter()
+            .map(|(name, text)| (write(&scratch, name, text), name.starts_with("no")))
+            .collect();
+        for workers in [1, 3, 10] {
+            let compared: Vec<_> = compared
+                .iter()
+                .map(|(path, unanswered)| {
+                    let comparison = if *unanswered {
+                        Comparison::NoOracleAnswer(String::new())
+                    } else {
+                        Comparison::Identical
+                    };
+                    (path.as_path(), comparison)
+                })
+                .collect();
+            let refused = Refused::among(&compared, None, workers).expect("ask the shells");
+            let report = |name: &str, said: &str, line: usize| {
+                format!(
+                    "{}/{name}\n  {said}, and rshellcheck stops at line {line}: unsupported test \
+                     expression",
+                    scratch.path().display()
+                )
+            };
+            let bats = "no shell gives an answer (Bats rewrites a script before bash reads it)";
+            assert_eq!(
+                refused,
+                Refused {
+                    valid: vec![
+                        report("valid.sh", "dash accepts it", 3),
+                        report("extglob.sh", "bash accepts it", 4),
+                        report("silent.sh", "bash accepts it", 3),
+                        format!(
+                            "{}/directive.sh\n  dash accepts it, and rshellcheck stops at line 2: \
+                             invalid ShellCheck directive",
+                            scratch.path().display()
+                        ),
+                    ],
+                    unjudged: vec![report("a.bats", bats, 2), report("by-bats", bats, 2)],
+                    invalid: 3,
+                }
+            );
+            assert_eq!(
+                refused.headline(),
+                "rshellcheck does not read 9 scripts to the end: their shell accepts 4, refuses 3 \
+                 and gives no answer for 2"
+            );
+        }
+    }
+
+    #[test]
+    fn a_shell_that_is_missing_or_answers_wrong_accepts_nothing() {
+        let scratch = Scratch::new("refused-shells");
+        let path = write(&scratch, "valid.sh", VALID);
+        assert_eq!(accepts("dash", &path), Ok(true));
+        assert_eq!(accepts("bash", &path), Ok(true));
+        assert_eq!(
+            accepts("/absent/shell", &path),
+            Err("/absent/shell -n does not run".to_string())
+        );
+        // Shells that accept everything, refuse everything, and die at this script alone.
+        for (body, expected) in [
+            ("cat >/dev/null", "gives a wrong answer for \"if\\n\""),
+            (
+                "cat >/dev/null; exit 2",
+                "gives a wrong answer for \":\\n\"",
+            ),
+            (
+                "case $(cat) in :) exit 0 ;; if) exit 2 ;; esac; kill -9 $$",
+                "signal: 9",
+            ),
+        ] {
+            drop(fake_oracle(scratch.path(), body));
+            let shell = scratch.path().join("oracle");
+            let why = accepts(&shell.to_string_lossy(), &path).expect_err("no answer");
+            assert!(why.contains(expected), "{why}");
+        }
+        assert!(accepts("dash", &scratch.path().join("absent")).is_err());
+    }
+
+    #[test]
+    fn a_refused_script_is_for_the_shell_that_its_first_comments_name() {
+        for (name, script, shell, expected) in [
+            ("a", "#!/bin/sh\n", None, Some("dash")),
+            ("a", "#!/usr/bin/env bash\n", None, Some("bash")),
+            ("a", "#!/bin/ksh\n", None, Some("ksh")),
+            ("a", "#!/bin/busybox sh\n", None, Some("busybox")),
+            ("a.dash", "", None, Some("dash")),
+            ("a.sh", "", None, Some("bash")),
+            ("a", "#!/bin/sh\n", Some("bash"), Some("bash")),
+            (
+                "a",
+                "#!/bin/sh\n\n # note\n# shellcheck shell=bash\n",
+                None,
+                Some("bash"),
+            ),
+            ("a", "#!/bin/zsh\n", None, None),
+            ("a", "#!/bin/bats\n", None, None),
+            ("a.bats", "", None, None),
+        ] {
+            let script = format!("{script}[ ! -$t \"$1\" ]\n# shellcheck shell=ksh\n");
+            assert_eq!(
+                shell_for(Path::new(name), &script, shell).ok(),
+                expected,
+                "{name}: {script}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_shell_without_an_answer_is_an_error_under_any_ceiling() {
+        let refused = |valid: usize, unjudged: usize| Refused {
+            valid: vec!["a\n  accepted".to_string(); valid],
+            unjudged: vec!["b\n  not asked".to_string(); unjudged],
+            invalid: 1,
+        };
+        assert_eq!(refused(0, 0).within(0), Ok(true));
+        assert_eq!(refused(3, 0).within(3), Ok(true));
+        assert_eq!(refused(2, 0).within(3), Ok(true));
+        assert_eq!(refused(4, 0).within(3), Ok(false));
+        assert_eq!(
+            refused(2, 1).within(3),
+            Err(
+                "no shell says whether rshellcheck is right to refuse 1 scripts: b: not asked"
+                    .to_string()
+            )
+        );
+    }
+}
