@@ -55,6 +55,8 @@ cargo conformance-snapshot
 `cargo conformance-snapshot` fails when the output changes for any of 4,067 recorded scripts. If your change means to do that,
 run `cargo conformance-snapshot --write` and commit `rust/snapshot.txt` with it.
 
+The tests of the conformance harness ask `bash` and `dash`, and fail when one of them is not installed.
+
 ### Compare with ShellCheck
 
 CI does this for every pull request. To do it yourself you need GHC, Cabal, `jq` and a signed-in `gh`:
@@ -74,6 +76,11 @@ on the same scripts and print each difference. Each also fails when ShellCheck g
 revision has it or that git is told not to look at, or has another number of scripts than `real_scripts.rs` pins for it. It
 prints what it leaves out, and names each script that is too large to compare.
 
+When both tools stop at the same place in a script, they agree, and neither has looked at the rest of it. So
+`cargo conformance-real` asks bash or dash about each script that the port does not read to the end. It names each one with
+the answer, and fails when a shell accepts more of them than `--refused-ceiling` in `.cargo/config.toml` allows, or when no
+shell gives an answer. Lower that number when a parser fix makes it too high: the run prints a note then.
+
 `cargo conformance-real` prints how many scripts each deviation class sanctioned. To see which scripts, and the findings that
 only one tool gives in them, add `--sanctioned-report FILE`. CI keeps that file as the artifact `sanctioned-real-scripts`.
 
@@ -81,6 +88,15 @@ The command removes `FILE` before it compares, and puts it in place when it has 
 report. So a run that stops early, or gets no answer from ShellCheck for a script, leaves no file, and an empty file means
 that nothing was sanctioned. It writes to `FILE.partial` first, and tries that before it compares, so a `FILE` that it cannot
 write fails the run at once. `FILE` must be the path of a regular file, not a device or a link such as `/dev/stdout`.
+
+CI also runs `cargo conformance-syntax --scripts .cache/real-scripts`. It needs bash and no ShellCheck, and it fails for
+each bash script that it compares and on which the port and `bash -n` disagree about whether it stops the shell.
+
+That check passes without a verdict on the scripts that the command leaves out: those larger than 420,000 bytes, those with a
+NUL byte, and what is behind a link or in a directory that holds no source, such as `.git`. It prints a count for each
+reason, and the path of each script that is too large or has a NUL byte. In the fetched repositories it leaves out one bash
+script, `src/edit.sh` of ble.sh, which has 426,135 bytes. It takes a file for a bash script by its first line, or without a
+`#!` line by the extension `.sh` or `.bash`.
 
 ### Find your way
 

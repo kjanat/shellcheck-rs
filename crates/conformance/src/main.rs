@@ -41,6 +41,8 @@ mod snapshot;
 mod syntax_errors;
 mod unanswered;
 mod validity;
+#[cfg(test)]
+mod workflow;
 
 use std::process::ExitCode;
 use std::rc::Rc;
@@ -773,6 +775,16 @@ pub struct ScriptFileArgs {
     /// device and no link.
     #[arg(long, value_name = "FILE", help_heading = "Real scripts")]
     pub sanctioned_report: Option<std::path::PathBuf>,
+
+    /// Fail when rshellcheck does not read more than this many scripts to the end although a
+    /// shell accepts them (real-scripts only).
+    #[arg(
+        long,
+        value_name = "N",
+        default_value_t = 0,
+        help_heading = "Real scripts"
+    )]
+    pub refused_ceiling: usize,
 }
 
 /// The options under the "Snapshot" heading.

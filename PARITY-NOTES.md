@@ -674,6 +674,40 @@ Neither column gates anything yet. They are a baseline: the port must not drift
 above upstream in either, and `rejects-valid` is the list to mine for further
 sanctioned deviations.
 
+### On real scripts: `--refused-ceiling`
+
+`cargo conformance-real` measures rejects-valid on the pinned repositories, and
+there it gates. A script that both tools refuse at the same place is
+`identical`, or `sanctioned` where only the parse notes before that place
+differ, so the comparison alone never shows it. For each script that the port
+does not read to the end, the run asks the shell the script is written for with
+`-n`: bash for bash, also with `-O extglob`, and dash for sh and dash. ksh and
+busybox answer where they are installed. Bash is asked as well when another shell
+refuses the script, because the port reads the syntax of bash in every script:
+dash stops at `a=(1 2)`, and the port goes on to the next lines. No shell is asked
+for an added dialect or a Bats file, nor when the port can't read a directive at
+the top that names a shell. A refused script without an answer fails the run.
+
+`-n` has two limits. It checks the syntax only, so a test that fails when it runs,
+such as `[ -z $1]`, counts as accepted: read a new script before raising the
+ceiling. And a shell stops at its first error, which need not be where the port
+stops. The run names each script that the shells refuse, with the line where the
+port stops, for a reader to check.
+
+A shell accepts 4 of the 12 scripts that the port does not read to the end:
+
+| script                                              | line | text                                           |
+| --------------------------------------------------- | ---- | ---------------------------------------------- |
+| `akinomyoga/ble.sh/archive/getopt1.sh`              | 51   | `if [ ! -$type "$oarg" ]; then`                |
+| `akinomyoga/ble.sh/memo/benchmark/202607-dict.sh`   | 777  | `((${dict}_deps[i]=(ldep>=rdep?ldep:rdep)+1))` |
+| `akinomyoga/ble.sh/src/util.sh`                     | 1774 | `((${dict}_deps[i]=(ldep>=rdep?ldep:rdep)+1))` |
+| `pyenv/pyenv/plugins/python-build/bin/python-build` | 150  | `[ $# -eq 0 ] \|\| [ "$(osx_version)" "$@" ]`  |
+
+ShellCheck refuses all four too. It stops at the same place in the first and the
+last. In the other two it stops earlier, at the `#` in a function name (lines 87
+and 472). The run fails when the number rises above `--refused-ceiling` in
+`.cargo/config.toml`, and prints a note to lower it when the number falls.
+
 ## Measuring the typed syntax errors: `conformance syntax-errors`
 
 `cargo conformance-syntax` compares `SyntaxError::stops_the_shell` with the host's
@@ -682,14 +716,29 @@ disagreement by kind, with the shortest scripts first and what bash says about
 them. "Bash stops, no error at all" is the list of syntax errors that a user is
 not told about.
 
-`--scripts DIR` adds the bash scripts below a directory. A script that bash
-accepts and the port says stops the shell fails the run:
+`--scripts DIR` adds the bash scripts below a directory. Each script on which
+bash and the port disagree fails the run. `FALSE STOP` names one that bash
+accepts and the port says stops the shell. `MISSED STOP` names one that bash
+refuses and the port doesn't say stops the shell:
 
 ```sh
 cargo conformance-syntax --iterations 9000 --scripts /usr/bin --scripts /usr/share
 ```
 
 `--seed`, `--iterations` and `--max-findings` work as for `fuzz`.
+
+A script below such a directory that the run leaves out fails nothing: one larger
+than 420,000 bytes, one with a NUL byte, and one behind a link or in a directory
+that holds no source, such as `.git`. The run prints a count for each reason.
+
+CI runs it on the repositories that `tools/real-scripts.sh` fetches, with
+`cargo conformance-syntax --scripts .cache/real-scripts`. It leaves out one
+bash script there, `src/edit.sh` of ble.sh with 426,135 bytes, so a passing
+check says nothing about that one.
+
+A run without a script, and a directory without a bash script, compared nothing
+and ends with an error. So does a run in which bash ends without a verdict, for
+example because a signal killed it.
 
 ## Reporting upstream
 
