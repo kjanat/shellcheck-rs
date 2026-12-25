@@ -44,6 +44,7 @@ use crate::syntax_error::Construct;
 use crate::syntax_error::SyntaxError;
 use reblessive::Stk;
 use std::collections::BTreeMap;
+use std::ops::Range;
 use std::rc::Rc;
 
 mod arithmetic;
@@ -281,19 +282,11 @@ pub struct DetailedParse {
     /// to it: ShellCheck keeps the commands before an unmatched keyword. A
     /// `disable=` directive for the comments on the error hides it.
     pub syntax_error: Option<SyntaxError>,
-    /// `Parser::keywords` of the parse that reads as the shell does.
-    keywords: Vec<(Position, Position)>,
-}
-
-impl DetailedParse {
-    /// Whether the shell reads a keyword here. `output` can hold it as the name of a command: a
-    /// script that does not parse is read again as upstream reads it, which misses a keyword that a
-    /// line continuation splits, and with a `for` the `in` that belongs to it.
-    pub(crate) fn has_keyword_at(&self, place: &FilePosition) -> bool {
-        self.keywords
-            .iter()
-            .any(|(start, _)| (start.line, start.column) == (place.line, place.column))
-    }
+    /// The bytes of each keyword of a compound command that the shell reads, in a script that
+    /// upstream misreads. Empty for another script. `output` can hold a keyword as the name of a
+    /// command: a script that does not parse is read again as upstream reads it, which misses a
+    /// keyword that a line continuation splits, and with a `for` the `in` that belongs to it.
+    pub keywords: Vec<Range<usize>>,
 }
 
 /// Cursor snapshot for backtracking.
@@ -1984,6 +1977,19 @@ fn parse_to_output(p: &mut Parser) -> DetailedParse {
         .finish()
 }
 
+/// `DetailedParse::keywords`.
+fn keywords_of(p: &Parser) -> Vec<Range<usize>> {
+    if p.reading_of_the_shell != ReadingOfTheShell::Taken {
+        return Vec::new();
+    }
+    let offsets = p.offsets();
+    let byte = |position: Position| offsets.byte_at(offsets.index_of(position));
+    let keywords = p.keywords.iter();
+    keywords
+        .map(|(start, end)| byte(*start)..byte(*end))
+        .collect()
+}
+
 /// [`parse_to_output`], on the heap stack `stk`.
 async fn parse_to_output_on(p: &mut Parser, stk: &mut Stk) -> DetailedParse {
     let root = p.read_script_file(stk).await;
@@ -2012,7 +2018,7 @@ async fn parse_to_output_on(p: &mut Parser, stk: &mut Stk) -> DetailedParse {
                 sources: std::mem::take(&mut p.sources),
             },
             syntax_error,
-            keywords: std::mem::take(&mut p.keywords),
+            keywords: keywords_of(p),
         };
     }
     // Reattach here-doc bodies collected during parsing.
@@ -2040,7 +2046,7 @@ async fn parse_to_output_on(p: &mut Parser, stk: &mut Stk) -> DetailedParse {
                 sources: std::mem::take(&mut p.sources),
             },
             syntax_error,
-            keywords: std::mem::take(&mut p.keywords),
+            keywords: keywords_of(p),
         };
     }
     // Parse succeeded (we always return a tree in the slice); emit notes+problems.
@@ -2069,7 +2075,7 @@ async fn parse_to_output_on(p: &mut Parser, stk: &mut Stk) -> DetailedParse {
             sources: std::mem::take(&mut p.sources),
         },
         syntax_error,
-        keywords: std::mem::take(&mut p.keywords),
+        keywords: keywords_of(p),
     }
 }
 

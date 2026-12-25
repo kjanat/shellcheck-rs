@@ -1550,6 +1550,7 @@ impl Parser {
                 } else {
                     p.string("function")?;
                 }
+                p.keywords.push((start, p.pos()));
                 p.skip_continuations_of_the_shell();
                 p.whitespace(stk).await?;
                 keyword_read = true;

@@ -1136,6 +1136,9 @@ name of a command. Bash refuses `if a; then b; e\` and `lif c; fi` for its missi
 The harness writes a twin of the script with each keyword in one piece, and spaces
 in place of the letters on the later lines. The port must find the same in both, and
 ShellCheck's findings on the twin must equal the port's, or satisfy another class.
+Only a word that the port read as a keyword changes. The same letters in a comment or a
+string stay as they are. So does a keyword in the text of a `trap` or a here document,
+and the harness reports such a script as different.
 
 Both tools still miss `[[` with a line continuation between the brackets.
 
