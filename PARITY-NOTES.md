@@ -1162,7 +1162,9 @@ The harness writes `日` for each letter outside ASCII that has a case, except
 in the name of a function. The port must answer the same for that twin. The
 oracle must answer the same when each letter is replaced by another one with a
 case, so that its answer depends on the case alone. Its answer for the twin is
-then compared with the port's.
+then compared with the port's. SC1132 for the `&` in `a&é=1` is no part of the
+difference, since every shell ends the command there: both tools must give the
+same ones for the script itself.
 
 ## A filename that starts with `-`
 

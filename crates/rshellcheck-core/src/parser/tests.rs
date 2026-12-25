@@ -2006,6 +2006,14 @@ mod keyword_separator_and_failure_tests {
         }
     }
 
+    /// Every shell ends the command at the `&`. `variableStart` takes a letter with a case.
+    #[test]
+    fn an_ampersand_before_a_letter_outside_ascii_ends_the_command() {
+        assert!(has("curl http://h/a&été\n", 1132, 1, 16));
+        assert!(has("curl 'http://h/?a=1'&été=2\n", 1132, 1, 21));
+        assert!(!has("echo a & été\n", 1132, 1, 8));
+    }
+
     // functionChars = variableChars <|> ..., and variableChars = upper <|> lower <|> ...
 
     /// Bash runs each of the first four. It takes none of the letters in the

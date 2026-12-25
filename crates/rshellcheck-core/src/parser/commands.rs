@@ -19,6 +19,7 @@ use super::Shell;
 use super::Token;
 use super::ast_lib;
 use super::columns;
+use super::is_cased_letter_outside_ascii;
 use super::located_syntax_error::NestedText;
 use super::located_syntax_error::without_quotes;
 use crate::interface::ErrorMessage;
@@ -304,7 +305,10 @@ impl Parser {
                         1109,
                         "This is an unquoted HTML entity. Replace with corresponding character.",
                     );
-                } else if matches!(self.peek(), Some(c) if c == '_' || c.is_ascii_alphabetic()) {
+                } else if matches!(self.peek(), Some(c)
+                    if c == '_' || c.is_ascii_alphabetic() || is_cased_letter_outside_ascii(c))
+                {
+                    // `variableStart`
                     self.problem_at(
                         pos,
                         pos,
