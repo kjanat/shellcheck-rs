@@ -81,8 +81,13 @@ fn run_on(args: &Args, input: impl BufRead, out: &mut impl Write) -> Result<bool
 /// What both tools found in one file.
 pub enum Comparison {
     Identical,
-    /// They differ by deviations of these classes only, outermost first.
-    Sanctioned(Vec<&'static str>),
+    /// They differ by deviations of these classes only, outermost first. The findings of both
+    /// tools say what the classes excuse.
+    Sanctioned {
+        classes: Vec<&'static str>,
+        port: Vec<CommentKey>,
+        oracle: Vec<CommentKey>,
+    },
     Differs {
         port: Vec<CommentKey>,
         oracle: Vec<CommentKey>,
@@ -95,7 +100,7 @@ impl From<(String, Comparison)> for Judgement {
     fn from((path, comparison): (String, Comparison)) -> Self {
         let (verdict, deviations) = match comparison {
             Comparison::Identical => (Verdict::Identical, Vec::new()),
-            Comparison::Sanctioned(ids) => (Verdict::Sanctioned, ids),
+            Comparison::Sanctioned { classes, .. } => (Verdict::Sanctioned, classes),
             Comparison::Differs { .. } | Comparison::NoOracleAnswer(_) => {
                 (Verdict::Differs, Vec::new())
             }
@@ -180,7 +185,11 @@ pub fn compare(
                     oracle: ok,
                 }
             } else {
-                Comparison::Sanctioned(ids)
+                Comparison::Sanctioned {
+                    classes: ids,
+                    port: pk,
+                    oracle: ok,
+                }
             })
         })
         .collect()
