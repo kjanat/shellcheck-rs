@@ -303,12 +303,16 @@ fn string_literals(text: &str) -> Vec<String> {
 /// True for a helper the gate replays, and for a variant that Haskell names after one, such as
 /// `verify'` or `verifyTree2`. The gate replays no variant, so a property with one is reported.
 fn names_a_helper(identifier: &str) -> bool {
-    identifier == CHECK
-        || HELPERS.iter().any(|helper| {
-            identifier
-                .strip_prefix(helper)
-                .is_some_and(|rest| !rest.starts_with(char::is_alphabetic))
-        })
+    HELPERS.iter().chain([&CHECK]).any(|helper| {
+        identifier
+            .strip_prefix(helper)
+            .is_some_and(|rest| !rest.starts_with(char::is_alphabetic))
+    })
+}
+
+/// Whether Haskell reads this as a part of a name that has started.
+fn is_in_a_name(c: char) -> bool {
+    c.is_alphanumeric() || c == '_' || c == '\''
 }
 
 /// How often `pieces` name a helper the gate replays, outside the literals.
@@ -319,7 +323,7 @@ fn helper_uses(pieces: &[Piece]) -> usize {
             Piece::Code(code) => Some(code),
             Piece::Literal(_) => None,
         })
-        .flat_map(|code| code.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '\'')))
+        .flat_map(|code| code.split(|c: char| !is_in_a_name(c)))
         .filter(|identifier| names_a_helper(identifier))
         .count()
 }
@@ -332,7 +336,7 @@ fn checked_literals(pieces: &[Piece]) -> Vec<&str> {
         .filter_map(|pair| match pair {
             [Piece::Code(code), Piece::Literal(script)] => {
                 let before = code.trim_end().strip_suffix(CHECK)?;
-                let whole = !before.ends_with(|c: char| c.is_alphanumeric() || c == '_');
+                let whole = !before.ends_with(is_in_a_name);
                 whole.then_some(script.as_str())
             }
             _ => None,
@@ -451,7 +455,7 @@ fn first_argument(arguments: &[Piece]) -> Option<(String, Vec<Piece>)> {
     let first = first.trim_start();
     if !first.starts_with('(') {
         let end = first
-            .find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '\''))
+            .find(|c: char| !is_in_a_name(c))
             .unwrap_or(first.len());
         return (end > 0).then(|| (first[..end].to_string(), after(0, &first[end..])));
     }
@@ -558,9 +562,9 @@ fn replayable(property: &Property) -> Option<Replay> {
     let leading = leading
         .strip_prefix("not $ isOk")
         .map_or_else(|| leading.to_string(), |rest| format!("isNotOk{rest}"));
-    let helper = HELPERS.iter().find(|h| {
-        leading.starts_with(**h) && !leading[h.len()..].starts_with(|c: char| c.is_alphanumeric())
-    });
+    let helper = HELPERS
+        .iter()
+        .find(|h| leading.starts_with(**h) && !leading[h.len()..].starts_with(is_in_a_name));
     // Two helpers in one property are two scripts, and one entry would lose
     // the other, also where a `where` block holds them. No property has them,
     // and `unreadable` reports one that does.
@@ -1207,6 +1211,19 @@ mod tests {
             let text = format!("prop_x = {form}\n");
             assert_eq!(extract_text("X.hs", &text), Vec::<Entry>::new(), "{form}");
             assert_eq!(unreadable(&text), ["prop_x"], "{form}");
+        }
+    }
+
+    #[test]
+    fn a_variant_of_a_helper_is_reported_with_every_form() {
+        for helper in HELPERS.iter().chain([&CHECK]) {
+            for suffix in ["'", "_", "2", "''", "_tree"] {
+                for arguments in [r#""a""#, r#"(checkFoo) "a""#, r#"checkFoo [1] "a""#] {
+                    let text = format!("prop_x = {helper}{suffix} {arguments}\n");
+                    assert_eq!(extract_text("X.hs", &text), Vec::<Entry>::new(), "{text}");
+                    assert_eq!(unreadable(&text), ["prop_x"], "{text}");
+                }
+            }
         }
     }
 
