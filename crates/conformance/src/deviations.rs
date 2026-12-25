@@ -2983,7 +2983,8 @@ fn oracle_on_a_twin(
 /// The twin has a space after each `!`, so it lacks the SC1035 that both tools give for a missing
 /// one. The oracle stops at the first `!` of the script, so its SC1035 for a later one is in its
 /// answer on the script with a command after every other `!`. What else it finds there, the port
-/// must find too. Without that answer the port gives the note alone, and there is no twin.
+/// must find too. Without that answer the port gives the note alone, and there is no twin. Where the
+/// port gives no SC1035 for a `!` without a space, the oracle must get past that `!` without one.
 fn twin_with_commands(
     script: &str,
     filename: &str,
@@ -2999,20 +3000,47 @@ fn twin_with_commands(
     let twin = with_commands_after(script, &bangs)?;
     let keys = crate::port_keys(&twin, filename, shell).ok()?;
     let times = |keys: &[CommentKey], k: &CommentKey| keys.iter().filter(|o| *o == k).count();
-    let oracle_gives = |k: &CommentKey| {
-        let is_another = |bang: &(i64, i64)| *bang != (k.line, k.column - 1);
-        let others: Vec<_> = bangs.iter().copied().filter(is_another).collect();
+    // The other `!`, and the oracle's answer with a command after each of them.
+    let answer_at = |at: (i64, i64)| {
+        let others: Vec<_> = bangs.iter().copied().filter(|bang| *bang != at).collect();
         // With no other `!`, the oracle has answered for this text.
-        let answer = (!others.is_empty())
-            .then(|| with_commands_after(script, &others))
-            .flatten()
-            .and_then(|twin| oracle_on_a_twin(runner?, &twin, filename, shell));
-        answer.is_some_and(|keys| {
+        let keys = if others.is_empty() {
+            Some(oracle.to_vec())
+        } else {
+            with_commands_after(script, &others)
+                .and_then(|twin| oracle_on_a_twin(runner?, &twin, filename, shell))
+        };
+        keys.map(|keys| (others, keys))
+    };
+    let oracle_gives = |k: &CommentKey| {
+        answer_at((k.line, k.column - 1)).is_some_and(|(others, keys)| {
             let ours: Vec<_> = port.iter().map(|k| in_the_twin(&others, k)).collect();
             let is_ours = |k: &CommentKey| FATAL_PARSE_CODES.contains(&k.code) || ours.contains(k);
             keys.iter().all(is_ours) && times(&keys, &in_the_twin(&others, k)) == times(port, k)
         })
     };
+    let is_noted_at = |keys: &[CommentKey], (line, column): (i64, i64)| {
+        let is_the_note =
+            |k: &CommentKey| k.code == 1035 && (k.line, k.column - 1) == (line, column);
+        keys.iter().any(is_the_note)
+    };
+    let has_a_space = |(line, column): (i64, i64)| {
+        byte_at(script, line, column + 1)
+            .is_some_and(|after| script[after..].starts_with([' ', '\t']))
+    };
+    let oracle_gives_none = |bang: (i64, i64)| {
+        answer_at(bang).is_some_and(|(others, keys)| {
+            let bang = (bang.0, columns_in_the_twin(&others, bang, bang).0);
+            let is_past = |k: &CommentKey| k.code == 1072 && (k.line, k.column) > bang;
+            keys.iter().any(is_past) && !is_noted_at(&keys, bang)
+        })
+    };
+    let is_a_lost_note = |bang: &(i64, i64)| {
+        !has_a_space(*bang) && !is_noted_at(port, *bang) && !oracle_gives_none(*bang)
+    };
+    if bangs.iter().any(is_a_lost_note) {
+        return None;
+    }
     // Both tools must give the note as often as the other.
     let is_the_oracles = |k: &CommentKey| match times(oracle, k) {
         0 => oracle_gives(k),
@@ -5350,8 +5378,10 @@ mod tests {
             );
             // Without the oracle's answer, nothing is established.
             assert_eq!(sanctions(&port, None), [""; 0], "{script}");
-            let changes: [fn(&mut Vec<CommentKey>); 6] = [
+            let changes: [fn(&mut Vec<CommentKey>); 7] = [
                 |keys| keys.push(key(9999)),
+                // Nor may the port lose the note.
+                |keys| keys.truncate(keys.len() - 1),
                 // The oracle gives the note once.
                 |keys| keys.extend(keys.last().cloned()),
                 |keys| keys.last_mut().unwrap().column += 1,
@@ -5365,6 +5395,24 @@ mod tests {
                 assert_eq!(sanctions(&other, Some(&runner)), [""; 0], "{script}");
             }
         }
+    }
+
+    /// The oracle stops at the carriage return, and says nothing of the `!`.
+    #[test]
+    fn a_missing_space_that_the_oracle_does_not_reach_may_not_be_lost() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        let script = "#!/bin/bash\necho \"${1#\\\r}\"\n!\n";
+        let mut port = crate::port_keys(script, "-", None).expect("port");
+        assert_eq!(codes(&port), [1017, 1035]);
+        let (comments, _) = runner.check_one(script, None).expect("oracle runs");
+        let oracle = crate::oracle_keys(&comments);
+        let classes =
+            |port: &[CommentKey]| ids(&sanctioned(script, "-", None, port, &oracle, Some(&runner)));
+        assert_eq!(classes(&port), ["upstream-false-parse-error"; 2]);
+        port.pop();
+        assert_eq!(classes(&port), [""; 0]);
     }
 
     /// The oracle gives the note at its first `!` once, so a port that gives it twice differs.
