@@ -756,6 +756,12 @@ partly takes. The same goes for a loop with braces around its commands in `sh` a
 `dash`, and for a function right after `coproc`, where bash takes none. A script
 that still does not parse gets upstream's comments, as in item 2.
 
+The body gets the findings that it would get between braces. So SC2264 does not
+warn of `f() for i in "$@"; do f; done`: without arguments, the loop runs nothing.
+A redirection behind the body counts as outside the function, as
+upstream reads one behind a `}`. The shells open it at each call, so both tools lack
+SC2120 for `f() { echo; } >"$1"; f`, and the port also lacks it without braces.
+
 The harness asks the shell that the port checks the script as whether it accepts
 the script. A script that sets `extglob` gets that option there, if a plain `shopt
 -s extglob` stands on a line above the first extended glob and no other `shopt` can

@@ -579,6 +579,53 @@ fn a_function_body_in_double_parentheses_is_arithmetic_in_bash() {
     assert_eq!(codes(Shell::Bash, "f() ((echo $1); (echo)); f 1"), [2086]);
 }
 
+/// The shell runs the same with braces around the body. A loop need not run the commands in it, and
+/// `$?` in the first test is the status from before the call.
+#[test]
+fn a_function_body_without_braces_gets_the_findings_of_one_with_them() {
+    let with_and_without = |shell, body: &str| {
+        let without = codes(shell, &format!("f()\n{body}\nf a"));
+        let with = codes(shell, &format!("f() {{\n{body}\n}}\nf a"));
+        assert_eq!(without, with, "{shell:?}: {body}");
+        without
+    };
+    for body in [
+        "for i in \"$@\"; do f; echo \"$i\"; done",
+        "for i; do f | cat; echo \"$i\"; done",
+        "if [ $? = 0 ]; then echo; fi",
+        "if [ $? = 0 ] || [ \"$1\" ]; then echo; fi",
+    ] {
+        for shell in [Shell::Bash, Shell::Dash, Shell::Sh] {
+            let codes = with_and_without(shell, body);
+            assert!(
+                !codes.contains(&2264) && !codes.contains(&2181),
+                "{shell:?}: {body}: {codes:?}"
+            );
+        }
+    }
+    for body in [
+        "for ((i = 0; i < $#; i++)); do f; done",
+        "select i in \"$@\"; do f; echo \"$i\"; done",
+        "[[ $? == 0 ]]",
+        "(( $? == 0 ))",
+    ] {
+        let codes = with_and_without(Shell::Bash, body);
+        assert!(
+            !codes.contains(&2264) && !codes.contains(&2181),
+            "{body}: {codes:?}"
+        );
+    }
+    for body in [
+        "while [ $? = 0 ]; do echo; done",
+        "if [ \"$1\" ]; then [ $? = 0 ]; fi",
+        "for i in \"$@\"; do echo \"$i\"; [ $? = 0 ]; done",
+    ] {
+        assert!(with_and_without(Shell::Bash, body).contains(&2181));
+    }
+    assert_eq!(codes(Shell::Bash, "f() { f; }; f"), [2264]);
+    assert_eq!(codes(Shell::Bash, "f() ( f ); f"), [2264]);
+}
+
 /// Bash refuses each of these too, and the error is the one of ShellCheck.
 #[test]
 fn a_function_without_a_body_still_does_not_parse() {

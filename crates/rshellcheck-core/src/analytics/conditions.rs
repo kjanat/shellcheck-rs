@@ -1455,15 +1455,9 @@ fn get_first_command_in_function(mut t: &Token) -> &Token {
             T_Annotation { token, .. } => token,
             T_AndIf { lhs, .. } | T_OrIf { lhs, .. } => lhs,
             T_Pipeline { commands, .. } if !commands.is_empty() => &commands[0],
-            T_Redirecting { cmd, .. } => {
-                if let T_IfExpression { clauses, .. } = &*cmd.inner
-                    && let Some((conds, _)) = clauses.first()
-                    && let Some(first) = conds.first()
-                {
-                    first
-                } else {
-                    return t;
-                }
+            T_Redirecting { cmd, .. } if matches!(&*cmd.inner, T_IfExpression { .. }) => cmd,
+            T_IfExpression { clauses, .. } if !clauses.is_empty() && !clauses[0].0.is_empty() => {
+                &clauses[0].0[0]
             }
             _ => return t,
         };
@@ -1471,26 +1465,24 @@ fn get_first_command_in_function(mut t: &Token) -> &Token {
 }
 
 fn is_first_command_in_function(params: &Parameters, t: &Token) -> bool {
-    // Find the innermost enclosing function in the path (token first).
-    let mut func: Option<&Token> = None;
+    // The innermost function around `t`, and the command in it that `t` belongs to. That is the body
+    // itself in `f() [[ $? == 0 ]]`, where no `T_Redirecting` stands between them.
+    let mut command = None;
     let mut c = t;
     loop {
-        if matches!(&*c.inner, InnerToken::T_Function { .. }) {
-            func = Some(c);
-            break;
+        match &*c.inner {
+            InnerToken::T_Redirecting { .. } => command = command.or(Some(c)),
+            InnerToken::T_Function { body, .. } => {
+                let command = command.unwrap_or(body);
+                return command.id() == get_first_command_in_function(c).id();
+            }
+            _ => {}
         }
         match params.parent(c) {
-            Some(p) => c = p,
-            None => break,
+            Some(parent) => c = parent,
+            None => return false,
         }
     }
-    let Some(func) = func else {
-        return false;
-    };
-    let Some(cmd) = get_closest_command(params, t) else {
-        return false;
-    };
-    cmd.id() == get_first_command_in_function(func).id()
 }
 
 fn rz_check(params: &Parameters, t: &Token, op: &str, lhs: &Token, rhs: &Token, out: &mut Out) {

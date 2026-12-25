@@ -5905,6 +5905,8 @@ mod tests {
             "f() for i in 1; do echo $i; done # done\necho $x\n",
             "f() case $1 in a) echo $x ;; esac \\\n >$x # comment\nf; echo $x\n",
             "f() if g() while $a; do echo $x; done; then echo $x; fi; f; echo $x\n",
+            "f() for i in $1; do f \"$i\"; done; f a; echo $x\n",
+            "f() if [ $? = 0 ]; then echo $1; fi; f a; echo $x\n",
             // SC2095 spans the space before the `<`, and what a line continuation puts there.
             "f() while read -r x; do ssh h \"$x\"; done < $1; f a\n",
             "f() while read -r x; do ssh h \"$x\"; done 2> $1; f a\n",
