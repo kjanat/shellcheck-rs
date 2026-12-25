@@ -658,7 +658,7 @@ impl Parser {
         }
         if prefix < w.chars().count() {
             self.fail_past(prefix, "");
-        } else if !self.at_keyword_separator(stk, prefix).await {
+        } else if self.split_keyword(w).is_none() && !self.at_keyword_separator(stk, prefix).await {
             // The whole word is there and what refused is `keywordSeparator`,
             // whose `allspacingOrFail` is the only alternative in it with
             // anything to say.

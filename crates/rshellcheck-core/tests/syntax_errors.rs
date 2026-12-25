@@ -89,6 +89,7 @@ fn a_line_continuation_in_a_keyword_changes_nothing_in_the_error() {
         // The closing keyword.
         "a; do\\\nne",
         "while a; b; do\\\nne",
+        "while a; b; done\\\n; c",
         "case x in a) b;; c d) e;; es\\\nac",
         "if a; then b\n# shellcheck disable=SC2086\nf\\\ni",
     ] {
