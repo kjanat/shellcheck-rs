@@ -40,7 +40,7 @@ type Pinned<'pin> = (&'pin str, &'pin str, usize);
 /// were not compared.
 const PINNED_SCRIPTS: [(&str, usize); 10] = [
     ("Bash-it/bash-it", 384),
-    ("akinomyoga/ble.sh", 158),
+    ("akinomyoga/ble.sh", 159),
     ("community-scripts/ProxmoxVE", 1591),
     ("dokku/dokku", 680),
     ("git/git", 1356),
