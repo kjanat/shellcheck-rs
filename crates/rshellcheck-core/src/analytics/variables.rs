@@ -589,7 +589,8 @@ fn bps_name(t: &Token) -> &'static str {
 
 fn bps_check_first(first: &Token, out: &mut Out) {
     match &*first.inner {
-        InnerToken::T_Literal(s) => {
+        // One without text comes from a line continuation.
+        InnerToken::T_Literal(s) if !s.is_empty() => {
             if let Some(c) = s.chars().next()
                 && !(cfg::is_variable_char(c) || cfg::is_special_variable_char(c))
             {
@@ -915,6 +916,16 @@ mod tests {
             message_of("${\\v}", 2296),
             "Parameter expansions can't start with \\\\. Double check syntax."
         );
+    }
+
+    #[test]
+    fn a_parameter_expansion_starts_with_nothing_but_a_line_continuation() {
+        for start in ["\\\n", "\\\r\n"] {
+            assert_eq!(
+                message_of(&format!("${{{start}\"bar\"}}"), 2301),
+                "Parameter expansion starts with unexpected syntax. Double check syntax."
+            );
+        }
     }
 
     #[test]

@@ -1608,6 +1608,7 @@ impl Parser {
     /// one of those through -- `${foo#\}}` ends at the second brace.
     fn read_braced_literal(&mut self) -> PResult<Token> {
         let start = self.pos();
+        let start_idx = self.idx;
         let mut s = String::new();
         while let Some(c) = self.peek() {
             if c == '\\' {
@@ -1658,7 +1659,8 @@ impl Parser {
             s.push(c);
             self.bump();
         }
-        if s.is_empty() {
+        // A line continuation alone is a literal without text.
+        if self.idx == start_idx {
             return Err(());
         }
         let id = self.next_id_between(start, self.pos());

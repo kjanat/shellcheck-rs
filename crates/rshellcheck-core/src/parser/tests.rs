@@ -1285,6 +1285,15 @@ mod coproc_glob_dollar_tests {
         assert_eq!(literals("x#\\\r\n"), ["x#"]);
     }
 
+    /// A line continuation alone between two parts of the expansion was a parse error.
+    #[test]
+    fn a_line_continuation_beside_a_quote_in_a_parameter_expansion_is_nothing() {
+        assert_eq!(codes("x=1; echo \"${x#\"a\"\\\n}\"\n"), []);
+        assert_eq!(codes("x=1; echo \"${x:-$x\\\n$x}\"\n"), []);
+        assert_eq!(codes("x=1; echo \"${x#\"a\"\\\r\n}\"\n"), [(1017, 1, 20)]);
+        assert_eq!(codes("x=1; echo \"${x:-$x\\\r\n$x}\"\n"), [(1017, 1, 20)]);
+    }
+
     #[test]
     fn a_carriage_return_without_a_line_feed_ends_the_parse() {
         assert_eq!(codes("echo hi \rx"), [(1017, 1, 9), (1072, 1, 10)]);

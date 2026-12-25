@@ -112,6 +112,8 @@
   `# shellcheck disable=2086\rx` as a command.
 - SC1017 reports a carriage return behind a backslash in a parameter expansion, such
   as `${x#\` before a line break with Windows line endings.
+- A backslash and a line break next to a quote or an expansion inside `${..}`, such as
+  `"${x:-$y\` and `$z}"`, is valid. The parser refused it with SC1073.
 - A command in backticks that a backslash continues on the next line, such as
   `` `foo \ `` and ``bar`baz``, no longer gets SC1078 and SC1079.
 - A keyword over a line continuation, such as `i\` and `f true; then`, is a keyword,
