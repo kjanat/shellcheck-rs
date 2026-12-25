@@ -22,6 +22,7 @@ use rshellcheck_core::interface::decode_bytes;
 use rshellcheck_core::parser::ParseSpec;
 use rshellcheck_core::parser::parse_script_detailed;
 use rshellcheck_core::syntax_error::ErrorKind;
+use rshellcheck_core::syntax_error::SyntaxError;
 
 use super::on_one_line;
 use super::path_on_one_line;
@@ -208,9 +209,6 @@ fn answer(native: &str, script: &str) -> Result<(bool, String), String> {
 }
 
 /// Where the port stops before the end of `script`, and why. `None` when it reads all of it.
-///
-/// A directive that disables the code of the error hides the error as well. So a script that shows
-/// none is parsed again without its directives.
 fn stop(script: &str, filename: &str, shell: Option<&str>) -> Option<String> {
     let parse = |script: &str| {
         parse_script_detailed(&ParseSpec {
@@ -223,15 +221,11 @@ fn stop(script: &str, filename: &str, shell: Option<&str>) -> Option<String> {
         })
     };
     let parsed = parse(script);
-    let has_tree = parsed.output.root.is_some();
-    let error = parsed.syntax_error.or_else(|| {
-        let hidden = parse(&without_disable(script)?).syntax_error?;
-        // The parser keeps no tree of a script with such an error. So when it has one, only the
-        // text without the directives has the error: `<<'# shell''check disable=all'`.
-        let is_new = has_tree && matches!(hidden.kind, ErrorKind::UnterminatedHereDocument { .. });
-        (!is_new).then_some(hidden)
-    });
+    let error = parsed
+        .syntax_error
+        .or_else(|| hidden_error(script, |script| parse(script).syntax_error));
     let Some(error) = error else {
+        let has_tree = parsed.output.root.is_some();
         return (!has_tree).then(|| "without an error".to_string());
     };
     let before = script.get(..error.stopped_at).unwrap_or(script);
@@ -239,23 +233,68 @@ fn stop(script: &str, filename: &str, shell: Option<&str>) -> Option<String> {
     Some(format!("at line {line}: {error}"))
 }
 
-/// `script` with another key in place of each `disable=` of a directive: the parser skips a key
-/// that it does not know. `None` when there is none.
+/// The error in `script` that a directive hides, because it disables the code of the error. The
+/// parser can keep a tree then, so this parses the text again with directives that disable nothing.
 ///
-/// The key changes wherever a line names ShellCheck, and it keeps its length. So the end of a here
-/// document that has the text of a directive still matches the word that opens it.
-fn without_disable(script: &str) -> Option<String> {
-    let changed: String = script
-        .split_inclusive('\n')
-        .map(|line| {
-            if line.contains("shellcheck") {
-                line.replace("disable=", "ignored=")
-            } else {
-                line.to_string()
-            }
-        })
-        .collect();
-    (changed != script).then_some(changed)
+/// Such a text can also end a here document, whose word can be written in parts:
+/// `<<'# shell''check disable=all'`. The changed line ends it no longer, so the line stays as it is
+/// when a here document misses it.
+fn hidden_error(
+    script: &str,
+    error_in: impl Fn(&str) -> Option<SyntaxError>,
+) -> Option<SyntaxError> {
+    let lines: Vec<&str> = script.split_inclusive('\n').collect();
+    let mut changed: Vec<String> = lines.iter().map(|line| disabling_nothing(line)).collect();
+    let without_ends = |line: &str| {
+        let line = line.strip_suffix('\n').unwrap_or(line);
+        line.trim_matches([' ', '\t']).to_string()
+    };
+    // Each round puts one line back.
+    while changed != lines {
+        let error = error_in(&changed.concat())?;
+        let ErrorKind::UnterminatedHereDocument { end_token, .. } = &error.kind else {
+            return Some(error);
+        };
+        let before = script.get(..error.byte_range.start).unwrap_or_default();
+        let opening = before.matches('\n').count();
+        let misses = |index: &usize| {
+            changed[*index] != lines[*index]
+                && (*index == opening || without_ends(lines[*index]) == without_ends(end_token))
+        };
+        let Some(missed) = (opening..lines.len()).find(misses) else {
+            return Some(error);
+        };
+        changed[missed] = lines[missed].to_string();
+    }
+    None
+}
+
+/// `line` with 0 for each code that a directive in it disables, which is the code of nothing. The
+/// line keeps its length, and a value that the parser can't read stays one.
+fn disabling_nothing(line: &str) -> String {
+    const KEY: &str = "disable=";
+    if !line.contains("shellcheck") {
+        return line.to_string();
+    }
+    let mut parts = line.split(KEY);
+    let mut changed = parts.next().unwrap_or_default().to_string();
+    for part in parts {
+        changed.push_str(KEY);
+        let value = part.strip_prefix(['"', '\'']).unwrap_or(part);
+        changed.push_str(&part[..part.len() - value.len()]);
+        let is_in_the_value = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | ',');
+        let end = value.find(|c| !is_in_the_value(c)).unwrap_or(value.len());
+        let codes: Vec<String> = value[..end]
+            .split(',')
+            .map(|codes| match codes {
+                "all" => "SC0".to_string(),
+                codes => codes.replace(|c: char| c.is_ascii_digit(), "0"),
+            })
+            .collect();
+        changed.push_str(&codes.join(","));
+        changed.push_str(&value[end..]);
+    }
+    changed
 }
 
 /// The shell that `script` is written for. The port has no tree for a script that it can't parse,
@@ -275,13 +314,15 @@ fn shell_for(path: &Path, script: &str, shell: Option<&str>) -> Result<&'static 
         return Err("Bats rewrites a script before bash reads it".to_string());
     }
     let filename = path.to_string_lossy();
+    // Another key in place of `disable=`, which the parser skips, also when its value is wrong.
     let comments: String = script
         .lines()
         .take_while(|line| line.trim().is_empty() || line.trim_start().starts_with('#'))
         .flat_map(|line| [line, "\n"])
-        .collect();
+        .collect::<String>()
+        .replace("disable=", "ignored=");
     let mut top = String::new();
-    for line in without_disable(&comments).unwrap_or(comments).lines() {
+    for line in comments.lines() {
         let with_a_command = format!("{line}\n:\n");
         if line.starts_with("#!") || stop(&with_a_command, &filename, shell).is_none() {
             top.push_str(line);
@@ -559,31 +600,67 @@ mod tests {
         (valid, said.to_string())
     }
 
+    /// Here documents that end with a line that reads like a directive, each with that line last:
+    /// the text of the word, and words that write it in parts.
+    const DOCUMENTS: [&str; 6] = [
+        "cat <<'# shellcheck disable=all'\n# shellcheck disable=foo\n# shellcheck disable=all\n",
+        "cat <<'# shell''check disable=all'\n\n# shellcheck disable=all\n",
+        "cat <<-'# shellcheck dis''able=all'\n\n\t# shellcheck disable=all\n",
+        "cat <<'# shellcheck disable=SC10''72'\n\n# shellcheck disable=SC1072\n",
+        "a=$(cat <<'# shell''check disable=all'\n# shellcheck disable=all\n)\n",
+        "cat <<'# shell''check disable=1'; cat <<'# shell''check disable=1'\n\
+         # shellcheck disable=1\n# shellcheck disable=1\n",
+    ];
+
     /// The text of a directive can also end a here document or stand in a text over lines. The port
-    /// reads such a script to the end, and it stops where it does with the here document left out.
+    /// reads such a script to the end.
     #[test]
     fn the_text_of_a_directive_that_is_none_does_not_stop_the_port() {
-        const DOCUMENT: &str = "cat <<'# shellcheck disable=all'\n# shellcheck disable=foo\n\
-                                # shellcheck disable=all\n";
-        // The word in two pairs of quotes.
-        let in_parts = DOCUMENT.replacen("shellcheck", "shell''check", 1);
         let text = "echo '\n# shellcheck disable=all\n'\n";
-        for script in [DOCUMENT, &in_parts, text] {
+        for script in DOCUMENTS.into_iter().chain([text]) {
             assert_eq!(stop(script, "-", None), None, "{script}");
         }
-        let hidden = "# shellcheck disable=all\n";
-        for (rest, line, error) in [
-            ("[ ! -$t \"$1\" ]\n", 5, "unsupported test expression"),
-            ("true\n)\n", 6, "`)` without a matching `(`"),
-        ] {
-            assert_eq!(
-                stop(&format!("{hidden}{DOCUMENT}{rest}"), "-", None),
-                Some(format!("at line {line}: {error}")),
-                "{rest}"
-            );
+        // Windows line ends: the return is part of the word and of the line that ends the document.
+        let script = DOCUMENTS[1].replace('\n', "\r\n");
+        assert_eq!(stop(&script, "-", None), None);
+    }
+
+    /// The port names the error that a directive hides as it does without the directive, whatever
+    /// stands before the error.
+    #[test]
+    fn a_hidden_error_keeps_its_place_and_its_text() {
+        const DIRECTIVE: &str = "invalid ShellCheck directive";
+        let errors = [
+            ("[ ! -$t \"$1\" ]\n", "unsupported test expression"),
+            ("true\n)\n", "`)` without a matching `(`"),
+            // The parser keeps a tree of each of these.
+            ("[ a ] b\n", "unexpected `b`"),
+            ("let a=(1)\n", "unexpected `(`"),
+            ("{ true; } # shellcheck disable=SC2034\n", "unexpected `#`"),
+            ("a=`# shellcheck foo\ntrue`\n", DIRECTIVE),
+            // The error is in a directive, or a directive is what is wrong here.
+            ("# shellcheck disable=foo\ntrue\n", DIRECTIVE),
+            ("# shellcheck disable=foo\n", DIRECTIVE),
+            (
+                "if true; then true\n# shellcheck disable=SC2034\nfi\n",
+                "no command after this directive",
+            ),
+            (
+                "cat <<'# shell''check disable=all'\n# shellcheck disable=1\n",
+                "missing here-document end `# shellcheck disable=all`",
+            ),
+        ];
+        for disabled in ["all", "1000-9999", "'SC1000-SC1200,SC2034'", "SC2034,all"] {
+            for before in DOCUMENTS.into_iter().chain(["true\n"]) {
+                for (rest, error) in errors {
+                    let shown = stop(&format!("# a comment\n{before}{rest}"), "-", None);
+                    let shown = shown.expect("an error");
+                    assert!(shown.ends_with(&format!(": {error}")), "{shown}");
+                    let script = format!("# shellcheck disable={disabled}\n{before}{rest}");
+                    assert_eq!(stop(&script, "-", None), Some(shown), "{script}");
+                }
+            }
         }
-        // The parser keeps no tree of this one, so it stops, wherever that is.
-        assert!(stop(&format!("{hidden}{in_parts}[ ! -$t \"$1\" ]\n"), "-", None).is_some());
     }
 
     /// The port stops in the directive and has no tree for the comments at the top either.
