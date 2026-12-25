@@ -53,6 +53,8 @@
   first word. Such a line got no warning.
 - `curl http://h/a&été` gets SC1132, as in ShellCheck. The `&` ends the command
   before a letter outside ASCII too.
+- A line continuation in backticks, as in `` `a\ `` and ``b`c``, is no line
+  feed. It got SC1078 and SC1079, and ShellCheck gives neither.
 - `é() { echo hi; }` and `function é { echo hi; }` parse, as in bash and
   ShellCheck. A letter outside ASCII that has a case is part of the name of a
   function. The parser stopped at it with SC1036 or SC1083.

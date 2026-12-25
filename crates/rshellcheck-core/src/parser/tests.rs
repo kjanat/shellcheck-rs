@@ -2014,6 +2014,19 @@ mod keyword_separator_and_failure_tests {
         assert!(!has("echo a & été\n", 1132, 1, 8));
     }
 
+    // readGenericEscaped = ... return $ if x == '\n' then [] else ['\\', x]
+
+    /// A line continuation in backticks puts no line feed in the text.
+    #[test]
+    fn a_line_continuation_in_backticks_leaves_no_quote_open() {
+        for script in ["echo `a\\\n`b\n", "echo `\\\n\na`b\n"] {
+            assert!(parses(script) && notes(script).is_empty(), "{script:?}");
+        }
+        for script in ["echo `a\\\n\n`b\n", "echo `\\\\\n`b\n"] {
+            assert!(has(script, 1078, 1, 6), "{script:?}");
+        }
+    }
+
     // functionChars = variableChars <|> ..., and variableChars = upper <|> lower <|> ...
 
     /// Bash runs each of the first four. It takes none of the letters in the
