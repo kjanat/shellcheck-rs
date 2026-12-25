@@ -258,14 +258,14 @@ fn hidden_error(
         };
         let before = script.get(..error.byte_range.start).unwrap_or_default();
         let opening = before.matches('\n').count();
-        let misses = |index: &usize| {
+        let is_missed = |index: &usize| {
             changed[*index] != lines[*index]
                 && (*index == opening || without_ends(lines[*index]) == without_ends(end_token))
         };
-        let Some(missed) = (opening..lines.len()).find(misses) else {
+        let Some(end) = (opening..lines.len()).find(is_missed) else {
             return Some(error);
         };
-        changed[missed] = lines[missed].to_string();
+        changed[end] = lines[end].to_string();
     }
     None
 }
