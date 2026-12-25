@@ -58,7 +58,8 @@ them idempotent, or have the signal handler exit and leave cleanup to EXIT.
 
 This is a focused heuristic, not resource-lifetime or trap-reachability analysis.
 An EXIT trap of the same shell with a recognized cleanup counts, whatever it
-cleans up. A trap that also names ERR, or RETURN inside a function, is left
+cleans up. The cleanup may be in a function of the script that the trap calls, with
+any name, and behind another command, such as `sudo rm` or `xargs rm`. A trap that also names ERR, or RETURN inside a function, is left
 alone: bash runs it when a command fails or the function returns, so it is not
 signal-only. An `exit` inside the function still skips a RETURN trap. Outside a
 function a RETURN trap only runs when a sourced file ends, so it does not count.
@@ -72,10 +73,11 @@ no signal trap of the shell around it or of another subshell. An EXIT trap of th
 shell around it covers a signal trap in the subshell when it names all that the
 handler cleans up, and the subshell has not changed the variables in it. The
 subshell can change them itself, in a function that it calls, or with a literal
-`eval`. An EXIT trap with `rm -r "$dir"` also covers the files in that directory.
-The check reads the functions that a handler calls. A handler with a function
-`cleanup` that the script does not define does not say what it cleans up, so the
-subshell needs its own EXIT trap.
+`eval`. Two names with a common variable count as the same thing, so an EXIT trap
+with `rm -r "$dir"` also covers `"$dir/file"`. The check reads the functions that a
+handler calls. A function `cleanup` that the script does not define does not say
+what it cleans up. Then the EXIT trap has to call it too, and a subshell that has
+taken a value from a command, as in `tmp=$(mktemp)`, needs its own EXIT trap.
 
 ```sh
 trap 'rm -f "$tmp"' EXIT
@@ -93,7 +95,7 @@ covers nothing outside.
 
 The check does not prove that registration executes, remains installed, or
 releases a resource. Arbitrary
-helper names, dynamically assembled actions, and resources without any cleanup
+helper names in a signal trap, dynamically assembled actions, and resources without any cleanup
 trap remain outside its coverage. Suppress SC9002 when signal-only cleanup is
 intentional.
 

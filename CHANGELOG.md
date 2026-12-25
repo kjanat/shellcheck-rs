@@ -60,7 +60,8 @@
   ShellCheck does not. It still warns for `x=$(cd "$dir") >"$(mktemp)"` in bash,
   ksh and yash, which return the status of `mktemp` there.
 - SC9002 stays silent when another trap of the same shell cleans up at EXIT, such
-  as `trap 'rm -f "$tmp"' EXIT` before `trap 'rm -f "$tmp"; exit 1' INT`, and when
+  as `trap 'rm -f "$tmp"' EXIT` before `trap 'rm -f "$tmp"; exit 1' INT`, also in a
+  function of the script with any name, as in `trap finish EXIT`, and when
   the trap also names ERR, or RETURN inside a function. An EXIT or RETURN trap in a
   subshell there does not count, nor does one in a pipeline, a background command,
   a coprocess or a substitution. An EXIT trap also covers a signal trap that a

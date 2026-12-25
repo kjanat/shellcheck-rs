@@ -1242,8 +1242,9 @@ subshell knows the name, and in the last one the EXIT trap names another file, s
 the signal trap keeps the warning. `$1` changes with `set --` and `shift`, `$!`
 with a background command, and `$BASHPID` in every subshell.
 
-A function `cleanup` names what its commands name. So the check reads the functions
-that a handler calls, and looks at which functions a shell calls:
+A function names what its commands name. So the check reads the functions that a
+handler calls, for an EXIT trap also to find out whether it cleans up at all. It
+looks at which functions a shell calls, too:
 
 ```
 $ bash -c 'cleanup() { rm -f t; }; trap cleanup EXIT; { trap cleanup INT; touch t; } | cat'; ls t
@@ -1254,13 +1255,52 @@ $ bash -c 'f() { trap "rm -f t" INT; touch t; }; f; (trap "rm -f o" EXIT; true)'
 t
 ```
 
-The check has these limits. It does not follow a variable that the same shell sets
-again after the subshell, as in `for tmp in a b; do (trap 'rm -f "$tmp"' INT); done`
-below `trap 'rm -f "$tmp"' EXIT`, and stays silent. It stays silent too for a
-background command that the shell does not wait for, where the EXIT trap runs too
-early. It warns for a copy that the subshell makes, as in
-`t2=$tmp; trap 'rm -f "$t2"' INT`, and for a function `cleanup` from a file that
-the script sources without `-x`.
+A handler may set its variable. What it sets before a command says what that command
+removes. A reset after it, as in `rm -f "$f"; f=`, does not. In these the handlers
+only print what they would remove. The first script gets the warning, the other two
+do not:
+
+```
+$ bash -c 'cleanup() { echo "clean $f"; f=; }; trap cleanup EXIT; { f=t; echo "made $f"; trap cleanup INT; } | cat'
+made t
+clean 
+$ bash -c 'f=t; cleanup() { echo "clean $f"; f=; }; trap cleanup EXIT; { trap cleanup INT; echo "made $f"; } | cat'
+made t
+clean t
+$ bash -c 'finish() { echo "clean t"; }; trap finish EXIT; trap "echo clean t; exit 1" INT; echo "made t"'
+made t
+clean t
+```
+
+Around a subshell the check compares names and not paths. An EXIT trap covers what
+a handler in the subshell removes when the two share a variable that the subshell
+has not set, directly or through what a value is made from. Without variables, the
+text at EXIT has to be the start of the other one, up to its first glob character.
+Where that leaves a doubt, the check stays silent. These are its limits.
+
+It misses:
+
+- a name next to the one that the EXIT trap removes: `"$tmp.part"` below
+  `rm -f "$tmp"`, `"$dir/b"` below `rm -f "$dir/a"`, and `./lock.new` below
+  `rm -f ./lock`;
+- a variable that the same shell sets again after the subshell, as in
+  `for tmp in a b; do (trap 'rm -f "$tmp"' INT); done` below
+  `trap 'rm -f "$tmp"' EXIT`;
+- a background command that the shell does not wait for, where the EXIT trap runs
+  too early;
+- a function `cleanup` that the script does not define, in both traps, when the
+  subshell sets its variable without a command substitution or in a function from
+  another file;
+- an EXIT trap further down that a script which ends earlier never reaches.
+
+It warns, although the EXIT trap does the work:
+
+- for `kill 0` or `kill $(jobs -p)` at EXIT around a background command whose TERM
+  trap stops its own child;
+- for an EXIT trap that calls a command which the script does not define, other than
+  `cleanup`, such as a function `finish` from another file;
+- for a file with a relative name in a subshell that has changed to a directory
+  which the EXIT trap removes.
 
 ## SC9003: scripts that bash refuses
 
