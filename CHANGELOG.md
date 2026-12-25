@@ -101,6 +101,15 @@
 - A function definition with a backslash and a line break between its name and
   the parentheses, such as `foo \` and `() { echo hi; }`, is valid. The parser
   refused it with SC1036 and SC1088.
+- A file that does not open or read gets ShellCheck's error text for more reasons.
+  `rshellcheck a.sh/x` now says `openBinaryFile: inappropriate type (Not a directory)`.
+  A link to itself, a name that is too long, a socket and a failed read changed too,
+  also in SC1091.
+- "For more information" shows the same message as ShellCheck when a code has several.
+  For `echo "$b" "$a"` it is now `a is referenced but not assigned`, the first in the
+  order of the characters, and no longer the first in the script.
+- `--format=checkstyle` lists a file without findings as an empty `<file>` element, as
+  ShellCheck does. The port left such a file out.
 - A command in backticks that a backslash continues on the next line, such as
   `` `foo \ `` and ``bar`baz``, no longer gets SC1078 and SC1079.
 - A keyword over a line continuation, such as `i\` and `f true; then`, is a keyword,

@@ -184,6 +184,8 @@ jobs:
           if-no-files-found: warn
 
       - name: Typed syntax errors against bash
+        # A script that differs in the comparison says nothing about this check.
+        if: ${{ !cancelled() && steps.real.conclusion != 'skipped' }}
         run: cargo conformance-syntax --scripts .cache/real-scripts
 
   package:

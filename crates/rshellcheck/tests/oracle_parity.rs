@@ -105,6 +105,8 @@ fn run(binary: &Path, dir: &Path, case: &Case) -> io::Result<Run> {
         .args(args)
         .current_dir(dir)
         .env_remove("SHELLCHECK_OPTS")
+        // ShellCheck writes the text of a script in the encoding of the locale.
+        .env("LC_ALL", "C.UTF-8")
         .env("HOME", dir.join(".home"))
         .env("XDG_CONFIG_HOME", dir.join(".xdg"))
         .stdin(Stdio::piped())
@@ -205,6 +207,87 @@ fn assert_parity_without_port_codes(name: &str, port: &Run, oracle: &Run, expect
     );
     assert_eq!(port.code, oracle.code, "{name}: exit status");
     assert_eq!(port.stderr, oracle.stderr, "{name}: stderr");
+}
+
+/// Every `--format`, with both answers to `--color` where the format has colours.
+const FORMATS: [&[&str]; 9] = [
+    &["--format=checkstyle"],
+    &["--format=diff", "--color=never"],
+    &["--format=diff", "--color=always"],
+    &["--format=gcc"],
+    &["--format=json"],
+    &["--format=json1"],
+    &["--format=quiet"],
+    &["--format=tty", "--color=never"],
+    &["--format=tty", "--color=always"],
+];
+
+#[test]
+fn every_format_of_the_command_is_compared() {
+    let compared: std::collections::BTreeSet<&str> = FORMATS
+        .iter()
+        .filter_map(|args| args.first()?.strip_prefix("--format="))
+        .collect();
+    assert!(
+        compared
+            .iter()
+            .eq(rshellcheck::options::SUPPORTED_FORMATS.iter())
+    );
+}
+
+/// Run `case` once in every format, with its arguments after those of the format.
+fn assert_parity_in_every_format(name: &str, case: &Case) -> io::Result<()> {
+    for format in FORMATS {
+        let args: Vec<&str> = [format, case.args].concat();
+        let shape = args.join(" ").replace(['-', '=', ' ', '.', '/'], "");
+        let case = Case {
+            args: args.leak(),
+            ..*case
+        };
+        assert_parity(&format!("{name}-{shape}"), &case)?;
+    }
+    Ok(())
+}
+
+macro_rules! parity_in_every_format {
+    ($($name:ident = $case:expr;)*) => {$(
+        #[test]
+        fn $name() -> io::Result<()> {
+            assert_parity_in_every_format(stringify!($name), &$case)
+        }
+    )*};
+}
+
+const CLEAN: &[u8] = b"#!/bin/sh\necho hi\n";
+const FIXABLE: &[u8] = b"#!/bin/sh\n\techo $b `ls $1` # caf\xc3\xa9\necho \"$a\"\ncd /tmp\n";
+const NOT_FIXABLE: &[u8] = b"#!/bin/sh\necho \"$b\"\nx=1\n";
+const BROKEN: &[u8] = b"#!/bin/sh\nif true; then echo $1\n";
+
+parity_in_every_format! {
+    every_format_of_a_clean_script = files(&["a.sh"], &[("a.sh", CLEAN)]);
+    every_format_of_a_script_with_fixes = files(&["a.sh"], &[("a.sh", FIXABLE)]);
+    every_format_of_a_script_without_fixes = files(&["a.sh"], &[("a.sh", NOT_FIXABLE)]);
+    every_format_of_a_script_that_does_not_parse = files(&["a.sh"], &[("a.sh", BROKEN)]);
+    every_format_of_carriage_returns =
+        files(&["a.sh"], &[("a.sh", b"#!/bin/sh\r\necho $1 $2\r\necho $3\r\n")]);
+    every_format_without_a_final_line_feed =
+        files(&["a.sh"], &[("a.sh", b"#!/bin/sh\necho $1\necho $2")]);
+    every_format_of_several_files = files(
+        &["a.sh", "clean.sh", "dir/b.sh", "c.sh", "a.sh"],
+        &[
+            ("a.sh", NOT_FIXABLE),
+            ("clean.sh", CLEAN),
+            ("dir/b.sh", FIXABLE),
+            ("c.sh", BROKEN),
+        ],
+    );
+    every_format_with_a_missing_file = files(
+        &["clean.sh", "absent.sh", "a.sh"],
+        &[("clean.sh", CLEAN), ("a.sh", FIXABLE)],
+    );
+    every_format_of_a_missing_file_alone = files(&["absent.sh"], &[]);
+    every_format_of_standard_input = piped(&["-"], FIXABLE, &[]);
+    every_format_of_clean_standard_input = piped(&["-"], CLEAN, &[]);
 }
 
 macro_rules! parity {
@@ -456,6 +539,35 @@ parity! {
             ],
         )
     };
+    several_messages_of_one_code_in_two_files = files(
+        &["-f", "tty", "a.sh", "b.sh"],
+        &[
+            ("a.sh", b"#!/bin/sh\necho \"$c\"\necho \"$b\"\n"),
+            ("b.sh", b"#!/bin/sh\necho \"$a\"\nd=1\nC=2\n"),
+        ],
+    );
+    checkstyle_lists_clean_files_among_others = files(
+        &["-f", "checkstyle", "clean.sh", "a.sh", "clean.sh"],
+        &[("clean.sh", b"#!/bin/sh\necho hi\n"), ("a.sh", b"#!/bin/sh\necho $1\n")],
+    );
+    checkstyle_lists_clean_standard_input = Case {
+        args: &["-f", "checkstyle", "-"],
+        ..script(b"#!/bin/sh\necho hi\n")
+    };
+    checkstyle_lists_a_file_with_every_finding_excluded = files(
+        &["-f", "checkstyle", "-e", "SC2086", "a.sh"],
+        &[("a.sh", b"#!/bin/sh\necho $1\n")],
+    );
+    #[cfg(unix)]
+    an_input_below_a_file = files(
+        &["-f", "json1", "a.sh/b.sh"],
+        &[("a.sh", b"#!/bin/sh\necho $1\n")],
+    );
+    #[cfg(unix)]
+    a_sourced_file_below_a_file = files(
+        &["-x", "-f", "gcc", "a.sh"],
+        &[("a.sh", b"#!/bin/sh\n. ./a.sh/b.sh\n")],
+    );
     latin1_bytes_in_a_script = script(b"#!/bin/sh\n# caf\xe9\necho \"\xe9\" $1\n");
     shellcheckrc_key_without_equals = files(
         &["-f", "json1", "x.sh"],
