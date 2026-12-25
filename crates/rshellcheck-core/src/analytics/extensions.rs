@@ -481,9 +481,6 @@ ${ENGINE} stop "${CONTAINER_ID}" 2>/dev/null || true
         assert!(!codes("# shellcheck disable=9002\ntrap 'cleanup' INT", &[]).contains(&9002));
     }
 
-    /// Bash removes the file at a normal exit in the first three, when `f` returns in the fourth
-    /// and when a command fails in the fifth. The last two handlers send the signal again and
-    /// stop nothing.
     /// ksh93 runs the `rm` in the first trap. dash, mksh and yash refuse the text, and run nothing.
     #[test]
     fn a_trap_with_nothing_to_negate_cleans_up_where_the_shell_takes_it() {
@@ -503,6 +500,9 @@ ${ENGINE} stop "${CONTAINER_ID}" 2>/dev/null || true
         }
     }
 
+    /// Bash removes the file at a normal exit in the first three, when `f` returns in the fourth
+    /// and when a command fails in the fifth. The last two handlers send the signal again and
+    /// stop nothing.
     #[test]
     fn a_trap_that_is_not_the_only_cleanup_is_left_alone() {
         for script in [
