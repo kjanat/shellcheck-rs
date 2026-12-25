@@ -1197,13 +1197,12 @@ cargo conformance-syntax --iterations 9000 --scripts /usr/bin --scripts /usr/sha
 `--seed`, `--iterations` and `--max-findings` work as for `fuzz`.
 
 A script below such a directory that the run leaves out fails nothing: one larger
-than 420,000 bytes, one with a NUL byte, and one behind a link or in a directory
+than 500,000 bytes, one with a NUL byte, and one behind a link or in a directory
 that holds no source, such as `.git`. The run prints a count for each reason.
 
 CI runs it on the repositories that `tools/real-scripts.sh` fetches, with
-`cargo conformance-syntax --scripts .cache/real-scripts`. It leaves out one
-bash script there, `src/edit.sh` of ble.sh with 426,135 bytes, so a passing
-check says nothing about that one.
+`cargo conformance-syntax --scripts .cache/real-scripts`. It leaves out no bash
+script there for its size.
 
 A run without a script, and a directory without a bash script, compared nothing
 and ends with an error. So does a run in which bash ends without a verdict, for
@@ -1441,9 +1440,10 @@ The Rust port intentionally differs from upstream in three additional cases:
   runs on the incomplete AST, and notes inside unfinished compounds or unread
   heredocs are not promoted.
 
-The conformance harness requires exact independent prefix diagnostics for added
-parse notes, and Bash syntax-only confirmation of an unterminated quote for the
-changed test-operator error. Other diagnostic differences remain failures.
+The conformance harness requires that ShellCheck itself gives each added parse
+note on the script up to the end of the statement, and Bash syntax-only
+confirmation of an unterminated quote for the changed test-operator error. Other
+diagnostic differences remain failures.
 Seven snapshot inputs change: six retain earlier source-resolution notes and one
 identifies the actual unterminated quote at EOF. Zero-width insertion-point spans
 remain unchanged. Haskell crashes and valid-Bash negation handling still require
