@@ -36,8 +36,8 @@ pub struct Oracle {
     /// implementation that dies on an input is a finding about *it* — and a
     /// run that stops there tells us nothing about the rest of the corpus.
     crashes: std::cell::RefCell<Vec<(String, String)>>,
-    /// Why each [`Oracle::probe`] without an answer has none.
-    unanswered_probes: std::cell::RefCell<Vec<String>>,
+    /// Why an [`Oracle::probe`] got no answer, until [`Oracle::take_unanswered_probe`].
+    unanswered_probe: std::cell::RefCell<Option<String>>,
     allowance: Allowance,
 }
 
@@ -335,7 +335,7 @@ impl Oracle {
             dir,
             counter: std::cell::Cell::new(0),
             crashes: std::cell::RefCell::new(Vec::new()),
-            unanswered_probes: std::cell::RefCell::new(Vec::new()),
+            unanswered_probe: std::cell::RefCell::new(None),
             allowance: Allowance::DEFAULT,
         })
     }
@@ -644,8 +644,10 @@ impl Oracle {
     /// `None` unless the oracle checked the script to its end. A run that was
     /// killed at its deadline or that failed says nothing about the script,
     /// whatever it printed first, and the class can't tell that from an
-    /// answer it does not accept. So the reason is recorded, and
-    /// [`Oracle::unanswered_probes`] counts it.
+    /// answer it does not accept. So the reason is kept for
+    /// [`Oracle::take_unanswered_probe`]. Until that takes it, the oracle is
+    /// not asked again: the script that the classes decide on stays undecided
+    /// whatever it says, and an oracle that hangs takes a minute to say nothing.
     pub fn probe(&self, script: &str, shell: Option<&str>) -> Option<Vec<Value>> {
         let (comments, _) = self.probe_as(&self.name(), script, shell)?;
         Some(comments)
@@ -659,23 +661,22 @@ impl Oracle {
         script: &str,
         shell: Option<&str>,
     ) -> Option<(Vec<Value>, i32)> {
+        if self.unanswered_probe.borrow().is_some() {
+            return None;
+        }
         let why = match self.run_named(name, script, shell, None) {
             Ok((Some(comments), run)) if run.checked() => return Some((comments, run.code())),
             Ok((_, run)) => run.failure(),
             Err(why) => why,
         };
-        self.unanswered_probes.borrow_mut().push(why);
+        *self.unanswered_probe.borrow_mut() = Some(why);
         None
     }
 
-    /// How many probes got no answer so far.
-    pub fn unanswered_probes(&self) -> usize {
-        self.unanswered_probes.borrow().len()
-    }
-
-    /// Why the first probe after `earlier` of them got no answer, if one did.
-    pub fn unanswered_probe_after(&self, earlier: usize) -> Option<String> {
-        self.unanswered_probes.borrow().get(earlier).cloned()
+    /// Why a probe since the last call got no answer, if one did. The next probe
+    /// asks the oracle again.
+    pub fn take_unanswered_probe(&self) -> Option<String> {
+        self.unanswered_probe.borrow_mut().take()
     }
 
     /// Inputs the oracle could not answer for, as (script, reason) pairs.
@@ -1378,8 +1379,7 @@ echo '{"comments":[]}'"#;
             let o = fake_oracle(dir.path(), &format!("{report}; {then}")).with_allowance(allowance);
             let answer = o.probe("true\n", None);
             assert_eq!(answer.is_some(), why.is_none(), "{then}");
-            assert_eq!(o.unanswered_probes(), usize::from(why.is_some()), "{then}");
-            let recorded = o.unanswered_probe_after(0);
+            let recorded = o.take_unanswered_probe();
             assert_eq!(
                 recorded
                     .as_deref()

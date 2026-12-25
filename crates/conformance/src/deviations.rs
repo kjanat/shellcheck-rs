@@ -1328,7 +1328,8 @@ pub fn sanctioned(
 /// that a class asked about the script.
 ///
 /// Such a difference is not decided. Counting it as a divergence would blame the port for a
-/// ShellCheck that ran out of time, and the same script would be sanctioned in the next run.
+/// ShellCheck that ran out of time, and the same script would be sanctioned in the next run. So the
+/// first question without an answer is also the last one that the classes ask about the script.
 pub fn decided(
     script: &str,
     filename: &str,
@@ -1337,15 +1338,12 @@ pub fn decided(
     oracle: &[CommentKey],
     runner: &Oracle,
 ) -> Result<Vec<&'static Deviation>, String> {
-    let earlier = runner.unanswered_probes();
     let classes = sanctioned(script, filename, shell, port, oracle, Some(runner));
-    runner
-        .unanswered_probe_after(earlier)
-        .map_or(Ok(classes), |why| {
-            Err(format!(
-                "on a variant of the script that a deviation class asks about: {why}"
-            ))
-        })
+    runner.take_unanswered_probe().map_or(Ok(classes), |why| {
+        Err(format!(
+            "on a variant of the script that a deviation class asks about: {why}"
+        ))
+    })
 }
 
 /// The classes without one of them.
@@ -3227,6 +3225,38 @@ mod tests {
         );
         let why = decide("exit 3").expect_err("no answer");
         assert!(why.contains("exit 3: "), "{why}");
+    }
+
+    /// One question without an answer leaves the script undecided, so the classes ask no more about
+    /// it: an oracle that hangs costs its allowance once, and not once for each finding. The next
+    /// script gets its questions again.
+    #[cfg(unix)]
+    #[test]
+    fn a_question_without_an_answer_is_the_last_one_about_its_script() {
+        use crate::oracle::testing::Scratch;
+        use crate::oracle::testing::asked_about_the_twin;
+        use crate::oracle::testing::fake_oracle;
+        let script = format!("#!/bin/sh\n{}", "echo 'a\n`b`'\n".repeat(4));
+        let port = crate::port_keys(&script, "-", None).expect("port");
+        assert_eq!(codes(&port), [2016; 4]);
+        let scratch = Scratch::new("one-question");
+        let then = r#"echo asked >>"$0.log"; [ -e "$0.answers" ] || exit 3; exit 1"#;
+        let runner = fake_oracle(scratch.path(), &asked_about_the_twin(true, then));
+        let asked = || {
+            let log = std::fs::read_to_string(scratch.path().join("oracle.log"));
+            log.expect("the questions").lines().count()
+        };
+        let decide =
+            || decided(&script, "-", None, &port, &[], &runner).map(|classes| ids(&classes));
+        for scripts in 1..=2 {
+            let why = decide().expect_err("no answer");
+            assert!(why.contains("exit 3: "), "{why}");
+            assert_eq!(asked(), scripts);
+        }
+        std::fs::write(scratch.path().join("oracle.answers"), "").expect("let it answer");
+        // It confirms the first text alone.
+        assert_eq!(decide(), Ok(Vec::new()));
+        assert_eq!(asked(), 2 + 4);
     }
 
     /// The oracle stops at the `!`, and the port's findings after it still count.

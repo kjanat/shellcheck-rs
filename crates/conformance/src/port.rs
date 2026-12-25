@@ -246,6 +246,7 @@ impl Port {
                 }
                 let input = serde_json::to_string(difference)
                     .map_err(|e| format!("{filename}: the findings do not serialize: {e}"))?;
+                // One question that ShellCheck hangs on fits in, and the classes ask no more after it.
                 let limit = deadline(*allowance, *per_kilobyte, &difference.script)
                     .saturating_add(oracle.allowance_for(&difference.script));
                 let run = self.run_within(&mut command, &input, limit)?;
