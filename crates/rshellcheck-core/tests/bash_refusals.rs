@@ -268,6 +268,7 @@ fn a_keyword_that_a_line_continuation_splits_is_no_command() {
         ("i\\\nf true; th\\\nen echo a", "if"),
         ("whi\\\nle true; d\\\no echo a; }", "do"),
         ("i\\\nf true; th\\\nen echo a; e\\\nlse echo b", "if"),
+        ("fo\\\nr x\nin a; do b; done; }", "}"),
         ("echo $(i\\\nf true; th\\\nen echo a)", "if"),
     ] {
         assert_eq!(places(script), [], "{script}");

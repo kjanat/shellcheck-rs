@@ -381,12 +381,12 @@ impl Parser {
     }
 
     pub(super) async fn consume_keyword(&mut self, stk: &mut Stk, kw: &str) -> PResult<()> {
+        let start = self.pos();
         if let Some(length) = self.split_keyword(kw) {
-            let start = self.pos();
             for _ in 0..length {
                 self.bump();
             }
-            self.keywords_of_the_shell.push((start, self.pos()));
+            self.keywords.push((start, self.pos()));
             return Ok(());
         }
         if self.word_matches(kw) {
@@ -396,6 +396,7 @@ impl Parser {
             for _ in 0..kw.chars().count() {
                 self.bump();
             }
+            self.keywords.push((start, self.pos()));
             Ok(())
         } else {
             // `anycaseString` consumes the prefix that matched before failing,

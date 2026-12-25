@@ -103,7 +103,7 @@ impl<'spec> ParsedScript<'spec> {
         if is_for_bash {
             let mut errors = Vec::from_iter(parsed.syntax_error.take());
             for refusal in parser::refusals_of_bash(&spec.script, &parsed.output) {
-                if parsed.has_keyword_of_the_shell_at(&refusal.note.start) {
+                if parsed.has_keyword_at(&refusal.note.start) {
                     continue;
                 }
                 parsed.output.notes.push(refusal.note);

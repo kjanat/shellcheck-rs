@@ -124,10 +124,9 @@ impl Parser {
     }
 
     pub(super) fn blame_keyword(&mut self, kind: ErrorKind, start: Position, keyword: &str) {
-        let split = &self.keywords_of_the_shell;
-        let end = split
-            .iter()
-            .find(|(place, _)| *place == start)
+        let mut keywords = self.keywords.iter();
+        let end = keywords
+            .rfind(|(place, _)| *place == start)
             .map_or_else(|| after(start, keyword), |(_, end)| *end);
         self.blame(kind, start, end);
     }
