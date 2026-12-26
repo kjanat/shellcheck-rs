@@ -23,8 +23,10 @@ HARNESS_REPO = "https://github.com/kjanat/shellcheck-rs"
 HARNESS_SUBDIRECTORY = "#subdirectory=benchmarks"
 
 
-def harness_source() -> str:
-    """The recorded VCS source or local directory used to install the harness."""
+def harness_source(github: dict[str, str] | None = None) -> str:
+    """The recorded VCS source or local directory used to install the harness.
+    `github` is what a run in CI recorded: the runner's checkout is gone after
+    the job, so the revision it was made from stands in for the directory."""
     try:
         recorded = metadata.distribution("shellcheck-bench").read_text(
             "direct_url.json"
@@ -38,6 +40,11 @@ def harness_source() -> str:
         return f"git+{origin['url']}@{commit}{HARNESS_SUBDIRECTORY}"
     local = urlsplit(origin.get("url", ""))
     if local.scheme == "file":
+        if github and github.keys() >= {"GITHUB_REPOSITORY", "GITHUB_SHA"}:
+            return (
+                f"git+https://github.com/{github['GITHUB_REPOSITORY']}"
+                f"@{github['GITHUB_SHA']}{HARNESS_SUBDIRECTORY}"
+            )
         return shlex.quote(unquote(local.path))
     return f"git+{HARNESS_REPO}{HARNESS_SUBDIRECTORY}"
 
@@ -293,7 +300,7 @@ def render(run: Run, summary: Summary, plot_paths: dict[str, str] | None = None)
                 for flag in flags
             )
             if pair and pair.verdict == "slower" and not unstable and base.median:
-                reliable.append((cell.median / base.median, scenario))
+                reliable.append((1 / pair.speedup_median, scenario))
             if base.peak_rss_median and not any(
                 flag.startswith("not comparable") for flag in flags
             ):
@@ -440,6 +447,9 @@ def render(run: Run, summary: Summary, plot_paths: dict[str, str] | None = None)
             if cell and base and base.median:
                 ratio = f"{cell.median / base.median:.2f}×"
                 if pair:
+                    # The interval belongs to the ratio over the rounds. That can
+                    # differ a little from the ratio of the two medians shown.
+                    ratio = f"{1 / pair.speedup_median:.2f}×"
                     low, high = pair.speedup_median_ci
                     if low > 0:
                         ratio += f" [{1 / high:.2f}, {1 / low:.2f}]"
@@ -481,7 +491,7 @@ def render(run: Run, summary: Summary, plot_paths: dict[str, str] | None = None)
             elif once(base_check) and name != baseline:
                 status = "baseline timed once"
             # `analyze.verdict` grants these only with an interval excluding 1
-            # and a Holm-adjusted p < 0.05, both computed over the noisy samples.
+            # and a Holm-adjusted p < 0.05, both computed over the noisy rounds.
             elif pair and pair.verdict in ("faster", "slower"):
                 status = pair.verdict + (
                     f" ({', '.join(unsteady)})" if unsteady else ""
@@ -545,8 +555,9 @@ def render(run: Run, summary: Summary, plot_paths: dict[str, str] | None = None)
         ]
     lines += [
         "- **Statistics**",
-        "  - Intervals from seeded bootstrap resampling",
-        r"  - Verdicts need an interval excluding 1 and a Holm-adjusted Mann–Whitney $p < 0.05$",
+        "  - One time ratio per round, because runs of the same round are not independent",
+        "  - Ratio and interval from a paired t-test on the logarithms of the round ratios",
+        r"  - Verdicts need an interval excluding 1 and a Holm-adjusted $p < 0.05$",
         "  - Mismatched output gets no verdict",
         "- **Memory**",
         "  - Median of the isolated per-round process peaks",
@@ -563,7 +574,12 @@ def render(run: Run, summary: Summary, plot_paths: dict[str, str] | None = None)
         )
     lines += [
         "- **Rebuild this report**",
-        f"  - `uvx --from {harness_source()} bench report <directory>`",
+        f"  - `uvx --from {harness_source(run.environment.github)} bench report <directory>`",
+        "  - Computed with "
+        + ", ".join(
+            f"{name} {version}"
+            for name, version in {"Python": summary.python, **summary.packages}.items()
+        ),
         "",
     ]
     return "\n".join(lines)

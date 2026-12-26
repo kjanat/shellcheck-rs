@@ -313,15 +313,13 @@ class Comparison(BaseModel):
     speedup_median: float
     speedup_median_ci: tuple[float, float]
     diff_mean: float
-    welch_p: float
-    mwu_p: float
+    round_p: float
     cliffs_delta: float
     hedges_g: float
     scenario: str
     candidate: str
     reference: str
-    mwu_p_adj: float
-    welch_p_adj: float
+    round_p_adj: float
     verdict: Verdict
     verdict_detail: str
 
@@ -342,6 +340,9 @@ class Summary(BaseModel):
     version: int = 1
     results_dir: str
     created: str
+    # What computed this summary, which can be another machine than the run's.
+    python: str
+    packages: dict[str, str]
     baseline: str
     alpha: float
     resamples: int

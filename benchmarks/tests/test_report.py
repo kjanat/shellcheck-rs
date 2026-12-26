@@ -48,6 +48,8 @@ def where_to_look(report: str) -> str:
 
 
 class Recorded:
+    version = "1.2"
+
     def __init__(self, origin: object):
         self.origin = origin
 
@@ -80,6 +82,27 @@ class HarnessSourceTests(unittest.TestCase):
                 harness_source(),
                 shlex.quote(str(Path(__file__).resolve().parent.parent)),
             )
+
+    def test_a_run_in_ci_names_its_revision_and_not_the_runner_directory(self):
+        editable = {
+            "url": "file:///home/runner/work/shellcheck-rs/shellcheck-rs/benchmarks",
+            "dir_info": {"editable": True},
+        }
+        run, _ = _synthetic_run(True, SELFTEST_ORDERS)
+        run.environment.github = {
+            "GITHUB_REPOSITORY": "kjanat/shellcheck-rs",
+            "GITHUB_SHA": "b" * 40,
+        }
+        with patch(
+            "bench.report.metadata.distribution", return_value=Recorded(editable)
+        ):
+            report = rendered(run)
+        self.assertNotIn("/home/runner", report)
+        self.assertIn(
+            f"`uvx --from git+https://github.com/kjanat/shellcheck-rs@{'b' * 40}"
+            "#subdirectory=benchmarks bench report <directory>`",
+            report,
+        )
 
     def test_without_a_recorded_source_it_uses_the_default_branch(self):
         with (
@@ -352,6 +375,16 @@ class ReportTests(unittest.TestCase):
             "> [!NOTE]\n> upstream-head: default branch HEAD `aaaaaaaaaaaa` "
             "differs from the v0.11.0 release commit `bbbbbbbbbbbb`\n",
             rendered(run),
+        )
+
+    def test_the_report_names_the_packages_that_computed_it(self):
+        run, _ = _synthetic_run(True, SELFTEST_ORDERS)
+        with patch("bench.analyze.metadata.version", side_effect="{}-1.2".format):
+            report = rendered(run)
+        self.assertRegex(
+            report,
+            r"  - Computed with Python 3\.\S+, numpy numpy-1\.2, "
+            r"pydantic pydantic-1\.2, scipy scipy-1\.2\n",
         )
 
     def test_candidates_table_and_warm_up_count(self):
