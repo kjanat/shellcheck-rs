@@ -147,6 +147,18 @@
   `f() { trap 'rm -f "$tmp"' INT; }; trap 'rm -f "$tmp"' EXIT`. A handler that
   only sends the signal again, such as `trap 'trap - INT; kill -INT $$' INT`, is
   no cleanup.
+- SC9002 also reports a signal trap next to an EXIT trap that only seems to clean up:
+  one with `kill -0 "$pid"`, one that calls a function that the script replaces before it
+  ends, and one in the last part of a pipeline that bash runs in a child, because
+  `shopt -s lastpipe` comes later or `set -m` is on.
+- SC2016 also finds a command over several lines with a blank between the backtick and
+  its name, when the backticks hold the whole quoted text.
+- SC2164 stays silent for `n=/dev/null; f() { x=$(cd "$dir") >"${n:-$(mktemp)}"; }`,
+  where the `mktemp` never runs and `f` returns the status of the `cd`.
+- SC2051 and SC2175 stay silent for a `$` that is text in a list, as in `{a,'$..2'}`.
+  ShellCheck warns there.
+- `#!/usr/bin/env -S -u X bash` gets no SC1008: the `X` belongs to `-u`. ShellCheck gives
+  one. `#!/usr/bin/env -S ${PROG} "` gets it, as in ShellCheck: `env` refuses the open quote.
 - A function definition with a backslash and a line break between its name and
   the parentheses, such as `foo \` and `() { echo hi; }`, is valid. The parser
   refused it with SC1036 and SC1088.

@@ -283,6 +283,11 @@ impl ProgramState {
         self.variable_state(name)
             .map(|s| s.variable_value.space_status)
     }
+    /// Whether a variable in scope is empty or unset, where it is the same known text on every path.
+    pub(crate) fn is_known_to_be_empty(&self, name: &str) -> Option<bool> {
+        let value = &self.variable_state(name)?.variable_value;
+        value.literal_value.map(|text| text == LiteralText::EMPTY)
+    }
     /// The numerical status of a variable in scope.
     #[must_use]
     pub fn numerical_status(&self, name: &str) -> Option<NumericalStatus> {

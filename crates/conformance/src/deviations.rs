@@ -170,6 +170,18 @@ const SHORT_ESCAPE: Deviation = Deviation {
            leaves its backslash",
 };
 
+const BRACE_LIST_WITH_A_DOLLAR: Deviation = Deviation {
+    id: "brace-list-with-a-dollar",
+    what: "the port withholds SC2051 and SC2175 where the `$` next to `..` is text in one of several \
+           elements in braces, which are no range",
+};
+
+const ENV_SPLIT_SHEBANG: Deviation = Deviation {
+    id: "env-split-shebang",
+    what: "the port reads the options, quotes and variables of `env -S` in a shebang as env does; \
+           upstream takes the operand of an option or a variable for the program",
+};
+
 const UNICODE_MINUS: Deviation = Deviation {
     id: "unicode-minus",
     what: "the port names a Unicode dash in arithmetic, where upstream reads a command or stops",
@@ -276,7 +288,8 @@ fn added_dialect(
     {
         return None;
     }
-    let refused = upstream_refuses_body(&root);
+    // Upstream checks the body where it takes another word of the shebang for the shell.
+    let refused = upstream_refuses_body(&root) && !flagged.iter().any(|flag| flag.code == 1008);
     let consistent = flagged.first().is_none_or(|flag| match flag.code {
         1071 => refused && (flag.line, flag.column) == (1, 1),
         1008 => !refused && (flag.line, flag.column) == (1, 1),
@@ -323,6 +336,37 @@ fn added_dialect(
             .filter(|k| k.code != 1103 && policy.keeps(k.code))
             .collect(),
     )
+}
+
+/// The oracle's findings for the shell that the port reads in a shebang with `env -S`, where only the
+/// oracle calls it unrecognized. The evidence is that it does so for the shebang alone, and that the
+/// port takes the words behind `env` for a shell that both tools know, or for a variable.
+fn env_split_shebang(
+    script: &str,
+    filename: &str,
+    shell: Option<&str>,
+    port: &[CommentKey],
+    oracle: &[CommentKey],
+    runner: Option<&Oracle>,
+) -> Option<Vec<CommentKey>> {
+    let is_unrecognized = |k: &&CommentKey| k.code == 1008 && (k.line, k.column) == (1, 1);
+    let flag = oracle.iter().find(is_unrecognized)?;
+    if shell.is_some() || port.iter().any(|k| k.code == flag.code) {
+        return None;
+    }
+    let header = up_to_the_shebang(script, filename)?;
+    let shebang = header.lines().last()?.trim_start().strip_prefix("#!")?;
+    let (program, _) = shebang.trim_start().split_once(char::is_whitespace)?;
+    let name = rshellcheck_core::ast_lib::executable_from_shebang(shebang);
+    let is_a_shell = rshellcheck_core::parser::is_valid_shell(&name) == Some(true);
+    if program.rsplit('/').next() != Some("env") || !(is_a_shell || name.is_empty()) {
+        return None;
+    }
+    if !oracle_on_a_twin(runner?, &header, filename, None)?.contains(flag) {
+        return None;
+    }
+    let floor = Dialect::from(port_parameters(script, filename, shell)?.shell).name();
+    oracle_on_a_twin(runner?, script, filename, Some(floor))
 }
 
 /// Whether a directive for the whole script disables this code, also in the oracle's parse error.
@@ -662,8 +706,7 @@ fn function_tail_cd(
     };
     // Dash returns the status of the `cd` from `x=$(cd dir) >$(cmd)`, and bash the one of `cmd`.
     // A difference counts only in a dialect that is known to do what it needs.
-    let dialect =
-        std::cell::LazyCell::new(|| port_parameters(script, filename, shell).map(|p| p.dialect));
+    let params = std::cell::LazyCell::new(|| port_parameters(script, filename, shell));
     let parsed = rshellcheck_core::parser::parse_script_with(
         filename,
         script,
@@ -688,7 +731,7 @@ fn function_tail_cd(
                 return false;
             }
             if missing.contains(finding) {
-                return ends_a_subshell_function(command, &parents, &tokens, *dialect);
+                return ends_a_subshell_function(command, &parents, &tokens, params.as_ref());
             }
             let mut child = command;
             let mut overwritten = false;
@@ -731,7 +774,9 @@ fn function_tail_cd(
                                 parent,
                                 &parents,
                                 &tokens,
-                                |redirection| takes_the_status(redirection, *dialect) == Some(true),
+                                |redirection| {
+                                    takes_the_status(redirection, params.as_ref()) == Some(true)
+                                },
                             )
                             .is_none();
                     }
@@ -825,13 +870,22 @@ fn assignment_with_the_status_of<'a>(
 }
 
 /// Whether `redirection` of a command without a name leaves its own status in `dialect`. `None`
-/// when it runs a command and no run of that shell settles what the status is.
+/// when it runs a command and no run of that shell settles what the status is. The port says which
+/// commands never run, as the one in `n=a; .. >"${n:-$(cmd)}"`.
 fn takes_the_status(
     redirection: &rshellcheck_core::ast::Token,
-    dialect: Option<rshellcheck_core::Dialect>,
+    params: Option<&rshellcheck_core::analyzer_lib::Parameters>,
 ) -> Option<bool> {
     use rshellcheck_core::Dialect;
     use rshellcheck_core::ast::InnerToken;
+    let dialect = params.map(|params| params.dialect);
+    let never_runs = |op| {
+        params.is_some_and(|params| {
+            let redirecting = params.parent(redirection).map(|t| &*t.inner);
+            matches!(redirecting, Some(InnerToken::T_Redirecting { cmd, .. })
+                if rshellcheck_core::analytics::leaves_its_word_out(params, cmd, op))
+        })
+    };
     let mut answers = Vec::new();
     let mut pending = vec![redirection];
     while let Some(t) = pending.pop() {
@@ -844,6 +898,7 @@ fn takes_the_status(
             InnerToken::T_ProcSub { op, .. } => {
                 answers.push(dialect.and_then(|d| d.process_substitution_takes_the_status(op)));
             }
+            InnerToken::T_DollarBraced { op, .. } if never_runs(op) => {}
             _ => t.inner.for_each_child(|c| pending.push(c)),
         }
     }
@@ -863,7 +918,7 @@ fn ends_a_subshell_function(
         rshellcheck_core::ast::Id,
         rshellcheck_core::ast::Token,
     >,
-    dialect: Option<rshellcheck_core::Dialect>,
+    params: Option<&rshellcheck_core::analyzer_lib::Parameters>,
 ) -> bool {
     use rshellcheck_core::ast::InnerToken;
     use rshellcheck_core::ast::Token;
@@ -891,7 +946,7 @@ fn ends_a_subshell_function(
             InnerToken::T_DollarExpansion(commands) | InnerToken::T_Backticked(commands) => {
                 let returned =
                     assignment_with_the_status_of(parent, parents, tokens, |redirection| {
-                        takes_the_status(redirection, dialect) != Some(false)
+                        takes_the_status(redirection, params) != Some(false)
                     });
                 match returned.filter(|_| last(commands)) {
                     Some(assignment) => {
@@ -938,7 +993,7 @@ type WithheldWarnings = fn(
 ) -> Vec<rshellcheck_core::interface::PositionedComment>;
 
 /// The classes of warnings the port withholds, with their codes and what lists them.
-const WITHHELD: [(&Deviation, &[i64], WithheldWarnings); 2] = [
+const WITHHELD: [(&Deviation, &[i64], WithheldWarnings); 3] = [
     (
         &STABLE_TRAP_VARIABLES,
         &[2064],
@@ -948,6 +1003,11 @@ const WITHHELD: [(&Deviation, &[i64], WithheldWarnings); 2] = [
         &EQUAL_CONSTANTS,
         &[2055, 2056, 2252, 2333, 2334],
         rshellcheck_core::analytics::withheld_equal_constant_warnings,
+    ),
+    (
+        &BRACE_LIST_WITH_A_DOLLAR,
+        &[2051, 2175],
+        rshellcheck_core::checks::shell_support::withheld_brace_expansion_warnings,
     ),
 ];
 
@@ -3181,7 +3241,7 @@ fn codes(keys: &[CommentKey]) -> Vec<i64> {
     keys.iter().map(|k| k.code).collect()
 }
 
-const CLASSES: [&Deviation; 19] = [
+const CLASSES: [&Deviation; 21] = [
     &LETTERS_OUTSIDE_ASCII,
     &BACKTICKS_END_HERE_DOCUMENT,
     &SPLIT_KEYWORD,
@@ -3195,6 +3255,8 @@ const CLASSES: [&Deviation; 19] = [
     &GUARD_AFTER_LINE_FEED,
     &STABLE_TRAP_VARIABLES,
     &EQUAL_CONSTANTS,
+    &BRACE_LIST_WITH_A_DOLLAR,
+    &ENV_SPLIT_SHEBANG,
     &ADDED_DIALECT,
     &COMPLETED_PARSE_NOTES,
     &UNCLOSED_TEST_QUOTE,
@@ -3439,6 +3501,15 @@ fn explain_as_a_whole(
             .collect();
         return with(
             &ADDED_DIALECT,
+            agree_or_explain(&others, script, filename, shell, port, &floor, runner),
+        );
+    }
+    if enabled(&ENV_SPLIT_SHEBANG)
+        && let Some(floor) = env_split_shebang(script, filename, shell, port, oracle, runner)
+    {
+        let others = except(classes, &ENV_SPLIT_SHEBANG);
+        return with(
+            &ENV_SPLIT_SHEBANG,
             agree_or_explain(&others, script, filename, shell, port, &floor, runner),
         );
     }
@@ -5640,6 +5711,24 @@ mod tests {
             let own = crate::port_keys(script, "-", Some(shell)).expect("port");
             assert!(own.iter().all(|k| k.code != 2164), "{shell}: {own:?}");
         }
+        // Bash runs no substitution of the redirection in the first one, so `f` fails.
+        for (script, accepted) in [
+            ("n=a; f() ( x=$(cd /missing) >\"${n:-$(echo b)}\" )", true),
+            ("f() ( x=$(cd /missing) >\"${n:-$(echo b)}\" )", false),
+        ] {
+            let port = crate::port_keys(script, "-", Some("bash")).expect("port");
+            // ShellCheck warns for both, as the port does where `n` is empty.
+            let empty = script.replacen("n=a", "n= ", 1);
+            let oracle = crate::port_keys(&empty, "-", Some("bash")).expect("port");
+            assert!(oracle.iter().any(|k| k.code == 2164), "{oracle:?}");
+            let silent: Vec<_> = oracle.iter().filter(|k| k.code != 2164).cloned().collect();
+            assert_eq!(
+                function_tail_cd(script, "-", Some("bash"), &silent, &oracle),
+                accepted,
+                "{script}"
+            );
+            assert_eq!(port.iter().any(|k| k.code == 2164), !accepted, "{port:?}");
+        }
     }
 
     /// Every bash returns the failure of the `cd` for `>(...)`, and only the ones up to 4.4 do
@@ -5862,6 +5951,82 @@ mod tests {
     }
 
     #[test]
+    fn a_warning_about_a_dollar_in_a_brace_list_is_sanctioned_at_its_place_only() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        let check = |script: &str| {
+            let (comments, _) = runner.check_one(script, None).expect("oracle runs");
+            let port = crate::port_keys(script, "-", None).expect("port");
+            (port, crate::oracle_keys(&comments))
+        };
+        for script in [
+            "#!/bin/bash\necho {a,'$..2'}\n",
+            "#!/bin/bash\neval echo {a,\\$..2}\n",
+        ] {
+            let (port, oracle) = check(script);
+            let sanctions =
+                |oracle: &[CommentKey]| ids(&sanctioned(script, "-", None, &port, oracle, None));
+            assert_eq!(port, [], "{script}");
+            assert_eq!(sanctions(&oracle), ["brace-list-with-a-dollar"], "{script}");
+            let mut unrelated = oracle.clone();
+            unrelated.push(key(9999));
+            assert_eq!(sanctions(&unrelated), [""; 0]);
+            let mut shifted = oracle;
+            shifted[0].column += 1;
+            assert_eq!(sanctions(&shifted), [""; 0]);
+        }
+        let (port, oracle) = check("#!/bin/bash\necho {a,1..$n}\n");
+        assert_eq!(port, oracle);
+    }
+
+    #[test]
+    fn a_shebang_with_env_needs_the_oracles_answer_for_the_shell_in_it() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        for (shebang, classes) in [
+            ("-S -u X bash", vec!["env-split-shebang"]),
+            ("-S -C / dash", vec!["env-split-shebang"]),
+            ("-S ${PROG}", vec!["env-split-shebang"]),
+            ("-S A=\"\" ${PROG} -e", vec!["env-split-shebang"]),
+            ("-S -u X zsh", vec!["added-dialect"]),
+        ] {
+            let script = format!("#!/usr/bin/env {shebang}\necho $1 ${{a[0]}}\n");
+            let port = crate::port_keys(&script, "-", None).expect("port");
+            let (comments, _) = runner.check_one(&script, None).expect("oracle runs");
+            let oracle = crate::oracle_keys(&comments);
+            let sanctions = |port: &[CommentKey], oracle: &[CommentKey], runner| {
+                ids(&sanctioned(&script, "-", None, port, oracle, runner))
+            };
+            assert_eq!(
+                sanctions(&port, &oracle, Some(&runner)),
+                classes,
+                "{script}"
+            );
+            assert_eq!(sanctions(&port, &oracle, None), [""; 0]);
+            let mut unrelated = port.clone();
+            unrelated.push(key(9999));
+            assert_eq!(sanctions(&unrelated, &oracle, Some(&runner)), [""; 0]);
+            let mut shifted = port.clone();
+            if let Some(first) = shifted.first_mut() {
+                first.column += 1;
+                assert_eq!(sanctions(&shifted, &oracle, Some(&runner)), [""; 0]);
+            }
+            let mut elsewhere = oracle;
+            for k in elsewhere.iter_mut().filter(|k| k.code == 1008) {
+                k.column += 1;
+            }
+            assert_eq!(sanctions(&port, &elsewhere, Some(&runner)), [""; 0]);
+        }
+        // `env` refuses the open quote, and both tools say so.
+        let script = "#!/usr/bin/env -S ${PROG} \"\necho hi\n";
+        let port = crate::port_keys(script, "-", None).expect("port");
+        let (comments, _) = runner.check_one(script, None).expect("oracle runs");
+        assert_eq!(port, crate::oracle_keys(&comments));
+    }
+
+    #[test]
     fn a_command_in_backticks_over_lines_needs_the_oracles_answer_for_one_line() {
         let Some(runner) = crate::oracle::test_oracle() else {
             return;
@@ -5875,6 +6040,11 @@ mod tests {
             ("echo '`a\nb`'", "a.bash", vec!["backticks-over-lines"]),
             (
                 "echo '`\n  printf hello\n`'",
+                "a.bash",
+                vec!["backticks-over-lines"],
+            ),
+            (
+                "echo '`  printf hello\n`'",
                 "a.bash",
                 vec!["backticks-over-lines"],
             ),

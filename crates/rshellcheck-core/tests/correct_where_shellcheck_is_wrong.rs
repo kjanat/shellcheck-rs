@@ -413,6 +413,8 @@ fn text_with_backticks_on_two_lines_is_not_an_expansion() {
         "psql -c '\nSELECT `\n  name\n` FROM t'",
         "git commit -m 'Fix the `\n  foo bar\n` thing'",
         "echo 'Quote chars are \" and `\nuse them wisely, like ` here'",
+        "echo 'Quote chars are \" and ` use\nthem wisely, like ` here'",
+        "echo '`  -- a\n`'",
     ] {
         assert!(!codes(Shell::Bash, script).contains(&2016), "{script:?}");
     }
@@ -429,6 +431,8 @@ fn a_command_in_backticks_on_two_lines_is_an_expansion() {
         "echo '`\n  printf hello\n`'",
         "echo '`\nprintf hello\n`'",
         "echo '` \n\n\tprintf hello\n`'",
+        "echo '`  printf hello\n`'",
+        "echo ' `\tprintf hello\n\t` '",
     ] {
         assert!(codes(Shell::Bash, script).contains(&2016), "{script:?}");
     }

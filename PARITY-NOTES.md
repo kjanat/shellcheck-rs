@@ -6,7 +6,7 @@ a faithful port and gating it against the Haskell binary as an oracle.
 Correct output comes first. An entry's **Port** line says whether the port
 already differs. An entry that the port still reproduces is a bug to fix here.
 A difference needs a *sanctioned deviation*, a class that the conformance
-harness proves from evidence it gathers while comparing. Today there are nineteen
+harness proves from evidence it gathers while comparing. Today there are twenty-one
 classes: `upstream-false-parse-error` (the oracle rejects or misreads the file,
 the port does not, the shell agrees with the port, and the oracle gives the
 port's findings for a twin of the script that it does parse),
@@ -16,7 +16,8 @@ port's findings for a twin of the script that it does parse),
 `backticks-over-lines`, `backticks-end-here-document`,
 `signal-only-cleanup-trap`, `refused-by-bash`, `split-keyword`,
 `guard-after-line-feed`, `bats-test-without-name`, `letters-outside-ascii`,
-`text-over-lines`, `short-escape` and `unicode-minus`. See
+`text-over-lines`, `short-escape`, `unicode-minus`, `brace-list-with-a-dollar`
+and `env-split-shebang`. See
 `crates/conformance/src/deviations.rs`; missing evidence means the difference
 counts as a divergence, so each class fails closed. For every class ShellCheck must
 also give the same report when it is asked about the script again.
@@ -1703,6 +1704,23 @@ on the next, and bosh, osh, brush, FreeBSD sh and NetBSD sh were not run. For
 these the port gives what upstream gives. The table is
 `Dialect::redirection_takes_the_status`, which the check and the class both read.
 
+A substitution that never runs takes no status. The port follows the value of `n`
+where the script gives it one text on every path, and it is silent here:
+
+```
+$ bash -c 'n=/dev/null; f() { x=$(cd /missing) >"${n:-$(echo /dev/null)}"; }; f; echo "status $?"'
+environment: line 1: cd: /missing: No such file or directory
+status 1
+$ bash -c 'n=; f() { x=$(cd /missing) >"${n:-$(echo /dev/null)}"; }; f; echo "status $?"'
+environment: line 1: cd: /missing: No such file or directory
+status 0
+```
+
+It is the same for `${n:+$(cmd)}` with an empty `n`. At `${n?$(cmd)}` the shell stops
+when it runs `cmd`. Where the value is unknown, the substitution may run and the port
+warns. So it does for a script with a `trap`, an `eval`, a `source` or a command that
+takes the name of a variable from a value: these can change `n` out of sight.
+
 A process substitution in the redirection is another case, with a table of its
 own, `Dialect::process_substitution_takes_the_status`. Bash returns the status of
 the `cd` for `>( )` at every version. For `<( )` it does so up to 4.4.18, and
@@ -1967,12 +1985,11 @@ ShellCheck gives nothing. With `printf hello` on one line it gives SC2016.
 **Port: diverges.** Deviation `backticks-over-lines`. The port gives SC2016 at 1:6
 for both. Backticks on different lines count when they come in pairs, a command
 name follows the first one, and it is not in a comment. So a drawing of a
-tree with `` `-- `` stays silent. The name can stand on a later line with an
-indent, when nothing follows the backtick on its own line and the backticks
-hold the whole quoted text. Inside other text a line break after the backtick
-also opens a template literal of JavaScript or a name in SQL. The port stays
-silent there, and so misses a command that starts on the next line inside
-other text. A backtick next to
+tree with `` `-- `` stays silent. Blanks and line breaks can stand before the
+name when the backticks hold the whole quoted text. Inside other text they also
+follow the last backtick of a name in prose, and a line break opens a template
+literal of JavaScript or a name in SQL. The port stays silent there, and so misses
+a command with a blank before it inside other text. A backtick next to
 another one counts for nothing: it is a code fence of Markdown, such as
 ` ```sh `, and in double quotes bash would run the lines of the fence.
 The harness puts the text on one line and asks ShellCheck again. It must give
@@ -2180,6 +2197,13 @@ exit 130
 The last one is the handler `trap - INT; kill -INT $BASHPID` with EXIT added, as
 the warning advised: a normal `exit 0` then dies of SIGINT.
 
+A `kill` with signal 0 stops nothing, and an EXIT trap with it leaves the file:
+
+```
+$ bash -c 'touch t; trap "rm -f t" INT; trap "kill -0 \$\$" EXIT'; ls t
+t
+```
+
 In a subshell `$$` is not the subshell but the shell that runs the script. The
 handler there stops the script at a signal, and the warning would again give bad
 advice:
@@ -2213,8 +2237,32 @@ made
 clean
 ```
 
+Which shell has the trap, and what the function in it does, also depends on the order
+of the commands. Bash runs the last part of a pipeline in a child when `lastpipe` is
+only set later, and when job control is on:
+
+```
+$ bash -c 'trap "rm -f t" INT; : | trap "rm -f t" EXIT; touch t; shopt -s lastpipe'; ls t
+t
+$ bash -c 'shopt -s lastpipe; set -m; trap "rm -f t" INT; : | trap "rm -f t" EXIT; touch t'; ls t
+t
+$ bash -c 'end() { rm -f t; }; trap "rm -f t" INT; trap end EXIT; end() { :; }; touch t'; ls t
+t
+```
+
+The port warns for these. It counts a command as run only where the script always comes
+to it, in no other command than `{ }`. A subshell has no job control, so `set -m` changes
+nothing there.
+
 The check does not follow values, and it follows a call only from an EXIT trap to a
 function. It stays silent, although the cleanup does not run at exit:
+
+- when another `end` replaces the function, or `unset -f end` removes it, below an `exit`,
+  a `source`, an `eval`, a `kill` or a call of a function: the EXIT trap may have run by then;
+- when a function has the pipeline with the EXIT trap, and `lastpipe` stands anywhere in the
+  script;
+- when an option of the shell turns job control on, as in `#!/bin/bash -m`: bash needs a
+  terminal for that;
 
 - when the EXIT trap removes something else than the signal trap;
 - when `trap - EXIT` removes the EXIT trap again, a later EXIT trap replaces it, or the
@@ -2245,6 +2293,66 @@ It warns, although an EXIT trap does the work:
   another file, unless one of the two has the name `cleanup`;
 - for an EXIT trap with `sudo rm`, `xargs rm` or `find -delete`, for one in double
   quotes with `$(...)` or `${tmp%/}`, and for the signal name `exit` in lower case.
+
+## SC2051 and SC2175: a `$` that is text in a list in braces
+
+```sh
+printf '%s\n' "echo {a,'\$..2'}" | shellcheck -f gcc -s bash -
+```
+
+```
+-:1:6: warning: Bash doesn't support variables in brace range expansions. [SC2051]
+```
+
+**What the shell does**
+
+```
+$ bash -c "echo {a,'\$..2'}"
+a $..2
+```
+
+**Port: diverges.** Deviation `brace-list-with-a-dollar`. ShellCheck writes `$` for each
+expansion and then looks for `$..` and `..$`, so a `$` in quotes looks the same. The port
+keeps the two apart where the braces hold more than one element. Bash makes no range of one
+of those, and there is no variable. `{1..'$n'}` is a range that does not work, and both tools
+warn. So they do for `{a,1..$n}`. The harness removes one of these from the oracle's
+findings when `withheld_brace_expansion_warnings` in
+`crates/rshellcheck-core/src/checks/shell_support.rs` reports the same one.
+
+## SC1008: `env -S` in a shebang
+
+```sh
+printf '%s\n' '#!/usr/bin/env -S -u X bash' 'echo hi' | shellcheck -f gcc -
+printf '%s\n' '#!/usr/bin/env -S ${PROG}' 'echo hi' | shellcheck -f gcc -
+```
+
+Both give:
+
+```
+-:1:1: error: This shebang was unrecognized. ShellCheck only supports sh/bash/dash/ksh/'busybox sh'. Add a 'shell' directive to specify. [SC1008]
+```
+
+**What the shell does**
+
+`env` from GNU coreutils 9.4, with these two as `e1` and `e2`, a third one with an open quote
+behind the variable, and `echo "$0"` as the second line:
+
+```
+$ ./e1
+./e1
+$ PROG=/bin/bash ./e2
+./e2
+$ PROG=/bin/bash ./e3
+/usr/bin/env: no terminating quote in -S string
+```
+
+**Port: diverges.** Deviation `env-split-shebang`. ShellCheck skips the words that start with
+`-` and takes the next one for the program, so `-u X`, `-C dir` and `-a name` give it the
+operand. The port knows these options of `env`. Where the program comes from a variable, its
+name is unknown, and the port checks the script as bash and gives no SC1008. `env` refuses the
+third one for any value, and both tools give SC1008. The harness takes the shell that the port
+reads and asks ShellCheck about the script with `--shell` for it. The port must find the same.
+ShellCheck must also give the SC1008 for the shebang alone.
 
 ## SC9003: scripts that bash refuses
 
