@@ -73,7 +73,26 @@ impl<'spec> ParsedScript<'spec> {
 
     /// Parse as [`check_script_as`] does.
     pub fn parse_as(sys: Rc<dyn System>, spec: &'spec CheckSpec, dialect: Option<Dialect>) -> Self {
-        let mut parsed = parser::parse_script_as(
+        Self::parse_with(parser::parse_script_as, sys, spec, dialect)
+    }
+
+    /// [`parse_as`](Self::parse_as), with a syntax error wherever upstream refuses what the shell
+    /// reads. The conformance harness compares its comments with those of `ShellCheck`.
+    pub fn parse_as_upstream(
+        sys: Rc<dyn System>,
+        spec: &'spec CheckSpec,
+        dialect: Option<Dialect>,
+    ) -> Self {
+        Self::parse_with(parser::parse_script_as_upstream, sys, spec, dialect)
+    }
+
+    fn parse_with(
+        parse: fn(&parser::ParseSpec, Option<Dialect>) -> DetailedParse,
+        sys: Rc<dyn System>,
+        spec: &'spec CheckSpec,
+        dialect: Option<Dialect>,
+    ) -> Self {
+        let mut parsed = parse(
             &parser::ParseSpec {
                 filename: spec.filename.clone(),
                 script: spec.script.clone(),
@@ -2088,6 +2107,39 @@ mod source_tests {
             check_file("file.sh", "# Copyright\n#  !/bin/sh\necho b\n"),
             vec![1115, 1128]
         );
+    }
+
+    #[test]
+    fn the_lines_before_the_shebang_can_end_with_carriage_returns() {
+        for before in ["# Copyright\r\n", "\r\n"] {
+            let script = format!("{before}#!/bin/sh\r\necho b\n");
+            assert_eq!(check_file("-", &script), [1017, 1017, 1128], "{script:?}");
+        }
+        assert_eq!(
+            check_file("file.sh", "# Copyright\r\necho b\n"),
+            [1017, 2148]
+        );
+    }
+
+    /// The shell reads a comment up to the line feed. ShellCheck refuses all but the last.
+    #[test]
+    fn a_carriage_return_in_a_directive_ends_nothing() {
+        for (before, codes) in [
+            ("# shellcheck disable=2154\r)\n", &[1017, 2086, 2148][..]),
+            (
+                "# shellcheck disable=2154 # a\rb\r\n",
+                &[1017, 2086, 2148][..],
+            ),
+            // The shebang ends what is above it, the directive too.
+            (
+                "# shellcheck disable=2154\r)\n#!/bin/sh\n",
+                &[1017, 1128, 2086, 2154],
+            ),
+            ("# shellcheck disable=2154\r\n", &[1017, 2086, 2148][..]),
+        ] {
+            let script = format!("{before}echo $x\n");
+            assert_eq!(check_file("-", &script), codes, "{script:?}");
+        }
     }
 
     #[test]

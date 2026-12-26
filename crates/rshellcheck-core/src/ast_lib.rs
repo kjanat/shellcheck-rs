@@ -608,7 +608,8 @@ pub(crate) fn is_quotes(t: &Token) -> bool {
 }
 
 /// `isAnnotationIgnoringCode code t`.
-pub(crate) fn is_annotation_ignoring_code(code: i64, t: &Token) -> bool {
+#[must_use]
+pub fn is_annotation_ignoring_code(code: i64, t: &Token) -> bool {
     if let InnerToken::T_Annotation { annotations, .. } = &*t.inner {
         annotations.iter().any(|a| match a {
             Annotation::DisableComment(from, to) => code >= *from && code < *to,

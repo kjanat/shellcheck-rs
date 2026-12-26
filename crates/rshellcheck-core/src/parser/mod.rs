@@ -388,6 +388,11 @@ pub struct Parser {
     /// Notes from complete, separated top-level statements survive later failures.
     completed_notes: usize,
     problems: Vec<ParseNote>,
+    /// Where the last directive ends that has a carriage return in it or a here document that starts
+    /// below it.
+    end_of_a_lone_directive: Option<usize>,
+    /// Where the last directives that no command follows and that refuse nothing end.
+    end_of_idle_directives: Option<usize>,
     pending_heredocs: Vec<PendingHereDoc>,
     /// While `$((` or `((` is tried as the shell reads it: whether a line feed went by with a here
     /// document waiting. `None` at any other time, when such a line feed starts the body.
@@ -519,22 +524,29 @@ enum Disables {
 /// nothing to negate, for bash, a here document whose word is partly quoted, a
 /// keyword that a line continuation splits, a function body without braces, a test
 /// whose operator comes from an expansion, and two kinds of assignment in arithmetic.
+/// `Upstream` is also about a carriage return in a directive or behind a backslash in `${..}`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ReadingOfTheShell {
     /// It may, and nothing has needed it yet.
     Allowed,
     /// It may, and something did.
     Taken,
-    /// It may not, as upstream has it.
+    /// It may not, but for a carriage return.
     Refused,
+    /// It may not at all, as upstream has it.
+    Upstream,
 }
 
 impl ReadingOfTheShell {
     const fn for_sub_parse(self) -> Self {
         match self {
-            Self::Refused => Self::Refused,
+            Self::Refused | Self::Upstream => self,
             Self::Allowed | Self::Taken => Self::Allowed,
         }
+    }
+
+    const fn is_refused(self) -> bool {
+        matches!(self, Self::Refused | Self::Upstream)
     }
 }
 
@@ -700,6 +712,8 @@ impl Parser {
             notes: Vec::new(),
             completed_notes: 0,
             problems: Vec::new(),
+            end_of_a_lone_directive: None,
+            end_of_idle_directives: None,
             pending_heredocs: Vec::new(),
             line_feed_passed: None,
             heredoc_bodies: Vec::new(),
@@ -860,15 +874,19 @@ impl Parser {
         construct: Construct,
         body: impl AsyncFnOnce(&mut Self, &mut Stk) -> PResult<T>,
     ) -> PResult<T> {
+        // Nothing runs after the parse has failed for good. A `try` around the
+        // failure would keep the frame pushed here.
+        if self.committed {
+            return Err(());
+        }
         let start_idx = self.idx;
-        let committed = self.committed;
         self.push_ctx(Some(construct));
         let serial = self.contexts.back().map_or(0, |c| c.serial);
         self.open_starts.push(start_idx);
         let r = body(self, stk).await;
         self.open_starts.pop();
         // `parsecBracket` runs no `after val` once the body has committed.
-        if self.committed && !committed {
+        if self.committed {
             return r;
         }
         if r.is_ok() || self.idx == start_idx {
@@ -1007,7 +1025,7 @@ impl Parser {
         is_read_first
             && !self.pending_heredocs.is_empty()
             && self.line_feed_passed.is_none()
-            && self.reading_of_the_shell != ReadingOfTheShell::Refused
+            && !self.reading_of_the_shell.is_refused()
     }
 
     /// Fail the current production outright, Haskell `fail "msg"`. The message
@@ -1941,6 +1959,12 @@ impl Parser {
             out.push_str(&self.spacing());
             let m = self.mark();
             if self.linefeed(stk).await.is_err() {
+                // `option False (linefeed >> ..)` recovers only from a failure
+                // that consumed nothing, and a carriage return without a line
+                // feed is one that did.
+                if self.idx != m.idx {
+                    self.commit();
+                }
                 if !self.committed {
                     self.reset(m);
                 }
@@ -2092,6 +2116,17 @@ pub fn parse_script_ignoring_disables(spec: &ParseSpec, dialect: Option<Dialect>
     finish_parse(|| {
         let mut p = parser_for(spec, dialect);
         p.disables = Disables::Ignored;
+        p
+    })
+}
+
+/// [`parse_script_as`], with a syntax error where upstream has a false one that the port otherwise
+/// leaves out. See PARITY-NOTES.md, `upstream-false-parse-error`.
+#[must_use]
+pub fn parse_script_as_upstream(spec: &ParseSpec, dialect: Option<Dialect>) -> DetailedParse {
+    finish_parse(|| {
+        let mut p = parser_for(spec, dialect);
+        p.reading_of_the_shell = ReadingOfTheShell::Upstream;
         p
     })
 }

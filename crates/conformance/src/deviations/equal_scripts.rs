@@ -7,7 +7,8 @@
 //! port's, or differ only by what another class explains.
 //!
 //! The oracle's findings on the two scripts may differ in what these characters can change, as
-//! [`Changes`] says. That needs the oracle's true answer on the script, see [`is_confirmed`].
+//! [`Changes`] says. That needs the oracle's true answer on the script, see
+//! [`super::is_confirmed`].
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
@@ -130,27 +131,6 @@ impl Difference<'_> {
         }
         explain(&twin, &keys, &answer)
     }
-}
-
-/// Whether the oracle gives these findings on the script when it is asked again, where the classes
-/// of this file need that. They leave out what the oracle finds in only one of two scripts, which
-/// says something of the characters that differ only if both answers are the oracle's own.
-pub(super) fn is_confirmed(
-    classes: &[&'static Deviation],
-    script: &str,
-    filename: &str,
-    shell: Option<&str>,
-    oracle: &[CommentKey],
-    runner: Option<&Oracle>,
-) -> bool {
-    let from_here = [
-        super::TEXT_OVER_LINES.id,
-        super::SHORT_ESCAPE.id,
-        super::UNICODE_MINUS.id,
-    ];
-    let answer = || oracle_on_a_twin(runner?, script, filename, shell);
-    !classes.iter().any(|class| from_here.contains(&class.id))
-        || answer().is_some_and(|answer| answer == oracle)
 }
 
 /// The findings that the oracle may give for the script alone, or for the edited one alone.
@@ -947,6 +927,7 @@ fn unicode_operators(
 #[cfg(test)]
 mod tests {
     use super::super::sanctioned;
+    use super::super::tests::answering;
     use super::super::tests::ids;
     use super::super::tests::key;
     use super::*;
@@ -1356,8 +1337,9 @@ mod tests {
                 ("/a ", &edited, edited_fails),
                 ("", of_the_script, script_fails),
             ];
-            let script = (script, "-", None);
-            super::super::tests::sanctions_with_answers("probe-lines", script, &port, &[], &answers)
+            let scratch = crate::oracle::testing::Scratch::new("probe-lines");
+            let runner = Some(&answering(&scratch, "", &answers));
+            ids(&sanctioned(script, "-", None, &port, &[], runner))
         };
         assert_eq!(sanctions(&[], false, false), ["text-over-lines"]);
         assert_eq!(sanctions(&[], true, false), [""; 0]);

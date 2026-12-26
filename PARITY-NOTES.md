@@ -18,7 +18,8 @@ port's findings for a twin of the script that it does parse),
 `guard-after-line-feed`, `bats-test-without-name`, `letters-outside-ascii`,
 `text-over-lines`, `short-escape` and `unicode-minus`. See
 `crates/conformance/src/deviations.rs`; missing evidence means the difference
-counts as a divergence, so each class fails closed.
+counts as a divergence, so each class fails closed. For every class ShellCheck must
+also give the same report when it is asked about the script again.
 
 Each entry is runnable. `shellcheck` below is the Haskell binary; every output
 block is verbatim from v0.12.0 with no shebang in the input, so the SC2148 line
@@ -472,6 +473,40 @@ shell does not expand the body:
 
 Without such a line, upstream's end token still counts. A script that still does
 not parse gets upstream's comments, as in item 2.
+
+**The same with Windows line endings.** A script with a carriage return before
+each line feed has this difference for every quoted word:
+
+```sh
+printf "cat <<'EOF'\r\nhi\r\nEOF\r\necho \$undefined\n" | shellcheck -s bash -
+```
+
+bash and dash end the document at the line `EOF` and print `hi`. ShellCheck
+prints:
+
+```
+-:1:1: note: The mentioned syntax error was in this simple command. [SC1009]
+-:1:5: error: Couldn't parse this here document. Fix to allow more checks. [SC1073]
+-:1:7: error: Couldn't find end token `'EOF'\r' in the here document. [SC1044]
+-:1:12: error: Literal carriage return. Run script through tr -d '\r' . [SC1017]
+-:5:1: error: Here document was not correctly terminated. Fix any mentioned problems and try again. [SC1072]
+```
+
+`readToken` adds the carriage return to the word before `unquote` looks at both
+ends of it, so the quotes stay. The port reports the carriage return and goes on:
+
+```
+-:1:12: error: Literal carriage return. Run script through tr -d '\r' . [SC1017]
+-:4:6: warning: undefined is referenced but not assigned. [SC2154]
+-:4:6: note: Double quote to prevent globbing and word splitting. [SC2086]
+```
+
+Both tools end `<<\E\OF` with a carriage return where the shell does. So the twin
+has backslashes in place of the quotes, and the columns stay the same. An empty
+word, one with a backslash of its own, and one with too few quotes for the
+backslashes it needs have no twin and count as a divergence.
+The evidence is the oracle's answer on the twin alone. The shell can still refuse the
+script for another carriage return, such as the one after `f() {`.
 
 ---
 
@@ -934,6 +969,169 @@ The harness asks as in item 16. The twin has `${n}_list$((i))` for
 same. In a redirection, such as the body of a here document, SC2257 warns of the
 assignment without parentheses and says nothing of the twin's. That difference
 counts.
+
+---
+
+### 19. A carriage return in a directive or behind a backslash in `${..}` ends the parse
+
+**Reproduce**
+
+```sh
+printf '# shellcheck disable=SC1090\r (note)\necho $undefined\n' | bash; echo "bash: $?"
+printf '# shellcheck disable=SC1090\r (note)\necho $undefined\n' | shellcheck -s bash -
+```
+
+**What the shell does**
+
+```
+bash: 0            # a comment ends at the line feed, so `(note)` belongs to it
+```
+
+dash does the same.
+
+**You get**
+
+```
+-:1:1: error: Couldn't parse this shellcheck directive. Fix to allow more checks. [SC1073]
+-:1:28: error: Literal carriage return. Run script through tr -d '\r' . [SC1017]
+-:1:29: error:  Fix any mentioned problems and try again. [SC1072]
+```
+
+**Why.** `readAnnotationWithoutPrefix` ends with `linefeed`, which reads an
+optional carriage return and then needs a line feed.
+
+**Port: fixed, not reproduced.** Deviation `upstream-false-parse-error`. The
+port reports the carriage return and skips the rest of the line:
+
+```
+-:1:28: error: Literal carriage return. Run script through tr -d '\r' . [SC1017]
+-:2:6: warning: undefined is referenced but not assigned. [SC2154]
+-:2:6: note: Double quote to prevent globbing and word splitting. [SC2086]
+```
+
+The harness asks bash and dash whether such a line is a comment, and asks the
+oracle about the same script with blanks from each such carriage return to the end
+of its line. The other findings must be equal.
+
+A directive must stand before a command, in both tools. One with such a carriage return
+does not have to: before `fi`, `}`, `done`, `)`, `;;`, a closing backtick or the end of
+the script, the port reads it as the comment that it is for the shell.
+
+```sh
+printf '{ echo a\n# shellcheck disable=2086\rb\n}\necho $undefined\n' | shellcheck -s bash -
+```
+
+bash and dash print `a` and an empty line. ShellCheck prints:
+
+```
+-:1:1: note: The mentioned syntax error was in this brace group. [SC1009]
+-:2:1: error: Couldn't parse this shellcheck directive. Fix to allow more checks. [SC1073]
+-:2:26: error: Literal carriage return. Run script through tr -d '\r' . [SC1017]
+-:2:27: error:  Fix any mentioned problems and try again. [SC1072]
+```
+
+The port prints:
+
+```
+-:2:26: error: Literal carriage return. Run script through tr -d '\r' . [SC1017]
+-:4:6: warning: undefined is referenced but not assigned. [SC2154]
+-:4:6: note: Double quote to prevent globbing and word splitting. [SC2086]
+```
+
+The same goes for a directive that sets nothing, such as `# shellcheck foo=bar\rb`.
+
+The twin has blanks for the whole directive then, and for the ones next to it. What the
+port says of these directives, such as SC1107 for `foo=bar`, must be in the oracle's
+answer on the script with a `:` below them and blanks from the carriage return on.
+Without the carriage return, both tools still refuse such a directive with SC1072. The
+shell accepts it, so that is a bug to fix here.
+
+The body of a here document starts below the line of the directive, in ShellCheck too:
+
+```sh
+printf 'cat <<E; # shellcheck disable=2086\nhi (ok)\nE\necho $undefined\n' | shellcheck -s bash -
+```
+
+The port read that body as commands, and refused this one. It now also takes such a directive as a comment
+when no command follows the body, with or without a carriage return. ShellCheck refuses
+that with SC1072, and the harness has no twin for it: it counts as a divergence.
+
+**The same behind a backslash in `${..}`.** The shell removes a backslash before a
+line feed. Before a carriage return it keeps both characters:
+
+```sh
+printf 'value=x\necho "${value#\\\r}"\necho $undefined\n' | shellcheck -s bash -
+```
+
+bash and dash print `x` and an empty line. ShellCheck prints:
+
+```
+-:2:6: note: The mentioned syntax error was in this double quoted string. [SC1009]
+-:2:7: error: Couldn't parse this parameter expansion. Fix to allow more checks. [SC1073]
+-:2:16: error: Literal carriage return. Run script through tr -d '\r' . [SC1017]
+-:2:17: error:  Fix any mentioned problems and try again. [SC1072]
+```
+
+`readBraceEscaped` tries the same `linefeed` behind the backslash. The port keeps
+both characters and goes on:
+
+```
+-:2:16: error: Literal carriage return. Run script through tr -d '\r' . [SC1017]
+-:3:6: warning: undefined is referenced but not assigned. [SC2154]
+-:3:6: note: Double quote to prevent globbing and word splitting. [SC2086]
+```
+
+With a line feed behind it, as in a file with Windows line endings, both tools report the
+carriage return and then take `\<CR><LF>` for a line continuation. The shells keep all three
+characters, and refuse `${\<CR><LF>x}`. SC1017 is the finding for that, on the spot. The other
+findings are about the script that is left when its advice is followed, as for each other line
+that ends in a carriage return.
+
+The harness asks bash and dash for such an expansion, with and without quotes. The
+twin has a vertical tab in place of the carriage return. These scripts have no such
+twin, and count as a divergence:
+
+- A directive with a carriage return before nothing, with another false parse error of
+  ShellCheck in the script. The answer that the harness needs for the directive can stop
+  at that one.
+- A finding quotes the text, such as the SC2163 of `export ${\<CR>x?}`.
+- The expansion is in backticks, with an escape or a line continuation before it on that line.
+  SC1017 names another place there.
+- The expansion is in a command that ShellCheck takes for arithmetic, such as
+  `((ls "${1#\<CR>}"); ls )`. It gives no SC1017 then.
+- A directive disables SC1017 for that command alone. One for the whole script is fine, unless
+  the script also has a `\<CR>` outside `${..}`. The port reads an array index without the
+  directives, so it still reports the one in `a[${x#\<CR>}]=1`, as both tools do for `a[1\r\n]=1`.
+- The expansion is in an array index, and the port reads the index only in part or not at all.
+  It then gives no SC1017. That goes for `a[<(echo ${x#\<CR>})]=1`, and for `a[${x#\<CR>}]=1`
+  above another syntax error.
+- The expansion is in the argument of `trap`. Both tools give its place one column too far to
+  the left.
+- ShellCheck has another false parse error between two of these places, such as a lone `!`.
+- The whole script disables SC1072, and the first place is below a finding of the parser, such as
+  the SC1090 of `. $x`.
+
+In both cases the port must give exactly one SC1017 for each place, and none where the
+script disables it. ShellCheck must confirm each one. For a place that its answer says
+nothing of, the harness asks it about the script with that place alone. There ShellCheck can
+stop right behind the place without an SC1017: in an array index in arithmetic, such as
+`$((a[${x#\<CR>}]))`, it forgets the report. The harness takes that stop as the answer if the
+script has no `disable=`. ShellCheck also reads some text a second way when the first one
+fails, as in `$(( a=1 echo ${u:="a"\<CR>} ))`, and stops somewhere else then. That counts as a
+divergence.
+
+The port can also read a script as ShellCheck does, and refuse each of these carriage
+returns. The harness asks for that too, and it must give all that ShellCheck gives, with the
+same SC1072, SC1073, SC1009 and SC1019. Another finding, or one in another place, is a
+divergence.
+
+This says that the shell reads on behind the carriage return, not that it accepts the
+whole script. Below that place both tools can refuse the script for another reason, and
+then they must do so with the same findings on the twin.
+
+A carriage return without a line feed between commands, in a plain comment such as
+`# a\rb`, or behind a backslash in double quotes, such as `"a\<CR>b"`, still ends
+the parse in both tools. The shell accepts all three, so that is a bug to fix here.
 
 ---
 

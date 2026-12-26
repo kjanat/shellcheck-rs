@@ -16,6 +16,9 @@
 - `rshellcheck_core::parser::parse_script_ignoring_disables` parses a script as
   `parse_script_as` does, but as if no directive disabled a code. So it also returns
   the syntax error that a `disable=` hides.
+- `rshellcheck_core::parser::parse_script_as_upstream` and
+  `ParsedScript::parse_as_upstream` give a syntax error where ShellCheck has a false one
+  that the port otherwise leaves out.
 - SC9003, an error for a bash script that ShellCheck accepts and bash refuses,
   such as `git[ "$a"`, `a | then b`, `a=(1 (2 3))` and `[[ $a -xz $b ]]`.
   `ParsedScript::syntax_error` returns it too.
@@ -142,6 +145,24 @@
 - A function definition with a backslash and a line break between its name and
   the parentheses, such as `foo \` and `() { echo hi; }`, is valid. The parser
   refused it with SC1036 and SC1088.
+- In a script with Windows line endings, a `#!/bin/sh` below a comment such as
+  `# Copyright` gets SC1128, and the script is checked for that shell. It got SC2148
+  before. A `# shellcheck shell=sh` on the first line gets SC1017, as other lines do.
+- SC1017 also reports a carriage return after `${`, and after a keyword that is out
+  of place, such as `fi` without `if`. SC1101 reports `\` and a space at the end of a
+  line that has a carriage return.
+- A carriage return inside a `# shellcheck` directive does not end the line: what is
+  behind it still belongs to the comment, as in the shell. The parser read the `x` in
+  `# shellcheck disable=2086\rx` as a command. Such a directive can also stand before
+  `fi`, `}` or the end of the script, where any other one is refused.
+- A directive can stand on the line where a here document starts, as in
+  `cat <<E; # shellcheck disable=SC2086`. The parser read the body as commands.
+- A `!` alone at the end of a bash script is valid below a directive too, such as
+  `# shellcheck disable=SC2034`. The parser refused it with SC1072.
+- SC1017 reports a carriage return behind a backslash in a parameter expansion, such
+  as `${x#\` before a line break with Windows line endings.
+- A backslash and a line break next to a quote or an expansion inside `${..}`, such as
+  `"${x:-$y\` and `$z}"`, is valid. The parser refused it with SC1073.
 - A file that does not open or read gets ShellCheck's error text for more reasons.
   `rshellcheck a.sh/x` now says `openBinaryFile: inappropriate type (Not a directory)`.
   A link to itself, a name that is too long, a socket and a failed read changed too,

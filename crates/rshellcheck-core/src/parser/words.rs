@@ -9,6 +9,7 @@ use super::Parser;
 use super::Piped;
 use super::Position;
 use super::QUOTABLE_CHARS;
+use super::ReadingOfTheShell;
 use super::Severity;
 use super::Token;
 use super::UNICODE_DOUBLE_QUOTES;
@@ -529,7 +530,10 @@ impl Parser {
         {
             i += 1;
         }
-        let at_end = matches!(self.peek_at(i), None | Some('\n'));
+        let at_end = matches!(
+            (self.peek_at(i), self.peek_at(i + 1)),
+            (None | Some('\n'), _) | (Some('\r'), Some('\n'))
+        );
         if at_end {
             self.problem_at(
                 *pos,
@@ -813,6 +817,7 @@ impl Parser {
         if let Some(c) = self.peek()
             && ("{}\"$',".contains(c) || is_brace_ws(c))
         {
+            self.report_carriage_return_ahead();
             self.fail_past(1, "Unexpected ");
             return Err(());
         }
@@ -840,8 +845,17 @@ impl Parser {
         if s.is_empty() {
             return Err(());
         }
+        self.report_carriage_return_ahead();
         let id = self.next_id_between(start, self.pos());
         Ok(Token::new(id, InnerToken::T_Literal(s)))
+    }
+
+    /// `whitespace` in a lookahead: SC1017 stays, the character does too.
+    fn report_carriage_return_ahead(&mut self) {
+        let m = self.mark();
+        if self.carriage_return().is_ok() {
+            self.reset(m);
+        }
     }
 
     pub(super) async fn read_proc_sub(&mut self, stk: &mut Stk) -> PResult<Token> {
@@ -1256,12 +1270,14 @@ impl Parser {
         } else {
             // must be whitespace
             match self.peek() {
-                Some(' ' | '\t' | '\n' | '\r') => {
+                Some(' ' | '\t' | '\n') => {
                     self.bump();
-                    Piped::Unpiped
                 }
-                _ => return Err(()),
+                _ => {
+                    self.carriage_return()?;
+                }
             }
+            Piped::Unpiped
         };
         // `readTerm` parses the contents in place, and `char '}'` closes the
         // expansion, so a failure inside them is the script's parse error.
@@ -1605,6 +1621,7 @@ impl Parser {
     /// one of those through -- `${foo#\}}` ends at the second brace.
     fn read_braced_literal(&mut self) -> PResult<Token> {
         let start = self.pos();
+        let start_idx = self.idx;
         let mut s = String::new();
         while let Some(c) = self.peek() {
             if c == '\\' {
@@ -1613,6 +1630,22 @@ impl Parser {
                     Some('\n') => {
                         self.bump();
                         self.bump();
+                        continue;
+                    }
+                    // The same with a carriage return before the line feed.
+                    // The shell keeps one that stands alone. Upstream's
+                    // `linefeed` refuses the script there.
+                    Some('\r') => {
+                        self.bump();
+                        self.carriage_return()?;
+                        if self.peek() == Some('\n') {
+                            self.bump();
+                        } else if self.reading_of_the_shell == ReadingOfTheShell::Upstream {
+                            self.commit();
+                            return Err(());
+                        } else {
+                            s.push_str("\\\r");
+                        }
                         continue;
                     }
                     Some(n) if BRACED_QUOTABLE.contains(n) => {
@@ -1642,7 +1675,8 @@ impl Parser {
             s.push(c);
             self.bump();
         }
-        if s.is_empty() {
+        // A line continuation alone is a literal without text.
+        if self.idx == start_idx {
             return Err(());
         }
         let id = self.next_id_between(start, self.pos());

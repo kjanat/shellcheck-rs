@@ -507,6 +507,34 @@ fn mutate(r: &mut Rng, s: &str, seeds: &[String]) -> String {
     }
 }
 
+/// The script with carriage returns, as an editor on Windows leaves them: before every line feed,
+/// before all but one or before one. The fourth form is a carriage return anywhere. Only [`run`]
+/// asks for it: the snapshot freezes the inputs of [`sample_scripts`].
+fn with_carriage_returns(script: &str) -> String {
+    // The length picks, so the inputs after this one stay what they were.
+    let mut pick = Rng::new(script.len() as u64);
+    let ends: Vec<usize> = script.match_indices('\n').map(|(end, _)| end).collect();
+    let form = pick.below(4);
+    if form == 3 || ends.is_empty() {
+        let place = script.floor_char_boundary(pick.below(script.len() + 1));
+        return format!("{}\r{}", &script[..place], &script[place..]);
+    }
+    let one = *pick.pick(&ends);
+    let mut out = String::new();
+    for (place, character) in script.char_indices() {
+        let has_one = match form {
+            0 => true,
+            1 => place != one,
+            _ => place == one,
+        };
+        if character == '\n' && has_one {
+            out.push('\r');
+        }
+        out.push(character);
+    }
+    out
+}
+
 /// The script with a line continuation behind one of its letters, where a letter, a `(` or an
 /// operator follows. That splits a keyword, a name or a command, or parts it from what is next.
 /// Only [`run`] asks for it: the snapshot freezes the inputs of [`sample_scripts`]. ShellCheck keeps
@@ -592,7 +620,8 @@ impl Shrinker<'_> {
         let mut progress = true;
         while progress && budget > 0 {
             progress = false;
-            let lines: Vec<String> = cur.lines().map(str::to_string).collect();
+            // `lines` would take the carriage returns off, and what diverges can be one of them.
+            let lines: Vec<String> = cur.split('\n').map(str::to_string).collect();
             for i in 0..lines.len() {
                 if budget == 0 {
                     break;
@@ -813,6 +842,7 @@ pub fn run(args: &Args) -> Result<bool, String> {
             .map(|input| {
                 let script = sample(&mut rng, &seeds);
                 let script = match input % 16 {
+                    8 => with_carriage_returns(&script),
                     0 => with_a_line_continuation(&script),
                     _ => script,
                 };
@@ -1117,6 +1147,54 @@ mod tests {
         for _ in 0..50 {
             let _ = mutate(&mut r, "echo hi\n", &[]);
         }
+    }
+
+    #[test]
+    fn some_inputs_get_carriage_returns_and_nothing_else() {
+        let mut forms = std::collections::BTreeSet::new();
+        for length in 1..60 {
+            let script = format!("{}\n\nb\n", "a".repeat(length));
+            let changed = with_carriage_returns(&script);
+            assert_eq!(changed.replace('\r', ""), script);
+            assert!(!changed.contains("\r\r"), "{changed:?}");
+            let all = changed.matches('\r').count();
+            forms.insert((all, all - changed.matches("\r\n").count()));
+        }
+        // One, all but one or all of the line ends, or one that no line feed follows.
+        assert_eq!(forms, [(1, 0), (1, 1), (2, 0), (3, 0)].into());
+        assert_eq!(with_carriage_returns("a").matches('\r').count(), 1);
+        assert_eq!(with_carriage_returns(""), "\r");
+    }
+
+    /// The carriage return is what the tools read differently here, so it must stay.
+    #[cfg(unix)]
+    #[test]
+    fn shrinking_keeps_a_carriage_return() {
+        let scratch = crate::oracle::testing::Scratch::new("shrink-carriage-return");
+        // An oracle that has a finding for a file with a carriage return, and none for another.
+        let comment = serde_json::json!({ "comments": [{
+            "file": "x", "line": 1, "endLine": 1, "column": 1, "endColumn": 1,
+            "level": "error", "code": 9999, "message": "m", "fix": null
+        }]});
+        let body = format!(
+            "for file; do :; done\n\
+             if grep -q \"$(printf '\\r')\" \"$file\"; then\n\
+             sed \"s|\\\"x\\\"|\\\"$file\\\"|\" <<'JSON'\n{comment}\nJSON\nexit 1\nfi\n\
+             echo '{{\"comments\":[]}}'"
+        );
+        let oracle = crate::oracle::testing::fake_oracle(scratch.path(), &body);
+        let shell = Some("bash");
+        let script = "true\n:\r\ntrue\n";
+        let (comments, _) = oracle.check_one(script, shell).expect("oracle runs");
+        let theirs = crate::oracle_keys(&comments);
+        let ours = port_keys(script, "-", shell).expect("port");
+        let shrinker = Shrinker {
+            oracle: &oracle,
+            shell,
+            want: signature(&ours, &theirs, shell),
+        };
+        let (small, _) = shrinker.shrink(script, (ours, theirs));
+        assert_eq!(small, ":\r\n");
     }
 
     #[test]

@@ -204,7 +204,14 @@ impl Parser {
         }
         self.reset(sm);
         self.skip_line_whitespace();
+        let is_a_directive = self.at_annotation_prefix();
         let _ = self.read_any_comment();
+        // `linefeed`, with no here document to read yet. What it reports for a
+        // carriage return outlives the backtrack.
+        if is_a_directive {
+            self.end_of_directive_line();
+        }
+        let _ = self.carriage_return();
         if self.char('\n').is_ok() {
             return true;
         }
@@ -421,18 +428,13 @@ impl Parser {
     async fn read_compound_list(&mut self, stk: &mut Stk, top_level: bool) -> Vec<Token> {
         self.allspacing(stk).await;
         let m = self.mark();
-        if let Some(t) = self.read_term_inner(stk, top_level).await {
-            t
-        } else {
-            // `readTerm <|> return []` only recovers a failure that
-            // consumed nothing.
-            if self.idx == m.idx {
-                self.reset(m);
-            } else {
-                self.commit();
-            }
-            Vec::new()
+        let term = self.read_term_inner(stk, top_level).await;
+        // `readTerm <|> return []` only recovers a failure that consumed
+        // nothing.
+        if term.is_none() && !self.read_no_command_from(m) {
+            self.commit();
         }
+        term.unwrap_or_default()
     }
 
     pub(super) async fn read_term(&mut self, stk: &mut Stk) -> Option<Vec<Token>> {
@@ -493,10 +495,9 @@ impl Parser {
                 // `option (T_EOF id) readAndOr`: a failure that consumed
                 // input is out of reach of that `option`, and of the
                 // `<|> return [current]` around it.
-                if self.idx != m.idx {
+                if !self.read_no_command_from(m) {
                     return Err(());
                 }
-                self.reset(m);
                 return Ok(terms);
             }
         }
@@ -504,8 +505,18 @@ impl Parser {
 
     pub(super) async fn read_and_or(&mut self, stk: &mut Stk) -> PResult<Token> {
         let ann_start = self.pos();
-        let annotations = self.read_annotations(stk).await;
+        let start = self.idx;
+        let mut annotations = self.read_annotations(stk).await;
+        // The parse failed before `withAnnotations`, so none of them covers the
+        // error.
+        if self.committed {
+            return Err(());
+        }
         self.allspacing_no_newline();
+        if self.are_idle_directives(stk, start).await {
+            self.end_of_idle_directives = Some(self.idx);
+            annotations.clear();
+        }
         // `withAnnotations annotations $ chainl1 readPipeline ..`: the
         // directives cover the command they precede, and what it reports.
         // `unless (null annotations) $ optional $ do { try . lookAhead $
@@ -788,16 +799,15 @@ impl Parser {
     /// word, so `!#` is one word and every shell treats it as a command name.
     /// That keeps upstream's reading, and its error.
     fn empty_negation_ok(&self) -> bool {
-        if self.reading_of_the_shell == ReadingOfTheShell::Refused
-            || self.parse_shell_type() != Shell::Bash
-        {
+        if self.reading_of_the_shell.is_refused() || self.parse_shell_type() != Shell::Bash {
             return false;
         }
         match self.peek() {
             // End of input only ends the list when nothing is still open:
             // `(!` is a syntax error in bash as much as anywhere, because the
-            // subshell never closes, and upstream's reading of it is right.
-            None => self.contexts.is_empty(),
+            // subshell never closes, and upstream's reading of it is right. The
+            // frame of a directive is not such a construct.
+            None => self.contexts.iter().all(|c| c.construct.is_none()),
             Some('\n' | '\r') => true,
             Some(';') => self.peek_at(1) != Some(';'),
             _ => false,
@@ -888,12 +898,15 @@ impl Parser {
                 }
             }
         }
-        match self.read_condition_command(stk).await {
-            Ok(t) => return Ok(t),
-            Err(()) => {
-                if self.idx != m.idx {
-                    self.commit();
-                    return Err(());
+        // Only a `[` starts the large future for a test.
+        if self.peek() == Some('[') {
+            match stk.run(|stk| self.read_condition_command(stk)).await {
+                Ok(t) => return Ok(t),
+                Err(()) => {
+                    if self.idx != m.idx {
+                        self.commit();
+                        return Err(());
+                    }
                 }
             }
         }
@@ -1855,6 +1868,10 @@ impl Parser {
                 })),
                 ..failure
             });
+            // What the sub-parse reported before it failed counts.
+            if !self.committed {
+                self.problems.append(&mut sub.problems);
+            }
             self.committed = true;
             self.frozen_contexts = Some(contexts);
             self.ann_contexts.clone_from(&sub.ann_contexts);
@@ -2674,7 +2691,7 @@ impl Parser {
             || !end_in_the_shell.contains(char::REPLACEMENT_CHARACTER);
         if delim != end_in_the_shell
             && can_be_a_line
-            && self.reading_of_the_shell != ReadingOfTheShell::Refused
+            && !self.reading_of_the_shell.is_refused()
             && self.has_a_here_doc_end_ahead(&end_in_the_shell, dashed)
         {
             self.reading_of_the_shell = ReadingOfTheShell::Taken;
@@ -3227,6 +3244,11 @@ impl Parser {
         // File-wide shellcheck directives after the shebang.
         let file_annotations = self.read_annotations(stk).await;
         self.allspacing(stk).await;
+        // The parse failed before `withAnnotations`, so no directive of the
+        // file covers the error.
+        if self.committed {
+            return None;
+        }
         // `withAnnotations fileAnnotations` wraps the whole file, so these
         // never go out of scope again.
         self.push_disables(&file_annotations);

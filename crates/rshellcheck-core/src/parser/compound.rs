@@ -68,14 +68,16 @@ impl Parser {
                     self.read_case_clause(stk).await
                 } else if self.keyword_ahead(stk, "select").await {
                     self.read_select_clause(stk).await
-                } else if self.keyword_ahead(stk, "function").await {
-                    self.read_function_def(stk).await
+                } else if self.keyword_ahead(stk, "function").await
+                    || self.string_peek("function\r")
+                {
+                    stk.run(|stk| self.read_function_def(stk)).await
                 } else if self.peek() == Some('(') && self.peek_at(1) == Some('(') {
                     self.read_ambiguous_arithmetic(stk).await
                 } else if self.string_peek("@test ") {
                     self.read_bats_test(stk).await
                 } else if self.looks_like_posix_function() {
-                    self.read_posix_function(stk).await
+                    stk.run(|stk| self.read_posix_function(stk)).await
                 } else {
                     Err(())
                 }
@@ -247,7 +249,7 @@ impl Parser {
     /// `fi\` and `; true`. The shell removes the continuation before it looks for keywords. See
     /// PARITY-NOTES.md, `split-keyword`.
     pub(super) fn split_keyword(&mut self, kw: &str) -> Option<usize> {
-        if self.reading_of_the_shell == ReadingOfTheShell::Refused {
+        if self.reading_of_the_shell.is_refused() {
             return None;
         }
         let text = &self.input[self.idx..];
@@ -294,8 +296,13 @@ impl Parser {
         // a comment yields nothing itself, so `fi#c` at the end of the input
         // is a word and `fi#c` before a line feed a keyword; a continuation
         // yields the whitespace after it, so `fi\` and a bare next line is
-        // the word `fi\`.
-        if c != '#' && c != '\\' && self.pending_heredocs.is_empty() {
+        // the word `fi\`. A carriage return on the way is reported here, also
+        // when the parse fails at the keyword.
+        if c != '#'
+            && c != '\\'
+            && self.pending_heredocs.is_empty()
+            && !self.has_carriage_return_in_spacing(offset)
+        {
             return true;
         }
         // `try allspacingOrFail`, which may also have here documents to read:
@@ -335,6 +342,23 @@ impl Parser {
         ok
     }
 
+    /// Whether a carriage return stands before the next text that is not a blank, a line feed or a
+    /// comment.
+    fn has_carriage_return_in_spacing(&self, offset: usize) -> bool {
+        let mut is_in_comment = false;
+        for c in &self.input[self.idx + offset..] {
+            match c {
+                '\r' => return true,
+                '\n' => is_in_comment = false,
+                '#' => is_in_comment = true,
+                ' ' | '\t' | '\\' => {}
+                c if is_in_comment || ALMOST_SPACE_CHARS.contains(*c) => {}
+                _ => return false,
+            }
+        }
+        false
+    }
+
     /// `tryParseWordToken`'s warning: the keyword is there but runs straight
     /// into something that should have been a separate word. Reported whenever
     /// the keyword text matches, even when the token is then rejected — Haskell
@@ -365,7 +389,7 @@ impl Parser {
     /// The line continuations between `function` and the whitespace that upstream wants there.
     fn skip_continuations_of_the_shell(&mut self) {
         let length = after_continuations(&self.input[self.idx..], 0);
-        if length == 0 || self.reading_of_the_shell == ReadingOfTheShell::Refused {
+        if length == 0 || self.reading_of_the_shell.is_refused() {
             return;
         }
         self.reading_of_the_shell = ReadingOfTheShell::Taken;
@@ -1400,13 +1424,14 @@ impl Parser {
         }
         let m = self.mark();
         if let Some(list) = self.read_term(stk).await {
-            Ok(list)
-        } else {
-            if self.idx != m.idx {
-                self.commit();
-            }
-            Err(())
+            return Ok(list);
         }
+        if !self.read_no_command_from(m) {
+            self.commit();
+        } else if self.at_case_terminator() || self.keyword_ahead(stk, "esac").await {
+            return Ok(Vec::new());
+        }
+        Err(())
     }
 
     /// Non-consuming lookahead for a POSIX function definition:
@@ -1529,7 +1554,7 @@ impl Parser {
     async fn read_arithmetic_body(&mut self, stk: &mut Stk) -> Option<Token> {
         let start = self.idx;
         if self.parse_shell_type() != Shell::Bash
-            || self.reading_of_the_shell == ReadingOfTheShell::Refused
+            || self.reading_of_the_shell.is_refused()
             || !self.string_peek("((")
             || self.subshells_by_word.contains(&start)
         {
@@ -1560,9 +1585,7 @@ impl Parser {
     ) -> PResult<Option<Token>> {
         let is_bash = self.parse_shell_type() == Shell::Bash;
         let is_posix = matches!(self.parse_shell_type(), Shell::Sh | Shell::Dash);
-        if self.reading_of_the_shell == ReadingOfTheShell::Refused
-            || !(is_bash || is_posix && !has_keyword)
-        {
+        if self.reading_of_the_shell.is_refused() || !(is_bash || is_posix && !has_keyword) {
             return Ok(None);
         }
         if self.peek() == Some('(') {

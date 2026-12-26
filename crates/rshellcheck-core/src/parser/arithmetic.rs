@@ -311,7 +311,7 @@ impl Parser {
         first: Token,
     ) -> PResult<Token> {
         let is_bash = self.parse_shell_type() == Shell::Bash;
-        if self.reading_of_the_shell == ReadingOfTheShell::Refused
+        if self.reading_of_the_shell.is_refused()
             || !(is_bash || matches!(self.parse_shell_type(), Shell::Sh | Shell::Dash))
         {
             return Ok(first);
@@ -613,7 +613,7 @@ impl Parser {
             .take_while(|c| c.is_ascii_alphanumeric() || **c == '_')
             .count();
         self.parse_shell_type() == Shell::Bash
-            && self.reading_of_the_shell != ReadingOfTheShell::Refused
+            && !self.reading_of_the_shell.is_refused()
             && name > 0
             && !self.peek().is_some_and(|c| c.is_ascii_digit())
             && matches!(self.peek_at(name), Some('$' | '`'))
@@ -696,7 +696,7 @@ impl Parser {
     /// `${name}_list`, and not `list`, which `readVariable` reads.
     fn can_have_an_index(&self, operand: &[Token]) -> bool {
         self.parse_shell_type() == Shell::Bash
-            && self.reading_of_the_shell != ReadingOfTheShell::Refused
+            && !self.reading_of_the_shell.is_refused()
             // Bash refuses `${name}[1][2]`.
             && !operand
                 .iter()

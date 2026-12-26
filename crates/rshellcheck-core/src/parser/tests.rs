@@ -1222,6 +1222,193 @@ mod coproc_glob_dollar_tests {
         assert!(!has_note("# hello\necho hi\n", 1017));
     }
 
+    /// The findings in a bash script, each with its line and column.
+    fn codes(script: &str) -> Vec<(i64, i64, i64)> {
+        crate::check_script(&crate::interface::CheckSpec {
+            script: script.to_string(),
+            shell_type_override: Some(Shell::Bash),
+            ..crate::interface::CheckSpec::default()
+        })
+        .comments
+        .iter()
+        .map(|c| (c.comment.code, c.start.line, c.start.column))
+        .collect()
+    }
+
+    #[test]
+    fn a_carriage_return_counts_where_the_grammar_has_whitespace() {
+        // Behind a keyword, and in the lookahead for the end of a brace literal.
+        assert_eq!(codes("if\r\ntrue; then x; fi"), [(1017, 1, 3)]);
+        assert_eq!(codes("function\rf { x; }"), [(1017, 1, 9)]);
+        let fatal_after_a_brace = [(2288, 1, 1), (1083, 1, 2), (1089, 1, 3), (1017, 1, 4)];
+        assert_eq!(codes(",{)\r"), fatal_after_a_brace);
+        assert_eq!(
+            codes("${\r"),
+            [(1073, 1, 1), (1009, 1, 1), (1017, 1, 3), (1072, 1, 4)]
+        );
+        // The blanks after a backslash are the last thing on their line.
+        assert_eq!(codes("\\ \r\n"), [(1101, 1, 1), (1017, 1, 3)]);
+        assert_eq!(
+            codes("[ a -ot\r"),
+            [(1073, 1, 1), (1035, 1, 7), (1017, 1, 8), (1072, 1, 9)]
+        );
+        assert_eq!(
+            codes("echo ${a#\\\r\n}"),
+            [(2154, 1, 6), (2086, 1, 6), (1017, 1, 11)]
+        );
+    }
+
+    /// The shell keeps the backslash and the carriage return.
+    #[test]
+    fn a_carriage_return_behind_a_backslash_in_a_parameter_expansion_is_text() {
+        assert_eq!(
+            codes("x=1\necho \"${x#\\\r}\"\necho $y\n"),
+            [(1017, 2, 12), (2154, 3, 6), (2086, 3, 6)]
+        );
+        assert_eq!(
+            codes("x=1\necho ${x#a\\\rb\\\r}\necho $y\n"),
+            [(1017, 2, 12), (1017, 2, 15), (2154, 3, 6), (2086, 3, 6)]
+        );
+        let literals = |text: &str| -> Vec<String> {
+            let mut p = Parser::new("-", text);
+            let parts = reblessive::Stack::new()
+                .enter(|stk| p.read_braced_parts(stk))
+                .finish();
+            let parts = parts.expect("parts");
+            let literal = |part: &Token| match &*part.inner {
+                InnerToken::T_Literal(text) => Some(text.clone()),
+                _ => None,
+            };
+            parts.iter().filter_map(literal).collect()
+        };
+        assert_eq!(literals("x#\\\r"), ["x#\\\r"]);
+        assert_eq!(literals("x#\\\r\n"), ["x#"]);
+    }
+
+    /// The shell reads such a directive as a comment, so it needs no command.
+    #[test]
+    fn a_directive_with_a_carriage_return_in_it_can_stand_before_nothing() {
+        let directive = "# shellcheck disable=2086\rz\n";
+        let rest = [(2154, 9, 6), (2086, 9, 6)];
+        for (before, after) in [
+            ("f() {\na\n", "}"),
+            ("if a; then b\n\n", "fi"),
+            ("if a; then b\n\n", "else c; fi"),
+            ("if a; then b\n\n", "elif c; then d; fi"),
+            ("if a; then\nif b\n", "then c; fi; fi"),
+            ("while a\n\n", "do b; done"),
+            ("while a; do\nb\n", "done"),
+            ("(a\n\n", ")"),
+            ("b \"$(a\n\n", ")\""),
+            ("b \"$(\n\n", ")\""),
+            ("b <(a\n\n", ")"),
+            ("case $1 in b) c\n\n", ";; esac"),
+            ("case $1 in b) c\n\n", ";& *) d; esac"),
+            ("case $1 in b) c\n\n", "esac"),
+            ("case $1 in b)\n\n", ";; esac"),
+            ("case $1 in b)\n\n", "esac"),
+        ] {
+            let script = format!("{before}{directive}{after}\n\n\n\n\necho $y\n");
+            let expected = [&[(1017, 3, 26)], &rest[..]].concat();
+            assert_eq!(codes(&script), expected, "{script:?}");
+            // One directive like that is enough.
+            let other = "# shellcheck disable=2086\n";
+            let script = format!("{before}{directive}{other}{after}\n\n\n\necho $y\n");
+            assert_eq!(codes(&script), expected, "{script:?}");
+        }
+        let in_backticks = format!("b \"`a\n{directive}`\"\necho $y\n");
+        assert_eq!(
+            codes(&in_backticks),
+            [(2006, 1, 4), (1017, 2, 26), (2154, 4, 6), (2086, 4, 6)]
+        );
+        assert_eq!(codes(&format!("a\n{directive}")), [(1017, 2, 26)]);
+        assert_eq!(codes("a\n# shellcheck disable=2086\r"), [(1017, 2, 26)]);
+        // Also when it sets nothing.
+        for (keys, code) in [
+            ("foo=bar", Some((1107, 3, 14))),
+            ("ignore=2086 ", Some((1107, 3, 14))),
+            ("external-sources=true", Some((1144, 3, 31))),
+            ("external-sources=x", Some((1145, 3, 31))),
+            ("extended-analysis=no", Some((1146, 3, 32))),
+            ("disable=", None),
+            ("enable=", None),
+        ] {
+            let end = 14 + i64::try_from(keys.len()).expect("a short text");
+            let expected: Vec<_> = code.into_iter().chain([(1017, 3, end)]).collect();
+            for (before, after) in [
+                ("{ a\n\n", "}\n"),
+                ("if a; then\nb\n", "fi\n"),
+                ("a\n\n", ""),
+            ] {
+                let script = format!("{before}# shellcheck {keys}\rz\n{after}");
+                assert_eq!(codes(&script), expected, "{script:?}");
+            }
+        }
+        // It still covers the command that follows it, and no other.
+        assert_eq!(
+            codes(&format!("a\n{directive}echo $y\necho $y\n")),
+            [(1017, 2, 26), (2154, 3, 6), (2086, 4, 6)]
+        );
+    }
+
+    /// The body starts below the line of the directive, as below any other comment.
+    #[test]
+    fn a_here_document_can_wait_at_a_directive() {
+        for (end, carriage_return) in [("", None), ("\rx", Some((1017, 1, 35))), (" # c", None)] {
+            let directive = format!("cat <<E; # shellcheck disable=2086{end}\n");
+            let expected = |rest: &[(i64, i64, i64)]| [carriage_return.as_slice(), rest].concat();
+            // The directive covers the command behind the body.
+            let script = format!("{directive}It's (ok)\nE\necho $y\necho $y\n");
+            let rest = expected(&[(2154, 4, 6), (2086, 5, 6)]);
+            assert_eq!(codes(&script), rest, "{script:?}");
+            // No command has to follow. The second `E` ends another document.
+            let script = format!("if a; then {directive}(\nE\nfi\ncat <<E\n$y\nE\n");
+            let rest: Vec<_> = expected(&[(2154, 6, 1)])
+                .into_iter()
+                .map(|(code, line, column)| (code, line, column + if line == 1 { 11 } else { 0 }))
+                .collect();
+            assert_eq!(codes(&script), rest, "{script:?}");
+        }
+        // A body without an end is one here too.
+        assert_eq!(
+            codes("cat <<E; # shellcheck disable=2086\nhi\n"),
+            [(1009, 1, 1), (1073, 1, 5), (1044, 1, 7), (1072, 3, 1)]
+        );
+    }
+
+    /// A line continuation alone between two parts of the expansion was a parse error.
+    #[test]
+    fn a_line_continuation_beside_a_quote_in_a_parameter_expansion_is_nothing() {
+        assert_eq!(codes("x=1; echo \"${x#\"a\"\\\n}\"\n"), []);
+        assert_eq!(codes("x=1; echo \"${x:-$x\\\n$x}\"\n"), []);
+        assert_eq!(codes("x=1; echo \"${x#\"a\"\\\r\n}\"\n"), [(1017, 1, 20)]);
+        assert_eq!(codes("x=1; echo \"${x:-$x\\\r\n$x}\"\n"), [(1017, 1, 20)]);
+    }
+
+    #[test]
+    fn a_carriage_return_without_a_line_feed_ends_the_parse() {
+        assert_eq!(codes("echo hi \rx"), [(1017, 1, 9), (1072, 1, 10)]);
+        // The directives do not cover the error, which comes before what they do cover.
+        assert_eq!(
+            codes("#shellcheck disable=all\n\rx"),
+            [(1017, 2, 1), (1072, 2, 2)]
+        );
+        assert_eq!(
+            codes("x\n#shellcheck disable=all\n\rx"),
+            [(1017, 3, 1), (1072, 3, 2)]
+        );
+        // The index of an array is read a second time, and that is what fails.
+        assert_eq!(
+            codes("a[b\r<]=1"),
+            [(1073, 1, 3), (1017, 1, 4), (1072, 1, 6)]
+        );
+        // A frame that the failure left open stays the one to blame.
+        assert_eq!(
+            codes("coproc { \rfor"),
+            [(1073, 1, 1), (1083, 1, 8), (1017, 1, 10), (1072, 1, 11)]
+        );
+    }
+
     // SC1019: a unary test operator with no argument
 
     #[test]
@@ -1855,6 +2042,7 @@ mod coproc_glob_dollar_tests {
             "! !",
             "if ! ; then echo a; fi",
             "f() { ! ; }",
+            "a\n# shellcheck disable=2086\n!",
         ] {
             assert!(
                 parses_as(Some(Shell::Bash), script),
@@ -1990,6 +2178,65 @@ mod coproc_glob_dollar_tests {
                 .iter()
                 .any(|note| note.code == 1091 && note.message.contains("other"))
         );
+    }
+
+    /// The port reads on at these, also in a script that does not parse for another reason.
+    #[test]
+    fn a_carriage_return_is_no_reason_to_read_as_upstream() {
+        for script in [
+            "x=`!\n(`\necho ${x#\\\r}\necho $u",
+            "echo ${x#\\\r}\n!\nif",
+            "{ :\n# shellcheck disable=2086\rz\n}\n!\nif",
+        ] {
+            let spec = ParseSpec {
+                script: format!("#!/bin/bash\n{script}\n"),
+                ..ParseSpec::default()
+            };
+            let stops = |parsed: &DetailedParse| {
+                let is_the_stop = |note: &&ParseNote| note.code == 1072;
+                let stops = parsed.output.notes.iter().filter(is_the_stop);
+                let places = stops.map(|note| (note.start.line, note.start.column));
+                places.collect::<Vec<_>>()
+            };
+            let found = stops(&parse_script_as(&spec, None));
+            let upstream = stops(&parse_script_as_upstream(&spec, None));
+            let mut at_the_carriage_return = upstream.iter().filter(|place| !found.contains(place));
+            assert!(
+                at_the_carriage_return.next().is_some(),
+                "{script:?}: {found:?}"
+            );
+        }
+    }
+
+    /// Only the reading of the shell takes these.
+    #[test]
+    fn upstreams_reading_refuses_what_the_shell_reads() {
+        for (script, place) in [
+            ("echo ${x#\\\r}", (1, 12)),
+            ("echo \"${x#\\\r}\"; x=1", (1, 13)),
+            ("# shellcheck disable=2086\rz\necho $x", (1, 27)),
+            ("{ a\n# shellcheck disable=2086\r\r\n}", (2, 27)),
+            ("!", (1, 2)),
+            ("cat <<'a'b\nab", (3, 1)),
+        ] {
+            let spec = ParseSpec {
+                script: format!("{script}\n"),
+                ..ParseSpec::default()
+            };
+            let stop = |parsed: &DetailedParse| {
+                let mut notes = parsed.output.notes.iter();
+                let note = notes.find(|note| note.code == 1072)?;
+                Some((note.start.line, note.start.column))
+            };
+            assert_eq!(stop(&parse_script_as(&spec, None)), None, "{script:?}");
+            let upstream = parse_script_as_upstream(&spec, None);
+            assert_eq!(stop(&upstream), Some(place), "{script:?}");
+        }
+        let spec = ParseSpec {
+            script: "echo ${x#\\\r\n}\n# shellcheck disable=2086\r\necho $x\n".to_string(),
+            ..ParseSpec::default()
+        };
+        assert!(parse_script_as_upstream(&spec, None).output.root.is_some());
     }
 
     #[test]
