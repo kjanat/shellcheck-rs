@@ -46,11 +46,22 @@ export function readNpmPlatformTargets(): Map<string, string> {
 	return new Map(Object.keys(platforms).map((key) => [key, requireStringField(platforms, key, 'platforms.json')]));
 }
 
+/** The archive that `npm pack --json` wrote. npm 12 keys each archive by package name; npm 11 prints a list. */
+export function readFileNameOfPackedNpmArchive(output: string): string {
+	const packed = parseJsonText(output);
+	const archives = isJsonArray(packed) ? packed : Object.values(requireJsonObject(packed, 'npm pack output'));
+	const [archive] = archives;
+	if (archive === undefined || archives.length !== 1) {
+		throw new Error('npm pack must write exactly one archive');
+	}
+	return requireStringField(requireJsonObject(archive, 'npm pack archive'), 'filename', 'npm pack archive');
+}
+
 function packNpmPackageDirectory(
 	stageDirectory: string,
 	destinationDirectory: string,
 ): { file: string; sha256: string } {
-	const packed = parseJsonText(
+	const file = readFileNameOfPackedNpmArchive(
 		runCommandAndRequireSuccess([
 			'npm',
 			'pack',
@@ -62,13 +73,6 @@ function packNpmPackageDirectory(
 			workingDirectory: stageDirectory,
 		}),
 	);
-	// npm 12 keys each packed archive by package name; npm 11 prints a list.
-	const archives = isJsonArray(packed) ? packed : Object.values(requireJsonObject(packed, 'npm pack output'));
-	const [archive] = archives;
-	if (archive === undefined || archives.length !== 1) {
-		throw new Error('npm pack must write exactly one archive');
-	}
-	const file = requireStringField(requireJsonObject(archive, 'npm pack archive'), 'filename', 'npm pack archive');
 	return { file, sha256: sha256HexDigest(readFileSync(path.join(destinationDirectory, file))) };
 }
 
