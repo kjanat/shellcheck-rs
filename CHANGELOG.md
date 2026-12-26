@@ -65,7 +65,18 @@
 - SC2141 reads a short escape such as `IFS=$'\x5n'` as `\x5` and `n`, and
   `IFS=$'\x1\n'` as `\x1` and a line feed. ShellCheck finds a backslash there.
 - A here document with a partly quoted word, such as `<<'a'b`, ends at the line
-  `ab`, as in the shell. ShellCheck 0.12.0 reads it as unterminated.
+  `ab`, as in the shell. ShellCheck 0.12.0 reads it as unterminated. A line `'a'b`
+  does not end it. The text below that line was read as commands, and a quote in it
+  could be a syntax error.
+- No line ends a here document whose word holds a byte that is not UTF-8, such as
+  `<<$'\xff\uFFFD'`. A line of two U+FFFD characters did. `<<$'\uFFFD'` ends at the
+  line with that character.
+- Thousands of here documents with a partly quoted word on one line no longer take
+  seconds to read.
+- The body of a here document in an array index is analysed, as in `a[$(cat <<E` with
+  the line `$key` below it, and so is one in the body of another here document. The
+  body was dropped, so `key` got SC2034 ("appears unused") and a variable without a
+  value got no SC2154. ShellCheck drops it too, but not in a sourced file.
 - `cmd &>(cat)` is a syntax error, as in bash and ShellCheck. The parser read it
   as `cmd &` and `>(cat)` and reported nothing.
 - `echo ${ a | then b; }` gets no SC9003. Bash 5.2 reads `${ ..; }` as the text

@@ -700,6 +700,52 @@ fn a_here_document_word_with_a_backslash_ends_where_the_shell_ends_it() {
     }
 }
 
+/// dash and bash end these at the line `ab`, or at none. ShellCheck ends them at the line `'a'b`,
+/// and reads the text below as commands.
+#[test]
+fn a_line_with_the_quotes_of_the_word_ends_no_here_document() {
+    for shell in [Shell::Dash, Shell::Bash] {
+        for (script, found) in [
+            ("cat <<'a'b\n'a'b\necho $1\nab", vec![]),
+            ("cat <<'a'b\n'a'b\necho $1\nab\necho $1", vec![2086]),
+            ("cat <<'a'b\n'a'b\necho 'x\nab\nif", vec![1073, 1072]),
+            ("cat <<'a'b\n'a'b\necho $1", vec![1009, 1073, 1044, 1072]),
+            ("cat <<'a'b\n'a'b\necho 'x", vec![1009, 1073, 1044, 1072]),
+            (
+                "x=`cat <<'a'b\n'a'b\necho $1\nab\n`\necho \"$x\"",
+                vec![2006],
+            ),
+        ] {
+            assert_eq!(codes(shell, script), found, "{script}");
+        }
+    }
+}
+
+/// bash runs each of these with the value of `key` in the text of the here document. ShellCheck
+/// loses that text, and so it says that `key` is unused and nothing of `undefined`.
+#[test]
+fn a_here_document_in_an_index_or_in_another_one_is_analysed() {
+    for (start, end) in [
+        ("a[$(cat <<E", ")]=hit\ndeclare -p a"),
+        ("a[`cat <<E", "`]=hit\ndeclare -p a"),
+        ("declare -a a=([$(cat <<E", ")]=hit)\ndeclare -p a"),
+        ("declare -A a\na[\"$(cat <<E", ")\"]=hit\ndeclare -p a"),
+        ("(( a[$(cat <<E", ")] = 1 ))\ndeclare -p a"),
+        ("cat <<F\n$(cat <<E", ")\nF"),
+        ("cat <<F\n$(a[$(cat <<E", ")]=hit; declare -p a)\nF"),
+    ] {
+        let without_backticks = |script: &str| {
+            let mut codes = codes(Shell::Bash, script);
+            codes.retain(|code| *code != 2006);
+            codes
+        };
+        let script = format!("key=7\n{start}\n$key\nE\n{end}");
+        assert_eq!(without_backticks(&script), [0; 0], "{script}");
+        let script = format!("{start}\n$undefined\nE\n{end}");
+        assert_eq!(without_backticks(&script), [2154], "{script}");
+    }
+}
+
 /// dash and bash end a here document where the backticks around its word close, and run the lines
 /// below. ShellCheck takes those lines for the body: it has no `var` for the first script, no
 /// `unused` to report in the second, and no end of the document in the third.
