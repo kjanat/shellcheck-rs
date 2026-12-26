@@ -1545,7 +1545,10 @@ The run fails when the number rises above `--refused-ceiling` in
 ## Measuring the typed syntax errors: `conformance syntax-errors`
 
 `cargo conformance-syntax` compares `SyntaxError::stops_the_shell` with the host's
-`bash -n` on the property scripts and on generated shell. It lists each
+`bash -O extglob -n` on the property scripts and on generated shell. A script can
+turn `extglob` on itself, and `-n` doesn't run its `shopt`, so the option is on for
+each script. Plain `bash -n` refuses `case a in @(a|b)) :;; esac`, and this run
+counts it as read. The run prints the version and the options. It lists each
 disagreement by kind, with the shortest scripts first and what bash says about
 them. "Bash stops, no error at all" is the list of syntax errors that a user is
 not told about.
@@ -2657,6 +2660,15 @@ apart from the reason in brackets of some failures. That is the text of the C
 library, and it differs between builds of ShellCheck too: for a link to itself
 the release binary says `Symbolic link loop` (musl), and a build with glibc says
 `Too many levels of symbolic links`, as the port does there.
+
+## A control character in checkstyle output
+
+`-f checkstyle` writes each character outside a small set as `&#N;`, as ShellCheck
+does. XML 1.0 has no control character below 32 except tab, line feed and carriage
+return, also when it is written this way. So a file named `a<U+0001>b.sh` gives
+`<file name='a&#1;b.sh' >` in both tools, and an XML parser refuses the whole
+report. The port keeps ShellCheck's bytes here. Rename the file, or use
+`-f json1`.
 
 ## An internal error in the dataflow analysis
 
