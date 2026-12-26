@@ -301,6 +301,9 @@ gh workflow run release.yml --repo kjanat/shellcheck-rs --ref "$release_tag" \
 A package that is built again can differ from the first one, as the wheel and the
 source distribution of `rshellcheck-wasm` do. A registry job fails when the
 registry already holds such a file with other contents. It overwrites nothing.
+With `registry=all` the aliases then stay where they are. When only npm lacks
+files, use `registry=npm`: it publishes those and moves the npm aliases without
+waiting for PyPI.
 
 Resuming an older release leaves the image tag `latest` alone when a newer stable
 release is published. Two things still need care:
