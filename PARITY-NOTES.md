@@ -1040,6 +1040,12 @@ both characters and goes on:
 -:3:6: note: Double quote to prevent globbing and word splitting. [SC2086]
 ```
 
+With a line feed behind it, as in a file with Windows line endings, both tools report the
+carriage return and then take `\<CR><LF>` for a line continuation. The shells keep all three
+characters, and refuse `${\<CR><LF>x}`. SC1017 is the finding for that, on the spot. The other
+findings are about the script that is left when its advice is followed, as for each other line
+that ends in a carriage return.
+
 The harness asks bash and dash for such an expansion, with and without quotes. The
 twin has a vertical tab in place of the carriage return. These scripts have no such
 twin, and count as a divergence:
