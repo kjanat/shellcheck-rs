@@ -4662,14 +4662,16 @@ fn text_for_a_probe(pieces: &[Token]) -> Option<String> {
         InnerToken::TA_Sequence(_) => Some("[1]".to_string()),
         InnerToken::T_DollarBraced { op, .. } => {
             let parameter = rshellcheck_core::ast_lib::only_literal_string(op);
-            // `$?`, `$$`, `$#` and `${#a}` are numbers.
-            let is_a_number = parameter.starts_with(['?', '$', '#']);
+            // `$?`, `$$`, `$!`, `$#` and `${#a}` are numbers.
+            let is_a_number = parameter.starts_with(['?', '$', '#']) || parameter == "!";
             (!is_a_number).then(|| "${n}".to_string())
         }
         InnerToken::T_DollarExpansion(_)
         | InnerToken::T_DollarBraceCommandExpansion { .. }
         | InnerToken::T_Backticked(_) => Some("${n}".to_string()),
-        InnerToken::T_DoubleQuoted(text) => Some(format!("\"{}\"", text_for_a_probe(text)?)),
+        InnerToken::T_DoubleQuoted(text) | InnerToken::T_DollarDoubleQuoted(text) => {
+            Some(format!("\"{}\"", text_for_a_probe(text)?))
+        }
         _ => None,
     });
     texts.collect()

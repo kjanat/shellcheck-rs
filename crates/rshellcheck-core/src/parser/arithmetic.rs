@@ -29,7 +29,7 @@ fn has_an_assignment_in_the_middle(operand: &Token) -> bool {
 fn can_be_a_variable(operand: &Token, shell: Shell) -> bool {
     let is_bash = shell == Shell::Bash;
     match &*operand.inner {
-        InnerToken::TA_Variable { indices, .. } => is_bash || indices.is_empty(),
+        InnerToken::TA_Variable { indices, .. } => indices.len() <= usize::from(is_bash),
         InnerToken::TA_Expansion(pieces) => can_start_a_name(pieces, is_bash),
         _ => false,
     }
@@ -45,13 +45,13 @@ fn can_start_a_name(pieces: &[Token], is_bash: bool) -> bool {
         }
         InnerToken::T_DollarBraced { op, .. } => {
             let parameter = crate::ast_lib::only_literal_string(op);
-            // The length of a value and these two are numbers.
-            !parameter.starts_with('#') && !matches!(parameter.as_str(), "?" | "$")
+            // The length of a value and these three are numbers.
+            !parameter.starts_with('#') && !matches!(parameter.as_str(), "?" | "$" | "!")
         }
         InnerToken::T_DollarExpansion(_) | InnerToken::T_Backticked(_) => true,
         InnerToken::T_DollarBraceCommandExpansion { .. } => is_bash,
         // Dash refuses quotes in arithmetic.
-        InnerToken::T_DoubleQuoted(text) => {
+        InnerToken::T_DoubleQuoted(text) | InnerToken::T_DollarDoubleQuoted(text) => {
             is_bash && can_start_a_name(if text.is_empty() { rest } else { text }, is_bash)
         }
         _ => false,
