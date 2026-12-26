@@ -1001,7 +1001,7 @@ dash does the same.
 optional carriage return and then needs a line feed.
 
 **Port: fixed, not reproduced.** Deviation `upstream-false-parse-error`. The
-port reports the carriage return and skips the rest of the line:
+port reports each carriage return behind the keys and skips the rest of the line:
 
 ```
 -:1:28: error: Literal carriage return. Run script through tr -d '\r' . [SC1017]
@@ -1010,8 +1010,9 @@ port reports the carriage return and skips the rest of the line:
 ```
 
 The harness asks bash and dash whether such a line is a comment, and asks the
-oracle about the same script with blanks from each such carriage return to the end
-of its line. The other findings must be equal.
+oracle about the same script with blanks from the first such carriage return of a line to the
+end of it. The other findings must be equal. ShellCheck stops at the first one, so for each later
+one the oracle gets the script with blanks up to there.
 
 Such a directive can also stand where no command follows, as in item 20. The port then
 gives the SC1123, SC1124 or SC1126 of that item as well:
@@ -1181,7 +1182,9 @@ Where ShellCheck gives one of these codes, the port gives the same one. Where it
 port takes the one that fits.
 
 The port parses twice: the first time it finds these directives, and then it reads them as plain
-comments. So the other findings are those of a script with a plain comment there.
+comments. So the other findings are those of a script with a plain comment there. It asks for each
+sourced file once and keeps the text for the next time. A pipe has nothing to give then, as in
+`. /dev/stdin`, and a file can change.
 
 The harness checks that with the oracle. It asks for the findings on the script with a plain comment
 of the same length for each of these directives. The port must give those too, plus the ones on the
@@ -1193,14 +1196,26 @@ script as ShellCheck does, and must then give all that ShellCheck gives.
 The harness also asks bash and dash whether each `#` starts a comment. Then `&&&` behind it changes
 nothing, and neither does a line feed in front of it. That proves nothing where the shell refuses the
 script with and without them. Behind `}`, a backslash and a line feed, the
-`#` does not start one, and both tools refuse that script. The harness does not ask whether the shell
-accepts all of the script. In `[[ a # shellcheck disable=2086`, a line feed and `]]`, bash reports an
-error, and both tools accept that with a plain comment. So the port does so with the directive.
+`#` does not start one, and both tools refuse that script.
+
+`-n` accepts any text in an expression, so there these two changes prove nothing. If a `((` or `$((`
+is open before the directive, the harness also puts `&&&` before the `#`. The shell must accept the
+script without that and refuse it with that, as it does between commands. bash looks into
+`$((..) )` only when it runs, so the harness takes the text of a `$(..)` for a script of its own.
+Without that proof the difference counts as a divergence. That goes for a directive behind an open
+`((` in backticks for bash, in the argument of `trap`, or in a script that the shell refuses.
+
+The harness does not ask whether the shell accepts all of the script. In
+`[[ a # shellcheck disable=2086`, a line feed and `]]`, bash reports an error, and both tools accept
+that with a plain comment. So the port does so with the directive.
 
 bash reads `((1 + 2 # shellcheck disable=2086`, a line feed and `))` as an expression, and refuses the
 `#` when it runs. dash does the same for `$((`. The port then gives ShellCheck's findings, SC1073,
-SC1009 and SC1072. For dash and sh, `((` opens two subshells, so the directive is a comment there. It
-is one in both shells if the parentheses close apart, as in `((echo a # shellcheck disable=2086`, a
+SC1009 and SC1072. A line continuation between the parentheses changes nothing, as in `(\`, a line
+feed and `(1 + 2`. bash refuses one between the two that close a `((..))`, whatever is in there. The
+body of a function in `((..))` is an expression for bash too.
+
+For dash and sh, `((` opens two subshells, so the directive is a comment there. It is one in both shells if the parentheses close apart, as in `((echo a # shellcheck disable=2086`, a
 line feed and `) )`. The shell counts the parentheses in the comment too. In a `$(..)` inside the
 expression, the `#` starts a comment as everywhere.
 
@@ -1231,6 +1246,10 @@ These scripts have no twin, and count as a divergence:
 some findings of the parser there. ShellCheck gives SC1094, that the file does not parse. Behind a
 compound command it says nothing, and leaves out the rest of the file. A variable that is set there
 then gets a false SC2154.
+
+With such a directive in an expression, the port gives SC1094 too, and leaves out the file as the
+message says. So a variable that is set there gets SC2154 in both tools, also where bash goes on
+behind a `((..))` with an error in it and does set the variable.
 
 ---
 

@@ -3016,6 +3016,17 @@ fn carriage_returns_in_directives(script: &str) -> Vec<(i64, i64)> {
         .collect()
 }
 
+/// The place of the carriage return at `first` and of each one behind it on its line.
+fn carriage_returns_from(script: &str, first: (i64, i64)) -> Vec<(i64, i64)> {
+    let line = usize::try_from(first.0 - 1).ok();
+    let text = line.and_then(|line| script.split('\n').nth(line));
+    (1..)
+        .zip(text.unwrap_or_default().chars())
+        .filter(|(column, character)| *character == '\r' && *column >= first.1)
+        .map(|(column, _)| (first.0, column))
+        .collect()
+}
+
 /// The place of each carriage return behind a backslash that no line feed follows.
 fn carriage_returns_behind_backslashes(script: &str) -> Vec<(i64, i64)> {
     let places = |(line, text): (i64, &str)| -> Vec<(i64, i64)> {
@@ -3046,8 +3057,13 @@ fn with_text_at(script: &str, places: &[(i64, i64)]) -> Option<String> {
     Some(twin)
 }
 
-/// The script with blanks from each of those places to the end of its line. A tab stays one, so the
-/// columns stay the same.
+/// Blanks in place of a text. A tab stays one, so the columns stay the same.
+fn blanks_for(text: &str) -> String {
+    let blank = |character| if character == '\t' { '\t' } else { ' ' };
+    text.chars().map(blank).collect()
+}
+
+/// The script with blanks from each of those places to the end of its line.
 fn with_blanks_from(script: &str, places: &[(i64, i64)]) -> Option<String> {
     let mut twin = script.to_string();
     for (line, column) in places.iter().rev() {
@@ -3055,9 +3071,7 @@ fn with_blanks_from(script: &str, places: &[(i64, i64)]) -> Option<String> {
         let end = script[start..]
             .find('\n')
             .map_or(script.len(), |at| start + at);
-        let blank = |character| if character == '\t' { '\t' } else { ' ' };
-        let blanks: String = script[start..end].chars().map(blank).collect();
-        twin.replace_range(start..end, &blanks);
+        twin.replace_range(start..end, &blanks_for(&script[start..end]));
     }
     Some(twin)
 }
@@ -4770,7 +4784,7 @@ fn carriage_return_at((line, column): (i64, i64)) -> CommentKey {
 /// Whether the oracle reports each of these carriage returns in the script with that one alone, or
 /// stops right behind it where no directive can hide the report: it forgets the one in an index in
 /// `$((..))`. It says nothing of those behind the one where it stops. The others give way to blanks and to
-/// [`TEXT_FOR_A_CARRIAGE_RETURN`].
+/// [`TEXT_FOR_A_CARRIAGE_RETURN`]. `blanks` has the first one of each directive.
 fn reports_each_alone(
     places: &[(i64, i64)],
     (script, filename, shell): (&str, &str, Option<&str>),
@@ -4782,9 +4796,17 @@ fn reports_each_alone(
     for place in places {
         let mut others = behind_backslashes.to_vec();
         others.retain(|other| other != place);
-        let mut blanks = blanks.to_vec();
-        blanks.retain(|(line, _)| *line != place.0 || behind_backslashes.contains(place));
-        let alone = with_blanks_from(&with_text_at(script, &others)?, &blanks)?;
+        let is_in_its_directive = |(line, _): &(i64, i64)| *line == place.0;
+        let is_in_a_directive = !behind_backslashes.contains(place);
+        let mut elsewhere = blanks.to_vec();
+        elsewhere.retain(|first| !(is_in_a_directive && is_in_its_directive(first)));
+        let mut alone = with_blanks_from(&with_text_at(script, &others)?, &elsewhere)?;
+        if is_in_a_directive && let Some(first) = blanks.iter().copied().find(is_in_its_directive) {
+            let start = byte_at(&alone, first.0, first.1)?;
+            let end = byte_at(&alone, place.0, place.1)?;
+            let before = blanks_for(&alone[start..end]);
+            alone.replace_range(start..end, &before);
+        }
         let answer = answer_for_a_twin(&alone, filename, shell, runner)?;
         let is_the_stop = |k: &CommentKey| k.code == 1072 && (k.line, k.column - 1) == *place;
         let stops_there = is_all_shown && answer.iter().any(is_the_stop);
@@ -4821,14 +4843,16 @@ fn twin_without_carriage_returns(
     let is_read =
         |place: &(i64, i64)| is_off(CARRIAGE_RETURN) || reported.iter().any(|k| is_at(*place, k));
     in_directives.retain(is_read);
+    let all_in = |first: &(i64, i64)| carriage_returns_from(script, *first);
+    let all_in_directives: Vec<_> = in_directives.iter().flat_map(all_in).collect();
     // Both tools stop at the one in `"a\<CR>b"`. One in a directive has nothing to do with the
     // backslash.
     behind_backslashes.retain(|place| {
         is_read(place)
-            && !in_directives.contains(place)
+            && !all_in_directives.contains(place)
             && !reported.iter().any(|k| is_the_stop_at(*place, k))
     });
-    let mut places = [in_directives.as_slice(), &behind_backslashes].concat();
+    let mut places = [all_in_directives.as_slice(), &behind_backslashes].concat();
     places.sort_unstable();
     places.dedup();
     // Without a place the twin is the script itself.

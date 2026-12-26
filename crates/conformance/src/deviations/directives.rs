@@ -4,6 +4,7 @@
 use std::ops::Range;
 
 use rshellcheck_core::Dialect;
+use rshellcheck_core::Shell;
 use rshellcheck_core::ast::InnerToken;
 use rshellcheck_core::parser::ParseSpec;
 use rshellcheck_core::parser::parse_script_ignoring_disables;
@@ -14,6 +15,7 @@ use super::Deviation;
 use super::FALSE_PARSE_ERROR;
 use super::agree_or_explain;
 use super::answer_for_a_twin;
+use super::blanks_for;
 use super::byte_at;
 use super::carriage_return_at;
 use super::carriage_returns_behind_backslashes;
@@ -23,6 +25,7 @@ use super::except;
 use super::is_disabled;
 use super::oracle_on_a_twin;
 use super::parsed_root;
+use super::port_dialect;
 use super::reported_place;
 use super::shell_accepts;
 use super::shell_hint;
@@ -215,7 +218,8 @@ fn with_comments<'a>(
 /// some scripts with all of them. Operators right behind the `#` then
 /// change nothing, and neither does a line feed in front of it. In a word, these operators are a
 /// syntax error. Behind a `}` and a line continuation, the `#` is one. bash counts the parentheses in
-/// `((` before it reads comments, so the operators have none.
+/// `((` before it reads comments, so the operators have none. For a `#` in an expression, see
+/// [`are_between_commands`].
 fn are_comments_for(shell: &str, script: &str, directives: &[&Misplaced]) -> bool {
     let mut with_operators = script.to_string();
     let mut with_line_feeds = script.to_string();
@@ -232,6 +236,84 @@ fn are_comments_for(shell: &str, script: &str, directives: &[&Misplaced]) -> boo
         && [with_operators, with_line_feeds]
             .iter()
             .all(|probe| shell_accepts(probe, shell) == verdict)
+}
+
+/// Whether a `((` or `$((` comes before that place, and its `))` does not. This knows no quotes and no
+/// comments, so it can take a place behind the arithmetic for one in it. `<((` starts a process
+/// substitution.
+fn can_be_in_arithmetic(before: &str) -> bool {
+    let text = before.replace("\\\n", "");
+    let mut opens = text.bytes().enumerate().filter(|(at, byte)| {
+        *byte == b'(' && text[at + 1..].starts_with('(') && !text[..*at].ends_with(['<', '>'])
+    });
+    opens.any(|(start, _)| {
+        let mut depth = 2;
+        let mut rest = text[start + 2..].bytes().zip(text[start + 1..].bytes());
+        !rest.any(|(byte, last)| {
+            match byte {
+                b'(' => depth += 1,
+                b')' => depth -= 1,
+                _ => {}
+            }
+            depth <= 0 && (byte, last) == (b')', b')')
+        })
+    })
+}
+
+/// The bytes of the innermost `$(..)` around that place, as the port reads the script.
+fn substitution_around(
+    at: usize,
+    (script, filename, shell): (&str, &str, Option<&str>),
+) -> Option<Range<usize>> {
+    let hint = shell_hint(filename, shell);
+    let parsed =
+        rshellcheck_core::parser::parse_script_with(filename, script, shell.is_some(), hint);
+    let mut found: Option<Range<usize>> = None;
+    parsed.root.as_ref()?.visit_preorder(&mut |token| {
+        if matches!(&*token.inner, InnerToken::T_DollarExpansion(_))
+            && let Some((start, end)) = parsed.positions.get(&token.id())
+            && let Some((first, from)) = reported_place(script, start)
+            && let Some((last, to)) = reported_place(script, end)
+            && let Some(start) = byte_at(script, first, from)
+            && let Some(end) = byte_at(script, last, to)
+            && (start..end).contains(&at)
+            && script[start..end].starts_with("$(")
+            && found.as_ref().is_none_or(|around| around.start < start)
+        {
+            found = Some(start..end);
+        }
+    });
+    found
+}
+
+/// Whether the shell reads commands around each directive that can be in arithmetic. `-n` accepts any
+/// text in an expression, so [`are_comments_for`] says nothing there. With `&&&` before the directive,
+/// commands are a syntax error, and an expression is not. The shell must accept the text without
+/// it: where it refuses both, this proves nothing.
+///
+/// bash looks into `$((..) )` only when it runs, so the text of a `$(..)` counts as a command of its
+/// own. There bash tells `((` from two subshells in the same way. dash has only the expression in
+/// `$((`, and only the subshells in `((`.
+fn are_between_commands(
+    shell: &str,
+    of: (&str, &str, Option<&str>),
+    directives: &[&Misplaced],
+) -> bool {
+    directives.iter().all(|directive| {
+        let at = directive.bytes.start;
+        if !can_be_in_arithmetic(&of.0[..at]) {
+            return true;
+        }
+        let around = substitution_around(at, of);
+        let start = around.as_ref().map_or(0, |range| range.start + 1);
+        let text = &of.0[start..around.as_ref().map_or(of.0.len(), |range| range.end)];
+        let is_expression = around.is_some() && text.replace("\\\n", "").starts_with("((");
+        let mut with_an_operator = text.to_string();
+        with_an_operator.insert_str(at - start, "&&& ");
+        !(is_expression && shell == "dash")
+            && shell_accepts(text, shell) == Some(true)
+            && shell_accepts(&with_an_operator, shell) == Some(false)
+    })
 }
 
 /// What a tool says of a directive.
@@ -270,8 +352,7 @@ fn oracle_on_the_keys(
 ) -> Option<Vec<CommentKey>> {
     let line_start = script[..directive.bytes.start].rfind('\n');
     let before = &script[line_start.map_or(0, |at| at + 1)..directive.bytes.start];
-    let blank = |character| if character == '\t' { '\t' } else { ' ' };
-    let blanks: String = before.chars().map(blank).collect();
+    let blanks = blanks_for(before);
     let text = &script[directive.bytes.clone()];
     let text = &text[..text.find('\r').unwrap_or(text.len())];
     let floor = shell
@@ -318,16 +399,15 @@ fn is_right_about(
     };
     // SC1125 covers the rest of the line.
     let text = &script[directive.bytes.clone()];
-    let at = text.find('\r').map(|at| text[..at].chars().count());
-    let has_one = at.is_some() && !port.keys.iter().any(|k| k.code == 1125);
-    let is_carriage_return_right = match port.carriage_return.as_slice() {
-        [] => !has_one || is_disabled(CARRIAGE_RETURN, &parsed_root(script, "-")?),
-        [one] if has_one => {
-            let column = directive.columns.start + i64::try_from(at?).ok()?;
-            *one == carriage_return_at((directive.line, column))
-        }
-        _ => false,
-    };
+    let covers_the_rest = port.keys.iter().any(|k| k.code == 1125);
+    let columns = directive.columns.clone().zip(text.chars());
+    let carriage_returns: Vec<_> = columns
+        .filter(|(_, character)| *character == '\r' && !covers_the_rest)
+        .map(|(column, _)| carriage_return_at((directive.line, column)))
+        .collect();
+    let is_carriage_return_right = port.carriage_return == carriage_returns
+        || port.carriage_return.is_empty()
+            && is_disabled(CARRIAGE_RETURN, &parsed_root(script, "-")?);
     // Neither tool reads the keys behind or inside a command.
     let are_keys_right = port.keys.is_empty()
         || port.keys
@@ -408,7 +488,14 @@ pub(super) fn without_a_command(
         shell_accepts(EACH_PLACE, shell) == Some(true)
             && are_comments_for(shell, script, &directives)
     };
-    if !["bash", "dash"].into_iter().all(reads_on) {
+    // Only bash has arithmetic in `((..))`, so there the shell of the script decides.
+    let shell_of_the_script = match port_dialect(script, filename, shell).floor() {
+        Shell::Bash | Shell::Ksh => "bash",
+        Shell::Sh | Shell::Dash | Shell::BusyboxSh => "dash",
+    };
+    if !["bash", "dash"].into_iter().all(reads_on)
+        || !are_between_commands(shell_of_the_script, (script, filename, shell), &directives)
+    {
         return None;
     }
     // As for a carriage return that the oracle refuses.
@@ -480,6 +567,16 @@ mod tests {
             "trap 'a\n# shellcheck foo=bar' EXIT\n",
             "((echo a # shellcheck disable=2 :)\n))\necho $y\n",
             "x=1 # shellcheck disable=2\rb\nfor x in # shellcheck disable=2\rb\ndo echo $x; done\n",
+            "{ a\n# shellcheck disable=2\rb\rc\n}\necho $y # shellcheck disable=2\r\rb\r\n",
+            "# shellcheck disable=2086\rb\rc\necho $y\n# shellcheck disable=2 # d\r\r\necho $z\n",
+            // No expression, for all that it starts with two parentheses.
+            "((a # shellcheck disable=2\n) )\necho $y # shellcheck disable=2\n",
+            "#!/bin/bash\nx=\"$(\\\n(echo a # shellcheck disable=2\n) )\"\necho $y\n",
+            "(\\\n(echo a # shellcheck disable=2\n) )\necho $y\n",
+            "#!/bin/bash\ncat <(\\\n(echo a # shellcheck disable=2\n))\necho $y\n",
+            "#!/bin/bash\n((x = (1) + 2))\ntrap 'a # shellcheck disable=2' EXIT\n",
+            "#!/bin/dash\n((echo a # shellcheck disable=2\n))\necho $y\n",
+            "#!/bin/sh\n(\\\n(echo a # shellcheck disable=2\n)\\\n)\necho $y\n",
             "if [ -n \"$z\" # shellcheck disable=2\n]; then b; fi\n",
             "f() { b; } # shellcheck disable=2\nexit 0\n",
             "#!/bin/bash\ncoproc N ( a ) # shellcheck disable=2\necho $y\n",
@@ -531,6 +628,10 @@ mod tests {
             "(( i += 1 # shellcheck disable=2\n))\n",
             "echo $(( 1 + x # shellcheck disable=2\n))\n",
             "((echo a # shellcheck disable=2 ))\n) )\necho $y\n",
+            "(\\\n(1 + 2 # shellcheck disable=2\n))\necho $y\n",
+            "x=$((1 + 2 # shellcheck disable=2\n)\\\n)\necho $y\n",
+            "f() ((1 + 2 # shellcheck disable=2\n))\necho $y\n",
+            "((1 + 2\n# shellcheck disable=2\rx\n))\necho $y\n",
         ] {
             let port = crate::port_keys(script, "-", Some("bash")).expect("port");
             let (comments, _) = runner.check_one(script, Some("bash")).expect("oracle runs");
@@ -557,6 +658,65 @@ mod tests {
         }
     }
 
+    /// `-n` accepts any text in an expression, so it can't tell a comment there. The `#` is an error
+    /// when the script runs.
+    #[test]
+    fn a_hash_in_an_expression_has_no_proof() {
+        let is_proven = |shell: &str, script: &str| {
+            let start = script.find('#').expect("a directive");
+            let directive = Misplaced {
+                line: 1,
+                columns: 1..2,
+                bytes: start..start + script[start..].find('\n').expect("a line feed"),
+            };
+            are_comments_for(shell, script, &[&directive])
+                && are_between_commands(shell, (script, "-", Some("bash")), &[&directive])
+        };
+        let only_in_bash = [
+            "((1 + 2 # shellcheck disable=2\n))\n",
+            "(\\\n(1 + 2 # shellcheck disable=2\n))\n",
+            "f() ((1 + 2 # shellcheck disable=2\n))\n",
+            "(( a[\")\"] + b[\")\"] # shellcheck disable=2\n))\n",
+            // bash refuses these with and without a directive.
+            "((1 + 2 # shellcheck disable=2\n)\\\n)\n",
+            "((echo a # shellcheck disable=2\n)\\\n)\n",
+        ];
+        let in_both = [
+            "echo $((1 + 2 # shellcheck disable=2\n))\n",
+            "echo $(\\\n(1 + 2 # shellcheck disable=2\n))\n",
+            "echo $((1 + 2 # shellcheck disable=2\n)\\\n)\n",
+            "echo \"$((1 + (2) # shellcheck disable=2\n)\\\n)\"\n",
+            "cat <<E\n$((1 + 2 # shellcheck disable=2\n))\nE\n",
+            // This looks at no quotes, and `-n` does not at the text in them.
+            "echo '(('; trap 'a # shellcheck disable=2\n' EXIT\n",
+        ];
+        // dash refuses this one.
+        let refused_by_dash = ["x=$((echo a # shellcheck disable=2\n) )\n"];
+        let in_none = [
+            "( (echo a # shellcheck disable=2\n))\n",
+            "((echo a # shellcheck disable=2\n) )\n",
+            "echo $((1 + $(echo 2 # shellcheck disable=2\n)))\n",
+            "echo $((1 + (2)))\n{ a\n# shellcheck disable=2\n}\n",
+            "echo '(('; { a\n# shellcheck disable=2\n}\n",
+            "cat <<E\n$((1 + $(echo 2 # shellcheck disable=2\n)))\nE\n",
+        ];
+        for (scripts, shells) in [
+            (only_in_bash.as_slice(), ["bash"].as_slice()),
+            (&refused_by_dash, &["dash"]),
+            (&in_both, &["bash", "dash"]),
+            (&in_none, &[]),
+        ] {
+            for script in scripts {
+                for shell in ["bash", "dash"] {
+                    if shell_accepts(":", shell).is_some() {
+                        let expected = !shells.contains(&shell);
+                        assert_eq!(is_proven(shell, script), expected, "{shell}: {script:?}");
+                    }
+                }
+            }
+        }
+    }
+
     /// The twin has a comment for these directives, so it says nothing of what is wrong in them.
     #[test]
     fn a_wrong_finding_in_a_directive_is_a_divergence() {
@@ -566,6 +726,7 @@ mod tests {
         for (script, places) in [
             ("a\n# shellcheck disable=2\n#\n# shellcheck disable=2\n", 2),
             ("{ a\n# shellcheck foo=bar\n# shellcheck foo=bar\rz\n}\n", 5),
+            ("{ a\n# shellcheck disable=2\rx\r\ry\n}\n", 4),
             (
                 "a # shellcheck disable=2\nif a; then b\n# shellcheck foo=bar\nfi\n",
                 3,
