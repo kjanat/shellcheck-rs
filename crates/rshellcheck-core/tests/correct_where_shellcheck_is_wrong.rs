@@ -905,6 +905,36 @@ fn a_test_can_take_its_operator_from_an_expansion() {
     assert_eq!(codes(Shell::Bash, script), [2086, 2086]);
 }
 
+/// Executed, bash says that it can only return from a function or a sourced script, and goes on.
+/// Sourced, it returns. The other shells end the script at the `return`.
+#[test]
+fn bash_goes_on_after_a_return_that_has_nothing_to_return_from() {
+    let is_unreachable = |script: &str| codes_as(None, script).contains(&2317);
+    for script in [
+        "#!/bin/bash\nreturn 1 2>/dev/null || exit 1",
+        "# shellcheck shell=bash\nreturn 1 2>/dev/null || exit 1",
+        "#!/bin/bash\n{ return 1 2>/dev/null; } || builtin exit 1",
+        "#!/bin/bash\nif ! return 0 2>/dev/null; then exit 0; fi",
+        "#!/bin/bash\nreturn 1\necho executed",
+    ] {
+        assert!(!is_unreachable(script), "{script}");
+    }
+    for script in [
+        "#!/bin/dash\nreturn 1 2>/dev/null || exit 1",
+        "#!/bin/ksh\nreturn 1 2>/dev/null || exit 1",
+        "#!/bin/bash\nf() { return 1 || exit 1; }; f",
+        "#!/bin/bash\nf() { { return 1; }; echo; }; f",
+        "#!/usr/bin/env bats\n@test x { return 1; echo; }",
+        // Sourced or executed, nothing gets here.
+        "#!/bin/bash\nreturn 0 2>/dev/null || exit 0\necho",
+        "#!/bin/bash\nreturn 0 && echo",
+        // Without a shebang, the file is there to be sourced.
+        "# shellcheck shell=bash\nreturn 1\necho",
+    ] {
+        assert!(is_unreachable(script), "{script}");
+    }
+}
+
 /// Bash refuses the operator in `[[ .. ]]`. The other tests fail, whatever the expansions hold in
 /// a script that means them, and `[ grep $1 file ]` is a command between brackets.
 #[test]

@@ -522,9 +522,11 @@ type CFW = (
 /// The reader environment (`data CFContext`).
 #[derive(Debug, Clone)]
 struct Ctx {
-    // cfIsCondition: set by asCondition but never read (kept for fidelity).
+    /// Whether another command depends on whether this one succeeds.
     is_condition: bool,
     is_function: bool,
+    /// Whether a `return` ends something: a function, a Bats test or a sourced file.
+    has_return: bool,
     #[cfg(test)]
     token_stack: Vec<Id>,
     exit_target: Option<Node>,
@@ -536,6 +538,7 @@ impl Ctx {
         Self {
             is_condition: false,
             is_function: false,
+            has_return: false,
             #[cfg(test)]
             token_stack: Vec::new(),
             exit_target: None,
@@ -562,6 +565,10 @@ struct Builder {
     ctx: Ctx,
     params: CFGParameters,
     dialect: Dialect,
+    /// Whether the script has a shebang, and so is meant to be executed.
+    has_shebang: bool,
+    /// Where the script goes on after a `return` that failed.
+    failures: std::collections::BTreeSet<Node>,
     /// The first internal error, after which the graph is discarded.
     internal_error: Option<InternalError>,
 }
@@ -583,6 +590,8 @@ impl Builder {
             ctx: Ctx::new(),
             params,
             dialect,
+            has_shebang: false,
+            failures: std::collections::BTreeSet::new(),
             internal_error: None,
         }
     }
@@ -688,11 +697,23 @@ impl Builder {
         let saved_fn = self.ctx.is_function;
         self.ctx.return_target = Some(end);
         self.ctx.is_function = true;
-        let body = f(self, stk).await;
+        let body = self.with_return(stk, f).await;
         self.ctx.return_target = saved_ret;
         self.ctx.is_function = saved_fn;
         let er = node_to_range(end);
         self.link_ranges(body, &[er])
+    }
+
+    async fn with_return(
+        &mut self,
+        stk: &mut Stk,
+        f: impl AsyncFnOnce(&mut Self, &mut Stk) -> Range,
+    ) -> Range {
+        let saved = self.ctx.has_return;
+        self.ctx.has_return = true;
+        let r = f(self, stk).await;
+        self.ctx.has_return = saved;
+        r
     }
 
     async fn as_condition(
@@ -766,7 +787,12 @@ impl Builder {
             | TC_Group { token, .. }
             | TC_Nullary { token, .. }
             | TC_Unary { token, .. } => self.build(stk, token).await,
-            T_Script { commands, .. } => self.sequentially(stk, commands).await,
+            T_Script { shebang, commands } => {
+                if !self.ctx.has_return {
+                    self.has_shebang = get_literal_string(shebang).is_some_and(|s| !s.is_empty());
+                }
+                self.sequentially(stk, commands).await
+            }
 
             T_Array(list)
             | T_BraceExpansion(list)
@@ -790,7 +816,8 @@ impl Builder {
                 let status = self.new_node_range(CFNode::CFSetExitCode(id));
                 self.link_range(main, status)
             }
-            T_AndIf { lhs, rhs } | T_OrIf { lhs, rhs } => self.build_and_or_if(stk, lhs, rhs).await,
+            T_AndIf { lhs, rhs } => self.build_and_if(stk, lhs, rhs).await,
+            T_OrIf { lhs, rhs } => self.build_or_if(stk, lhs, rhs).await,
             T_Assignment { .. } => self.build_assignment(stk, None, t).await,
             T_Backgrounded(b) | T_KshCoprocess(b) => self.build_background(stk, t, b).await,
             T_Backticked(body) => {
@@ -1069,8 +1096,29 @@ impl Builder {
         self.link_range(main, status)
     }
 
-    async fn build_and_or_if(&mut self, stk: &mut Stk, lhs: &Token, rhs: &Token) -> Range {
+    async fn build_and_if(&mut self, stk: &mut Stk, lhs: &Token, rhs: &Token) -> Range {
         let left = self.build(stk, lhs).await;
+        if self.failures.contains(&left.1) {
+            let unreachable = self.new_node_range(CFNode::CFUnreachable);
+            let right = self.build(stk, rhs).await;
+            self.link_range(unreachable, right);
+            return left;
+        }
+        self.build_and_or_if(stk, left, rhs).await
+    }
+
+    async fn build_or_if(&mut self, stk: &mut Stk, lhs: &Token, rhs: &Token) -> Range {
+        let left = self
+            .as_condition(stk, async |b, stk| b.build(stk, lhs).await)
+            .await;
+        if self.failures.contains(&left.1) {
+            let right = self.build(stk, rhs).await;
+            return self.link_range(left, right);
+        }
+        self.build_and_or_if(stk, left, rhs).await
+    }
+
+    async fn build_and_or_if(&mut self, stk: &mut Stk, left: Range, rhs: &Token) -> Range {
         let right = self.build(stk, rhs).await;
         let end = self.new_structural_node();
         self.link_range(left, right);
@@ -1107,7 +1155,9 @@ impl Builder {
             id,
             CFEffect::CFWriteVariable("output".to_string(), CFValue::CFValueString),
         ));
-        let main = self.build(stk, body).await;
+        let main = self
+            .with_return(stk, async |b, stk| b.build(stk, body).await)
+            .await;
         self.link_ranges(status, &[output, main])
     }
 
@@ -1219,7 +1269,9 @@ impl Builder {
         }
         let end = self.new_structural_node();
         let _ = end; // withReturn end is a no-op in CFG.hs
-        let inline = self.build(stk, inlined_source).await;
+        let inline = self
+            .with_return(stk, async |b, stk| b.build(stk, inlined_source).await)
+            .await;
         self.link_range(cmd, inline);
         self.link_range(inline, end);
         Range(cmd.0, inline.1)
@@ -1541,7 +1593,7 @@ impl Builder {
                     .await
             }
             Some("return") => {
-                self.regular_expansion(stk, vars, words, async |b, _stk| b.handle_return())
+                self.regular_expansion(stk, vars, words, async |b, _stk| b.handle_return(cmd_id))
                     .await
             }
             Some("unset") => {
@@ -1667,15 +1719,29 @@ impl Builder {
         }
     }
 
-    fn handle_return(&mut self) -> Range {
+    fn handle_return(&mut self, cmd_id: Id) -> Range {
         let Some(target) = self.ctx.return_target else {
             self.fail("missing return target");
             return self.none();
         };
         let ret = self.new_node(CFNode::CFStructuralNode);
         self.link(ret, target, CFEdge::CFEFlow);
-        let unreachable = self.new_node(CFNode::CFUnreachable);
-        Range(ret, unreachable)
+        // With nothing to return from, bash gives an error and goes on. The other shells
+        // end the script. The same file can also be sourced, so `return || exit` ends it
+        // either way. Without a shebang and a second command, sourcing is all it is for.
+        let can_fail = self.dialect == Dialect::Bash
+            && !self.ctx.has_return
+            && (self.has_shebang || self.ctx.is_condition);
+        let next = self.new_node(if can_fail {
+            CFNode::CFSetExitCode(cmd_id)
+        } else {
+            CFNode::CFUnreachable
+        });
+        if can_fail {
+            self.link(ret, next, CFEdge::CFEFlow);
+            self.failures.insert(next);
+        }
+        Range(ret, next)
     }
 
     fn handle_unset(&mut self, words: &[Token]) -> Range {
@@ -3253,7 +3319,7 @@ mod tests {
             },
             Dialect::Bash,
         );
-        builder.handle_return();
+        builder.handle_return(Id(0));
         assert_eq!(
             builder.internal_error,
             Some(InternalError("missing return target"))
