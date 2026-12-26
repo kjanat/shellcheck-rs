@@ -166,6 +166,16 @@ fn only_passes_the_signal_on(words: &[Token]) -> bool {
     targets > 0
 }
 
+/// Whether a `kill` stops nothing: signal 0 only asks whether a process lives, and `-l` lists names.
+fn only_asks(words: &[Token]) -> bool {
+    let mut args = words.iter().skip(1).map(get_literal_string);
+    match args.next().flatten().as_deref() {
+        Some("-0" | "-s0" | "-n0" | "-l" | "-L") => true,
+        Some("-s" | "-n") => args.next().flatten().as_deref() == Some("0"),
+        _ => false,
+    }
+}
+
 /// The text of a trap, which the shell of the script reads when the trap runs. ksh93 takes a `!`
 /// with nothing to negate, as bash does, and the parser accepts one for bash alone.
 fn parse_action(dialect: Dialect, action: &str) -> Option<Token> {
@@ -199,7 +209,9 @@ fn cleans_up(root: &Token, functions: &HashSet<String>) -> bool {
         cleanup |= name.as_deref().is_some_and(|name| {
             matches!(name, "rm" | "rmdir" | "cleanup") || functions.contains(name)
         });
-        cleanup |= name.as_deref() == Some("kill") && !only_passes_the_signal_on(words);
+        cleanup |= name.as_deref() == Some("kill")
+            && !only_passes_the_signal_on(words)
+            && !only_asks(words);
         let engine = matches!(name.as_deref(), Some("docker" | "podman"))
             || (name.is_none()
                 && words.first().is_some_and(|word| {
@@ -218,17 +230,34 @@ fn cleans_up(root: &Token, functions: &HashSet<String>) -> bool {
     cleanup
 }
 
-/// The names of the functions in the script that clean up in a command of their own.
-fn cleanup_functions(root: &Token) -> HashSet<String> {
+/// The names of the functions in the script that clean up in a command of their own. A later
+/// definition replaces an earlier one where the shell always comes to it. In an `if` or in another
+/// function it may not, so the cleanup counts.
+fn cleanup_functions(params: &Parameters, root: &Token) -> HashSet<String> {
     let mut functions = HashSet::new();
     root.visit_preorder(&mut |token| {
-        if let InnerToken::T_Function { name, body, .. } = &*token.inner
-            && cleans_up(body, &HashSet::new())
-        {
+        let InnerToken::T_Function { name, body, .. } = &*token.inner else {
+            return;
+        };
+        if cleans_up(body, &HashSet::new()) {
             functions.insert(name.clone());
+        } else if always_runs(params, token) {
+            functions.remove(name);
         }
     });
     functions
+}
+
+/// Whether `token` is a command of the script itself, in no other command than `{ }`.
+fn always_runs(params: &Parameters, token: &Token) -> bool {
+    std::iter::successors(params.parent(token), |t| params.parent(t)).all(|t| match &*t.inner {
+        InnerToken::T_Pipeline { commands, .. } => commands.len() == 1,
+        InnerToken::T_Script { .. }
+        | InnerToken::T_Annotation { .. }
+        | InnerToken::T_Redirecting { .. }
+        | InnerToken::T_BraceGroup(_) => true,
+        _ => false,
+    })
 }
 
 /// Whether a subshell runs what `token` holds: a part of a pipeline, a background command, a
@@ -278,7 +307,7 @@ pub(super) fn check_cleanup_traps(params: &Parameters, root: &Token, out: &mut O
             }
         }
     }
-    let functions = LazyCell::new(|| cleanup_functions(root));
+    let functions = LazyCell::new(|| cleanup_functions(params, root));
     // The walk reports a nested scope as soon as it finishes collecting it,
     // before the scope around it.
     let mut scopes = vec![Scope::new(root)];
@@ -610,6 +639,23 @@ ${ENGINE} stop "${CONTAINER_ID}" 2>/dev/null || true
         for script in silent {
             assert_eq!(count(script), 0, "{script}");
         }
+    }
+
+    #[test]
+    fn a_probe_and_a_replaced_function_are_no_cleanup() {
+        assert_9002(
+            &[
+                "trap 'cleanup' INT; trap 'kill -0 \"$pid\"' EXIT; work",
+                "trap 'cleanup' INT; trap 'kill -s 0 \"$pid\"' EXIT; work",
+                "end() { rm -f \"$t\"; }; trap 'rm -f \"$t\"' INT; trap 'end' EXIT; end() { :; }",
+            ],
+            &[
+                "trap 'kill -0 \"$pid\"' INT; work",
+                "trap 'cleanup' INT; trap 'kill \"$pid\"' EXIT; work",
+                "end() { :; }; trap 'rm -f \"$t\"' INT; trap 'end' EXIT; end() { rm -f \"$t\"; }",
+                "end() { rm -f \"$t\"; }; trap 'rm -f \"$t\"' INT; trap 'end' EXIT; if a; then end() { :; }; fi",
+            ],
+        );
     }
 
     /// With `rm -f "$tmp"` as the cleanup, bash leaves the file at a normal exit in the first list:

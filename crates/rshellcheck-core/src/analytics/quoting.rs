@@ -603,7 +603,9 @@ fn starts_with_a_command_name(text: &str, is_the_whole_text: bool) -> bool {
     let mut lines = text.lines();
     let first = lines.next().unwrap_or_default();
     if !first.trim().is_empty() {
-        return NAME.is_match(first);
+        // A blank before the name can also be the end of a piece of code in prose.
+        let indented = is_the_whole_text.then(|| first.trim_start());
+        return NAME.is_match(indented.unwrap_or(first));
     }
     // Nothing follows the backtick on its line. The command starts on a later one, and can have
     // an indent there. A template literal of JavaScript, a name in SQL and prose open in the
