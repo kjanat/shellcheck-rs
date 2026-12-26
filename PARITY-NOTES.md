@@ -504,10 +504,10 @@ The port looks for `ab` and says that it is missing, as both tools do for `<<'ab
 Where a line `ab` comes later, the port goes on after it, and its comments are its own,
 also when the script stops there. The class is the same one, with the same twin. The
 port must also find what the oracle finds when it reads the script as upstream does.
-Without an end the twin changes the word that SC1041, SC1043 or SC1044 names. A word
-without room for the quotes, such as `<<\\EOF` above a line `EOF`, has no twin and counts
-as a divergence. So does such a document in the index of `((a[..] = 1))`, where neither
-tool gives SC1044.
+Without an end the twin changes the word that SC1041, SC1043 or SC1044 names, or the
+one behind the `<<` in the index of `((a[..] = 1))`, where neither tool gives one of
+these. The quotes can make that word longer. Where a line `\EOF` ends `<<\\EOF` below a
+line `EOF`, there is no twin, and the script counts as a divergence.
 
 **Bytes that are not UTF-8.** `<<$'\xff\uFFFD'` needs a byte that no line of a parsed
 script holds, so no line ends it. A line of two U+FFFD characters does not.

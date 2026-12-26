@@ -2688,26 +2688,47 @@ fn twin_of_a_refused_script(
         let twin = here_document_twin(&script[..read], filename, shell)?;
         return Some((twin + &script[read..], [(0, 0); 2]));
     };
+    let word = open_here_document_word(script, filename, shell, &error.byte_range, &end_token)?;
+    let written = &script[word.clone()];
+    if written.contains(['\n', '\t']) || upstream_end_token(written).0 == end_token {
+        return None;
+    }
+    let length = written.chars().count();
+    let needed = end_token.chars().count() + 2;
+    let quoted = in_one_pair_of_quotes(&end_token, length.max(needed))?;
+    let quoted: String = quoted.into_iter().collect();
+    let mut twin = script.to_string();
+    twin.replace_range(word.clone(), &quoted);
+    let lines = Lines::of(script);
+    let (line, column) = lines.place_at(word.start)?;
+    let end_in_the_twin = (line, column + i64::try_from(needed).ok()?);
+    Some((twin, [end_in_the_twin, lines.place_at(word.end)?]))
+}
+
+/// The word of the here document without an end at `blamed`, as bytes of the script: where the port
+/// reports it, or behind the `<<` of an index in `((..))`, where a report names no word.
+fn open_here_document_word(
+    script: &str,
+    filename: &str,
+    shell: Option<&str>,
+    blamed: &std::ops::Range<usize>,
+    end_token: &str,
+) -> Option<std::ops::Range<usize>> {
     let keys = crate::port_keys(script, filename, shell).ok()?;
     let missing = keys.iter().find(|key| {
         UNTERMINATED_HERE_DOCUMENT.contains(&key.code) || key.code == END_TOKEN_IN_ANOTHER_CASE
-    })?;
-    let start = byte_at(script, missing.line, missing.column)?;
-    let end = byte_at(script, missing.end_line, missing.end_column)?;
-    let word = script.get(start..end)?;
-    if word.contains(['\n', '\t']) || upstream_end_token(word).0 == end_token {
-        return None;
+    });
+    if let Some(key) = missing {
+        let start = byte_at(script, key.line, key.column)?;
+        return Some(start..byte_at(script, key.end_line, key.end_column)?);
     }
-    let quoted = in_one_pair_of_quotes(&end_token, word.chars().count())?;
-    let quoted: String = quoted.into_iter().collect();
-    let mut twin = script.to_string();
-    twin.replace_range(start..end, &quoted);
-    let length = i64::try_from(quoted.trim_end_matches(' ').chars().count()).ok()?;
-    let end_in_the_twin = (missing.line, missing.column + length);
-    Some((
-        twin,
-        [end_in_the_twin, (missing.end_line, missing.end_column)],
-    ))
+    let text = script.get(blamed.start..)?.strip_prefix("<<")?;
+    let text = text.strip_prefix('-').unwrap_or(text);
+    let text = text.trim_start_matches([' ', '\t']);
+    let word = text.split([' ', '\t', '\n', ';', '|', '&', '<', '>', ')']);
+    let word = word.into_iter().next()?;
+    let start = script.len() - text.len();
+    (word.replace(['\'', '"'], "") == end_token).then_some(start..start + word.len())
 }
 
 /// Gives the here document with the text at `body` the end token `renamed` in place of `end`, on
@@ -8334,6 +8355,11 @@ mod tests {
             "cat <<'a'b | wc\n'a'b \necho $x\n",
             "cat <<-\"a\"'b'\n\t\"a\"'b'\necho 'x\n",
             "x=$(cat <<'a'b\n'a'b\n)\necho $x\n",
+            // The word has no room for the quotes.
+            "cat <<\\\\EOF\nEOF\necho $x\n",
+            "cat <<\\\\EOF | wc\nEOF\necho 'x\n",
+            // Neither tool gives SC1044 in this index.
+            "((a[$(cat <<'a'b\n'a'b\n)] = 1))\necho $x\n",
             // The script stops below the document.
             "cat <<'a'b\n'a'b\necho 'x\nab\nif\n",
         ] {
@@ -9159,7 +9185,7 @@ mod tests {
             twin("cat <<\\A; cat <<'b'c\nA\nbc\n").as_deref(),
             Some("cat <<\\A; cat <<'bc'\nA\nbc\n")
         );
-        // No line ends this for the shell, and the port has upstream's end token.
+        // No line ends this for the shell, so the script has no tree.
         assert_eq!(twin("cat <<\\\\EOF\n$x\nEOF\n"), None);
     }
 
