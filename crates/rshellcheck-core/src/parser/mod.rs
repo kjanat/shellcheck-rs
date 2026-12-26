@@ -508,6 +508,9 @@ pub struct Parser {
     after_single_bracket_test: Option<Position>,
     /// The index of the last `[` with an expansion in the place of an operator.
     unknown_test_operator: Option<usize>,
+    /// The redirections between the brackets of a `[ .. ]` that is not read to its end yet, with
+    /// the index of each.
+    test_redirections: Vec<(usize, Token)>,
     /// The index of each `[` whose test is read as a plain command.
     tests_by_word: std::collections::BTreeSet<usize>,
     /// The index of each `((` after a function name that opens no arithmetic. A command around it can
@@ -728,6 +731,7 @@ impl Parser {
             suspect_quotes: Vec::new(),
             after_single_bracket_test: None,
             unknown_test_operator: None,
+            test_redirections: Vec::new(),
             tests_by_word: std::collections::BTreeSet::new(),
             subshells_by_word: std::collections::BTreeSet::new(),
             coproc_body: None,
