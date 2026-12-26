@@ -2415,6 +2415,10 @@ mod keyword_separator_and_failure_tests {
             "func\\\ntion f { b; }",
             "function\\\n f { b; }",
             "$(i\\\nf a; then b; f\\\ni)",
+            "co\\\nproc { b; }",
+            "co\\\npr\\\noc\\\n f { b; }",
+            "a | co\\\nproc\ti\\\nf a; then b; fi",
+            "co\\\nproc a",
             // Between the keyword and an operator.
             "if a; then b; fi\\\n; c",
             "if\\\n(a); then\\\n(b); fi\\\n>f",
@@ -2424,10 +2428,36 @@ mod keyword_separator_and_failure_tests {
             assert_eq!(notes(script), [], "{script:?}");
         }
         // The shell reads the word that the line continuation joins.
-        for script in ["fi\\\nle a", "do\\\nt a", "i\\\nfconfig a", "echo i\\\nf"] {
+        for script in [
+            "fi\\\nle a",
+            "do\\\nt a",
+            "i\\\nfconfig a",
+            "echo i\\\nf",
+            "co\\\nprocess a",
+            "echo co\\\nproc a",
+        ] {
             assert!(parses(script), "{script:?}");
             assert_eq!(notes(script), [], "{script:?}");
         }
+    }
+
+    /// Bash reads the command `function#tag`.
+    #[test]
+    fn a_word_that_starts_with_function_leaves_no_keyword() {
+        let keywords = |script: &str| {
+            let spec = ParseSpec {
+                script: format!("#!/bin/bash\n{script}"),
+                ..ParseSpec::default()
+            };
+            parse_script_detailed(&spec).keywords.len()
+        };
+        for word in ["function\\\n#tag", "function\\\nx", "fun\\\nction\\\n#tag"] {
+            assert_eq!(keywords(word), 0, "{word:?}");
+            // `if`, `then` and `fi`.
+            let script = format!("{word}\ni\\\nf a; then b; fi");
+            assert_eq!(keywords(&script), 3, "{word:?}");
+        }
+        assert_eq!(keywords("fun\\\nction\\\n f { b; }"), 1);
     }
 
     #[test]

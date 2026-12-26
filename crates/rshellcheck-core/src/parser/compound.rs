@@ -2,6 +2,7 @@
 use super::ALMOST_SPACE_CHARS;
 use super::CaseClause;
 use super::CaseType;
+use super::Dialect;
 use super::IfClause;
 use super::InnerToken;
 use super::PResult;
@@ -71,7 +72,8 @@ impl Parser {
                     self.read_case_clause(stk).await
                 } else if self.keyword_ahead(stk, "select").await {
                     self.read_select_clause(stk).await
-                } else if self.keyword_ahead(stk, "function").await
+                } else if self.function_over_lines().is_some()
+                    || self.whole_keyword_ahead(stk, "function").await
                     || self.string_peek("function\r")
                 {
                     stk.run(|stk| self.read_function_def(stk)).await
@@ -253,12 +255,8 @@ impl Parser {
     /// `fi\` and `; true`. The shell removes the continuation before it looks for keywords. See
     /// PARITY-NOTES.md, `split-keyword`.
     pub(super) fn split_keyword(&mut self, kw: &str) -> Option<usize> {
-        if self.reading_of_the_shell.is_refused() {
-            return None;
-        }
+        let (length, next) = self.letters_of_a_keyword(kw)?;
         let text = &self.input[self.idx..];
-        let length = end_of_the_word(text, kw)?;
-        let next = after_continuations(text, length);
         let is_split = length > kw.len();
         let is_a_keyword = match text.get(next) {
             Some(' ' | '\t' | '\n') => is_split,
@@ -270,6 +268,45 @@ impl Parser {
         }
         self.reading_of_the_shell = ReadingOfTheShell::Taken;
         Some(length)
+    }
+
+    /// Where the letters of `kw` at the cursor end, and where the text behind any line continuations
+    /// after them starts. `None` where the shell has no such keyword.
+    fn letters_of_a_keyword(&self, kw: &str) -> Option<(usize, usize)> {
+        let shell = self.parse_shell_type();
+        let has_the_keyword = match kw {
+            "coproc" => shell == Shell::Bash,
+            "select" => matches!(shell, Shell::Bash | Shell::Ksh),
+            "function" => !matches!(self.parse_dialect, Dialect::Sh | Dialect::Dash),
+            _ => true,
+        };
+        if !has_the_keyword || self.reading_of_the_shell.is_refused() {
+            return None;
+        }
+        let text = &self.input[self.idx..];
+        let length = end_of_the_word(text, kw)?;
+        Some((length, after_continuations(text, length)))
+    }
+
+    /// The length of a `function` that a line continuation splits, or that stands right before one,
+    /// and the length with the line continuations behind it. Upstream wants the whitespace right
+    /// behind the last letter. `function\` and `#tag` is one word.
+    fn function_over_lines(&self) -> Option<(usize, usize)> {
+        let (length, next) = self.letters_of_a_keyword("function")?;
+        let is_a_keyword = matches!(self.peek_at(next), Some(' ' | '\t' | '\n'));
+        (next > "function".len() && is_a_keyword).then_some((length, next))
+    }
+
+    /// The length of a `coproc` that a line continuation splits. `None` before a `(`: there upstream
+    /// and the port take the word on one line for the name of a function.
+    pub(super) fn split_coproc(&self) -> Option<usize> {
+        let (length, next) = self.letters_of_a_keyword("coproc")?;
+        let mut body = next;
+        while matches!(self.peek_at(body), Some(' ' | '\t')) {
+            body = after_continuations(&self.input[self.idx..], body + 1);
+        }
+        (length > "coproc".len() && body > next && self.peek_at(body) != Some('('))
+            .then_some(length)
     }
 
     /// `keywordSeparator = eof <|> void (try allspacingOrFail) <|> void (oneOf
@@ -388,18 +425,6 @@ impl Parser {
             code,
             &format!("You need a space before the {c}."),
         );
-    }
-
-    /// The line continuations between `function` and the whitespace that upstream wants there.
-    fn skip_continuations_of_the_shell(&mut self) {
-        let length = after_continuations(&self.input[self.idx..], 0);
-        if length == 0 || self.reading_of_the_shell.is_refused() {
-            return;
-        }
-        self.reading_of_the_shell = ReadingOfTheShell::Taken;
-        for _ in 0..length {
-            self.bump();
-        }
     }
 
     pub(super) async fn consume_keyword(&mut self, stk: &mut Stk, kw: &str) -> PResult<()> {
@@ -571,14 +596,15 @@ impl Parser {
     }
 
     /// `readBraced <|> readDoGroup`: `for` also accepts a brace group as its
-    /// body, as ksh does.
+    /// body, as ksh does. Dash does not, so in a function body that only the port
+    /// reads, it is an error.
     async fn read_braced_or_do_group(
         &mut self,
         stk: &mut Stk,
         kw: &(Position, Position),
     ) -> PResult<Vec<Token>> {
         self.allspacing_and_directives(stk).await;
-        if self.peek() == Some('{') && self.loop_with_do != Some(kw.0) {
+        if self.peek() == Some('{') && self.body_for_dash.is_none() {
             let m = self.mark();
             if let Ok(t) = self.read_brace_group(stk).await {
                 let InnerToken::T_BraceGroup(list) = t.inner() else {
@@ -1024,6 +1050,9 @@ impl Parser {
         self.spacing();
         // arithmetic for: for ((init; cond; step))
         if self.peek() == Some('(') {
+            if self.body_for_dash.is_some() {
+                return self.fail_with("");
+            }
             let id_span = (start, for_end);
             return self
                 .called(stk, Construct::ArithmeticForCondition, async |p, stk| {
@@ -1247,6 +1276,10 @@ impl Parser {
                 Vec::new()
             }
         };
+        // Dash runs a command `select` before the `;`, and stops at the `do`.
+        if self.body_for_dash.is_some() {
+            return self.fail_with("");
+        }
         let body = self.read_do_group(stk, &kw).await?;
         let id = self.next_id_between(start, sel_end);
         Ok(Token::new(id, InnerToken::T_SelectIn { var, items, body }))
@@ -1612,9 +1645,9 @@ impl Parser {
             return Ok(None);
         };
         self.reading_of_the_shell = ReadingOfTheShell::Taken;
-        // A command substitution in this loop can hold a function of its own.
-        let own_loop = (!is_bash).then(|| self.pos());
-        let outer_loop = std::mem::replace(&mut self.loop_with_do, own_loop);
+        // The loops that dash refuses are errors in there, at any depth.
+        let own_body = (!is_bash).then(|| self.pos());
+        let outer_body = std::mem::replace(&mut self.body_for_dash, own_body);
         let body = match keyword {
             "if" => self.read_if_clause(stk).await,
             "while" => self.read_while_clause(stk).await,
@@ -1624,12 +1657,8 @@ impl Parser {
             "select" => self.read_select_clause(stk).await,
             _ => self.read_condition(stk).await,
         };
-        self.loop_with_do = outer_loop;
-        let body = body?;
-        if !is_bash && matches!(&*body.inner, InnerToken::T_ForArithmetic { .. }) {
-            return self.fail_with("");
-        }
-        Ok(Some(body))
+        self.body_for_dash = outer_body;
+        body.map(Some)
     }
 
     /// `readParens`: `( )` with anything between it reported as a doomed
@@ -1668,24 +1697,29 @@ impl Parser {
         // the cursor at the keyword and `readCommand` goes on to read
         // `function` as the ordinary command name it is in a POSIX shell.
         let sm = self.mark();
-        let mut keyword_read = false;
+        let mut keyword = None;
         let signature = self
             .try_parse(stk, async |p, stk| {
                 // `try $ string "function" >> whitespace`: a plain string, with no
                 // missing-space warning of its own, and the one whitespace
                 // character it requires may be a line feed -- `function\nfoo\n{`
                 // is a function definition whose `{` is missing.
-                if let Some(length) = p.split_keyword("function") {
+                let end = if let Some((length, next)) = p.function_over_lines() {
+                    p.reading_of_the_shell = ReadingOfTheShell::Taken;
                     for _ in 0..length {
                         p.bump();
                     }
+                    let end = p.pos();
+                    for _ in length..next {
+                        p.bump();
+                    }
+                    end
                 } else {
                     p.string("function")?;
-                }
-                p.keywords.push((start, p.pos()));
-                p.skip_continuations_of_the_shell();
+                    p.pos()
+                };
                 p.whitespace(stk).await?;
-                keyword_read = true;
+                keyword = Some((start, end));
                 p.spacing();
                 let name = p.read_function_name_ext(true)?;
                 let had_spaces = !p.spacing().is_empty();
@@ -1716,6 +1750,7 @@ impl Parser {
                 Ok((name, has_parens, arithmetic))
             })
             .await;
+        self.keywords.extend(keyword);
         // `readFunctionSignature = readWithFunction <|> readWithoutFunction`,
         // both inside the one `called "function"`: `function(){ :; }` is a
         // function *named* `function`, since the keyword form wants whitespace
@@ -1723,7 +1758,7 @@ impl Parser {
         // try: `function (` is the command `function`.
         let (name, has_parens, arithmetic) = match signature {
             Ok(v) => v,
-            Err(()) if self.idx == sm.idx && !keyword_read => {
+            Err(()) if self.idx == sm.idx && keyword.is_none() => {
                 return self.read_posix_function_body(stk).await;
             }
             Err(()) => return Err(()),

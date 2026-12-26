@@ -47,6 +47,14 @@
   body of a function, for one after a command, `;`, `&&` or `|`, and for one at the end of the
   script. It still gets SC1123, SC1124 or SC1126, and the rest of the script is checked.
   ShellCheck stops there.
+- `coproc` with a backslash and a line break in it, such as `co\` and `proc { a; }`, is
+  valid in a bash script. The parser refused it, as ShellCheck does.
+- In a script for `sh` or `dash`, `sel\` and `ect a b`, and `function\` and ` () { a; }`,
+  are valid. Dash has neither keyword. The parser refused them.
+- `f() if a; then for i in 1; { b; }; fi` is a syntax error in a script for `sh` or `dash`,
+  as in ShellCheck. The parser found such a loop only where it was the whole body.
+- `$((1 ? (2 + 3) = 4 : 5))` gets the errors of ShellCheck again. Bash and dash refuse an
+  assignment to anything but a variable.
 - A test that goes on after a backslash and a line break, such as `[[ $a \` and
   `!= $b ]]`, is valid. The parser refused it.
 - A dash such as `–` in the index of an assignment, as in `a[x – 1]=2`, no longer gets

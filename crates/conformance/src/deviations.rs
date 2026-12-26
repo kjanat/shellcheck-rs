@@ -3560,6 +3560,13 @@ fn twin_with_whole_keywords(
         if keyword == written && !script[place.end..].starts_with("\\\n") {
             continue;
         }
+        // Upstream and the port read the `if` of `if\` and `#tag`, and the shell reads `if#tag`.
+        if script[place.end..]
+            .trim_start_matches("\\\n")
+            .starts_with('#')
+        {
+            return None;
+        }
         let before = script.get(copied..place.start)?;
         let start = past(here, before);
         here = past(start, written);
@@ -4579,10 +4586,8 @@ fn arithmetic_for_upstream(
             let InnerToken::TA_Sequence(list) = &*then.inner else {
                 return Vec::new();
             };
-            let probe = if list.len() == 1 {
-                ": $((1 ? a = 2 : 3)); [ $a = 2 ]\n"
-            } else {
-                ": $((1 ? 3, a = 2 : 4)); [ $a = 2 ]\n"
+            let Some(probe) = probe_of_the_middle(list) else {
+                return vec![None];
             };
             let in_parentheses = |start, end| {
                 vec![
@@ -4590,7 +4595,7 @@ fn arithmetic_for_upstream(
                     Edit::new(end, "", ")").closing(start, 1),
                 ]
             };
-            vec![spelling(then, probe, in_parentheses)]
+            vec![spelling(then, &probe, in_parentheses)]
         }
         InnerToken::TA_Expansion(pieces) => {
             let is_name = |piece: &&Token| {
@@ -4616,6 +4621,58 @@ fn arithmetic_for_upstream(
         }
         _ => Vec::new(),
     }
+}
+
+/// A script that assigns to each operand that `1 ? a = b = 2, c = 3 : 4` assigns to, each in the
+/// middle of a `?:` of its own. The shell takes only a variable there. `None` for an operand that
+/// the port should not read there.
+fn probe_of_the_middle(list: &[Token]) -> Option<String> {
+    use rshellcheck_core::ast::InnerToken;
+    let comma = if list.len() == 1 { "" } else { "3, " };
+    let mut tests = vec![format!("[ \"$((1 ? {comma}2 : 4))\" = 2 ]")];
+    for mut item in list {
+        while let InnerToken::TA_Assignment { lhs, rhs, .. } = &*item.inner {
+            let operand = operand_for_a_probe(lhs)?;
+            tests.push(format!(
+                "n=a && [ \"$((1 ? {comma}{operand} = 2 : 4))\" = 2 ]"
+            ));
+            item = rhs;
+        }
+    }
+    // An error ends the shell, or the line and with it the script.
+    Some(tests.join(" && ") + "\n")
+}
+
+/// The left side of an assignment, with `${n}` for each expansion in it and 1 for each index.
+fn operand_for_a_probe(operand: &Token) -> Option<String> {
+    use rshellcheck_core::ast::InnerToken;
+    match &*operand.inner {
+        InnerToken::TA_Variable { name, indices } => {
+            Some(name.clone() + &"[1]".repeat(indices.len()))
+        }
+        InnerToken::TA_Expansion(pieces) => text_for_a_probe(pieces),
+        _ => None,
+    }
+}
+
+fn text_for_a_probe(pieces: &[Token]) -> Option<String> {
+    use rshellcheck_core::ast::InnerToken;
+    let texts = pieces.iter().map(|piece| match &*piece.inner {
+        InnerToken::T_Literal(text) => Some(text.clone()),
+        InnerToken::TA_Sequence(_) => Some("[1]".to_string()),
+        InnerToken::T_DollarBraced { op, .. } => {
+            let parameter = rshellcheck_core::ast_lib::only_literal_string(op);
+            // `$?`, `$$`, `$#` and `${#a}` are numbers.
+            let is_a_number = parameter.starts_with(['?', '$', '#']);
+            (!is_a_number).then(|| "${n}".to_string())
+        }
+        InnerToken::T_DollarExpansion(_)
+        | InnerToken::T_DollarBraceCommandExpansion { .. }
+        | InnerToken::T_Backticked(_) => Some("${n}".to_string()),
+        InnerToken::T_DoubleQuoted(text) => Some(format!("\"{}\"", text_for_a_probe(text)?)),
+        _ => None,
+    });
+    texts.collect()
 }
 
 /// Where a compound command ends that `closing` ends. Its span can be that of its first keyword, and
@@ -7299,6 +7356,16 @@ mod tests {
                 "#!/bin/bash\nf() {\n  i\\\nf true; then (cd $1; echo); fi\n}\nf\n",
                 vec!["split-keyword", "upstream-function-tail-cd"],
             ),
+            // ShellCheck stops at the `}`.
+            (
+                "#!/bin/bash\nco\\\nproc { echo $1; }\n",
+                vec!["split-keyword"],
+            ),
+            // The word `function#tag` is no keyword, and stays as it is.
+            (
+                "#!/bin/bash\nfunction\\\n#tag $1\ni\\\nf true; then echo; fi\n",
+                vec!["split-keyword"],
+            ),
             // ShellCheck accepts these, and the shell stops as at the script on one line.
             (
                 "#!/bin/bash\nwhile a; do b; d\\\none; done\n",
@@ -7361,6 +7428,75 @@ mod tests {
         let oracle = crate::oracle_keys(&comments);
         let classes = sanctioned(script, "-", None, &port, &oracle, Some(&runner));
         assert_eq!(ids(&classes), ["stable-trap-variables"]);
+    }
+
+    /// Both tools read an `if` here, and the shell reads the word `if#tag`. A space in between gives
+    /// another script.
+    #[test]
+    fn a_keyword_that_a_hash_follows_over_lines_has_no_twin() {
+        let twin = |script: &str| twin_with_whole_keywords(script, "-", Some("bash"));
+        let split = "i\\\nf a; then b; fi";
+        assert!(twin(split).is_some());
+        for joined in ["if\\\n#tag\na; then b; fi", "if a; then b; fi\\\n#tag\n"] {
+            assert_eq!(twin(&format!("{joined}\n{split}")), None, "{joined:?}");
+        }
+        // `function` is no keyword there, and nothing is added to it.
+        let (script, _) = twin(&format!("function\\\n#tag\n{split}")).expect("a twin");
+        assert!(script.starts_with("function\\\n#tag\nif "), "{script:?}");
+    }
+
+    /// The shell runs an assignment to the operand of the script. A fixed one says nothing of
+    /// `1 ? 5 = 4 : 6`.
+    #[test]
+    fn the_probe_of_an_assignment_has_the_operand_of_the_script() {
+        let probes = |shell: &str, operand: &str| {
+            let script = format!(": \"$((1 ? {operand} = 4 : 5))\"\n");
+            let found = spellings(&script, "-", Some(shell)).expect("the port reads it");
+            found.into_iter().map(|s| s.probe).collect::<Vec<_>>()
+        };
+        let runs = |shell: &str, probe: &str| crate::shells::shell_parses(shell, &[], probe);
+        for (shells, operand, tried) in [
+            (["bash", "dash"].as_slice(), "a", &["a"][..]),
+            (&["bash", "dash"], "${x}b", &["${n}b"]),
+            (&["bash", "dash"], "a = b", &["a", "b"]),
+            (&["bash", "dash"], "${x:-$y}", &["${n}"]),
+            (&["bash"], "a[x]", &["a[1]"]),
+            (&["bash"], "${x}b[x]", &["${n}b[1]"]),
+            (&["bash"], "\"a$x\"", &["\"a${n}\""]),
+            (&["bash"], "3, a", &["a"]),
+        ] {
+            for shell in shells {
+                let found = probes(shell, operand);
+                let [probe, ..] = found.as_slice() else {
+                    panic!("{shell}: {operand}");
+                };
+                for tried in tried {
+                    assert!(probe.contains(&format!("{tried} = 2 : 4")), "{probe}");
+                }
+                assert_ne!(runs(shell, probe), Some(false), "{shell}: {probe}");
+            }
+        }
+        // The port has an error for these in a `?:`. Outside of one it reads them as ShellCheck does.
+        for (operand, is_tried) in [
+            ("(2 + 3)", false),
+            ("a + b", false),
+            ("$#", false),
+            ("5", true),
+        ] {
+            let script = format!(": \"$(({operand} = 4))\"\n");
+            let parsed = rshellcheck_core::parser::parse_script_with("-", &script, true, None);
+            let mut probe = None;
+            parsed.root.expect("a tree").visit_preorder(&mut |token| {
+                use rshellcheck_core::ast::InnerToken;
+                if matches!(&*token.inner, InnerToken::TA_Assignment { .. }) {
+                    probe = probe_of_the_middle(std::slice::from_ref(token));
+                }
+            });
+            assert_eq!(probe.is_some(), is_tried, "{operand}");
+            for (shell, probe) in ["bash", "dash"].into_iter().zip(probe.iter().cycle()) {
+                assert_ne!(runs(shell, probe), Some(true), "{shell}: {probe}");
+            }
+        }
     }
 
     #[test]
@@ -7861,10 +7997,18 @@ mod tests {
                 Some(&runner),
             ))
         };
-        let script = "f() if true; then for i in 1; { echo; }; fi\n";
+        let script = "f() if true; then function g { echo; }; fi\n";
         assert_eq!(sanctions("bash", script), ["upstream-false-parse-error"]);
         assert_eq!(sanctions("dash", script), [""; 0]);
         assert_eq!(sanctions("sh", script), [""; 0]);
+        // Here the port has the error of the oracle in dash.
+        let script = "f() if true; then for i in 1; { echo; }; fi\n";
+        assert_eq!(sanctions("bash", script), ["upstream-false-parse-error"]);
+        for shell in ["dash", "sh"] {
+            let port = crate::port_keys(script, "-", Some(shell)).expect("port");
+            let (comments, _) = runner.check_one(script, Some(shell)).expect("oracle runs");
+            assert_eq!(port, crate::oracle_keys(&comments), "{shell}");
+        }
         let script = "f() if true; then coproc g() { echo; }; fi\n";
         assert_eq!(sanctions("bash", script), [""; 0]);
         // `-n` accepts the last one only with the option.

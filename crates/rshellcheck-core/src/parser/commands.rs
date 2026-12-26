@@ -944,14 +944,24 @@ impl Parser {
         let start = self.pos();
         let m = self.mark();
         // try { string "coproc"; spacing1 }
-        if self.string("coproc").is_err() {
+        let split = self.split_coproc();
+        if let Some(length) = split {
+            for _ in 0..length {
+                self.bump();
+            }
+        } else if self.string("coproc").is_err() {
             self.reset(m);
             return Err(());
         }
+        let end = self.pos();
         if self.spacing1().is_err() {
             self.reset(m);
             return Err(());
         }
+        if split.is_some() {
+            self.reading_of_the_shell = ReadingOfTheShell::Taken;
+        }
+        self.keywords.push((start, end));
         // Every command tries `coproc` first. Only one that has the keyword
         // starts the large future for the rest.
         stk.run(|stk| self.read_coproc_rest(stk, start)).await
