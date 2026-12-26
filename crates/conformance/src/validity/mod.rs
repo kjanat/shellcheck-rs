@@ -67,7 +67,8 @@ pub struct ValidityArgs {
     pub cell: Vec<String>,
 
     /// The commit to compare for changed build inputs (affected only).
-    /// Without it, the cells without a pushed image are affected.
+    /// Without it, the cells without a pushed image are affected. An edit of a
+    /// Dockerfile counts once it is committed.
     #[arg(long, value_name = "COMMIT", help_heading = "Validity")]
     pub base: Option<String>,
 
