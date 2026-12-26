@@ -21,6 +21,7 @@ on:
       "mise.toml",
       "mise.bench.toml",
       ".github/workflows/bench.yml",
+      ".github/scripts/bench-comment.*",
     ]
 
 permissions:
@@ -38,6 +39,27 @@ env:
   MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
 
 jobs:
+  outdate:
+    name: Mark the old comment
+    # A fork's token cannot write comments.
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-slim
+    timeout-minutes: 10
+    permissions: { contents: read, pull-requests: write }
+    steps:
+      # The jobs with a write token run only code of the base branch.
+      - uses: actions/checkout@v7
+        with: { ref: "${{ github.event.pull_request.base.sha }}", persist-credentials: false }
+      - name: Say that newer numbers are on their way
+        # The base of the pull request that adds the script does not have it.
+        if: hashFiles('.github/scripts/bench-comment.sh') != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: bash .github/scripts/bench-comment.sh pending
+
   resolve:
     name: Resolve candidates
     runs-on: ubuntu-26.04
@@ -226,87 +248,38 @@ jobs:
         if: ${{ !cancelled() }}
         with: { name: bench-results, path: .bench/results/ci, include-hidden-files: true, retention-days: 90 }
       - name: Publish summary
-        shell: bash
         env: { ARTIFACT_URL: "${{ steps.results.outputs.artifact-url }}" }
         run: uv run --no-project --with-editable ./benchmarks bench summary .bench/results/ci
-          --artifact-url "${ARTIFACT_URL}"
-          | kprint fmt --stdin md >>"${GITHUB_STEP_SUMMARY}"
+          --artifact-url "${ARTIFACT_URL}" >>"${GITHUB_STEP_SUMMARY}"
 
   comment:
     name: Comment results
-    needs: measure
-    # A fork's token cannot write comments.
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    needs: [outdate, measure]
+    # Also after a failure, so that old numbers do not pass for new ones. A
+    # cancelled run leaves the comment to the run that replaces it.
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: ubuntu-slim
     timeout-minutes: 10
-    # The only job that can write, and it runs no candidate code.
     permissions: { contents: read, pull-requests: write }
     steps:
       - uses: actions/checkout@v7
-        # Use trusted code and config in the only job with a write token.
         with: { ref: "${{ github.event.pull_request.base.sha }}", persist-credentials: false }
-      # The first migration PR has no package in its base yet; its artifact
-      # and job summary still contain the full report.
+      # Without these tools or results, the comment links to the run.
       - uses: kjanat/mise-action@v6
-        if: hashFiles('benchmarks/pyproject.toml') != ''
+        if: needs.measure.result == 'success'
+        continue-on-error: true
         with: { install_args: "python uv node kprint" }
       - uses: actions/download-artifact@v8
-        if: hashFiles('benchmarks/pyproject.toml') != ''
+        if: needs.measure.result == 'success'
+        continue-on-error: true
         with: { name: bench-results, path: .bench/results/ci }
       - name: Post results
-        if: hashFiles('benchmarks/pyproject.toml') != ''
+        if: hashFiles('.github/scripts/bench-comment.sh') != ''
         env:
           GH_TOKEN: ${{ github.token }}
-          ARTIFACT_URL: ${{ needs.measure.outputs.artifact }}
           PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          start: <!-- rshellcheck-bench:start -->
-          end: <!-- rshellcheck-bench:end -->
-          results: .bench/results/ci
-        run: |
-          {
-            echo "${start}"
-            jq -r --arg pr "${PR}" --slurpfile run "${results}/run.json" -f .github/scripts/bench-comment.jq "${results}/summary.json"
-            echo "<details><summary>Full report</summary>"
-            echo
-            uv run --no-project --with-editable ./benchmarks bench summary "${results}" --artifact-url "${ARTIFACT_URL}" | kprint fmt --stdin md
-            echo
-            echo "</details>"
-            echo
-            echo "<sub>[Bench run](${RUN_URL})</sub>"
-            echo "${end}"
-          } >"${RUNNER_TEMP}/section.md"
-          # `--paginate` applies `--jq` to each page, so take the last id overall.
-          comment=$(
-            gh api --paginate "repos/${GITHUB_REPOSITORY}/issues/${PR}/comments" \
-              --jq '
-              .[] | select(
-                .user.login == "github-actions[bot]" and
-                (.body | contains("<!-- rshellcheck-bench"))
-              ) | .id
-            ' | tail -n 1
-          )
-          if [[ -z "${comment}" ]]; then
-            gh api --method POST "repos/${GITHUB_REPOSITORY}/issues/${PR}/comments" \
-              -F "body=@${RUNNER_TEMP}/section.md" \
-              --jq .html_url
-            exit
-          fi
-          gh api "repos/${GITHUB_REPOSITORY}/issues/comments/${comment}" \
-            --jq .body \
-            >"${RUNNER_TEMP}/old.md"
-          # Only the marked section changes, so text written around it survives.
-          jq -nr --rawfile old "${RUNNER_TEMP}/old.md" \
-            --rawfile section "${RUNNER_TEMP}/section.md" \
-            --arg start "${start}" \
-            --arg end "${end}" '
-          ($old | rtrimstr("\n")) as $old
-            | ($section | rtrimstr("\n")) as $section
-            | if ($old | contains($start)) and ($old | contains($end))
-              then ($old | split($start)[0]) + $section + ($old | split($end)[1:] | join($end))
-              else $section
-            end
-          ' >"${RUNNER_TEMP}/comment.md"
-          gh api --method PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${comment}" \
-            -F "body=@${RUNNER_TEMP}/comment.md" \
-            --jq .html_url
+          ARTIFACT_URL: ${{ needs.measure.outputs.artifact }}
+          RESULT: ${{ needs.measure.result }}
+        run: bash .github/scripts/bench-comment.sh result .bench/results/ci
