@@ -1,5 +1,6 @@
 """The Bench comment on pull requests: `.github/scripts/bench-comment.jq` and
-`.github/scripts/bench-comment.sh`, with a fake `gh` and a fake `uv`."""
+`.github/scripts/bench-comment.sh`. The script runs with the real `gh`, which talks
+to a small GitHub on a socket, and with the real report command."""
 
 import contextlib
 import io
@@ -8,11 +9,15 @@ import os
 import re
 import subprocess
 import tempfile
+import threading
 import unittest
 from fnmatch import fnmatch
 from functools import cache
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
+from socketserver import ThreadingUnixStreamServer
 from typing import Any, override
+from urllib.parse import parse_qs, urlsplit
 
 import numpy as np
 
@@ -86,7 +91,8 @@ CASES = {
 
 @cache
 def measured(*names: str) -> str:
-    """`[run.json, summary.json]` as the harness writes them for these cases."""
+    """`[run.json, summary.json, report.md]` as the harness writes them for these
+    cases, the last one as a string."""
     run, _ = _synthetic_run(True, SELFTEST_ORDERS)
     manifest = run.candidates[0]
     git = {"kind": "git", "repo": f"{REPO}.git"}
@@ -117,14 +123,17 @@ def measured(*names: str) -> str:
             contextlib.redirect_stderr(io.StringIO()),
         ):
             analyze(root, plots=False, resamples=200)
-        return json.dumps([
-            json.loads((root / name).read_text())
-            for name in ("run.json", "summary.json")
-        ])
+        return json.dumps(
+            [
+                json.loads((root / name).read_text())
+                for name in ("run.json", "summary.json")
+            ]
+            + [(root / "report.md").read_text()]
+        )
 
 
 def results(*names: str) -> Results:
-    run, summary = json.loads(measured(*names))
+    run, summary, _ = json.loads(measured(*names))
     return run, summary
 
 
@@ -294,17 +303,92 @@ class RendererTests(unittest.TestCase):
             self.assertEqual(result.stdout, "")
 
 
-GH = """#!/usr/bin/env bash
-body=
-for argument in "$@"; do
-  if [[ "${argument}" == body=@* ]]; then body=${argument#body=@}; fi
-done
-case "$*" in
-  *--paginate*) cat "${FAKE}/ids" ;;
-  *"--method "*) echo "$3" >"${FAKE}/method" && cp "${body}" "${FAKE}/posted" ;;
-  *) cat "${FAKE}/old" ;;
-esac
-"""
+BOT = "github-actions[bot]"
+COMMENTS = "/repos/kjanat/shellcheck-rs/issues/7/comments"
+COMMENT = "/repos/kjanat/shellcheck-rs/issues/comments/"
+
+
+class GitHub(ThreadingUnixStreamServer):
+    """The comments of pull request 7, two on a page. Everything else is a 404."""
+
+    daemon_threads: bool = True
+
+    def __init__(self, socket: Path) -> None:
+        self.comments: list[dict[str, Any]] = []
+        self.writes: list[str] = []
+        super().__init__(str(socket), Requests)
+
+    def add(self, login: str, body: str) -> int:
+        number = 100 + len(self.comments)
+        self.comments.append({
+            "id": number,
+            "user": {"login": login},
+            "body": body,
+            "html_url": f"{REPO}/pull/7#issuecomment-{number}",
+        })
+        return number
+
+    def body(self, number: int) -> str:
+        return next(c["body"] for c in self.comments if c["id"] == number)
+
+
+class Requests(BaseHTTPRequestHandler):
+    server: GitHub
+
+    @override
+    def log_message(self, format: str, *args: Any) -> None:
+        pass
+
+    def answer(self, status: int, value: Any, **headers: str) -> None:
+        body = json.dumps(value).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        for name, text in headers.items():
+            self.send_header(name, text)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def one(self) -> dict[str, Any] | None:
+        return next(
+            (c for c in self.server.comments if self.path == f"{COMMENT}{c['id']}"),
+            None,
+        )
+
+    def sent(self) -> str:
+        self.server.writes.append(f"{self.command} {self.path}")
+        sent = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        return sent["body"]
+
+    def do_GET(self) -> None:
+        url = urlsplit(self.path)
+        if url.path == COMMENTS:
+            page = int(parse_qs(url.query).get("page", ["1"])[0])
+            following = (
+                f'<https://api.github.com{COMMENTS}?page={page + 1}>; rel="next"'
+            )
+            more = {"Link": following} if len(self.server.comments) > page * 2 else {}
+            self.answer(200, self.server.comments[page * 2 - 2 : page * 2], **more)
+        elif comment := self.one():
+            self.answer(200, comment)
+        else:
+            self.answer(404, {"message": "Not Found"})
+
+    def do_PATCH(self) -> None:
+        body = self.sent()
+        if comment := self.one():
+            comment["body"] = body
+            self.answer(200, comment)
+        else:
+            self.answer(404, {"message": "Not Found"})
+
+    def do_POST(self) -> None:
+        body = self.sent()
+        if self.path == COMMENTS:
+            self.server.add(BOT, body)
+            self.answer(201, self.server.comments[-1])
+        else:
+            self.answer(404, {"message": "Not Found"})
 
 
 class PostTests(unittest.TestCase):
@@ -316,28 +400,29 @@ class PostTests(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
-        self.fake("gh", GH)
-        self.fake("uv", "#!/usr/bin/env bash\necho 'REPORT OF THIS RUN'\n")
+        self.github = GitHub(self.root / "socket")
+        self.addCleanup(self.github.server_close)
+        threading.Thread(target=self.github.serve_forever, daemon=True).start()
+        self.addCleanup(self.github.shutdown)
+        (self.root / "config.yml").write_text(
+            f"http_unix_socket: {self.root / 'socket'}\n"
+        )
+        # The real one downloads its settings, and no test may depend on that.
+        kprint = self.root / "kprint"
+        kprint.write_text("#!/bin/sh\nexec cat\n")
+        kprint.chmod(0o755)
         write(self.root, results("same"))
+        (self.root / "report.md").write_text(json.loads(measured("same"))[2])
 
-    def fake(self, name: str, text: str) -> None:
-        (self.root / name).write_text(text)
-        (self.root / name).chmod(0o755)
-
-    def run_script(
-        self, *arguments: str, old: str | None, result: str = "success"
-    ) -> str | None:
-        """The body that the script writes, or None when it writes none."""
-        (self.root / "ids").write_text("" if old is None else "1\n2\n")
-        (self.root / "old").write_text(old or "")
-        (self.root / "posted").unlink(missing_ok=True)
+    def run_script(self, *arguments: str, result: str = "success") -> None:
         done = subprocess.run(
             ["bash", SCRIPT, *arguments],
             cwd=ROOT,
             env={
                 **os.environ,
                 "PATH": f"{self.root}:{os.environ['PATH']}",
-                "FAKE": str(self.root),
+                "GH_CONFIG_DIR": str(self.root),
+                "GH_TOKEN": "token",
                 "GITHUB_REPOSITORY": "kjanat/shellcheck-rs",
                 "PR": "7",
                 "HEAD_SHA": HEAD,
@@ -348,64 +433,96 @@ class PostTests(unittest.TestCase):
             capture_output=True,
             text=True,
             check=False,
+            timeout=60,
         )
         self.assertEqual(done.returncode, 0, done.stderr)
-        posted = self.root / "posted"
-        return posted.read_text() if posted.exists() else None
 
-    def result(self, old: str | None, result: str = "success") -> str | None:
-        return self.run_script("result", str(self.root), old=old, result=result)
+    def posted(self, result: str = "success") -> str:
+        """The Bench comment after a run, when it had old numbers."""
+        number = self.github.add(BOT, self.old)
+        self.run_script("result", str(self.root), result=result)
+        self.assertEqual(self.github.writes.pop(), f"PATCH {COMMENT}{number}")
+        return self.github.body(number)
+
+    def test_only_the_last_bench_comment_of_the_bot_changes(self):
+        self.github.add(BOT, self.old)
+        self.github.add("kjanat", "first page")
+        bench = self.github.add(BOT, self.old)
+        self.github.add(BOT, "another report of the bot")
+        self.github.add("kjanat", f"a quote of {self.old}")
+        before = {c["id"]: c["body"] for c in self.github.comments}
+        for arguments in (["pending"], ["result", str(self.root)]):
+            self.run_script(*arguments)
+            after = {c["id"]: c["body"] for c in self.github.comments}
+            self.assertNotEqual(after.pop(bench), before[bench])
+            self.assertEqual(after, {k: v for k, v in before.items() if k != bench})
+        self.assertEqual(self.github.writes, [f"PATCH {COMMENT}{bench}"] * 2)
+
+    def test_the_first_results_make_a_comment_and_the_next_ones_change_it(self):
+        self.github.add("kjanat", f"a quote of {self.old}")
+        self.run_script("result", str(self.root))
+        self.run_script("result", str(self.root))
+        self.assertEqual(
+            self.github.writes, [f"POST {COMMENTS}", f"PATCH {COMMENT}101"]
+        )
+        body = self.github.body(101)
+        self.assertTrue(body.startswith(f"{START}\n## PR #7 against master"))
+        self.assertEqual(body.count(START), 1)
 
     def test_a_new_run_marks_the_old_numbers_once(self):
-        body = self.old
+        bench = self.github.add(BOT, self.old)
         for _ in range(2):
-            body = self.run_script("pending", old=body) or ""
+            self.run_script("pending")
+            body = self.github.body(bench)
             self.assertEqual(body.count("These numbers are old"), 1)
-        self.assertIn("OLD NUMBERS", body)
-        self.assertIn(f"[A newer run]({RUN_URL}) measures `{HEAD[:12]}`", body)
-        self.assertLess(body.index("These numbers are old"), body.index("OLD NUMBERS"))
+            self.assertIn("OLD NUMBERS", body)
+            self.assertIn(f"[A newer run]({RUN_URL}) measures `{HEAD[:12]}`", body)
+            self.assertLess(
+                body.index("These numbers are old"), body.index("OLD NUMBERS")
+            )
+        self.run_script("result", str(self.root))
+        self.assertNotIn("These numbers are old", self.github.body(bench))
+        self.assertNotIn("OLD NUMBERS", self.github.body(bench))
 
-        body = self.result(body) or ""
-        self.assertNotIn("These numbers are old", body)
-        self.assertNotIn("OLD NUMBERS", body)
-
-    def test_a_new_run_writes_nothing_without_a_comment(self):
-        self.assertIsNone(self.run_script("pending", old=None))
+    def test_without_a_comment_only_results_make_one(self):
+        self.github.add("kjanat", "a remark")
+        self.run_script("pending")
+        for result in ("failure", "skipped", "cancelled"):
+            self.run_script("result", str(self.root), result=result)
+        self.assertEqual(self.github.writes, [])
 
     def test_results_replace_only_the_marked_section(self):
-        body = self.result(self.old) or ""
+        body = self.posted()
         self.assertTrue(body.startswith(f"before\n{START}\n## PR #7 against master"))
         self.assertTrue(body.rstrip().endswith(f"{END}\nafter"))
-        self.assertIn("REPORT OF THIS RUN", body)
-        self.assertEqual((self.root / "method").read_text(), "PATCH\n")
-        self.assertIsNotNone(self.result(None))
-        self.assertEqual((self.root / "method").read_text(), "POST\n")
+        self.assertIn("<details><summary>Full report</summary>", body)
+        self.assertIn("# 🏁 ShellCheck benchmark", body)
+        self.assertIn(f"[Download benchmark evidence]({ARTIFACT_URL})", body)
 
     def test_a_failed_run_removes_the_old_numbers(self):
         for result in ("failure", "skipped", "cancelled"):
-            body = self.result(self.old, result) or ""
+            body = self.posted(result)
             self.assertNotIn("OLD NUMBERS", body)
             self.assertIn(f"**No result** for `{HEAD[:12]}`: the benchmark did", body)
             self.assertIn(RUN_URL, body)
-            self.assertIsNone(self.result(None, result))
 
     def test_results_that_master_cannot_read_become_a_link(self):
         run, summary = results("same")
         write(self.root, (run, {**summary, "version": 99}))
-        unknown = self.result(self.old) or ""
+        unknown = self.posted()
         # A known version, but not the promised shape.
         write(self.root, (run, {**summary, "comparisons": [{"scenario": "same"}, 1]}))
-        broken = self.result(self.old) or ""
+        broken = self.posted()
         (self.root / "summary.json").unlink()
-        for body in (unknown, broken, self.result(self.old) or ""):
+        for body in (unknown, broken, self.posted()):
             self.assertIn("cannot be shown here", body)
             self.assertIn(ARTIFACT_URL, body)
             self.assertNotIn("OLD NUMBERS", body)
             self.assertEqual(body.count("## PR #7"), 1)
 
     def test_a_missing_full_report_keeps_the_headline(self):
-        self.fake("uv", "#!/usr/bin/env bash\nexit 127\n")
-        body = self.result(self.old) or ""
+        (self.root / "report.md").unlink()
+        body = self.posted()
         self.assertIn("matches master exactly on 1 workload", body)
         self.assertIn("The full report could not be shown here", body)
         self.assertNotIn("<details>", body)
