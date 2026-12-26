@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use crate::oracle::testing::Scratch;
+use crate::real_scripts::GIT_OF_A_HOOK;
 
 /// Makes the directory `$1`: the script `$2` with a pin, a repository in place of ShellCheck's, and
 /// the two programs. A process of its own writes the programs, so no process that another test
@@ -80,6 +81,9 @@ impl Checkout {
     fn command(&self, program: &str) -> Command {
         let path = std::env::var("PATH").expect("PATH");
         let mut command = Command::new(program);
+        for variable in GIT_OF_A_HOOK {
+            command.env_remove(variable);
+        }
         command
             .env(
                 "PATH",
@@ -244,4 +248,29 @@ fn a_source_that_is_not_the_pinned_one_is_refused_in_every_mode() {
     refused("has a different revision");
     git(&["checkout", "-q", "HEAD~1"]);
     checkout.accepts(&["--verify-only"]);
+}
+
+/// A hook of git, such as `pre-push`, can run these tests. Its variables name its own repository,
+/// and the setup commits.
+#[test]
+fn a_run_from_a_git_hook_leaves_the_repository_of_the_hook_alone() {
+    let hook = Checkout::new("hook");
+    let repository = hook.path().join("upstream/.git");
+    let head = || {
+        let mut git = hook.command("git");
+        git.arg("--git-dir").arg(&repository);
+        git.args(["rev-parse", "HEAD"]).output().expect("start git")
+    };
+    let before = head();
+    assert!(before.status.success(), "{before:?}");
+    let another_test =
+        "oracle_script::arguments_other_than_one_mode_are_refused_before_anything_is_fetched";
+    let ran = Command::new(std::env::current_exe().expect("this test binary"))
+        .args(["--exact", another_test])
+        .env("GIT_DIR", &repository)
+        .output()
+        .expect("start this test binary");
+    let printed = String::from_utf8_lossy(&ran.stdout);
+    assert_eq!(head(), before, "{printed}");
+    assert!(printed.contains("1 passed"), "{printed}");
 }
