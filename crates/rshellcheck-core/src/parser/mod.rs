@@ -543,6 +543,9 @@ enum Outcome {
     Read,
     /// It did not, in the script or in backticks.
     Refused,
+    /// The same as the next one, in backticks or in the argument of `trap`. Upstream keeps the file
+    /// around these commands.
+    RefusedExpressionInAText,
     /// The shell reads an expression where the parser takes a directive for a comment. Upstream has
     /// no tree for such a file.
     RefusedExpression,
@@ -2290,7 +2293,7 @@ fn finish_parse(parser: impl Fn() -> Parser) -> DetailedParse {
     };
     // Behind a directive, a `disable=` that hides the stop must not make the parser go on.
     let is_refused = !directives.is_empty() && lenient.outcome != Outcome::Read;
-    let is_refused_expression = lenient.outcome == Outcome::RefusedExpression;
+    let is_refused_expression = lenient.outcome >= Outcome::RefusedExpressionInAText;
     let is_taken = lenient.reading_of_the_shell == ReadingOfTheShell::Taken;
     if !(is_refused_expression || is_taken && (is_refused || has_stopped(&parsed.output))) {
         return parsed;
@@ -2299,12 +2302,13 @@ fn finish_parse(parser: impl Fn() -> Parser) -> DetailedParse {
         let mut strict = next_parser();
         strict.reading_of_the_shell = reading_of_the_shell;
         strict.sources.clone_from(&parsed.output.sources);
-        parse_to_output(&mut strict).output
+        let output = parse_to_output(&mut strict).output;
+        (output, strict.outcome)
     };
-    let mut output = parse_again(ReadingOfTheShell::Refused);
+    let (mut output, outcome) = parse_again(ReadingOfTheShell::Refused);
     // A directive with a carriage return in it is a comment there too, also in an expression.
-    if is_refused_expression && output.root.is_some() {
-        output = parse_again(ReadingOfTheShell::Upstream);
+    if is_refused_expression && output.root.is_some() && outcome == Outcome::Read {
+        (output, _) = parse_again(ReadingOfTheShell::Upstream);
     }
     let error = parsed.syntax_error.as_ref();
     let is_missed =

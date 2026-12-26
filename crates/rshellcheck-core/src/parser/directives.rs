@@ -13,6 +13,7 @@ use super::Severity;
 use super::Shell;
 use super::Token;
 use super::bash_refusals::after_continuations;
+use crate::Dialect;
 use crate::interface::ExtendedAnalysisMode;
 use crate::syntax_error::Construct;
 use reblessive::Stk;
@@ -271,6 +272,13 @@ impl Parser {
 
     /// See [`Parser::refuse_arithmetic_with_a_directive`]. dash has no arithmetic in `((..))`.
     fn is_arithmetic_with_a_directive(&self, start: usize, token: &Token) -> bool {
+        // Each other subshell and `$(..)` comes here too, so the cheapest question is the first one. A
+        // line continuation can split the parentheses.
+        let first = start + usize::from(self.input[start] == '$');
+        let second = after_continuations(&self.input, first + 1);
+        if self.input.get(second) != Some(&'(') {
+            return false;
+        }
         let is_in_there = |place: &&DirectivePlace| {
             place.text == self.text_hash && (start..self.idx).contains(&place.index)
         };
@@ -287,7 +295,7 @@ impl Parser {
             return false;
         }
         let apart = self.texts_apart_from_the_expression(start, token);
-        let end = self.end_of_the_expression(start, &apart);
+        let end = self.end_of_the_expression(second + 1, &apart);
         end.is_some_and(|end| {
             directives.any(|place| {
                 place.index < end && !apart.iter().any(|range| range.contains(&place.index))
@@ -323,17 +331,17 @@ impl Parser {
         found
     }
 
-    /// Where the `))` is that closes the `((` or `$((` at `start`. The shell counts the parentheses, also
-    /// those in comments. `None` if there is only one `(`, or if they close apart: then it reads
-    /// commands. A line continuation can split both. bash refuses one in the `))` of a `((`, whatever
-    /// is in there.
+    /// Where the `))` is that closes the `((` or `$((` before `start`. The shell counts the parentheses,
+    /// also those in comments. `None` if they close apart: then it reads commands. dash does not: it
+    /// reads on to the next `))`, and refuses the script without one. A line continuation can split
+    /// the `))`. bash refuses that for a `((`, whatever is in there.
     fn end_of_the_expression(&self, start: usize, apart: &[Range<usize>]) -> Option<usize> {
-        let first = start + usize::from(self.input[start] == '$');
-        let second = after_continuations(&self.input, first + 1);
-        if self.input.get(second) != Some(&'(') {
-            return None;
-        }
-        let mut at = second + 1;
+        // The caller gives no `((` for these. Of the shells checked as sh, only dash was run.
+        let is_always_an_expression = matches!(
+            self.parse_dialect,
+            Dialect::Sh | Dialect::Dash | Dialect::BusyboxSh
+        );
+        let mut at = start;
         let mut depth = 1;
         while let Some(character) = self.input.get(at) {
             if let Some(text) = apart.iter().find(|range| range.start == at) {
@@ -348,11 +356,17 @@ impl Parser {
             }
             if depth == 0 {
                 let next = after_continuations(&self.input, at + 1);
-                return (self.input.get(next) == Some(&')')).then_some(at);
+                if self.input.get(next) == Some(&')') {
+                    return Some(at);
+                }
+                if !is_always_an_expression {
+                    return None;
+                }
+                depth = 1;
             }
             at += 1;
         }
-        None
+        is_always_an_expression.then_some(at)
     }
 
     /// Whether a `#` at the cursor starts a comment for the shell. It does not inside a word, also

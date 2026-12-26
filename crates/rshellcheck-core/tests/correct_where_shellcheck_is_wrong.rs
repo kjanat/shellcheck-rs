@@ -1195,8 +1195,12 @@ fn a_directive_with_a_carriage_return_is_no_comment_in_an_expression() {
     for script in [
         format!("((1 + 2\n{directive}\n))"),
         format!("echo $((1 + 2\n{directive}\n))"),
+        format!("trap '((1 + 2\n{directive}\n))' EXIT"),
+        format!("value=`((1 + 2\n{directive}\n))`; export value"),
     ] {
-        assert_eq!(codes(Shell::Bash, &script), [1073, 1009, 1072], "{script}");
+        let mut found = codes(Shell::Bash, &script);
+        found.retain(|code| *code != 2006);
+        assert_eq!(found, [1073, 1009, 1072], "{script}");
     }
     let apart = format!("((a\n{directive}\n) )");
     assert_eq!(codes(Shell::Bash, &apart), [1105, 1123, 1017]);
@@ -1210,6 +1214,47 @@ fn parentheses_in_a_directive_count_for_an_expression() {
     let expression = "((a # shellcheck disable=SC2086 ))\n) )\n";
     let found = codes(Shell::Bash, expression);
     assert!(found.contains(&1072) && !found.contains(&1126), "{found:?}");
+}
+
+/// bash reads commands where the parentheses of a `$((` close apart. dash reads an expression up to the
+/// next `))`, and refuses a script without one.
+#[test]
+fn dash_reads_an_expression_in_each_expansion_with_two_parentheses() {
+    for script in [
+        "echo $((echo a # shellcheck disable=SC2086\n) )",
+        "echo \"$(\\\n(echo a\n# shellcheck disable=SC2086\n)\n)\"",
+        "echo $((1 + 2 # shellcheck disable=SC2086 :)\n))",
+        "cat <<E\n$(( (1) # shellcheck disable=SC2086 )\n) \\\n)\nE",
+    ] {
+        for shell in [Shell::Sh, Shell::Dash, Shell::BusyboxSh] {
+            let found = codes(shell, script);
+            assert!(found.contains(&1072), "{shell:?}: {script}: {found:?}");
+        }
+        let found = codes(Shell::Bash, script);
+        assert!(!found.contains(&1072), "{script}: {found:?}");
+    }
+    // These are commands in dash too.
+    for script in [
+        "((echo a # shellcheck disable=SC2086\n) )",
+        "echo $( (echo a # shellcheck disable=SC2086\n))",
+        "echo $((1 + $(echo 2 # shellcheck disable=SC2086\n)))",
+    ] {
+        let found = codes(Shell::Dash, script);
+        assert!(!found.contains(&1072), "{script}: {found:?}");
+    }
+}
+
+/// Each `$(..)` with the directive in it was looked at for each `$(..)` around it. This took over half a
+/// minute.
+#[test]
+fn a_directive_deep_in_expansions_takes_no_longer() {
+    let depth = 1000;
+    let (open, close) = (": $(".repeat(depth), ")".repeat(depth));
+    let script = format!("{open}a # shellcheck disable=SC2086\n{close}");
+    let started = std::time::Instant::now();
+    assert!(codes(Shell::Bash, &script).contains(&1126));
+    let took = started.elapsed();
+    assert!(took < std::time::Duration::from_secs(10), "{took:?}");
 }
 
 /// The text of a `trap` in `$'..'` has places of its own, which are those of other lines here.
@@ -1361,8 +1406,11 @@ fn a_refused_sourced_file_is_reported() {
             assert_eq!(codes(shell, library), [1094, 2154], "{shell}: {library:?}");
         }
     }
-    // An error in backticks or in the argument of `trap` does not end the parse around it.
+    // An error in backticks or in the argument of `trap` does not end the parse around it. Behind an
+    // assignment, ShellCheck takes the directive for a comment as well.
     for library in [
+        "((a = 1)); ((x=1 # shellcheck disable=2\n))\nvalue=1\n",
+        "a[$((x=1 # shellcheck disable=2\n))]=2\nvalue=1\n",
         "value=1; : `((1 + 2 # shellcheck disable=2\n))`\n",
         "value=1; trap '((1 + 2 # shellcheck disable=2\n))' EXIT\n",
         "value=1; ((1 + 2 # a comment\n))\n",

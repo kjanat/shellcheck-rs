@@ -1215,9 +1215,11 @@ SC1009 and SC1072. A line continuation between the parentheses changes nothing, 
 feed and `(1 + 2`. bash refuses one between the two that close a `((..))`, whatever is in there. The
 body of a function in `((..))` is an expression for bash too.
 
-For dash and sh, `((` opens two subshells, so the directive is a comment there. It is one in both shells if the parentheses close apart, as in `((echo a # shellcheck disable=2086`, a
-line feed and `) )`. The shell counts the parentheses in the comment too. In a `$(..)` inside the
-expression, the `#` starts a comment as everywhere.
+For dash and sh, `((` opens two subshells, so the directive is a comment there. For bash it is one if
+the parentheses close apart, as in `((echo a # shellcheck disable=2086`, a line feed and `) )`. The
+shell counts the parentheses in the comment too. The same goes for `$((` in bash, but not in dash:
+dash reads an expression up to the next `))`, and refuses the script with `Missing '))'` if there
+is none. In a `$(..)` inside the expression, the `#` starts a comment as everywhere.
 
 The shell does refuse a body with nothing but a directive in it, or an `&&` with only a directive
 behind it. Both tools refuse those too, with the same findings. That also goes for these scripts
@@ -1249,7 +1251,8 @@ then gets a false SC2154.
 
 With such a directive in an expression, the port gives SC1094 too, and leaves out the file as the
 message says. So a variable that is set there gets SC2154 in both tools, also where bash goes on
-behind a `((..))` with an error in it and does set the variable.
+behind a `((..))` with an error in it and does set the variable. Some of these files have no error
+for ShellCheck, such as one with `((x=1 # shellcheck disable=2086`. Then the port gives no SC1094.
 
 ---
 

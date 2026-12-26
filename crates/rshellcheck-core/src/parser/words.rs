@@ -1750,8 +1750,7 @@ impl Parser {
             // `tryWithErrors` puts back Parsec's state, and the notes are in that.
             sub.notes.clear();
         }
-        // Upstream keeps the file around these commands.
-        sub.outcome = sub.outcome.min(super::Outcome::Refused);
+        sub.outcome = sub.outcome.min(super::Outcome::RefusedExpressionInAText);
         self.merge_sub(sub);
         if failed {
             // `tryWithErrors .. <|> return []`: the error and the contexts it

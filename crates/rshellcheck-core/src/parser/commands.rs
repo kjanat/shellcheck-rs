@@ -1361,14 +1361,21 @@ impl Parser {
         for nested in std::mem::take(&mut sub.sources) {
             self.record_source(&nested);
         }
-        let failed = root.is_none()
-            || sub.has_committed_failure()
-            || sub.outcome == super::Outcome::RefusedExpression;
-        if failed {
+        if root.is_none() || sub.has_committed_failure() {
             // `included <|> failed`: `try` rewinds the parse notes too, and
             // `inSeparateContext` the problems, so nothing of the attempt is
             // kept -- not even the ids, which Parsec's state holds as well.
             return None;
+        }
+        if sub.outcome == super::Outcome::RefusedExpression {
+            // As in [`super::finish_parse`]. Upstream has no tree for most of these files.
+            let upstream = super::ReadingOfTheShell::Upstream;
+            let reading = std::mem::replace(&mut self.reading_of_the_shell, upstream);
+            let directives = std::mem::take(&mut self.directives_as_comments);
+            let root = stk.run(|stk| self.sub_read(stk, name, script)).await;
+            self.reading_of_the_shell = reading;
+            self.directives_as_comments = directives;
+            return root;
         }
         self.next_id = sub.next_id;
         self.next_serial = sub.next_serial;
