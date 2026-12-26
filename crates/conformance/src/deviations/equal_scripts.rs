@@ -891,22 +891,33 @@ pub(super) fn unicode_minus(
 
 /// Each `-` of the arithmetic in a script that is another character there, and each `$((..))` and
 /// `((..))`, as bytes of the script. A dash that is a word of a command, as in
-/// `$((echo – a) )`, is no such `-`.
+/// `$((echo – a) )`, is no such `-`. One in an array index is none either: bash takes it for the
+/// text of a key when the array is associative.
 fn unicode_operators(
     script: &str,
     parsed: &ParseOutput,
 ) -> (Vec<(usize, usize)>, Vec<Range<usize>>) {
     let (mut dashes, mut arithmetic) = (Vec::new(), Vec::new());
+    // Each index, and each expansion with arithmetic that can be in one.
+    let (mut in_an_index, mut in_an_expansion) = (Vec::new(), Vec::new());
     let Some(root) = &parsed.root else {
         return (dashes, arithmetic);
     };
     let lines = Lines::of(script);
+    let place_of = |token: &Token| {
+        let (from, to) = parsed.positions.get(&token.id())?;
+        Some(lines.byte_of(from)?..lines.byte_of(to)?)
+    };
     root.visit_preorder(&mut |token| {
-        let place = || {
-            let (from, to) = parsed.positions.get(&token.id())?;
-            Some(lines.byte_of(from)?..lines.byte_of(to)?)
-        };
+        let place = || place_of(token);
+        if let InnerToken::T_Assignment { indices, .. }
+        | InnerToken::T_IndexedElement { indices, .. }
+        | InnerToken::TA_Variable { indices, .. } = &*token.inner
+        {
+            in_an_index.extend(indices.iter().filter_map(place_of));
+        }
         match &*token.inner {
+            InnerToken::T_DollarBracket(_) => in_an_expansion.extend(place()),
             InnerToken::T_DollarArithmetic(_) | InnerToken::T_Arithmetic(_) => {
                 arithmetic.extend(place());
             }
@@ -919,6 +930,16 @@ fn unicode_operators(
             }
             _ => {}
         }
+    });
+    in_an_expansion.extend(arithmetic.iter().cloned());
+    let around = |ranges: &[Range<usize>], dash: &Range<usize>| {
+        let around = ranges.iter().filter(|range| holds(range, dash));
+        around.map(ExactSizeIterator::len).min()
+    };
+    dashes.retain(|&(start, end)| {
+        let dash = start..end;
+        let index = around(&in_an_index, &dash);
+        index.is_none_or(|index| around(&in_an_expansion, &dash).is_some_and(|one| one <= index))
     });
     (dashes, arithmetic)
 }
@@ -1175,6 +1196,9 @@ mod tests {
             "#!/bin/bash\necho \"$1\" | sed 's/a/b/ # c\n# d'\n",
             "#!/bin/bash\necho \"$1\" | sed '{\ns/a/b/\n}'\n",
             "#!/bin/bash\necho \"$1\" | sed 's/a/b/\\\nw'\n",
+            "#!/bin/bash\necho \"$1\" | sed \"s/\\//\\\\\n/g\"\n",
+            "#!/bin/bash\necho \"$1\" | sed 's/\\//\\\n/g'\n",
+            "#!/bin/bash\nsed \"s,/,\\,\\\\\n,g\" <<< \"$1\"\n",
         ] {
             assert_eq!(classes_of(&runner, script), [""; 0], "{script}");
         }
@@ -1418,7 +1442,8 @@ mod tests {
             "#!/bin/bash\necho $[1 – 2]; echo $1\n",
             "#!/bin/bash\nfor ((i = 1; i – 3; i++)); do echo $1; done\n",
             "#!/bin/bash\nx=$((1 – 2)); echo $x $1\n",
-            "#!/bin/bash\na[1 – 1]=3; echo ${a[0]}\n",
+            "#!/bin/bash\na[$((1 – 1))]=3; echo ${a[0]}\n",
+            "#!/bin/bash\na[$[1 – 1]]=3; echo ${a[0]}\n",
             "#!/bin/bash\ncat <<E\n$((1 – 2))\nE\n",
             "#!/bin/bash\necho $((1 – 2)); echo $[1 – 2] $1\n",
             "#!/bin/bash\necho $((1 – 2))    $1\n",
@@ -1430,9 +1455,8 @@ mod tests {
             "#!/bin/bash\nfoo_bar=1; ((FOO_BAR = 1 – 2)); echo \"$FOO_BAR\" \"$foo_bar\"\n",
             "#!/bin/bash\n((foo_bar = 1 – 2)); echo $foo_baz\n",
             "#!/bin/bash\n(( x = 3 )); echo $((1 – 2)) $((x–1))\n",
-            // It gives no error at a dash without spaces, nor at one in an index.
+            // It gives no error at a dash without spaces.
             "#!/bin/bash\nx=1; echo $((x–1))\n",
-            "#!/bin/bash\nx=1; a[2 – x]=1; echo \"${a[0]}\"\n",
             // It sees no `x` in the index and in the substring.
             "#!/bin/bash\na[2 – x]=1; echo \"${a[0]}\" \"$x\"; echo $((1 – 2))\n",
             "#!/bin/bash\na[2–x]=1; echo \"${a[0]}\" \"$x\"; echo $((1 – 2))\n",
@@ -1575,6 +1599,52 @@ mod tests {
             });
             let found = sanctioned(script, "-", None, &port, &oracle, Some(&runner));
             assert_eq!(ids(&found), [""; 0], "{script}");
+        }
+    }
+
+    /// bash prints 3 for the first one, whose index is the text `en–nl`.
+    #[test]
+    fn a_dash_in_an_array_index_is_no_unicode_minus() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        for script in [
+            "#!/bin/bash\ndeclare -A m; nl=1\nput() {\n  local -n map=$1\n  map[en–nl]=$2\n}\n\
+             put m 3; echo \"${m[@]}\"\n",
+            "#!/bin/bash\neval \"declare -A a\"; a[x – 1]=2\n",
+            "#!/bin/bash\nx=-A; declare $x a; a=([x – 1]=2)\n",
+            "#!/bin/bash\na[$(ls) – 1]=2\n",
+        ] {
+            let (mut port, oracle) = answers(&runner, script, "-");
+            assert_eq!(port, oracle, "{script}");
+            let (line, before) = script
+                .lines()
+                .enumerate()
+                .find_map(|(line, text)| Some((line, text.split_once('–')?.0)))
+                .expect("a dash");
+            let number = |n: usize| i64::try_from(n).expect("a small number") + 1;
+            let column = number(before.chars().count());
+            port.push(CommentKey {
+                line: number(line),
+                column,
+                end_line: number(line),
+                end_column: column + 1,
+                message: "This is a unicode dash. Delete and retype as ASCII minus.".to_string(),
+                level: "error".to_string(),
+                ..key(UNICODE_DASH)
+            });
+            port.sort_by_key(|k| (k.line, k.column));
+            let found = sanctioned(script, "-", None, &port, &oracle, Some(&runner));
+            assert_eq!(ids(&found), [""; 0], "{script}");
+        }
+        // The port reports these, also for an associative array.
+        for script in [
+            "#!/bin/bash\n((a[x – 1] = 2))\n",
+            "#!/bin/bash\necho $((a[x – 1])) $((1 – 2))\n",
+        ] {
+            let (port, _) = answers(&runner, script, "-");
+            assert!(port.iter().any(|k| k.code == UNICODE_DASH), "{script}");
+            assert_eq!(classes_of(&runner, script), [""; 0], "{script}");
         }
     }
 

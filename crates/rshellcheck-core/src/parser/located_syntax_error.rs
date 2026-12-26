@@ -38,6 +38,9 @@ pub(super) enum TextInTheScript {
 /// Text of the script that some shells parse when they run the command that holds it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum NestedText {
+    /// The index of an assignment, whose array can be associative.
+    AssignedIndex,
+    /// The index of a variable in arithmetic.
     ArrayIndex,
     Backticks,
     HereDocument,
@@ -49,7 +52,9 @@ impl NestedText {
     /// with the script than bash does.
     const fn is_parsed_later(self, shell: Shell) -> bool {
         match self {
-            Self::ArrayIndex | Self::Backticks => matches!(shell, Shell::Bash),
+            Self::AssignedIndex | Self::ArrayIndex | Self::Backticks => {
+                matches!(shell, Shell::Bash)
+            }
             Self::HereDocument => matches!(shell, Shell::Bash | Shell::Ksh),
             Self::TrapArgument => true,
         }

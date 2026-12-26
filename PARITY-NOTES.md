@@ -243,6 +243,12 @@ Another one is a divergence. A dash counts only where the port reads an operator
 arithmetic. In `$((echo – a) )` it is a word of a command, and an SC1100 there is a
 divergence.
 
+In an array index the dash can be right. bash takes any text for the key of an associative
+array, and a script can declare one in a way that neither tool sees, as with `eval` or
+`local -n`. For the index of an assignment, such as `a[x – 1]=2`, both tools report nothing.
+For the one in `((a[x – 1] = 2))` the port gives SC1100 and ShellCheck SC1105. No class covers
+that, so it counts as a divergence.
+
 What ShellCheck finds in only one of the two scripts must come from the dash. So the harness
 also asks it about the script itself again, and a report that it does not give is a
 divergence. Where it gives SC1102 or SC1105 at the arithmetic with the dash, it may change
@@ -250,8 +256,9 @@ its findings there. SC2031, SC2034, SC2086, SC2153 and SC2154 may change anywher
 `x=1; echo $((x – 1))` it calls `x` unused. Where it stops with SC1072 at the dash, it has
 read nothing below. Any other finding must be the same for both scripts.
 
-In ``x=`expr $(((2 + 1) – n))` `` ShellCheck gives SC1072 at the dash, but still analyses the
-rest of the script. That counts as a divergence, although the port is right.
+In ``x=`expr $(((2 + 1) – n))`; cd /a`` ShellCheck gives SC1072 at the dash, but still analyses
+the rest of the script and finds SC2164. In `x=1; export y=$((x – 1))` it gives SC2155 for the
+command that it reads. Both count as a divergence, although the port is right.
 
 No class covers a dash in `((x –= 2))`, `((x––))` or `((x—))`. The port gives ShellCheck's
 SC1105 and also SC1100, and that still counts as a divergence. bash refuses all three.
@@ -1797,6 +1804,9 @@ there, each finding at its place, and ShellCheck's answer must equal that or sat
 another class. ShellCheck's findings with other codes must be the same for both
 scripts, and so must those outside the commands with such an escape. As for
 `unicode-minus`, ShellCheck must give the same report when it is asked again.
+
+Only the port gives SC2086 for `x=$'\x1\t'; echo $x`, whose value has a tab. That counts as a
+divergence, although the port is right.
 
 ## SC9002: signal-only cleanup traps
 

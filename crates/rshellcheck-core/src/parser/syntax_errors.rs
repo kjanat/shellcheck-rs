@@ -942,7 +942,10 @@ impl Parser {
     /// Whether `a[..]` or `$[..]` has a parenthesis that is no word in a shell that reads the text
     /// as plain words.
     fn has_a_bare_parenthesis(&self, start: usize) -> bool {
-        let is_the_whole_input = self.nested_text == Some(NestedText::ArrayIndex);
+        let is_the_whole_input = matches!(
+            self.nested_text,
+            Some(NestedText::AssignedIndex | NestedText::ArrayIndex)
+        );
         let mut depth = 0;
         let mut before = None;
         for character in self.unquoted_from(start) {

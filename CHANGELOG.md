@@ -41,6 +41,8 @@
 
 - A test that goes on after a backslash and a line break, such as `[[ $a \` and
   `!= $b ]]`, is valid. The parser refused it.
+- A dash such as `–` in the index of an assignment, as in `a[x – 1]=2`, no longer gets
+  SC1100. The array can be associative, and then the index is any text.
 - `builtin declare -A map` and `command declare -A map` declare an associative
   array, so its keys no longer get SC2154.
 - SC1133 also reports a line in a `case` expression, or after `select x`, that starts
