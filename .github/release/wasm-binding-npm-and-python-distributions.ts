@@ -3,7 +3,8 @@
  * WASM binding, and install each one in isolation to run it.
  *
  * Command line: `node wasm-binding-npm-and-python-distributions.ts
- * build DIRECTORY [--wasm MODULE] | test DIRECTORY`.
+ * build DIRECTORY [--wasm MODULE] | test DIRECTORY |
+ * extract-module RELEASE MODULE`.
  */
 import { arg, cli, command, flag } from '@kjanat/dreamcli';
 import {
@@ -34,6 +35,7 @@ import {
 	readStringAtTomlKeyPath,
 	sha256HexDigest,
 } from './release-binary-build-and-packaging-pipeline.ts';
+import { readFilesOfReleaseArchive } from './tar-gzip-and-zip-archive-formats.ts';
 
 export const wasmBindingManifestFileName = 'binding-packages.json';
 const bundledWasmModuleFileName = 'rshellcheck_wasm.wasm';
@@ -44,6 +46,29 @@ export function copyFilePreservingTimestamps(source: string, destination: string
 	copyFileSync(source, destination);
 	const status = statSync(source);
 	utimesSync(destination, status.atime, status.mtime);
+}
+
+/** The one WASM module in the npm package of a downloaded release. Old releases name it `shellcheck_wasm.wasm`. */
+export function readWasmModuleOfPublishedBinding(releaseDirectory: string): Buffer {
+	const manifest = requireJsonObject(
+		parseJsonText(readFileSync(path.join(releaseDirectory, wasmBindingManifestFileName), 'utf8')),
+		wasmBindingManifestFileName,
+	);
+	const npmPackages = requireJsonArray(manifest['packages'], 'binding packages')
+		.map((entry) => requireJsonObject(entry, 'binding package'))
+		.filter((entry) => entry['kind'] === 'npm');
+	const [npmPackage] = npmPackages;
+	if (npmPackage === undefined || npmPackages.length !== 1) {
+		throw new Error(`${wasmBindingManifestFileName} must list exactly one npm package`);
+	}
+	const name = requireStringField(npmPackage, 'name', 'binding package');
+	const modules = [...readFilesOfReleaseArchive(name, readFileSync(path.join(releaseDirectory, name)))]
+		.filter(([memberPath]) => memberPath.endsWith('.wasm'));
+	const [module] = modules;
+	if (module === undefined || modules.length !== 1) {
+		throw new Error(`${name} must hold exactly one WASM module, not ${modules.length}`);
+	}
+	return module[1];
 }
 
 export function buildWasmBindingDistributions(requestedDirectory: string, wasmModulePath: string): void {
@@ -220,6 +245,13 @@ if (import.meta.main) {
 				.description('Install each distribution into its own environment and check two scripts')
 				.arg('directory', distributionDirectoryArgument)
 				.action(({ args }) => installAndRunWasmBindingDistributions(args.directory)),
+		)
+		.command(
+			command('extract-module')
+				.description('Write the WASM module of a downloaded release to a file')
+				.arg('release', arg.path({ type: 'directory' }).describe('Directory of the downloaded release'))
+				.arg('module', arg.path().describe('File that receives the module'))
+				.action(({ args }) => writeFileSync(args.module, readWasmModuleOfPublishedBinding(args.release))),
 		)
 		.run();
 }
