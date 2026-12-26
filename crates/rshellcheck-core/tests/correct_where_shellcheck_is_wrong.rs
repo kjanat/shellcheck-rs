@@ -1020,7 +1020,15 @@ fn a_directive_without_a_command_does_not_end_the_parse() {
         (bash, "builtin a @\neval $1 @\nexport b=$1 @\n", &[1126; 3]),
         (bash, "let x=$1 @\necho $x\n", &[1126]),
         (bash, "[[ $1 && @\n$2 ]] @\n", &[1126, 1126]),
-        (bash, "(( $1 + 2 @\n))\necho $1\n", &[1126]),
+        (
+            bash,
+            "((echo $1 @\necho $1 @\n) )\necho $1\n",
+            &[1126, 1126],
+        ),
+        (bash, "x=$((echo $1 @\n) )\necho $x\n", &[1126]),
+        (&[Shell::Dash], "((echo $1 @\n))\necho $1\n", &[1126]),
+        (both, "a= @\nb @\necho $a\n", &[1126, 1126]),
+        (both, "x=1 @\rb\necho $1 $x\n", &[1126]),
         (both, "[ -n \"$1\" @\n]\necho $1\n", &[1126]),
         // Below a keyword and beside it.
         // The one beside `then` stands before a command.
@@ -1040,12 +1048,15 @@ fn a_directive_without_a_command_does_not_end_the_parse() {
         (both, "{ echo a\\\\\n@\n}\necho $1\n", &[1123]),
     ] {
         for shell in shells {
-            let with_a_comment = places(*shell, &script.replace('@', COMMENT));
+            let with_a_comment = script.replace('@', COMMENT).replace('\r', "_");
+            let with_a_comment = places(*shell, &with_a_comment);
             assert!(
                 !with_a_comment.iter().any(|place| place.4 == 1072),
                 "{shell:?}: {script}"
             );
-            let found = places(*shell, &script.replace('@', DIRECTIVE));
+            let mut found = places(*shell, &script.replace('@', DIRECTIVE));
+            // A carriage return in a plain comment ends the parse.
+            found.retain(|place| place.4 != 1017);
             let (in_the_wrong_place, rest): (Vec<_>, Vec<_>) = found
                 .into_iter()
                 .partition(|place| [1123, 1124, 1126].contains(&place.4));
@@ -1084,6 +1095,47 @@ fn a_hash_in_a_word_starts_no_directive() {
             [1070, 1072].iter().any(|code| codes.contains(code)),
             "{script:?}: {codes:?}"
         );
+    }
+}
+
+/// In an expression, the shell reads no comments. bash and ksh read one in both, and dash in the second.
+#[test]
+fn a_directive_in_an_expression_is_no_comment() {
+    for (shells, script) in [
+        (
+            [Shell::Bash, Shell::Ksh].as_slice(),
+            "((1 + 2 # shellcheck disable=SC2086\n))",
+        ),
+        (
+            &[Shell::Bash, Shell::Dash, Shell::Ksh],
+            "echo $((1 + 2 # shellcheck disable=SC2086\n))",
+        ),
+    ] {
+        for shell in shells {
+            let codes = codes(*shell, script);
+            assert!(codes.contains(&1072), "{shell:?}: {script}: {codes:?}");
+            assert!(!codes.contains(&1126), "{shell:?}: {script}: {codes:?}");
+        }
+    }
+}
+
+/// The text of a `trap` in `$'..'` has places of its own, which are those of other lines here.
+#[test]
+fn a_misplaced_directive_in_a_trap_changes_no_other_directive() {
+    let script =
+        "trap $'a\\n# shellcheck disable=SC2086' EXIT\n# shellcheck disable=SC2086\necho $1";
+    assert_eq!(codes(Shell::Bash, script), [1126]);
+    let index = "trap 'a[$(b # shellcheck disable=SC2086\n)]=2' EXIT";
+    assert_eq!(codes(Shell::Bash, index), [1126]);
+}
+
+/// A `disable=` that hides the end of the parse does not make the script one that parses.
+#[test]
+fn a_disabled_syntax_error_is_still_one() {
+    for (code, rest) in [(1089, ")"), (1070, "{ a; } b"), (1088, "echo a(b)")] {
+        let script =
+            format!("# shellcheck disable={code}\n:\necho $1 # shellcheck disable=2\n{rest}");
+        assert_eq!(codes(Shell::Bash, &script), [1073, 1126, 1072], "{code}");
     }
 }
 

@@ -1173,7 +1173,7 @@ Such a directive sets nothing. Each one gets one warning, also when several stan
 | The directive stands                                                              | Code   |
 | --------------------------------------------------------------------------------- | ------ |
 | before `fi`, `then`, `done`, `}`, `)`, `;;`, a function body or another such part | SC1123 |
-| on its own line before a branch or the `esac` of a `case`                         | SC1124 |
+| behind the `;;` of a branch, or on its own line behind the `in` of a `case`       | SC1124 |
 | behind a command, behind `&&`, `\|\|`, `\|`, `!`, `time` or `in`, in `[[ ]]`      | SC1126 |
 | at the end of the script                                                          | SC1126 |
 
@@ -1190,11 +1190,17 @@ must be the oracle's if it has one. What the port says of the keys, such as SC11
 must be what the oracle says of the same directive in front of a command. The port can also read the
 script as ShellCheck does, and must then give all that ShellCheck gives.
 
-The harness also asks bash and dash whether each `#` starts a comment. Then a `(` behind it changes
+The harness also asks bash and dash whether each `#` starts a comment. Then `&&&` behind it changes
 nothing, and neither does a line feed in front of it. Behind `}`, a backslash and a line feed, the
 `#` does not start one, and both tools refuse that script. The harness does not ask whether the shell
 accepts all of the script. In `[[ a # shellcheck disable=2086`, a line feed and `]]`, bash reports an
 error, and both tools accept that with a plain comment. So the port does so with the directive.
+
+bash reads `((1 + 2 # shellcheck disable=2086`, a line feed and `))` as an expression, and refuses the
+`#` when it runs. dash does the same for `$((`. The port then gives ShellCheck's findings, SC1073,
+SC1009 and SC1072. For dash and sh, `((` opens two subshells, so the directive is a comment there. It
+is one in both shells if the parentheses close apart, as in `((echo a # shellcheck disable=2086`, a
+line feed and `) )`.
 
 The shell does refuse a body with nothing but a directive in it, or an `&&` with only a directive
 behind it. Both tools refuse those too, with the same findings. That also goes for these scripts
@@ -1205,8 +1211,18 @@ that the shell accepts, which are bugs to fix here:
 - `time -p` with nothing behind it, with or without a directive.
 
 A directive in an array, as in `a=( # shellcheck disable=2086`, does not end the parse. Both tools
-take its text for elements of the array. For `x= # shellcheck disable=2086` both tools give SC1007,
-which they do not give for `x= # a comment`.
+take its text for elements of the array. Behind `x=`, ShellCheck reads on and gives a false SC1007, as
+if a value stood there. The port does not.
+
+These scripts have no twin, and count as a divergence:
+
+- The directive is in the argument of `trap`, in `$'..'` with a `\n` before it. Both tools give the
+  line that it would have if the `\n` were a line feed.
+- The whole script disables SC1072, and the directive is below a finding of the parser, such as the
+  SC1091 of `. ./lib.sh`. Item 19 has the same limit.
+
+`rshellcheck -a` says nothing of such a directive in a sourced file. ShellCheck and the port keep only
+some findings of the parser there. ShellCheck gives SC1094, that the file does not parse.
 
 ---
 

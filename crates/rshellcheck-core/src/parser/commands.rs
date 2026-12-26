@@ -3162,6 +3162,7 @@ impl Parser {
                 "Parsing stopped here. Mismatched keywords or invalid parentheses?",
             )
         };
+        self.outcome = super::Outcome::Refused;
         self.problem_at(p, p, Severity::ErrorC, code, message);
         if self.needs_error(Some(code)) {
             let error = self.unread_rest(stk, code).await;

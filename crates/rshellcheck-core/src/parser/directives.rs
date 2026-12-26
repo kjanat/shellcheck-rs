@@ -1,12 +1,16 @@
 //! ShellCheck directive annotations (`# shellcheck ...`).
 use super::ALMOST_SPACE_CHARS;
 use super::Annotation;
+use super::FilePosition;
+use super::InnerToken;
 use super::Mark;
 use super::PResult;
 use super::Parser;
 use super::Position;
 use super::ReadingOfTheShell;
 use super::Severity;
+use super::Shell;
+use super::Token;
 use crate::interface::ExtendedAnalysisMode;
 use crate::syntax_error::Construct;
 use reblessive::Stk;
@@ -17,6 +21,21 @@ pub(super) const BEFORE_HALF_A_COMMAND: i64 = 1123;
 pub(super) const BEFORE_A_CASE_BRANCH: i64 = 1124;
 /// The code for a directive with a command only before it, or in the middle of one.
 pub(super) const BEHIND_THE_COMMANDS: i64 = 1126;
+/// All of them.
+pub(super) const WRONG_PLACE: [i64; 3] = [
+    BEFORE_HALF_A_COMMAND,
+    BEFORE_A_CASE_BRANCH,
+    BEHIND_THE_COMMANDS,
+];
+
+/// Where a directive starts. The parser reads a text in quotes or backticks apart, and its places can
+/// be those of other lines of the script. So this has the place in the text that the parser reads too.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct DirectivePlace {
+    in_the_file: FilePosition,
+    index: usize,
+    length_of_the_text: usize,
+}
 
 /// A directive where no command can follow.
 #[derive(Debug, Clone, Copy)]
@@ -92,11 +111,7 @@ impl Parser {
     async fn read_annotation_keys(&mut self, stk: &mut Stk) -> PResult<Vec<Annotation>> {
         let out = self.read_annotation_line()?;
         if !self.eof() {
-            let has_a_waiting_here_document = !self.pending_heredocs.is_empty();
             self.linefeed(stk).await?;
-            if has_a_waiting_here_document {
-                self.end_of_a_lone_directive = Some(self.idx);
-            }
         }
         while self.line_whitespace().is_ok() {}
         Ok(out)
@@ -178,7 +193,7 @@ impl Parser {
     /// Whether the directives at `places`, from `start` to the cursor, stand before the end of the
     /// script or of a construct. Upstream refuses them for the command that is not there. For the
     /// shell they are comments, so each gets a warning and sets nothing. One with a carriage return
-    /// in it, or above a here document, counts as a comment too where the script has another error.
+    /// in it counts as a comment too where the script has another error.
     pub(super) async fn are_idle_directives(
         &mut self,
         stk: &mut Stk,
@@ -219,9 +234,47 @@ impl Parser {
     /// The next pass reads this directive as a comment. The strict reading is the last pass.
     fn found_a_misplaced_directive(&mut self, place: Position, directive: MisplacedDirective) {
         if !self.reading_of_the_shell.is_refused() {
-            let place = self.file_pos(place);
+            let place = self.directive_place(self.index_of(place), place);
             self.misplaced_directives.push((place, directive));
         }
+    }
+
+    fn directive_place(&self, index: usize, position: Position) -> DirectivePlace {
+        DirectivePlace {
+            in_the_file: self.file_pos(position),
+            index,
+            length_of_the_text: self.input.len(),
+        }
+    }
+
+    /// Whether `token` starts with the `((` or `$((` at `start` and ends with a `))` that closes it,
+    /// and a directive in it is read as a comment. The parser found commands in there. The shell reads
+    /// an expression, in which a `#` starts no comment. dash has no arithmetic in `((..))`.
+    pub(super) fn is_arithmetic_with_a_directive(&self, start: usize, token: &Token) -> bool {
+        let is_in_there = |place: &DirectivePlace| {
+            place.length_of_the_text == self.input.len() && (start..self.idx).contains(&place.index)
+        };
+        if !self.directives_as_comments.keys().any(is_in_there) {
+            return false;
+        }
+        let is_arithmetic_in_the_shell = match self.parse_shell_type() {
+            Shell::Bash | Shell::Ksh => true,
+            Shell::Sh | Shell::Dash | Shell::BusyboxSh => self.input[start] == '$',
+        };
+        let range = |token: &Token| {
+            let (start, end) = self.positions.get(&token.id())?;
+            Some((self.index_of(*start), self.index_of(*end)))
+        };
+        let Some((_, end)) = range(token) else {
+            return false;
+        };
+        let inner = start + if self.input[start] == '$' { 2 } else { 1 };
+        let mut is_closed_at_once = false;
+        token.visit_preorder(&mut |token| {
+            is_closed_at_once |= matches!(&*token.inner, InnerToken::T_Subshell(_))
+                && range(token) == Some((inner, end - 1));
+        });
+        is_arithmetic_in_the_shell && is_closed_at_once
     }
 
     /// Whether a `#` at the cursor starts a comment for the shell. It does not inside a word, also
@@ -263,7 +316,7 @@ impl Parser {
         if self.directives_as_comments.is_empty() || self.peek() != Some('#') {
             return None;
         }
-        let place = self.file_pos(self.pos());
+        let place = self.directive_place(self.idx, self.pos());
         self.directives_as_comments.get(&place).copied()
     }
 

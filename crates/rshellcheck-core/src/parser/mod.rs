@@ -41,6 +41,7 @@ use crate::interface::Severity;
 use crate::interface::Shell;
 use crate::interface::System;
 use crate::interface::columns;
+use crate::parser::directives::DirectivePlace;
 use crate::parser::directives::MisplacedDirective;
 use crate::syntax_error::Construct;
 use crate::syntax_error::SyntaxError;
@@ -397,9 +398,10 @@ pub struct Parser {
     /// Where the last comment or directive ends.
     end_of_comment: Option<usize>,
     /// The directives that this pass found where no command can follow.
-    misplaced_directives: Vec<(FilePosition, MisplacedDirective)>,
+    misplaced_directives: Vec<(DirectivePlace, MisplacedDirective)>,
     /// Those of the passes before this one, which reads them as comments. See [`finish_parse`].
-    directives_as_comments: Rc<BTreeMap<FilePosition, MisplacedDirective>>,
+    directives_as_comments: Rc<BTreeMap<DirectivePlace, MisplacedDirective>>,
+    outcome: Outcome,
     pending_heredocs: Vec<PendingHereDoc>,
     /// While `$((` or `((` is tried as the shell reads it: whether a line feed went by with a here
     /// document waiting. `None` at any other time, when such a line feed starts the body.
@@ -518,6 +520,15 @@ enum ScriptFile {
     Checked,
     /// A file the checked script sources.
     Sourced,
+}
+
+/// Whether the parser came to the end. A `disable=` can hide the findings that say so.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Outcome {
+    Read,
+    /// It did not, in the script or in backticks. Or the shell finds something else than a comment
+    /// where the parser reads a directive as one.
+    Refused,
 }
 
 /// What a `disable=` of a directive does. See [`parse_script_ignoring_disables`].
@@ -725,6 +736,7 @@ impl Parser {
             end_of_comment: None,
             misplaced_directives: Vec::new(),
             directives_as_comments: Rc::default(),
+            outcome: Outcome::Read,
             pending_heredocs: Vec::new(),
             line_feed_passed: None,
             heredoc_bodies: Vec::new(),
@@ -1004,6 +1016,9 @@ impl Parser {
             && self.committed == committed
         {
             warn(self, pos);
+            if self.is_arithmetic_with_a_directive(m.idx, &t) {
+                self.outcome = Outcome::Refused;
+            }
             return Ok(t);
         }
         self.notes.truncate(notes);
@@ -1379,13 +1394,20 @@ impl Parser {
         let committed = self.committed;
         let frozen = self.frozen_contexts.clone();
         let syntax_errors = self.syntax_errors.len();
+        let outcome = self.outcome;
         let r = f(self, stk).await;
         let failed = r.is_err() || self.committed != committed;
         let end = self.idx;
         self.reset(m);
+        self.outcome = outcome;
         self.syntax_errors.truncate(syntax_errors);
         self.notes.truncate(notes);
-        self.problems.truncate(problems);
+        let forgotten = self.problems.split_off(problems);
+        if !self.reading_of_the_shell.is_refused() {
+            // Nothing reads an array index in the argument of `trap` a second time.
+            let is_kept = |problem: &ParseNote| directives::WRONG_PLACE.contains(&problem.code);
+            self.problems.extend(forgotten.into_iter().filter(is_kept));
+        }
         self.contexts = contexts;
         self.ann_contexts = annotations;
         self.committed = committed;
@@ -1470,6 +1492,9 @@ impl Parser {
         // [`Parser::problem_at`].
         if !self.committed {
             self.problems.extend(sub.problems);
+            if sub.outcome == Outcome::Refused {
+                self.outcome = Outcome::Refused;
+            }
             let nested = sub.nested_text;
             let shell = self.parse_shell_type();
             for error in sub.syntax_errors {
@@ -1489,6 +1514,7 @@ impl Parser {
             // original never reached, let alone reported on.
             return;
         }
+        self.outcome = Outcome::Refused;
         // The sub-parse reports against its own stack, which is the one it
         // froze when it committed.
         let outer = self.frozen_contexts.replace(contexts);
@@ -1866,7 +1892,8 @@ impl Parser {
     /// `skipAnnotationAndWarn`: a directive where a word would start is SC1126,
     /// and the comment is read so that whatever comes next fails on its own.
     fn skip_annotation_and_warn(&mut self) {
-        if self.at_annotation_prefix() {
+        let is_skipped = self.skip_misplaced_directive(directives::BEHIND_THE_COMMANDS);
+        if !is_skipped && self.at_annotation_prefix() {
             self.warn_of_a_misplaced_directive(self.pos(), directives::BEHIND_THE_COMMANDS);
             let _ = self.read_any_comment();
         }
@@ -2175,9 +2202,6 @@ pub fn parse_script_with(
         .output
 }
 
-/// The codes that say the parse failed or stopped short of the end.
-const STOPPED_PARSE_CODES: [i64; 6] = [1009, 1070, 1072, 1073, 1088, 1089];
-
 /// Haskell's `isAlpha`: a letter of the Unicode categories L. `char::is_alphabetic` takes a vowel
 /// sign and a circled letter too.
 fn is_letter(c: char) -> bool {
@@ -2229,11 +2253,9 @@ fn finish_parse(parser: impl Fn() -> Parser) -> DetailedParse {
         }
         Rc::make_mut(&mut directives).extend(lenient.misplaced_directives);
     };
-    let has_stopped = |output: &ParseOutput| {
-        let mut notes = output.notes.iter();
-        notes.any(|n| STOPPED_PARSE_CODES.contains(&n.code))
-    };
-    if lenient.reading_of_the_shell != ReadingOfTheShell::Taken || !has_stopped(&parsed.output) {
+    if lenient.reading_of_the_shell != ReadingOfTheShell::Taken
+        || lenient.outcome != Outcome::Refused
+    {
         return parsed;
     }
     let mut strict = parser();
@@ -2241,7 +2263,8 @@ fn finish_parse(parser: impl Fn() -> Parser) -> DetailedParse {
     strict.sources.clone_from(&parsed.output.sources);
     let output = parse_to_output(&mut strict).output;
     let error = parsed.syntax_error.as_ref();
-    let is_missed = !has_stopped(&output) && error.is_some_and(|error| error.stops_the_shell);
+    let is_missed =
+        strict.outcome == Outcome::Read && error.is_some_and(|error| error.stops_the_shell);
     DetailedParse {
         output,
         refused_by_the_shell: is_missed.then(|| Box::new(parsed.output)),
@@ -2283,6 +2306,7 @@ async fn parse_to_output_on(p: &mut Parser, stk: &mut Stk) -> DetailedParse {
         p.fail_implicitly();
     }
     if root.is_none() || committed_failure {
+        p.outcome = Outcome::Refused;
         // Haskell `parseShell`'s `Left err` branch: prRoot = Nothing, so no
         // analysis runs at all. Retain notes only from completed top-level
         // statements; speculative notes from the failing statement are discarded.
@@ -2317,6 +2341,7 @@ async fn parse_to_output_on(p: &mut Parser, stk: &mut Stk) -> DetailedParse {
     // failure is the file's: `mapM` in the parser monad has nothing to recover
     // with, so there is no tree to analyse after it.
     if p.has_committed_failure() {
+        p.outcome = Outcome::Refused;
         let mut notes = p.problems.clone();
         notes.extend(p.failure_notes());
         let syntax_error = p.fatal_syntax_error(stk).await;

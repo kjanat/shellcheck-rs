@@ -114,6 +114,26 @@ fn in_backticks(script: &str, filename: &str, shell: Option<&str>) -> Vec<Range<
     found
 }
 
+/// Where the directive starts that both tools report at that byte. They give a place too far to the left
+/// in backticks, where they do not count line continuations and the backslashes of nested ones, and
+/// in the argument of `trap`.
+fn directive_from(script: &str, reported: usize) -> Option<usize> {
+    if script[reported..].starts_with('#') {
+        return Some(reported);
+    }
+    let mut at = reported;
+    for line in script[reported..].split_inclusive('\n') {
+        if let Some(hash) = directive_in(line) {
+            return Some(at + hash);
+        }
+        if !line.ends_with("\\\n") {
+            return None;
+        }
+        at += line.len();
+    }
+    None
+}
+
 /// The directives that the port reads as comments. It says so of each, also where a `disable=`
 /// hides that.
 fn misplaced(script: &str, filename: &str, shell: Option<&str>) -> Option<Vec<Misplaced>> {
@@ -139,16 +159,10 @@ fn misplaced(script: &str, filename: &str, shell: Option<&str>) -> Option<Vec<Mi
     }
     let commands = in_backticks(script, filename, shell);
     let directive = |(line, column): (i64, i64)| {
-        let start = byte_at(script, line, column)?;
+        let reported = byte_at(script, line, column)?;
+        let start = directive_from(script, reported)?;
         let line_end = script[start..].find('\n').map(|at| start + at);
         let end_of_line = line_end.unwrap_or(script.len());
-        // Both tools give a column too far to the left in nested backticks, where they do not count
-        // the backslashes, and in the argument of `trap`.
-        let start = if script[start..].starts_with('#') {
-            start
-        } else {
-            start + directive_in(&script[start..end_of_line])?
-        };
         let around = commands.iter().filter(|range| range.contains(&start));
         let end = around.map(|range| range.end).chain([end_of_line]).min()?;
         // The backtick that closes a nested command has a backslash.
@@ -191,23 +205,24 @@ fn with_comments<'a>(
     twin
 }
 
-/// Whether the shell takes each of those directives for a comment. An open parenthesis right behind
-/// the `#` then changes nothing, and neither does a line feed in front of it. In a word, the
-/// parenthesis is a syntax error. Behind a `}` and a line continuation, the `#` is one.
+/// Whether the shell takes each of those directives for a comment. Operators right behind the `#` then
+/// change nothing, and neither does a line feed in front of it. In a word, these operators are a
+/// syntax error. Behind a `}` and a line continuation, the `#` is one. bash counts the parentheses in
+/// `((` before it reads comments, so the operators have none.
 fn are_comments_for(shell: &str, script: &str, directives: &[&Misplaced]) -> bool {
-    let mut with_parentheses = script.to_string();
+    let mut with_operators = script.to_string();
     let mut with_line_feeds = script.to_string();
     for directive in directives.iter().rev() {
         let behind_the_hash = directive.bytes.start + 1;
         let Some(first) = script[behind_the_hash..].chars().next() else {
             return false;
         };
-        with_parentheses.replace_range(behind_the_hash..behind_the_hash + first.len_utf8(), "(");
+        with_operators.replace_range(behind_the_hash..behind_the_hash + first.len_utf8(), "&&&");
         with_line_feeds.insert(directive.bytes.start, '\n');
     }
     let verdict = shell_accepts(script, shell);
     verdict.is_some()
-        && [with_parentheses, with_line_feeds]
+        && [with_operators, with_line_feeds]
             .iter()
             .all(|probe| shell_accepts(probe, shell) == verdict)
 }
@@ -355,7 +370,7 @@ pub(super) fn without_a_command(
         elsewhere.retain(|(line, _)| *line != directive.line);
         let alone = with_blanks_from(&alone, &elsewhere)?;
         let answer = answer_for_a_twin(&alone, filename, shell, runner)?;
-        // The oracle reads on behind some of them, such as the one in `x= # shellcheck disable=2086`.
+        // The oracle reads on behind some of them, such as the one in `x=1 # shellcheck disable=2`.
         let reads_on = !answer.iter().any(|k| STOPPED_PARSE.contains(&k.code));
         if !reads_on || answer != crate::port_keys(&alone, filename, shell).ok()? {
             directives.push(directive);
@@ -450,7 +465,11 @@ mod tests {
             "a $y && # shellcheck disable=2086\nb $y |\n# shellcheck disable=2086\nc\n",
             "#!/bin/bash\ntime # shellcheck disable=2086\necho $y\n",
             "#!/bin/bash\nlet x=1 # shellcheck disable=2086\n",
-            "#!/bin/bash\n(( 1 + 2 # shellcheck disable=2086\n))\n",
+            "#!/bin/bash\n((a # shellcheck disable=2\nb # shellcheck disable=2\n) )\necho $y\n",
+            "#!/bin/bash\nx=$((a # shellcheck disable=2\n) )\necho $y\n",
+            "x=`a \\\n# shellcheck foo=bar\n\n`\nb \n",
+            "trap 'a[$(b # shellcheck disable=2\n)]=2' EXIT\necho $y\n",
+            "x=1 # shellcheck disable=2\rb\nfor x in # shellcheck disable=2\rb\ndo echo $x; done\n",
             "if [ -n \"$z\" # shellcheck disable=2\n]; then b; fi\n",
             "f() { b; } # shellcheck disable=2\nexit 0\n",
             "#!/bin/bash\ncoproc N ( a ) # shellcheck disable=2\necho $y\n",
@@ -488,7 +507,7 @@ mod tests {
 
     /// Where the shell refuses the script, or takes the `#` for a part of a word, nothing is false.
     #[test]
-    fn a_hash_in_a_word_is_no_directive() {
+    fn a_hash_that_starts_no_comment_is_no_directive() {
         let Some(runner) = crate::oracle::test_oracle() else {
             return;
         };
@@ -496,6 +515,11 @@ mod tests {
             "{ a; }\\\n# shellcheck disable=2086\necho $y\n",
             "if a\n# shellcheck disable=2\nthen # shellcheck disable=2\nb $y\nfi\n)\n",
             "x=`a\n# shellcheck foo=bar\n`\n)\n",
+            "cat <<E; # shellcheck disable=2\n$y\nE\n)\n",
+            "# shellcheck disable=1089\n\necho $y # shellcheck disable=2\n)\n",
+            // The shell reads an expression.
+            "(( i += 1 # shellcheck disable=2\n))\n",
+            "echo $(( 1 + x # shellcheck disable=2\n))\n",
         ] {
             let port = crate::port_keys(script, "-", Some("bash")).expect("port");
             let (comments, _) = runner.check_one(script, Some("bash")).expect("oracle runs");
