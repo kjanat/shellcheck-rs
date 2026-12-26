@@ -918,6 +918,26 @@ mod source_tests {
         assert!(!check("echo '1 – 2'").contains(&1100));
     }
 
+    /// Bash takes any text for the index of an associative array, and a script can declare one where
+    /// the parser does not see it.
+    #[test]
+    fn a_unicode_dash_in_the_index_of_an_assignment_is_no_minus() {
+        for (script, expected) in [
+            ("a[x – 1]=2", 0),
+            ("a[–x]=2", 0),
+            ("a[x–1]+=2", 0),
+            ("a=([(x – 1)]=2)", 0),
+            ("declare -A m; m[x – 1]=2", 0),
+            ("a[$((x – 1))]=2", 1),
+            ("a[$((b[x – 1]))]=2", 1),
+            ("((a[x – 1] = 2))", 1),
+        ] {
+            let found = check(script);
+            let count = found.iter().filter(|&&code| code == 1100).count();
+            assert_eq!(count, expected, "{script}: {found:?}");
+        }
+    }
+
     #[test]
     fn upstream_crash_inputs_do_not_crash_the_port() {
         // Upstream v0.12.0 dies on the first two ("Prelude.chr: bad argument"

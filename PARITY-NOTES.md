@@ -6,7 +6,7 @@ a faithful port and gating it against the Haskell binary as an oracle.
 Correct output comes first. An entry's **Port** line says whether the port
 already differs. An entry that the port still reproduces is a bug to fix here.
 A difference needs a *sanctioned deviation*, a class that the conformance
-harness proves from evidence it gathers while comparing. Today there are sixteen
+harness proves from evidence it gathers while comparing. Today there are nineteen
 classes: `upstream-false-parse-error` (the oracle rejects or misreads the file,
 the port does not, the shell agrees with the port, and the oracle gives the
 port's findings for a twin of the script that it does parse),
@@ -15,7 +15,8 @@ port's findings for a twin of the script that it does parse),
 `added-dialect`, `stable-trap-variables`, `equal-constants`,
 `backticks-over-lines`, `backticks-end-here-document`,
 `signal-only-cleanup-trap`, `refused-by-bash`, `split-keyword`,
-`guard-after-line-feed`, `bats-test-without-name` and `letters-outside-ascii`. See
+`guard-after-line-feed`, `bats-test-without-name`, `letters-outside-ascii`,
+`text-over-lines`, `short-escape` and `unicode-minus`. See
 `crates/conformance/src/deviations.rs`; missing evidence means the difference
 counts as a divergence, so each class fails closed.
 
@@ -222,6 +223,45 @@ operator, not inside `$((..))`.
 `readDollarExpansion` when the arithmetic parse fails, and then reports SC1102.
 Once it is a command substitution, the ordinary command-substitution checks fire
 on it. Nothing on that path looks at *why* the arithmetic failed.
+
+**Port: diverges.** Deviation `unicode-minus`. The port reads the dash as a minus and
+gives one finding for the script above:
+
+```
+-:1:11: error: This is a unicode dash. Delete and retype as ASCII minus. [SC1100]
+```
+
+It does the same in `((1 – 2))`, for which ShellCheck gives SC1105, and in `$[1 – 2]`
+and `for ((i = 1; i – 3; i++))`, where ShellCheck stops with SC1072. dash refuses the
+arithmetic too, with `arithmetic expression: expecting EOF: "1 – 2"`.
+
+The harness puts an ASCII minus in place of each such dash and asks ShellCheck again.
+The port must find the same there but for the SC1100, each finding at its place, and
+ShellCheck's answer must equal that or satisfy another class. The SC1100 must be the one
+above in every field: on the dash alone, an error with that message and without a fix.
+Another one is a divergence. A dash counts only where the port reads an operator of
+arithmetic. In `$((echo – a) )` it is a word of a command, and an SC1100 there is a
+divergence.
+
+In an array index the dash can be right. bash takes any text for the key of an associative
+array, and a script can declare one in a way that neither tool sees, as with `eval` or
+`local -n`. For the index of an assignment, such as `a[x – 1]=2`, both tools report nothing.
+For the one in `((a[x – 1] = 2))` the port gives SC1100 and ShellCheck SC1105. No class covers
+that, so it counts as a divergence.
+
+What ShellCheck finds in only one of the two scripts must come from the dash. So the harness
+also asks it about the script itself again, and a report that it does not give is a
+divergence. Where it gives SC1102 or SC1105 at the arithmetic with the dash, it may change
+its findings there. SC2031, SC2034, SC2086, SC2153 and SC2154 may change anywhere: with
+`x=1; echo $((x – 1))` it calls `x` unused. Where it stops with SC1072 at the dash, it has
+read nothing below. Any other finding must be the same for both scripts.
+
+In ``x=`expr $(((2 + 1) – n))`; cd /a`` ShellCheck gives SC1072 at the dash, but still analyses
+the rest of the script and finds SC2164. In `x=1; export y=$((x – 1))` it gives SC2155 for the
+command that it reads. Both count as a divergence, although the port is right.
+
+No class covers a dash in `((x –= 2))`, `((x––))` or `((x—))`. The port gives ShellCheck's
+SC1105 and also SC1100, and that still counts as a divergence. bash refuses all three.
 
 ---
 
@@ -1838,6 +1878,98 @@ another one counts for nothing: it is a code fence of Markdown, such as
 The harness puts the text on one line and asks ShellCheck again. It must give
 SC2016 at the same place.
 
+## SC2001, SC2164 and others: one line of a text taken for the whole text
+
+```sh
+printf '%s\n' "echo '" "-e' x" | shellcheck -f gcc -s dash -
+printf '%s\n' 'echo "$1" | sed '"'s/a/b/" "p'" | shellcheck -f gcc -s bash -
+printf '%s\n' "printf '%y" "*d' 1" | shellcheck -f gcc -s bash -
+printf '%s\n' "set 'a" "-Z'" | shellcheck -f gcc -s sh -
+printf '%s\n' 'echo "${a[' '1]:-x}"' | shellcheck -f gcc -s bash -
+```
+
+```
+-:1:6: error: In dash, echo flags besides -n not supported. [SC3036]
+```
+
+```
+-:1:1: note: See if you can use ${variable//search/replace} instead. [SC2001]
+```
+
+```
+-:1:8: warning: This format string has 2 variables, but is passed 1 argument. [SC2183]
+```
+
+```
+-:1:5: warning: In POSIX sh, set flag -
+ is undefined. [SC3041]
+-:1:5: warning: In POSIX sh, set flag -- is undefined. [SC3041]
+-:1:5: warning: In POSIX sh, set flag -Z is undefined. [SC3041]
+```
+
+```
+-:1:7: warning: a is referenced but not assigned. [SC2154]
+```
+
+It gives nothing for these:
+
+```sh
+printf '%s\n' "cd '/tmp" "'" | shellcheck -f gcc -s bash -
+printf '%s\n' "mkdir -p -m 0755 'x/y" "../b'" | shellcheck -f gcc -s bash -
+printf '%s\n' 'a=(1 2); echo "${a[1' '][2]}"' | shellcheck -f gcc -s bash -
+```
+
+**What the shell does**
+
+An argument is one text. No line of it is an option, a command or a path by itself:
+
+```
+$ dash -c "echo '
+-e' x"
+
+-e x
+$ bash -c "cd '/tmp
+'"
+bash: line 2: cd: $'/tmp\n': No such file or directory
+$ bash -c 'echo "${a[
+1]:-x}"'
+x
+```
+
+dash and bash print `ok` for `set 'a`, `-Z'; echo ok`. bash runs `sed` with `s/a/b/`
+and `p`, which `${variable//search/replace}` can't do, and says
+``printf: `y': invalid format character``. `mkdir` makes three directories and gives
+the mode to the last one.
+
+**Port: diverges.** Deviation `text-over-lines`. In ShellCheck's patterns `^` and `$`
+match at each line of a text, and `.` matches no line feed. The port matches the
+whole text. So it does not give the findings above. It gives SC2164 at 1:1 for the
+`cd`, SC2174 at 1:10 for the `mkdir` and SC2180 at 1:16 for the array. The SC2154 that
+only the port gives for `"${a:<LF>-3}"` belongs to `guard-after-line-feed`.
+
+The harness puts a space in place of each line feed in the text of such a finding and
+asks ShellCheck again. A `sed` script gets an `-e` for each line, as in
+`sed -e 's/a/b/' -e 'p'`, which is the same script to `sed`. The port must find the
+same there, each finding at its place, and ShellCheck's answer must equal that or
+satisfy another class. The messages must be the same too. Only the option or the flag that
+SC3040, SC3041 or SC3042 quotes can have a line feed where the other script has a space.
+SC3041 names one letter of a word. If the word has a space of its own, as in
+`set '-e` and ` '`, the line feed becomes a `%` or another character that the word lacks.
+Otherwise two findings would become one, and the port could miss either of them.
+The class covers SC2001, SC2154, SC2164, SC2174, SC2180, SC2183, SC3036, SC3037, SC3040,
+SC3041 and SC3042. ShellCheck's findings with other codes must be the same for both
+scripts, and so must those outside the commands with such a text. As for
+`unicode-minus`, ShellCheck must give the same report when it is asked again.
+
+SC2291 counts columns, in which a tab reaches to the next multiple of 8. A tab between words
+that would get another width behind the text gets as many spaces as it had columns, here and
+for `short-escape`. Four spaces right after a text over lines, as in `echo '`, `-e'    x`,
+still count as a divergence: both tools give SC2291 only for the text on one line.
+
+A `sed` script with one command has no class, also where blank lines, comments or the
+braces of a group stand on lines of their own, such as `# c` and `s/a/b/`. ShellCheck is
+right to give SC2001 for it, and the port misses it.
+
 ## SC2141: an escape after a short one
 
 ```sh
@@ -1855,9 +1987,23 @@ $ bash -c "printf '%s' $'\x1\n' | od -An -tx1"
  01 0a
 ```
 
-**Port: diverges.** `decodeEscapes` in `ASTLib.hs` takes two characters after
-`\x` and copies the one that is no digit, here the backslash of `\n`. The port
-goes on right after the digits, for `\x`, `\u`, `\U` and octal escapes.
+**Port: diverges.** Deviation `short-escape`. `decodeEscapes` in `ASTLib.hs` takes
+two characters after `\x` and copies the one that is no digit, here the backslash of
+`\n`. The port goes on right after the digits, for `\x`, `\u`, `\U` and octal
+escapes. So ShellCheck also gives SC2028 for `echo $'\x1\n'` and SC1012 for
+`trap $'\x1\n' EXIT`, SC1001 for `trap $'\1a\1' EXIT` and SC2020 for
+`tr $'n\x1\n' a`, and the port does not. Only the port gives SC2289 for the
+command `$'\x1\n'`, whose name has a line feed.
+
+The harness puts zeros in front of the digits of each such escape, as in `\x01\n`,
+and asks ShellCheck again. The shell reads the same text. The port must find the same
+there, each finding at its place, and ShellCheck's answer must equal that or satisfy
+another class. ShellCheck's findings with other codes must be the same for both
+scripts, and so must those outside the commands with such an escape. As for
+`unicode-minus`, ShellCheck must give the same report when it is asked again.
+
+Only the port gives SC2086 for `x=$'\x1\t'; echo $x`, whose value has a tab. That counts as a
+divergence, although the port is right.
 
 ## SC9002: signal-only cleanup traps
 

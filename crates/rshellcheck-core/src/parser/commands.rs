@@ -1715,6 +1715,10 @@ impl Parser {
         };
         if let Some(name) = name {
             let is_assoc = assoc.contains(&name);
+            let text = match &*t.inner {
+                InnerToken::T_Assignment { .. } => NestedText::AssignedIndex,
+                _ => NestedText::ArrayIndex,
+            };
             let indices: Option<&mut Vec<Token>> = match t.inner_mut() {
                 InnerToken::T_Assignment { indices, .. }
                 | InnerToken::TA_Variable { indices, .. } => Some(indices),
@@ -1735,7 +1739,7 @@ impl Parser {
                     let newtok = if is_assoc {
                         self.sub_parse_index_word(stk, &pos, &src).await
                     } else {
-                        self.sub_parse_array_index(stk, &pos, &src).await
+                        self.sub_parse_array_index(stk, &pos, &src, text).await
                     };
                     if let Some(nt) = newtok {
                         // Re-fetch the indices vec (borrow released after sub_parse).
@@ -1782,7 +1786,8 @@ impl Parser {
                 let newtok = if is_assoc {
                     self.sub_parse_index_word(stk, &pos, &src).await
                 } else {
-                    self.sub_parse_array_index(stk, &pos, &src).await
+                    self.sub_parse_array_index(stk, &pos, &src, NestedText::AssignedIndex)
+                        .await
                 };
                 if let Some(nt) = newtok
                     && let InnerToken::T_IndexedElement { indices, .. } = elem.inner_mut()
@@ -1834,9 +1839,10 @@ impl Parser {
         stk: &mut Stk,
         pos: &Position,
         src: &str,
+        text: NestedText,
     ) -> Option<Token> {
         let mut sub = self.sub_parser(src, pos);
-        sub.nested_text = Some(NestedText::ArrayIndex);
+        sub.nested_text = Some(text);
         let r = sub
             .called(stk, Construct::ArithmeticArrayIndex, async |p, stk| {
                 let _ = p.one_of(" \t\n\r");

@@ -1,6 +1,7 @@
 //! Arithmetic contents `$((..))` / `((..))` (`ShellCheck.Parser` readArithmeticContents family).
 use super::Id;
 use super::InnerToken;
+use super::NestedText;
 use super::PResult;
 use super::Parser;
 use super::Position;
@@ -8,6 +9,7 @@ use super::ReadingOfTheShell;
 use super::Severity;
 use super::Shell;
 use super::Token;
+use crate::syntax_error::Construct;
 use reblessive::Stk;
 
 /// Whether an operand is a `?:` that `read_arith_rest_of_middle` read, or has one in it.
@@ -78,9 +80,24 @@ impl Parser {
         Ok((id, op))
     }
 
+    /// The dashes that are a mistaken minus here. In the index of an assignment, `a[x – 1]=2`, they
+    /// are none: the array can be associative, and then the index is any text. Bash decides that
+    /// when it runs the command, and upstream reports nothing there either.
+    fn unicode_minuses(&self) -> &'static str {
+        let innermost = self.contexts.last().and_then(|frame| frame.construct);
+        if self.nested_text == Some(NestedText::AssignedIndex)
+            && innermost == Some(Construct::ArithmeticArrayIndex)
+        {
+            ""
+        } else {
+            "֊־‐‑‒–—―﹣－−"
+        }
+    }
+
     /// Recover a pasted Unicode dash as minus while retaining an error.
     fn arith_unicode_minus(&mut self) -> bool {
-        if !self.peek().is_some_and(|c| "֊־‐‑‒–—―﹣－−".contains(c)) {
+        let dashes = self.unicode_minuses();
+        if !self.peek().is_some_and(|c| dashes.contains(c)) {
             return false;
         }
         let start = self.pos();
@@ -716,8 +733,12 @@ impl Parser {
                     self.read_arith_index_of_expansion(stk).await
                 }
                 _ => {
-                    self.read_normal_literal(stk, "+-*/=%^,]?:֊־‐‑‒–—―﹣－−")
-                        .await
+                    let ends = if self.unicode_minuses().is_empty() {
+                        "+-*/=%^,]?:"
+                    } else {
+                        "+-*/=%^,]?:֊־‐‑‒–—―﹣－−"
+                    };
+                    self.read_normal_literal(stk, ends).await
                 }
             };
             match piece {

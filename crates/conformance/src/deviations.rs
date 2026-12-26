@@ -40,6 +40,8 @@ use crate::CommentKey;
 use crate::ReplacementKey;
 use crate::oracle::Oracle;
 
+mod equal_scripts;
+
 /// The codes ShellCheck emits when a script does not parse: SC1073 names the
 /// construct, SC1009 the enclosing one, SC1072 ends the run. Nothing else is
 /// reported, and no analysis happens.
@@ -154,6 +156,23 @@ const BACKTICKS_END_HERE_DOCUMENT: Deviation = Deviation {
     id: "backticks-end-here-document",
     what: "the port ends a here document where the backticks around its word close, as dash and \
            bash do, and upstream takes the lines below for its body",
+};
+
+const TEXT_OVER_LINES: Deviation = Deviation {
+    id: "text-over-lines",
+    what: "the port reads a text over several lines as one text, and upstream takes one of its \
+           lines for all of it",
+};
+
+const SHORT_ESCAPE: Deviation = Deviation {
+    id: "short-escape",
+    what: "the port reads the escape after a short one in $'..', as the shell does, and upstream \
+           leaves its backslash",
+};
+
+const UNICODE_MINUS: Deviation = Deviation {
+    id: "unicode-minus",
+    what: "the port names a Unicode dash in arithmetic, where upstream reads a command or stops",
 };
 
 /// The codes upstream emits for an unknown interpreter: SC1071 for a shell on
@@ -1384,6 +1403,19 @@ impl<'script> Lines<'script> {
                 .map_or(text.len(), |(at, _)| at)
         };
         Some(start + in_the_line)
+    }
+
+    /// The line and the column of a report for a byte of the script.
+    fn place_at(&self, byte: usize) -> Option<(i64, i64)> {
+        let line = self.starts.partition_point(|&(start, _)| start <= byte);
+        let &(start, is_plain) = self.starts.get(line.checked_sub(1)?)?;
+        let before = self.script.get(start..byte)?;
+        let column = if is_plain {
+            before.len()
+        } else {
+            before.chars().count()
+        };
+        Some((i64::try_from(line).ok()?, i64::try_from(column).ok()? + 1))
     }
 
     /// The byte of the script at a position of the parser, where a tab reaches to the next
@@ -3308,10 +3340,13 @@ fn codes(keys: &[CommentKey]) -> Vec<i64> {
     keys.iter().map(|k| k.code).collect()
 }
 
-const CLASSES: [&Deviation; 16] = [
+const CLASSES: [&Deviation; 19] = [
     &LETTERS_OUTSIDE_ASCII,
     &BACKTICKS_END_HERE_DOCUMENT,
     &SPLIT_KEYWORD,
+    &TEXT_OVER_LINES,
+    &SHORT_ESCAPE,
+    &UNICODE_MINUS,
     &INTERPRETER_PATH_TYPO,
     &SIGNAL_ONLY_CLEANUP_TRAP,
     &REFUSED_BY_BASH,
@@ -3358,7 +3393,11 @@ pub fn sanctioned(
     oracle: &[CommentKey],
     runner: Option<&Oracle>,
 ) -> Vec<&'static Deviation> {
-    explain(&CLASSES, script, filename, shell, port, oracle, runner).unwrap_or_default()
+    explain(&CLASSES, script, filename, shell, port, oracle, runner)
+        .filter(|classes| {
+            equal_scripts::is_confirmed(classes, script, filename, shell, oracle, runner)
+        })
+        .unwrap_or_default()
 }
 
 /// The classes of [`sanctioned`], or ShellCheck's reason where it gave no answer to a question
@@ -3417,7 +3456,7 @@ type OnATwin = fn(
     Option<&Oracle>,
 ) -> Option<Vec<&'static Deviation>>;
 
-const ON_A_TWIN: [(&Deviation, OnATwin); 9] = [
+const ON_A_TWIN: [(&Deviation, OnATwin); 12] = [
     (&SPLIT_KEYWORD, keywords_over_lines),
     (&FALSE_PARSE_ERROR, hash_in_a_function_name),
     (&FALSE_PARSE_ERROR, nothing_to_negate),
@@ -3429,6 +3468,9 @@ const ON_A_TWIN: [(&Deviation, OnATwin); 9] = [
         &BACKTICKS_END_HERE_DOCUMENT,
         here_document_ended_by_backticks,
     ),
+    (&TEXT_OVER_LINES, equal_scripts::text_over_lines),
+    (&SHORT_ESCAPE, equal_scripts::short_escapes),
+    (&UNICODE_MINUS, equal_scripts::unicode_minus),
     (&LETTERS_OUTSIDE_ASCII, letters_with_a_case),
 ];
 
@@ -5025,11 +5067,11 @@ mod tests {
         left
     }
 
-    fn ids(deviations: &[&Deviation]) -> Vec<&'static str> {
+    pub(super) fn ids(deviations: &[&Deviation]) -> Vec<&'static str> {
         deviations.iter().map(|d| d.id).collect()
     }
 
-    fn key(code: i64) -> CommentKey {
+    pub(super) fn key(code: i64) -> CommentKey {
         CommentKey {
             line: 1,
             column: 1,
@@ -5103,7 +5145,7 @@ mod tests {
 
     /// The classes for a difference, where the oracle's answer to each probe is one of `answers`.
     #[cfg(unix)]
-    fn sanctions_with_answers(
+    pub(super) fn sanctions_with_answers(
         test: &str,
         (script, filename, shell): (&str, &str, Option<&str>),
         port: &[CommentKey],
