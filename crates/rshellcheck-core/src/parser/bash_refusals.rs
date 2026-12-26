@@ -491,6 +491,7 @@ impl<'a> Text<'a> {
         }
     }
 
+    /// Where the parser reads other commands than bash from there on, and says nothing:
     /// `coproc a [[` before a line feed, where the parser reads the name and arguments of a command,
     /// and `$\<newline>{` and `$\<newline>[`, where it reads a `$` and other words. [`Self::command`]
     /// does the same for the first word of a command.
@@ -505,6 +506,24 @@ impl<'a> Text<'a> {
                     && let Some(word) = words.get(1)
                 {
                     self.note_a_command(word);
+                }
+            }
+            // `a=#b`, where the parser reads a comment, and bash the value.
+            InnerToken::T_Assignment { value, .. } => {
+                let (Some((_, operator)), Some((value, _))) =
+                    (self.span_of(token), self.span_of(value))
+                else {
+                    return;
+                };
+                let characters = &self.read().0;
+                let end = ["=", "+="]
+                    .iter()
+                    .find_map(|text| self.end_of_unquoted(text, operator));
+                if let Some(end) = end
+                    && end < value
+                    && characters[end] == '#'
+                {
+                    self.misread.borrow_mut().push(end);
                 }
             }
             InnerToken::T_Literal(text) if text.ends_with('$') => {

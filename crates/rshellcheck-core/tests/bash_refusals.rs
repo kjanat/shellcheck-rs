@@ -590,6 +590,10 @@ const READ_IN_ANOTHER_WAY: &[(&str, &[&str])] = &[
         &["#\\\na[ | then ]", "x # y\\\na[ | then ]"],
     ),
     (
+        "a `#` behind a `=` starts a value and no comment",
+        &["a[1]=#b\\\n ]]", "export a+=\\\n#b\\\n ]]"],
+    ),
+    (
         "a directive hides that the parser reads on in another way",
         &[
             "# shellcheck disable=SC1018\na |\u{a0}b; c |\u{a0}then",

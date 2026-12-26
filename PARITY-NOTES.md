@@ -2384,7 +2384,7 @@ line feed and `|&;()<>`. So `: | !<NBSP>then` is one word, and so is
 `` -y`b` `` in ``[[ -y`b` ]]``. The port gives no SC9003 behind the first place
 where the parser goes on in such another way: behind SC1018, SC1069 and the
 like, also where a directive hides them, behind `coproc for i` and a line feed,
-and behind `$\` and a line feed before a `{`. A no-break space between two
+behind `$\` and a line feed before a `{`, and behind the `=` of `a=#b`. A no-break space between two
 arguments is no such place.
 
 `cargo conformance-syntax` lists the scripts that bash refuses and that get no
