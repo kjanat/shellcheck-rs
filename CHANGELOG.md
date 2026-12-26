@@ -42,6 +42,11 @@
 
 ### Fixed
 
+- A directive such as `# shellcheck disable=SC2086` with no command behind it no longer
+  ends the parse. That goes for one before `fi`, `}`, `done`, `do`, a `case` branch or the
+  body of a function, for one after a command, `;`, `&&` or `|`, and for one at the end of the
+  script. It still gets SC1123, SC1124 or SC1126, and the rest of the script is checked.
+  ShellCheck stops there.
 - A test that goes on after a backslash and a line break, such as `[[ $a \` and
   `!= $b ]]`, is valid. The parser refused it.
 - A dash such as `–` in the index of an assignment, as in `a[x – 1]=2`, no longer gets
@@ -153,8 +158,7 @@
   line that has a carriage return.
 - A carriage return inside a `# shellcheck` directive does not end the line: what is
   behind it still belongs to the comment, as in the shell. The parser read the `x` in
-  `# shellcheck disable=2086\rx` as a command. Such a directive can also stand before
-  `fi`, `}` or the end of the script, where any other one is refused.
+  `# shellcheck disable=2086\rx` as a command.
 - A directive can stand on the line where a here document starts, as in
   `cat <<E; # shellcheck disable=SC2086`. The parser read the body as commands.
 - A `!` alone at the end of a bash script is valid below a directive too, such as

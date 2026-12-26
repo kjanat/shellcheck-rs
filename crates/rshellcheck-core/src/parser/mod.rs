@@ -41,10 +41,15 @@ use crate::interface::Severity;
 use crate::interface::Shell;
 use crate::interface::System;
 use crate::interface::columns;
+use crate::parser::directives::DirectivePlace;
+use crate::parser::directives::MisplacedDirective;
 use crate::syntax_error::Construct;
 use crate::syntax_error::SyntaxError;
 use reblessive::Stk;
 use std::collections::BTreeMap;
+use std::hash::DefaultHasher;
+use std::hash::Hash as _;
+use std::hash::Hasher as _;
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -327,6 +332,7 @@ struct Checkpoint {
     bodies: usize,
     syntax_errors: usize,
     keywords: usize,
+    outcome: Outcome,
 }
 
 type PResult<T> = Result<T, ()>;
@@ -375,6 +381,8 @@ pub(super) enum AnnContext {
 /// The state of a `ShellCheck.Parser` parse.
 pub struct Parser {
     input: Vec<char>,
+    /// Tells the texts apart that the parser reads.
+    text_hash: u64,
     idx: usize,
     line: i64,
     col: i64,
@@ -393,6 +401,13 @@ pub struct Parser {
     end_of_a_lone_directive: Option<usize>,
     /// Where the last directives that no command follows and that refuse nothing end.
     end_of_idle_directives: Option<usize>,
+    /// Where the last comment or directive ends.
+    end_of_comment: Option<usize>,
+    /// The directives that this pass found where no command can follow.
+    misplaced_directives: Vec<(DirectivePlace, MisplacedDirective)>,
+    /// Those of the passes before this one, which reads them as comments. See [`finish_parse`].
+    directives_as_comments: Rc<BTreeMap<DirectivePlace, MisplacedDirective>>,
+    outcome: Outcome,
     pending_heredocs: Vec<PendingHereDoc>,
     /// While `$((` or `((` is tried as the shell reads it: whether a line feed went by with a here
     /// document waiting. `None` at any other time, when such a line feed starts the body.
@@ -513,6 +528,21 @@ enum ScriptFile {
     Sourced,
 }
 
+fn hash_of(text: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    text.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Whether the parser came to the end. A `disable=` can hide the findings that say so.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Outcome {
+    Read,
+    /// It did not, in the script or in backticks. Or the shell reads an expression where the parser
+    /// takes a directive for a comment.
+    Refused,
+}
+
 /// What a `disable=` of a directive does. See [`parse_script_ignoring_disables`].
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Disables {
@@ -523,7 +553,8 @@ enum Disables {
 /// Whether the parser reads what the shell reads and upstream refuses: a `!` with
 /// nothing to negate, for bash, a here document whose word is partly quoted, a
 /// keyword that a line continuation splits, a function body without braces, a test
-/// whose operator comes from an expansion, and two kinds of assignment in arithmetic.
+/// whose operator comes from an expansion, two kinds of assignment in arithmetic, and a
+/// ShellCheck directive where no command can follow.
 /// `Upstream` is also about a carriage return in a directive or behind a backslash in `${..}`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ReadingOfTheShell {
@@ -702,6 +733,7 @@ impl Parser {
             coproc_body: None,
             loop_with_do: None,
             input: script.chars().collect(),
+            text_hash: hash_of(script),
             idx: 0,
             line: 1,
             col: 1,
@@ -714,6 +746,10 @@ impl Parser {
             problems: Vec::new(),
             end_of_a_lone_directive: None,
             end_of_idle_directives: None,
+            end_of_comment: None,
+            misplaced_directives: Vec::new(),
+            directives_as_comments: Rc::default(),
+            outcome: Outcome::Read,
             pending_heredocs: Vec::new(),
             line_feed_passed: None,
             heredoc_bodies: Vec::new(),
@@ -944,6 +980,7 @@ impl Parser {
         let bodies = self.heredoc_bodies.len();
         if self.reads_parentheses_before_heredocs() {
             let problems = self.problems.len();
+            let outcome = self.outcome;
             let contexts = self.contexts.clone();
             let annotations = self.ann_contexts.clone();
             self.line_feed_passed = Some(false);
@@ -966,6 +1003,7 @@ impl Parser {
             self.heredoc_bodies.truncate(bodies);
             self.notes.truncate(notes);
             self.problems.truncate(problems);
+            self.outcome = outcome;
             self.contexts = contexts;
             self.ann_contexts = annotations;
             self.failure.clone_from(&failure);
@@ -987,16 +1025,21 @@ impl Parser {
         // Problems and contexts live outside Parsec, so the first attempt's
         // survive: `forgetOnFailure` only rewinds what the *alternative* adds.
         let problems = self.problems.len();
+        let outcome = self.outcome;
         let contexts = self.contexts.clone();
         let annotations = self.ann_contexts.clone();
         if let Ok(t) = alternative(self, stk).await
             && self.committed == committed
         {
             warn(self, pos);
+            if self.is_arithmetic_with_a_directive(m.idx, &t) {
+                self.outcome = Outcome::Refused;
+            }
             return Ok(t);
         }
         self.notes.truncate(notes);
         self.problems.truncate(problems);
+        self.outcome = outcome;
         self.contexts = contexts;
         self.ann_contexts = annotations;
         // Both attempts sat behind `try`, so neither error escapes; the last
@@ -1199,6 +1242,7 @@ impl Parser {
             bodies: self.heredoc_bodies.len(),
             syntax_errors: self.syntax_errors.len(),
             keywords: self.keywords.len(),
+            outcome: self.outcome,
         }
     }
 
@@ -1216,6 +1260,7 @@ impl Parser {
         self.heredoc_bodies.truncate(before.bodies);
         self.syntax_errors.truncate(before.syntax_errors);
         self.keywords.truncate(before.keywords);
+        self.outcome = before.outcome;
     }
 
     /// `shouldIgnoreCode`: any frame in scope that disables this code, where a
@@ -1368,13 +1413,20 @@ impl Parser {
         let committed = self.committed;
         let frozen = self.frozen_contexts.clone();
         let syntax_errors = self.syntax_errors.len();
+        let outcome = self.outcome;
         let r = f(self, stk).await;
         let failed = r.is_err() || self.committed != committed;
         let end = self.idx;
         self.reset(m);
+        self.outcome = outcome;
         self.syntax_errors.truncate(syntax_errors);
         self.notes.truncate(notes);
-        self.problems.truncate(problems);
+        let forgotten = self.problems.split_off(problems);
+        if !self.reading_of_the_shell.is_refused() {
+            // Nothing reads an array index in the argument of `trap` a second time.
+            let is_kept = |problem: &ParseNote| directives::WRONG_PLACE.contains(&problem.code);
+            self.problems.extend(forgotten.into_iter().filter(is_kept));
+        }
         self.contexts = contexts;
         self.ann_contexts = annotations;
         self.committed = committed;
@@ -1425,6 +1477,7 @@ impl Parser {
         sub.sys = Rc::clone(&self.sys);
         sub.check_sourced = self.check_sourced;
         sub.disables = self.disables;
+        sub.directives_as_comments = Rc::clone(&self.directives_as_comments);
         sub.root_filename.clone_from(&self.root_filename);
         sub
     }
@@ -1445,6 +1498,7 @@ impl Parser {
             self.sourced_positions.entry(k).or_insert(v);
         }
         self.notes.extend(sub.notes);
+        self.misplaced_directives.extend(sub.misplaced_directives);
         // `hereDocMap` is in the state that `subParse` shares, so a here
         // document read inside backticks gets its body back like any other.
         self.heredoc_bodies.extend(sub.heredoc_bodies);
@@ -1457,6 +1511,9 @@ impl Parser {
         // [`Parser::problem_at`].
         if !self.committed {
             self.problems.extend(sub.problems);
+            if sub.outcome == Outcome::Refused {
+                self.outcome = Outcome::Refused;
+            }
             let nested = sub.nested_text;
             let shell = self.parse_shell_type();
             for error in sub.syntax_errors {
@@ -1476,6 +1533,7 @@ impl Parser {
             // original never reached, let alone reported on.
             return;
         }
+        self.outcome = Outcome::Refused;
         // The sub-parse reports against its own stack, which is the one it
         // froze when it committed.
         let outer = self.frozen_contexts.replace(contexts);
@@ -1817,6 +1875,9 @@ impl Parser {
         if self.peek() != Some('#') {
             return Err(());
         }
+        if let Some(directive) = self.directive_as_a_comment() {
+            return Ok(self.read_misplaced_directive(directive));
+        }
         // Do not consume shellcheck directive lines; leave them for
         // `read_annotation` (mirrors `readComment`'s `unexpecting` guard).
         if self.at_annotation_prefix() {
@@ -1843,21 +1904,16 @@ impl Parser {
             self.bump();
             s.push(c);
         }
+        self.end_of_comment = Some(self.idx);
         Ok(s)
     }
 
     /// `skipAnnotationAndWarn`: a directive where a word would start is SC1126,
     /// and the comment is read so that whatever comes next fails on its own.
     fn skip_annotation_and_warn(&mut self) {
-        if self.at_annotation_prefix() {
-            let pos = self.pos();
-            self.problem_at(
-                pos,
-                pos,
-                Severity::ErrorC,
-                1126,
-                "Place shellcheck directives before commands, not after.",
-            );
+        let is_skipped = self.skip_misplaced_directive(directives::BEHIND_THE_COMMANDS);
+        if !is_skipped && self.at_annotation_prefix() {
+            self.warn_of_a_misplaced_directive(self.pos(), directives::BEHIND_THE_COMMANDS);
             let _ = self.read_any_comment();
         }
     }
@@ -1871,6 +1927,9 @@ impl Parser {
 
     /// `try . lookAhead $ readAnnotationPrefix`.
     fn at_annotation_prefix(&mut self) -> bool {
+        if self.directive_as_a_comment().is_some() {
+            return false;
+        }
         // `readAnnotationPrefix` stops at "shellcheck": whatever follows,
         // `readComment`'s `unexpecting` refuses the line, so `# shellcheckfoo`
         // is a broken directive rather than a comment.
@@ -2203,13 +2262,28 @@ fn is_upstream_variable_char(c: char) -> bool {
 /// does not parse. The typed error stays that of the first parse. See
 /// PARITY-NOTES.md, `upstream-false-parse-error`.
 fn finish_parse(parser: impl Fn() -> Parser) -> DetailedParse {
-    let mut lenient = parser();
-    let parsed = parse_to_output(&mut lenient);
+    // A directive in the wrong place is a comment for the shell. Where that is so is known only once
+    // the parser stands there, often behind the point where it reads comments. So the next pass reads
+    // it as one. That gives the findings that a comment there gives. Each pass finds other ones.
+    let mut directives = Rc::new(BTreeMap::new());
+    let (lenient, parsed) = loop {
+        let mut lenient = parser();
+        lenient.directives_as_comments = Rc::clone(&directives);
+        let parsed = parse_to_output(&mut lenient);
+        if lenient.misplaced_directives.is_empty() {
+            break (lenient, parsed);
+        }
+        Rc::make_mut(&mut directives).extend(lenient.misplaced_directives);
+    };
     let has_stopped = |output: &ParseOutput| {
         let mut notes = output.notes.iter();
         notes.any(|n| STOPPED_PARSE_CODES.contains(&n.code))
     };
-    if lenient.reading_of_the_shell != ReadingOfTheShell::Taken || !has_stopped(&parsed.output) {
+    // Behind a directive, a `disable=` that hides the stop must not make the parser go on.
+    let is_refused = !directives.is_empty() && lenient.outcome == Outcome::Refused;
+    if lenient.reading_of_the_shell != ReadingOfTheShell::Taken
+        || !is_refused && !has_stopped(&parsed.output)
+    {
         return parsed;
     }
     let mut strict = parser();
@@ -2217,7 +2291,8 @@ fn finish_parse(parser: impl Fn() -> Parser) -> DetailedParse {
     strict.sources.clone_from(&parsed.output.sources);
     let output = parse_to_output(&mut strict).output;
     let error = parsed.syntax_error.as_ref();
-    let is_missed = !has_stopped(&output) && error.is_some_and(|error| error.stops_the_shell);
+    let is_missed =
+        !is_refused && !has_stopped(&output) && error.is_some_and(|error| error.stops_the_shell);
     DetailedParse {
         output,
         refused_by_the_shell: is_missed.then(|| Box::new(parsed.output)),
@@ -2259,6 +2334,7 @@ async fn parse_to_output_on(p: &mut Parser, stk: &mut Stk) -> DetailedParse {
         p.fail_implicitly();
     }
     if root.is_none() || committed_failure {
+        p.outcome = Outcome::Refused;
         // Haskell `parseShell`'s `Left err` branch: prRoot = Nothing, so no
         // analysis runs at all. Retain notes only from completed top-level
         // statements; speculative notes from the failing statement are discarded.
@@ -2293,6 +2369,7 @@ async fn parse_to_output_on(p: &mut Parser, stk: &mut Stk) -> DetailedParse {
     // failure is the file's: `mapM` in the parser monad has nothing to recover
     // with, so there is no tree to analyse after it.
     if p.has_committed_failure() {
+        p.outcome = Outcome::Refused;
         let mut notes = p.problems.clone();
         notes.extend(p.failure_notes());
         let syntax_error = p.fatal_syntax_error(stk).await;

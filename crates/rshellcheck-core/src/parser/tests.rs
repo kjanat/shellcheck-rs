@@ -1309,20 +1309,27 @@ mod coproc_glob_dollar_tests {
             ("case $1 in b)\n\n", "esac"),
         ] {
             let script = format!("{before}{directive}{after}\n\n\n\n\necho $y\n");
-            let expected = [&[(1017, 3, 26)], &rest[..]].concat();
+            let expected = [&[(1123, 3, 1), (1017, 3, 26)], &rest[..]].concat();
             assert_eq!(codes(&script), expected, "{script:?}");
-            // One directive like that is enough.
             let other = "# shellcheck disable=2086\n";
             let script = format!("{before}{directive}{other}{after}\n\n\n\necho $y\n");
+            let expected = [&expected[..2], &[(1123, 4, 1)], &rest].concat();
             assert_eq!(codes(&script), expected, "{script:?}");
         }
         let in_backticks = format!("b \"`a\n{directive}`\"\necho $y\n");
         assert_eq!(
             codes(&in_backticks),
-            [(2006, 1, 4), (1017, 2, 26), (2154, 4, 6), (2086, 4, 6)]
+            [
+                (2006, 1, 4),
+                (1126, 2, 1),
+                (1017, 2, 26),
+                (2154, 4, 6),
+                (2086, 4, 6)
+            ]
         );
-        assert_eq!(codes(&format!("a\n{directive}")), [(1017, 2, 26)]);
-        assert_eq!(codes("a\n# shellcheck disable=2086\r"), [(1017, 2, 26)]);
+        let at_the_end = [(1126, 2, 1), (1017, 2, 26)];
+        assert_eq!(codes(&format!("a\n{directive}")), at_the_end);
+        assert_eq!(codes("a\n# shellcheck disable=2086\r"), at_the_end);
         // Also when it sets nothing.
         for (keys, code) in [
             ("foo=bar", Some((1107, 3, 14))),
@@ -1334,12 +1341,15 @@ mod coproc_glob_dollar_tests {
             ("enable=", None),
         ] {
             let end = 14 + i64::try_from(keys.len()).expect("a short text");
-            let expected: Vec<_> = code.into_iter().chain([(1017, 3, end)]).collect();
-            for (before, after) in [
-                ("{ a\n\n", "}\n"),
-                ("if a; then\nb\n", "fi\n"),
-                ("a\n\n", ""),
+            for (before, after, place) in [
+                ("{ a\n\n", "}\n", 1123),
+                ("if a; then\nb\n", "fi\n", 1123),
+                ("a\n\n", "", 1126),
             ] {
+                let expected: Vec<_> = std::iter::once((place, 3, 1))
+                    .chain(code)
+                    .chain([(1017, 3, end)])
+                    .collect();
                 let script = format!("{before}# shellcheck {keys}\rz\n{after}");
                 assert_eq!(codes(&script), expected, "{script:?}");
             }
@@ -1363,8 +1373,8 @@ mod coproc_glob_dollar_tests {
             assert_eq!(codes(&script), rest, "{script:?}");
             // No command has to follow. The second `E` ends another document.
             let script = format!("if a; then {directive}(\nE\nfi\ncat <<E\n$y\nE\n");
-            let rest: Vec<_> = expected(&[(2154, 6, 1)])
-                .into_iter()
+            let rest: Vec<_> = std::iter::once((1123, 1, 10))
+                .chain(expected(&[(2154, 6, 1)]))
                 .map(|(code, line, column)| (code, line, column + if line == 1 { 11 } else { 0 }))
                 .collect();
             assert_eq!(codes(&script), rest, "{script:?}");
@@ -2218,6 +2228,8 @@ mod coproc_glob_dollar_tests {
             ("{ a\n# shellcheck disable=2086\r\r\n}", (2, 27)),
             ("!", (1, 2)),
             ("cat <<'a'b\nab", (3, 1)),
+            ("{ a\n# shellcheck disable=2086\n}", (3, 2)),
+            ("a # shellcheck disable=2086", (1, 28)),
         ] {
             let spec = ParseSpec {
                 script: format!("{script}\n"),

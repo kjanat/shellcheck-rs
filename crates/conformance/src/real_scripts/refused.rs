@@ -582,19 +582,17 @@ mod tests {
             // The parser keeps a tree of each of these.
             ("[ a ] b\n", "unexpected `b`"),
             ("let a=(1)\n", "unexpected `(`"),
-            ("{ true; } # shellcheck disable=SC2034\n", "unexpected `#`"),
+            (
+                "{ true; } b # shellcheck disable=SC2034\n",
+                "unexpected `b`",
+            ),
             ("a=`# shellcheck foo\ntrue`\n", DIRECTIVE),
-            // The error is in a directive, or a directive is what is wrong here.
+            // The error is in a directive, or the only thing in a body is a directive.
             ("# shellcheck disable=foo\ntrue\n", DIRECTIVE),
             ("# shellcheck disable=foo\n", DIRECTIVE),
             (
-                "if true; then true\n# shellcheck disable=SC2034\nfi\n",
-                "no command after this directive",
-            ),
-            // This one disables nothing, and the port names what comes after it.
-            (
-                "if true; then true\n# shellcheck disable=\nfi\n",
-                "`fi` without a matching `if`",
+                "if true; then\n# shellcheck disable=SC2034\nfi\n",
+                "missing command after `then`",
             ),
             (
                 "cat <<'# shell''check disable=all'\n# shellcheck disable=1\n",

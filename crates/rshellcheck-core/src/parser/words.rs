@@ -1743,6 +1743,10 @@ impl Parser {
                 .map(|error| sub.located_in_the_script(error, &text))
                 .collect();
         }
+        if failed {
+            // `tryWithErrors` puts back Parsec's state, and the notes are in that.
+            sub.notes.clear();
+        }
         self.merge_sub(sub);
         if failed {
             // `tryWithErrors .. <|> return []`: the error and the contexts it

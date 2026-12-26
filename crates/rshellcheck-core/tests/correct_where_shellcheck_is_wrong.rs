@@ -1,12 +1,17 @@
 //! Scripts where the port and ShellCheck 0.12.0 gave a wrong or a missing warning.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use rshellcheck_core::CheckSpec;
 use rshellcheck_core::Dialect;
 use rshellcheck_core::Shell;
+use rshellcheck_core::checker::ParsedScript;
 use rshellcheck_core::checker::check_script_as;
 use rshellcheck_core::interface::NoExternalSources;
+use rshellcheck_core::interface::PositionedComment;
+use rshellcheck_core::interface::System;
+use rshellcheck_core::syntax_error::ErrorKind;
 
 fn codes(shell: Shell, script: &str) -> Vec<i64> {
     codes_as(Some(Dialect::from(shell)), script)
@@ -972,6 +977,266 @@ fn the_middle_of_a_conditional_expression_takes_an_assignment() {
     ] {
         for shell in [Shell::Bash, Shell::Dash, Shell::Sh] {
             assert!(codes(shell, script).contains(&1102), "{shell:?}: {script}");
+        }
+    }
+}
+
+/// The lines, the columns and the codes of the findings.
+fn places(shell: Shell, script: &str) -> Vec<(i64, i64, i64, i64, i64)> {
+    let spec = CheckSpec {
+        script: script.to_string(),
+        ..CheckSpec::default()
+    };
+    let result = check_script_as(Rc::new(NoExternalSources), &spec, Some(shell.into()));
+    let place = |finding: &PositionedComment| {
+        let (start, end) = (&finding.start, &finding.end);
+        let code = finding.comment.code;
+        (start.line, start.column, end.line, end.column, code)
+    };
+    result.comments.iter().map(place).collect()
+}
+
+/// The shell reads a directive as a comment, so it can stand where no command follows. ShellCheck
+/// ends the parse there. Each `@` becomes a directive, with the code that says it is in the wrong
+/// place. A plain comment of the same length gives the other findings.
+#[test]
+fn a_directive_without_a_command_does_not_end_the_parse() {
+    const DIRECTIVE: &str = "# shellcheck disable=SC2086";
+    const COMMENT: &str = "# shellchec_ disable=SC2086";
+    let both = [Shell::Dash, Shell::Bash].as_slice();
+    let bash = [Shell::Bash].as_slice();
+    for (shells, script, codes) in [
+        // The places of issue 235.
+        (both, "if a; then b\n@\nfi\necho $1\n", [1123].as_slice()),
+        (both, "f() {\nb\n@\n}\nf\necho $1\n", &[1123]),
+        (both, "echo $1\n@\n", &[1126]),
+        (both, "case $1 in\n@\na) echo $1 ;;\nesac\n", &[1124]),
+        (both, "for i in 1 2\n@\ndo echo $1 $i; done\n", &[1123]),
+        (both, "f()\n@\n{ echo $1; }\nf\n", &[1123]),
+        (bash, "time @\necho $1\n", &[1126]),
+        // Behind a command, and between the parts of a list.
+        (both, "echo $1 @\necho $1 >/dev/null @\n", &[1126, 1126]),
+        (both, "echo $1 \\\n @\necho $1\n", &[1126]),
+        (both, "{ a; } @\necho $1; @\n", &[1126, 1126]),
+        (both, "a && @\necho $1 | @\nb\n", &[1126, 1126]),
+        (bash, "builtin a @\neval $1 @\nexport b=$1 @\n", &[1126; 3]),
+        (bash, "let x=$1 @\necho $x\n", &[1126]),
+        (bash, "[[ $1 && @\n$2 ]] @\n", &[1126, 1126]),
+        (
+            bash,
+            "((echo $1 @\necho $1 @\n) )\necho $1\n",
+            &[1126, 1126],
+        ),
+        (bash, "x=$((echo $1 @\n) )\necho $x\n", &[1126]),
+        (&[Shell::Dash], "((echo $1 @\n))\necho $1\n", &[1126]),
+        // Behind the expression, and in a substitution in it.
+        (bash, "if ((1 $1 2)) @\nthen a; fi\necho $1\n", &[1126]),
+        (bash, "((1 $1 $(echo 1 @\n) ))\necho $1\n", &[1126]),
+        (bash, "((1 $1 ${x:-$(echo 1 @\n)} ))\necho $1\n", &[1126]),
+        // The attempt to read an expression fails in the backticks, and does not count.
+        (
+            bash,
+            "f() ((cat <<'E' -\n`)`\nE\n) )\nf\necho $1 @\necho $1\n",
+            &[1126],
+        ),
+        (both, "a= @\nb @\necho $a\n", &[1126, 1126]),
+        (both, "x=1 @\rb\necho $1 $x\n", &[1126]),
+        (both, "[ -n \"$1\" @\n]\necho $1\n", &[1126]),
+        // Below a keyword and beside it.
+        // The one beside `then` stands before a command.
+        (both, "if a\n@\nthen @\necho \"$1\"\nfi @\n", &[1123, 1126]),
+        (both, "if a; then b\n@\nfi @\necho $1\n", &[1123, 1126]),
+        (bash, "select x @\ndo echo $x; done\n", &[1123]),
+        // The end of a function is behind the comment.
+        (both, "f() { b; } @\nexit 0\n", &[1126]),
+        (bash, "coproc N ( a ) @\necho $1\n", &[1126]),
+        // Several in a row, each with a warning.
+        (both, "if a; then b\n@\n@\nfi\necho $1\n", &[1123, 1123]),
+        (both, "x=$(a\n@\n)\necho $1 $x\n", &[1123]),
+        (both, "echo `a \\`b @\\` c`\necho $1\n", &[1126]),
+        (both, "trap 'a @' EXIT\necho $1\n", &[1126]),
+        // The backslash in the comment above does not go on with this line.
+        (both, "{ a # b\\\n@\n}\necho $1\n", &[1123]),
+        (both, "{ echo a\\\\\n@\n}\necho $1\n", &[1123]),
+    ] {
+        for shell in shells {
+            let with_a_comment = script.replace('@', COMMENT).replace('\r', "_");
+            let with_a_comment = places(*shell, &with_a_comment);
+            assert!(
+                !with_a_comment.iter().any(|place| place.4 == 1072),
+                "{shell:?}: {script}"
+            );
+            let mut found = places(*shell, &script.replace('@', DIRECTIVE));
+            // A carriage return in a plain comment ends the parse.
+            found.retain(|place| place.4 != 1017);
+            let (in_the_wrong_place, rest): (Vec<_>, Vec<_>) = found
+                .into_iter()
+                .partition(|place| [1123, 1124, 1126].contains(&place.4));
+            assert_eq!(rest, with_a_comment, "{shell:?}: {script}");
+            let found: Vec<_> = in_the_wrong_place.iter().map(|place| place.4).collect();
+            assert_eq!(found, codes, "{shell:?}: {script}");
+        }
+    }
+}
+
+/// ShellCheck takes each of these for a directive, also without a key.
+#[test]
+fn each_spelling_of_a_directive_can_stand_behind_a_command() {
+    for directive in [
+        "#shellcheck disable=SC2154",
+        "#\u{a0}shellcheck disable=SC2154",
+        "# shellcheck",
+        "# shellcheckx disable=SC2154",
+    ] {
+        let script = format!("true {directive}\necho \"$a\"");
+        assert_eq!(codes(Shell::Bash, &script), [1126, 2154], "{directive:?}");
+    }
+}
+
+/// The `#` belongs to the word in front of the line continuation. The shell refuses these.
+#[test]
+fn a_hash_in_a_word_starts_no_directive() {
+    for script in [
+        "{ a; }\\\n# shellcheck disable=SC2086\nb",
+        "[[ a ]]\\\n# shellcheck disable=SC2086\nb",
+        "function f\\\n# shellcheck disable=SC2086\n{ a; }",
+        "{ a; }\u{a0}# shellcheck disable=SC2086\nb",
+    ] {
+        let codes = codes(Shell::Bash, script);
+        assert!(
+            [1070, 1072].iter().any(|code| codes.contains(code)),
+            "{script:?}: {codes:?}"
+        );
+    }
+}
+
+/// In an expression, the shell reads no comments. bash and ksh read one in both, and dash in the second.
+#[test]
+fn a_directive_in_an_expression_is_no_comment() {
+    for (shells, script) in [
+        (
+            [Shell::Bash, Shell::Ksh].as_slice(),
+            "((1 + 2 # shellcheck disable=SC2086\n))",
+        ),
+        (
+            &[Shell::Bash, Shell::Dash, Shell::Ksh],
+            "echo $((1 + 2 # shellcheck disable=SC2086\n))",
+        ),
+    ] {
+        for shell in shells {
+            let codes = codes(*shell, script);
+            assert!(codes.contains(&1072), "{shell:?}: {script}: {codes:?}");
+            assert!(!codes.contains(&1126), "{shell:?}: {script}: {codes:?}");
+        }
+    }
+}
+
+/// The shell counts the parentheses in a comment as well to find where `((` ends.
+#[test]
+fn parentheses_in_a_directive_count_for_an_expression() {
+    let apart = "((a # shellcheck disable=SC2086 :)\n))\n";
+    assert_eq!(codes(Shell::Bash, apart), [1105, 1126]);
+    let expression = "((a # shellcheck disable=SC2086 ))\n) )\n";
+    let found = codes(Shell::Bash, expression);
+    assert!(found.contains(&1072) && !found.contains(&1126), "{found:?}");
+}
+
+/// The text of a `trap` in `$'..'` has places of its own, which are those of other lines here.
+#[test]
+fn a_misplaced_directive_in_a_trap_changes_no_other_directive() {
+    let script =
+        "trap $'a\\n# shellcheck disable=SC2086' EXIT\n# shellcheck disable=SC2086\necho $1";
+    assert_eq!(codes(Shell::Bash, script), [1126]);
+    let index = "trap 'a[$(b # shellcheck disable=SC2086\n)]=2' EXIT";
+    assert_eq!(codes(Shell::Bash, index), [1126]);
+    // The second text is as long as the first, but has no directive.
+    let two = "trap 'a # shellcheck disable=2' EXIT\ntrap '((a b))                 ' INT";
+    assert_eq!(codes(Shell::Bash, two), [1126, 1105]);
+}
+
+/// A file that changes while the parser reads it.
+struct ChangedFile {
+    reads: Cell<usize>,
+}
+
+impl System for ChangedFile {
+    fn read_file(&self, _: Option<bool>, _: &str) -> Result<String, String> {
+        let reads = self.reads.replace(self.reads.get() + 1);
+        let (command, end) = if reads == 0 {
+            ("{", "}      ")
+        } else {
+            (":", "echo $1")
+        };
+        Ok(format!("{command} a\n# shellcheck disable=SC2086\n{end}\n"))
+    }
+
+    fn find_source(&self, _: &str, _: Option<bool>, _: &[String], name: &str) -> String {
+        name.to_string()
+    }
+}
+
+/// The parser reads a sourced file in each pass. A directive that was in the wrong place in the
+/// first text can be in its proper place in the next one.
+#[test]
+fn a_misplaced_directive_changes_no_other_text_of_a_file() {
+    let system = Rc::new(ChangedFile {
+        reads: Cell::new(0),
+    });
+    let spec = CheckSpec {
+        script: "#!/bin/bash\n. ./a.sh\n".to_string(),
+        check_sourced: true,
+        ..CheckSpec::default()
+    };
+    let shared: Rc<dyn System> = Rc::<ChangedFile>::clone(&system);
+    let result = check_script_as(shared, &spec, None);
+    let found: Vec<_> = result.comments.iter().map(|c| c.comment.code).collect();
+    assert!(system.reads.get() > 1, "the file is read once");
+    assert_eq!(found, [0; 0]);
+}
+
+/// A `disable=` that hides the end of the parse does not make the script one that parses.
+#[test]
+fn a_disabled_syntax_error_is_still_one() {
+    let without_a_directive =
+        "# shellcheck disable=1072,1073,1009\n:\necho $((1 ? a = 2 : 3))\nif a; then";
+    assert_eq!(codes(Shell::Bash, without_a_directive), [0; 0]);
+    for (code, rest) in [(1089, ")"), (1070, "{ a; } b"), (1088, "echo a(b)")] {
+        let script =
+            format!("# shellcheck disable={code}\n:\necho $1 # shellcheck disable=2\n{rest}");
+        assert_eq!(codes(Shell::Bash, &script), [1073, 1126, 1072], "{code}");
+    }
+}
+
+/// The conformance harness needs the error that ShellCheck gives.
+#[test]
+fn a_directive_without_a_command_ends_the_parse_as_upstream() {
+    let spec = CheckSpec {
+        script: "f() {\na\n# shellcheck disable=SC2086\n}\n".to_string(),
+        ..CheckSpec::default()
+    };
+    let sys = Rc::new(NoExternalSources);
+    let parsed = ParsedScript::parse_as_upstream(sys, &spec, None);
+    let kinds: Vec<_> = parsed
+        .syntax_error()
+        .into_iter()
+        .map(|error| &error.kind)
+        .collect();
+    assert_eq!(kinds, [&ErrorKind::DirectiveWithoutCommand]);
+    assert!(ParsedScript::parse(&spec).syntax_error().is_none());
+}
+
+/// What the shell refuses is still an error, and the directive does not become a command.
+#[test]
+fn a_directive_is_no_command() {
+    for script in [
+        "if a; then\n# shellcheck disable=SC2086\nfi\n",
+        "{\n# shellcheck disable=SC2086\n}\n",
+        "a && # shellcheck disable=SC2086\n",
+        "a | # shellcheck disable=SC2086\n",
+        "f() # shellcheck disable=SC2086\n",
+    ] {
+        for shell in [Shell::Dash, Shell::Bash] {
+            assert!(codes(shell, script).contains(&1072), "{shell:?}: {script}");
         }
     }
 }
