@@ -351,6 +351,16 @@ class ReportTests(unittest.TestCase):
         self.assertRegex(line, r"\| ≈\d\.\d\d× \|")
         self.assertTrue(line.endswith("| budget spent |"), line)
 
+    def test_a_stopped_baseline_is_the_reason_that_a_candidate_has_no_verdict(self):
+        run, _ = _synthetic_run(True, SELFTEST_ORDERS)
+        run.samples["medium"][
+            run.baseline
+        ].stop_reason = "timed round 3 exceeded its limit"
+        report = rendered(run)
+        line = row(report, "h2r")
+        self.assertTrue(line.endswith("| baseline stopped |"), line)
+        self.assertIn("- **baseline stopped**: ", report)
+
     def test_quality_names_each_flag_kind_once(self):
         self.assertEqual(
             quality([

@@ -27,8 +27,9 @@ def running(pid: int) -> bool:
 
 
 class ProcessTests(unittest.TestCase):
-    """The tool leaves a file in its scratch directory, and a process in a group
-    of its own that keeps the tool's output open."""
+    """The tool leaves a file in its scratch directory, and two processes in groups
+    of their own that keep the tool's output open. One of them has a TMPDIR in
+    that directory, as a worker of the judge has."""
 
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -44,8 +45,12 @@ child = os.fork()
 if child == 0:
     os.setsid()
     time.sleep(60)
+worker = os.fork()
+if worker == 0:
+    os.setsid()
+    os.execve("/bin/sleep", ["sleep", "60"], {{"TMPDIR": scratch}})
 told = pathlib.Path({str(self.told)!r})
-told.with_name("telling").write_text(f"{{os.getpid()}} {{child}} {{scratch}}")
+told.with_name("telling").write_text(f"{{os.getpid()}} {{child}} {{worker}} {{scratch}}")
 told.with_name("telling").replace(told)
 time.sleep(60)
 """)
@@ -53,7 +58,7 @@ time.sleep(60)
         self.addCleanup(self.kill)
 
     def pids(self) -> list[int]:
-        return [int(pid) for pid in self.told.read_text().split()[:2]]
+        return [int(pid) for pid in self.told.read_text().split()[:-1]]
 
     def kill(self) -> None:
         for pid in self.pids() if self.told.exists() else []:
@@ -62,7 +67,7 @@ time.sleep(60)
 
     def assert_nothing_is_left(self) -> None:
         self.assertEqual([pid for pid in self.pids() if running(pid)], [])
-        self.assertFalse(Path(self.told.read_text().split()[2]).exists())
+        self.assertFalse(Path(self.told.read_text().split()[-1]).exists())
 
     def starters(self, limit: float) -> dict[str, Callable[[], object]]:
         scenario = Scenario(description="judged", args=["a.sh"], format="gcc")
@@ -191,6 +196,23 @@ class OutputDirectoryTests(unittest.TestCase):
             ],
         )
         self.assertEqual(len(list((self.out / "raw").iterdir())), 6)
+
+    def test_a_retry_succeeds_after_the_record_was_cut_off(self):
+        written = Path.write_text
+
+        def cut_off(path: Path, text: str, *args, **options):
+            written(path, text[:20] if path.name == "run.json" else text)
+            if path.name == "run.json":
+                raise OSError("No space left on device")
+
+        with (
+            patch.object(Path, "replace", side_effect=OSError("No space left")),
+            patch.object(Path, "write_text", cut_off),
+            self.assertRaisesRegex(OSError, "No space left"),
+        ):
+            self.run_into("corpus", 1, self.timed)
+        self.run_into("corpus", 1, self.timed)
+        self.assertTrue((self.out / "run.json").exists())
 
     def test_a_retry_removes_the_raw_files_of_the_interrupted_attempt(self):
         def interrupted(*args, **limits):

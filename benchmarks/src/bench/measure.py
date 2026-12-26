@@ -108,17 +108,35 @@ def kill_group(proc: subprocess.Popen[Any]) -> None:
             pass
 
 
+def uses(pid: int, scratch: str) -> bool:
+    """Whether the process was started with `scratch`, or a directory in it, as
+    its TMPDIR. `conformance judge` gives its workers a directory in its own."""
+    mark = f"TMPDIR={scratch}/".encode()
+    try:
+        environ = Path(f"/proc/{pid}/environ").read_bytes()
+    except OSError:
+        return False  # It is gone, or it is not ours.
+    return any((entry + b"/").startswith(mark) for entry in environ.split(b"\0"))
+
+
 def users_of(scratch: str) -> list[int]:
-    """The processes that were started with `scratch` as their TMPDIR."""
-    mark = f"TMPDIR={scratch}".encode()
-    found: list[int] = []
-    for environ in Path("/proc").glob("[0-9]*/environ"):
-        try:
-            if mark in environ.read_bytes().split(b"\0"):
-                found.append(int(environ.parent.name))
-        except OSError:
-            pass  # It is gone, or it is not ours.
-    return found
+    pids = [int(entry.name) for entry in Path("/proc").glob("[0-9]*")]
+    return [pid for pid in pids if uses(pid, scratch)]
+
+
+def kill_user(pid: int, scratch: str) -> None:
+    # The handle keeps meaning this process when its number gets a new owner.
+    try:
+        handle = os.pidfd_open(pid)
+    except ProcessLookupError:
+        return
+    try:
+        if uses(pid, scratch):
+            signal.pidfd_send_signal(handle, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    finally:
+        os.close(handle)
 
 
 @contextmanager
@@ -148,10 +166,7 @@ def owned(argv: list[str], **options: Any) -> Generator[subprocess.Popen[Any]]:
             deadline = time.monotonic() + DRAIN_S
             while (left := users_of(scratch)) and time.monotonic() < deadline:
                 for pid in left:
-                    try:
-                        os.kill(pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
+                    kill_user(pid, scratch)
                 time.sleep(0.01)
 
 
@@ -1123,7 +1138,8 @@ def record(
         candidate_elapsed_s={name: budget.spent_s for name, budget in budgets.items()},
         notes=notes,
     )
-    _ = (out / "run.json").write_text(run.model_dump_json(indent=1) + "\n")
+    # `reserved` takes this file as a finished run, so half of one must not exist.
+    write_model(out / "run.json", run)
     log(f"wrote {out / 'run.json'} ({run.elapsed_s:.0f}s of timing)")
     return out
 

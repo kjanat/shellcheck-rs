@@ -369,6 +369,7 @@ def render(run: Run, summary: Summary, plot_paths: dict[str, str] | None = None)
         "  - **baseline timed once**: the baseline ran once",
         "  - ≈ marks a ratio from a single run, without interval",
         "- **budget spent**: the candidate's total measurement budget ran out",
+        "- **baseline stopped**: the baseline did not finish its rounds, so nothing can be compared with it",
     ]
     for scenario in run.scenarios:
         lines += [
@@ -490,6 +491,8 @@ def render(run: Run, summary: Summary, plot_paths: dict[str, str] | None = None)
                 status = "not comparable"
             elif once(base_check) and name != baseline:
                 status = "baseline timed once"
+            elif cell and run.samples[scenario][baseline].stop_reason:
+                status = "baseline stopped"
             # `analyze.verdict` grants these only with an interval excluding 1
             # and a Holm-adjusted p < 0.05, both computed over the noisy rounds.
             elif pair and pair.verdict in ("faster", "slower"):
