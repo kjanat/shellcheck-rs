@@ -1637,10 +1637,10 @@ impl Parser {
                     // `linefeed` refuses the script there.
                     Some('\r') => {
                         self.bump();
-                        self.carriage_return_before_a_line_feed()?;
+                        self.carriage_return()?;
                         if self.peek() == Some('\n') {
                             self.bump();
-                        } else if self.reading_of_the_shell == ReadingOfTheShell::Refused {
+                        } else if self.reading_of_the_shell == ReadingOfTheShell::Upstream {
                             self.commit();
                             return Err(());
                         } else {

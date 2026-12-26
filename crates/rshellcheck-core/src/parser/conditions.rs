@@ -218,7 +218,7 @@ impl Parser {
         let has_operands = matches!(
             self.parse_shell_type(),
             Shell::Bash | Shell::Sh | Shell::Dash
-        ) && self.reading_of_the_shell != ReadingOfTheShell::Refused;
+        ) && !self.reading_of_the_shell.is_refused();
         let is_followed = !matches!(self.peek(), None | Some(']' | ')' | '\\' | '\n'));
         if has_operands && is_followed && (may_be_an_operator(x) || self.expansion_ahead()) {
             self.unknown_test_operator = self.open_starts.last().copied();

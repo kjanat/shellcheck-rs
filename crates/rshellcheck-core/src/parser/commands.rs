@@ -799,9 +799,7 @@ impl Parser {
     /// word, so `!#` is one word and every shell treats it as a command name.
     /// That keeps upstream's reading, and its error.
     fn empty_negation_ok(&self) -> bool {
-        if self.reading_of_the_shell == ReadingOfTheShell::Refused
-            || self.parse_shell_type() != Shell::Bash
-        {
+        if self.reading_of_the_shell.is_refused() || self.parse_shell_type() != Shell::Bash {
             return false;
         }
         match self.peek() {
@@ -1839,7 +1837,6 @@ impl Parser {
     ) -> Option<Token> {
         let mut sub = self.sub_parser(src, pos);
         sub.nested_text = Some(NestedText::ArrayIndex);
-        sub.lone_carriage_returns = None;
         let r = sub
             .called(stk, Construct::ArithmeticArrayIndex, async |p, stk| {
                 let _ = p.one_of(" \t\n\r");
@@ -1888,7 +1885,6 @@ impl Parser {
     ) -> Option<Token> {
         let mut sub = self.sub_parser(src, pos);
         sub.nested_text = Some(NestedText::ArrayIndex);
-        sub.lone_carriage_returns = None;
         let start = sub.pos();
         let parts = sub
             .called(stk, Construct::AssociativeArrayIndex, async |p, stk| {
@@ -2689,7 +2685,7 @@ impl Parser {
             || !end_in_the_shell.contains(char::REPLACEMENT_CHARACTER);
         if delim != end_in_the_shell
             && can_be_a_line
-            && self.reading_of_the_shell != ReadingOfTheShell::Refused
+            && !self.reading_of_the_shell.is_refused()
             && self.has_a_here_doc_end_ahead(&end_in_the_shell, dashed)
         {
             self.reading_of_the_shell = ReadingOfTheShell::Taken;

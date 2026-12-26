@@ -2102,28 +2102,6 @@ mod source_tests {
     }
 
     /// The shell reads a comment up to the line feed. ShellCheck refuses all but the last.
-    /// The parser reads an index twice, and the second time without the directives.
-    #[test]
-    fn a_directive_covers_the_carriage_returns_in_an_index() {
-        for index in [
-            "a[${y//\\\r}]=1",
-            "a[\"${y//\\\r} b\"]=1",
-            "a=([${y//\\\r}]=1)",
-            "a[`echo ${y//\\\r}`]=1",
-            "a[b[${y//\\\r}]]=1",
-            "((a[${y//\\\r}] = 1))",
-            "let a[${y//\\\r}]=1",
-            "echo ${a[${y//\\\r}]}",
-        ] {
-            for (directive, expected) in [("", 1), ("# shellcheck disable=1017\n", 0)] {
-                let script = format!("#!/bin/bash\n:\n{directive}{index}\n");
-                let found = check_file("-", &script);
-                let count = found.iter().filter(|&&code| code == 1017).count();
-                assert_eq!(count, expected, "{script:?}");
-            }
-        }
-    }
-
     #[test]
     fn a_carriage_return_in_a_directive_ends_nothing() {
         for (before, codes) in [

@@ -121,10 +121,10 @@ impl Parser {
     /// character.
     pub(super) fn end_of_directive_line(&mut self) {
         // Upstream's `linefeed` comes next.
-        if self.reading_of_the_shell == ReadingOfTheShell::Refused {
+        if self.reading_of_the_shell == ReadingOfTheShell::Upstream {
             return;
         }
-        if self.carriage_return_before_a_line_feed().is_ok() {
+        if self.carriage_return().is_ok() {
             let after_the_carriage_return = self.idx;
             while matches!(self.peek(), Some(c) if c != '\n') {
                 self.bump();
@@ -141,7 +141,7 @@ impl Parser {
     /// the command that is not there. For the shell they are all comments.
     pub(super) async fn are_idle_directives(&mut self, stk: &mut Stk, start: usize) -> bool {
         self.idx != start
-            && self.reading_of_the_shell != ReadingOfTheShell::Refused
+            && self.reading_of_the_shell != ReadingOfTheShell::Upstream
             && self
                 .end_of_a_lone_directive
                 .is_some_and(|end| (start..=self.idx).contains(&end))

@@ -4884,8 +4884,9 @@ fn carriage_return_at((line, column): (i64, i64)) -> CommentKey {
     }
 }
 
-/// Whether the oracle reports each of these carriage returns in the script with that one alone. It
-/// says nothing of those behind the one where it stops. The others give way to blanks and to
+/// Whether the oracle reports each of these carriage returns in the script with that one alone, or
+/// stops right behind it where no directive can hide the report: it forgets the one in an index in
+/// `$((..))`. It says nothing of those behind the one where it stops. The others give way to blanks and to
 /// [`TEXT_FOR_A_CARRIAGE_RETURN`].
 fn reports_each_alone(
     places: &[(i64, i64)],
@@ -4894,6 +4895,7 @@ fn reports_each_alone(
     blanks: &[(i64, i64)],
     runner: &Oracle,
 ) -> Option<bool> {
+    let is_all_shown = !script.contains("disable=");
     for place in places {
         let mut others = behind_backslashes.to_vec();
         others.retain(|other| other != place);
@@ -4901,7 +4903,9 @@ fn reports_each_alone(
         blanks.retain(|(line, _)| *line != place.0 || behind_backslashes.contains(place));
         let alone = with_blanks_from(&with_text_at(script, &others)?, &blanks)?;
         let answer = answer_for_a_twin(&alone, filename, shell, runner)?;
-        if !answer.contains(&carriage_return_at(*place)) {
+        let is_the_stop = |k: &CommentKey| k.code == 1072 && (k.line, k.column - 1) == *place;
+        let stops_there = is_all_shown && answer.iter().any(is_the_stop);
+        if !stops_there && !answer.contains(&carriage_return_at(*place)) {
             return Some(false);
         }
     }
@@ -9215,6 +9219,14 @@ mod tests {
             // The oracle gives SC1019 for the argument of `-n`.
             ("[ -n \"${x#\\\r}\" ]\necho $y\n", ""),
             ("# shellcheck disable=1017\necho ${x#\\\r}\necho $y\n", ""),
+            // In an array index, where the oracle can forget its SC1017.
+            ("#!/bin/bash\na[(${x#\\\r}+1)]=1\necho $y\n", ""),
+            ("#!/bin/bash\na[y&&${x#\\\r}]=1\n", ""),
+            ("#!/bin/bash\na[`echo ${x#\\\r}`]=1\n", ""),
+            ("#!/bin/bash\necho $((a[${x#\\\r}])) $[a[${x#\\\r}]]\n", ""),
+            ("#!/bin/bash\n(( a[${x#\\\r}] = 1 ))\necho $y\n", ""),
+            // The port refuses the rest for another reason.
+            ("#!/bin/bash\necho ${x#\\\r}\n!\nif\n", ""),
             // Together with a directive, in both orders.
             (
                 "echo ${x#\\\r}\n# shellcheck disable=2086\r)\necho $y ${y#\\\r}\n",
@@ -9514,6 +9526,11 @@ mod tests {
             port.sort_by_key(|k| (k.line, k.column));
             assert!(classes(script, &port, &oracle).is_empty(), "{script:?}");
         }
+        // The port reports this one although the directive disables it.
+        let script = "#!/bin/bash\n:\n# shellcheck disable=1017\na[${v#\\\r}]=1\n";
+        let (port, oracle) = answers(script);
+        assert!(port.contains(&carriage_return_at((4, 8))));
+        assert_eq!(classes(script, &port, &oracle), [""; 0]);
         for script in [
             "echo ${v#\\\r}\necho $u\n",
             "cat <<E\n${x%\\\r}\n${y%\\\r}\nE\n",

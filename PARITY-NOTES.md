@@ -1052,13 +1052,26 @@ twin, and count as a divergence:
   SC1017 names another place there.
 - The expansion is in a command that ShellCheck takes for arithmetic, such as
   `((ls "${1#\<CR>}"); ls )`. It gives no SC1017 then.
-- A directive disables SC1017 for that command alone. One for the whole script is fine.
+- A directive disables SC1017 for that command alone. One for the whole script is fine, unless
+  the script also has a `\<CR>` outside `${..}`. The port reads an array index without the
+  directives, so it still reports the one in `a[${x#\<CR>}]=1`, as both tools do for `a[1\r\n]=1`.
+- The expansion is in an array index, and the port reads the index only in part or not at all.
+  It then gives no SC1017. That goes for `a[<(echo ${x#\<CR>})]=1`, and for `a[${x#\<CR>}]=1`
+  above another syntax error.
+- The expansion is in the argument of `trap`. Both tools give its place one column too far to
+  the left.
+- ShellCheck has another false parse error between two of these places, such as a lone `!`.
+- The whole script disables SC1072, and the first place is below a finding of the parser, such as
+  the SC1090 of `. $x`.
 
 In both cases the port must give exactly one SC1017 for each place, and none where the
 script disables it. ShellCheck must confirm each one. For a place that its answer says
-nothing of, the harness asks it about the script with that place alone. ShellCheck reads
-some text a second way when the first one fails, as in `$(( a=1 echo ${u:="a"\<CR>} ))`,
-and then gives no SC1017. That counts as a divergence.
+nothing of, the harness asks it about the script with that place alone. There ShellCheck can
+stop right behind the place without an SC1017: in an array index in arithmetic, such as
+`$((a[${x#\<CR>}]))`, it forgets the report. The harness takes that stop as the answer if the
+script has no `disable=`. ShellCheck also reads some text a second way when the first one
+fails, as in `$(( a=1 echo ${u:="a"\<CR>} ))`, and stops somewhere else then. That counts as a
+divergence.
 
 The port can also read a script as ShellCheck does, and refuse each of these carriage
 returns. The harness asks for that too, and it must give all that ShellCheck gives, with the

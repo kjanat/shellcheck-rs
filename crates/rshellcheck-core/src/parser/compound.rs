@@ -249,7 +249,7 @@ impl Parser {
     /// `fi\` and `; true`. The shell removes the continuation before it looks for keywords. See
     /// PARITY-NOTES.md, `split-keyword`.
     pub(super) fn split_keyword(&mut self, kw: &str) -> Option<usize> {
-        if self.reading_of_the_shell == ReadingOfTheShell::Refused {
+        if self.reading_of_the_shell.is_refused() {
             return None;
         }
         let text = &self.input[self.idx..];
@@ -389,7 +389,7 @@ impl Parser {
     /// The line continuations between `function` and the whitespace that upstream wants there.
     fn skip_continuations_of_the_shell(&mut self) {
         let length = after_continuations(&self.input[self.idx..], 0);
-        if length == 0 || self.reading_of_the_shell == ReadingOfTheShell::Refused {
+        if length == 0 || self.reading_of_the_shell.is_refused() {
             return;
         }
         self.reading_of_the_shell = ReadingOfTheShell::Taken;
@@ -1554,7 +1554,7 @@ impl Parser {
     async fn read_arithmetic_body(&mut self, stk: &mut Stk) -> Option<Token> {
         let start = self.idx;
         if self.parse_shell_type() != Shell::Bash
-            || self.reading_of_the_shell == ReadingOfTheShell::Refused
+            || self.reading_of_the_shell.is_refused()
             || !self.string_peek("((")
             || self.subshells_by_word.contains(&start)
         {
@@ -1585,9 +1585,7 @@ impl Parser {
     ) -> PResult<Option<Token>> {
         let is_bash = self.parse_shell_type() == Shell::Bash;
         let is_posix = matches!(self.parse_shell_type(), Shell::Sh | Shell::Dash);
-        if self.reading_of_the_shell == ReadingOfTheShell::Refused
-            || !(is_bash || is_posix && !has_keyword)
-        {
+        if self.reading_of_the_shell.is_refused() || !(is_bash || is_posix && !has_keyword) {
             return Ok(None);
         }
         if self.peek() == Some('(') {

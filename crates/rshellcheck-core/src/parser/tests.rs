@@ -2180,6 +2180,34 @@ mod coproc_glob_dollar_tests {
         );
     }
 
+    /// The port reads on at these, also in a script that does not parse for another reason.
+    #[test]
+    fn a_carriage_return_is_no_reason_to_read_as_upstream() {
+        for script in [
+            "x=`!\n(`\necho ${x#\\\r}\necho $u",
+            "echo ${x#\\\r}\n!\nif",
+            "{ :\n# shellcheck disable=2086\rz\n}\n!\nif",
+        ] {
+            let spec = ParseSpec {
+                script: format!("#!/bin/bash\n{script}\n"),
+                ..ParseSpec::default()
+            };
+            let stops = |parsed: &DetailedParse| {
+                let is_the_stop = |note: &&ParseNote| note.code == 1072;
+                let stops = parsed.output.notes.iter().filter(is_the_stop);
+                let places = stops.map(|note| (note.start.line, note.start.column));
+                places.collect::<Vec<_>>()
+            };
+            let found = stops(&parse_script_as(&spec, None));
+            let upstream = stops(&parse_script_as_upstream(&spec, None));
+            let mut at_the_carriage_return = upstream.iter().filter(|place| !found.contains(place));
+            assert!(
+                at_the_carriage_return.next().is_some(),
+                "{script:?}: {found:?}"
+            );
+        }
+    }
+
     /// Only the reading of the shell takes these.
     #[test]
     fn upstreams_reading_refuses_what_the_shell_reads() {
