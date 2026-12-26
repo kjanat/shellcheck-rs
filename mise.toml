@@ -30,10 +30,6 @@ format           = "tar.gz"
 strip_components = 1
 bin_path         = "bin"
 
-[tools.rust]
-version    = "latest"
-components = ["rustfmt", "clippy", "rust-src"]
-
 [tool_alias]
 cargo-mutants = "cargo:cargo-mutants"
 droast        = "cargo:dockerfile-roast"
