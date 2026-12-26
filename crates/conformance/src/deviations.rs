@@ -337,7 +337,7 @@ fn is_a_silenced_carriage_return(
     root: &rshellcheck_core::ast::Token,
     k: &CommentKey,
 ) -> bool {
-    k.code == CARRIAGE_RETURN
+    *k == carriage_return_at((k.line, k.column))
         && is_disabled(CARRIAGE_RETURN, root)
         && byte_at(script, k.line, k.column).is_some_and(|at| script[at..].starts_with('\r'))
 }
@@ -3395,9 +3395,25 @@ pub fn sanctioned(
 ) -> Vec<&'static Deviation> {
     explain(&CLASSES, script, filename, shell, port, oracle, runner)
         .filter(|classes| {
-            equal_scripts::is_confirmed(classes, script, filename, shell, oracle, runner)
+            classes.is_empty() || is_confirmed(script, filename, shell, oracle, runner)
         })
         .unwrap_or_default()
+}
+
+/// Whether the oracle gives these findings on the script when it is asked again. Many classes leave
+/// out what it finds in only one of two scripts, or do not look at every field of its findings.
+/// That says something of the script only if the findings are the oracle's own. A class that needs
+/// no oracle can do without one.
+fn is_confirmed(
+    script: &str,
+    filename: &str,
+    shell: Option<&str>,
+    oracle: &[CommentKey],
+    runner: Option<&Oracle>,
+) -> bool {
+    runner.is_none_or(|runner| {
+        oracle_on_a_twin(runner, script, filename, shell).is_some_and(|answer| answer == oracle)
+    })
 }
 
 /// The classes of [`sanctioned`], or ShellCheck's reason where it gave no answer to a question
@@ -5115,11 +5131,34 @@ mod tests {
         })
     }
 
+    /// The part of a fake oracle's body that gives these findings for the script itself, where
+    /// `--shell` is there as it is here.
+    #[cfg(unix)]
+    fn on_itself(
+        scratch: &crate::oracle::testing::Scratch,
+        (script, shell): (&str, Option<&str>),
+        oracle: &[CommentKey],
+    ) -> String {
+        let itself = scratch.path().join("itself");
+        std::fs::write(&itself, script).expect("write the script");
+        let comments: Vec<_> = oracle.iter().map(json1).collect();
+        let report = serde_json::json!({ "comments": comments });
+        format!(
+            "for file; do :; done\ncase $* in *--shell=*) named=true ;; *) named=false ;; esac\n\
+             if [ $named = {} ] && cmp -s \"$file\" '{}'; then\n\
+             sed \"s|@FILE@|$file|g\" <<'JSON'\n{report}\nJSON\nexit {}\nfi\n",
+            shell.is_some(),
+            itself.display(),
+            i32::from(!oracle.is_empty())
+        )
+    }
+
     /// A stand-in for the oracle. It answers a script that holds `text` with `keys`, and ends
     /// with 2 where `fails`, else as ShellCheck ends. It finds nothing in any other script.
     #[cfg(unix)]
-    fn answering(
+    pub(super) fn answering(
         scratch: &crate::oracle::testing::Scratch,
+        itself: &str,
         answers: &[(&str, &[CommentKey], bool)],
     ) -> Oracle {
         let answer = |(text, keys, fails): &(&str, &[CommentKey], bool)| {
@@ -5137,7 +5176,7 @@ mod tests {
         };
         let answers: Vec<_> = answers.iter().map(answer).collect();
         let body = format!(
-            "for file; do :; done\n{}echo '{{\"comments\":[]}}'",
+            "{itself}for file; do :; done\n{}echo '{{\"comments\":[]}}'",
             answers.concat()
         );
         crate::oracle::testing::fake_oracle(scratch.path(), &body)
@@ -5153,7 +5192,8 @@ mod tests {
         answers: &[(&str, &[CommentKey], bool)],
     ) -> Vec<&'static str> {
         let scratch = crate::oracle::testing::Scratch::new(test);
-        let runner = answering(&scratch, answers);
+        let itself = on_itself(&scratch, (script, shell), oracle);
+        let runner = answering(&scratch, &itself, answers);
         ids(&sanctioned(
             script,
             filename,
@@ -5278,7 +5318,8 @@ mod tests {
                 let scratch = crate::oracle::testing::Scratch::new("probe-completed-note");
                 // The answer for the whole script is no evidence.
                 let answers = [("if", &[][..], false), ("echo $10", answer, fails)];
-                let runner = answering(&scratch, &answers);
+                let itself = on_itself(&scratch, (script, shell), &oracle);
+                let runner = answering(&scratch, &itself, &answers);
                 completed_statement_notes(script, "-", shell, port, &oracle, Some(&runner))
             };
             assert!(is_sanctioned(&port, &on_the_statement, false), "{script}");
@@ -5565,7 +5606,8 @@ mod tests {
             "Expected comparison operator (don't wrap commands in []/[[]]). Fix any mentioned problems and try again.".into();
         let note: Vec<_> = port.iter().filter(|k| k.code == 1037).cloned().collect();
         let scratch = crate::oracle::testing::Scratch::new("quote-after-a-note");
-        let runner = answering(&scratch, &[("echo $10", &note, false)]);
+        let itself = on_itself(&scratch, (script, shell), &oracle);
+        let runner = answering(&scratch, &itself, &[("echo $10", &note, false)]);
         let runner = Some(&runner);
         assert_eq!(
             ids(&sanctioned(script, "-", shell, &port, &oracle, runner)),
@@ -7061,9 +7103,10 @@ mod tests {
         use crate::oracle::testing::fake_oracle;
         let decide = |answer: &str| {
             let scratch = Scratch::new("negation-question");
-            let runner = fake_oracle(scratch.path(), answer);
-            decided("! # c", "-", Some("bash"), &[], &[key(1072)], &runner)
-                .map(|classes| ids(&classes))
+            let (shell, oracle) = (Some("bash"), [key(1072)]);
+            let itself = on_itself(&scratch, ("! # c", shell), &oracle);
+            let runner = fake_oracle(scratch.path(), &format!("{itself}{answer}"));
+            decided("! # c", "-", shell, &[], &oracle, &runner).map(|classes| ids(&classes))
         };
         assert_eq!(
             decide(r#"echo '{"comments":[]}'"#),
@@ -7145,8 +7188,9 @@ mod tests {
         let oracle = [key(1072)];
         let sanctions = |test: &str, body: &str| {
             let scratch = Scratch::new(test);
-            let runner = fake_oracle(scratch.path(), body);
             let shell = Some("bash");
+            let itself = on_itself(&scratch, ("! # c", shell), &oracle);
+            let runner = fake_oracle(scratch.path(), &format!("{itself}{body}"));
             ids(&sanctioned(
                 "! # c",
                 "-",
@@ -7379,8 +7423,9 @@ mod tests {
                 printf ']}}\n'
                 exit {status}"#
             );
-            let runner = fake_oracle(scratch.path(), &body);
             let oracle = std::slice::from_ref(&stop);
+            let itself = on_itself(&scratch, (script, shell), oracle);
+            let runner = fake_oracle(scratch.path(), &format!("{itself}{body}"));
             ids(&sanctioned(
                 script,
                 "-",
@@ -8851,22 +8896,27 @@ mod tests {
             let mut unrelated = port.clone();
             unrelated.push(key(9999));
             assert_eq!(sanctions(&unrelated, &oracle, Some(&runner)), [""; 0]);
-            // What the oracle finds besides the refusal is the port's to find, as many times.
-            let with = |more: &[CommentKey]| [&oracle, more].concat();
-            let found = with(&port[..1]);
+            // What the oracle finds besides the refusal is the port's to find, as many times. This
+            // asks for the class alone, because the oracle does not give these reports.
+            let explained = |more: &[CommentKey]| {
+                let oracle = [&oracle, more].concat();
+                let (port, runner) = (&port, Some(&runner));
+                assert_eq!(sanctions(port, &oracle, runner), [""; 0], "{script}");
+                let classes = explain(&CLASSES, script, "-", None, port, &oracle, runner);
+                ids(&classes.unwrap_or_default())
+            };
+            let first = &port[0];
             assert_eq!(
-                sanctions(&port, &found, Some(&runner)),
+                explained(std::slice::from_ref(first)),
                 ["upstream-false-parse-error"]
             );
-            assert_eq!(
-                sanctions(&port, &with(&[key(9999)]), Some(&runner)),
-                [""; 0]
-            );
-            let mut shifted = found;
-            shifted.last_mut().unwrap().column += 1;
-            assert_eq!(sanctions(&port, &shifted, Some(&runner)), [""; 0]);
-            let twice = with(&[port[0].clone(), port[0].clone()]);
-            assert_eq!(sanctions(&port, &twice, Some(&runner)), [""; 0]);
+            assert_eq!(explained(&[key(9999)]), [""; 0]);
+            let shifted = CommentKey {
+                column: first.column + 1,
+                ..first.clone()
+            };
+            assert_eq!(explained(&[shifted]), [""; 0]);
+            assert_eq!(explained(&[first.clone(), first.clone()]), [""; 0]);
         }
     }
 
@@ -9659,6 +9709,68 @@ mod tests {
         assert_eq!(codes(&port), [2148, 2154, 2086, 1125]);
         assert_eq!(oracle.len(), 3);
         assert!(sanctioned(script, "-", None, &port, &oracle, Some(&runner)).is_empty());
+    }
+
+    /// A class leaves out the findings of a refusal, and the SC1017 that a directive disables. They
+    /// must still be what the oracle gives for the script, as many times.
+    #[test]
+    fn a_changed_report_of_a_refusal_is_a_divergence() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        for (script, class) in [
+            (
+                "#shellcheck disable=all\r\n<<'EOF'\r\nEOF\r",
+                "upstream-false-parse-error",
+            ),
+            (
+                "#!/bin/bash\n# shellcheck disable=1017\r\ncat <<'E'\r\nE\r\necho $u\r\n",
+                "upstream-false-parse-error",
+            ),
+            (
+                "#!/bin/bash\ncat <<'a'b\n$x\nab\necho $u\n",
+                "upstream-false-parse-error",
+            ),
+            (
+                "#!/bin/zsh\r\n# shellcheck disable=SC1017\r\necho $x\r\n",
+                "added-dialect",
+            ),
+        ] {
+            let port = crate::port_keys(script, "-", None).expect("port");
+            let (comments, _) = runner.check_one(script, None).expect("oracle runs");
+            let oracle = crate::oracle_keys(&comments);
+            assert!(!oracle.is_empty(), "{script:?}");
+            let classes = |oracle: &[CommentKey]| {
+                ids(&sanctioned(script, "-", None, &port, oracle, Some(&runner)))
+            };
+            assert_eq!(classes(&oracle), [class], "{script:?}");
+            for (index, found) in oracle.iter().enumerate() {
+                let with = |changed: &[CommentKey]| {
+                    let mut oracle = oracle.clone();
+                    oracle.splice(index..=index, changed.iter().cloned());
+                    oracle
+                };
+                let changes = [
+                    with(&[]),
+                    with(&[found.clone(), found.clone()]),
+                    with(&[CommentKey {
+                        end_column: found.end_column + 1,
+                        ..found.clone()
+                    }]),
+                    with(&[CommentKey {
+                        level: "info".into(),
+                        ..found.clone()
+                    }]),
+                    with(&[CommentKey {
+                        message: "Another.".into(),
+                        ..found.clone()
+                    }]),
+                ];
+                for changed in changes.iter().filter(|c| **c != oracle && **c != port) {
+                    assert_eq!(classes(changed), [""; 0], "{script:?}: {changed:?}");
+                }
+            }
+        }
     }
 
     #[test]

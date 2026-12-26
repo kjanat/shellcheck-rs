@@ -18,7 +18,8 @@ port's findings for a twin of the script that it does parse),
 `guard-after-line-feed`, `bats-test-without-name`, `letters-outside-ascii`,
 `text-over-lines`, `short-escape` and `unicode-minus`. See
 `crates/conformance/src/deviations.rs`; missing evidence means the difference
-counts as a divergence, so each class fails closed.
+counts as a divergence, so each class fails closed. For every class ShellCheck must
+also give the same report when it is asked about the script again.
 
 Each entry is runnable. `shellcheck` below is the Haskell binary; every output
 block is verbatim from v0.12.0 with no shebang in the input, so the SC2148 line
