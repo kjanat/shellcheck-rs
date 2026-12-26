@@ -1406,18 +1406,23 @@ fn a_refused_sourced_file_is_reported() {
             assert_eq!(codes(shell, library), [1094, 2154], "{shell}: {library:?}");
         }
     }
-    // An error in backticks or in the argument of `trap` does not end the parse around it. Behind an
-    // assignment, ShellCheck takes the directive for a comment as well.
+    // Behind an assignment, ShellCheck takes the directive for a comment as well.
     for library in [
         "((a = 1)); ((x=1 # shellcheck disable=2\n))\nvalue=1\n",
         "a[$((x=1 # shellcheck disable=2\n))]=2\nvalue=1\n",
-        "value=1; : `((1 + 2 # shellcheck disable=2\n))`\n",
-        "value=1; trap '((1 + 2 # shellcheck disable=2\n))' EXIT\n",
         "value=1; ((1 + 2 # a comment\n))\n",
     ] {
         let found = codes("bash", library);
         let is_refused = found.iter().any(|code| [1094, 2154].contains(code));
         assert!(!is_refused, "{library:?}: {found:?}");
+    }
+    // An error in backticks or in the argument of `trap` does not end the parse around it. It hides the
+    // findings in there.
+    for library in [
+        "value=1; : `((1 + 2 # shellcheck disable=2\n))`\n",
+        "value=1; trap '((1 + 2 # shellcheck disable=2\n))' EXIT\n",
+    ] {
+        assert_eq!(codes("bash", library), [0; 0], "{library:?}");
     }
 }
 

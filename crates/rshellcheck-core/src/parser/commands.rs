@@ -1367,7 +1367,7 @@ impl Parser {
             // kept -- not even the ids, which Parsec's state holds as well.
             return None;
         }
-        if sub.outcome == super::Outcome::RefusedExpression {
+        if sub.outcome >= super::Outcome::RefusedExpressionInAText {
             // As in [`super::finish_parse`]. Upstream has no tree for most of these files.
             let upstream = super::ReadingOfTheShell::Upstream;
             let reading = std::mem::replace(&mut self.reading_of_the_shell, upstream);
