@@ -37,6 +37,7 @@ Design, in the order it happens:
 
 import argparse
 import difflib
+import fcntl
 import hashlib
 import json
 import math
@@ -48,16 +49,20 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import tomllib
+from collections.abc import Generator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
+from typing import Any
 
 from pydantic import JsonValue, TypeAdapter
 
-from bench.candidates import STATE, Plan
+from bench.candidates import STATE, Plan, write_model
 from bench.schema import (
     Config,
     CorpusManifest,
@@ -79,6 +84,8 @@ from bench.schema import (
 HERE = Path(__file__).resolve().parent
 BENCH = STATE
 JSON: TypeAdapter[JsonValue] = TypeAdapter(JsonValue)
+# How long a killed judge's pipes may stay open, and killed processes may take to go.
+DRAIN_S = 5.0
 
 
 def log(msg: str) -> None:
@@ -87,6 +94,91 @@ def log(msg: str) -> None:
 
 def warn(msg: str) -> None:
     print(f"\033[1;33mwarning: {msg}\033[0m", file=sys.stderr, flush=True)
+
+
+# --- processes and directories ------------------------------------------------
+
+
+def kill_group(proc: subprocess.Popen[Any]) -> None:
+    # Once the leader is reaped, its number can belong to somebody else.
+    if proc.returncode is None:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+
+def users_of(scratch: str) -> list[int]:
+    """The processes that were started with `scratch` as their TMPDIR."""
+    mark = f"TMPDIR={scratch}".encode()
+    found: list[int] = []
+    for environ in Path("/proc").glob("[0-9]*/environ"):
+        try:
+            if mark in environ.read_bytes().split(b"\0"):
+                found.append(int(environ.parent.name))
+        except OSError:
+            pass  # It is gone, or it is not ours.
+    return found
+
+
+@contextmanager
+def owned(argv: list[str], **options: Any) -> Generator[subprocess.Popen[Any]]:
+    """Start `argv` in a process group and with a scratch directory of its own.
+
+    Both are gone when the block ends, for whatever reason: a timeout, Ctrl-C
+    (which never reaches another group), an error or a normal end. Every process
+    below `argv` inherits the directory as TMPDIR, so that one which moved to
+    another group is found as well."""
+    with (
+        tempfile.TemporaryDirectory(
+            prefix="bench-", ignore_cleanup_errors=True
+        ) as scratch,
+        subprocess.Popen(
+            argv,
+            env={**os.environ, "TMPDIR": scratch},
+            start_new_session=True,
+            **options,
+        ) as proc,
+    ):
+        try:
+            yield proc
+        finally:
+            kill_group(proc)
+            _ = proc.wait()
+            deadline = time.monotonic() + DRAIN_S
+            while (left := users_of(scratch)) and time.monotonic() < deadline:
+                for pid in left:
+                    try:
+                        os.kill(pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                time.sleep(0.01)
+
+
+@contextmanager
+def reserved(out: Path) -> Generator[None]:
+    """Hold `out` for one run, without the files of an attempt that was cut off."""
+    out.mkdir(parents=True, exist_ok=True)
+    directory = os.open(out, os.O_RDONLY)
+    try:
+        try:
+            # The lock ends with this process, however that ends.
+            fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise ValueError(
+                f"another run is writing to {out}; choose a new output directory"
+            ) from error
+        if (out / "run.json").exists():
+            raise ValueError(
+                f"{out} already contains a run; choose a new output directory"
+            )
+        (out / "raw").mkdir(exist_ok=True)
+        for old in (out / "raw").glob("round[0-9]*-*"):
+            if old.suffix in (".json", ".incomplete"):
+                old.unlink()
+        yield
+    finally:
+        os.close(directory)
 
 
 # --- inputs -----------------------------------------------------------------
@@ -296,16 +388,17 @@ def run_guarded(
     memory.unlink(missing_ok=True)
     watch = WatchdogState()
     done = threading.Event()
-    with open(stdout, "wb") as out, open(stderr, "wb") as err:
-        start = time.perf_counter()
-        proc = subprocess.Popen(
+    start = time.perf_counter()
+    with (
+        open(stdout, "wb") as out,
+        open(stderr, "wb") as err,
+        owned(
             [str(timer), "-q", "-f", "%M", "-o", str(memory), "--", *cmd],
             cwd=cwd,
             stdout=out,
             stderr=err,
-            start_new_session=True,
-        )
-
+        ) as proc,
+    ):
         own_pid = os.getpid()
         have_children = Path(f"/proc/{own_pid}/task/{own_pid}/children").is_file()
 
@@ -351,10 +444,7 @@ def run_guarded(
                 elif total > max_rss:
                     watch.reason = f"process-tree RSS exceeded {max_rss / 2**30:g} GiB"
                 if watch.reason:
-                    try:
-                        os.killpg(proc.pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
+                    kill_group(proc)
                     return
                 done.wait(0.02)
 
@@ -363,10 +453,7 @@ def run_guarded(
         try:
             proc.wait(timeout=max(0, timeout - (time.perf_counter() - start)))
         except subprocess.TimeoutExpired:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+            kill_group(proc)
             proc.wait()
         finally:
             wall = time.perf_counter() - start
@@ -439,7 +526,7 @@ def precheck(
     # A run that was cut off left its evidence here, and a file that this run
     # does not write again would pass for its own.
     for old in (out / "precheck").glob("*/*"):
-        if old.name.endswith((".stdout", ".stderr", ".diff", ".judge.json")):
+        if old.name.endswith((".stdout", ".stderr", ".rss", ".diff", ".judge.json")):
             old.unlink()
 
     def check(sname: str, c: Manifest) -> None:
@@ -600,10 +687,12 @@ def judged(
     """The sanctioned deviation ids when the judge finds every file of the
     scenario identical to the oracle or sanctioned, else None.
 
-    The judge's JSON goes to `report` either way, as evidence, and its standard
-    error to `*.judge.stderr` next to it. A judge that ends without a complete
-    report leaves no JSON; all that it printed is in the second file."""
+    `report` exists only when the judge ended by itself, with one verdict for
+    every file and the exit status that belongs to them. The judge's standard
+    error goes to `*.judge.stderr` next to it. A judge that did anything else
+    leaves no JSON; all that it printed is in the second file."""
     notes = report.with_suffix(".stderr")
+    report.unlink(missing_ok=True)
     shell: str | None = None
     files: list[str] = []
     args = iter(scenario_args(scenario))
@@ -617,60 +706,55 @@ def judged(
     argv = [judge, "judge", "--oracle", oracle]
     if shell:
         argv += ["--shell", shell]
-    with subprocess.Popen(
+    problem: str | None = None
+    with owned(
         argv,
         cwd=cwd,
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        start_new_session=True,
     ) as proc:
-        timed_out = False
         try:
             stdout, stderr = proc.communicate(
                 ("\n".join(files) + "\n").encode(), timeout=timeout
             )
         except subprocess.TimeoutExpired:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+            problem = f"timed out after {timeout:g}s"
+            kill_group(proc)
             # What the pipes still hold is part of the evidence. A process that
             # the judge started in another group can keep them open.
+            incomplete = b""
             try:
-                stdout, stderr = proc.communicate(timeout=5)
+                stdout, stderr = proc.communicate(timeout=DRAIN_S)
             except subprocess.TimeoutExpired as error:
                 stdout, stderr = error.stdout or b"", error.stderr or b""
-            stderr += b"\njudge timed out\n"
-            timed_out = True
+                incomplete = b"output is incomplete: a process that the judge started kept it open\n"
+            stderr += b"\njudge timed out\n" + incomplete
     try:
         verdicts = JudgeReport.model_validate_json(stdout)
-        _ = report.write_bytes(stdout)
-        _ = notes.write_bytes(stderr)
     except ValueError:
-        verdicts = None
-        report.unlink(missing_ok=True)
+        verdicts = JudgeReport(files=[])
+        problem = problem or (
+            f"exited {proc.returncode}" if proc.returncode else "returned invalid JSON"
+        )
+    differs = any(file.verdict == "differs" for file in verdicts.files)
+    if problem is None:
+        if proc.returncode not in (0, 1):
+            problem = f"exited {proc.returncode}"
+        elif not files or sorted(file.path for file in verdicts.files) != sorted(
+            set(files)
+        ):
+            problem = "did not report once on every workload file"
+        elif proc.returncode != int(differs):
+            # The judge ends with 1 after a report with a difference, and only then.
+            problem = f"exited {proc.returncode} against its own report"
+    if problem:
         _ = notes.write_bytes(stdout + stderr)
-    if timed_out:
-        warn(f"judge timed out after {timeout:g}s; see {notes}")
+        warn(f"judge {problem}; see {notes}")
         return None
-    if proc.returncode != 0:
-        # The judge ends with 1 after a report with a difference.
-        if proc.returncode != 1 or verdicts is None:
-            warn(f"judge exited {proc.returncode}; see {notes}")
-        return None
-    if verdicts is None:
-        warn(f"judge returned invalid JSON; see {notes}")
-        return None
-    expected = set(files)
-    paths = {file.path for file in verdicts.files}
-    if (
-        not expected
-        or paths != expected
-        or len(paths) != len(verdicts.files)
-        or any(file.verdict == "differs" for file in verdicts.files)
-    ):
-        warn(f"judge did not confirm every workload file; see {report}")
+    _ = notes.write_bytes(stderr)
+    write_model(report, verdicts)
+    if differs:
         return None
     return sorted({d for f in verdicts.files for d in f.deviations})
 
@@ -717,21 +801,18 @@ def hyperfine_one(
         shlex.join(cmd),
     ]
     # hyperfine warns about every non-zero exit (ShellCheck exits 1 on findings); keep its stderr unless it actually fails.
-    proc = subprocess.Popen(
-        argv,
-        cwd=corpus,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.PIPE,
-        text=True,
-        start_new_session=True,
-    )
     batch_limit = (runs + warmup) * timeout + 10
     limit = min(batch_limit, wall_timeout) if wall_timeout is not None else batch_limit
     try:
-        _, stderr = proc.communicate(timeout=limit)
+        with owned(
+            argv,
+            cwd=corpus,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
+        ) as proc:
+            _, stderr = proc.communicate(timeout=limit)
     except subprocess.TimeoutExpired as error:
-        os.killpg(proc.pid, signal.SIGKILL)
-        proc.communicate()
         if export.exists():
             export.rename(export.with_suffix(".incomplete"))
         raise TimedRoundTimeout(
@@ -865,12 +946,20 @@ def measure(args: Args, resolved_plan: Plan | None = None) -> Path:
     out = (
         args.out or BENCH / "results" / datetime.now(UTC).strftime("%Y%m%dT%H%M%S.%fZ")
     ).resolve()
-    corpus = args.corpus.resolve()
-    if (out / "run.json").exists():
-        raise ValueError(f"{out} already contains a run; choose a new output directory")
-    out.mkdir(parents=True, exist_ok=True)
-    (out / "raw").mkdir(exist_ok=True)
+    with reserved(out):
+        return record(args, resolved_plan, corpus_info, out, max_rss_gib, max_rss_bytes)
 
+
+def record(
+    args: Args,
+    resolved_plan: Plan | None,
+    corpus_info: CorpusManifest,
+    out: Path,
+    max_rss_gib: float,
+    max_rss_bytes: int,
+) -> Path:
+    """Measure into `out`, which the caller holds."""
+    corpus = args.corpus.resolve()
     only_c = [s for s in args.candidates.split(",") if s] or None
     only_s = [s for s in args.scenarios.split(",") if s] or None
     candidates, baseline, notes = load_candidates(
