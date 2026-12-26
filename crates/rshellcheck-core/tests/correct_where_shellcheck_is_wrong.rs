@@ -924,6 +924,54 @@ fn a_test_without_a_place_for_its_operator_still_does_not_parse() {
     }
 }
 
+/// For bash only a whole word `]]` ends a test, and `-foo` is a word where an operator is behind it.
+#[test]
+fn a_test_can_have_words_that_look_like_its_end_or_an_operator() {
+    for script in [
+        "[[ $1 == ]]x ]]",
+        "[[ $1 == ]x ]]",
+        "[[ $1 == ]\\\n]x ]]",
+        "[[ $1 == ]]\"x\" ]]",
+        "[[ $1 == ]]$2 ]]",
+        "[[ $1 ==\\\n ]]x && $2 ]]",
+        "[[ ]]x == \"$1\" ]]",
+        "[[ -n ]]$1 ]]",
+        "[[ ! ]]$1 || (]x == \"$1\") ]]",
+        "if [[ ]]$1 ]]; then echo; fi",
+        "[[ -y == ]]x ]]",
+        "[[ -foo == \"$1\" ]]",
+        "[[ ! -foo =~ ^$1 ]]",
+        "[[ -foo -ef ]x ]]",
+    ] {
+        assert!(is_analysed(Shell::Bash, script), "{script}");
+    }
+    let script = "x=$1; [[ -foo == ]]x ]]; echo $x";
+    assert_eq!(codes(Shell::Bash, script), [2050, 2086]);
+}
+
+/// Bash refuses each of these but the last two, which are commands. Upstream's errors stay for all.
+#[test]
+fn a_test_with_such_a_word_in_another_place_still_does_not_parse() {
+    for script in [
+        "[[ $1 == ]]x",
+        "[[ $1 ]]x ]]",
+        "[[ ]]x $1 ]]",
+        "[[ ]]x\n ]]",
+        "[[ -n\n]]x ]]",
+        "[[ $1 -n ]]x ]]",
+        "[[ -y ]]x ]]",
+        "[[ -e == $1 ]]",
+        "[[ -y ==\n$1 ]]",
+        "[ $1 == ]x ]",
+        "[ -foo == $1 ]",
+    ] {
+        assert!(!is_analysed(Shell::Bash, script), "{script}");
+    }
+    for shell in [Shell::Ksh, Shell::Dash] {
+        assert!(!is_analysed(shell, "[[ $1 == ]]x ]]"), "{shell:?}");
+    }
+}
+
 /// Bash gives each of these its value.
 #[test]
 fn an_expansion_can_name_the_variable_of_an_arithmetic_command() {

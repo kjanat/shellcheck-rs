@@ -134,7 +134,9 @@ The check misses a `${ ..; }` in arithmetic that itself stands in the text of an
 Bash reads no arithmetic in that text, and refuses `${ (( x = (${ { a; } | then b; }) )); }`.
 
 The check reports nothing when it can't tell how bash reads the text. `a[ # $(b | then) ]` is an
-example: the parser reads a comment, and bash reads a command substitution in an array index.
+example: the parser reads a comment, and bash reads a command substitution in an array index. It also
+reports nothing below a place where the parser took the text for something else than bash does, such as
+a no-break space before a command (SC1018) or `if[` (SC1069).
 
 ## RSC1001
 

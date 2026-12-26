@@ -10,6 +10,10 @@ use super::Severity;
 use super::Shell;
 use super::Token;
 use super::ast_lib;
+use super::bash_refusals::BINARY_OPERATORS;
+use super::bash_refusals::after_continuations;
+use super::bash_refusals::end_of_the_word;
+use super::bash_refusals::is_a_unary_operator;
 use super::columns;
 use super::directives::BEHIND_THE_COMMANDS;
 use crate::syntax_error::Construct;
@@ -695,6 +699,10 @@ impl Parser {
     }
 
     pub(super) async fn read_cond_unary(&mut self, stk: &mut Stk, single: bool) -> PResult<Token> {
+        if !single && self.is_dash_word_compared() {
+            self.reading_of_the_shell = ReadingOfTheShell::Taken;
+            return Err(());
+        }
         let start = self.pos();
         // ShellCheck's `readCondUnaryOp` uses `readOp` with NO exclusion of
         // `-a`/`-o`: at a term (expression) position `-a`/`-o` are the unary
@@ -750,6 +758,38 @@ impl Parser {
             );
             self.fail_with("Expected an argument for the unary operator")
         }
+    }
+
+    /// Whether `-foo == a` is next, where `-foo` is no unary operator of bash. Upstream reads any
+    /// `-` with letters as an operator, with `==` as its operand. See PARITY-NOTES.md,
+    /// `upstream-false-parse-error`.
+    fn is_dash_word_compared(&self) -> bool {
+        let blanks = |text: &[char]| text.iter().take_while(|c| [' ', '\t'].contains(c)).count();
+        let ['-', rest @ ..] = &self.input[self.idx..] else {
+            return false;
+        };
+        let letters = rest.iter().take_while(|c| c.is_ascii_alphabetic());
+        let (letters, text) = rest.split_at(letters.count());
+        let text = &text[blanks(text)..];
+        let mut operators = BINARY_OPERATORS.iter();
+        let Some(length) = operators.find_map(|operator| {
+            let length = end_of_the_word(text, operator)?;
+            (blanks(&text[length..]) > 0).then_some(length)
+        }) else {
+            return false;
+        };
+        let operand = &text[length + blanks(&text[length..])..];
+        let is_operand = match operand {
+            [first, ..] if "\n\r|&;()<>#".contains(*first) => false,
+            [']', ']', next, ..] => !next.is_whitespace() && !"|&;()<>".contains(*next),
+            [_, ..] => true,
+            [] => false,
+        };
+        let letters: String = letters.iter().collect();
+        is_operand
+            && !letters.is_empty()
+            && !is_a_unary_operator(&format!("-{letters}"))
+            && self.reads_tests_as_bash()
     }
 
     /// Read a `-` followed by letters (test operator), word-bounded.
@@ -1038,7 +1078,10 @@ impl Parser {
         // `notFollowedBy2 (try (spacing >> string "]"))`: the closing bracket is
         // not a word. The error is recorded from past it, where the `fail`
         // inside the lookahead happens.
-        {
+        let starts_with_brackets = !single && self.is_word_after_brackets();
+        if starts_with_brackets {
+            self.reading_of_the_shell = ReadingOfTheShell::Taken;
+        } else {
             let m = self.mark();
             self.spacing();
             if self.char(']').is_ok() {
@@ -1048,7 +1091,12 @@ impl Parser {
             }
             self.reset(m);
         }
+        let start = self.idx;
         let w = self.read_normal_word(stk).await?;
+        if starts_with_brackets && !self.has_a_place_in_a_test(start) {
+            // Bash refuses the test too. So the script is read again as upstream reads it.
+            return Err(());
+        }
         let pos = self.pos();
         // A word ending in the closing bracket swallowed it, unless it is an
         // array index (`$x[1]`) — which starts with a literal `[`.
@@ -1094,6 +1142,69 @@ impl Parser {
         }
         self.spacing();
         Ok(w)
+    }
+
+    /// Whether a word is next that starts with `]` or `]]`, as in `[[ $a == ]]b ]]`. For bash only a
+    /// whole word `]]` ends the test. See PARITY-NOTES.md, `upstream-false-parse-error`.
+    fn is_word_after_brackets(&self) -> bool {
+        let text = &self.input[self.idx..];
+        let ends = ["]", "]]"].map(|brackets| end_of_the_word(text, brackets));
+        let Some(end) = ends.into_iter().flatten().next_back() else {
+            return false;
+        };
+        self.reads_tests_as_bash()
+            && text
+                .get(after_continuations(text, end))
+                // Upstream reads `]#` as a `]` and a comment.
+                .is_some_and(|next| !next.is_whitespace() && !"|&;()<>#".contains(*next))
+    }
+
+    /// Whether bash takes a word of a `[[ .. ]]` that has just been read, from `start`: as the operand
+    /// of an operator that it knows, or as the first word of a test. Bash reads no line feed before
+    /// an operand, and none after a first word.
+    fn has_a_place_in_a_test(&self, start: usize) -> bool {
+        fn word_before(mut text: &[char]) -> (&[char], String) {
+            while let [rest @ .., ' ' | '\t'] | [rest @ .., '\\', '\n'] = text {
+                text = rest;
+            }
+            let start = text.iter().rposition(|c| c.is_whitespace());
+            let (rest, word) = text.split_at(start.map_or(0, |at| at + 1));
+            (rest, word.iter().collect())
+        }
+        let starts_a_test = |word: &str| {
+            let mut openings = ["[[", "!", "(", "&&", "||"].iter();
+            openings.any(|opening| word.ends_with(opening))
+        };
+        let (rest, word) = word_before(&self.input[..start]);
+        if starts_a_test(&word) {
+            return self.is_before_an_operator();
+        }
+        if starts_a_test(&word_before(rest).1) {
+            is_a_unary_operator(&word)
+        } else {
+            BINARY_OPERATORS.contains(&word.as_str())
+        }
+    }
+
+    /// Whether the end of the test or a binary operator of bash is next, on the same line.
+    fn is_before_an_operator(&self) -> bool {
+        let mut text = &self.input[self.idx..];
+        while let [' ' | '\t', rest @ ..] | ['\\', '\n', rest @ ..] = text {
+            text = rest;
+        }
+        let is_a_word = |word: &str| {
+            let next = end_of_the_word(text, word).map(|end| text.get(end));
+            next.is_some_and(|next| next.is_none_or(|c| " \t\n;&|()<>".contains(*c)))
+        };
+        ["&&", "||", ")", "<", ">"]
+            .iter()
+            .any(|word| end_of_the_word(text, word).is_some())
+            || is_a_word("]]")
+            || BINARY_OPERATORS.iter().any(|word| is_a_word(word))
+    }
+
+    fn reads_tests_as_bash(&self) -> bool {
+        self.parse_shell_type() == Shell::Bash && !self.reading_of_the_shell.is_refused()
     }
 
     /// `readRegex`: the RHS of `=~`. `many1 readPart`, then trailing spacing.

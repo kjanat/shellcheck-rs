@@ -75,6 +75,16 @@
   arithmetic, another `${..}`, an array index, a quoted argument of `let` and a
   group of a regular expression or an extended glob, bash reads the rest as text
   too, and `echo $(( ${ { a; } | then b; } ))` gets no SC9003.
+- SC9003 stays silent for more scripts that bash accepts. A no-break space, a carriage
+  return and a backtick end no word in bash, so `: | !<NBSP>then` and ``[[ -y`b` ]]``
+  get none. Neither do `cat <(( a | then b ))`, where bash reads arithmetic,
+  `!(a | then)`, `let " ${ { a; } | then b; }"`, a `coproc for i` with its `in` on the
+  next line, and an array index below a comment that ends in a backslash.
+- A script with thousands of array indexes with an operator in them, such as
+  `a[ | then ]`, takes less time.
+- `[[ $a == ]]x ]]` and `[[ -foo == $a ]]` are valid in bash. Only the whole word `]]`
+  ends the test, and `-foo` is no operator. ShellCheck and the parser refused both,
+  and `[[ -y == ]]x ]]` got SC9003 too.
 - `#!/usr/bin/env -S 'bash` and `#!/usr/bin/env -S '' bash` get SC1008, as in
   ShellCheck. `env` starts no shell for a text with an open quote or an empty
   first word. Such a line got no warning.
