@@ -69,8 +69,8 @@
   does not end it. The text below that line was read as commands, and a quote in it
   could be a syntax error.
 - No line ends a here document whose word holds a byte that is not UTF-8, such as
-  `<<$'\xff\uFFFD'`. A line of two U+FFFD characters did. `<<$'\uFFFD'` ends at the
-  line with that character.
+  `<<$'\xff�'`. A line of two U+FFFD characters did. `<<$'\uFFFD'` ends at the
+  line with that character, and was read as unterminated.
 - Thousands of here documents with a partly quoted word on one line no longer take
   seconds to read.
 - The body of a here document in an array index is analysed, as in `a[$(cat <<E` with
