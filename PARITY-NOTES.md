@@ -1191,7 +1191,8 @@ must be what the oracle says of the same directive in front of a command. The po
 script as ShellCheck does, and must then give all that ShellCheck gives.
 
 The harness also asks bash and dash whether each `#` starts a comment. Then `&&&` behind it changes
-nothing, and neither does a line feed in front of it. Behind `}`, a backslash and a line feed, the
+nothing, and neither does a line feed in front of it. That proves nothing where the shell refuses the
+script with and without them. Behind `}`, a backslash and a line feed, the
 `#` does not start one, and both tools refuse that script. The harness does not ask whether the shell
 accepts all of the script. In `[[ a # shellcheck disable=2086`, a line feed and `]]`, bash reports an
 error, and both tools accept that with a plain comment. So the port does so with the directive.
@@ -1200,14 +1201,15 @@ bash reads `((1 + 2 # shellcheck disable=2086`, a line feed and `))` as an expre
 `#` when it runs. dash does the same for `$((`. The port then gives ShellCheck's findings, SC1073,
 SC1009 and SC1072. For dash and sh, `((` opens two subshells, so the directive is a comment there. It
 is one in both shells if the parentheses close apart, as in `((echo a # shellcheck disable=2086`, a
-line feed and `) )`.
+line feed and `) )`. The shell counts the parentheses in the comment too. In a `$(..)` inside the
+expression, the `#` starts a comment as everywhere.
 
 The shell does refuse a body with nothing but a directive in it, or an `&&` with only a directive
 behind it. Both tools refuse those too, with the same findings. That also goes for these scripts
 that the shell accepts, which are bugs to fix here:
 
-- `# shellcheck` without a key, or with a value that does not parse such as `disable=foo`, on a
-  line of its own before `fi` and the like.
+- `# shellcheck` without a key, with a value that does not parse such as `disable=foo`, or with other
+  words behind the keys, before `fi` and the like or at the end of the script.
 - `time -p` with nothing behind it, with or without a directive.
 
 A directive in an array, as in `a=( # shellcheck disable=2086`, does not end the parse. Both tools
@@ -1218,11 +1220,15 @@ These scripts have no twin, and count as a divergence:
 
 - The directive is in the argument of `trap`, in `$'..'` with a `\n` before it. Both tools give the
   line that it would have if the `\n` were a line feed.
+- The directive is before a branch of a `case` in `((..) )`, where ShellCheck stops before it names the
+  directive. The port gives SC1124.
 - The whole script disables SC1072, and the directive is below a finding of the parser, such as the
   SC1091 of `. ./lib.sh`. Item 19 has the same limit.
 
 `rshellcheck -a` says nothing of such a directive in a sourced file. ShellCheck and the port keep only
-some findings of the parser there. ShellCheck gives SC1094, that the file does not parse.
+some findings of the parser there. ShellCheck gives SC1094, that the file does not parse. Behind a
+compound command it says nothing, and leaves out the rest of the file. A variable that is set there
+then gets a false SC2154.
 
 ---
 

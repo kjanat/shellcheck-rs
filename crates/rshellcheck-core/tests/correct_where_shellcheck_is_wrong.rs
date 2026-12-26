@@ -1027,6 +1027,16 @@ fn a_directive_without_a_command_does_not_end_the_parse() {
         ),
         (bash, "x=$((echo $1 @\n) )\necho $x\n", &[1126]),
         (&[Shell::Dash], "((echo $1 @\n))\necho $1\n", &[1126]),
+        // Behind the expression, and in a substitution in it.
+        (bash, "if ((1 $1 2)) @\nthen a; fi\necho $1\n", &[1126]),
+        (bash, "((1 $1 $(echo 1 @\n) ))\necho $1\n", &[1126]),
+        (bash, "((1 $1 ${x:-$(echo 1 @\n)} ))\necho $1\n", &[1126]),
+        // The attempt to read an expression fails in the backticks, and does not count.
+        (
+            bash,
+            "f() ((cat <<'E' -\n`)`\nE\n) )\nf\necho $1 @\necho $1\n",
+            &[1126],
+        ),
         (both, "a= @\nb @\necho $a\n", &[1126, 1126]),
         (both, "x=1 @\rb\necho $1 $x\n", &[1126]),
         (both, "[ -n \"$1\" @\n]\necho $1\n", &[1126]),
@@ -1119,6 +1129,16 @@ fn a_directive_in_an_expression_is_no_comment() {
     }
 }
 
+/// The shell counts the parentheses in a comment as well to find where `((` ends.
+#[test]
+fn parentheses_in_a_directive_count_for_an_expression() {
+    let apart = "((a # shellcheck disable=SC2086 :)\n))\n";
+    assert_eq!(codes(Shell::Bash, apart), [1105, 1126]);
+    let expression = "((a # shellcheck disable=SC2086 ))\n) )\n";
+    let found = codes(Shell::Bash, expression);
+    assert!(found.contains(&1072) && !found.contains(&1126), "{found:?}");
+}
+
 /// The text of a `trap` in `$'..'` has places of its own, which are those of other lines here.
 #[test]
 fn a_misplaced_directive_in_a_trap_changes_no_other_directive() {
@@ -1132,6 +1152,9 @@ fn a_misplaced_directive_in_a_trap_changes_no_other_directive() {
 /// A `disable=` that hides the end of the parse does not make the script one that parses.
 #[test]
 fn a_disabled_syntax_error_is_still_one() {
+    let without_a_directive =
+        "# shellcheck disable=1072,1073,1009\n:\necho $((1 ? a = 2 : 3))\nif a; then";
+    assert_eq!(codes(Shell::Bash, without_a_directive), [0; 0]);
     for (code, rest) in [(1089, ")"), (1070, "{ a; } b"), (1088, "echo a(b)")] {
         let script =
             format!("# shellcheck disable={code}\n:\necho $1 # shellcheck disable=2\n{rest}");

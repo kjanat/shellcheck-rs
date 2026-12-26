@@ -91,8 +91,8 @@ impl Misplaced {
     }
 }
 
-/// The bytes between the backticks of each command in them. A comment ends there.
-fn in_backticks(script: &str, filename: &str, shell: Option<&str>) -> Vec<Range<usize>> {
+/// The bytes between the backticks or the quotes of each text in them. A comment ends there.
+fn quoted_texts(script: &str, filename: &str, shell: Option<&str>) -> Vec<Range<usize>> {
     let hint = shell_hint(filename, shell);
     let parsed =
         rshellcheck_core::parser::parse_script_with(filename, script, shell.is_some(), hint);
@@ -101,7 +101,13 @@ fn in_backticks(script: &str, filename: &str, shell: Option<&str>) -> Vec<Range<
         return found;
     };
     root.visit_preorder(&mut |token| {
-        if matches!(&*token.inner, InnerToken::T_Backticked(_))
+        let is_quoted = matches!(
+            &*token.inner,
+            InnerToken::T_Backticked(_)
+                | InnerToken::T_SingleQuoted(_)
+                | InnerToken::T_DoubleQuoted(_)
+        );
+        if is_quoted
             && let Some((start, end)) = parsed.positions.get(&token.id())
             && let Some((first, from)) = reported_place(script, start)
             && let Some((last, to)) = reported_place(script, end)
@@ -157,13 +163,13 @@ fn misplaced(script: &str, filename: &str, shell: Option<&str>) -> Option<Vec<Mi
     if places.is_empty() {
         return Some(Vec::new());
     }
-    let commands = in_backticks(script, filename, shell);
+    let quoted = quoted_texts(script, filename, shell);
     let directive = |(line, column): (i64, i64)| {
         let reported = byte_at(script, line, column)?;
         let start = directive_from(script, reported)?;
         let line_end = script[start..].find('\n').map(|at| start + at);
         let end_of_line = line_end.unwrap_or(script.len());
-        let around = commands.iter().filter(|range| range.contains(&start));
+        let around = quoted.iter().filter(|range| range.contains(&start));
         let end = around.map(|range| range.end).chain([end_of_line]).min()?;
         // The backtick that closes a nested command has a backslash.
         let end = if script[start..end].ends_with('\\') && script[end..].starts_with('`') {
@@ -205,7 +211,8 @@ fn with_comments<'a>(
     twin
 }
 
-/// Whether the shell takes each of those directives for a comment. Operators right behind the `#` then
+/// Whether the shell takes each of those directives for a comment, as far as `-n` tells: it refuses
+/// some scripts with all of them. Operators right behind the `#` then
 /// change nothing, and neither does a line feed in front of it. In a word, these operators are a
 /// syntax error. Behind a `}` and a line continuation, the `#` is one. bash counts the parentheses in
 /// `((` before it reads comments, so the operators have none.
@@ -469,6 +476,9 @@ mod tests {
             "#!/bin/bash\nx=$((a # shellcheck disable=2\n) )\necho $y\n",
             "x=`a \\\n# shellcheck foo=bar\n\n`\nb \n",
             "trap 'a[$(b # shellcheck disable=2\n)]=2' EXIT\necho $y\n",
+            "trap 'a # shellcheck disable=2' EXIT; trap 'b # shellcheck disable=2' INT; cd x\n",
+            "trap 'a\n# shellcheck foo=bar' EXIT\n",
+            "((echo a # shellcheck disable=2 :)\n))\necho $y\n",
             "x=1 # shellcheck disable=2\rb\nfor x in # shellcheck disable=2\rb\ndo echo $x; done\n",
             "if [ -n \"$z\" # shellcheck disable=2\n]; then b; fi\n",
             "f() { b; } # shellcheck disable=2\nexit 0\n",
@@ -520,6 +530,7 @@ mod tests {
             // The shell reads an expression.
             "(( i += 1 # shellcheck disable=2\n))\n",
             "echo $(( 1 + x # shellcheck disable=2\n))\n",
+            "((echo a # shellcheck disable=2 ))\n) )\necho $y\n",
         ] {
             let port = crate::port_keys(script, "-", Some("bash")).expect("port");
             let (comments, _) = runner.check_one(script, Some("bash")).expect("oracle runs");

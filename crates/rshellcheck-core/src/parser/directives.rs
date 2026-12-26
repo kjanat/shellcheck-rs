@@ -14,6 +14,7 @@ use super::Token;
 use crate::interface::ExtendedAnalysisMode;
 use crate::syntax_error::Construct;
 use reblessive::Stk;
+use std::ops::Range;
 
 /// The code for a directive in front of a part of a compound command, such as `fi`.
 pub(super) const BEFORE_HALF_A_COMMAND: i64 = 1123;
@@ -54,12 +55,12 @@ impl Parser {
     pub(super) async fn read_annotations(
         &mut self,
         stk: &mut Stk,
-    ) -> (Vec<Annotation>, Vec<Position>) {
+    ) -> (Vec<Annotation>, Vec<(usize, Position)>) {
         let mut out = Vec::new();
         let mut places = Vec::new();
         loop {
             let m = self.mark();
-            let place = self.pos();
+            let place = (self.idx, self.pos());
             let is_a_comment = self.peek() == Some('#') && self.starts_a_comment();
             if let Ok(mut anns) = self.read_annotation(stk).await {
                 out.append(&mut anns);
@@ -198,7 +199,7 @@ impl Parser {
         &mut self,
         stk: &mut Stk,
         start: usize,
-        places: &[Position],
+        places: &[(usize, Position)],
     ) -> bool {
         let is_alone = self
             .end_of_a_lone_directive
@@ -224,17 +225,22 @@ impl Parser {
             are_keys_checked: true,
             is_refused_with_the_script: !is_alone,
         };
-        for place in places {
+        for (index, place) in places {
             self.warn_of_a_misplaced_directive(*place, code);
-            self.found_a_misplaced_directive(*place, directive);
+            self.found_a_misplaced_directive(*index, *place, directive);
         }
         true
     }
 
     /// The next pass reads this directive as a comment. The strict reading is the last pass.
-    fn found_a_misplaced_directive(&mut self, place: Position, directive: MisplacedDirective) {
+    fn found_a_misplaced_directive(
+        &mut self,
+        index: usize,
+        place: Position,
+        directive: MisplacedDirective,
+    ) {
         if !self.reading_of_the_shell.is_refused() {
-            let place = self.directive_place(self.index_of(place), place);
+            let place = self.directive_place(index, place);
             self.misplaced_directives.push((place, directive));
         }
     }
@@ -247,34 +253,84 @@ impl Parser {
         }
     }
 
-    /// Whether `token` starts with the `((` or `$((` at `start` and ends with a `))` that closes it,
-    /// and a directive in it is read as a comment. The parser found commands in there. The shell reads
-    /// an expression, in which a `#` starts no comment. dash has no arithmetic in `((..))`.
+    /// Whether the shell reads an expression in the `((` or `$((` at `start`, where the parser found the
+    /// commands of `token`, and a directive in it is read as a comment. A `#` starts no comment in an
+    /// expression. dash has no arithmetic in `((..))`.
     pub(super) fn is_arithmetic_with_a_directive(&self, start: usize, token: &Token) -> bool {
-        let is_in_there = |place: &DirectivePlace| {
+        let is_in_there = |place: &&DirectivePlace| {
             place.length_of_the_text == self.input.len() && (start..self.idx).contains(&place.index)
         };
-        if !self.directives_as_comments.keys().any(is_in_there) {
-            return false;
-        }
+        let mut directives = self
+            .directives_as_comments
+            .keys()
+            .filter(is_in_there)
+            .peekable();
         let is_arithmetic_in_the_shell = match self.parse_shell_type() {
             Shell::Bash | Shell::Ksh => true,
             Shell::Sh | Shell::Dash | Shell::BusyboxSh => self.input[start] == '$',
         };
-        let range = |token: &Token| {
-            let (start, end) = self.positions.get(&token.id())?;
-            Some((self.index_of(*start), self.index_of(*end)))
-        };
-        let Some((_, end)) = range(token) else {
+        if directives.peek().is_none() || !is_arithmetic_in_the_shell {
             return false;
-        };
-        let inner = start + if self.input[start] == '$' { 2 } else { 1 };
-        let mut is_closed_at_once = false;
+        }
+        let apart = self.texts_apart_from_the_expression(start, token);
+        let end = self.end_of_the_expression(start, &apart);
+        end.is_some_and(|end| {
+            directives.any(|place| {
+                place.index < end && !apart.iter().any(|range| range.contains(&place.index))
+            })
+        })
+    }
+
+    /// Where the quotes and the expansions in `token` are. The shell reads each apart from the
+    /// expression around it, so a `#` can start a comment in a `$(..)`.
+    fn texts_apart_from_the_expression(&self, start: usize, token: &Token) -> Vec<Range<usize>> {
+        let mut found = Vec::new();
         token.visit_preorder(&mut |token| {
-            is_closed_at_once |= matches!(&*token.inner, InnerToken::T_Subshell(_))
-                && range(token) == Some((inner, end - 1));
+            let is_apart = matches!(
+                &*token.inner,
+                InnerToken::T_SingleQuoted(_)
+                    | InnerToken::T_DollarSingleQuoted(_)
+                    | InnerToken::T_DoubleQuoted(_)
+                    | InnerToken::T_DollarDoubleQuoted(_)
+                    | InnerToken::T_Backticked(_)
+                    | InnerToken::T_DollarExpansion(_)
+                    | InnerToken::T_DollarBraceCommandExpansion { .. }
+                    | InnerToken::T_DollarBraced { .. }
+                    | InnerToken::T_DollarArithmetic(_)
+                    | InnerToken::T_DollarBracket(_)
+            );
+            if is_apart && let Some((from, to)) = self.positions.get(&token.id()) {
+                let range = self.index_of(*from)..self.index_of(*to);
+                if range.start > start {
+                    found.push(range);
+                }
+            }
         });
-        is_arithmetic_in_the_shell && is_closed_at_once
+        found
+    }
+
+    /// Where the `))` is that closes the `((` or `$((` at `start`. The shell counts the parentheses, also
+    /// those in comments. `None` if they close apart: then it reads commands.
+    fn end_of_the_expression(&self, start: usize, apart: &[Range<usize>]) -> Option<usize> {
+        let mut at = start + if self.input[start] == '$' { 3 } else { 2 };
+        let mut depth = 1;
+        while let Some(character) = self.input.get(at) {
+            if let Some(text) = apart.iter().find(|range| range.start == at) {
+                at = text.end.max(at + 1);
+                continue;
+            }
+            match character {
+                '\\' => at += 1,
+                '(' => depth += 1,
+                ')' => depth -= 1,
+                _ => {}
+            }
+            if depth == 0 {
+                return (self.input.get(at + 1) == Some(&')')).then_some(at);
+            }
+            at += 1;
+        }
+        None
     }
 
     /// Whether a `#` at the cursor starts a comment for the shell. It does not inside a word, also
@@ -306,7 +362,7 @@ impl Parser {
             are_keys_checked: false,
             is_refused_with_the_script: true,
         };
-        self.found_a_misplaced_directive(self.pos(), directive);
+        self.found_a_misplaced_directive(self.idx, self.pos(), directive);
         self.read_misplaced_directive(directive);
         true
     }

@@ -329,6 +329,7 @@ struct Checkpoint {
     bodies: usize,
     syntax_errors: usize,
     keywords: usize,
+    outcome: Outcome,
 }
 
 type PResult<T> = Result<T, ()>;
@@ -526,8 +527,8 @@ enum ScriptFile {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Outcome {
     Read,
-    /// It did not, in the script or in backticks. Or the shell finds something else than a comment
-    /// where the parser reads a directive as one.
+    /// It did not, in the script or in backticks. Or the shell reads an expression where the parser
+    /// takes a directive for a comment.
     Refused,
 }
 
@@ -967,6 +968,7 @@ impl Parser {
         let bodies = self.heredoc_bodies.len();
         if self.reads_parentheses_before_heredocs() {
             let problems = self.problems.len();
+            let outcome = self.outcome;
             let contexts = self.contexts.clone();
             let annotations = self.ann_contexts.clone();
             self.line_feed_passed = Some(false);
@@ -989,6 +991,7 @@ impl Parser {
             self.heredoc_bodies.truncate(bodies);
             self.notes.truncate(notes);
             self.problems.truncate(problems);
+            self.outcome = outcome;
             self.contexts = contexts;
             self.ann_contexts = annotations;
             self.failure.clone_from(&failure);
@@ -1010,6 +1013,7 @@ impl Parser {
         // Problems and contexts live outside Parsec, so the first attempt's
         // survive: `forgetOnFailure` only rewinds what the *alternative* adds.
         let problems = self.problems.len();
+        let outcome = self.outcome;
         let contexts = self.contexts.clone();
         let annotations = self.ann_contexts.clone();
         if let Ok(t) = alternative(self, stk).await
@@ -1023,6 +1027,7 @@ impl Parser {
         }
         self.notes.truncate(notes);
         self.problems.truncate(problems);
+        self.outcome = outcome;
         self.contexts = contexts;
         self.ann_contexts = annotations;
         // Both attempts sat behind `try`, so neither error escapes; the last
@@ -1225,6 +1230,7 @@ impl Parser {
             bodies: self.heredoc_bodies.len(),
             syntax_errors: self.syntax_errors.len(),
             keywords: self.keywords.len(),
+            outcome: self.outcome,
         }
     }
 
@@ -1242,6 +1248,7 @@ impl Parser {
         self.heredoc_bodies.truncate(before.bodies);
         self.syntax_errors.truncate(before.syntax_errors);
         self.keywords.truncate(before.keywords);
+        self.outcome = before.outcome;
     }
 
     /// `shouldIgnoreCode`: any frame in scope that disables this code, where a
@@ -2202,6 +2209,9 @@ pub fn parse_script_with(
         .output
 }
 
+/// The codes that say the parse failed or stopped short of the end.
+const STOPPED_PARSE_CODES: [i64; 6] = [1009, 1070, 1072, 1073, 1088, 1089];
+
 /// Haskell's `isAlpha`: a letter of the Unicode categories L. `char::is_alphabetic` takes a vowel
 /// sign and a circled letter too.
 fn is_letter(c: char) -> bool {
@@ -2253,8 +2263,14 @@ fn finish_parse(parser: impl Fn() -> Parser) -> DetailedParse {
         }
         Rc::make_mut(&mut directives).extend(lenient.misplaced_directives);
     };
+    let has_stopped = |output: &ParseOutput| {
+        let mut notes = output.notes.iter();
+        notes.any(|n| STOPPED_PARSE_CODES.contains(&n.code))
+    };
+    // Behind a directive, a `disable=` that hides the stop must not make the parser go on.
+    let is_refused = !directives.is_empty() && lenient.outcome == Outcome::Refused;
     if lenient.reading_of_the_shell != ReadingOfTheShell::Taken
-        || lenient.outcome != Outcome::Refused
+        || !is_refused && !has_stopped(&parsed.output)
     {
         return parsed;
     }
@@ -2264,7 +2280,7 @@ fn finish_parse(parser: impl Fn() -> Parser) -> DetailedParse {
     let output = parse_to_output(&mut strict).output;
     let error = parsed.syntax_error.as_ref();
     let is_missed =
-        strict.outcome == Outcome::Read && error.is_some_and(|error| error.stops_the_shell);
+        !is_refused && !has_stopped(&output) && error.is_some_and(|error| error.stops_the_shell);
     DetailedParse {
         output,
         refused_by_the_shell: is_missed.then(|| Box::new(parsed.output)),
