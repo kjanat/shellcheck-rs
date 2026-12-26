@@ -939,6 +939,8 @@ fn a_test_can_have_words_that_look_like_its_end_or_an_operator() {
         "[[ ! ]]$1 || (]x == \"$1\") ]]",
         "if [[ ]]$1 ]]; then echo; fi",
         "[[ -y == ]]x ]]",
+        "[[ $1 == ]]#x ]]",
+        "[[ ]#x == \"$1\" ]]",
         "[[ -foo == \"$1\" ]]",
         "[[ ! -foo =~ ^$1 ]]",
         "[[ -foo -ef ]x ]]",
@@ -955,6 +957,7 @@ fn a_test_with_such_a_word_in_another_place_still_does_not_parse() {
     for script in [
         "[[ $1 == ]]x",
         "[[ $1 ]]x ]]",
+        "[[ $1 == ]]#x",
         "[[ ]]x $1 ]]",
         "[[ ]]x\n ]]",
         "[[ -n\n]]x ]]",

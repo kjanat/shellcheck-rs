@@ -1155,8 +1155,7 @@ impl Parser {
         self.reads_tests_as_bash()
             && text
                 .get(after_continuations(text, end))
-                // Upstream reads `]#` as a `]` and a comment.
-                .is_some_and(|next| !next.is_whitespace() && !"|&;()<>#".contains(*next))
+                .is_some_and(|next| !next.is_whitespace() && !"|&;()<>".contains(*next))
     }
 
     /// Whether bash takes a word of a `[[ .. ]]` that has just been read, from `start`: as the operand

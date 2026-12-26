@@ -4654,14 +4654,27 @@ fn words_of_a_test(
         } => (operand, operand, vec![operand]),
         _ => return Vec::new(),
     };
-    let place = || Some((span(first)?.0, span(last)?.1));
     let spelling = |word: &Token, probe: &str, quote| {
+        // Upstream reads `]#b ]]; then a; fi` as the end of the test and a comment. It misses the
+        // `then`, a `}` or another end somewhere below.
+        let hides_a_line = starts_with(word, "]#") || starts_with(word, "]]#");
+        let end = if hides_a_line {
+            (i64::MAX, 0)
+        } else {
+            span(last)?.1
+        };
         Some(Spelling {
             probe: probe.to_string(),
             edits: vec![Edit::before(span(word)?.0, quote)],
-            // What upstream misses at an operator, and behind the `]` where the test ends for it.
-            advice: &[1019, 1027, 1033, 1050, 1140],
-            place: place()?,
+            advice: if hides_a_line {
+                &[
+                    1019, 1027, 1033, 1046, 1047, 1050, 1056, 1058, 1061, 1062, 1140,
+                ]
+            } else {
+                // What upstream misses at an operator, and behind the `]` where the test ends for it.
+                &[1019, 1027, 1033, 1050, 1140]
+            },
+            place: (span(first)?.0, end),
         })
     };
     let is_compared = |word: &Token| {
@@ -8017,6 +8030,11 @@ mod tests {
             "a=$1; if [[ ]]b && $a ]]; then echo $x; fi\n",
             "a=$1; if [[ ]b == ]c ]]; then echo $x; fi\n",
             "a=$1; [[ -foo == \"$a\" ]]; echo $x\n",
+            "a=$1; [[ $a == ]]#b ]]; echo $x\n",
+            "a=$1; if [[ ]#b == $a ]]; then echo $x; fi\n",
+            "if [[ -y == ]]#b ]]; then echo $x; fi\n",
+            "while [[ -y == ]#b ]]; do echo $x; done\n",
+            "f() { [[ ]]#b -ef $1 ]]; }; f $x\n",
             "a=$1; [[ ( -y == ]]b || $a ) ]]; echo $x\n",
         ] {
             assert_only_the_exact_findings_are_sanctioned(&runner, "bash", script);

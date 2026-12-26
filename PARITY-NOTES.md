@@ -1277,11 +1277,13 @@ operator that bash knows, or as the first word of a test with an operator or the
 same line. It reads `-foo` as a word where bash has no such operator and `==`, `-eq` or another binary
 operator and its operand are behind it. In all other places upstream's errors stay, also for
 `[[ $1 ]]x ]]` and `[[ -e == $1 ]]`, which bash refuses. They also stay for some words that bash takes:
-`]]]`, a word behind a `]` with a no-break space or a `#`, such as `]]#x`, and a single `]`.
+`]]]`, a word behind a `]` with a no-break space, `]]<(a)`, and a single `]`.
 
 The harness asks as in item 16. The twin has a backslash before the `]`, as in `\]]x`, and `""` before
 the `-foo`. Upstream reads both, and the values are the same. SC1019, SC1027, SC1033, SC1050 and SC1140
 at the test count as part of the refusal.
+Upstream reads `]#x` as a `]` and a comment, so there the refusal can also be a missing `then`, `do`,
+`done`, `fi` or `}` below the test.
 
 ---
 

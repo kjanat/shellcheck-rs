@@ -528,8 +528,6 @@ fn text_that_bash_accepts_gets_no_sc9003() {
     }
 }
 
-/// Bash 5.2 reads `${ ..; }` as the text of a parameter expansion: `bash -n` accepts each of
-/// these, and the expansion fails when it runs. A `$(..)` in that text is still a command.
 /// Scripts that `bash -O extglob -n` accepts and this parser reads in another way than bash.
 const READ_IN_ANOTHER_WAY: &[(&str, &[&str])] = &[
     (
@@ -548,6 +546,7 @@ const READ_IN_ANOTHER_WAY: &[(&str, &[&str])] = &[
             "[[ -y == ]]x ]]",
             "[[ -y == ]]\"\" ]]",
             "[[ -y == ]][ ]]",
+            "[[ -y == ]]#x ]]",
             "[[ -y == ]]\u{a0}x ]]",
             "\r\n]]\r",
         ],
@@ -609,6 +608,8 @@ fn text_that_bash_reads_in_another_way_gets_no_sc9003() {
     }
 }
 
+/// Bash 5.2 reads `${ ..; }` as the text of a parameter expansion: `bash -n` accepts each of
+/// these, and the expansion fails when it runs. A `$(..)` in that text is still a command.
 #[test]
 fn text_in_a_brace_command_expansion_gets_no_sc9003() {
     for script in [
