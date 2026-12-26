@@ -51,6 +51,8 @@
 - A check reads each sourced file once, also when the parser reads the script again or the
   script sources the file twice. So `. /dev/stdin` and a named pipe work with `-x` in each of
   these cases. The check could wait for ever, or give a false SC2154.
+- The output shows the line of a finding in a pipe, as in `rshellcheck /dev/stdin` and
+  `rshellcheck <(echo 'echo $1')`. The line was empty, or the check waited for ever.
 - A sourced file with an array index that is no expression, such as `a[(]=1`, gets SC1094
   at the `source` command, as in ShellCheck. The errors in that file were reported instead.
   A file with a directive in an expression gets SC1094 too.

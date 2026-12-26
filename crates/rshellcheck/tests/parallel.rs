@@ -152,6 +152,28 @@ fn streams_missing_files_and_empty_work_are_handled() {
     );
 }
 
+/// The parser reads the script again behind the directive, and the format shows the line of a finding.
+/// A pipe has nothing to give by then.
+#[cfg(unix)]
+#[test]
+fn a_pipe_is_read_once() {
+    let f = Fixture::new();
+    f.write(
+        "a.sh",
+        "#!/bin/sh\n. /dev/stdin\n{ echo \"$value\"\n# shellcheck disable=2086\n}\n",
+    );
+    let output = f.compare(&["-x", "-a", "-f", "tty", "a.sh"], "value=1; echo $1\n");
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        text.contains("In /dev/stdin line 1:\nvalue=1; echo $1\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("SC1123") && !text.contains("SC2154"),
+        "{text}"
+    );
+}
+
 #[test]
 fn quiet_workers_do_not_read_stdin_after_a_finding() {
     let f = Fixture::new();

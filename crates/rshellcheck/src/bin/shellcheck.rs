@@ -130,9 +130,9 @@ struct IoSystem {
     external_sources: bool,
     /// `sourcePaths options` (`-P`), in flag order.
     source_paths: Vec<String>,
-    /// `inputFile`'s cache for inputs that cannot be reopened -- stdin. A
-    /// seekable file is re-read instead, exactly as upstream does.
-    cache: Arc<Mutex<HashMap<String, String>>>,
+    /// `inputFile`'s cache for inputs that cannot be reopened -- stdin and
+    /// pipes. A regular file is re-read instead, as upstream does.
+    cache: Arc<Mutex<HashMap<PathBuf, String>>>,
     /// Native root input for this analysis. Display names may collide, so
     /// each input and its formatter use their own filesystem view.
     input: Option<PathBuf>,
@@ -189,13 +189,14 @@ impl System for IoSystem {
         external_sources: Option<bool>,
         file: &str,
     ) -> Result<String, ErrorMessage> {
-        // Hold the cache lock through a stdin read so workers share the same
-        // cached contents rather than racing to consume the stream.
-        let mut cache = (file == "-")
+        let path = self.os_path(file);
+        // Hold the cache lock through the read of a stream so workers share the
+        // same cached contents rather than racing to consume it.
+        let mut cache = is_read_only_once(file, &path)
             .then(|| self.cache.lock())
             .transpose()
             .map_err(|_| "Input cache lock poisoned".to_string())?;
-        if let Some(hit) = cache.as_ref().and_then(|cache| cache.get(file)) {
+        if let Some(hit) = cache.as_ref().and_then(|cache| cache.get(&path)) {
             return Ok(hit.clone());
         }
         if !self.allowable(external_sources, file) {
@@ -204,9 +205,9 @@ impl System for IoSystem {
                 file,
             ));
         }
-        let (contents, should_cache) = input_file(file, self.os_path(file).as_os_str())?;
-        if should_cache && let Some(cache) = &mut cache {
-            cache.insert(file.to_string(), contents.clone());
+        let contents = input_file(file, &path)?;
+        if let Some(cache) = &mut cache {
+            cache.insert(path, contents.clone());
         }
         drop(cache);
         Ok(contents)
@@ -242,17 +243,22 @@ impl System for IoSystem {
     }
 }
 
-/// `inputFile`: the contents, plus whether they must be cached because the
-/// input cannot be reopened (stdin).
-fn input_file(file: &str, path: &std::ffi::OsStr) -> Result<(String, bool), ErrorMessage> {
+/// Whether `inputFile` says that the contents must be cached: stdin and pipes give
+/// them once. A pipe can also be there as `/dev/stdin` or `/dev/fd/63`.
+fn is_read_only_once(file: &str, path: &Path) -> bool {
+    file == "-" || std::fs::metadata(path).is_ok_and(|data| !data.is_file() && !data.is_dir())
+}
+
+/// `inputFile`: the contents.
+fn input_file(file: &str, path: &Path) -> Result<String, ErrorMessage> {
     // Upstream reads bytes (`openBinaryFile`/`hGetContents`) and decodes them
     // with `decodeString`, which falls back to ISO-8859-1 for anything that is
     // not valid UTF-8. Reading into a `String` directly would instead reject the
     // file, so read bytes and decode them the same way.
     if file == "-" {
-        return Ok((decode_bytes(&read_stdin()?), true));
+        return Ok(decode_bytes(&read_stdin()?));
     }
-    Ok((decode_bytes(&read_file(file, path)?), false))
+    Ok(decode_bytes(&read_file(file, path)?))
 }
 
 /// `System.FilePath.Posix.splitDrive`: the leading run of slashes, then the rest.
