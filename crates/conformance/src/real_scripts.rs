@@ -19,18 +19,22 @@
 //! scripts it sanctioned and how many findings only one tool gives in them. `--sanctioned-report`
 //! writes each of those scripts with its classes and those findings to a file, for a reader to
 //! check them. The file is there only when the run compared every script and wrote all of it, so
-//! an empty file says that the run sanctioned nothing.
+//! an empty file says that the run sanctioned nothing. Two runs can name the same file at the same
+//! time. It then holds the whole report of one of them.
 //!
 //! `--formats-every` also compares what the two commands print for a part of the scripts (see
 //! [`crate::formats`]).
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
 use std::process::Stdio;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
 
 use actions_rs::Annotation;
 
@@ -43,6 +47,9 @@ use crate::oracle;
 use crate::port::Port;
 use crate::script_files;
 
+#[cfg(test)]
+#[cfg(unix)]
+mod fetcher;
 mod refused;
 
 /// A parse error in one tool can hide hundreds of findings in it.
@@ -123,7 +130,7 @@ fn run_with(args: &Args, workers: usize, tools: &Tools) -> Result<bool, String> 
     let mut port_unanswered = 0usize;
     let mut not_asked: BTreeMap<String, usize> = BTreeMap::new();
     let mut port_not_asked: BTreeMap<String, usize> = BTreeMap::new();
-    let mut excused = Sanctions::default();
+    let mut excused = Sanctions::new(args.script_files.sanctioned_report.is_some());
     for (path, comparison) in &compared {
         let path = path_on_one_line(path);
         match comparison {
@@ -174,9 +181,9 @@ fn run_with(args: &Args, workers: usize, tools: &Tools) -> Result<bool, String> 
     // of a run that compared every script.
     if unanswered == 0
         && port_unanswered == 0
-        && let Some(file) = &args.script_files.sanctioned_report
+        && let (Some(file), Some(report)) = (&args.script_files.sanctioned_report, &excused.report)
     {
-        write_report(file, &excused.report)?;
+        write_report(file, report)?;
         println!(
             "each sanctioned script and what was excused: {}",
             file.display()
@@ -213,21 +220,26 @@ fn run_with(args: &Args, workers: usize, tools: &Tools) -> Result<bool, String> 
     Ok(differing == 0 && within && same_output)
 }
 
-/// The scripts below each `--scripts` directory, and how many are left out.
+/// The scripts below each `--scripts` directory, and how many are left out. A script that lies
+/// below two of them is there once.
 fn selection(args: &Args) -> Result<(Vec<PathBuf>, usize), String> {
     let pinned = pinned()?;
     let mut paths: Vec<PathBuf> = Vec::new();
     let mut left_out = 0usize;
+    let mut seen = script_files::Seen::default();
     for directory in &args.script_files.scripts {
-        let found = script_files::below(directory, is_shell_script)?;
+        let mut found = script_files::below(directory, is_shell_script)?;
         println!("{}", found_line(directory, found.scripts.len()));
         println!("{}", found.reasons().join("\n"));
-        left_out += found.left_out();
-        let scripts: Vec<PathBuf> = found.scripts.into_iter().map(|(path, _)| path).collect();
-        for line in pinned_repositories(&pinned, directory, &scripts, changed_files)? {
+        let scripts: Vec<PathBuf> = found.scripts.iter().map(|(path, _)| path.clone()).collect();
+        for line in pins(&pinned, directory, &scripts)? {
             println!("{line}");
         }
-        paths.extend(scripts);
+        if let Some(line) = seen.leave_new(directory, &mut found)? {
+            println!("{line}");
+        }
+        left_out += found.left_out();
+        paths.extend(found.scripts.into_iter().map(|(path, _)| path));
     }
     if paths.is_empty() {
         return Err("no scripts to compare: name a directory with --scripts".to_string());
@@ -327,15 +339,17 @@ const GIT_OF_A_HOOK: [&str; 12] = [
 
 /// Git for the checkout in `repository` and for no other. Both directories are named, because git
 /// would otherwise answer for a repository around a directory that is no checkout, and a fetched
-/// repository lies inside this one.
+/// repository lies inside this one. The names are absolute, so that git finds them from any
+/// directory.
 fn git(repository: &Path) -> Command {
+    let repository = std::path::absolute(repository).unwrap_or_else(|_| repository.to_path_buf());
     let mut git = Command::new("git");
     // Git writes what it found into the index when it may, and this check only reads.
     git.arg("--no-optional-locks")
         .arg("--git-dir")
         .arg(repository.join(".git"))
         .arg("--work-tree")
-        .arg(repository)
+        .arg(&repository)
         .stdin(Stdio::null());
     for variable in GIT_OF_A_HOOK {
         git.env_remove(variable);
@@ -345,8 +359,12 @@ fn git(repository: &Path) -> Command {
 
 /// What git prints for `arguments` in `repository`, or why it prints nothing.
 fn git_says(repository: &Path, arguments: &[&str]) -> Result<String, String> {
-    let said = git(repository)
-        .args(arguments)
+    printed(git(repository).args(arguments)).map(|text| String::from_utf8_lossy(&text).into_owned())
+}
+
+/// What `git` prints, or why it prints nothing.
+fn printed(git: &mut Command) -> Result<Vec<u8>, String> {
+    let said = git
         .output()
         .map_err(|error| format!("git does not start: {error}"))?;
     if !said.status.success() {
@@ -356,7 +374,7 @@ fn git_says(repository: &Path, arguments: &[&str]) -> Result<String, String> {
             String::from_utf8_lossy(&said.stderr).trim()
         ));
     }
-    Ok(String::from_utf8_lossy(&said.stdout).into_owned())
+    Ok(said.stdout)
 }
 
 /// One line of `git status` for each file in `repository` that is not as its revision has it:
@@ -390,6 +408,100 @@ fn changed_files(repository: &Path) -> Result<String, String> {
             marked.len()
         ))
     })
+}
+
+/// The number of names that one git process gets, because a command line can't have any length.
+const NAMES_AT_ONCE: usize = 1000;
+
+/// The names of the `scripts` in `repository` that do not hold the bytes that its revision has.
+///
+/// Git gives no line for such a file when it wrote the other bytes itself: `core.autocrlf` and an
+/// attribute such as `eol=crlf` have it write another line end than the revision has.
+fn with_other_bytes(repository: &Path, scripts: &[PathBuf]) -> Result<Vec<String>, String> {
+    let tree = printed(git(repository).args(["ls-tree", "-r", "-z", "--full-tree", "HEAD"]))?;
+    // An entry is its mode, its kind and its hash, then a tab and its name.
+    let pinned: HashMap<&[u8], &[u8]> = tree
+        .split(|byte| *byte == 0)
+        .filter_map(|entry| {
+            let tab = entry.iter().position(|byte| *byte == b'\t')?;
+            let hash = entry[..tab].rsplit(|byte| *byte == b' ').next()?;
+            Some((&entry[tab + 1..], hash))
+        })
+        .collect();
+    let names: Vec<&Path> = scripts
+        .iter()
+        .filter_map(|script| script.strip_prefix(repository).ok())
+        .collect();
+    let mut other = Vec::new();
+    for names in names.chunks(NAMES_AT_ONCE) {
+        let hashes = printed(
+            git(repository)
+                .args(["hash-object", "--no-filters", "--"])
+                .args(names)
+                .current_dir(repository),
+        )?;
+        let mut hashes = hashes.split(|byte| *byte == b'\n');
+        for name in names {
+            let parts: Vec<&[u8]> = name.iter().map(std::ffi::OsStr::as_encoded_bytes).collect();
+            let expected = pinned.get(parts.join(&b'/').as_slice()).copied();
+            let hash = hashes.next();
+            if expected.is_none() || hash != expected {
+                other.push(path_on_one_line(name));
+            }
+        }
+    }
+    Ok(other)
+}
+
+/// The lines about the pins of the `scripts` below `directory`. It is an error when they are not
+/// the pinned ones, as [`pinned_repositories`] says, or when one holds other bytes. A directory
+/// without a pinned repository directly below it gets a line that says so. A fetched repository
+/// that `--scripts` names itself is one of those.
+fn pins(
+    pinned: &[Pinned<'_>],
+    directory: &Path,
+    scripts: &[PathBuf],
+) -> Result<Vec<String>, String> {
+    let lines = pinned_repositories(pinned, directory, scripts, changed_files)?;
+    if lines.is_empty() {
+        return Ok(vec![NOT_PINNED.to_string()]);
+    }
+    let mut wrong = Vec::new();
+    for (name, ..) in pinned {
+        match with_other_bytes(&directory.join(name), scripts) {
+            Ok(other) => {
+                if let Some(first) = other.first() {
+                    wrong.push(format!(
+                        "{name} has {} scripts with other bytes than its revision, the first: \
+                         {first}",
+                        other.len()
+                    ));
+                }
+            }
+            Err(why) => wrong.push(format!(
+                "{name} has no answer from git on the bytes of its scripts: {why}"
+            )),
+        }
+    }
+    if wrong.is_empty() {
+        return Ok(lines);
+    }
+    Err(not_the_pinned(directory, &wrong))
+}
+
+/// What the run says about a `--scripts` directory that is not checked against the pins.
+const NOT_PINNED: &str = "  pins not checked: no repository that tools/real-scripts.sh fetches is \
+                          directly below this directory";
+
+/// The error for a `directory` that holds other scripts than the pinned ones, with the reasons.
+fn not_the_pinned(directory: &Path, wrong: &[String]) -> String {
+    format!(
+        "{} does not hold the pinned scripts:\n  {}\n  \
+         Fetch them with tools/real-scripts.sh. When the selection or a pin changed on purpose, \
+         move the numbers in real_scripts.rs.",
+        directory.display(),
+        wrong.join("\n  ")
+    )
 }
 
 /// One line for each of the `pinned` repositories below `directory`, with its number of
@@ -463,43 +575,44 @@ fn pinned_repositories(
     if wrong.is_empty() {
         return Ok(lines);
     }
-    Err(format!(
-        "{} does not hold the pinned scripts:\n  {}\n  \
-         Fetch them with tools/real-scripts.sh. When the selection or a pin changed on purpose, \
-         move the numbers in real_scripts.rs.",
-        directory.display(),
-        wrong.join("\n  ")
-    ))
+    Err(not_the_pinned(directory, &wrong))
 }
 
-/// The file beside `file` that holds its report until all of it is written.
-fn unfinished(file: &Path) -> PathBuf {
-    let mut name = file.as_os_str().to_owned();
-    name.push(".partial");
-    PathBuf::from(name)
-}
-
-/// Write `text` to a new file at `file`, in place of what an earlier run left there.
-fn write_new(file: &Path, text: &str) -> std::io::Result<()> {
-    use std::io::Write as _;
-    match std::fs::remove_file(file) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
-        _ => {}
+/// A new file beside `file`, which holds its report until all of it is written.
+///
+/// It has a name of its own: another run can write a report for the same `file` at the same time,
+/// and a file that is there already belongs to someone else.
+fn unfinished(file: &Path) -> (PathBuf, std::io::Result<std::fs::File>) {
+    static MADE: AtomicUsize = AtomicUsize::new(0);
+    loop {
+        let mut name = file.as_os_str().to_owned();
+        name.push(format!(
+            ".{}-{}.partial",
+            std::process::id(),
+            MADE.fetch_add(1, Ordering::Relaxed)
+        ));
+        let partial = PathBuf::from(name);
+        match std::fs::File::create_new(&partial) {
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            made => return (partial, made),
+        }
     }
-    let mut new = std::fs::File::create_new(file)?;
-    new.write_all(text.as_bytes())
 }
 
-/// Write `text` to the file beside `file`, and `finish` with that file. If either fails, no file
-/// stays beside `file`.
+/// Write `text` to a new file beside `file`, and `finish` with that file. If either fails, no file
+/// of this run stays beside `file`.
 fn by_way_of_unfinished(
     file: &Path,
     text: &str,
     finish: impl FnOnce(&Path) -> std::io::Result<()>,
 ) -> Result<(), String> {
-    let partial = unfinished(file);
+    use std::io::Write as _;
     let failed = |at: &Path, error: std::io::Error| format!("write {}: {error}", at.display());
-    write_new(&partial, text)
+    let (partial, made) = unfinished(file);
+    let mut made = made.map_err(|error| failed(&partial, error))?;
+    let written = made.write_all(text.as_bytes());
+    drop(made);
+    written
         .map_err(|error| failed(&partial, error))
         .and_then(|()| finish(&partial).map_err(|error| failed(file, error)))
         .inspect_err(|_| {
@@ -635,10 +748,16 @@ fn without_command(text: &str) -> String {
 /// The findings of `given` that `other` lacks. A finding that `given` holds more often is there
 /// once for each copy that `other` lacks.
 fn beyond<'key>(given: &'key [CommentKey], other: &[CommentKey]) -> Vec<&'key CommentKey> {
-    let mut unmatched: Vec<&CommentKey> = other.iter().collect();
-    let has_no_match = |key: &&CommentKey| {
-        let matched = unmatched.iter().position(|candidate| candidate == key);
-        matched.map(|at| unmatched.swap_remove(at)).is_none()
+    let mut unmatched: HashMap<&CommentKey, usize> = HashMap::new();
+    for key in other {
+        *unmatched.entry(key).or_default() += 1;
+    }
+    let has_no_match = |key: &&CommentKey| match unmatched.get_mut::<CommentKey>(key) {
+        Some(copies) if *copies > 0 => {
+            *copies -= 1;
+            false
+        }
+        _ => true,
     };
     given.iter().filter(has_no_match).collect()
 }
@@ -677,16 +796,24 @@ struct Excused {
     shared: usize,
 }
 
-/// What a run sanctioned: for each class what it excused, and the report of each script.
-#[derive(Default)]
+/// What a run sanctioned: for each class what it excused, and the report of each script when the
+/// run is to write one.
 struct Sanctions {
     classes: BTreeMap<&'static str, Excused>,
-    report: String,
+    report: Option<String>,
 }
 
 impl Sanctions {
+    fn new(with_report: bool) -> Self {
+        Self {
+            classes: BTreeMap::new(),
+            report: with_report.then(String::new),
+        }
+    }
+
     /// Count the script at `path` for each of its classes, with the findings that only one tool
-    /// gives in it, and add it to the report. A class that `ids` names twice counts it once.
+    /// gives in it, and add it to the report if there is one. A class that `ids` names twice counts
+    /// it once.
     fn add(
         &mut self,
         path: &str,
@@ -694,15 +821,17 @@ impl Sanctions {
         port: &[CommentKey],
         oracle: &[CommentKey],
     ) {
-        let findings = one_sided(port, oracle);
+        let findings = beyond(oracle, port).len() + beyond(port, oracle).len();
         let classes: BTreeSet<&'static str> = ids.iter().copied().collect();
         for id in &classes {
             let excused = self.classes.entry(id).or_default();
             excused.scripts += 1;
-            excused.findings += findings.len();
+            excused.findings += findings;
             excused.shared += usize::from(classes.len() > 1);
         }
-        self.report.push_str(&sanction(path, ids, findings));
+        if let Some(report) = &mut self.report {
+            report.push_str(&sanction(path, ids, one_sided(port, oracle)));
+        }
     }
 }
 
@@ -810,6 +939,25 @@ mod tests {
         let many = difference("a.sh", &vec![first.clone(); SHOWN_PER_SCRIPT + 2], &[]);
         assert_eq!(many.lines().count(), SHOWN_PER_SCRIPT + 2, "{many}");
         assert!(many.ends_with("\n  and 2 more"), "{many}");
+    }
+
+    /// A finding of one tool was looked for in the whole list of the other, so twice the findings
+    /// took four times as long. These took over half a minute. With one lookup each they take less
+    /// than a second.
+    #[test]
+    fn many_findings_are_matched_with_one_lookup_each() {
+        let port = crate::port_keys("echo $x\n", "-", Some("sh")).expect("port");
+        let findings: Vec<CommentKey> = (0..100_000)
+            .map(|line| CommentKey {
+                line,
+                ..port[0].clone()
+            })
+            .collect();
+        let reversed: Vec<CommentKey> = findings.iter().rev().cloned().collect();
+        let started = std::time::Instant::now();
+        assert_eq!(beyond(&findings, &reversed), Vec::<&CommentKey>::new());
+        let took = started.elapsed();
+        assert!(took < std::time::Duration::from_secs(10), "{took:?}");
     }
 
     /// ShellCheck gives a finding once. A tool that gave it twice would differ by the second copy.
@@ -1390,7 +1538,7 @@ mod tests {
     /// Git with `arguments` for the repository in `directory`. The settings of the user who runs
     /// the tests are no part of that repository.
     #[cfg(unix)]
-    fn run_git(directory: &Path, arguments: &[&str]) {
+    pub(super) fn run_git(directory: &Path, arguments: &[&str]) {
         let output = git(directory)
             .args(["-c", "user.name=a", "-c", "user.email=a@example.com"])
             .args(arguments)
@@ -1404,7 +1552,7 @@ mod tests {
     /// A repository in `directory` that holds `x.sh` in its one revision and ignores `*.log`,
     /// checked out without a branch as the fetcher does. It gives the revision.
     #[cfg(unix)]
-    fn checkout(directory: &Path) -> String {
+    pub(super) fn checkout(directory: &Path) -> String {
         std::fs::create_dir_all(directory).expect("create a directory");
         let run = |arguments: &[&str]| run_git(directory, arguments);
         run(&["init", "--quiet"]);
@@ -1496,6 +1644,66 @@ mod tests {
         );
     }
 
+    /// Git takes a file that it wrote with another line end for unchanged. The comparison would
+    /// read another text than the pinned one.
+    #[cfg(unix)]
+    #[test]
+    fn a_script_with_other_bytes_than_its_revision_is_an_error() {
+        let scratch = Scratch::new("pinned-bytes");
+        let repository = scratch.path().join("a/b");
+        std::fs::create_dir_all(repository.join("below")).expect("create the directories");
+        let odd = "below/a \"b\"\n\t\u{e9}.sh";
+        std::fs::write(repository.join(odd), "echo odd\n").expect("write a script");
+        checkout(&repository);
+        run_git(&repository, &["add", "--all"]);
+        run_git(&repository, &["commit", "--quiet", "--message", "more"]);
+        let head = std::fs::read_to_string(repository.join(".git/HEAD")).expect("a revision");
+        let pinned = [("a/b", head.trim(), 2)];
+        let scripts = [repository.join(odd), repository.join("x.sh")];
+        let said = || pins(&pinned, scratch.path(), &scripts);
+        let as_pinned = Ok(vec!["  a/b: 2 scripts, as pinned".to_string()]);
+        assert_eq!(said(), as_pinned);
+
+        let shown = on_one_line(odd);
+        for plain in ["false", "input"] {
+            run_git(&repository, &["config", "core.autocrlf", "true"]);
+            std::fs::remove_file(repository.join(".git/index")).expect("remove the index");
+            run_git(&repository, &["reset", "--quiet", "--hard"]);
+            let bytes = std::fs::read(repository.join("x.sh")).expect("read the script");
+            assert_eq!(bytes, b"echo x\r\n");
+            assert_eq!(changed_files(&repository), Ok(String::new()));
+            assert_eq!(
+                reasons(&said().expect_err("other bytes")),
+                [format!(
+                    "a/b has 2 scripts with other bytes than its revision, the first: {shown}"
+                )]
+            );
+            run_git(&repository, &["config", "core.autocrlf", plain]);
+            std::fs::remove_file(repository.join(".git/index")).expect("remove the index");
+            run_git(&repository, &["reset", "--quiet", "--hard"]);
+            assert_eq!(said(), as_pinned);
+        }
+    }
+
+    /// Only the repositories directly below a directory have pins. A run on one of them, on a part
+    /// of one or on the owner of one compares them without that check, and says so.
+    #[cfg(unix)]
+    #[test]
+    fn a_directory_whose_pins_are_not_checked_has_a_line_that_says_so() {
+        let scratch = Scratch::new("pinned-directly");
+        let repository = scratch.path().join("a/b");
+        checkout(&repository);
+        let pinned = [("a/b", "another revision", 5)];
+        let scripts = [repository.join("x.sh")];
+        for directory in [&repository, &scratch.path().join("a")] {
+            assert_eq!(
+                pins(&pinned, directory, &scripts),
+                Ok(vec![NOT_PINNED.to_string()])
+            );
+        }
+        assert!(pins(&pinned, scratch.path(), &scripts).is_err());
+    }
+
     #[test]
     fn a_repository_whose_revision_is_not_read_has_the_reason() {
         let scratch = Scratch::new("pinned-unread");
@@ -1574,7 +1782,7 @@ mod tests {
         let [first, second] = port.as_slice() else {
             panic!("not two findings");
         };
-        let mut excused = Sanctions::default();
+        let mut excused = Sanctions::new(true);
         excused.add("a.sh", &["stable-trap-variables"], &port, &[]);
         let both = ["added-dialect", "stable-trap-variables"];
         excused.add("b.sh", &both, &port[..1], &port[1..]);
@@ -1606,12 +1814,17 @@ mod tests {
             ]
         );
         assert_eq!(sanctioned_lines(&BTreeMap::new()), Vec::<String>::new());
+        // A run without `--sanctioned-report` counts the same and keeps no text.
+        let mut counted = Sanctions::new(false);
+        counted.add("c.sh", &["stable-trap-variables"], &port, &port[..1]);
+        assert_eq!(counted.classes["stable-trap-variables"].findings, 1);
+        assert_eq!(counted.report, None);
         let (first, second) = (
             crate::render_keys(std::slice::from_ref(first)),
             crate::render_keys(std::slice::from_ref(second)),
         );
         assert_eq!(
-            excused.report,
+            excused.report.expect("a report"),
             format!(
                 "a.sh\n  sanctioned by stable-trap-variables\n  only rshellcheck: {first}\n  only \
                  rshellcheck: {second}\nb.sh\n  sanctioned by added-dialect, \
@@ -1928,15 +2141,142 @@ mod tests {
         );
     }
 
+    /// The run removes no file that it did not make, and none is in the way of the unfinished
+    /// report.
+    #[cfg(unix)]
     #[test]
-    fn a_directory_in_the_way_of_the_unfinished_report_is_named() {
-        let scratch = Scratch::new("real-report-unfinished-in-the-way");
-        let partial = scratch.path().join("sanctioned.txt.partial");
-        std::fs::create_dir(&partial).expect("create the directory");
-        let refusal = clear_report(&scratch.path().join("sanctioned.txt")).expect_err("a refusal");
-        let start = format!("write {}: ", partial.display());
+    fn a_file_beside_the_report_stays() {
+        let scratch = Scratch::new("real-report-not-made-here");
+        drop(fake_oracle(scratch.path(), SILENT_ORACLE));
+        let file = scratch.path().join("sanctioned.txt");
+        let other = scratch.path().join("sanctioned.txt.partial");
+        std::fs::write(&other, "keep me\n").expect("write a file");
+        let scripts = [("trap.sh", CLEANUP_TRAP)];
+        let (status, report) = report_for(&scratch, &scripts, &file);
+        assert_eq!(status, 0, "{report:?}");
+        assert!(report.is_some_and(|text| text.contains("/trap.sh\n")));
+        let left = std::fs::read_to_string(&other).expect("the file is still there");
+        assert_eq!(left, "keep me\n");
+        std::fs::remove_file(&other).expect("remove the file");
+        std::fs::create_dir(&other).expect("create a directory");
+        assert_eq!(report_for(&scratch, &scripts, &file).0, 0);
+        assert!(other.is_dir());
+        assert_eq!(
+            files_in(scratch.path()),
+            [
+                "oracle",
+                "sanctioned.txt",
+                "sanctioned.txt.partial",
+                "scripts"
+            ]
+        );
+    }
+
+    /// The name can be in use: the file of a run that was killed stays, and its number can be that
+    /// of a later process.
+    #[test]
+    fn an_unfinished_report_takes_a_name_that_no_file_has() {
+        let scratch = Scratch::new("real-report-names");
+        let file = scratch.path().join("sanctioned.txt");
+        let (first, made) = unfinished(&file);
+        drop(made.expect("a file"));
+        let name = first.to_string_lossy();
+        let (start, number) = name.rsplit_once('-').expect("a number in the name");
+        let number = number.trim_end_matches(".partial");
+        let number: usize = number.parse().expect("a number");
+        // Tests that run at the same time take some of the numbers.
+        let used: Vec<PathBuf> = (number + 1..number + 100)
+            .map(|at| PathBuf::from(format!("{start}-{at}.partial")))
+            .collect();
+        for used in &used {
+            std::fs::write(used, "keep me\n").expect("write a file");
+        }
+        write_report(&file, "a report\n").expect("write the report");
+        for used in &used {
+            let left = std::fs::read_to_string(used).expect("the file is still there");
+            assert_eq!(left, "keep me\n", "{}", used.display());
+        }
+        let report = std::fs::read_to_string(&file).expect("read the report");
+        assert_eq!(report, "a report\n");
+    }
+
+    /// A directory that takes no file is named before the comparison.
+    #[test]
+    fn a_report_in_a_directory_that_is_not_there_is_named() {
+        let scratch = Scratch::new("real-report-no-directory");
+        let file = scratch.path().join("absent/sanctioned.txt");
+        let refusal = clear_report(&file).expect_err("a refusal");
+        let start = format!("write {}", file.display());
         assert!(refusal.starts_with(&start), "{refusal}");
-        assert!(partial.is_dir());
+    }
+
+    /// Another run for the same file starts, or ends, while this one has its report written and not
+    /// yet in place.
+    #[test]
+    fn two_runs_with_the_same_report_do_not_mix_their_texts() {
+        let scratch = Scratch::new("real-report-two-runs");
+        let file = scratch.path().join("sanctioned.txt");
+        let read = || std::fs::read_to_string(&file).expect("a report");
+        by_way_of_unfinished(&file, "of this run\n", |partial| {
+            clear_report(&file).expect("the other run starts");
+            std::fs::rename(partial, &file)
+        })
+        .expect("this run ends");
+        assert_eq!(read(), "of this run\n");
+        by_way_of_unfinished(&file, "of this run\n", |partial| {
+            write_report(&file, "of the other run\n").expect("the other run ends");
+            assert_eq!(read(), "of the other run\n");
+            std::fs::rename(partial, &file)
+        })
+        .expect("this run ends");
+        assert_eq!(read(), "of this run\n");
+        let left = std::fs::read_dir(scratch.path()).expect("read the directory");
+        assert_eq!(left.count(), 1);
+    }
+
+    /// A script below two of the directories is compared once, however they are written.
+    #[cfg(unix)]
+    #[test]
+    fn a_script_below_two_directories_is_compared_once() {
+        let scratch = Scratch::new("real-roots");
+        let root = scratch.path().join("scripts");
+        std::fs::create_dir_all(root.join("below")).expect("create the directories");
+        std::fs::create_dir_all(scratch.path().join("other")).expect("create a directory");
+        std::os::unix::fs::symlink(&root, scratch.path().join("link")).expect("link it");
+        for name in ["scripts/a.sh", "scripts/below/b.sh", "other/a.sh"] {
+            std::fs::write(scratch.path().join(name), "echo a\n").expect("write a script");
+        }
+        std::fs::write(root.join("below/nul.sh"), "echo \0\n").expect("write a script");
+        let selected = |directories: &[&str]| {
+            let mut arguments = vec!["conformance".into(), "real-scripts".into()];
+            for directory in directories {
+                arguments.push("--scripts".into());
+                arguments.push(scratch.path().join(directory).into_os_string());
+            }
+            let args = Args::try_parse_from(arguments).expect("args");
+            let (paths, left_out) = selection(&args).expect("a selection");
+            let names: Vec<String> = paths
+                .iter()
+                .map(|path| path.strip_prefix(scratch.path()).expect("a name"))
+                .map(|name| name.display().to_string())
+                .collect();
+            (names, left_out)
+        };
+        let both = ["scripts/a.sh", "scripts/below/b.sh"].map(str::to_string);
+        for directories in [
+            &["scripts"][..],
+            &["scripts", "scripts"],
+            &["scripts", "scripts/"],
+            &["scripts", "scripts/below"],
+            &["scripts", "scripts/below/.."],
+            &["scripts", "link"],
+            &["scripts", "link/below"],
+        ] {
+            assert_eq!(selected(directories), (both.to_vec(), 1), "{directories:?}");
+        }
+        let (names, left_out) = selected(&["scripts/below", "scripts", "other"]);
+        assert_eq!(names, ["scripts/below/b.sh", "scripts/a.sh", "other/a.sh"]);
+        assert_eq!(left_out, 1);
     }
 
     #[cfg(unix)]

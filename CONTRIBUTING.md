@@ -70,11 +70,17 @@ cargo conformance-real
 ```
 
 `tools/oracle.sh` builds the exact ShellCheck version that this port follows. `tools/real-scripts.sh` fetches the repositories
-whose scripts `cargo conformance-real` reads, and undoes each change that you made in them. The `cargo` commands run both tools
-on the same scripts and print each difference. Each also fails when ShellCheck gives no answer for a script.
+whose scripts `cargo conformance-real` reads, and undoes each change that you made in them. It refuses a checkout whose git
+directory or work tree is another directory, and changes nothing there. The `cargo` commands run both tools on the same scripts
+and print each difference. Each also fails when ShellCheck gives no answer for a script.
 `cargo conformance-real` fails too when the port gives none in time, when it can't read a file, and when a fetched repository
-holds a file that is not as its revision has it or that git is told not to look at, or has another number of scripts than
-`real_scripts.rs` pins for it. It prints what it leaves out, and names each script that is too large to compare.
+holds a file that is not as its revision has it or that git is told not to look at, a script with another line end, or another
+number of scripts than `real_scripts.rs` pins for it. It prints what it leaves out, and names each script that is too large to
+compare.
+
+To compare other scripts, run the command with another `--scripts` directory. A script below two of them counts once. The pins
+are checked only for a directory that holds the repositories as `.cache/real-scripts` does. For any other one, also a single
+fetched repository, the run prints `pins not checked`.
 
 When both tools stop at the same place in a script, they agree, and neither has looked at the rest of it. So
 `cargo conformance-real` asks bash or dash about each script that the port does not read to the end. It names each one with
@@ -86,8 +92,9 @@ only one tool gives in them, add `--sanctioned-report FILE`. CI keeps that file 
 
 The command removes `FILE` before it compares, and puts it in place when it has compared every script and written the whole
 report. So a run that stops early, or gets no answer from either tool for a script, leaves no file, and an empty file means
-that nothing was sanctioned. It writes to `FILE.partial` first, and tries that before it compares, so a `FILE` that it cannot
-write fails the run at once. `FILE` must be the path of a regular file, not a device or a link such as `/dev/stdout`.
+that nothing was sanctioned. It writes to a new file beside `FILE` first, whose name starts with `FILE` and ends in `.partial`,
+and tries that before it compares. So a `FILE` that it cannot write fails the run at once, and two runs with the same `FILE`
+never mix their reports. `FILE` must be the path of a regular file, not a device or a link such as `/dev/stdout`.
 
 It also builds the `rshellcheck` command and runs it on every tenth script in every `--format`. Stdout, stderr and the exit
 status must be the bytes that ShellCheck gives, apart from the `sources` list in json1. A script with other findings in the two

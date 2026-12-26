@@ -1,5 +1,6 @@
 //! The scripts below a directory, for the modes that read real ones.
 
+use std::collections::HashSet;
 use std::io::BufRead;
 use std::io::Read;
 use std::path::Path;
@@ -58,6 +59,40 @@ impl Selection {
             self.directories
         ));
         lines
+    }
+}
+
+/// The files that the directories before this one gave. A user can name a directory twice, or one
+/// inside another, and each script still counts once.
+#[derive(Default)]
+pub struct Seen(HashSet<PathBuf>);
+
+impl Seen {
+    /// Leave in `found` only the files that no directory before `directory` gave, and return a
+    /// line that says how many others there were, if any.
+    ///
+    /// A file is known by its path without links. The links below `directory` are not followed,
+    /// so only the path of `directory` itself can hold one.
+    pub fn leave_new(
+        &mut self,
+        directory: &Path,
+        found: &mut Selection,
+    ) -> Result<Option<String>, String> {
+        let root = std::fs::canonicalize(directory)
+            .map_err(|error| format!("read {}: {error}", directory.display()))?;
+        let count = |found: &Selection| found.scripts.len() + found.left_out();
+        let all = count(found);
+        let mut is_new = |path: &Path| {
+            let below = path.strip_prefix(directory).unwrap_or(path);
+            self.0.insert(root.join(below))
+        };
+        found.scripts.retain(|(path, _)| is_new(path));
+        found.too_large.retain(|(path, _)| is_new(path));
+        found.with_nul.retain(|path| is_new(path));
+        let known = all - count(found);
+        Ok((known > 0).then(|| {
+            format!("  counted before: {known} scripts, also below another --scripts directory")
+        }))
     }
 }
 

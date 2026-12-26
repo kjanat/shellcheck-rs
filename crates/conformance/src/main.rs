@@ -74,7 +74,7 @@ use serde_json::Value;
 // Comparison keys
 
 /// One replacement in a fix, in comparison order.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ReplacementKey {
     line: i64,
     column: i64,
@@ -86,7 +86,7 @@ pub struct ReplacementKey {
 }
 
 /// The per-comment comparison key: everything a user can observe.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct CommentKey {
     line: i64,
     column: i64,
@@ -827,7 +827,7 @@ pub struct Fuzzing {
 /// The options under the "Real scripts" heading.
 #[derive(clap::Args)]
 pub struct ScriptFileArgs {
-    /// Read the scripts below this directory. Repeatable.
+    /// Read the scripts below this directory. Repeatable: a script below two of them is read once.
     #[arg(long, value_name = "DIR", help_heading = "Real scripts")]
     pub scripts: Vec<std::path::PathBuf>,
 

@@ -45,8 +45,32 @@ done
 for repository in "${!revisions[@]}"; do
 	revision="${revisions[${repository}]}"
 	source="${target}/${repository}"
-	if [[ "$(git -C "${source}" rev-parse --verify --quiet HEAD 2>/dev/null)" != "${revision}" ]]; then
+	# A link belongs to another directory, and so does the `.git` file of a linked worktree. The
+	# comparison refuses such a file as well.
+	for own in .git .git/info; do
+		if [[ -L "${source}/${own}" || (-e "${source}/${own}" && ! -d "${source}/${own}") ]]; then
+			echo "real-scripts: ${source}/${own} is no directory of this checkout; remove ${source}" >&2
+			exit 1
+		fi
+	done
+	head="$(git -C "${source}" rev-parse --verify --quiet HEAD 2>/dev/null)" || head=""
+	if [[ "${head}" != "${revision}" ]]; then
 		git init --quiet "${source}"
+	fi
+	# The commands below overwrite and delete files in the work tree that git finds. A setting such
+	# as core.worktree can name another directory.
+	worktree="$(git -C "${source}" rev-parse --show-toplevel)" || worktree=""
+	if [[ ! "${worktree}" -ef "${source}" ]]; then
+		echo "real-scripts: the work tree of ${source} is '${worktree}'; remove ${source}" >&2
+		exit 1
+	fi
+	# The scripts have to hold the bytes of the revision. The settings of the user can make git write
+	# others, such as core.autocrlf, and so can the attributes in the repository. This file goes
+	# before both.
+	mkdir -p "${source}/.git/info"
+	rm -f "${source}/.git/info/attributes"
+	echo '* -text -filter -ident -working-tree-encoding' >"${source}/.git/info/attributes"
+	if [[ "${head}" != "${revision}" ]]; then
 		git -C "${source}" fetch --quiet --depth=1 "https://github.com/${repository}.git" "${revision}"
 		git -C "${source}" checkout --quiet --force --detach FETCH_HEAD
 	fi
@@ -59,13 +83,12 @@ for repository in "${!revisions[@]}"; do
 	# Forced, because git refuses to leave an index with unresolved entries, as a stash that did not
 	# apply leaves it, and the reset below would never run.
 	git -C "${source}" checkout --quiet --force --detach
-	# The index can mark a file as one that git is not to look at, and the reset below then leaves
-	# the file as it is. One call drops one kind of mark: git heeds only one of two in a call.
-	for mark in --no-skip-worktree --no-assume-unchanged; do
-		git -C "${source}" ls-files -z | git -C "${source}" update-index -z "${mark}" --stdin
-	done
-	# A changed or added file is no part of the revision, and it would be compared as well.
-	git -C "${source}" reset --quiet --hard "${revision}"
+	# The reset below leaves a file as it is when the index says that it did not change, or marks it
+	# as one that git is not to look at. Without an index it writes every file.
+	rm -f "${source}/.git/index"
+	# A changed or added file is no part of the revision, and it would be compared as well. With
+	# core.ignoreStat, git would mark each file that it writes.
+	git -C "${source}" -c core.ignoreStat=false reset --quiet --hard "${revision}"
 	git -C "${source}" clean --quiet -ffdx
 	echo "Scripts: ${source} at ${revision}"
 done
