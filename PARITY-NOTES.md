@@ -1222,6 +1222,8 @@ These scripts have no twin, and count as a divergence:
   line that it would have if the `\n` were a line feed.
 - The directive is before a branch of a `case` in `((..) )`, where ShellCheck stops before it names the
   directive. The port gives SC1124.
+- One directive is in backticks, ShellCheck stops at a later one, and a finding of the parser is
+  between them, such as the SC1091 of `. ./lib.sh`.
 - The whole script disables SC1072, and the directive is below a finding of the parser, such as the
   SC1091 of `. ./lib.sh`. Item 19 has the same limit.
 
