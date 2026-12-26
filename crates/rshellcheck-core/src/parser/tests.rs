@@ -1361,6 +1361,53 @@ mod coproc_glob_dollar_tests {
         );
     }
 
+    /// Each one is as good a reason for SC1017 as the one at the end of a line.
+    #[test]
+    fn each_carriage_return_behind_a_directive_is_reported() {
+        for (rest, columns) in [
+            ("\rx\ry", &[26, 28][..]),
+            ("\r\ry", &[26, 27]),
+            ("\r\r", &[26, 27]),
+            // The last one belongs to the line feed here.
+            ("\rx\r\n#", &[26, 28]),
+            ("\r\n#", &[26]),
+            (" # c\rx\ry", &[30, 32]),
+        ] {
+            for (before, after, place) in [
+                ("", "\necho $y", None),
+                ("a\n", "\necho $y", None),
+                ("{ a\n", "\n}", Some(1123)),
+                ("a |\n", "\nb", Some(1126)),
+                ("a\n", "", Some(1126)),
+                ("cat <<E;\nE\n", "\necho $y", None),
+            ] {
+                let script = format!("{before}# shellcheck disable=2086{rest}{after}\n");
+                let line = 1 + i64::try_from(before.matches('\n').count()).expect("a short text");
+                let expected: Vec<_> = place
+                    .map(|code| (code, line, 1))
+                    .into_iter()
+                    .chain(columns.iter().map(|column| (1017, line, *column)))
+                    .collect();
+                let mut found = codes(&script);
+                found.retain(|(code, ..)| *code != 2154);
+                assert_eq!(found, expected, "{script:?}");
+            }
+        }
+        let behind_an_operator = "cat <<E | # shellcheck disable=2086\rx\ry\nhi\nE\ncat\necho $y\n";
+        let expected = [
+            (1126, 1, 11),
+            (1017, 1, 36),
+            (1017, 1, 38),
+            (2154, 5, 6),
+            (2086, 5, 6),
+        ];
+        assert_eq!(codes(behind_an_operator), expected);
+        // Here they are part of a value, and the shell of the script is not one that there is.
+        let in_a_value = "a\n# shellcheck source=a\rx\ry\necho $y\n";
+        assert_eq!(codes(in_a_value), [(2154, 3, 6), (2086, 3, 6)]);
+        assert_eq!(codes("# shellcheck source=a\rx\ry\na\n"), [(1017, 1, 22)]);
+    }
+
     /// The body starts below the line of the directive, as below any other comment.
     #[test]
     fn a_here_document_can_wait_at_a_directive() {

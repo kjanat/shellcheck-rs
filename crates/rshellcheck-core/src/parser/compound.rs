@@ -462,6 +462,7 @@ impl Parser {
 
     async fn read_subshell_body(&mut self, stk: &mut Stk) -> PResult<Token> {
         let start = self.pos();
+        let first = self.idx;
         self.char('(')?;
         self.allspacing(stk).await;
         // `list <- readCompoundList`, which is `readTerm`: a non-empty term, so
@@ -475,10 +476,12 @@ impl Parser {
             return self.fail_with("Expected ) closing the subshell");
         }
         let id = self.next_id_between(start, self.pos());
+        let subshell = Token::new(id, InnerToken::T_Subshell(list));
+        self.refuse_arithmetic_with_a_directive(first, &subshell);
         // The trailing `spacing` comes after `endSpan`, so it is outside this
         // token's span but inside whatever span encloses it (a function's).
         self.spacing();
-        Ok(Token::new(id, InnerToken::T_Subshell(list)))
+        Ok(subshell)
     }
 
     pub(super) async fn read_brace_group(&mut self, stk: &mut Stk) -> PResult<Token> {

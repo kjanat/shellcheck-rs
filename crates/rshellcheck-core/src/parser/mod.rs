@@ -20,6 +20,7 @@
 pub(crate) use self::bash_refusals::refusals_of_bash;
 use self::located_syntax_error::LocatedSyntaxError;
 use self::located_syntax_error::NestedText;
+use self::sources::AskedOnce;
 use self::syntax_errors::Blame;
 use crate::ast::Annotation;
 use crate::ast::AssignmentMode;
@@ -60,6 +61,7 @@ mod compound;
 mod conditions;
 mod directives;
 mod located_syntax_error;
+mod sources;
 mod syntax_errors;
 #[cfg(test)]
 mod tests;
@@ -404,7 +406,7 @@ pub struct Parser {
     /// Where the last comment or directive ends.
     end_of_comment: Option<usize>,
     /// The directives that this pass found where no command can follow.
-    misplaced_directives: Vec<(DirectivePlace, MisplacedDirective)>,
+    misplaced_directives: BTreeMap<DirectivePlace, MisplacedDirective>,
     /// Those of the passes before this one, which reads them as comments. See [`finish_parse`].
     directives_as_comments: Rc<BTreeMap<DirectivePlace, MisplacedDirective>>,
     outcome: Outcome,
@@ -534,13 +536,16 @@ fn hash_of(text: &str) -> u64 {
     hasher.finish()
 }
 
-/// Whether the parser came to the end. A `disable=` can hide the findings that say so.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Whether the parser came to the end. A `disable=` can hide the findings that say so. The last one
+/// says the most.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Outcome {
     Read,
-    /// It did not, in the script or in backticks. Or the shell reads an expression where the parser
-    /// takes a directive for a comment.
+    /// It did not, in the script or in backticks.
     Refused,
+    /// The shell reads an expression where the parser takes a directive for a comment. Upstream has
+    /// no tree for such a file.
+    RefusedExpression,
 }
 
 /// What a `disable=` of a directive does. See [`parse_script_ignoring_disables`].
@@ -747,7 +752,7 @@ impl Parser {
             end_of_a_lone_directive: None,
             end_of_idle_directives: None,
             end_of_comment: None,
-            misplaced_directives: Vec::new(),
+            misplaced_directives: BTreeMap::new(),
             directives_as_comments: Rc::default(),
             outcome: Outcome::Read,
             pending_heredocs: Vec::new(),
@@ -1032,9 +1037,6 @@ impl Parser {
             && self.committed == committed
         {
             warn(self, pos);
-            if self.is_arithmetic_with_a_directive(m.idx, &t) {
-                self.outcome = Outcome::Refused;
-            }
             return Ok(t);
         }
         self.notes.truncate(notes);
@@ -1511,9 +1513,7 @@ impl Parser {
         // [`Parser::problem_at`].
         if !self.committed {
             self.problems.extend(sub.problems);
-            if sub.outcome == Outcome::Refused {
-                self.outcome = Outcome::Refused;
-            }
+            self.outcome = self.outcome.max(sub.outcome);
             let nested = sub.nested_text;
             let shell = self.parse_shell_type();
             for error in sub.syntax_errors {
@@ -1533,7 +1533,7 @@ impl Parser {
             // original never reached, let alone reported on.
             return;
         }
-        self.outcome = Outcome::Refused;
+        self.outcome = self.outcome.max(Outcome::Refused);
         // The sub-parse reports against its own stack, which is the one it
         // froze when it committed.
         let outer = self.frozen_contexts.replace(contexts);
@@ -2264,32 +2264,48 @@ fn is_upstream_variable_char(c: char) -> bool {
 fn finish_parse(parser: impl Fn() -> Parser) -> DetailedParse {
     // A directive in the wrong place is a comment for the shell. Where that is so is known only once
     // the parser stands there, often behind the point where it reads comments. So the next pass reads
-    // it as one. That gives the findings that a comment there gives. Each pass finds other ones.
+    // it as one. That gives the findings that a comment there gives. The passes share what they read
+    // of the sourced files, so there are only so many directives to find.
+    let mut sources: Option<Rc<dyn System>> = None;
+    let mut next_parser = || {
+        let mut p = parser();
+        let shared = sources.get_or_insert_with(|| Rc::new(AskedOnce::new(Rc::clone(&p.sys))));
+        p.sys = Rc::clone(shared);
+        p
+    };
     let mut directives = Rc::new(BTreeMap::new());
     let (lenient, parsed) = loop {
-        let mut lenient = parser();
+        let mut lenient = next_parser();
         lenient.directives_as_comments = Rc::clone(&directives);
         let parsed = parse_to_output(&mut lenient);
-        if lenient.misplaced_directives.is_empty() {
+        let known = directives.len();
+        Rc::make_mut(&mut directives).append(&mut lenient.misplaced_directives);
+        if directives.len() == known {
             break (lenient, parsed);
         }
-        Rc::make_mut(&mut directives).extend(lenient.misplaced_directives);
     };
     let has_stopped = |output: &ParseOutput| {
         let mut notes = output.notes.iter();
         notes.any(|n| STOPPED_PARSE_CODES.contains(&n.code))
     };
     // Behind a directive, a `disable=` that hides the stop must not make the parser go on.
-    let is_refused = !directives.is_empty() && lenient.outcome == Outcome::Refused;
-    if lenient.reading_of_the_shell != ReadingOfTheShell::Taken
-        || !is_refused && !has_stopped(&parsed.output)
-    {
+    let is_refused = !directives.is_empty() && lenient.outcome != Outcome::Read;
+    let is_refused_expression = lenient.outcome == Outcome::RefusedExpression;
+    let is_taken = lenient.reading_of_the_shell == ReadingOfTheShell::Taken;
+    if !(is_refused_expression || is_taken && (is_refused || has_stopped(&parsed.output))) {
         return parsed;
     }
-    let mut strict = parser();
-    strict.reading_of_the_shell = ReadingOfTheShell::Refused;
-    strict.sources.clone_from(&parsed.output.sources);
-    let output = parse_to_output(&mut strict).output;
+    let mut parse_again = |reading_of_the_shell| {
+        let mut strict = next_parser();
+        strict.reading_of_the_shell = reading_of_the_shell;
+        strict.sources.clone_from(&parsed.output.sources);
+        parse_to_output(&mut strict).output
+    };
+    let mut output = parse_again(ReadingOfTheShell::Refused);
+    // A directive with a carriage return in it is a comment there too, also in an expression.
+    if is_refused_expression && output.root.is_some() {
+        output = parse_again(ReadingOfTheShell::Upstream);
+    }
     let error = parsed.syntax_error.as_ref();
     let is_missed =
         !is_refused && !has_stopped(&output) && error.is_some_and(|error| error.stops_the_shell);

@@ -211,7 +211,10 @@ impl Parser {
         // `linefeed`, with no here document to read yet. What it reports for a
         // carriage return outlives the backtrack.
         if is_a_directive {
+            // The directive itself reports the other ones, if they are not part of a value.
+            let first = self.problems.len() + 1;
             self.end_of_directive_line();
+            self.problems.truncate(first);
         }
         let _ = self.carriage_return();
         if self.char('\n').is_ok() {
@@ -1345,26 +1348,28 @@ impl Parser {
         // `pendingHereDocs = []`: the caller's unread here documents are not the
         // sourced file's business, and are put back afterwards.
         let root = sub.read_script_file(stk).await;
+        // `readScriptFile` finishes each file itself: here documents reattached
+        // and array indices reparsed, within that file's own state.
+        let root = match root {
+            Some(r) if !sub.has_committed_failure() => {
+                let r = super::reattach_heredocs(r, &sub.heredoc_bodies);
+                let assoc = crate::analyzer_lib::get_associative_arrays(&r);
+                Some(sub.reparse_indices_root(stk, r, &assoc).await)
+            }
+            _ => None,
+        };
         for nested in std::mem::take(&mut sub.sources) {
             self.record_source(&nested);
         }
-        let failed = root.is_none() || sub.has_committed_failure();
+        let failed = root.is_none()
+            || sub.has_committed_failure()
+            || sub.outcome == super::Outcome::RefusedExpression;
         if failed {
             // `included <|> failed`: `try` rewinds the parse notes too, and
             // `inSeparateContext` the problems, so nothing of the attempt is
             // kept -- not even the ids, which Parsec's state holds as well.
             return None;
         }
-        // `readScriptFile` finishes each file itself: here documents reattached
-        // and array indices reparsed, within that file's own state.
-        let root = root.map(|r| super::reattach_heredocs(r, &sub.heredoc_bodies));
-        let root = match root {
-            Some(r) => {
-                let assoc = crate::analyzer_lib::get_associative_arrays(&r);
-                Some(sub.reparse_indices_root(stk, r, &assoc).await)
-            }
-            None => None,
-        };
         self.next_id = sub.next_id;
         self.next_serial = sub.next_serial;
         for (k, (start, end)) in std::mem::take(&mut sub.positions) {
@@ -3162,7 +3167,7 @@ impl Parser {
                 "Parsing stopped here. Mismatched keywords or invalid parentheses?",
             )
         };
-        self.outcome = super::Outcome::Refused;
+        self.outcome = self.outcome.max(super::Outcome::Refused);
         self.problem_at(p, p, Severity::ErrorC, code, message);
         if self.needs_error(Some(code)) {
             let error = self.unread_rest(stk, code).await;

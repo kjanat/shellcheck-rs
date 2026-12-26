@@ -2128,7 +2128,7 @@ mod source_tests {
             ("# shellcheck disable=2154\r)\n", &[1017, 2086, 2148][..]),
             (
                 "# shellcheck disable=2154 # a\rb\r\n",
-                &[1017, 2086, 2148][..],
+                &[1017, 1017, 2086, 2148][..],
             ),
             // The shebang ends what is above it, the directive too.
             (
