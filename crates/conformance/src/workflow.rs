@@ -111,12 +111,13 @@ fn files_named(workflow: &str, root: &Path) -> Vec<String> {
 }
 
 /// What `cargo test -p conformance` and the gates read from the repository, apart from the crates
-/// themselves, and the settings of the job that formats and lints: a file, or one file below a
-/// directory.
+/// themselves, and what the jobs that format and lint read: a file, or one file below a directory.
 fn files_read() -> Vec<String> {
     let below = |directory: &str| format!("{directory}/a-file");
     vec![
         WORKFLOW.to_string(),
+        ".github/actionlint.yaml".to_string(),
+        below(".github/workflows"),
         "Cargo.lock".to_string(),
         "Cargo.toml".to_string(),
         ".cargo/config.toml".to_string(),
