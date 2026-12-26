@@ -596,7 +596,9 @@ enum Escapes {
     Decoded,
 }
 
-/// The line feeds of a text, each with as many spaces as it has characters.
+/// The line feeds of a text, each with as many spaces as it has characters. The character behind
+/// `\c` in `$'..'` is part of that escape. There are none in a text with `\c\`: shells differ on
+/// where that escape ends.
 fn line_feeds_in(
     script: &str,
     range: Range<usize>,
@@ -613,8 +615,12 @@ fn line_feeds_in(
             '\n' => found.push(((at, at + 1), " ")),
             '\\' if escapes != Escapes::None => {
                 let next = characters.next();
-                if escapes == Escapes::Decoded && next.is_some_and(|(_, c)| c == 'n') {
-                    found.push(((at, at + 2), "  "));
+                match next.map(|(_, c)| c).filter(|_| escapes == Escapes::Decoded) {
+                    Some('n') => found.push(((at, at + 2), "  ")),
+                    Some('c') if characters.next().is_some_and(|(_, c)| c == '\\') => {
+                        return Vec::new();
+                    }
+                    _ => {}
                 }
             }
             _ => {}
@@ -625,7 +631,8 @@ fn line_feeds_in(
 
 /// The edits that give `sed` its script as one `-e` for each line: `'a<line feed>b'` becomes
 /// `-e 'a' -e 'b'`. `sed` puts a line feed between the texts of two `-e`, so it runs the same
-/// script. A line feed with only blank lines before it or after it becomes a space. `None` where
+/// script. A line feed with only blank lines before it or after it becomes a space, and one behind
+/// a backslash stays, because it is part of a command as in `s/a/\<line feed>/`. `None` where
 /// the words are no `sed` with one script over several lines, and where only one of the lines has
 /// a command: the oracle is right about that script.
 fn with_an_option_for_each_line(
@@ -648,7 +655,18 @@ fn with_an_option_for_each_line(
     let mut add = |text: Range<usize>, escapes, between: Option<&'static str>| {
         let mut from = text.start;
         for ((start, end), space) in line_feeds_in(script, text.clone(), escapes) {
-            lines.last_mut()?.push_str(script.get(from..start)?);
+            let line = lines.last_mut()?;
+            line.push_str(script.get(from..start)?);
+            let backslashes = line.len() - line.trim_end_matches('\\').len();
+            // In `".."` two of them are one for `sed`.
+            let is_of_a_command = match escapes {
+                Escapes::Kept => backslashes / 2 % 2 == 1,
+                Escapes::None | Escapes::Decoded => backslashes % 2 == 1,
+            };
+            if is_of_a_command {
+                from = start;
+                continue;
+            }
             lines.push(String::new());
             line_feeds.push(((start, end), space, between?));
             from = end;
@@ -1142,6 +1160,10 @@ mod tests {
             "#!/bin/bash\nx=1; echo \"$1\" | sed 's/a/'\"$x\"'/\np'; echo $1\n",
             "#!/bin/bash\nx=1; echo \"$1\" | sed 's/'\"$x\"'/'$x\"/g\ns/c/$x/\"\n",
             "#!/bin/bash\ncat <<E\n$(echo \"$1\" | sed 's/a/b/\np')\nE\n",
+            // The text of a command goes on behind a backslash.
+            "#!/bin/bash\necho \"$1\" | sed 's/a/b/\ns/c/\\\nd/'\n",
+            "#!/bin/bash\necho \"$1\" | sed 's/a/b/\n$a\\\nfoo'\n",
+            "#!/bin/bash\necho \"$1\" | sed \"s/a/b/\ns/c/\\\\\nd/\"\n",
         ] {
             assert_eq!(classes_of(&runner, script), ["text-over-lines"], "{script}");
         }
@@ -1152,6 +1174,7 @@ mod tests {
             "#!/bin/bash\necho \"$1\" | sed '# c\ns/a/b/'\n",
             "#!/bin/bash\necho \"$1\" | sed 's/a/b/ # c\n# d'\n",
             "#!/bin/bash\necho \"$1\" | sed '{\ns/a/b/\n}'\n",
+            "#!/bin/bash\necho \"$1\" | sed 's/a/b/\\\nw'\n",
         ] {
             assert_eq!(classes_of(&runner, script), [""; 0], "{script}");
         }
@@ -1578,6 +1601,10 @@ mod tests {
         assert_eq!(found("a\\\nb\nc", Escapes::Kept), [4]);
         assert_eq!(found("a\\\\\nb\\nc", Escapes::Kept), [3]);
         assert_eq!(found("a\\\\n\\nb\nc", Escapes::Decoded), [4, 7]);
+        // `\c` takes a line feed too.
+        assert_eq!(found("a\\c\n\nb\\cn\\n", Escapes::Decoded), [4, 9]);
+        assert_eq!(found("a\n\\c\\n\n", Escapes::Decoded), [0; 0]);
+        assert_eq!(found("a\\c\n\\c", Escapes::Kept), [3]);
     }
 
     #[test]
