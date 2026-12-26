@@ -2658,6 +2658,30 @@ library, and it differs between builds of ShellCheck too: for a link to itself
 the release binary says `Symbolic link loop` (musl), and a build with glibc says
 `Too many levels of symbolic links`, as the port does there.
 
+## A `return` in a sourced file
+
+With `-x`, ShellCheck lets a `return` in a sourced file end the whole script. Take
+`lib.sh` with `a=1` and `return 0`, and this script:
+
+```sh
+#!/bin/bash
+. ./lib.sh
+echo "$a"
+```
+
+It prints `1`. bash 3.2 to 5.3, dash, busybox, ksh93u+m, mksh, oksh, loksh, posh, yash,
+bosh and zsh all go on after the file. ShellCheck says of `echo "$a"`:
+
+```
+In main.sh line 3:
+echo "$a"
+^-------^ SC2317 (info): Command appears to be unreachable. Check usage (or ignore if invoked indirectly).
+```
+
+In the port, the `return` ends the file. The script goes on, with the values that the
+variables have there. An `exit` in the file still ends the script. The harness checks
+scripts without the files they source, so this difference needs no deviation class.
+
 ## An internal error in the dataflow analysis
 
 Where an invariant of the control flow graph or of its dataflow analysis does

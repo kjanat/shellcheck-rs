@@ -8,6 +8,7 @@ use rshellcheck_core::Dialect;
 use rshellcheck_core::Shell;
 use rshellcheck_core::checker::ParsedScript;
 use rshellcheck_core::checker::check_script_as;
+use rshellcheck_core::interface::MockSystem;
 use rshellcheck_core::interface::NoExternalSources;
 use rshellcheck_core::interface::PositionedComment;
 use rshellcheck_core::interface::System;
@@ -903,6 +904,41 @@ fn a_test_can_take_its_operator_from_an_expansion() {
     }
     let script = "a=$1; o=$2; [ $a $o 0 ]";
     assert_eq!(codes(Shell::Bash, script), [2086, 2086]);
+}
+
+/// Every shell goes on with the script after a `return` in the file that it sources.
+#[test]
+fn a_return_in_a_sourced_file_does_not_end_the_script() {
+    let places = |script: &str, sourced: &str| -> Vec<(i64, i64)> {
+        let spec = CheckSpec {
+            script: format!("{script}\n"),
+            ..CheckSpec::default()
+        };
+        let files = MockSystem::new(&[("./lib.sh", sourced)]);
+        check_script_as(Rc::new(files), &spec, None)
+            .comments
+            .iter()
+            .map(|comment| (comment.start.line, comment.comment.code))
+            .collect()
+    };
+    for shell in ["sh", "bash", "dash", "ksh"] {
+        let script = |rest: &str| format!("#!/bin/{shell}\n{rest}");
+        let main = script(". ./lib.sh\necho \"$a\"\nf() { echo; }\nf");
+        assert_eq!(places(&main, "a=1\nreturn 0\na=2\n"), []);
+        // What comes after the file still gets its warnings.
+        let unquoted = script(". ./lib.sh\necho $b");
+        assert_eq!(places(&unquoted, "return 0\n"), [(3, 2154), (3, 2086)]);
+        // The function returns, not the file.
+        let function = script("f() {\n. ./lib.sh\nreturn 1\necho\n}\nf\necho");
+        assert_eq!(places(&function, "return 0\n"), [(5, 2317)]);
+        // `exit` ends the script from the file too.
+        let main = script(". ./lib.sh\necho");
+        assert_eq!(places(&main, "exit 1\n"), [(3, 2317)]);
+        // The value from before the `return` counts, and the one from behind it does not.
+        let value = script(". ./lib.sh\necho $a");
+        assert_eq!(places(&value, "a=1\nreturn 0\na='1 2'\n"), []);
+        assert_eq!(places(&value, "a='1 2'\nreturn 0\na=1\n"), [(3, 2086)]);
+    }
 }
 
 /// Bash refuses the operator in `[[ .. ]]`. The other tests fail, whatever the expansions hold in

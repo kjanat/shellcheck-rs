@@ -1217,12 +1217,12 @@ impl Builder {
             // analyzed on its own when it is itself an input.
             return cmd;
         }
+        // A `return` in the file ends the file. The script goes on.
         let end = self.new_structural_node();
-        let _ = end; // withReturn end is a no-op in CFG.hs
+        let saved = self.ctx.return_target.replace(end.0);
         let inline = self.build(stk, inlined_source).await;
-        self.link_range(cmd, inline);
-        self.link_range(inline, end);
-        Range(cmd.0, inline.1)
+        self.ctx.return_target = saved;
+        self.link_ranges(cmd, &[inline, end])
     }
     // compound builders
 
