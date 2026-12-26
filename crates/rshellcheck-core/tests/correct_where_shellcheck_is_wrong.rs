@@ -1,5 +1,6 @@
 //! Scripts where the port and ShellCheck 0.12.0 gave a wrong or a missing warning.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use rshellcheck_core::CheckSpec;
@@ -9,6 +10,7 @@ use rshellcheck_core::checker::ParsedScript;
 use rshellcheck_core::checker::check_script_as;
 use rshellcheck_core::interface::NoExternalSources;
 use rshellcheck_core::interface::PositionedComment;
+use rshellcheck_core::interface::System;
 use rshellcheck_core::syntax_error::ErrorKind;
 
 fn codes(shell: Shell, script: &str) -> Vec<i64> {
@@ -1147,6 +1149,49 @@ fn a_misplaced_directive_in_a_trap_changes_no_other_directive() {
     assert_eq!(codes(Shell::Bash, script), [1126]);
     let index = "trap 'a[$(b # shellcheck disable=SC2086\n)]=2' EXIT";
     assert_eq!(codes(Shell::Bash, index), [1126]);
+    // The second text is as long as the first, but has no directive.
+    let two = "trap 'a # shellcheck disable=2' EXIT\ntrap '((a b))                 ' INT";
+    assert_eq!(codes(Shell::Bash, two), [1126, 1105]);
+}
+
+/// A file that changes while the parser reads it.
+struct ChangedFile {
+    reads: Cell<usize>,
+}
+
+impl System for ChangedFile {
+    fn read_file(&self, _: Option<bool>, _: &str) -> Result<String, String> {
+        let reads = self.reads.replace(self.reads.get() + 1);
+        let (command, end) = if reads == 0 {
+            ("{", "}      ")
+        } else {
+            (":", "echo $1")
+        };
+        Ok(format!("{command} a\n# shellcheck disable=SC2086\n{end}\n"))
+    }
+
+    fn find_source(&self, _: &str, _: Option<bool>, _: &[String], name: &str) -> String {
+        name.to_string()
+    }
+}
+
+/// The parser reads a sourced file in each pass. A directive that was in the wrong place in the
+/// first text can be in its proper place in the next one.
+#[test]
+fn a_misplaced_directive_changes_no_other_text_of_a_file() {
+    let system = Rc::new(ChangedFile {
+        reads: Cell::new(0),
+    });
+    let spec = CheckSpec {
+        script: "#!/bin/bash\n. ./a.sh\n".to_string(),
+        check_sourced: true,
+        ..CheckSpec::default()
+    };
+    let shared: Rc<dyn System> = Rc::<ChangedFile>::clone(&system);
+    let result = check_script_as(shared, &spec, None);
+    let found: Vec<_> = result.comments.iter().map(|c| c.comment.code).collect();
+    assert!(system.reads.get() > 1, "the file is read once");
+    assert_eq!(found, [0; 0]);
 }
 
 /// A `disable=` that hides the end of the parse does not make the script one that parses.

@@ -47,6 +47,9 @@ use crate::syntax_error::Construct;
 use crate::syntax_error::SyntaxError;
 use reblessive::Stk;
 use std::collections::BTreeMap;
+use std::hash::DefaultHasher;
+use std::hash::Hash as _;
+use std::hash::Hasher as _;
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -378,6 +381,8 @@ pub(super) enum AnnContext {
 /// The state of a `ShellCheck.Parser` parse.
 pub struct Parser {
     input: Vec<char>,
+    /// Tells the texts apart that the parser reads.
+    text_hash: u64,
     idx: usize,
     line: i64,
     col: i64,
@@ -521,6 +526,12 @@ enum ScriptFile {
     Checked,
     /// A file the checked script sources.
     Sourced,
+}
+
+fn hash_of(text: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    text.hash(&mut hasher);
+    hasher.finish()
 }
 
 /// Whether the parser came to the end. A `disable=` can hide the findings that say so.
@@ -722,6 +733,7 @@ impl Parser {
             coproc_body: None,
             loop_with_do: None,
             input: script.chars().collect(),
+            text_hash: hash_of(script),
             idx: 0,
             line: 1,
             col: 1,

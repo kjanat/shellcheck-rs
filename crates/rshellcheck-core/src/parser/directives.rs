@@ -31,11 +31,12 @@ pub(super) const WRONG_PLACE: [i64; 3] = [
 
 /// Where a directive starts. The parser reads a text in quotes or backticks apart, and its places can
 /// be those of other lines of the script. So this has the place in the text that the parser reads too.
+/// A sourced file can change between two passes, and then its directives are other ones.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct DirectivePlace {
     in_the_file: FilePosition,
     index: usize,
-    length_of_the_text: usize,
+    text: u64,
 }
 
 /// A directive where no command can follow.
@@ -249,7 +250,7 @@ impl Parser {
         DirectivePlace {
             in_the_file: self.file_pos(position),
             index,
-            length_of_the_text: self.input.len(),
+            text: self.text_hash,
         }
     }
 
@@ -258,7 +259,7 @@ impl Parser {
     /// expression. dash has no arithmetic in `((..))`.
     pub(super) fn is_arithmetic_with_a_directive(&self, start: usize, token: &Token) -> bool {
         let is_in_there = |place: &&DirectivePlace| {
-            place.length_of_the_text == self.input.len() && (start..self.idx).contains(&place.index)
+            place.text == self.text_hash && (start..self.idx).contains(&place.index)
         };
         let mut directives = self
             .directives_as_comments
