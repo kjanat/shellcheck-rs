@@ -41,6 +41,7 @@ use crate::interface::Severity;
 use crate::interface::Shell;
 use crate::interface::System;
 use crate::interface::columns;
+use crate::parser::directives::MisplacedDirective;
 use crate::syntax_error::Construct;
 use crate::syntax_error::SyntaxError;
 use reblessive::Stk;
@@ -393,6 +394,12 @@ pub struct Parser {
     end_of_a_lone_directive: Option<usize>,
     /// Where the last directives that no command follows and that refuse nothing end.
     end_of_idle_directives: Option<usize>,
+    /// Where the last comment or directive ends.
+    end_of_comment: Option<usize>,
+    /// The directives that this pass found where no command can follow.
+    misplaced_directives: Vec<(FilePosition, MisplacedDirective)>,
+    /// Those of the passes before this one, which reads them as comments. See [`finish_parse`].
+    directives_as_comments: Rc<BTreeMap<FilePosition, MisplacedDirective>>,
     pending_heredocs: Vec<PendingHereDoc>,
     /// While `$((` or `((` is tried as the shell reads it: whether a line feed went by with a here
     /// document waiting. `None` at any other time, when such a line feed starts the body.
@@ -523,7 +530,8 @@ enum Disables {
 /// Whether the parser reads what the shell reads and upstream refuses: a `!` with
 /// nothing to negate, for bash, a here document whose word is partly quoted, a
 /// keyword that a line continuation splits, a function body without braces, a test
-/// whose operator comes from an expansion, and two kinds of assignment in arithmetic.
+/// whose operator comes from an expansion, two kinds of assignment in arithmetic, and a
+/// ShellCheck directive where no command can follow.
 /// `Upstream` is also about a carriage return in a directive or behind a backslash in `${..}`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ReadingOfTheShell {
@@ -714,6 +722,9 @@ impl Parser {
             problems: Vec::new(),
             end_of_a_lone_directive: None,
             end_of_idle_directives: None,
+            end_of_comment: None,
+            misplaced_directives: Vec::new(),
+            directives_as_comments: Rc::default(),
             pending_heredocs: Vec::new(),
             line_feed_passed: None,
             heredoc_bodies: Vec::new(),
@@ -1425,6 +1436,7 @@ impl Parser {
         sub.sys = Rc::clone(&self.sys);
         sub.check_sourced = self.check_sourced;
         sub.disables = self.disables;
+        sub.directives_as_comments = Rc::clone(&self.directives_as_comments);
         sub.root_filename.clone_from(&self.root_filename);
         sub
     }
@@ -1445,6 +1457,7 @@ impl Parser {
             self.sourced_positions.entry(k).or_insert(v);
         }
         self.notes.extend(sub.notes);
+        self.misplaced_directives.extend(sub.misplaced_directives);
         // `hereDocMap` is in the state that `subParse` shares, so a here
         // document read inside backticks gets its body back like any other.
         self.heredoc_bodies.extend(sub.heredoc_bodies);
@@ -1817,6 +1830,9 @@ impl Parser {
         if self.peek() != Some('#') {
             return Err(());
         }
+        if let Some(directive) = self.directive_as_a_comment() {
+            return Ok(self.read_misplaced_directive(directive));
+        }
         // Do not consume shellcheck directive lines; leave them for
         // `read_annotation` (mirrors `readComment`'s `unexpecting` guard).
         if self.at_annotation_prefix() {
@@ -1843,6 +1859,7 @@ impl Parser {
             self.bump();
             s.push(c);
         }
+        self.end_of_comment = Some(self.idx);
         Ok(s)
     }
 
@@ -1850,14 +1867,7 @@ impl Parser {
     /// and the comment is read so that whatever comes next fails on its own.
     fn skip_annotation_and_warn(&mut self) {
         if self.at_annotation_prefix() {
-            let pos = self.pos();
-            self.problem_at(
-                pos,
-                pos,
-                Severity::ErrorC,
-                1126,
-                "Place shellcheck directives before commands, not after.",
-            );
+            self.warn_of_a_misplaced_directive(self.pos(), directives::BEHIND_THE_COMMANDS);
             let _ = self.read_any_comment();
         }
     }
@@ -1871,6 +1881,9 @@ impl Parser {
 
     /// `try . lookAhead $ readAnnotationPrefix`.
     fn at_annotation_prefix(&mut self) -> bool {
+        if self.directive_as_a_comment().is_some() {
+            return false;
+        }
         // `readAnnotationPrefix` stops at "shellcheck": whatever follows,
         // `readComment`'s `unexpecting` refuses the line, so `# shellcheckfoo`
         // is a broken directive rather than a comment.
@@ -2203,8 +2216,19 @@ fn is_upstream_variable_char(c: char) -> bool {
 /// does not parse. The typed error stays that of the first parse. See
 /// PARITY-NOTES.md, `upstream-false-parse-error`.
 fn finish_parse(parser: impl Fn() -> Parser) -> DetailedParse {
-    let mut lenient = parser();
-    let parsed = parse_to_output(&mut lenient);
+    // A directive in the wrong place is a comment for the shell. Where that is so is known only once
+    // the parser stands there, often behind the point where it reads comments. So the next pass reads
+    // it as one. That gives the findings that a comment there gives. Each pass finds other ones.
+    let mut directives = Rc::new(BTreeMap::new());
+    let (lenient, parsed) = loop {
+        let mut lenient = parser();
+        lenient.directives_as_comments = Rc::clone(&directives);
+        let parsed = parse_to_output(&mut lenient);
+        if lenient.misplaced_directives.is_empty() {
+            break (lenient, parsed);
+        }
+        Rc::make_mut(&mut directives).extend(lenient.misplaced_directives);
+    };
     let has_stopped = |output: &ParseOutput| {
         let mut notes = output.notes.iter();
         notes.any(|n| STOPPED_PARSE_CODES.contains(&n.code))

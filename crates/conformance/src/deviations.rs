@@ -18,7 +18,6 @@
 //! explaining what upstream does and why the port refuses to, and a test in the
 //! port pinning the better behaviour.
 
-use std::cell::LazyCell;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -40,6 +39,7 @@ use crate::CommentKey;
 use crate::ReplacementKey;
 use crate::oracle::Oracle;
 
+mod directives;
 mod equal_scripts;
 
 /// The codes ShellCheck emits when a script does not parse: SC1073 names the
@@ -3016,165 +3016,6 @@ fn carriage_returns_in_directives(script: &str) -> Vec<(i64, i64)> {
         .collect()
 }
 
-/// The places in directives that the oracle refuses.
-#[derive(Default)]
-struct RefusedDirectives {
-    /// The carriage returns in the directives of a command.
-    before_a_command: Vec<(i64, i64)>,
-    /// Each other directive with a carriage return, and the directives above and below it, which
-    /// stand before nothing too: its line, and the columns that the oracle reads of it.
-    before_nothing: Vec<(i64, std::ops::Range<i64>)>,
-    /// How many lines are above each place where those lack a command.
-    lines_above_nothing: Vec<usize>,
-}
-
-/// What the oracle refuses in the directives with those carriage returns.
-fn refused_directives(
-    script: &str,
-    filename: &str,
-    shell: Option<&str>,
-    places: &[(i64, i64)],
-) -> Option<RefusedDirectives> {
-    let lines: Vec<&str> = script.split_inclusive('\n').collect();
-    let is_a_gap = |line: &&str| {
-        let text = line.trim_start();
-        text.is_empty() || text.starts_with('#')
-    };
-    let nested = LazyCell::new(|| nested_texts(script, filename, shell));
-    let mut refused = RefusedDirectives::default();
-    for (line, column) in places {
-        let at = usize::try_from(*line).ok()?.checked_sub(1)?;
-        let below = lines[at + 1..].iter().take_while(|line| is_a_gap(line));
-        let end = at + 1 + below.count();
-        // An earlier place has all directives up to there.
-        if refused.lines_above_nothing.last() == Some(&end) {
-            continue;
-        }
-        let above = lines[..=at].iter().rev().take_while(|line| is_a_gap(line));
-        let first = at + 1 - above.count().max(1);
-        let next = lines[..end].concat().len();
-        // The directives at the start of a script are for all of it.
-        let is_for_the_script = lines[..=at].iter().all(is_a_gap);
-        if is_for_the_script || !starts_no_command(script, next, &nested) {
-            refused.before_a_command.push((*line, *column));
-            continue;
-        }
-        refused.lines_above_nothing.push(end);
-        for (number, line) in (1..).zip(&lines).take(end).skip(first) {
-            if let Some(hash) = directive_in(line) {
-                let column_of = |text: &str| Some(i64::try_from(text.chars().count()).ok()? + 1);
-                let stop = places.iter().find(|(line, _)| *line == number);
-                let end = match stop {
-                    Some((_, column)) => *column,
-                    None => column_of(line.trim_end_matches('\n'))?,
-                };
-                let columns = column_of(&line[..hash])?..end;
-                refused.before_nothing.push((number, columns));
-            }
-        }
-    }
-    Some(refused)
-}
-
-/// Whether the script ends at that byte, or something closes there: a keyword, a bracket, a branch
-/// of a `case` or a command in backticks.
-fn starts_no_command(
-    script: &str,
-    at: usize,
-    nested: &LazyCell<Vec<Nested>, impl FnOnce() -> Vec<Nested>>,
-) -> bool {
-    let text = script[at..].trim_start_matches([' ', '\t']);
-    let word = text
-        .find(|c: char| c.is_whitespace() || "|&;<>()`".contains(c))
-        .map_or(text, |end| &text[..end]);
-    if text.starts_with('`') {
-        let at = script.len() - text.len();
-        return nested
-            .iter()
-            .any(|text| text.end_token.is_none() && text.range.end == at);
-    }
-    text.is_empty()
-        || text.starts_with([')', '}'])
-        || text.starts_with(";;")
-        || text.starts_with(";&")
-        || ["then", "else", "elif", "fi", "do", "done", "esac"].contains(&word)
-}
-
-/// The script with the command `:` below that many lines, each time in front of what is there. It
-/// takes two columns, which [`without_commands_in_front`] takes off again.
-fn with_commands_below(script: &str, lines_above: &[usize]) -> String {
-    let mut twin = String::new();
-    let mut lines = script.split_inclusive('\n');
-    let mut taken = 0;
-    for above in lines_above {
-        twin.extend(lines.by_ref().take(above - taken));
-        taken = *above;
-        if !twin.ends_with('\n') {
-            twin.push('\n');
-        }
-        let is_before_a_semicolon = lines
-            .clone()
-            .next()
-            .is_some_and(|line| line.trim_start().starts_with(';'));
-        twin.push_str(if is_before_a_semicolon { ": " } else { ":;" });
-    }
-    twin.extend(lines);
-    twin
-}
-
-/// Text that the parser reads apart from what is around it.
-struct Nested {
-    /// The bytes of what is between the backticks, or in the here document.
-    range: std::ops::Range<usize>,
-    /// The end of a here document. `None` for a command in backticks.
-    end_token: Option<String>,
-}
-
-/// The commands in backticks and the here documents of a script. A script that both tools refuse has
-/// no tree, so the here documents of that one are missing.
-fn nested_texts(script: &str, filename: &str, shell: Option<&str>) -> Vec<Nested> {
-    use rshellcheck_core::ast::{InnerToken, Token};
-    let hint = shell_hint(filename, shell);
-    let parsed =
-        rshellcheck_core::parser::parse_script_with(filename, script, shell.is_some(), hint);
-    let mut found = Vec::new();
-    let Some(root) = &parsed.root else {
-        return found;
-    };
-    let byte = |position: &Position, before: i64| {
-        let (line, column) = reported_place(script, position)?;
-        byte_at(script, line, column - before)
-    };
-    let range = |first: &Token, last: &Token| {
-        let (start, _) = parsed.positions.get(&first.id())?;
-        let (_, end) = parsed.positions.get(&last.id())?;
-        Some((start, end))
-    };
-    root.visit_preorder(&mut |token| {
-        let nested = match &*token.inner {
-            InnerToken::T_Backticked(_) => range(token, token).and_then(|(start, end)| {
-                Some(Nested {
-                    range: byte(start, -1)?..byte(end, 1)?,
-                    end_token: None,
-                })
-            }),
-            InnerToken::T_HereDoc { delim, body, .. } => body
-                .first()
-                .zip(body.last())
-                .and_then(|(first, last)| range(first, last))
-                .and_then(|(start, end)| {
-                    Some(Nested {
-                        range: byte(start, 0)?..byte(end, 0)?,
-                        end_token: Some(delim.clone()),
-                    })
-                }),
-            _ => None,
-        };
-        found.extend(nested);
-    });
-    found
-}
-
 /// The place of each carriage return behind a backslash that no line feed follows.
 fn carriage_returns_behind_backslashes(script: &str) -> Vec<(i64, i64)> {
     let places = |(line, text): (i64, &str)| -> Vec<(i64, i64)> {
@@ -3472,11 +3313,12 @@ type OnATwin = fn(
     Option<&Oracle>,
 ) -> Option<Vec<&'static Deviation>>;
 
-const ON_A_TWIN: [(&Deviation, OnATwin); 12] = [
+const ON_A_TWIN: [(&Deviation, OnATwin); 13] = [
     (&SPLIT_KEYWORD, keywords_over_lines),
     (&FALSE_PARSE_ERROR, hash_in_a_function_name),
     (&FALSE_PARSE_ERROR, nothing_to_negate),
     (&FALSE_PARSE_ERROR, quoted_here_document),
+    (&FALSE_PARSE_ERROR, directives::without_a_command),
     (&FALSE_PARSE_ERROR, refused_carriage_returns),
     (&FALSE_PARSE_ERROR, arithmetic_over_lines),
     (&FALSE_PARSE_ERROR, spelled_for_upstream),
@@ -4873,9 +4715,8 @@ fn quoted_here_document(
 /// reads on: in a `# shellcheck` directive, where the whole line is a comment, and behind a
 /// backslash in `${..}`, where it is text. The evidence is the oracle's own answer on the twin of
 /// the script, which has blanks from there to the end of the line of the directive, and a vertical
-/// tab for the carriage return in `${..}`. A directive that no command follows is all blanks. The
-/// port must find the same in the twin as in the script, but for one SC1017 for each place, and
-/// none where the script disables it.
+/// tab for the carriage return in `${..}`. The port must find the same in the twin as in the
+/// script, but for one SC1017 for each place, and none where the script disables it.
 fn refused_carriage_returns(
     classes: &[&'static Deviation],
     script: &str,
@@ -4897,7 +4738,7 @@ fn refused_carriage_returns(
     let (twin, rest) =
         twin_without_carriage_returns((script, filename, shell), &reported, port, oracle, runner?)?;
     // Neither shell takes the first parenthesis outside of a comment.
-    let constructs = "{ :\n# shellcheck disable=2086\r)\n}\necho \"${x#\\\r}\" ${x#\\\r}\n";
+    let constructs = "# shellcheck disable=2086\r)\necho \"${x#\\\r}\" ${x#\\\r}\n";
     let reads_on = |shell| shell_accepts(constructs, shell) == Some(true);
     if !["bash", "dash"].into_iter().all(reads_on) {
         return None;
@@ -4910,22 +4751,6 @@ fn refused_carriage_returns(
         answer_for_a_twin(&twin, filename, shell, runner?)?
     };
     agree_or_explain(classes, &twin, filename, shell, &rest, &answer, runner)
-}
-
-/// The findings on the script of [`with_commands_below`], at their places in the script itself.
-fn without_commands_in_front(keys: Vec<CommentKey>, lines_above: &[usize]) -> Vec<CommentKey> {
-    let has_one = |line: i64| {
-        let above = usize::try_from(line - 1);
-        above.is_ok_and(|above| lines_above.contains(&above))
-    };
-    let place = |line: &mut i64, column: &mut i64| {
-        if has_one(*line) && *column > 2 {
-            *column -= 2;
-        }
-    };
-    keys.into_iter()
-        .map(|key| with_each_place(key, place))
-        .collect()
 }
 
 /// The SC1017 of a carriage return.
@@ -4971,9 +4796,7 @@ fn reports_each_alone(
 }
 
 /// The twin of [`refused_carriage_returns`], and what the port finds in it. `reported` is all that
-/// the port finds in the script. Another class can have taken some of that out of `port`. What the
-/// port says of a directive that the twin lacks must be in the oracle's answer on the script with a
-/// command below that directive.
+/// the port finds in the script. Another class can have taken some of that out of `port`.
 fn twin_without_carriage_returns(
     (script, filename, shell): (&str, &str, Option<&str>),
     reported: &[CommentKey],
@@ -5018,39 +4841,8 @@ fn twin_without_carriage_returns(
     if !port.iter().filter(|k| is_one(k)).eq(&expected) {
         return None;
     }
-    let refused = refused_directives(script, filename, shell, &in_directives)?;
-    let is_missing = |k: &CommentKey| {
-        let mut directives = refused.before_nothing.iter();
-        directives.any(|(line, columns)| k.line == *line && columns.contains(&k.column))
-    };
-    let missing = |keys: &[CommentKey]| -> Vec<CommentKey> {
-        keys.iter().filter(|k| is_missing(k)).cloned().collect()
-    };
     let text = with_text_at(script, &behind_backslashes)?;
-    if let Some((last, _)) = refused.before_nothing.last() {
-        let before_commands = with_commands_below(
-            &with_blanks_from(&text, &in_directives)?,
-            &refused.lines_above_nothing,
-        );
-        // The oracle still stops here at a carriage return that the port does not report.
-        let answer = answer_for_a_twin(&before_commands, filename, shell, runner)?;
-        let answer = without_commands_in_front(answer, &refused.lines_above_nothing);
-        // An answer that stops above them says nothing of them. Both tools read on behind an error
-        // in backticks.
-        let stops_above = |k: &CommentKey| match k.code {
-            1072 => k.line < *last,
-            code => is_off(1072) && FATAL_PARSE_CODES.contains(&code),
-        };
-        if missing(&answer) != missing(port)
-            || answer.iter().any(|k| stops_above(k) && !port.contains(k))
-        {
-            return None;
-        }
-    }
-    let whole = refused.before_nothing.iter();
-    let mut blanks = refused.before_a_command;
-    blanks.extend(whole.map(|(line, columns)| (*line, columns.start)));
-    blanks.sort_unstable();
+    let blanks = in_directives;
     let twin = with_blanks_from(&text, &blanks)?;
     let elsewhere = expected.iter().filter(|k| !oracle.contains(k));
     let elsewhere: Vec<_> = elsewhere.map(|k| (k.line, k.column)).collect();
@@ -5059,7 +4851,7 @@ fn twin_without_carriage_returns(
         return None;
     }
     let without = |keys: &[CommentKey]| -> Vec<CommentKey> {
-        let is_left = |k: &&CommentKey| !is_one(k) && !is_missing(k);
+        let is_left = |k: &&CommentKey| !is_one(k);
         keys.iter().filter(is_left).cloned().collect()
     };
     if without(reported) != crate::port_keys(&twin, filename, shell).ok()? {
@@ -9225,13 +9017,15 @@ mod tests {
 
     /// Whether ShellCheck refuses the script for its carriage returns alone, and the class for that
     /// covers nothing else.
-    fn assert_a_false_parse_error(runner: &Oracle, script: &str, others: &str) {
+    pub(super) fn assert_a_false_parse_error(runner: &Oracle, script: &str, others: &str) {
         let port = crate::port_keys(script, "-", None).expect("port");
         let (comments, _) = runner.check_one(script, None).expect("oracle runs");
         let oracle = crate::oracle_keys(&comments);
         let classes = |port: &[CommentKey], oracle: &[CommentKey]| {
             let mut ids = ids(&sanctioned(script, "-", None, port, oracle, Some(runner)));
             ids.sort_unstable();
+            // The script can have several places of this class.
+            ids.dedup();
             ids
         };
         let mut expected = vec!["upstream-false-parse-error"];
@@ -9362,65 +9156,6 @@ mod tests {
             "if a; then b\n# shellcheck disable=2\rz\nfi # shellcheck foo=bar\rz\n",
         ] {
             assert_a_false_parse_error(&runner, script, "");
-        }
-    }
-
-    /// The twin has blanks for these directives, so it says nothing of what is lost in them.
-    #[test]
-    fn a_finding_that_the_port_loses_in_a_blanked_directive_is_a_divergence() {
-        let Some(runner) = crate::oracle::test_oracle() else {
-            return;
-        };
-        for (script, places) in [
-            (
-                "a\n# shellcheck disable=2\rx\n#\n# shellcheck disable=2\ry\n",
-                2,
-            ),
-            ("{ a\n# shellcheck foo=bar\n# shellcheck foo=bar\rz\n}\n", 3),
-            // The command below the first directive moves the second one.
-            (
-                "if a; then b\n# shellcheck disable=2\rz\nfi # shellcheck foo=bar\rz\n",
-                3,
-            ),
-        ] {
-            let port = crate::port_keys(script, "-", Some("bash")).expect("port");
-            assert_eq!(port.len(), places, "{script:?}");
-            let (comments, _) = runner.check_one(script, Some("bash")).expect("oracle runs");
-            let oracle = crate::oracle_keys(&comments);
-            let has_a_twin = |keys: &[CommentKey]| {
-                let script = (script, "-", Some("bash"));
-                twin_without_carriage_returns(script, keys, keys, &oracle, &runner).is_some()
-            };
-            assert!(has_a_twin(&port), "{script:?}");
-            for finding in 0..port.len() {
-                let mut lost = port.clone();
-                lost.remove(finding);
-                assert!(!has_a_twin(&lost), "{script:?}");
-                for columns in [-2, 2] {
-                    let mut shifted = port.clone();
-                    shifted[finding].column += columns;
-                    assert!(!has_a_twin(&shifted), "{script:?}");
-                }
-            }
-        }
-        // Here the oracle stops at a here document above the directives, and says nothing of them.
-        let document = "cat <<E $((1+\n1))\nhi\nE\n";
-        let directives = "{ a\n# shellcheck disable=2\rx\n# shellcheck disable=2\ry\n}\n";
-        for (script, expected) in [
-            (
-                format!("echo \"${{1#\\\r}}\"\n{document}{directives}"),
-                false,
-            ),
-            (format!("{directives}{document}"), true),
-        ] {
-            let port = crate::port_keys(&script, "-", Some("bash")).expect("port");
-            let (comments, _) = runner
-                .check_one(&script, Some("bash"))
-                .expect("oracle runs");
-            let oracle = crate::oracle_keys(&comments);
-            let place = (script.as_str(), "-", Some("bash"));
-            let twin = twin_without_carriage_returns(place, &port, &port, &oracle, &runner);
-            assert_eq!(twin.is_some(), expected, "{script:?}");
         }
     }
 
@@ -9599,7 +9334,10 @@ mod tests {
             (port, crate::oracle_keys(&comments))
         };
         let classes = |script: &str, port: &[CommentKey], oracle: &[CommentKey]| {
-            ids(&sanctioned(script, "-", None, port, oracle, Some(&runner)))
+            let mut ids = ids(&sanctioned(script, "-", None, port, oracle, Some(&runner)));
+            // The script can have several places of this class.
+            ids.dedup();
+            ids
         };
         // The port must not report the one at this place.
         for (script, place) in [

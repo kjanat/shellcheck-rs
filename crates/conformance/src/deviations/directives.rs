@@ -1,0 +1,579 @@
+//! `# shellcheck` directives with no command behind them, where the oracle stops and the shell reads
+//! a comment.
+
+use std::ops::Range;
+
+use rshellcheck_core::Dialect;
+use rshellcheck_core::ast::InnerToken;
+use rshellcheck_core::parser::ParseSpec;
+use rshellcheck_core::parser::parse_script_ignoring_disables;
+
+use super::ADDED_DIALECT;
+use super::CARRIAGE_RETURN;
+use super::Deviation;
+use super::FALSE_PARSE_ERROR;
+use super::agree_or_explain;
+use super::answer_for_a_twin;
+use super::byte_at;
+use super::carriage_return_at;
+use super::carriage_returns_behind_backslashes;
+use super::carriage_returns_in_directives;
+use super::directive_in;
+use super::except;
+use super::is_disabled;
+use super::oracle_on_a_twin;
+use super::parsed_root;
+use super::reported_place;
+use super::shell_accepts;
+use super::shell_hint;
+use super::with_blanks_from;
+use super::with_text_at;
+use crate::CommentKey;
+use crate::oracle::Oracle;
+
+const BEFORE_HALF_A_COMMAND: i64 = 1123;
+const BEFORE_A_CASE_BRANCH: i64 = 1124;
+const BEHIND_THE_COMMANDS: i64 = 1126;
+/// What both tools say of a directive in the wrong place.
+const WRONG_PLACE: [(i64, &str); 3] = [
+    (
+        BEFORE_HALF_A_COMMAND,
+        "ShellCheck directives are only valid in front of complete compound commands, like 'if', not e.g. individual 'elif' branches.",
+    ),
+    (
+        BEFORE_A_CASE_BRANCH,
+        "ShellCheck directives are only valid in front of complete commands like 'case' statements, not individual case branches.",
+    ),
+    (
+        BEHIND_THE_COMMANDS,
+        "Place shellcheck directives before commands, not after.",
+    ),
+];
+
+/// The codes that end each parse that stops.
+const STOPPED_PARSE: [i64; 4] = [1070, 1072, 1088, 1089];
+
+/// A directive in each kind of place where the oracle stops. Both shells must accept this.
+const EACH_PLACE: &str = "\
+f() # shellcheck disable=2086
+{ echo a
+# shellcheck disable=2086
+}
+for x in a # shellcheck disable=2086
+# shellcheck disable=2086
+do echo $x # shellcheck disable=2086
+done # shellcheck disable=2086
+case x
+# shellcheck disable=2086
+in
+# shellcheck disable=2086
+x) echo a ;; # shellcheck disable=2086
+esac
+echo a >&2 && # shellcheck disable=2086
+echo a |
+# shellcheck disable=2086
+cat
+echo `ls # shellcheck disable=2086`
+# shellcheck disable=2086
+";
+
+/// A directive that stands where no command can follow it.
+struct Misplaced {
+    line: i64,
+    /// The columns of its text. The line feed or the backtick that ends it is not in there.
+    columns: Range<i64>,
+    bytes: Range<usize>,
+}
+
+impl Misplaced {
+    fn holds(&self, k: &CommentKey) -> bool {
+        k.line == self.line && self.columns.contains(&k.column)
+    }
+}
+
+/// The bytes between the backticks of each command in them. A comment ends there.
+fn in_backticks(script: &str, filename: &str, shell: Option<&str>) -> Vec<Range<usize>> {
+    let hint = shell_hint(filename, shell);
+    let parsed =
+        rshellcheck_core::parser::parse_script_with(filename, script, shell.is_some(), hint);
+    let mut found = Vec::new();
+    let Some(root) = &parsed.root else {
+        return found;
+    };
+    root.visit_preorder(&mut |token| {
+        if matches!(&*token.inner, InnerToken::T_Backticked(_))
+            && let Some((start, end)) = parsed.positions.get(&token.id())
+            && let Some((first, from)) = reported_place(script, start)
+            && let Some((last, to)) = reported_place(script, end)
+            && let Some(start) = byte_at(script, first, from + 1)
+            && let Some(end) = byte_at(script, last, to - 1)
+        {
+            found.push(start..end);
+        }
+    });
+    found
+}
+
+/// The directives that the port reads as comments. It says so of each, also where a `disable=`
+/// hides that.
+fn misplaced(script: &str, filename: &str, shell: Option<&str>) -> Option<Vec<Misplaced>> {
+    let spec = ParseSpec {
+        filename: filename.to_string(),
+        script: script.to_string(),
+        shell_flag_specified: shell.is_some(),
+        shell_hint: shell_hint(filename, shell),
+        ..ParseSpec::default()
+    };
+    let dialect = shell.and_then(crate::parse_dialect);
+    let notes = parse_script_ignoring_disables(&spec, dialect).output.notes;
+    let says_so = |code: i64| WRONG_PLACE.iter().any(|(wrong, _)| *wrong == code);
+    let mut places: Vec<_> = notes
+        .iter()
+        .filter(|note| says_so(note.code))
+        .map(|note| reported_place(script, &note.start))
+        .collect::<Option<_>>()?;
+    places.sort_unstable();
+    places.dedup();
+    if places.is_empty() {
+        return Some(Vec::new());
+    }
+    let commands = in_backticks(script, filename, shell);
+    let directive = |(line, column): (i64, i64)| {
+        let start = byte_at(script, line, column)?;
+        let line_end = script[start..].find('\n').map(|at| start + at);
+        let end_of_line = line_end.unwrap_or(script.len());
+        // Both tools give a column too far to the left in nested backticks, where they do not count
+        // the backslashes, and in the argument of `trap`.
+        let start = if script[start..].starts_with('#') {
+            start
+        } else {
+            start + directive_in(&script[start..end_of_line])?
+        };
+        let around = commands.iter().filter(|range| range.contains(&start));
+        let end = around.map(|range| range.end).chain([end_of_line]).min()?;
+        // The backtick that closes a nested command has a backslash.
+        let end = if script[start..end].ends_with('\\') && script[end..].starts_with('`') {
+            end - 1
+        } else {
+            end
+        };
+        // A carriage return at the end of the line belongs to the line feed. Behind another one it
+        // belongs to the comment.
+        let first = script[start..end].find('\r').map(|at| start + at);
+        let is_at_the_line_feed = first == Some(end - 1) && script[end..].starts_with('\n');
+        let end = if is_at_the_line_feed { end - 1 } else { end };
+        let text = &script[start..end];
+        let length = i64::try_from(text.chars().count()).ok()?;
+        Some(Misplaced {
+            line,
+            columns: column..column + length,
+            bytes: start..end,
+        })
+    };
+    let found: Vec<_> = places.into_iter().map(directive).collect::<Option<_>>()?;
+    let are_apart = found
+        .windows(2)
+        .all(|pair| pair[0].bytes.end <= pair[1].bytes.start);
+    are_apart.then_some(found)
+}
+
+/// The script with a plain comment in place of each of those directives, with the same length. A
+/// carriage return in it would end the parse in both tools.
+fn with_comments<'a>(
+    script: &str,
+    directives: impl DoubleEndedIterator<Item = &'a Misplaced>,
+) -> String {
+    let mut twin = script.to_string();
+    for directive in directives.rev() {
+        let comment = script[directive.bytes.clone()].replacen("shellcheck", "shellchec_", 1);
+        twin.replace_range(directive.bytes.clone(), &comment.replace('\r', "_"));
+    }
+    twin
+}
+
+/// Whether the shell takes each of those directives for a comment. An open parenthesis right behind
+/// the `#` then changes nothing, and neither does a line feed in front of it. In a word, the
+/// parenthesis is a syntax error. Behind a `}` and a line continuation, the `#` is one.
+fn are_comments_for(shell: &str, script: &str, directives: &[&Misplaced]) -> bool {
+    let mut with_parentheses = script.to_string();
+    let mut with_line_feeds = script.to_string();
+    for directive in directives.iter().rev() {
+        let behind_the_hash = directive.bytes.start + 1;
+        let Some(first) = script[behind_the_hash..].chars().next() else {
+            return false;
+        };
+        with_parentheses.replace_range(behind_the_hash..behind_the_hash + first.len_utf8(), "(");
+        with_line_feeds.insert(directive.bytes.start, '\n');
+    }
+    let verdict = shell_accepts(script, shell);
+    verdict.is_some()
+        && [with_parentheses, with_line_feeds]
+            .iter()
+            .all(|probe| shell_accepts(probe, shell) == verdict)
+}
+
+/// What a tool says of a directive.
+#[derive(Default)]
+struct Findings {
+    /// That it is in the wrong place.
+    place: Vec<CommentKey>,
+    /// That it has a carriage return in it.
+    carriage_return: Vec<CommentKey>,
+    /// The rest, such as SC1107 for an unknown key.
+    keys: Vec<CommentKey>,
+}
+
+impl Findings {
+    fn of(directive: &Misplaced, keys: &[CommentKey]) -> Self {
+        let mut found = Self::default();
+        for k in keys.iter().filter(|k| directive.holds(k)) {
+            let list = match k.code {
+                code if WRONG_PLACE.iter().any(|(wrong, _)| *wrong == code) => &mut found.place,
+                CARRIAGE_RETURN => &mut found.carriage_return,
+                _ => &mut found.keys,
+            };
+            list.push(k.clone());
+        }
+        found
+    }
+}
+
+/// The oracle's findings on a directive in front of a command. It forgets most of them when it
+/// refuses a script. The directive stands on the second line here, in its own column.
+fn oracle_on_the_keys(
+    script: &str,
+    directive: &Misplaced,
+    shell: Option<&str>,
+    runner: &Oracle,
+) -> Option<Vec<CommentKey>> {
+    let line_start = script[..directive.bytes.start].rfind('\n');
+    let before = &script[line_start.map_or(0, |at| at + 1)..directive.bytes.start];
+    let blank = |character| if character == '\t' { '\t' } else { ' ' };
+    let blanks: String = before.chars().map(blank).collect();
+    let text = &script[directive.bytes.clone()];
+    let text = &text[..text.find('\r').unwrap_or(text.len())];
+    let floor = shell
+        .and_then(crate::parse_dialect)
+        .map(|d| Dialect::from(d.floor()).name());
+    let probe = format!(":\n{blanks}{text}\n:\n");
+    let mut answer = oracle_on_a_twin(runner, &probe, "-", floor.or(Some("bash")))?;
+    answer.retain(|k| k.line == 2);
+    for k in &mut answer {
+        (k.line, k.end_line) = (directive.line, directive.line);
+    }
+    Some(answer)
+}
+
+/// Whether the port says the right thing of that directive. `answer` is the oracle's where no other
+/// directive stops it.
+fn is_right_about(
+    directive: &Misplaced,
+    port: &Findings,
+    answer: &[CommentKey],
+    (script, shell): (&str, Option<&str>),
+    runner: &Oracle,
+) -> Option<bool> {
+    let is_well_formed = |k: &CommentKey| {
+        WRONG_PLACE.iter().any(|(code, message)| {
+            *k == CommentKey {
+                line: directive.line,
+                column: directive.columns.start,
+                end_line: directive.line,
+                end_column: directive.columns.start,
+                level: "error".to_string(),
+                code: *code,
+                message: (*message).to_string(),
+                fix: None,
+            }
+        })
+    };
+    // The oracle has no code for each such place. A `disable=` can hide the port's.
+    let expected = Findings::of(directive, answer).place;
+    let is_in_the_wrong_place = match (port.place.as_slice(), expected.as_slice()) {
+        ([], []) => true,
+        ([one], []) => is_well_formed(one) && one.code != BEFORE_A_CASE_BRANCH,
+        (found, expected) => found == expected,
+    };
+    // SC1125 covers the rest of the line.
+    let text = &script[directive.bytes.clone()];
+    let at = text.find('\r').map(|at| text[..at].chars().count());
+    let has_one = at.is_some() && !port.keys.iter().any(|k| k.code == 1125);
+    let is_carriage_return_right = match port.carriage_return.as_slice() {
+        [] => !has_one || is_disabled(CARRIAGE_RETURN, &parsed_root(script, "-")?),
+        [one] if has_one => {
+            let column = directive.columns.start + i64::try_from(at?).ok()?;
+            *one == carriage_return_at((directive.line, column))
+        }
+        _ => false,
+    };
+    // Neither tool reads the keys behind or inside a command.
+    let are_keys_right = port.keys.is_empty()
+        || port.keys
+            == Findings::of(
+                directive,
+                &oracle_on_the_keys(script, directive, shell, runner)?,
+            )
+            .keys;
+    Some(is_in_the_wrong_place && is_carriage_return_right && are_keys_right)
+}
+
+/// The classes of what else differs, where the oracle refuses a script for a directive with no
+/// command behind it. The shell reads it as a comment. The evidence is the oracle's own answer on
+/// the twin of the script, which has a plain comment for each such directive, and its answer on the
+/// script with one of them at a time.
+pub(super) fn without_a_command(
+    classes: &[&'static Deviation],
+    script: &str,
+    filename: &str,
+    shell: Option<&str>,
+    port: &[CommentKey],
+    oracle: &[CommentKey],
+    runner: Option<&Oracle>,
+) -> Option<Vec<&'static Deviation>> {
+    // Most scripts have no directive.
+    if !script.contains("shellcheck") {
+        return None;
+    }
+    let misplaced = misplaced(script, filename, shell)?;
+    if misplaced.is_empty() {
+        return None;
+    }
+    // Where the port stops as upstream does, the two must agree on all of the script.
+    let upstream = crate::port_keys_as_upstream(script, filename, shell).ok()?;
+    let others = except(classes, &FALSE_PARSE_ERROR);
+    agree_or_explain(&others, script, filename, shell, &upstream, oracle, runner)?;
+    let runner = runner?;
+    // The oracle stops at a carriage return too.
+    let text = with_text_at(script, &carriage_returns_behind_backslashes(script))?;
+    let carriage_returns = carriage_returns_in_directives(script);
+    let mut directives = Vec::new();
+    let mut answers = Vec::new();
+    for directive in &misplaced {
+        let others = misplaced.iter().filter(|d| d.bytes != directive.bytes);
+        let alone = with_comments(&text, others);
+        let mut elsewhere = carriage_returns.clone();
+        elsewhere.retain(|(line, _)| *line != directive.line);
+        let alone = with_blanks_from(&alone, &elsewhere)?;
+        let answer = answer_for_a_twin(&alone, filename, shell, runner)?;
+        // The oracle reads on behind some of them, such as the one in `x= # shellcheck disable=2086`.
+        let reads_on = !answer.iter().any(|k| STOPPED_PARSE.contains(&k.code));
+        if !reads_on || answer != crate::port_keys(&alone, filename, shell).ok()? {
+            directives.push(directive);
+            answers.push(answer);
+        }
+    }
+    if directives.is_empty() {
+        return None;
+    }
+    let twin = with_comments(script, directives.iter().copied());
+    let split = |keys: &[CommentKey]| -> (Vec<CommentKey>, Vec<CommentKey>) {
+        let is_in_one = |k: &CommentKey| directives.iter().any(|directive| directive.holds(k));
+        keys.iter().cloned().partition(is_in_one)
+    };
+    let (in_directives, rest) = split(port);
+    // Another class can have taken some of the other findings out of `port`.
+    let (reported, elsewhere) = split(&crate::port_keys(script, filename, shell).ok()?);
+    if in_directives != reported || elsewhere != crate::port_keys(&twin, filename, shell).ok()? {
+        return None;
+    }
+    for (directive, answer) in directives.iter().zip(&answers) {
+        let found = Findings::of(directive, &in_directives);
+        if !is_right_about(directive, &found, answer, (script, shell), runner)? {
+            return None;
+        }
+    }
+    let reads_on = |shell| {
+        shell_accepts(EACH_PLACE, shell) == Some(true)
+            && are_comments_for(shell, script, &directives)
+    };
+    if !["bash", "dash"].into_iter().all(reads_on) {
+        return None;
+    }
+    // As for a carriage return that the oracle refuses.
+    let answer = if classes.iter().any(|class| class.id == ADDED_DIALECT.id) {
+        oracle_on_a_twin(runner, &twin, filename, shell)?
+    } else {
+        answer_for_a_twin(&twin, filename, shell, runner)?
+    };
+    agree_or_explain(
+        classes,
+        &twin,
+        filename,
+        shell,
+        &rest,
+        &answer,
+        Some(runner),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::sanctioned;
+    use super::super::tests::assert_a_false_parse_error;
+    use super::super::tests::ids;
+    use super::*;
+
+    #[test]
+    fn both_shells_read_a_comment_in_each_place() {
+        for shell in ["bash", "dash"] {
+            assert_ne!(shell_accepts(EACH_PLACE, shell), Some(false), "{shell}");
+        }
+    }
+
+    /// The port reads each directive there as a comment, and finds the same as in the twin.
+    #[test]
+    fn a_directive_without_a_command_is_a_false_parse_error() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        for script in [
+            "if a; then b\n# shellcheck disable=2086\nfi\necho $z\n",
+            "f() {\n\techo a\n\t# shellcheck disable=2\n}\necho $y\n",
+            "x=$(ls\n# shellcheck disable=2086\n)\necho $y\n",
+            "x=$(# shellcheck disable=2086\n)\necho $y\n",
+            "x=`ls\n# shellcheck disable=2086\n`\necho $y\n",
+            "x=\"`ls # shellcheck disable=2086`\"; y=`ls # shellcheck disable=2086`\necho $y\n",
+            "while a\n# shellcheck disable=2\ndo b\n# shellcheck disable=2\ndone\necho $y\n",
+            "echo $y\n# shellcheck disable=2086",
+            "echo $y; # shellcheck disable=2086\n",
+            "case x\n# shellcheck disable=2\nin\n# shellcheck disable=2\na) b\n# shellcheck disable=2\n;;\n\
+             # shellcheck disable=2\nc) # shellcheck disable=2\n;; # shellcheck disable=2\nesac\necho $y\n",
+            "for x in $y # shellcheck disable=2\n# shellcheck disable=2\ndo echo $x; done\n",
+            "for x\n# shellcheck disable=2\nin a b; # shellcheck disable=2\ndo echo $x; done\n",
+            "#!/bin/bash\nselect x in a\n# shellcheck disable=2\ndo echo $x; done\n",
+            "#!/bin/bash\nfor ((;;)) # shellcheck disable=2\ndo a; done\n",
+            "f() # shellcheck disable=2\n\n# shellcheck disable=2\n{ echo $y; }\nf\n",
+            "#!/bin/bash\nfunction f\n# shellcheck disable=2\n{ echo $y; }\n",
+            // Below or beside a command.
+            "echo $y # shellcheck disable=2086\necho $y\n",
+            "echo $y >$z # shellcheck disable=2086\nexport x=$y # shellcheck disable=2086\n",
+            "a $y && # shellcheck disable=2086\nb $y |\n# shellcheck disable=2086\nc\n",
+            "#!/bin/bash\ntime # shellcheck disable=2086\necho $y\n",
+            "#!/bin/bash\nlet x=1 # shellcheck disable=2086\n",
+            "#!/bin/bash\n(( 1 + 2 # shellcheck disable=2086\n))\n",
+            "if [ -n \"$z\" # shellcheck disable=2\n]; then b; fi\n",
+            "f() { b; } # shellcheck disable=2\nexit 0\n",
+            "#!/bin/bash\ncoproc N ( a ) # shellcheck disable=2\necho $y\n",
+            "#!/bin/bash\nselect x # shellcheck disable=2\ndo echo $x; done\n",
+            "x= # shellcheck disable=2\necho $x # shellcheck disable=2\n",
+            "if a\n# shellcheck disable=2\nthen # shellcheck disable=2\nb $y\nfi # shellcheck disable=2\n",
+            "echo `a \\`b # shellcheck disable=2\\` c`\necho `a \\`b\\` # shellcheck disable=2`\n",
+            "trap 'a # shellcheck disable=2' EXIT\n",
+            "x=`a\n# shellcheck foo=bar\n`\n",
+            "a #shellcheck disable=2\na #\u{a0}shellcheck disable=2\na # shellcheck\n",
+            "a # shellcheckx disable=2\n",
+            "if a; then b; fi # shellcheck disable=2\n{ a; } >$y # shellcheck disable=2\n",
+            "#!/bin/bash\n[[ a ]] # shellcheck disable=2\n[[ $y &&\n# shellcheck disable=2\n$z ]]\n",
+            // The oracle reads on here, and the port with it.
+            "x=$y # shellcheck disable=2034\necho $z # shellcheck disable=2086\n",
+            // No warning about the place, and others about what is in the directive.
+            "# shellcheck disable=1123,1126\n{ a\n# shellcheck foo=bar\n}\necho $y # shellcheck x\n",
+            "#!/bin/sh\n# shellcheck disable=1126\n{ echo $y # shellcheck x\n}\n{ a\n# shellcheck x=y\n}\n",
+            "{ a\n# shellcheck foo=bar # shellcheck x\n# é\n\t# shellcheck disable=2 enable=\n}\n",
+            "a\n# shellcheck external-sources=true ?",
+            // Beside other places where the oracle stops.
+            "#!/bin/bash\n!\necho $y # shellcheck disable=2086\n! # shellcheck disable=2086\n",
+            "echo ${x#\\\r} # shellcheck disable=2\n# shellcheck disable=2086\rz\necho $y\n",
+            "{ a; # shellcheck disable=2\rz\n}\n# shellcheck disable=2\ry\necho $y # shellcheck x\r\n",
+            "cat <<E; # shellcheck disable=2086\nhi (ok)\nE\n",
+            "cat <<E # shellcheck disable=2086\n$y\nE\necho $y\n",
+            "cat <<E $((1+\n1))\nhi\nE\n{ a\n# shellcheck disable=2\rx\n# shellcheck disable=2\ry\n}\n",
+            "{ a\n# shellcheck disable=2\rx\n# shellcheck disable=2\ry\n}\ncat <<E $((1+\n1))\nhi\nE\n",
+        ] {
+            assert_a_false_parse_error(&runner, script, "");
+        }
+        let zsh = "#!/bin/zsh\necho $y # shellcheck disable=2086\n";
+        assert_a_false_parse_error(&runner, zsh, "added-dialect");
+    }
+
+    /// Where the shell refuses the script, or takes the `#` for a part of a word, nothing is false.
+    #[test]
+    fn a_hash_in_a_word_is_no_directive() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        for script in [
+            "{ a; }\\\n# shellcheck disable=2086\necho $y\n",
+            "if a\n# shellcheck disable=2\nthen # shellcheck disable=2\nb $y\nfi\n)\n",
+            "x=`a\n# shellcheck foo=bar\n`\n)\n",
+        ] {
+            let port = crate::port_keys(script, "-", Some("bash")).expect("port");
+            let (comments, _) = runner.check_one(script, Some("bash")).expect("oracle runs");
+            assert_eq!(port, crate::oracle_keys(&comments), "{script:?}");
+        }
+        for (script, is_a_comment) in [
+            ("a # shellcheck disable=2\n", true),
+            ("{ a; } \\\n# shellcheck disable=2\n", true),
+            ("{ a; }\\\n# shellcheck disable=2\n", false),
+            ("echo a\\\n# shellcheck disable=2\n", false),
+        ] {
+            let start = script.find('#').expect("a directive");
+            let directive = Misplaced {
+                line: 1,
+                columns: 1..2,
+                bytes: start..script.len() - 1,
+            };
+            for shell in ["bash", "dash"] {
+                if shell_accepts(":", shell).is_some() {
+                    let found = are_comments_for(shell, script, &[&directive]);
+                    assert_eq!(found, is_a_comment, "{shell}: {script:?}");
+                }
+            }
+        }
+    }
+
+    /// The twin has a comment for these directives, so it says nothing of what is wrong in them.
+    #[test]
+    fn a_wrong_finding_in_a_directive_is_a_divergence() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        for (script, places) in [
+            ("a\n# shellcheck disable=2\n#\n# shellcheck disable=2\n", 2),
+            ("{ a\n# shellcheck foo=bar\n# shellcheck foo=bar\rz\n}\n", 5),
+            (
+                "a # shellcheck disable=2\nif a; then b\n# shellcheck foo=bar\nfi\n",
+                3,
+            ),
+        ] {
+            let port = crate::port_keys(script, "-", Some("bash")).expect("port");
+            let (comments, _) = runner.check_one(script, Some("bash")).expect("oracle runs");
+            let oracle = crate::oracle_keys(&comments);
+            let classes = |port: &[CommentKey]| {
+                let runner = Some(&runner);
+                ids(&sanctioned(
+                    script,
+                    "-",
+                    Some("bash"),
+                    port,
+                    &oracle,
+                    runner,
+                ))
+            };
+            assert_eq!(classes(&port), ["upstream-false-parse-error"], "{script:?}");
+            assert_eq!(port.len(), places, "{script:?}");
+            for finding in 0..port.len() {
+                let mut lost = port.clone();
+                lost.remove(finding);
+                let mut doubled = port.clone();
+                doubled.insert(finding, port[finding].clone());
+                let changed = |change: fn(&mut CommentKey)| {
+                    let mut changed = port.clone();
+                    change(&mut changed[finding]);
+                    changed
+                };
+                for wrong in [
+                    lost,
+                    doubled,
+                    changed(|k| k.column += 1),
+                    changed(|k| k.end_column += 1),
+                    changed(|k| k.code = 1124),
+                    changed(|k| k.message.push('.')),
+                    changed(|k| k.level = "info".to_string()),
+                ] {
+                    assert_eq!(classes(&wrong), [""; 0], "{script:?}: {wrong:?}");
+                }
+            }
+        }
+    }
+}

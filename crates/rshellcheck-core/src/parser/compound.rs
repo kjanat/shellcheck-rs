@@ -14,6 +14,9 @@ use super::Token;
 use super::bash_refusals::after_continuations;
 use super::bash_refusals::end_of_the_word;
 use super::columns;
+use super::directives::BEFORE_A_CASE_BRANCH;
+use super::directives::BEFORE_HALF_A_COMMAND;
+use super::directives::BEHIND_THE_COMMANDS;
 use super::is_cased_letter_outside_ascii;
 use super::syntax_errors::after;
 use crate::syntax_error::Construct;
@@ -89,6 +92,7 @@ impl Parser {
             // readCompoundCommand. This keeps parent-path depth (and thus
             // fix precedence) identical to the oracle.
             let redirs = self.read_redirect_list(stk).await?;
+            self.skip_misplaced_directive(BEHIND_THE_COMMANDS);
             let (s, _) = self.span_for(t.id());
             let e = self.pos();
             let id = self.next_id_between(s, e);
@@ -573,7 +577,7 @@ impl Parser {
         stk: &mut Stk,
         kw: &(Position, Position),
     ) -> PResult<Vec<Token>> {
-        self.allspacing(stk).await;
+        self.allspacing_and_directives(stk).await;
         if self.peek() == Some('{') && self.loop_with_do != Some(kw.0) {
             let m = self.mark();
             if let Ok(t) = self.read_brace_group(stk).await {
@@ -597,7 +601,7 @@ impl Parser {
         stk: &mut Stk,
         kw: &(Position, Position),
     ) -> PResult<Vec<Token>> {
-        self.allspacing(stk).await;
+        self.allspacing_and_directives(stk).await;
         // `optional (try . lookAhead $ g_Done; SC1057)`: the attempt is made
         // whatever is there, and `don` leaves its error past the `n`.
         self.keyword_attempt_failure(stk, "done").await;
@@ -1078,7 +1082,7 @@ impl Parser {
             self.reset(m);
         }
         let var = self.read_variable_name()?;
-        self.allspacing(stk).await;
+        self.allspacing_and_directives(stk).await;
         let in_start = self.idx;
         let items = match self.read_in_clause(stk).await {
             Ok(v) => v,
@@ -1117,6 +1121,9 @@ impl Parser {
         // `readCmdWord `reluctantlyTill` (g_Semi <|> linefeed <|> g_Do)`
         loop {
             if self.eof() || self.at_in_clause_end(stk).await {
+                break;
+            }
+            if self.skip_misplaced_directive(BEHIND_THE_COMMANDS) {
                 break;
             }
             let m = self.mark();
@@ -1216,6 +1223,7 @@ impl Parser {
         self.spacing();
         let var = self.read_variable_name()?;
         self.spacing();
+        self.skip_misplaced_directive(BEFORE_HALF_A_COMMAND);
         let in_start = self.idx;
         let items = match self.read_in_clause(stk).await {
             Ok(v) => v,
@@ -1256,7 +1264,7 @@ impl Parser {
         self.consume_keyword(stk, "case").await?;
         self.spacing();
         let word = self.read_normal_word(stk).await?;
-        self.allspacing(stk).await;
+        self.allspacing_and_directives(stk).await;
         if self.consume_keyword(stk, "in").await.is_err() {
             let r = self.fail_with("Expected 'in'");
             self.failure_is_in_the_word_here();
@@ -1270,6 +1278,9 @@ impl Parser {
         let mut cases: Vec<CaseClause> = Vec::new();
         let mut after_success = false;
         loop {
+            while self.skip_misplaced_directive(BEFORE_A_CASE_BRANCH) {
+                self.line_break(stk).await;
+            }
             let m = self.mark();
             let r = if after_success {
                 self.many_attempt(stk, async |p, stk| p.read_case_item(stk).await)
@@ -1314,14 +1325,7 @@ impl Parser {
                 return Err(());
             }
             if p.at_annotation_prefix() {
-                let pos = p.pos();
-                p.problem_at(
-                    pos,
-                    pos,
-                    Severity::ErrorC,
-                    1124,
-                    "ShellCheck directives are only valid in front of complete commands like 'case' statements, not individual case branches.",
-                );
+                p.warn_of_a_misplaced_directive(p.pos(), BEFORE_A_CASE_BRANCH);
             }
             // optional leading (
             let _ = p.char('(');
@@ -1402,7 +1406,8 @@ impl Parser {
             };
             p.line_break(stk).await;
             Ok((ctype, pats, body))
-        }).await
+        })
+        .await
     }
 
     /// True at a case-clause terminator: `;;`, `;&`, or `;;&`.
@@ -1503,7 +1508,7 @@ impl Parser {
             self.reset(sm);
             return Err(());
         };
-        self.allspacing(stk).await;
+        self.allspacing_and_directives(stk).await;
         let body = self.read_function_body(stk, start, false).await?;
         let id = self.next_id_between(start, self.pos());
         Ok(Token::new(
@@ -1726,7 +1731,7 @@ impl Parser {
         let body = if let Some(body) = arithmetic {
             body
         } else {
-            self.allspacing(stk).await;
+            self.allspacing_and_directives(stk).await;
             self.read_function_body(stk, start, true).await?
         };
         let id = self.next_id_between(start, self.pos());

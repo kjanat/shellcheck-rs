@@ -91,7 +91,7 @@ fn a_line_continuation_in_a_keyword_changes_nothing_in_the_error() {
         "while a; b; do\\\nne",
         "while a; b; done\\\n; c",
         "case x in a) b;; c d) e;; es\\\nac",
-        "if a; then b\n# shellcheck disable=SC2086\nf\\\ni",
+        "if a; then b; else\n# shellcheck disable=SC2086\nf\\\ni",
         // A word in the place of a `do` or an `in`.
         "for x in a; d\\\none",
         "for x in a; do\\\nne",
@@ -117,6 +117,8 @@ fn a_line_continuation_in_a_keyword_changes_nothing_in_the_error() {
         let whole = without_continuations(script);
         assert_eq!(described(script), described(&whole), "{script}");
     }
+    let before_a_keyword = "if a; then b\n# shellcheck disable=SC2086\nf\\\ni";
+    assert_eq!(syntax_error_in(before_a_keyword), None);
     // The first backslash escapes the second one, so the word ends with the line.
     let error = syntax_error_in("for x of\\\\\nb; do c; done").unwrap();
     assert_eq!(error.byte_range, 6..10);

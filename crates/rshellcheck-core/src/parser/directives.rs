@@ -11,14 +11,42 @@ use crate::interface::ExtendedAnalysisMode;
 use crate::syntax_error::Construct;
 use reblessive::Stk;
 
+/// The code for a directive in front of a part of a compound command, such as `fi`.
+pub(super) const BEFORE_HALF_A_COMMAND: i64 = 1123;
+/// The code for a directive in front of a branch of a `case`.
+pub(super) const BEFORE_A_CASE_BRANCH: i64 = 1124;
+/// The code for a directive with a command only before it, or in the middle of one.
+pub(super) const BEHIND_THE_COMMANDS: i64 = 1126;
+
+/// A directive where no command can follow.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct MisplacedDirective {
+    /// Which of the three findings it gets.
+    code: i64,
+    /// Whether it also gets the findings on its keys, such as SC1107.
+    are_keys_checked: bool,
+    /// Whether it still counts as a directive when the script has another error.
+    is_refused_with_the_script: bool,
+}
+
 impl Parser {
-    /// `readAnnotations`: zero or more `# shellcheck ...` directive lines.
-    pub(super) async fn read_annotations(&mut self, stk: &mut Stk) -> Vec<Annotation> {
+    /// `readAnnotations`: zero or more `# shellcheck ...` directive lines. The places are where each
+    /// of them starts that is a comment for the shell.
+    pub(super) async fn read_annotations(
+        &mut self,
+        stk: &mut Stk,
+    ) -> (Vec<Annotation>, Vec<Position>) {
         let mut out = Vec::new();
+        let mut places = Vec::new();
         loop {
             let m = self.mark();
+            let place = self.pos();
+            let is_a_comment = self.peek() == Some('#') && self.starts_a_comment();
             if let Ok(mut anns) = self.read_annotation(stk).await {
                 out.append(&mut anns);
+                if is_a_comment {
+                    places.push(place);
+                }
                 self.allspacing(stk).await;
             } else {
                 // `many` stops on a failure that consumed nothing; a
@@ -32,7 +60,7 @@ impl Parser {
                 break;
             }
         }
-        out
+        (out, places)
     }
 
     /// A single `# shellcheck <keys>` directive. A line that is not one fails
@@ -45,6 +73,9 @@ impl Parser {
     }
 
     async fn read_annotation_body(&mut self, stk: &mut Stk) -> PResult<Vec<Annotation>> {
+        if self.directive_as_a_comment().is_some() {
+            return Err(());
+        }
         // `try readAnnotationPrefix`
         let m = self.mark();
         if self.read_annotation_prefix().is_err() {
@@ -59,6 +90,20 @@ impl Parser {
     }
 
     async fn read_annotation_keys(&mut self, stk: &mut Stk) -> PResult<Vec<Annotation>> {
+        let out = self.read_annotation_line()?;
+        if !self.eof() {
+            let has_a_waiting_here_document = !self.pending_heredocs.is_empty();
+            self.linefeed(stk).await?;
+            if has_a_waiting_here_document {
+                self.end_of_a_lone_directive = Some(self.idx);
+            }
+        }
+        while self.line_whitespace().is_ok() {}
+        Ok(out)
+    }
+
+    /// The keys of a directive, up to the line feed.
+    fn read_annotation_line(&mut self) -> PResult<Vec<Annotation>> {
         let mut out = Vec::new();
         // `many1 readKey` counts keys, not annotations: a key whose value
         // parses to nothing (`disable=`) is still a key.
@@ -105,14 +150,6 @@ impl Parser {
             }
         }
         self.end_of_directive_line();
-        if !self.eof() {
-            let has_a_waiting_here_document = !self.pending_heredocs.is_empty();
-            self.linefeed(stk).await?;
-            if has_a_waiting_here_document {
-                self.end_of_a_lone_directive = Some(self.idx);
-            }
-        }
-        while self.line_whitespace().is_ok() {}
         Ok(out)
     }
 
@@ -120,8 +157,10 @@ impl Parser {
     /// comment up to the line feed. Upstream refuses the script when that is not the next
     /// character.
     pub(super) fn end_of_directive_line(&mut self) {
-        // Upstream's `linefeed` comes next.
-        if self.reading_of_the_shell == ReadingOfTheShell::Upstream {
+        self.end_of_comment = Some(self.idx);
+        // Upstream's `linefeed` comes next, and reads a carriage return in front of the line feed.
+        let is_at_the_line_feed = self.peek_at(1) == Some('\n');
+        if self.reading_of_the_shell == ReadingOfTheShell::Upstream || is_at_the_line_feed {
             return;
         }
         if self.carriage_return().is_ok() {
@@ -129,23 +168,152 @@ impl Parser {
             while matches!(self.peek(), Some(c) if c != '\n') {
                 self.bump();
             }
+            self.end_of_comment = Some(self.idx);
             if self.idx != after_the_carriage_return || self.eof() {
                 self.end_of_a_lone_directive = Some(self.idx);
             }
         }
     }
 
-    /// Whether the directives from `start` to the cursor stand before the end of the script or of a
-    /// construct, and one of them has a carriage return in it or a here document that starts below
-    /// it. Upstream refuses the first for what is behind the carriage return, and any other one for
-    /// the command that is not there. For the shell they are all comments.
-    pub(super) async fn are_idle_directives(&mut self, stk: &mut Stk, start: usize) -> bool {
-        self.idx != start
-            && self.reading_of_the_shell != ReadingOfTheShell::Upstream
-            && self
-                .end_of_a_lone_directive
-                .is_some_and(|end| (start..=self.idx).contains(&end))
-            && (self.eof() || self.at_case_terminator() || self.keyword_len(stk).await.is_some())
+    /// Whether the directives at `places`, from `start` to the cursor, stand before the end of the
+    /// script or of a construct. Upstream refuses them for the command that is not there. For the
+    /// shell they are comments, so each gets a warning and sets nothing. One with a carriage return
+    /// in it, or above a here document, counts as a comment too where the script has another error.
+    pub(super) async fn are_idle_directives(
+        &mut self,
+        stk: &mut Stk,
+        start: usize,
+        places: &[Position],
+    ) -> bool {
+        let is_alone = self
+            .end_of_a_lone_directive
+            .is_some_and(|end| (start..=self.idx).contains(&end));
+        if places.is_empty()
+            || self.reading_of_the_shell == ReadingOfTheShell::Upstream
+            || self.reading_of_the_shell.is_refused() && !is_alone
+        {
+            return false;
+        }
+        let code = if self.eof() {
+            BEHIND_THE_COMMANDS
+        } else if self.at_case_terminator() || self.keyword_len(stk).await.is_some() {
+            BEFORE_HALF_A_COMMAND
+        } else {
+            return false;
+        };
+        if !is_alone {
+            self.reading_of_the_shell = ReadingOfTheShell::Taken;
+        }
+        let directive = MisplacedDirective {
+            code,
+            are_keys_checked: true,
+            is_refused_with_the_script: !is_alone,
+        };
+        for place in places {
+            self.warn_of_a_misplaced_directive(*place, code);
+            self.found_a_misplaced_directive(*place, directive);
+        }
+        true
+    }
+
+    /// The next pass reads this directive as a comment. The strict reading is the last pass.
+    fn found_a_misplaced_directive(&mut self, place: Position, directive: MisplacedDirective) {
+        if !self.reading_of_the_shell.is_refused() {
+            let place = self.file_pos(place);
+            self.misplaced_directives.push((place, directive));
+        }
+    }
+
+    /// Whether a `#` at the cursor starts a comment for the shell. It does not inside a word, also
+    /// when a line continuation splits that word.
+    fn starts_a_comment(&self) -> bool {
+        let mut start = self.idx;
+        while start > 1 && self.input[start - 1] == '\n' && self.end_of_comment != Some(start - 1) {
+            let before = self.input[..start - 1].iter().rev();
+            if before.take_while(|c| **c == '\\').count() % 2 == 0 {
+                break;
+            }
+            start -= 2;
+        }
+        start == 0 || " \t\n;&|()<>".contains(self.input[start - 1])
+    }
+
+    /// Skip the directive at the cursor, where no command can start. Upstream has the same warning in
+    /// most of these places, and then refuses the script.
+    pub(super) fn skip_misplaced_directive(&mut self, code: i64) -> bool {
+        if self.reading_of_the_shell.is_refused()
+            || self.peek() != Some('#')
+            || !self.starts_a_comment()
+            || !self.at_annotation_prefix()
+        {
+            return false;
+        }
+        let directive = MisplacedDirective {
+            code,
+            are_keys_checked: false,
+            is_refused_with_the_script: true,
+        };
+        self.found_a_misplaced_directive(self.pos(), directive);
+        self.read_misplaced_directive(directive);
+        true
+    }
+
+    /// The directive at the cursor if an earlier pass found that no command can follow it.
+    pub(super) fn directive_as_a_comment(&self) -> Option<MisplacedDirective> {
+        if self.directives_as_comments.is_empty() || self.peek() != Some('#') {
+            return None;
+        }
+        let place = self.file_pos(self.pos());
+        self.directives_as_comments.get(&place).copied()
+    }
+
+    /// Read the directive at the cursor as the comment that it is for the shell, and warn of it. It
+    /// gives the text of that comment.
+    pub(super) fn read_misplaced_directive(&mut self, directive: MisplacedDirective) -> String {
+        if directive.is_refused_with_the_script {
+            self.reading_of_the_shell = ReadingOfTheShell::Taken;
+        }
+        let start = self.idx;
+        self.warn_of_a_misplaced_directive(self.pos(), directive.code);
+        if directive.are_keys_checked {
+            let _ = self.read_annotation_prefix();
+            while self.line_whitespace().is_ok() {}
+            // It sets nothing. Only its findings count.
+            let _ = self.read_annotation_line();
+        } else {
+            let _ = self.read_any_comment();
+            self.end_of_directive_line();
+        }
+        self.input[start + 1..self.idx].iter().collect()
+    }
+
+    /// `allspacing`, over directives in front of a part of a compound command.
+    pub(super) async fn allspacing_and_directives(&mut self, stk: &mut Stk) {
+        self.allspacing(stk).await;
+        while self.skip_misplaced_directive(BEFORE_HALF_A_COMMAND) {
+            self.allspacing(stk).await;
+        }
+    }
+
+    /// `line_break`, over directives behind an operator.
+    pub(super) async fn line_break_and_directives(&mut self, stk: &mut Stk) {
+        self.line_break(stk).await;
+        while self.skip_misplaced_directive(BEHIND_THE_COMMANDS) {
+            self.line_break(stk).await;
+        }
+    }
+
+    pub(super) fn warn_of_a_misplaced_directive(&mut self, place: Position, code: i64) {
+        let message = match code {
+            BEFORE_HALF_A_COMMAND => {
+                "ShellCheck directives are only valid in front of complete compound commands, like 'if', not e.g. individual 'elif' branches."
+            }
+            BEFORE_A_CASE_BRANCH => {
+                "ShellCheck directives are only valid in front of complete commands like 'case' statements, not individual case branches."
+            }
+            _ => "Place shellcheck directives before commands, not after.",
+        };
+        self.problem_at(place, place, Severity::ErrorC, code, message);
     }
 
     /// Whether what failed to start at `m` read nothing, or only directives that count as comments.

@@ -827,7 +827,6 @@ parity! {
     fuzz_seed_181_line_continuation_ending_a_heredoc_line = script(b"!/h\nt<<EOF\n`d`\\\nEOF");
     line_continuation_ending_a_double_quoted_string = script(b"#!/bin/bash\necho \"$x\\\n\"\n");
     fuzz_seed_12000_unclosed_character_class_in_a_glob = script(b"*[[:ii]");
-    directive_after_a_unicode_space = script("#!/bin/sh\necho hi #\u{a0}shellcheck disable=2086\n".as_bytes());
     duplication_onto_an_fd_variable = script(b"#!/bin/bash\nexec {fd}>/dev/null\necho hi >& {fd}\n");
     escape_sequences_in_echo = script(b"#!/bin/sh\necho 'a\\\\b' \"\\\\x41\" 'c\\x1' 'd\\'\n");
     escape_regex_across_lines = script(b"#!/bin/bash\nPS1='\\[\n\\]'\necho \"$PS1\"\n");
@@ -841,9 +840,6 @@ parity! {
     heredoc_inside_a_heredoc_body = script(b"#!/bin/bash\ncat <<A\n$(cat <<B\nx $y\nB\n)\nA\n");
     heredoc_on_a_named_coproc = script(b"#!/bin/bash\ncoproc foo { cat <<EOF\n$r\nEOF\n}\n");
     heredoc_in_a_dollar_brace_command = script(b"#!/bin/bash\necho ${ cat <<EOF\n$r\nEOF\n}\n");
-    directive_after_a_command = script(b"#!/bin/sh\necho hi # shellcheck disable=SC2086\n");
-    directive_after_an_argument = script(b"#!/bin/sh\necho $1 # shellcheck disable=SC2086\n");
-    source_directive_after_a_command = script(b"#!/bin/sh\necho $1 # shellcheck source=foo\n");
     directive_after_an_assignment = script(b"#!/bin/sh\nfoo=$1 # shellcheck disable=SC2034\necho $foo\n");
     directive_before_a_command = script(b"#!/bin/sh\n# shellcheck disable=SC2086\necho $1\n");
     directive_text_in_double_quotes = script(b"#!/bin/sh\necho \"# shellcheck disable=SC2086\" $1\n");
@@ -853,27 +849,10 @@ parity! {
     directive_after_then = script(b"#!/bin/sh\nif true; then # shellcheck disable=SC2086\n  echo $1\nfi\n");
     directive_after_a_function_brace = script(b"#!/bin/sh\nfoo() { # shellcheck disable=SC2086\n  echo $1\n}\n");
     directive_after_case_in = script(b"#!/bin/sh\ncase $1 in # shellcheck disable=SC2086\n  *) echo $1;;\nesac\n");
-    directive_before_a_case_item = script(b"#!/bin/sh\ncase $1 in\n  # shellcheck disable=SC2086\n  *) echo $1;;\nesac\n");
-    directive_after_a_semicolon = script(b"#!/bin/sh\necho $1; # shellcheck disable=SC2086\n");
-    directive_after_and = script(b"#!/bin/sh\necho $1 &&  # shellcheck disable=SC2086\n  echo $2\n");
-    directive_after_a_pipe = script(b"#!/bin/sh\necho $1 | # shellcheck disable=SC2086\n  cat\n");
-    directive_after_a_line_continuation = script(b"#!/bin/sh\necho $1 \\\n # shellcheck disable=SC2086\n");
     directive_in_an_array = script(b"#!/bin/bash\nx=( # shellcheck disable=SC2086\n)\n");
-    directive_without_a_space = script(b"#!/bin/sh\necho $1 #shellcheck disable=SC2086\n");
     directive_capitalized = script(b"#!/bin/sh\necho $1 # ShellCheck disable=SC2086\n");
-    directive_with_no_body = script(b"#!/bin/sh\necho $1 # shellcheck\n");
-    directive_prefix_of_a_longer_word = script(b"#!/bin/sh\necho $1 # shellcheckx disable=SC2086\n");
-    two_trailing_directives = script(b"#!/bin/sh\ntrue # shellcheck disable=SC2086\ntrue # shellcheck disable=SC2034\n");
-    directive_after_for_in_words = script(b"#!/bin/sh\nfor x in a b # shellcheck disable=SC2086\ndo echo $x; done\n");
     directive_after_for_in = script(b"#!/bin/sh\nfor x in # shellcheck disable=SC2086\ndo echo $x; done\n");
-    directive_after_select_in = script(b"#!/bin/bash\nselect x in a # shellcheck disable=SC2086\ndo echo $x; done\n");
-    directive_after_let = script(b"#!/bin/bash\nlet x=1 # shellcheck disable=SC2034\n");
-    directive_after_a_redirection = script(b"#!/bin/sh\necho $1 >/dev/null # shellcheck disable=SC2086\n");
     directive_glued_to_a_redirection = script(b"#!/bin/sh\necho $1 2>&1# shellcheck disable=SC2086\n");
-    directive_after_builtin = script(b"#!/bin/bash\nbuiltin # shellcheck disable=SC2086\n");
-    directive_after_eval = script(b"#!/bin/sh\neval $1 # shellcheck disable=SC2086\n");
-    directive_after_export = script(b"#!/bin/sh\nexport x=$1 # shellcheck disable=SC2086\n");
-    directive_after_time = script(b"#!/bin/bash\ntime # shellcheck disable=SC2086\n");
     shellcheckrc_huge_disable_range = files(
         &["-f", "json1", "x.sh"],
         &[(".shellcheckrc", b"disable=SC1000-SC1000000000\n"), ("x.sh", b"#!/bin/sh\necho $1\n")],

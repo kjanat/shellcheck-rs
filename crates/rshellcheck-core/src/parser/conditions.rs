@@ -11,6 +11,7 @@ use super::Shell;
 use super::Token;
 use super::ast_lib;
 use super::columns;
+use super::directives::BEHIND_THE_COMMANDS;
 use crate::syntax_error::Construct;
 use reblessive::Stk;
 
@@ -117,6 +118,7 @@ impl Parser {
             return Err(());
         };
         let redirs = self.read_redirect_list(stk).await?;
+        self.skip_misplaced_directive(BEHIND_THE_COMMANDS);
         let id = self.next_id_between(start, self.pos());
         let pos = self.pos();
         let has_dash_ao = ["-o", "-a", "or", "and"]
@@ -401,7 +403,11 @@ impl Parser {
     /// comment counts as spacing here as it does anywhere else -- `[ -x# ]`
     /// has no argument for the `-x` rather than a word beginning with `#`.
     pub(super) async fn cond_spacing(&mut self, stk: &mut Stk) -> String {
-        self.allspacing(stk).await
+        let mut space = self.allspacing(stk).await;
+        while self.skip_misplaced_directive(BEHIND_THE_COMMANDS) {
+            space.push_str(&self.allspacing(stk).await);
+        }
+        space
     }
 
     // contents = or-level (chained by && / -a → TC_And)

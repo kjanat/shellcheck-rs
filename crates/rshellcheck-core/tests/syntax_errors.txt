@@ -569,19 +569,26 @@
 ---
   echo
   # shellcheck source=foo
-> ^^^^^^^^^^^^^^^^^^^^^^^ SC1072 DirectiveWithoutCommand, the shell goes on
+> no error
 ---
   f() {
     echo
     # shellcheck disable=SC2086
->   ^^^^^^^^^^^^^^^^^^^^^^^^^^^ SC1072 DirectiveWithoutCommand, the shell goes on
   }
+> no error
 ---
   if a; then
     b
     # shellcheck disable=SC2086
->   ^^^^^^^^^^^^^^^^^^^^^^^^^^^ SC1072 DirectiveWithoutCommand, the shell goes on
   fi
+> no error
+---
+  a && # shellcheck disable=SC2086
+>   ^^ SC1072 MissingCommand { operator: "&&" }
+---
+  ( # shellcheck disable=SC2086
+  )
+> ^ SC1072 Unopened { closing: ")", openings: ["("] }
 ---
   if a; then
 >       ^^^^ SC1048 EmptyBody { opening: "then" }
@@ -592,7 +599,7 @@
   echo
   # shellcheck disable=SC2086
   fi
-> ^^ SC1072 Unopened { closing: "fi", openings: ["if"] }
+> ^^ SC1089 Unopened { closing: "fi", openings: ["if"] }
 ---
   for @f in a; do b; done
 >     ^^ SC1072 Unexpected { text: "@f" }, the shell goes on

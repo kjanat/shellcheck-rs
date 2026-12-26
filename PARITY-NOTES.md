@@ -1013,9 +1013,8 @@ The harness asks bash and dash whether such a line is a comment, and asks the
 oracle about the same script with blanks from each such carriage return to the end
 of its line. The other findings must be equal.
 
-A directive must stand before a command, in both tools. One with such a carriage return
-does not have to: before `fi`, `}`, `done`, `)`, `;;`, a closing backtick or the end of
-the script, the port reads it as the comment that it is for the shell.
+Such a directive can also stand where no command follows, as in item 20. The port then
+gives the SC1123, SC1124 or SC1126 of that item as well:
 
 ```sh
 printf '{ echo a\n# shellcheck disable=2086\rb\n}\necho $undefined\n' | shellcheck -s bash -
@@ -1033,28 +1032,11 @@ bash and dash print `a` and an empty line. ShellCheck prints:
 The port prints:
 
 ```
+-:2:1: error: ShellCheck directives are only valid in front of complete compound commands, like 'if', not e.g. individual 'elif' branches. [SC1123]
 -:2:26: error: Literal carriage return. Run script through tr -d '\r' . [SC1017]
 -:4:6: warning: undefined is referenced but not assigned. [SC2154]
 -:4:6: note: Double quote to prevent globbing and word splitting. [SC2086]
 ```
-
-The same goes for a directive that sets nothing, such as `# shellcheck foo=bar\rb`.
-
-The twin has blanks for the whole directive then, and for the ones next to it. What the
-port says of these directives, such as SC1107 for `foo=bar`, must be in the oracle's
-answer on the script with a `:` below them and blanks from the carriage return on.
-Without the carriage return, both tools still refuse such a directive with SC1072. The
-shell accepts it, so that is a bug to fix here.
-
-The body of a here document starts below the line of the directive, in ShellCheck too:
-
-```sh
-printf 'cat <<E; # shellcheck disable=2086\nhi (ok)\nE\necho $undefined\n' | shellcheck -s bash -
-```
-
-The port read that body as commands, and refused this one. It now also takes such a directive as a comment
-when no command follows the body, with or without a carriage return. ShellCheck refuses
-that with SC1072, and the harness has no twin for it: it counts as a divergence.
 
 **The same behind a backslash in `${..}`.** The shell removes a backslash before a
 line feed. Before a carriage return it keeps both characters:
@@ -1091,9 +1073,6 @@ The harness asks bash and dash for such an expansion, with and without quotes. T
 twin has a vertical tab in place of the carriage return. These scripts have no such
 twin, and count as a divergence:
 
-- A directive with a carriage return before nothing, with another false parse error of
-  ShellCheck in the script. The answer that the harness needs for the directive can stop
-  at that one.
 - A finding quotes the text, such as the SC2163 of `export ${\<CR>x?}`.
 - The expansion is in backticks, with an escape or a line continuation before it on that line.
   SC1017 names another place there.
@@ -1132,6 +1111,102 @@ then they must do so with the same findings on the twin.
 A carriage return without a line feed between commands, in a plain comment such as
 `# a\rb`, or behind a backslash in double quotes, such as `"a\<CR>b"`, still ends
 the parse in both tools. The shell accepts all three, so that is a bug to fix here.
+
+---
+
+### 20. A directive where no command follows ends the parse
+
+**Reproduce**
+
+```sh
+printf 'f() {\n  echo a\n  # shellcheck disable=SC2086\n}\nf\necho $undefined\n' | shellcheck -s bash -
+printf 'echo a # shellcheck disable=SC2086\necho $undefined\n' | shellcheck -s bash -
+printf '{ echo a; } # shellcheck disable=SC2086\necho $undefined\n' | shellcheck -s bash -
+```
+
+**What the shell does.** A directive is a comment. bash and dash print `a` and an empty
+line for each script.
+
+**You get**
+
+```
+-:1:1: note: The mentioned syntax error was in this function. [SC1009]
+-:1:5: error: Couldn't parse this brace group. Fix to allow more checks. [SC1073]
+-:3:3: error: ShellCheck directives are only valid in front of complete compound commands, like 'if', not e.g. individual 'elif' branches. [SC1123]
+-:4:2: error: Unexpected keyword/token. Fix any mentioned problems and try again. [SC1072]
+
+-:1:1: error: Couldn't parse this simple command. Fix to allow more checks. [SC1073]
+-:1:8: error: Place shellcheck directives before commands, not after. [SC1126]
+-:1:35: error:  Fix any mentioned problems and try again. [SC1072]
+
+-:1:13: error: Parsing stopped here. Mismatched keywords or invalid parentheses? [SC1070]
+-:1:13: error: Unexpected tokens after compound command. Bad redirection or missing ;/&&/||/|? [SC1141]
+```
+
+The third report does not name the directive.
+
+**Why.** `readAnnotations` reads the directives in front of a command, and that command must
+follow. In other places `skipAnnotationAndWarn` gives the warning. Its source says what
+happens next: "Due to poor planning, annotations after commands isn't handled well. At the
+time this function is used, it's usually too late to skip comments, so you end up with a
+parse failure instead."
+
+**Port: fixed, not reproduced.** Deviation `upstream-false-parse-error`. The port says that the
+directive is in the wrong place, and goes on:
+
+```
+-:3:3: error: ShellCheck directives are only valid in front of complete compound commands, like 'if', not e.g. individual 'elif' branches. [SC1123]
+-:6:6: warning: undefined is referenced but not assigned. [SC2154]
+-:6:6: note: Double quote to prevent globbing and word splitting. [SC2086]
+
+-:1:8: error: Place shellcheck directives before commands, not after. [SC1126]
+-:2:6: warning: undefined is referenced but not assigned. [SC2154]
+-:2:6: note: Double quote to prevent globbing and word splitting. [SC2086]
+
+-:1:13: error: Place shellcheck directives before commands, not after. [SC1126]
+-:2:6: warning: undefined is referenced but not assigned. [SC2154]
+-:2:6: note: Double quote to prevent globbing and word splitting. [SC2086]
+```
+
+Such a directive sets nothing. Each one gets one warning, also when several stand in a row:
+
+| The directive stands                                                              | Code   |
+| --------------------------------------------------------------------------------- | ------ |
+| before `fi`, `then`, `done`, `}`, `)`, `;;`, a function body or another such part | SC1123 |
+| on its own line before a branch or the `esac` of a `case`                         | SC1124 |
+| behind a command, behind `&&`, `\|\|`, `\|`, `!`, `time` or `in`, in `[[ ]]`      | SC1126 |
+| at the end of the script                                                          | SC1126 |
+
+Where ShellCheck gives one of these codes, the port gives the same one. Where it gives none, the
+port takes the one that fits.
+
+The port parses twice: the first time it finds these directives, and then it reads them as plain
+comments. So the other findings are those of a script with a plain comment there.
+
+The harness checks that with the oracle. It asks for the findings on the script with a plain comment
+of the same length for each of these directives. The port must give those too, plus the ones on the
+directives. For each directive it asks the oracle about the script with that one alone. The warning
+must be the oracle's if it has one. What the port says of the keys, such as SC1107 for `foo=bar`,
+must be what the oracle says of the same directive in front of a command. The port can also read the
+script as ShellCheck does, and must then give all that ShellCheck gives.
+
+The harness also asks bash and dash whether each `#` starts a comment. Then a `(` behind it changes
+nothing, and neither does a line feed in front of it. Behind `}`, a backslash and a line feed, the
+`#` does not start one, and both tools refuse that script. The harness does not ask whether the shell
+accepts all of the script. In `[[ a # shellcheck disable=2086`, a line feed and `]]`, bash reports an
+error, and both tools accept that with a plain comment. So the port does so with the directive.
+
+The shell does refuse a body with nothing but a directive in it, or an `&&` with only a directive
+behind it. Both tools refuse those too, with the same findings. That also goes for these scripts
+that the shell accepts, which are bugs to fix here:
+
+- `# shellcheck` without a key, or with a value that does not parse such as `disable=foo`, on a
+  line of its own before `fi` and the like.
+- `time -p` with nothing behind it, with or without a directive.
+
+A directive in an array, as in `a=( # shellcheck disable=2086`, does not end the parse. Both tools
+take its text for elements of the array. For `x= # shellcheck disable=2086` both tools give SC1007,
+which they do not give for `x= # a comment`.
 
 ---
 

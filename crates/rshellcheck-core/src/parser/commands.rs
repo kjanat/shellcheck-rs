@@ -19,6 +19,8 @@ use super::Severity;
 use super::Shell;
 use super::Token;
 use super::ast_lib;
+use super::directives::BEFORE_HALF_A_COMMAND;
+use super::directives::BEHIND_THE_COMMANDS;
 use super::is_cased_letter_outside_ascii;
 use super::is_upstream_variable_char;
 use super::located_syntax_error::NestedText;
@@ -506,14 +508,14 @@ impl Parser {
     pub(super) async fn read_and_or(&mut self, stk: &mut Stk) -> PResult<Token> {
         let ann_start = self.pos();
         let start = self.idx;
-        let mut annotations = self.read_annotations(stk).await;
+        let (mut annotations, places) = self.read_annotations(stk).await;
         // The parse failed before `withAnnotations`, so none of them covers the
         // error.
         if self.committed {
             return Err(());
         }
         self.allspacing_no_newline();
-        if self.are_idle_directives(stk, start).await {
+        if self.are_idle_directives(stk, start, &places).await {
             self.end_of_idle_directives = Some(self.idx);
             annotations.clear();
         }
@@ -523,13 +525,7 @@ impl Parser {
         // readKeyword; SC1123 }`: a directive in front of a keyword is in front
         // of half a compound command.
         if !annotations.is_empty() && self.keyword_len(stk).await.is_some() {
-            self.problem_at(
-                ann_start,
-                ann_start,
-                Severity::ErrorC,
-                1123,
-                "ShellCheck directives are only valid in front of complete compound commands, like 'if', not e.g. individual 'elif' branches.",
-            );
+            self.warn_of_a_misplaced_directive(ann_start, BEFORE_HALF_A_COMMAND);
         }
         let before = self.idx;
         let Ok(left) = self
@@ -581,7 +577,7 @@ impl Parser {
                 // ShellCheck's g_AND_IF / g_OR_IF ids), so checks that emit on
                 // the node land on the `&&` / `||`.
                 let op_end = self.pos();
-                self.line_break(stk).await;
+                self.line_break_and_directives(stk).await;
                 let after_operator = self.idx;
                 let Ok(right) = self.read_pipeline(stk).await else {
                     if self.idx == after_operator {
@@ -630,8 +626,13 @@ impl Parser {
             // The `fail` inside the inner `try` happens from where the keyword
             // token left off -- before the outer one rewinds -- so that is
             // where the error lands.
+            let takes_spacing = self.peek() != Some('}');
             for _ in 0..n {
                 self.bump();
+            }
+            // The comment that the spacing behind the keyword can end with is no directive.
+            if takes_spacing && self.at_annotation_prefix() {
+                let _ = self.read_comment();
             }
             let r = self.fail_recoverable("Unexpected keyword/token");
             self.reset(m);
@@ -750,6 +751,7 @@ impl Parser {
                 "You are missing a required space after the !.",
             );
         }
+        self.skip_misplaced_directive(BEHIND_THE_COMMANDS);
         Ok(id)
     }
 
@@ -852,7 +854,7 @@ impl Parser {
                 let pid = self.next_id_between(pstart, pend);
                 pipes.push(Token::new(pid, InnerToken::T_Pipe(op)));
                 self.spacing();
-                self.line_break(stk).await;
+                self.line_break_and_directives(stk).await;
                 // `chainl1`: the separator has consumed, so a command that
                 // fails after it takes the pipeline down with it (`d|`).
                 let after_operator = self.idx;
@@ -1338,6 +1340,7 @@ impl Parser {
         sub.sys = std::rc::Rc::clone(&self.sys);
         sub.check_sourced = self.check_sourced;
         sub.disables = self.disables;
+        sub.directives_as_comments = std::rc::Rc::clone(&self.directives_as_comments);
         sub.root_filename.clone_from(&self.root_filename);
         // `pendingHereDocs = []`: the caller's unread here documents are not the
         // sourced file's business, and are put back afterwards.
@@ -1372,6 +1375,7 @@ impl Parser {
             self.sourced_positions.entry(k).or_insert(v);
         }
         self.notes.extend(sub.notes);
+        self.misplaced_directives.extend(sub.misplaced_directives);
         root
     }
 
@@ -1484,6 +1488,7 @@ impl Parser {
         // without it, so take it here -- and before the mark, or the suffix
         // looks like it consumed when all it did was step over that space.
         self.spacing();
+        self.skip_misplaced_directive(BEHIND_THE_COMMANDS);
         let m = self.mark();
         let mut out = Vec::new();
         // many readFlag ; readFlag = lookAhead '-' >> readCmdWord
@@ -1513,6 +1518,7 @@ impl Parser {
             break;
         }
         self.spacing();
+        self.skip_misplaced_directive(BEHIND_THE_COMMANDS);
         if let Ok(p) = self.read_pipeline(stk).await {
             out.push(p);
             Ok(out)
@@ -1634,6 +1640,9 @@ impl Parser {
                     return Err(());
                 }
                 self.reset(am);
+            }
+            if self.skip_misplaced_directive(BEHIND_THE_COMMANDS) {
+                break;
             }
             let m = self.mark();
             self.skip_annotation_and_warn();
@@ -1943,6 +1952,9 @@ impl Parser {
                         return Err(());
                     }
                 }
+            }
+            if self.skip_misplaced_directive(BEHIND_THE_COMMANDS) {
+                break;
             }
             let m = self.mark();
             if let Some((raw, start)) = self.read_let_arg_raw(stk).await {
@@ -3242,7 +3254,7 @@ impl Parser {
         let shebang = self.read_shebang().unwrap_or_else(|| self.empty_literal());
         self.allspacing(stk).await;
         // File-wide shellcheck directives after the shebang.
-        let file_annotations = self.read_annotations(stk).await;
+        let (file_annotations, _) = self.read_annotations(stk).await;
         self.allspacing(stk).await;
         // The parse failed before `withAnnotations`, so no directive of the
         // file covers the error.
