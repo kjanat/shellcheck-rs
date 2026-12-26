@@ -34,6 +34,8 @@
   `Option<LiteralText>`, a length and a hash, and no longer an `Option<String>`.
   Code that names the old type must change. The value is still `None` in every
   state that a caller gets.
+- The Go installer says to try again later when the binaries of a new version are
+  not there yet. `go install` can find a version before its release is built.
 
 ### Deprecated
 
