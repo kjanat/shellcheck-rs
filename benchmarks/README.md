@@ -106,7 +106,7 @@ precheck/      outputs, errors, and diffs; the judge's verdicts (*.judge.json)
 
 A `*.judge.json` file is there only when the judge ended by itself with one verdict for every file. In every other case its whole output is in `*.judge.stderr`.
 
-An output directory belongs to one run. A second run that wants the same `--out` stops with an error, also while the first is still busy. After an interrupted run you can use the directory again: the next run first removes the raw and pre-check files of the old one. A timeout, Ctrl-C or an error also stops every process that the run started, and removes its temporary files.
+An output directory belongs to one run. A second run that wants the same `--out` stops with an error, also while the first is still busy. Runs on the same corpus wait for each other, so with one corpus the error comes only after the first run has ended. After an interrupted run you can use the directory again: the next run first removes the raw and pre-check files of the old one. A timeout, Ctrl-C or an error also stops every process that the run started, and removes its temporary files.
 
 `bench report` regenerates the report and statistics from `run.json`. For timing plots, use `uv run --no-project --with-editable "./benchmarks[plots]" bench report <run> --plots`. Archive a complete run under `benchmarks/results/`. The historical `2026-09-28-local` archive has no raw `run.json` and remains a historical snapshot.
 
