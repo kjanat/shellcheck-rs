@@ -5,7 +5,7 @@
 #   bench-comment.sh result DIRECTORY   replace them with the results of this run
 #
 # Needs GH_TOKEN, GITHUB_REPOSITORY, PR, HEAD_SHA and RUN_URL, and for `result`
-# also RESULT (how the measurement ended) and ARTIFACT_URL. Call it from the
+# also RESULT (how the measure job ended) and ARTIFACT_URL. Call it from the
 # root of a checkout of the base branch: this is trusted code that reads data of
 # the pull request, and what it cannot read becomes a link.
 set -euo pipefail
@@ -58,7 +58,7 @@ section() {
 	echo "${start}"
 	if [[ "${RESULT}" != success ]]; then
 		printf '%s\n\n' "${title}"
-		printf '**No result** for %s: the measurement did not finish. See the %s.\n\n' "${revision}" "${evidence}"
+		printf '**No result** for %s: the benchmark did not finish. See the %s.\n\n' "${revision}" "${evidence}"
 	elif ! render "$1"; then
 		printf '%s\n\n' "${title}"
 		printf 'The results for %s cannot be shown here: master does not know their format, or they could not be read. See the %s.\n\n' "${revision}" "${evidence}"

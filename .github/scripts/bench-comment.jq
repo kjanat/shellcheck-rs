@@ -14,6 +14,9 @@ def name($s): $run[0].scenarios[$s] as $x
 def commit($sha): "[`\($sha[0:12])`](\(.repo | rtrimstr("/") | rtrimstr(".git"))/commit/\($sha))";
 def candidate($name): [$run[0].candidates[] | select(.name == $name)][0] // error("no candidate \($name)");
 def flagged($prefix): map(select(startswith($prefix)));
+def blocked: (flagged("not comparable") + flagged("excluded") + flagged("timed once"))[0];
+# The first reason of the pull request, or else that of master, which is named.
+def reason(f): (.pr | f) // (.master | f | values | "master: \(.)");
 def interval: "**\(.[0] | f2)×** [\(.[1] | f2), \(.[2] | f2)]";
 def bounds: (min / 5 | floor) * 5 - 5, (max / 5 | ceil) * 5 + 5;
 def chart($title; $axis; $series):
@@ -52,7 +55,7 @@ else . end
         name: name($s),
         parity: $parity,
         deviations: ($check.pr.deviations // []),
-        unchecked: ([$check.pr, $check.master | select(.status != "ok" and .status != "slow") | .reason // empty][0] // "no result" | oneline),
+        unchecked: ($check | reason(select(. and .status != "ok" and .status != "slow") | .reason) // "no result" | oneline),
         verdict: $pair.verdict,
         # The time ratio with its interval, only where the analysis allows one.
         ratio: (if $pair.verdict != "n/a" and ($speedups | all(positive)) then $speedups | map(1 / .) else null end),
@@ -63,7 +66,7 @@ else . end
         ],
         once: (if ($parity == "identical" or $parity == "sanctioned") and ($flags | flagged("timed once") != [] and flagged("not comparable") == [])
             and ($seconds | length == 2 and all(positive)) then $seconds else null end),
-        withheld: ($flags | (flagged("not comparable") + flagged("excluded") + flagged("timed once"))[0] // "no timed runs" | oneline),
+        withheld: ($summary.flags[$s] | reason(. // [] | blocked) // (if $cell.pr and $cell.master then "no usable interval" else "no timed runs" end) | oneline),
         memory: (if ($flags | flagged("not comparable") == []) and ($peaks | all(positive)) then $peaks[0] / $peaks[1] else null end)
       }] as $rows
 | ($rows | length) as $all

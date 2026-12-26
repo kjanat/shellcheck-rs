@@ -261,7 +261,28 @@ class RendererTests(unittest.TestCase):
             pair["speedup_median_ci"] = interval
             lines = self.headline((run, summary))
             self.assertIn("- **Time** changed on 1 of 2 workloads", lines)
-            self.assertIn("  - no comparison: Same (GCC), no timed runs", lines)
+            self.assertIn("  - no comparison: Same (GCC), no usable interval", lines)
+
+    def test_a_workload_that_was_not_timed_says_so(self):
+        run, summary = results("same")
+        summary["descriptives"]["same"] = {"pr": None, "master": None}
+        summary["comparisons"] = []
+        lines = self.headline((run, summary))
+        self.assertIn("  - no comparison: Same (GCC), no timed runs", lines)
+
+    def test_a_failure_of_master_is_not_blamed_on_the_pull_request(self):
+        run, summary = results("same")
+        reason = "killed by signal 9"
+        run["precheck"]["same"]["master"].update(status="failed", reason=reason)
+        run["precheck"]["same"]["pr"]["parity"] = "unknown"
+        summary["descriptives"]["same"]["master"] = None
+        summary["flags"]["same"]["master"] = [f"excluded: {reason}"]
+        summary["comparisons"] = []
+        lines = self.headline((run, summary))
+        self.assertIn(f"  - not checked: Same (GCC), master: {reason}", lines)
+        self.assertIn(
+            f"  - no comparison: Same (GCC), master: excluded: {reason}", lines
+        )
 
     def test_an_unknown_format_is_refused(self):
         for part in (0, 1):
@@ -364,7 +385,7 @@ class PostTests(unittest.TestCase):
         for result in ("failure", "skipped", "cancelled"):
             body = self.result(self.old, result) or ""
             self.assertNotIn("OLD NUMBERS", body)
-            self.assertIn(f"**No result** for `{HEAD[:12]}`", body)
+            self.assertIn(f"**No result** for `{HEAD[:12]}`: the benchmark did", body)
             self.assertIn(RUN_URL, body)
             self.assertIsNone(self.result(None, result))
 
