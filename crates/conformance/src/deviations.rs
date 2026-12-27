@@ -173,6 +173,12 @@ const TEXT_OVER_LINES: Deviation = Deviation {
            lines for all of it",
 };
 
+const FIRST_OF_THE_CALL_STACK: Deviation = Deviation {
+    id: "first-of-the-call-stack",
+    what: "the port withholds SC2128 for `$FUNCNAME` and `$BASH_SOURCE`, whose first element is the \
+           function and the file that run now",
+};
+
 const BRACE_LIST_WITH_A_DOLLAR: Deviation = Deviation {
     id: "brace-list-with-a-dollar",
     what: "the port withholds SC2051 and SC2175 where the `$` next to `..` is text in one of several \
@@ -1009,7 +1015,7 @@ type WithheldWarnings = fn(
 ) -> Vec<rshellcheck_core::interface::PositionedComment>;
 
 /// The classes of warnings the port withholds, with their codes and what lists them.
-const WITHHELD: [(&Deviation, &[i64], WithheldWarnings); 3] = [
+const WITHHELD: [(&Deviation, &[i64], WithheldWarnings); 4] = [
     (
         &STABLE_TRAP_VARIABLES,
         &[2064],
@@ -1024,6 +1030,11 @@ const WITHHELD: [(&Deviation, &[i64], WithheldWarnings); 3] = [
         &BRACE_LIST_WITH_A_DOLLAR,
         &[2051, 2175],
         rshellcheck_core::checks::shell_support::withheld_brace_expansion_warnings,
+    ),
+    (
+        &FIRST_OF_THE_CALL_STACK,
+        &[2128],
+        rshellcheck_core::analytics::withheld_array_warnings,
     ),
 ];
 
@@ -3601,6 +3612,7 @@ const CLASSES: &[&Deviation] = &[
     &LATE_HERE_DOCUMENT,
     &STABLE_TRAP_VARIABLES,
     &BRACE_LIST_WITH_A_DOLLAR,
+    &FIRST_OF_THE_CALL_STACK,
     &EQUAL_CONSTANTS,
     &ADDED_DIALECT,
     &COMPLETED_PARSE_NOTES,
@@ -6784,6 +6796,39 @@ mod tests {
             assert_eq!(sanctions(&shifted), [""; 0]);
         }
         let (port, oracle) = check("#!/bin/bash\necho {a,1..$n}\n");
+        assert_eq!(port, oracle);
+    }
+
+    #[test]
+    fn an_index_that_a_call_stack_does_not_need_is_sanctioned_at_its_place_only() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        let check = |script: &str| {
+            let (comments, _) = runner.check_one(script, None).expect("oracle runs");
+            let port = crate::port_keys(script, "-", None).expect("port");
+            (port, crate::oracle_keys(&comments))
+        };
+        for script in [
+            "#!/bin/bash\nf() { echo \"$FUNCNAME\"; }\nf\n",
+            "#!/bin/bash\necho \"`dirname \"${BASH_SOURCE}\"`\"\n",
+        ] {
+            let (port, oracle) = check(script);
+            let sanctions =
+                |oracle: &[CommentKey]| ids(&sanctioned(script, "-", None, &port, oracle, None));
+            let (found, others): (Vec<_>, Vec<_>) =
+                oracle.iter().cloned().partition(|key| key.code == 2128);
+            assert_eq!((found.len(), &others), (1, &port), "{script}");
+            assert_eq!(sanctions(&oracle), ["first-of-the-call-stack"], "{script}");
+            let mut unrelated = oracle.clone();
+            unrelated.push(key(9999));
+            assert_eq!(sanctions(&unrelated), [""; 0]);
+            let mut shifted = oracle;
+            let place = shifted.iter().position(|key| key.code == 2128);
+            shifted[place.expect("SC2128")].column += 1;
+            assert_eq!(sanctions(&shifted), [""; 0]);
+        }
+        let (port, oracle) = check("#!/bin/bash\necho \"$PIPESTATUS\" \"$BASH_ARGV\"\n");
         assert_eq!(port, oracle);
     }
 

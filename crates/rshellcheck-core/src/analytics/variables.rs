@@ -108,7 +108,25 @@ pub(super) fn check_subshell_assignment(params: &Parameters, _root: &Token, out:
     }
 }
 
+/// The first element of these is the function and the file that run now.
+fn has_a_useful_first_element(name: &str) -> bool {
+    matches!(name, "BASH_SOURCE" | "FUNCNAME")
+}
+
 pub(super) fn check_array_without_index(params: &Parameters, _root: &Token, out: &mut Out) {
+    arrays_without_index_where(params, out, |name| !has_a_useful_first_element(name));
+}
+
+/// The SC2128 that [`check_array_without_index`] withholds.
+pub(super) fn withheld_arrays_without_index(params: &Parameters, out: &mut Out) {
+    arrays_without_index_where(params, out, has_a_useful_first_element);
+}
+
+fn arrays_without_index_where(
+    params: &Parameters,
+    out: &mut Out,
+    is_reported: impl Fn(&str) -> bool,
+) {
     // doVariableFlowAnalysis readF writeF defaultSet (variableFlow params)
     let mut arrays: HashSet<String> = if params.shell == Shell::Bash {
         ARRAY_VARIABLES
@@ -126,6 +144,7 @@ pub(super) fn check_array_without_index(params: &Parameters, _root: &Token, out:
                 if let InnerToken::T_DollarBraced { op, .. } = &*place.inner
                     && let Some(name) = ast_lib::get_literal_string(op)
                     && arrays.contains(&name)
+                    && is_reported(&name)
                 {
                     warn(
                         out,

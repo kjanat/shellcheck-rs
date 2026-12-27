@@ -1907,3 +1907,18 @@ fn an_empty_assignment_before_another_gets_no_warning() {
         assert_eq!(warnings(script), 1, "{script}");
     }
 }
+
+/// Bash prints `f`, and the name of the file.
+#[test]
+fn the_function_and_the_file_that_run_now_need_no_index() {
+    for (script, warnings) in [
+        ("f() { echo \"$FUNCNAME\"; }; f", 0),
+        ("cd \"$(dirname \"${BASH_SOURCE}\")\" || exit", 0),
+        ("echo \"$PIPESTATUS\"", 1),
+        ("a=(b c); echo \"$a\"", 1),
+    ] {
+        let codes = codes(Shell::Bash, script);
+        let found = codes.iter().filter(|code| **code == 2128).count();
+        assert_eq!(found, warnings, "{script}: {codes:?}");
+    }
+}

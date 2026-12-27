@@ -17,7 +17,8 @@ port's findings for a twin of the script that it does parse),
 `signal-only-cleanup-trap`, `refused-by-bash`, `split-keyword`,
 `guard-after-line-feed`, `bats-test-without-name`, `letters-outside-ascii`,
 `text-over-lines`, `short-escape`, `unicode-minus`, `late-here-document`,
-`return-outside-a-function`, `empty-assignment-before-another` and
+`return-outside-a-function`, `empty-assignment-before-another`,
+`first-of-the-call-stack` and
 `later-parse-stop`. See
 `crates/conformance/src/deviations.rs`; missing evidence means the difference
 counts as a divergence, so each class fails closed. For every class ShellCheck must
@@ -2350,6 +2351,34 @@ of those, and there is no variable. `{1..'$n'}` is a range that does not work, a
 warn. So they do for `{a,1..$n}`. The harness removes one of these from the oracle's
 findings when `withheld_brace_expansion_warnings` in
 `crates/rshellcheck-core/src/checks/shell_support.rs` reports the same one.
+
+## SC2128: the function and the file that run now
+
+```sh
+printf '%s\n' 'f() { echo "$FUNCNAME" "$BASH_SOURCE"; }' | shellcheck -f gcc -s bash -
+```
+
+```
+-:1:12: warning: Expanding an array without an index only gives the first element. [SC2128]
+-:1:24: warning: Expanding an array without an index only gives the first element. [SC2128]
+```
+
+**What the shell does**
+
+```
+$ bash -c 'f() { echo "$FUNCNAME"; g; }; g() { echo "$FUNCNAME" "${FUNCNAME[1]}"; }; f'
+f
+g f
+```
+
+**Port: diverges.** Deviation `first-of-the-call-stack`. The first element of `FUNCNAME` is
+the function that runs now, and that of `BASH_SOURCE` its file. That is what a script asks
+for with `$FUNCNAME`, and the rest of the call stack is not lost by mistake. The warning stays
+for the other arrays of bash, such as `PIPESTATUS`, and for an array of the script itself. The
+harness removes one of these from the oracle's findings when `withheld_array_warnings` in
+`crates/rshellcheck-core/src/analytics/mod.rs` reports the same one.
+
+---
 
 ## SC2141: an escape after a short one
 

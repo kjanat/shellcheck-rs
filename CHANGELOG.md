@@ -41,6 +41,8 @@
 
 ### Fixed
 
+- SC2128 no longer reports `$FUNCNAME` and `$BASH_SOURCE`. The first element is the function or
+  the file that runs now.
 - SC1007 no longer reports the space in `a= b=1` or `a= 2>/dev/null`, where nothing behind it
   can be the value of `a`. It still reports `a= value`.
 - A directive such as `# shellcheck disable=SC2086` with no command behind it no longer
