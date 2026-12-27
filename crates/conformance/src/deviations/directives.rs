@@ -677,10 +677,22 @@ mod tests {
             "(\\\n(1 + 2 # shellcheck disable=2\n))\n",
             "f() ((1 + 2 # shellcheck disable=2\n))\n",
             "(( a[\")\"] + b[\")\"] # shellcheck disable=2\n))\n",
-            // bash refuses these with and without a directive.
+        ];
+        // bash 5.3 runs these as a subshell in a subshell, where the `#` starts a comment. Older
+        // versions refuse them, with and without a directive.
+        for script in [
             "((1 + 2 # shellcheck disable=2\n)\\\n)\n",
             "((echo a # shellcheck disable=2\n)\\\n)\n",
-        ];
+        ] {
+            let accepted = shell_accepts(script, "bash");
+            if accepted.is_some() {
+                assert_eq!(
+                    is_proven("bash", script),
+                    accepted == Some(true),
+                    "{script:?}"
+                );
+            }
+        }
         let in_both = [
             "echo $((1 + 2 # shellcheck disable=2\n))\n",
             "echo $(\\\n(1 + 2 # shellcheck disable=2\n))\n",
