@@ -83,6 +83,24 @@ pub fn array_warnings_without_scopes(
         .collect()
 }
 
+/// The [`array_warnings_without_scopes`] that the port does not give.
+#[must_use]
+pub fn array_warnings_withheld_by_a_scope(
+    params: &Parameters,
+) -> Vec<crate::interface::PositionedComment> {
+    let (mut all, mut own) = (Out::new(), Out::new());
+    variables::arrays_without_scopes(params, &mut all);
+    variables::check_array_without_index(params, &params.root, &mut own);
+    let is_given = |tc: &&crate::interface::TokenComment| {
+        own.iter()
+            .any(|other| (other.id, other.comment.code) == (tc.id, tc.comment.code))
+    };
+    all.iter()
+        .filter(|tc| !is_given(tc))
+        .map(|tc| crate::checker::token_to_position(tc, &params.token_positions))
+        .collect()
+}
+
 /// A check function, as the `treeChecks` and `nodeChecks` lists hold them.
 type CheckPtr = fn(&Parameters, &crate::ast::Token, &mut Out);
 

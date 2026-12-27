@@ -2079,6 +2079,39 @@ fn an_array_is_one_in_its_own_scope_only() {
         ("f() { local a=(1 2); local a=x; }", vec![2178]),
         ("f() { local a=(1 2); a=x; }", vec![2178]),
         ("f() { local a=(1 2); a+=x; }", vec![2179]),
+        // A new variable that is an array by its flag or by the one that it takes the value of.
+        ("a=x; f() { local -a a=x; echo \"$a\"; }", vec![2128]),
+        ("f() { local -a a=x; }; a=x; echo \"$a\"", vec![]),
+        (
+            "a=(1 2); f() { local -I a=x; echo \"$a\"; }",
+            vec![2178, 2128],
+        ),
+        ("a=(1 2); f() { declare -I a; echo \"$a\"; }", vec![2128]),
+        (
+            "shopt -s localvar_inherit; a=(1 2); f() { local a=x; echo \"$a\"; }",
+            vec![2178, 2128],
+        ),
+        // The variable of the script, behind the local one.
+        (
+            "f() { local a=x; declare -g a=(1 2); echo \"$a\"; }; f",
+            vec![],
+        ),
+        (
+            "f() { local a=x; declare -g a=(1 2); }; f; echo \"$a\"",
+            vec![2128],
+        ),
+        (
+            "f() { local a=(3 4); declare -g a=x; echo \"${a[@]}\"; }; f; echo \"$a\"",
+            vec![],
+        ),
+        (
+            "f() { local a=x; (declare -g a=(1 2)); }; f; echo \"$a\"",
+            vec![],
+        ),
+        (
+            "(f() { local a=x; declare -g a=(1 2); }; f); a=x; echo \"$a\"",
+            vec![],
+        ),
     ] {
         assert_eq!(found(Shell::Bash, script), expected, "{script}");
     }

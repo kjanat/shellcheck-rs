@@ -807,11 +807,20 @@ pub(crate) fn is_scoped_function(shell: Shell, t: &Token) -> bool {
     }
 }
 
-/// Whether a command makes the variables that it names local to a function.
-pub(crate) fn makes_local(params: &Parameters, command: &Token) -> bool {
+fn is_scoped_declaration(command: &Token) -> bool {
     let name = get_command_name(command);
     matches!(name.as_deref(), Some("local" | "declare" | "typeset"))
-        && !get_all_flags(command).iter().any(|(_, flag)| flag == "g")
+}
+
+/// Whether a command declares variables of the script, also from a function.
+pub(crate) fn declares_global(command: &Token) -> bool {
+    is_scoped_declaration(command) && has_flag(command, "g")
+}
+
+/// Whether a command makes the variables that it names local to a function.
+pub(crate) fn makes_local(params: &Parameters, command: &Token) -> bool {
+    is_scoped_declaration(command)
+        && !has_flag(command, "g")
         && get_path(params, command)
             .iter()
             .any(|parent| is_scoped_function(params.shell, parent))

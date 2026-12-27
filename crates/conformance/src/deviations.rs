@@ -1072,7 +1072,7 @@ const WITHHELD: &[(&Deviation, &[i64], WithheldWarnings)] = &[
     (
         &ARRAY_OF_A_SCOPE,
         &ARRAY_CODES,
-        rshellcheck_core::analytics::array_warnings_without_scopes,
+        rshellcheck_core::analytics::array_warnings_withheld_by_a_scope,
     ),
 ];
 
@@ -1644,7 +1644,8 @@ fn without_arrays_behind_a_scope(
     let warnings = rshellcheck_core::analytics::array_warnings_without_scopes(&params);
     let upstream = crate::json1_keys(&warnings, script, filename).ok()?;
     let own = crate::port_keys(script, filename, shell).ok()?;
-    let is_ours = |k: &CommentKey| is_added(k) && own.contains(k) && !upstream.contains(k);
+    let is_ours =
+        |k: &CommentKey| is_added(k) && times(&own, k) == times(port, k) && !upstream.contains(k);
     let rest: Vec<_> = port.iter().filter(|k| !is_ours(k)).cloned().collect();
     (rest.len() < port.len()).then_some(rest)
 }
@@ -3914,8 +3915,14 @@ fn explain(
         if enabled(class)
             && let Some(rest) = without_added(script, filename, shell, port, oracle, runner)
         {
-            // One pass takes out all that the class has evidence for.
-            let others = except(classes, class);
+            // One pass takes out all that the class has evidence for. What the port lacks is left
+            // for a class that explains that too.
+            let withholds = WITHHELD.iter().any(|(other, ..)| other.id == class.id);
+            let others = if withholds {
+                classes.to_vec()
+            } else {
+                except(classes, class)
+            };
             return with(
                 class,
                 agree_or_explain(&others, script, filename, shell, &rest, oracle, runner),
@@ -6979,6 +6986,11 @@ mod tests {
                 0,
                 1,
             ),
+            (
+                "#!/bin/bash\na=(1 2)\nf() { local a b=(1); a=x; echo \"$a\" \"${b[@]}\"; }\nf\nb=x\necho \"$a\" \"$b\"\n",
+                2,
+                1,
+            ),
         ] {
             let (comments, _) = runner.check_one(script, None).expect("oracle runs");
             let port = crate::port_keys(script, "-", None).expect("port");
@@ -6993,10 +7005,19 @@ mod tests {
             };
             assert_eq!(count(&oracle, &port), withheld, "{script}");
             assert_eq!(count(&port, &oracle), added, "{script}");
-            assert_eq!(sanctions(&port, &oracle), ["array-of-a-scope"], "{script}");
+            // Once for each direction.
+            let mut classes = sanctions(&port, &oracle);
+            classes.dedup();
+            assert_eq!(classes, ["array-of-a-scope"], "{script}");
             let mut unrelated = oracle.clone();
             unrelated.push(key(9999));
             assert_eq!(sanctions(&port, &unrelated), [""; 0]);
+            let is_added =
+                |key: &&CommentKey| ARRAY_CODES.contains(&key.code) && !oracle.contains(key);
+            if let Some(twice) = port.iter().find(is_added) {
+                let port: Vec<_> = port.iter().chain([twice]).cloned().collect();
+                assert_eq!(sanctions(&port, &oracle), [""; 0]);
+            }
             let (mut port, mut oracle) = (port, oracle);
             let shifted = if withheld > 0 { &mut oracle } else { &mut port };
             let place = shifted
@@ -7005,6 +7026,12 @@ mod tests {
             shifted[place.expect("a warning on an array")].column += 1;
             assert_eq!(sanctions(&port, &oracle), [""; 0]);
         }
+        // No function or subshell makes this one another variable.
+        let script = "#!/bin/bash\na=(1 2)\necho \"$a\"\n";
+        let (comments, _) = runner.check_one(script, None).expect("oracle runs");
+        let oracle = crate::oracle_keys(&comments);
+        assert!(codes(&oracle).contains(&2128));
+        assert!(sanctioned(script, "-", None, &[], &oracle, None).is_empty());
     }
 
     #[test]
