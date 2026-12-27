@@ -1235,6 +1235,61 @@ then gets a false SC2154.
 
 ---
 
+### 21. A redirection between the brackets of a test ends the parse
+
+**Reproduce**
+
+```sh
+cat > port.sh <<'EOF'
+PORT=$1
+[ "$PORT" -gt 0 2>/dev/null ] && echo $PORT
+EOF
+bash port.sh 53; dash port.sh 53; shellcheck -s bash port.sh
+printf '[ 1>2 ]\n' | shellcheck -s bash -
+printf '[ ! ]\n' | shellcheck -s bash -
+```
+
+**What the shells do.** Both print `53`. `[` is an ordinary command, and gets its
+words without the redirection, wherever that stands. So `[ 1>2 ]` gets no operand:
+the shell opens the file `2`, and the test fails. In `[ ! ]`, also with a redirection
+behind the `!`, the test is about the text `!` and succeeds. All 34 shells of the
+validity matrix that were at hand do the same. In `[[ .. ]]` bash refuses the
+redirection.
+
+**You get**
+
+```
+-:2:1: error: Couldn't parse this test expression. Fix to allow more checks. [SC1073]
+-:2:17: error: Expected test to end here (don't wrap commands in []/[[]]). Fix any mentioned problems and try again. [SC1072]
+```
+
+```
+-:1:4: error: > is for string comparisons. Use -gt instead. [SC2071]
+-:1:4: warning: This expression is constant. Did you forget the $ on a variable? [SC2050]
+-:1:5: error: You are missing a required space here. [SC1035]
+```
+
+```
+-:1:1: error: Couldn't parse this test expression. Fix to allow more checks. [SC1073]
+-:1:6: error: Unexpected . Fix any mentioned problems and try again. [SC1072]
+```
+
+**Port: fixed, not reproduced.** Deviation `upstream-false-parse-error`. The port
+reads the redirections of `[ .. ]` as those of the command, and `[ 1>2 ]` as an empty
+test with SC2212 and SC2210. It keeps upstream's error for a test without its `]`,
+for `[[ .. ]]` and for `[ -e f -a ! ]`, which bash refuses when it runs.
+
+A lone `<` or `>` behind an operand is still read as a comparison, as in
+`[ a > b ]` and `[ "$a" > 2 ]`, because SC2073 and SC2071 name that mistake. Behind a
+whole comparison or a lone `!` it is a redirection.
+
+The harness asks as in item 16. The twin has blanks where the redirection stood, and
+the redirection behind the `]`: `[ "$PORT" -gt 0             ] 2>/dev/null`. For
+`[ ! ]` it has `[ x ]`. A redirection on another line than the `]` has no twin, so
+that difference counts.
+
+---
+
 ## Consistent but surprising
 
 ### 6. An error positioned inside quotes that were never quotes

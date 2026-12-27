@@ -905,6 +905,88 @@ fn a_test_can_take_its_operator_from_an_expansion() {
     assert_eq!(codes(Shell::Bash, script), [2086, 2086]);
 }
 
+/// `[` is an ordinary command, so a redirection can stand anywhere among its words.
+#[test]
+fn a_test_can_have_a_redirection_between_its_brackets() {
+    for script in [
+        "[ \"$1\" -gt 0 2>/dev/null ]",
+        "[ \"$1\" -gt 2>/dev/null 0 ]",
+        "[ \"$1\" 2>/dev/null -gt 0 ]",
+        "[ 2>/dev/null \"$1\" -gt 0 ]",
+        "[ ! 2>/dev/null -e \"$1\" ]",
+        "[ \"$1\" -gt 0 >/dev/null 2>&1 ]",
+        "[ \"$1\" -gt 0 2>/dev/null -a \"$2\" -gt 0 ]",
+        "[ -t 0 <&3 ] || [ -t 1 >&2 ]",
+        "[ \"$1\" = x &>/dev/null ]",
+        "[ \"$1\" = x {fd}>/dev/null ]",
+        "[ \"$1\" = x <<< y ]",
+    ] {
+        assert!(is_analysed(Shell::Bash, script), "{script}");
+    }
+    let script = "if [ $1 -gt 0 2>/dev/null ]; then echo $1; fi";
+    for shell in [Shell::Bash, Shell::Dash, Shell::Sh] {
+        assert_eq!(codes(shell, script), [2086, 2086], "{shell:?}");
+    }
+    // The checks see the redirection.
+    let script = "[ \"$1\" -gt 0 2>$f ]; [ \"$1\" -gt 0 2>&1 >/dev/null ]";
+    assert_eq!(codes(Shell::Bash, script), [2154, 2086, 2069]);
+    // The outer test has one redirection. The other is that of the inner test.
+    let script = "[ \"$( [ 2>&1 \"$1\" \"$2\" \"$3\" ] )\" ] >/dev/null";
+    assert_eq!(codes(Shell::Bash, script), [0; 0]);
+    // A name can't start with a digit, so `{1}` is a word.
+    assert!(is_analysed(Shell::Bash, "[ {1}>/dev/null ]"));
+}
+
+/// Every shell opens the file `2` here, and tests nothing: a digit right before the `>` is a
+/// descriptor.
+#[test]
+fn a_digit_before_a_redirection_is_no_operand_of_a_test() {
+    assert_eq!(codes(Shell::Bash, "[ 1>2 ]"), [2212, 2210]);
+    assert_eq!(codes(Shell::Bash, "[ 2>/dev/null ]"), [2212]);
+    assert_eq!(codes(Shell::Bash, "[ \"$1\" > 2 ]"), [2071]);
+    assert_eq!(codes(Shell::Bash, "[ \"$1\" > \"$2\" ]"), [2073]);
+}
+
+/// A `!` with nothing to negate is a word, and the test succeeds.
+#[test]
+fn a_test_of_an_exclamation_mark_is_valid() {
+    for script in [
+        "[ ! ]",
+        "[ '!' ]",
+        "[ \\! ]",
+        "[ ! 2>/dev/null ]",
+        "[ ! >/dev/null ]",
+        "[ ! >/dev/null 2>&1 ]",
+    ] {
+        assert!(is_analysed(Shell::Bash, script), "{script}");
+        assert_eq!(codes(Shell::Bash, script), [2078], "{script}");
+    }
+    for (script, comparison) in [("[ a > b ]", 2073), ("[ 1 > 2 ]", 2071)] {
+        assert_eq!(codes(Shell::Bash, script), [comparison, 2050], "{script}");
+    }
+}
+
+/// `[` fails without its bracket, also where the error goes to `/dev/null`. Bash refuses the
+/// redirection in `[[ .. ]]`, and has no use for a `!` behind `-a`.
+#[test]
+fn a_malformed_test_with_a_redirection_still_does_not_parse() {
+    for script in [
+        "[ \"$1\" -gt 0 2>/dev/null",
+        "if [ \"$1\" -gt 0 2>/dev/null; then echo; fi",
+        "[ \"$1\" -gt 0 2>/dev/null]",
+        "[ \"$1\" -gt 0 2> ]",
+        "[ \"$1\" -gt 0 2>/dev/null 1 ]",
+        "[ \"$1\" -gt 2>/dev/null ]",
+        "[ grep x file 2>/dev/null ]",
+        "[[ \"$1\" -gt 0 2>/dev/null ]]",
+        "[ -e \"$1\" -a ! ]",
+        "[ !]",
+        "[[ ! ]]",
+    ] {
+        assert!(!is_analysed(Shell::Bash, script), "{script}");
+    }
+}
+
 /// Every shell sets `a` to nothing in each of these. Only in the second list can the next word
 /// have been meant as its value.
 #[test]

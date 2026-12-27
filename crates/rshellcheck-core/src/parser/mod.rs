@@ -508,6 +508,9 @@ pub struct Parser {
     after_single_bracket_test: Option<Position>,
     /// The index of the last `[` with an expansion in the place of an operator.
     unknown_test_operator: Option<usize>,
+    /// The redirections between the brackets of a `[ .. ]` that is not read to its end yet, with
+    /// the index of each.
+    test_redirections: Vec<(usize, Token)>,
     /// The index of each `[` whose test is read as a plain command.
     tests_by_word: std::collections::BTreeSet<usize>,
     /// The index of each `((` after a function name that opens no arithmetic. A command around it can
@@ -553,8 +556,8 @@ enum Disables {
 /// Whether the parser reads what the shell reads and upstream refuses: a `!` with
 /// nothing to negate, for bash, a here document whose word is partly quoted, a
 /// keyword that a line continuation splits, a function body without braces, a test
-/// whose operator comes from an expansion, two kinds of assignment in arithmetic, and a
-/// ShellCheck directive where no command can follow.
+/// whose operator comes from an expansion, a redirection or a lone `!` in `[ .. ]`, two kinds of
+/// assignment in arithmetic, and a ShellCheck directive where no command can follow.
 /// `Upstream` is also about a carriage return in a directive or behind a backslash in `${..}`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ReadingOfTheShell {
@@ -728,6 +731,7 @@ impl Parser {
             suspect_quotes: Vec::new(),
             after_single_bracket_test: None,
             unknown_test_operator: None,
+            test_redirections: Vec::new(),
             tests_by_word: std::collections::BTreeSet::new(),
             subshells_by_word: std::collections::BTreeSet::new(),
             coproc_body: None,
@@ -1249,6 +1253,8 @@ impl Parser {
     /// Undo everything read since `before`, the failures and the problems too.
     fn go_back_to(&mut self, before: Checkpoint) {
         self.committed = before.committed;
+        let index = before.mark.idx;
+        self.test_redirections.retain(|&(at, _)| at < index);
         self.reset(before.mark);
         self.notes.truncate(before.notes);
         self.problems.truncate(before.problems);

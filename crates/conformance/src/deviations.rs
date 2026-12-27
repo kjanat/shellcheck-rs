@@ -18,6 +18,7 @@
 //! explaining what upstream does and why the port refuses to, and a test in the
 //! port pinning the better behaviour.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -4158,8 +4159,10 @@ type Span = (Place, Place);
 struct Edit {
     /// The line and column where the replaced text starts.
     at: Place,
-    replaced: &'static str,
-    by: &'static str,
+    replaced: Cow<'static, str>,
+    by: Cow<'static, str>,
+    /// Where the text of `by` stood, behind the blank that it starts with.
+    carries: Option<Place>,
     /// The column from which on a position moves.
     moves_from: i64,
     /// Where the form starts, for its last edit. A range that starts before the form and ends with
@@ -4171,12 +4174,18 @@ struct Edit {
 }
 
 impl Edit {
-    fn new(at: Place, replaced: &'static str, by: &'static str) -> Self {
+    fn new(
+        at: Place,
+        replaced: impl Into<Cow<'static, str>>,
+        by: impl Into<Cow<'static, str>>,
+    ) -> Self {
+        let replaced = replaced.into();
         Self {
             at,
+            moves_from: at.1 + width(&replaced),
             replaced,
-            by,
-            moves_from: at.1 + width(replaced),
+            by: by.into(),
+            carries: None,
             closes: None,
             deeper: 0,
         }
@@ -4190,7 +4199,7 @@ impl Edit {
         }
     }
 
-    const fn closing(self, start: Place, deeper: i64) -> Self {
+    fn closing(self, start: Place, deeper: i64) -> Self {
         Self {
             closes: Some(start),
             deeper,
@@ -4486,29 +4495,47 @@ fn with_edits(script: &str, edits: &[&Edit]) -> Option<String> {
     let mut places = Vec::new();
     for edit in edits {
         let start = byte_at(script, edit.at.0, edit.at.1)?;
-        script[start..].starts_with(edit.replaced).then_some(())?;
+        script[start..].starts_with(&*edit.replaced).then_some(())?;
         places.push((start, *edit));
     }
     // The last edit of a form follows those inside the form.
     places.sort_by_key(|(start, _)| *start);
     let mut twin = script.to_string();
     for (start, edit) in places.into_iter().rev() {
-        twin.replace_range(start..start + edit.replaced.len(), edit.by);
+        twin.replace_range(start..start + edit.replaced.len(), &edit.by);
     }
     Some(twin)
 }
 
 /// The columns that the text of an edit takes.
 fn width(text: &str) -> i64 {
-    text.bytes().map(|_| 1).sum()
+    text.chars().map(|_| 1).sum()
 }
 
 /// The start and end column of a range in the twin.
 fn columns_after_edits(edits: &[&Edit], start: Place, end: Place) -> (i64, i64) {
+    let holds = |edit: &&&Edit| {
+        edit.carries
+            .is_some_and(|from| from <= start && end <= (from.0, from.1 + width(&edit.by) - 1))
+    };
+    if let Some(index) = edits.iter().position(|edit| holds(&edit)) {
+        // The text now stands behind the bracket, and behind what was put there before it.
+        let edit = edits[index];
+        let before = edits.iter().enumerate().filter(|(other, earlier)| {
+            earlier.at.0 == edit.at.0
+                && (earlier.at < edit.at || earlier.at == edit.at && *other < index)
+        });
+        let added: i64 = before
+            .map(|(_, earlier)| width(&earlier.by) - width(&earlier.replaced))
+            .sum();
+        let from = edit.carries.map_or(0, |from| from.1);
+        let distance = edit.at.1 + 1 + added - from;
+        return (start.1 + distance, end.1 + distance);
+    }
     let mut moved = (start.1, end.1);
     for edit in edits {
         let from = (edit.at.0, edit.moves_from);
-        let added = width(edit.by) - width(edit.replaced);
+        let added = width(&edit.by) - width(&edit.replaced);
         if start.0 == from.0 && start >= from {
             moved.0 += added;
         }
@@ -4547,6 +4574,8 @@ fn spellings(script: &str, filename: &str, shell: Option<&str>) -> Option<Vec<Sp
     parsed.root?.visit_preorder(&mut |token| {
         found.extend(function_without_braces(script, token, &span));
         found.extend(test_as_a_command(token, &span));
+        found.extend(redirection_in_a_test(script, token, &span));
+        found.extend(lone_exclamation_mark(script, token, &span));
         found.extend(arithmetic_for_upstream(token, &span));
     });
     found.into_iter().collect()
@@ -4615,6 +4644,76 @@ fn test_as_a_command(
         // SC1076 takes the `/` of `[ $op /bin ]` for arithmetic.
         advice: &[1076],
         place: (start, end),
+    });
+    vec![spelling]
+}
+
+/// The text of a token that stands on one line.
+fn text_of(script: &str, (start, end): Span) -> Option<String> {
+    let from = byte_at(script, start.0, start.1)?;
+    let to = byte_at(script, end.0, end.1)?;
+    (start.0 == end.0).then(|| script[from..to].to_string())
+}
+
+/// `[ $a -gt 0 ] 2>/dev/null` for `[ $a -gt 0 2>/dev/null ]`, with blanks where the redirection
+/// stood.
+fn redirection_in_a_test(
+    script: &str,
+    token: &Token,
+    span: &impl Fn(&Token) -> Option<Span>,
+) -> Vec<Option<Spelling>> {
+    use rshellcheck_core::ast::InnerToken;
+    let InnerToken::T_Redirecting { redirs, cmd } = &*token.inner else {
+        return Vec::new();
+    };
+    if !matches!(&*cmd.inner, InnerToken::T_Condition { .. }) {
+        return Vec::new();
+    }
+    let Some(test) = span(cmd) else {
+        return vec![None];
+    };
+    let is_inside = |place: &Option<Span>| place.is_none_or(|(start, _)| start < test.1);
+    let places = redirs.iter().map(span).filter(is_inside);
+    let spelling = |place: Option<Span>| {
+        let (start, end) = place?;
+        let moved = text_of(script, (start, end)).filter(|_| start.0 == test.1.0)?;
+        let blanks = " ".repeat(moved.chars().count());
+        let mut behind = Edit::new(test.1, "", format!(" {moved}"));
+        behind.carries = Some(start);
+        Some(Spelling {
+            probe: "[ 1 -gt 0 2>/dev/null ]\n".to_string(),
+            edits: vec![Edit::new(start, moved, blanks), behind],
+            // Upstream takes the redirection for an operator or an operand, or blames the word that
+            // a test inside it stands in.
+            advice: &[1019, 1027, 1035],
+            place: test,
+        })
+    };
+    places.map(spelling).collect()
+}
+
+/// `[ x ]` for `[ ! ]`: a test of one word.
+fn lone_exclamation_mark(
+    script: &str,
+    token: &Token,
+    span: &impl Fn(&Token) -> Option<Span>,
+) -> Vec<Option<Spelling>> {
+    use rshellcheck_core::ast::InnerToken;
+    let InnerToken::TC_Nullary { token: word, .. } = &*token.inner else {
+        return Vec::new();
+    };
+    if rshellcheck_core::ast_lib::get_literal_string(word).as_deref() != Some("!") {
+        return Vec::new();
+    }
+    let spelling = span(word).and_then(|place| {
+        let text = text_of(script, place)?;
+        let other = text.replace("\\!", "xx").replace('!', "x");
+        Some(Spelling {
+            probe: "[ ! ]\n".to_string(),
+            edits: vec![Edit::new(place.0, text, other)],
+            advice: &[],
+            place,
+        })
     });
     vec![spelling]
 }
@@ -7968,6 +8067,40 @@ mod tests {
             for shell in ["bash", "dash", "sh"] {
                 assert_only_the_exact_findings_are_sanctioned(&runner, shell, script);
             }
+        }
+    }
+
+    /// The oracle refuses most of these, and reads `[ 1>2 ]` as a comparison. It answers for
+    /// `[ $a -gt 0 ] 2>/dev/null` and `[ x ]`.
+    #[test]
+    fn a_redirection_in_a_test_needs_the_oracles_answer_for_one_behind_it() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        for script in [
+            "if [ $1 -gt 0 2>/dev/null ]; then echo $x; fi\n",
+            "[ \"$1\" -gt 0 2>é$f ]; echo $x\n",
+            "[ 2>/dev/null \"$1\" -gt 0 ]; echo $x\n",
+            "[ \"$1\" >>$f -gt 0 2>&1 ]; echo $x\n",
+            "\t[ $1 -gt 0 2>$f ] && [ $1 -le 9 2>$g ] >$h; echo $x\n",
+            "[ -n \"$( [ $1 -gt 0 2>$f ]; echo $x )\" 2>$g ]; echo $x\n",
+            "[ 1>2 ]; echo $x\n",
+            "[ ! ]; echo $x\n",
+            "[ '!' ]; echo $x\n",
+            "[ \\! ]; echo $x\n",
+            "[ ! 2>/dev/null ]; echo $x\n",
+            "[ ! >/dev/null 2>&1 ]; echo $x\n",
+        ] {
+            for shell in ["bash", "dash", "sh"] {
+                assert_only_the_exact_findings_are_sanctioned(&runner, shell, script);
+            }
+        }
+        // `]` is no file that a redirection of a test names. Both tools blame the same place.
+        for script in ["[-x f<]", "[ -x f <]", "[ -x f 2>]", "[ $1 -gt 0 2> ]"] {
+            let shell = Some("busybox");
+            let port = crate::port_keys(script, "-", shell).expect("port");
+            let (comments, _) = runner.check_one(script, shell).expect("oracle runs");
+            assert_eq!(port, crate::oracle_keys(&comments), "{script}");
         }
     }
 
