@@ -2350,10 +2350,10 @@ $ dash rc.common "$PWD/demo" enable; ls etc/rc.d
 K10demo  S95demo
 ```
 
-**Port: diverges.** Deviation `variables-of-rc-common`. With `rc.common` in the shebang, the
+**Port: diverges.** Deviation `variables-of-rc-common`. With `/etc/rc.common` in the shebang, the
 port knows the variables that `rc.common` and the `service.sh` it sources read, and the two
 that it sets. Any other variable still gets the warning, and so does one that is
-`local` to a function. The harness removes one of these from
+`local` to a function or set in a subshell. The harness removes one of these from
 the oracle's findings when `withheld_rc_common_warnings` in
 `crates/rshellcheck-core/src/analytics/mod.rs` reports the same one.
 

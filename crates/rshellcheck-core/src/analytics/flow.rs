@@ -1,6 +1,7 @@
 //! Data-flow checks (CFG based) from `ShellCheck.Analytics`.
 use crate::analyzer_lib::Out;
 use crate::analyzer_lib::Parameters;
+use crate::analyzer_lib::Scope;
 use crate::analyzer_lib::StackData;
 use crate::analyzer_lib::dist;
 use crate::analyzer_lib::fix_with;
@@ -73,7 +74,7 @@ fn is_run_by_rc_common(root: &Token) -> bool {
         return false;
     };
     matches!(&*shebang.inner, InnerToken::T_Literal(line)
-        if line.split_whitespace().nth(1).is_some_and(|file| file.ends_with("/rc.common")))
+        if line.split_whitespace().nth(1).is_some_and(|file| file == "/etc/rc.common"))
 }
 
 /// The names of `list` in a script that `/etc/rc.common` runs, and none in another.
@@ -103,6 +104,12 @@ pub(super) fn check_unused_assignments(params: &Parameters, root: &Token, out: &
     unused_assignments_except(params, with_rc_common(root, READ_BY_RC_COMMON), out);
 }
 
+/// Whether a command makes the variables that it names local to a function.
+fn makes_local(command: &Token) -> bool {
+    let name = crate::analyzer_lib::get_command_name(command);
+    matches!(name.as_deref(), Some("local" | "declare" | "typeset"))
+}
+
 fn unused_assignments_except(params: &Parameters, read_elsewhere: &[&str], out: &mut Out) {
     if params.has_allexport() {
         return;
@@ -120,22 +127,38 @@ fn unused_assignments_except(params: &Parameters, read_elsewhere: &[&str], out: 
         references.insert((*v).to_string());
     }
     // assignments: Map.fromList (last write per name), only real variable names.
-    let mut assignments: BTreeMap<String, (Token, Token)> = BTreeMap::new();
+    // Each with whether its value outlives the scope that it stands in.
+    let mut assignments: BTreeMap<String, (Token, bool)> = BTreeMap::new();
+    let mut scopes: Vec<(Scope, Vec<&str>)> = Vec::new();
     for sd in flow {
+        match sd {
+            StackData::StackScope(scope) => scopes.push((scope.clone(), Vec::new())),
+            StackData::StackScopeEnd => {
+                scopes.pop();
+            }
+            _ => {}
+        }
         if let StackData::Assignment(base, token, name, _) = sd
             && crate::cfg::is_variable_name(params.dialect, name)
             && !matches!(&*base.inner, InnerToken::T_BatsTest { .. })
             && !matches!(&*base.inner, InnerToken::T_SimpleCommand { words, .. }
                 if words.first().and_then(crate::ast_lib::get_literal_string).as_deref() == Some("run"))
         {
-            assignments.insert(name.clone(), (base.clone(), token.clone()));
+            if makes_local(base)
+                && let Some((_, locals)) = scopes.last_mut()
+            {
+                locals.push(name);
+            }
+            let outlives = !scopes.iter().any(|(scope, locals)| {
+                matches!(scope, Scope::SubshellScope(_)) || locals.contains(&name.as_str())
+            });
+            assignments.insert(name.clone(), (token.clone(), outlives));
         }
     }
 
     // unused = assignments not in references (Map.assocs -> sorted by name).
-    for (name, (base, token)) in &assignments {
-        let is_read_elsewhere = read_elsewhere.contains(&name.as_str())
-            && crate::analyzer_lib::get_command_name(base).as_deref() != Some("local");
+    for (name, (token, outlives)) in &assignments {
+        let is_read_elsewhere = *outlives && read_elsewhere.contains(&name.as_str());
         if references.contains(name) || is_read_elsewhere {
             continue;
         }

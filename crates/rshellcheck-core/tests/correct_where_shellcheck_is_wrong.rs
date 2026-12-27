@@ -1923,8 +1923,22 @@ fn rc_common_reads_and_sets_variables_of_the_script() {
         found.sort_unstable();
         assert_eq!(found, expected, "{shebang}");
     }
-    // `START` is gone when the function returns.
-    let script = "#!/bin/sh /etc/rc.common\nstart_service() { local START=95; }\n";
-    let codes = codes(Shell::Sh, script);
+    // `START` is gone when the function or the subshell ends.
+    for (command, warnings) in [
+        ("start_service() { local START=95; }", 1),
+        ("start_service() { local START; START=95; }", 1),
+        ("start_service() { typeset START=95; }", 1),
+        ("(START=95)", 1),
+        ("start_service() { local x; }; START=95; echo \"$x\"", 0),
+        (
+            "start_service() { SERVICE_DAEMONIZE=1; service_start /bin/x; }",
+            0,
+        ),
+    ] {
+        let codes = codes(Shell::Sh, &format!("#!/bin/sh /etc/rc.common\n{command}\n"));
+        let found = codes.iter().filter(|code| **code == 2034).count();
+        assert_eq!(found, warnings, "{command}: {codes:?}");
+    }
+    let codes = codes(Shell::Sh, "#!/bin/sh /opt/rc.common\nSTART=95\n");
     assert!(codes.contains(&2034), "{codes:?}");
 }
