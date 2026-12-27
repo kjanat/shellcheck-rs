@@ -57,7 +57,7 @@ CI publishes its summary after uploading `bench-results`. Evidence links use tha
 
 If a candidate exceeds its batch budget during repeated timing, the remaining candidates and workloads continue. Its completed raw samples remain available, and its report uses the initial full sweep as a single observation with the timeout reason, without a confidence interval or winner badge. Incomplete Hyperfine exports are kept as `.incomplete` files.
 
-Workloads cover startup, small/medium/large scripts, JSON formatting, and a batch of 120 files. They are generated from a fixed seed and checked against their checksums before timing. These are controlled workloads; their results do not establish performance on every real script.
+Workloads cover startup, small/medium/large scripts, JSON formatting, and a batch of 120 files. They are generated from a fixed seed and checked against their checksums before timing. The default command makes them again when the generator or the seed changed; `bench run` uses the corpus as it is. These are controlled workloads; their results do not establish performance on every real script.
 
 ## Omarchy: real shell workloads
 
@@ -77,11 +77,21 @@ Routine CI runs **five shuffled rounds of four timed runs, with one warm-up per 
 
 **h2r has a total measurement budget of 10 minutes**, including initial checks, warm-ups and timed samples across all workloads. Its complete Omarchy GCC sweep runs first, before overlapping groups can consume the budget. Every later process gets only the remaining allowance; reaching the cap kills the process group and skips subsequent h2r work. Reports show budget-limited and skipped rows explicitly. If the full sweep itself reaches the cap, coverage is incomplete; no successful sweep or output agreement is claimed. Other candidates continue. Compilation and cache restoration remain separate. `--h2r-budget-seconds` defaults to 600 locally, and CI explicitly sets 600.
 
-Local defaults retain five rounds, ten timed runs, and three warm-ups, with sampling budgets of **60 seconds** for Omarchy and **15 seconds** for synthetic workloads. `--max-run-seconds` overrides all workload budgets; workflow inputs allow an explicitly larger benchmark. Initial output/RSS sweeps have a separate hard timeout: 20 minutes when Omarchy workloads are selected, or 10 minutes for synthetic-only runs; `--timeout` overrides that limit. Corpus changes do not invalidate candidate binaries; CI caches the pinned Omarchy source separately.
+Local defaults retain five rounds, ten timed runs, and three warm-ups, with sampling budgets of **60 seconds** for Omarchy and **15 seconds** for synthetic workloads. `--max-run-seconds` overrides all workload budgets; workflow inputs allow an explicitly larger benchmark. Initial output/RSS sweeps have a separate hard timeout: 20 minutes when Omarchy workloads are selected, or 10 minutes for synthetic-only runs; `--timeout` overrides that limit. The corpus is not part of a candidate's identity; CI caches the pinned Omarchy source separately.
 
 The previous CI run spent **25 minutes** on h2r's initial checks alone. With the total h2r cap and routine sampling policy, its recorded timings predict the measurement stage to be shorter, but do not establish a runtime for the current workflow. Uncached h2r compilation adds its separate build time.
 
-Every candidate runs on the same inputs, in shuffled rounds, under its own hyperfine process so peak RSS belongs to that candidate. Verdicts use seeded bootstrap intervals and Holm-adjusted Mann–Whitney tests. Complete statistics and quality flags stay in `summary.json`.
+Every candidate runs on the same inputs, in shuffled rounds, under its own hyperfine process so peak RSS belongs to that candidate. Complete statistics and quality flags stay in `summary.json`.
+
+### How a verdict is made
+
+Runs of the same round share the state of the machine. Four runs in a slow moment say "slow" once, not four times, so a test over all runs finds differences that are only noise. The comparison therefore counts rounds, not runs:
+
+1. Each round gives one ratio: the candidate's median time in that round, divided by the baseline's. Both ran next to each other, so what slows the whole round cancels out.
+2. A paired t-test on the logarithms of these ratios, with one degree of freedom less than there are rounds, gives the 95% interval and the p-value. The time ratio in the table is their geometric mean. It can differ a little from the ratio of the two medians in the table, which cover all rounds.
+3. "Faster" and "slower" need an interval that excludes 1 and a p-value below 0.05 after Holm's correction for all comparisons in the report.
+
+A comparison needs at least two rounds. To find smaller differences, add rounds: more runs per round help much less. The test assumes that rounds are independent of each other. The intervals of a single candidate in `summary.json` describe its recorded runs only; no verdict uses them.
 
 Preparation, builds, workloads, and runs live under ignored `.bench/`. Each completed run contains:
 
@@ -94,11 +104,17 @@ precheck/      outputs, errors, and diffs; the judge's verdicts (*.judge.json)
                and its standard error (*.judge.stderr)
 ```
 
+A `*.judge.json` file is there only when the judge ended by itself with one verdict for every file. In every other case its whole output is in `*.judge.stderr`.
+
+An output directory belongs to one run. A second run that wants the same `--out` stops with an error, also while the first is still busy. Runs on the same corpus wait for each other, so with one corpus the error comes only after the first run has ended. After an interrupted run you can use the directory again: the next run first removes the raw and pre-check files of the old one. A timeout, Ctrl-C or an error also stops every process that the run started, and removes its temporary files.
+
 `bench report` regenerates the report and statistics from `run.json`. For timing plots, use `uv run --no-project --with-editable "./benchmarks[plots]" bench report <run> --plots`. Archive a complete run under `benchmarks/results/`. The historical `2026-09-28-local` archive has no raw `run.json` and remains a historical snapshot.
 
 ## Expensive builds and caching
 
-Preparation resolves refs once and builds the exact revision. Completed binaries and manifests are cached by source identity, platform/ABI, locked toolchain, and preparation recipe. A valid binary cache hit skips compilation. Changing report code or workloads does not invalidate candidate builds.
+Preparation resolves refs once and builds the exact revision. Completed binaries and manifests are cached by source identity, platform/ABI, locked toolchain, and preparation recipe. A valid binary cache hit skips compilation. Changing report code or workloads does not invalidate builds of candidates from another repository or branch.
+
+The source identity covers the commit and every file of the checkout. This benchmark lives in the same repository as `rshellcheck`, so a new commit here gives that candidate a new identity, even when the commit only touches `benchmarks/`. The build is then repeated, mostly from the cached layers. That costs some time, but it can never reuse a binary that belongs to other sources.
 
 Tool versions come from the candidate's lockfile, with the harness mise environment supplying unlocked tools (upstream ShellCheck and the handwritten port have no lockfile). `upstream-release` is the mise-installed release binary and needs no build. A `build = "cabal"` candidate builds `<package>:exe:<binary>` with Cabal in the candidate's build directory and publishes the executable Cabal lists. Builds use two Cargo workers by default. Prepared binaries have content-addressed paths, so preparing a new revision preserves binaries referenced by earlier runs.
 

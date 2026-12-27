@@ -540,6 +540,16 @@ def publish(args: Args, destination: Path) -> None:
     )
 
 
+def generator() -> str:
+    """Names the code that writes the workloads, so that a corpus made by an
+    older version of it can be told apart."""
+    data = b"".join(
+        Path(__file__).with_name(name).read_bytes()
+        for name in ("corpus.py", "omarchy.py")
+    )
+    return f"src/bench/corpus.py@{hashlib.sha256(data).hexdigest()[:16]}"
+
+
 def corpus_lock(path: Path):
     path = path.resolve()
     return locked(path.parent, f"corpus-{path.name}")
@@ -576,7 +586,7 @@ def generate(args: Args, out: Path) -> CorpusManifest:
         sources["omarchy"] = identity
     manifest = CorpusManifest(
         seed=args.seed,
-        generator="src/bench/corpus.py",
+        generator=generator(),
         files=entries,
         sha256=hashlib.sha256(
             "".join(f"{k}:{entries[k].sha256}\n" for k in sorted(entries)).encode()
