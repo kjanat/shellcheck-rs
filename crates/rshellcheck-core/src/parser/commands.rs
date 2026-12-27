@@ -4,7 +4,6 @@ use super::AssignmentMode;
 use super::Dashed;
 use super::Dialect;
 use super::EndInTheShell;
-use super::EndOfUpstream;
 use super::Failure;
 use super::FailureOrigin;
 use super::HereDocBody;
@@ -17,7 +16,6 @@ use super::PendingHereDoc;
 use super::Position;
 use super::QUOTABLE_CHARS;
 use super::Quoted;
-use super::ReadingOfTheShell;
 use super::Severity;
 use super::Shell;
 use super::Token;
@@ -513,7 +511,6 @@ impl Parser {
 
     pub(super) async fn read_and_or(&mut self, stk: &mut Stk) -> PResult<Token> {
         let ann_start = self.pos();
-        let start = self.idx;
         let (mut annotations, places) = self.read_annotations(stk).await;
         // The parse failed before `withAnnotations`, so none of them covers the
         // error.
@@ -521,7 +518,7 @@ impl Parser {
             return Err(());
         }
         self.allspacing_no_newline();
-        if self.are_idle_directives(stk, start, &places).await {
+        if self.are_idle_directives(stk, &places).await {
             self.end_of_idle_directives = Some(self.idx);
             annotations.clear();
         }
@@ -781,7 +778,6 @@ impl Parser {
             // for every dialect and so throws away the whole file's
             // analysis over a line bash runs. See PARITY-NOTES.md,
             // `upstream-false-parse-error`.
-            self.reading_of_the_shell = ReadingOfTheShell::Taken;
             let here = self.pos();
             let id = self.next_id_between(here, here);
             let nothing = Token::new(
@@ -807,7 +803,7 @@ impl Parser {
     /// word, so `!#` is one word and every shell treats it as a command name.
     /// That keeps upstream's reading, and its error.
     fn empty_negation_ok(&self) -> bool {
-        if self.reading_of_the_shell.is_refused() || self.parse_shell_type() != Shell::Bash {
+        if self.parse_shell_type() != Shell::Bash {
             return false;
         }
         match self.peek() {
@@ -950,8 +946,7 @@ impl Parser {
         let start = self.pos();
         let m = self.mark();
         // try { string "coproc"; spacing1 }
-        let split = self.split_coproc();
-        if let Some(length) = split {
+        if let Some(length) = self.split_coproc() {
             for _ in 0..length {
                 self.bump();
             }
@@ -963,9 +958,6 @@ impl Parser {
         if self.spacing1().is_err() {
             self.reset(m);
             return Err(());
-        }
-        if split.is_some() {
-            self.reading_of_the_shell = ReadingOfTheShell::Taken;
         }
         self.keywords.push((start, end));
         // Every command tries `coproc` first. Only one that has the keyword
@@ -1344,8 +1336,6 @@ impl Parser {
         // The dialect is the one being checked, not one derived from the
         // sourced file's name (`prop_sourcedFileUsesOriginalShellExtension`).
         sub.shell_hint = self.shell_hint;
-        sub.reading_of_the_shell = self.reading_of_the_shell.for_sub_parse();
-        sub.end_of_upstream = self.end_of_upstream;
         sub.parse_dialect = self.parse_dialect;
         sub.script_file = super::ScriptFile::Sourced;
         sub.next_id = self.next_id;
@@ -1380,18 +1370,6 @@ impl Parser {
             // `inSeparateContext` the problems, so nothing of the attempt is
             // kept -- not even the ids, which Parsec's state holds as well.
             return None;
-        }
-        if sub.outcome >= super::Outcome::RefusedExpressionInAText {
-            // As in [`super::finish_parse`]. Upstream has no tree for most of these files.
-            let upstream = super::ReadingOfTheShell::Upstream;
-            let reading = std::mem::replace(&mut self.reading_of_the_shell, upstream);
-            let directives = std::mem::take(&mut self.directives_as_comments);
-            let end = std::mem::replace(&mut self.end_of_upstream, sub.end_of_upstream);
-            let root = stk.run(|stk| self.sub_read(stk, name, script)).await;
-            self.reading_of_the_shell = reading;
-            self.directives_as_comments = directives;
-            self.end_of_upstream = end;
-            return root;
         }
         self.next_id = sub.next_id;
         self.next_serial = sub.next_serial;
@@ -1813,11 +1791,7 @@ impl Parser {
         } else {
             self.sub_parse_array_index(stk, pos, src, text).await
         }?;
-        Some(if self.drops_late_heredocs() {
-            index
-        } else {
-            self.reattach_heredocs(index, first)
-        })
+        Some(self.reattach_heredocs(index, first))
     }
 
     pub(super) async fn reparse_indexed_element(
@@ -2781,45 +2755,10 @@ impl Parser {
         Ok(str)
     }
 
-    /// Gives the here document whose body starts here the end token of the shell, where a line is
-    /// that token or where upstream ends the document at another line. The end token of upstream
-    /// keeps the quotes of a word like `'a'b`, which the shell removes. Where neither token ends
-    /// the document, upstream's stays, for the messages. See PARITY-NOTES.md,
-    /// `upstream-false-parse-error`.
-    fn end_here_doc_as_the_shell_does(&mut self, hd: &mut PendingHereDoc) {
+    /// Gives a here document the end token of the shell, which removes the quotes of a word like
+    /// `'a'b`. See PARITY-NOTES.md, `upstream-false-parse-error`.
+    fn end_here_doc_as_the_shell_does(hd: &mut PendingHereDoc) {
         let end = &hd.end_in_the_shell;
-        let is_refused = self.reading_of_the_shell.is_refused();
-        if is_refused && self.end_of_upstream == EndOfUpstream::AsInTheShell
-            || end.can_be_a_line && end.token == hd.delim
-        {
-            return;
-        }
-        let mut ends_for_upstream = false;
-        let mut ends_for_the_shell = false;
-        for line in self.input[self.idx..].split(|character| *character == '\n') {
-            let line: String = line.iter().collect();
-            let unindented = match hd.dashed {
-                Dashed::Dashed => line.trim_start_matches('\t'),
-                Dashed::Undashed => &line,
-            };
-            ends_for_the_shell = end.can_be_a_line && unindented == end.token;
-            if ends_for_the_shell {
-                break;
-            }
-            ends_for_upstream |=
-                split_here_doc_end(&line, &hd.delim).is_some_and(|(leading, _, trailer)| {
-                    trailer.is_empty() && is_here_doc_indent(leading, hd.dashed)
-                });
-        }
-        if !ends_for_the_shell && !ends_for_upstream {
-            return;
-        }
-        if !is_refused {
-            self.reading_of_the_shell = ReadingOfTheShell::Taken;
-        }
-        if ends_for_upstream {
-            self.end_of_upstream = EndOfUpstream::InABody;
-        }
         hd.delim.clone_from(&end.token);
         hd.quoted = end.quoted;
         hd.can_end = end.can_be_a_line;
@@ -2834,7 +2773,7 @@ impl Parser {
         }
         let pending: Vec<PendingHereDoc> = std::mem::take(&mut self.pending_heredocs);
         for mut hd in pending {
-            self.end_here_doc_as_the_shell_does(&mut hd);
+            Self::end_here_doc_as_the_shell_does(&mut hd);
             // `swapContext`: the body is read long after the redirection was
             // parsed, so the diagnostics name the `<<` and what contained it.
             let outer = std::mem::replace(&mut self.contexts, hd.contexts.clone());
@@ -3225,7 +3164,6 @@ impl Parser {
                 "Parsing stopped here. Mismatched keywords or invalid parentheses?",
             )
         };
-        self.outcome = self.outcome.max(super::Outcome::Refused);
         self.problem_at(p, p, Severity::ErrorC, code, message);
         if self.needs_error(Some(code)) {
             let error = self.unread_rest(stk, code).await;

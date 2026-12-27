@@ -16,9 +16,6 @@
 - `rshellcheck_core::parser::parse_script_ignoring_disables` parses a script as
   `parse_script_as` does, but as if no directive disabled a code. So it also returns
   the syntax error that a `disable=` hides.
-- `rshellcheck_core::parser::parse_script_as_upstream` and
-  `ParsedScript::parse_as_upstream` give a syntax error where ShellCheck has a false one
-  that the port otherwise leaves out.
 - SC9003, an error for a bash script that ShellCheck accepts and bash refuses,
   such as `git[ "$a"`, `a | then b`, `a=(1 (2 3))` and `[[ $a -xz $b ]]`.
   `ParsedScript::syntax_error` returns it too.
@@ -70,6 +67,10 @@
   are valid. Dash has neither keyword. The parser refused them.
 - `f() if a; then for i in 1; { b; }; fi` is a syntax error in a script for `sh` or `dash`,
   as in ShellCheck. The parser found such a loop only where it was the whole body.
+- A script that does not parse gets the error of what the shell reads. The parser read such
+  a script a second time, as ShellCheck does, and gave the errors of that. So
+  `if true; th\` and `en echo ok` gave "Expected 'then'" instead of "Couldn't find 'fi'",
+  and `[[ $1 == ]]b` blamed the `==` instead of the end, where the `]]` is missing.
 - `$((1 ? (2 + 3) = 4 : 5))` gets the errors of ShellCheck again. Bash and dash refuse an
   assignment to anything but a variable.
 - A dash such as `–` in the index of an assignment, as in `a[x – 1]=2`, no longer gets

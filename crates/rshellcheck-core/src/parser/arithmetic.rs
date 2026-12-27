@@ -5,7 +5,6 @@ use super::NestedText;
 use super::PResult;
 use super::Parser;
 use super::Position;
-use super::ReadingOfTheShell;
 use super::Severity;
 use super::Shell;
 use super::Token;
@@ -381,9 +380,7 @@ impl Parser {
         first: Token,
     ) -> PResult<Token> {
         let is_bash = self.parse_shell_type() == Shell::Bash;
-        if self.reading_of_the_shell.is_refused()
-            || !(is_bash || matches!(self.parse_shell_type(), Shell::Sh | Shell::Dash))
-        {
+        if !(is_bash || matches!(self.parse_shell_type(), Shell::Sh | Shell::Dash)) {
             return Ok(first);
         }
         let m = self.mark();
@@ -402,7 +399,6 @@ impl Parser {
             self.failure = failure;
             return Ok(only);
         }
-        self.reading_of_the_shell = ReadingOfTheShell::Taken;
         let id = self.next_id_between(start, self.pos());
         Ok(Token::new(id, InnerToken::TA_Sequence(list)))
     }
@@ -664,7 +660,6 @@ impl Parser {
             Err(()) => self.reset(m),
         }
         if self.is_name_with_an_expansion() {
-            self.reading_of_the_shell = ReadingOfTheShell::Taken;
             return stk.run(|stk| self.read_arith_expansion(stk)).await;
         }
         match self.read_arith_variable(stk).await {
@@ -685,7 +680,6 @@ impl Parser {
             .take_while(|c| c.is_ascii_alphanumeric() || **c == '_')
             .count();
         self.parse_shell_type() == Shell::Bash
-            && !self.reading_of_the_shell.is_refused()
             && name > 0
             && !self.peek().is_some_and(|c| c.is_ascii_digit())
             && matches!(self.peek_at(name), Some('$' | '`'))
@@ -757,7 +751,6 @@ impl Parser {
     async fn read_arith_index_of_expansion(&mut self, stk: &mut Stk) -> PResult<Token> {
         let start = self.pos();
         self.char('[')?;
-        self.reading_of_the_shell = ReadingOfTheShell::Taken;
         let index = stk.run(|stk| self.read_arith_sequence(stk)).await?;
         self.char(']')?;
         self.positions.insert(index.id(), (start, self.pos()));
@@ -768,7 +761,6 @@ impl Parser {
     /// `${name}_list`, and not `list`, which `readVariable` reads.
     fn can_have_an_index(&self, operand: &[Token]) -> bool {
         self.parse_shell_type() == Shell::Bash
-            && !self.reading_of_the_shell.is_refused()
             // Bash refuses `${name}[1][2]`.
             && !operand
                 .iter()

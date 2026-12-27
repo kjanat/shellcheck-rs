@@ -5,7 +5,6 @@ use super::InnerToken;
 use super::PResult;
 use super::Parser;
 use super::Position;
-use super::ReadingOfTheShell;
 use super::Severity;
 use super::Shell;
 use super::Token;
@@ -105,7 +104,6 @@ impl Parser {
         {
             self.go_back_to(before);
             if self.is_test_with_an_unknown_operator(stk).await {
-                self.reading_of_the_shell = ReadingOfTheShell::Taken;
                 self.tests_by_word.insert(m.idx);
                 return self.read_simple_command(stk).await;
             }
@@ -207,8 +205,7 @@ impl Parser {
         single: bool,
         comparison_is_complete: bool,
     ) -> PResult<()> {
-        let is_read = single && !self.reading_of_the_shell.is_refused();
-        while is_read && self.test_redirection_ahead(comparison_is_complete) {
+        while single && self.test_redirection_ahead(comparison_is_complete) {
             let index = self.idx;
             let redirection = self.read_io_redirect(stk).await?;
             // What a rewound attempt read from here is read again.
@@ -222,10 +219,7 @@ impl Parser {
     /// Whether the only word of `[ .. ]` is a `!`, however it is quoted. The test is
     /// then about that text, and succeeds. A `!` only negates what follows it.
     async fn is_lone_exclamation_mark(&mut self, stk: &mut Stk, single: bool) -> bool {
-        if !single
-            || self.reading_of_the_shell.is_refused()
-            || !matches!(self.peek(), Some('!' | '\\' | '\'' | '"'))
-        {
+        if !single || !matches!(self.peek(), Some('!' | '\\' | '\'' | '"')) {
             return false;
         }
         let before = self.checkpoint();
@@ -328,7 +322,7 @@ impl Parser {
         let has_operands = matches!(
             self.parse_shell_type(),
             Shell::Bash | Shell::Sh | Shell::Dash
-        ) && !self.reading_of_the_shell.is_refused();
+        );
         let is_followed = !matches!(self.peek(), None | Some(']' | ')' | '\\' | '\n'));
         if has_operands && is_followed && (may_be_an_operator(x) || self.expansion_ahead()) {
             self.unknown_test_operator = self.open_starts.last().copied();
@@ -814,7 +808,6 @@ impl Parser {
 
     pub(super) async fn read_cond_unary(&mut self, stk: &mut Stk, single: bool) -> PResult<Token> {
         if !single && self.is_dash_word_compared() {
-            self.reading_of_the_shell = ReadingOfTheShell::Taken;
             return Err(());
         }
         let start = self.pos();
@@ -1195,7 +1188,6 @@ impl Parser {
         // inside the lookahead happens.
         let starts_with_brackets = !single && self.is_word_after_brackets();
         if starts_with_brackets {
-            self.reading_of_the_shell = ReadingOfTheShell::Taken;
         } else {
             let m = self.mark();
             self.spacing();
@@ -1319,7 +1311,7 @@ impl Parser {
     }
 
     fn reads_tests_as_bash(&self) -> bool {
-        self.parse_shell_type() == Shell::Bash && !self.reading_of_the_shell.is_refused()
+        self.parse_shell_type() == Shell::Bash
     }
 
     /// `readRegex`: the RHS of `=~`. `many1 readPart`, then trailing spacing.

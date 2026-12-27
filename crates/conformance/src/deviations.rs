@@ -131,6 +131,12 @@ const SPLIT_KEYWORD: Deviation = Deviation {
     what: "the port reads a keyword that a line continuation splits, as the shell does",
 };
 
+const LATER_STOP: Deviation = Deviation {
+    id: "later-parse-stop",
+    what: "the shell refuses this script too, but reads past the place where upstream stops, and the \
+           port stops where the shell does",
+};
+
 const BACKTICKS_OVER_LINES: Deviation = Deviation {
     id: "backticks-over-lines",
     what: "the port gives SC2016 for a command in backticks over several lines, as upstream does \
@@ -1635,10 +1641,9 @@ fn without_guards_after_a_line_feed(
     (rest.len() < port.len()).then_some(rest)
 }
 
-/// What the port finds where it drops the body of each here document that upstream drops. The
-/// evidence is that the port finds all of that as upstream reads the script, and that what it finds
-/// besides, or no more, comes from these bodies: a finding inside one or on a variable that one
-/// uses.
+/// What the port finds without the body of each here document that upstream drops. It gets that from
+/// the script with blanks in place of these bodies. The evidence is that what it finds besides, or no
+/// more, in the script itself comes from them: a finding inside one or on a variable that one uses.
 fn without_late_here_documents(
     script: &str,
     filename: &str,
@@ -1671,7 +1676,8 @@ fn without_late_here_documents(
         })
         .collect();
     let own = crate::port_keys(script, filename, shell).ok()?;
-    let mut upstream = crate::port_keys_as_upstream(script, filename, shell).ok()?;
+    let without_bodies = with_blanks_at(script, &bodies)?;
+    let mut upstream = crate::port_keys(&without_bodies, filename, shell).ok()?;
     let is_in_a_body = |key: &CommentKey| {
         let (start, end) = ((key.line, key.column), (key.end_line, key.end_column));
         bodies.iter().any(|body| body.0 <= start && end <= body.1)
@@ -3588,6 +3594,7 @@ const CLASSES: &[&Deviation] = &[
     &UNCLOSED_TEST_QUOTE,
     &FUNCTION_TAIL_CD,
     &BATS_TEST_WITHOUT_NAME,
+    &LATER_STOP,
     &FALSE_PARSE_ERROR,
 ];
 
@@ -3875,7 +3882,53 @@ fn explain_as_a_whole(
     {
         return with(&BATS_TEST_WITHOUT_NAME, Some(rest));
     }
-    None
+    let is_later = || stops_later(script, filename, shell, port, oracle).unwrap_or(false);
+    (enabled(&LATER_STOP) && is_later()).then(|| vec![&LATER_STOP])
+}
+
+/// Whether both tools refuse a script, and only the port stops where the shell does. The evidence is
+/// that the shell refuses the script, and reads it as far as the port does: up to the port's stop, it
+/// misses nothing but the rest. The two must find the same before the construct that the oracle
+/// can't read. A script that the shell accepts has no such stop, so there the difference stands.
+fn stops_later(
+    script: &str,
+    filename: &str,
+    shell: Option<&str>,
+    port: &[CommentKey],
+    oracle: &[CommentKey],
+) -> Option<bool> {
+    let place_of = |keys: &[CommentKey], code: i64| {
+        let mut found = keys.iter().filter(|k| k.code == code);
+        found.next().map(|k| (k.line, k.column))
+    };
+    let (ours, theirs) = (place_of(port, 1072), place_of(oracle, 1072)?);
+    // The port gives one of these where a script goes on behind its last command.
+    let ours = ours
+        .or_else(|| place_of(port, 1088))
+        .or_else(|| place_of(port, 1089))?;
+    let construct = place_of(oracle, 1073).unwrap_or(theirs).min(theirs);
+    let before = |keys: &[CommentKey]| -> Vec<CommentKey> {
+        let is_before = |k: &&CommentKey| {
+            !FATAL_PARSE_CODES.contains(&k.code) && (k.line, k.column) < construct
+        };
+        keys.iter().filter(is_before).cloned().collect()
+    };
+    let is_the_answer = crate::port_keys(script, filename, shell).ok()? == port;
+    if ours <= theirs || before(port) != before(oracle) || !is_the_answer {
+        return Some(false);
+    }
+    // A refused script has no tree, so its shebang or the option names the shell.
+    let dialect = port_dialect(script, filename, shell);
+    if dialect.is_added() {
+        return Some(false);
+    }
+    let read = script.get(..byte_at(script, ours.0, ours.1)?)?;
+    let (interpreter, reads_on) = match dialect.floor() {
+        Shell::Bash => ("bash", crate::syntax_errors::bash_reads_to_the_end(read)?),
+        Shell::Sh | Shell::Dash => ("dash", crate::syntax_errors::dash_reads_to_the_end(read)?),
+        Shell::Ksh | Shell::BusyboxSh => return Some(false),
+    };
+    Some(reads_on && shell_accepts(script, interpreter) == Some(false))
 }
 
 /// The classes of what else differs, where the oracle misses a keyword that a line continuation
@@ -5437,9 +5490,9 @@ fn quoted_here_document(
 }
 
 /// The classes of what else differs, where the oracle ends a here document at a line that is part
-/// of the body for the shell, and reads the text below as commands. The evidence is that the port
-/// finds what the oracle finds when it reads the script as upstream does, and the oracle's own
-/// answer on the twin of the script, where the port finds the same as in the script.
+/// of the body for the shell, and reads the text below as commands. The evidence is the oracle's own
+/// answer on the twin of the script, which only spells the word behind `<<` in another way. The port
+/// finds the same there as in the script.
 fn here_document_ended_early(
     classes: &[&'static Deviation],
     script: &str,
@@ -5452,7 +5505,9 @@ fn here_document_ended_early(
     let (twin, [in_the_twin, end]) = here_document_twin(script, filename, shell)
         .map(|twin| (twin, [(0, 0); 2]))
         .or_else(|| twin_of_a_refused_script(script, filename, shell))?;
-    if crate::port_keys_as_upstream(script, filename, shell).ok()? != oracle {
+    // Where the oracle refuses the dialect, it says the same of both, and the word is not the reason.
+    let answer = |script| answer_in_the_dialect(classes, script, filename, shell, runner?);
+    if answer(script)? != oracle || answer(&twin)? == oracle {
         return None;
     }
     let in_the_script = |key: &CommentKey| {
@@ -5513,10 +5568,9 @@ fn refused_carriage_returns(
     if !script.contains('\r') {
         return None;
     }
-    // Where the port stops as upstream does, the two must agree on all of the script.
-    let upstream = crate::port_keys_as_upstream(script, filename, shell).ok()?;
-    let others = except(classes, &FALSE_PARSE_ERROR);
-    agree_or_explain(&others, script, filename, shell, &upstream, oracle, runner)?;
+    if answer_in_the_dialect(classes, script, filename, shell, runner?)? != oracle {
+        return None;
+    }
     let reported = crate::port_keys(script, filename, shell).ok()?;
     let (twin, rest) =
         twin_without_carriage_returns((script, filename, shell), &reported, port, oracle, runner?)?;
@@ -5526,14 +5580,42 @@ fn refused_carriage_returns(
     if !["bash", "dash"].into_iter().all(reads_on) {
         return None;
     }
-    // The oracle can stop before it refuses the dialect, so the class for that one counts too. Once
-    // it does, the comparison is with the dialect's floor.
-    let answer = if classes.iter().any(|class| class.id == ADDED_DIALECT.id) {
-        oracle_on_a_twin(runner?, &twin, filename, shell)?
-    } else {
-        answer_for_a_twin(&twin, filename, shell, runner?)?
-    };
+    let answer = answer_in_the_dialect(classes, &twin, filename, shell, runner?)?;
+    // Where the oracle refuses the dialect, it says the same of both.
+    if answer == oracle {
+        return None;
+    }
     agree_or_explain(classes, &twin, filename, shell, &rest, &answer, runner)
+}
+
+/// The oracle's answer on a script or a twin of it. The oracle can stop before it refuses the
+/// dialect, so the class for that one counts too. Once it does, the comparison is with the dialect's
+/// floor.
+fn answer_in_the_dialect(
+    classes: &[&'static Deviation],
+    script: &str,
+    filename: &str,
+    shell: Option<&str>,
+    runner: &Oracle,
+) -> Option<Vec<CommentKey>> {
+    if classes.iter().any(|class| class.id == ADDED_DIALECT.id) {
+        oracle_on_a_twin(runner, script, filename, shell)
+    } else {
+        answer_for_a_twin(script, filename, shell, runner)
+    }
+}
+
+/// The script with a space for each character between the places in `ranges`, but for line feeds.
+fn with_blanks_at(script: &str, ranges: &[(Place, Place)]) -> Option<String> {
+    let lines = Lines::of(script);
+    let mut blanks = Vec::new();
+    for (start, end) in ranges {
+        blanks.push(lines.byte_at(start.0, start.1)?..lines.byte_at(end.0, end.1)?);
+    }
+    let is_blank = |at: usize| blanks.iter().any(|range| range.contains(&at));
+    let text = script.char_indices();
+    let text = text.map(|(at, c)| if c != '\n' && is_blank(at) { ' ' } else { c });
+    Some(text.collect())
 }
 
 /// The SC1017 of a carriage return.
@@ -8839,13 +8921,11 @@ mod tests {
         assert_eq!(sanctions("bash", script), ["upstream-false-parse-error"]);
         assert_eq!(sanctions("dash", script), [""; 0]);
         assert_eq!(sanctions("sh", script), [""; 0]);
-        // Here the port has the error of the oracle in dash.
+        // Dash reads this up to the `{` of the loop, and refuses it there.
         let script = "f() if true; then for i in 1; { echo; }; fi\n";
         assert_eq!(sanctions("bash", script), ["upstream-false-parse-error"]);
         for shell in ["dash", "sh"] {
-            let port = crate::port_keys(script, "-", Some(shell)).expect("port");
-            let (comments, _) = runner.check_one(script, Some(shell)).expect("oracle runs");
-            assert_eq!(port, crate::oracle_keys(&comments), "{shell}");
+            assert_a_later_stop(&runner, shell, script, (1, 31));
         }
         let script = "f() if true; then coproc g() { echo; }; fi\n";
         assert_eq!(sanctions("bash", script), [""; 0]);
@@ -9079,8 +9159,10 @@ mod tests {
         ] {
             assert_only_the_exact_findings_are_sanctioned(&runner, "bash", script);
         }
+        // Bash looks for a `]]` up to the end here.
+        assert_a_later_stop(&runner, "bash", "[[ $1 == ]]b\n", (2, 1));
         // Bash refuses these, and the port reads them as the oracle does.
-        for script in ["[[ $1 == ]]b\n", "[[ $1 ]]b ]]\n", "[[ -e == $1 ]]\n"] {
+        for script in ["[[ $1 ]]b ]]\n", "[[ -e == $1 ]]\n"] {
             let port = crate::port_keys(script, "-", Some("bash")).expect("port");
             let (comments, _) = runner.check_one(script, Some("bash")).expect("oracle runs");
             assert_eq!(port, crate::oracle_keys(&comments), "{script}");
@@ -10283,6 +10365,62 @@ mod tests {
         }
     }
 
+    /// Whether both tools refuse the script and the port does so later, at `stop`, where the shell
+    /// does. No other difference counts as one of the class.
+    fn assert_a_later_stop(runner: &Oracle, shell: &str, script: &str, stop: (i64, i64)) {
+        let (port, oracle) = both(script, Some(shell), runner);
+        let is_a_stop = |k: &&CommentKey| [1072, 1088, 1089].contains(&k.code);
+        let ours = port.iter().find(is_a_stop).expect("a stop");
+        assert_eq!((ours.line, ours.column), stop, "{shell}: {script}");
+        let sanctions = |port: &[CommentKey], oracle: &[CommentKey]| {
+            ids(&sanctioned(
+                script,
+                "-",
+                Some(shell),
+                port,
+                oracle,
+                Some(runner),
+            ))
+        };
+        let expected = ["later-parse-stop"];
+        assert_eq!(sanctions(&port, &oracle), expected, "{shell}: {script}");
+        for (change, port) in doctored(&port, &oracle) {
+            let ids = sanctions(&port, &oracle);
+            assert_eq!(ids, [""; 0], "{shell}: {script}: {change}");
+        }
+        for (change, oracle) in doctored(&oracle, &port) {
+            let ids = sanctions(&port, &oracle);
+            assert_eq!(ids, [""; 0], "{shell}: {script}: {change}");
+        }
+    }
+
+    /// The shell must refuse the script, and read all in front of the port's stop. Where it accepts
+    /// the script, the port has no reason to stop, however ShellCheck does.
+    #[test]
+    fn a_stop_in_a_script_that_the_shell_accepts_is_a_difference() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        assert_a_later_stop(&runner, "bash", "echo $x\n((o$", (2, 5));
+        for shell in ["bash", "dash", "sh"] {
+            // The two stop at different places, and the shell reads on behind both.
+            let script = "f&time [b {d}>f";
+            let interpreter = if shell == "bash" { shell } else { "dash" };
+            assert_eq!(shell_accepts(script, interpreter), Some(true));
+            let (port, oracle) = both(script, Some(shell), &runner);
+            if port != oracle {
+                let found = sanctioned(script, "-", Some(shell), &port, &oracle, Some(&runner));
+                assert_eq!(ids(&found), [""; 0], "{shell}");
+            }
+        }
+        // Bash stops in front of the backtick, at the second `(`.
+        let script = "for x in \"\" do for((i`";
+        let (port, oracle) = both(script, Some("bash"), &runner);
+        assert_ne!(port, oracle);
+        let found = sanctioned(script, "-", Some("bash"), &port, &oracle, Some(&runner));
+        assert_eq!(ids(&found), [""; 0]);
+    }
+
     /// Whether ShellCheck refuses the script for its carriage returns alone, and the class for that
     /// covers nothing else.
     pub(super) fn assert_a_false_parse_error(runner: &Oracle, script: &str, others: &str) {
@@ -10380,7 +10518,7 @@ mod tests {
             ("#!/bin/bash\necho $((a[${x#\\\r}])) $[a[${x#\\\r}]]\n", ""),
             ("#!/bin/bash\n(( a[${x#\\\r}] = 1 ))\necho $y\n", ""),
             // The port refuses the rest for another reason.
-            ("#!/bin/bash\necho ${x#\\\r}\n!\nif\n", ""),
+            ("#!/bin/bash\necho ${x#\\\r}\n!\nif\n", "later-parse-stop"),
             // Together with a directive, in both orders.
             (
                 "echo ${x#\\\r}\n# shellcheck disable=2086\r)\necho $y ${y#\\\r}\n",

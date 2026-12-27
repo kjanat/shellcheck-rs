@@ -7,13 +7,11 @@ use std::rc::Rc;
 use rshellcheck_core::CheckSpec;
 use rshellcheck_core::Dialect;
 use rshellcheck_core::Shell;
-use rshellcheck_core::checker::ParsedScript;
 use rshellcheck_core::checker::check_script_as;
 use rshellcheck_core::interface::MockSystem;
 use rshellcheck_core::interface::NoExternalSources;
 use rshellcheck_core::interface::PositionedComment;
 use rshellcheck_core::interface::System;
-use rshellcheck_core::syntax_error::ErrorKind;
 
 fn codes(shell: Shell, script: &str) -> Vec<i64> {
     codes_as(Some(Dialect::from(shell)), script)
@@ -881,18 +879,15 @@ fn a_function_body_without_braces_gets_the_findings_of_one_with_them() {
     assert_eq!(codes(Shell::Bash, "f() ( f ); f"), [2264]);
 }
 
-/// Bash refuses each of these too, and the error is the one of ShellCheck.
+/// Bash refuses each of these too. It takes the `if` as a body, and stops behind it.
 #[test]
 fn a_function_without_a_body_still_does_not_parse() {
-    for script in [
-        "f() echo",
-        "f() [ a = b ]",
-        "f() ! true",
-        "f() if true; then echo; fi foo",
-        "f() if true; then echo; fi\nif",
-    ] {
+    for script in ["f() echo", "f() [ a = b ]", "f() ! true"] {
         assert_eq!(codes(Shell::Bash, script), [1073, 1064, 1072], "{script}");
     }
+    let body = "f() if true; then echo; fi";
+    assert_eq!(codes(Shell::Bash, &format!("{body} foo")), [1070, 1141]);
+    assert_eq!(codes(Shell::Bash, &format!("{body}\nif")), [1073, 1072]);
     // `coproc` takes a command there, and no function.
     for script in [
         "coproc f() if true; then echo; fi",
@@ -912,8 +907,9 @@ fn a_function_without_a_body_still_does_not_parse() {
 fn a_loop_in_braces_is_a_function_body_in_bash_only() {
     let script = "f() for i in 1; { echo; }";
     assert!(is_analysed(Shell::Bash, script));
-    assert_eq!(codes(Shell::Dash, script), [1073, 1064, 1072]);
-    assert_eq!(codes(Shell::Sh, script), [1073, 1064, 1072]);
+    // dash says: expecting "do".
+    assert_eq!(codes(Shell::Dash, script), [1009, 1073, 1058, 1072]);
+    assert_eq!(codes(Shell::Sh, script), [1009, 1073, 1058, 1072]);
     // Another function inside the loop changes nothing for it.
     for (body, taken) in [("{ :; }", false), ("do :; done", true)] {
         let script = format!("f() for i in \"$(g() if true; then :; fi)\"; {body}");
@@ -946,7 +942,7 @@ fn a_loop_that_dash_refuses_is_an_error_deep_in_a_function_body() {
         let script = format!("f() {body}");
         assert_eq!(is_analysed(Shell::Bash, &script), bash, "{script}");
         for shell in [Shell::Dash, Shell::Sh] {
-            assert_eq!(codes(shell, &script), [1073, 1064, 1072], "{script}");
+            assert!(!is_analysed(shell, &script), "{script}");
         }
     }
     for body in [
@@ -1727,8 +1723,7 @@ fn codes_with_sources(
     (codes, system.read.take())
 }
 
-/// The parser reads a script again behind a directive in the wrong place, and once more where it has
-/// another error. A pipe has nothing to give then, and a file that changes each time can have
+/// The parser reads a script again behind a directive in the wrong place. A pipe has nothing to give then, and a file that changes each time can have
 /// such a directive each time.
 #[test]
 fn a_sourced_file_is_read_once_in_a_check() {
@@ -1740,7 +1735,7 @@ fn a_sourced_file_is_read_once_in_a_check() {
     for (rest, codes) in [
         (misplaced.to_string(), [1123].as_slice()),
         (format!(". ./a.sh\n{misplaced}"), &[1123]),
-        (format!("!\n{misplaced}\n)"), &[1072]),
+        (format!("!\n{misplaced}\n)"), &[1123, 1089]),
     ] {
         for text in [first_only, always_new] {
             let (found, read) = codes_with_sources(&format!(". ./a.sh\n{rest}"), text);
@@ -1785,7 +1780,8 @@ fn a_misplaced_directive_changes_no_other_text_of_a_file() {
     assert_eq!(codes, [0; 0]);
 }
 
-/// ShellCheck gives these findings too. It leaves out the tree of a file that it refuses.
+/// ShellCheck gives these findings too, but for a directive behind an assignment, which it takes for
+/// a comment. It leaves out the tree of a file that it refuses.
 #[test]
 fn a_refused_sourced_file_is_reported() {
     let codes = |shell: &str, library: &'static str| {
@@ -1804,6 +1800,7 @@ fn a_refused_sourced_file_is_reported() {
         "(\\\n(1 + 2 # shellcheck disable=2\n))\nvalue=1\n",
         "f() ((1 + 2 # shellcheck disable=2\n))\nvalue=1\n",
         "((1 + 2\n# shellcheck disable=2\rx\n))\nvalue=1\n",
+        "((a = 1)); ((x=1 # shellcheck disable=2\n))\nvalue=1\n",
     ] {
         assert_eq!(codes("bash", library), [1094, 2154], "{library:?}");
         // dash reads commands.
@@ -1813,6 +1810,7 @@ fn a_refused_sourced_file_is_reported() {
         "value=1; echo $((1 + 2 # shellcheck disable=2\n))\n",
         "value=1; cat <<E\n$((1 + 2 # shellcheck disable=2\n)\\\n)\nE\n",
         "value=1; a[$((1 + 2 # shellcheck disable=2\n))]=2\n",
+        "value=1; a[$((x=1 # shellcheck disable=2\n))]=2\n",
         // An index that is no expression ends the parse of its file, and not of the script.
         "value=1; a[(]=1\n",
     ] {
@@ -1820,16 +1818,9 @@ fn a_refused_sourced_file_is_reported() {
             assert_eq!(codes(shell, library), [1094, 2154], "{shell}: {library:?}");
         }
     }
-    // Behind an assignment, ShellCheck takes the directive for a comment as well.
-    for library in [
-        "((a = 1)); ((x=1 # shellcheck disable=2\n))\nvalue=1\n",
-        "a[$((x=1 # shellcheck disable=2\n))]=2\nvalue=1\n",
-        "value=1; ((1 + 2 # a comment\n))\n",
-    ] {
-        let found = codes("bash", library);
-        let is_refused = found.iter().any(|code| [1094, 2154].contains(code));
-        assert!(!is_refused, "{library:?}: {found:?}");
-    }
+    let with_a_comment = codes("bash", "value=1; ((1 + 2 # a comment\n))\n");
+    let is_refused = |code| [1094, 2154].contains(code);
+    assert!(!with_a_comment.iter().any(is_refused), "{with_a_comment:?}");
     // An error in backticks or in the argument of `trap` does not end the parse around it. It hides the
     // findings in there.
     for library in [
@@ -1840,35 +1831,23 @@ fn a_refused_sourced_file_is_reported() {
     }
 }
 
-/// A `disable=` that hides the end of the parse does not make the script one that parses.
+/// A `disable=` of the script hides the end of the parse, and a directive in the wrong place changes
+/// nothing about that.
 #[test]
-fn a_disabled_syntax_error_is_still_one() {
+fn a_directive_can_disable_the_end_of_the_parse() {
     let without_a_directive =
         "# shellcheck disable=1072,1073,1009\n:\necho $((1 ? a = 2 : 3))\nif a; then";
     assert_eq!(codes(Shell::Bash, without_a_directive), [0; 0]);
     for (code, rest) in [(1089, ")"), (1070, "{ a; } b"), (1088, "echo a(b)")] {
         let script =
-            format!("# shellcheck disable={code}\n:\necho $1 # shellcheck disable=2\n{rest}");
-        assert_eq!(codes(Shell::Bash, &script), [1073, 1126, 1072], "{code}");
+            |comment: &str| format!("# shellcheck disable={code}\n:\necho $1 # {comment}\n{rest}");
+        let with_a_comment = codes(Shell::Bash, &script("a"));
+        assert!(!with_a_comment.contains(&code), "{code}");
+        let mut found = codes(Shell::Bash, &script("shellcheck disable=2"));
+        assert!(found.contains(&1126), "{code}");
+        found.retain(|code| *code != 1126);
+        assert_eq!(found, with_a_comment, "{code}");
     }
-}
-
-/// The conformance harness needs the error that ShellCheck gives.
-#[test]
-fn a_directive_without_a_command_ends_the_parse_as_upstream() {
-    let spec = CheckSpec {
-        script: "f() {\na\n# shellcheck disable=SC2086\n}\n".to_string(),
-        ..CheckSpec::default()
-    };
-    let sys = Rc::new(NoExternalSources);
-    let parsed = ParsedScript::parse_as_upstream(sys, &spec, None);
-    let kinds: Vec<_> = parsed
-        .syntax_error()
-        .into_iter()
-        .map(|error| &error.kind)
-        .collect();
-    assert_eq!(kinds, [&ErrorKind::DirectiveWithoutCommand]);
-    assert!(ParsedScript::parse(&spec).syntax_error().is_none());
 }
 
 /// What the shell refuses is still an error, and the directive does not become a command.

@@ -9,7 +9,6 @@ use super::Parser;
 use super::Piped;
 use super::Position;
 use super::QUOTABLE_CHARS;
-use super::ReadingOfTheShell;
 use super::Severity;
 use super::Token;
 use super::UNICODE_DOUBLE_QUOTES;
@@ -1331,7 +1330,7 @@ impl Parser {
         }
         let id = self.next_id_between(start, self.pos());
         let expansion = Token::new(id, InnerToken::T_DollarExpansion(cmds));
-        self.refuse_arithmetic_with_a_directive(first, &expansion);
+        self.refuse_arithmetic_with_a_directive(first, &expansion)?;
         Ok(expansion)
     }
 
@@ -1643,9 +1642,6 @@ impl Parser {
                         self.carriage_return()?;
                         if self.peek() == Some('\n') {
                             self.bump();
-                        } else if self.reading_of_the_shell == ReadingOfTheShell::Upstream {
-                            self.commit();
-                            return Err(());
                         } else {
                             s.push_str("\\\r");
                         }
@@ -1750,7 +1746,6 @@ impl Parser {
             // `tryWithErrors` puts back Parsec's state, and the notes are in that.
             sub.notes.clear();
         }
-        sub.outcome = sub.outcome.min(super::Outcome::RefusedExpressionInAText);
         self.merge_sub(sub);
         if failed {
             // `tryWithErrors .. <|> return []`: the error and the contexts it

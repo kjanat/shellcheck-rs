@@ -4,11 +4,9 @@ use super::Annotation;
 use super::FilePosition;
 use super::InnerToken;
 use super::Mark;
-use super::Outcome;
 use super::PResult;
 use super::Parser;
 use super::Position;
-use super::ReadingOfTheShell;
 use super::Severity;
 use super::Shell;
 use super::Token;
@@ -50,8 +48,6 @@ pub(super) struct MisplacedDirective {
     code: i64,
     /// Whether it also gets the findings on its keys, such as SC1107.
     are_keys_checked: bool,
-    /// Whether it still counts as a directive when the script has another error.
-    is_refused_with_the_script: bool,
 }
 
 impl Parser {
@@ -175,17 +171,14 @@ impl Parser {
     }
 
     /// The carriage return at the end of a directive, and what is behind it. The shell reads a
-    /// comment up to the line feed. Upstream refuses the script when that is not the next
-    /// character.
+    /// comment up to the line feed.
     pub(super) fn end_of_directive_line(&mut self) {
         self.end_of_comment = Some(self.idx);
         // Upstream's `linefeed` comes next, and reads a carriage return in front of the line feed.
-        let is_at_the_line_feed = self.peek_at(1) == Some('\n');
-        if self.reading_of_the_shell == ReadingOfTheShell::Upstream || is_at_the_line_feed {
+        if self.peek_at(1) == Some('\n') {
             return;
         }
         if self.carriage_return().is_ok() {
-            let after_the_carriage_return = self.idx;
             // Each one is reported, as at the end of a line.
             while matches!(self.peek(), Some(c) if c != '\n') {
                 if self.carriage_return().is_err() {
@@ -193,29 +186,18 @@ impl Parser {
                 }
             }
             self.end_of_comment = Some(self.idx);
-            if self.idx != after_the_carriage_return || self.eof() {
-                self.end_of_a_lone_directive = Some(self.idx);
-            }
         }
     }
 
-    /// Whether the directives at `places`, from `start` to the cursor, stand before the end of the
-    /// script or of a construct. Upstream refuses them for the command that is not there. For the
-    /// shell they are comments, so each gets a warning and sets nothing. One with a carriage return
-    /// in it counts as a comment too where the script has another error.
+    /// Whether the directives at `places`, up to the cursor, stand before the end of the script or of
+    /// a construct. Upstream refuses them for the command that is not there. For the shell they are
+    /// comments, so each gets a warning and sets nothing.
     pub(super) async fn are_idle_directives(
         &mut self,
         stk: &mut Stk,
-        start: usize,
         places: &[(usize, Position)],
     ) -> bool {
-        let is_alone = self
-            .end_of_a_lone_directive
-            .is_some_and(|end| (start..=self.idx).contains(&end));
-        if places.is_empty()
-            || self.reading_of_the_shell == ReadingOfTheShell::Upstream
-            || self.reading_of_the_shell.is_refused() && !is_alone
-        {
+        if places.is_empty() {
             return false;
         }
         let code = if self.eof() {
@@ -225,13 +207,9 @@ impl Parser {
         } else {
             return false;
         };
-        if !is_alone {
-            self.reading_of_the_shell = ReadingOfTheShell::Taken;
-        }
         let directive = MisplacedDirective {
             code,
             are_keys_checked: true,
-            is_refused_with_the_script: !is_alone,
         };
         for (index, place) in places {
             self.warn_of_a_misplaced_directive(*place, code);
@@ -240,17 +218,15 @@ impl Parser {
         true
     }
 
-    /// The next pass reads this directive as a comment. The strict reading is the last pass.
+    /// The next pass reads this directive as a comment.
     fn found_a_misplaced_directive(
         &mut self,
         index: usize,
         place: Position,
         directive: MisplacedDirective,
     ) {
-        if !self.reading_of_the_shell.is_refused() {
-            let place = self.directive_place(index, place);
-            self.misplaced_directives.insert(place, directive);
-        }
+        let place = self.directive_place(index, place);
+        self.misplaced_directives.insert(place, directive);
     }
 
     fn directive_place(&self, index: usize, position: Position) -> DirectivePlace {
@@ -261,23 +237,34 @@ impl Parser {
         }
     }
 
-    /// The parser read the commands of `token`, which starts at `start`. The script is refused if the
-    /// shell reads an expression there, and this pass reads a directive in it as a comment. A `#`
-    /// starts no comment in an expression.
-    pub(super) fn refuse_arithmetic_with_a_directive(&mut self, start: usize, token: &Token) {
-        if self.is_arithmetic_with_a_directive(start, token) {
-            self.outcome = Outcome::RefusedExpression;
-        }
+    /// The parser read the commands of `token`, which starts at `start`. This fails at the directive
+    /// if the shell reads an expression there, and this pass reads a directive in it as a comment. A
+    /// `#` starts no comment in an expression.
+    pub(super) fn refuse_arithmetic_with_a_directive(
+        &mut self,
+        start: usize,
+        token: &Token,
+    ) -> PResult<()> {
+        let Some(index) = self.directive_in_arithmetic(start, token) else {
+            return Ok(());
+        };
+        let place = self.position_at(index);
+        self.idx = index;
+        (self.line, self.col) = (place.line, place.column);
+        self.failure = None;
+        let failed = self.fail_with("An expression can't hold a comment");
+        self.commit();
+        failed
     }
 
     /// See [`Parser::refuse_arithmetic_with_a_directive`]. dash has no arithmetic in `((..))`.
-    fn is_arithmetic_with_a_directive(&self, start: usize, token: &Token) -> bool {
+    fn directive_in_arithmetic(&self, start: usize, token: &Token) -> Option<usize> {
         // Each other subshell and `$(..)` comes here too, so the cheapest question is the first one. A
         // line continuation can split the parentheses.
         let first = start + usize::from(self.input[start] == '$');
         let second = after_continuations(&self.input, first + 1);
         if self.input.get(second) != Some(&'(') {
-            return false;
+            return None;
         }
         let is_in_there = |place: &&DirectivePlace| {
             place.text == self.text_hash && (start..self.idx).contains(&place.index)
@@ -292,15 +279,13 @@ impl Parser {
             Shell::Sh | Shell::Dash | Shell::BusyboxSh => self.input[start] == '$',
         };
         if directives.peek().is_none() || !is_arithmetic_in_the_shell {
-            return false;
+            return None;
         }
         let apart = self.texts_apart_from_the_expression(start, token);
-        let end = self.end_of_the_expression(second + 1, &apart);
-        end.is_some_and(|end| {
-            directives.any(|place| {
-                place.index < end && !apart.iter().any(|range| range.contains(&place.index))
-            })
-        })
+        let end = self.end_of_the_expression(second + 1, &apart)?;
+        directives
+            .map(|place| place.index)
+            .find(|index| *index < end && !apart.iter().any(|range| range.contains(index)))
     }
 
     /// Where the quotes and the expansions in `token` are. The shell reads each apart from the
@@ -386,17 +371,12 @@ impl Parser {
     /// Skip the directive at the cursor, where no command can start. Upstream has the same warning in
     /// most of these places, and then refuses the script.
     pub(super) fn skip_misplaced_directive(&mut self, code: i64) -> bool {
-        if self.reading_of_the_shell.is_refused()
-            || self.peek() != Some('#')
-            || !self.starts_a_comment()
-            || !self.at_annotation_prefix()
-        {
+        if self.peek() != Some('#') || !self.starts_a_comment() || !self.at_annotation_prefix() {
             return false;
         }
         let directive = MisplacedDirective {
             code,
             are_keys_checked: false,
-            is_refused_with_the_script: true,
         };
         self.found_a_misplaced_directive(self.idx, self.pos(), directive);
         self.read_misplaced_directive(directive);
@@ -415,9 +395,6 @@ impl Parser {
     /// Read the directive at the cursor as the comment that it is for the shell, and warn of it. It
     /// gives the text of that comment.
     pub(super) fn read_misplaced_directive(&mut self, directive: MisplacedDirective) -> String {
-        if directive.is_refused_with_the_script {
-            self.reading_of_the_shell = ReadingOfTheShell::Taken;
-        }
         let start = self.idx;
         self.warn_of_a_misplaced_directive(self.pos(), directive.code);
         if directive.are_keys_checked {

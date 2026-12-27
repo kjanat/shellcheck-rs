@@ -8,7 +8,6 @@ use super::InnerToken;
 use super::PResult;
 use super::Parser;
 use super::Position;
-use super::ReadingOfTheShell;
 use super::Severity;
 use super::Shell;
 use super::Token;
@@ -254,7 +253,7 @@ impl Parser {
     /// continuation: in the middle, as in `i\` and `f true`, or between it and an operator, as in
     /// `fi\` and `; true`. The shell removes the continuation before it looks for keywords. See
     /// PARITY-NOTES.md, `split-keyword`.
-    pub(super) fn split_keyword(&mut self, kw: &str) -> Option<usize> {
+    pub(super) fn split_keyword(&self, kw: &str) -> Option<usize> {
         let (length, next) = self.letters_of_a_keyword(kw)?;
         let text = &self.input[self.idx..];
         let is_split = length > kw.len();
@@ -263,11 +262,7 @@ impl Parser {
             Some(';' | '(' | ')' | '<' | '>' | '&' | '|') | None => is_split || next > length,
             Some(_) => false,
         };
-        if !is_a_keyword {
-            return None;
-        }
-        self.reading_of_the_shell = ReadingOfTheShell::Taken;
-        Some(length)
+        is_a_keyword.then_some(length)
     }
 
     /// Where the letters of `kw` at the cursor end, and where the text behind any line continuations
@@ -280,7 +275,7 @@ impl Parser {
             "function" => !matches!(self.parse_dialect, Dialect::Sh | Dialect::Dash),
             _ => true,
         };
-        if !has_the_keyword || self.reading_of_the_shell.is_refused() {
+        if !has_the_keyword {
             return None;
         }
         let text = &self.input[self.idx..];
@@ -502,7 +497,7 @@ impl Parser {
         }
         let id = self.next_id_between(start, self.pos());
         let subshell = Token::new(id, InnerToken::T_Subshell(list));
-        self.refuse_arithmetic_with_a_directive(first, &subshell);
+        self.refuse_arithmetic_with_a_directive(first, &subshell)?;
         // The trailing `spacing` comes after `endSpan`, so it is outside this
         // token's span but inside whatever span encloses it (a function's).
         self.spacing();
@@ -1595,7 +1590,6 @@ impl Parser {
     async fn read_arithmetic_body(&mut self, stk: &mut Stk) -> Option<Token> {
         let start = self.idx;
         if self.parse_shell_type() != Shell::Bash
-            || self.reading_of_the_shell.is_refused()
             || !self.string_peek("((")
             || self.subshells_by_word.contains(&start)
         {
@@ -1606,7 +1600,6 @@ impl Parser {
             .try_parse(stk, async |p, stk| p.read_arithmetic_command(stk).await)
             .await;
         if body.is_ok() {
-            self.reading_of_the_shell = ReadingOfTheShell::Taken;
         } else {
             self.go_back_to(before);
             self.subshells_by_word.insert(start);
@@ -1626,7 +1619,7 @@ impl Parser {
     ) -> PResult<Option<Token>> {
         let is_bash = self.parse_shell_type() == Shell::Bash;
         let is_posix = matches!(self.parse_shell_type(), Shell::Sh | Shell::Dash);
-        if self.reading_of_the_shell.is_refused() || !(is_bash || is_posix && !has_keyword) {
+        if !(is_bash || is_posix && !has_keyword) {
             return Ok(None);
         }
         if self.peek() == Some('(') {
@@ -1647,7 +1640,6 @@ impl Parser {
         let Some(keyword) = found else {
             return Ok(None);
         };
-        self.reading_of_the_shell = ReadingOfTheShell::Taken;
         // The loops that dash refuses are errors in there, at any depth.
         let own_body = (!is_bash).then(|| self.pos());
         let outer_body = std::mem::replace(&mut self.body_for_dash, own_body);
@@ -1708,7 +1700,6 @@ impl Parser {
                 // character it requires may be a line feed -- `function\nfoo\n{`
                 // is a function definition whose `{` is missing.
                 let end = if let Some((length, next)) = p.function_over_lines() {
-                    p.reading_of_the_shell = ReadingOfTheShell::Taken;
                     for _ in 0..length {
                         p.bump();
                     }

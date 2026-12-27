@@ -73,26 +73,7 @@ impl<'spec> ParsedScript<'spec> {
 
     /// Parse as [`check_script_as`] does.
     pub fn parse_as(sys: Rc<dyn System>, spec: &'spec CheckSpec, dialect: Option<Dialect>) -> Self {
-        Self::parse_with(parser::parse_script_as, sys, spec, dialect)
-    }
-
-    /// [`parse_as`](Self::parse_as), with a syntax error wherever upstream refuses what the shell
-    /// reads. The conformance harness compares its comments with those of `ShellCheck`.
-    pub fn parse_as_upstream(
-        sys: Rc<dyn System>,
-        spec: &'spec CheckSpec,
-        dialect: Option<Dialect>,
-    ) -> Self {
-        Self::parse_with(parser::parse_script_as_upstream, sys, spec, dialect)
-    }
-
-    fn parse_with(
-        parse: fn(&parser::ParseSpec, Option<Dialect>) -> DetailedParse,
-        sys: Rc<dyn System>,
-        spec: &'spec CheckSpec,
-        dialect: Option<Dialect>,
-    ) -> Self {
-        let mut parsed = parse(
+        let mut parsed = parser::parse_script_as(
             &parser::ParseSpec {
                 filename: spec.filename.clone(),
                 script: spec.script.clone(),
@@ -120,29 +101,15 @@ impl<'spec> ParsedScript<'spec> {
             dialect.unwrap_or_else(|| analyzer_lib::determine_dialect(fallback, root))
                 == Dialect::Bash
         });
-        let stop = parsed.syntax_error.as_ref().map(|error| error.stopped_at);
-        let mut names_the_stop = false;
         if is_for_bash {
             let mut errors = Vec::from_iter(parsed.syntax_error.take());
             for refusal in parser::refusals_of_bash(&spec.script, &parsed) {
-                let start = refusal.error.byte_range.start;
-                if parsed.keywords.iter().any(|keyword| keyword.start == start) {
-                    continue;
-                }
-                names_the_stop |= stop.is_none_or(|stop| start <= stop);
                 parsed.output.notes.push(refusal.note);
                 errors.push(refusal.error);
             }
             parsed.syntax_error = errors
                 .into_iter()
                 .min_by_key(|error| error.byte_range.start);
-        }
-        // ShellCheck accepts the script, so its reading has no comment on the error.
-        if !names_the_stop && let Some(output) = parsed.refused_by_the_shell.take() {
-            parsed.output = ParseOutput {
-                sources: parsed.output.sources,
-                ..*output
-            };
         }
         Self {
             spec,
@@ -602,7 +569,7 @@ mod source_tests {
     }
 
     #[test]
-    fn sources_read_by_the_lenient_parse_survive_the_strict_retry() {
+    fn the_sources_of_a_script_that_does_not_parse_are_listed() {
         let includes = [("b.sh", "v=1\n")];
         let out = check_script_with(
             Rc::new(MockSystem::new(&includes)),
@@ -617,7 +584,7 @@ mod source_tests {
                 .iter()
                 .map(|c| c.comment.code)
                 .collect::<Vec<_>>(),
-            [1072]
+            [1089]
         );
     }
 

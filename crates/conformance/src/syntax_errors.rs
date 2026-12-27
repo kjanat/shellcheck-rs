@@ -264,6 +264,41 @@ pub fn bash_refusal(script: &str) -> Result<Option<String>, String> {
     verdict_of(&output)
 }
 
+/// Whether a script is valid as far as it goes: bash reads it, or refuses it only for its end. `None`
+/// where bash gives no verdict.
+pub fn bash_reads_to_the_end(script: &str) -> Option<bool> {
+    let refusal = bash_refusal(script).ok()?;
+    let is_for_the_end = |message: String| {
+        message.contains("unexpected end of file") || message.contains("unexpected EOF")
+    };
+    Some(refusal.is_none_or(is_for_the_end))
+}
+
+/// [`bash_reads_to_the_end`] for dash.
+pub fn dash_reads_to_the_end(script: &str) -> Option<bool> {
+    let mut child = Command::new("dash")
+        .arg("-n")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .ok()?;
+    let input = child.stdin.take();
+    let output = std::thread::scope(|scope| {
+        scope.spawn(move || input.map(|mut input| input.write_all(script.as_bytes())));
+        child.wait_with_output()
+    })
+    .ok()?;
+    let is_accepted = crate::shells::verdict(output.status.code()?)?;
+    let message = String::from_utf8_lossy(&output.stderr);
+    let ends = [
+        "end of file unexpected",
+        "Unterminated quoted string",
+        "EOF in ",
+    ];
+    Some(is_accepted || ends.iter().any(|end| message.contains(end)))
+}
+
 /// The message with which bash refuses a script, or `None` where it reads the script to its end.
 /// An open here document gives a warning only. Bash names the line of a syntax error, so another
 /// failure, such as a signal or a library that is missing, says nothing about the script.
@@ -338,6 +373,24 @@ mod tests {
         assert_eq!(bash_refusal("echo a"), Ok(None));
         assert!(bash_refusal("fi").is_ok_and(|refusal| refusal.is_some()));
         assert!(bash_refusal("[[ a $b c ]]").is_ok_and(|refusal| refusal.is_some()));
+    }
+
+    #[test]
+    fn a_script_can_be_valid_as_far_as_it_goes() {
+        for (script, bash, dash) in [
+            ("echo a\n", true, true),
+            ("f() if :; then for i in 1; ", true, true),
+            ("f() if :; then for i in 1; {", true, false),
+            ("echo 'a", true, true),
+            ("x=`a", true, true),
+            ("a\n)", false, false),
+            ("fi", false, false),
+            ("[[ $1 == ]]b\n", true, true),
+            ("[[ a b ]]", false, true),
+        ] {
+            assert_eq!(bash_reads_to_the_end(script), Some(bash), "bash: {script}");
+            assert_eq!(dash_reads_to_the_end(script), Some(dash), "dash: {script}");
+        }
     }
 
     #[test]
