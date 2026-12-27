@@ -4,6 +4,8 @@ import argparse
 import json
 import re
 import shlex
+import subprocess
+import sys
 import tomllib
 from importlib import metadata
 from pathlib import Path
@@ -79,6 +81,25 @@ def actions_summary(results: Path, artifact_url: str) -> str:
     )
 
 
+def formatted(markdown: str) -> str:
+    """`markdown` through `kprint`, or as it was when that fails. `kprint` can
+    fetch its config and plugins, and a network error must not cost the summary."""
+    try:
+        result = subprocess.run(
+            ["kprint", "fmt", "--stdin", "md"],
+            input=markdown,
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=True,
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        detail = getattr(error, "stderr", None) or error
+        print(f"bench: the summary is not formatted: {detail}", file=sys.stderr)
+        return markdown
+    return result.stdout or markdown
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
         description="Publish an Actions-safe benchmark summary"
@@ -86,7 +107,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("results", type=Path)
     parser.add_argument("--artifact-url", required=True)
     args = parser.parse_args(argv)
-    print(actions_summary(args.results, args.artifact_url))
+    print(formatted(actions_summary(args.results, args.artifact_url)))
 
 
 def count(number: int, noun: str) -> str:
