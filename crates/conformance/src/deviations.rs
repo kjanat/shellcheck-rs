@@ -5845,23 +5845,23 @@ mod tests {
         }
     }
 
-    /// Bash runs each script, and ends with the status of `f`. A 0 means that the script lost the
+    /// The shell runs each script, and ends with the status of `f`. A 0 means that the script lost the
     /// failure of its `cd`, so SC2164 must stand there. `IF_EMPTY` runs its substitution where `n` is
     /// empty, and `IF_SET` where it has a value.
-    fn assert_sc2164_follows_bash(scripts: &[&str], is_lost: bool) {
+    fn assert_sc2164_follows(shell: &str, scripts: &[&str], is_lost: bool) {
         const IF_EMPTY: &str = "f() { x=$(cd /missing) >\"${n:-$(echo /dev/null)}\"; }; ";
         const IF_SET: &str = "f() { x=$(cd /missing)${n:+$(true)}; }; ";
         for script in scripts {
             let script = script.replace("IF_EMPTY ", IF_EMPTY);
             let script = script.replace("IF_SET ", IF_SET) + "\n";
-            let keys = crate::port_keys(&script, "-", Some("bash")).expect("port");
-            assert_eq!(codes(&keys).contains(&2164), is_lost, "{script}");
+            let keys = crate::port_keys(&script, "-", Some(shell)).expect("port");
+            assert_eq!(codes(&keys).contains(&2164), is_lost, "{shell}: {script}");
             // Bash before 5.1 has no `wait -p`.
             let is_newer = script.contains("wait ");
-            if let Some(succeeds) = crate::shells::shell_parses("bash", &["-c", &script], "") {
+            if let Some(succeeds) = crate::shells::shell_parses(shell, &["-c", &script], "") {
                 assert!(
                     succeeds == is_lost || is_newer && !succeeds,
-                    "bash: {script}"
+                    "{shell} runs: {script}"
                 );
             }
         }
@@ -5949,7 +5949,7 @@ mod tests {
             "n=/dev/null; IF_EMPTY mapfile() { n=; }; mapfile x; f",
         ];
         for (scripts, is_lost) in [(&silent[..], false), (&lost[..], true)] {
-            assert_sc2164_follows_bash(scripts, is_lost);
+            assert_sc2164_follows("bash", scripts, is_lost);
         }
     }
 
@@ -5979,8 +5979,46 @@ mod tests {
             "let \"$i\"",
             "for ((; i < 1; )); do :; done",
         ] {
-            assert_sc2164_follows_bash(&[&format!("{VALUE}{command}; f")], true);
+            assert_sc2164_follows("bash", &[&format!("{VALUE}{command}; f")], true);
         }
+    }
+
+    /// These set or keep a value where the command does not look like it.
+    #[test]
+    fn a_variable_that_a_command_sets_in_an_unusual_way_keeps_the_finding() {
+        let lost = [
+            "n=a; f() { local -I n; x=$(cd /missing)${n:+$(true)}; }; f",
+            "n=; IF_SET command read n <<<a; f",
+            "n=; IF_SET builtin read n <<<a; f",
+            "n=; IF_SET command export n=a; f",
+            "n=; IF_SET \\read n <<<a; f",
+            "n=; IF_SET printf '%n' n; f",
+            "n=; IF_SET printf 'a%5.2hn' n; f",
+            "n=; IF_SET printf '%s%-n' a n; f",
+            "n=; IF_SET printf -- '%n' n; f",
+            "n=; IF_SET printf -v b '%n' n; f",
+            "n=; IF_SET v=n; printf \"%$v\" n; f",
+            "n=; IF_SET set -o posix; n=a :; f",
+            "n=; IF_SET { read n; } <<<a; f",
+            "n=; IF_SET shopt -s lastpipe; echo a | read n; f",
+            "n=; IF_SET g() { n=a; }; g; f",
+            "n=; IF_SET case a in *) n=a;; esac; f",
+        ];
+        let silent = [
+            "n=a; f() { local n; x=$(cd /missing)${n:+$(true)}; }; f",
+            "n=; IF_SET printf '%%n %s' n; f",
+            "n=; IF_SET echo a | read n; f",
+            "n=; IF_SET ( n=a ); f",
+        ];
+        assert_sc2164_follows("bash", &lost, true);
+        assert_sc2164_follows("bash", &silent, false);
+        // Dash keeps the outer value in `local n`, and the value that stands before `:`.
+        let lost = [
+            "n=a; f() { local n; x=$(cd /missing)${n:+$(true)}; }; f",
+            "n=; IF_SET n=a :; f",
+        ];
+        assert_sc2164_follows("dash", &lost, true);
+        assert_sc2164_follows("dash", &["n=; IF_SET f"], false);
     }
 
     /// Bash and dash return the status of the `cd` from `f` in the first script of each pair. The

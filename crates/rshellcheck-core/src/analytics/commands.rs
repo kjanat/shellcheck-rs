@@ -1067,7 +1067,18 @@ fn may_be_set_unseen(params: &Parameters, name: &str) -> bool {
     let mut found = crate::data::INTERNAL_VARIABLES.contains(&name);
     params.root.visit_preorder(&mut |t| {
         let words = match &*t.inner {
-            InnerToken::T_SimpleCommand { words, .. } => words,
+            InnerToken::T_SimpleCommand { assignments, words } => {
+                // Before `:` and other special built-ins, `n=a` stays in a POSIX shell.
+                found |= !words.is_empty()
+                    && assignments.iter().any(|t| {
+                        matches!(&*t.inner, InnerToken::T_Assignment { var, .. } if var == name)
+                    });
+                words
+            }
+            InnerToken::T_Literal(text) if text == "localvar_inherit" => {
+                found = true;
+                return;
+            }
             InnerToken::T_Literal(text)
             | InnerToken::T_SingleQuoted(text)
             | InnerToken::T_DollarSingleQuoted(text) => {
@@ -1090,6 +1101,9 @@ fn may_be_set_unseen(params: &Parameters, name: &str) -> bool {
                 return;
             }
         };
+        // The graph does not look behind these.
+        let wrapper = words.first().and_then(ast_lib::get_literal_string);
+        found |= matches!(wrapper.as_deref(), Some("command" | "builtin"));
         let command = crate::analyzer_lib::get_command_name(t);
         let command = command.as_deref();
         found |= match command {
@@ -1112,6 +1126,10 @@ fn may_be_set_unseen(params: &Parameters, name: &str) -> bool {
                     .any(|text| {
                         match command {
                             Some("getopts") => text == name,
+                            // In dash, `local n` keeps the value that `n` has outside.
+                            Some("local" | "declare" | "typeset") => {
+                                params.dialect != Dialect::Bash && text == name
+                            }
                             // The name can stand in the same word, as in `wait -pn`.
                             Some("wait") => {
                                 text.starts_with('-') && text.contains('p') && text != "-p"
@@ -1123,6 +1141,7 @@ fn may_be_set_unseen(params: &Parameters, name: &str) -> bool {
             Some("test") => words
                 .iter()
                 .any(|word| ast_lib::get_literal_string(word).as_deref() == Some("-v")),
+            Some("printf") if may_print_to_a_variable(words) => true,
             Some("printf") => words.get(1).is_some_and(|flag| {
                 // What an expansion gives can be `-v`, and the name can stand in the same word.
                 let unknown = |_: &InnerToken| Some("\0".to_string());
@@ -1144,6 +1163,31 @@ fn may_be_set_unseen(params: &Parameters, name: &str) -> bool {
         };
     });
     found
+}
+
+/// Whether a `printf` can have `%n` in its format, which sets the variable that an argument names.
+fn may_print_to_a_variable(words: &[Token]) -> bool {
+    let mut words = words.iter().skip(1).map(ast_lib::get_literal_string);
+    let mut format = words.next();
+    while let Some(Some(flag)) = &format {
+        match flag.as_str() {
+            "-v" => drop(words.next()),
+            "--" => {}
+            _ => break,
+        }
+        format = words.next();
+    }
+    let Some(Some(format)) = format else {
+        // Without another word there is no name for it.
+        return format.is_some() && words.next().is_some();
+    };
+    let mut conversions = format.replace("%%", "");
+    conversions.retain(|c| !matches!(c, '0'..='9' | '.' | '*' | '-' | '+' | ' ' | '#' | '\''));
+    let mut conversions = conversions.split('%').skip(1);
+    conversions.any(|rest| {
+        rest.trim_start_matches(['h', 'l', 'j', 'z', 't', 'L', 'q'])
+            .starts_with('n')
+    })
 }
 
 /// The commands whose effect on variables the control flow graph has, or `may_be_set_unseen` judges.
@@ -1230,10 +1274,10 @@ fn may_get_a_default(params: &Parameters, name: &str) -> bool {
 
 /// Whether `text`, an argument of a command that sets variables, can give `name` a value that the
 /// control flow graph does not know: `n[0]`, or a flag with `n` in it. For a flag, `-n` makes a name
-/// another one's, `-i` makes an empty value 0 and `-C` runs code.
+/// another one's, `-i` makes an empty value 0, `-I` keeps the value outside and `-C` runs code.
 fn changes_a_variable_unseen(params: &Parameters, text: &str, name: &str) -> bool {
     if let Some(flags) = text.strip_prefix('-') {
-        return flags.contains(['n', 'i', 'C']);
+        return flags.contains(['n', 'i', 'I', 'C']);
     }
     text != name
         && text
