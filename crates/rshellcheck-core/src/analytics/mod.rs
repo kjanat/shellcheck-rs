@@ -70,6 +70,19 @@ pub fn withheld_array_warnings(params: &Parameters) -> Vec<crate::interface::Pos
         .collect()
 }
 
+/// SC2128, SC2178 and SC2179 as upstream gives them, for which an array of a function or a subshell
+/// is one in the rest of the script too.
+#[must_use]
+pub fn array_warnings_without_scopes(
+    params: &Parameters,
+) -> Vec<crate::interface::PositionedComment> {
+    let mut out = Out::new();
+    variables::arrays_without_scopes(params, &mut out);
+    out.iter()
+        .map(|tc| crate::checker::token_to_position(tc, &params.token_positions))
+        .collect()
+}
+
 /// A check function, as the `treeChecks` and `nodeChecks` lists hold them.
 type CheckPtr = fn(&Parameters, &crate::ast::Token, &mut Out);
 

@@ -11,6 +11,7 @@ use crate::analyzer_lib::get_associative_arrays;
 use crate::analyzer_lib::get_path;
 use crate::analyzer_lib::info;
 use crate::analyzer_lib::is_true_assignment_source;
+use crate::analyzer_lib::makes_local;
 use crate::analyzer_lib::style;
 use crate::analyzer_lib::warn;
 use crate::analyzer_lib::warn_with_fix;
@@ -112,30 +113,101 @@ pub(super) fn check_subshell_assignment(params: &Parameters, _root: &Token, out:
 const CALL_STACK: [&str; 2] = ["BASH_SOURCE", "FUNCNAME"];
 
 pub(super) fn check_array_without_index(params: &Parameters, _root: &Token, out: &mut Out) {
-    arrays_without_index_where(params, out, |is_of_the_call_stack| !is_of_the_call_stack);
+    arrays_without_index_where(params, out, true, |is_of_the_call_stack| {
+        !is_of_the_call_stack
+    });
 }
 
 /// The SC2128 that [`check_array_without_index`] withholds.
 pub(super) fn withheld_arrays_without_index(params: &Parameters, out: &mut Out) {
-    arrays_without_index_where(params, out, |is_of_the_call_stack| is_of_the_call_stack);
+    arrays_without_index_where(params, out, false, |is_of_the_call_stack| {
+        is_of_the_call_stack
+    });
+}
+
+/// The warnings of [`check_array_without_index`] where an array of a function or a subshell is one
+/// in the rest of the script too, as it is for upstream.
+pub(super) fn arrays_without_scopes(params: &Parameters, out: &mut Out) {
+    arrays_without_index_where(params, out, false, |is_of_the_call_stack| {
+        !is_of_the_call_stack
+    });
+}
+
+/// The variables that hold an array, and whether the script made it itself.
+struct Arrays<'a> {
+    own: HashMap<&'a str, bool>,
+    scopes: Vec<ArrayScope<'a>>,
+}
+
+struct ArrayScope<'a> {
+    is_function: bool,
+    locals: HashSet<&'a str>,
+    /// What the variables were that change back at the end, oldest first.
+    before: Vec<(&'a str, Option<bool>)>,
+}
+
+impl<'a> Arrays<'a> {
+    fn enter(&mut self, scope: &Scope) {
+        self.scopes.push(ArrayScope {
+            is_function: matches!(scope, Scope::FunctionScope),
+            locals: HashSet::new(),
+            before: Vec::new(),
+        });
+    }
+
+    fn leave(&mut self) {
+        let before = self.scopes.pop().map(|scope| scope.before);
+        for (name, was) in before.into_iter().flatten().rev() {
+            self.put(name, was);
+        }
+    }
+
+    fn put(&mut self, name: &'a str, own: Option<bool>) -> Option<bool> {
+        match own {
+            Some(own) => self.own.insert(name, own),
+            None => self.own.remove(name),
+        }
+    }
+
+    fn set(&mut self, name: &'a str, own: Option<bool>) {
+        let was = self.put(name, own);
+        // A function changes the variables of the script, unless they are its own.
+        let ends_with = |scope: &&mut ArrayScope| !scope.is_function || scope.locals.contains(name);
+        if let Some(scope) = self.scopes.iter_mut().rev().find(ends_with) {
+            scope.before.push((name, was));
+        }
+    }
+
+    /// A local variable is a new one, unless the function has it already.
+    fn declare_local(&mut self, name: &'a str) {
+        let function = self.scopes.iter().rposition(|scope| scope.is_function);
+        let is_known = |scope: &ArrayScope| scope.locals.contains(name);
+        if self.scopes[function.unwrap_or(0)..].iter().any(is_known) {
+            return;
+        }
+        if let Some(scope) = self.scopes.last_mut() {
+            scope.locals.insert(name);
+            self.set(name, None);
+        }
+    }
 }
 
 fn arrays_without_index_where(
     params: &Parameters,
     out: &mut Out,
+    has_scopes: bool,
     is_reported: impl Fn(bool) -> bool,
 ) {
     // doVariableFlowAnalysis readF writeF defaultSet (variableFlow params)
-    let mut arrays: HashSet<String> = if params.shell == Shell::Bash {
-        ARRAY_VARIABLES
-            .iter()
-            .map(std::string::ToString::to_string)
-            .collect()
-    } else {
-        HashSet::new()
+    let mut arrays = Arrays {
+        own: HashMap::new(),
+        scopes: Vec::new(),
     };
-    // An array that the script makes itself is none of these, whatever its name is.
-    let mut own_arrays: HashSet<String> = HashSet::new();
+    if params.shell == Shell::Bash {
+        arrays
+            .own
+            .extend(ARRAY_VARIABLES.iter().map(|name| (*name, false)));
+    }
 
     for sd in &params.variable_flow {
         match sd {
@@ -143,10 +215,9 @@ fn arrays_without_index_where(
                 // readF _ (T_DollarBraced id _ token) _
                 if let InnerToken::T_DollarBraced { op, .. } = &*place.inner
                     && let Some(name) = ast_lib::get_literal_string(op)
-                    && arrays.contains(&name)
-                    && is_reported(
-                        CALL_STACK.contains(&name.as_str()) && !own_arrays.contains(&name),
-                    )
+                    && let Some(&own) = arrays.own.get(name.as_str())
+                    // An array that the script makes itself is none of these, whatever its name is.
+                    && is_reported(CALL_STACK.contains(&name.as_str()) && !own)
                 {
                     warn(
                         out,
@@ -156,14 +227,17 @@ fn arrays_without_index_where(
                     );
                 }
             }
-            StackData::Assignment(_base, place, name, dt) => {
+            StackData::Assignment(base, place, name, dt) => {
+                if has_scopes && makes_local(params, base) {
+                    arrays.declare_local(name);
+                }
                 match dt {
                     // writeF _ (T_Assignment id mode name [] _) _ (DataString _)
                     DataType::DataString(_)
                         if matches!(&*place.inner,
                             InnerToken::T_Assignment { indices, .. } if indices.is_empty()) =>
                     {
-                        if arrays.contains(name)
+                        if arrays.own.contains_key(name.as_str())
                             && let InnerToken::T_Assignment { mode, .. } = &*place.inner
                         {
                             match mode {
@@ -184,21 +258,13 @@ fn arrays_without_index_where(
                         // No state change.
                     }
                     // writeF _ t name (DataArray _)
-                    DataType::DataArray(_) => {
-                        arrays.insert(name.clone());
-                        own_arrays.insert(name.clone());
-                    }
+                    DataType::DataArray(_) => arrays.set(name, Some(true)),
                     // writeF _ expr name _
-                    DataType::DataString(_) => {
-                        if is_indexed(place) {
-                            arrays.insert(name.clone());
-                            own_arrays.insert(name.clone());
-                        } else {
-                            arrays.remove(name);
-                        }
-                    }
+                    DataType::DataString(_) => arrays.set(name, is_indexed(place).then_some(true)),
                 }
             }
+            StackData::StackScope(scope) if has_scopes => arrays.enter(scope),
+            StackData::StackScopeEnd if has_scopes => arrays.leave(),
             _ => {}
         }
     }

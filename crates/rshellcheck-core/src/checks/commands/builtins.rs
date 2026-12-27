@@ -16,6 +16,7 @@ use crate::analyzer_lib::get_variable_flow;
 use crate::analyzer_lib::head_id;
 use crate::analyzer_lib::info;
 use crate::analyzer_lib::is_array_expansion;
+use crate::analyzer_lib::is_scoped_function;
 use crate::analyzer_lib::is_true_assignment_source;
 use crate::analyzer_lib::simple_command_words;
 use crate::analyzer_lib::style;
@@ -997,15 +998,6 @@ fn masked_has_return(t: &Token) -> bool {
             | InnerToken::T_DollarExpansion(_)
             | InnerToken::T_DollarBraceCommandExpansion { .. }
     )
-}
-
-fn is_scoped_function(shell: Shell, t: &Token) -> bool {
-    match &*t.inner {
-        InnerToken::T_BatsTest { .. } => true,
-        // In ksh, only functions declared with 'function' have their own scope.
-        InnerToken::T_Function { keyword, .. } => shell != Shell::Ksh || *keyword,
-        _ => false,
-    }
 }
 
 /// `check format more`.

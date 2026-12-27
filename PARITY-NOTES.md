@@ -10,7 +10,7 @@ harness proves from evidence it gathers while comparing. These are the
 classes: `upstream-false-parse-error` (the oracle rejects or misreads the file,
 the port does not, the shell agrees with the port, and the oracle gives the
 port's findings for a twin of the script that it does parse),
-`first-of-the-call-stack`, `interpreter-path-typo`, `upstream-function-tail-cd`,
+`first-of-the-call-stack`, `array-of-a-scope`, `interpreter-path-typo`, `upstream-function-tail-cd`,
 `completed-statement-notes`, `unclosed-test-quote`, `env-split-shebang`,
 `variables-of-rc-common`, `added-dialect`, `stable-trap-variables`, `equal-constants`,
 `backticks-over-lines`, `backticks-end-here-document`, `brace-list-with-a-dollar`,
@@ -2467,6 +2467,51 @@ for with `$FUNCNAME`, and the rest of the call stack is not lost by mistake. The
 for the other arrays of bash, such as `PIPESTATUS`, and for an array of the script itself,
 also one with the name `FUNCNAME`. The harness removes one of these from the oracle's findings when `withheld_array_warnings` in
 `crates/rshellcheck-core/src/analytics/mod.rs` reports the same one.
+
+---
+
+## SC2128 and SC2178: an array of a function or a subshell
+
+```sh
+#!/bin/bash
+f() { local out=(a b); echo "${out[@]}"; }
+g() { local out=$1; echo "$out"; }
+(sub=(a b); echo "${sub[@]}")
+sub=text
+all=(a b)
+h() { local all; all=text; echo "$all"; }
+f; g text; h
+echo "$sub" "$all"
+```
+
+```
+sc.sh:3:13: warning: Variable was used as an array but is now assigned a string. [SC2178]
+sc.sh:3:27: warning: Expanding an array without an index only gives the first element. [SC2128]
+sc.sh:5:1: warning: Variable was used as an array but is now assigned a string. [SC2178]
+sc.sh:9:7: warning: Expanding an array without an index only gives the first element. [SC2128]
+```
+
+**What the shell does**
+
+```
+$ bash sc.sh
+a b
+a b
+text
+text
+text a
+```
+
+**Port: diverges.** Deviation `array-of-a-scope`. `checkArrayWithoutIndex` in `Analytics.hs`
+keeps one list of arrays for the whole script. But `out` of `g` is another variable than `out` of
+`f`, and the array `sub` is gone when the subshell ends. The four warnings are false. ShellCheck
+also misses the real one: `local all` takes the array `all` off its list, and the last line prints
+the first element only. The port puts the list back at the end of a function, for the variables
+that are local to it, and at the end of a subshell. It gives one warning, at `$all`.
+
+The harness removes one of the oracle's findings that the port lacks when
+`array_warnings_without_scopes` in `crates/rshellcheck-core/src/analytics/mod.rs` reports the same
+one, and one of the port's findings that the oracle lacks when it does not.
 
 ---
 

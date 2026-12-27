@@ -2047,6 +2047,50 @@ fn the_function_and_the_file_that_run_now_need_no_index() {
     assert!(codes.contains(&2128), "{codes:?}");
 }
 
+/// The array of a function or a subshell is gone when that ends.
+#[test]
+fn an_array_is_one_in_its_own_scope_only() {
+    let found = |shell, script: &str| {
+        let mut codes = codes(shell, script);
+        codes.retain(|code| [2128, 2178, 2179].contains(code));
+        codes
+    };
+    for (script, expected) in [
+        (
+            "f() { local a=(1 2); }; g() { local a=x; echo \"$a\"; }",
+            vec![],
+        ),
+        (
+            "f() { local -a a; a=(1 2); }; g() { a=x; echo \"$a\"; }",
+            vec![],
+        ),
+        ("f() { declare a=(1 2); }; a=x; a+=y; echo \"$a\"", vec![]),
+        ("(a=(1 2)); a=x; echo \"$a\"", vec![]),
+        ("f() { (a=(1 2)); a=x; echo \"$a\"; }", vec![]),
+        ("a=(1 2); f() { local a=x; echo \"$a\"; }", vec![]),
+        // Bash prints `1` alone for each of these.
+        ("a=(1 2); f() { local a; a=x; }; f; echo \"$a\"", vec![2128]),
+        ("a=(1 2); (a=(x y); unset a); echo \"$a\"", vec![2128]),
+        ("f() { a=(1 2); }; f; echo \"$a\"", vec![2128]),
+        ("f() { declare -g a=(1 2); }; f; echo \"$a\"", vec![2128]),
+        ("f() { local a=(1 2); echo \"$a\"; }", vec![2128]),
+        ("f() { local a=(1 2); (echo \"$a\"); }", vec![2128]),
+        // It is still the array, with another first element.
+        ("f() { local a=(1 2); local a=x; }", vec![2178]),
+        ("f() { local a=(1 2); a=x; }", vec![2178]),
+        ("f() { local a=(1 2); a+=x; }", vec![2179]),
+    ] {
+        assert_eq!(found(Shell::Bash, script), expected, "{script}");
+    }
+    // The `typeset` of ksh93 is for functions with the keyword.
+    for (script, expected) in [
+        ("function f { typeset a; a=(1 2); }; f; echo \"$a\"", vec![]),
+        ("f() { typeset a; a=(1 2); }; f; echo \"$a\"", vec![2128]),
+    ] {
+        assert_eq!(found(Shell::Ksh, script), expected, "{script}");
+    }
+}
+
 /// Each shell runs the `echo`. ShellCheck stops at the test.
 #[test]
 fn a_test_that_is_wrong_does_not_hide_what_follows() {

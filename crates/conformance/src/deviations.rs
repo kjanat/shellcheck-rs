@@ -192,6 +192,12 @@ const FIRST_OF_THE_CALL_STACK: Deviation = Deviation {
            function and the file that run now",
 };
 
+const ARRAY_OF_A_SCOPE: Deviation = Deviation {
+    id: "array-of-a-scope",
+    what: "an array that is local to a function, or made in a subshell, is none in the rest of the \
+           script for the port, and it is one for upstream",
+};
+
 const BRACE_LIST_WITH_A_DOLLAR: Deviation = Deviation {
     id: "brace-list-with-a-dollar",
     what: "the port withholds SC2051 and SC2175 where the `$` next to `..` is text in one of several \
@@ -1028,6 +1034,9 @@ fn port_parameters(
     ))
 }
 
+/// The codes on a variable that is an array.
+const ARRAY_CODES: [i64; 3] = [2128, 2178, 2179];
+
 /// The warnings that a check of the port withholds on purpose.
 type WithheldWarnings = fn(
     &rshellcheck_core::analyzer_lib::Parameters,
@@ -1059,6 +1068,11 @@ const WITHHELD: &[(&Deviation, &[i64], WithheldWarnings)] = &[
         &FIRST_OF_THE_CALL_STACK,
         &[2128],
         rshellcheck_core::analytics::withheld_array_warnings,
+    ),
+    (
+        &ARRAY_OF_A_SCOPE,
+        &ARRAY_CODES,
+        rshellcheck_core::analytics::array_warnings_without_scopes,
     ),
 ];
 
@@ -1610,6 +1624,29 @@ impl<'script> Lines<'script> {
 /// is the end of that line.
 fn byte_at(script: &str, line: i64, column: i64) -> Option<usize> {
     Lines::of(script).byte_at(line, column)
+}
+
+/// The port's findings without those on an array that a function or a subshell has another variable
+/// for, and that is no array any more for upstream.
+fn without_arrays_behind_a_scope(
+    script: &str,
+    filename: &str,
+    shell: Option<&str>,
+    port: &[CommentKey],
+    oracle: &[CommentKey],
+    _runner: Option<&Oracle>,
+) -> Option<Vec<CommentKey>> {
+    let is_added = |k: &CommentKey| ARRAY_CODES.contains(&k.code) && !oracle.contains(k);
+    if !port.iter().any(is_added) {
+        return None;
+    }
+    let params = port_parameters(script, filename, shell)?;
+    let warnings = rshellcheck_core::analytics::array_warnings_without_scopes(&params);
+    let upstream = crate::json1_keys(&warnings, script, filename).ok()?;
+    let own = crate::port_keys(script, filename, shell).ok()?;
+    let is_ours = |k: &CommentKey| is_added(k) && own.contains(k) && !upstream.contains(k);
+    let rest: Vec<_> = port.iter().filter(|k| !is_ours(k)).cloned().collect();
+    (rest.len() < port.len()).then_some(rest)
 }
 
 /// The port's findings without each SC2016 on a text of several lines that the oracle lacks, and
@@ -3669,6 +3706,7 @@ const CLASSES: &[&Deviation] = &[
     &STABLE_TRAP_VARIABLES,
     &BRACE_LIST_WITH_A_DOLLAR,
     &FIRST_OF_THE_CALL_STACK,
+    &ARRAY_OF_A_SCOPE,
     &EQUAL_CONSTANTS,
     &ADDED_DIALECT,
     &COMPLETED_PARSE_NOTES,
@@ -3870,6 +3908,7 @@ fn explain(
         (&BACKTICKS_OVER_LINES, without_backticks_over_lines),
         (&GUARD_AFTER_LINE_FEED, without_guards_after_a_line_feed),
         (&LATE_HERE_DOCUMENT, without_late_here_documents),
+        (&ARRAY_OF_A_SCOPE, without_arrays_behind_a_scope),
     ];
     for (class, without_added) in additions {
         if enabled(class)
@@ -6917,6 +6956,55 @@ mod tests {
         }
         let (port, oracle) = check("#!/bin/bash\necho {a,1..$n}\n");
         assert_eq!(port, oracle);
+    }
+
+    #[test]
+    fn an_array_of_a_scope_is_sanctioned_at_its_place_only() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        for (script, withheld, added) in [
+            (
+                "#!/bin/bash\nf() { local a=(1 2); echo \"${a[@]}\"; }\nf\na=x\necho \"$a\"\n",
+                2,
+                0,
+            ),
+            (
+                "#!/bin/bash\n(a=(1 2); echo \"${a[@]}\")\na=x\necho \"$a\"\n",
+                2,
+                0,
+            ),
+            (
+                "#!/bin/bash\na=(1 2)\nf() { local a; a=x; echo \"$a\"; }\nf\necho \"$a\" \"${a[@]}\"\n",
+                0,
+                1,
+            ),
+        ] {
+            let (comments, _) = runner.check_one(script, None).expect("oracle runs");
+            let port = crate::port_keys(script, "-", None).expect("port");
+            let oracle = crate::oracle_keys(&comments);
+            let sanctions = |port: &[CommentKey], oracle: &[CommentKey]| {
+                ids(&sanctioned(script, "-", None, port, oracle, None))
+            };
+            let count = |keys: &[CommentKey], others: &[CommentKey]| {
+                let is_one =
+                    |key: &&CommentKey| ARRAY_CODES.contains(&key.code) && !others.contains(key);
+                keys.iter().filter(is_one).count()
+            };
+            assert_eq!(count(&oracle, &port), withheld, "{script}");
+            assert_eq!(count(&port, &oracle), added, "{script}");
+            assert_eq!(sanctions(&port, &oracle), ["array-of-a-scope"], "{script}");
+            let mut unrelated = oracle.clone();
+            unrelated.push(key(9999));
+            assert_eq!(sanctions(&port, &unrelated), [""; 0]);
+            let (mut port, mut oracle) = (port, oracle);
+            let shifted = if withheld > 0 { &mut oracle } else { &mut port };
+            let place = shifted
+                .iter()
+                .position(|key| ARRAY_CODES.contains(&key.code));
+            shifted[place.expect("a warning on an array")].column += 1;
+            assert_eq!(sanctions(&port, &oracle), [""; 0]);
+        }
     }
 
     #[test]
