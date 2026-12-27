@@ -35,7 +35,6 @@ use crate::interface::Shell;
 use crate::regex_lib::mk_regex;
 use std::cell::LazyCell;
 use std::collections::HashMap;
-use std::collections::HashSet;
 use std::sync::OnceLock;
 
 pub(super) fn check_subshell_assignment(params: &Parameters, _root: &Token, out: &mut Out) {
@@ -145,8 +144,9 @@ struct Arrays<'a> {
 
 struct ArrayScope<'a> {
     is_function: bool,
-    locals: HashSet<&'a str>,
-    /// What the variables were that change back at the end, oldest first.
+    /// The local variables, and what the ones are that they hide.
+    locals: HashMap<&'a str, Option<bool>>,
+    /// What the variables were that change back at the end of a subshell, oldest first.
     before: Vec<(&'a str, Option<bool>)>,
 }
 
@@ -154,15 +154,23 @@ impl<'a> Arrays<'a> {
     fn enter(&mut self, scope: &Scope) {
         self.scopes.push(ArrayScope {
             is_function: matches!(scope, Scope::FunctionScope),
-            locals: HashSet::new(),
+            locals: HashMap::new(),
             before: Vec::new(),
         });
     }
 
     fn leave(&mut self) {
-        let before = self.scopes.pop().map(|scope| scope.before);
-        for (name, was) in before.into_iter().flatten().rev() {
-            self.put(name, was);
+        let Some(scope) = self.scopes.pop() else {
+            return;
+        };
+        if scope.is_function {
+            for (name, hidden) in scope.locals {
+                self.put(name, hidden);
+            }
+        } else {
+            for (name, was) in scope.before.into_iter().rev() {
+                self.put(name, was);
+            }
         }
     }
 
@@ -176,26 +184,32 @@ impl<'a> Arrays<'a> {
     fn set(&mut self, name: &'a str, own: Option<bool>) {
         let was = self.put(name, own);
         // A function changes the variables of the script, unless they are its own.
-        let ends_with = |scope: &&mut ArrayScope| !scope.is_function || scope.locals.contains(name);
-        if let Some(scope) = self.scopes.iter_mut().rev().find(ends_with) {
+        let ends_with =
+            |scope: &&mut ArrayScope| !scope.is_function || scope.locals.contains_key(name);
+        if let Some(scope) = self.scopes.iter_mut().rev().find(ends_with)
+            && !scope.is_function
+        {
             scope.before.push((name, was));
         }
     }
 
-    /// The function that hides the variable of the script behind a local one, and what the hidden
-    /// one is.
-    fn hidden(&self, name: &str) -> Option<(usize, Option<bool>)> {
-        let hides = |scope: &ArrayScope| scope.locals.contains(name);
-        let index = self.scopes.iter().position(hides)?;
-        let mut before = self.scopes[index].before.iter();
-        before
-            .find(|(other, _)| *other == name)
-            .map(|(_, was)| (index, *was))
+    /// The scope that hides the variable of the script behind a local one.
+    fn hiding(&self, name: &str) -> Option<usize> {
+        let hides = |scope: &ArrayScope| scope.locals.contains_key(name);
+        self.scopes.iter().position(hides)
+    }
+
+    /// Whether the variable of the script is an array, also behind a local one.
+    fn is_global_array(&self, name: &str) -> bool {
+        let hidden = self
+            .hiding(name)
+            .map(|index| self.scopes[index].locals[name]);
+        hidden.map_or_else(|| self.own.contains_key(name), |own| own.is_some())
     }
 
     /// `declare -g` in a function changes the variable of the script, also behind a local one.
     fn set_global(&mut self, name: &'a str, own: Option<bool>) {
-        let Some((index, was)) = self.hidden(name) else {
+        let Some(index) = self.hiding(name) else {
             return self.set(name, own);
         };
         let (outside, inside) = self.scopes.split_at_mut(index);
@@ -203,11 +217,10 @@ impl<'a> Arrays<'a> {
         if inside[1..].iter().any(|scope| !scope.is_function) {
             return;
         }
-        let mut before = inside[0].before.iter_mut();
-        if let Some((_, hidden)) = before.find(|(other, _)| *other == name) {
-            *hidden = own;
-        }
-        if let Some(subshell) = outside.iter_mut().rev().find(|scope| !scope.is_function) {
+        let was = inside[0].locals.insert(name, own).flatten();
+        if inside[0].is_function
+            && let Some(subshell) = outside.iter_mut().rev().find(|scope| !scope.is_function)
+        {
             subshell.before.push((name, was));
         }
     }
@@ -216,14 +229,14 @@ impl<'a> Arrays<'a> {
     /// of the other.
     fn declare_local(&mut self, name: &'a str, inherits: bool) {
         let function = self.scopes.iter().rposition(|scope| scope.is_function);
-        let is_known = |scope: &ArrayScope| scope.locals.contains(name);
+        let is_known = |scope: &ArrayScope| scope.locals.contains_key(name);
         if self.scopes[function.unwrap_or(0)..].iter().any(is_known) {
             return;
         }
         if let Some(scope) = self.scopes.last_mut() {
-            scope.locals.insert(name);
-            let inherited = self.own.get(name).copied().filter(|_| inherits);
-            self.set(name, inherited);
+            let hidden = self.own.get(name).copied();
+            scope.locals.insert(name, hidden);
+            self.set(name, hidden.filter(|_| inherits));
         }
     }
 }
@@ -270,24 +283,16 @@ fn arrays_without_index_where(
                 if is_local {
                     let inherits = has_flag(base, "I") || *locals_inherit;
                     arrays.declare_local(name, inherits);
-                    if ["a", "A"].iter().any(|flag| has_flag(base, flag)) {
-                        arrays.set(name, Some(true));
-                        continue;
-                    }
-                    // A name without a value stays what it is.
-                    if !matches!(&*place.inner, InnerToken::T_Assignment { .. }) {
-                        continue;
-                    }
                 }
-                let hidden = arrays
-                    .hidden(name)
-                    .filter(|_| has_scopes && declares_global(base));
-                let is_array = hidden.map_or_else(
-                    || arrays.own.contains_key(name.as_str()),
-                    |(_, was)| was.is_some(),
-                );
+                let has_type = is_local && ["a", "A"].iter().any(|flag| has_flag(base, flag));
+                let is_global = has_scopes && declares_global(base);
+                let is_array = if is_global {
+                    arrays.is_global_array(name)
+                } else {
+                    arrays.own.contains_key(name.as_str())
+                };
                 let mut set = |own| {
-                    if hidden.is_some() {
+                    if is_global {
                         arrays.set_global(name, own);
                     } else {
                         arrays.set(name, own);
@@ -319,8 +324,15 @@ fn arrays_without_index_where(
                     }
                     // writeF _ t name (DataArray _)
                     DataType::DataArray(_) => set(Some(true)),
+                    // A local name without a value stays what it is.
+                    DataType::DataString(_)
+                        if is_local
+                            && !matches!(&*place.inner, InnerToken::T_Assignment { .. }) => {}
                     // writeF _ expr name _
                     DataType::DataString(_) => set(is_indexed(place).then_some(true)),
+                }
+                if has_type {
+                    arrays.set(name, Some(true));
                 }
             }
             StackData::StackScope(scope) if has_scopes => arrays.enter(scope),

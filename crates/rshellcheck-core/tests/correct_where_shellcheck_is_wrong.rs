@@ -2091,7 +2091,15 @@ fn an_array_is_one_in_its_own_scope_only() {
             "shopt -s localvar_inherit; a=(1 2); f() { local a=x; echo \"$a\"; }",
             vec![2178, 2128],
         ),
+        (
+            "f() { local a=(1 2); local -a a+=x; echo \"$a\"; }",
+            vec![2179, 2128],
+        ),
         // The variable of the script, behind the local one.
+        (
+            "f() { (a=(1 2); local a=(3 4); declare -g a=x); }; f",
+            vec![2178],
+        ),
         (
             "f() { local a=x; declare -g a=(1 2); echo \"$a\"; }; f",
             vec![],
