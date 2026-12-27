@@ -6689,6 +6689,90 @@ mod tests {
         }
     }
 
+    /// Where bash runs the first `end` at the end, and where the script replaces it.
+    #[test]
+    fn a_command_that_stops_the_shell_or_does_nothing_keeps_the_cleanup() {
+        const OTHER: &str = "; end() { :; }";
+        for (code, other, finds) in [
+            ("UID=0", OTHER, false),
+            ("EUID=0", OTHER, false),
+            ("PPID=0", OTHER, false),
+            ("SHELLOPTS=0", OTHER, false),
+            ("BASHOPTS=0", OTHER, false),
+            ("BASH_VERSINFO=(1)", OTHER, false),
+            ("x=0", OTHER, true),
+            ("RANDOM=0", OTHER, true),
+            ("unset -f -v end", "", false),
+            ("unset -v -f end", "", false),
+            ("unset -fv end", "", false),
+            ("unset -f -Z end", "", false),
+            ("unset -f -n end", "", true),
+            ("unset -ff end", "", true),
+            ("unset -f -- end", "", true),
+            ("trap 'exit 0' DEBUG; unset -f end", "", false),
+            ("trap 'exit 0' DEBUG; :", OTHER, false),
+            ("set -e; set +x >/missing/a", OTHER, false),
+            ("set -e; { set +x; } >/missing/a", OTHER, false),
+            ("set -e; trap - INT >/missing/a", OTHER, false),
+            ("set -e; trap ':' USR1 </missing/a", OTHER, false),
+            ("set -e; trap ':' NOSIG", OTHER, false),
+            ("set -e; trap ':' USR1", OTHER, true),
+            ("trap ':' NOSIG", OTHER, true),
+            ("set -e; set +x >/dev/null", OTHER, true),
+            ("unset() { :; }; unset -f end", "", false),
+            ("unset() { :; }; command unset -f end", "", true),
+            ("unset() { :; }; builtin unset -f end", "", true),
+            ("set() { exit 0; }; set +x", OTHER, false),
+            ("exec 1>&-; unset -f end 2>&1", "", false),
+            ("exec >&-; unset -f end 2>&1", "", false),
+            ("exec >&-; { unset -f end; } 2>&1", "", false),
+            ("exec 2>&-; unset -f end 1>&2", "", false),
+            ("exec 5>&1-; unset -f end 2>&1", "", false),
+            ("{ unset -f end 2>&1; } 1>&-", "", false),
+            ("exec 5>&1; exec 5>&-; unset -f end 2>&1", "", true),
+        ] {
+            let checked = "trap 'rm \"$tmp\"' INT; end() { rm \"$tmp\"; }; trap end EXIT; ";
+            let checked = format!("{checked}{code}{other}\n");
+            let keys = crate::port_keys(&checked, "-", Some("bash")).expect("port");
+            assert_eq!(codes(&keys).contains(&9002), finds, "{checked}");
+            let run = format!("end() {{ exit 0; }}; trap end EXIT; {code}{other}; exit 7\n");
+            if let Some(cleans) = crate::shells::shell_parses("bash", &["-c", &run], "") {
+                assert_eq!(cleans, !finds, "bash: {run}");
+            }
+        }
+    }
+
+    /// A subshell has job control only where it starts its own, and a wrong option changes nothing.
+    #[test]
+    fn job_control_starts_where_bash_starts_it() {
+        for (before, inside, is_a_child) in [
+            ("", "", false),
+            ("", "set -m;", true),
+            ("set -m;", "", false),
+            ("set -m;", "set -m;", true),
+            ("set -m;", "set +m;", false),
+            ("", "{ set -m; };", true),
+            ("", "(set -m);", false),
+            ("", "set -Z -m;", false),
+            ("", "set -m -Z;", false),
+            ("", "set -mZ;", false),
+            ("", "set -o nope -m;", false),
+            ("", "shopt -Z -so monitor;", false),
+            ("", "shopt -so monitor;", true),
+        ] {
+            let subshell = "trap 'rm \"$tmp\"' INT; true | trap 'rm \"$tmp\"' EXIT; work";
+            let checked = format!("shopt -s lastpipe; {before} ({inside} {subshell})\n");
+            let keys = crate::port_keys(&checked, "-", Some("bash")).expect("port");
+            assert_eq!(codes(&keys).contains(&9002), is_a_child, "{checked}");
+            let run = format!(
+                "shopt -s lastpipe; {before} ({inside} pid=$BASHPID; true | [ $BASHPID != $pid ])\n"
+            );
+            if let Some(child) = crate::shells::shell_parses("bash", &["-c", &run], "") {
+                assert_eq!(child, is_a_child, "bash: {run}");
+            }
+        }
+    }
+
     /// The last signal option of `kill` decides. Bash runs each one here on a process of its own.
     #[test]
     fn a_kill_cleans_up_where_bash_stops_the_process() {
@@ -6698,6 +6782,10 @@ mod tests {
             ("-s 0 -s TERM", true),
             ("-0 -sTERM", true),
             ("-0 -TERM", false),
+            ("-s TERM -l", false),
+            ("-s TERM -L", false),
+            ("-TERM -l", false),
+            ("-n 15 -l", false),
             ("-0 -9", false),
             ("-0 -s 0", false),
             ("-0 --", false),

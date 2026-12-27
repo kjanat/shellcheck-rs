@@ -2361,8 +2361,8 @@ t
 ```
 
 The port warns for these. It counts a command as run only where the script always comes
-to it, in no other command than `{ }`. A subshell has no job control, so `set -m` changes
-nothing there.
+to it, in no other command than `{ }`. A subshell has no job control until it runs a
+`set -m` of its own.
 
 The check does not follow values, and it follows a call only from an EXIT trap to a
 function. It stays silent, although the cleanup does not run at exit:
