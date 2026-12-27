@@ -387,8 +387,8 @@ fn in_order(params: &Parameters, root: &Token) -> InOrder {
                 _ if ends_on_errors => true,
                 // A file that another one sources ends at `return`.
                 Some("exit" | "eval" | "source" | "." | "kill" | "return") => true,
-                Some(name) => defined.contains(name),
-                None => !words.is_empty(),
+                Some(name) if !runs_other_code => defined.contains(name),
+                _ => runs_other_code,
             };
             let may_fail = options.posix && special_built_in_may_fail(params, t, has_readonly);
             ended |= (may_end || may_fail) && !in_a_function(t);
@@ -537,9 +537,23 @@ fn runs_other_code(command: &Token, words: &[Token]) -> bool {
                 .filter_map(get_literal_string);
             literals.any(|word| word.contains("set") || word.contains("shopt"))
         }
-        Some(_) => false,
+        Some(_) => hides_its_command(command, words),
         None => !words.is_empty(),
     }
+}
+
+/// Whether `command` or `builtin` runs a command that stands behind options, as in
+/// `command -p exit`. With `-v` or `-V`, `command` only tells what it would run.
+fn hides_its_command(command: &Token, words: &[Token]) -> bool {
+    let name = get_command_name(command);
+    let arguments = arguments(command, words);
+    let mut flags = arguments.iter().map_while(|word| {
+        let word = get_literal_string(word)?;
+        word.starts_with('-').then_some(word)
+    });
+    matches!(name.as_deref(), Some("command" | "builtin"))
+        && !arguments.is_empty()
+        && !flags.any(|word| word.contains(['v', 'V']))
 }
 
 /// Whether `command` is a special built-in that may fail, or sets a variable that may be readonly.
@@ -639,6 +653,8 @@ fn needs_a_value(params: &Parameters, op: &Token, ends_on_unset: bool) -> bool {
     let is_plain = |index: &str| {
         matches!(index, "@" | "*") || index.bytes().all(|digit| digit.is_ascii_digit())
     };
+    // `${a[0]?}`: the index stands before the operator.
+    let modifier = index.map_or(&*modifier, |(_, rest)| rest);
     let is_a_part = modifier
         .strip_prefix(':')
         .is_some_and(|rest| !rest.starts_with(['?', '-', '=', '+']));
@@ -650,8 +666,6 @@ fn needs_a_value(params: &Parameters, op: &Token, ends_on_unset: bool) -> bool {
     {
         return true;
     }
-    // `${a[0]?}`: the index stands before the operator.
-    let modifier = index.map_or(&*modifier, |(_, rest)| rest);
     match modifier
         .strip_prefix(':')
         .unwrap_or(modifier)
@@ -706,19 +720,29 @@ fn sets_job_control(command: &Token, sign: char) -> bool {
             starts
         }
         Some("shopt") => {
-            let words: Vec<_> = words.flatten().take_while(|word| word != "--").collect();
-            let flag = if sign == '+' { 'u' } else { 's' };
-            let has_flag = |word: &String| word.starts_with('-') && word.contains(flag);
-            // Without `-o`, `monitor` is no option of `shopt`.
-            let is_set_option = |word: &String| word.starts_with('-') && word.contains('o');
-            let is_wrong = |word: &String| {
-                word.strip_prefix('-')
-                    .is_some_and(|flags| !flags.chars().all(|flag| "soq".contains(flag)))
+            let mut words = words.peekable();
+            let mut flags = String::new();
+            let mut is_unknown = false;
+            let may_be_flags = |word: &Option<String>| {
+                word.as_ref()
+                    .is_none_or(|word| word.starts_with('-') && word != "-")
             };
-            words.iter().any(|word| word == "monitor")
-                && words.iter().any(has_flag)
-                && (sign == '+' || !words.iter().any(is_wrong))
-                && words.iter().any(is_set_option)
+            while let Some(word) = words.next_if(may_be_flags) {
+                match word.as_deref() {
+                    Some("--") => break,
+                    Some(word) => flags.push_str(&word[1..]),
+                    None => is_unknown = true,
+                }
+            }
+            // Without `-o`, `monitor` is no option of `shopt`.
+            let has = |flag: char| flags.contains(flag) && flags.contains('o');
+            if sign == '-' {
+                let is_right = !is_unknown && flags.chars().all(|flag| "soq".contains(flag));
+                is_right && has('s') && words.any(|name| name.as_deref() == Some("monitor"))
+            } else {
+                let mut names = words.map(|name| name.is_none_or(|name| name == "monitor"));
+                is_unknown || has('u') && names.any(|is_monitor| is_monitor)
+            }
         }
         _ => false,
     }

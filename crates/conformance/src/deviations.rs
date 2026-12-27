@@ -6444,6 +6444,40 @@ mod tests {
         assert!(sanctioned(script, "-", None, &port, &oracle, None).is_empty());
     }
 
+    /// What stands before `true | trap '..' EXIT`, and whether bash runs that trap in a child.
+    const BEFORE_A_PIPE: &[(&str, bool)] = &[
+        ("set -m; shopt -s lastpipe", true),
+        ("set -o monitor; shopt -s lastpipe", true),
+        ("set -eo monitor; shopt -s lastpipe", true),
+        ("set -o errexit -m positional; shopt -s lastpipe", true),
+        ("set -m; set positional +m; shopt -s lastpipe", true),
+        ("shopt -s lastpipe; shopt -so monitor", true),
+        ("shopt -s lastpipe; shopt -s -o monitor", true),
+        ("shopt -s lastpipe; set -m; shopt -u monitor", true),
+        ("shopt -s lastpipe", false),
+        ("set positional -m; shopt -s lastpipe", false),
+        ("set - -m; shopt -s lastpipe", false),
+        ("set -o errexit monitor; shopt -s lastpipe", false),
+        ("set -o errexit x +o monitor; shopt -s lastpipe", false),
+        ("shopt -s lastpipe; shopt -s monitor", false),
+        ("shopt -s lastpipe; set -m; shopt -uo monitor", false),
+        ("shopt -s lastpipe; set -m; eval 'set +m'", false),
+        ("shopt -s lastpipe; set -m; builtin set +m", false),
+        ("shopt -s lastpipe; set -m; command set +m", false),
+        ("shopt -s lastpipe; set -m; o=set; $o +m", false),
+        ("shopt -s lastpipe; set -m; . /dev/stdin <<<'set +m'", false),
+        ("shopt -s lastpipe; set -m; trap 'set +m' DEBUG", false),
+        ("shopt -s lastpipe; set -m; command -p set +m", false),
+        ("shopt -s lastpipe; set -m; shopt -uo -- monitor", false),
+        ("shopt -s lastpipe; set -m; n=monitor; shopt -uo $n", false),
+        ("shopt -s lastpipe; set -m; o=-uo; shopt $o monitor", false),
+        ("shopt -s lastpipe; f=-Z; shopt -so \"$f\" monitor", false),
+        ("shopt -s lastpipe; f=-Z; shopt \"$f\" -so monitor", false),
+        ("shopt -s lastpipe; f=-Z; shopt -so monitor \"$f\"", true),
+        ("shopt -s lastpipe; shopt -so -- monitor", true),
+        ("shopt -s lastpipe; shopt -so nope monitor", true),
+    ];
+
     /// SC9002 says that no trap for EXIT cleans up. Bash runs each script here, and the handler ends
     /// it with 0 where it runs in the shell that is checked. A finding there is a false one.
     #[test]
@@ -6513,31 +6547,10 @@ mod tests {
             ("readonly r=1; r=2; end() { :; }", false),
             ("command exit; end() { :; }", false),
         ];
-        let before_a_pipe = [
-            ("set -m; shopt -s lastpipe", true),
-            ("set -o monitor; shopt -s lastpipe", true),
-            ("set -eo monitor; shopt -s lastpipe", true),
-            ("set -o errexit -m positional; shopt -s lastpipe", true),
-            ("set -m; set positional +m; shopt -s lastpipe", true),
-            ("shopt -s lastpipe; shopt -so monitor", true),
-            ("shopt -s lastpipe; shopt -s -o monitor", true),
-            ("shopt -s lastpipe; set -m; shopt -u monitor", true),
-            ("shopt -s lastpipe", false),
-            ("set positional -m; shopt -s lastpipe", false),
-            ("set - -m; shopt -s lastpipe", false),
-            ("set -o errexit monitor; shopt -s lastpipe", false),
-            ("set -o errexit x +o monitor; shopt -s lastpipe", false),
-            ("shopt -s lastpipe; shopt -s monitor", false),
-            ("shopt -s lastpipe; set -m; shopt -uo monitor", false),
-            ("shopt -s lastpipe; set -m; eval 'set +m'", false),
-            ("shopt -s lastpipe; set -m; builtin set +m", false),
-            ("shopt -s lastpipe; set -m; command set +m", false),
-            ("shopt -s lastpipe; set -m; o=set; $o +m", false),
-            ("shopt -s lastpipe; set -m; . /dev/stdin <<<'set +m'", false),
-            ("shopt -s lastpipe; set -m; trap 'set +m' DEBUG", false),
-        ];
         let functions = after_a_function.map(|(code, finds)| (format!("{FUNCTION}{code}"), finds));
-        let pipes = before_a_pipe.map(|(code, finds)| (format!("{code}{PIPE}"), finds));
+        let pipes = BEFORE_A_PIPE
+            .iter()
+            .map(|(code, finds)| (format!("{code}{PIPE}"), *finds));
         for (script, finds) in functions.into_iter().chain(pipes) {
             let checked = script.replace("HANDLER", "rm -f \"$tmp\"");
             let checked = format!("trap 'rm -f \"$tmp\"' INT; {checked}\n");
@@ -6730,6 +6743,19 @@ mod tests {
             (": \"${a[@]?missing}\"", OTHER, false),
             ("set -u; : \"${a[0]}\"", OTHER, false),
             ("set -u; : \"${a[0]:-b}\"", OTHER, true),
+            ("a=(abc); : \"${a[0]:1/0}\"", OTHER, false),
+            ("a=(abc); : \"${a[0]:1:1/0}\"", OTHER, false),
+            ("a=(abc); : \"${a[0]@Z}\"", OTHER, false),
+            ("a=(abc); : \"${a[0]#a}\"", OTHER, true),
+            ("command -p exit 0", OTHER, false),
+            ("command -- exit 0", OTHER, false),
+            ("command -p -- exit 0", OTHER, false),
+            ("builtin -- exit 0", OTHER, false),
+            ("flags=-p; command \"$flags\" exit 0", OTHER, false),
+            ("command -p readonly -f end; unset -f end", "", false),
+            ("command -v exit", OTHER, true),
+            ("command -V exit", OTHER, true),
+            ("command -pv exit", OTHER, true),
             ("exec 1>&-; unset -f end 2>&1", "", false),
             ("exec >&-; unset -f end 2>&1", "", false),
             ("exec >&-; { unset -f end; } 2>&1", "", false),
