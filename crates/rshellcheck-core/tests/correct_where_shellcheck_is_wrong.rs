@@ -1907,3 +1907,20 @@ fn an_empty_assignment_before_another_gets_no_warning() {
         assert_eq!(warnings(script), 1, "{script}");
     }
 }
+
+/// `/etc/rc.common` of `OpenWrt` sources the script, and reads these variables.
+#[test]
+fn rc_common_reads_and_sets_variables_of_the_script() {
+    for (shebang, expected) in [
+        ("#!/bin/sh /etc/rc.common", vec![2034, 2154]),
+        ("#! /bin/sh /etc/rc.common", vec![2034, 2154]),
+        ("#!/bin/sh", vec![2034, 2034, 2034, 2154, 2154]),
+    ] {
+        let script =
+            format!("{shebang}\nSTART=95\nUSE_PROCD=1\nNAME=x\necho \"$initscript\" \"$other\"\n");
+        let mut found = codes(Shell::Sh, &script);
+        found.retain(|code| [2034, 2154].contains(code));
+        found.sort_unstable();
+        assert_eq!(found, expected, "{shebang}");
+    }
+}

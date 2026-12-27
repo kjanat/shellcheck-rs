@@ -41,6 +41,9 @@
 
 ### Fixed
 
+- In an init script of OpenWrt (`#!/bin/sh /etc/rc.common`), SC2034 no longer reports `START`,
+  `STOP`, `USE_PROCD` and the other variables that `rc.common` reads, and SC2154 no longer reports
+  `initscript` and `action`, which it sets.
 - SC1007 no longer reports the space in `a= b=1` or `a= 2>/dev/null`, where nothing behind it
   can be the value of `a`. It still reports `a= value`.
 - A directive such as `# shellcheck disable=SC2086` with no command behind it no longer

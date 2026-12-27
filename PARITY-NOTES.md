@@ -17,7 +17,8 @@ port's findings for a twin of the script that it does parse),
 `signal-only-cleanup-trap`, `refused-by-bash`, `split-keyword`,
 `guard-after-line-feed`, `bats-test-without-name`, `letters-outside-ascii`,
 `text-over-lines`, `short-escape`, `unicode-minus`, `late-here-document`,
-`return-outside-a-function`, `empty-assignment-before-another` and
+`return-outside-a-function`, `empty-assignment-before-another`,
+`variables-of-rc-common` and
 `later-parse-stop`. See
 `crates/conformance/src/deviations.rs`; missing evidence means the difference
 counts as a divergence, so each class fails closed. For every class ShellCheck must
@@ -2325,6 +2326,37 @@ parser has no tree that says what comes next.
 Deviation `empty-assignment-before-another`. The harness accepts that the port lacks an
 SC1007 only where the space starts behind a `=` and ends where an assignment or a
 redirection starts.
+
+## SC2034 and SC2154: the variables of `/etc/rc.common`
+
+```sh
+printf '%s\n' '#!/bin/sh /etc/rc.common' 'START=95' 'start() { echo "$initscript"; }' |
+	shellcheck -f gcc -
+```
+
+```
+-:2:1: warning: START appears unused. Verify use (or export if used externally). [SC2034]
+-:3:17: warning: initscript is referenced but not assigned. [SC2154]
+```
+
+**What the shell does**
+
+The kernel starts `/bin/sh /etc/rc.common SCRIPT`. That file of OpenWrt sets `initscript` and
+`action`, sources the script and reads its variables. With a `demo` that sets `START=95` and
+`STOP=10`, in dash:
+
+```
+$ dash rc.common "$PWD/demo" enable; ls etc/rc.d
+K10demo  S95demo
+```
+
+**Port: diverges.** Deviation `variables-of-rc-common`. With `rc.common` in the shebang, the
+port knows the variables that `rc.common` and the `service.sh` it sources read, and the two
+that it sets. Any other variable still gets the warning. The harness removes one of these from
+the oracle's findings when `withheld_rc_common_warnings` in
+`crates/rshellcheck-core/src/analytics/mod.rs` reports the same one.
+
+---
 
 ## SC2051 and SC2175: a `$` that is text in a list in braces
 
