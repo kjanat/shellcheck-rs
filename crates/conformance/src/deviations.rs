@@ -861,14 +861,13 @@ fn port_dialect(script: &str, filename: &str, shell: Option<&str>) -> Dialect {
     rshellcheck_core::parser::parse_script_as(&spec, shell.and_then(crate::parse_dialect)).dialect
 }
 
-/// The command whose status is the status of `substitution`: `x=$(cd dir)` and no more. The
-/// substitution is the whole value of the only assignment, and no command name follows. Bash
-/// and dash return the status of the `cd` there, so an SC2164 for it corrects nothing. A
-/// redirection that runs a command takes the status in some shells: a command with one that
-/// `takes_it` accepts is refused.
+/// The command whose status is the status of `substitution`: one with assignments only, where no
+/// other substitution runs. So an SC2164 for the `cd` in `x=$(cd dir)` or `a=(b $(cd dir))` corrects
+/// nothing. A redirection that runs a command takes the status in some shells: a command with one
+/// that `takes_it` accepts is refused.
 ///
-/// The port follows more shapes, such as `x=a$(cd dir)b` and `x=$(true) y=$(cd dir)`. Its unit
-/// tests hold those: an SC2164 for one of them would be sanctioned here.
+/// The port follows more shapes, such as `x=$(true) y=$(cd dir)`. Its unit tests hold those: an
+/// SC2164 for one of them would be sanctioned here.
 fn assignment_with_the_status_of<'a>(
     substitution: &rshellcheck_core::ast::Token,
     parents: &rshellcheck_core::idhash::IdMap<rshellcheck_core::ast::Id, rshellcheck_core::ast::Id>,
@@ -881,43 +880,35 @@ fn assignment_with_the_status_of<'a>(
     use rshellcheck_core::ast::InnerToken;
     use rshellcheck_core::ast::Token;
     let parent = |t: &Token| parents.get(&t.id()).and_then(|id| tokens.get(id));
-    let only = |parts: &[Token], part: &Token| matches!(parts, [one] if one.id() == part.id());
-    let mut part = substitution;
-    let mut up = parent(part);
-    if let Some(quoted) = up
-        && let InnerToken::T_DoubleQuoted(parts) = &*quoted.inner
-    {
-        if !only(parts, part) {
-            return None;
+    let mut command = parent(substitution)?;
+    let assignments = loop {
+        match &*command.inner {
+            InnerToken::T_SimpleCommand { assignments, words } if words.is_empty() => {
+                break assignments;
+            }
+            InnerToken::T_SimpleCommand { .. } | InnerToken::T_Redirecting { .. } => return None,
+            _ => command = parent(command)?,
         }
-        part = quoted;
-        up = parent(quoted);
+    };
+    let mut others = false;
+    for assignment in assignments {
+        assignment.visit_preorder(&mut |t| {
+            let is_one = matches!(
+                &*t.inner,
+                InnerToken::T_DollarExpansion(_)
+                    | InnerToken::T_Backticked(_)
+                    | InnerToken::T_DollarBraceCommandExpansion { .. }
+            );
+            others |= is_one && t.id() != substitution.id();
+        });
     }
-    let word = up?;
-    let (Some(assignment), InnerToken::T_NormalWord(parts)) = (parent(word), &*word.inner) else {
-        return None;
-    };
-    let (Some(command), InnerToken::T_Assignment { indices, value, .. }) =
-        (parent(assignment), &*assignment.inner)
-    else {
-        return None;
-    };
     let status_is_taken = parent(command).is_some_and(|redirecting| {
         matches!(
             &*redirecting.inner,
             InnerToken::T_Redirecting { redirs, .. } if redirs.iter().any(takes_it)
         )
     });
-    let returned = only(parts, part)
-        && indices.is_empty()
-        && value.id() == word.id()
-        && !status_is_taken
-        && matches!(
-            &*command.inner,
-            InnerToken::T_SimpleCommand { assignments, words }
-                if words.is_empty() && only(assignments, assignment)
-        );
-    returned.then_some(command)
+    (!others && !status_is_taken).then_some(command)
 }
 
 /// Whether `redirection` of a command without a name leaves its own status in `dialect`. `None`
@@ -6551,6 +6542,19 @@ mod tests {
             (
                 "f() { x=\"$(cd /missing)\"; }",
                 "f() { : \"$(cd /missing)\"; }",
+            ),
+            (
+                "f() { a[0]=$(cd /missing); }",
+                "f() { : abc$(cd /missing); }",
+            ),
+            ("f() { a=($(cd /missing)); }", "f() { : b$(cd /missing) ; }"),
+            (
+                "f() { x=${y:-$(cd /missing)}; }",
+                "f() { : ${y:-$(cd /missing)}; }",
+            ),
+            (
+                "f() { x=$(cd /missing) y=<(true); }",
+                "f() { : $(cd /missing) y=<(true); }",
             ),
         ] {
             let port = crate::port_keys(lost, "-", Some("bash")).expect("port");

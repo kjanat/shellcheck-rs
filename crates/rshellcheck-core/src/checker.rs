@@ -665,6 +665,37 @@ mod source_tests {
         }
     }
 
+    /// `f` returns the failure of the `cd` in bash, ksh93, zsh and yash, as far as they read the
+    /// script. Mksh returns 0 for an array.
+    #[test]
+    fn the_status_of_a_cd_goes_through_any_part_of_an_assignment() {
+        for (command, warns, in_mksh) in [
+            ("a[0]=$(cd /missing)", false, false),
+            ("a[$(cd /missing)]=1", false, false),
+            ("x=$(cd /missing) y=<(true)", false, false),
+            ("a=($(cd /missing))", false, true),
+            ("a=(b \"$(cd /missing)\")", false, true),
+            ("a=([0]=$(cd /missing))", false, true),
+            ("a+=($(true) $(cd /missing))", false, true),
+            ("x=${y:-$(cd /missing)}", false, false),
+            ("x=\"${y#$(cd /missing)}\"", false, false),
+            ("x=$(( $(cd /missing) + 1 ))", false, false),
+            // The `true` runs last.
+            ("a[$(true)]=$(cd /missing)", true, true),
+            ("a=($(cd /missing) $(true))", true, true),
+            ("x=$(cd /missing) a=($(true))", true, true),
+            ("x=${y:-$(cd /missing)}$(true)", true, true),
+        ] {
+            for (shell, warns) in [("bash", warns), ("mksh", in_mksh)] {
+                let script = format!("# shellcheck shell={shell}\nf() {{ {command}; }}\n");
+                assert_eq!(check(&script).contains(&2164), warns, "{script}");
+            }
+        }
+        // Ksh93 runs the substitution of the index first.
+        let codes = check("#!/bin/ksh\nf() { a[$(true)]=$(cd /missing); }\n");
+        assert!(!codes.contains(&2164), "{codes:?}");
+    }
+
     /// Bash and dash return the status of the last substitution only, for each of these.
     #[test]
     fn only_the_last_cd_of_an_assignment_gives_its_status() {

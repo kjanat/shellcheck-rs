@@ -53,6 +53,8 @@
   reads no comment, and the directive is still an error.
 - SC2128 no longer reports `$FUNCNAME` and `$BASH_SOURCE`. The first element is the function or
   the file that runs now.
+- SC2164 is silent for a function that ends in `a=($(cd dir))`, `a[0]=$(cd dir)`,
+  `x=${y:-$(cd dir)}` or `x=$(cd dir) y=<(cmd)`. The function returns the failure of the `cd`.
 - A check reads each sourced file once, also when the parser reads the script again or the
   script sources the file twice. So `. /dev/stdin` and a named pipe work with `-x` in each of
   these cases. The check could wait for ever, or give a false SC2154.

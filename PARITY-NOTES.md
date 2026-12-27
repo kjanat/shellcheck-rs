@@ -1918,6 +1918,11 @@ status 0
 
 Dash gives status 2 and 0. The second one gets SC2164.
 
+The substitution can stand in any part of an assignment: `x=${y:-$(cd /missing)}`,
+`a[0]=$(cd /missing)` and `a=($(cd /missing))` all return 1 in bash, ksh93 and yash, and so do
+the first and the last in zsh. Mksh returns 0 for the array only, so that one gets SC2164 there. In
+`a[$(true)]=$(cd /missing)`, the index runs last in bash, zsh and mksh, and first in ksh93.
+
 A redirection that runs a command takes the status in bash, ksh93 and yash, so
 the port warns for these three. Dash, busybox, mksh, oksh, loksh, zsh and posh
 return the status of the `cd`, and the port is silent for them, as upstream is.
