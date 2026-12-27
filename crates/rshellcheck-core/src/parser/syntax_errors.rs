@@ -3,6 +3,7 @@
 //! The productions name the cause with [`Parser::blame`] where they fail. A cause never changes
 //! which failure the parser reports, or its comments. The rest follows from the open constructs.
 
+use super::bash_refusals::BINARY_OPERATORS;
 use super::ContextStack;
 use super::Dashed;
 use super::Failure;
@@ -1049,10 +1050,6 @@ impl Parser {
     /// Bash continues a `[[ .. ]]` after a backslash and a line feed. This parser does not.
     fn has_an_operator_after_a_line_continuation(&self, stop: usize) -> bool {
         const PUNCTUATION: [&str; 5] = ["<", ">", "&&", "||", ")"];
-        const WORDS: [&str; 14] = [
-            "==", "=~", "=", "!=", "]]", "-eq", "-ne", "-lt", "-le", "-gt", "-ge", "-nt", "-ot",
-            "-ef",
-        ];
         let gap = self.input[..stop]
             .iter()
             .rev()
@@ -1078,7 +1075,7 @@ impl Parser {
             && (PUNCTUATION
                 .iter()
                 .any(|operator| self.starts_with(index, operator))
-                || WORDS.iter().any(|operator| {
+                || BINARY_OPERATORS.iter().chain(&["]]"]).any(|operator| {
                     self.starts_with(index, operator)
                         && !self.word_goes_on_at(index + operator.len())
                 }))

@@ -3,6 +3,7 @@ use super::CommandCheck;
 use super::CommandName::Basename;
 use super::common::word_args;
 use super::common::word_flags;
+use crate::data::FIND_ACTIONS_WITH_A_COMMAND;
 use crate::analyzer_lib::Out;
 use crate::analyzer_lib::get_closest_command;
 use crate::analyzer_lib::info;
@@ -63,7 +64,7 @@ pub(super) fn check_find_exec_with_single_argument() -> CommandCheck {
                 continue;
             };
             let cmd_s = get_literal_string_def(" ", arg);
-            if !matches!(exec_s.as_str(), "-exec" | "-execdir" | "-ok" | "-okdir") {
+            if !FIND_ACTIONS_WITH_A_COMMAND.contains(&exec_s.as_str()) {
                 continue;
             }
             if !matches!(term_s.as_str(), ";" | "+") {
@@ -208,7 +209,7 @@ fn find_is_leading_flag(flag: &str) -> bool {
 
 fn injectable_pred(idx: usize, arg: &str) -> bool {
     match idx {
-        0 => matches!(arg, "-exec" | "-execdir" | "-ok" | "-okdir"),
+        0 => FIND_ACTIONS_WITH_A_COMMAND.contains(&arg),
         1 => matches!(arg, "sh" | "bash" | "dash" | "ksh"),
         2 => arg == "-c",
         _ => false,

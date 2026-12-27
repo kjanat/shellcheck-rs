@@ -49,6 +49,8 @@ use crate::cfg::get_braced_reference;
 use crate::cfg::is_variable_name;
 use crate::cfg_analysis::NumericalStatus;
 use crate::data::ARITHMETIC_BINARY_TEST_OPS;
+use crate::data::BINARY_TEST_OPS;
+use crate::data::UNARY_TEST_OPS;
 use crate::interface::Replacement;
 use crate::interface::Severity;
 use crate::interface::Shell;
@@ -2035,16 +2037,6 @@ fn sst_is_assignment_node(dialect: Dialect, t: &Token) -> bool {
         _ => false,
     }
 }
-
-const BINARY_TEST_OPS: &[&str] = &[
-    "-nt", "-ot", "-ef", "==", "!=", "<=", ">=", "-eq", "-ne", "-lt", "-le", "-gt", "-ge", "=~",
-    ">", "<", "=", "\\<", "\\>", "\\<=", "\\>=",
-];
-
-const UNARY_TEST_OPS: &[&str] = &[
-    "!", "-a", "-b", "-c", "-d", "-e", "-f", "-g", "-h", "-L", "-k", "-p", "-r", "-s", "-S", "-t",
-    "-u", "-w", "-x", "-O", "-G", "-N", "-z", "-n", "-o", "-v", "-R",
-];
 
 /// `isLiteralNumber`.
 fn is_literal_number(t: &Token) -> bool {

@@ -27,6 +27,7 @@ use super::is_upstream_variable_char;
 use super::located_syntax_error::NestedText;
 use super::located_syntax_error::past;
 use super::located_syntax_error::without_quotes;
+use crate::data::CLOSING_KEYWORDS;
 use crate::interface::ErrorMessage;
 use crate::syntax_error::Construct;
 use crate::syntax_error::ErrorKind;
@@ -695,11 +696,10 @@ impl Parser {
     }
 
     pub(super) async fn keyword_len(&mut self, stk: &mut Stk) -> Option<usize> {
-        const WORDS: [&str; 7] = ["then", "else", "elif", "fi", "do", "done", "esac"];
         // Every alternative in the `choice` is attempted, so a longer keyword
         // sharing a prefix with a shorter one still gets its own warning.
         let mut found = None;
-        for w in WORDS {
+        for w in CLOSING_KEYWORDS {
             if let Some(length) = self.split_keyword(w) {
                 found = found.or(Some(length));
                 continue;
@@ -716,7 +716,7 @@ impl Parser {
                 found = Some(w.len());
             }
         }
-        for w in WORDS {
+        for w in CLOSING_KEYWORDS {
             self.miscased_keyword(stk, w).await;
         }
         if found.is_some() {
@@ -3187,8 +3187,7 @@ impl Parser {
 
     /// `readKeyword`: the tokens that close a compound command.
     async fn at_keyword(&mut self, stk: &mut Stk) -> bool {
-        const WORDS: [&str; 7] = ["then", "else", "elif", "fi", "do", "done", "esac"];
-        for k in WORDS {
+        for k in CLOSING_KEYWORDS {
             if self.keyword_ahead(stk, k).await {
                 return true;
             }

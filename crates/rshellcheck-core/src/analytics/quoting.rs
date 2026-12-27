@@ -1,5 +1,7 @@
 //! Quoting and word-splitting checks from `ShellCheck.Analytics`.
 use super::common::surround_with;
+use crate::data::FIND_ACTIONS_WITH_A_COMMAND;
+use crate::data::PROMPT_VARIABLES;
 use crate::analyzer_lib::DataSource;
 use crate::analyzer_lib::DataType;
 use crate::analyzer_lib::Out;
@@ -295,7 +297,7 @@ pub(super) fn check_single_quoted_variables(params: &Parameters, t: &Token, out:
                 Some(node) => {
                     match &*node.inner {
                         InnerToken::T_Assignment { var, .. }
-                            if SC2016_COMMONLY_QUOTED.contains(&var.as_str()) =>
+                            if PROMPT_VARIABLES.contains(&var.as_str()) =>
                         {
                             ok = true;
                             break;
@@ -634,11 +636,10 @@ fn get_find_command(cmd: &Token) -> String {
         return "find".to_string();
     };
     let lits: Vec<Option<String>> = words.iter().map(ast_lib::get_literal_string).collect();
-    let exec_flags = ["-exec", "-execdir", "-ok", "-okdir"];
-    // dropWhile (not in exec_flags)
+    // dropWhile (not in execFlags)
     let start = lits
         .iter()
-        .position(|x| x.as_deref().is_some_and(|s| exec_flags.contains(&s)));
+        .position(|x| x.as_deref().is_some_and(|s| FIND_ACTIONS_WITH_A_COMMAND.contains(&s)));
     start.map_or_else(
         || "find".to_string(),
         |idx| {
@@ -705,8 +706,6 @@ const SC2016_OK_COMMANDS: &[&str] = &[
     "mumps -run %XCMD",
     "mumps -run LOOP%XCMD",
 ];
-
-const SC2016_COMMONLY_QUOTED: &[&str] = &["PS1", "PS2", "PS3", "PS4", "PROMPT_COMMAND"];
 
 /// `getCommandNameFromExpansion`: if a substitution is a single command, its name.
 fn get_command_name_from_expansion(t: &Token) -> Option<String> {

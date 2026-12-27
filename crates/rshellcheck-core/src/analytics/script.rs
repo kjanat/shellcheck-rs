@@ -1,4 +1,5 @@
 //! Script-structure checks (shebang, functions, aliases, reachability) from `ShellCheck.Analytics`.
+use crate::data::FIND_ACTIONS_WITH_A_COMMAND;
 use crate::analyzer_lib::Out;
 use crate::analyzer_lib::Parameters;
 use crate::analyzer_lib::StackData;
@@ -510,10 +511,9 @@ fn get_potential_commands<'a>(
         "chroot" | "screen" | "sudo" | "doas" | "run0" | "xargs" | "tmux" => first_non_flag(),
         "timeout" | "ssh" => drop_flags(arg_and_string).iter().skip(1).take(1).collect(),
         "find" => {
-            const FIND_EXEC_FLAGS: &[&str] = &["-exec", "-execdir", "-ok", "-okdir"];
             let i = arg_and_string
                 .iter()
-                .take_while(|x| !FIND_EXEC_FLAGS.contains(&x.0.as_str()))
+                .take_while(|x| !FIND_ACTIONS_WITH_A_COMMAND.contains(&x.0.as_str()))
                 .count();
             arg_and_string[i..].iter().skip(1).take(1).collect()
         }

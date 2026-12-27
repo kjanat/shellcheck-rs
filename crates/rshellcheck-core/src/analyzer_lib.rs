@@ -798,32 +798,44 @@ pub(crate) fn get_all_flags(t: &Token) -> Vec<(&Token, String)> {
     get_flags_until(&|s| s == "--", t)
 }
 
-pub(crate) fn is_scoped_function(shell: Shell, t: &Token) -> bool {
+/// Whether a declaration in `t` makes a variable of its own.
+pub(crate) fn is_scoped_function(dialect: Dialect, t: &Token) -> bool {
     match &*t.inner {
         InnerToken::T_BatsTest { .. } => true,
-        // In ksh, only functions declared with 'function' have their own scope.
-        InnerToken::T_Function { keyword, .. } => shell != Shell::Ksh || *keyword,
+        // In ksh93, only functions declared with 'function' have their own scope.
+        InnerToken::T_Function { keyword, .. } => dialect != Dialect::Ksh || *keyword,
         _ => false,
     }
 }
 
-fn is_scoped_declaration(command: &Token) -> bool {
-    let name = get_command_name(command);
-    matches!(name.as_deref(), Some("local" | "declare" | "typeset"))
-}
-
-/// Whether a command declares variables of the script, also from a function.
-pub(crate) fn declares_global(command: &Token) -> bool {
-    is_scoped_declaration(command) && has_flag(command, "g")
-}
-
 /// Whether a command makes the variables that it names local to a function.
 pub(crate) fn makes_local(params: &Parameters, command: &Token) -> bool {
-    is_scoped_declaration(command)
+    let name = get_command_name(command);
+    matches!(name.as_deref(), Some("local" | "declare" | "typeset"))
         && !has_flag(command, "g")
-        && get_path(params, command)
-            .iter()
-            .any(|parent| is_scoped_function(params.shell, parent))
+        && path_iter(params, command).any(|parent| is_scoped_function(params.dialect, parent))
+}
+
+/// Whether the script runs `shopt -s localvar_inherit`. The option of a subshell ends with it.
+fn contains_localvar_inherit<'a>(
+    root: &'a Token,
+    parent: impl Fn(&Token) -> Option<&'a Token>,
+    has_lastpipe: bool,
+) -> bool {
+    let mut found = false;
+    root.visit_preorder(&mut |t| {
+        let is_in_a_subshell = || {
+            std::iter::successors(Some(t), |t| parent(t)).any(|t| {
+                let scope = lead_type(|| parent(t), has_lastpipe, t);
+                matches!(scope, Scope::SubshellScope(_))
+            })
+        };
+        found = found
+            || get_command_name(t).as_deref() == Some("shopt")
+                && is_option_set("localvar_inherit", None, t)
+                && !is_in_a_subshell();
+    });
+    found
 }
 
 /// `getAssociativeArrays`: the names that `declare`, `local` or `typeset` gets
@@ -954,6 +966,12 @@ pub fn make_parameters_as(
             // bodies are not inlined into the CFG (bounds memory on large
             // mutually-sourcing trees). See CFG.cfSourceAsBoundary.
             cf_source_as_boundary: extended_analysis_mode == ExtendedAnalysisMode::Local,
+            cf_localvar_inherit: shell == Shell::Bash
+                && contains_localvar_inherit(
+                    &root,
+                    |t| id_map.get(parent_map.get(&t.id())?),
+                    has_lastpipe,
+                ),
         };
         match analyze_control_flow(cf_params, dialect, &root) {
             Ok(analysis) => (Some(analysis), None),
@@ -1891,10 +1909,7 @@ fn get_modified_arithmetic_variable(t: &Token) -> Vec<(Token, Token, String, Dat
             }
         }
         TA_Assignment { op, lhs, rhs: _ } => {
-            const OPS: &[&str] = &[
-                "=", "*=", "/=", "%=", "+=", "-=", "<<=", ">>=", "&=", "^=", "|=",
-            ];
-            if OPS.contains(&op.as_str())
+            if crate::data::ARITHMETIC_ASSIGNMENT_OPS.contains(&op.as_str())
                 && let TA_Variable { name, .. } = &*lhs.inner
             {
                 return vec![(
@@ -2352,8 +2367,7 @@ fn special_references(
     base: &Token,
     word: &Token,
 ) -> Vec<(Token, Token, String)> {
-    const PROMPTS: &[&str] = &["PS1", "PS2", "PS3", "PS4", "PROMPT_COMMAND"];
-    if PROMPTS.contains(&name) {
+    if crate::data::PROMPT_VARIABLES.contains(&name) {
         get_variables_from_literal_token(dialect, word)
             .into_iter()
             .map(|x| (base.clone(), base.clone(), x))

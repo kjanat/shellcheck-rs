@@ -306,9 +306,7 @@ impl Parser {
         if let Ok((id, op)) = self
             .arith_read_combo_op(
                 stk,
-                &[
-                    "=", "*=", "/=", "%=", "+=", "-=", "<<=", ">>=", "&=", "^=", "|=",
-                ],
+                crate::data::ARITHMETIC_ASSIGNMENT_OPS,
             )
             .await
         {

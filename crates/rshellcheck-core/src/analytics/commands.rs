@@ -35,11 +35,26 @@ use crate::ast_lib;
 use crate::cfg::get_unquoted_literal;
 use crate::cfg::will_become_multiple_args;
 use crate::data::COMMON_COMMANDS;
+use crate::data::FIND_ACTIONS_WITH_A_COMMAND;
 use crate::dialect::Dialect;
 use crate::interface::Fix;
 use crate::interface::Shell;
 
 pub(super) fn check_unchecked_cd_pushd_popd(params: &Parameters, t: &Token, out: &mut Out) {
+    directory_changes_unless(is_last_command_in_function, params, t, out);
+}
+
+/// The check as ShellCheck has it.
+pub(super) fn directory_changes_by_place(params: &Parameters, t: &Token, out: &mut Out) {
+    directory_changes_unless(is_last_command_by_place, params, t, out);
+}
+
+fn directory_changes_unless(
+    is_returned: fn(&Parameters, &Token) -> bool,
+    params: &Parameters,
+    t: &Token,
+    out: &mut Out,
+) {
     if params.has_set_e() {
         return;
     }
@@ -58,7 +73,7 @@ pub(super) fn check_unchecked_cd_pushd_popd(params: &Parameters, t: &Token, out:
     if matches!(name.as_str(), "pushd" | "popd") && get_all_flags(t).iter().any(|(_, f)| f == "n") {
         return;
     }
-    if is_last_command_in_function(params, t) {
+    if is_returned(params, t) {
         return;
     }
     if in_condition(params, t) {
@@ -191,7 +206,7 @@ pub(super) fn check_find_exec(_params: &Parameters, t: &Token, out: &mut Out) {
             }
         }
         v = match ast_lib::get_literal_string(w).as_deref() {
-            Some("-exec" | "-execdir" | "-ok" | "-okdir") => true,
+            Some(action) if FIND_ACTIONS_WITH_A_COMMAND.contains(&action) => true,
             Some("+" | ";") => false,
             _ => v,
         };
@@ -808,13 +823,35 @@ fn is_safe_dir(t: &Token) -> bool {
     o.len() == 2 && matches_safe_dir(&o[1])
 }
 
+/// `isLastCommandInFunction`: whether the last command of a function in braces holds `t`, whatever
+/// becomes of its status.
+fn is_last_command_by_place(params: &Parameters, t: &Token) -> bool {
+    let mut child = t;
+    while let Some(parent) = params.parent(child) {
+        if let InnerToken::T_BraceGroup(commands) = &*parent.inner
+            && is_body_of_a_function(params, parent)
+        {
+            return ends_with(commands, child) || is_followed_by_status_passthrough(commands, child);
+        }
+        child = parent;
+    }
+    false
+}
+
+fn is_body_of_a_function(params: &Parameters, t: &Token) -> bool {
+    params
+        .parent(t)
+        .is_some_and(|f| matches!(&*f.inner, InnerToken::T_Function { .. }))
+}
+
+fn ends_with(commands: &[Token], child: &Token) -> bool {
+    commands.last().is_some_and(|last| last.id() == child.id())
+}
+
 fn is_last_command_in_function(params: &Parameters, t: &Token) -> bool {
     let mut cur = t;
     // Whether the status goes through a command where no run of the shell showed that it stays.
     let mut unsettled = false;
-    let ends_with = |commands: &[Token], child: &Token| {
-        commands.last().is_some_and(|last| last.id() == child.id())
-    };
     while let Some(parent) = params.parent(cur) {
         if let InnerToken::T_DollarExpansion(commands) | InnerToken::T_Backticked(commands) =
             &*parent.inner
@@ -853,9 +890,7 @@ fn is_last_command_in_function(params: &Parameters, t: &Token) -> bool {
             }
             InnerToken::T_BraceGroup(commands) => {
                 ends_with(commands, cur)
-                    || (params
-                        .parent(parent)
-                        .is_some_and(|f| matches!(&*f.inner, InnerToken::T_Function { .. }))
+                    || (is_body_of_a_function(params, parent)
                         && is_followed_by_status_passthrough(commands, cur))
             }
             InnerToken::T_Subshell(commands) => ends_with(commands, cur),

@@ -679,12 +679,11 @@ pub(super) fn check_masked_returns(cmd: &'static str) -> CommandCheck {
             return;
         };
         let path = get_path(params, te);
-        let shell = params.shell;
 
         let flags: Vec<String> = get_all_flags(te).into_iter().map(|(_, s)| s).collect();
         let has_dash_r = flags.iter().any(|f| f == "r");
         let has_dash_g = flags.iter().any(|f| f == "g");
-        let is_in_scoped_function = path.iter().any(|x| is_scoped_function(shell, x));
+        let is_in_scoped_function = path.iter().any(|x| is_scoped_function(params.dialect, x));
 
         let is_local_in_function = matches!(name.as_str(), "local" | "declare" | "typeset");
         let is_local = !has_dash_g && is_local_in_function && is_in_scoped_function;

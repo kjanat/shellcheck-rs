@@ -1,5 +1,4 @@
 //! Test conditions `[ .. ]` and `[[ .. ]]` (`ShellCheck.Parser.readCondition`).
-use super::COMMON_COMMANDS;
 use super::Checkpoint;
 use super::ConditionType;
 use super::InnerToken;
@@ -19,6 +18,8 @@ use super::bash_refusals::is_a_unary_operator;
 use super::columns;
 use super::directives::BEHIND_THE_COMMANDS;
 use super::syntax_errors::FailedSyntax;
+use crate::data::BINARY_TEST_OPS;
+use crate::data::COMMON_COMMANDS;
 use crate::syntax_error::Construct;
 use reblessive::Stk;
 
@@ -73,7 +74,7 @@ fn has_unknown_operator(words: &[Token]) -> bool {
                 true
             }
             [op, _] => literal(op).is_some_and(|op| op.len() == 2 && op.starts_with('-')),
-            [_, op, _] => is_literal(op, crate::data::BINARY_TEST_OPS),
+            [_, op, _] => is_literal(op, BINARY_TEST_OPS),
             _ => false,
         }
     };
@@ -813,7 +814,7 @@ impl Parser {
             let saved = self.failure.clone();
             let is_operand = if self.read_cond_escaped_lit("!").is_some() {
                 self.cond_spacing_checked(stk, single, true).await;
-                crate::data::BINARY_TEST_OPS
+                BINARY_TEST_OPS
                     .iter()
                     .any(|op| self.string(op).is_ok())
             } else {
@@ -1234,7 +1235,7 @@ impl Parser {
         // `checkTrailingOp`: a word ending in a test operator ran into it.
         if let Some(lit) = ast_lib::get_trailing_unquoted_literal(&x)
             && let InnerToken::T_Literal(s) = lit.inner()
-            && let Some(op) = crate::data::BINARY_TEST_OPS
+            && let Some(op) = BINARY_TEST_OPS
                 .iter()
                 .find(|o| s.ends_with(**o))
         {

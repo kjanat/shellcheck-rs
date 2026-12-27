@@ -240,13 +240,11 @@ fn all_checks() -> Vec<CommandCheck> {
 #[must_use]
 pub fn withheld_trap_warnings(params: &Parameters) -> Vec<PositionedComment> {
     let check = builtins::withheld_trap_quotes();
-    let mut out = Out::new();
-    params
-        .root
-        .visit_preorder(&mut |t| check.run(params, t, &mut out));
-    out.iter()
-        .map(|tc| crate::checker::token_to_position(tc, &params.token_positions))
-        .collect()
+    crate::checker::findings_of(params, |out| {
+        params
+            .root
+            .visit_preorder(&mut |t| check.run(params, t, out));
+    })
 }
 
 /// `getChecker commandChecks`: adds every command check to `c` as one node check.

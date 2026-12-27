@@ -186,16 +186,10 @@ const TEXT_OVER_LINES: Deviation = Deviation {
            lines for all of it",
 };
 
-const FIRST_OF_THE_CALL_STACK: Deviation = Deviation {
-    id: "first-of-the-call-stack",
-    what: "the port withholds SC2128 for `$FUNCNAME` and `$BASH_SOURCE`, whose first element is the \
-           function and the file that run now",
-};
-
-const ARRAY_OF_A_SCOPE: Deviation = Deviation {
-    id: "array-of-a-scope",
-    what: "an array that is local to a function, or made in a subshell, is none in the rest of the \
-           script for the port, and it is one for upstream",
+const ARRAYS_BY_FLOW: Deviation = Deviation {
+    id: "arrays-by-flow",
+    what: "the port follows the data flow to the arrays, and for upstream a variable is one from an \
+           assignment to the end of the script",
 };
 
 const BRACE_LIST_WITH_A_DOLLAR: Deviation = Deviation {
@@ -660,203 +654,6 @@ fn with_the_stop_of(port: &[CommentKey], oracle: &[CommentKey]) -> Vec<CommentKe
     oracle.iter().map(replaced).collect()
 }
 
-/// Upstream's second function-body exemption: `child` is followed by exactly
-/// one more statement, a bare `return` or `exit`, or one passing `$?`.
-fn precedes_status_passthrough(
-    commands: &[rshellcheck_core::ast::Token],
-    child: &rshellcheck_core::ast::Token,
-) -> bool {
-    use rshellcheck_core::ast::InnerToken;
-    use rshellcheck_core::ast_lib::get_literal_string;
-    let Some(at) = commands.iter().position(|t| t.id() == child.id()) else {
-        return false;
-    };
-    let [next] = &commands[at + 1..] else {
-        return false;
-    };
-    let InnerToken::T_Pipeline {
-        separators,
-        commands: stages,
-    } = &*next.inner
-    else {
-        return false;
-    };
-    let [stage] = stages.as_slice() else {
-        return false;
-    };
-    let InnerToken::T_Redirecting { redirs, cmd } = &*stage.inner else {
-        return false;
-    };
-    let InnerToken::T_SimpleCommand { assignments, words } = &*cmd.inner else {
-        return false;
-    };
-    if !separators.is_empty() || !redirs.is_empty() || !assignments.is_empty() {
-        return false;
-    }
-    let Some((name, args)) = words.split_first() else {
-        return false;
-    };
-    if !matches!(get_literal_string(name).as_deref(), Some("return" | "exit")) {
-        return false;
-    }
-    match args {
-        [] => true,
-        [arg] => {
-            if let InnerToken::T_NormalWord(parts) = &*arg.inner
-                && let [part] = parts.as_slice()
-                && let InnerToken::T_DollarBraced { braced: false, op } = &*part.inner
-            {
-                get_literal_string(op).as_deref() == Some("?")
-            } else {
-                false
-            }
-        }
-        _ => false,
-    }
-}
-
-/// The SC2164 findings that only the port gives, and the ones that only the oracle gives.
-/// `None` where nothing or anything else differs.
-fn only_sc2164_differs<'a>(
-    port: &'a [CommentKey],
-    oracle: &'a [CommentKey],
-) -> Option<(Vec<&'a CommentKey>, Vec<&'a CommentKey>)> {
-    let extra: Vec<_> = port.iter().filter(|k| !oracle.contains(k)).collect();
-    let missing: Vec<_> = oracle.iter().filter(|k| !port.contains(k)).collect();
-    if (extra.is_empty() && missing.is_empty())
-        || extra.iter().chain(&missing).any(|k| k.code != 2164)
-    {
-        return None;
-    }
-    let remaining = port.iter().filter(|k| !extra.contains(k));
-    remaining
-        .eq(oracle.iter().filter(|k| !missing.contains(k)))
-        .then_some((extra, missing))
-}
-
-/// Whether `command` is a `cd`, a `pushd` or a `popd`.
-fn changes_directory(command: &rshellcheck_core::ast::Token) -> bool {
-    use rshellcheck_core::ast::InnerToken;
-    let InnerToken::T_SimpleCommand { words, .. } = &*command.inner else {
-        return false;
-    };
-    words
-        .first()
-        .and_then(rshellcheck_core::ast_lib::get_literal_string)
-        .is_some_and(|name| matches!(name.as_str(), "cd" | "pushd" | "popd"))
-}
-
-// Recognize the upstream predicate AND an ancestor that can overwrite the
-// command's status. Match the precise diagnostic span; never waive SC2164 by code.
-//
-// The other way round, an SC2164 that only the oracle gives must stand at a command whose
-// status a function with a subshell as its body returns, as in `f() ( cd dir )`.
-fn function_tail_cd(
-    script: &str,
-    filename: &str,
-    shell: Option<&str>,
-    port: &[CommentKey],
-    oracle: &[CommentKey],
-) -> bool {
-    use rshellcheck_core::ast::InnerToken;
-    let Some((extra, missing)) = only_sc2164_differs(port, oracle) else {
-        return false;
-    };
-    // Dash returns the status of the `cd` from `x=$(cd dir) >$(cmd)`, and bash the one of `cmd`.
-    // A difference counts only in a dialect that is known to do what it needs.
-    let dialect =
-        std::cell::LazyCell::new(|| port_parameters(script, filename, shell).map(|p| p.dialect));
-    let parsed = rshellcheck_core::parser::parse_script_with(
-        filename,
-        script,
-        shell.is_some(),
-        shell_hint(filename, shell),
-    );
-    let Some(root) = parsed.root else {
-        return false;
-    };
-    let (parents, tokens) = rshellcheck_core::analyzer_lib::build_maps(&root);
-    extra.iter().chain(&missing).all(|finding| {
-        tokens.values().any(|command| {
-            if !changes_directory(command) {
-                return false;
-            }
-            let Some((start, end)) = parsed.positions.get(&command.id()) else {
-                return false;
-            };
-            if reported_place(script, start) != Some((finding.line, finding.column))
-                || reported_place(script, end) != Some((finding.end_line, finding.end_column))
-            {
-                return false;
-            }
-            if missing.contains(finding) {
-                return ends_a_subshell_function(command, &parents, &tokens, *dialect);
-            }
-            let mut child = command;
-            let mut overwritten = false;
-            while let Some(parent) = parents.get(&child.id()).and_then(|id| tokens.get(id)) {
-                let follows = |commands: &[rshellcheck_core::ast::Token]| {
-                    commands.iter().any(|t| t.id() == child.id())
-                        && commands.last().is_some_and(|t| t.id() != child.id())
-                };
-                match &*parent.inner {
-                    InnerToken::T_BraceGroup(commands) => {
-                        if parents
-                            .get(&parent.id())
-                            .and_then(|id| tokens.get(id))
-                            .is_some_and(|t| matches!(&*t.inner, InnerToken::T_Function { .. }))
-                        {
-                            return overwritten
-                                && (commands.last().is_some_and(|t| t.id() == child.id())
-                                    || precedes_status_passthrough(commands, child));
-                        }
-                        overwritten |= follows(commands);
-                    }
-                    InnerToken::T_Subshell(commands) | InnerToken::T_Pipeline { commands, .. } => {
-                        overwritten |= follows(commands);
-                    }
-                    InnerToken::T_IfExpression { clauses, elses } => {
-                        overwritten |=
-                            clauses.iter().any(|(_, body)| follows(body)) || follows(elses);
-                    }
-                    InnerToken::T_CaseExpression { cases, .. } => {
-                        overwritten |= cases.iter().any(|(kind, _, body)| {
-                            follows(body)
-                                || (*kind != rshellcheck_core::ast::CaseType::CaseBreak
-                                    && body.iter().any(|t| t.id() == child.id()))
-                        });
-                    }
-                    InnerToken::T_DollarExpansion(commands)
-                    | InnerToken::T_Backticked(commands) => {
-                        overwritten |= follows(commands)
-                            || assignment_with_the_status_of(
-                                parent,
-                                &parents,
-                                &tokens,
-                                *dialect,
-                                |redirection| takes_the_status(redirection, *dialect) == Some(true),
-                            )
-                            .is_none();
-                    }
-                    InnerToken::T_Banged(_)
-                    | InnerToken::T_Backgrounded(_)
-                    | InnerToken::T_KshCoprocess(_)
-                    | InnerToken::T_CoProc { .. }
-                    | InnerToken::T_SelectIn { .. }
-                    | InnerToken::T_ForIn { .. }
-                    | InnerToken::T_ForArithmetic { .. }
-                    | InnerToken::T_WhileExpression { .. }
-                    | InnerToken::T_UntilExpression { .. } => overwritten = true,
-                    InnerToken::T_Function { .. } => return false,
-                    _ => {}
-                }
-                child = parent;
-            }
-            false
-        })
-    })
-}
-
 /// The dialect that the port reads a script as, also where it stops in it.
 fn port_dialect(script: &str, filename: &str, shell: Option<&str>) -> Dialect {
     let spec = rshellcheck_core::parser::ParseSpec {
@@ -866,154 +663,6 @@ fn port_dialect(script: &str, filename: &str, shell: Option<&str>) -> Dialect {
         ..rshellcheck_core::parser::ParseSpec::default()
     };
     rshellcheck_core::parser::parse_script_as(&spec, shell.and_then(crate::parse_dialect)).dialect
-}
-
-/// The command whose status is the status of `substitution`: one with assignments only, where no
-/// other substitution runs. So an SC2164 for the `cd` in `x=$(cd dir)` or `a=(b $(cd dir))` corrects
-/// nothing. A redirection that runs a command takes the status in some shells: a command with one
-/// that `takes_it` accepts is refused.
-///
-/// The arrays of mksh and the shells like it return 0.
-///
-/// The port follows more shapes, such as `x=$(true) y=$(cd dir)`. Its unit tests hold those: an
-/// SC2164 for one of them would be sanctioned here.
-fn assignment_with_the_status_of<'a>(
-    substitution: &rshellcheck_core::ast::Token,
-    parents: &rshellcheck_core::idhash::IdMap<rshellcheck_core::ast::Id, rshellcheck_core::ast::Id>,
-    tokens: &'a rshellcheck_core::idhash::IdMap<
-        rshellcheck_core::ast::Id,
-        rshellcheck_core::ast::Token,
-    >,
-    dialect: Option<rshellcheck_core::Dialect>,
-    takes_it: impl Fn(&rshellcheck_core::ast::Token) -> bool,
-) -> Option<&'a rshellcheck_core::ast::Token> {
-    use rshellcheck_core::Dialect;
-    use rshellcheck_core::ast::InnerToken;
-    use rshellcheck_core::ast::Token;
-    let array_returns_0 = matches!(
-        dialect,
-        Some(Dialect::Mksh | Dialect::Oksh | Dialect::Loksh)
-    );
-    let parent = |t: &Token| parents.get(&t.id()).and_then(|id| tokens.get(id));
-    let mut command = parent(substitution)?;
-    let assignments = loop {
-        match &*command.inner {
-            InnerToken::T_SimpleCommand { assignments, words } if words.is_empty() => {
-                break assignments;
-            }
-            InnerToken::T_SimpleCommand { .. } | InnerToken::T_Redirecting { .. } => return None,
-            InnerToken::T_Array(_) if array_returns_0 => return None,
-            _ => command = parent(command)?,
-        }
-    };
-    // What runs inside the substitution itself ends before it.
-    let mut pending: Vec<&Token> = assignments.iter().collect();
-    while let Some(t) = pending.pop() {
-        match &*t.inner {
-            _ if t.id() == substitution.id() => {}
-            InnerToken::T_DollarExpansion(_)
-            | InnerToken::T_Backticked(_)
-            | InnerToken::T_DollarBraceCommandExpansion { .. } => return None,
-            _ => t.inner.for_each_child(|c| pending.push(c)),
-        }
-    }
-    let status_is_taken = parent(command).is_some_and(|redirecting| {
-        matches!(
-            &*redirecting.inner,
-            InnerToken::T_Redirecting { redirs, .. } if redirs.iter().any(takes_it)
-        )
-    });
-    (!status_is_taken).then_some(command)
-}
-
-/// Whether `redirection` of a command without a name leaves its own status in `dialect`. `None`
-/// when it runs a command and no run of that shell settles what the status is.
-fn takes_the_status(
-    redirection: &rshellcheck_core::ast::Token,
-    dialect: Option<rshellcheck_core::Dialect>,
-) -> Option<bool> {
-    use rshellcheck_core::Dialect;
-    use rshellcheck_core::ast::InnerToken;
-    let mut answers = Vec::new();
-    let mut pending = vec![redirection];
-    while let Some(t) = pending.pop() {
-        match &*t.inner {
-            InnerToken::T_DollarExpansion(_)
-            | InnerToken::T_Backticked(_)
-            | InnerToken::T_DollarBraceCommandExpansion { .. } => {
-                answers.push(dialect.and_then(Dialect::redirection_takes_the_status));
-            }
-            InnerToken::T_ProcSub { op, .. } => {
-                answers.push(dialect.and_then(|d| d.process_substitution_takes_the_status(op)));
-            }
-            _ => t.inner.for_each_child(|c| pending.push(c)),
-        }
-    }
-    if answers.contains(&Some(true)) {
-        return Some(true);
-    }
-    (!answers.contains(&None)).then_some(false)
-}
-
-/// Whether the status of `command` is the status of a function whose body is a subshell, as
-/// in `f() ( cd dir )`. ShellCheck exempts the last `cd` of a body in braces only. Every
-/// construct on the way up must hand the status on, and any other one refuses.
-fn ends_a_subshell_function(
-    command: &rshellcheck_core::ast::Token,
-    parents: &rshellcheck_core::idhash::IdMap<rshellcheck_core::ast::Id, rshellcheck_core::ast::Id>,
-    tokens: &rshellcheck_core::idhash::IdMap<
-        rshellcheck_core::ast::Id,
-        rshellcheck_core::ast::Token,
-    >,
-    dialect: Option<rshellcheck_core::Dialect>,
-) -> bool {
-    use rshellcheck_core::ast::InnerToken;
-    use rshellcheck_core::ast::Token;
-    let mut child = command;
-    while let Some(parent) = parents.get(&child.id()).and_then(|id| tokens.get(id)) {
-        let last = |commands: &[Token]| commands.last().is_some_and(|t| t.id() == child.id());
-        let hands_on = match &*parent.inner {
-            InnerToken::T_Function { body, .. } => {
-                let group = match &*child.inner {
-                    InnerToken::T_Redirecting { cmd, .. } => cmd,
-                    _ => child,
-                };
-                return body.id() == child.id()
-                    && matches!(&*group.inner, InnerToken::T_Subshell(_));
-            }
-            InnerToken::T_Redirecting { cmd, .. } => cmd.id() == child.id(),
-            InnerToken::T_Pipeline { commands, .. } => commands.len() == 1,
-            InnerToken::T_Subshell(commands) | InnerToken::T_BraceGroup(commands) => last(commands),
-            InnerToken::T_IfExpression { clauses, elses } => {
-                clauses.iter().any(|(_, body)| last(body)) || last(elses)
-            }
-            InnerToken::T_AndIf { rhs, .. } | InnerToken::T_OrIf { rhs, .. } => {
-                rhs.id() == child.id()
-            }
-            InnerToken::T_DollarExpansion(commands) | InnerToken::T_Backticked(commands) => {
-                let returned = assignment_with_the_status_of(
-                    parent,
-                    parents,
-                    tokens,
-                    dialect,
-                    |redirection| takes_the_status(redirection, dialect) != Some(false),
-                );
-                match returned.filter(|_| last(commands)) {
-                    Some(assignment) => {
-                        child = assignment;
-                        continue;
-                    }
-                    None => false,
-                }
-            }
-            _ => false,
-        };
-        if !hands_on {
-            return false;
-        }
-        child = parent;
-    }
-    false
 }
 
 fn port_parameters(
@@ -1040,13 +689,13 @@ fn port_parameters(
 /// The codes on a variable that is an array.
 const ARRAY_CODES: [i64; 3] = [2128, 2178, 2179];
 
-/// The warnings that a check of the port withholds on purpose.
-type WithheldWarnings = fn(
+/// The warnings that a check of the port withholds, or gives, on purpose.
+type OwnWarnings = fn(
     &rshellcheck_core::analyzer_lib::Parameters,
 ) -> Vec<rshellcheck_core::interface::PositionedComment>;
 
 /// The classes of warnings the port withholds, with their codes and what lists them.
-const WITHHELD: &[(&Deviation, &[i64], WithheldWarnings)] = &[
+const WITHHELD: &[(&Deviation, &[i64], OwnWarnings)] = &[
     (
         &STABLE_TRAP_VARIABLES,
         &[2064],
@@ -1068,16 +717,49 @@ const WITHHELD: &[(&Deviation, &[i64], WithheldWarnings)] = &[
         rshellcheck_core::checks::shell_support::withheld_brace_expansion_warnings,
     ),
     (
-        &FIRST_OF_THE_CALL_STACK,
-        &[2128],
-        rshellcheck_core::analytics::withheld_array_warnings,
+        &ARRAYS_BY_FLOW,
+        &ARRAY_CODES,
+        |params| rshellcheck_core::analytics::arrays_by_flow(params).withheld,
     ),
     (
-        &ARRAY_OF_A_SCOPE,
-        &ARRAY_CODES,
-        rshellcheck_core::analytics::array_warnings_withheld_by_a_scope,
+        &FUNCTION_TAIL_CD,
+        &[2164],
+        |params| rshellcheck_core::analytics::returned_directory_changes(params).withheld,
     ),
 ];
+
+/// The classes of warnings that only the port gives, with their codes and what lists them.
+const ADDED: &[(&Deviation, &[i64], OwnWarnings)] = &[
+    (
+        &SIGNAL_ONLY_CLEANUP_TRAP,
+        &[9002],
+        rshellcheck_core::analytics::cleanup_trap_warnings,
+    ),
+    (
+        &ARRAYS_BY_FLOW,
+        &ARRAY_CODES,
+        |params| rshellcheck_core::analytics::arrays_by_flow(params).added,
+    ),
+    (
+        &FUNCTION_TAIL_CD,
+        &[2164],
+        |params| rshellcheck_core::analytics::returned_directory_changes(params).added,
+    ),
+];
+
+/// The port's findings without those of `codes` that the oracle lacks and the port adds itself, as
+/// often as the port gives them. `None` where none qualifies.
+fn without_added(
+    script: &str,
+    filename: &str,
+    shell: Option<&str>,
+    port: &[CommentKey],
+    oracle: &[CommentKey],
+    codes: &[i64],
+    warnings: OwnWarnings,
+) -> Option<Vec<CommentKey>> {
+    without_withheld(script, filename, shell, oracle, port, codes, warnings)
+}
 
 /// The oracle's findings without those of `codes` that the port lacks and withholds itself, as
 /// often as the oracle gives them. `None` where none qualifies.
@@ -1088,7 +770,7 @@ fn without_withheld(
     port: &[CommentKey],
     oracle: &[CommentKey],
     codes: &[i64],
-    warnings: WithheldWarnings,
+    warnings: OwnWarnings,
 ) -> Option<Vec<CommentKey>> {
     let is_missing = |k: &CommentKey| codes.contains(&k.code) && !port.contains(k);
     if !oracle.iter().any(is_missing) {
@@ -1177,32 +859,6 @@ type Without = fn(
     &[CommentKey],
     Option<&Oracle>,
 ) -> Option<Vec<CommentKey>>;
-
-fn without_cleanup_traps(
-    script: &str,
-    filename: &str,
-    shell: Option<&str>,
-    port: &[CommentKey],
-    oracle: &[CommentKey],
-    _runner: Option<&Oracle>,
-) -> Option<Vec<CommentKey>> {
-    if !port.iter().any(|k| k.code == 9002 && !oracle.contains(k)) {
-        return None;
-    }
-    let params = port_parameters(script, filename, shell)?;
-    let reported = crate::json1_keys(
-        &rshellcheck_core::analytics::cleanup_trap_warnings(&params),
-        script,
-        filename,
-    )
-    .ok()?;
-    let rest: Vec<_> = port
-        .iter()
-        .filter(|k| k.code != 9002 || oracle.contains(k) || !reported.contains(k))
-        .cloned()
-        .collect();
-    (rest.len() < port.len()).then_some(rest)
-}
 
 /// The port's findings without each SC9003 that the oracle lacks, that the port's own check finds
 /// at that place, and that bash confirms there. `None` where none qualifies.
@@ -1627,30 +1283,6 @@ impl<'script> Lines<'script> {
 /// is the end of that line.
 fn byte_at(script: &str, line: i64, column: i64) -> Option<usize> {
     Lines::of(script).byte_at(line, column)
-}
-
-/// The port's findings without those on an array that a function or a subshell has another variable
-/// for, and that is no array any more for upstream.
-fn without_arrays_behind_a_scope(
-    script: &str,
-    filename: &str,
-    shell: Option<&str>,
-    port: &[CommentKey],
-    oracle: &[CommentKey],
-    _runner: Option<&Oracle>,
-) -> Option<Vec<CommentKey>> {
-    let is_added = |k: &CommentKey| ARRAY_CODES.contains(&k.code) && !oracle.contains(k);
-    if !port.iter().any(is_added) {
-        return None;
-    }
-    let params = port_parameters(script, filename, shell)?;
-    let warnings = rshellcheck_core::analytics::array_warnings_without_scopes(&params);
-    let upstream = crate::json1_keys(&warnings, script, filename).ok()?;
-    let own = crate::port_keys(script, filename, shell).ok()?;
-    let is_ours =
-        |k: &CommentKey| is_added(k) && times(&own, k) == times(port, k) && !upstream.contains(k);
-    let rest: Vec<_> = port.iter().filter(|k| !is_ours(k)).cloned().collect();
-    (rest.len() < port.len()).then_some(rest)
 }
 
 /// The port's findings without each SC2016 on a text of several lines that the oracle lacks, and
@@ -3749,8 +3381,7 @@ const CLASSES: &[&Deviation] = &[
     &VARIABLES_OF_RC_COMMON,
     &STABLE_TRAP_VARIABLES,
     &BRACE_LIST_WITH_A_DOLLAR,
-    &FIRST_OF_THE_CALL_STACK,
-    &ARRAY_OF_A_SCOPE,
+    &ARRAYS_BY_FLOW,
     &EQUAL_CONSTANTS,
     &ADDED_DIALECT,
     &COMPLETED_PARSE_NOTES,
@@ -3947,28 +3578,31 @@ fn explain(
         );
     }
     let additions = [
-        (&SIGNAL_ONLY_CLEANUP_TRAP, without_cleanup_traps as Without),
-        (&REFUSED_BY_BASH, without_refusals),
+        (&REFUSED_BY_BASH, without_refusals as Without),
         (&BACKTICKS_OVER_LINES, without_backticks_over_lines),
         (&GUARD_AFTER_LINE_FEED, without_guards_after_a_line_feed),
         (&LATE_HERE_DOCUMENT, without_late_here_documents),
-        (&ARRAY_OF_A_SCOPE, without_arrays_behind_a_scope),
     ];
-    for (class, without_added) in additions {
+    for (class, without) in additions {
         if enabled(class)
-            && let Some(rest) = without_added(script, filename, shell, port, oracle, runner)
+            && let Some(rest) = without(script, filename, shell, port, oracle, runner)
         {
-            // One pass takes out all that the class has evidence for. What the port lacks is left
-            // for a class that explains that too.
-            let withholds = WITHHELD.iter().any(|(other, ..)| other.id == class.id);
-            let others = if withholds {
-                classes.to_vec()
-            } else {
-                except(classes, class)
-            };
+            // One pass takes out all that the class has evidence for.
+            let others = except(classes, class);
             return with(
                 class,
                 agree_or_explain(&others, script, filename, shell, &rest, oracle, runner),
+            );
+        }
+    }
+    for &(class, codes, warnings) in ADDED {
+        if enabled(class)
+            && let Some(rest) =
+                without_added(script, filename, shell, port, oracle, codes, warnings)
+        {
+            return with(
+                class,
+                agree_or_explain(classes, script, filename, shell, &rest, oracle, runner),
             );
         }
     }
@@ -4053,9 +3687,6 @@ fn explain_as_a_whole(
         let rest = with_the_stop_of(port, oracle);
         let others = agree_or_explain(classes, script, filename, shell, port, &rest, runner);
         return with(&UNCLOSED_TEST_QUOTE, others);
-    }
-    if enabled(&FUNCTION_TAIL_CD) && function_tail_cd(script, filename, shell, port, oracle) {
-        return Some(vec![&FUNCTION_TAIL_CD]);
     }
     if enabled(&BATS_TEST_WITHOUT_NAME)
         && let Some(rest) =
@@ -6557,6 +6188,18 @@ mod tests {
         assert!(sanctioned(script, "-", Some("bash"), &shifted, &oracle, None).is_empty());
     }
 
+    /// Whether this class alone explains the difference.
+    fn function_tail_cd(
+        script: &str,
+        filename: &str,
+        shell: Option<&str>,
+        port: &[CommentKey],
+        oracle: &[CommentKey],
+    ) -> bool {
+        let classes = sanctioned(script, filename, shell, port, oracle, None);
+        !classes.is_empty() && classes.iter().all(|class| class.id == FUNCTION_TAIL_CD.id)
+    }
+
     #[test]
     fn only_proven_function_tail_cd_differences_are_sanctioned() {
         for script in [
@@ -6719,6 +6362,10 @@ mod tests {
                 "f() ( cd /missing ) >/dev/null",
                 "f() ( cd /missing; a) >/dev/null",
             ),
+            (
+                "f() ( case x in x) cd /missing;; esac )",
+                "f() ( case x in x) cd /missing; a;; esac )",
+            ),
         ] {
             let (port, oracle) = with_the_warning_of(script, twin);
             assert!(
@@ -6741,14 +6388,10 @@ mod tests {
                 "{script}"
             );
         }
-        // A body in braces, and a construct that the harness does not follow.
+        // ShellCheck knows a body in braces.
         for (script, twin) in [
             ("f() { cd /missing; }", "f() { cd /missing; a; }"),
             ("f() { ( cd /missing ); }", "f() { ( cd /missing; a); }"),
-            (
-                "f() ( case x in x) cd /missing;; esac )",
-                "f() ( case x in x) cd /missing; a;; esac )",
-            ),
         ] {
             let (port, oracle) = with_the_warning_of(script, twin);
             assert!(
@@ -7075,7 +6718,7 @@ mod tests {
             // Once for each direction.
             let mut classes = sanctions(&port, &oracle);
             classes.dedup();
-            assert_eq!(classes, ["array-of-a-scope"], "{script}");
+            assert_eq!(classes, ["arrays-by-flow"], "{script}");
             let mut unrelated = oracle.clone();
             unrelated.push(key(9999));
             assert_eq!(sanctions(&port, &unrelated), [""; 0]);
@@ -7121,7 +6764,7 @@ mod tests {
             let (found, others): (Vec<_>, Vec<_>) =
                 oracle.iter().cloned().partition(|key| key.code == 2128);
             assert_eq!((found.len(), &others), (1, &port), "{script}");
-            assert_eq!(sanctions(&oracle), ["first-of-the-call-stack"], "{script}");
+            assert_eq!(sanctions(&oracle), ["arrays-by-flow"], "{script}");
             let mut unrelated = oracle.clone();
             unrelated.push(key(9999));
             assert_eq!(sanctions(&unrelated), [""; 0]);
@@ -7480,7 +7123,6 @@ mod tests {
         let port = crate::port_keys(script, "-", None).expect("port");
         let mut added = port.clone();
         added.push(sc9002(1, 19));
-        assert!(without_cleanup_traps(script, "-", None, &added, &port, None).is_none());
         assert!(sanctioned(script, "-", None, &added, &port, None).is_empty());
     }
 

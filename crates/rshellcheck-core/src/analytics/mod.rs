@@ -8,6 +8,8 @@ use crate::analyzer_lib::Checker;
 use crate::analyzer_lib::Out;
 use crate::analyzer_lib::Parameters;
 use crate::analyzer_lib::run_checker;
+use crate::checker::findings_of;
+use crate::interface::PositionedComment;
 
 pub(crate) mod arithmetic;
 pub(crate) mod commands;
@@ -22,83 +24,87 @@ pub(crate) mod redirections;
 pub(crate) mod script;
 pub(crate) mod variables;
 
+/// Where a check of the port and the one of ShellCheck that it follows differ.
+pub struct Difference {
+    /// What only ShellCheck gives.
+    pub withheld: Vec<PositionedComment>,
+    /// What only the port gives.
+    pub added: Vec<PositionedComment>,
+}
+
+impl Difference {
+    fn between(
+        params: &Parameters,
+        own: impl FnOnce(&mut Out),
+        upstream: impl FnOnce(&mut Out),
+    ) -> Self {
+        let (own, upstream) = (findings_of(params, own), findings_of(params, upstream));
+        let without = |all: &[PositionedComment], others: &[PositionedComment]| {
+            all.iter()
+                .filter(|finding| !others.contains(finding))
+                .cloned()
+                .collect()
+        };
+        Self {
+            withheld: without(&upstream, &own),
+            added: without(&own, &upstream),
+        }
+    }
+}
+
 /// The SC9002 warnings the port reports for signal-only cleanup traps.
 #[must_use]
-pub fn cleanup_trap_warnings(params: &Parameters) -> Vec<crate::interface::PositionedComment> {
-    let mut out = Out::new();
-    extensions::check_cleanup_traps(params, &params.root, &mut out);
-    out.iter()
-        .map(|tc| crate::checker::token_to_position(tc, &params.token_positions))
-        .collect()
+pub fn cleanup_trap_warnings(params: &Parameters) -> Vec<PositionedComment> {
+    findings_of(params, |out| {
+        extensions::check_cleanup_traps(params, &params.root, out);
+    })
 }
 
 /// The SC2034, SC2153 and SC2154 that the port withholds because `/etc/rc.common` of `OpenWrt` reads or
 /// sets the variable.
 #[must_use]
-pub fn withheld_rc_common_warnings(
-    params: &Parameters,
-) -> Vec<crate::interface::PositionedComment> {
-    let mut out = Out::new();
-    flow::withheld_in_rc_common(params, &mut out);
-    out.iter()
-        .map(|tc| crate::checker::token_to_position(tc, &params.token_positions))
-        .collect()
+pub fn withheld_rc_common_warnings(params: &Parameters) -> Vec<PositionedComment> {
+    findings_of(params, |out| flow::withheld_in_rc_common(params, out))
 }
 
 /// The warnings "always true" and "always false" that the port withholds because both constants are
 /// the same value.
 #[must_use]
-pub fn withheld_equal_constant_warnings(
-    params: &Parameters,
-) -> Vec<crate::interface::PositionedComment> {
-    let mut out = Out::new();
-    params
-        .root
-        .visit_preorder(&mut |t| conditions::withheld_equal_constants(params, t, &mut out));
-    out.iter()
-        .map(|tc| crate::checker::token_to_position(tc, &params.token_positions))
-        .collect()
+pub fn withheld_equal_constant_warnings(params: &Parameters) -> Vec<PositionedComment> {
+    findings_of(params, |out| {
+        params
+            .root
+            .visit_preorder(&mut |t| conditions::withheld_equal_constants(params, t, out));
+    })
 }
 
-/// The SC2128 that the port withholds for `$FUNCNAME` and `$BASH_SOURCE`.
+/// SC2164 for a directory change whose status a function returns. The port follows the status, and
+/// ShellCheck goes by the place of the command.
 #[must_use]
-pub fn withheld_array_warnings(params: &Parameters) -> Vec<crate::interface::PositionedComment> {
-    let mut out = Out::new();
-    variables::withheld_arrays_without_index(params, &mut out);
-    out.iter()
-        .map(|tc| crate::checker::token_to_position(tc, &params.token_positions))
-        .collect()
+pub fn returned_directory_changes(params: &Parameters) -> Difference {
+    Difference::between(
+        params,
+        |out| {
+            params
+                .root
+                .visit_preorder(&mut |t| commands::check_unchecked_cd_pushd_popd(params, t, out));
+        },
+        |out| {
+            params
+                .root
+                .visit_preorder(&mut |t| commands::directory_changes_by_place(params, t, out));
+        },
+    )
 }
 
-/// SC2128, SC2178 and SC2179 as upstream gives them, for which an array of a function or a subshell
-/// is one in the rest of the script too.
+/// SC2128, SC2178 and SC2179. The port follows the data flow, and ShellCheck the order of the lines.
 #[must_use]
-pub fn array_warnings_without_scopes(
-    params: &Parameters,
-) -> Vec<crate::interface::PositionedComment> {
-    let mut out = Out::new();
-    variables::arrays_without_scopes(params, &mut out);
-    out.iter()
-        .map(|tc| crate::checker::token_to_position(tc, &params.token_positions))
-        .collect()
-}
-
-/// The [`array_warnings_without_scopes`] that the port does not give.
-#[must_use]
-pub fn array_warnings_withheld_by_a_scope(
-    params: &Parameters,
-) -> Vec<crate::interface::PositionedComment> {
-    let (mut all, mut own) = (Out::new(), Out::new());
-    variables::arrays_without_scopes(params, &mut all);
-    variables::check_array_without_index(params, &params.root, &mut own);
-    let is_given = |tc: &&crate::interface::TokenComment| {
-        own.iter()
-            .any(|other| (other.id, other.comment.code) == (tc.id, tc.comment.code))
-    };
-    all.iter()
-        .filter(|tc| !is_given(tc))
-        .map(|tc| crate::checker::token_to_position(tc, &params.token_positions))
-        .collect()
+pub fn arrays_by_flow(params: &Parameters) -> Difference {
+    Difference::between(
+        params,
+        |out| variables::check_array_without_index(params, &params.root, out),
+        |out| variables::arrays_by_order(params, out),
+    )
 }
 
 /// A check function, as the `treeChecks` and `nodeChecks` lists hold them.

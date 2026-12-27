@@ -377,6 +377,26 @@ pub(crate) const BINARY_TEST_OPS: &[&str] = &[
     ">", "<", "=", "\\<", "\\>", "\\<=", "\\>=",
 ];
 
+/// `ShellCheck.Data.unaryTestOps`.
+pub(crate) const UNARY_TEST_OPS: &[&str] = &[
+    "!", "-a", "-b", "-c", "-d", "-e", "-f", "-g", "-h", "-L", "-k", "-p", "-r", "-s", "-S", "-t",
+    "-u", "-w", "-x", "-O", "-G", "-N", "-z", "-n", "-o", "-v", "-R",
+];
+
+/// The operators that assign in arithmetic.
+pub(crate) const ARITHMETIC_ASSIGNMENT_OPS: &[&str] = &[
+    "=", "*=", "/=", "%=", "+=", "-=", "<<=", ">>=", "&=", "^=", "|=",
+];
+
+/// The variables whose value the shell expands when it prints a prompt.
+pub(crate) const PROMPT_VARIABLES: &[&str] = &["PS1", "PS2", "PS3", "PS4", "PROMPT_COMMAND"];
+
+/// The words that end a part of a compound command.
+pub(crate) const CLOSING_KEYWORDS: [&str; 7] = ["then", "else", "elif", "fi", "do", "done", "esac"];
+
+/// The actions of `find` that run a command.
+pub(crate) const FIND_ACTIONS_WITH_A_COMMAND: [&str; 4] = ["-exec", "-execdir", "-ok", "-okdir"];
+
 /// `flagsForRead`.
 pub(crate) const FLAGS_FOR_READ: &str = "sreu:n:N:i:p:a:t:";
 
@@ -447,3 +467,23 @@ pub fn shell_for_executable(name: &str) -> Option<Shell> {
         _ => return None,
     })
 }
+
+/// The variables of bash that are arrays (`arrayVariables`).
+pub const ARRAY_VARIABLES: &[&str] = &[
+    "BASH_ALIASES",
+    "BASH_ARGC",
+    "BASH_ARGV",
+    "BASH_CMDS",
+    "BASH_LINENO",
+    "BASH_REMATCH",
+    "BASH_SOURCE",
+    "BASH_VERSINFO",
+    "COMP_WORDS",
+    "COPROC",
+    "DIRSTACK",
+    "FUNCNAME",
+    "GROUPS",
+    "MAPFILE",
+    "PIPESTATUS",
+    "COMPREPLY",
+];

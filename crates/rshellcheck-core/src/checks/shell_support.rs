@@ -233,15 +233,13 @@ fn brace_expansion_vars(p: &Parameters, t: &Token, out: &mut Out) {
 /// several elements, as in `{a,'$..2'}`. The shell takes no range for one of those.
 #[must_use]
 pub fn withheld_brace_expansion_warnings(p: &Parameters) -> Vec<PositionedComment> {
-    let mut out = Out::new();
-    p.root.visit_preorder(&mut |t| {
-        brace_expansion_vars_where(p, t, &mut out, |list, element| {
-            list.len() > 1 && !has_range_with_an_expansion(element)
+    crate::checker::findings_of(p, |out| {
+        p.root.visit_preorder(&mut |t| {
+            brace_expansion_vars_where(p, t, out, |list, element| {
+                list.len() > 1 && !has_range_with_an_expansion(element)
+            });
         });
-    });
-    out.iter()
-        .map(|tc| crate::checker::token_to_position(tc, &p.token_positions))
-        .collect()
+    })
 }
 
 fn has_range_with_an_expansion(element: &Token) -> bool {

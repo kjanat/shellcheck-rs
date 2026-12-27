@@ -17,6 +17,7 @@
 //!
 //! Public entry point: [`build_graph`] (Haskell `buildGraph`).
 
+use crate::analyzer_lib::is_scoped_function;
 use crate::analyzer_lib::is_array_expansion;
 use crate::analyzer_lib::is_closing_file_op;
 use crate::ast::AssignmentMode;
@@ -114,6 +115,8 @@ pub enum CFNode {
     CFStructuralNode,
     /// A no-op for graph inspection purposes.
     CFEntryPoint(String),
+    /// Drop the local variables of a Bats test.
+    CFDropLocalVariables,
     /// Drop current prefix assignments.
     CFDropPrefixAssignments,
     /// A node with a certain effect on program state.
@@ -164,6 +167,8 @@ pub enum CFEffect {
     CFWriteGlobal(String, CFValue),
     /// Write a function-local variable.
     CFWriteLocal(String, CFValue),
+    /// Give a function-local variable the value of the one that it hides, as `local -I` does.
+    CFInheritLocal(String),
     /// Write a prefix assignment such as `x=1 cmd`.
     CFWritePrefix(String, CFValue),
     /// Define a function: name, defining token, entry node and exit node.
@@ -263,6 +268,8 @@ pub struct CFGParameters {
     /// bodies into the CFG. Bounds memory when many inputs source a shared
     /// tree (each includer would otherwise re-analyze the whole tree).
     pub cf_source_as_boundary: bool,
+    /// Whether each local variable starts with the value of the one that it hides.
+    pub cf_localvar_inherit: bool,
 }
 
 /// Compact token-to-node associations, expanded only when requested.
@@ -369,6 +376,21 @@ pub struct CFGraph {
 }
 
 impl CFGraph {
+    /// The effects on variables of each token, with the node that each stands in.
+    #[must_use]
+    pub fn effects(&self) -> IdMap<Id, Vec<(Node, &CFEffect)>> {
+        let mut effects: IdMap<Id, Vec<(Node, &CFEffect)>> = IdMap::default();
+        for (node, label) in &self.nodes {
+            if let CFNode::CFApplyEffects(list) = label {
+                for effect in list {
+                    let of = effects.entry(effect.id).or_default();
+                    of.push((*node, &effect.value));
+                }
+            }
+        }
+        effects
+    }
+
     /// `mkGraph nodes edges`.
     #[must_use]
     pub const fn mk_graph(nodes: Vec<(Node, CFNode)>, edges: Vec<(Node, Node, CFEdge)>) -> Self {
@@ -690,13 +712,14 @@ impl Builder {
     async fn with_function_scope(
         &mut self,
         stk: &mut Stk,
+        has_scope: bool,
         f: impl AsyncFnOnce(&mut Self, &mut Stk) -> Range,
     ) -> Range {
         let end = self.new_node(CFNode::CFStructuralNode);
         let saved_ret = self.ctx.return_target;
         let saved_fn = self.ctx.is_function;
         self.ctx.return_target = Some(end);
-        self.ctx.is_function = true;
+        self.ctx.is_function = has_scope;
         let body = self.with_return(stk, f).await;
         self.ctx.return_target = saved_ret;
         self.ctx.is_function = saved_fn;
@@ -853,7 +876,10 @@ impl Builder {
                 self.for_in_helper(stk, id, var, items, body).await
             }
 
-            T_Function { name, body, .. } => self.build_function(stk, id, name, body).await,
+            T_Function { name, body, .. } => {
+                let has_scope = is_scoped_function(self.dialect, t);
+                self.build_function(stk, id, name, has_scope, body).await
+            }
 
             T_IfExpression { clauses, elses } => self.build_if(stk, id, clauses, elses).await,
             T_IndexedElement { indices, value } => {
@@ -1155,10 +1181,13 @@ impl Builder {
             id,
             CFEffect::CFWriteVariable("output".to_string(), CFValue::CFValueString),
         ));
+        let is_function = std::mem::replace(&mut self.ctx.is_function, true);
         let main = self
             .with_return(stk, async |b, stk| b.build(stk, body).await)
             .await;
-        self.link_ranges(status, &[output, main])
+        self.ctx.is_function = is_function;
+        let end = self.new_node_range(CFNode::CFDropLocalVariables);
+        self.link_ranges(status, &[output, main, end])
     }
 
     async fn build_coproc(
@@ -1222,12 +1251,19 @@ impl Builder {
         Range(init_r.0, end.1)
     }
 
-    async fn build_function(&mut self, stk: &mut Stk, id: Id, name: &str, body: &Token) -> Range {
+    async fn build_function(
+        &mut self,
+        stk: &mut Stk,
+        id: Id,
+        name: &str,
+        has_scope: bool,
+        body: &Token,
+    ) -> Range {
         let saved_exit = self.ctx.exit_target;
         self.ctx.exit_target = None;
         let entry = self.new_node_range(CFNode::CFEntryPoint(format!("function {name}")));
         let f = self
-            .with_function_scope(stk, async |b, stk| b.build(stk, body).await)
+            .with_function_scope(stk, has_scope, async |b, stk| b.build(stk, body).await)
             .await;
         let range = self.link_range(entry, f);
         self.ctx.exit_target = saved_exit;
@@ -1551,11 +1587,8 @@ impl Builder {
                         .new_node_range(apply_single(t.id, CFEffect::CFReadVariable(var.clone()))),
                     AssignmentMode::Assign => self.none(),
                 };
-                let value_type = if indices.is_empty() {
-                    assignment_value(self.dialect, t.id, *mode, var, value)
-                } else {
-                    CFValue::CFValueArray
-                };
+                let value_type =
+                    assignment_value(self.dialect, t.id, *mode, var, indices, value);
                 let effect = match scope {
                     Some(Scope::PrefixScope) => CFEffect::CFWritePrefix(var.clone(), value_type),
                     Some(Scope::LocalScope) => CFEffect::CFWriteLocal(var.clone(), value_type),
@@ -1859,9 +1892,17 @@ impl Builder {
         let w = writer(global, is_func && !is_readonly_command);
         let sc = scope(global, is_func && !is_readonly_command);
 
+        let inherits = self.params.cf_localvar_inherit || opts.iter().any(|s| s == "I");
         // mconcat of per-arg (evaluated, assignments, added, removed)
         let mut effects = DeclareEffects::default();
         for a in args {
+            if inherits
+                && sc == Some(Scope::LocalScope)
+                && let Some(name) = declared_name(self.dialect, a)
+            {
+                let effect = CFEffect::CFInheritLocal(name);
+                effects.assignments.push(IdTagged::new(a.id, effect));
+            }
             to_effects(
                 self.dialect,
                 &mut effects,
@@ -1880,7 +1921,12 @@ impl Builder {
         } = effects;
 
         let before = self.sequentially(stk, &evaluated).await;
-        let assignments_r = self.new_node_range(CFNode::CFApplyEffects(assignments));
+        // One node each, since `declare a=(1) a=2` changes the variable twice.
+        let mut assignments_r = self.new_structural_node();
+        for assignment in assignments {
+            let next = self.new_node_range(CFNode::CFApplyEffects(vec![assignment]));
+            assignments_r = self.link_range(assignments_r, next);
+        }
         let added_r = if added.is_empty() {
             self.new_structural_node()
         } else {
@@ -2055,6 +2101,16 @@ struct DeclareEffects {
     removed: Vec<IdTagged<CFEffect>>,
 }
 
+/// The variable that an argument of `declare` names.
+fn declared_name(dialect: Dialect, argument: &Token) -> Option<String> {
+    if let InnerToken::T_Assignment { var, .. } = &*argument.inner {
+        return Some(var.clone());
+    }
+    let text = get_literal_string_def("\0", argument);
+    let name = var_assign_match(dialect, &text).unwrap_or(text);
+    is_variable_name(dialect, &name).then_some(name)
+}
+
 /// `toEffects` from `handleDeclare`, appending one argument's effects to `out`.
 fn to_effects(
     dialect: Dialect,
@@ -2074,15 +2130,9 @@ fn to_effects(
     {
         out.evaluated.extend(indices.iter().cloned());
         out.evaluated.push(value.clone());
-        let mut parts: Vec<CFStringPart> = Vec::new();
-        if *mode == AssignmentMode::Append {
-            parts.push(CFStringPart::CFStringVariable(var.clone()));
-        }
-        parts.extend(token_to_parts(dialect, value));
-        out.assignments.push(IdTagged::new(
-            a.id,
-            w(var.clone(), CFValue::CFValueComputed(value.id, parts)),
-        ));
+        let written = assignment_value(dialect, a.id, *mode, var, indices, value);
+        out.assignments
+            .push(IdTagged::new(a.id, w(var.clone(), written)));
         if !added_props.is_empty() {
             out.added.push(IdTagged::new(
                 a.id,
@@ -2892,14 +2942,18 @@ fn token_to_parts(dialect: Dialect, t: &Token) -> Vec<CFStringPart> {
     out
 }
 
-/// `f` from buildAssignment: value type of an unindexed assignment RHS.
+/// `valueType` from buildAssignment.
 fn assignment_value(
     dialect: Dialect,
     id: Id,
     mode: AssignmentMode,
     var: &str,
+    indices: &[Token],
     value: &Token,
 ) -> CFValue {
+    if !indices.is_empty() {
+        return CFValue::CFValueArray;
+    }
     match &*value.inner {
         InnerToken::T_NormalWord(_) | InnerToken::T_Literal(_) => {
             let mut parts = Vec::new();
@@ -3183,6 +3237,7 @@ mod tests {
                 cf_lastpipe: false,
                 cf_pipefail: false,
                 cf_source_as_boundary: false,
+            cf_localvar_inherit: false,
             },
             &root,
         )
@@ -3233,6 +3288,7 @@ mod tests {
                     cf_lastpipe: false,
                     cf_pipefail: false,
                     cf_source_as_boundary: false,
+            cf_localvar_inherit: false,
                 },
                 &root,
             )
@@ -3318,6 +3374,7 @@ mod tests {
                 cf_lastpipe: false,
                 cf_pipefail: false,
                 cf_source_as_boundary: false,
+            cf_localvar_inherit: false,
             },
             Dialect::Bash,
         );
@@ -3337,6 +3394,7 @@ mod tests {
             cf_lastpipe: false,
             cf_pipefail: false,
             cf_source_as_boundary: false,
+            cf_localvar_inherit: false,
         };
         let result = build_graph(params, &root).expect("the graph builds");
         // The root's range must exist and its exit must be post-dominated by itself.
@@ -3364,6 +3422,7 @@ mod tests {
             cf_lastpipe: true,
             cf_pipefail: true,
             cf_source_as_boundary: false,
+            cf_localvar_inherit: false,
         };
         for src in scripts {
             let out = crate::parser::parse_script("test.sh", src);

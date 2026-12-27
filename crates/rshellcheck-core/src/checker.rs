@@ -398,6 +398,18 @@ fn note_to_positioned(n: &ParseNote) -> PositionedComment {
     }
 }
 
+/// The findings of `check`, with their places in the script.
+pub(crate) fn findings_of(
+    params: &crate::analyzer_lib::Parameters,
+    check: impl FnOnce(&mut crate::analyzer_lib::Out),
+) -> Vec<PositionedComment> {
+    let mut out = Vec::new();
+    check(&mut out);
+    out.iter()
+        .map(|tc| token_to_position(tc, &params.token_positions))
+        .collect()
+}
+
 pub(crate) fn token_to_position(
     tc: &TokenComment,
     positions: &std::collections::BTreeMap<Id, (Position, Position)>,
