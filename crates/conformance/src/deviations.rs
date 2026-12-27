@@ -6092,6 +6092,9 @@ mod tests {
         let lost = [
             "n=a; readonly n; IF_SET unset n; f",
             "readonly n=a; IF_SET unset n; f",
+            "readonly n=a; IF_SET unset n; unset n; f",
+            "readonly n=a; IF_SET unset n; unset n; unset n; f",
+            "readonly n=a; IF_SET unset n; read n <<<''; f",
             "declare -r n=a; IF_SET unset n; f",
             "n=a; readonly \"n\"; IF_SET unset n; f",
             "n=a; v=n; readonly \"$v\"; IF_SET unset n; f",
@@ -6114,6 +6117,7 @@ mod tests {
         let silent = [
             "n=a; IF_SET unset n; f",
             "n=a; IF_SET unset -v -- n; f",
+            "n=a; IF_SET unset n; unset n; f",
             "n=a; IF_SET (unset n; f)",
             "n=a; readonly m=1; IF_SET unset n; f",
             "readonly n=; IF_SET f",

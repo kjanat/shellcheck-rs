@@ -1451,6 +1451,12 @@ impl Ctx {
     fn undefine_variable(&mut self, name: &str) {
         let mut state = unset_variable_state();
         state.variable_value = self.value_unless_readonly(name, &state.variable_value);
+        // A readonly one stays as it is.
+        let outside = (state.clone(), Scope::GlobalScope);
+        let (before, _) = self.peek_var_with_scope(name, outside);
+        let is_readonly = |p: &&BTreeSet<CFVariableProp>| p.contains(&CFVariableProp::CFVPReadonly);
+        let kept = before.variable_properties.iter().filter(is_readonly);
+        state.variable_properties.extend(kept.cloned());
         self.write_variable(name, state);
     }
     fn undefine_function(&mut self, name: &str) {
