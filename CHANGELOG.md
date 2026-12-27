@@ -87,6 +87,8 @@
   array, so its keys no longer get SC2154.
 - `coproc (ls)`, `coproc NAME (ls)` and `coproc NAME ((x))` no longer end the parse in bash.
   ShellCheck takes the word before the parenthesis for the name of a function.
+- SC2164 is silent for a function that ends in `a=($(cd dir))`, `a[0]=$(cd dir)`,
+  `x=${y:-$(cd dir)}` or `x=$(cd dir) y=<(cmd)`. The function returns the failure of the `cd`.
 - SC1133 also reports a line in a `case` expression, or after `select x`, that starts
   with `|`, `||`, `&&` or `&`.
 - SC2333 and SC2334 ("always false") and SC2055, SC2056 and SC2252 ("always true") stay

@@ -827,6 +827,7 @@ fn function_tail_cd(
                                 parent,
                                 &parents,
                                 &tokens,
+                                *dialect,
                                 |redirection| takes_the_status(redirection, *dialect) == Some(true),
                             )
                             .is_none();
@@ -861,14 +862,15 @@ fn port_dialect(script: &str, filename: &str, shell: Option<&str>) -> Dialect {
     rshellcheck_core::parser::parse_script_as(&spec, shell.and_then(crate::parse_dialect)).dialect
 }
 
-/// The command whose status is the status of `substitution`: `x=$(cd dir)` and no more. The
-/// substitution is the whole value of the only assignment, and no command name follows. Bash
-/// and dash return the status of the `cd` there, so an SC2164 for it corrects nothing. A
-/// redirection that runs a command takes the status in some shells: a command with one that
-/// `takes_it` accepts is refused.
+/// The command whose status is the status of `substitution`: one with assignments only, where no
+/// other substitution runs. So an SC2164 for the `cd` in `x=$(cd dir)` or `a=(b $(cd dir))` corrects
+/// nothing. A redirection that runs a command takes the status in some shells: a command with one
+/// that `takes_it` accepts is refused.
 ///
-/// The port follows more shapes, such as `x=a$(cd dir)b` and `x=$(true) y=$(cd dir)`. Its unit
-/// tests hold those: an SC2164 for one of them would be sanctioned here.
+/// The arrays of mksh and the shells like it return 0.
+///
+/// The port follows more shapes, such as `x=$(true) y=$(cd dir)`. Its unit tests hold those: an
+/// SC2164 for one of them would be sanctioned here.
 fn assignment_with_the_status_of<'a>(
     substitution: &rshellcheck_core::ast::Token,
     parents: &rshellcheck_core::idhash::IdMap<rshellcheck_core::ast::Id, rshellcheck_core::ast::Id>,
@@ -876,48 +878,46 @@ fn assignment_with_the_status_of<'a>(
         rshellcheck_core::ast::Id,
         rshellcheck_core::ast::Token,
     >,
+    dialect: Option<rshellcheck_core::Dialect>,
     takes_it: impl Fn(&rshellcheck_core::ast::Token) -> bool,
 ) -> Option<&'a rshellcheck_core::ast::Token> {
+    use rshellcheck_core::Dialect;
     use rshellcheck_core::ast::InnerToken;
     use rshellcheck_core::ast::Token;
+    let array_returns_0 = matches!(
+        dialect,
+        Some(Dialect::Mksh | Dialect::Oksh | Dialect::Loksh)
+    );
     let parent = |t: &Token| parents.get(&t.id()).and_then(|id| tokens.get(id));
-    let only = |parts: &[Token], part: &Token| matches!(parts, [one] if one.id() == part.id());
-    let mut part = substitution;
-    let mut up = parent(part);
-    if let Some(quoted) = up
-        && let InnerToken::T_DoubleQuoted(parts) = &*quoted.inner
-    {
-        if !only(parts, part) {
-            return None;
+    let mut command = parent(substitution)?;
+    let assignments = loop {
+        match &*command.inner {
+            InnerToken::T_SimpleCommand { assignments, words } if words.is_empty() => {
+                break assignments;
+            }
+            InnerToken::T_SimpleCommand { .. } | InnerToken::T_Redirecting { .. } => return None,
+            InnerToken::T_Array(_) if array_returns_0 => return None,
+            _ => command = parent(command)?,
         }
-        part = quoted;
-        up = parent(quoted);
+    };
+    // What runs inside the substitution itself ends before it.
+    let mut pending: Vec<&Token> = assignments.iter().collect();
+    while let Some(t) = pending.pop() {
+        match &*t.inner {
+            _ if t.id() == substitution.id() => {}
+            InnerToken::T_DollarExpansion(_)
+            | InnerToken::T_Backticked(_)
+            | InnerToken::T_DollarBraceCommandExpansion { .. } => return None,
+            _ => t.inner.for_each_child(|c| pending.push(c)),
+        }
     }
-    let word = up?;
-    let (Some(assignment), InnerToken::T_NormalWord(parts)) = (parent(word), &*word.inner) else {
-        return None;
-    };
-    let (Some(command), InnerToken::T_Assignment { indices, value, .. }) =
-        (parent(assignment), &*assignment.inner)
-    else {
-        return None;
-    };
     let status_is_taken = parent(command).is_some_and(|redirecting| {
         matches!(
             &*redirecting.inner,
             InnerToken::T_Redirecting { redirs, .. } if redirs.iter().any(takes_it)
         )
     });
-    let returned = only(parts, part)
-        && indices.is_empty()
-        && value.id() == word.id()
-        && !status_is_taken
-        && matches!(
-            &*command.inner,
-            InnerToken::T_SimpleCommand { assignments, words }
-                if words.is_empty() && only(assignments, assignment)
-        );
-    returned.then_some(command)
+    (!status_is_taken).then_some(command)
 }
 
 /// Whether `redirection` of a command without a name leaves its own status in `dialect`. `None`
@@ -985,10 +985,13 @@ fn ends_a_subshell_function(
                 rhs.id() == child.id()
             }
             InnerToken::T_DollarExpansion(commands) | InnerToken::T_Backticked(commands) => {
-                let returned =
-                    assignment_with_the_status_of(parent, parents, tokens, |redirection| {
-                        takes_the_status(redirection, dialect) != Some(false)
-                    });
+                let returned = assignment_with_the_status_of(
+                    parent,
+                    parents,
+                    tokens,
+                    dialect,
+                    |redirection| takes_the_status(redirection, dialect) != Some(false),
+                );
                 match returned.filter(|_| last(commands)) {
                     Some(assignment) => {
                         child = assignment;
@@ -6552,6 +6555,23 @@ mod tests {
                 "f() { x=\"$(cd /missing)\"; }",
                 "f() { : \"$(cd /missing)\"; }",
             ),
+            (
+                "f() { a[0]=$(cd /missing); }",
+                "f() { : abc$(cd /missing); }",
+            ),
+            ("f() { a=($(cd /missing)); }", "f() { : b$(cd /missing) ; }"),
+            (
+                "f() { x=${y:-$(cd /missing)}; }",
+                "f() { : ${y:-$(cd /missing)}; }",
+            ),
+            (
+                "f() { x=$(cd /missing) y=<(true); }",
+                "f() { : $(cd /missing) y=<(true); }",
+            ),
+            (
+                "f() { x=$(cd \"$(printf /missing)\"); }",
+                "f() { : $(cd \"$(printf /missing)\"); }",
+            ),
         ] {
             let port = crate::port_keys(lost, "-", Some("bash")).expect("port");
             assert!(port.iter().any(|k| k.code == 2164), "{lost}: {port:?}");
@@ -6562,6 +6582,12 @@ mod tests {
                 "{returned}"
             );
         }
+        // `f` returns 0 in mksh.
+        let array = "f() { a=($(cd /missing)); }";
+        let port = crate::port_keys(array, "-", Some("mksh")).expect("port");
+        let oracle: Vec<_> = port.iter().filter(|k| k.code != 2164).cloned().collect();
+        assert_ne!(port, oracle);
+        assert!(function_tail_cd(array, "-", Some("mksh"), &port, &oracle));
     }
 
     /// Bash and dash return the status of the `cd` from `f` in the first script of each pair,

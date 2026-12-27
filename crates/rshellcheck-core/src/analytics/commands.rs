@@ -882,28 +882,23 @@ fn is_last_command_in_function(params: &Parameters, t: &Token) -> bool {
 }
 
 /// The command that returns the status of `substitution`. It has assignments and no command
-/// name, and `substitution` is the last command substitution it runs, in the value of a plain
-/// `name=word`. Bash and dash agree on this. `None` for any other place, and where
+/// name, and `substitution` is the last command substitution it runs, anywhere in a value or an
+/// index. The shells agree on this. `None` for any other place, and where
 /// [`last_substitution_of_the_assignments`] gives none.
 fn assignment_with_the_status_of<'a>(
     params: &'a Parameters,
     substitution: &Token,
 ) -> Option<&'a Token> {
-    let mut word = params.parent(substitution)?;
-    if matches!(&*word.inner, InnerToken::T_DoubleQuoted(_)) {
-        word = params.parent(word)?;
-    }
-    let assignment = params.parent(word)?;
-    let command = params.parent(assignment)?;
-    let (InnerToken::T_NormalWord(_), InnerToken::T_Assignment { value, .. }) =
-        (&*word.inner, &*assignment.inner)
-    else {
-        return None;
+    let mut command = params.parent(substitution)?;
+    let (assignments, words) = loop {
+        match &*command.inner {
+            InnerToken::T_SimpleCommand { assignments, words } => break (assignments, words),
+            // It is in a redirection, or in a command that is no assignment.
+            InnerToken::T_Redirecting { .. } => return None,
+            _ => command = params.parent(command)?,
+        }
     };
-    let InnerToken::T_SimpleCommand { assignments, words } = &*command.inner else {
-        return None;
-    };
-    if value.id() != word.id() || !words.is_empty() {
+    if !words.is_empty() {
         return None;
     }
     // Each substitution of the command asks, so the answer is kept.
@@ -916,7 +911,7 @@ fn assignment_with_the_status_of<'a>(
 }
 
 /// The last command substitution in the `assignments` of `command`. `None` where the command does
-/// not return its status, or where an index or a process substitution makes the order uncertain.
+/// not return its status.
 ///
 /// Bash runs the substitutions of the command's redirections after the ones of the values, so
 /// `x=$(cd dir) >$(cmd)` returns the status of `cmd` there. Dash returns the one of the `cd`.
@@ -930,15 +925,32 @@ fn last_substitution_of_the_assignments(
     if a_redirection_takes_the_status(params, command) == Some(true) {
         return None;
     }
-    // The substitutions the command itself runs, in the order of the script.
+    // The substitutions the command itself runs, in the order of the shell.
     let mut last = None;
     let mut pending: Vec<&Token> = assignments.iter().rev().collect();
     while let Some(t) = pending.pop() {
         match &*t.inner {
-            InnerToken::T_Assignment { indices, .. } if !indices.is_empty() => return None,
-            InnerToken::T_ProcSub { .. } | InnerToken::T_DollarBraceCommandExpansion { .. } => {
+            InnerToken::T_Assignment { indices, value, .. } => {
+                // Ksh93 runs `a[$(first)]=$(second)`, and the others start with the value.
+                if params.dialect == Dialect::Ksh {
+                    pending.push(value);
+                    pending.extend(indices.iter().rev());
+                } else {
+                    pending.extend(indices.iter().rev());
+                    pending.push(value);
+                }
+            }
+            // `a=($(cd dir))` returns 0 there.
+            InnerToken::T_Array(_)
+                if matches!(
+                    params.dialect,
+                    Dialect::Mksh | Dialect::Oksh | Dialect::Loksh
+                ) =>
+            {
                 return None;
             }
+            InnerToken::T_DollarBraceCommandExpansion { .. } => return None,
+            InnerToken::T_ProcSub { .. } => {}
             InnerToken::T_DollarExpansion(_) | InnerToken::T_Backticked(_) => last = Some(t.id()),
             _ => {
                 let first = pending.len();
