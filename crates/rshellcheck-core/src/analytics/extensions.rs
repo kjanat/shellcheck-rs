@@ -2,9 +2,11 @@
 use crate::analyzer_lib::Out;
 use crate::analyzer_lib::Parameters;
 use crate::analyzer_lib::Scope as StackScope;
+use crate::analyzer_lib::contains_posix;
 use crate::analyzer_lib::get_command_name;
 use crate::analyzer_lib::get_command_name_and_token;
 use crate::analyzer_lib::is_option_set;
+use crate::analyzer_lib::is_quote_free;
 use crate::analyzer_lib::lead_type;
 use crate::analyzer_lib::path_iter;
 use crate::analyzer_lib::warn;
@@ -15,6 +17,7 @@ use crate::ast_lib::get_literal_string;
 use crate::ast_lib::get_literal_string_ext;
 use crate::ast_lib::oversimplify_concat;
 use crate::cfg::get_braced_modifier;
+use crate::cfg::is_variable_name;
 use crate::dialect::Dialect;
 use crate::parser::ParseSpec;
 use crate::parser::parse_script_as;
@@ -255,6 +258,15 @@ fn cleans_up(root: &Token, functions: &HashSet<String>) -> bool {
     cleanup
 }
 
+/// The options of a script that decide where an error ends it.
+#[derive(Clone, Copy)]
+struct Options {
+    nounset: bool,
+    failglob: bool,
+    /// Whether the shell is a POSIX one. An error of a special built-in ends the script there.
+    posix: bool,
+}
+
 /// What the order of the commands says about the EXIT traps of a script: the shell that runs one, and
 /// what the function that it calls does by then.
 ///
@@ -276,7 +288,11 @@ fn in_order(params: &Parameters, root: &Token) -> InOrder {
     let (mut lastpipe, mut job_control, mut stopped, mut ended) = (false, false, false, false);
     // Whether a command that fails may end the script: with `set -e`, or in a trap for ERR.
     let mut ends_on_errors = params.has_set_e();
-    let ends_on_unset = is_option_set("nounset", Some('u'), root);
+    let options = Options {
+        nounset: is_option_set("nounset", Some('u'), root),
+        failglob: is_option_set("failglob", None, root),
+        posix: params.dialect != Dialect::Bash || contains_posix(root),
+    };
     // Whether the script may have made a function readonly: then no command replaces it.
     let mut is_fixed = false;
     // Whether it may have made a variable readonly: then an assignment to it ends the script.
@@ -348,7 +364,7 @@ fn in_order(params: &Parameters, root: &Token) -> InOrder {
                 && !is_fixed
                 && literals().any(|word| word == "-f")
                 && always_runs(params, t)
-                && !may_fail_before_it_runs(params, t, ends_on_unset)
+                && !may_fail_before_it_runs(params, t, options)
             {
                 literals().for_each(|word| {
                     known.cleanups.remove(&word);
@@ -361,17 +377,16 @@ fn in_order(params: &Parameters, root: &Token) -> InOrder {
                     !always_runs(params, t)
                 }
                 Some("set") if takes_its_options(arguments(t, words)) => false,
-                // In a POSIX shell, a wrong option ends the script.
-                Some("set") if params.dialect != Dialect::Bash => true,
                 _ if ends_on_errors => true,
                 // A file that another one sources ends at `return`.
                 Some("exit" | "eval" | "source" | "." | "kill" | "return") => true,
                 Some(name) => defined.contains(name),
                 None => !words.is_empty(),
             };
-            ended |= may_end && !in_a_function(t);
+            let may_fail = options.posix && special_built_in_may_fail(params, t, has_readonly);
+            ended |= (may_end || may_fail) && !in_a_function(t);
         }
-        _ => ended |= may_fail_to_expand(params, t, ends_on_unset) && !in_a_function(t),
+        _ => ended |= may_fail_to_expand(params, t, options) && !in_a_function(t),
     });
     known
 }
@@ -408,25 +423,87 @@ fn runs_other_code(command: &Token, words: &[Token]) -> bool {
     }
 }
 
+/// Whether `command` is a special built-in that may fail, or sets a variable that may be readonly.
+fn special_built_in_may_fail(params: &Parameters, command: &Token, has_readonly: bool) -> bool {
+    let InnerToken::T_SimpleCommand { assignments, words } = &*command.inner else {
+        return false;
+    };
+    // `command :` is no special built-in.
+    let name = words.first().and_then(get_literal_string);
+    let name = name.as_deref();
+    let sets_variables = matches!(name, Some("export" | "readonly" | "unset"));
+    let is_special = sets_variables
+        || matches!(
+            name,
+            Some(
+                ":" | "."
+                    | "eval"
+                    | "exec"
+                    | "exit"
+                    | "return"
+                    | "set"
+                    | "shift"
+                    | "times"
+                    | "trap"
+                    | "break"
+                    | "continue"
+            )
+        );
+    let may_redirect_nowhere = || {
+        let parent = params.parent(command).map(|parent| &*parent.inner);
+        matches!(parent, Some(InnerToken::T_Redirecting { redirs, .. })
+            if redirs.iter().any(may_fail_to_redirect))
+    };
+    // A word that is no name for a variable is an error too.
+    let is_a_name = |word: &Token| {
+        matches!(&*word.inner, InnerToken::T_Assignment { .. })
+            || get_literal_string(word).is_some_and(|text| {
+                text.starts_with('-') || is_variable_name(params.dialect, &text)
+            })
+    };
+    has_readonly && (!assignments.is_empty() || sets_variables || name == Some("local"))
+        || is_special && may_redirect_nowhere()
+        || match name {
+            Some("shift") => true,
+            Some("set") => !takes_its_options(arguments(command, words)),
+            _ => sets_variables && !words.iter().skip(1).all(is_a_name),
+        }
+}
+
+/// Whether `t` can hold a pattern that matches no file, which is an error with `failglob`.
+fn may_match_nothing(params: &Parameters, t: &Token) -> bool {
+    match &*t.inner {
+        InnerToken::T_Glob(_) | InnerToken::T_Extglob { .. } => true,
+        InnerToken::T_DollarBraced { .. }
+        | InnerToken::T_DollarExpansion(_)
+        | InnerToken::T_Backticked(_)
+        | InnerToken::T_DollarBraceCommandExpansion { .. } => !is_quote_free(params, t),
+        _ => false,
+    }
+}
+
 /// Whether the shell may not come to run `command`, as an expansion in it may fail.
-fn may_fail_before_it_runs(params: &Parameters, command: &Token, ends_on_unset: bool) -> bool {
+fn may_fail_before_it_runs(params: &Parameters, command: &Token, options: Options) -> bool {
     let mut may_fail = false;
     params
         .parent(command)
         .unwrap_or(command)
         .visit_preorder(&mut |t| {
-            may_fail |= may_fail_to_expand(params, t, ends_on_unset);
+            may_fail |= may_fail_to_expand(params, t, options);
         });
     may_fail
 }
 
 /// Whether `t` is an expansion that can end the script: one that needs a value, or arithmetic, which
 /// fails for `1/0`.
-fn may_fail_to_expand(params: &Parameters, t: &Token, ends_on_unset: bool) -> bool {
+fn may_fail_to_expand(params: &Parameters, t: &Token, options: Options) -> bool {
+    if options.failglob && may_match_nothing(params, t) {
+        return true;
+    }
     match &*t.inner {
-        InnerToken::T_DollarBraced { op, .. } => needs_a_value(params, op, ends_on_unset),
+        InnerToken::T_DollarBraced { op, .. } => needs_a_value(params, op, options.nounset),
         InnerToken::T_DollarArithmetic(_) | InnerToken::T_DollarBracket(_) => true,
-        InnerToken::TA_Variable { .. } => ends_on_unset,
+        InnerToken::TA_Variable { .. } => options.nounset,
         InnerToken::T_Assignment { indices, .. } => !indices.is_empty(),
         _ => false,
     }

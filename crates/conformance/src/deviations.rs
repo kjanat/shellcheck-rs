@@ -6584,6 +6584,111 @@ mod tests {
         }
     }
 
+    /// An error of a special built-in ends a POSIX shell. In `failing`, bash goes on without `set -o
+    /// posix`, and finds the other `end`.
+    #[test]
+    fn a_built_in_that_fails_keeps_the_cleanup_in_a_posix_shell() {
+        let failing = [
+            (": </missing/a", "both"),
+            (": >&9", "both"),
+            ("export a=1 >/missing/a", "both"),
+            ("unset a </missing/a", "both"),
+            ("readonly a=1 </missing/a", "both"),
+            ("set -- a </missing/a", "both"),
+            ("set -f </missing/a", "both"),
+            ("trap - INT </missing/a", "both"),
+            ("times </missing/a", "both"),
+            ("shift 0 </missing/a", "both"),
+            ("exec </missing/a", "both"),
+            ("exec 3</missing/a", "both"),
+            ("break </missing/a", "both"),
+            ("readonly r=1; r=2 :", "both"),
+            ("readonly r=1; export r=2", "both"),
+            ("shift 9", "dash"),
+            ("export 1a=2", "dash"),
+            ("readonly 1a", "dash"),
+            ("unset 1a", "dash"),
+            ("readonly r=1; unset r", "dash"),
+        ];
+        let going_on = [
+            "echo a </missing/a",
+            "true </missing/a",
+            "</missing/a",
+            "read a </missing/a",
+            "{ :; } </missing/a",
+            "command : </missing/a",
+            "a=1 </missing/a",
+            "cd /missing",
+            "trap a NOSIG",
+            "umask 999",
+            ": >/dev/null 2>&1",
+            "export a=1 b",
+            "unset -v a",
+        ];
+        let finds = |shell, code: &str| {
+            let checked = "trap 'rm \"$tmp\"' INT; end() { rm \"$tmp\"; }; trap end EXIT\n";
+            let checked = format!("{checked}{code}\nend() {{ :; }}\n");
+            let keys = crate::port_keys(&checked, "-", Some(shell)).expect("port");
+            codes(&keys).contains(&9002)
+        };
+        let cleans = |shell, code: &str| {
+            let run =
+                format!("end() {{ exit 0; }}; trap end EXIT\n{code}\nend() {{ :; }}\nexit 7\n");
+            crate::shells::shell_parses(shell, &["-c", &run], "")
+        };
+        for (code, shells) in failing {
+            assert!(!finds("dash", code), "dash: {code}");
+            assert_ne!(cleans("dash", code), Some(false), "dash runs: {code}");
+            let posix = format!("set -o posix; {code}");
+            assert!(!finds("bash", &posix), "bash: {posix}");
+            if shells == "both" {
+                assert_ne!(cleans("bash", &posix), Some(false), "bash runs: {posix}");
+            }
+            assert_ne!(cleans("bash", code), Some(true), "bash runs: {code}");
+        }
+        for code in going_on {
+            for shell in ["dash", "bash"] {
+                assert!(finds(shell, code), "{shell}: {code}");
+                assert_ne!(cleans(shell, code), Some(true), "{shell} runs: {code}");
+            }
+        }
+    }
+
+    /// With `failglob`, a pattern without a file ends the line that it is on.
+    #[test]
+    fn a_pattern_without_a_file_keeps_the_cleanup() {
+        for (code, finds) in [
+            ("echo /missing/a/*", false),
+            (": /missing/[a]", false),
+            ("a=(/missing/*)", false),
+            ("for a in /missing/*; do :; done", false),
+            ("[ -e /missing/* ]", false),
+            ("v=\"/missing/*\"; echo $v", false),
+            ("echo $(echo \"/missing/*\")", false),
+            ("echo `echo \"/missing/*\"`", false),
+            ("echo a >/missing/*", false),
+            ("{ echo /missing/*; }", false),
+            ("unset -f end /missing/*", false),
+            ("echo \"/missing/*\"", true),
+            ("v=\"/missing/*\"; echo \"$v\"", true),
+            ("v=\"/missing/*\"; a=$v", true),
+            ("echo a b", true),
+        ] {
+            let last = "; end() { :; }";
+            let checked = "trap 'rm \"$tmp\"' INT; end() { rm \"$tmp\"; }; trap end EXIT\n";
+            for (set, finds) in [("shopt -s failglob; ", finds), ("", true)] {
+                let checked = format!("{checked}{set}{code}{last}\n");
+                let keys = crate::port_keys(&checked, "-", Some("bash")).expect("port");
+                assert_eq!(codes(&keys).contains(&9002), finds, "{checked}");
+                let run =
+                    format!("end() {{ exit 0; }}; trap end EXIT; {set}{code}{last}; exit 7\n");
+                if let Some(cleans) = crate::shells::shell_parses("bash", &["-c", &run], "") {
+                    assert_eq!(cleans, !finds, "bash: {run}");
+                }
+            }
+        }
+    }
+
     /// The last signal option of `kill` decides. Bash runs each one here on a process of its own.
     #[test]
     fn a_kill_cleans_up_where_bash_stops_the_process() {
