@@ -177,12 +177,20 @@ fn only_passes_the_signal_on(args: &[Token]) -> bool {
 fn only_asks(args: &[Token]) -> bool {
     let mut args = args.iter().map(get_literal_string);
     let first = args.next().flatten().unwrap_or_default();
-    let signal = match first.strip_prefix('-') {
+    let mut signal = match first.strip_prefix('-') {
         Some("l" | "L") => return true,
         Some("s" | "n") => args.next().flatten().unwrap_or_default(),
         Some(signal) => signal.trim_start_matches(['s', 'n']).to_string(),
         None => return false,
     };
+    // The last signal counts, as in `kill -0 -s TERM "$pid"`.
+    while let Some(Some(flag)) = args.next() {
+        match flag.strip_prefix(['-']) {
+            Some("s" | "n") => signal = args.next().flatten().unwrap_or_default(),
+            Some(flag) if flag.starts_with(['s', 'n']) => signal = flag[1..].to_string(),
+            _ => break,
+        }
+    }
     signal == "EXIT" || (!signal.is_empty() && signal.bytes().all(|digit| digit == b'0'))
 }
 
@@ -271,6 +279,8 @@ fn in_order(params: &Parameters, root: &Token) -> InOrder {
     let ends_on_unset = is_option_set("nounset", Some('u'), root);
     // Whether the script may have made a function readonly: then no command replaces it.
     let mut is_fixed = false;
+    // Whether it may have made a variable readonly: then an assignment to it ends the script.
+    let mut has_readonly = false;
     let in_a_function = |t: &Token| {
         path_iter(params, t).any(|t| matches!(&*t.inner, InnerToken::T_Function { .. }))
     };
@@ -310,10 +320,6 @@ fn in_order(params: &Parameters, root: &Token) -> InOrder {
         InnerToken::T_Condition { .. } | InnerToken::T_Arithmetic(_) => {
             ended |= ends_on_errors && !in_a_function(t);
         }
-        InnerToken::T_DollarBraced { op, .. } => {
-            ended |= needs_a_value(params, op, ends_on_unset) && !in_a_function(t);
-        }
-        InnerToken::TA_Variable { .. } => ended |= ends_on_unset && !in_a_function(t),
         InnerToken::T_SimpleCommand { words, .. } => {
             let name = get_command_name(t);
             let name = name.as_deref();
@@ -337,6 +343,12 @@ fn in_order(params: &Parameters, root: &Token) -> InOrder {
             is_fixed |= match name {
                 Some("readonly") => has_flag('f'),
                 Some("declare" | "typeset") => has_flag('f') && has_flag('r'),
+                _ => false,
+            };
+            ended |= has_readonly && words.is_empty() && !in_a_function(t);
+            has_readonly |= match name {
+                Some("readonly") => true,
+                Some("declare" | "typeset" | "local") => has_flag('r'),
                 _ => false,
             };
             if name == Some("unset")
@@ -364,29 +376,33 @@ fn in_order(params: &Parameters, root: &Token) -> InOrder {
             };
             ended |= may_end && !in_a_function(t);
         }
-        _ => {}
+        _ => ended |= may_fail_to_expand(params, t, ends_on_unset) && !in_a_function(t),
     });
     known
 }
 
-/// Whether the shell may not come to run `command`: an expansion in it needs a value, or it has a
-/// redirection of another file than `/dev/null`.
+/// Whether the shell may not come to run `command`, as an expansion in it may fail.
 fn may_fail_before_it_runs(params: &Parameters, command: &Token, ends_on_unset: bool) -> bool {
     let mut may_fail = false;
     params
         .parent(command)
         .unwrap_or(command)
         .visit_preorder(&mut |t| {
-            may_fail |= match &*t.inner {
-                InnerToken::T_DollarBraced { op, .. } => needs_a_value(params, op, ends_on_unset),
-                InnerToken::TA_Variable { .. } => ends_on_unset,
-                InnerToken::T_IoFile { file, .. } => {
-                    get_literal_string(file).as_deref() != Some("/dev/null")
-                }
-                _ => false,
-            };
+            may_fail |= may_fail_to_expand(params, t, ends_on_unset);
         });
     may_fail
+}
+
+/// Whether `t` is an expansion that can end the script: one that needs a value, or arithmetic, which
+/// fails for `1/0`.
+fn may_fail_to_expand(params: &Parameters, t: &Token, ends_on_unset: bool) -> bool {
+    match &*t.inner {
+        InnerToken::T_DollarBraced { op, .. } => needs_a_value(params, op, ends_on_unset),
+        InnerToken::T_DollarArithmetic(_) | InnerToken::T_DollarBracket(_) => true,
+        InnerToken::TA_Variable { .. } => ends_on_unset,
+        InnerToken::T_Assignment { indices, .. } => !indices.is_empty(),
+        _ => false,
+    }
 }
 
 /// Whether an expansion ends the script where its variable is unset: `${name?}` does, and with
@@ -394,6 +410,23 @@ fn may_fail_before_it_runs(params: &Parameters, command: &Token, ends_on_unset: 
 fn needs_a_value(params: &Parameters, op: &Token, ends_on_unset: bool) -> bool {
     let text = oversimplify_concat(op);
     let modifier = get_braced_modifier(params.dialect, &text);
+    let index = modifier
+        .strip_prefix('[')
+        .and_then(|rest| rest.split_once(']'));
+    let is_plain = |index: &str| {
+        matches!(index, "@" | "*") || index.bytes().all(|digit| digit.is_ascii_digit())
+    };
+    let is_a_part = modifier
+        .strip_prefix(':')
+        .is_some_and(|rest| !rest.starts_with(['?', '-', '=', '+']));
+    // The arithmetic of `${a[1/0]}` and `${a:1/0}`, the name in `${!a}` and the letter in `${a@Q}`.
+    if index.is_some_and(|(index, _)| !is_plain(index))
+        || is_a_part
+        || text.len() > 1 && text.starts_with('!')
+        || modifier.starts_with('@')
+    {
+        return true;
+    }
     match modifier
         .strip_prefix(':')
         .unwrap_or(&modifier)
@@ -454,16 +487,32 @@ fn sets_job_control(command: &Token, sign: char) -> bool {
 }
 
 /// Whether the script always comes to `token`, unless it ends before: a command of the script itself
-/// that stands in nothing but `{ }`.
+/// that stands in nothing but `{ }`. Where a redirection fails, the shell runs nothing of its command.
 fn always_runs(params: &Parameters, token: &Token) -> bool {
     path_iter(params, token).skip(1).all(|t| match &*t.inner {
         InnerToken::T_Pipeline { commands, .. } => commands.len() == 1,
         InnerToken::T_Script { .. }
         | InnerToken::T_Annotation { .. }
-        | InnerToken::T_Redirecting { .. }
         | InnerToken::T_BraceGroup(_) => true,
+        InnerToken::T_Redirecting { redirs, .. } => !redirs.iter().any(may_fail_to_redirect),
         _ => false,
     })
+}
+
+/// Whether a redirection is one of another file than `/dev/null`, or to a descriptor that may be
+/// closed.
+fn may_fail_to_redirect(redirection: &Token) -> bool {
+    let mut may_fail = false;
+    redirection.visit_preorder(&mut |t| {
+        may_fail |= match &*t.inner {
+            InnerToken::T_IoFile { file, .. } => {
+                get_literal_string(file).as_deref() != Some("/dev/null")
+            }
+            InnerToken::T_IoDuplicate { num, .. } => !matches!(num.as_str(), "1" | "2" | "-"),
+            _ => false,
+        };
+    });
+    may_fail
 }
 
 /// Whether a subshell runs what `token` holds: a part of a pipeline, a background command, a
@@ -871,6 +920,9 @@ ${ENGINE} stop "${CONTAINER_ID}" 2>/dev/null || true
             "kill -EXIT \"$pid\"",
             "kill -l",
             "command kill -0 \"$pid\"",
+            "kill -s TERM -s 0 \"$pid\"",
+            // Only `-s` and `-n` can follow. Bash takes this one as a process, and stops none.
+            "kill -0 -TERM \"$pid\"",
         ] {
             assert_9002(
                 &[&format!(
@@ -884,6 +936,8 @@ ${ENGINE} stop "${CONTAINER_ID}" 2>/dev/null || true
             &[
                 "trap 'command kill -INT $$' INT",
                 "trap 'rm -f \"$tmp\"' INT; trap 'kill -0 \"$pid\" && kill \"$pid\"' EXIT; work",
+                "trap 'kill \"$pid\"' INT; trap 'kill -0 -s TERM \"$pid\"' EXIT; work",
+                "trap 'kill \"$pid\"' INT; trap 'kill -0 -n 15 \"$pid\"' EXIT; work",
             ],
         );
     }
