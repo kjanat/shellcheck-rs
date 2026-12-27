@@ -197,6 +197,10 @@
   `f() { trap 'rm -f "$tmp"' INT; }; trap 'rm -f "$tmp"' EXIT`. A handler that
   only sends the signal again, such as `trap 'trap - INT; kill -INT $$' INT`, is
   no cleanup.
+- SC9002 also reports a signal trap next to an EXIT trap that only seems to clean up:
+  one with `kill -0 "$pid"`, one that calls a function that the script replaces before it
+  ends, and one in the last part of a pipeline that bash runs in a child, because
+  `shopt -s lastpipe` comes later or `set -m` is on.
 - A function definition with a backslash and a line break between its name and
   the parentheses, such as `foo \` and `() { echo hi; }`, is valid. The parser
   refused it with SC1036 and SC1088.

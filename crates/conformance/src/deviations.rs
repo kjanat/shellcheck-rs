@@ -6951,6 +6951,494 @@ mod tests {
         assert!(sanctioned(script, "-", None, &port, &oracle, None).is_empty());
     }
 
+    /// What stands before `true | trap '..' EXIT`, and whether bash runs that trap in a child.
+    const BEFORE_A_PIPE: &[(&str, bool)] = &[
+        ("set -m; shopt -s lastpipe", true),
+        ("set -o monitor; shopt -s lastpipe", true),
+        ("set -eo monitor; shopt -s lastpipe", true),
+        ("set -o errexit -m positional; shopt -s lastpipe", true),
+        ("set -m; set positional +m; shopt -s lastpipe", true),
+        ("shopt -s lastpipe; shopt -so monitor", true),
+        ("shopt -s lastpipe; shopt -s -o monitor", true),
+        ("shopt -s lastpipe; set -m; shopt -u monitor", true),
+        ("shopt -s lastpipe", false),
+        ("set positional -m; shopt -s lastpipe", false),
+        ("set - -m; shopt -s lastpipe", false),
+        ("set -o errexit monitor; shopt -s lastpipe", false),
+        ("set -o errexit x +o monitor; shopt -s lastpipe", false),
+        ("shopt -s lastpipe; shopt -s monitor", false),
+        ("shopt -s lastpipe; set -m; shopt -uo monitor", false),
+        ("shopt -s lastpipe; set -m; eval 'set +m'", false),
+        ("shopt -s lastpipe; set -m; builtin set +m", false),
+        ("shopt -s lastpipe; set -m; command set +m", false),
+        ("shopt -s lastpipe; set -m; o=set; $o +m", false),
+        ("shopt -s lastpipe; set -m; . /dev/stdin <<<'set +m'", false),
+        ("shopt -s lastpipe; set -m; trap 'set +m' DEBUG", false),
+        ("shopt -s lastpipe; set -m; command -p set +m", false),
+        ("shopt -s lastpipe; set -m; shopt -uo -- monitor", false),
+        ("shopt -s lastpipe; set -m; n=monitor; shopt -uo $n", false),
+        ("shopt -s lastpipe; set -m; o=-uo; shopt $o monitor", false),
+        ("shopt -s lastpipe; f=-Z; shopt -so \"$f\" monitor", false),
+        ("shopt -s lastpipe; f=-Z; shopt \"$f\" -so monitor", false),
+        ("shopt -s lastpipe; f=-Z; shopt -so monitor \"$f\"", true),
+        ("shopt -s lastpipe; shopt -so -- monitor", true),
+        ("shopt -s lastpipe; shopt -so nope monitor", true),
+    ];
+
+    /// SC9002 says that no trap for EXIT cleans up. Bash runs each script here, and the handler ends
+    /// it with 0 where it runs in the shell that is checked. A finding there is a false one.
+    #[test]
+    fn a_cleanup_that_bash_runs_at_the_end_gets_no_finding() {
+        const FUNCTION: &str = "end() { HANDLER; }; trap end EXIT; ";
+        const PIPE: &str = "; true | trap 'HANDLER' EXIT";
+        // Whether a finding must stand there, because bash runs no cleanup in that shell.
+        let after_a_function = [
+            ("unset -f end", true),
+            ("unset -f end 2>/dev/null", true),
+            ("command unset -f end", true),
+            ("readonly x=1; unset -f end", true),
+            ("end() { :; }", true),
+            ("printf '%s' \"$missing\"; end() { :; }", true),
+            ("set -u; echo \"${missing:-a}\"; end() { :; }", true),
+            ("set -u; end() { :; }; echo \"$missing\"", true),
+            ("set -e; end() { :; }; work", true),
+            ("set -e; fail() { work; }; unset -f end; fail", true),
+            ("readonly -f end; unset -f end", false),
+            ("readonly -f end; end() { :; }", false),
+            ("declare -fr end; unset -f end", false),
+            ("typeset -rf end; unset -f end", false),
+            ("unset -f end \"${missing?}\"", false),
+            ("x=${missing?} unset -f end", false),
+            ("unset -f end 2>\"${missing?}\"", false),
+            ("unset -f end >/missing/x", false),
+            ("set -u; printf '%s' \"$missing\"; end() { :; }", false),
+            ("set -o nounset; x=$missing; end() { :; }", false),
+            ("set -o nounset; x=${missing%/}; end() { :; }", false),
+            ("set -u; ((missing)); end() { :; }", false),
+            ("set -u; echo $((missing + 1)); unset -f end", false),
+            (": \"${missing?no}\"; end() { :; }", false),
+            (": \"${missing:?no}\"; end() { :; }", false),
+            ("set -e; false; end() { :; }", false),
+            ("set -e; work; end() { :; }", false),
+            ("set -e; work; unset -f end", false),
+            ("set -e; [[ $missing ]]; end() { :; }", false),
+            ("set -e; (( $# > 5 )); end() { :; }", false),
+            ("trap 'exit 1' ERR; work; end() { :; }", false),
+            ("set -euo pipefail; end() { :; }", true),
+            ("set -e; set +x; end() { :; }", true),
+            ("shopt -s nonexistent; end() { :; }", true),
+            ("set -e; shopt -s nonexistent; end() { :; }", false),
+            ("set -e; set -o nonexistent; end() { :; }", false),
+            ("set -e; set -Z; end() { :; }", false),
+            ("set -e; shopt -s nonexistent; unset -f end", false),
+            ("{ unset -f end; } 2>/dev/null", true),
+            ("{ end() { :; }; } 2>&1", true),
+            ("readonly r=1; r=2 true; end() { :; }", true),
+            ("readonly r=1; declare r=2; end() { :; }", true),
+            ("((1/0)); end() { :; }", true),
+            ("echo \"${work:-a}${work%/}${work}$#\"; end() { :; }", true),
+            ("a=(1); echo \"${a[0]}${a[@]}${#a[@]}\"; end() { :; }", true),
+            ("{ end() { :; }; } </missing/x", false),
+            ("{ unset -f end; } >/missing/x", false),
+            ("{ { end() { :; }; }; } >/missing/x", false),
+            ("{ end() { :; }; } >&9", false),
+            ("echo \"$((1/0))\"; end() { :; }", false),
+            ("echo \"$[1/0]\"; end() { :; }", false),
+            ("unset -f end \"$((1/0))\"", false),
+            ("x=abc; echo \"${x:1/0}\"; end() { :; }", false),
+            ("x=abc; echo \"${x:0:-5}\"; end() { :; }", false),
+            ("a=(1); echo \"${a[1/0]}\"; end() { :; }", false),
+            ("a=(1); a[1/0]=2; end() { :; }", false),
+            ("echo \"${!missing}\"; end() { :; }", false),
+            ("x=a; echo \"${x@Z}\"; end() { :; }", false),
+            ("readonly r=1; r=2; end() { :; }", false),
+            ("command exit; end() { :; }", false),
+        ];
+        let functions = after_a_function.map(|(code, finds)| (format!("{FUNCTION}{code}"), finds));
+        let pipes = BEFORE_A_PIPE
+            .iter()
+            .map(|(code, finds)| (format!("{code}{PIPE}"), *finds));
+        for (script, finds) in functions.into_iter().chain(pipes) {
+            let checked = script.replace("HANDLER", "rm -f \"$tmp\"");
+            let checked = format!("trap 'rm -f \"$tmp\"' INT; {checked}\n");
+            let keys = crate::port_keys(&checked, "-", Some("bash")).expect("port");
+            assert_eq!(codes(&keys).contains(&9002), finds, "{checked}");
+            let run = script.replace("HANDLER", "[ \"$BASHPID\" = \"$$\" ] && exit 0");
+            let run = format!("work() {{ false; }}; {run}; exit 7\n");
+            if let Some(cleans) = crate::shells::shell_parses("bash", &["-c", &run], "") {
+                assert_eq!(cleans, !finds, "bash: {run}");
+            }
+        }
+    }
+
+    /// Whether bash replaces `end` before the exit, and whether the checker says so. It may stay silent
+    /// where it cannot be sure, but never report a cleanup that runs.
+    #[test]
+    fn a_command_before_a_replaced_cleanup_ends_the_script_or_not() {
+        for (code, is_replaced, finds) in [
+            ("exec 3>/dev/null; end() { :; }", true, true),
+            ("readonly r=1; read r <<<2; end() { :; }", true, true),
+            (
+                "readonly r=1; for r in 2; do :; done; end() { :; }",
+                true,
+                true,
+            ),
+            ("[[ 1/0 -eq 1 ]]; end() { :; }", true, true),
+            ("let 1/0; end() { :; }", true, true),
+            ("break; end() { :; }", true, true),
+            ("echo /missing*; end() { :; }", true, true),
+            ("exec /missing/x; end() { :; }", true, true),
+            ("exec >/missing/x; end() { :; }", true, true),
+            ("builtin exit; end() { :; }", false, false),
+            ("return; end() { :; }", true, false),
+            (". /missing/x; end() { :; }", true, false),
+        ] {
+            let checked = format!("end() {{ rm -f \"$tmp\"; }}; trap end EXIT; {code}\n");
+            let checked = format!("trap 'rm -f \"$tmp\"' INT; {checked}");
+            let keys = crate::port_keys(&checked, "-", Some("bash")).expect("port");
+            assert_eq!(codes(&keys).contains(&9002), finds, "{checked}");
+            let run = format!("end() {{ exit 0; }}; trap end EXIT; {code}; exit 7\n");
+            if let Some(cleans) = crate::shells::shell_parses("bash", &["-c", &run], "") {
+                assert_eq!(cleans, !is_replaced, "bash: {run}");
+            }
+        }
+    }
+
+    /// An error of a special built-in ends a POSIX shell. In `failing`, bash goes on without `set -o
+    /// posix`, and finds the other `end`.
+    #[test]
+    fn a_built_in_that_fails_keeps_the_cleanup_in_a_posix_shell() {
+        let failing = [
+            (": </missing/a", "both"),
+            (": >&9", "both"),
+            ("export a=1 >/missing/a", "both"),
+            ("unset a </missing/a", "both"),
+            ("readonly a=1 </missing/a", "both"),
+            ("set -- a </missing/a", "both"),
+            ("set -f </missing/a", "both"),
+            ("trap - INT </missing/a", "both"),
+            ("times </missing/a", "both"),
+            ("shift 0 </missing/a", "both"),
+            ("exec </missing/a", "both"),
+            ("exec 3</missing/a", "both"),
+            ("break </missing/a", "both"),
+            ("readonly r=1; r=2 :", "both"),
+            ("readonly r=1; export r=2", "both"),
+            ("shift 9", "dash"),
+            ("export 1a=2", "dash"),
+            ("readonly 1a", "dash"),
+            ("unset 1a", "dash"),
+            ("readonly r=1; unset r", "dash"),
+        ];
+        let going_on = [
+            "echo a </missing/a",
+            "true </missing/a",
+            "</missing/a",
+            "read a </missing/a",
+            "{ :; } </missing/a",
+            "command : </missing/a",
+            "a=1 </missing/a",
+            "cd /missing",
+            "trap a NOSIG",
+            "umask 999",
+            ": >/dev/null 2>&1",
+            "export a=1 b",
+            "unset -v a",
+        ];
+        let finds = |shell, code: &str| {
+            let checked = "trap 'rm \"$tmp\"' INT; end() { rm \"$tmp\"; }; trap end EXIT\n";
+            let checked = format!("{checked}{code}\nend() {{ :; }}\n");
+            let keys = crate::port_keys(&checked, "-", Some(shell)).expect("port");
+            codes(&keys).contains(&9002)
+        };
+        let cleans = |shell, code: &str| {
+            let run =
+                format!("end() {{ exit 0; }}; trap end EXIT\n{code}\nend() {{ :; }}\nexit 7\n");
+            crate::shells::shell_parses(shell, &["-c", &run], "")
+        };
+        for (code, shells) in failing {
+            assert!(!finds("dash", code), "dash: {code}");
+            assert_ne!(cleans("dash", code), Some(false), "dash runs: {code}");
+            let posix = format!("set -o posix; {code}");
+            assert!(!finds("bash", &posix), "bash: {posix}");
+            if shells == "both" {
+                assert_ne!(cleans("bash", &posix), Some(false), "bash runs: {posix}");
+            }
+            assert_ne!(cleans("bash", code), Some(true), "bash runs: {code}");
+        }
+        for code in going_on {
+            for shell in ["dash", "bash"] {
+                assert!(finds(shell, code), "{shell}: {code}");
+                assert_ne!(cleans(shell, code), Some(true), "{shell} runs: {code}");
+            }
+        }
+    }
+
+    /// With `failglob`, a pattern without a file ends the line that it is on.
+    #[test]
+    fn a_pattern_without_a_file_keeps_the_cleanup() {
+        for (code, finds) in [
+            ("echo /missing/a/*", false),
+            (": /missing/[a]", false),
+            ("a=(/missing/*)", false),
+            ("for a in /missing/*; do :; done", false),
+            ("[ -e /missing/* ]", false),
+            ("v=\"/missing/*\"; echo $v", false),
+            ("echo $(echo \"/missing/*\")", false),
+            ("echo `echo \"/missing/*\"`", false),
+            ("echo a >/missing/*", false),
+            ("{ echo /missing/*; }", false),
+            ("unset -f end /missing/*", false),
+            ("echo \"/missing/*\"", true),
+            ("v=\"/missing/*\"; echo \"$v\"", true),
+            ("v=\"/missing/*\"; a=$v", true),
+            ("echo a b", true),
+        ] {
+            let last = "; end() { :; }";
+            let checked = "trap 'rm \"$tmp\"' INT; end() { rm \"$tmp\"; }; trap end EXIT\n";
+            for (set, finds) in [("shopt -s failglob; ", finds), ("", true)] {
+                let checked = format!("{checked}{set}{code}{last}\n");
+                let keys = crate::port_keys(&checked, "-", Some("bash")).expect("port");
+                assert_eq!(codes(&keys).contains(&9002), finds, "{checked}");
+                let run =
+                    format!("end() {{ exit 0; }}; trap end EXIT; {set}{code}{last}; exit 7\n");
+                if let Some(cleans) = crate::shells::shell_parses("bash", &["-c", &run], "") {
+                    assert_eq!(cleans, !finds, "bash: {run}");
+                }
+            }
+        }
+    }
+
+    /// Whether SC9002 stands where `other` replaces the `end` that cleans up, behind `code`, and bash
+    /// runs the first `end` only where it does not.
+    fn assert_cleanup(code: &str, other: &str, finds: bool) {
+        let checked = "trap 'rm \"$tmp\"' INT; end() { rm \"$tmp\"; }; trap end EXIT; ";
+        let checked = format!("{checked}{code}{other}\n");
+        let keys = crate::port_keys(&checked, "-", Some("bash")).expect("port");
+        assert_eq!(codes(&keys).contains(&9002), finds, "{checked}");
+        let run = format!("end() {{ exit 0; }}; trap end EXIT; {code}{other}; exit 7\n");
+        if let Some(cleans) = crate::shells::shell_parses("bash", &["-c", &run], "") {
+            assert_eq!(cleans, !finds, "bash: {run}");
+        }
+    }
+
+    /// Where bash runs the first `end` at the end, and where the script replaces it.
+    #[test]
+    fn a_command_that_stops_the_shell_or_does_nothing_keeps_the_cleanup() {
+        const OTHER: &str = "; end() { :; }";
+        for (code, other, finds) in [
+            ("UID=0", OTHER, false),
+            ("EUID=0", OTHER, false),
+            ("PPID=0", OTHER, false),
+            ("SHELLOPTS=0", OTHER, false),
+            ("BASHOPTS=0", OTHER, false),
+            ("BASH_VERSINFO=(1)", OTHER, false),
+            ("x=0", OTHER, true),
+            ("RANDOM=0", OTHER, true),
+            ("unset -f -v end", "", false),
+            ("unset -v -f end", "", false),
+            ("unset -fv end", "", false),
+            ("unset -f -Z end", "", false),
+            ("unset -f -n end", "", true),
+            ("unset -ff end", "", true),
+            ("unset -f -- end", "", true),
+            ("trap 'exit 0' DEBUG; unset -f end", "", false),
+            ("trap 'exit 0' DEBUG; :", OTHER, false),
+            ("set -e; set +x >/missing/a", OTHER, false),
+            ("set -e; { set +x; } >/missing/a", OTHER, false),
+            ("set -e; trap - INT >/missing/a", OTHER, false),
+            ("set -e; trap ':' USR1 </missing/a", OTHER, false),
+            ("set -e; trap ':' NOSIG", OTHER, false),
+            ("set -e; trap ':' USR1", OTHER, true),
+            ("trap ':' NOSIG", OTHER, true),
+            ("set -e; set +x >/dev/null", OTHER, true),
+            ("unset() { :; }; unset -f end", "", false),
+            ("unset() { :; }; command unset -f end", "", true),
+            ("unset() { :; }; builtin unset -f end", "", true),
+            ("set() { exit 0; }; set +x", OTHER, false),
+            ("flags=-v; unset -f \"$flags\" end", "", false),
+            ("unset -f \"$(echo -v)\" end", "", false),
+            (": \"${a[0]?missing}\"", OTHER, false),
+            (": \"${a[0]:?missing}\"", OTHER, false),
+            (": \"${a[@]?missing}\"", OTHER, false),
+            ("set -u; : \"${a[0]}\"", OTHER, false),
+            ("set -u; : \"${a[0]:-b}\"", OTHER, true),
+            ("a=(abc); : \"${a[0]:1/0}\"", OTHER, false),
+            ("a=(abc); : \"${a[0]:1:1/0}\"", OTHER, false),
+            ("a=(abc); : \"${a[0]@Z}\"", OTHER, false),
+            ("a=(abc); : \"${a[0]#a}\"", OTHER, true),
+            ("readonly r=; : \"${r:=value}\"", OTHER, false),
+            ("declare -r r=; : \"${r:=value}\"", OTHER, false),
+            (": \"${1:=value}\"", OTHER, false),
+            (": \"${r:=value}\"", OTHER, true),
+            (": \"${1:-value}\"", OTHER, true),
+            ("end=1; unset -- -f end", "", false),
+            ("end=1; unset end -f", "", false),
+            ("declare -i n; n=1/0", OTHER, false),
+            ("typeset -xi n=1/0", OTHER, false),
+            ("declare -i n; read n <<<1/0", OTHER, false),
+            ("typeset +i n; n=1/0", OTHER, true),
+            ("enable -n unset; unset -f end", "", false),
+            ("command -p exit 0", OTHER, false),
+            ("command -- exit 0", OTHER, false),
+            ("command -p -- exit 0", OTHER, false),
+            ("builtin -- exit 0", OTHER, false),
+            ("flags=-p; command \"$flags\" exit 0", OTHER, false),
+            ("command -p readonly -f end; unset -f end", "", false),
+            ("command -v exit", OTHER, true),
+            ("command -V exit", OTHER, true),
+            ("command -pv exit", OTHER, true),
+            ("exec 1>&-; unset -f end 2>&1", "", false),
+            ("exec >&-; unset -f end 2>&1", "", false),
+            ("exec >&-; { unset -f end; } 2>&1", "", false),
+            ("exec 2>&-; unset -f end 1>&2", "", false),
+            ("exec 5>&1-; unset -f end 2>&1", "", false),
+            ("{ unset -f end 2>&1; } 1>&-", "", false),
+            ("exec 5>&1; exec 5>&-; unset -f end 2>&1", "", true),
+        ] {
+            assert_cleanup(code, other, finds);
+        }
+    }
+
+    /// An alias can give a built-in another meaning, and some built-ins run a function by its name.
+    #[test]
+    fn an_alias_or_a_function_that_a_built_in_runs_keeps_the_cleanup() {
+        const OTHER: &str = "; end() { :; }";
+        for (code, other, finds) in [
+            ("alias unset=:\nunset -f end", "", true),
+            (
+                "shopt -s expand_aliases; alias unset=:\nunset -f end",
+                "",
+                false,
+            ),
+            (
+                "alias unset=:; shopt -s expand_aliases\nunset -f end",
+                "",
+                false,
+            ),
+            (
+                "shopt -s expand_aliases; BASH_ALIASES[unset]=:\nunset -f end",
+                "",
+                false,
+            ),
+            (
+                "shopt -s expand_aliases; BASH_ALIASES=([unset]=:)\nunset -f end",
+                "",
+                false,
+            ),
+            ("shopt -s expand_aliases; alias\nunset -f end", "", true),
+            ("shopt -s expand_aliases; alias -p\nunset -f end", "", true),
+            ("set -o posix; alias unset=:\nunset -f end", "", false),
+            (
+                "stop() { exit 0; }; mapfile -C stop -c 1 <<<x",
+                OTHER,
+                false,
+            ),
+            (
+                "stop() { exit 0; }; mapfile -tCstop -c 1 <<<x",
+                OTHER,
+                false,
+            ),
+            (
+                "stop() { exit 0; }; readarray -t -C stop -c 1 a <<<x",
+                OTHER,
+                false,
+            ),
+            (
+                "stop() { exit 0; }; flag=-C; mapfile \"$flag\" stop -c 1 <<<x",
+                OTHER,
+                false,
+            ),
+            ("mapfile -t a <<<x", OTHER, true),
+            ("stop() { exit 0; }; compgen -F stop 2>&1", OTHER, false),
+            ("compgen -W 'a b'", OTHER, true),
+            ("jobs -x exit 0", OTHER, false),
+            ("jobs -p", OTHER, true),
+        ] {
+            assert_cleanup(code, other, finds);
+        }
+    }
+
+    /// A subshell has job control only where it starts its own, and a wrong option changes nothing.
+    #[test]
+    fn job_control_starts_where_bash_starts_it() {
+        for (before, inside, is_a_child) in [
+            ("", "", false),
+            ("", "set -m;", true),
+            ("set -m;", "", false),
+            ("set -m;", "set -m;", true),
+            ("set -m;", "set +m;", false),
+            ("", "{ set -m; };", true),
+            ("", "(set -m);", false),
+            ("", "set -Z -m;", false),
+            ("", "set -m -Z;", false),
+            ("", "set -mZ;", false),
+            ("", "set -o nope -m;", false),
+            ("", "shopt -Z -so monitor;", false),
+            ("", "shopt -so monitor;", true),
+            ("set() { :; };", "set -m;", false),
+            ("set() { :; };", "command set -m;", true),
+            ("set() { :; };", "builtin set -m;", true),
+        ] {
+            let subshell = "trap 'rm \"$tmp\"' INT; true | trap 'rm \"$tmp\"' EXIT; work";
+            let checked = format!("shopt -s lastpipe; {before} ({inside} {subshell})\n");
+            let keys = crate::port_keys(&checked, "-", Some("bash")).expect("port");
+            assert_eq!(codes(&keys).contains(&9002), is_a_child, "{checked}");
+            let run = format!(
+                "shopt -s lastpipe; {before} ({inside} pid=$BASHPID; true | [ $BASHPID != $pid ])\n"
+            );
+            if let Some(child) = crate::shells::shell_parses("bash", &["-c", &run], "") {
+                assert_eq!(child, is_a_child, "bash: {run}");
+            }
+        }
+    }
+
+    /// The last signal option of `kill` decides. Bash runs each one here on a process of its own.
+    #[test]
+    fn a_kill_cleans_up_where_bash_stops_the_process() {
+        for (options, stops) in [
+            ("-0 -s TERM", true),
+            ("-0 -n 15", true),
+            ("-s 0 -s TERM", true),
+            ("-0 -sTERM", true),
+            ("-0 -TERM", false),
+            ("-s TERM -l", false),
+            ("-s TERM -L", false),
+            ("-TERM -l", false),
+            ("-n 15 -l", false),
+            ("-0 -9", false),
+            ("-0 -s 0", false),
+            ("-0 --", false),
+            ("-0", false),
+            ("-s TERM -s 0", false),
+        ] {
+            let checked = format!("trap 'kill {options} \"$pid\"' INT; work\n");
+            let keys = crate::port_keys(&checked, "-", Some("bash")).expect("port");
+            assert_eq!(codes(&keys).contains(&9002), stops, "{checked}");
+            let run = format!("sleep 0.5 & kill {options} $! 2>/dev/null; wait $!; [ $? = 143 ]");
+            if let Some(stopped) = crate::shells::shell_parses("bash", &["-c", &run], "") {
+                assert_eq!(stopped, stops, "bash: {run}");
+            }
+        }
+    }
+
+    /// A `return` ends a file that another one sources, and the first `end` stays in that shell.
+    #[test]
+    fn a_cleanup_that_a_sourced_file_leaves_gets_no_finding() {
+        const FILE: &str = "end() { HANDLER; }; trap end EXIT; RETURN end() { :; }\n";
+        for (end, finds) in [("return;", false), ("", true)] {
+            let file = FILE.replace("RETURN", end);
+            let checked = "trap cleanup INT; ".to_string() + &file.replace("HANDLER", "cleanup");
+            let keys = crate::port_keys(&checked, "-", Some("bash")).expect("port");
+            assert_eq!(codes(&keys).contains(&9002), finds, "{checked}");
+            let file = file.replace("HANDLER", "exit 0");
+            let run = format!(". /dev/stdin <<'FILE'\n{file}FILE\nexit 7\n");
+            if let Some(cleans) = crate::shells::shell_parses("bash", &["-c", &run], "") {
+                assert_eq!(cleans, !finds, "bash: {run}");
+            }
+        }
+    }
+
     const SC9002: &str = "This cleanup trap only handles signals. Consider EXIT to also clean up after errors, end of input, and normal exit.";
 
     const CLEANUP_TRAP: &str = "trap 'cleanup' INT\n";

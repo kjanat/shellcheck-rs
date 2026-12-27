@@ -2,13 +2,22 @@
 use crate::analyzer_lib::Out;
 use crate::analyzer_lib::Parameters;
 use crate::analyzer_lib::Scope as StackScope;
+use crate::analyzer_lib::contains_posix;
 use crate::analyzer_lib::get_command_name;
+use crate::analyzer_lib::get_command_name_and_token;
+use crate::analyzer_lib::is_option_set;
+use crate::analyzer_lib::is_quote_free;
 use crate::analyzer_lib::lead_type;
+use crate::analyzer_lib::path_iter;
 use crate::analyzer_lib::warn;
+use crate::ast::Id;
 use crate::ast::InnerToken;
 use crate::ast::Token;
 use crate::ast_lib::get_literal_string;
 use crate::ast_lib::get_literal_string_ext;
+use crate::ast_lib::oversimplify_concat;
+use crate::cfg::get_braced_modifier;
+use crate::cfg::is_variable_name;
 use crate::dialect::Dialect;
 use crate::parser::ParseSpec;
 use crate::parser::parse_script_as;
@@ -135,11 +144,11 @@ fn trap(dialect: Dialect, token: &Token) -> Option<(String, Vec<String>)> {
 ///
 /// Only the first `-word` names the signal. After it, or after `--`, bash reads `-12345` as the
 /// process group 12345.
-fn only_passes_the_signal_on(words: &[Token]) -> bool {
+fn only_passes_the_signal_on(args: &[Token]) -> bool {
     let mut targets = 0;
     let mut signal = false;
     let mut operands = false;
-    let mut args = words.iter().skip(1);
+    let mut args = args.iter();
     while let Some(arg) = args.next() {
         let text = get_literal_string_ext(arg, &|part| {
             let InnerToken::T_DollarBraced { op, .. } = part else {
@@ -164,6 +173,44 @@ fn only_passes_the_signal_on(words: &[Token]) -> bool {
         }
     }
     targets > 0
+}
+
+/// Whether a `kill` sends no signal: 0, which bash also calls EXIT, only asks whether the process is
+/// there, and `-l` lists the names.
+fn only_asks(args: &[Token]) -> bool {
+    let mut args = args.iter().map(get_literal_string);
+    let first = args.next().flatten().unwrap_or_default();
+    let mut signal = match first.strip_prefix('-') {
+        Some("l" | "L") => return true,
+        Some("s" | "n") => args.next().flatten().unwrap_or_default(),
+        Some(signal) => signal.trim_start_matches(['s', 'n']).to_string(),
+        None => return false,
+    };
+    // The last signal counts, as in `kill -0 -s TERM "$pid"`.
+    while let Some(flag) = args.next() {
+        let Some(flag) = flag else {
+            // This may be nothing, and then an option behind it counts.
+            if args.flatten().any(|word| word.starts_with('-')) {
+                return false;
+            }
+            break;
+        };
+        match flag.strip_prefix(['-']) {
+            // `kill -s TERM -l` lists them too.
+            Some("l" | "L") => return true,
+            Some("s" | "n") => signal = args.next().flatten().unwrap_or_default(),
+            Some(flag) if flag.starts_with(['s', 'n']) => signal = flag[1..].to_string(),
+            _ => break,
+        }
+    }
+    signal == "EXIT" || (!signal.is_empty() && signal.bytes().all(|digit| digit == b'0'))
+}
+
+/// The words behind the name of a command, also where that stands behind `command` or `builtin`.
+fn arguments<'a>(command: &Token, words: &'a [Token]) -> &'a [Token] {
+    let name = get_command_name_and_token(false, command).1.id();
+    let at = words.iter().position(|word| word.id() == name);
+    words.get(at.unwrap_or(0) + 1..).unwrap_or_default()
 }
 
 /// The text of a trap, which the shell of the script reads when the trap runs. ksh93 takes a `!`
@@ -196,10 +243,12 @@ fn cleans_up(root: &Token, functions: &HashSet<String>) -> bool {
             continue;
         };
         let name = get_command_name(t);
+        let args = arguments(t, words);
         cleanup |= name.as_deref().is_some_and(|name| {
             matches!(name, "rm" | "rmdir" | "cleanup") || functions.contains(name)
         });
-        cleanup |= name.as_deref() == Some("kill") && !only_passes_the_signal_on(words);
+        cleanup |=
+            name.as_deref() == Some("kill") && !only_passes_the_signal_on(args) && !only_asks(args);
         let engine = matches!(name.as_deref(), Some("docker" | "podman"))
             || (name.is_none()
                 && words.first().is_some_and(|word| {
@@ -210,25 +259,600 @@ fn cleans_up(root: &Token, functions: &HashSet<String>) -> bool {
                     variable
                 }));
         cleanup |= engine
-            && words
-                .get(1)
+            && args
+                .first()
                 .and_then(get_literal_string)
                 .is_some_and(|verb| matches!(verb.as_str(), "stop" | "rm" | "kill"));
     }
     cleanup
 }
 
-/// The names of the functions in the script that clean up in a command of their own.
-fn cleanup_functions(root: &Token) -> HashSet<String> {
-    let mut functions = HashSet::new();
-    root.visit_preorder(&mut |token| {
-        if let InnerToken::T_Function { name, body, .. } = &*token.inner
-            && cleans_up(body, &HashSet::new())
-        {
-            functions.insert(name.clone());
+/// The options of a script that decide where an error ends it.
+#[derive(Clone, Copy)]
+struct Options {
+    nounset: bool,
+    failglob: bool,
+    /// Whether the script may make a variable readonly: then an assignment to it ends the script.
+    readonly: bool,
+}
+
+/// What the order of the commands says about the EXIT traps of a script: the shell that runs one, and
+/// what the function that it calls does by then.
+///
+/// The check runs nothing. A command counts as run only where the script always comes to it, and
+/// where that is not sure, the trap counts as a cleanup in the shell itself.
+#[derive(Default)]
+struct InOrder {
+    /// The last parts of pipelines that bash runs in a child although the script sets `lastpipe`.
+    children: HashSet<Id>,
+    /// The functions that clean up in a command of their own when the script ends.
+    cleanups: HashSet<String>,
+}
+
+fn in_order(params: &Parameters, root: &Token) -> InOrder {
+    let mut known = InOrder::default();
+    let mut defined = HashSet::new();
+    // Whether the script may have set `lastpipe`, may have stopped job control, and may have run an
+    // EXIT trap.
+    let (mut lastpipe, mut stopped, mut ended) = (false, false, false);
+    // The shells that have started job control: the token of a subshell, or none for the script.
+    let mut job_control: HashSet<Option<Id>> = HashSet::new();
+    // Whether a command that fails may end the script: with `set -e`, or in a trap for ERR.
+    let mut ends_on_errors = params.has_set_e();
+    let options = Options {
+        nounset: is_option_set("nounset", Some('u'), root),
+        failglob: is_option_set("failglob", None, root),
+        readonly: has_a_readonly_variable(root),
+    };
+    // Whether the script may have made a function readonly: then no command replaces it.
+    let mut is_fixed = false;
+    // An error of a special built-in ends the script in a POSIX shell.
+    let is_posix = params.dialect != Dialect::Bash || contains_posix(root);
+    let in_a_function = |t: &Token| {
+        path_iter(params, t).any(|t| matches!(&*t.inner, InnerToken::T_Function { .. }))
+    };
+    root.visit_preorder(&mut |t| match &*t.inner {
+        // The next round comes after all that stands in the loop.
+        InnerToken::T_ForArithmetic { .. }
+        | InnerToken::T_ForIn { .. }
+        | InnerToken::T_SelectIn { .. }
+        | InnerToken::T_WhileExpression { .. }
+        | InnerToken::T_UntilExpression { .. } => {
+            lastpipe |= is_option_set("lastpipe", None, t);
+            t.visit_preorder(&mut |inner| stopped |= sets_job_control(inner, '+'));
+        }
+        InnerToken::T_Function { name, body, .. } => {
+            defined.insert(name.clone());
+            if cleans_up(body, &HashSet::new()) {
+                known.cleanups.insert(name.clone());
+            } else if !ended && !is_fixed && always_runs(params, t) {
+                known.cleanups.remove(name);
+            }
+        }
+        // Job control stops `lastpipe`. A subshell has none until it starts its own. A function can
+        // run at any time and in any shell.
+        InnerToken::T_Pipeline { commands, .. } if commands.len() > 1 => {
+            let under_job_control =
+                || !stopped && job_control.contains(&shell_of(params, &known.children, t));
+            if (!lastpipe || under_job_control())
+                && !in_a_function(t)
+                && let Some(last) = commands.last()
+            {
+                known.children.insert(last.id());
+            }
+        }
+        InnerToken::T_Condition { .. } | InnerToken::T_Arithmetic(_) => {
+            ended |= ends_on_errors && !in_a_function(t);
+        }
+        InnerToken::T_Redirecting { redirs, .. } => {
+            let may_fail = redirs.iter().any(may_fail_to_redirect);
+            ended |= ends_on_errors && may_fail && !in_a_function(t);
+        }
+        InnerToken::T_SimpleCommand { words, .. } => {
+            let name = get_command_name(t);
+            let name = name.as_deref();
+            lastpipe |= is_option_set("lastpipe", None, t);
+            stopped |= sets_job_control(t, '+');
+            // The script may have a function with the name of a built-in.
+            let is_shadowed = calls_one_of(&defined, words);
+            let shell = shell_of(params, &known.children, t);
+            if !is_shadowed && sets_job_control(t, '-') && always_runs_in(params, shell, t) {
+                job_control.insert(shell);
+            }
+            let literals = || arguments(t, words).iter().filter_map(get_literal_string);
+            let runs_other_code = runs_other_code(params, t, words);
+            lastpipe |= runs_other_code;
+            stopped |= runs_other_code;
+            is_fixed |= makes_readonly(t, words).0;
+            ended |= options.readonly && words.is_empty() && !in_a_function(t);
+            if name == Some("unset")
+                && !is_shadowed
+                && !ended
+                && !is_fixed
+                && removes_functions(arguments(t, words))
+                && always_runs(params, t)
+                && !may_fail_before_it_runs(params, t, options)
+            {
+                known
+                    .cleanups
+                    .retain(|name| literals().all(|word| word != *name));
+            }
+            // A function may end the script, and an EXIT trap of a subshell runs when that ends.
+            let may_end = match name {
+                _ if is_shadowed => true,
+                // This one runs before each command, and may end the script there.
+                Some("trap") if literals().any(|word| word == "DEBUG") => true,
+                Some("exec") if closes_for_the_shell(params, t) => true,
+                Some("trap") => {
+                    let may_fail = ends_on_errors && !takes_its_signals(arguments(t, words));
+                    ends_on_errors |= literals().any(|word| word == "ERR");
+                    may_fail || !always_runs(params, t)
+                }
+                Some("set") if takes_its_options(arguments(t, words)) => false,
+                // The script can lose a built-in behind it, such as `unset`.
+                Some("enable") => true,
+                _ if makes_an_integer(t, words) => true,
+                _ if ends_on_errors => true,
+                // A file that another one sources ends at `return`.
+                Some("exit" | "eval" | "source" | "." | "kill" | "return") => true,
+                Some(name) if !runs_other_code => defined.contains(name),
+                _ => runs_other_code,
+            };
+            let may_fail = is_posix && special_built_in_may_fail(params, t, options.readonly);
+            ended |= (may_end || may_fail) && !in_a_function(t);
+        }
+        _ => ended |= may_fail_to_expand(params, t, options) && !in_a_function(t),
+    });
+    known
+}
+
+/// The subshell that runs `token`, or none for the shell of the script.
+fn shell_of(params: &Parameters, children: &HashSet<Id>, token: &Token) -> Option<Id> {
+    let mut path = path_iter(params, token);
+    path.find(|t| runs_in_a_subshell(params, t) || children.contains(&t.id()))
+        .map(Token::id)
+}
+
+/// Whether a command gives a value to a variable that is always readonly in bash.
+fn sets_a_variable_of_bash(command: &Token) -> bool {
+    let InnerToken::T_SimpleCommand { assignments, words } = &*command.inner else {
+        return false;
+    };
+    let is_fixed = |t: &Token| {
+        matches!(&*t.inner, InnerToken::T_Assignment { var, .. } if matches!(
+            var.as_str(),
+            "UID" | "EUID" | "PPID" | "SHELLOPTS" | "BASHOPTS" | "BASH_VERSINFO"
+        ))
+    };
+    assignments.iter().chain(words).any(is_fixed)
+}
+
+/// Whether the first word of a command names one of the `functions`.
+fn calls_one_of(functions: &HashSet<String>, words: &[Token]) -> bool {
+    let name = words.first().and_then(get_literal_string);
+    name.is_some_and(|name| functions.contains(&name))
+}
+
+/// Whether a command may make a function readonly, and whether it may make a variable so or sets one
+/// that always is.
+fn makes_readonly(command: &Token, words: &[Token]) -> (bool, bool) {
+    let literals = arguments(command, words)
+        .iter()
+        .filter_map(get_literal_string);
+    let flags: String = literals.filter(|word| word.starts_with('-')).collect();
+    match get_command_name(command).as_deref() {
+        Some("readonly") => (flags.contains('f'), true),
+        Some("declare" | "typeset" | "local") => {
+            let is_readonly = flags.contains('r');
+            (is_readonly && flags.contains('f'), is_readonly)
+        }
+        _ => (false, sets_a_variable_of_bash(command)),
+    }
+}
+
+/// Whether a command declares an integer variable. A value such as `1/0` ends the script then, also
+/// in a later assignment.
+fn makes_an_integer(command: &Token, words: &[Token]) -> bool {
+    let name = get_command_name(command);
+    let mut words = arguments(command, words)
+        .iter()
+        .filter_map(get_literal_string);
+    matches!(name.as_deref(), Some("declare" | "typeset" | "local"))
+        && words.any(|word| word.starts_with('-') && word.contains('i'))
+}
+
+/// Whether a command below `root` may make a variable readonly.
+fn has_a_readonly_variable(root: &Token) -> bool {
+    let mut found = false;
+    root.visit_preorder(&mut |t| {
+        if let InnerToken::T_SimpleCommand { words, .. } = &*t.inner {
+            found |= makes_readonly(t, words).1;
         }
     });
-    functions
+    found
+}
+
+/// Whether each word of a `trap` behind the action is a signal that every shell knows.
+fn takes_its_signals(words: &[Token]) -> bool {
+    let is_known = |name: String| {
+        matches!(
+            name.strip_prefix("SIG").unwrap_or(&name),
+            "EXIT"
+                | "0"
+                | "HUP"
+                | "1"
+                | "INT"
+                | "2"
+                | "QUIT"
+                | "3"
+                | "TERM"
+                | "15"
+                | "ERR"
+                | "RETURN"
+                | "PIPE"
+                | "13"
+                | "ALRM"
+                | "14"
+                | "USR1"
+                | "USR2"
+                | "WINCH"
+                | "CHLD"
+        )
+    };
+    let mut signals = words.iter().skip(1).map(get_literal_string);
+    signals.all(|word| word.is_some_and(is_known))
+}
+
+/// Whether `unset` with these words takes its options, and unsets functions.
+fn removes_functions(words: &[Token]) -> bool {
+    // The text of an expansion may be an option.
+    let words: Option<Vec<_>> = words.iter().map(get_literal_string).collect();
+    let Some(words) = words else {
+        return false;
+    };
+    let options = || {
+        let flags = words.iter().map_while(|word| word.strip_prefix('-'));
+        flags.take_while(|flags| *flags != "-")
+    };
+    options().any(|flags| flags.contains('f'))
+        && options().all(|flags| flags.chars().all(|flag| "fn".contains(flag)))
+}
+
+/// Whether an `exec` closes the standard output or error. `2>&1` or `1>&2` fails after that.
+fn closes_for_the_shell(params: &Parameters, exec: &Token) -> bool {
+    let parent = params.parent(exec).map(|parent| &*parent.inner);
+    matches!(parent, Some(InnerToken::T_Redirecting { redirs, .. })
+        if redirs.iter().any(closes_an_output))
+}
+
+/// Whether a redirection is `>&-` or `2>&-`, or moves such a descriptor, as in `5>&1-`.
+fn closes_an_output(redirection: &Token) -> bool {
+    let InnerToken::T_FdRedirect { fd, target } = &*redirection.inner else {
+        return false;
+    };
+    let InnerToken::T_IoDuplicate { num, .. } = &*target.inner else {
+        return false;
+    };
+    num.ends_with('-') && (num != "-" || matches!(fd.as_str(), "" | "1" | "2" | "&"))
+}
+
+/// Whether each word of a `set` is an option that every bash has, so that the command does not fail.
+fn takes_its_options(words: &[Token]) -> bool {
+    let is_option = |word: String| {
+        let flags = word.strip_prefix(['-', '+']);
+        is_an_option_of_set(&word) || flags.is_some_and(has_options_of_set)
+    };
+    let mut words = words.iter().map(get_literal_string);
+    words.all(|word| word.is_some_and(is_option))
+}
+
+/// Whether `name` is one that every bash takes after `set -o`.
+fn is_an_option_of_set(name: &str) -> bool {
+    matches!(
+        name,
+        "errexit" | "nounset" | "pipefail" | "xtrace" | "errtrace" | "monitor" | "noglob"
+    )
+}
+
+/// Whether every bash takes all of the `flags` of a `set`.
+fn has_options_of_set(flags: &str) -> bool {
+    let mut flags = flags.chars();
+    flags.all(|flag| "abefhkmntuvxBCEHPTo".contains(flag))
+}
+
+/// Whether a command runs code that is not in sight, or has a name that is not known.
+fn runs_other_code(params: &Parameters, command: &Token, words: &[Token]) -> bool {
+    if defines_an_alias(command, words) && expands_aliases(params) {
+        return true;
+    }
+    let may_have = |flag: char| {
+        let is_it = |word: String| word.starts_with('-') && word.contains(flag);
+        let mut arguments = arguments(command, words).iter();
+        arguments.any(|word| get_literal_string(word).is_none_or(is_it))
+    };
+    match get_command_name(command).as_deref() {
+        Some("eval" | "source" | ".") => true,
+        // These run a command or a function that they get as an argument.
+        Some("mapfile" | "readarray") => may_have('C'),
+        Some("compgen") => may_have('F'),
+        Some("jobs") => may_have('x'),
+        Some("trap") => {
+            let mut literals = arguments(command, words)
+                .iter()
+                .filter_map(get_literal_string);
+            literals.any(|word| word.contains("set") || word.contains("shopt"))
+        }
+        Some(_) => hides_its_command(command, words),
+        None => !words.is_empty(),
+    }
+}
+
+/// Whether the shell may expand aliases in the script. Bash does so with an option, or as a POSIX
+/// shell.
+fn expands_aliases(params: &Parameters) -> bool {
+    params.dialect != Dialect::Bash
+        || contains_posix(&params.root)
+        || is_option_set("expand_aliases", None, &params.root)
+}
+
+/// Whether a command may define an alias. The name of a built-in can stand for something else then.
+fn defines_an_alias(command: &Token, words: &[Token]) -> bool {
+    let InnerToken::T_SimpleCommand { assignments, .. } = &*command.inner else {
+        return false;
+    };
+    let sets_the_array = |t: &Token| matches!(&*t.inner, InnerToken::T_Assignment { var, .. } if var == "BASH_ALIASES");
+    let is_definition =
+        |word: &Token| get_literal_string(word).is_none_or(|word| word.contains('='));
+    assignments.iter().chain(words).any(sets_the_array)
+        || get_command_name(command).as_deref() == Some("alias")
+            && arguments(command, words).iter().any(is_definition)
+}
+
+/// Whether `command` or `builtin` runs a command that stands behind options, as in
+/// `command -p exit`. With `-v` or `-V`, `command` only tells what it would run.
+fn hides_its_command(command: &Token, words: &[Token]) -> bool {
+    let name = get_command_name(command);
+    let arguments = arguments(command, words);
+    let mut flags = arguments.iter().map_while(|word| {
+        let word = get_literal_string(word)?;
+        word.starts_with('-').then_some(word)
+    });
+    matches!(name.as_deref(), Some("command" | "builtin"))
+        && !arguments.is_empty()
+        && !flags.any(|word| word.contains(['v', 'V']))
+}
+
+/// Whether `command` is a special built-in that may fail, or sets a variable that may be readonly.
+fn special_built_in_may_fail(params: &Parameters, command: &Token, has_readonly: bool) -> bool {
+    let InnerToken::T_SimpleCommand { assignments, words } = &*command.inner else {
+        return false;
+    };
+    // `command :` is no special built-in.
+    let name = words.first().and_then(get_literal_string);
+    let name = name.as_deref();
+    let sets_variables = matches!(name, Some("export" | "readonly" | "unset"));
+    let is_special = sets_variables
+        || matches!(
+            name,
+            Some(
+                ":" | "."
+                    | "eval"
+                    | "exec"
+                    | "exit"
+                    | "return"
+                    | "set"
+                    | "shift"
+                    | "times"
+                    | "trap"
+                    | "break"
+                    | "continue"
+            )
+        );
+    let may_redirect_nowhere = || {
+        let parent = params.parent(command).map(|parent| &*parent.inner);
+        matches!(parent, Some(InnerToken::T_Redirecting { redirs, .. })
+            if redirs.iter().any(may_fail_to_redirect))
+    };
+    // A word that is no name for a variable is an error too.
+    let is_a_name = |word: &Token| {
+        matches!(&*word.inner, InnerToken::T_Assignment { .. })
+            || get_literal_string(word).is_some_and(|text| {
+                text.starts_with('-') || is_variable_name(params.dialect, &text)
+            })
+    };
+    has_readonly && (!assignments.is_empty() || sets_variables || name == Some("local"))
+        || is_special && may_redirect_nowhere()
+        || match name {
+            Some("shift") => true,
+            Some("set") => !takes_its_options(arguments(command, words)),
+            _ => sets_variables && !words.iter().skip(1).all(is_a_name),
+        }
+}
+
+/// Whether `t` can hold a pattern that matches no file, which is an error with `failglob`.
+fn may_match_nothing(params: &Parameters, t: &Token) -> bool {
+    match &*t.inner {
+        InnerToken::T_Glob(_) | InnerToken::T_Extglob { .. } => true,
+        InnerToken::T_DollarBraced { .. }
+        | InnerToken::T_DollarExpansion(_)
+        | InnerToken::T_Backticked(_)
+        | InnerToken::T_DollarBraceCommandExpansion { .. } => !is_quote_free(params, t),
+        _ => false,
+    }
+}
+
+/// Whether the shell may not come to run `command`, as an expansion in it may fail.
+fn may_fail_before_it_runs(params: &Parameters, command: &Token, options: Options) -> bool {
+    let mut may_fail = false;
+    params
+        .parent(command)
+        .unwrap_or(command)
+        .visit_preorder(&mut |t| {
+            may_fail |= may_fail_to_expand(params, t, options);
+        });
+    may_fail
+}
+
+/// Whether `t` is an expansion that can end the script: one that needs a value, or arithmetic, which
+/// fails for `1/0`.
+fn may_fail_to_expand(params: &Parameters, t: &Token, options: Options) -> bool {
+    if options.failglob && may_match_nothing(params, t) {
+        return true;
+    }
+    match &*t.inner {
+        InnerToken::T_DollarBraced { op, .. } => needs_a_value(params, op, options),
+        InnerToken::T_DollarArithmetic(_) | InnerToken::T_DollarBracket(_) => true,
+        InnerToken::TA_Variable { .. } => options.nounset,
+        InnerToken::T_Assignment { indices, .. } => !indices.is_empty(),
+        _ => false,
+    }
+}
+
+/// Whether an expansion ends the script where its variable is unset: `${name?}` does, and with
+/// `set -u` each one does that gives no other value. `${1=a}` does too, and so does `${name=a}` for a
+/// readonly variable. `op` is what stands between the braces.
+fn needs_a_value(params: &Parameters, op: &Token, options: Options) -> bool {
+    let text = oversimplify_concat(op);
+    let modifier = get_braced_modifier(params.dialect, &text);
+    let index = modifier
+        .strip_prefix('[')
+        .and_then(|rest| rest.split_once(']'));
+    let is_plain = |index: &str| {
+        matches!(index, "@" | "*") || index.bytes().all(|digit| digit.is_ascii_digit())
+    };
+    // `${a[0]?}`: the index stands before the operator.
+    let modifier = index.map_or(&*modifier, |(_, rest)| rest);
+    let is_a_part = modifier
+        .strip_prefix(':')
+        .is_some_and(|rest| !rest.starts_with(['?', '-', '=', '+']));
+    // The arithmetic of `${a[1/0]}` and `${a:1/0}`, the name in `${!a}` and the letter in `${a@Q}`.
+    if index.is_some_and(|(index, _)| !is_plain(index))
+        || is_a_part
+        || text.len() > 1 && text.starts_with('!')
+        || modifier.starts_with('@')
+    {
+        return true;
+    }
+    match modifier
+        .strip_prefix(':')
+        .unwrap_or(modifier)
+        .chars()
+        .next()
+    {
+        Some('?') => true,
+        Some('=') => {
+            options.readonly || !text.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        }
+        Some('-' | '+') => false,
+        // These always have a value.
+        _ => options.nounset && !matches!(&*text, "?" | "#" | "$" | "-" | "0" | "@" | "*"),
+    }
+}
+
+/// Whether a command is `set -m`, or `set +m` for the `sign` `+`, with any spelling of the option.
+fn sets_job_control(command: &Token, sign: char) -> bool {
+    let InnerToken::T_SimpleCommand { words, .. } = &*command.inner else {
+        return false;
+    };
+    let mut words = arguments(command, words).iter().map(get_literal_string);
+    match get_command_name(command).as_deref() {
+        Some("set") => {
+            let mut starts = false;
+            while let Some(word) = words.next() {
+                let Some(word) = word else {
+                    // This may be an option or the first positional parameter. So job control may
+                    // stop behind it, and has not started for certain.
+                    if sign == '-' {
+                        return false;
+                    }
+                    continue;
+                };
+                // The options end at the first other word, and at `-` and `--`.
+                let Some(flags) = word.strip_prefix(['-', '+']) else {
+                    return starts;
+                };
+                if matches!(&*word, "-" | "--") {
+                    return starts;
+                }
+                let name = flags.contains('o').then(|| words.next().flatten());
+                let is_monitor = name
+                    .as_ref()
+                    .is_some_and(|name| name.as_deref() == Some("monitor"));
+                starts |= word.starts_with(sign) && (is_monitor || flags.contains('m'));
+                // With a wrong option, bash changes none of them. The script may have stopped it.
+                let is_wrong = !has_options_of_set(flags)
+                    || name
+                        .is_some_and(|name| !name.is_some_and(|name| is_an_option_of_set(&name)));
+                if sign == '-' && is_wrong {
+                    return false;
+                }
+            }
+            starts
+        }
+        Some("shopt") => {
+            let mut words = words.peekable();
+            let mut flags = String::new();
+            let mut is_unknown = false;
+            let may_be_flags = |word: &Option<String>| {
+                word.as_ref()
+                    .is_none_or(|word| word.starts_with('-') && word != "-")
+            };
+            while let Some(word) = words.next_if(may_be_flags) {
+                match word.as_deref() {
+                    Some("--") => break,
+                    Some(word) => flags.push_str(&word[1..]),
+                    None => is_unknown = true,
+                }
+            }
+            // Without `-o`, `monitor` is no option of `shopt`.
+            let has = |flag: char| flags.contains(flag) && flags.contains('o');
+            if sign == '-' {
+                let is_right = !is_unknown && flags.chars().all(|flag| "soq".contains(flag));
+                is_right && has('s') && words.any(|name| name.as_deref() == Some("monitor"))
+            } else {
+                let mut names = words.map(|name| name.is_none_or(|name| name == "monitor"));
+                is_unknown || has('u') && names.any(|is_monitor| is_monitor)
+            }
+        }
+        _ => false,
+    }
+}
+
+/// Whether the script always comes to `token`, unless it ends before: a command of the script itself
+/// that stands in nothing but `{ }`. Where a redirection fails, the shell runs nothing of its command.
+fn always_runs(params: &Parameters, token: &Token) -> bool {
+    always_runs_in(params, None, token)
+}
+
+/// [`always_runs`] for the commands of the subshell `shell`.
+fn always_runs_in(params: &Parameters, shell: Option<Id>, token: &Token) -> bool {
+    let path = path_iter(params, token).take_while(|t| Some(t.id()) != shell);
+    path.skip(1).all(|t| match &*t.inner {
+        InnerToken::T_Pipeline { commands, .. } => commands.len() == 1,
+        InnerToken::T_Script { .. }
+        | InnerToken::T_Annotation { .. }
+        | InnerToken::T_BraceGroup(_) => true,
+        InnerToken::T_Redirecting { redirs, .. } => {
+            !redirs.iter().any(may_fail_to_redirect) && !redirs.iter().any(closes_an_output)
+        }
+        _ => false,
+    })
+}
+
+/// Whether a redirection is one of another file than `/dev/null`, or to a descriptor that may be
+/// closed.
+fn may_fail_to_redirect(redirection: &Token) -> bool {
+    let mut may_fail = false;
+    redirection.visit_preorder(&mut |t| {
+        may_fail |= match &*t.inner {
+            InnerToken::T_IoFile { file, .. } => {
+                get_literal_string(file).as_deref() != Some("/dev/null")
+            }
+            InnerToken::T_IoDuplicate { num, .. } => !matches!(num.as_str(), "1" | "2" | "-"),
+            _ => false,
+        };
+    });
+    may_fail
 }
 
 /// Whether a subshell runs what `token` holds: a part of a pipeline, a background command, a
@@ -240,6 +864,19 @@ fn runs_in_a_subshell(params: &Parameters, token: &Token) -> bool {
             lead_type(|| params.parent(token), params.has_lastpipe(), token),
             StackScope::SubshellScope(_)
         )
+}
+
+/// [`runs_in_a_subshell`], and where bash runs a part in a child although the script sets `lastpipe`.
+/// Only a script that does so has to be read in order for that.
+fn runs_in_a_child(
+    params: &Parameters,
+    known: &LazyCell<InOrder, impl FnOnce() -> InOrder>,
+    token: &Token,
+) -> bool {
+    runs_in_a_subshell(params, token)
+        || (params.dialect == Dialect::Bash
+            && params.has_lastpipe()
+            && known.children.contains(&token.id()))
 }
 
 /// Whether `signal` is INT, TERM or HUP, by name or by number.
@@ -278,7 +915,7 @@ pub(super) fn check_cleanup_traps(params: &Parameters, root: &Token, out: &mut O
             }
         }
     }
-    let functions = LazyCell::new(|| cleanup_functions(root));
+    let known = LazyCell::new(|| in_order(params, root));
     // The walk reports a nested scope as soon as it finishes collecting it,
     // before the scope around it.
     let mut scopes = vec![Scope::new(root)];
@@ -287,7 +924,7 @@ pub(super) fn check_cleanup_traps(params: &Parameters, root: &Token, out: &mut O
             // A trap in a subshell cannot establish an EXIT handler in the shell around it. One in
             // a function does so only when the function is called.
             if matches!(&*token.inner, InnerToken::T_Function { .. })
-                || runs_in_a_subshell(params, token)
+                || runs_in_a_child(params, &known, token)
             {
                 scopes.push(Scope::new(token));
                 continue;
@@ -320,7 +957,7 @@ pub(super) fn check_cleanup_traps(params: &Parameters, root: &Token, out: &mut O
             traps.iter().any(|trap| {
                 trap.signals.iter().any(exit)
                     && parse_action(params.dialect, &trap.action)
-                        .is_some_and(|root| cleans_up(&root, &functions))
+                        .is_some_and(|root| cleans_up(&root, &known.cleanups))
             })
         });
         let mut uncovered = from_inside;
@@ -609,6 +1246,164 @@ ${ENGINE} stop "${CONTAINER_ID}" 2>/dev/null || true
         }
         for script in silent {
             assert_eq!(count(script), 0, "{script}");
+        }
+    }
+
+    /// Bash leaves the file at a normal exit in the first list. In the second one the signal traps clean
+    /// nothing up, or the last trap does stop the process.
+    #[test]
+    fn a_kill_that_sends_no_signal_is_no_cleanup() {
+        for probe in [
+            "kill -0 \"$pid\"",
+            "kill -s 0 \"$pid\"",
+            "kill -n 0 \"$pid\"",
+            "kill -EXIT \"$pid\"",
+            "kill -l",
+            "command kill -0 \"$pid\"",
+            "kill -s TERM -s 0 \"$pid\"",
+            // Only `-s` and `-n` can follow. Bash takes this one as a process, and stops none.
+            "kill -0 -TERM \"$pid\"",
+        ] {
+            assert_9002(
+                &[&format!(
+                    "trap 'rm -f \"$tmp\"' INT; trap '{probe}' EXIT; work"
+                )],
+                &[&format!("trap '{probe}' INT; work")],
+            );
+        }
+        assert_9002(
+            &["trap 'command kill \"$pid\"' INT"],
+            &[
+                "trap 'command kill -INT $$' INT",
+                "trap 'rm -f \"$tmp\"' INT; trap 'kill -0 \"$pid\" && kill \"$pid\"' EXIT; work",
+                "trap 'kill \"$pid\"' INT; trap 'kill -0 -s TERM \"$pid\"' EXIT; work",
+                "trap 'kill \"$pid\"' INT; trap 'kill -0 -n 15 \"$pid\"' EXIT; work",
+                "trap 'kill \"$pid\"' INT; trap 'kill -0 $flags -s TERM \"$pid\"' EXIT; work",
+            ],
+        );
+    }
+
+    /// Bash leaves the file at a normal exit in the first list, where `end` has nothing left to remove
+    /// it. In the second list the first `end` runs, or may run, before another one replaces it.
+    #[test]
+    fn a_cleanup_function_that_is_replaced_before_the_exit_is_none() {
+        let traps = "end() { rm -f \"$tmp\"; }; trap 'rm -f \"$tmp\"' INT; trap end EXIT";
+        for (rest, count) in [
+            ("end() { :; }; work", 1),
+            ("work || exit_code=1; { end() { :; }; }", 1),
+            ("unset -f end; work", 1),
+            ("fail() { exit 1; }; end() { :; }; work", 1),
+            ("end() { :; }; end() { rm -f \"$tmp\"; }; work", 0),
+            ("work; exit; end() { :; }", 0),
+            ("while true; do work && exit; done; end() { :; }", 0),
+            ("main() { work; exit; }; main; end() { :; }", 0),
+            ("work; end; end() { :; }", 0),
+            ("work; \"$1\"; end() { :; }", 0),
+            (". ./main.sh; end() { :; }", 0),
+            ("if work; then end() { :; }; fi", 0),
+            ("work && unset -f end", 0),
+            ("(end() { :; }); work", 0),
+            ("stop() { end() { :; }; }; work", 0),
+            // Here a command that fails ends the script.
+            ("set -e; work; end() { :; }", 0),
+            ("set -e; [[ $1 ]]; end() { :; }", 0),
+            ("set -e; (( $# )); end() { :; }", 0),
+            ("set -e; work; unset -f end", 0),
+            ("trap 'exit 1' ERR; work; end() { :; }", 0),
+            ("set -e; end() { :; }; work", 1),
+            ("set -e; fail() { work; }; unset -f end; fail", 1),
+            // And here a variable without a value does.
+            ("set -u; echo \"$name\"; end() { :; }", 0),
+            ("set -o nounset; x=${name%/}; end() { :; }", 0),
+            ("set -u; echo $((name + 1)); unset -f end", 0),
+            (": \"${name?}\"; end() { :; }", 0),
+            (": \"${name:?no name}\"; end() { :; }", 0),
+            ("set -u; : \"${name:-a}${name+b} $# $?\"; end() { :; }", 1),
+            ("set -u; end() { :; }; echo \"$name\"", 1),
+            ("echo \"$name\"; end() { :; }", 1),
+            // The shell refuses to replace the function, or does not come to run `unset`.
+            ("readonly -f end; unset -f end", 0),
+            ("readonly -f end; end() { :; }", 0),
+            ("declare -fr end; unset -f end", 0),
+            ("typeset -r -f end; unset -f end", 0),
+            ("unset -f end \"${name?}\"", 0),
+            ("x=${name?} unset -f end", 0),
+            ("unset -f end 2>\"${name?}\"", 0),
+            ("unset -f end >/missing/file", 0),
+            ("readonly x=1; declare -f; unset -f end 2>/dev/null", 1),
+        ] {
+            let script = format!("{traps}; {rest}");
+            let found = codes(&script, &[]).iter().filter(|&&c| c == 9002).count();
+            assert_eq!(found, count, "{script}");
+        }
+        // The subshell runs its trap before the script comes to the second `end`.
+        assert_9002(
+            &[],
+            &[
+                "end() { rm -f \"$tmp\"; }; (trap 'rm -f \"$tmp\"' INT; trap end EXIT; work); end() { :; }",
+            ],
+        );
+    }
+
+    /// Bash 5.2 leaves the file at a normal exit in the first list: it runs the last part of the
+    /// pipeline in a child, because `lastpipe` comes later or because of job control. It removes the
+    /// file in the other ones.
+    #[test]
+    fn lastpipe_only_counts_where_it_works() {
+        let set_in = |script: &str| script.replace("PIPE", "true | trap 'rm -f \"$tmp\"' EXIT");
+        let warned = [
+            "PIPE; shopt -s lastpipe; work",
+            "PIPE; on() { shopt -s lastpipe; }; on; work",
+            "for i in 1 2; do PIPE; done; shopt -s lastpipe",
+            "(PIPE; work); shopt -s lastpipe",
+            "shopt -s lastpipe; set -m; PIPE; work",
+            "set -m; shopt -s lastpipe; PIPE; work",
+            "set -o monitor; shopt -s lastpipe; PIPE; work",
+            "set -eo monitor; shopt -s lastpipe; PIPE; work",
+            "set -o errexit -m positional; shopt -s lastpipe; PIPE; work",
+            "set -m; set positional +m; shopt -s lastpipe; PIPE; work",
+            "set -m; shopt -s lastpipe; if work; then PIPE; fi",
+            "set -m; shopt -s lastpipe; PIPE; set +m",
+            "shopt -so monitor; shopt -s lastpipe; PIPE",
+            "set -m; shopt -u monitor; shopt -s lastpipe; PIPE",
+            "set -m; shopt -s lastpipe; PIPE; eval 'set +m'",
+        ];
+        let silent = [
+            "shopt -s lastpipe; PIPE; work",
+            "for i in 1 2; do PIPE; shopt -s lastpipe; done",
+            "on() { shopt -s lastpipe; }; on; PIPE",
+            "set -m; set +m; shopt -s lastpipe; PIPE",
+            "set -m; set +o monitor; shopt -s lastpipe; PIPE",
+            "set -m; shopt -uo monitor; shopt -s lastpipe; PIPE",
+            "off() { set +m; }; set -m; off; shopt -s lastpipe; PIPE",
+            "work && set -m; shopt -s lastpipe; PIPE",
+            "set -m; shopt -s lastpipe; for i in 1 2; do PIPE; set +m; done",
+            "set -- -m; shopt -s lastpipe; PIPE",
+            "set - -m; shopt -s lastpipe; PIPE",
+            "set positional -m; shopt -s lastpipe; PIPE",
+            "set -o errexit monitor; shopt -s lastpipe; PIPE",
+            "set \"$1\" -m; shopt -s lastpipe; PIPE",
+            "set -m; set \"$1\" +m; shopt -s lastpipe; PIPE",
+            "shopt -s monitor; shopt -s lastpipe; PIPE",
+            "set -m; eval 'set +m'; shopt -s lastpipe; PIPE",
+            "set -m; . ./options.sh; shopt -s lastpipe; PIPE",
+            "set -m; \"$1\" +m; shopt -s lastpipe; PIPE",
+            "set -m; trap 'set +m' DEBUG; shopt -s lastpipe; PIPE",
+        ];
+        for script in warned {
+            let script = format!("trap 'rm -f \"$tmp\"' INT; {}", set_in(script));
+            assert_9002(&[&script], &[]);
+        }
+        for script in silent {
+            let script = format!("trap 'rm -f \"$tmp\"' INT; {}", set_in(script));
+            assert_9002(&[], &[&script]);
+        }
+        for script in [
+            // A subshell has no job control, so there the last part runs in the subshell itself.
+            "set -m; shopt -s lastpipe; (trap 'rm -f \"$tmp\"' INT; PIPE; work)",
+            "f() { trap 'rm -f \"$tmp\"' INT; PIPE; }; shopt -s lastpipe; f",
+        ] {
+            assert_9002(&[], &[&set_in(script)]);
         }
     }
 
