@@ -110,33 +110,42 @@ fn files_named(workflow: &str, root: &Path) -> Vec<String> {
     named
 }
 
+/// The files in a directory of the repository, which has no directory of its own.
+fn files_in(directory: &str, root: &Path) -> Vec<String> {
+    std::fs::read_dir(root.join(directory))
+        .expect("read the directory")
+        .map(|entry| entry.expect("read the directory").file_name())
+        .map(|name| format!("{directory}/{}", name.display()))
+        .collect()
+}
+
 /// What `cargo test -p conformance` and the gates read from the repository, apart from the crates
-/// themselves, and the settings of the job that formats and lints: a file, or one file below a
-/// directory.
-fn files_read() -> Vec<String> {
-    let below = |directory: &str| format!("{directory}/a-file");
-    vec![
-        WORKFLOW.to_string(),
-        "Cargo.lock".to_string(),
-        "Cargo.toml".to_string(),
-        ".cargo/config.toml".to_string(),
-        "crates/conformance/src/main.rs".to_string(),
-        "rust/conformance-corpus.json".to_string(),
-        "rust/snapshot.txt".to_string(),
-        "tools/oracle.json".to_string(),
-        below(schemas::DIR),
-        validity::SOURCES.to_string(),
-        validity::MATRIX.to_string(),
-        validity::OUTCOMES.to_string(),
-        validity::REPORT.to_string(),
-        validity::RULES.to_string(),
-        below(validity::SPECS),
-        "mise.toml".to_string(),
-        "clippy.toml".to_string(),
-        "kprint.toml".to_string(),
-        "rustfmt.toml".to_string(),
-        "tombi.toml".to_string(),
-    ]
+/// themselves, and the settings of the job that formats and lints.
+fn files_read(root: &Path) -> Vec<String> {
+    let mut files = files_in(schemas::DIR, root);
+    files.extend(files_in(validity::SPECS, root));
+    let named = [
+        WORKFLOW,
+        "Cargo.lock",
+        "Cargo.toml",
+        ".cargo/config.toml",
+        "crates/conformance/src/main.rs",
+        "rust/conformance-corpus.json",
+        "rust/snapshot.txt",
+        "tools/oracle.json",
+        validity::SOURCES,
+        validity::MATRIX,
+        validity::OUTCOMES,
+        validity::REPORT,
+        validity::RULES,
+        "mise.toml",
+        "clippy.toml",
+        "kprint.toml",
+        "rustfmt.toml",
+        "tombi.toml",
+    ];
+    files.extend(named.map(str::to_string));
+    files
 }
 
 #[test]
@@ -244,6 +253,23 @@ fn a_push_trigger_in_a_form_that_is_not_read_gives_no_path() {
     }
 }
 
+/// A name that stands for the files of a directory would let a filter pass that starts no run for
+/// any of them.
+#[test]
+fn the_files_that_the_gates_read_are_files_of_the_repository() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let read = files_read(&root);
+    for file in &read {
+        assert!(root.join(file).is_file(), "{file} is no file");
+    }
+    for file in [
+        "schemas/json1-output.schema.json",
+        "validity/specs/SC2086.toml",
+    ] {
+        assert!(read.iter().any(|name| name == file), "{file} in {read:?}");
+    }
+}
+
 #[test]
 fn a_push_that_changes_what_the_gates_read_starts_the_workflow() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -264,7 +290,7 @@ fn a_push_that_changes_what_the_gates_read_starts_the_workflow() {
     }
     let left_out: Vec<String> = named
         .into_iter()
-        .chain(files_read())
+        .chain(files_read(&root))
         .filter(|file| !paths.iter().any(|pattern| matches(pattern, file)))
         .collect();
     assert!(
