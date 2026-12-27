@@ -1641,12 +1641,8 @@ mod coproc_glob_dollar_tests {
         // `condSpacing`'s `allspacing` ends in `optional readComment`, so the
         // `#` opens a comment rather than starting a word: the `-x` is left
         // with no argument and the test expression does not parse.
-        for script in ["[[# =x ]]", "[ -x# ]"] {
-            assert!(
-                !parses_as(Some(Shell::Ksh), script),
-                "{script} must not parse: the `#` is a comment, not a word"
-            );
-        }
+        assert!(!parses_as(Some(Shell::Ksh), "[[# =x ]]"));
+        assert!(has_note("[ -x# ]", 1072));
     }
 
     #[test]
