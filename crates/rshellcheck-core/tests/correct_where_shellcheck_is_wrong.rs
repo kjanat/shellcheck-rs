@@ -1780,6 +1780,31 @@ fn a_misplaced_directive_changes_no_other_text_of_a_file() {
     assert_eq!(codes, [0; 0]);
 }
 
+/// Each shell passes these braces to `git`.
+#[test]
+fn the_braces_of_a_git_revision_are_meant() {
+    for (word, warnings) in [
+        ("HEAD^{tree}", 0),
+        ("v1^{} HEAD^2^{commit}", 0),
+        ("HEAD^{/fix}", 0),
+        ("stash@{0} @{u}", 0),
+        ("\"$1\"@{$2} \"$1\"@{${2}}", 0),
+        ("$(git rev-parse HEAD^{tree})", 0),
+        ("a{b}", 2),
+        ("HEAD^{tree}}", 1),
+        ("HEAD^{tree", 1),
+        ("HEAD@{2 days ago}", 2),
+        // With the argument `stash`, git gets `stash{0}` and `$@{0}`.
+        ("$@{0}", 2),
+        ("\\$@{0}", 0),
+        ("`git rev-parse stash@{\\$n}`", 0),
+    ] {
+        let codes = codes(Shell::Sh, &format!("git show {word}"));
+        let found = codes.iter().filter(|code| **code == 1083).count();
+        assert_eq!(found, warnings, "{word}: {codes:?}");
+    }
+}
+
 /// ShellCheck gives these findings too, but for a directive behind an assignment, which it takes for
 /// a comment. It leaves out the tree of a file that it refuses.
 #[test]

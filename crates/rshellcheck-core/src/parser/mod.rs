@@ -521,6 +521,8 @@ pub struct Parser {
     /// Where each double-quoted string started whose end looks like the start of
     /// another one (SC1078).
     suspect_quotes: Vec<Position>,
+    /// The index of the `}` of the last Git revision such as `HEAD^{tree}`.
+    revision_brace_end: Option<usize>,
     /// Where the text after the last `[ .. ]` starts. The shell passes that text
     /// to `[` as arguments.
     after_single_bracket_test: Option<Position>,
@@ -709,6 +711,7 @@ impl Parser {
             nested_text: None,
             bad_break: None,
             suspect_quotes: Vec::new(),
+            revision_brace_end: None,
             after_single_bracket_test: None,
             unknown_test_operator: None,
             test_redirections: Vec::new(),
