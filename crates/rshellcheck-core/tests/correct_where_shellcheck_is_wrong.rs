@@ -1213,6 +1213,9 @@ fn the_middle_of_a_conditional_expression_assigns_only_to_a_variable() {
         "$!5",
         "$?a",
         "${#a}",
+        "${#1}",
+        "${#?}",
+        "${##}",
         "5${a}",
         "2 + $a",
         "3, (a)",
@@ -1225,7 +1228,8 @@ fn the_middle_of_a_conditional_expression_assigns_only_to_a_variable() {
     for operand in [
         "a", "$a", "${a}", "${a}b", "$1", "$(b)", "`b`", "a = b", "a = $b",
         // `$!` is empty where the shell started no background command.
-        "$!a", "${!}a",
+        "$!a", "${!}a", // The operator gives these a name.
+        "${#:+a}", "${#+a}", "${?:+a}",
     ] {
         for shell in both {
             assert!(is_read(shell, operand), "{shell:?}: {operand}");

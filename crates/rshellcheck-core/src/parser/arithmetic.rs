@@ -48,8 +48,12 @@ fn starts_a_name(pieces: &[Token], is_bash: bool) -> Option<bool> {
                 // Empty until the shell starts a background command.
                 "!" => None,
                 // These, and the length of a value, are always numbers.
-                "?" | "$" => Some(false),
-                parameter => Some(!parameter.starts_with('#')),
+                "?" | "$" | "#" => Some(false),
+                // `${#a}` and `${#?}` are lengths, and `${#:+a}` is `$#` with an operator.
+                parameter => Some(parameter.strip_prefix('#').is_none_or(|of| {
+                    of.chars().count() > 1
+                        && !of.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+                })),
             }
         }
         InnerToken::T_DollarExpansion(_) | InnerToken::T_Backticked(_) => Some(true),
