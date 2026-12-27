@@ -59,8 +59,8 @@ them idempotent, or have the signal handler exit and leave cleanup to EXIT.
 This is a focused heuristic, not resource-lifetime or trap-reachability analysis.
 An EXIT trap of the same shell with a recognized cleanup counts, whatever it
 cleans up. So does one that calls a function of the script with such a command in
-it, whatever its name, unless the script always replaces or removes the function before
-it ends. The check does not look at what that function calls in turn.
+it, whatever its name. The check does not look at what that function calls in turn,
+or at a later command that replaces or removes it.
 
 A trap that also names ERR, or RETURN inside a function, is left alone: bash runs it
 when a command fails or the function returns, so it is not signal-only. EXIT still
@@ -72,8 +72,8 @@ when the subshell ends or when the function returns.
 
 A subshell is `( )`, a command or process substitution, a part of a pipeline, a
 background command or a coprocess. With `shopt -s lastpipe` the last part of a
-pipeline is none, unless that command only comes later or `set -m` is on. An EXIT trap
-in a subshell covers nothing outside it. An EXIT trap covers the signal traps in the pipelines, background commands, coprocesses and
+pipeline is none. An EXIT trap in a subshell covers nothing outside it. An EXIT trap
+covers the signal traps in the pipelines, background commands, coprocesses and
 process substitutions below it. `( )` and `$( )` need an EXIT trap of their own.
 
 ```sh

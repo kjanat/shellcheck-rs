@@ -2501,32 +2501,8 @@ made
 clean
 ```
 
-Which shell has the trap, and what the function in it does, also depends on the order
-of the commands. Bash runs the last part of a pipeline in a child when `lastpipe` is
-only set later, and when job control is on:
-
-```
-$ bash -c 'trap "rm -f t" INT; : | trap "rm -f t" EXIT; touch t; shopt -s lastpipe'; ls t
-t
-$ bash -c 'shopt -s lastpipe; set -m; trap "rm -f t" INT; : | trap "rm -f t" EXIT; touch t'; ls t
-t
-$ bash -c 'end() { rm -f t; }; trap "rm -f t" INT; trap end EXIT; end() { :; }; touch t'; ls t
-t
-```
-
-The port warns for these. It counts a command as run only where the script always comes
-to it, in no other command than `{ }`. A subshell has no job control until it runs a
-`set -m` of its own.
-
 The check does not follow values, and it follows a call only from an EXIT trap to a
 function. It stays silent, although the cleanup does not run at exit:
-
-- when another `end` replaces the function, or `unset -f end` removes it, below an `exit`,
-  a `source`, an `eval`, a `kill` or a call of a function: the EXIT trap may have run by then;
-- when a function has the pipeline with the EXIT trap, and `lastpipe` stands anywhere in the
-  script;
-- when an option of the shell turns job control on, as in `#!/bin/bash -m`: bash needs a
-  terminal for that;
 
 - when the EXIT trap removes something else than the signal trap;
 - when `trap - EXIT` removes the EXIT trap again, a later EXIT trap replaces it, or the
