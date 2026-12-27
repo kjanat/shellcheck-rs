@@ -6,7 +6,7 @@ a faithful port and gating it against the Haskell binary as an oracle.
 Correct output comes first. An entry's **Port** line says whether the port
 already differs. An entry that the port still reproduces is a bug to fix here.
 A difference needs a *sanctioned deviation*, a class that the conformance
-harness proves from evidence it gathers while comparing. Today there are nineteen
+harness proves from evidence it gathers while comparing. Today there are twenty
 classes: `upstream-false-parse-error` (the oracle rejects or misreads the file,
 the port does not, the shell agrees with the port, and the oracle gives the
 port's findings for a twin of the script that it does parse),
@@ -16,7 +16,8 @@ port's findings for a twin of the script that it does parse),
 `backticks-over-lines`, `backticks-end-here-document`,
 `signal-only-cleanup-trap`, `refused-by-bash`, `split-keyword`,
 `guard-after-line-feed`, `bats-test-without-name`, `letters-outside-ascii`,
-`text-over-lines`, `short-escape` and `unicode-minus`. See
+`text-over-lines`, `short-escape`, `unicode-minus` and
+`return-outside-a-function`. See
 `crates/conformance/src/deviations.rs`; missing evidence means the difference
 counts as a divergence, so each class fails closed. For every class ShellCheck must
 also give the same report when it is asked about the script again.
@@ -1286,6 +1287,54 @@ The harness asks as in item 16. The twin has blanks where the redirection stood,
 the redirection behind the `]`: `[ "$PORT" -gt 0             ] 2>/dev/null`. For
 `[ ! ]` it has `[ x ]`. A redirection on another line than the `]` has no twin, so
 that difference counts.
+
+---
+
+### 22. A command behind a `return` that fails counts as unreachable
+
+**Reproduce**
+
+```sh
+cat > lib.sh <<'EOF'
+#!/bin/bash
+if [ "$1" ]; then
+  return 3 2>/dev/null || exit 3
+fi
+echo on
+EOF
+bash lib.sh x; echo $?
+bash -c '. ./lib.sh x; echo "sourced $?"'
+shellcheck lib.sh
+```
+
+**What the shells do.** The first run prints `3`: bash can only return from a function
+or a sourced script, says so, and goes on with `exit 3`. The second prints `sourced 3`.
+bash 3.2 to 5.3 do so. dash, busybox, ksh93u+m, mksh, oksh, loksh, posh, yash, bosh and
+zsh end the script at the `return`.
+
+**You get**
+
+```
+-:3:27: note: Command appears to be unreachable. Check usage (or ignore if invoked indirectly). [SC2317]
+```
+
+**Port: fixed, not reproduced.** Deviation `return-outside-a-function`. In bash, a
+`return` outside a function, a Bats test and a sourced file fails, and what runs only
+then is reachable: `return 1 || exit 1`, `if ! return; then exit; fi`. After
+`return 0 2>/dev/null || exit 0` nothing runs in either case, so SC2317 stays there. The
+command below a plain `return` is reachable in a script with a shebang, which is
+meant to be executed. Without one, SC2317 stays.
+
+The harness runs `return 1 2>/dev/null || exit 0` in bash. It asks the oracle about the
+script with `false ` for each such `return` and ` ;` for the `||` behind it, so every
+finding keeps its place. The port must find there what it finds in the script, and the
+oracle must give the port's findings there. On the script itself it may only give more
+SC2317.
+
+Three kinds of findings may differ on the twin, if both tools agree about them on the script. SC2151,
+SC2152 and SC2341 are about the number of a `return`. SC2317 is about the `echo` of
+`return 0 && echo`, which nothing reaches. SC2329 is about a function that nothing uses,
+and a script that sources this one can use the function after the `return`.
 
 ---
 

@@ -171,6 +171,12 @@ const SHORT_ESCAPE: Deviation = Deviation {
            leaves its backslash",
 };
 
+const RETURN_OUTSIDE_A_FUNCTION: Deviation = Deviation {
+    id: "return-outside-a-function",
+    what: "bash goes on after a `return` that has nothing to return from, so the port calls \
+           the command behind it reachable",
+};
+
 const UNICODE_MINUS: Deviation = Deviation {
     id: "unicode-minus",
     what: "the port names a Unicode dash in arithmetic, where upstream reads a command or stops",
@@ -3182,13 +3188,14 @@ fn codes(keys: &[CommentKey]) -> Vec<i64> {
     keys.iter().map(|k| k.code).collect()
 }
 
-const CLASSES: [&Deviation; 19] = [
+const CLASSES: [&Deviation; 20] = [
     &LETTERS_OUTSIDE_ASCII,
     &BACKTICKS_END_HERE_DOCUMENT,
     &SPLIT_KEYWORD,
     &TEXT_OVER_LINES,
     &SHORT_ESCAPE,
     &UNICODE_MINUS,
+    &RETURN_OUTSIDE_A_FUNCTION,
     &INTERPRETER_PATH_TYPO,
     &SIGNAL_ONLY_CLEANUP_TRAP,
     &REFUSED_BY_BASH,
@@ -3314,7 +3321,7 @@ type OnATwin = fn(
     Option<&Oracle>,
 ) -> Option<Vec<&'static Deviation>>;
 
-const ON_A_TWIN: [(&Deviation, OnATwin); 13] = [
+const ON_A_TWIN: [(&Deviation, OnATwin); 14] = [
     (&SPLIT_KEYWORD, keywords_over_lines),
     (&FALSE_PARSE_ERROR, hash_in_a_function_name),
     (&FALSE_PARSE_ERROR, nothing_to_negate),
@@ -3331,6 +3338,7 @@ const ON_A_TWIN: [(&Deviation, OnATwin); 13] = [
     (&SHORT_ESCAPE, equal_scripts::short_escapes),
     (&UNICODE_MINUS, equal_scripts::unicode_minus),
     (&LETTERS_OUTSIDE_ASCII, letters_with_a_case),
+    (&RETURN_OUTSIDE_A_FUNCTION, return_outside_a_function),
 ];
 
 fn explain(
@@ -4429,6 +4437,161 @@ fn runs_a_hidden_text(words: &[Token]) -> bool {
     };
     !eval.is_empty() && !assigns
         || !trap.iter().skip(2).all(is_late) && !trap.iter().all(is_readable)
+}
+
+/// The classes of what else differs, where the script has a `return` that fails in bash. The oracle
+/// answers for a twin with `false` in its place. That also fails, and the oracle knows no more of
+/// `false`, so the twin has a `;` for the `||` behind it. Each finding keeps its place. On the script
+/// itself the oracle may only have more findings, of commands that nothing reaches.
+///
+/// Three other findings are about the `return`, and both tools have to agree about them: the ones of
+/// its number, that nothing reaches the `echo` of `return 0 && echo`, and that no script which sources
+/// this one can use a function.
+fn return_outside_a_function(
+    classes: &[&'static Deviation],
+    script: &str,
+    filename: &str,
+    shell: Option<&str>,
+    port: &[CommentKey],
+    oracle: &[CommentKey],
+    runner: Option<&Oracle>,
+) -> Option<Vec<&'static Deviation>> {
+    let lost: Vec<_> = oracle.iter().filter(|key| !port.contains(key)).collect();
+    if lost.is_empty() || lost.iter().any(|key| key.code != 2317) {
+        return None;
+    }
+    let (twin, lists) = with_false_for_return(script, filename, shell)?;
+    // What stood in the list of the `||` is now one level up.
+    let depth = |start: Place, end: Place| {
+        let holds = |list: &&Span| list.0 <= start && end <= list.1;
+        lists.iter().filter(holds).map(|_| -1).sum()
+    };
+    let moved = |key: &CommentKey| moved_to(key, |start, end| (start.1, end.1), depth);
+    let keys: Vec<_> = port.iter().map(moved).collect();
+    let of_both: Vec<_> = oracle.iter().map(moved).collect();
+    let on_the_twin = crate::port_keys(&twin, filename, shell).ok()?;
+    let is_of_the_return =
+        |key: &&CommentKey| matches!(key.code, 2151 | 2152 | 2317 | 2341) && of_both.contains(key);
+    let is_of_the_end = |key: &&CommentKey| key.code == 2329 && !of_both.contains(key);
+    let only_in =
+        |these: &[CommentKey], those: &[CommentKey], is_expected: &dyn Fn(&&CommentKey) -> bool| {
+            let mut only = these.iter().filter(|key| !those.contains(key));
+            only.all(|key| is_expected(&key))
+        };
+    let probe = "return 1 2>/dev/null || exit 0\nexit 1\n";
+    if interpreter(script, filename, shell)? != "bash"
+        || !only_in(&keys, &on_the_twin, &is_of_the_return)
+        || !only_in(&on_the_twin, &keys, &is_of_the_end)
+        || crate::shells::shell_parses("bash", &[], probe) != Some(true)
+    {
+        return None;
+    }
+    let answer = oracle_on_a_twin(runner?, &twin, filename, shell)?;
+    if lost.iter().any(|key| answer.contains(key)) {
+        return None;
+    }
+    let others = except(classes, &RETURN_OUTSIDE_A_FUNCTION);
+    agree_or_explain(
+        &others,
+        &twin,
+        filename,
+        shell,
+        &on_the_twin,
+        &answer,
+        runner,
+    )
+}
+
+/// `false  1 2>/dev/null  ; exit 1` for `return 1 2>/dev/null || exit 1`, outside a function and a
+/// Bats test, and where each list with such a `||` starts and ends. `None` where there is none.
+pub fn with_false_for_return(
+    script: &str,
+    filename: &str,
+    shell: Option<&str>,
+) -> Option<(String, Vec<Span>)> {
+    use rshellcheck_core::ast::InnerToken;
+    use rshellcheck_core::ast_lib::get_literal_string;
+    let parsed = rshellcheck_core::parser::parse_script_with(
+        filename,
+        script,
+        shell.is_some(),
+        shell_hint(filename, shell),
+    );
+    let places = |token: &Token| {
+        let (start, end) = parsed.positions.get(&token.id())?;
+        Some((reported_place(script, start)?, reported_place(script, end)?))
+    };
+    let span = |token: &Token| {
+        let (start, end) = places(token)?;
+        let byte = |place: Place| byte_at(script, place.0, place.1);
+        Some((byte(start)?, byte(end)?))
+    };
+    let has_return = |token: &Token| {
+        matches!(
+            &*token.inner,
+            InnerToken::T_Function { .. } | InnerToken::T_BatsTest { .. }
+        )
+    };
+    let around = std::cell::Cell::new(0);
+    let mut edits: Vec<Option<(usize, &str, &str)>> = Vec::new();
+    let mut lists = Vec::new();
+    parsed.root.as_ref()?.visit_stack(
+        &mut |token: &Token| {
+            around.set(around.get() + usize::from(has_return(token)));
+            if around.get() > 0 {
+                return;
+            }
+            if let Some(word) = failing_return(token)
+                && matches!(&*token.inner, InnerToken::T_SimpleCommand { .. })
+            {
+                let start = span(word).map(|(start, _)| (start, "return", "false "));
+                edits.push(start.filter(|_| get_literal_string(word).is_some()));
+            }
+            if let InnerToken::T_OrIf { lhs, rhs } = &*token.inner
+                && failing_return(lhs).is_some()
+            {
+                let between = span(lhs).zip(span(rhs)).and_then(|(lhs, rhs)| {
+                    let at = script.get(lhs.1..rhs.0)?.find("||")?;
+                    Some((lhs.1 + at, "||", " ;"))
+                });
+                edits.push(between);
+                let list = places(lhs).zip(places(rhs));
+                lists.extend(list.map(|(lhs, rhs)| (lhs.0, rhs.1)));
+            }
+        },
+        &mut |token: &Token| around.set(around.get() - usize::from(has_return(token))),
+    );
+    let mut twin = script.to_string();
+    let edits: Vec<_> = edits.into_iter().collect::<Option<_>>()?;
+    for (at, from, to) in &edits {
+        twin.get(*at..)?.starts_with(from).then_some(())?;
+        twin.replace_range(*at..at + from.len(), to);
+    }
+    (!edits.is_empty()).then_some((twin, lists))
+}
+
+/// The word `return` of a command that is, or ends with, a `return`.
+fn failing_return(token: &Token) -> Option<&Token> {
+    use rshellcheck_core::ast::InnerToken;
+    use rshellcheck_core::ast_lib::get_literal_string;
+    let mut token = token;
+    loop {
+        token = match &*token.inner {
+            InnerToken::T_Annotation { token, .. } => token,
+            InnerToken::T_Redirecting { cmd, .. } => cmd,
+            InnerToken::T_Pipeline { commands, .. } => match commands.as_slice() {
+                [only] => only,
+                _ => return None,
+            },
+            InnerToken::T_BraceGroup(commands) => commands.last()?,
+            InnerToken::T_SimpleCommand { words, .. } => {
+                let is = |word: &&Token, text| get_literal_string(word).as_deref() == Some(text);
+                let name = words.iter().find(|word| !is(word, "builtin"))?;
+                return is(&name, "return").then_some(name);
+            }
+            _ => return None,
+        };
+    }
 }
 
 /// The script with each edit. `None` where the text that an edit replaces is not there.
@@ -8042,6 +8205,56 @@ mod tests {
             let port = crate::port_keys(script, "-", shell).expect("port");
             let (comments, _) = runner.check_one(script, shell).expect("oracle runs");
             assert_eq!(port, crate::oracle_keys(&comments), "{script}");
+        }
+    }
+
+    /// The oracle answers for `false  1 2>/dev/null  ; exit 1`.
+    #[test]
+    fn a_return_that_fails_needs_the_oracles_answer_for_false() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        let ids_of = |script: &str, port: &[CommentKey], oracle: &[CommentKey]| {
+            ids(&sanctioned(script, "-", None, port, oracle, Some(&runner)))
+        };
+        for script in [
+            "#!/bin/bash\nif [ $1 ]; then\n\treturn 1 2>/dev/null || exit 1\nfi\necho $x\n",
+            "#!/bin/bash\n{ return 1 2>/dev/null; } || builtin exit 1\necho $x\n",
+            "#!/bin/bash\nif [ $1 ]; then return; echo $x; fi\n",
+            "# shellcheck shell=bash\nbuiltin return 1 2>/dev/null || echo $x\n",
+            "#!/bin/bash\nreturn 0 && echo never\necho $x\n",
+            "#!/bin/bash\nreturn 256\necho $x\n",
+            "#!/bin/bash\nreturn ?()\necho $x\n",
+            "#!/bin/bash\nf() { echo; }\nif [ $1 ]; then return 1 || exit 1; fi\nexit\n",
+        ] {
+            let port = crate::port_keys(script, "-", None).expect("port");
+            let (comments, _) = runner.check_one(script, None).expect("oracle runs");
+            let oracle = crate::oracle_keys(&comments);
+            assert_eq!(
+                ids_of(script, &port, &oracle),
+                ["return-outside-a-function"],
+                "{script}"
+            );
+            for index in 0..port.len() {
+                let mut shifted = port.clone();
+                shifted[index].column += 1;
+                assert_eq!(ids_of(script, &shifted, &oracle), [""; 0], "{script}");
+            }
+            let unrelated = |keys: &[CommentKey]| [keys, &[key(9999)]].concat();
+            assert_eq!(ids_of(script, &unrelated(&port), &oracle), [""; 0]);
+            assert_eq!(ids_of(script, &port, &unrelated(&oracle)), [""; 0]);
+        }
+        // In a function, in another shell and after `exit`, the oracle is right.
+        for script in [
+            "#!/bin/bash\nf() { return 1 || exit 1; }; f\n",
+            "#!/bin/dash\nreturn 1 2>/dev/null || exit 1\n",
+            "#!/bin/bash\nexit 1; echo $x\n",
+        ] {
+            let (comments, _) = runner.check_one(script, None).expect("oracle runs");
+            let oracle = crate::oracle_keys(&comments);
+            let port: Vec<_> = oracle.iter().filter(|k| k.code != 2317).cloned().collect();
+            assert_ne!(port, oracle, "{script}");
+            assert_eq!(ids_of(script, &port, &oracle), [""; 0], "{script}");
         }
     }
 
