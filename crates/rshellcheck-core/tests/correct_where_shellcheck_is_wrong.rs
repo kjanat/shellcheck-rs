@@ -1907,3 +1907,80 @@ fn an_empty_assignment_before_another_gets_no_warning() {
         assert_eq!(warnings(script), 1, "{script}");
     }
 }
+
+/// Each shell runs the `echo`. ShellCheck stops at the test.
+#[test]
+fn a_test_that_is_wrong_does_not_hide_what_follows() {
+    for (test, errors) in [
+        ("[ a b ]", [1072, 1073].as_slice()),
+        ("[ a = b", &[1072, 1073]),
+        ("[ a = b]", &[1020, 1072, 1073]),
+        ("[ -z ]", &[1019, 1072, 1073]),
+        ("[-f a]", &[1020, 1035, 1072, 1073]),
+        ("[*?]", &[1020, 1035, 1072, 1073]),
+        ("[ = b ]", &[1072, 1073, 1108]),
+        ("[ a == b\n]", &[1080]),
+        ("[ a ] b", &[1140]),
+        ("[ a ] ]", &[1140]),
+        ("[ a ] -o [ b ]", &[1139]),
+    ] {
+        for shell in [Shell::Sh, Shell::Bash, Shell::Dash, Shell::Ksh] {
+            for (before, after) in [("", "\n"), ("if ", "; then :; fi\n"), ("(", ")\n")] {
+                let codes = codes(shell, &format!("{before}{test}{after}echo $x"));
+                for code in errors.iter().chain(&[2086, 2154]) {
+                    assert!(codes.contains(code), "{test}: {codes:?}");
+                }
+                for advice_on_a_name in [2211, 2276, 2283, 2284, 2288] {
+                    assert!(!codes.contains(&advice_on_a_name), "{test}: {codes:?}");
+                }
+            }
+        }
+    }
+}
+
+/// Both `echo` get their warnings, and each test its own errors.
+#[test]
+fn every_wrong_test_in_a_script_has_its_errors() {
+    let codes = codes(
+        Shell::Bash,
+        "[ a b ]\necho $x\n[ \"$([ c d ]; echo $y)\" = e f ]",
+    );
+    let times = |code| codes.iter().filter(|other| **other == code).count();
+    assert_eq!([1072, 1073, 2154].map(times), [3, 3, 2], "{codes:?}");
+}
+
+#[test]
+fn a_directive_on_a_wrong_test_does_not_hide_what_follows() {
+    let script = "# shellcheck disable=SC1072,SC1073\n[ a b ]\necho $x";
+    assert_eq!(codes(Shell::Bash, script), [2154, 2086]);
+}
+
+/// No shell runs the `echo` of these.
+#[test]
+fn a_test_that_no_command_can_be_still_ends_the_parse() {
+    for test in [
+        "[ a (b) ]",
+        "[[ a b ]]",
+        "[ a \"b ]",
+        "[ a ] b (c)",
+        "if[ a b ]",
+    ] {
+        let codes = codes(Shell::Bash, &format!("{test}\necho $x"));
+        assert!(!codes.contains(&2154), "{test}: {codes:?}");
+    }
+}
+
+/// Each level was read twice at the level around it.
+#[test]
+fn wrong_tests_inside_each_other_take_no_longer_than_others() {
+    for (open, close) in [
+        ("[ a \"$( ", " )\" ]"),
+        ("[ a = b \"$( ", " )\" ]"),
+        ("[ a ] \"$( ", " )\""),
+    ] {
+        let script = format!("{}[ a b ]{}", open.repeat(40), close.repeat(40));
+        let codes = codes(Shell::Bash, &script);
+        let errors = codes.iter().filter(|code| matches!(code, 1073 | 1140));
+        assert_eq!(errors.count(), 41, "{open}");
+    }
+}
