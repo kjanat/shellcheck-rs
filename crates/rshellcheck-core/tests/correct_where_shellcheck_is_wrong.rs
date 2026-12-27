@@ -1916,9 +1916,14 @@ fn the_function_and_the_file_that_run_now_need_no_index() {
         ("cd \"$(dirname \"${BASH_SOURCE}\")\" || exit", 0),
         ("echo \"$PIPESTATUS\"", 1),
         ("a=(b c); echo \"$a\"", 1),
+        // Bash prints `one` alone.
+        ("unset FUNCNAME; FUNCNAME=(one two); echo \"$FUNCNAME\"", 1),
     ] {
         let codes = codes(Shell::Bash, script);
         let found = codes.iter().filter(|code| **code == 2128).count();
         assert_eq!(found, warnings, "{script}: {codes:?}");
     }
+    // An array like any other there.
+    let codes = codes(Shell::Ksh, "BASH_SOURCE=(a b); echo \"$BASH_SOURCE\"");
+    assert!(codes.contains(&2128), "{codes:?}");
 }

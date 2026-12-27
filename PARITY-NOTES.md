@@ -2374,8 +2374,8 @@ g f
 **Port: diverges.** Deviation `first-of-the-call-stack`. The first element of `FUNCNAME` is
 the function that runs now, and that of `BASH_SOURCE` its file. That is what a script asks
 for with `$FUNCNAME`, and the rest of the call stack is not lost by mistake. The warning stays
-for the other arrays of bash, such as `PIPESTATUS`, and for an array of the script itself. The
-harness removes one of these from the oracle's findings when `withheld_array_warnings` in
+for the other arrays of bash, such as `PIPESTATUS`, and for an array of the script itself,
+also one with the name `FUNCNAME`. The harness removes one of these from the oracle's findings when `withheld_array_warnings` in
 `crates/rshellcheck-core/src/analytics/mod.rs` reports the same one.
 
 ---

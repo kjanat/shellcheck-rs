@@ -108,24 +108,22 @@ pub(super) fn check_subshell_assignment(params: &Parameters, _root: &Token, out:
     }
 }
 
-/// The first element of these is the function and the file that run now.
-fn has_a_useful_first_element(name: &str) -> bool {
-    matches!(name, "BASH_SOURCE" | "FUNCNAME")
-}
+/// The arrays of bash whose first element is the function or the file that runs now.
+const CALL_STACK: [&str; 2] = ["BASH_SOURCE", "FUNCNAME"];
 
 pub(super) fn check_array_without_index(params: &Parameters, _root: &Token, out: &mut Out) {
-    arrays_without_index_where(params, out, |name| !has_a_useful_first_element(name));
+    arrays_without_index_where(params, out, |is_of_the_call_stack| !is_of_the_call_stack);
 }
 
 /// The SC2128 that [`check_array_without_index`] withholds.
 pub(super) fn withheld_arrays_without_index(params: &Parameters, out: &mut Out) {
-    arrays_without_index_where(params, out, has_a_useful_first_element);
+    arrays_without_index_where(params, out, |is_of_the_call_stack| is_of_the_call_stack);
 }
 
 fn arrays_without_index_where(
     params: &Parameters,
     out: &mut Out,
-    is_reported: impl Fn(&str) -> bool,
+    is_reported: impl Fn(bool) -> bool,
 ) {
     // doVariableFlowAnalysis readF writeF defaultSet (variableFlow params)
     let mut arrays: HashSet<String> = if params.shell == Shell::Bash {
@@ -136,6 +134,8 @@ fn arrays_without_index_where(
     } else {
         HashSet::new()
     };
+    // An array that the script makes itself is none of these, whatever its name is.
+    let mut own_arrays: HashSet<String> = HashSet::new();
 
     for sd in &params.variable_flow {
         match sd {
@@ -144,7 +144,9 @@ fn arrays_without_index_where(
                 if let InnerToken::T_DollarBraced { op, .. } = &*place.inner
                     && let Some(name) = ast_lib::get_literal_string(op)
                     && arrays.contains(&name)
-                    && is_reported(&name)
+                    && is_reported(
+                        CALL_STACK.contains(&name.as_str()) && !own_arrays.contains(&name),
+                    )
                 {
                     warn(
                         out,
@@ -184,11 +186,13 @@ fn arrays_without_index_where(
                     // writeF _ t name (DataArray _)
                     DataType::DataArray(_) => {
                         arrays.insert(name.clone());
+                        own_arrays.insert(name.clone());
                     }
                     // writeF _ expr name _
                     DataType::DataString(_) => {
                         if is_indexed(place) {
                             arrays.insert(name.clone());
+                            own_arrays.insert(name.clone());
                         } else {
                             arrays.remove(name);
                         }
