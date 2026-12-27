@@ -5887,7 +5887,7 @@ mod tests {
             "n=$'\\0a'; IF_EMPTY f",
             "n=$'\\x00'; IF_EMPTY f",
             "n=/dev/null; IF_EMPTY cb() { n=; }; compgen -F cb; f",
-            "n=/dev/null; IF_EMPTY coproc n { :; }; f",
+            "n=/dev/null; IF_EMPTY coproc n { read -r; }; f",
             "n=/dev/null; IF_EMPTY : $((n=0)); n=; f",
             "n=/dev/null; IF_EMPTY v=-v; printf \"$v\" n ''; f",
             "n=/dev/null; IF_EMPTY v=n; wait -p \"$v\"; f",
