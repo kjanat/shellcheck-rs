@@ -666,8 +666,7 @@ tools = ["rust"]
         )
         self.assertIn("already contains a run", result.stderr)
 
-    def test_default_command_composes_all_stages(self):
-        output = self.root / "composed"
+    def compose(self, output: Path):
         self.cli(
             *self.flags,
             "--binary",
@@ -687,9 +686,39 @@ tools = ["rust"]
             "--warmup",
             "0",
         )
+
+    def test_default_command_composes_all_stages(self):
+        output = self.root / "composed"
+        self.compose(output)
         for filename in ("run.json", "summary.json", "report.md"):
             self.assertTrue((output / filename).is_file())
         self.assertEqual(self.count(), 1)
+
+    def test_default_command_makes_a_corpus_of_another_generator_again(self):
+        self.compose(self.root / "first")
+        script = self.root / "corpus" / "startup.sh"
+        manifest = self.root / "corpus" / "corpus.json"
+        current, made = manifest.read_text(), script.stat().st_ino
+        self.compose(self.root / "second")
+        self.assertEqual(script.stat().st_ino, made)
+        text = "#!/bin/sh\nfalse\n"
+        entry = json.loads(current)["files"]["startup.sh"]
+        old = {
+            "generator": lambda stale: stale.update(generator="src/bench/corpus.py"),
+            "seed": lambda stale: stale.update(seed=1),
+        }
+        for name, age in old.items():
+            with self.subTest(name):
+                stale = json.loads(current)
+                age(stale)
+                stale["files"]["startup.sh"] = entry | {
+                    "sha256": hashlib.sha256(text.encode()).hexdigest()
+                }
+                script.write_text(text)
+                manifest.write_text(json.dumps(stale))
+                self.compose(self.root / name)
+                self.assertEqual(script.read_text(), "#!/bin/sh\ntrue\n")
+                self.assertEqual(manifest.read_text(), current)
 
 
 if __name__ == "__main__":

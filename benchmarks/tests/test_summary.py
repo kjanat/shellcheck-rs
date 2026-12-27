@@ -1,8 +1,11 @@
 import contextlib
 import io
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from typing import override
+from unittest.mock import patch
 
 from bench.cli import main
 from bench.report import actions_summary
@@ -60,3 +63,54 @@ class SummaryTests(unittest.TestCase):
     def test_relative_artifact_url_is_rejected(self):
         with self.assertRaisesRegex(ValueError, "absolute HTTPS URL"):
             actions_summary(Path("unused"), "actions/runs/123/artifacts/456")
+
+
+class FormatterTests(unittest.TestCase):
+    """`bench summary` in a directory with its own settings for `kprint`."""
+
+    root: Path = Path()
+
+    @override
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        (self.root / "report.md").write_text("THE REPORT\n")
+
+    def summary(self, path: str) -> tuple[str, str]:
+        output, errors = io.StringIO(), io.StringIO()
+        with (
+            contextlib.chdir(self.root),
+            patch.dict(os.environ, {"PATH": path}),
+            contextlib.redirect_stdout(output),
+            contextlib.redirect_stderr(errors),
+        ):
+            main(["summary", ".", "--artifact-url", "https://github.com/a/artifacts/1"])
+        return output.getvalue(), errors.getvalue()
+
+    def test_settings_that_cannot_be_downloaded_do_not_lose_the_summary(self):
+        # The real `kprint`, and a port on which nothing listens.
+        (self.root / "kprint.toml").write_text(
+            'extends = "http://127.0.0.1:1/a.json"\n'
+        )
+        output, errors = self.summary(os.environ["PATH"])
+        self.assertIn("THE REPORT", output)
+        self.assertIn("the summary is not formatted: ", errors)
+        self.assertIn("http://127.0.0.1:1/a.json", errors)
+
+    def test_a_missing_formatter_does_not_lose_the_summary(self):
+        output, errors = self.summary(str(self.root))
+        self.assertIn("THE REPORT", output)
+        self.assertIn("the summary is not formatted: ", errors)
+
+    def test_the_formatted_text_is_the_summary(self):
+        # A stand-in, because the real one has to download its Markdown plugin.
+        formatter = self.root / "kprint"
+        formatter.write_text(
+            '#!/bin/sh\n[ "$*" = "fmt --stdin md" ] || exit 2\necho FORMATTED; cat\n'
+        )
+        formatter.chmod(0o755)
+        output, errors = self.summary(f"{self.root}:/usr/bin:/bin")
+        self.assertTrue(output.startswith("FORMATTED\n📦"), output)
+        self.assertIn("THE REPORT", output)
+        self.assertEqual(errors, "")

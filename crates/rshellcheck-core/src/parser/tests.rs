@@ -2230,6 +2230,9 @@ mod coproc_glob_dollar_tests {
             ("cat <<'a'b\nab", (3, 1)),
             ("{ a\n# shellcheck disable=2086\n}", (3, 2)),
             ("a # shellcheck disable=2086", (1, 28)),
+            ("[ \"$n\" -gt 0 2>/dev/null ]", (1, 14)),
+            ("[ ! ]", (1, 6)),
+            ("[ ! >/dev/null ]", (1, 6)),
         ] {
             let spec = ParseSpec {
                 script: format!("{script}\n"),

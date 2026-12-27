@@ -14,9 +14,8 @@ import {
 	runGitHubCommandAndRequireSuccess,
 } from './external-process-execution.ts';
 import { npmPackageNameAndVersionOfTarball } from './native-cli-npm-platform-packages.ts';
-import { listVerifiedNpmTarballs, npmRegistryUrl } from './npm-registry-publication.ts';
+import { listVerifiedNpmTarballs, npmRegistryUrl, requireSingleNpmViewAnswer } from './npm-registry-publication.ts';
 import {
-	isJsonArray,
 	isJsonObject,
 	parseJsonText,
 	requireJsonArray,
@@ -28,9 +27,10 @@ import {
 	readPinnedUpstreamShellCheckRelease,
 	readReleaseSourceMetadata,
 	releaseBuildTargets,
+	requireVerifiedCommitSignature,
 } from './release-binary-build-and-packaging-pipeline.ts';
 
-const releaseContainerImage = 'ghcr.io/kjanat/shellcheck-rs';
+export const releaseContainerImage = 'ghcr.io/kjanat/shellcheck-rs';
 
 /** Whether `current` may replace `previous` as an alias target: a stable version no older than `previous`. */
 export function stableVersionMayReplaceAliasTarget(current: string, previous: string | undefined): boolean {
@@ -60,8 +60,13 @@ function requestGitHubApi(apiPath: string, ...gitHubArguments: string[]): unknow
 	return parseJsonText(runGitHubCommandAndRequireSuccess(['gh', 'api', apiPath, ...gitHubArguments]));
 }
 
-function readNpmDistributionTag(packageName: string, alias: string): string | undefined {
-	const view = runCommandAndCaptureOutput([
+/** The version `alias` names, or `undefined` only when npm lists no such tag. */
+export function readNpmDistributionTag(
+	packageName: string,
+	alias: string,
+	runNpm = runCommandAndCaptureOutput,
+): string | undefined {
+	const view = runNpm([
 		'npm',
 		'view',
 		packageName,
@@ -72,13 +77,9 @@ function readNpmDistributionTag(packageName: string, alias: string): string | un
 	if (view.exitCode !== 0) {
 		throw new Error(`Cannot read the dist-tags of ${packageName}: ${view.standardError}`);
 	}
-	let tags = parseJsonText(view.standardOutput);
-	// npm 12 prints the field of a single matching version inside a list.
-	if (isJsonArray(tags) && tags.length === 1) {
-		[tags] = tags;
-	}
-	const target = requireJsonObject(tags, `${packageName} dist-tags`)[alias];
-	return typeof target === 'string' ? target : undefined;
+	const description = `${packageName} dist-tags`;
+	const tags = requireJsonObject(requireSingleNpmViewAnswer(view.standardOutput, description), description);
+	return Object.hasOwn(tags, alias) ? requireStringField(tags, alias, description) : undefined;
 }
 
 /** The CLI crate version at `commit`; releases through 1.2.0 hold the crate in `crates/shellcheck-cli`. */
@@ -139,16 +140,7 @@ export function promoteUpstreamAliasesToStableRelease(
 			throw new Error('Same release version points at a different commit');
 		}
 	}
-	const verified = runGitHubCommandAndRequireSuccess([
-		'gh',
-		'api',
-		`${endpoint}/commits/${metadata.commit}`,
-		'--jq',
-		'.commit.verification.verified',
-	]);
-	if (verified !== 'true') {
-		throw new Error('Refusing to tag an unverified release commit');
-	}
+	requireVerifiedCommitSignature(repository, metadata.commit);
 	// A failed newer promotion may have moved npm aliases before its Git tag.
 	// Inspect every package first so retrying an older run cannot undo that work.
 	const currentTargets = new Map(npmPackageNames.map((name) => [name, readNpmDistributionTag(name, alias)]));

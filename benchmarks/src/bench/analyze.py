@@ -6,22 +6,34 @@ For every scenario and candidate:
   resamples) for the mean and the median, peak RSS (per candidate, see below).
 
 For every candidate against the baseline (and every other pair):
-  speed-up = baseline mean / candidate mean, with a 95% percentile-bootstrap
-  interval; the same for medians; Welch's t-test; the Mann-Whitney U test
-  (two-sided); Cliff's delta with its conventional magnitude label; Hedges' g.
-  p-values are Holm-adjusted across every comparison in the report (one family
-  per test) so scanning many scenarios does not manufacture significance.
+  speed-up = baseline time / candidate time, compared round by round, with a 95%
+  interval and a p-value; Cliff's delta with its conventional magnitude label;
+  Hedges' g.
+  p-values are Holm-adjusted across every comparison in the report so scanning
+  many scenarios does not manufacture significance.
 
-A comparison only earns a "faster"/"slower" verdict when the Holm-adjusted
-Mann-Whitney p is below 0.05 *and* the bootstrap interval of the speed-up
-excludes 1. Everything else is "no significant difference" at this sample
-size, and the interval says how much could hide there.
+The runs of one round share the state of the machine, so they are not
+independent: four runs in a slow moment say "slow" once, not four times. A test
+over all runs would call such a moment a difference. So every round gives one
+number, the ratio of the two medians (or means) of that round. A paired t-test
+on the logarithms of these ratios, with rounds - 1 degrees of freedom, gives the
+p-value and the interval; their geometric mean is the speed-up. Both candidates
+ran next to each other in a round, so what slows a whole round cancels out.
+This needs two rounds, and more rounds help more than more runs per round.
+
+A comparison only earns a "faster"/"slower" verdict when the Holm-adjusted p of
+the medians is below 0.05 *and* the interval of the speed-up excludes 1.
+Everything else is "no significant difference" at this number of rounds, and
+the interval says how much could hide there.
+
+The bootstrap intervals of a single candidate do take its runs as independent.
+They describe the recorded runs, and no verdict uses them.
 
 Quality flags per candidate x scenario: CV above 10 %, more than 5 % Tukey
 outliers, drift across rounds (Kruskal-Wallis p < 0.01 and the round medians
 more than 5 % apart: the machine changed while measuring), fewer than 20
-samples, output differing from the baseline (not comparable), or excluded by
-the pre-check.
+samples, a single round (no comparison), output differing from the baseline
+(not comparable), or excluded by the pre-check.
 
 Peak RSS comes from hyperfine's `memory_usage_byte`, which is the cumulative
 RUSAGE_CHILDREN maximum of the hyperfine process: with several commands in one
@@ -39,10 +51,12 @@ The bootstrap is seeded from run.json, so a rerun on the same run.json writes th
 
 import argparse
 import math
+import platform
 import re
 import sys
 import warnings
 from dataclasses import dataclass
+from importlib import metadata
 from pathlib import Path
 from typing import Literal
 
@@ -123,30 +137,22 @@ def ci(
     return lo, hi
 
 
-def ratio_ci(
-    a: FloatArray, b: FloatArray, stat: Stat, rng: np.random.Generator, resamples: int
-) -> tuple[float, float]:
-    """95% percentile-bootstrap interval of statistic(a)/statistic(b) with the two
-    samples resampled independently (they are independent process runs)."""
-    if np.ptp(a) == 0 and np.ptp(b) == 0:
-        v = float(reduce(stat, a)) / float(reduce(stat, b))
-        return v, v
-
-    def f(a: FloatArray, b: FloatArray, axis: int = -1) -> FloatArray:
-        return reduce(stat, a, axis) / reduce(stat, b, axis)
-
-    res = stats.bootstrap(
-        (a, b),
-        f,
-        n_resamples=resamples,
-        batch=64,
-        confidence_level=1 - ALPHA,
-        method="percentile",
-        rng=rng,
-        vectorized=True,
-    )
-    lo, hi = res.confidence_interval
-    return float(lo), float(hi)
+def by_round(
+    a: list[FloatArray], b: list[FloatArray], stat: Stat
+) -> tuple[float, tuple[float, float], float]:
+    """statistic(a)/statistic(b) over two or more rounds, its 95% interval and its
+    p-value. a[i] and b[i] hold the runs of the same round. One ratio per round
+    enters a t-test, because the runs of one round are not independent."""
+    logs = np.log([
+        float(reduce(stat, x)) / float(reduce(stat, y))
+        for x, y in zip(a, b, strict=True)
+    ])
+    ratio = math.exp(float(np.mean(logs)))
+    if np.ptp(logs) == 0:
+        return ratio, (ratio, ratio), 1.0 if ratio == 1 else 0.0
+    res = stats.ttest_1samp(logs, 0.0)
+    lo, hi = res.confidence_interval(1 - ALPHA)
+    return ratio, (math.exp(float(lo)), math.exp(float(hi))), float(res.pvalue)
 
 
 def describe(
@@ -228,8 +234,7 @@ class Pair:
     speedup_median: float
     speedup_median_ci: tuple[float, float]
     diff_mean: float
-    welch_p: float
-    mwu_p: float
+    round_p: float
     cliffs_delta: float
     hedges_g: float
 
@@ -238,28 +243,37 @@ def compare(
     scenario: str,
     candidate: str,
     reference: str,
-    a_times: list[float],
-    b_times: list[float],
-    rng: np.random.Generator,
-    resamples: int,
-) -> Pair:
-    """a = candidate times, b = baseline times. speedup > 1 means a is faster."""
-    a = np.asarray(a_times, dtype=np.float64)
-    b = np.asarray(b_times, dtype=np.float64)
-    varies = bool(np.ptp(np.concatenate([a, b])))
+    a_samples: Samples,
+    b_samples: Samples,
+) -> Pair | None:
+    """a = candidate, b = baseline. speedup > 1 means a is faster. None when they
+    share fewer than two rounds: one round cannot tell noise from a difference."""
+    a = np.asarray(a_samples.times, dtype=np.float64)
+    b = np.asarray(b_samples.times, dtype=np.float64)
+    theirs = {r.round: r.times for r in b_samples.rounds if r.times}
+    rounds = [
+        (
+            np.asarray(theirs[r.round], dtype=np.float64),
+            np.asarray(r.times, dtype=np.float64),
+        )
+        for r in a_samples.rounds
+        if r.times and r.round in theirs
+    ]
+    if len(rounds) < 2:
+        return None
+    b_rounds, a_rounds = [r[0] for r in rounds], [r[1] for r in rounds]
+    mean, mean_ci, _ = by_round(b_rounds, a_rounds, "mean")
+    median, median_ci, p = by_round(b_rounds, a_rounds, "median")
     return Pair(
         scenario=scenario,
         candidate=candidate,
         reference=reference,
-        speedup_mean=float(np.mean(b)) / float(np.mean(a)),
-        speedup_mean_ci=ratio_ci(b, a, "mean", rng, resamples),
-        speedup_median=float(np.median(b)) / float(np.median(a)),
-        speedup_median_ci=ratio_ci(b, a, "median", rng, resamples),
+        speedup_mean=mean,
+        speedup_mean_ci=mean_ci,
+        speedup_median=median,
+        speedup_median_ci=median_ci,
         diff_mean=float(np.mean(a)) - float(np.mean(b)),
-        welch_p=float(stats.ttest_ind(a, b, equal_var=False).pvalue) if varies else 1.0,
-        mwu_p=float(stats.mannwhitneyu(a, b, alternative="two-sided").pvalue)
-        if varies
-        else 1.0,
+        round_p=p,
         cliffs_delta=cliffs_delta(a, b),
         hedges_g=hedges_g(a, b),
     )
@@ -370,7 +384,7 @@ def fmt_p(p: float) -> str:
 
 
 def verdict(
-    p: Pair, mwu_p_adj: float, flags_a: list[str], flags_b: list[str]
+    p: Pair, round_p_adj: float, flags_a: list[str], flags_b: list[str]
 ) -> tuple[Verdict, str]:
     lo, hi = p.speedup_median_ci
     blocked = [
@@ -380,7 +394,7 @@ def verdict(
     ]
     if blocked:
         return "n/a", blocked[0]
-    if mwu_p_adj < ALPHA and (lo > 1 or hi < 1):
+    if round_p_adj < ALPHA and (lo > 1 or hi < 1):
         if p.speedup_median > 1:
             return "faster", f"{(1 - 1 / p.speedup_median) * 100:.0f}% less time"
         return "slower", f"{(1 / p.speedup_median - 1) * 100:.0f}% more time"
@@ -391,7 +405,7 @@ def verdict(
         )
     return (
         "no significant difference",
-        f"Holm-adjusted Mann-Whitney p = {mwu_p_adj:.3g} ≥ {ALPHA}",
+        f"Holm-adjusted p over rounds = {round_p_adj:.3g} ≥ {ALPHA}",
     )
 
 
@@ -477,6 +491,8 @@ def analyze(results: Path, plots: bool, resamples: int) -> None:
                     )
                 if d.n < MIN_N:
                     fl.append(f"only {d.n} samples")
+                if len(e.rounds) < 2:
+                    fl.append("only 1 round: a comparison needs two")
             desc[s][n] = d
             flags[s][n] = fl
 
@@ -489,23 +505,14 @@ def analyze(results: Path, plots: bool, resamples: int) -> None:
                     continue
                 # Orient every pair as (candidate, baseline) when the baseline is involved.
                 cand, ref = (b, a) if a == baseline else (a, b)
-                raw.append(
-                    compare(
-                        s,
-                        cand,
-                        ref,
-                        samples[s][cand].times,
-                        samples[s][ref].times,
-                        rng,
-                        resamples,
-                    )
-                )
-    mwu_adj = holm([p.mwu_p for p in raw])
-    welch_adj = holm([p.welch_p for p in raw])
+                pair = compare(s, cand, ref, samples[s][cand], samples[s][ref])
+                if pair:
+                    raw.append(pair)
+    adjusted = holm([p.round_p for p in raw])
     pairs: list[Comparison] = []
-    for p, m_adj, w_adj in zip(raw, mwu_adj, welch_adj, strict=True):
+    for p, p_adj in zip(raw, adjusted, strict=True):
         v, detail = verdict(
-            p, m_adj, flags[p.scenario][p.candidate], flags[p.scenario][p.reference]
+            p, p_adj, flags[p.scenario][p.candidate], flags[p.scenario][p.reference]
         )
         pairs.append(
             Comparison(
@@ -514,15 +521,13 @@ def analyze(results: Path, plots: bool, resamples: int) -> None:
                 speedup_median=p.speedup_median,
                 speedup_median_ci=p.speedup_median_ci,
                 diff_mean=p.diff_mean,
-                welch_p=p.welch_p,
-                mwu_p=p.mwu_p,
+                round_p=p.round_p,
                 cliffs_delta=p.cliffs_delta,
                 hedges_g=p.hedges_g,
                 scenario=p.scenario,
                 candidate=p.candidate,
                 reference=p.reference,
-                mwu_p_adj=m_adj,
-                welch_p_adj=w_adj,
+                round_p_adj=p_adj,
                 verdict=v,
                 verdict_detail=detail,
             )
@@ -531,6 +536,10 @@ def analyze(results: Path, plots: bool, resamples: int) -> None:
     summary = Summary(
         results_dir=".",
         created=run.created,
+        python=platform.python_version(),
+        packages={
+            name: metadata.version(name) for name in ("numpy", "pydantic", "scipy")
+        },
         baseline=baseline,
         alpha=ALPHA,
         resamples=resamples,
