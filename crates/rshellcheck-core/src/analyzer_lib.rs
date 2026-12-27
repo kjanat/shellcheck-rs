@@ -20,6 +20,7 @@ use crate::cfg::CFGParameters;
 use crate::cfg::InternalError;
 use crate::cfg_analysis;
 use crate::cfg_analysis::CFGAnalysis;
+use crate::data::FLAG_DEFINITIONS;
 use crate::dialect::Dialect;
 use crate::idhash::IdMap;
 use crate::interface::Code;
@@ -222,8 +223,7 @@ impl Parameters {
     /// The parent of `t` in `parentMap`.
     #[must_use]
     pub fn parent(&self, t: &Token) -> Option<&Token> {
-        let pid = self.parent_map.get(&t.id())?;
-        self.id_map.get(pid)
+        parent_of(&self.parent_map, &self.id_map, t)
     }
 
     /// Returns the first token down the left side of `t` that is not a list of
@@ -798,22 +798,25 @@ pub(crate) fn get_all_flags(t: &Token) -> Vec<(&Token, String)> {
     get_flags_until(&|s| s == "--", t)
 }
 
-/// Whether a declaration in `t` makes a variable of its own.
-pub(crate) fn is_scoped_function(dialect: Dialect, t: &Token) -> bool {
+/// The commands that make the variables that they name local to `t`.
+pub(crate) fn commands_for_locals(dialect: Dialect, t: &Token) -> &'static [&'static str] {
     match &*t.inner {
-        InnerToken::T_BatsTest { .. } => true,
-        // In ksh93, only functions declared with 'function' have their own scope.
-        InnerToken::T_Function { keyword, .. } => dialect != Dialect::Ksh || *keyword,
-        _ => false,
+        // In ksh93, `typeset` does so only in a function with the keyword. It has no `local`, and a
+        // script that uses it means one.
+        InnerToken::T_Function { keyword: false, .. } if dialect == Dialect::Ksh => &["local"],
+        InnerToken::T_Function { .. } | InnerToken::T_BatsTest { .. } => {
+            &["local", "declare", "typeset"]
+        }
+        _ => &[],
     }
 }
 
 /// Whether a command makes the variables that it names local to a function.
 pub(crate) fn makes_local(params: &Parameters, command: &Token) -> bool {
-    let name = get_command_name(command);
-    matches!(name.as_deref(), Some("local" | "declare" | "typeset"))
-        && !has_flag(command, "g")
-        && path_iter(params, command).any(|parent| is_scoped_function(params.dialect, parent))
+    get_command_name(command).is_some_and(|name| {
+        path_iter(params, command)
+            .any(|parent| commands_for_locals(params.dialect, parent).contains(&name.as_str()))
+    }) && !has_flag(command, "g")
 }
 
 /// Whether the script runs `shopt -s localvar_inherit`. The option of a subshell ends with it.
@@ -968,7 +971,7 @@ pub fn make_parameters_as(
             cf_localvar_inherit: shell == Shell::Bash
                 && contains_localvar_inherit(
                     &root,
-                    |t| id_map.get(parent_map.get(&t.id())?),
+                    |t| parent_of(&parent_map, &id_map, t),
                     has_lastpipe,
                 ),
         };
@@ -1563,9 +1566,17 @@ struct FlowCtx<'a> {
 
 impl FlowCtx<'_> {
     fn parent(&self, t: &Token) -> Option<&Token> {
-        let pid = self.parent_map.get(&t.id())?;
-        self.id_map.get(pid)
+        parent_of(self.parent_map, self.id_map, t)
     }
+}
+
+/// The parent of `t` in `parentMap`.
+fn parent_of<'a>(
+    parent_map: &IdMap<Id, Id>,
+    id_map: &'a IdMap<Id, Token>,
+    t: &Token,
+) -> Option<&'a Token> {
+    id_map.get(parent_map.get(&t.id())?)
 }
 
 #[derive(Clone)]
@@ -2323,7 +2334,7 @@ fn get_modified_variable_command(
         "wait" => get_wait_variable(base, rest).into_iter().collect(),
         "mapfile" | "readarray" => get_mapfile_array(dialect, base, rest).into_iter().collect(),
         "compgen" => get_compgen_array(dialect, base, rest).into_iter().collect(),
-        "DEFINE_boolean" | "DEFINE_float" | "DEFINE_integer" | "DEFINE_string" => {
+        name if FLAG_DEFINITIONS.contains(&name) => {
             get_flag_variable(base, rest).into_iter().collect()
         }
         _ => vec![],
@@ -3099,9 +3110,9 @@ mod tests {
     #[test]
     fn prop_supportedShellsResolve() {
         assert!(
-            crate::data::SUPPORTED_SHELL_DIALECTS
+            ["sh", "bash", "dash", "ksh", "busybox"]
                 .iter()
-                .all(|name| crate::data::shell_for_executable(name).is_some())
+                .all(|name| Dialect::from_name(name).is_some_and(|dialect| !dialect.is_added()))
         );
     }
 

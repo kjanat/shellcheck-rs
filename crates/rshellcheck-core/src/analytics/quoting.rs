@@ -43,7 +43,7 @@ use crate::cfg::will_become_multiple_args;
 use crate::cfg::will_concat_in_assignment;
 use crate::data::FIND_ACTIONS_WITH_A_COMMAND;
 use crate::data::PROMPT_VARIABLES;
-use crate::data::VARIABLES_WITHOUT_SPACES;
+use crate::data::variables_without_spaces;
 use crate::dialect::Dialect;
 use crate::interface::Shell;
 use crate::regex_lib::mk_regex;
@@ -345,10 +345,8 @@ fn is_shell_script_argument(params: &Parameters, t: &Token) -> bool {
         .map(|word| ast_lib::get_literal_string(word).unwrap_or_default())
         .collect();
     before.iter().enumerate().any(|(index, word)| {
-        matches!(
-            ast_lib::basename(word).as_str(),
-            "sh" | "bash" | "dash" | "ash" | "ksh" | "ksh88" | "ksh93" | "mksh" | "oksh" | "zsh"
-        ) && shell_options_end_with_dash_c(&before[index + 1..])
+        Dialect::from_name(&ast_lib::basename(word)).is_some()
+            && shell_options_end_with_dash_c(&before[index + 1..])
     })
 }
 
@@ -796,7 +794,7 @@ fn check_splitting_part(params: &Parameters, part: &Token, out: &mut Out) {
             );
             if !is_counting_reference(part)
                 && !is_quoted_alternative_reference(params.dialect, part)
-                && !VARIABLES_WITHOUT_SPACES.contains(&reference.as_str())
+                && !variables_without_spaces().any(|name| name == reference)
             {
                 let msg = if params.shell == Shell::Ksh {
                     "Quote to prevent word splitting/globbing, or split robustly with read -A or while read."
@@ -954,7 +952,7 @@ fn upep_check(params: &Parameters, t: &Token, out: &mut Out) {
 /// `unbracedVariables`: the names that never need braces -- the special
 /// variables, and the single-digit positionals.
 fn is_unbraced_variable(name: &str) -> bool {
-    crate::data::SPECIAL_VARIABLES_WITHOUT_SPACES.contains(&name)
+    crate::data::is_special_variable_without_spaces(name)
         || name == "@"
         || name == "*"
         || (name.len() == 1 && name.chars().all(|c| c.is_ascii_digit()))

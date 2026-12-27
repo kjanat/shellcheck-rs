@@ -12,13 +12,14 @@ use fujo_core::schema::arg;
 use fujo_core::schema::flag;
 use fujo_core::schema::value;
 use rshellcheck_core::Dialect;
+use rshellcheck_core::Severity;
 use rshellcheck_core::optional_checks;
+use rshellcheck_core::parser::EXTENDED_ANALYSIS_VALUES;
 
 use crate::option_table::ArgKind;
 use crate::option_table::COLORS;
 use crate::option_table::OPTS;
 use crate::option_table::OptDef;
-use crate::option_table::SEVERITIES;
 use crate::option_table::SUPPORTED_FORMATS;
 use crate::option_table::Shell;
 
@@ -50,9 +51,12 @@ fn declare(def: &OptDef) -> Result<InputSchema, String> {
             flag::enumeration(def.long, Dialect::ALL.map(Dialect::name)),
             def,
         ),
-        "severity" => finish(flag::enumeration(def.long, SEVERITIES), def),
+        "severity" => finish(
+            flag::enumeration(def.long, Severity::ALL.map(Severity::as_str)),
+            def,
+        ),
         "extended-analysis" => finish(
-            flag::enumeration(def.long, ["full", "local", "none", "true", "false"]),
+            flag::enumeration(def.long, EXTENDED_ANALYSIS_VALUES.map(|(name, _)| name)),
             def,
         ),
         // A bare `--completions` detects the shell at run time. fujo wants

@@ -11,47 +11,25 @@ use super::Shell;
 use super::Token;
 use super::arithmetic::UNICODE_MINUSES;
 use super::ast_lib;
-use super::bash_refusals::BINARY_OPERATORS;
 use super::bash_refusals::after_continuations;
 use super::bash_refusals::end_of_the_word;
+use super::bash_refusals::goes_on_behind_an_operand;
 use super::bash_refusals::is_a_unary_operator;
 use super::columns;
 use super::directives::BEHIND_THE_COMMANDS;
 use super::syntax_errors::FailedSyntax;
-use crate::data::BINARY_TEST_OPS;
+use crate::data::BINARY_OPERATORS;
 use crate::data::COMMON_COMMANDS;
+use crate::data::binary_test_ops;
+use crate::data::is_binary_test_op;
+use crate::dialect::Dialect;
 use crate::syntax_error::Construct;
 use reblessive::Stk;
 
 /// Whether a character is a dash, also one that a word processor makes of a `-`.
-fn is_a_dash(c: char) -> bool {
+#[must_use]
+pub fn is_a_dash(c: char) -> bool {
     c == '-' || UNICODE_MINUSES.contains(c)
-}
-
-/// A text without the blanks and the continued lines that it starts with.
-const fn without_blanks(mut text: &[char]) -> &[char] {
-    while let [' ' | '\t', rest @ ..] | ['\\', '\n', rest @ ..] = text {
-        text = rest;
-    }
-    text
-}
-
-/// Whether the text of a test starts with a binary operator and an operand.
-fn is_compared(text: &[char]) -> bool {
-    let mut operators = BINARY_OPERATORS.iter();
-    let Some(behind) = operators.find_map(|operator| {
-        let behind = &text[end_of_the_word(text, operator)?..];
-        let operand = without_blanks(behind);
-        (operand.len() < behind.len()).then_some(operand)
-    }) else {
-        return false;
-    };
-    match behind {
-        [first, ..] if "\n\r|&;()<>#".contains(*first) => false,
-        [']', ']', next, ..] => !next.is_whitespace() && !"|&;()<>".contains(*next),
-        [_, ..] => true,
-        [] => false,
-    }
 }
 
 /// Whether the words between `[` and `]` are tests, joined by `-a` and `-o`,
@@ -74,7 +52,7 @@ fn has_unknown_operator(words: &[Token]) -> bool {
                 true
             }
             [op, _] => literal(op).is_some_and(|op| op.len() == 2 && op.starts_with('-')),
-            [_, op, _] => is_literal(op, BINARY_TEST_OPS),
+            [_, op, _] => literal(op).is_some_and(is_binary_test_op),
             _ => false,
         }
     };
@@ -487,10 +465,14 @@ impl Parser {
     }
 
     pub(super) async fn read_condition(&mut self, stk: &mut Stk) -> PResult<Token> {
-        self.called(stk, Construct::TestExpression, async |p, stk| {
-            p.read_condition_body(stk).await
-        })
-        .await
+        let open_test_groups = std::mem::take(&mut self.open_test_groups);
+        let test = self
+            .called(stk, Construct::TestExpression, async |p, stk| {
+                p.read_condition_body(stk).await
+            })
+            .await;
+        self.open_test_groups = open_test_groups;
+        test
     }
 
     /// SC1014: mirror Parser.hs `readConditionContents`'s `attempting`
@@ -589,7 +571,11 @@ impl Parser {
         // `try (string "]]") <|> string "]"`: whichever bracket is actually
         // there, so a mismatched pair still parses and gets reported.
         let close_pos = self.pos();
-        let close = if self.string("]]").is_ok() {
+        let double = end_of_the_word(&self.input[self.idx..], "]]");
+        let close = if let Some(length) = double {
+            for _ in 0..length {
+                self.bump();
+            }
             ConditionType::DoubleBracket
         } else if self.char(']').is_ok() {
             ConditionType::SingleBracket
@@ -679,72 +665,56 @@ impl Parser {
     }
 
     pub(super) async fn read_cond_or(&mut self, stk: &mut Stk, single: bool) -> PResult<Token> {
-        let mut left = self.read_cond_and(stk, single).await?;
-        loop {
-            let m = self.mark();
-            let op_start = self.pos();
-            if let Some(op) = self.read_cond_and_op() {
-                let op_end = self.pos();
-                // `readAndOrOp .. requiresSpacing`: only the word forms need it.
-                self.cond_spacing_checked(stk, single, op.starts_with('-'))
-                    .await;
-                if let Ok(right) = self.read_cond_and(stk, single).await {
-                    let typ = Self::cond_typ(single);
-                    let id = self.next_id_between(op_start, op_end);
-                    left = Token::new(
-                        id,
-                        InnerToken::TC_And {
-                            typ,
-                            op,
-                            lhs: left,
-                            rhs: right,
-                        },
-                    );
-                } else {
-                    self.reset(m);
-                    break;
-                }
-            } else {
-                self.reset(m);
-                break;
-            }
-        }
-        Ok(left)
+        let joined = |typ, op, lhs, rhs| InnerToken::TC_And { typ, op, lhs, rhs };
+        self.read_joined_tests(
+            stk,
+            single,
+            Self::read_cond_and,
+            Self::read_cond_and_op,
+            joined,
+        )
+        .await
     }
 
     pub(super) async fn read_cond_and(&mut self, stk: &mut Stk, single: bool) -> PResult<Token> {
-        let mut left = self.read_cond_term(stk, single).await?;
+        let read_op = |p: &mut Self| {
+            // `readCondOrOp` opens with `optional guardArithmetic`.
+            p.guard_arithmetic(single);
+            p.read_cond_or_op()
+        };
+        let joined = |typ, op, lhs, rhs| InnerToken::TC_Or { typ, op, lhs, rhs };
+        self.read_joined_tests(stk, single, Self::read_cond_term, read_op, joined)
+            .await
+    }
+
+    /// `chainl1`: the tests that `read_test` reads, with an operator between them.
+    async fn read_joined_tests(
+        &mut self,
+        stk: &mut Stk,
+        single: bool,
+        mut read_test: impl AsyncFnMut(&mut Self, &mut Stk, bool) -> PResult<Token>,
+        read_op: impl Fn(&mut Self) -> Option<String>,
+        joined: fn(ConditionType, String, Token, Token) -> InnerToken,
+    ) -> PResult<Token> {
+        let mut left = read_test(self, stk, single).await?;
         loop {
             let m = self.mark();
             let op_start = self.pos();
-            // `readCondOrOp` opens with `optional guardArithmetic`.
-            self.guard_arithmetic(single);
-            if let Some(op) = self.read_cond_or_op() {
-                let op_end = self.pos();
-                self.cond_spacing_checked(stk, single, op.starts_with('-'))
-                    .await;
-                if let Ok(right) = self.read_cond_term(stk, single).await {
-                    let typ = Self::cond_typ(single);
-                    let id = self.next_id_between(op_start, op_end);
-                    left = Token::new(
-                        id,
-                        InnerToken::TC_Or {
-                            typ,
-                            op,
-                            lhs: left,
-                            rhs: right,
-                        },
-                    );
-                } else {
-                    self.reset(m);
-                    break;
-                }
-            } else {
+            let Some(op) = read_op(self) else {
                 self.reset(m);
-                break;
-            }
+                return Ok(left);
+            };
+            let op_end = self.pos();
+            // `readAndOrOp .. requiresSpacing`: only the word forms need it.
+            self.cond_spacing_checked(stk, single, op.starts_with('-'))
+                .await;
+            let Ok(right) = read_test(self, stk, single).await else {
+                self.reset(m);
+                return Ok(left);
+            };
+            let id = self.next_id_between(op_start, op_end);
+            left = Token::new(id, joined(Self::cond_typ(single), op, left, right));
         }
-        Ok(left)
     }
 
     pub(super) const fn cond_typ(single: bool) -> ConditionType {
@@ -756,35 +726,42 @@ impl Parser {
     }
 
     pub(super) fn read_cond_and_op(&mut self) -> Option<String> {
-        // && (both) or -a (word-bounded)
-        if self.peek() == Some('&') && self.peek_at(1) == Some('&') {
-            self.bump();
-            self.bump();
-            return Some("&&".to_string());
-        }
-        // `optional $ lookAhead weirdDash`: no operator between two tests starts with that dash.
-        if self.peek().is_some_and(is_a_dash) {
+        let op = self
+            .read_symbol_op("&&")
+            .or_else(|| self.read_cond_joining_op("a"));
+        // `optional $ lookAhead weirdDash`: no other operator between two tests starts with that dash.
+        if op.is_none() && self.peek().is_some_and(is_a_dash) {
             self.note_unicode_dash(self.idx, self.pos());
         }
-        // `readAndOrOp node "-a" True` is `try $ string op`: no word boundary
-        // is asked for, since `condSpacing True` is what reports a missing one
-        // (SC1035) once the operator has been read.
-        if self.string("-a").is_ok() {
-            return Some("-a".to_string());
-        }
-        None
+        op
     }
 
     pub(super) fn read_cond_or_op(&mut self) -> Option<String> {
-        if self.peek() == Some('|') && self.peek_at(1) == Some('|') {
-            self.bump();
-            self.bump();
-            return Some("||".to_string());
+        self.read_symbol_op("||")
+            .or_else(|| self.read_cond_joining_op("o"))
+    }
+
+    fn read_symbol_op(&mut self, op: &str) -> Option<String> {
+        self.string_peek(op).then(|| {
+            self.string(op).ok();
+            op.to_string()
+        })
+    }
+
+    /// Reads a `-a` or `-o` whose letter is one of `letters`, with any dash.
+    ///
+    /// `readAndOrOp node "-a" True` is `try $ string op`: no word boundary is asked for, since
+    /// `condSpacing True` is what reports a missing one (SC1035) once the operator has been read.
+    fn read_cond_joining_op(&mut self, letters: &str) -> Option<String> {
+        let (dash, letter) = (self.peek().filter(|c| is_a_dash(*c))?, self.peek_at(1)?);
+        let goes_on = self.peek_at(2).is_some_and(char::is_alphabetic);
+        if !letters.contains(letter) || (dash != '-' && goes_on) {
+            return None;
         }
-        if self.string("-o").is_ok() {
-            return Some("-o".to_string());
-        }
-        None
+        self.note_unicode_dash(self.idx, self.pos());
+        self.bump();
+        self.bump();
+        Some(format!("-{letter}"))
     }
 
     pub(super) async fn read_cond_term(&mut self, stk: &mut Stk, single: bool) -> PResult<Token> {
@@ -814,7 +791,7 @@ impl Parser {
             let saved = self.failure.clone();
             let is_operand = if self.read_cond_escaped_lit("!").is_some() {
                 self.cond_spacing_checked(stk, single, true).await;
-                BINARY_TEST_OPS.iter().any(|op| self.string(op).is_ok())
+                binary_test_ops().any(|op| self.string(op).is_ok())
             } else {
                 false
             };
@@ -892,7 +869,10 @@ impl Parser {
         // the closing paren have consumed, so `[ \( ]` is a group with nothing
         // in it rather than a word that happens to look like one.
         self.cond_spacing_checked(stk, single, single).await;
-        let inner = stk.run(|stk| self.read_cond_contents(stk, single)).await?;
+        self.open_test_groups += 1;
+        let inner = stk.run(|stk| self.read_cond_contents(stk, single)).await;
+        self.open_test_groups -= 1;
+        let inner = inner?;
         let cpos = self.pos();
         let rparen = if let Some(s) = self.read_cond_escaped_lit(")") {
             s
@@ -959,8 +939,7 @@ impl Parser {
     }
 
     pub(super) async fn read_cond_unary(&mut self, stk: &mut Stk, single: bool) -> PResult<Token> {
-        if !single && self.is_dash_word_compared()
-            || self.is_no_operator_of_a_shell() && !self.has_an_operand(stk, single).await
+        if self.peek().is_some_and(is_a_dash) && !self.has_a_unary_operator_ahead(stk, single).await
         {
             return Err(());
         }
@@ -1023,66 +1002,69 @@ impl Parser {
         }
     }
 
-    /// Whether `-foo == a` is next, where `-foo` is no unary operator of bash. Upstream reads any
-    /// `-` with letters as an operator, with `==` as its operand. See PARITY-NOTES.md,
-    /// `upstream-false-parse-error`.
-    fn is_dash_word_compared(&self) -> bool {
-        let ['-', rest @ ..] = &self.input[self.idx..] else {
-            return false;
-        };
-        let letters = rest.iter().take_while(|c| c.is_ascii_alphabetic());
-        let (letters, text) = rest.split_at(letters.count());
-        let letters: String = letters.iter().collect();
-        !letters.is_empty()
-            && !is_a_unary_operator(&format!("-{letters}"))
-            && is_compared(without_blanks(text))
-            && self.reads_tests_as_bash()
-    }
-
-    /// Whether the next word starts as `–f` or `-é`: a dash and letters, and one of them outside
-    /// ASCII. For a shell that is a text, and never an operator.
-    fn is_no_operator_of_a_shell(&self) -> bool {
-        let text = &self.input[self.idx..];
-        text.first().copied().is_some_and(is_a_dash)
-            && text
-                .iter()
-                .enumerate()
-                .take_while(|(index, c)| *index == 0 || c.is_alphabetic())
-                .any(|(_, c)| !c.is_ascii())
-    }
-
-    /// Whether the next word stands where the shell looks for an operator: `–f` in `[ –f "$x" ]`
-    /// and in `[ –f = ]`. It is a text in `[ –f ]`, `[ –f = "$x" ]` and `[ –f -a "$x" ]`.
+    /// Whether the next word, a dash and letters, stands where the shell looks for an operator, as
+    /// in `[ -f "$x" ]`. It is a text in `[ -f = "$x" ]` and `[ -f -a "$x" ]`. `[[ .. ]]` reads
+    /// no text there but where bash has no such operator, as in `[[ -foo == "$x" ]]`.
+    ///
+    /// ShellCheck takes each of them for an operator. See PARITY-NOTES.md,
+    /// `upstream-false-parse-error`. It has an error for `[ -f ]`, which is always true. The dash of
+    /// a word processor makes no operator, so `[ –f ]` is a text.
     ///
     /// Nothing is read for good here, so that no finding of a refused reading stays.
-    async fn has_an_operand(&mut self, stk: &mut Stk, single: bool) -> bool {
-        self.peek_ahead(stk, async |p, stk| {
-            if p.read_cond_op_flag().is_none() || !p.skip_to_operand(stk, single).await {
-                return Ok(false);
-            }
-            if p.lacks_operand(single) || single && p.is_closing_paren() {
-                return Ok(false);
-            }
-            let is_joined_or_compared = if p.read_cond_joining_flag() {
-                p.skip_to_operand(stk, single).await
-                    && !(p.lacks_operand(single) || single && p.is_closing_paren())
-            } else if let Some(op) = p.read_quoted_or_plain_op() {
-                let has_blanks = p.skip_to_operand(stk, single).await;
-                (has_blanks || ["<", ">"].contains(&op.as_str())) && !p.lacks_operand(single)
-            } else {
-                false
-            };
-            Ok(!is_joined_or_compared)
-        })
-        .await
-        .unwrap_or(false)
+    async fn has_a_unary_operator_ahead(&mut self, stk: &mut Stk, single: bool) -> bool {
+        let failure = self.failure.clone();
+        let is_one = self
+            .peek_ahead(stk, async |p, stk| {
+                let start = p.idx;
+                let operator = p.read_cond_op_flag().ok_or(())?;
+                let is_ascii = p.input[start..p.idx].iter().all(char::is_ascii);
+                if !p.has_an_operand_ahead(stk, single).await {
+                    return Ok(is_ascii);
+                }
+                if !single && is_ascii && is_a_unary_operator(&operator) {
+                    return Ok(true);
+                }
+                let is_before_an_operand = p.reads_a_text_before_a_joining_op(single)
+                    || p.read_quoted_or_plain_op()
+                        .is_some_and(|op| p.is_an_operator_of_the_shell(&op, single));
+                Ok(!(is_before_an_operand && p.has_an_operand_ahead(stk, single).await))
+            })
+            .await;
+        self.failure = failure;
+        is_one.unwrap_or(true)
     }
 
-    /// Skips the blanks and the redirections before an operand. `false` where the word goes on.
+    /// Reads the `-a` or `-o` of `[ -f -a "$x" ]`. dash and busybox want an operand for the `-f`.
+    fn reads_a_text_before_a_joining_op(&mut self, single: bool) -> bool {
+        let is_wanted = matches!(self.parse_shell_type(), Shell::Dash | Shell::BusyboxSh);
+        single && !is_wanted && self.read_cond_joining_op("ao").is_some()
+    }
+
+    /// Of the shells, only ksh93 and yash take the `=~` in `[ .. ]`.
+    fn is_an_operator_of_the_shell(&self, op: &str, single: bool) -> bool {
+        let knows_it = matches!(self.parse_dialect, Dialect::Ksh | Dialect::Yash);
+        BINARY_OPERATORS.contains(&op.trim_start_matches('\\'))
+            && (op != "=~" || !single || knows_it)
+    }
+
+    /// Reads the blanks before an operand, and answers whether there is one.
+    async fn has_an_operand_ahead(&mut self, stk: &mut Stk, single: bool) -> bool {
+        // `[[ a <b ]]` needs none.
+        let follows_an_operator =
+            self.input[..self.idx].ends_with(&['<']) || self.input[..self.idx].ends_with(&['>']);
+        let has_blanks = self.skip_to_operand(stk, single).await;
+        (has_blanks || follows_an_operator)
+            && !self.lacks_operand(single)
+            && !(single && self.closes_a_test_group(stk).await)
+    }
+
+    /// Skips the blanks and the redirections before an operand. `false` where the word goes on, and
+    /// at a line feed in `[[ .. ]]`, which no shell but zsh reads there.
     async fn skip_to_operand(&mut self, stk: &mut Stk, single: bool) -> bool {
         let before = self.idx;
-        self.cond_spacing(stk).await;
+        let blanks = self.cond_spacing(stk).await;
         self.idx != before
+            && (single || !blanks.contains('\n'))
             && self
                 .read_test_redirections(stk, single, false)
                 .await
@@ -1100,29 +1082,32 @@ impl Parser {
         }
     }
 
-    /// Reads a `-a` or `-o`, with any dash.
-    fn read_cond_joining_flag(&mut self) -> bool {
-        let m = self.mark();
-        let is_one = self
-            .read_cond_op_flag()
-            .is_some_and(|op| op == "-a" || op == "-o");
-        if !is_one {
-            self.reset(m);
-        }
-        is_one
-    }
-
     /// Reads a binary operator, also one in quotes or behind a backslash.
     fn read_quoted_or_plain_op(&mut self) -> Option<String> {
         self.read_escaped_op().or_else(|| self.read_cond_any_op())
     }
 
-    /// Whether `\)`, `")"` or `')'` is next, the end of a group in `[ .. ]`.
+    /// Whether `\)`, `")"` or `')'` is next.
     fn is_closing_paren(&mut self) -> bool {
         let m = self.mark();
         let is_one = self.read_cond_escaped_lit(")").is_some();
         self.reset(m);
         is_one
+    }
+
+    /// Whether the end of a group in `[ .. ]` is next. The parenthesis is a text where no group is
+    /// open, and also with another word behind it: `[ \( "$a" = \) \) ]` is right.
+    async fn closes_a_test_group(&mut self, stk: &mut Stk) -> bool {
+        self.open_test_groups > 0
+            && self.is_closing_paren()
+            && self
+                .peek_ahead(stk, async |p, stk| {
+                    p.read_cond_escaped_lit(")").ok_or(())?;
+                    p.skip_to_operand(stk, true).await;
+                    Ok(p.lacks_operand(true))
+                })
+                .await
+                .unwrap_or(true)
     }
 
     /// Read a dash followed by letters, as a test operator with a `-`. `note_unicode_dash` reports
@@ -1237,7 +1222,7 @@ impl Parser {
         // `checkTrailingOp`: a word ending in a test operator ran into it.
         if let Some(lit) = ast_lib::get_trailing_unquoted_literal(&x)
             && let InnerToken::T_Literal(s) = lit.inner()
-            && let Some(op) = BINARY_TEST_OPS.iter().find(|o| s.ends_with(**o))
+            && let Some(op) = binary_test_ops().find(|op| s.ends_with(op))
         {
             let (ls, le) = self.span_for(lit.id());
             self.problem_at(
@@ -1332,8 +1317,8 @@ impl Parser {
             let _: PResult<()> = self.fail_recoverable("Unexpected operator");
         }
         self.reset(m);
-        // flaglessOps, longest first
-        for op in ["==", "!=", "<=", ">=", "=~", ">", "<", "="] {
+        // flaglessOps
+        for op in binary_test_ops().filter(|op| !op.starts_with(['-', '\\'])) {
             if self.string_peek(op) {
                 self.string(op).ok();
                 return Some(op.to_string());
@@ -1442,6 +1427,8 @@ impl Parser {
             }
             self.reset(m);
         }
+        // `[ "$a" = \) ]` compares with a parenthesis.
+        let is_a_paren = single && self.is_closing_paren() && !self.closes_a_test_group(stk).await;
         let start = self.idx;
         let w = self.read_normal_word(stk).await?;
         if starts_with_brackets && !self.has_a_place_in_a_test(start) {
@@ -1481,7 +1468,7 @@ impl Parser {
             );
             return self.fail_with("Missing space before ]");
         }
-        if single && tail.ends_with(')') {
+        if self.open_test_groups > 0 && single && tail.ends_with(')') && !is_a_paren {
             self.problem_at(
                 pos,
                 pos,
@@ -1528,30 +1515,13 @@ impl Parser {
         };
         let (rest, word) = word_before(&self.input[..start]);
         if starts_a_test(&word) {
-            return self.is_before_an_operator();
+            return goes_on_behind_an_operand(&self.input[self.idx..]);
         }
         if starts_a_test(&word_before(rest).1) {
             is_a_unary_operator(&word)
         } else {
             BINARY_OPERATORS.contains(&word.as_str())
         }
-    }
-
-    /// Whether the end of the test or a binary operator of bash is next, on the same line.
-    fn is_before_an_operator(&self) -> bool {
-        let mut text = &self.input[self.idx..];
-        while let [' ' | '\t', rest @ ..] | ['\\', '\n', rest @ ..] = text {
-            text = rest;
-        }
-        let is_a_word = |word: &str| {
-            let next = end_of_the_word(text, word).map(|end| text.get(end));
-            next.is_some_and(|next| next.is_none_or(|c| " \t\n;&|()<>".contains(*c)))
-        };
-        ["&&", "||", ")", "<", ">"]
-            .iter()
-            .any(|word| end_of_the_word(text, word).is_some())
-            || is_a_word("]]")
-            || BINARY_OPERATORS.iter().any(|word| is_a_word(word))
     }
 
     fn reads_tests_as_bash(&self) -> bool {

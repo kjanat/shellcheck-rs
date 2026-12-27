@@ -151,7 +151,7 @@ fn misplaced(script: &str, filename: &str, shell: Option<&str>) -> Option<Vec<Mi
         shell_hint: shell_hint(filename, shell),
         ..ParseSpec::default()
     };
-    let dialect = shell.and_then(crate::parse_dialect);
+    let dialect = shell.and_then(rshellcheck_core::Dialect::from_name);
     let notes = parse_script_ignoring_disables(&spec, dialect).output.notes;
     let says_so = |code: i64| WRONG_PLACE.iter().any(|(wrong, _)| *wrong == code);
     let mut places: Vec<_> = notes
@@ -354,7 +354,7 @@ fn oracle_on_the_keys(
     let text = &script[directive.bytes.clone()];
     let text = &text[..text.find('\r').unwrap_or(text.len())];
     let floor = shell
-        .and_then(crate::parse_dialect)
+        .and_then(rshellcheck_core::Dialect::from_name)
         .map(|d| Dialect::from(d.floor()).name());
     let probe = format!(":\n{blanks}{text}\n:\n");
     let mut answer = oracle_on_a_twin(runner, &probe, "-", floor.or(Some("bash")))?;

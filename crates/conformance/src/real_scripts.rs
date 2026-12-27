@@ -575,11 +575,11 @@ fn compare_each<'path>(
 fn is_shell_script(path: &Path, first_line: &str) -> bool {
     if let Some(interpreter) = first_line.strip_prefix("#!") {
         let executable = rshellcheck_core::ast_lib::executable_from_shebang(interpreter.trim());
-        return crate::parse_dialect(&executable).is_some();
+        return rshellcheck_core::Dialect::from_name(&executable).is_some();
     }
     path.extension()
         .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| crate::parse_dialect(extension).is_some())
+        .is_some_and(|extension| rshellcheck_core::Dialect::from_name(extension).is_some())
 }
 
 /// The line that says how many scripts were found below `directory`. Like the path of each script,

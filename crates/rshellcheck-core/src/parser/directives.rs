@@ -816,16 +816,22 @@ pub fn parse_config(filename: &str, contents: &str) -> RcDirectives {
     }
 }
 
-/// The `extended-analysis=` values: `full`, `local` and `none`, and the
-/// historical `true` and `false`.
+/// The `extended-analysis=` values. `true` and `false` are the historical ones.
+pub const EXTENDED_ANALYSIS_VALUES: [(&str, ExtendedAnalysisMode); 5] = [
+    ("full", ExtendedAnalysisMode::Full),
+    ("local", ExtendedAnalysisMode::Local),
+    ("none", ExtendedAnalysisMode::None),
+    ("true", ExtendedAnalysisMode::Full),
+    ("false", ExtendedAnalysisMode::None),
+];
+
+/// The mode that an `extended-analysis=` value names.
 #[must_use]
 pub fn read_extended_analysis_value(value: &str) -> Option<ExtendedAnalysisMode> {
-    match value {
-        "true" | "full" => Some(ExtendedAnalysisMode::Full),
-        "false" | "none" => Some(ExtendedAnalysisMode::None),
-        "local" => Some(ExtendedAnalysisMode::Local),
-        _ => None,
-    }
+    let known = EXTENDED_ANALYSIS_VALUES.iter();
+    known
+        .copied()
+        .find_map(|(name, mode)| (name == value).then_some(mode))
 }
 
 /// The SC1072 message for a `disable=` value that is not a list of codes.

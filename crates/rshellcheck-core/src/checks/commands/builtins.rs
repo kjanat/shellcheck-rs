@@ -7,17 +7,17 @@ use crate::analyzer_lib::Parameters;
 use crate::analyzer_lib::StackData;
 use crate::analyzer_lib::arguments;
 use crate::analyzer_lib::err;
-use crate::analyzer_lib::get_all_flags;
 use crate::analyzer_lib::get_command_name;
 use crate::analyzer_lib::get_command_token_or_this;
 use crate::analyzer_lib::get_path;
 use crate::analyzer_lib::get_printf_formats;
 use crate::analyzer_lib::get_variable_flow;
+use crate::analyzer_lib::has_flag;
 use crate::analyzer_lib::head_id;
 use crate::analyzer_lib::info;
 use crate::analyzer_lib::is_array_expansion;
-use crate::analyzer_lib::is_scoped_function;
 use crate::analyzer_lib::is_true_assignment_source;
+use crate::analyzer_lib::makes_local;
 use crate::analyzer_lib::simple_command_words;
 use crate::analyzer_lib::style;
 use crate::analyzer_lib::warn;
@@ -675,22 +675,8 @@ pub(super) fn check_arg_comparison(cmd: &'static str) -> CommandCheck {
 
 pub(super) fn check_masked_returns(cmd: &'static str) -> CommandCheck {
     CommandCheck::new(Exactly(cmd), move |params, te, out| {
-        let Some(name) = get_command_name(te) else {
-            return;
-        };
-        let path = get_path(params, te);
-
-        let flags: Vec<String> = get_all_flags(te).into_iter().map(|(_, s)| s).collect();
-        let has_dash_r = flags.iter().any(|f| f == "r");
-        let has_dash_g = flags.iter().any(|f| f == "g");
-        let is_in_scoped_function = path.iter().any(|x| is_scoped_function(params.dialect, x));
-
-        let is_local_in_function = matches!(name.as_str(), "local" | "declare" | "typeset");
-        let is_local = !has_dash_g && is_local_in_function && is_in_scoped_function;
-        let is_read_only = name == "readonly" || has_dash_r;
-
         // Don't warn about local variables declared readonly.
-        if is_local && is_read_only {
+        if has_flag(te, "r") && makes_local(params, te) {
             return;
         }
 

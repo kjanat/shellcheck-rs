@@ -65,7 +65,6 @@ use clap::Parser;
 use clap::ValueEnum;
 use rshellcheck::formatter::fixer;
 use rshellcheck::formatter::json1;
-use rshellcheck::options::parse_dialect;
 use rshellcheck_core::interface::CheckSpec;
 use rshellcheck_core::interface::NoExternalSources;
 use rshellcheck_core::interface::PositionedComment;
@@ -245,7 +244,7 @@ fn port_comments(
     let result = rshellcheck_core::checker::check_script_as(
         Rc::new(NoExternalSources),
         &spec,
-        shell.and_then(parse_dialect),
+        shell.and_then(rshellcheck_core::Dialect::from_name),
     );
     result.comments
 }

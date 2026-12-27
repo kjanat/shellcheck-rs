@@ -249,7 +249,7 @@ const UNKNOWN_INTERPRETER_CODES: [i64; 3] = [1071, 1008, 1103];
 /// `checker::check_script_as` decides it for the port's own run.
 pub fn shell_hint(filename: &str, shell: Option<&str>) -> Option<Shell> {
     shell
-        .and_then(crate::parse_dialect)
+        .and_then(rshellcheck_core::Dialect::from_name)
         .map(Dialect::floor)
         .or_else(|| shell_from_filename(filename))
 }
@@ -662,7 +662,11 @@ fn port_dialect(script: &str, filename: &str, shell: Option<&str>) -> Dialect {
         shell_hint: shell_from_filename(filename),
         ..rshellcheck_core::parser::ParseSpec::default()
     };
-    rshellcheck_core::parser::parse_script_as(&spec, shell.and_then(crate::parse_dialect)).dialect
+    rshellcheck_core::parser::parse_script_as(
+        &spec,
+        shell.and_then(rshellcheck_core::Dialect::from_name),
+    )
+    .dialect
 }
 
 fn port_parameters(
@@ -670,7 +674,7 @@ fn port_parameters(
     filename: &str,
     shell: Option<&str>,
 ) -> Option<rshellcheck_core::analyzer_lib::Parameters> {
-    let dialect = shell.and_then(crate::parse_dialect);
+    let dialect = shell.and_then(rshellcheck_core::Dialect::from_name);
     let parsed = rshellcheck_core::parser::parse_script_with(
         filename,
         script,
@@ -2258,7 +2262,7 @@ pub fn interpreter(script: &str, filename: &str, shell: Option<&str>) -> Option<
 /// and what bash does is no evidence for that shell.
 fn names_an_unknown_shell(script: &str, filename: &str, shell: Option<&str>) -> bool {
     if let Some(name) = shell {
-        return crate::parse_dialect(name).is_none();
+        return rshellcheck_core::Dialect::from_name(name).is_none();
     }
     parsed_root(script, filename).is_some_and(|root| {
         let name = rshellcheck_core::analyzer_lib::get_candidate(&root);
@@ -2272,12 +2276,15 @@ fn names_an_unknown_shell(script: &str, filename: &str, shell: Option<&str>) -> 
 /// `None` means no answer is available — the interpreter is not installed, or
 /// could not be run — which callers must treat as "not sanctioned".
 fn shell_accepts(script: &str, interpreter: &str) -> Option<bool> {
-    let args: &[&str] = if interpreter == "busybox" {
+    crate::shells::shell_parses(interpreter, arguments_to_parse(interpreter), script)
+}
+
+fn arguments_to_parse(interpreter: &str) -> &'static [&'static str] {
+    if interpreter == "busybox" {
         &["sh", "-n"]
     } else {
         &["-n"]
-    };
-    crate::shells::shell_parses(interpreter, args, script)
+    }
 }
 
 /// Whether `interpreter` runs a script and ends with 0. `None` as in [`shell_accepts`].
@@ -3232,48 +3239,81 @@ fn times(keys: &[CommentKey], finding: &CommentKey) -> usize {
     keys.iter().filter(|k| *k == finding).count()
 }
 
-/// `[ ""-é = $a ]` for `[ -é = $a ]`, and the same for a word that starts with another dash than `-`.
-fn text_with_a_dash(
+/// The spelling of a word like `-f` that is a text, from its start to behind its test.
+fn text_with_a_dash(place: Span) -> Spelling {
+    let ((line, column), _) = place;
+    Spelling {
+        probe: "[ -é = -é ] && [ – != — ] && [ –f ] && [ -f != -n ]\n".to_string(),
+        // A word of one character ends where the edit does.
+        edits: vec![Edit::before(place.0, "\"\"").closing((line, column + 1), 0)],
+        // Upstream wants an operand, and stops behind the `]` or the `\)`.
+        advice: &[1019, 1021, 1027, 1100],
+        place,
+        loses: None,
+    }
+}
+
+/// `[ ""-f = $a ]` for `[ -f = $a ]`, `[ $a = \)"" ]` for `[ $a = \) ]` and `[ $a -a $b ]` for
+/// `[ $a –a $b ]`, whose dash is no `-`.
+fn words_like_an_operator(
     script: &str,
     token: &Token,
     span: &impl Fn(&Token) -> Option<Span>,
 ) -> Vec<Option<Spelling>> {
     use rshellcheck_core::ast::InnerToken;
+    use rshellcheck_core::parser::is_a_dash;
+    let text = |token: &Token| text_of(script, span(token)?);
+    let place_of = |first: &Token, last: &Token| {
+        let ((start, _), (_, end)) = (span(first)?, span(last)?);
+        let behind = &script[byte_at(script, end.0, end.1)?..];
+        let blanks = behind.chars().take_while(|c| *c == ' ').count();
+        Some((start, (end.0, end.1 + i64::try_from(blanks).ok()? + 2)))
+    };
     let (word, last) = match &*token.inner {
         InnerToken::TC_Binary { lhs, rhs, .. } => (lhs, rhs),
         InnerToken::TC_Nullary { token: word, .. } => (word, word),
+        InnerToken::TC_And { op, rhs, .. } | InnerToken::TC_Or { op, rhs, .. } => {
+            let dash = text(token)
+                .and_then(|text| Some(text.strip_suffix(op.strip_prefix('-')?)?.to_string()));
+            return match (dash, span(token)) {
+                (Some(dash), Some((start, _))) if dash != "-" => {
+                    vec![place_of(token, rhs).map(|place| Spelling {
+                        probe: "[ a -a b -o c ]\n".to_string(),
+                        edits: vec![Edit::new(start, dash, "-")],
+                        advice: &[],
+                        place,
+                        loses: Some((1100, start)),
+                    })]
+                }
+                _ => Vec::new(),
+            };
+        }
         _ => return Vec::new(),
     };
-    let is_one = span(word)
-        .and_then(|place| text_of(script, place))
-        .is_some_and(|text| {
-            text.starts_with(|c| "-֊־‐‑‒–—―﹣－−".contains(c))
-                && text.chars().skip(1).all(char::is_alphabetic)
-                && !text.is_ascii()
-        });
-    if !is_one {
-        return Vec::new();
-    }
-    let spelling = span(word).zip(span(last)).and_then(|(place, last)| {
-        // Upstream wants an operand, and stops behind the `]` or the `\)`.
-        let behind = &script[byte_at(script, last.1.0, last.1.1)?..];
-        let blanks = behind.chars().take_while(|c| *c == ' ').count();
-        Some(Spelling {
-            probe: "[ -é = -é ] && [ – != — ] && [ –f ]\n".to_string(),
-            // A word of one character ends where the edit does.
-            edits: vec![Edit::before(place.0, "\"\"").closing((place.0.0, place.0.1 + 1), 0)],
-            advice: &[1019, 1021, 1027, 1100],
-            place: (
-                place.0,
-                (last.1.0, last.1.1 + i64::try_from(blanks).ok()? + 2),
-            ),
-        })
+    let is_dash_word = text(word).is_some_and(|text| {
+        text.starts_with(is_a_dash) && text != "-" && text.chars().skip(1).all(char::is_alphabetic)
     });
-    vec![spelling]
+    let mut found = Vec::new();
+    if is_dash_word {
+        found.push(place_of(word, last).map(text_with_a_dash));
+    }
+    let is_paren = |word: &Token| matches!(text(word).as_deref(), Some("\\)" | "\")\"" | "')'"));
+    let operands = [Some(word), (word.id() != last.id()).then_some(last)];
+    for paren in operands.into_iter().flatten().filter(|word| is_paren(word)) {
+        let place = span(paren).zip(place_of(word, last));
+        found.push(place.map(|((start, end), place)| Spelling {
+            probe: "[ \\) = \\) ] && [ \\( a != \\) \\) ]\n".to_string(),
+            edits: vec![Edit::new(end, "", "\"\"").closing(start, 0)],
+            advice: &[1021],
+            place,
+            loses: None,
+        }));
+    }
+    found
 }
 
-/// `[[ $a == \]]b ]]` for `[[ $a == ]]b ]]`, and `[[ ""-foo == $a ]]` for `[[ -foo == $a ]]`.
-fn words_of_a_test(
+/// `[[ $a == \]]b ]]` for `[[ $a == ]]b ]]`.
+fn words_with_a_bracket(
     script: &str,
     token: &Token,
     span: &impl Fn(&Token) -> Option<Span>,
@@ -3307,7 +3347,7 @@ fn words_of_a_test(
         } => (operand, operand, vec![operand]),
         _ => return Vec::new(),
     };
-    let spelling = |word: &Token, probe: &str, quote| {
+    let spelling = |word: &Token| {
         // Upstream reads `]#b ]]; then a; fi` as the end of the test and a comment. It misses the
         // `then`, a `}` or another end somewhere below.
         let hides_a_line = starts_with(word, "]#") || starts_with(word, "]]#");
@@ -3317,8 +3357,8 @@ fn words_of_a_test(
             span(last)?.1
         };
         Some(Spelling {
-            probe: probe.to_string(),
-            edits: vec![Edit::before(span(word)?.0, quote)],
+            probe: "[[ a != ]]b && ! ]c == ]d ]]\n".to_string(),
+            edits: vec![Edit::before(span(word)?.0, "\\")],
             advice: if hides_a_line {
                 &[
                     1019, 1027, 1033, 1046, 1047, 1050, 1056, 1058, 1061, 1062, 1140,
@@ -3328,26 +3368,11 @@ fn words_of_a_test(
                 &[1019, 1027, 1033, 1050, 1140]
             },
             place: (span(first)?.0, end),
+            loses: None,
         })
     };
-    let is_compared = |word: &Token| {
-        matches!(&*token.inner, InnerToken::TC_Binary { .. })
-            && word.id() == first.id()
-            && rshellcheck_core::ast_lib::get_literal_string(word).is_some_and(|text| {
-                let letters = text.strip_prefix('-').unwrap_or_default();
-                !letters.is_empty() && letters.chars().all(|c| c.is_ascii_alphabetic())
-            })
-            && starts_with(word, "-")
-    };
-    let mut found = Vec::new();
-    for word in words {
-        if starts_with(word, "]") {
-            found.push(spelling(word, "[[ a != ]]b && ! ]c == ]d ]]\n", "\\"));
-        } else if is_compared(word) {
-            found.push(spelling(word, "[[ -foo != a ]]\n", "\"\""));
-        }
-    }
-    found
+    let words = words.into_iter().filter(|word| starts_with(word, "]"));
+    words.map(spelling).collect()
 }
 
 fn codes(keys: &[CommentKey]) -> Vec<i64> {
@@ -4366,6 +4391,8 @@ struct Spelling {
     advice: &'static [i64],
     /// Where the form starts and ends.
     place: Span,
+    /// A code and a place of both tools' findings that the twin does not have.
+    loses: Option<(i64, Place)>,
 }
 
 /// A line and a column of a report.
@@ -4430,7 +4457,7 @@ impl Edit {
 /// The classes of what else differs, where the oracle can't read one of the [`spellings`] that the
 /// shell takes. The evidence is the oracle's own answer on the twin of the script, which has another
 /// spelling of the same thing in each of those places. What the port finds there, it must find in
-/// the script too. The shell must accept the script, and run each form: `-n` does not read
+/// the script too. The shell must accept the script, or answer the same on the twin, and run each form: `-n` does not read
 /// arithmetic, and dash takes `[[` for a command.
 fn spelled_for_upstream(
     classes: &[&'static Deviation],
@@ -4442,8 +4469,13 @@ fn spelled_for_upstream(
     runner: Option<&Oracle>,
 ) -> Option<Vec<&'static Deviation>> {
     let is_fatal = |k: &CommentKey| FATAL_PARSE_CODES.contains(&k.code);
-    let spellings = spellings(script, filename, shell)?;
-    if spellings.is_empty() || port.iter().any(is_fatal) {
+    let is_refused = port.iter().any(is_fatal);
+    let spellings = if is_refused {
+        vec![word_before_the_stop(script, oracle)?]
+    } else {
+        spellings(script, filename, shell)?
+    };
+    if spellings.is_empty() {
         return None;
     }
     let edits: Vec<&Edit> = spellings.iter().flat_map(|s| &s.edits).collect();
@@ -4453,6 +4485,11 @@ fn spelled_for_upstream(
         spellings.iter().any(gives)
     };
     let is_the_refusal = |k: &CommentKey| is_fatal(k) || is_advice(k);
+    let is_lost = |k: &CommentKey| {
+        spellings
+            .iter()
+            .any(|s| s.loses == Some((k.code, (k.line, k.column))))
+    };
     // Where the oracle refuses the script, the port must have the rest of its findings. Where it
     // reads something else there, they must be the ones that it gives for this script.
     let times = |keys: &[CommentKey], k: &CommentKey| keys.iter().filter(|o| *o == k).count();
@@ -4472,14 +4509,35 @@ fn spelled_for_upstream(
         })
     };
     if !is_explained
-        || !port.iter().map(moved).eq(keys.iter().cloned())
-        || !self::spellings(&twin, filename, shell)?.is_empty()
+        || !port
+            .iter()
+            .filter(|k| !is_lost(k))
+            .map(moved)
+            .eq(keys.iter().cloned())
+        || !is_refused && !self::spellings(&twin, filename, shell)?.is_empty()
     {
         return None;
     }
-    let interpreter = interpreter(script, filename, shell)?;
+    let interpreter = if is_refused {
+        // Only the comments above the first command have a tree, and they name the shell.
+        let header = script
+            .split_inclusive('\n')
+            .take_while(|line| line.starts_with('#'));
+        interpreter(&header.collect::<String>(), filename, shell)?
+    } else {
+        interpreter(script, filename, shell)?
+    };
     let runs = |s: &Spelling| runs_in(interpreter, &s.probe) == Some(true);
-    if !accepts_where_it_runs(script, filename, shell, interpreter) || !spellings.iter().all(runs) {
+    // The shell can refuse the script for something else that the port names, as dash does for a
+    // `select`.
+    let names_a_reason = is_refused || port.iter().any(|k| (3000..4000).contains(&k.code));
+    let refuses_both = || {
+        let arguments = arguments_to_parse(interpreter);
+        crate::shells::answers_alike(interpreter, arguments, [script, &twin]) == Some(true)
+    };
+    let is_accepted = accepts_where_it_runs(script, filename, shell, interpreter)
+        || names_a_reason && refuses_both();
+    if !is_accepted || !spellings.iter().all(runs) {
         return None;
     }
     let answer = oracle_on_a_twin(runner?, &twin, filename, shell)?;
@@ -4931,6 +4989,28 @@ fn depth_after_edits(edits: &[&Edit], start: Place, end: Place) -> i64 {
     edits.iter().filter(holds).map(|edit| edit.deeper).sum()
 }
 
+/// The word like an operator before the place where the oracle stops, for a script that the port
+/// refuses as well, further on. Such a script has no tree. That the port reads the word as a text
+/// shows in its findings on the twin: they are the same.
+fn word_before_the_stop(script: &str, oracle: &[CommentKey]) -> Option<Spelling> {
+    let stop = oracle.iter().find(|k| k.code == 1072)?;
+    let end = byte_at(script, stop.line, stop.column)?;
+    let line = script[..end].rfind('\n').map_or(0, |at| at + 1);
+    // Behind the word stands an operator.
+    let is_a_word = |start: &usize| {
+        let mut words = script[*start + 1..end].split_ascii_whitespace();
+        let (word, next) = (words.next(), words.next());
+        script[..*start].ends_with([' ', '\t', '&', '|', '[', '('])
+            && word.is_some_and(|word| word.chars().all(char::is_alphabetic))
+            && next.is_some_and(|next| next.starts_with(['-', '=', '!', '<', '>', '\\']))
+    };
+    let mut dashes = script[line..end].rmatch_indices('-');
+    let start = dashes.find_map(|(at, _)| Some(line + at).filter(is_a_word))?;
+    let column = i64::try_from(script[line..start].chars().count()).ok()? + 1;
+    let place = (stop.line, column);
+    Some(text_with_a_dash((place, (stop.line, stop.column))))
+}
+
 /// The forms in a script that the port reads and upstream does not, each with a spelling that
 /// upstream reads as the port reads the form. `None` where the port can't parse the script.
 fn spellings(script: &str, filename: &str, shell: Option<&str>) -> Option<Vec<Spelling>> {
@@ -4952,8 +5032,8 @@ fn spellings(script: &str, filename: &str, shell: Option<&str>) -> Option<Vec<Sp
         found.extend(redirection_in_a_test(script, token, &span));
         found.extend(lone_exclamation_mark(script, token, &span));
         found.extend(arithmetic_for_upstream(token, &span));
-        found.extend(words_of_a_test(script, token, &span));
-        found.extend(text_with_a_dash(script, token, &span));
+        found.extend(words_with_a_bracket(script, token, &span));
+        found.extend(words_like_an_operator(script, token, &span));
     });
     found.into_iter().collect()
 }
@@ -4990,6 +5070,7 @@ fn function_without_braces(
             &[1064]
         },
         place: (start, end),
+        loses: None,
     });
     vec![spelling]
 }
@@ -5042,6 +5123,7 @@ fn coprocess_in_parentheses(
             // Upstream reads what stands in the parentheses as parameters.
             advice: &[1036, 1064, 1065],
             place: (span(token)?.0, end),
+            loses: None,
         })
     });
     vec![spelling]
@@ -5074,6 +5156,7 @@ fn test_as_a_command(
         // SC1076 takes the `/` of `[ $op /bin ]` for arithmetic.
         advice: &[1076],
         place: (start, end),
+        loses: None,
     });
     vec![spelling]
 }
@@ -5117,6 +5200,7 @@ fn redirection_in_a_test(
             // a test inside it stands in.
             advice: &[1019, 1027, 1035],
             place: test,
+            loses: None,
         })
     };
     places.map(spelling).collect()
@@ -5143,6 +5227,7 @@ fn lone_exclamation_mark(
             edits: vec![Edit::new(place.0, text, other)],
             advice: &[],
             place,
+            loses: None,
         })
     });
     vec![spelling]
@@ -5160,6 +5245,7 @@ fn arithmetic_for_upstream(
             edits: edits(start, end),
             advice: &[],
             place: (start, end),
+            loses: None,
         })
     };
     match &*token.inner {
@@ -9303,9 +9389,43 @@ mod tests {
             "[ –f ]; echo $x\n",
             "[ \\( –f \\) ]; echo $x\n",
             "[ –f 2>/dev/null ]; echo $x\n",
+            "[ -f = \"$1\" ]; echo $x\n",
+            "[ -f -a \"$1\" ]; echo $x\n",
+            "[ ! -f = \"$1\" ]; echo $x\n",
+            "[ -foo == \"$1\" ]; echo $x\n",
+            "[ \"$1\" = \\) ]; echo $x\n",
+            "[ \\( \"$1\" = \\) \\) ]; echo $x\n",
+            "[ \"$1\" –a \"$2\" ]; echo $x\n",
+            "[ \"$1\" —o \"$2\" ]; echo $x\n",
         ] {
             assert_only_the_exact_findings_are_sanctioned(&runner, "bash", script);
         }
+        // Both refuse the script, and the oracle stops at the word.
+        for shell in ["bash", "busybox"] {
+            let script = "until [[ -e f && -bc = \"\" ]]; case {} in #\n|\n";
+            let port = crate::port_keys(script, "-", Some(shell)).expect("port");
+            let (comments, _) = runner.check_one(script, Some(shell)).expect("oracle runs");
+            let oracle = crate::oracle_keys(&comments);
+            let classes = |port: &[CommentKey]| {
+                ids(&sanctioned(
+                    script,
+                    "-",
+                    Some(shell),
+                    port,
+                    &oracle,
+                    Some(&runner),
+                ))
+            };
+            assert_eq!(classes(&port), ["upstream-false-parse-error"], "{shell}");
+            assert_eq!(
+                classes(&[&port[..], &[key(9999)]].concat()),
+                [""; 0],
+                "{shell}"
+            );
+        }
+        // dash refuses the script for its `select`.
+        let script = "[ -f = \"$1\" ]\nselect x in 1; do echo $x; done\n";
+        assert_only_the_exact_findings_are_sanctioned(&runner, "dash", script);
         // An operator for the shell and for the oracle.
         for script in [
             "[ \"$1\" –eq 1 ]; echo $x\n",
@@ -9773,8 +9893,7 @@ mod tests {
 
     /// The oracle gives no SC2164 for a `cd` that it takes for the end of a function. A command
     /// below the `cd` changes that, and no here document does. The port gives none for a `cd` that
-    /// ends a function whose body is a subshell, and the oracle does. The class for that does not
-    /// follow a `case`.
+    /// ends a function whose body is a subshell, and the oracle does.
     #[test]
     fn a_here_document_in_backticks_hides_no_other_difference() {
         let Some(runner) = crate::oracle::test_oracle() else {
@@ -9788,46 +9907,45 @@ mod tests {
             format!("#!/bin/sh\n{}\n", command.replace("REST", function))
         };
         let document = "\"`cat <<E\nE\n`\"";
-        for (script, classes) in [
+        for (script, has_a_class) in [
             (
                 in_a_function("while true; do cd /a; done"),
-                vec!["upstream-function-tail-cd"],
+                true,
             ),
             (
                 in_a_function(&format!("while true; do cd {document}; done")),
-                vec!["upstream-function-tail-cd"],
+                true,
             ),
-            // No class allows the rest.
-            (in_a_function("if cd /a; [ -n \"$1\" ]; then :; fi"), vec![]),
+            (in_a_function("if cd /a; [ -n \"$1\" ]; then :; fi"), true),
             (
                 in_a_function(&format!("if cd {document}; [ -n \"$1\" ]; then :; fi")),
-                vec![],
+                true,
             ),
-            (below_a_function(""), vec![]),
+            (below_a_function(""), true),
             // Another line `$(set -e)` in the string or in the outer document is a command, and
             // then the oracle has no SC2164 either.
             (
                 below_a_function("echo \"`cat <<$(set -e)\n$(set -e)\n`\nz\"\n"),
-                vec![],
+                true,
             ),
             (
                 below_a_function("cat <<Z\n`cat <<$(set -e)\n$(set -e)\n`\nZ\n"),
-                vec![],
+                true,
             ),
             // The document in the backticks has its end. Another one with the same end token takes
             // the line of the twin, and the rest of its body is commands there. It starts later on
             // the line, stands in other backticks, or is one that only the oracle reads.
             (
                 below_a_function("x=`cat <<E\nE\n`; cat <<E\nset -e\nE\necho \"$x\"\n"),
-                vec![],
+                true,
             ),
             (
                 below_a_function("x=`cat <<E\nE\n`; cat <<-'E'\nset -e\nE\necho \"$x\"\n"),
-                vec![],
+                true,
             ),
             (
                 below_a_function("x=`cat <<E\nE\n` y=$(cat <<E\nset -e\nE\n)\necho \"$x$y\"\n"),
-                vec![],
+                true,
             ),
             (
                 below_a_function(
@@ -9835,37 +9953,37 @@ mod tests {
                         .replace('E', "${x:-$(set -e)}")
                         .as_str(),
                 ),
-                vec![],
+                true,
             ),
             (
                 below_a_function("x=`cat <<E\nE\n`; trap 'cat <<E' 0\nset -e\nE\necho \"$x\"\n"),
-                vec![],
+                false,
             ),
             (
                 below_a_function(
                     "x=`cat <<E\nE\ntrap 'cat <<E' 0`\nset -e\nE\necho \"$x\"\n",
                 ),
-                vec![],
+                false,
             ),
             (
                 "#!/bin/sh\ng() {\n  if cd \"`cat <<E\nE\n`\" <<E; [ -n \"$1\" ]; then :; fi\nhi\nE\n}\ng x\n"
                     .to_string(),
-                vec![],
+                true,
             ),
             // A `)` below the backticks closes the first parenthesis, and the function is text.
             (
                 with_a_function(&format!("x=\"$( (echo {document}\n); REST\"\necho \"$x\"")),
-                vec![],
+                true,
             ),
             (
                 with_a_function(&format!("cat <<A\n$( (echo {document}\n); REST\nA")),
-                vec![],
+                true,
             ),
             // The document is open here. The oracle refuses the `$((` that it takes for the body,
             // and says nothing of the function in the twin.
             (
                 below_a_function("x=`cat <<E`\ncat <<F $(( 1 +\n 2 ))\nhi\nF\nE\necho \"$x\"\n"),
-                vec![],
+                true,
             ),
         ] {
             let port = crate::port_keys(&script, "-", None).expect("port");
@@ -9873,7 +9991,15 @@ mod tests {
             let oracle = crate::oracle_keys(&comments);
             assert_ne!(port, oracle, "{script}");
             let found = sanctioned(&script, "-", None, &port, &oracle, Some(&runner));
+            let classes: &[&str] = if has_a_class {
+                &["upstream-function-tail-cd"]
+            } else {
+                &[]
+            };
             assert_eq!(ids(&found), classes, "{script}");
+            let unrelated = [&port[..], &[key(9999)]].concat();
+            let found = sanctioned(&script, "-", None, &unrelated, &oracle, Some(&runner));
+            assert_eq!(ids(&found), [""; 0], "{script}");
         }
     }
 
@@ -10223,8 +10349,7 @@ mod tests {
     }
 
     /// The answer of bash is no evidence for mksh, oksh and loksh, which refuse the `for ((`, nor
-    /// for a shell that the port does not know. The oracle's SC2164 for the `cd` has no class,
-    /// because the one for a function does not follow a `case`.
+    /// for a shell that the port does not know. The SC2164 for a `cd` has a class of its own.
     #[test]
     fn arithmetic_over_lines_hides_no_other_difference() {
         let Some(runner) = crate::oracle::test_oracle() else {
@@ -10244,7 +10369,7 @@ mod tests {
             (with_a_loop("dash"), vec![]),
             (
                 format!("#!/bin/sh\nf() ( case x in (x) cd /a ;; esac )\nf\n{arithmetic}"),
-                vec![],
+                vec!["upstream-false-parse-error", "upstream-function-tail-cd"],
             ),
             (
                 format!("#!/bin/sh\nf() {{\n  while true; do cd /a; done\n}}\nf\n{arithmetic}"),

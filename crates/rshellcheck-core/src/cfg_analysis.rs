@@ -37,7 +37,7 @@ use crate::cfg::build_graph_as;
 use crate::data::ARRAY_VARIABLES;
 use crate::data::INTERNAL_VARIABLES;
 use crate::data::SPECIAL_INTEGER_VARIABLES;
-use crate::data::VARIABLES_WITHOUT_SPACES;
+use crate::data::variables_without_spaces;
 use crate::dialect::Dialect;
 use crate::interface::Shell;
 
@@ -983,7 +983,7 @@ fn create_environment_state(dialect: Dialect) -> InternalState {
     for name in INTERNAL_VARIABLES {
         entries.insert(name, &unknown);
     }
-    for name in VARIABLES_WITHOUT_SPACES {
+    for name in variables_without_spaces() {
         entries.insert(name, &spaceless);
     }
     for name in SPECIAL_INTEGER_VARIABLES {

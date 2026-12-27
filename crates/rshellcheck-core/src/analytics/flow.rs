@@ -33,7 +33,7 @@ use crate::cfg::is_variable_char;
 use crate::cfg_analysis::SpaceStatus;
 use crate::data::COMMON_COMMANDS;
 use crate::data::INTERNAL_VARIABLES;
-use crate::data::SPECIAL_VARIABLES_WITHOUT_SPACES;
+use crate::data::is_special_variable_without_spaces;
 use crate::dialect::Dialect;
 use std::collections::BTreeMap;
 
@@ -641,9 +641,7 @@ fn check_spacefulness_cfg_impl(
         return;
     }
 
-    if SPECIAL_VARIABLES_WITHOUT_SPACES.contains(&name.as_str())
-        || quotes_may_conflict_with_sc2281(params, token)
-    {
+    if is_special_variable_without_spaces(&name) || quotes_may_conflict_with_sc2281(params, token) {
         return;
     }
 

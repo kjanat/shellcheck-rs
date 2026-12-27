@@ -151,15 +151,17 @@ pub(crate) const INTERNAL_VARIABLES: &[&str] = &[
 pub(crate) const SPECIAL_INTEGER_VARIABLES: &[&str] = &["$", "?", "!", "#"];
 
 /// `specialVariablesWithoutSpaces`: `"-" : specialIntegerVariables`.
-pub(crate) const SPECIAL_VARIABLES_WITHOUT_SPACES: &[&str] = &["-", "$", "?", "!", "#"];
+pub(crate) fn is_special_variable_without_spaces(name: &str) -> bool {
+    name == "-" || SPECIAL_INTEGER_VARIABLES.contains(&name)
+}
 
 /// `variablesWithoutSpaces`: `specialVariablesWithoutSpaces ++ [..]`.
-pub(crate) const VARIABLES_WITHOUT_SPACES: &[&str] = &[
-    "-",
-    "$",
-    "?",
-    "!",
-    "#",
+pub(crate) fn variables_without_spaces() -> impl Iterator<Item = &'static str> {
+    let special = std::iter::once(&"-").chain(SPECIAL_INTEGER_VARIABLES);
+    special.chain(NAMED_VARIABLES_WITHOUT_SPACES).copied()
+}
+
+const NAMED_VARIABLES_WITHOUT_SPACES: &[&str] = &[
     "BASHPID",
     "BASH_ARGC",
     "BASH_LINENO",
@@ -188,6 +190,14 @@ pub(crate) const VARIABLES_WITHOUT_SPACES: &[&str] = &[
     "FLAGS_ERROR",
     "FLAGS_FALSE",
     "FLAGS_TRUE",
+];
+
+/// The commands of shFlags that define a variable `FLAGS_<name>`.
+pub(crate) const FLAG_DEFINITIONS: [&str; 4] = [
+    "DEFINE_boolean",
+    "DEFINE_float",
+    "DEFINE_integer",
+    "DEFINE_string",
 ];
 
 /// `commonCommands`.
@@ -371,11 +381,23 @@ pub(crate) const SAMPLE_WORDS: &[&str] = &[
 /// `arithmeticBinaryTestOps`.
 pub(crate) const ARITHMETIC_BINARY_TEST_OPS: &[&str] = &["-eq", "-ne", "-lt", "-le", "-gt", "-ge"];
 
-/// `ShellCheck.Data.binaryTestOps`.
-pub(crate) const BINARY_TEST_OPS: &[&str] = &[
-    "-nt", "-ot", "-ef", "==", "!=", "<=", ">=", "-eq", "-ne", "-lt", "-le", "-gt", "-ge", "=~",
-    ">", "<", "=", "\\<", "\\>", "\\<=", "\\>=",
+/// The binary operators of `[[ .. ]]` in bash. An operator stands before the ones that it ends with.
+pub(crate) const BINARY_OPERATORS: [&str; 15] = [
+    "-nt", "-ot", "-ef", "==", "!=", "-eq", "-ne", "-lt", "-le", "-gt", "-ge", "=~", ">", "<", "=",
 ];
+
+/// `ShellCheck.Data.binaryTestOps`: also the operators that no shell has, and those of `[ .. ]`
+/// behind a backslash.
+pub(crate) fn binary_test_ops() -> impl Iterator<Item = &'static str> {
+    let of_no_shell = ["<=", ">="].into_iter();
+    of_no_shell
+        .chain(BINARY_OPERATORS)
+        .chain(["\\<", "\\>", "\\<=", "\\>="])
+}
+
+pub(crate) fn is_binary_test_op(op: &str) -> bool {
+    binary_test_ops().any(|known| known == op)
+}
 
 /// `ShellCheck.Data.unaryTestOps`.
 pub(crate) const UNARY_TEST_OPS: &[&str] = &[
@@ -409,10 +431,6 @@ pub(crate) const DECLARING_COMMANDS: &[&str] =
 
 /// `privilegeElevationCommands`.
 pub(crate) const PRIVILEGE_ELEVATION_COMMANDS: &[&str] = &["sudo", "doas", "run0"];
-
-/// `supportedShellDialects`: the names `--shell` takes for upstream's five
-/// shells.
-pub const SUPPORTED_SHELL_DIALECTS: [&str; 5] = ["sh", "bash", "dash", "ksh", "busybox"];
 
 /// `shellFromAnnotations`: the shell the first `shell=` directive names,
 /// else the one the shebang's executable names. A dialect the port adds
@@ -453,19 +471,6 @@ pub fn shell_from_filename(filename: &str) -> Option<Shell> {
         .into_iter()
         .find(|(ext, _)| filename.ends_with(ext))
         .map(|(_, sh)| sh)
-}
-
-/// `shellForExecutable`: the shell that an interpreter name stands for.
-#[must_use]
-pub fn shell_for_executable(name: &str) -> Option<Shell> {
-    Some(match name {
-        "sh" => Shell::Sh,
-        "bash" | "bats" => Shell::Bash,
-        "busybox" | "busybox sh" | "busybox ash" => Shell::BusyboxSh,
-        "dash" | "ash" => Shell::Dash,
-        "ksh" | "ksh88" | "ksh93" | "oksh" => Shell::Ksh,
-        _ => return None,
-    })
 }
 
 /// The variables of bash that are arrays (`arrayVariables`).

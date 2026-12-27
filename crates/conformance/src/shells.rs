@@ -112,6 +112,16 @@ pub fn shell_parses(program: &str, args: &[&str], script: &str) -> Option<bool> 
     verdict(output.status.code()?)
 }
 
+/// Whether a shell ends with the same verdict and the same messages for two scripts.
+pub fn answers_alike(program: &str, args: &[&str], scripts: [&str; 2]) -> Option<bool> {
+    let answer = |script| {
+        let mut shell = Command::new(program);
+        let output = answer_on(shell.args(args).stderr(Stdio::piped()), script).ok()?;
+        Some((verdict(output.status.code()?)?, output.stderr))
+    };
+    Some(answer(scripts[0])? == answer(scripts[1])?)
+}
+
 /// What a shell answers on a script that it reads from its standard input. It closes the pipe where it
 /// gives up on a long script, and that is no error.
 pub fn answer_on(shell: &mut Command, script: &str) -> std::io::Result<Output> {

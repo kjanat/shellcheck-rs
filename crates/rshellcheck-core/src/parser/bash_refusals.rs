@@ -27,6 +27,8 @@ use crate::ast::InnerToken;
 use crate::ast::Token;
 use crate::ast_lib::get_literal_string;
 use crate::ast_lib::is_annotation_ignoring_code;
+use crate::data::BINARY_OPERATORS;
+use crate::data::UNARY_TEST_OPS;
 use crate::interface::Position as FilePosition;
 use crate::interface::Severity;
 use crate::syntax_error::ErrorKind;
@@ -42,13 +44,6 @@ pub(super) const READ_AS_MEANT: [i64; 7] = [1018, 1033, 1054, 1069, 1099, 1129, 
 const OPENINGS: [&str; 9] = [
     "if", "while", "until", "for", "select", "case", "function", "{", "[[",
 ];
-
-pub(super) const BINARY_OPERATORS: [&str; 15] = [
-    "=", "==", "!=", "=~", "<", ">", "-eq", "-ne", "-lt", "-le", "-gt", "-ge", "-nt", "-ot", "-ef",
-];
-
-/// The letters of the unary operators, and `!`, which the tree holds as one.
-const UNARY_OPERATORS: &str = "abcdefghknoprstuvwxzGLNORS";
 
 /// A place where bash stops reading the script.
 pub struct Refusal {
@@ -486,6 +481,29 @@ impl<'a> Text<'a> {
                 ..
             } if op.starts_with('-') && !self.ends_in_a_negation(lhs) => {
                 self.unknown_operator(token, op).into_iter().collect()
+            }
+            InnerToken::TC_Nullary {
+                typ: ConditionType::DoubleBracket,
+                token: word,
+            } => self
+                .line_feed_after(
+                    word,
+                    "`[[ .. ]]` can't end the line after a word without an operator.",
+                )
+                .into_iter()
+                .collect(),
+            InnerToken::TC_Binary {
+                typ: ConditionType::DoubleBracket,
+                op,
+                ..
+            }
+            | InnerToken::TC_Unary {
+                typ: ConditionType::DoubleBracket,
+                op,
+                ..
+            } if op != "!" => {
+                let reason = format!("the operand of `{op}` must be on the same line.");
+                self.line_feed_after(token, &reason).into_iter().collect()
             }
             _ => Vec::new(),
         }
@@ -1160,6 +1178,21 @@ impl<'a> Text<'a> {
         ))
     }
 
+    /// Bash reads no line feed before the operand of an operator, nor after a word alone.
+    fn line_feed_after(&self, token: &Token, reason: &str) -> Option<Refusal> {
+        let (start, end) = self.span_of(token)?;
+        let characters = &self.read().0;
+        let next = after_blanks(characters, end, |c| " \t".contains(c));
+        if !matches!(characters.get(next), Some('\n' | '#')) {
+            return None;
+        }
+        let kind = ErrorKind::Unexpected {
+            text: characters[start..end].iter().collect(),
+        };
+        let message = format!("Bash can't read this script: {reason}");
+        Some(self.refusal(kind, (start, end), start, &message))
+    }
+
     fn place_of_a_child(&self, token: &Token, place: CommandPlace, child: &Token) -> CommandPlace {
         match &*token.inner {
             InnerToken::T_Pipeline { commands, .. } => {
@@ -1450,6 +1483,38 @@ pub(super) fn after_continuations(text: &[char], mut index: usize) -> usize {
     index
 }
 
+/// The next index that has no blank and no line continuation.
+pub(super) fn after_blanks(
+    text: &[char],
+    mut index: usize,
+    is_a_blank: impl Fn(char) -> bool,
+) -> usize {
+    loop {
+        index = after_continuations(text, index);
+        if !text.get(index).copied().is_some_and(&is_a_blank) {
+            return index;
+        }
+        index += 1;
+    }
+}
+
+/// Whether the line goes on with the end of a `[[ .. ]]` or with an operator of bash that needs an
+/// operand before it.
+pub(super) fn goes_on_behind_an_operand(text: &[char]) -> bool {
+    let text = &text[after_blanks(text, 0, |c| " \t".contains(c))..];
+    let stands_apart = |word: &str| {
+        let next = end_of_the_word(text, word).map(|end| text.get(after_continuations(text, end)));
+        next.is_some_and(|next| next.is_none_or(|c| is_a_word_boundary(*c)))
+    };
+    ["&&", "||", ")", "<", ">"]
+        .iter()
+        .any(|punctuation| end_of_the_word(text, punctuation).is_some())
+        || BINARY_OPERATORS
+            .iter()
+            .chain(&["]]"])
+            .any(|word| stands_apart(word))
+}
+
 /// Where a word ends that the text starts with, over the line continuations in it.
 pub(super) fn end_of_the_word(text: &[char], word: &str) -> Option<usize> {
     let mut end = 0;
@@ -1499,21 +1564,16 @@ fn ends_in_a_comment(text: &[char]) -> bool {
 /// The text after its first blanks, line continuations and comments.
 fn without_blanks_at_the_start(mut text: &[char]) -> &[char] {
     loop {
-        text = match text {
-            ['#', rest @ ..] => {
-                let length = rest.iter().take_while(|c| **c != '\n').count();
-                &rest[length..]
-            }
-            ['\\', '\n', rest @ ..] | [' ' | '\t' | '\n', rest @ ..] => rest,
-            _ => return text,
-        };
+        text = &text[after_blanks(text, 0, |c| " \t\n".contains(c))..];
+        if text.first() != Some(&'#') {
+            return text;
+        }
+        text = &text[text.iter().take_while(|c| **c != '\n').count()..];
     }
 }
 
 pub(super) fn is_a_unary_operator(operator: &str) -> bool {
-    operator
-        .strip_prefix('-')
-        .is_some_and(|letter| letter.len() == 1 && UNARY_OPERATORS.contains(letter))
+    operator != "!" && UNARY_TEST_OPS.contains(&operator)
 }
 
 /// Where the `]` of an array index or the `}` of an expansion stands.

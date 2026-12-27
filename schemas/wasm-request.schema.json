@@ -19,14 +19,13 @@
         }
       ]
     },
-    "RequestSeverity": {
-      "description": "The minimum severity a request reports.",
+    "SeverityName": {
       "type": "string",
       "enum": [
-        "style",
-        "info",
+        "error",
         "warning",
-        "error"
+        "info",
+        "style"
       ]
     },
     "ShellName": {
@@ -130,7 +129,7 @@
       "description": "The minimum severity, `style` when unset.",
       "anyOf": [
         {
-          "$ref": "#/$defs/RequestSeverity"
+          "$ref": "#/$defs/SeverityName"
         },
         {
           "type": "null"

@@ -14,6 +14,7 @@ use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::ops::Range;
 
+use rshellcheck_core::Severity;
 use rshellcheck_core::ast::Id;
 use rshellcheck_core::ast::InnerToken;
 use rshellcheck_core::ast::Token;
@@ -206,10 +207,7 @@ fn bytes_of(lines: &Lines, key: &CommentKey) -> Option<Range<usize>> {
 
 /// ShellCheck's order of findings: by place, level, code and message.
 fn order(a: &CommentKey, b: &CommentKey) -> Ordering {
-    let level = |key: &CommentKey| {
-        let levels = ["error", "warning", "info", "style"];
-        levels.iter().position(|level| *level == key.level)
-    };
+    let level = |key: &CommentKey| Severity::from_name(&key.level);
     let by_place = (a.line, a.column).cmp(&(b.line, b.column));
     let by_kind = || (level(a), a.code, &a.message).cmp(&(level(b), b.code, &b.message));
     by_place.then_with(by_kind)

@@ -12,9 +12,10 @@ use super::Parser;
 use super::Position;
 use super::Severity;
 use super::Shell;
-use super::bash_refusals::BINARY_OPERATORS;
+use super::bash_refusals::after_blanks;
 use super::bash_refusals::after_continuations;
 use super::bash_refusals::end_of_the_word;
+use super::bash_refusals::goes_on_behind_an_operand;
 use super::located_syntax_error::LocatedSyntaxError;
 use super::located_syntax_error::NestedText;
 use super::located_syntax_error::is_before;
@@ -835,12 +836,8 @@ impl Parser {
     /// Whether the character at an index belongs to the word before it. The shell removes a
     /// backslash and the line feed after it first.
     fn word_goes_on_at(&self, index: usize) -> bool {
-        let mut index = index;
-        while self.starts_with(index, "\\\n") {
-            index += 2;
-        }
         self.input
-            .get(index)
+            .get(after_continuations(&self.input, index))
             .is_some_and(|next| !next.is_whitespace() && !"|&;<>()".contains(*next))
     }
 
@@ -885,7 +882,11 @@ impl Parser {
             }
             ErrorKind::Unopened { .. } if self.starts_a_longer_word(blamed.start) => false,
             ErrorKind::MissingCommand { .. }
-                if self.starts_a_longer_word(self.after_blanks(blamed.end)) =>
+                if self.starts_a_longer_word(after_blanks(
+                    &self.input,
+                    blamed.end,
+                    char::is_whitespace,
+                )) =>
             {
                 false
             }
@@ -1005,17 +1006,7 @@ impl Parser {
         let end = self.end_of_keyword(self.position_at(start), keyword);
         self.parse_shell_type() == Shell::Bash
             && matches!(kind, ErrorKind::Unexpected { text } if !text.starts_with(['(', ')']))
-            && self.after_blanks(self.index_of(end)) == blamed.start
-    }
-
-    fn after_blanks(&self, mut index: usize) -> usize {
-        loop {
-            index = after_continuations(&self.input, index);
-            if self.input.get(index).is_none_or(|c| !c.is_whitespace()) {
-                return index;
-            }
-            index += 1;
-        }
+            && after_blanks(&self.input, self.index_of(end), char::is_whitespace) == blamed.start
     }
 
     /// The closing keyword or bracket at an index, what opens it, and where it ends.
@@ -1049,36 +1040,11 @@ impl Parser {
 
     /// Bash continues a `[[ .. ]]` after a backslash and a line feed. This parser does not.
     fn has_an_operator_after_a_line_continuation(&self, stop: usize) -> bool {
-        const PUNCTUATION: [&str; 5] = ["<", ">", "&&", "||", ")"];
-        let gap = self.input[..stop]
-            .iter()
-            .rev()
-            .take_while(|before| " \t\\\n".contains(**before))
-            .count();
-        let mut index = stop - gap;
-        let mut is_continued = false;
-        loop {
-            if self.starts_with(index, "\\\n") {
-                is_continued = true;
-                index += 2;
-            } else if self
-                .input
-                .get(index)
-                .is_some_and(|next| " \t".contains(*next))
-            {
-                index += 1;
-            } else {
-                break;
-            }
-        }
-        is_continued
-            && (PUNCTUATION
-                .iter()
-                .any(|operator| self.starts_with(index, operator))
-                || BINARY_OPERATORS.iter().chain(&["]]"]).any(|operator| {
-                    self.starts_with(index, operator)
-                        && !self.word_goes_on_at(index + operator.len())
-                }))
+        let is_in_the_gap = |c: &char| " \t\\\n".contains(*c);
+        let start = self.input[..stop].iter().rposition(|c| !is_in_the_gap(c));
+        let rest = &self.input[start.map_or(0, |last| last + 1)..];
+        let end = after_blanks(rest, 0, |c| " \t".contains(c));
+        rest[..end].contains(&'\n') && goes_on_behind_an_operand(rest)
     }
 
     /// Whether `$'..'` and `$".."` are quotes. The dollar is text elsewhere.

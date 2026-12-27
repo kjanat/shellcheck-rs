@@ -61,32 +61,31 @@ impl Dialect {
         Self::NetbsdSh,
     ];
 
+    /// The names of upstream's `shellForExecutable` that are no [`Dialect::name`].
+    const ALIASES: [(&'static str, Self); 6] = [
+        ("bats", Self::Bash),
+        ("ash", Self::Dash),
+        ("ksh88", Self::Ksh),
+        ("ksh93", Self::Ksh),
+        ("busybox sh", Self::BusyboxSh),
+        ("busybox ash", Self::BusyboxSh),
+    ];
+
     /// Every name [`Dialect::from_name`] accepts: each [`Dialect::name`], then
     /// upstream's aliases.
-    pub const NAMES: [&'static str; 22] = [
-        "sh",
-        "bash",
-        "dash",
-        "ksh",
-        "busybox",
-        "zsh",
-        "mksh",
-        "oksh",
-        "loksh",
-        "yash",
-        "posh",
-        "bosh",
-        "osh",
-        "brush",
-        "freebsd-sh",
-        "netbsd-sh",
-        "bats",
-        "ash",
-        "ksh88",
-        "ksh93",
-        "busybox sh",
-        "busybox ash",
-    ];
+    pub const NAMES: [&'static str; Self::ALL.len() + Self::ALIASES.len()] = {
+        let mut names = [""; Self::ALL.len() + Self::ALIASES.len()];
+        let mut index = 0;
+        while index < names.len() {
+            names[index] = if index < Self::ALL.len() {
+                Self::ALL[index].name()
+            } else {
+                Self::ALIASES[index - Self::ALL.len()].0
+            };
+            index += 1;
+        }
+        names
+    };
 
     /// The upstream shell whose checks run for this dialect.
     #[must_use]
@@ -191,19 +190,10 @@ impl Dialect {
     /// [`Dialect::name`] and upstream's `shellForExecutable` aliases.
     #[must_use]
     pub fn from_name(name: &str) -> Option<Self> {
-        Some(match name {
-            "zsh" => Self::Zsh,
-            "mksh" => Self::Mksh,
-            "oksh" => Self::Oksh,
-            "loksh" => Self::Loksh,
-            "yash" => Self::Yash,
-            "posh" => Self::Posh,
-            "bosh" => Self::Bosh,
-            "osh" => Self::Osh,
-            "brush" => Self::Brush,
-            "freebsd-sh" => Self::FreebsdSh,
-            "netbsd-sh" => Self::NetbsdSh,
-            _ => return crate::data::shell_for_executable(name).map(Self::from),
+        let named = Self::ALL.into_iter().find(|dialect| dialect.name() == name);
+        named.or_else(|| {
+            let alias = Self::ALIASES.into_iter().find(|(alias, _)| *alias == name);
+            alias.map(|(_, dialect)| dialect)
         })
     }
 }
@@ -276,48 +266,30 @@ mod tests {
         }
     }
 
+    /// `shellForExecutable`.
     #[test]
-    fn upstream_aliases_agree_with_shell_for_executable() {
-        for alias in [
-            "sh",
-            "bash",
-            "bats",
-            "dash",
-            "ash",
-            "ksh",
-            "ksh88",
-            "ksh93",
-            "busybox",
-            "busybox sh",
-            "busybox ash",
+    fn upstreams_names_resolve_as_upstream_resolves_them() {
+        for (names, shell) in [
+            (&["sh"][..], Shell::Sh),
+            (&["bash", "bats"], Shell::Bash),
+            (&["busybox", "busybox sh", "busybox ash"], Shell::BusyboxSh),
+            (&["dash", "ash"], Shell::Dash),
+            (&["ksh", "ksh88", "ksh93", "oksh"], Shell::Ksh),
         ] {
-            assert_eq!(
-                Dialect::from_name(alias).map(Dialect::floor),
-                crate::data::shell_for_executable(alias),
-                "{alias}"
-            );
+            for name in names {
+                assert_eq!(
+                    Dialect::from_name(name).map(Dialect::floor),
+                    Some(shell),
+                    "{name}"
+                );
+            }
         }
-        assert_eq!(Dialect::from_name("oksh"), Some(Dialect::Oksh));
-        assert_eq!(
-            crate::data::shell_for_executable("oksh"),
-            Some(Dialect::Oksh.floor())
-        );
     }
 
     #[test]
-    fn names_lists_every_accepted_name() {
+    fn each_listed_name_is_accepted() {
         for name in Dialect::NAMES {
             assert!(Dialect::from_name(name).is_some(), "{name}");
-        }
-        for dialect in Dialect::ALL {
-            assert!(
-                Dialect::NAMES.contains(&dialect.name()),
-                "{}",
-                dialect.name()
-            );
-        }
-        for name in ["bats", "ash", "ksh88", "ksh93", "busybox sh", "busybox ash"] {
-            assert!(crate::data::shell_for_executable(name).is_some(), "{name}");
         }
     }
 

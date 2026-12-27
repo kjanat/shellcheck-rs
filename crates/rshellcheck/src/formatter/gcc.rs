@@ -16,9 +16,8 @@ fn strip_newlines(msg: &str) -> String {
 
 fn format_comment(filename: &str, c: &PositionedComment) -> String {
     let severity = match c.comment.severity {
-        Severity::ErrorC => "error",
-        Severity::WarningC => "warning",
-        _ => "note",
+        Severity::InfoC | Severity::StyleC => "note",
+        named => named.as_str(),
     };
     format!(
         "{}:{}:{}: {}: {} [SC{}]",

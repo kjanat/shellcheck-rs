@@ -51,11 +51,13 @@ pub trait System {
     /// first) and the sourced name, produce the filename to read.
     fn find_source(
         &self,
-        current_script: &str,
-        external_sources: Option<bool>,
-        source_paths: &[String],
+        _current_script: &str,
+        _external_sources: Option<bool>,
+        _source_paths: &[String],
         name: &str,
-    ) -> String;
+    ) -> String {
+        name.to_string()
+    }
 }
 
 /// `newSystemInterface`: reads nothing and resolves a name to itself.
@@ -69,16 +71,6 @@ impl System for NullSystem {
         _file: &str,
     ) -> Result<String, ErrorMessage> {
         Err("Not implemented".to_string())
-    }
-
-    fn find_source(
-        &self,
-        _current_script: &str,
-        _external_sources: Option<bool>,
-        _source_paths: &[String],
-        name: &str,
-    ) -> String {
-        name.to_string()
     }
 }
 
@@ -100,16 +92,6 @@ impl System for NoExternalSources {
         file: &str,
     ) -> Result<String, ErrorMessage> {
         Err(not_an_input(external_sources, file))
-    }
-
-    fn find_source(
-        &self,
-        _current_script: &str,
-        _external_sources: Option<bool>,
-        _source_paths: &[String],
-        name: &str,
-    ) -> String {
-        name.to_string()
     }
 }
 
@@ -223,16 +205,6 @@ impl System for MockSystem {
             None => Err("File not included in mock.".to_string()),
         }
     }
-
-    fn find_source(
-        &self,
-        _current_script: &str,
-        _external_sources: Option<bool>,
-        _source_paths: &[String],
-        name: &str,
-    ) -> String {
-        name.to_string()
-    }
 }
 
 /// `ShellCheck.Interface.Shell`.
@@ -278,6 +250,15 @@ pub enum Severity {
 }
 
 impl Severity {
+    /// Each severity, the most severe first.
+    pub const ALL: [Self; 4] = [Self::ErrorC, Self::WarningC, Self::InfoC, Self::StyleC];
+
+    /// The severity that [`Self::as_str`] gives `name` for.
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|s| s.as_str() == name)
+    }
+
     /// Lowercase name used by JSON/GCC formatters ("error", "warning", ...).
     #[must_use]
     pub const fn as_str(self) -> &'static str {

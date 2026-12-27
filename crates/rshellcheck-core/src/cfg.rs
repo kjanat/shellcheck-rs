@@ -17,9 +17,9 @@
 //!
 //! Public entry point: [`build_graph`] (Haskell `buildGraph`).
 
+use crate::analyzer_lib::commands_for_locals;
 use crate::analyzer_lib::is_array_expansion;
 use crate::analyzer_lib::is_closing_file_op;
-use crate::analyzer_lib::is_scoped_function;
 use crate::ast::AssignmentMode;
 use crate::ast::CaseClause;
 use crate::ast::CaseType;
@@ -32,6 +32,7 @@ use crate::ast_lib::get_literal_string;
 use crate::ast_lib::get_literal_string_def;
 use crate::ast_lib::oversimplify_concat;
 use crate::ast_lib::will_split;
+use crate::data::FLAG_DEFINITIONS;
 use crate::data::FLAGS_FOR_MAPFILE;
 use crate::data::FLAGS_FOR_READ;
 use crate::dialect::Dialect;
@@ -544,7 +545,8 @@ type CFW = (
 struct Ctx {
     /// Whether another command depends on whether this one succeeds.
     is_condition: bool,
-    is_function: bool,
+    /// The commands that make a variable of its own of the innermost function or Bats test.
+    commands_for_locals: &'static [&'static str],
     /// Whether a `return` ends something: a function, a Bats test or a sourced file.
     has_return: bool,
     #[cfg(test)]
@@ -557,7 +559,7 @@ impl Ctx {
     const fn new() -> Self {
         Self {
             is_condition: false,
-            is_function: false,
+            commands_for_locals: &[],
             has_return: false,
             #[cfg(test)]
             token_stack: Vec::new(),
@@ -710,17 +712,17 @@ impl Builder {
     async fn with_function_scope(
         &mut self,
         stk: &mut Stk,
-        has_scope: bool,
+        commands_for_locals: &'static [&'static str],
         f: impl AsyncFnOnce(&mut Self, &mut Stk) -> Range,
     ) -> Range {
         let end = self.new_node(CFNode::CFStructuralNode);
         let saved_ret = self.ctx.return_target;
-        let saved_fn = self.ctx.is_function;
+        let saved_commands = self.ctx.commands_for_locals;
         self.ctx.return_target = Some(end);
-        self.ctx.is_function = has_scope;
+        self.ctx.commands_for_locals = commands_for_locals;
         let body = self.with_return(stk, f).await;
         self.ctx.return_target = saved_ret;
-        self.ctx.is_function = saved_fn;
+        self.ctx.commands_for_locals = saved_commands;
         let er = node_to_range(end);
         self.link_ranges(body, &[er])
     }
@@ -847,7 +849,10 @@ impl Builder {
                 })
                 .await
             }
-            T_BatsTest { body, .. } => self.build_bats_test(stk, id, body).await,
+            T_BatsTest { body, .. } => {
+                let commands = commands_for_locals(self.dialect, t);
+                self.build_bats_test(stk, id, commands, body).await
+            }
             T_BraceGroup(body) | T_HereDoc { body, .. } => self.sequentially(stk, body).await,
 
             T_CaseExpression { word, cases } if cases.is_empty() => self.build(stk, word).await,
@@ -875,8 +880,8 @@ impl Builder {
             }
 
             T_Function { name, body, .. } => {
-                let has_scope = is_scoped_function(self.dialect, t);
-                self.build_function(stk, id, name, has_scope, body).await
+                let commands = commands_for_locals(self.dialect, t);
+                self.build_function(stk, id, name, commands, body).await
             }
 
             T_IfExpression { clauses, elses } => self.build_if(stk, id, clauses, elses).await,
@@ -1170,7 +1175,13 @@ impl Builder {
         self.link_ranges(start, &[pid, status])
     }
 
-    async fn build_bats_test(&mut self, stk: &mut Stk, id: Id, body: &Token) -> Range {
+    async fn build_bats_test(
+        &mut self,
+        stk: &mut Stk,
+        id: Id,
+        commands_for_locals: &'static [&'static str],
+        body: &Token,
+    ) -> Range {
         let status = self.new_node_range(apply_single(
             id,
             CFEffect::CFWriteVariable("status".to_string(), CFValue::CFValueInteger),
@@ -1179,11 +1190,12 @@ impl Builder {
             id,
             CFEffect::CFWriteVariable("output".to_string(), CFValue::CFValueString),
         ));
-        let is_function = std::mem::replace(&mut self.ctx.is_function, true);
+        let saved_commands =
+            std::mem::replace(&mut self.ctx.commands_for_locals, commands_for_locals);
         let main = self
             .with_return(stk, async |b, stk| b.build(stk, body).await)
             .await;
-        self.ctx.is_function = is_function;
+        self.ctx.commands_for_locals = saved_commands;
         let end = self.new_node_range(CFNode::CFDropLocalVariables);
         self.link_ranges(status, &[output, main, end])
     }
@@ -1254,14 +1266,16 @@ impl Builder {
         stk: &mut Stk,
         id: Id,
         name: &str,
-        has_scope: bool,
+        commands_for_locals: &'static [&'static str],
         body: &Token,
     ) -> Range {
         let saved_exit = self.ctx.exit_target;
         self.ctx.exit_target = None;
         let entry = self.new_node_range(CFNode::CFEntryPoint(format!("function {name}")));
         let f = self
-            .with_function_scope(stk, has_scope, async |b, stk| b.build(stk, body).await)
+            .with_function_scope(stk, commands_for_locals, async |b, stk| {
+                b.build(stk, body).await
+            })
             .await;
         let range = self.link_range(entry, f);
         self.ctx.exit_target = saved_exit;
@@ -1632,10 +1646,9 @@ impl Builder {
                 })
                 .await
             }
-            Some("declare" | "local" | "typeset") => {
-                self.handle_declare(stk, cmd_id, words, false).await
+            Some(name @ ("declare" | "local" | "typeset" | "readonly")) => {
+                self.handle_declare(stk, cmd_id, name, words).await
             }
-            Some("readonly") => self.handle_declare(stk, cmd_id, words, true).await,
             Some("printf") => {
                 self.regular_expansion_with_status(stk, cmd_id, vars, words, async |b, _stk| {
                     b.handle_printf(words)
@@ -1660,7 +1673,7 @@ impl Builder {
                 })
                 .await
             }
-            Some("DEFINE_boolean" | "DEFINE_float" | "DEFINE_integer" | "DEFINE_string") => {
+            Some(name) if FLAG_DEFINITIONS.contains(&name) => {
                 self.regular_expansion_with_status(stk, cmd_id, vars, words, async |b, _stk| {
                     b.handle_define(words)
                 })
@@ -1819,8 +1832,8 @@ impl Builder {
         &mut self,
         stk: &mut Stk,
         cmd_id: Id,
+        command: &str,
         words: &[Token],
-        is_readonly_command: bool,
     ) -> Range {
         let args = &words[1..];
 
@@ -1832,7 +1845,7 @@ impl Builder {
         let export = opts.iter().any(|s| s == "x");
         let func = opts.iter().any(|s| s == "f" || s == "F");
         // 'readonly' is like 'declare -r', except it doesn't make variables local
-        let readonly = opts.iter().any(|s| s == "r") || is_readonly_command;
+        let readonly = opts.iter().any(|s| s == "r") || command == "readonly";
 
         let mut added_props: BTreeSet<CFVariableProp> = BTreeSet::new();
         if array {
@@ -1869,7 +1882,7 @@ impl Builder {
 
         let (writer, scope): (fn(String, CFValue) -> CFEffect, _) = if global {
             (CFEffect::CFWriteGlobal, Some(Scope::GlobalScope))
-        } else if self.ctx.is_function && !is_readonly_command {
+        } else if self.ctx.commands_for_locals.contains(&command) {
             (CFEffect::CFWriteLocal, Some(Scope::LocalScope))
         } else {
             (CFEffect::CFWriteVariable, None)

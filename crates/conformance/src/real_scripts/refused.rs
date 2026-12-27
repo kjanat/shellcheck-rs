@@ -219,7 +219,8 @@ fn stop(script: &str, filename: &str, shell: Option<&str>) -> Option<String> {
         sys: Rc::new(NoExternalSources),
         ..ParseSpec::default()
     };
-    let parsed = parse_script_ignoring_disables(&spec, shell.and_then(crate::parse_dialect));
+    let parsed =
+        parse_script_ignoring_disables(&spec, shell.and_then(rshellcheck_core::Dialect::from_name));
     let Some(error) = parsed.syntax_error else {
         let has_tree = parsed.output.root.is_some();
         return (!has_tree).then(|| "without an error".to_string());

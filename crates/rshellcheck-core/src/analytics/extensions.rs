@@ -51,14 +51,14 @@ fn interpreter_suggestion(path: &str) -> Option<String> {
         "/usr/local/bin",
         "/usr/local/sbin",
     ];
-    const INTERPRETERS: &[&str] = &["env", "sh", "bash", "dash", "ksh", "zsh", "ash", "busybox"];
     if !path.starts_with('/') {
         return None;
     }
     let (directory, interpreter) = path.rsplit_once('/')?;
     // A custom interpreter or an exact standard directory gives no evidence
     // of a directory typo. Never probe the checking machine's filesystem.
-    if !INTERPRETERS.contains(&interpreter) || DIRECTORIES.contains(&directory) {
+    let is_known = interpreter == "env" || Dialect::from_name(interpreter).is_some();
+    if !is_known || DIRECTORIES.contains(&directory) {
         return None;
     }
     let components: Vec<_> = directory.split('/').collect();

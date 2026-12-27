@@ -49,8 +49,8 @@ use crate::cfg::get_braced_reference;
 use crate::cfg::is_variable_name;
 use crate::cfg_analysis::NumericalStatus;
 use crate::data::ARITHMETIC_BINARY_TEST_OPS;
-use crate::data::BINARY_TEST_OPS;
 use crate::data::UNARY_TEST_OPS;
+use crate::data::is_binary_test_op;
 use crate::interface::Replacement;
 use crate::interface::Severity;
 use crate::interface::Shell;
@@ -815,7 +815,7 @@ pub(super) fn check_quoted_cond_regex(_params: &Parameters, t: &Token, out: &mut
 /// SC2057 / SC2058 — `checkValidCondOps`.
 pub(super) fn check_valid_cond_ops(_params: &Parameters, t: &Token, out: &mut Out) {
     match &*t.inner {
-        InnerToken::TC_Binary { op, .. } if !BINARY_TEST_OPS.contains(&op.as_str()) => {
+        InnerToken::TC_Binary { op, .. } if !is_binary_test_op(op) => {
             warn(out, t.id(), 2057, "Unknown binary operator.");
         }
         InnerToken::TC_Unary { op, .. } if !UNARY_TEST_OPS.contains(&op.as_str()) => {
@@ -2168,7 +2168,7 @@ fn subshell_check_params(id: Id, first: &Token, second: &Token, out: &mut Out) {
             "(..) is a subshell. Did you mean [ .. ], a test expression?",
         );
     }
-    if ast_lib::get_literal_string(second).is_some_and(|s| BINARY_TEST_OPS.contains(&s.as_str())) {
+    if ast_lib::get_literal_string(second).is_some_and(|s| is_binary_test_op(&s)) {
         warn(
             out,
             id,

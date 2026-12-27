@@ -1232,7 +1232,6 @@ fn a_test_with_such_a_word_in_another_place_still_does_not_parse() {
         "[[ -e == $1 ]]",
         "[[ -y ==\n$1 ]]",
         "[ $1 == ]x ]",
-        "[ -foo == $1 ]",
     ] {
         assert!(!is_analysed(Shell::Bash, script), "{script}");
     }
@@ -1779,13 +1778,56 @@ fn a_dash_of_a_word_processor_is_one_where_an_operator_belongs() {
         assert_eq!(codes(Shell::Bash, test), expected, "{test}");
     }
     // The shell refuses the test, and what stands below it is still read.
-    let codes = codes(Shell::Bash, "[ \"$1\" –a \"$2\" ]\necho $x");
-    assert_eq!(
-        codes.iter().filter(|code| **code == 1100).count(),
-        1,
-        "{codes:?}"
-    );
-    assert!(codes.contains(&2086), "{codes:?}");
+    for (test, expected) in [
+        ("[ \"$1\" –a \"$2\" ]", vec![1100, 2166]),
+        ("[ \"$1\" —o \"$2\" ]", vec![1100, 2166]),
+        ("[ \\( –f –f \\) ]", vec![1100]),
+    ] {
+        let mut expected = expected;
+        expected.push(2086);
+        assert_eq!(
+            codes(Shell::Bash, &format!("{test}\necho $1")),
+            expected,
+            "{test}"
+        );
+    }
+}
+
+/// Each shell takes a word where no operator can stand for a text, whatever it looks like: bash,
+/// dash, busybox, ksh93, mksh, yash and zsh agree on these, but that zsh has no `\<`.
+#[test]
+fn a_word_like_an_operator_is_a_text_where_none_belongs() {
+    let words = ["-f", "-n", "-foo", "-é", "–f", "\\)", "foo", "\"$1\"", "!"];
+    let tests = |left: &str, operator: &str| -> String {
+        let forms = words.map(|right| {
+            let test = format!("{left} {operator} {right}");
+            format!(
+                "[ {test} ]\n[ ! {test} ]\n[ \\( {test} \\) ]\n[ {test} -a \"$2\" ]\n\
+                 [ {left} \\\n {operator} {right} 2>/dev/null ]\n"
+            )
+        });
+        forms.concat()
+    };
+    for shell in [Shell::Bash, Shell::Dash, Shell::Ksh] {
+        for left in &words[..8] {
+            for operator in ["=", "!=", "\"=\"", "\\<", "-nt"] {
+                let codes = codes(shell, &format!("{}echo $1", tests(left, operator)));
+                let is_read = codes.last() == Some(&2086) && !codes.contains(&1100);
+                assert!(is_read, "{shell:?} {left} {operator}");
+            }
+        }
+    }
+    let text_before_a = "[ -f -a \"$1\" ]";
+    let regex = "[ -f =~ \"$1\" ]";
+    assert!(is_analysed(Shell::Bash, text_before_a) && is_analysed(Shell::Ksh, regex));
+    for (shell, test) in [
+        (Shell::Dash, text_before_a),
+        (Shell::BusyboxSh, text_before_a),
+        (Shell::Bash, regex),
+        (Shell::Dash, regex),
+    ] {
+        assert!(!is_analysed(shell, test), "{shell:?} {test}");
+    }
 }
 
 /// `/etc/rc.common` of `OpenWrt` sources the script, and reads these variables.
@@ -2264,7 +2306,7 @@ fn a_test_that_no_command_can_be_still_ends_the_parse() {
         "[ a ] b (c)",
         "if[ a b ]",
     ] {
-        let codes = codes(Shell::Bash, &format!("{test}\necho $x"));
+        let codes = codes(Shell::Bash, &format!("{test}\necho $1"));
         assert!(!codes.contains(&2154), "{test}: {codes:?}");
     }
 }

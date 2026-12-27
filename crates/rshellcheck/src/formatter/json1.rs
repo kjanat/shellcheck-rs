@@ -40,7 +40,7 @@ pub struct Comment {
     /// The severity: `error`, `warning`, `info` or `style`.
     #[cfg_attr(
         feature = "schema",
-        schemars(extend("enum" = ["error", "warning", "info", "style"]))
+        schemars(extend("enum" = rshellcheck_core::Severity::ALL.map(rshellcheck_core::Severity::as_str)))
     )]
     pub level: String,
     /// The SC code, without the `SC` prefix.

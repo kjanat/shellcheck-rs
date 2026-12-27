@@ -69,6 +69,8 @@ mod syntax_errors;
 mod tests;
 mod words;
 
+pub use conditions::is_a_dash;
+pub use directives::EXTENDED_ANALYSIS_VALUES;
 pub use directives::parse_config;
 pub use directives::read_extended_analysis_value;
 
@@ -351,6 +353,8 @@ pub struct Parser {
     /// Where the text after the last `[ .. ]` starts. The shell passes that text
     /// to `[` as arguments.
     after_single_bracket_test: Option<Position>,
+    /// How many groups are open in the innermost `[ .. ]` or `[[ .. ]]`.
+    open_test_groups: usize,
     /// The index of the last `[` with an expansion in the place of an operator.
     unknown_test_operator: Option<usize>,
     /// The redirections between the brackets of a `[ .. ]` that is not read to its end yet, with
@@ -551,6 +555,7 @@ impl Parser {
             suspect_quotes: Vec::new(),
             revision_brace_end: None,
             after_single_bracket_test: None,
+            open_test_groups: 0,
             unknown_test_operator: None,
             test_redirections: Vec::new(),
             tests_by_word: BTreeMap::new(),

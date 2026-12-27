@@ -33,11 +33,9 @@ use std::path::Path;
 use std::path::PathBuf;
 
 use rshellcheck_core::Dialect;
-use rshellcheck_core::data::SUPPORTED_SHELL_DIALECTS;
 use rshellcheck_core::interface::CheckSpec;
 use rshellcheck_core::interface::ColorOption;
 use rshellcheck_core::interface::Severity;
-use rshellcheck_core::interface::Shell;
 use rshellcheck_core::optional_checks;
 use rshellcheck_core::parser::read_extended_analysis_value;
 
@@ -47,7 +45,6 @@ use crate::option_table::ArgKind;
 use crate::option_table::COLORS;
 use crate::option_table::OPTS;
 use crate::option_table::OptDef;
-use crate::option_table::SEVERITIES;
 pub use crate::option_table::SUPPORTED_FORMATS;
 
 /// What the caller should do after parsing.
@@ -451,20 +448,6 @@ fn parse_codes(value: Option<&str>) -> ControlFlow<Outcome, Vec<i64>> {
     ControlFlow::Continue(codes)
 }
 
-/// `shellForExecutable` (ShellCheck.Data): maps interpreter names, including
-/// the established aliases, to one of upstream's five shells.
-#[must_use]
-pub fn parse_shell(s: &str) -> Option<Shell> {
-    rshellcheck_core::data::shell_for_executable(s)
-}
-
-/// Resolves a dialect name or executable alias such as `ksh93`.
-/// Use [`parse_shell_flag`] for the CLI’s `--shell` option.
-#[must_use]
-pub fn parse_dialect(s: &str) -> Option<Dialect> {
-    Dialect::from_name(s)
-}
-
 /// `Flag "enable"`: the non-empty names in a comma-separated list, each
 /// `all` or an optional check.
 fn enabled_checks(value: &str) -> Result<Vec<String>, Outcome> {
@@ -491,19 +474,7 @@ fn enabled_checks(value: &str) -> Result<Vec<String>, Outcome> {
 /// rejected, as upstream does.
 #[must_use]
 pub fn parse_shell_flag(s: &str) -> Option<Dialect> {
-    let dialect = Dialect::from_name(s)?;
-    (SUPPORTED_SHELL_DIALECTS.contains(&s) || (dialect.is_added() && dialect.name() == s))
-        .then_some(dialect)
-}
-
-fn parse_severity(s: &str) -> Option<Severity> {
-    Some(match s {
-        "error" => Severity::ErrorC,
-        "warning" => Severity::WarningC,
-        "info" => Severity::InfoC,
-        "style" => Severity::StyleC,
-        _ => return None,
-    })
+    Dialect::from_name(s).filter(|dialect| dialect.name() == s)
 }
 
 /// The options folded so far, flag by flag.
@@ -594,8 +565,11 @@ fn parse_option(flag: &Flag, o: &mut Folded) -> ControlFlow<Outcome> {
             }
         }
         "severity" => {
-            let Some(sev) = parse_severity(flag.value.as_deref().unwrap_or("")) else {
-                return ControlFlow::Break(support_error("severity", &SEVERITIES));
+            let Some(sev) = Severity::from_name(flag.value.as_deref().unwrap_or("")) else {
+                return ControlFlow::Break(support_error(
+                    "severity",
+                    &Severity::ALL.map(Severity::as_str),
+                ));
             };
             o.spec.min_severity = sev;
         }
@@ -837,6 +811,7 @@ fn support_error(name: &str, valid: &[&str]) -> Outcome {
 mod tests {
     use super::*;
     use rshellcheck_core::interface::ExtendedAnalysisMode;
+    use rshellcheck_core::interface::Shell;
 
     fn args(a: &[&str]) -> Vec<String> {
         a.iter().map(std::string::ToString::to_string).collect()
@@ -1344,9 +1319,6 @@ mod tests {
 
     #[test]
     fn shell_takes_upstreams_names_and_the_added_dialects_but_no_aliases() {
-        for name in SUPPORTED_SHELL_DIALECTS {
-            assert!(parse_shell_flag(name).is_some(), "{name}");
-        }
         for dialect in Dialect::ALL {
             assert_eq!(parse_shell_flag(dialect.name()), Some(dialect));
         }
@@ -1405,16 +1377,6 @@ mod tests {
             assert_eq!(c.spec_template.shell_type_override, Some(shell), "{name}");
         }
         assert_eq!(run(&["-"]).spec_template.shell_type_override, None);
-    }
-
-    #[test]
-    fn parse_shell_names_upstream_shells_only() {
-        assert_eq!(parse_shell("bats"), Some(Shell::Bash));
-        assert_eq!(parse_shell("oksh"), Some(Shell::Ksh));
-        assert_eq!(parse_shell("busybox ash"), Some(Shell::BusyboxSh));
-        assert_eq!(parse_shell("zsh"), None);
-        assert_eq!(parse_dialect("oksh"), Some(Dialect::Oksh));
-        assert_eq!(parse_dialect("zsh"), Some(Dialect::Zsh));
     }
 
     #[test]
