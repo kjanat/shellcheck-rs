@@ -1,6 +1,7 @@
 //! Checks on how commands are invoked, from `ShellCheck.Analytics`.
 use crate::analyzer_lib::Out;
 use crate::analyzer_lib::Parameters;
+use crate::analyzer_lib::StackData;
 use crate::analyzer_lib::err;
 use crate::analyzer_lib::err_with_fix;
 use crate::analyzer_lib::fix_with;
@@ -1064,7 +1065,8 @@ fn may_assign_in_an_expansion(params: &Parameters, command: &Token, op: &Token) 
 /// a text.
 fn may_be_set_unseen(params: &Parameters, name: &str) -> bool {
     // The shell sets these by itself, as `getopts` does `OPTARG`.
-    let mut found = crate::data::INTERNAL_VARIABLES.contains(&name);
+    let mut found = crate::data::INTERNAL_VARIABLES.contains(&name)
+        || is_a_local_that_another_function_sets(params, name);
     params.root.visit_preorder(&mut |t| {
         let words = match &*t.inner {
             InnerToken::T_SimpleCommand { assignments, words } => {
@@ -1126,9 +1128,11 @@ fn may_be_set_unseen(params: &Parameters, name: &str) -> bool {
                     .any(|text| {
                         match command {
                             Some("getopts") => text == name,
-                            // In dash, `local n` keeps the value that `n` has outside.
+                            // In dash, `local n` keeps the value that `n` has outside, and
+                            // `declare -p n` only prints it.
                             Some("local" | "declare" | "typeset") => {
                                 params.dialect != Dialect::Bash && text == name
+                                    || text.starts_with('-') && text.contains('p')
                             }
                             // The name can stand in the same word, as in `wait -pn`.
                             Some("wait") => {
@@ -1163,6 +1167,47 @@ fn may_be_set_unseen(params: &Parameters, name: &str) -> bool {
         };
     });
     found
+}
+
+/// Whether a function has `name` as a local variable, and another function sets the one that it
+/// finds. The graph forgets that at the end of the second one, also where the first one calls it.
+fn is_a_local_that_another_function_sets(params: &Parameters, name: &str) -> bool {
+    let function_of = |token: &Token| {
+        let mut path = crate::analyzer_lib::path_iter(params, token);
+        path.find(|t| matches!(&*t.inner, InnerToken::T_Function { .. }))
+            .map(Token::id)
+    };
+    let mut owners = std::collections::HashSet::new();
+    let mut setters = std::collections::HashSet::new();
+    params.root.visit_preorder(&mut |t| {
+        let InnerToken::T_SimpleCommand { words, .. } = &*t.inner else {
+            return;
+        };
+        let has_the_name = || {
+            words.iter().skip(1).any(|word| match &*word.inner {
+                InnerToken::T_Assignment { var, .. } => var == name,
+                _ => ast_lib::get_literal_string(word).as_deref() == Some(name),
+            })
+        };
+        match crate::analyzer_lib::get_command_name(t).as_deref() {
+            Some("local" | "declare" | "typeset") if has_the_name() => {
+                owners.extend(function_of(t));
+            }
+            Some("unset") if has_the_name() => setters.extend(function_of(t)),
+            _ => {}
+        }
+    });
+    if owners.is_empty() {
+        return false;
+    }
+    for data in &params.variable_flow {
+        if let StackData::Assignment(_, token, variable, _) = data
+            && variable == name
+        {
+            setters.extend(function_of(token));
+        }
+    }
+    !setters.is_subset(&owners)
 }
 
 /// Whether a `printf` can have `%n` in its format, which sets the variable that an argument names.

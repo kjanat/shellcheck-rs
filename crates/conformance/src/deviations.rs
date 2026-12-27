@@ -5988,6 +5988,18 @@ mod tests {
     fn a_variable_that_a_command_sets_in_an_unusual_way_keeps_the_finding() {
         let lost = [
             "n=a; f() { local -I n; x=$(cd /missing)${n:+$(true)}; }; f",
+            "n=a; f() { declare -p n; x=$(cd /missing)${n:+$(true)}; }; f",
+            "n=a; f() { local -p n; x=$(cd /missing)${n:+$(true)}; }; f",
+            "n=a; f() { typeset -xp n; x=$(cd /missing)${n:+$(true)}; }; f",
+            "n=a; f() { export -p n; x=$(cd /missing)${n:+$(true)}; }; f",
+            "n=a; f() { readonly -p n; x=$(cd /missing)${n:+$(true)}; }; f",
+            "n=a; f() { declare -F n; x=$(cd /missing)${n:+$(true)}; }; f",
+            "n=a; f() { declare -g n; x=$(cd /missing)${n:+$(true)}; }; f",
+            "g() { n=a; }; f() { local n=; g; x=$(cd /missing)${n:+$(true)}; }; f",
+            "g() { read n <<<a; }; f() { local n=; g; x=$(cd /missing)${n:+$(true)}; }; f",
+            "g() { : $((n=1)); }; f() { local n=; g; x=$(cd /missing)${n:+$(true)}; }; f",
+            "g() { h() { n=a; }; h; }; f() { local n=; g; x=$(cd /missing)${n:+$(true)}; }; f",
+            "g() { unset n; }; f() { local n=/dev/null; g; x=$(cd /missing) >\"${n:-$(echo /dev/null)}\"; }; f",
             "n=; IF_SET command read n <<<a; f",
             "n=; IF_SET builtin read n <<<a; f",
             "n=; IF_SET command export n=a; f",
@@ -6020,6 +6032,9 @@ mod tests {
         ];
         let silent = [
             "n=a; f() { local n; x=$(cd /missing)${n:+$(true)}; }; f",
+            "n=a; f() { declare +x n; x=$(cd /missing)${n:+$(true)}; }; f",
+            "n=a; f() { declare -a n; x=$(cd /missing)${n:+$(true)}; }; f",
+            "g() { local n=a; }; f() { local n=; g; x=$(cd /missing)${n:+$(true)}; }; f",
             "n=; IF_SET printf '%%n %s' n; f",
             "n=; IF_SET printf '%s\\n' n; f",
             "n=; IF_SET echo a | read n; f",
