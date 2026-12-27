@@ -84,6 +84,8 @@
 - `#!/usr/bin/env -S 'bash` and `#!/usr/bin/env -S '' bash` get SC1008, as in
   ShellCheck. `env` starts no shell for a text with an open quote or an empty
   first word. Such a line got no warning.
+- `#!/usr/bin/env -S -u X bash` gets no SC1008: the `X` belongs to `-u`. ShellCheck gives
+  one. `#!/usr/bin/env -S ${PROG} "` gets it, as in ShellCheck: `env` refuses the open quote.
 - `curl http://h/a&été` gets SC1132, as in ShellCheck. The `&` ends the command
   before a letter outside ASCII that has a case too.
 - `echo 'l'été est lé'` gets SC1011, and `"foo`, a line feed and `bar"été` get

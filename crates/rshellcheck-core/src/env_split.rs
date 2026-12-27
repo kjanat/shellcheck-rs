@@ -27,20 +27,21 @@ pub fn split_prefix(input: &str) -> Vec<String> {
     decode(input).unwrap_or_else(|stop| stop.words)
 }
 
-/// Whether decoding ends at a `${NAME}`, which `env` replaces with a value that is unknown here.
+/// Whether the text is well formed and has a `${NAME}`, which `env` replaces with a value that is
+/// unknown here.
 pub fn stops_at_an_expansion(input: &str) -> bool {
     decode(input).is_err_and(|stop| stop.is_at_an_expansion)
 }
 
-/// Where decoding ends before the end of the text.
+/// Why the words of a text are not all known.
 struct Stop {
-    /// The complete words before it.
+    /// The complete words before the first unknown one.
     words: Vec<String>,
     is_at_an_expansion: bool,
 }
 
-/// Whether `{NAME}` starts the text. `env` stops with an error at any other `$`.
-fn is_a_name_in_braces(mut text: impl Iterator<Item = char>) -> bool {
+/// Whether `{NAME}` starts the text, and reads it. `env` stops with an error at any other `$`.
+fn is_a_name_in_braces(text: &mut impl Iterator<Item = char>) -> bool {
     let is_in_a_name = |c: char| c == '_' || c.is_ascii_alphanumeric();
     text.next() == Some('{')
         && text
@@ -57,6 +58,9 @@ fn decode(input: &str) -> Result<Vec<String>, Stop> {
     let mut words = Vec::new();
     // None means the next character starts a token; Some("") is an empty token.
     let mut word: Option<String> = None;
+    // The words before the first `${NAME}`. `env` still reads the text behind it, and refuses it
+    // when that is malformed.
+    let mut before_an_expansion = None;
     let mut quote = Quote::Unquoted;
     let mut chars = input.chars().peekable();
     while let Some(ch) = chars.next() {
@@ -84,10 +88,11 @@ fn decode(input: &str) -> Result<Vec<String>, Stop> {
             }
             '#' if word.is_none() => break,
             '$' if quote != Quote::Single => {
-                return Err(Stop {
-                    words,
-                    is_at_an_expansion: is_a_name_in_braces(chars),
-                });
+                if !is_a_name_in_braces(&mut chars) {
+                    return Err(malformed(before_an_expansion.unwrap_or(words)));
+                }
+                before_an_expansion.get_or_insert_with(|| words.clone());
+                word.get_or_insert_default();
             }
             '\\' => {
                 if quote == Quote::Single && !matches!(chars.peek(), Some('\\' | '\'')) {
@@ -95,7 +100,7 @@ fn decode(input: &str) -> Result<Vec<String>, Stop> {
                     continue;
                 }
                 let Some(escaped) = chars.next() else {
-                    return Err(malformed(words));
+                    return Err(malformed(before_an_expansion.unwrap_or(words)));
                 };
                 match escaped {
                     '_' if quote == Quote::Unquoted => {
@@ -106,7 +111,7 @@ fn decode(input: &str) -> Result<Vec<String>, Stop> {
                     'c' if quote == Quote::Unquoted => break,
                     _ => {
                         let Some(decoded) = decode_escape(escaped) else {
-                            return Err(malformed(words));
+                            return Err(malformed(before_an_expansion.unwrap_or(words)));
                         };
                         word.get_or_insert_default().push(decoded);
                     }
@@ -116,7 +121,13 @@ fn decode(input: &str) -> Result<Vec<String>, Stop> {
         }
     }
     if quote != Quote::Unquoted {
-        return Err(malformed(words));
+        return Err(malformed(before_an_expansion.unwrap_or(words)));
+    }
+    if let Some(words) = before_an_expansion {
+        return Err(Stop {
+            words,
+            is_at_an_expansion: true,
+        });
     }
     if let Some(word) = word {
         words.push(word);
@@ -261,6 +272,31 @@ mod tests {
             "$SHELL", "$", "${", "${}", "${1}", "${A", "${A-b}", "'zsh", "zsh\\q", "zsh",
         ] {
             assert!(!stops_at_an_expansion(input), "{input:?}");
+        }
+    }
+
+    /// GNU `env` 9.4 refuses each of the first list, whatever the value of the variable. It runs
+    /// the ones in the second.
+    #[test]
+    fn the_text_behind_an_expansion_has_to_be_well_formed() {
+        for input in [
+            "${SHELL} \"",
+            "${SHELL} '",
+            "\"${SHELL}",
+            "${SHELL} \\q",
+            "${SHELL} \\",
+            "${SHELL} $",
+            "${SHELL} ${1}",
+        ] {
+            assert!(!stops_at_an_expansion(input), "{input:?}");
+        }
+        for input in [
+            "${SHELL} '\"'",
+            "${SHELL} # \"",
+            "${SHELL} \\c\"",
+            "${SHELL} -${FLAGS}",
+        ] {
+            assert!(stops_at_an_expansion(input), "{input:?}");
         }
     }
 }

@@ -6,12 +6,12 @@ a faithful port and gating it against the Haskell binary as an oracle.
 Correct output comes first. An entry's **Port** line says whether the port
 already differs. An entry that the port still reproduces is a bug to fix here.
 A difference needs a *sanctioned deviation*, a class that the conformance
-harness proves from evidence it gathers while comparing. Today there are twenty
+harness proves from evidence it gathers while comparing. These are the
 classes: `upstream-false-parse-error` (the oracle rejects or misreads the file,
 the port does not, the shell agrees with the port, and the oracle gives the
 port's findings for a twin of the script that it does parse),
 `interpreter-path-typo`, `upstream-function-tail-cd`,
-`completed-statement-notes`, `unclosed-test-quote`,
+`completed-statement-notes`, `unclosed-test-quote`, `env-split-shebang`,
 `added-dialect`, `stable-trap-variables`, `equal-constants`,
 `backticks-over-lines`, `backticks-end-here-document`,
 `signal-only-cleanup-trap`, `refused-by-bash`, `split-keyword`,
@@ -2520,6 +2520,41 @@ and one at which the shell stops while the error blames another word, as the `el
 different.
 
 Both tools still miss `[[` with a line continuation between the brackets.
+
+## SC1008: `env -S` in a shebang
+
+```sh
+printf '%s\n' '#!/usr/bin/env -S -u X bash' 'echo hi' | shellcheck -f gcc -
+printf '%s\n' '#!/usr/bin/env -S ${PROG}' 'echo hi' | shellcheck -f gcc -
+```
+
+Both give:
+
+```
+-:1:1: error: This shebang was unrecognized. ShellCheck only supports sh/bash/dash/ksh/'busybox sh'. Add a 'shell' directive to specify. [SC1008]
+```
+
+**What the shell does**
+
+`env` from GNU coreutils 9.4, with these two as `e1` and `e2`, a third one with an open quote
+behind the variable, and `echo "$0"` as the second line:
+
+```
+$ ./e1
+./e1
+$ PROG=/bin/bash ./e2
+./e2
+$ PROG=/bin/bash ./e3
+/usr/bin/env: no terminating quote in -S string
+```
+
+**Port: diverges.** Deviation `env-split-shebang`. ShellCheck skips the words that start with
+`-` and takes the next one for the program, so `-u X`, `-C dir` and `-a name` give it the
+operand. The port knows these options of `env`. Where the program comes from a variable, its
+name is unknown, and the port checks the script as bash and gives no SC1008. `env` refuses the
+third one for any value, and both tools give SC1008. The harness takes the shell that the port
+reads and asks ShellCheck about the script with `--shell` for it. The port must find the same.
+ShellCheck must also give the SC1008 for the shebang alone.
 
 ## SC2154: a `-` or a `?` after a line feed in an expansion
 
