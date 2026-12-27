@@ -155,6 +155,8 @@
   `[ "$a" -eq 10 ] && [[ "$a" -eq 010 ]]`, which is true for `a=010`, for a number
   outside -2^63 to 2^63 - 1 in `[[ ]]` or `(( ))`, which can wrap around to the
   other one, and in bash for `$'\cA'` and `$'\x01'`, which are the same character.
+- SC2051 and SC2175 stay silent for a `$` that is text in a list, as in `{a,'$..2'}`.
+  ShellCheck warns there.
 - SC2016 also finds a command in backticks that starts on the line after the
   backtick, with or without an indent, when the backticks hold the whole quoted
   text. It stays silent for a Markdown code fence in a quoted text, such as
