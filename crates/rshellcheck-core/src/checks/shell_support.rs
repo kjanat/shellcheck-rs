@@ -56,6 +56,7 @@ use crate::cfg::get_braced_reference;
 use crate::cfg::is_variable_char;
 use crate::cfg::is_variable_name;
 use crate::dialect::Dialect;
+use crate::interface::PositionedComment;
 use crate::interface::Shell;
 
 /// `ForShell shells f`: runs `f` only when the script's dialect is one of
@@ -223,11 +224,42 @@ fn for_decimals(_p: &Parameters, t: &Token, out: &mut Out) {
 }
 
 fn brace_expansion_vars(p: &Parameters, t: &Token, out: &mut Out) {
+    brace_expansion_vars_where(p, t, out, |list, element| {
+        list.len() == 1 || has_range_with_an_expansion(element)
+    });
+}
+
+/// The SC2051 and SC2175 of ShellCheck that the port withholds, for a `$` that is only text in one of
+/// several elements, as in `{a,'$..2'}`. The shell takes no range for one of those.
+#[must_use]
+pub fn withheld_brace_expansion_warnings(p: &Parameters) -> Vec<PositionedComment> {
+    let mut out = Out::new();
+    p.root.visit_preorder(&mut |t| {
+        brace_expansion_vars_where(p, t, &mut out, |list, element| {
+            list.len() > 1 && !has_range_with_an_expansion(element)
+        });
+    });
+    out.iter()
+        .map(|tc| crate::checker::token_to_position(tc, &p.token_positions))
+        .collect()
+}
+
+fn has_range_with_an_expansion(element: &Token) -> bool {
+    let s = brace_element_to_string(element, EXPANSION);
+    s.contains("\0..") || s.contains("..\0")
+}
+
+fn brace_expansion_vars_where(
+    p: &Parameters,
+    t: &Token,
+    out: &mut Out,
+    is_reported: impl Fn(&[Token], &Token) -> bool,
+) {
     if let InnerToken::T_BraceExpansion(list) = &*t.inner {
         let id = t.id();
         for element in list {
-            let s = brace_element_to_string(element);
-            if s.contains("$..") || s.contains("..$") {
+            let s = brace_element_to_string(element, "$");
+            if (s.contains("$..") || s.contains("..$")) && is_reported(list, element) {
                 if is_evaled(p, element) {
                     style(
                         out,
@@ -248,15 +280,20 @@ fn brace_expansion_vars(p: &Parameters, t: &Token, out: &mut Out) {
     }
 }
 
-/// `toString`: `getLiteralStringExt literalExt` where `literalExt` yields "$"
-/// for `$`-expansions and "-" for anything else non-literal.
-fn brace_element_to_string(t: &Token) -> String {
+/// What stands for an expansion where a `$` in the text must not look like one.
+const EXPANSION: &str = "\0";
+
+/// `toString`: `getLiteralStringExt literalExt` where `literalExt` yields `expansion`, "$" in
+/// ShellCheck, for `$`-expansions and "-" for anything else non-literal.
+fn brace_element_to_string(t: &Token, expansion: &str) -> String {
     use InnerToken::T_DollarArithmetic;
     use InnerToken::T_DollarBraced;
     use InnerToken::T_DollarExpansion;
     crate::ast_lib::get_literal_string_ext(t, &|part| {
         Some(match part {
-            T_DollarBraced { .. } | T_DollarExpansion(_) | T_DollarArithmetic(_) => "$".to_string(),
+            T_DollarBraced { .. } | T_DollarExpansion(_) | T_DollarArithmetic(_) => {
+                expansion.to_string()
+            }
             _ => "-".to_string(),
         })
     })
@@ -2001,6 +2038,29 @@ mod tests {
     #[test]
     fn prop_checkBraceExpansionVars3() {
         assert!(emits(brace_expansion_vars, "eval echo DSC{0001..$n}.jpg"));
+    }
+
+    /// Bash prints the `$` in each of the first list, and makes no range of the text around it.
+    #[test]
+    fn a_dollar_that_is_text_in_a_brace_list_is_no_variable_in_a_range() {
+        for script in [
+            "echo {a,'$..2'}",
+            "echo {a,1..'$'}",
+            "echo {a,\\$..2}",
+            "echo {a,$..2}",
+            "echo {a,\"\\$..2\"}",
+            "echo {a,$'$..2'}",
+            "eval echo {a,'$..2'}",
+        ] {
+            assert!(!emits(brace_expansion_vars, script), "{script}");
+        }
+        for script in [
+            "echo {a,1..$n}",
+            "echo {a,\"$n\"..2}",
+            "echo {'$..2',1..$n}",
+        ] {
+            assert!(emits(brace_expansion_vars, script), "{script}");
+        }
     }
 
     #[test]

@@ -165,6 +165,12 @@ const TEXT_OVER_LINES: Deviation = Deviation {
            lines for all of it",
 };
 
+const BRACE_LIST_WITH_A_DOLLAR: Deviation = Deviation {
+    id: "brace-list-with-a-dollar",
+    what: "the port withholds SC2051 and SC2175 where the `$` next to `..` is text in one of several \
+           elements in braces, which are no range",
+};
+
 const SHORT_ESCAPE: Deviation = Deviation {
     id: "short-escape",
     what: "the port reads the escape after a short one in $'..', as the shell does, and upstream \
@@ -951,7 +957,7 @@ type WithheldWarnings = fn(
 ) -> Vec<rshellcheck_core::interface::PositionedComment>;
 
 /// The classes of warnings the port withholds, with their codes and what lists them.
-const WITHHELD: [(&Deviation, &[i64], WithheldWarnings); 2] = [
+const WITHHELD: [(&Deviation, &[i64], WithheldWarnings); 3] = [
     (
         &STABLE_TRAP_VARIABLES,
         &[2064],
@@ -961,6 +967,11 @@ const WITHHELD: [(&Deviation, &[i64], WithheldWarnings); 2] = [
         &EQUAL_CONSTANTS,
         &[2055, 2056, 2252, 2333, 2334],
         rshellcheck_core::analytics::withheld_equal_constant_warnings,
+    ),
+    (
+        &BRACE_LIST_WITH_A_DOLLAR,
+        &[2051, 2175],
+        rshellcheck_core::checks::shell_support::withheld_brace_expansion_warnings,
     ),
 ];
 
@@ -3238,7 +3249,7 @@ fn codes(keys: &[CommentKey]) -> Vec<i64> {
     keys.iter().map(|k| k.code).collect()
 }
 
-const CLASSES: [&Deviation; 21] = [
+const CLASSES: &[&Deviation] = &[
     &LETTERS_OUTSIDE_ASCII,
     &BACKTICKS_END_HERE_DOCUMENT,
     &SPLIT_KEYWORD,
@@ -3253,6 +3264,7 @@ const CLASSES: [&Deviation; 21] = [
     &BACKTICKS_OVER_LINES,
     &GUARD_AFTER_LINE_FEED,
     &STABLE_TRAP_VARIABLES,
+    &BRACE_LIST_WITH_A_DOLLAR,
     &EQUAL_CONSTANTS,
     &ADDED_DIALECT,
     &COMPLETED_PARSE_NOTES,
@@ -3293,7 +3305,7 @@ pub fn sanctioned(
     oracle: &[CommentKey],
     runner: Option<&Oracle>,
 ) -> Vec<&'static Deviation> {
-    explain(&CLASSES, script, filename, shell, port, oracle, runner)
+    explain(CLASSES, script, filename, shell, port, oracle, runner)
         .filter(|classes| {
             classes.is_empty() || is_confirmed(script, filename, shell, oracle, runner)
         })
@@ -5553,7 +5565,7 @@ mod tests {
         let script = "#!/bin/bash\nsource \"$é\"\nif\n";
         let (port, oracle) = both(script, None, &runner);
         for class in [&COMPLETED_PARSE_NOTES, &LETTERS_OUTSIDE_ASCII] {
-            let others = except(&CLASSES, class);
+            let others = except(CLASSES, class);
             let explained = explain(&others, script, "-", None, &port, &oracle, Some(&runner));
             assert!(explained.is_none(), "{}", class.id);
         }
@@ -6180,6 +6192,36 @@ mod tests {
         let (comments, _) = runner.check_one(different, None).expect("oracle runs");
         let oracle = crate::oracle_keys(&comments);
         assert!(sanctioned(different, "-", None, &[], &oracle, None).is_empty());
+    }
+
+    #[test]
+    fn a_warning_about_a_dollar_in_a_brace_list_is_sanctioned_at_its_place_only() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        let check = |script: &str| {
+            let (comments, _) = runner.check_one(script, None).expect("oracle runs");
+            let port = crate::port_keys(script, "-", None).expect("port");
+            (port, crate::oracle_keys(&comments))
+        };
+        for script in [
+            "#!/bin/bash\necho {a,'$..2'}\n",
+            "#!/bin/bash\neval echo {a,\\$..2}\n",
+        ] {
+            let (port, oracle) = check(script);
+            let sanctions =
+                |oracle: &[CommentKey]| ids(&sanctioned(script, "-", None, &port, oracle, None));
+            assert_eq!(port, [], "{script}");
+            assert_eq!(sanctions(&oracle), ["brace-list-with-a-dollar"], "{script}");
+            let mut unrelated = oracle.clone();
+            unrelated.push(key(9999));
+            assert_eq!(sanctions(&unrelated), [""; 0]);
+            let mut shifted = oracle;
+            shifted[0].column += 1;
+            assert_eq!(sanctions(&shifted), [""; 0]);
+        }
+        let (port, oracle) = check("#!/bin/bash\necho {a,1..$n}\n");
+        assert_eq!(port, oracle);
     }
 
     #[test]
@@ -9152,7 +9194,7 @@ mod tests {
                 let oracle = [&oracle, more].concat();
                 let (port, runner) = (&port, Some(&runner));
                 assert_eq!(sanctions(port, &oracle, runner), [""; 0], "{script}");
-                let classes = explain(&CLASSES, script, "-", None, port, &oracle, runner);
+                let classes = explain(CLASSES, script, "-", None, port, &oracle, runner);
                 ids(&classes.unwrap_or_default())
             };
             let first = &port[0];
