@@ -6044,6 +6044,71 @@ mod tests {
         assert_sc2164_follows("dash", &["n=; IF_SET f"], false);
     }
 
+    /// A tilde gives the text of a variable, which may be empty.
+    #[test]
+    fn a_variable_with_a_tilde_keeps_the_finding() {
+        let lost = [
+            "HOME=; n=~; IF_EMPTY f",
+            "HOME=; IF_EMPTY for n in ~; do f; done",
+            "HOME=; IF_EMPTY declare n=~; f",
+            "HOME=; IF_EMPTY export n=~; f",
+            "HOME=; IF_EMPTY readonly n=~; f",
+            "OLDPWD=; n=~-; IF_EMPTY f",
+            "PWD=; n=~+; IF_EMPTY f",
+            "HOME=; IF_EMPTY : ${n:=~}; f",
+            "HOME=; n=${u:-~}; IF_EMPTY f",
+            "HOME=; f() { local n=~; x=$(cd /missing) >\"${n:-$(echo /dev/null)}\"; }; f",
+            "HOME=; IF_EMPTY read n <<<~; f",
+            "HOME=; IF_EMPTY printf -v n %s ~; f",
+        ];
+        let silent = [
+            "HOME=; n=/missing/a~; IF_EMPTY f",
+            "HOME=; n=/missing/a:~; IF_EMPTY f",
+            "HOME=; n=/missing/~; IF_EMPTY f",
+        ];
+        assert_sc2164_follows("bash", &lost, true);
+        assert_sc2164_follows("bash", &silent, false);
+        assert_sc2164_follows("dash", &["HOME=; n=~; IF_SET n=a; f"], true);
+    }
+
+    /// A command that sets or unsets a readonly variable fails, and leaves the value as it is.
+    #[test]
+    fn a_readonly_variable_that_a_command_sets_keeps_the_finding() {
+        let lost = [
+            "n=a; readonly n; IF_SET unset n; f",
+            "readonly n=a; IF_SET unset n; f",
+            "declare -r n=a; IF_SET unset n; f",
+            "n=a; readonly \"n\"; IF_SET unset n; f",
+            "n=a; v=n; readonly \"$v\"; IF_SET unset n; f",
+            "v=n; readonly n=a; IF_SET unset $v; f",
+            "readonly n=a; IF_SET export n=; f",
+            "readonly n=a; IF_SET declare n=; f",
+            "readonly n=a; IF_SET read n <<<''; f",
+            "readonly n=a; IF_SET printf -v n ''; f",
+            "readonly n=a; IF_SET n= :; f",
+            "readonly n=a; IF_SET for n in ''; do :; done; f",
+            "readonly n=a; f() { local n=; x=$(cd /missing)${n:+$(true)}; }; f",
+            "readonly n=a; f() { local n; x=$(cd /missing)${n:+$(true)}; }; f",
+            "f() { local n=a; readonly n; unset n; x=$(cd /missing)${n:+$(true)}; }; f",
+            "readonly n=a; IF_SET unset -f n; f",
+            "n=a; IF_SET unset -f n; f",
+            "readonly n=; IF_EMPTY export n=/dev/null; f",
+            "readonly n=; IF_EMPTY read n <<<a; f",
+            "if :; then readonly n=a; fi; IF_SET unset n; f",
+        ];
+        let silent = [
+            "n=a; IF_SET unset n; f",
+            "n=a; IF_SET unset -v -- n; f",
+            "n=a; IF_SET (unset n; f)",
+            "n=a; readonly m=1; IF_SET unset n; f",
+            "readonly n=; IF_SET f",
+            "readonly n=/dev/null; IF_EMPTY f",
+            "n=; readonly n; IF_SET f",
+        ];
+        assert_sc2164_follows("bash", &lost, true);
+        assert_sc2164_follows("bash", &silent, false);
+    }
+
     /// Bash and dash return the status of the `cd` from `f` in the first script of each pair. The
     /// second one loses it, and gives the same SC2164 at the same place.
     #[test]
