@@ -187,6 +187,11 @@
   compares, and no longer gets SC2210 for a redirection.
 - A test that takes its operator from an expansion, such as `[ $code $op 0 ]` or
   `[ ! -$op "$file" ]`, is valid. ShellCheck and the parser refused the script.
+- A redirection between the brackets of a test, such as
+  `[ "$port" -gt 0 2>/dev/null ]`, is valid. ShellCheck and the parser refused the
+  script. `[ 1>2 ]` writes a file and tests nothing, so it gets SC2212 and SC2210
+  and no longer SC2071.
+- `[ ! ]` is valid: it tests the text `!`. ShellCheck and the parser refused the script.
 - Arithmetic takes an assignment in the middle of `?:`, such as
   `((a < 0 ? a = 0 : 1))`, and in bash a variable whose name has an expansion in it,
   such as `((${name}_list[i] = 3))`. ShellCheck and the parser refused the script,
