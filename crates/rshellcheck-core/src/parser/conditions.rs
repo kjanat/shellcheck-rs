@@ -960,7 +960,9 @@ impl Parser {
     }
 
     pub(super) async fn read_cond_unary(&mut self, stk: &mut Stk, single: bool) -> PResult<Token> {
-        if !single && self.is_dash_word_compared() || self.is_no_operator_of_a_shell() {
+        if !single && self.is_dash_word_compared()
+            || self.is_no_operator_of_a_shell() && !self.has_an_operand(stk, single).await
+        {
             return Err(());
         }
         let start = self.pos();
@@ -1038,8 +1040,8 @@ impl Parser {
             && self.reads_tests_as_bash()
     }
 
-    /// Whether the next word is `–f` or `-é`: a dash and letters, and one of them outside ASCII. A
-    /// shell knows no operator like that. [`Self::read_mistyped_unary`] decides what it is.
+    /// Whether the next word starts as `–f` or `-é`: a dash and letters, and one of them outside
+    /// ASCII. For a shell that is a text, and never an operator.
     fn is_no_operator_of_a_shell(&self) -> bool {
         let text = &self.input[self.idx..];
         text.first().copied().is_some_and(is_a_dash)
@@ -1050,38 +1052,66 @@ impl Parser {
                 .any(|(_, c)| !c.is_ascii())
     }
 
-    /// Reads the operand of `word` in `[ –f "$x" ]`, where the shell looks for an operator. `None`
-    /// for a text, as in `[ –f ]`, `[ -é = "$x" ]` and `[ –f -a "$x" ]`.
-    async fn read_mistyped_unary(
-        &mut self,
-        stk: &mut Stk,
-        single: bool,
-        (idx, start): (usize, Position),
-        word: &Token,
-    ) -> Option<Token> {
-        let text = literal(word)?;
-        let letters = text.strip_prefix(is_a_dash)?;
-        if letters.is_empty() || text.is_ascii() || !letters.chars().all(char::is_alphabetic) {
-            return None;
+    /// Whether the next word stands where the shell looks for an operator: `–f` in `[ –f "$x" ]`
+    /// and in `[ –f = ]`. It is a text in `[ –f ]`, `[ –f = "$x" ]` and `[ –f -a "$x" ]`.
+    ///
+    /// Nothing is read for good here, so that no finding of a refused reading stays.
+    async fn has_an_operand(&mut self, stk: &mut Stk, single: bool) -> bool {
+        self.peek_ahead(stk, async |p, stk| {
+            if p.read_cond_op_flag().is_none() || !p.skip_to_operand(stk, single).await {
+                return Ok(false);
+            }
+            if p.lacks_operand(single) || single && p.is_closing_paren() {
+                return Ok(false);
+            }
+            let is_joined_or_compared = if p.read_cond_joining_flag() {
+                p.skip_to_operand(stk, single).await
+                    && !(p.lacks_operand(single) || single && p.is_closing_paren())
+            } else if let Some(op) = p.read_quoted_or_plain_op() {
+                let has_blanks = p.skip_to_operand(stk, single).await;
+                (has_blanks || ["<", ">"].contains(&op.as_str())) && !p.lacks_operand(single)
+            } else {
+                false
+            };
+            Ok(!is_joined_or_compared)
+        })
+        .await
+        .unwrap_or(false)
+    }
+
+    /// Skips the blanks and the redirections before an operand. `false` where the word goes on.
+    async fn skip_to_operand(&mut self, stk: &mut Stk, single: bool) -> bool {
+        let before = self.idx;
+        self.cond_spacing(stk).await;
+        self.idx != before && self.read_test_redirections(stk, single, false).await.is_ok()
+    }
+
+    /// Whether no word is next, but the end of the test or an operator of the shell itself.
+    fn lacks_operand(&self, single: bool) -> bool {
+        match self.peek() {
+            None => true,
+            Some(']') => single || !self.is_word_after_brackets(),
+            // `<(..)` is a word.
+            Some('<' | '>') => self.peek_at(1) != Some('('),
+            Some(c) => ";&|()".contains(c),
         }
+    }
+
+    /// Reads a `-a` or `-o`, with any dash.
+    fn read_cond_joining_flag(&mut self) -> bool {
         let m = self.mark();
-        let joins = self
+        let is_one = self
             .read_cond_op_flag()
             .is_some_and(|op| op == "-a" || op == "-o");
-        self.reset(m);
-        if joins || single && self.is_closing_paren() {
-            return None;
+        if !is_one {
+            self.reset(m);
         }
-        let op = format!("-{letters}");
-        let operand = self
-            .try_parse(stk, async |p, stk| p.read_cond_word(stk, single).await)
-            .await
-            .ok()?;
-        self.note_unicode_dash(idx, start);
-        let id = self.next_id_between(start, self.span_for(word.id()).1);
-        let typ = Self::cond_typ(single);
-        let token = operand;
-        Some(Token::new(id, InnerToken::TC_Unary { typ, op, token }))
+        is_one
+    }
+
+    /// Reads a binary operator, also one in quotes or behind a backslash.
+    fn read_quoted_or_plain_op(&mut self) -> Option<String> {
+        self.read_escaped_op().or_else(|| self.read_cond_any_op())
     }
 
     /// Whether `\)`, `")"` or `')'` is next, the end of a group in `[ .. ]`.
@@ -1134,7 +1164,7 @@ impl Parser {
         stk: &mut Stk,
         single: bool,
     ) -> PResult<Token> {
-        let (idx, start) = (self.idx, self.pos());
+        let start = self.pos();
         // `attempting`: the branch runs first, so a `[` where an operand
         // belongs is flagged as a grouping attempt with the wrong brackets
         // whether or not the word itself reads.
@@ -1188,15 +1218,6 @@ impl Parser {
                 return Err(());
             }
             if !is_regex {
-                // `[ –f = ]` has the `=` for an operand.
-                self.reset(m);
-                if let Some(unary) = self
-                    .read_mistyped_unary(stk, single, (idx, start), &x)
-                    .await
-                {
-                    return Ok(unary);
-                }
-                self.reset(ym);
                 // The operator was there, so there is no falling back to
                 // a nullary expression: what is missing is its argument.
                 self.problem_at(
@@ -1210,12 +1231,6 @@ impl Parser {
             }
         }
         self.reset(m);
-        if let Some(unary) = self
-            .read_mistyped_unary(stk, single, (idx, start), &x)
-            .await
-        {
-            return Ok(unary);
-        }
         // `checkTrailingOp`: a word ending in a test operator ran into it.
         if let Some(lit) = ast_lib::get_trailing_unquoted_literal(&x)
             && let InnerToken::T_Literal(s) = lit.inner()
@@ -1334,7 +1349,7 @@ impl Parser {
     /// `readEscaped anyOp`: `\op` or a quote-wrapped `'op'` / `"op"`. Per
     /// ShellCheck's `escaped`, if the operator contains any of `<>()` a leading
     /// backslash is re-added to the returned string.
-    pub(super) async fn read_cond_escaped_op(&mut self, stk: &mut Stk) -> Option<String> {
+    fn read_escaped_op(&mut self) -> Option<String> {
         let m = self.mark();
         // A `try`, as `read_cond_escaped_lit` is: what stood before it merges
         // with what it leaves.
@@ -1364,6 +1379,15 @@ impl Parser {
         }
         self.reset(m);
         self.restore_failure(saved);
+        None
+    }
+
+    /// [`Self::read_escaped_op`], and the error of a quoted word that has no end.
+    pub(super) async fn read_cond_escaped_op(&mut self, stk: &mut Stk) -> Option<String> {
+        let op = self.read_escaped_op();
+        if op.is_some() {
+            return op;
+        }
         // A quoted operator attempt can hide the real error in an unfinished
         // quoted word. Let the word parser diagnose it without consuming input.
         if matches!(self.peek(), Some('\'' | '"')) {
