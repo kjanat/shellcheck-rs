@@ -1027,7 +1027,11 @@ pub(super) fn leaves_its_word_out(params: &Parameters, command: &Token, op: &Tok
     {
         Some('?') => true,
         Some('-' | '=') => is_empty() == Some(false),
-        Some('+') => modifier.starts_with(':') && is_empty() == Some(true),
+        Some('+') => {
+            modifier.starts_with(':')
+                && is_empty() == Some(true)
+                && !may_get_a_default(params, &name)
+        }
         _ => false,
     }
 }
@@ -1058,7 +1062,8 @@ fn may_assign_in_an_expansion(params: &Parameters, command: &Token, op: &Token) 
 /// a command that runs other code or takes the name of a variable from a value, or with arithmetic in
 /// a text.
 fn may_be_set_unseen(params: &Parameters, name: &str) -> bool {
-    let mut found = false;
+    // The shell sets these by itself, as `getopts` does `OPTARG`.
+    let mut found = crate::data::INTERNAL_VARIABLES.contains(&name);
     params.root.visit_preorder(&mut |t| {
         let words = match &*t.inner {
             InnerToken::T_SimpleCommand { words, .. } => words,
@@ -1075,35 +1080,45 @@ fn may_be_set_unseen(params: &Parameters, name: &str) -> bool {
             }
             _ => return,
         };
-        found |= match crate::analyzer_lib::get_command_name(t).as_deref() {
+        let command = crate::analyzer_lib::get_command_name(t);
+        let command = command.as_deref();
+        found |= match command {
             Some(
                 "eval" | "." | "source" | "trap" | "alias" | "builtin" | "command" | "compgen",
             ) => true,
             Some(
                 "declare" | "typeset" | "local" | "export" | "readonly" | "unset" | "read"
-                | "mapfile" | "readarray" | "getopts" | "let",
-            ) => words.iter().skip(1).any(|word| {
-                // The name in `declare n="$1"` is known, unless `-n` makes it another one's. `mapfile
-                // -C` runs code.
-                !matches!(&*word.inner, InnerToken::T_Assignment { .. })
-                    && ast_lib::get_literal_string(word)
-                        .is_none_or(|text| text.starts_with('-') && text.contains(['n', 'C']))
-            }),
-            // `wait -p name` sets the variable, and `-pname` does so in one word.
-            Some("wait") => words.iter().enumerate().any(|(at, word)| {
-                let name = |at: usize| words.get(at).and_then(ast_lib::get_literal_string);
-                ast_lib::get_literal_string(word).is_some_and(|flag| {
-                    flag.starts_with('-')
-                        && flag.contains('p')
-                        && (!flag.ends_with('p') || name(at + 1).is_none())
-                })
-            }),
+                | "mapfile" | "readarray" | "getopts" | "let" | "wait",
+            ) => {
+                words.iter().skip(1).any(|word| {
+                    // Only these are sure to leave the variable as the graph has it: `declare n="$1"`, a
+                    // text without the name, and the name alone.
+                    !matches!(&*word.inner, InnerToken::T_Assignment { .. })
+                        && ast_lib::get_literal_string(word)
+                            .is_none_or(|text| changes_a_variable_unseen(params, &text, name))
+                }) || words
+                    .iter()
+                    .filter_map(ast_lib::get_literal_string)
+                    .any(|text| {
+                        match command {
+                            Some("getopts") => text == name,
+                            // The name can stand in the same word, as in `wait -pn`.
+                            Some("wait") => {
+                                text.starts_with('-') && text.contains('p') && text != "-p"
+                            }
+                            _ => false,
+                        }
+                    })
+            }
             Some("printf") => words.get(1).is_some_and(|flag| {
                 // What an expansion gives can be `-v`, and the name can stand in the same word.
                 let unknown = |_: &InnerToken| Some("\0".to_string());
                 let flag = ast_lib::get_literal_string_ext(flag, &unknown).unwrap_or_default();
                 match flag.strip_prefix('-').unwrap_or(&flag) {
-                    "v" => words.get(2).and_then(ast_lib::get_literal_string).is_none(),
+                    "v" => words
+                        .get(2)
+                        .and_then(ast_lib::get_literal_string)
+                        .is_none_or(|text| changes_a_variable_unseen(params, &text, name)),
                     text => text.starts_with(if flag.starts_with('-') {
                         &['v', '\0'][..]
                     } else {
@@ -1118,6 +1133,37 @@ fn may_be_set_unseen(params: &Parameters, name: &str) -> bool {
     found
 }
 
+/// Whether the script has `${name:=word}`, which sets the variable where it is empty.
+fn may_get_a_default(params: &Parameters, name: &str) -> bool {
+    let mut found = false;
+    params.root.visit_preorder(&mut |t| {
+        if let InnerToken::T_DollarBraced { op, .. } = &*t.inner {
+            let text = ast_lib::oversimplify_concat(op);
+            found |= cfg::get_braced_reference(params.dialect, &text) == name
+                && text.strip_prefix(name).is_some_and(|rest| {
+                    // The index and the word can have any text in them.
+                    let has_default = |sign| rest.starts_with('[') && rest.contains(sign);
+                    rest.trim_start_matches(':').starts_with('=')
+                        || ["]=", "]:="].into_iter().any(has_default)
+                });
+        }
+    });
+    found
+}
+
+/// Whether `text`, an argument of a command that sets variables, can give `name` a value that the
+/// control flow graph does not know: `n[0]`, or a flag with `n` in it. For a flag, `-n` makes a name
+/// another one's, `-i` makes an empty value 0 and `-C` runs code.
+fn changes_a_variable_unseen(params: &Parameters, text: &str, name: &str) -> bool {
+    if let Some(flags) = text.strip_prefix('-') {
+        return flags.contains(['n', 'i', 'C']);
+    }
+    text != name
+        && text
+            .split(|c| !cfg::is_variable_char(params.dialect, c))
+            .any(|word| word == name)
+}
+
 /// Whether `text` sets the variable `name` where a shell reads it as arithmetic or as code: `n=1`,
 /// `a[n += 1]`, `n++` and `--n`.
 fn has_an_assignment_to(dialect: Dialect, text: &str, name: &str) -> bool {
@@ -1127,7 +1173,9 @@ fn has_an_assignment_to(dialect: Dialect, text: &str, name: &str) -> bool {
         if before.ends_with(is_part) || after.starts_with(is_part) {
             return false;
         }
-        let after = after.trim_start();
+        // Also an element of an array, as in `n[0]=1`.
+        let index = after.starts_with('[').then(|| after.find(']')).flatten();
+        let after = after[index.map_or(0, |at| at + 1)..].trim_start();
         let is_step = |text: &str| {
             ["++", "--"]
                 .map(|step| text.starts_with(step))
