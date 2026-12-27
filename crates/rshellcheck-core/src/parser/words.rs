@@ -31,6 +31,15 @@ fn starts_a_name(c: char, letters: bool) -> bool {
     c == '_' || c.is_ascii_alphabetic() || letters && is_cased_letter_outside_ascii(c)
 }
 
+/// Whether the text ends with a `$` that starts an expansion: not one in `\$`, nor the end of `$$`.
+fn ends_with_a_dollar(text: &[char]) -> bool {
+    let run = |text: &[char], c| text.iter().rev().take_while(|found| **found == c).count();
+    let dollars = run(text, '$');
+    let backslashes = run(&text[..text.len() - dollars], '\\');
+    // A backslash takes the first of them.
+    dollars > 0 && (dollars - backslashes % 2) % 2 == 1
+}
+
 impl Parser {
     // words
 
@@ -699,8 +708,8 @@ impl Parser {
     /// The index of the `}` of a Git revision such as `HEAD^{tree}` or `stash@{$n}`, for a parser at
     /// its `{`. The shell passes those braces on as they are.
     fn end_of_a_revision_brace(&self) -> Option<usize> {
-        let before = self.idx.checked_sub(1).map(|index| self.input[index]);
-        if !matches!(before, Some('^' | '@')) {
+        let (operator, before) = self.input[..self.idx].split_last()?;
+        if !matches!(operator, '^' | '@') || *operator == '@' && ends_with_a_dollar(before) {
             return None;
         }
         let mut depth = 0;

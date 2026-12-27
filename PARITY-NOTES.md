@@ -2349,8 +2349,9 @@ HEAD^{tree} stash@{0}
 **Port: diverges.** Deviation `braces-of-a-revision`. Git writes `^{tree}` and `@{0}`, and the
 shell passes the braces on. No `;` is missing. The port withholds both warnings where a `{`
 right behind `^` or `@` has its `}` in the same word, also with an expansion between them, as in
-`stash@{$n}`. It still warns for `a{b}`, and for `HEAD@{2 days ago}`, which is three words. The
-harness looks for the same braces in the text of the script.
+`stash@{$n}`. It still warns for `a{b}`, for `HEAD@{2 days ago}`, which is three words, and for
+`$@{0}`, where the `@` is part of the expansion. The harness removes one of these from the
+oracle's findings when the port has it with `_` in the place of the `^` or `@`.
 
 ---
 

@@ -1922,6 +1922,10 @@ fn the_braces_of_a_git_revision_are_meant() {
         ("HEAD^{tree}}", 1),
         ("HEAD^{tree", 1),
         ("HEAD@{2 days ago}", 2),
+        // With the argument `stash`, git gets `stash{0}` and `$@{0}`.
+        ("$@{0}", 2),
+        ("\\$@{0}", 0),
+        ("`git rev-parse stash@{\\$n}`", 0),
     ] {
         let codes = codes(Shell::Sh, &format!("git show {word}"));
         let found = codes.iter().filter(|code| **code == 1083).count();
