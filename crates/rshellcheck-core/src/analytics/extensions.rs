@@ -187,7 +187,14 @@ fn only_asks(args: &[Token]) -> bool {
         None => return false,
     };
     // The last signal counts, as in `kill -0 -s TERM "$pid"`.
-    while let Some(Some(flag)) = args.next() {
+    while let Some(flag) = args.next() {
+        let Some(flag) = flag else {
+            // This may be nothing, and then an option behind it counts.
+            if args.flatten().any(|word| word.starts_with('-')) {
+                return false;
+            }
+            break;
+        };
         match flag.strip_prefix(['-']) {
             // `kill -s TERM -l` lists them too.
             Some("l" | "L") => return true,
@@ -265,8 +272,8 @@ fn cleans_up(root: &Token, functions: &HashSet<String>) -> bool {
 struct Options {
     nounset: bool,
     failglob: bool,
-    /// Whether the shell is a POSIX one. An error of a special built-in ends the script there.
-    posix: bool,
+    /// Whether the script may make a variable readonly: then an assignment to it ends the script.
+    readonly: bool,
 }
 
 /// What the order of the commands says about the EXIT traps of a script: the shell that runs one, and
@@ -295,12 +302,12 @@ fn in_order(params: &Parameters, root: &Token) -> InOrder {
     let options = Options {
         nounset: is_option_set("nounset", Some('u'), root),
         failglob: is_option_set("failglob", None, root),
-        posix: params.dialect != Dialect::Bash || contains_posix(root),
+        readonly: has_a_readonly_variable(root),
     };
     // Whether the script may have made a function readonly: then no command replaces it.
     let mut is_fixed = false;
-    // Whether it may have made a variable readonly: then an assignment to it ends the script.
-    let mut has_readonly = false;
+    // An error of a special built-in ends the script in a POSIX shell.
+    let is_posix = params.dialect != Dialect::Bash || contains_posix(root);
     let in_a_function = |t: &Token| {
         path_iter(params, t).any(|t| matches!(&*t.inner, InnerToken::T_Function { .. }))
     };
@@ -356,10 +363,8 @@ fn in_order(params: &Parameters, root: &Token) -> InOrder {
             let runs_other_code = runs_other_code(t, words);
             lastpipe |= runs_other_code;
             stopped |= runs_other_code;
-            let (a_function, a_variable) = makes_readonly(t, words);
-            is_fixed |= a_function;
-            has_readonly |= a_variable;
-            ended |= has_readonly && words.is_empty() && !in_a_function(t);
+            is_fixed |= makes_readonly(t, words).0;
+            ended |= options.readonly && words.is_empty() && !in_a_function(t);
             if name == Some("unset")
                 && !is_shadowed
                 && !ended
@@ -390,7 +395,7 @@ fn in_order(params: &Parameters, root: &Token) -> InOrder {
                 Some(name) if !runs_other_code => defined.contains(name),
                 _ => runs_other_code,
             };
-            let may_fail = options.posix && special_built_in_may_fail(params, t, has_readonly);
+            let may_fail = is_posix && special_built_in_may_fail(params, t, options.readonly);
             ended |= (may_end || may_fail) && !in_a_function(t);
         }
         _ => ended |= may_fail_to_expand(params, t, options) && !in_a_function(t),
@@ -442,6 +447,17 @@ fn makes_readonly(command: &Token, words: &[Token]) -> (bool, bool) {
     }
 }
 
+/// Whether a command below `root` may make a variable readonly.
+fn has_a_readonly_variable(root: &Token) -> bool {
+    let mut found = false;
+    root.visit_preorder(&mut |t| {
+        if let InnerToken::T_SimpleCommand { words, .. } = &*t.inner {
+            found |= makes_readonly(t, words).1;
+        }
+    });
+    found
+}
+
 /// Whether each word of a `trap` behind the action is a signal that every shell knows.
 fn takes_its_signals(words: &[Token]) -> bool {
     let is_known = |name: String| {
@@ -480,9 +496,12 @@ fn removes_functions(words: &[Token]) -> bool {
     let Some(words) = words else {
         return false;
     };
-    let options = || words.iter().filter_map(|word| word.strip_prefix('-'));
+    let options = || {
+        let flags = words.iter().map_while(|word| word.strip_prefix('-'));
+        flags.take_while(|flags| *flags != "-")
+    };
     options().any(|flags| flags.contains('f'))
-        && options().all(|flags| flags == "-" || flags.chars().all(|flag| "fn".contains(flag)))
+        && options().all(|flags| flags.chars().all(|flag| "fn".contains(flag)))
 }
 
 /// Whether an `exec` closes the standard output or error. `2>&1` or `1>&2` fails after that.
@@ -634,7 +653,7 @@ fn may_fail_to_expand(params: &Parameters, t: &Token, options: Options) -> bool 
         return true;
     }
     match &*t.inner {
-        InnerToken::T_DollarBraced { op, .. } => needs_a_value(params, op, options.nounset),
+        InnerToken::T_DollarBraced { op, .. } => needs_a_value(params, op, options),
         InnerToken::T_DollarArithmetic(_) | InnerToken::T_DollarBracket(_) => true,
         InnerToken::TA_Variable { .. } => options.nounset,
         InnerToken::T_Assignment { indices, .. } => !indices.is_empty(),
@@ -643,8 +662,9 @@ fn may_fail_to_expand(params: &Parameters, t: &Token, options: Options) -> bool 
 }
 
 /// Whether an expansion ends the script where its variable is unset: `${name?}` does, and with
-/// `set -u` each one does that gives no other value. `op` is what stands between the braces.
-fn needs_a_value(params: &Parameters, op: &Token, ends_on_unset: bool) -> bool {
+/// `set -u` each one does that gives no other value. `${1=a}` does too, and so does `${name=a}` for a
+/// readonly variable. `op` is what stands between the braces.
+fn needs_a_value(params: &Parameters, op: &Token, options: Options) -> bool {
     let text = oversimplify_concat(op);
     let modifier = get_braced_modifier(params.dialect, &text);
     let index = modifier
@@ -673,9 +693,12 @@ fn needs_a_value(params: &Parameters, op: &Token, ends_on_unset: bool) -> bool {
         .next()
     {
         Some('?') => true,
-        Some('-' | '=' | '+') => false,
+        Some('=') => {
+            options.readonly || !text.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        }
+        Some('-' | '+') => false,
         // These always have a value.
-        _ => ends_on_unset && !matches!(&*text, "?" | "#" | "$" | "-" | "0" | "@" | "*"),
+        _ => options.nounset && !matches!(&*text, "?" | "#" | "$" | "-" | "0" | "@" | "*"),
     }
 }
 
@@ -1208,6 +1231,7 @@ ${ENGINE} stop "${CONTAINER_ID}" 2>/dev/null || true
                 "trap 'rm -f \"$tmp\"' INT; trap 'kill -0 \"$pid\" && kill \"$pid\"' EXIT; work",
                 "trap 'kill \"$pid\"' INT; trap 'kill -0 -s TERM \"$pid\"' EXIT; work",
                 "trap 'kill \"$pid\"' INT; trap 'kill -0 -n 15 \"$pid\"' EXIT; work",
+                "trap 'kill \"$pid\"' INT; trap 'kill -0 $flags -s TERM \"$pid\"' EXIT; work",
             ],
         );
     }
