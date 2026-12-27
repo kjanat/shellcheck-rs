@@ -914,6 +914,7 @@ fn bash_goes_on_after_a_return_that_has_nothing_to_return_from() {
         "#!/bin/bash\nreturn 1 2>/dev/null || exit 1",
         "# shellcheck shell=bash\nreturn 1 2>/dev/null || exit 1",
         "#!/bin/bash\n{ return 1 2>/dev/null; } || builtin exit 1",
+        "#!/bin/bash\nx=1 return 1 2>/dev/null || exit 1",
         "#!/bin/bash\nif ! return 0 2>/dev/null; then exit 0; fi",
         "#!/bin/bash\nreturn 1\necho executed",
     ] {
@@ -927,6 +928,7 @@ fn bash_goes_on_after_a_return_that_has_nothing_to_return_from() {
         "#!/usr/bin/env bats\n@test x { return 1; echo; }",
         // Sourced or executed, nothing gets here.
         "#!/bin/bash\nreturn 0 2>/dev/null || exit 0\necho",
+        "#!/bin/bash\nx=1 return 0 2>/dev/null || exit 0\necho",
         "#!/bin/bash\nreturn 0 && echo",
         // Without a shebang, the file is there to be sourced.
         "# shellcheck shell=bash\nreturn 1\necho",

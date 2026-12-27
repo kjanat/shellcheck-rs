@@ -1685,9 +1685,13 @@ impl Builder {
             ranges.push(a);
         }
         let exe = p(self, stk).await;
+        let fails = self.failures.contains(&exe.1);
         ranges.push(exe);
         if !vars.is_empty() {
             let drop = self.new_node_range(CFNode::CFDropPrefixAssignments);
+            if fails {
+                self.failures.insert(drop.1);
+            }
             ranges.push(drop);
         }
         self.link_ranges(args_r, &ranges)
