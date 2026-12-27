@@ -47,6 +47,17 @@ pub fn withheld_equal_constant_warnings(
         .collect()
 }
 
+/// Whether SC2164 takes the word in `${name:-word}` for one that the shell does not expand. `op` is
+/// what stands between the braces, in a redirection or an assignment of `command`.
+#[must_use]
+pub fn leaves_its_word_out(
+    params: &Parameters,
+    command: &crate::ast::Token,
+    op: &crate::ast::Token,
+) -> bool {
+    commands::leaves_its_word_out(params, command, op)
+}
+
 /// A check function, as the `treeChecks` and `nodeChecks` lists hold them.
 type CheckPtr = fn(&Parameters, &crate::ast::Token, &mut Out);
 

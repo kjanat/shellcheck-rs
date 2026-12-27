@@ -761,6 +761,95 @@ mod source_tests {
         }
     }
 
+    /// The word of `${n:-word}` only runs where `n` is unset or empty, and at `${n?word}` the shell
+    /// stops. Bash returns 1 from `f` for each of the first list, and 0 for the second one, with the
+    /// argument "" or where nothing sets `n`.
+    #[test]
+    fn a_substitution_that_never_runs_does_not_lose_the_status_of_an_assignment() {
+        for script in [
+            "n=/dev/null; f() { x=$(cd /missing) >\"${n:-$(echo /dev/null)}\"; }; f",
+            "n=/dev/null; f() { x=$(cd /missing) >\"${n-$(echo /dev/null)}\"; }; f",
+            "n=/dev/null; f() { x=$(cd /missing) >\"${n:=$(echo /dev/null)}\"; }; f",
+            "f() { local n=/dev/null; x=$(cd /missing) >\"${n:-$(echo /dev/null)}\"; }; f",
+            "n=; f() { x=$(cd /missing) >\"/dev/null${n:+$(echo /x)}\"; }; f",
+            "n=/dev/null; f() { x=$(cd /missing) >\"${n:?$(echo unset)}\"; }; f",
+            "f() { x=$(cd /missing) >\"${1?$(echo unset)}\"; }; f /dev/null",
+            "n=a; f() { x=$(cd /missing)${n:-$(true)}; }; f",
+            "n=a; f() { x=$(cd /missing)${n:-$(true)}; }; f; printf '%s' \"$x\"; declare y=\"$1\"",
+            "n=a; f() { x=$(cd /missing)${n:-$(true)}; }; printf \"a $1\"; printf -- \"$1\"; f",
+            "n=a; f() { y=${m:-b} x=$(cd /missing)${n:-$(true)}; }; f",
+            "n=a; f() { x=$(cd /missing)${n:-$(true)}; }; wait -p id %1; wait; f",
+            "export n; n=a; readonly n; f() { x=$(cd /missing)${n:-$(true)}; }; read -rp 'in: ' a; f",
+            "n=a; f() { x=$(cd /missing)${n:-$(true)}; }; echo 'in=1 n == 1'; mapfile -t a; f",
+        ] {
+            let codes = check(&format!("#!/bin/bash\n{script}\n"));
+            // A script that does not parse gets no SC2164 either.
+            let is_parsed = !codes.iter().any(|code| (1000..2000).contains(code));
+            assert!(is_parsed && !codes.contains(&2164), "{script}: {codes:?}");
+        }
+        for script in [
+            "f() { x=$(cd /missing) >\"${n:-$(echo /dev/null)}\"; }; f",
+            "n=; f() { x=$(cd /missing) >\"${n:-$(echo /dev/null)}\"; }; f",
+            "n=$1; f() { x=$(cd /missing) >\"${n:-$(echo /dev/null)}\"; }; f",
+            "[ \"$1\" ] && n=/dev/null; f() { x=$(cd /missing) >\"${n:-$(echo /dev/null)}\"; }; f",
+            "n=/dev/null; f() { x=$(cd /missing) >\"${n:-$(echo a)}$(true)\"; }; f",
+            "n=/dev/null; f() { x=$(cd /missing) >\"${n:+$(echo /dev/null)}\"; }; f",
+            "n=/dev/null; f() { x=$(cd /missing) >\"${n%$(echo a)}\"; }; f",
+            "n=m; f() { x=$(cd /missing) >\"${!n:-$(echo /dev/null)}\"; }; f",
+            "n=/dev/null; f() { x=$(cd /missing) >\"${n:-$(echo a)}\"; }; n=; f",
+            "n=/dev/null; f() { n='' x=$(cd /missing) >\"${n:-$(echo /dev/null)}\"; }; f",
+            // Code that is not in sight can change `n` before `f` runs.
+            "n=/dev/null; f() { x=$(cd /missing) >\"${n:-$(echo a)}\"; }; trap 'n=; f' EXIT",
+            "n=/dev/null; f() { x=$(cd /missing) >\"${n:-$(echo a)}\"; }; eval \"$1\"; f",
+            "n=/dev/null; f() { x=$(cd /missing) >\"${n:-$(echo a)}\"; }; builtin eval n=; f",
+            "n=/dev/null; f() { x=$(cd /missing) >\"${n:-$(echo a)}\"; }; . ./other; f",
+            "n=/dev/null; f() { x=$(cd /missing) >\"${n:-$(echo a)}\"; }; \"$1\" n=; f",
+            "n=/dev/null; f() { x=$(cd /missing) >\"${n:-$(echo a)}\"; }; unset \"$1\"; f",
+            "n=/dev/null; f() { x=$(cd /missing) >\"${n:-$(echo a)}\"; }; declare -n r=n; r=; f",
+            "n=/dev/null; f() { x=$(cd /missing) >\"${n:-$(echo a)}\"; }; printf -v \"$1\" ''; f",
+            "n=/dev/null; f() { x=$(cd /missing) >\"${n:-$(echo a)}\"; }; printf \"$1\" n ''; f",
+            "n=/dev/null; f() { x=$(cd /missing) >\"${n:-$(echo a)}\"; }; printf -\"$1\" n ''; f",
+            "n=/dev/null; f() { x=$(cd /missing) >\"${n:-$(echo a)}\"; }; printf -vn ''; f",
+            "n=/dev/null; f() { x=$(cd /missing) >\"${n:-$(echo a)}\"; }; mapfile -C cb -c 1 a <<<b; f",
+            "n=/dev/null; f() { x=$(cd /missing) >\"${n:-$(echo a)}\"; }; readarray -tC 'n=; :' -c 1 a <<<b; f",
+            "n=/dev/null; f() { x=$(cd /missing) >\"${n:-$(echo a)}\"; }; compgen -F cb; f",
+            "n=/dev/null; f() { x=$(cd /missing) >\"${n:-$(echo a)}\"; }; wait -p \"$1\"; f",
+            "n=; f() { x=$(cd /missing)${n:+$(true)}; }; wait -n \"$1\" n; f",
+            "n=; f() { x=$(cd /missing)${n:+$(true)}; }; wait \"$1\"; f",
+            "n=; f() { x=$(cd /missing)${n:+$(true)}; }; getopts a n -a; f",
+            "OPTARG=; f() { x=$(cd /missing)${OPTARG:+$(true)}; }; getopts a: n -a b; f",
+            "n=/dev/null; f() { x=$(cd /missing) >\"${n:-$(echo a)}\"; }; unset 'n[0]'; f",
+            "n=/dev/null; f() { x=$(cd /missing) >\"${n:-$(echo a)}\"; }; unset n[0]; f",
+            "n=/dev/null; f() { x=$(cd /missing) >\"${n:-$(echo a)}\"; }; printf -v 'n[0]' ''; f",
+            "declare -i n=; f() { x=$(cd /missing)${n:+$(true)}; }; f",
+            "declare -i n; n=; f() { x=$(cd /missing)${n:+$(true)}; }; f",
+            "n=; f() { x=$(cd /missing)${n:+$(true)}; }; : ${n:=a}; f",
+            "n=; f() { x=$(cd /missing)${n:+$(true)}; }; : ${n[0]:=a}; f",
+            "n=; f() { x=$(cd /missing)${n:+$(true)}; }; : \"${n[$((0))]:=a[1]}\"; f",
+            // The shell reads a text as arithmetic there.
+            "n=; f() { x=$(cd /missing)${n:+$(true)}; }; [[ 1 -eq 'n[0]=1' ]]; f",
+            "n=; f() { x=$(cd /missing)${n:+$(true)}; }; [[ 1 -eq n=1 ]]; f",
+            "n=; f() { x=$(cd /missing)${n:+$(true)}; }; a=(1 2); : ${a[n=1]}; f",
+            "n=; f() { x=$(cd /missing)${n:+$(true)}; }; [ -v 'a[n += 1]' ]; f",
+            "n=; f() { x=$(cd /missing)${n:+$(true)}; }; declare 'a[++n]=2'; f",
+            "n=; f() { x=$(cd /missing)${n:+$(true)}; }; i='n++'; : $((i)); f",
+            // Bash ends a text at a NUL.
+            "n=$'\\0'; f() { x=$(cd /missing) >\"${n:-$(echo a)}\"; }; f",
+            "n=$'\\x00a'; f() { x=$(cd /missing) >\"${n:-$(echo a)}\"; }; f",
+            // An expansion before the last one sets `n`.
+            "n=; f() { y=${n:=a} x=$(cd /missing)${n:+$(true)}; }; f",
+            "n=; f() { y=$((n = 1)) x=$(cd /missing)${n:+$(true)}; }; f",
+            "n=; f() { y=$((n++)) x=$(cd /missing)${n:+$(true)}; }; f",
+            "n=; f() { y=${a[n++]} x=$(cd /missing)${n:+$(true)}; }; f",
+            "n=; f() { x=$(cd /missing)${n:=a} >\"/dev/null${n:+$(true)}\"; }; f",
+        ] {
+            assert!(
+                check(&format!("#!/bin/bash\n{script}\n")).contains(&2164),
+                "{script}"
+            );
+        }
+    }
+
     /// Ksh93 returns 0 from `f` for a process substitution in either direction. Bash returns 1
     /// for `>(...)`, and for `<(...)` up to 4.4. From 5.0 on it returns 0 for `<(...)`, so the
     /// port follows ShellCheck there: silence for braces and SC2164 for a subshell.

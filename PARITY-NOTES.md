@@ -1945,6 +1945,23 @@ on the next, and bosh, osh, brush, FreeBSD sh and NetBSD sh were not run. For
 these the port gives what upstream gives. The table is
 `Dialect::redirection_takes_the_status`, which the check and the class both read.
 
+A substitution that never runs takes no status. The port follows the value of `n`
+where the script gives it one text on every path, and it is silent here:
+
+```
+$ bash -c 'n=/dev/null; f() { x=$(cd /missing) >"${n:-$(echo /dev/null)}"; }; f; echo "status $?"'
+environment: line 1: cd: /missing: No such file or directory
+status 1
+$ bash -c 'n=; f() { x=$(cd /missing) >"${n:-$(echo /dev/null)}"; }; f; echo "status $?"'
+environment: line 1: cd: /missing: No such file or directory
+status 0
+```
+
+It is the same for `${n:+$(cmd)}` with an empty `n`. At `${n?$(cmd)}` the shell stops
+when it runs `cmd`. Where the value is unknown, the substitution may run and the port
+warns. So it does for a script with a `trap`, an `eval`, a `source` or a command that
+takes the name of a variable from a value: these can change `n` out of sight.
+
 A process substitution in the redirection is another case, with a table of its
 own, `Dialect::process_substitution_takes_the_status`. Bash returns the status of
 the `cd` for `>( )` at every version. For `<( )` it does so up to 4.4.18, and

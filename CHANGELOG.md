@@ -186,6 +186,8 @@
   assignment, such as `f() { x=$(cd "$dir"); }`. The port warned there, and
   ShellCheck does not. It still warns for `x=$(cd "$dir") >"$(mktemp)"` in bash,
   ksh and yash, which return the status of `mktemp` there.
+- SC2164 stays silent for `n=/dev/null; f() { x=$(cd "$dir") >"${n:-$(mktemp)}"; }`,
+  where the `mktemp` never runs and `f` returns the status of the `cd`.
 - SC9002 stays silent when another trap of the same shell cleans up at EXIT, such
   as `trap 'rm -f "$tmp"' EXIT` before `trap 'rm -f "$tmp"; exit 1' INT`, and when
   the trap also names ERR, or RETURN inside a function. The EXIT trap can also call a
