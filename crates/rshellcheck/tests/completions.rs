@@ -201,25 +201,37 @@ fn a_stuck_shell_is_killed_and_preserves_diagnostics() {
         error.contains("timed out") && error.contains("before") && error.contains("problem"),
         "{error}"
     );
-    let Some((descendant, _)) = error
-        .split_once("descendant=")
+    // The error starts with the command, which holds `descendant=$!.` itself.
+    let descendant: u32 = error
+        .rsplit_once("descendant=")
         .and_then(|(_, rest)| rest.split_once('.'))
-    else {
-        panic!("no descendant pid: {error}");
-    };
+        .and_then(|(pid, _)| pid.parse().ok())
+        .unwrap_or_else(|| panic!("no descendant pid: {error}"));
     let deadline = Instant::now() + Duration::from_secs(5);
-    while Command::new("kill")
-        .args(["-0", descendant])
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
-    {
+    while is_running(descendant) {
         assert!(
             Instant::now() < deadline,
             "descendant {descendant} survived"
         );
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+/// Whether the process still runs. A killed one can stay listed as a zombie (`Z`)
+/// until its new parent collects it.
+fn is_running(pid: u32) -> bool {
+    let output = Command::new("ps")
+        .args(["-o", "stat=", "-p", &pid.to_string()])
+        .output()
+        .unwrap_or_else(|e| panic!("run ps: {e}"));
+    let state = String::from_utf8_lossy(&output.stdout);
+    let state = state.trim();
+    !state.is_empty() && !state.starts_with('Z')
+}
+
+#[test]
+fn a_live_process_counts_as_running() {
+    assert!(is_running(std::process::id()));
 }
 
 fn quote(word: &str) -> String {

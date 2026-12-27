@@ -71,6 +71,10 @@ cache. A persistent cache avoids subsequent downloads. Go's module checksum
 verification protects the wrapper source, including its reviewed asset pins,
 attestation and trusted roots.
 
+`go install` can find a new version before its binaries are built. Until the
+GitHub release is published, the first run ends with `404 Not Found` and exit
+code 69. Run the command again later.
+
 A Go build installed from `@<commit>` or `@master` receives a pseudo-version
 and runs the wrapper source's bundled native release. Pin the full source
 commit for repeatability. An unversioned build (`go run .`, `(devel)`) still

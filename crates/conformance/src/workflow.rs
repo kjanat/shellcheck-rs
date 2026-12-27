@@ -298,3 +298,23 @@ fn a_push_that_changes_what_the_gates_read_starts_the_workflow() {
         "a push to master that changes only {left_out:?} starts no run of {WORKFLOW}"
     );
 }
+
+#[test]
+fn a_push_that_changes_only_a_workflow_starts_the_job_that_lints_it() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let workflow = std::fs::read_to_string(root.join(WORKFLOW)).expect("read the workflow");
+    let Some(paths) = push_paths(&workflow) else {
+        return;
+    };
+    let left_out: Vec<String> = std::fs::read_dir(root.join(".github/workflows"))
+        .expect("read the workflows")
+        .map(|entry| entry.expect("read the workflows").file_name())
+        .map(|name| format!(".github/workflows/{}", name.display()))
+        .chain([".github/actionlint.yaml".to_string()])
+        .filter(|file| !paths.iter().any(|pattern| matches(pattern, file)))
+        .collect();
+    assert!(
+        left_out.is_empty(),
+        "a push to master that changes only {left_out:?} starts no run of {WORKFLOW}"
+    );
+}

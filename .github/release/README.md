@@ -13,9 +13,12 @@ builds, and copies that build's asset bundle next to the binary as
 `rshellcheck.assets.json`. The packager archives the files that bundle lists.
 
 The binary is GPL-3.0-or-later; see `LICENSE.txt`. `BUILD.json` records the source
-commit, Cargo version, Rust toolchain and binary SHA-256. Each GitHub release
-also includes the corresponding source archive, `source.spdx.json`,
-`DEPENDENCY-LICENSES.md`, `SHA256SUMS`, and Sigstore attestation bundles.
+commit, Cargo version, Rust toolchain and binary SHA-256. The release builder
+stops when `Cargo.toml`, `Cargo.lock`, `.cargo` or `crates` have changes that are
+not committed, or when `rustc` is not the version the workspace declares.
+Each GitHub release also includes the corresponding source archive,
+`source.spdx.json`, `DEPENDENCY-LICENSES.md`, `SHA256SUMS`, and Sigstore
+attestation bundles.
 
 ## Platforms
 
@@ -59,8 +62,9 @@ selects the compatibility version and the moving aliases described below.
    `go/v2.0.0` and the WASM binding tag is `bindings/wasm/go/v2.0.0`.
 4. The port tag triggers [release.yml](../workflows/release.yml).
    The planner checks the port tag against the manifest versions and verifies
-   that both Go module tags point to the release commit. The workflow runs Rust tests
-   and the behavior snapshot, builds and smoke-tests the 15 [native targets](release-binary-build-and-packaging-pipeline.ts),
+   that both Go module tags point to the release commit and that GitHub shows the
+   signature of that commit as verified. The workflow runs Rust tests and the
+   behavior snapshot, builds and smoke-tests the 15 [native targets](release-binary-build-and-packaging-pipeline.ts),
    and tests the installable bindings. The builds use `Cargo.lock`, the
    workspace minimum Rust version, pinned cross and Android toolchains, and at
    most six concurrent target jobs.
@@ -68,8 +72,9 @@ selects the compatibility version and the moving aliases described below.
    source with Syft for its SPDX SBOM and license inventory, and generates
    SHA-256 checksums. The publication job signs the payload with GitHub
    artifact attestations, verifies its workflow identity and source commit,
-   and uploads it to a draft before publishing the GitHub release. The
-   registry jobs publish the npm packages, PyPI distributions and GHCR images.
+   and uploads it to a draft before publishing the GitHub release. After
+   that, the registry jobs publish the npm packages, PyPI distributions and
+   GHCR images.
 6. Beepboop observes the tagged workflow and dispatches [publish-crates.yml](../workflows/publish-crates.yml)
    when the configured prerequisite jobs finish. The Cargo publisher sends
    `rshellcheck-core` before `rshellcheck`. The [stream configuration](../beepboop.json)
@@ -244,6 +249,30 @@ PyPI consumers pin the port version, for example
 `pip install rshellcheck==2.0.0` for the native CLI or
 `pip install rshellcheck-wasm==2.0.0` for the binding.
 
+## Repair the release tags
+
+The maintainer who started the release repairs it when it stops halfway. Do it
+soon: once `go/vVERSION` exists, `go install` finds the version, and the installed
+command fails on its first run until the GitHub release is published.
+
+A release has three tags on one commit. List them and the commits they point to:
+
+```sh
+git ls-remote --tags origin "rshellcheck-v$version*" "go/v$version*"
+```
+
+- **A tag is missing.** Rerun the failed job of
+  [release-rshellcheck.yml](../workflows/release-rshellcheck.yml). If that does not
+  make the tag, push it by hand on the commit that the other tags point to. Push
+  `rshellcheck-vVERSION` last, because it starts [release.yml](../workflows/release.yml).
+- **The `Plan release` job failed because a Go tag was missing.** Add the tag and
+  then rerun the original run with `gh run rerun "$run_id" --failed`. A new Go tag
+  does not start the workflow, and a manual dispatch only publishes a release that
+  exists.
+- **A tag points to the wrong commit, or the signature of the commit is not
+  verified.** Release a new patch version. Do not move the tag: the Go module proxy
+  keeps the commit it saw first.
+
 ## Resume registry publication
 
 When a registry or alias job fails after the GitHub release is published,
@@ -260,10 +289,36 @@ gh workflow run release.yml --repo kjanat/shellcheck-rs --ref "$release_tag" \
 The release must be published and immutable, and its commit signature
 verified. `registry` limits the dispatch to `npm` or `pypi`.
 
+GitHub deletes the payload of a run after 14 days. After that, leave out
+`artifact_run_id`: the workflow then downloads the published release, verifies its
+attestation and checksums, and builds the npm and Python packages from its files.
+
+```sh
+gh workflow run release.yml --repo kjanat/shellcheck-rs --ref "$release_tag" \
+  -f publish_existing="$release_tag" -f registry=all
+```
+
+A package that is built again can differ from the first one, as the wheel and the
+source distribution of `rshellcheck-wasm` do. A registry job fails when the
+registry already holds such a file with other contents. It overwrites nothing.
+With `registry=all` the aliases then stay where they are. When only npm lacks
+files, use `registry=npm`: it publishes those and moves the npm aliases without
+waiting for PyPI.
+
+Resuming an older release leaves the image tag `latest` alone when a newer stable
+release is published. Two things still need care:
+
+- The dispatch runs the workflow of the release tag. In releases through 2.1.0
+  that workflow always moves the image tag `latest`. When a newer release exists,
+  resume those with `registry=npm` or `registry=pypi`.
+- An npm package that was still missing gets the npm tag `latest`, also when it is
+  older. Put the tag back with `npm dist-tag add NAME@NEWEST latest`.
+
 ## Docker
 
 Releases publish `ghcr.io/kjanat/shellcheck-rs:VERSION` for Linux amd64,
-arm64, 386 and arm/v7. Stable releases also update `latest`.
+arm64, 386 and arm/v7. A stable release also updates `latest`, unless a newer
+one is published.
 The image runs `rshellcheck` directly and defaults to `/w`, so mounted files
 can be passed by relative path:
 
