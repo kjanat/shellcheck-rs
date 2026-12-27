@@ -3,8 +3,11 @@ use super::Annotation;
 use super::AssignmentMode;
 use super::Dashed;
 use super::Dialect;
+use super::EndInTheShell;
+use super::EndOfUpstream;
 use super::Failure;
 use super::FailureOrigin;
+use super::HereDocBody;
 use super::Id;
 use super::InnerToken;
 use super::PResult;
@@ -1357,7 +1360,7 @@ impl Parser {
         }
         // `readScriptFile` finishes each file itself: here documents reattached
         // and array indices reparsed, within that file's own state.
-        let root = root.map(|r| super::reattach_heredocs(r, &sub.heredoc_bodies));
+        let root = root.map(|r| sub.reattach_heredocs(r, 0));
         let root = match root {
             Some(r) => {
                 let assoc = crate::analyzer_lib::get_associative_arrays(&r);
@@ -1745,11 +1748,7 @@ impl Parser {
                     })
                     .collect();
                 for (i, pos, src) in jobs {
-                    let newtok = if is_assoc {
-                        self.sub_parse_index_word(stk, &pos, &src).await
-                    } else {
-                        self.sub_parse_array_index(stk, &pos, &src, text).await
-                    };
+                    let newtok = self.reparse_index(stk, (&pos, &src), is_assoc, text).await;
                     if let Some(nt) = newtok {
                         // Re-fetch the indices vec (borrow released after sub_parse).
                         if let Some(slot) = match t.inner_mut() {
@@ -1774,6 +1773,28 @@ impl Parser {
         }
     }
 
+    /// The index at a position, with the bodies of its here documents. The other bodies are in the
+    /// tree by now. See PARITY-NOTES.md, `late-here-document`.
+    async fn reparse_index(
+        &mut self,
+        stk: &mut Stk,
+        (pos, src): (&Position, &str),
+        is_assoc: bool,
+        text: NestedText,
+    ) -> Option<Token> {
+        let first = self.heredoc_bodies.len();
+        let index = if is_assoc {
+            self.sub_parse_index_word(stk, pos, src).await
+        } else {
+            self.sub_parse_array_index(stk, pos, src, text).await
+        }?;
+        Some(if self.drops_late_heredocs() {
+            index
+        } else {
+            self.reattach_heredocs(index, first)
+        })
+    }
+
     pub(super) async fn reparse_indexed_element(
         &mut self,
         stk: &mut Stk,
@@ -1792,12 +1813,8 @@ impl Parser {
                 })
                 .collect();
             for (i, pos, src) in jobs {
-                let newtok = if is_assoc {
-                    self.sub_parse_index_word(stk, &pos, &src).await
-                } else {
-                    self.sub_parse_array_index(stk, &pos, &src, NestedText::AssignedIndex)
-                        .await
-                };
+                let text = NestedText::AssignedIndex;
+                let newtok = self.reparse_index(stk, (&pos, &src), is_assoc, text).await;
                 if let Some(nt) = newtok
                     && let InnerToken::T_IndexedElement { indices, .. } = elem.inner_mut()
                     && let Some(slot) = indices.get_mut(i)
@@ -2696,24 +2713,7 @@ impl Parser {
             self.blame_quote_in_a_here_document_word();
             return Err(());
         };
-        let end_in_the_shell = without_the_quotes_of(&word, self.has_dollar_quotes());
-        let (mut delim, mut quoted) = unquote_here_delim(&word);
-        // A replacement character stands for bytes that no line of this script can hold.
-        let can_be_a_line = word.contains(char::REPLACEMENT_CHARACTER)
-            || !end_in_the_shell.contains(char::REPLACEMENT_CHARACTER);
-        if delim != end_in_the_shell
-            && can_be_a_line
-            && !self.reading_of_the_shell.is_refused()
-            && self.has_a_here_doc_end_ahead(&end_in_the_shell, dashed)
-        {
-            self.reading_of_the_shell = ReadingOfTheShell::Taken;
-            delim.clone_from(&end_in_the_shell);
-            quoted = if is_quoted_for_the_shell(&word) {
-                Quoted::Quoted
-            } else {
-                Quoted::Unquoted
-            };
-        }
+        let (delim, quoted) = unquote_here_delim(&word);
         // Body is read lazily at next newline; for the slice, capture nothing now
         // and register a pending heredoc.
         let hd_id = self.next_id_between(delim_start, self.pos());
@@ -2721,7 +2721,8 @@ impl Parser {
             dashed,
             quoted,
             delim: delim.clone(),
-            end_in_the_shell,
+            can_end: true,
+            end_in_the_shell: end_in_the_shell(&word, self.has_dollar_quotes()),
             id: hd_id,
             contexts: self.contexts.clone(),
             ann_contexts: self.ann_contexts.clone(),
@@ -2755,18 +2756,43 @@ impl Parser {
         Ok(str)
     }
 
-    /// Whether a line after this one is `end`. The end token of upstream keeps the quotes of a word
-    /// like `'a'b`, which the shell removes. See PARITY-NOTES.md, `upstream-false-parse-error`.
-    fn has_a_here_doc_end_ahead(&self, end: &str, dashed: Dashed) -> bool {
-        self.input[self.idx..]
-            .split(|character| *character == '\n')
-            .skip(1)
-            .any(|line| {
-                line.iter()
-                    .copied()
-                    .skip_while(|character| dashed == Dashed::Dashed && *character == '\t')
-                    .eq(end.chars())
-            })
+    /// Gives the here document whose body starts here the end token of the shell, where a line is
+    /// that token or where upstream ends the document at another line. The end token of upstream
+    /// keeps the quotes of a word like `'a'b`, which the shell removes. Where neither token ends
+    /// the document, upstream's stays, for the messages. See PARITY-NOTES.md,
+    /// `upstream-false-parse-error`.
+    fn end_here_doc_as_the_shell_does(&mut self, hd: &mut PendingHereDoc) {
+        let end = &hd.end_in_the_shell;
+        if self.reading_of_the_shell.is_refused() || end.can_be_a_line && end.token == hd.delim {
+            return;
+        }
+        let mut ends_for_upstream = false;
+        let mut ends_for_the_shell = false;
+        for line in self.input[self.idx..].split(|character| *character == '\n') {
+            let line: String = line.iter().collect();
+            let unindented = match hd.dashed {
+                Dashed::Dashed => line.trim_start_matches('\t'),
+                Dashed::Undashed => &line,
+            };
+            ends_for_the_shell = end.can_be_a_line && unindented == end.token;
+            if ends_for_the_shell {
+                break;
+            }
+            ends_for_upstream |=
+                split_here_doc_end(&line, &hd.delim).is_some_and(|(leading, _, trailer)| {
+                    trailer.is_empty() && is_here_doc_indent(leading, hd.dashed)
+                });
+        }
+        if !ends_for_the_shell && !ends_for_upstream {
+            return;
+        }
+        self.reading_of_the_shell = ReadingOfTheShell::Taken;
+        if ends_for_upstream {
+            self.end_of_upstream = EndOfUpstream::InABody;
+        }
+        hd.delim.clone_from(&end.token);
+        hd.quoted = end.quoted;
+        hd.can_end = end.can_be_a_line;
     }
 
     pub(super) async fn read_pending_heredocs(&mut self, stk: &mut Stk) -> PResult<()> {
@@ -2777,7 +2803,8 @@ impl Parser {
             return Ok(());
         }
         let pending: Vec<PendingHereDoc> = std::mem::take(&mut self.pending_heredocs);
-        for hd in pending {
+        for mut hd in pending {
+            self.end_here_doc_as_the_shell_does(&mut hd);
             // `swapContext`: the body is read long after the redirection was
             // parsed, so the diagnostics name the `<<` and what contained it.
             let outer = std::mem::replace(&mut self.contexts, hd.contexts.clone());
@@ -2826,7 +2853,7 @@ impl Parser {
                     .map_or(doc_start, |here_document| here_document.pos);
                 self.blame_here_document(
                     start,
-                    &hd.end_in_the_shell,
+                    &hd.end_in_the_shell.token,
                     near_miss,
                     &hd.contexts,
                     &lines,
@@ -2846,7 +2873,12 @@ impl Parser {
                 }
                 Quoted::Unquoted => self.read_here_data(stk, &body, &doc_start).await?,
             };
-            self.heredoc_bodies.push((hd.id, tokens));
+            self.heredoc_bodies.push(HereDocBody {
+                id: hd.id,
+                quoted: hd.quoted,
+                delim: hd.delim.clone(),
+                tokens,
+            });
         }
         Ok(())
     }
@@ -2901,13 +2933,13 @@ impl Parser {
         line: &str,
         line_pos: &Position,
     ) -> (bool, bool) {
-        let Some((leading, trailing, trailer)) = split_here_doc_end(line, &hd.delim) else {
+        let split = split_here_doc_end(line, &hd.delim).filter(|_| hd.can_end);
+        let Some((leading, trailing, trailer)) = split else {
             return (false, false);
         };
 
         let leading_spaces_are_tabs = leading.chars().all(|c| c == '\t');
-        let leader_is_ok =
-            leading.is_empty() || (hd.dashed == Dashed::Dashed && leading_spaces_are_tabs);
+        let leader_is_ok = is_here_doc_indent(leading, hd.dashed);
         if leader_is_ok && trailing.is_empty() && trailer.is_empty() {
             return (true, false);
         }
@@ -3004,6 +3036,7 @@ impl Parser {
         // The containment tests use the raw text; only the messages are escaped.
         let token = &hd.delim;
         let tok = ast_lib::e4m(token);
+        let doc = if hd.can_end { doc } else { "" };
         if doc.contains(token.as_str()) {
             at_token(
                 1041,
@@ -3425,15 +3458,24 @@ fn is_quoted_for_the_shell(word: &str) -> bool {
 }
 
 /// The word after `<<` as the shell compares it with each line.
-fn without_the_quotes_of(word: &str, has_dollar_quotes: bool) -> String {
+fn end_in_the_shell(word: &str, has_dollar_quotes: bool) -> EndInTheShell {
     if !is_quoted_for_the_shell(word) {
-        return word.replace("\\\n", "");
+        return EndInTheShell {
+            token: word.replace("\\\n", ""),
+            quoted: Quoted::Unquoted,
+            can_be_a_line: true,
+        };
     }
     let word: Vec<char> = word.chars().collect();
-    without_quotes(&word, has_dollar_quotes)
-        .into_iter()
-        .map(|(character, _)| character)
-        .collect()
+    let read = without_quotes(&word, has_dollar_quotes);
+    EndInTheShell {
+        token: read
+            .iter()
+            .map(|(character, _)| character.unwrap_or(char::REPLACEMENT_CHARACTER))
+            .collect(),
+        quoted: Quoted::Quoted,
+        can_be_a_line: read.iter().all(|(character, _)| character.is_some()),
+    }
 }
 
 /// `unquote`: a delimiter wrapped in matching quotes is quoted and loses them;
@@ -3452,6 +3494,11 @@ fn unquote_here_delim(s: &str) -> (String, Quoted) {
         return (s.chars().filter(|c| *c != '\\').collect(), Quoted::Quoted);
     }
     (s.to_string(), Quoted::Unquoted)
+}
+
+/// Whether an end token can stand after `leading`: tabs after `<<-`, and nothing after `<<`.
+fn is_here_doc_indent(leading: &str, dashed: Dashed) -> bool {
+    leading.is_empty() || dashed == Dashed::Dashed && leading.chars().all(|c| c == '\t')
 }
 
 /// `checkEnd`'s match of a here document line against its end token: the

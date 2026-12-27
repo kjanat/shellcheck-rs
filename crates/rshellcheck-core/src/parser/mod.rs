@@ -343,12 +343,34 @@ type PResult<T> = Result<T, ()>;
 // any prefix changes; it is not merely a truncation of the current stack.
 type ContextStack = im_rc::Vector<Rc<Context>>;
 
+/// The end token of a here document as the shell reads its word.
+#[derive(Clone)]
+struct EndInTheShell {
+    /// With a replacement character for each byte that is part of no character.
+    token: String,
+    quoted: Quoted,
+    /// Whether the token has no such byte. No line of a script that the parser gets can hold one.
+    can_be_a_line: bool,
+}
+
+/// The body of a here document, and the end token that it was read with.
+#[derive(Debug)]
+struct HereDocBody {
+    /// The id of the here document's token.
+    id: Id,
+    quoted: Quoted,
+    delim: String,
+    tokens: Vec<Token>,
+}
+
 #[derive(Clone)]
 struct PendingHereDoc {
     dashed: Dashed,
     quoted: Quoted,
     delim: String,
-    end_in_the_shell: String,
+    /// Whether a line can be `delim`.
+    can_end: bool,
+    end_in_the_shell: EndInTheShell,
     // id of the T_HereDoc token to fill in once the body is read
     id: Id,
     /// The context stack as it stood at the `<<`. `readPendingHereDocs` runs
@@ -412,9 +434,10 @@ pub struct Parser {
     /// While `$((` or `((` is tried as the shell reads it: whether a line feed went by with a here
     /// document waiting. `None` at any other time, when such a line feed starts the body.
     line_feed_passed: Option<bool>,
-    /// The body of each here document read so far, by the id of its token. Bodies are only added at
-    /// the end, so an attempt goes back by cutting off what it added.
-    heredoc_bodies: Vec<(Id, Vec<Token>)>,
+    /// The body of each here document read so far. Bodies are only added at the end, so an attempt
+    /// goes back by cutting off what it added.
+    heredoc_bodies: Vec<HereDocBody>,
+    end_of_upstream: EndOfUpstream,
     /// The productions currently being parsed, innermost last. Haskell keeps
     /// the same stack as `ContextName pos str` and reports the innermost two
     /// when a parse fails (`notesForContext`).
@@ -582,6 +605,14 @@ impl ReadingOfTheShell {
     const fn is_refused(self) -> bool {
         matches!(self, Self::Refused | Self::Upstream)
     }
+}
+
+/// Whether upstream ends a here document at a line that is part of the body for the shell. What
+/// upstream says of the script is then about text that the shell runs no command of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EndOfUpstream {
+    AsInTheShell,
+    InABody,
 }
 
 /// One open production, mirroring Haskell's `ContextName pos str`.
@@ -757,6 +788,7 @@ impl Parser {
             pending_heredocs: Vec::new(),
             line_feed_passed: None,
             heredoc_bodies: Vec::new(),
+            end_of_upstream: EndOfUpstream::AsInTheShell,
             contexts: ContextStack::new(),
             open_starts: Vec::new(),
             ann_contexts: Vec::new(),
@@ -1496,6 +1528,9 @@ impl Parser {
         self.next_serial = sub.next_serial;
         if sub.reading_of_the_shell == ReadingOfTheShell::Taken {
             self.reading_of_the_shell = ReadingOfTheShell::Taken;
+        }
+        if sub.end_of_upstream == EndOfUpstream::InABody {
+            self.end_of_upstream = EndOfUpstream::InABody;
         }
         for (k, v) in sub.positions {
             self.positions.entry(k).or_insert(v);
@@ -2265,8 +2300,8 @@ fn is_upstream_variable_char(c: char) -> bool {
 }
 
 /// Parse as the shell reads, and again as upstream reads when the script still
-/// does not parse. The typed error stays that of the first parse. See
-/// PARITY-NOTES.md, `upstream-false-parse-error`.
+/// does not parse, unless upstream takes text of a here document for commands. The typed error
+/// stays that of the first parse. See PARITY-NOTES.md, `upstream-false-parse-error`.
 fn finish_parse(parser: impl Fn() -> Parser) -> DetailedParse {
     // A directive in the wrong place is a comment for the shell. Where that is so is known only once
     // the parser stands there, often behind the point where it reads comments. So the next pass reads
@@ -2288,6 +2323,7 @@ fn finish_parse(parser: impl Fn() -> Parser) -> DetailedParse {
     // Behind a directive, a `disable=` that hides the stop must not make the parser go on.
     let is_refused = !directives.is_empty() && lenient.outcome == Outcome::Refused;
     if lenient.reading_of_the_shell != ReadingOfTheShell::Taken
+        || lenient.end_of_upstream == EndOfUpstream::InABody
         || !is_refused && !has_stopped(&parsed.output)
     {
         return parsed;
@@ -2362,7 +2398,7 @@ async fn parse_to_output_on(p: &mut Parser, stk: &mut Stk) -> DetailedParse {
         };
     }
     // Reattach here-doc bodies collected during parsing.
-    let root = root.map(|r| reattach_heredocs(r, &p.heredoc_bodies));
+    let root = root.map(|r| p.reattach_heredocs(r, 0));
     // Reparse array indices as arithmetic / index words (reparseIndices).
     let root = match root {
         Some(r) => {
@@ -2487,32 +2523,48 @@ fn unescape_backtick(raw: &str, quoted: bool) -> Vec<(char, std::ops::Range<usiz
     out
 }
 
-/// `reattachHereDocs`, bottom up as `doTransform` runs.
-fn reattach_heredocs(mut t: Token, bodies: &[(Id, Vec<Token>)]) -> Token {
-    let bodies = bodies
-        .iter()
-        .map(|(id, body)| (*id, body.as_slice()))
-        .collect();
-    reattach_in_place(&mut t, &bodies);
-    t
-}
-
-fn reattach_in_place(t: &mut Token, bodies: &BTreeMap<Id, &[Token]>) {
-    // The walk fills a here-document after it has visited the document's
-    // children. The body arrives after that visit, and the walk never
-    // enters it.
-    let mut pending: Vec<&mut Token> = vec![t];
-    while let Some(t) = pending.pop() {
-        let id = t.id();
-        if let InnerToken::T_HereDoc { body, .. } = &*t.inner
-            && body.is_empty()
-            && let Some(list) = bodies.get(&id)
-        {
-            if let InnerToken::T_HereDoc { body, .. } = t.inner_mut() {
-                body.extend_from_slice(list);
+impl Parser {
+    /// `reattachHereDocs`, with the bodies read so far from the one at index `first` on.
+    ///
+    /// Upstream leaves out the here documents in the body of another one, where the port has them.
+    /// See PARITY-NOTES.md, `late-here-document`.
+    fn reattach_heredocs(&self, mut root: Token, first: usize) -> Token {
+        let bodies: BTreeMap<Id, &HereDocBody> = self.heredoc_bodies[first..]
+            .iter()
+            .map(|body| (body.id, body))
+            .collect();
+        let mut pending: Vec<&mut Token> = vec![&mut root];
+        while let Some(t) = pending.pop() {
+            let read = bodies.get(&t.id());
+            if let InnerToken::T_HereDoc { body, .. } = &*t.inner
+                && body.is_empty()
+                && let Some(read) = read
+            {
+                if let InnerToken::T_HereDoc {
+                    quoted,
+                    delim,
+                    body,
+                    ..
+                } = t.inner_mut()
+                {
+                    *quoted = read.quoted;
+                    delim.clone_from(&read.delim);
+                    body.extend_from_slice(&read.tokens);
+                }
+                if self.drops_late_heredocs() {
+                    continue;
+                }
             }
-            continue;
+            t.inner_mut().for_each_child_mut(|c| pending.push(c));
         }
-        t.inner_mut().for_each_child_mut(|c| pending.push(c));
+        root
+    }
+
+    /// Whether a here document in an array index or in the body of another one stays without its
+    /// body, as in the script that upstream checks. In a file that the script sources upstream has
+    /// it, but for more than two here documents in each other.
+    fn drops_late_heredocs(&self) -> bool {
+        self.reading_of_the_shell == ReadingOfTheShell::Upstream
+            && self.script_file == ScriptFile::Checked
     }
 }

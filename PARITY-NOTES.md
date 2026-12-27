@@ -6,7 +6,7 @@ a faithful port and gating it against the Haskell binary as an oracle.
 Correct output comes first. An entry's **Port** line says whether the port
 already differs. An entry that the port still reproduces is a bug to fix here.
 A difference needs a *sanctioned deviation*, a class that the conformance
-harness proves from evidence it gathers while comparing. Today there are twenty
+harness proves from evidence it gathers while comparing. These are the
 classes: `upstream-false-parse-error` (the oracle rejects or misreads the file,
 the port does not, the shell agrees with the port, and the oracle gives the
 port's findings for a twin of the script that it does parse),
@@ -16,7 +16,7 @@ port's findings for a twin of the script that it does parse),
 `backticks-over-lines`, `backticks-end-here-document`,
 `signal-only-cleanup-trap`, `refused-by-bash`, `split-keyword`,
 `guard-after-line-feed`, `bats-test-without-name`, `letters-outside-ascii`,
-`text-over-lines`, `short-escape`, `unicode-minus`,
+`text-over-lines`, `short-escape`, `unicode-minus`, `late-here-document`,
 `return-outside-a-function` and `empty-assignment-before-another`. See
 `crates/conformance/src/deviations.rs`; missing evidence means the difference
 counts as a divergence, so each class fails closed. For every class ShellCheck must
@@ -472,8 +472,46 @@ shell does not expand the body:
 -:4:6: note: Double quote to prevent globbing and word splitting. [SC2086]
 ```
 
-Without such a line, upstream's end token still counts. A script that still does
-not parse gets upstream's comments, as in item 2.
+Where neither end token has a line, upstream's stays in the messages. A script that
+still does not parse gets upstream's comments, as in item 2.
+
+**A line with the quotes of the word.** Upstream ends the document at a line `'a'b`.
+The shell reads on:
+
+```sh
+printf "cat <<'a'b\nhello\n'a'b\necho 'open\n" | bash
+printf "cat <<'a'b\nhello\n'a'b\necho 'open\n" | shellcheck -s bash -
+```
+
+bash 5.2.21 warns ``here-document at line 1 delimited by end-of-file (wanted `ab')``,
+and dash says nothing. Both print the text to the end, with `'a'b` and `echo 'open`,
+and end with 0. ShellCheck takes the text for a command:
+
+```
+-:4:1: note: The mentioned syntax error was in this simple command. [SC1009]
+-:4:6: error: Couldn't parse this single quoted string. Fix to allow more checks. [SC1073]
+-:5:1: error: Expected end of single quoted string. Fix any mentioned problems and try again. [SC1072]
+```
+
+The port looks for `ab` and says that it is missing, as both tools do for `<<'ab'`:
+
+```
+-:1:1: note: The mentioned syntax error was in this simple command. [SC1009]
+-:1:5: error: Couldn't parse this here document. Fix to allow more checks. [SC1073]
+-:1:7: error: Couldn't find end token `ab' in the here document. [SC1044]
+-:5:1: error: Here document was not correctly terminated. Fix any mentioned problems and try again. [SC1072]
+```
+
+Where a line `ab` comes later, the port goes on after it, and its comments are its own,
+also when the script stops there. The class is the same one, with the same twin. The
+port must also find what the oracle finds when it reads the script as upstream does.
+Without an end the twin changes the word that SC1041, SC1043 or SC1044 names, or the
+one behind the `<<` in the index of `((a[..] = 1))`, where neither tool gives one of
+these. The quotes can make that word longer. Where a line `\EOF` ends `<<\\EOF` below a
+line `EOF`, there is no twin, and the script counts as a divergence.
+
+**Bytes that are not UTF-8.** `<<$'\xff\uFFFD'` needs a byte that no line of a parsed
+script holds, so no line ends it. A line of two U+FFFD characters does not.
 
 **The same with Windows line endings.** A script with a carriage return before
 each line feed has this difference for every quoted word:
@@ -2558,6 +2596,41 @@ gives it for the same script with `_` for the `-` or the `?`, as often as the
 port. The rest of that answer must be its answer for the script. Both tools look
 only at the first reference to a variable, so an `$a` before such an expansion
 gets the SC2154 from both.
+
+## SC2034 and SC2154: a here document in an array index or in another one
+
+```sh
+printf 'key=7\na[$(cat <<E\n$key\nE\n)]=hit\ndeclare -p a\n' | shellcheck -f gcc -s bash -
+printf 'cat <<E\n$(cat <<F\n$undefined\nF\n)\nE\n' | shellcheck -f gcc -s bash -
+```
+
+The first gives the line below, and the second gives nothing.
+
+```
+-:1:1: warning: key appears unused. Verify use (or export if used externally). [SC2034]
+```
+
+**What the shell does.** bash expands the body in both. The first script prints
+`declare -a a=([7]="hit")`, and the second an empty line.
+
+**Why.** `readScriptFile` puts the bodies into the tree with `reattachHereDocs` and
+reads the text of each index after that, with `reparseIndices`. The bodies that it
+finds there stay out. `reattachHereDocs` also doesn't look into the bodies that it adds,
+so a here document in the body of another one has none either. In a sourced file, both
+get their body: the script around it goes through `reattachHereDocs` once more.
+
+**Port: diverges.** Deviation `late-here-document`. The port adds the bodies of an index
+when it reads the index, and looks into each body. It gives nothing for the first
+script and for the second
+
+```
+-:3:1: warning: undefined is referenced but not assigned. [SC2154]
+```
+
+The harness lets the port read the script as upstream does, without these bodies. The
+oracle must find the same as that. What the port finds in addition must stand in such a
+body, or be an SC2030 for an SC2031 there. What it no longer finds must be an SC2034 or
+an SC2154 for a variable that such a body uses.
 
 ## A bats `@test` without a name
 
