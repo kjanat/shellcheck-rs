@@ -1467,6 +1467,18 @@ at the test count as part of the refusal.
 Upstream reads `]#x` as a `]` and a comment, so there the refusal can also be a missing `then`, `do`,
 `done`, `fi` or `}` below the test.
 
+The same is true for a word with another dash than `-`, or with a letter outside ASCII, in `[ ]` too.
+`[ – = "$1" ]`, `[ -é = "$1" ]` and `[ — ]` compare or test a text. For `[ -é = "$1" ]`, ShellCheck gives
+
+```
+-:1:1: error: Couldn't parse this test expression. Fix to allow more checks. [SC1073]
+-:1:8: error: Expected test to end here (don't wrap commands in []/[[]]). Fix any mentioned problems and try again. [SC1072]
+```
+
+and for the other two SC1100. Bash and dash return 0 for `[ -é = -é ] && [ – != — ] && [ –f ]`. The port
+reads such a word as an operator only where the shell looks for one, as in `[ "$1" –eq 1 ]` and
+`[ –f "$1" ]`, and gives upstream's SC1100, SC2057 or SC2058 there. The twin has `""` before the word.
+
 ---
 
 ### 24. A coprocess in parentheses does not parse

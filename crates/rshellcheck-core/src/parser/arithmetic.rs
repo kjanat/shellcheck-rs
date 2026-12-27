@@ -11,6 +11,9 @@ use super::Token;
 use crate::syntax_error::Construct;
 use reblessive::Stk;
 
+/// The dashes that look like a `-`.
+pub(super) const UNICODE_MINUSES: &str = "֊־‐‑‒–—―﹣－−";
+
 /// Whether an operand is a `?:` that `read_arith_rest_of_middle` read, or has one in it.
 fn has_an_assignment_in_the_middle(operand: &Token) -> bool {
     let mut has_one = false;
@@ -142,7 +145,7 @@ impl Parser {
         {
             ""
         } else {
-            "֊־‐‑‒–—―﹣－−"
+            UNICODE_MINUSES
         }
     }
 

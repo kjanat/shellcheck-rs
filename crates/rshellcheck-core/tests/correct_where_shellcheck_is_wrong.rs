@@ -1747,6 +1747,47 @@ impl System for Changing {
     }
 }
 
+/// Bash and dash don't know the operators of the first list, and compare the texts of the second.
+/// ShellCheck takes these for operators too.
+#[test]
+fn a_dash_of_a_word_processor_is_one_where_an_operator_belongs() {
+    for (test, expected) in [
+        ("[ \"$1\" –eq 1 ]", vec![1100]),
+        ("[[ \"$1\" —eq 1 ]]", vec![1100]),
+        ("[ –f \"$1\" ]", vec![1100]),
+        ("[ ! ‐f \"$1\" ]", vec![1100]),
+        ("[ \"$1\" −eq 1 ]", vec![1100]),
+        ("[ -é \"$1\" ]", vec![2058]),
+        ("[ \"$1\" -éq 1 ]", vec![2057]),
+        ("[ – = \"$1\" ]", vec![]),
+        ("[ -é = \"$1\" ]", vec![]),
+        ("[ –f != \"$1\" ]", vec![]),
+        ("[ \"$1\" = –f ]", vec![]),
+        ("[[ -é || \"$1\" ]]", vec![2078]),
+        ("[ — ]", vec![2078]),
+        ("[ –f \\\n ]", vec![2078]),
+        ("[[ –f \\\n\\\n ]]", vec![2078]),
+        ("[ –f \\\n = \"$1\" ]", vec![]),
+        ("[ –f \\\n \"$1\" ]", vec![1100]),
+        ("[ –f \"=\" –f ]", vec![2050]),
+        ("[ –f \\= \"$1\" ]", vec![]),
+        ("[ \\( –f \\) ]", vec![2078]),
+        ("[ –f 2>/dev/null ]", vec![2078]),
+        ("[ –f = ]", vec![1100]),
+        ("[ –f 2>/dev/null \"$1\" ]", vec![1100]),
+    ] {
+        assert_eq!(codes(Shell::Bash, test), expected, "{test}");
+    }
+    // The shell refuses the test, and what stands below it is still read.
+    let codes = codes(Shell::Bash, "[ \"$1\" –a \"$2\" ]\necho $x");
+    assert_eq!(
+        codes.iter().filter(|code| **code == 1100).count(),
+        1,
+        "{codes:?}"
+    );
+    assert!(codes.contains(&2086), "{codes:?}");
+}
+
 /// `/etc/rc.common` of `OpenWrt` sources the script, and reads these variables.
 #[test]
 fn rc_common_reads_and_sets_variables_of_the_script() {
