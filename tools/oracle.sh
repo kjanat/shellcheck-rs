@@ -41,8 +41,9 @@ identity() {
 }
 
 mode="${1:-}"
-case "${mode}" in
-	"" | --fetch-only | --verify-only) ;;
+# No argument is a build. An empty one is a mistake of the caller.
+case "$#${mode}" in
+	0 | 1--fetch-only | 1--verify-only) ;;
 	*) die "usage: tools/oracle.sh [--fetch-only | --verify-only]" ;;
 esac
 
@@ -58,6 +59,7 @@ if [[ ! -e "${source}" ]]; then
 	git -C "${scratch}/source" fetch --depth=1 origin "${revision}"
 	git -C "${scratch}/source" checkout --detach "${revision}"
 	mv "${scratch}/source" "${source}"
+	rmdir "${scratch}"
 fi
 head="$(git -C "${source}" rev-parse HEAD)"
 if [[ "${head}" != "${revision}" ]]; then
@@ -73,7 +75,8 @@ if [[ "${mode}" == --fetch-only ]]; then exit 0; fi
 
 if [[ "${mode}" == --verify-only ]]; then
 	expected="$(identity)"
-	jq -e --argjson expected "${expected}" '. == $expected' "${metadata}" >/dev/null \
+	# Without --slurp jq compares each record, and its status is that of the last one.
+	jq -e --slurp --argjson expected "${expected}" '. == [$expected]' "${metadata}" >/dev/null \
 		|| die "Cached oracle does not match pinned source and binary digest"
 	echo "Cached oracle identity verified"
 	exit 0

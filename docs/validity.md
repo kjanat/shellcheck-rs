@@ -62,6 +62,11 @@ re-resolves git tags and base digests.
 `fetch.sh` in the image verifies the checksum or the commit before anything
 compiles. `--push` pushes and writes the digest into `matrix.toml`.
 
+`cargo validity affected --base COMMIT` prints the cells whose image must be
+built again since the merge base with that commit. It reads `matrix.toml` from
+the working tree, and learns from the commits which other files changed: commit
+an edit of a Dockerfile before you ask.
+
 ## Cells
 
 A cell in `matrix.toml`, as `pin` writes it:

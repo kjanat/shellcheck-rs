@@ -37,6 +37,9 @@ mod formats;
 mod fuzz;
 mod judge;
 mod oracle;
+#[cfg(test)]
+#[cfg(unix)]
+mod oracle_script;
 mod port;
 mod real_scripts;
 mod schemas;
@@ -819,7 +822,7 @@ pub struct Fuzzing {
 
     /// Check each round of scripts in every upstream dialect rather than in one.
     ///
-    /// `--iterations` still counts scripts, so the run takes six times as long.
+    /// `--iterations` still counts scripts, so there are six times as many comparisons.
     #[arg(long, env = "ALL_SHELLS", help_heading = "Fuzzing")]
     pub all_shells: bool,
 }

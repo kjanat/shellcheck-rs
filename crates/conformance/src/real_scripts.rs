@@ -310,7 +310,7 @@ fn compare_in_parallel<'path>(
 /// The variables that git sets for a hook, as `git rev-parse --local-env-vars` lists them. With
 /// one of them, git answers for the repository of the hook. The settings among them
 /// (`GIT_CONFIG` and the like) stay, as in the fetcher.
-const GIT_OF_A_HOOK: [&str; 12] = [
+pub const GIT_OF_A_HOOK: [&str; 12] = [
     "GIT_ALTERNATE_OBJECT_DIRECTORIES",
     "GIT_OBJECT_DIRECTORY",
     "GIT_DIR",

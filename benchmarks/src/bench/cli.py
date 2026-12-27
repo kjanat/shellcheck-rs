@@ -82,6 +82,7 @@ def main(argv: list[str] | None = None) -> None:
             if (
                 args.omarchy_source
                 or cached is None
+                or (cached.generator, cached.seed) != (corpus.generator(), corpus.SEED)
                 or cached.sources.get("omarchy")
                 != (omarchy.spec() if args.omarchy else None)
             ):
