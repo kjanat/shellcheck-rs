@@ -55,6 +55,14 @@
   (SC2317, SC2329).
 - A test that goes on after a backslash and a line break, such as `[[ $a \` and
   `!= $b ]]`, is valid. The parser refused it.
+- `coproc` with a backslash and a line break in it, such as `co\` and `proc { a; }`, is
+  valid in a bash script. The parser refused it, as ShellCheck does.
+- In a script for `sh` or `dash`, `sel\` and `ect a b`, and `function\` and ` () { a; }`,
+  are valid. Dash has neither keyword. The parser refused them.
+- `f() if a; then for i in 1; { b; }; fi` is a syntax error in a script for `sh` or `dash`,
+  as in ShellCheck. The parser found such a loop only where it was the whole body.
+- `$((1 ? (2 + 3) = 4 : 5))` gets the errors of ShellCheck again. Bash and dash refuse an
+  assignment to anything but a variable.
 - A dash such as `–` in the index of an assignment, as in `a[x – 1]=2`, no longer gets
   SC1100. The array can be associative, and then the index is any text.
 - `builtin declare -A map` and `command declare -A map` declare an associative

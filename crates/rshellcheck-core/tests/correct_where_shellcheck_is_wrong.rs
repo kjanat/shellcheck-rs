@@ -922,6 +922,59 @@ fn a_loop_in_braces_is_a_function_body_in_bash_only() {
     }
 }
 
+/// Dash refuses these loops at any depth in the body.
+#[test]
+fn a_loop_that_dash_refuses_is_an_error_deep_in_a_function_body() {
+    for (body, bash) in [
+        ("if :; then for i in 1; { :; }; fi", true),
+        ("while :; do for i in 1; { :; }; done", true),
+        ("until :; do for i in 1\n{ :; }; done", true),
+        ("case a in a) for i in 1; { :; } ;; esac", true),
+        ("for j in 1; do for i in 1; { :; }; done", true),
+        ("for j in \"$(for i in 1; { :; })\"; do :; done", true),
+        ("if :; then { for i in 1; { :; }; }; fi", true),
+        ("if :; then (for i in 1; { :; }); fi", true),
+        ("if :; then echo \"$(for i in 1; { :; })\"; fi", true),
+        ("if :; then echo \"`for i in 1; { :; }`\"; fi", true),
+        ("if :; then g() { for i in 1; { :; }; }; fi", true),
+        ("if :; then for ((; ; )); { :; }; fi", true),
+        ("if :; then for ((; ; )); do :; done; fi", true),
+        ("if :; then select i in 1; do :; done; fi", true),
+        ("if :; then while :; { :; }; fi", false),
+    ] {
+        let script = format!("f() {body}");
+        assert_eq!(is_analysed(Shell::Bash, &script), bash, "{script}");
+        for shell in [Shell::Dash, Shell::Sh] {
+            assert_eq!(codes(shell, &script), [1073, 1064, 1072], "{script}");
+        }
+    }
+    for body in [
+        "if :; then for i in 1; do :; done; fi",
+        "if :; then echo \"$(for i in 1; do :; done)\"; fi",
+        "if :; then { :; }; fi",
+    ] {
+        for shell in [Shell::Bash, Shell::Dash, Shell::Sh] {
+            assert!(is_analysed(shell, &format!("f() {body}")), "{body}");
+        }
+    }
+}
+
+/// Dash has none of these keywords. Each is the name of a command or a function there.
+#[test]
+fn a_split_word_is_no_keyword_in_a_shell_that_lacks_it() {
+    for script in [
+        "sel\\\nect a b",
+        "sel\\\nect ;",
+        "co\\\nproc ;",
+        "fun\\\nction a b",
+        "function\\\n () { :; }",
+    ] {
+        for shell in [Shell::Dash, Shell::Sh] {
+            assert_eq!(codes(shell, script), [0; 0], "{shell:?}: {script}");
+        }
+    }
+}
+
 /// Each reading of a body reads those inside it, so two of them per level would take 2^40 steps.
 #[test]
 fn a_function_body_in_parentheses_is_read_once_per_reading() {
@@ -1229,6 +1282,92 @@ fn the_middle_of_a_conditional_expression_takes_an_assignment() {
         for shell in [Shell::Bash, Shell::Dash, Shell::Sh] {
             assert!(codes(shell, script).contains(&1102), "{shell:?}: {script}");
         }
+    }
+}
+
+/// Neither shell runs any of these. The error is the one of ShellCheck.
+#[test]
+fn the_middle_of_a_conditional_expression_assigns_only_to_a_variable() {
+    let is_read = |shell, operand: &str| {
+        let codes = codes(shell, &format!(": \"$((1 ? {operand} = 4 : 5))\""));
+        !codes.iter().any(|code| [1072, 1102].contains(code))
+    };
+    let both = [Shell::Bash, Shell::Dash, Shell::Sh];
+    for operand in [
+        "(2 + 3)",
+        "(a)",
+        "5",
+        "5a",
+        "2 + a",
+        "-a",
+        "!a",
+        "++a",
+        "a++",
+        "a == b",
+        "a || b",
+        "a = 5",
+        "a = 2 + b",
+        "$((2))",
+        "$#",
+        "$?",
+        "$!",
+        "$!5",
+        "$?a",
+        "${#a}",
+        "${#1}",
+        "${#?}",
+        "${##}",
+        "5${a}",
+        "2 + $a",
+        "3, (a)",
+        "a = 1, 5",
+    ] {
+        for shell in both {
+            assert!(!is_read(shell, operand), "{shell:?}: {operand}");
+        }
+    }
+    for operand in [
+        "a", "$a", "${a}", "${a}b", "$1", "$(b)", "`b`", "a = b", "a = $b",
+        // `$!` is empty where the shell started no background command.
+        "$!a", "${!}a", // The operator gives these a name.
+        "${#:+a}", "${#+a}", "${?:+a}",
+    ] {
+        for shell in both {
+            assert!(is_read(shell, operand), "{shell:?}: {operand}");
+        }
+    }
+    // Dash has no arrays, no comma and no quotes there. It takes `b${a}`, but the port reads that for
+    // bash only.
+    for operand in [
+        "a[1]",
+        "${a}[1]",
+        "b${a}",
+        "\"$!\"a",
+        "\"a\"",
+        "\"$a\"",
+        "$\"a\"",
+        "\"\"a",
+        "3, a",
+        // White space before the name.
+        "\" a\"",
+        "\" \"a",
+        "\" \"$a",
+        "\"\t\n$a\"",
+        "$!\" a\"",
+    ] {
+        assert!(is_read(Shell::Bash, operand), "{operand}");
+        assert!(!is_read(Shell::Dash, operand), "{operand}");
+    }
+    assert!(is_read(Shell::Bash, "${a:-$b}"));
+    for operand in [
+        "\"5\"",
+        "\" 5\"",
+        "\" \"",
+        "\" \"$#",
+        "${#a[$b]}",
+        "a[1][2]",
+    ] {
+        assert!(!is_read(Shell::Bash, operand), "{operand}");
     }
 }
 

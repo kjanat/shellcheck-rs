@@ -24,6 +24,59 @@ fn has_an_assignment_in_the_middle(operand: &Token) -> bool {
     has_one
 }
 
+/// Whether the shell can assign to an operand: to a name, or to a text that can expand to one. It
+/// takes `$n = 2`, and neither `2 = 3`, `$# = 2` nor `(a) = 2`.
+fn can_be_a_variable(operand: &Token, shell: Shell) -> bool {
+    let is_bash = shell == Shell::Bash;
+    match &*operand.inner {
+        InnerToken::TA_Variable { indices, .. } => indices.len() <= usize::from(is_bash),
+        InnerToken::TA_Expansion(pieces) => starts_a_name(pieces, is_bash, false) == Some(true),
+        _ => false,
+    }
+}
+
+/// Whether the text of `pieces` can start with a name. `None` where it can only be empty or a number,
+/// so that what follows it decides.
+fn starts_a_name(pieces: &[Token], is_bash: bool, is_quoted: bool) -> Option<bool> {
+    pieces.iter().find_map(|piece| match &*piece.inner {
+        InnerToken::T_Literal(text) => {
+            // Bash skips white space in quotes, as in `" a"`, and refuses `\ a`.
+            let is_skipped = |c| is_quoted && [' ', '\t', '\n'].contains(&c);
+            let first = text.trim_start_matches(is_skipped).chars().next()?;
+            Some(first.is_ascii_alphabetic() || first == '_')
+        }
+        InnerToken::T_DollarBraced { op, .. } => {
+            match crate::ast_lib::only_literal_string(op).as_str() {
+                // Empty until the shell starts a background command.
+                "!" => None,
+                // These, and the length of a value, are always numbers.
+                "?" | "$" | "#" => Some(false),
+                // `${#a}` and `${#?}` are lengths, and `${#:+a}` is `$#` with an operator.
+                parameter => Some(parameter.strip_prefix('#').is_none_or(|of| {
+                    of.chars().count() > 1
+                        && !of.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+                })),
+            }
+        }
+        InnerToken::T_DollarExpansion(_) | InnerToken::T_Backticked(_) => Some(true),
+        InnerToken::T_DollarBraceCommandExpansion { .. } => Some(is_bash),
+        // Dash refuses quotes in arithmetic.
+        InnerToken::T_DoubleQuoted(text) | InnerToken::T_DollarDoubleQuoted(text) if is_bash => {
+            starts_a_name(text, is_bash, true)
+        }
+        _ => Some(false),
+    })
+}
+
+/// Which operands `=` takes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Assigned {
+    /// Any, as upstream has it.
+    Anything,
+    /// Those that the shell takes, in a place where upstream has no assignment.
+    Variable,
+}
+
 impl Parser {
     /// `spacing` local to arithmetic: many (whitespace | "\\\n").
     pub(super) async fn arith_spacing(&mut self, stk: &mut Stk) {
@@ -228,12 +281,25 @@ impl Parser {
 
     /// `readAssignment = chainr1 readTrinary readAssignmentOp` -> `TA_Assignment`.
     pub(super) async fn read_arith_assignment(&mut self, stk: &mut Stk) -> PResult<Token> {
+        self.read_arith_assignment_of(stk, Assigned::Anything).await
+    }
+
+    async fn read_arith_assignment_of(
+        &mut self,
+        stk: &mut Stk,
+        assigned: Assigned,
+    ) -> PResult<Token> {
         let x = self.read_arith_trinary(stk).await?;
-        self.read_arith_assignment_to(stk, x).await
+        self.read_arith_assignment_to(stk, x, assigned).await
     }
 
     /// The rest of `readAssignment`, after its first operand.
-    async fn read_arith_assignment_to(&mut self, stk: &mut Stk, x: Token) -> PResult<Token> {
+    async fn read_arith_assignment_to(
+        &mut self,
+        stk: &mut Stk,
+        x: Token,
+        assigned: Assigned,
+    ) -> PResult<Token> {
         let m = self.mark();
         if let Ok((id, op)) = self
             .arith_read_combo_op(
@@ -246,12 +312,16 @@ impl Parser {
         {
             // Upstream takes any operand. The shell refuses `a ? b = 1 : c = 2`,
             // and so does upstream, at the first `=`.
-            if has_an_assignment_in_the_middle(&x) {
+            let is_refused =
+                assigned == Assigned::Variable && !can_be_a_variable(&x, self.parse_shell_type());
+            if is_refused || has_an_assignment_in_the_middle(&x) {
                 self.reset(m);
                 return Ok(x);
             }
             // chainr1: right-recurse
-            let y = stk.run(|stk| self.read_arith_assignment(stk)).await?;
+            let y = stk
+                .run(|stk| self.read_arith_assignment_of(stk, assigned))
+                .await?;
             Ok(Token::new(
                 id,
                 InnerToken::TA_Assignment { op, lhs: x, rhs: y },
@@ -318,11 +388,13 @@ impl Parser {
         }
         let m = self.mark();
         let failure = self.failure.clone();
-        let mut list = vec![self.read_arith_assignment_to(stk, first).await?];
+        let assigned = Assigned::Variable;
+        let first = self.read_arith_assignment_to(stk, first, assigned);
+        let mut list = vec![first.await?];
         while is_bash && self.peek() == Some(',') {
             self.bump();
             self.arith_spacing(stk).await;
-            list.push(self.read_arith_assignment(stk).await?);
+            list.push(self.read_arith_assignment_of(stk, assigned).await?);
         }
         if self.idx == m.idx
             && let Some(only) = list.pop()

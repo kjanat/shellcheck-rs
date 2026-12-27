@@ -548,8 +548,8 @@ pub struct Parser {
     subshells_by_word: std::collections::BTreeSet<usize>,
     /// Where the last body of a `coproc` starts. Bash takes no function there.
     coproc_body: Option<Position>,
-    /// Where the last loop starts that needs a `do`, and can't have braces around its commands.
-    loop_with_do: Option<Position>,
+    /// Where the function body without braces starts that the parser is in, in a script for dash.
+    body_for_dash: Option<Position>,
 }
 
 /// The `sourced` argument of `readScriptFile`.
@@ -775,7 +775,7 @@ impl Parser {
             tests_by_word: std::collections::BTreeSet::new(),
             subshells_by_word: std::collections::BTreeSet::new(),
             coproc_body: None,
-            loop_with_do: None,
+            body_for_dash: None,
             input: script.chars().collect(),
             text_hash: hash_of(script),
             idx: 0,
@@ -1512,6 +1512,7 @@ impl Parser {
         let mut sub = Self::with_shell_flag(&self.filename, input, self.shell_flag_specified, None);
         sub.shell_hint = self.shell_hint;
         sub.reading_of_the_shell = self.reading_of_the_shell.for_sub_parse();
+        sub.body_for_dash = self.body_for_dash;
         sub.parse_dialect = self.parse_dialect;
         sub.script_file = self.script_file;
         sub.line = start.line;

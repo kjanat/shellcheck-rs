@@ -868,9 +868,19 @@ busybox was at hand to ask.
 reads what bash takes for bash, and what dash takes for `sh` and `dash`. For the
 other dialects it keeps upstream's error. It also keeps it for the bodies that
 bash refuses, such as `f() echo`, `f() [ a = b ]` and `f() ! true`, which dash
-partly takes. The same goes for a loop with braces around its commands in `sh` and
-`dash`, and for a function right after `coproc`, where bash takes none. A script
-that still does not parse gets upstream's comments, as in item 2.
+partly takes. The same goes for a function right after `coproc`, where bash takes none.
+A script that still does not parse gets upstream's comments, as in item 2.
+
+Dash wants `do` and `done` in a loop, and has no `for ((;;))` and no `select`:
+
+```
+$ printf 'f() if :; then for i in 1; { :; }; fi\n' | dash -n
+dash: 1: Syntax error: "{" unexpected (expecting "do")
+```
+
+Upstream reads these loops for every dialect. In `sh` and `dash` the port keeps
+upstream's error for a body that has one, at any depth and also in a command
+substitution. It reads one outside such a body as upstream does.
 
 The body gets the findings that it would get between braces. So SC2264 does not
 warn of `f() for i in "$@"; do f; done`: without arguments, the loop runs nothing.
@@ -994,6 +1004,17 @@ reads an index after `${n}` or `${n}_list`, and a name with an expansion in it,
 for bash. It reads an assignment in the middle of `?:` for bash, `sh` and `dash`,
 and a comma there for bash. `$n[0]` keeps SC1087, which asks for braces.
 
+Both shells refuse an assignment in the middle to anything but a variable:
+
+```
+$ printf ': "$((1 ? (2 + 3) = 4 : 5))"\n' > t; bash t; dash t
+t: line 1: 1 ? (2 + 3) = 4 : 5: attempted assignment to non-variable (error token is "= 4 : 5")
+t: 1: arithmetic expression: expecting ':': "1 ? (2 + 3) = 4 : 5"
+```
+
+The port keeps upstream's error for `(a) = 1`, `5 = 1`, `b + a = 1` and `$# = 1`, and
+in dash for `a[1] = 1` and `"a" = 1`. It takes `$a = 1`, as the value can be a name.
+
 Both shells refuse `a ? b = 1 : c = 2`, an assignment to the whole expression. The
 port gives upstream's SC1102 or SC1105 there. Upstream takes such an assignment
 where the middle has none, as in `a ? 1 : c = 2`, and the port still does too.
@@ -1005,9 +1026,10 @@ which variable `${n}_map` names.
 The harness asks as in item 16. The twin has `${n}_list$((i))` for
 `${n}_list[i]`, `""a${n}` for `a${n}`, and `a ? (b = 1) : c` for
 `a ? b = 1 : c`. Upstream reads each of these, and the values it checks are the
-same. In a redirection, such as the body of a here document, SC2257 warns of the
-assignment without parentheses and says nothing of the twin's. That difference
-counts.
+same. The shell also runs an assignment to each operand that has one in the middle
+of a `?:`, with the name `a` for an expansion in it and 1 for an index. In a
+redirection, such as the body of a here document, SC2257 warns of the assignment
+without parentheses and says nothing of the twin's. That difference counts.
 
 ---
 
@@ -2643,7 +2665,17 @@ and one at which the shell stops while the error blames another word, as the `el
 `if a; then b; else c; e\` and `lif d; fi`. The harness reports such a script as
 different.
 
-Both tools still miss `[[` with a line continuation between the brackets.
+Only a shell that has the keyword reads a split one. Dash runs `sel\` and `ect a b`,
+`co\` and `proc a`, and `function\` and ` () { :; }` without a syntax error: there,
+each is the name of a command or a function.
+
+A `#` right behind the line continuation belongs to the word. Bash runs `function\` and
+`#tag` as the command `function#tag`, and the port reads no keyword there. Both tools
+still read the `if` of `if\` and `#tag`. The harness writes no twin of such a script, so a
+difference in it counts.
+
+Both tools still miss `[[` with a line continuation between the brackets. Both also
+refuse `coproc (a)`, on one line or two: they read a function with the name `coproc`.
 
 ## SC1008: `env -S` in a shebang
 
