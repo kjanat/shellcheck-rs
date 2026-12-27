@@ -9,12 +9,15 @@ use crate::analyzer_lib::StackData;
 use crate::analyzer_lib::declares_global;
 use crate::analyzer_lib::err;
 use crate::analyzer_lib::get_associative_arrays;
+use crate::analyzer_lib::get_command_name;
 use crate::analyzer_lib::get_path;
 use crate::analyzer_lib::has_flag;
 use crate::analyzer_lib::info;
 use crate::analyzer_lib::is_option_set;
 use crate::analyzer_lib::is_true_assignment_source;
+use crate::analyzer_lib::lead_type;
 use crate::analyzer_lib::makes_local;
+use crate::analyzer_lib::path_iter;
 use crate::analyzer_lib::style;
 use crate::analyzer_lib::warn;
 use crate::analyzer_lib::warn_with_fix;
@@ -142,12 +145,19 @@ struct Arrays<'a> {
     scopes: Vec<ArrayScope<'a>>,
 }
 
+struct Change<'a> {
+    name: &'a str,
+    was: Option<bool>,
+    /// The scope with the local variable that hides this one.
+    hidden_by: Option<usize>,
+}
+
 struct ArrayScope<'a> {
     is_function: bool,
     /// The local variables, and what the ones are that they hide.
     locals: HashMap<&'a str, Option<bool>>,
-    /// What the variables were that change back at the end of a subshell, oldest first.
-    before: Vec<(&'a str, Option<bool>)>,
+    /// What changes back at the end of a subshell, oldest first.
+    before: Vec<Change<'a>>,
 }
 
 impl<'a> Arrays<'a> {
@@ -168,8 +178,15 @@ impl<'a> Arrays<'a> {
                 self.put(name, hidden);
             }
         } else {
-            for (name, was) in scope.before.into_iter().rev() {
-                self.put(name, was);
+            for change in scope.before.into_iter().rev() {
+                match change.hidden_by {
+                    Some(index) => {
+                        self.scopes[index].locals.insert(change.name, change.was);
+                    }
+                    None => {
+                        self.put(change.name, change.was);
+                    }
+                }
             }
         }
     }
@@ -189,7 +206,11 @@ impl<'a> Arrays<'a> {
         if let Some(scope) = self.scopes.iter_mut().rev().find(ends_with)
             && !scope.is_function
         {
-            scope.before.push((name, was));
+            scope.before.push(Change {
+                name,
+                was,
+                hidden_by: None,
+            });
         }
     }
 
@@ -212,16 +233,18 @@ impl<'a> Arrays<'a> {
         let Some(index) = self.hiding(name) else {
             return self.set(name, own);
         };
-        let (outside, inside) = self.scopes.split_at_mut(index);
-        // The change ends with a subshell.
-        if inside[1..].iter().any(|scope| !scope.is_function) {
-            return;
-        }
-        let was = inside[0].locals.insert(name, own).flatten();
-        if inside[0].is_function
-            && let Some(subshell) = outside.iter_mut().rev().find(|scope| !scope.is_function)
+        let was = self.scopes[index].locals.insert(name, own).flatten();
+        let is_subshell = |(_, scope): &(usize, &mut ArrayScope)| !scope.is_function;
+        let mut scopes = self.scopes.iter_mut().enumerate().rev();
+        // What a subshell with the local variable itself hides is gone with it.
+        if let Some((subshell, scope)) = scopes.find(is_subshell)
+            && subshell != index
         {
-            subshell.before.push((name, was));
+            scope.before.push(Change {
+                name,
+                was,
+                hidden_by: (subshell > index).then_some(index),
+            });
         }
     }
 
@@ -241,6 +264,20 @@ impl<'a> Arrays<'a> {
     }
 }
 
+/// Whether the script runs `shopt -s localvar_inherit`. The option of a subshell ends with it.
+fn locals_inherit(params: &Parameters) -> bool {
+    let mut found = false;
+    params.root.visit_preorder(&mut |t| {
+        found |= get_command_name(t).as_deref() == Some("shopt")
+            && is_option_set("localvar_inherit", None, t)
+            && !path_iter(params, t).any(|t| {
+                let scope = lead_type(|| params.parent(t), params.has_lastpipe(), t);
+                matches!(scope, Scope::SubshellScope(_))
+            });
+    });
+    found
+}
+
 fn arrays_without_index_where(
     params: &Parameters,
     out: &mut Out,
@@ -258,7 +295,7 @@ fn arrays_without_index_where(
             .extend(ARRAY_VARIABLES.iter().map(|name| (*name, false)));
     }
 
-    let locals_inherit = LazyCell::new(|| is_option_set("localvar_inherit", None, &params.root));
+    let locals_inherit = LazyCell::new(|| locals_inherit(params));
 
     for sd in &params.variable_flow {
         match sd {
