@@ -1518,7 +1518,6 @@ impl Parser {
         let mut sub = Self::with_shell_flag(&self.filename, input, self.shell_flag_specified, None);
         sub.shell_hint = self.shell_hint;
         sub.reading_of_the_shell = self.reading_of_the_shell.for_sub_parse();
-        sub.end_of_upstream = self.end_of_upstream;
         sub.parse_dialect = self.parse_dialect;
         sub.script_file = self.script_file;
         sub.line = start.line;
@@ -1530,6 +1529,7 @@ impl Parser {
         sub.ann_contexts.clone_from(&self.ann_contexts);
         sub.sys = Rc::clone(&self.sys);
         sub.check_sourced = self.check_sourced;
+        sub.end_of_upstream = self.end_of_upstream;
         sub.disables = self.disables;
         sub.directives_as_comments = Rc::clone(&self.directives_as_comments);
         sub.root_filename.clone_from(&self.root_filename);
