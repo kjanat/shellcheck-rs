@@ -70,7 +70,7 @@
   valid in a bash script. The parser refused it, as ShellCheck does.
 - In a script for `sh` or `dash`, `sel\` and `ect a b`, and `function\` and ` () { a; }`,
   are valid. Dash has neither keyword. The parser refused them.
-- `f() if a; then for i in 1; { b; }; fi` is a syntax error in a script for `sh` or `dash`,
+- `f() if a; then for i in 1; { b; }; fi` is a syntax error in a script for `sh`, `dash` or busybox,
   as in ShellCheck. The parser found such a loop only where it was the whole body.
 - A script that does not parse gets the error of what the shell reads. The parser read such
   a script a second time, as ShellCheck does, and gave the errors of that. So
@@ -240,9 +240,9 @@
   as in the shell. So is one with the line continuation right behind it, such as
   `done\` and `| sort`. The parser refused both, as ShellCheck does.
 - A function body without braces, such as `f() case $1 in a) ;; esac` or
-  `f() [[ $1 ]]`, is valid in bash, and the first one in `sh` and `dash` too.
-  ShellCheck and the parser refused the script. In bash, `f() (( $1 > 2 ))`
-  compares, and no longer gets SC2210 for a redirection.
+  `f() [[ $1 ]]`, is valid in bash and ksh, and the first one in `sh`, `dash` and
+  busybox too. ShellCheck and the parser refused the script. In bash and ksh,
+  `f() (( $1 > 2 ))` compares, and no longer gets SC2210 for a redirection.
 - A test that takes its operator from an expansion, such as `[ $code $op 0 ]` or
   `[ ! -$op "$file" ]`, is valid. ShellCheck and the parser refused the script.
 - A redirection between the brackets of a test, such as

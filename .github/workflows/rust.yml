@@ -147,8 +147,9 @@ jobs:
       - name: Test rshellcheck-core
         run: cargo test -p rshellcheck-core
 
-      - name: Install zsh and fish
-        run: sudo apt-get install -y --no-install-recommends zsh fish
+      # The gate and the fuzzer ask ksh and busybox whether they accept a script.
+      - name: Install zsh, fish, ksh and busybox
+        run: sudo apt-get install -y --no-install-recommends zsh fish ksh93u+m busybox
 
       - name: Test rshellcheck
         run: cargo test -p rshellcheck
