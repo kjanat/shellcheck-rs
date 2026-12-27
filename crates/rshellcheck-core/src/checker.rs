@@ -778,6 +778,8 @@ mod source_tests {
             "n=a; f() { x=$(cd /missing)${n:-$(true)}; }; f; printf '%s' \"$x\"; declare y=\"$1\"",
             "n=a; f() { x=$(cd /missing)${n:-$(true)}; }; printf \"a $1\"; printf -- \"$1\"; f",
             "n=a; f() { y=${m:-b} x=$(cd /missing)${n:-$(true)}; }; f",
+            "n=a; f() { x=$(cd /missing)${n:-$(true)}; }; wait -p id \"$!\"; wait \"$1\"; f",
+            "n=a; f() { x=$(cd /missing)${n:-$(true)}; }; echo 'in=1 n == 1'; mapfile -t a; f",
         ] {
             assert!(
                 !check(&format!("#!/bin/bash\n{script}\n")).contains(&2164),
@@ -807,6 +809,19 @@ mod source_tests {
             "n=/dev/null; f() { x=$(cd /missing) >\"${n:-$(echo a)}\"; }; printf \"$1\" n ''; f",
             "n=/dev/null; f() { x=$(cd /missing) >\"${n:-$(echo a)}\"; }; printf -\"$1\" n ''; f",
             "n=/dev/null; f() { x=$(cd /missing) >\"${n:-$(echo a)}\"; }; printf -vn ''; f",
+            "n=/dev/null; f() { x=$(cd /missing) >\"${n:-$(echo a)}\"; }; mapfile -C cb -c 1 a <<<b; f",
+            "n=/dev/null; f() { x=$(cd /missing) >\"${n:-$(echo a)}\"; }; readarray -tC 'n=; :' -c 1 a <<<b; f",
+            "n=/dev/null; f() { x=$(cd /missing) >\"${n:-$(echo a)}\"; }; compgen -F cb; f",
+            "n=/dev/null; f() { x=$(cd /missing) >\"${n:-$(echo a)}\"; }; wait -p \"$1\"; f",
+            // The shell reads a text as arithmetic there.
+            "n=; f() { x=$(cd /missing)${n:+$(true)}; }; [[ 1 -eq n=1 ]]; f",
+            "n=; f() { x=$(cd /missing)${n:+$(true)}; }; a=(1 2); : ${a[n=1]}; f",
+            "n=; f() { x=$(cd /missing)${n:+$(true)}; }; [ -v 'a[n += 1]' ]; f",
+            "n=; f() { x=$(cd /missing)${n:+$(true)}; }; declare 'a[++n]=2'; f",
+            "n=; f() { x=$(cd /missing)${n:+$(true)}; }; i='n++'; : $((i)); f",
+            // Bash ends a text at a NUL.
+            "n=$'\\0'; f() { x=$(cd /missing) >\"${n:-$(echo a)}\"; }; f",
+            "n=$'\\x00a'; f() { x=$(cd /missing) >\"${n:-$(echo a)}\"; }; f",
             // An expansion before the last one sets `n`.
             "n=; f() { y=${n:=a} x=$(cd /missing)${n:+$(true)}; }; f",
             "n=; f() { y=$((n = 1)) x=$(cd /missing)${n:+$(true)}; }; f",

@@ -808,7 +808,8 @@ fn literal_to_numerical_status(s: &str) -> NumericalStatus {
 }
 fn literal_to_variable_value(s: &str) -> VariableValue {
     VariableValue {
-        literal_value: Some(LiteralText::new(s)),
+        // What a shell keeps of `$'a\0b'` differs: bash ends the text at the NUL, and zsh does not.
+        literal_value: (!s.contains('\0')).then(|| LiteralText::new(s)),
         space_status: literal_to_space_status(s),
         numerical_status: literal_to_numerical_status(s),
     }

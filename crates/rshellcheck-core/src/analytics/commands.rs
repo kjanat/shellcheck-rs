@@ -1007,7 +1007,7 @@ pub(super) fn leaves_its_word_out(params: &Parameters, command: &Token, op: &Tok
         .iter()
         .any(|t| matches!(&*t.inner, InnerToken::T_Assignment { var, .. } if *var == name));
     let is_empty = || {
-        if may_set_unseen_variables(params) {
+        if may_be_set_unseen(params, &name) {
             return None;
         }
         let state = params
@@ -1054,24 +1054,49 @@ fn may_assign_in_an_expansion(params: &Parameters, command: &Token, op: &Token) 
     found
 }
 
-/// Whether the script has a command that can set a variable where the control flow graph does not see
-/// it: one that runs other code, or one that takes the name of the variable from a value.
-fn may_set_unseen_variables(params: &Parameters) -> bool {
+/// Whether the script can set the variable `name` where the control flow graph does not see it: with
+/// a command that runs other code or takes the name of a variable from a value, or with arithmetic in
+/// a text.
+fn may_be_set_unseen(params: &Parameters, name: &str) -> bool {
     let mut found = false;
     params.root.visit_preorder(&mut |t| {
-        let InnerToken::T_SimpleCommand { words, .. } = &*t.inner else {
-            return;
+        let words = match &*t.inner {
+            InnerToken::T_SimpleCommand { words, .. } => words,
+            InnerToken::T_Literal(text)
+            | InnerToken::T_SingleQuoted(text)
+            | InnerToken::T_DollarSingleQuoted(text) => {
+                found |= has_an_assignment_to(params.dialect, text, name);
+                return;
+            }
+            InnerToken::T_DollarBraced { op, .. } => {
+                let text = ast_lib::oversimplify_concat(op);
+                found |= has_an_assignment_to(params.dialect, &text, name);
+                return;
+            }
+            _ => return,
         };
         found |= match crate::analyzer_lib::get_command_name(t).as_deref() {
-            Some("eval" | "." | "source" | "trap" | "alias" | "builtin" | "command") => true,
+            Some(
+                "eval" | "." | "source" | "trap" | "alias" | "builtin" | "command" | "compgen",
+            ) => true,
             Some(
                 "declare" | "typeset" | "local" | "export" | "readonly" | "unset" | "read"
                 | "mapfile" | "readarray" | "getopts" | "let",
             ) => words.iter().skip(1).any(|word| {
-                // The name in `declare n="$1"` is known, unless `-n` makes it another one's.
+                // The name in `declare n="$1"` is known, unless `-n` makes it another one's. `mapfile
+                // -C` runs code.
                 !matches!(&*word.inner, InnerToken::T_Assignment { .. })
                     && ast_lib::get_literal_string(word)
-                        .is_none_or(|text| text.starts_with('-') && text.contains('n'))
+                        .is_none_or(|text| text.starts_with('-') && text.contains(['n', 'C']))
+            }),
+            // `wait -p name` sets the variable, and `-pname` does so in one word.
+            Some("wait") => words.iter().enumerate().any(|(at, word)| {
+                let name = |at: usize| words.get(at).and_then(ast_lib::get_literal_string);
+                ast_lib::get_literal_string(word).is_some_and(|flag| {
+                    flag.starts_with('-')
+                        && flag.contains('p')
+                        && (!flag.ends_with('p') || name(at + 1).is_none())
+                })
             }),
             Some("printf") => words.get(1).is_some_and(|flag| {
                 // What an expansion gives can be `-v`, and the name can stand in the same word.
@@ -1091,6 +1116,31 @@ fn may_set_unseen_variables(params: &Parameters) -> bool {
         };
     });
     found
+}
+
+/// Whether `text` sets the variable `name` where a shell reads it as arithmetic or as code: `n=1`,
+/// `a[n += 1]`, `n++` and `--n`.
+fn has_an_assignment_to(dialect: Dialect, text: &str, name: &str) -> bool {
+    let is_part = |c: char| cfg::is_variable_char(dialect, c);
+    text.match_indices(name).any(|(at, _)| {
+        let (before, after) = (&text[..at], &text[at + name.len()..]);
+        if before.ends_with(is_part) || after.starts_with(is_part) {
+            return false;
+        }
+        let after = after.trim_start();
+        let is_step = |text: &str| {
+            ["++", "--"]
+                .map(|step| text.starts_with(step))
+                .contains(&true)
+        };
+        let after_operator =
+            after.trim_start_matches(['+', '-', '*', '/', '%', '&', '|', '^', '<', '>']);
+        is_step(after)
+            || ["++", "--"]
+                .iter()
+                .any(|step| before.trim_end().ends_with(step))
+            || after_operator.starts_with('=') && !after_operator.starts_with("==")
+    })
 }
 
 /// Upstream's second `checkUncheckedCdPushdPopd` function-body case: `child`
