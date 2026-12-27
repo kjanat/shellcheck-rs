@@ -531,6 +531,9 @@ pub struct Parser {
     after_single_bracket_test: Option<Position>,
     /// The index of the last `[` with an expansion in the place of an operator.
     unknown_test_operator: Option<usize>,
+    /// The redirections between the brackets of a `[ .. ]` that is not read to its end yet, with
+    /// the index of each.
+    test_redirections: Vec<(usize, Token)>,
     /// The index of each `[` whose test is read as a plain command.
     tests_by_word: std::collections::BTreeSet<usize>,
     /// The index of each `((` after a function name that opens no arithmetic. A command around it can
@@ -576,8 +579,8 @@ enum Disables {
 /// Whether the parser reads what the shell reads and upstream refuses: a `!` with
 /// nothing to negate, for bash, a here document whose word is partly quoted, a
 /// keyword that a line continuation splits, a function body without braces, a test
-/// whose operator comes from an expansion, two kinds of assignment in arithmetic, and a
-/// ShellCheck directive where no command can follow.
+/// whose operator comes from an expansion, a redirection or a lone `!` in `[ .. ]`, two kinds of
+/// assignment in arithmetic, and a ShellCheck directive where no command can follow.
 /// `Upstream` is also about a carriage return in a directive or behind a backslash in `${..}`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ReadingOfTheShell {
@@ -759,6 +762,7 @@ impl Parser {
             suspect_quotes: Vec::new(),
             after_single_bracket_test: None,
             unknown_test_operator: None,
+            test_redirections: Vec::new(),
             tests_by_word: std::collections::BTreeSet::new(),
             subshells_by_word: std::collections::BTreeSet::new(),
             coproc_body: None,
@@ -1281,6 +1285,8 @@ impl Parser {
     /// Undo everything read since `before`, the failures and the problems too.
     fn go_back_to(&mut self, before: Checkpoint) {
         self.committed = before.committed;
+        let index = before.mark.idx;
+        self.test_redirections.retain(|&(at, _)| at < index);
         self.reset(before.mark);
         self.notes.truncate(before.notes);
         self.problems.truncate(before.problems);
@@ -2426,6 +2432,9 @@ async fn parse_to_output_on(p: &mut Parser, stk: &mut Stk) -> DetailedParse {
     let mut notes = p.problems.clone();
     notes.extend(p.notes.clone());
     notes.append(&mut p.rc_notes);
+    if let Some(root) = &root {
+        drop_spaces_before_another_assignment(p, root, &mut notes);
+    }
     // `isScriptLevelDisabled`: a script-level directive also covers what was
     // reported before it was read, such as a problem with the shebang.
     if let Some(r) = root.as_ref().filter(|_| p.disables == Disables::Applied) {
@@ -2457,6 +2466,25 @@ async fn parse_to_output_on(p: &mut Parser, stk: &mut Stk) -> DetailedParse {
         keywords: keywords_of(p),
         refused_by_the_shell: None,
     }
+}
+
+/// Take out each SC1007 for a space that ends where the parser read another assignment or a
+/// redirection, as in `a= b=1`. Neither can be meant as the value of `a`.
+fn drop_spaces_before_another_assignment(p: &Parser, root: &Token, notes: &mut Vec<ParseNote>) {
+    if !notes.iter().any(|note| note.code == 1007) {
+        return;
+    }
+    let mut starts = Vec::new();
+    root.visit_preorder(&mut |token| {
+        if matches!(
+            &*token.inner,
+            InnerToken::T_Assignment { .. } | InnerToken::T_FdRedirect { .. }
+        ) && let Some((start, _)) = p.positions.get(&token.id())
+        {
+            starts.push(p.file_pos(*start));
+        }
+    });
+    notes.retain(|note| note.code != 1007 || !starts.contains(&note.end));
 }
 
 /// `unEscape` from `readBackTicked`: process backslash escapes in backtick

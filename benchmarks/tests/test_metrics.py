@@ -6,9 +6,18 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import numpy as np
+
 from bench.analyze import Summary, analyze
 from bench.measure import TimedRoundTimeout, classify, main, run_guarded
-from bench.schema import CorpusManifest, HyperfineExport, HyperfineResult, Run
+from bench.schema import (
+    CorpusManifest,
+    HyperfineExport,
+    HyperfineResult,
+    Round,
+    Run,
+    Samples,
+)
 from tests.test_memory import SELFTEST_ORDERS, _synthetic_run
 
 
@@ -152,6 +161,79 @@ class MetricsTests(unittest.TestCase):
             return Summary.model_validate_json(
                 (results / "summary.json").read_text()
             ), (results / "report.md").read_text()
+
+    def run_with_shared_noise(
+        self, seed: int, factors: dict[str, float], *, batch: float, machine: float
+    ) -> Run:
+        """Five rounds of ten runs. `machine` is the noise that all candidates of
+        a round share, `batch` the noise that the runs of one candidate share."""
+        run, _ = _synthetic_run(True, SELFTEST_ORDERS)
+        rng = np.random.default_rng(seed)
+        run.samples["medium"] = {name: Samples() for name in factors}
+        for number in range(1, 6):
+            state = 0.1 * np.exp(rng.normal(0, machine))
+            for name, factor in factors.items():
+                level = state * factor * np.exp(rng.normal(0, batch))
+                times = [float(level * np.exp(rng.normal(0, 0.002))) for _ in range(10)]
+                entry = run.samples["medium"][name]
+                entry.times += times
+                entry.exit_codes += [1] * 10
+                entry.rounds.append(Round(round=number, position=0, times=times))
+        return run
+
+    def test_noise_shared_by_a_round_earns_no_verdict(self):
+        equal = {"upstream": 1.0, "rshellcheck": 1.0, "h2r": 1.0}
+        wrong = 0
+        for seed in range(20):
+            run = self.run_with_shared_noise(seed, equal, batch=0.05, machine=0.0)
+            summary, _ = self.analyze_run(run)
+            wrong += any(
+                pair.verdict != "no significant difference"
+                for pair in summary.comparisons
+            )
+        # One of twenty may be wrong at p < 0.05. A test that takes the runs as
+        # independent is wrong in sixteen of these.
+        self.assertLessEqual(wrong, 2)
+
+    def test_a_real_difference_is_found_under_noise_that_a_round_shares(self):
+        factors = {"upstream": 1.0, "rshellcheck": 1.1, "h2r": 0.5}
+        for seed in range(5):
+            run = self.run_with_shared_noise(seed, factors, batch=0.005, machine=0.1)
+            summary, report = self.analyze_run(run)
+            pairs = {
+                pair.candidate: pair
+                for pair in summary.comparisons
+                if pair.reference == "upstream"
+            }
+            for name, verdict in (("rshellcheck", "slower"), ("h2r", "faster")):
+                with self.subTest(seed=seed, name=name):
+                    pair = pairs[name]
+                    self.assertEqual(pair.verdict, verdict)
+                    self.assertAlmostEqual(
+                        1 / pair.speedup_median, factors[name], delta=0.03
+                    )
+                    low, high = pair.speedup_median_ci
+                    row = next(
+                        line
+                        for line in report.splitlines()
+                        if line.startswith(f"| {name} |")
+                    )
+                    self.assertIn(
+                        f"{1 / pair.speedup_median:.2f}× [{1 / high:.2f}, {1 / low:.2f}]",
+                        row,
+                    )
+
+    def test_one_round_is_too_few_for_a_comparison(self):
+        run, _ = _synthetic_run(True, SELFTEST_ORDERS)
+        for entry in run.samples["medium"].values():
+            entry.rounds = entry.rounds[:1]
+            entry.times = entry.rounds[0].times
+        summary, report = self.analyze_run(run)
+        self.assertEqual(summary.comparisons, [])
+        row = next(
+            line for line in report.splitlines() if line.startswith("| rshellcheck |")
+        )
+        self.assertTrue(row.endswith("| repeat: few samples |"), row)
 
     def test_mismatched_output_never_earns_speed_verdict(self):
         run, _ = _synthetic_run(True, SELFTEST_ORDERS)

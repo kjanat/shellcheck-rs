@@ -258,6 +258,7 @@ mod tests {
     use rshellcheck_core::Dialect;
 
     use crate::Args;
+    use crate::CommentKey;
     use crate::oracle::testing::Scratch;
     use crate::port_keys;
 
@@ -349,7 +350,10 @@ mod tests {
 
     #[test]
     fn corpus_scripts_naming_an_added_dialect_lose_only_the_codes_the_table_drops() {
+        let fails_to_return =
+            |script: &str| crate::deviations::with_false_for_return(script, "-", None).is_some();
         let mut scripts_losing = 0;
+        let mut scripts_that_go_on = 0;
         for script in frozen_corpus() {
             let Some(root) =
                 rshellcheck_core::parser::parse_script_with("-", &script, false, None).root
@@ -371,11 +375,17 @@ mod tests {
                 .filter(|k| k.code != 9003 && policy.keeps(k.code))
                 .cloned()
                 .collect();
-            assert_eq!(checked, kept, "{script:?}");
+            // Bash alone goes on after a `return` that fails.
+            let is_reached_in_bash =
+                |k: &&CommentKey| k.code == 2317 && !floor.contains(k) && fails_to_return(&script);
+            let (reached, checked): (Vec<_>, Vec<_>) = checked.iter().partition(is_reached_in_bash);
+            scripts_that_go_on += usize::from(!reached.is_empty());
+            assert_eq!(checked, kept.iter().collect::<Vec<_>>(), "{script:?}");
             if floor.len() > kept.len() {
                 scripts_losing += 1;
             }
         }
         assert!(scripts_losing > 0);
+        assert!(scripts_that_go_on > 0);
     }
 }

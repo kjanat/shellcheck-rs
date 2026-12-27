@@ -6,7 +6,7 @@ a faithful port and gating it against the Haskell binary as an oracle.
 Correct output comes first. An entry's **Port** line says whether the port
 already differs. An entry that the port still reproduces is a bug to fix here.
 A difference needs a *sanctioned deviation*, a class that the conformance
-harness proves from evidence it gathers while comparing. Today there are twenty
+harness proves from evidence it gathers while comparing. These are the
 classes: `upstream-false-parse-error` (the oracle rejects or misreads the file,
 the port does not, the shell agrees with the port, and the oracle gives the
 port's findings for a twin of the script that it does parse),
@@ -16,7 +16,8 @@ port's findings for a twin of the script that it does parse),
 `backticks-over-lines`, `backticks-end-here-document`,
 `signal-only-cleanup-trap`, `refused-by-bash`, `split-keyword`,
 `guard-after-line-feed`, `bats-test-without-name`, `letters-outside-ascii`,
-`late-here-document`, `text-over-lines`, `short-escape` and `unicode-minus`. See
+`text-over-lines`, `short-escape`, `unicode-minus`, `late-here-document`,
+`return-outside-a-function` and `empty-assignment-before-another`. See
 `crates/conformance/src/deviations.rs`; missing evidence means the difference
 counts as a divergence, so each class fails closed. For every class ShellCheck must
 also give the same report when it is asked about the script again.
@@ -1272,6 +1273,109 @@ then gets a false SC2154.
 
 ---
 
+### 21. A redirection between the brackets of a test ends the parse
+
+**Reproduce**
+
+```sh
+cat > port.sh <<'EOF'
+PORT=$1
+[ "$PORT" -gt 0 2>/dev/null ] && echo $PORT
+EOF
+bash port.sh 53; dash port.sh 53; shellcheck -s bash port.sh
+printf '[ 1>2 ]\n' | shellcheck -s bash -
+printf '[ ! ]\n' | shellcheck -s bash -
+```
+
+**What the shells do.** Both print `53`. `[` is an ordinary command, and gets its
+words without the redirection, wherever that stands. So `[ 1>2 ]` gets no operand:
+the shell opens the file `2`, and the test fails. In `[ ! ]`, also with a redirection
+behind the `!`, the test is about the text `!` and succeeds. All 34 shells of the
+validity matrix that were at hand do the same. In `[[ .. ]]` bash refuses the
+redirection.
+
+**You get**
+
+```
+-:2:1: error: Couldn't parse this test expression. Fix to allow more checks. [SC1073]
+-:2:17: error: Expected test to end here (don't wrap commands in []/[[]]). Fix any mentioned problems and try again. [SC1072]
+```
+
+```
+-:1:4: error: > is for string comparisons. Use -gt instead. [SC2071]
+-:1:4: warning: This expression is constant. Did you forget the $ on a variable? [SC2050]
+-:1:5: error: You are missing a required space here. [SC1035]
+```
+
+```
+-:1:1: error: Couldn't parse this test expression. Fix to allow more checks. [SC1073]
+-:1:6: error: Unexpected . Fix any mentioned problems and try again. [SC1072]
+```
+
+**Port: fixed, not reproduced.** Deviation `upstream-false-parse-error`. The port
+reads the redirections of `[ .. ]` as those of the command, and `[ 1>2 ]` as an empty
+test with SC2212 and SC2210. It keeps upstream's error for a test without its `]`,
+for `[[ .. ]]` and for `[ -e f -a ! ]`, which bash refuses when it runs.
+
+A lone `<` or `>` behind an operand is still read as a comparison, as in
+`[ a > b ]` and `[ "$a" > 2 ]`, because SC2073 and SC2071 name that mistake. Behind a
+whole comparison or a lone `!` it is a redirection.
+
+The harness asks as in item 16. The twin has blanks where the redirection stood, and
+the redirection behind the `]`: `[ "$PORT" -gt 0             ] 2>/dev/null`. For
+`[ ! ]` it has `[ x ]`. A redirection on another line than the `]` has no twin, so
+that difference counts.
+
+---
+
+### 22. A command behind a `return` that fails counts as unreachable
+
+**Reproduce**
+
+```sh
+cat > lib.sh <<'EOF'
+#!/bin/bash
+if [ "$1" ]; then
+  return 3 2>/dev/null || exit 3
+fi
+echo on
+EOF
+bash lib.sh x; echo $?
+bash -c '. ./lib.sh x; echo "sourced $?"'
+shellcheck lib.sh
+```
+
+**What the shells do.** The first run prints `3`: bash can only return from a function
+or a sourced script, says so, and goes on with `exit 3`. The second prints `sourced 3`.
+bash 3.2 to 5.3 do so. dash, busybox, ksh93u+m, mksh, oksh, loksh, posh, yash, bosh and
+zsh end the script at the `return`.
+
+**You get**
+
+```
+-:3:27: note: Command appears to be unreachable. Check usage (or ignore if invoked indirectly). [SC2317]
+```
+
+**Port: fixed, not reproduced.** Deviation `return-outside-a-function`. In bash, a
+`return` outside a function, a Bats test and a sourced file fails, and what runs only
+then is reachable: `return 1 || exit 1`, `if ! return; then exit; fi`. After
+`return 0 2>/dev/null || exit 0` nothing runs in either case, so SC2317 stays there. The
+command below a plain `return` is reachable in a script with a shebang, which is
+meant to be executed. Without one, SC2317 stays.
+
+The harness runs `return 1 2>/dev/null || exit 0` in bash. It asks the oracle about the
+script with `false ` for each such `return` and ` ;` for the `||` behind it, so every
+finding keeps its place. The port must find there what it finds in the script, and the
+oracle must give the port's findings there. On the script itself it may only give more
+SC2317.
+
+Three kinds of findings may differ on the twin, if both tools agree about them on the script. SC2151,
+SC2152 and SC2341 are about the number of a `return`. SC2317 is about the `echo` of
+`return 0 && echo`, which nothing reaches. SC2329 is about a function that nothing uses,
+and a script that sources this one can use the function after the `return`.
+
+---
+
 ## Consistent but surprising
 
 ### 6. An error positioned inside quotes that were never quotes
@@ -1583,7 +1687,10 @@ The run fails when the number rises above `--refused-ceiling` in
 ## Measuring the typed syntax errors: `conformance syntax-errors`
 
 `cargo conformance-syntax` compares `SyntaxError::stops_the_shell` with the host's
-`bash -n` on the property scripts and on generated shell. It lists each
+`bash -O extglob -n` on the property scripts and on generated shell. A script can
+turn `extglob` on itself, and `-n` doesn't run its `shopt`, so the option is on for
+each script. Plain `bash -n` refuses `case a in @(a|b)) :;; esac`, and this run
+counts it as read. The run prints the version and the options. It lists each
 disagreement by kind, with the shortest scripts first and what bash says about
 them. "Bash stops, no error at all" is the list of syntax errors that a user is
 not told about.
@@ -2107,6 +2214,26 @@ still count as a divergence: both tools give SC2291 only for the text on one lin
 A `sed` script with one command has no class, also where blank lines, comments or the
 braces of a group stand on lines of their own, such as `# c` and `s/a/b/`. ShellCheck is
 right to give SC2001 for it, and the port misses it.
+
+## SC1007: an empty assignment before another
+
+ShellCheck warns about the first `=` of `a= b=1`:
+
+```
+-:2:3: warning: Remove space after = if trying to assign a value (for empty string, use var='' ... ). [SC1007]
+```
+
+Without the space, `a=b=1` gives `a` the value `b=1`. With it, bash 3.2 to 5.3, dash,
+busybox, ksh93u+m, mksh, oksh, loksh, posh, yash, bosh and zsh make `a` empty and give
+`b` the value `1`. The port reports no SC1007 where another assignment or a redirection
+comes next, as in `local LC_ALL= LC_CTYPE=C` and `a= 2>/dev/null`. It still reports the
+space before any other word, as in `a= value` and `CDPATH= cd x`, because that word can
+be the value that was meant. In a script that does not parse, SC1007 stays, because the
+parser has no tree that says what comes next.
+
+Deviation `empty-assignment-before-another`. The harness accepts that the port lacks an
+SC1007 only where the space starts behind a `=` and ends where an assignment or a
+redirection starts.
 
 ## SC2141: an escape after a short one
 
@@ -2730,6 +2857,39 @@ apart from the reason in brackets of some failures. That is the text of the C
 library, and it differs between builds of ShellCheck too: for a link to itself
 the release binary says `Symbolic link loop` (musl), and a build with glibc says
 `Too many levels of symbolic links`, as the port does there.
+
+## A control character in checkstyle output
+
+`-f checkstyle` writes each character outside a small set as `&#N;`, as ShellCheck
+does. XML 1.0 has no control character below 32 except tab, line feed and carriage
+return, also when it is written this way. So a file named `a<U+0001>b.sh` gives
+`<file name='a&#1;b.sh' >` in both tools, and an XML parser refuses the whole
+report. The port keeps ShellCheck's bytes here. Rename the file, or use
+`-f json1`.
+
+## A `return` in a sourced file
+
+With `-x`, ShellCheck lets a `return` in a sourced file end the whole script. Take
+`lib.sh` with `a=1` and `return 0`, and this script:
+
+```sh
+#!/bin/bash
+. ./lib.sh
+echo "$a"
+```
+
+It prints `1`. bash 3.2 to 5.3, dash, busybox, ksh93u+m, mksh, oksh, loksh, posh, yash,
+bosh and zsh all go on after the file. ShellCheck says of `echo "$a"`:
+
+```
+In main.sh line 3:
+echo "$a"
+^-------^ SC2317 (info): Command appears to be unreachable. Check usage (or ignore if invoked indirectly).
+```
+
+In the port, the `return` ends the file. The script goes on, with the values that the
+variables have there. An `exit` in the file still ends the script. The harness checks
+scripts without the files they source, so this difference needs no deviation class.
 
 ## An internal error in the dataflow analysis
 

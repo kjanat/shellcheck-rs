@@ -53,8 +53,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     stage(&payload, &contents)?;
     println!("cargo:rerun-if-changed={}", payload.display());
     // The release builder names its source in `RSHELLCHECK_BUILD_IDENTITY`.
-    // The digest covers that name, the target and the enabled features, so a
-    // binary another build left in a shared target directory fails the export.
+    // The digest covers that name, the target and the enabled features. So the
+    // export fails for a binary that a build of another commit, target or
+    // feature set left in a shared target directory. The builder refuses
+    // changes that are not committed, because the name does not show them.
     println!("cargo:rerun-if-env-changed=RSHELLCHECK_BUILD_IDENTITY");
     let mut features: Vec<String> = std::env::vars()
         .filter_map(|(name, _)| name.strip_prefix("CARGO_FEATURE_").map(str::to_owned))

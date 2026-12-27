@@ -34,6 +34,8 @@
   `Option<LiteralText>`, a length and a hash, and no longer an `Option<String>`.
   Code that names the old type must change. The value is still `None` in every
   state that a caller gets.
+- The Go installer says to try again later when the binaries of a new version are
+  not there yet. `go install` can find a version before its release is built.
 
 ### Deprecated
 
@@ -42,11 +44,15 @@
 
 ### Fixed
 
+- SC1007 no longer reports the space in `a= b=1` or `a= 2>/dev/null`, where nothing behind it
+  can be the value of `a`. It still reports `a= value`.
 - A directive such as `# shellcheck disable=SC2086` with no command behind it no longer
   ends the parse. That goes for one before `fi`, `}`, `done`, `do`, a `case` branch or the
   body of a function, for one after a command, `;`, `&&` or `|`, and for one at the end of the
   script. It still gets SC1123, SC1124 or SC1126, and the rest of the script is checked.
   ShellCheck stops there.
+- With `-x`, a `return` in a sourced file no longer makes the rest of the script unreachable
+  (SC2317, SC2329).
 - A test that goes on after a backslash and a line break, such as `[[ $a \` and
   `!= $b ]]`, is valid. The parser refused it.
 - A dash such as `–` in the index of an assignment, as in `a[x – 1]=2`, no longer gets
@@ -198,6 +204,13 @@
   compares, and no longer gets SC2210 for a redirection.
 - A test that takes its operator from an expansion, such as `[ $code $op 0 ]` or
   `[ ! -$op "$file" ]`, is valid. ShellCheck and the parser refused the script.
+- A redirection between the brackets of a test, such as
+  `[ "$port" -gt 0 2>/dev/null ]`, is valid. ShellCheck and the parser refused the
+  script. `[ 1>2 ]` writes a file and tests nothing, so it gets SC2212 and SC2210
+  and no longer SC2071.
+- `[ ! ]` is valid: it tests the text `!`. ShellCheck and the parser refused the script.
+- SC2317 no longer reports `exit 1` in `return 1 2>/dev/null || exit 1`, outside a function
+  in a bash script. Executed, bash cannot return there and goes on.
 - Arithmetic takes an assignment in the middle of `?:`, such as
   `((a < 0 ? a = 0 : 1))`, and in bash a variable whose name has an expansion in it,
   such as `((${name}_list[i] = 3))`. ShellCheck and the parser refused the script,

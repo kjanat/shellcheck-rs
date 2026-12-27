@@ -310,12 +310,9 @@ jobs:
         run: |
           original="${RUNNER_TEMP}/published-release"
           node .github/release/published-release-download-and-attestation-verification.ts "${original}"
-          npm_binding="$(jq -er '.packages[] | select(.kind == "npm") | .name' "${original}/binding-packages.json")"
-          mkdir "${original}/wasm"
-          tar -xzf "${original}/${npm_binding}" -C "${original}/wasm" --wildcards '*.wasm'
-          mapfile -t modules < <(find "${original}/wasm" -type f -name '*.wasm')
-          test "${#modules[@]}" -eq 1
-          node .github/release/wasm-binding-npm-and-python-distributions.ts build dist --wasm "${modules[0]}"
+          wasm_module="${RUNNER_TEMP}/published.wasm"
+          node .github/release/wasm-binding-npm-and-python-distributions.ts extract-module "${original}" "${wasm_module}"
+          node .github/release/wasm-binding-npm-and-python-distributions.ts build dist --wasm "${wasm_module}"
           node .github/release/wasm-binding-npm-and-python-distributions.ts test dist
           for target in $(jq -er '.include[].target' <<< "${TARGETS}"); do
             cp "${original}/rshellcheck-${LABEL}-${target}".* dist/
@@ -425,20 +422,22 @@ jobs:
           jq -e '.isDraft == false' release.json
           jq -r '.url' release.json
 
+  # Without a release to publish, `publish` is skipped and the image is only built.
   container:
     name: Package CLI container
-    needs: [plan, assemble, registry-payload]
-    if: ${{ (inputs.registry == '' || inputs.registry == 'all') && !cancelled() && (needs.assemble.result == 'success' || needs.registry-payload.result == 'success') }}
+    needs: [plan, assemble, publish, registry-payload]
+    if: ${{ (inputs.registry == '' || inputs.registry == 'all') && !cancelled() && ((needs.assemble.result == 'success' && (needs.publish.result == 'success' || needs.publish.result == 'skipped')) || needs.registry-payload.result == 'success') }}
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions: { contents: read, packages: write, id-token: write, attestations: write }
     env:
       LABEL: ${{ needs.plan.outputs.label }}
       SOURCE_COMMIT: ${{ needs.plan.outputs.commit }}
-      IMAGE: ghcr.io/kjanat/shellcheck-rs
       PUBLISH: ${{ needs.plan.outputs.publish == 'true' && github.repository == 'kjanat/shellcheck-rs' }}
     steps:
       - *co1
+      - *node26
+      - *releaseToolingRuntime
       - name: Download release files
         uses: *dl
         with: { name: "rshellcheck-${{ needs.plan.outputs.label }}", path: dist }
@@ -474,11 +473,13 @@ jobs:
       - name: Build multi-platform image
         id: image
         shell: bash
+        env: { GH_TOKEN: "${{ github.token }}" }
         run: |
           args=(--output "type=oci,dest=cli-image.tar")
           if [[ "${PUBLISH}" == true ]]; then
-            args=(--push --tag "${IMAGE}:${LABEL}")
-            if [[ "${LABEL}" != *-* ]]; then args+=(--tag "${IMAGE}:latest"); fi
+            args=(--push)
+            tags="$(node .github/release/container-image-tags-of-release.ts)"
+            while IFS= read -r tag; do args+=(--tag "${tag}"); done <<< "${tags}"
           fi
           docker buildx build --platform linux/amd64,linux/arm64,linux/386,linux/arm/v7 \
             --label "org.opencontainers.image.version=${LABEL}" \
@@ -496,8 +497,8 @@ jobs:
 
   binary-images:
     name: Package binary images
-    needs: [plan, assemble, registry-payload]
-    if: ${{ (inputs.registry == '' || inputs.registry == 'all') && !cancelled() && (needs.assemble.result == 'success' || needs.registry-payload.result == 'success') }}
+    needs: [plan, assemble, publish, registry-payload]
+    if: ${{ (inputs.registry == '' || inputs.registry == 'all') && !cancelled() && ((needs.assemble.result == 'success' && (needs.publish.result == 'success' || needs.publish.result == 'skipped')) || needs.registry-payload.result == 'success') }}
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     permissions: { contents: read, packages: write }
