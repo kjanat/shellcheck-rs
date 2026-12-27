@@ -2326,6 +2326,31 @@ Deviation `empty-assignment-before-another`. The harness accepts that the port l
 SC1007 only where the space starts behind a `=` and ends where an assignment or a
 redirection starts.
 
+## SC2051 and SC2175: a `$` that is text in a list in braces
+
+```sh
+printf '%s\n' "echo {a,'\$..2'}" | shellcheck -f gcc -s bash -
+```
+
+```
+-:1:6: warning: Bash doesn't support variables in brace range expansions. [SC2051]
+```
+
+**What the shell does**
+
+```
+$ bash -c "echo {a,'\$..2'}"
+a $..2
+```
+
+**Port: diverges.** Deviation `brace-list-with-a-dollar`. ShellCheck writes `$` for each
+expansion and then looks for `$..` and `..$`, so a `$` in quotes looks the same. The port
+keeps the two apart where the braces hold more than one element. Bash makes no range of one
+of those, and there is no variable. `{1..'$n'}` is a range that does not work, and both tools
+warn. So they do for `{a,1..$n}`. The harness removes one of these from the oracle's
+findings when `withheld_brace_expansion_warnings` in
+`crates/rshellcheck-core/src/checks/shell_support.rs` reports the same one.
+
 ## SC2034 and SC2154: the variables of `/etc/rc.common`
 
 ```sh
@@ -2357,31 +2382,6 @@ the oracle's findings when `withheld_rc_common_warnings` in
 `crates/rshellcheck-core/src/analytics/mod.rs` reports the same one.
 
 ---
-
-## SC2051 and SC2175: a `$` that is text in a list in braces
-
-```sh
-printf '%s\n' "echo {a,'\$..2'}" | shellcheck -f gcc -s bash -
-```
-
-```
--:1:6: warning: Bash doesn't support variables in brace range expansions. [SC2051]
-```
-
-**What the shell does**
-
-```
-$ bash -c "echo {a,'\$..2'}"
-a $..2
-```
-
-**Port: diverges.** Deviation `brace-list-with-a-dollar`. ShellCheck writes `$` for each
-expansion and then looks for `$..` and `..$`, so a `$` in quotes looks the same. The port
-keeps the two apart where the braces hold more than one element. Bash makes no range of one
-of those, and there is no variable. `{1..'$n'}` is a range that does not work, and both tools
-warn. So they do for `{a,1..$n}`. The harness removes one of these from the oracle's
-findings when `withheld_brace_expansion_warnings` in
-`crates/rshellcheck-core/src/checks/shell_support.rs` reports the same one.
 
 ## SC2141: an escape after a short one
 
