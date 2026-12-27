@@ -389,6 +389,9 @@ fn in_order(params: &Parameters, root: &Token) -> InOrder {
                     may_fail || !always_runs(params, t)
                 }
                 Some("set") if takes_its_options(arguments(t, words)) => false,
+                // The script can lose a built-in behind it, such as `unset`.
+                Some("enable") => true,
+                _ if makes_an_integer(t, words) => true,
                 _ if ends_on_errors => true,
                 // A file that another one sources ends at `return`.
                 Some("exit" | "eval" | "source" | "." | "kill" | "return") => true,
@@ -445,6 +448,17 @@ fn makes_readonly(command: &Token, words: &[Token]) -> (bool, bool) {
         }
         _ => (false, sets_a_variable_of_bash(command)),
     }
+}
+
+/// Whether a command declares an integer variable. A value such as `1/0` ends the script then, also
+/// in a later assignment.
+fn makes_an_integer(command: &Token, words: &[Token]) -> bool {
+    let name = get_command_name(command);
+    let mut words = arguments(command, words)
+        .iter()
+        .filter_map(get_literal_string);
+    matches!(name.as_deref(), Some("declare" | "typeset" | "local"))
+        && words.any(|word| word.starts_with('-') && word.contains('i'))
 }
 
 /// Whether a command below `root` may make a variable readonly.
