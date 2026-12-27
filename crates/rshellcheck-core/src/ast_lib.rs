@@ -421,26 +421,44 @@ fn from_split_env(mut rest: &str) -> Option<String> {
     loop {
         rest = rest.trim_start();
         let (word, tail) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
-        let payload = rest
-            .strip_prefix("-S")
+        // `-S` can end a group of flags, as in `-iS`.
+        let flags = rest
+            .strip_prefix('-')
+            .map(|flags| flags.trim_start_matches(['i', 'v', '0']));
+        let payload = flags
+            .and_then(|flags| flags.strip_prefix('S'))
             .or_else(|| rest.strip_prefix("--split-string="))
             .or_else(|| (word == "--split-string").then_some(tail));
         if let Some(payload) = payload {
             let words = crate::env_split::split_prefix(payload);
-            let args: Vec<&str> = words.iter().map(String::as_str).collect();
-            // Where the program comes from a variable, its name is unknown. Without a complete
-            // first word `env` starts no shell: the text is as upstream reads it, and no name
-            // of an interpreter.
-            let is_unknown =
-                !args.contains(&"") && crate::env_split::stops_at_an_expansion(payload);
-            return Some(basename(&from_env_args(&args)))
-                .filter(|name| is_unknown || !name.is_empty());
+            if let Some(program) = program_of_env(&words) {
+                return Some(basename(program)).filter(|name| !name.is_empty());
+            }
+            // The program comes from a variable, so its name is unknown. Otherwise `env` starts no
+            // shell: the text is as upstream reads it, and no name of an interpreter.
+            return crate::env_split::stops_at_an_expansion(payload).then(String::new);
         }
         if !matches!(word, "-i" | "--ignore-environment" | "-v" | "--debug") {
             return None;
         }
         rest = tail;
     }
+}
+
+/// The program that `env` runs for these words: the first one that is no option, no operand of one
+/// and no `VAR=val`. ShellCheck takes the `X` in `env -S -u X bash` for it.
+fn program_of_env(words: &[String]) -> Option<&str> {
+    let mut words = words.iter().map(String::as_str).peekable();
+    while let Some(option) = words.next_if(|word| word.starts_with('-')) {
+        // The operand can also follow in the same word, as in `-uX` and `--unset=X`.
+        let takes_the_next_word = matches!(option, "--unset" | "--chdir" | "--argv0")
+            || (!option.starts_with("--")
+                && option.find(['u', 'C', 'a']) == Some(option.len() - 1));
+        if takes_the_next_word {
+            words.next();
+        }
+    }
+    words.find(|word| !word.contains('='))
 }
 
 /// `fromEnvArgs args = fromMaybe "" $ find (notElem '=') $ skipFlags args`.
@@ -1154,6 +1172,44 @@ mod tests {
         ] {
             assert_eq!(executable_from_shebang(shebang), "zsh", "{shebang}");
         }
+    }
+
+    /// GNU `env` runs the shell for each of these. `-a` is from version 9.5, the rest was run with
+    /// 9.4.
+    #[test]
+    fn an_operand_of_an_env_option_is_not_the_program() {
+        for options in [
+            "-S -u X",
+            "-S -uX",
+            "-S -iu X",
+            "-S -C /",
+            "-S --unset X",
+            "-S --unset=X",
+            "-S --chdir /",
+            "-S -a ''",
+            "-S -u X -i A=''",
+            "-iS -u X",
+            "-vS",
+        ] {
+            let shebang = |program| format!("/usr/bin/env {options} {program}");
+            assert_eq!(
+                executable_from_shebang(&shebang("bash")),
+                "bash",
+                "{options}"
+            );
+            assert_eq!(
+                executable_from_shebang(&shebang("${SHELL}")),
+                "",
+                "{options}"
+            );
+        }
+        // The operand is unknown, and so is where it ends.
+        assert_eq!(executable_from_shebang("/usr/bin/env -S -u ${X} bash"), "");
+        // `env` refuses the open quote.
+        assert_eq!(
+            executable_from_shebang("/usr/bin/env -S ${SHELL} \""),
+            "${SHELL}"
+        );
     }
 
     #[test]

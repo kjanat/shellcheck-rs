@@ -502,6 +502,55 @@ mod redirect_heredoc_tests {
             .collect()
     }
 
+    /// An index is parsed again after the rest of the script, and a body can hold other documents.
+    #[test]
+    fn a_here_document_read_late_has_its_body() {
+        for (script, expected) in [
+            ("a[$(cat <<E\n$k\nE\n)]=1\n", &[("E", "$k\n")][..]),
+            ("a[`cat <<E\n$k\nE\n`]=1\n", &[("E", "$k\n")]),
+            ("a=([$(cat <<E\n$k\nE\n)]=1)\n", &[("E", "$k\n")]),
+            ("((a[$(cat <<E\n$k\nE\n)] = 1))\n", &[("E", "$k\n")]),
+            (
+                "declare -A m\nm[\"$(cat <<'E'\n$k\nE\n)\"]=1\n",
+                &[("E", "$k\n")],
+            ),
+            // An index in an index.
+            ("a[$(b[$(cat <<E\n$k\nE\n)]=1)]=1\n", &[("E", "$k\n")]),
+            (
+                "cat <<E\n$(cat <<F\n$k\nF\n)\nE\n",
+                &[("E", "$k\ncat\n"), ("F", "$k\n")],
+            ),
+            (
+                "cat <<E\n$(a[$(cat <<'F'g\n$k\nFg\n)]=1)\nE\n",
+                &[("E", "$k\ncat1\n"), ("Fg", "$k\n")],
+            ),
+        ] {
+            let found = documents(script);
+            let found: Vec<_> = found
+                .iter()
+                .map(|(delim, text)| (delim.as_str(), text.as_str()))
+                .collect();
+            assert_eq!(found, expected, "{script}");
+        }
+    }
+
+    /// The search for the end token of the shell reads each line once, however many here documents
+    /// start on a line.
+    #[test]
+    fn many_here_documents_on_a_line_take_no_time_to_end() {
+        let time_of = |word: fn(usize) -> String| {
+            let words: String = (0..6000).map(word).collect();
+            let bodies: Vec<_> = (0..6000).map(|at| format!("x\nE{at}\n")).collect();
+            let script = format!("cat{words}\n{}", bodies.concat());
+            let start = std::time::Instant::now();
+            assert_eq!(parse_script("-", &script).notes.len(), 0);
+            start.elapsed()
+        };
+        let limit = time_of(|at| format!(" <<'E{at}'")) * 8;
+        let partly_quoted = time_of(|at| format!(" <<'E'{at}"));
+        assert!(partly_quoted < limit, "{partly_quoted:?}, {limit:?}");
+    }
+
     /// The parser tries one reading after the other, and each one that crosses a line feed reads
     /// the here documents that wait. Every document has its body in the tree, whatever was tried
     /// after the document or across it.
@@ -2181,8 +2230,8 @@ mod coproc_glob_dollar_tests {
         // A line continuation in the word leaves the body unquoted.
         assert_eq!(codes("cat <<E\\\nOF\n$x\nEOF"), [2154, 2154, 2086]);
         assert_eq!(codes("cat <<EOF\\\n\n$x\nEOF"), [2154, 2154, 2086]);
-        // Upstream's end token still ends a document that the shell leaves open.
-        assert_eq!(codes("cat <<'a'b\nx\n'a'b"), [2154, 2086]);
+        // Upstream's end token ends no document that the shell leaves open.
+        assert_eq!(codes("cat <<'a'b\nx\n'a'b"), [1009, 1073, 1044, 1072]);
     }
 
     #[test]

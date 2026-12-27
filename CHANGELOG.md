@@ -80,7 +80,18 @@
 - SC2141 reads a short escape such as `IFS=$'\x5n'` as `\x5` and `n`, and
   `IFS=$'\x1\n'` as `\x1` and a line feed. ShellCheck finds a backslash there.
 - A here document with a partly quoted word, such as `<<'a'b`, ends at the line
-  `ab`, as in the shell. ShellCheck 0.12.0 reads it as unterminated.
+  `ab`, as in the shell. ShellCheck 0.12.0 reads it as unterminated. A line `'a'b`
+  does not end it. The text below that line was read as commands, and a quote in it
+  could be a syntax error.
+- No line ends a here document whose word holds a byte that is not UTF-8, such as
+  `<<$'\xff�'`. A line of two U+FFFD characters did. `<<$'\uFFFD'` ends at the
+  line with that character, and was read as unterminated.
+- Thousands of here documents with a partly quoted word on one line no longer take
+  seconds to read.
+- The body of a here document in an array index is analysed, as in `a[$(cat <<E` with
+  the line `$key` below it, and so is one in the body of another here document. The
+  body was dropped, so `key` got SC2034 ("appears unused") and a variable without a
+  value got no SC2154. ShellCheck drops it too, but not in a sourced file.
 - `cmd &>(cat)` is a syntax error, as in bash and ShellCheck. The parser read it
   as `cmd &` and `>(cat)` and reported nothing.
 - `echo ${ a | then b; }` gets no SC9003. Bash 5.2 reads `${ ..; }` as the text
@@ -90,9 +101,21 @@
   arithmetic, another `${..}`, an array index, a quoted argument of `let` and a
   group of a regular expression or an extended glob, bash reads the rest as text
   too, and `echo $(( ${ { a; } | then b; } ))` gets no SC9003.
+- SC9003 stays silent for more scripts that bash accepts. A no-break space, a carriage
+  return and a backtick end no word in bash, so `: | !<NBSP>then` and ``[[ -y`b` ]]``
+  get none. Neither do `cat <(( a | then b ))`, where bash reads arithmetic,
+  `!(a | then)`, `let " ${ { a; } | then b; }"`, a `coproc for i` with its `in` on the
+  next line, and an array index below a comment that ends in a backslash.
+- A script with thousands of array indexes with an operator in them, such as
+  `a[ | then ]`, takes less time.
+- `[[ $a == ]]x ]]` and `[[ -foo == $a ]]` are valid in bash. Only the whole word `]]`
+  ends the test, and `-foo` is no operator. ShellCheck and the parser refused both,
+  and `[[ -y == ]]x ]]` got SC9003 too.
 - `#!/usr/bin/env -S 'bash` and `#!/usr/bin/env -S '' bash` get SC1008, as in
   ShellCheck. `env` starts no shell for a text with an open quote or an empty
   first word. Such a line got no warning.
+- `#!/usr/bin/env -S -u X bash` gets no SC1008: the `X` belongs to `-u`. ShellCheck gives
+  one. `#!/usr/bin/env -S ${PROG} "` gets it, as in ShellCheck: `env` refuses the open quote.
 - `curl http://h/a&été` gets SC1132, as in ShellCheck. The `&` ends the command
   before a letter outside ASCII that has a case too.
 - `echo 'l'été est lé'` gets SC1011, and `"foo`, a line feed and `bar"été` get
@@ -143,10 +166,14 @@
   `[ "$a" -eq 10 ] && [[ "$a" -eq 010 ]]`, which is true for `a=010`, for a number
   outside -2^63 to 2^63 - 1 in `[[ ]]` or `(( ))`, which can wrap around to the
   other one, and in bash for `$'\cA'` and `$'\x01'`, which are the same character.
+- SC2051 and SC2175 stay silent for a `$` that is text in a list, as in `{a,'$..2'}`.
+  ShellCheck warns there.
 - SC2016 also finds a command in backticks that starts on the line after the
   backtick, with or without an indent, when the backticks hold the whole quoted
   text. It stays silent for a Markdown code fence in a quoted text, such as
   ` ```sh ` before the lines of an example.
+- SC2016 also finds a command over several lines with a blank between the backtick and
+  its name, when the backticks hold the whole quoted text.
 - SC2164 stays silent for a `cd` whose status a function returns through an
   assignment, such as `f() { x=$(cd "$dir"); }`. The port warned there, and
   ShellCheck does not. It still warns for `x=$(cd "$dir") >"$(mktemp)"` in bash,

@@ -124,7 +124,7 @@ impl<'spec> ParsedScript<'spec> {
         let mut names_the_stop = false;
         if is_for_bash {
             let mut errors = Vec::from_iter(parsed.syntax_error.take());
-            for refusal in parser::refusals_of_bash(&spec.script, &parsed.output) {
+            for refusal in parser::refusals_of_bash(&spec.script, &parsed) {
                 let start = refusal.error.byte_range.start;
                 if parsed.keywords.iter().any(|keyword| keyword.start == start) {
                     continue;
@@ -1246,6 +1246,29 @@ mod source_tests {
             check_with_includes(&[("bar", "true\n")], "source bar << eof\nlol\neof"),
             Vec::<i64>::new()
         );
+    }
+
+    /// bash runs each file with the value of `key`, and ShellCheck finds the same as the port.
+    #[test]
+    fn a_here_document_in_an_index_of_a_sourced_file_is_analysed() {
+        let main = "#!/bin/bash\nkey=7\n. ./lib";
+        for lib in [
+            "a[$(cat <<E\n$key\nE\n)]=hit\ndeclare -p a",
+            "a[`cat <<E\n$key\nE\n`]=hit\ndeclare -p a",
+            "declare -a a=([$(cat <<E\n$key\nE\n)]=hit)\ndeclare -p a",
+            "declare -A a\na[\"$(cat <<E\n$key\nE\n)\"]=hit\ndeclare -p a",
+            "cat <<F\n$(cat <<E\n$key\nE\n)\nF",
+        ] {
+            assert_eq!(
+                check_with_includes(&[("./lib", lib)], main),
+                [0; 0],
+                "{lib}"
+            );
+            let lib = lib.replace("$key", "$undefined");
+            let mut found = check_recursive(&[("./lib", &lib)], main);
+            found.retain(|code| *code != 2006);
+            assert_eq!(found, [2034, 2154], "{lib}");
+        }
     }
 
     #[test]

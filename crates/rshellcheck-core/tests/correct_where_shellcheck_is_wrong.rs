@@ -415,6 +415,8 @@ fn text_with_backticks_on_two_lines_is_not_an_expansion() {
         "psql -c '\nSELECT `\n  name\n` FROM t'",
         "git commit -m 'Fix the `\n  foo bar\n` thing'",
         "echo 'Quote chars are \" and `\nuse them wisely, like ` here'",
+        "echo 'Quote chars are \" and ` use\nthem wisely, like ` here'",
+        "echo '`  -- a\n`'",
     ] {
         assert!(!codes(Shell::Bash, script).contains(&2016), "{script:?}");
     }
@@ -431,6 +433,8 @@ fn a_command_in_backticks_on_two_lines_is_an_expansion() {
         "echo '`\n  printf hello\n`'",
         "echo '`\nprintf hello\n`'",
         "echo '` \n\n\tprintf hello\n`'",
+        "echo '`  printf hello\n`'",
+        "echo ' `\tprintf hello\n\t` '",
     ] {
         assert!(codes(Shell::Bash, script).contains(&2016), "{script:?}");
     }
@@ -699,6 +703,52 @@ fn a_here_document_word_with_a_backslash_ends_where_the_shell_ends_it() {
         for shell in [Shell::Dash, Shell::Bash] {
             assert_eq!(codes(shell, script), [2086], "{script}");
         }
+    }
+}
+
+/// dash and bash end these at the line `ab`, or at none. ShellCheck ends them at the line `'a'b`,
+/// and reads the text below as commands.
+#[test]
+fn a_line_with_the_quotes_of_the_word_ends_no_here_document() {
+    for shell in [Shell::Dash, Shell::Bash] {
+        for (script, found) in [
+            ("cat <<'a'b\n'a'b\necho $1\nab", vec![]),
+            ("cat <<'a'b\n'a'b\necho $1\nab\necho $1", vec![2086]),
+            ("cat <<'a'b\n'a'b\necho 'x\nab\nif", vec![1073, 1072]),
+            ("cat <<'a'b\n'a'b\necho $1", vec![1009, 1073, 1044, 1072]),
+            ("cat <<'a'b\n'a'b\necho 'x", vec![1009, 1073, 1044, 1072]),
+            (
+                "x=`cat <<'a'b\n'a'b\necho $1\nab\n`\necho \"$x\"",
+                vec![2006],
+            ),
+        ] {
+            assert_eq!(codes(shell, script), found, "{script}");
+        }
+    }
+}
+
+/// bash runs each of these with the value of `key` in the text of the here document. ShellCheck
+/// loses that text, and so it says that `key` is unused and nothing of `undefined`.
+#[test]
+fn a_here_document_in_an_index_or_in_another_one_is_analysed() {
+    for (start, end) in [
+        ("a[$(cat <<E", ")]=hit\ndeclare -p a"),
+        ("a[`cat <<E", "`]=hit\ndeclare -p a"),
+        ("declare -a a=([$(cat <<E", ")]=hit)\ndeclare -p a"),
+        ("declare -A a\na[\"$(cat <<E", ")\"]=hit\ndeclare -p a"),
+        ("(( a[$(cat <<E", ")] = 1 ))\ndeclare -p a"),
+        ("cat <<F\n$(cat <<E", ")\nF"),
+        ("cat <<F\n$(a[$(cat <<E", ")]=hit; declare -p a)\nF"),
+    ] {
+        let without_backticks = |script: &str| {
+            let mut codes = codes(Shell::Bash, script);
+            codes.retain(|code| *code != 2006);
+            codes
+        };
+        let script = format!("key=7\n{start}\n$key\nE\n{end}");
+        assert_eq!(without_backticks(&script), [0; 0], "{script}");
+        let script = format!("{start}\n$undefined\nE\n{end}");
+        assert_eq!(without_backticks(&script), [2154], "{script}");
     }
 }
 
@@ -1075,6 +1125,57 @@ fn a_test_without_a_place_for_its_operator_still_does_not_parse() {
     }
 }
 
+/// For bash only a whole word `]]` ends a test, and `-foo` is a word where an operator is behind it.
+#[test]
+fn a_test_can_have_words_that_look_like_its_end_or_an_operator() {
+    for script in [
+        "[[ $1 == ]]x ]]",
+        "[[ $1 == ]x ]]",
+        "[[ $1 == ]\\\n]x ]]",
+        "[[ $1 == ]]\"x\" ]]",
+        "[[ $1 == ]]$2 ]]",
+        "[[ $1 ==\\\n ]]x && $2 ]]",
+        "[[ ]]x == \"$1\" ]]",
+        "[[ -n ]]$1 ]]",
+        "[[ ! ]]$1 || (]x == \"$1\") ]]",
+        "if [[ ]]$1 ]]; then echo; fi",
+        "[[ -y == ]]x ]]",
+        "[[ $1 == ]]#x ]]",
+        "[[ ]#x == \"$1\" ]]",
+        "[[ -foo == \"$1\" ]]",
+        "[[ ! -foo =~ ^$1 ]]",
+        "[[ -foo -ef ]x ]]",
+    ] {
+        assert!(is_analysed(Shell::Bash, script), "{script}");
+    }
+    let script = "x=$1; [[ -foo == ]]x ]]; echo $x";
+    assert_eq!(codes(Shell::Bash, script), [2050, 2086]);
+}
+
+/// Bash refuses each of these but the last two, which are commands. Upstream's errors stay for all.
+#[test]
+fn a_test_with_such_a_word_in_another_place_still_does_not_parse() {
+    for script in [
+        "[[ $1 == ]]x",
+        "[[ $1 ]]x ]]",
+        "[[ $1 == ]]#x",
+        "[[ ]]x $1 ]]",
+        "[[ ]]x\n ]]",
+        "[[ -n\n]]x ]]",
+        "[[ $1 -n ]]x ]]",
+        "[[ -y ]]x ]]",
+        "[[ -e == $1 ]]",
+        "[[ -y ==\n$1 ]]",
+        "[ $1 == ]x ]",
+        "[ -foo == $1 ]",
+    ] {
+        assert!(!is_analysed(Shell::Bash, script), "{script}");
+    }
+    for shell in [Shell::Ksh, Shell::Dash] {
+        assert!(!is_analysed(shell, "[[ $1 == ]]x ]]"), "{shell:?}");
+    }
+}
+
 /// Bash gives each of these its value.
 #[test]
 fn an_expansion_can_name_the_variable_of_an_arithmetic_command() {
@@ -1363,6 +1464,31 @@ fn parentheses_in_a_directive_count_for_an_expression() {
     let expression = "((a # shellcheck disable=SC2086 ))\n) )\n";
     let found = codes(Shell::Bash, expression);
     assert!(found.contains(&1072) && !found.contains(&1126), "{found:?}");
+}
+
+/// ShellCheck ends this here document at the second `'a'b`, and reads the rest of its body as commands.
+/// An expression that bash refuses is the only error in each script.
+#[test]
+fn an_error_in_an_expression_is_reported_next_to_a_here_document() {
+    for body in ["echo $x", "if (", ")"] {
+        let here_document = format!("cat <<'a'b\ntext\n'a'b\n{body}\nab");
+        assert_eq!(codes(Shell::Bash, &here_document), [0; 0], "{body}");
+        for expression in [
+            "$((1 + 2 # shellcheck disable=SC2086\n))",
+            "$((1 + 2\n# shellcheck disable=SC2086\rx\n))",
+            "`echo $((1 + 2 # shellcheck disable=SC2086\n))`",
+        ] {
+            for script in [
+                format!("echo {expression}"),
+                format!("{here_document}\necho {expression}"),
+                format!("echo {expression}\n{here_document}"),
+                format!("v=$(\n{here_document}\necho {expression}\n)\necho \"$v\""),
+            ] {
+                let found = codes(Shell::Bash, &script);
+                assert_eq!(found, [1073, 1009, 1072], "{script}");
+            }
+        }
+    }
 }
 
 /// bash reads commands where the parentheses of a `$((` close apart. dash reads an expression up to the

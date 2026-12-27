@@ -158,7 +158,7 @@ impl Parser {
             && read
                 .iter()
                 .map(|(character, _)| *character)
-                .eq(text.chars())
+                .eq(text.chars().map(Some))
         {
             let length = read.last().map_or(0, |(_, range)| range.end);
             self.characters_in_the_script(start, read.into_iter().map(|(_, range)| range), length)
@@ -284,9 +284,12 @@ pub(super) const fn past(position: Position, character: char) -> Position {
 }
 
 /// The characters of a word that remain without its quotes and escapes, with the range that writes
-/// each of them. The first character of a `$'..'` with escapes has the range of the whole text, and
-/// the others have an empty one.
-pub(super) fn without_quotes(word: &[char], has_dollar_quotes: bool) -> Vec<(char, Range<usize>)> {
+/// each of them. `None` stands for a byte that is part of no character. The first character of a
+/// `$'..'` with escapes has the range of the whole text, and the others have an empty one.
+pub(super) fn without_quotes(
+    word: &[char],
+    has_dollar_quotes: bool,
+) -> Vec<(Option<char>, Range<usize>)> {
     let mut read = Vec::new();
     let mut quote = None;
     let mut index = 0;
@@ -299,9 +302,13 @@ pub(super) fn without_quotes(word: &[char], has_dollar_quotes: bool) -> Vec<(cha
                 let text: String = word[start..end].iter().collect();
                 if text.contains('\\') {
                     let ranges = std::iter::once(start..end).chain(std::iter::repeat(end..end));
-                    read.extend(ansi_c_text(&text).chars().zip(ranges));
+                    read.extend(ansi_c_text(&text).into_iter().zip(ranges));
                 } else {
-                    read.extend(text.chars().zip((start..end).map(|at| at..at + 1)));
+                    read.extend(
+                        text.chars()
+                            .map(Some)
+                            .zip((start..end).map(|at| at..at + 1)),
+                    );
                 }
                 index = end + 1;
                 continue;
@@ -319,21 +326,22 @@ pub(super) fn without_quotes(word: &[char], has_dollar_quotes: bool) -> Vec<(cha
         match (quote, character, escaped) {
             (_, '\\', Some(escaped)) => {
                 if *escaped != '\n' {
-                    read.push((*escaped, index..index + 2));
+                    read.push((Some(*escaped), index..index + 2));
                 }
                 index += 1;
             }
             (Some(open), _, _) if open == *character => quote = None,
             (None, '\'' | '"', _) => quote = Some(*character),
-            _ => read.push((*character, index..index + 1)),
+            _ => read.push((Some(*character), index..index + 1)),
         }
         index += 1;
     }
     read
 }
 
-/// The text of a `$'..'` as `ansicstr` of bash decodes it. A NUL ends it.
-fn ansi_c_text(text: &str) -> String {
+/// The text of a `$'..'` as `ansicstr` of bash decodes it, with `None` for a byte that is part of
+/// no character. A NUL ends it.
+fn ansi_c_text(text: &str) -> Vec<Option<char>> {
     let mut rest = text.as_bytes();
     let mut decoded = Vec::new();
     while let Some((byte, after)) = rest.split_first() {
@@ -376,9 +384,11 @@ fn ansi_c_text(text: &str) -> String {
                     }
                     Some(value) if *escape == b'x' || value < 0x80 => low_byte(value),
                     Some(value) => {
-                        let character =
-                            char::from_u32(value).unwrap_or(char::REPLACEMENT_CHARACTER);
-                        decoded.extend(character.encode_utf8(&mut [0; 4]).bytes());
+                        // bash writes a number that is no character as bytes that are not UTF-8.
+                        match char::from_u32(value) {
+                            Some(c) => decoded.extend(c.encode_utf8(&mut [0; 4]).bytes()),
+                            None => decoded.push(0xFF),
+                        }
                         continue;
                     }
                 }
@@ -402,7 +412,12 @@ fn ansi_c_text(text: &str) -> String {
         }
         decoded.push(value);
     }
-    String::from_utf8_lossy(&decoded).into_owned()
+    let mut read = Vec::new();
+    for chunk in decoded.utf8_chunks() {
+        read.extend(chunk.valid().chars().map(Some));
+        read.extend((!chunk.invalid().is_empty()).then_some(None));
+    }
+    read
 }
 
 const fn low_byte(value: u32) -> u8 {

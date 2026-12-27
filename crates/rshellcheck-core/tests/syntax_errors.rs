@@ -341,6 +341,7 @@ fn the_escapes_in_a_here_document_word_read_as_in_bash() {
         (r"$'\u41\u00e9\U0001F600'", "A\u{e9}\u{1F600}"),
         (r"$'\x41\x414\x{41}\x{4142}z'", "AA4ABz"),
         (r"$'\xc3\xa9'", "\u{e9}"),
+        (r"$'\uFFFD'", "\u{fffd}"),
         (r"$'\1012\502'", "A2B"),
         (r"$'\q\8\c'", r"\q\8\c"),
         (r"$'\cA\c?\c\\x'", "\u{1}\u{7f}\u{1c}x"),
@@ -356,12 +357,57 @@ fn the_escapes_in_a_here_document_word_read_as_in_bash() {
 
 #[test]
 fn a_here_document_word_with_other_bytes_than_utf_8_matches_no_line() {
-    let script = "cat <<$'\\xff'\nbody\n\u{fffd}\necho after\n";
-    let error = syntax_error_in(script).unwrap();
-    assert!(matches!(
-        error.kind,
-        ErrorKind::UnterminatedHereDocument { .. }
-    ));
+    for (word, line) in [
+        ("$'\\xff'", "\u{fffd}"),
+        ("$'\\xff\u{fffd}'", "\u{fffd}\u{fffd}"),
+        ("$'\\xff\\uFFFD'", "\u{fffd}\u{fffd}"),
+        ("$'\\ud800\u{fffd}'", "\u{fffd}\u{fffd}"),
+        // ShellCheck ends this one at the first line of the body.
+        ("$'\\xff\u{fffd}'", "$'xff\u{fffd}'\n\u{fffd}\u{fffd}"),
+    ] {
+        let script = format!("cat <<{word}\n{line}\necho 'after\n");
+        let error = syntax_error_in(&script).unwrap();
+        assert!(
+            matches!(error.kind, ErrorKind::UnterminatedHereDocument { .. }),
+            "{script}"
+        );
+        assert!(!error.stops_the_shell, "{script}");
+    }
+}
+
+/// bash and dash read on for the word without its quotes, and take a quote that nothing closes for
+/// text. Both warn or say nothing, and end with 0.
+#[test]
+fn a_here_document_that_only_shellcheck_ends_goes_on() {
+    for (script, end) in [
+        ("cat <<'a'b\n'a'b\necho 'x\n", "ab"),
+        ("cat <<'a'b\n'a'b \necho 'x\n", "ab"),
+        ("cat <<-\"a\"'b'\n\t\"a\"'b'\necho 'x\n", "ab"),
+        ("cat <<\\\\E\nE\necho 'x\n", "\\E"),
+        // The line `ab` ends the first document alone.
+        ("cat <<'a'b <<'a'b\nab\n'a'b\n'a'b\necho 'x\n", "ab"),
+    ] {
+        for shell in [Shell::Bash, Shell::Dash] {
+            let error = parse_script_detailed(&ParseSpec {
+                script: script.to_string(),
+                shell_flag_specified: true,
+                shell_hint: Some(shell),
+                ..ParseSpec::default()
+            })
+            .syntax_error
+            .unwrap();
+            let ErrorKind::UnterminatedHereDocument { end_token, .. } = &error.kind else {
+                panic!("{script}: {error:?}");
+            };
+            assert_eq!(end_token, end, "{script}");
+            assert!(!error.stops_the_shell, "{script}");
+        }
+    }
+    // `$'E'` is `E` in bash and `$E` in dash.
+    let script = "cat <<$'E'\n$'E'\necho 'x\n";
+    assert!(!stops(Shell::Bash, script) && !stops(Shell::Dash, script));
+    // The `)` is text of the document, so nothing closes the substitution.
+    assert!(stops(Shell::Bash, "x=$(cat <<'a'b\n'a'b\n)\n"));
 }
 
 fn stops(shell: Shell, script: &str) -> bool {
