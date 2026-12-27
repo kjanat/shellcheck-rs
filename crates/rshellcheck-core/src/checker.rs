@@ -782,10 +782,10 @@ mod source_tests {
             "export n; n=a; readonly n; f() { x=$(cd /missing)${n:-$(true)}; }; read -rp 'in: ' a; f",
             "n=a; f() { x=$(cd /missing)${n:-$(true)}; }; echo 'in=1 n == 1'; mapfile -t a; f",
         ] {
-            assert!(
-                !check(&format!("#!/bin/bash\n{script}\n")).contains(&2164),
-                "{script}"
-            );
+            let codes = check(&format!("#!/bin/bash\n{script}\n"));
+            // A script that does not parse gets no SC2164 either.
+            let is_parsed = !codes.iter().any(|code| (1000..2000).contains(code));
+            assert!(is_parsed && !codes.contains(&2164), "{script}: {codes:?}");
         }
         for script in [
             "f() { x=$(cd /missing) >\"${n:-$(echo /dev/null)}\"; }; f",

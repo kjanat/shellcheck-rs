@@ -1098,6 +1098,10 @@ fn may_be_set_unseen(params: &Parameters, name: &str) -> bool {
                 found |= COMMANDS_IN_THE_GRAPH.contains(&name.as_str());
                 return;
             }
+            InnerToken::T_CoProc { name: coproc, .. } => {
+                found |= sets_the_pid_variable(coproc.as_ref(), name);
+                return;
+            }
             _ => {
                 found |= reads_a_value_as_arithmetic(params, t);
                 return;
@@ -1169,31 +1173,57 @@ fn may_be_set_unseen(params: &Parameters, name: &str) -> bool {
     found
 }
 
+/// Whether bash sets the variable `name` for a coprocess: `n_PID` for `coproc n { ..; }`, and
+/// `COPROC_PID` for one without a name.
+fn sets_the_pid_variable(coproc: Option<&Token>, name: &str) -> bool {
+    let coproc = coproc.map_or_else(|| Some("COPROC".to_string()), ast_lib::get_literal_string);
+    name.strip_suffix("_PID")
+        .is_some_and(|start| coproc.is_none_or(|coproc| coproc == start))
+}
+
 /// Whether a function has `name` as a local variable, and another function sets the one that it
-/// finds. The graph forgets that at the end of the second one, also where the first one calls it.
+/// finds. The graph forgets that at the end of the second one, also where the first one calls it. Or
+/// the script makes the variable readonly: then `local n` fails, and the graph has a new one.
 fn is_a_local_that_another_function_sets(params: &Parameters, name: &str) -> bool {
     let function_of = |token: &Token| {
         let mut path = crate::analyzer_lib::path_iter(params, token);
         path.find(|t| matches!(&*t.inner, InnerToken::T_Function { .. }))
             .map(Token::id)
     };
-    let mut owners = std::collections::HashSet::new();
-    let mut setters = std::collections::HashSet::new();
+    // Where each token stands in the script, and where each function first has the variable.
+    let mut places = std::collections::HashMap::new();
+    let mut owners = std::collections::HashMap::new();
+    let mut setters = Vec::new();
+    let mut is_readonly = false;
     params.root.visit_preorder(&mut |t| {
+        let place = places.len();
+        places.insert(t.id(), place);
         let InnerToken::T_SimpleCommand { words, .. } = &*t.inner else {
             return;
         };
         let has_the_name = || {
             words.iter().skip(1).any(|word| match &*word.inner {
                 InnerToken::T_Assignment { var, .. } => var == name,
-                _ => ast_lib::get_literal_string(word).as_deref() == Some(name),
+                _ => ast_lib::get_literal_string(word).is_none_or(|text| text == name),
             })
         };
-        match crate::analyzer_lib::get_command_name(t).as_deref() {
+        let has_flag = |flag: char| {
+            let mut words = words.iter().skip(1).map(ast_lib::get_literal_string);
+            words.any(|word| word.is_some_and(|w| w.starts_with('-') && w.contains(flag)))
+        };
+        let command = crate::analyzer_lib::get_command_name(t);
+        match command.as_deref() {
+            Some("readonly") => is_readonly |= has_the_name(),
             Some("local" | "declare" | "typeset") if has_the_name() => {
-                owners.extend(function_of(t));
+                is_readonly |= has_flag('r');
+                if let Some(function) = function_of(t) {
+                    // The function may not come to one in an `if`.
+                    let is_sure = always_runs_in_its_function(params, t);
+                    let owned = owners.entry(function).or_insert(None);
+                    *owned = owned.or(is_sure.then_some(place));
+                }
             }
-            Some("unset") if has_the_name() => setters.extend(function_of(t)),
+            Some("unset") if has_the_name() => setters.push((function_of(t), place)),
             _ => {}
         }
     });
@@ -1204,10 +1234,31 @@ fn is_a_local_that_another_function_sets(params: &Parameters, name: &str) -> boo
         if let StackData::Assignment(_, token, variable, _) = data
             && variable == name
         {
-            setters.extend(function_of(token));
+            let place = places.get(&token.id()).copied().unwrap_or_default();
+            setters.push((function_of(token), place));
         }
     }
-    !setters.is_subset(&owners)
+    let sets_its_own = |(function, place): &(Option<Id>, usize)| {
+        function.is_some_and(
+            |function| matches!(owners.get(&function), Some(Some(owned)) if owned <= place),
+        )
+    };
+    // Outside of a function, nothing is called.
+    let is_called = |setter: &&(Option<Id>, usize)| setter.0.is_some();
+    is_readonly || !setters.iter().filter(is_called).all(sets_its_own)
+}
+
+/// Whether a function that ends normally has run this command: it stands in nothing but `{ }`.
+fn always_runs_in_its_function(params: &Parameters, command: &Token) -> bool {
+    let path = crate::analyzer_lib::path_iter(params, command).skip(1);
+    let mut inside = path.take_while(|t| !matches!(&*t.inner, InnerToken::T_Function { .. }));
+    inside.all(|t| match &*t.inner {
+        InnerToken::T_Pipeline { commands, .. } => commands.len() == 1,
+        InnerToken::T_BraceGroup(_)
+        | InnerToken::T_Redirecting { .. }
+        | InnerToken::T_Annotation { .. } => true,
+        _ => false,
+    })
 }
 
 /// Whether a `printf` can have `%n` in its format, which sets the variable that an argument names.
