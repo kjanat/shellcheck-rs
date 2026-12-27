@@ -170,6 +170,12 @@ const SHORT_ESCAPE: Deviation = Deviation {
            leaves its backslash",
 };
 
+const EMPTY_BEFORE_ANOTHER: Deviation = Deviation {
+    id: "empty-assignment-before-another",
+    what: "in `a= b=1` and `a= 2>/dev/null` nothing behind the space can be the value of `a`, \
+           so the port has no SC1007",
+};
+
 const UNICODE_MINUS: Deviation = Deviation {
     id: "unicode-minus",
     what: "the port names a Unicode dash in arithmetic, where upstream reads a command or stops",
@@ -973,6 +979,50 @@ fn without_withheld(
         .filter(|k| !is_missing(k) || times(&withheld, k) != times(oracle, k))
         .cloned()
         .collect();
+    (rest.len() < oracle.len()).then_some(rest)
+}
+
+/// The oracle's findings without each SC1007 that the port lacks, where the space behind `a=` ends
+/// at another assignment or a redirection. `None` where none qualifies.
+fn without_empty_before_another(
+    script: &str,
+    filename: &str,
+    shell: Option<&str>,
+    port: &[CommentKey],
+    oracle: &[CommentKey],
+) -> Option<Vec<CommentKey>> {
+    use rshellcheck_core::ast::InnerToken;
+    let is_missing = |k: &CommentKey| k.code == 1007 && !port.contains(k);
+    if !oracle.iter().any(is_missing) {
+        return None;
+    }
+    let hint = shell_hint(filename, shell);
+    let parsed =
+        rshellcheck_core::parser::parse_script_with(filename, script, shell.is_some(), hint);
+    let mut starts = Vec::new();
+    parsed.root.as_ref()?.visit_preorder(&mut |token: &Token| {
+        if matches!(
+            &*token.inner,
+            InnerToken::T_Assignment { .. } | InnerToken::T_FdRedirect { .. }
+        ) && let Some((start, _)) = parsed.positions.get(&token.id())
+        {
+            starts.extend(reported_place(script, start));
+        }
+    });
+    let is_false = |k: &CommentKey| {
+        let behind_the_operator = byte_at(script, k.line, k.column)
+            .is_some_and(|at| script.get(..at).is_some_and(|before| before.ends_with('=')));
+        is_missing(k)
+            && k.level == "warning"
+            && k.message
+                == "Remove space after = if trying to assign a value (for empty string, use \
+                    var='' ... )."
+            && k.fix.is_none()
+            && times(oracle, k) == 1
+            && behind_the_operator
+            && starts.contains(&(k.end_line, k.end_column))
+    };
+    let rest: Vec<_> = oracle.iter().filter(|k| !is_false(k)).cloned().collect();
     (rest.len() < oracle.len()).then_some(rest)
 }
 
@@ -3181,13 +3231,14 @@ fn codes(keys: &[CommentKey]) -> Vec<i64> {
     keys.iter().map(|k| k.code).collect()
 }
 
-const CLASSES: [&Deviation; 19] = [
+const CLASSES: [&Deviation; 20] = [
     &LETTERS_OUTSIDE_ASCII,
     &BACKTICKS_END_HERE_DOCUMENT,
     &SPLIT_KEYWORD,
     &TEXT_OVER_LINES,
     &SHORT_ESCAPE,
     &UNICODE_MINUS,
+    &EMPTY_BEFORE_ANOTHER,
     &INTERPRETER_PATH_TYPO,
     &SIGNAL_ONLY_CLEANUP_TRAP,
     &REFUSED_BY_BASH,
@@ -3411,6 +3462,14 @@ fn explain(
                 agree_or_explain(classes, script, filename, shell, port, &rest, runner),
             );
         }
+    }
+    if enabled(&EMPTY_BEFORE_ANOTHER)
+        && let Some(rest) = without_empty_before_another(script, filename, shell, port, oracle)
+    {
+        return with(
+            &EMPTY_BEFORE_ANOTHER,
+            agree_or_explain(classes, script, filename, shell, port, &rest, runner),
+        );
     }
     explain_as_a_whole(classes, script, filename, shell, port, oracle, runner)
 }
@@ -7909,6 +7968,59 @@ mod tests {
             for shell in ["bash", "dash", "sh"] {
                 assert_only_the_exact_findings_are_sanctioned(&runner, shell, script);
             }
+        }
+    }
+
+    #[test]
+    fn an_empty_assignment_is_excused_only_before_another_or_a_redirection() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        let class = "empty-assignment-before-another";
+        let ids_of = |script: &str, port: &[CommentKey], oracle: &[CommentKey]| {
+            ids(&sanctioned(script, "-", None, port, oracle, Some(&runner)))
+        };
+        let oracle_on = |script: &str| {
+            let (comments, _) = runner.check_one(script, None).expect("oracle runs");
+            crate::oracle_keys(&comments)
+        };
+        for script in [
+            "#!/bin/bash\n\ta= b=1; echo $a $c\n",
+            "#!/bin/bash\nf() { local a= b= c=$1; echo \"$a$b$c\" $d; }; f 1\n",
+            "#!/bin/bash\na= \\\n  b[1]=2 c= 2>/dev/null; echo $a $d\n",
+            "#!/bin/bash\na= b= echo $c\n",
+        ] {
+            let port = crate::port_keys(script, "-", None).expect("port");
+            let oracle = oracle_on(script);
+            assert_eq!(ids_of(script, &port, &oracle), [class], "{script}");
+            for index in 0..oracle.len() {
+                let mut shifted = oracle.clone();
+                shifted[index].end_column += 1;
+                assert_eq!(ids_of(script, &port, &shifted), [""; 0], "{script}");
+            }
+            let unrelated = |keys: &[CommentKey]| [keys, &[key(9999)]].concat();
+            assert_eq!(ids_of(script, &unrelated(&port), &oracle), [""; 0]);
+            assert_eq!(ids_of(script, &port, &unrelated(&oracle)), [""; 0]);
+        }
+        for script in [
+            "a= value",
+            "a= \"b=1\"",
+            "a= <(ls)",
+            "CDPATH= cd x",
+            "a= -x=1",
+            "a= <",
+            "a= value; if",
+            // No tree says what comes next.
+            "a= b=1; if",
+            "a= <<f",
+            "a= '<<f'",
+            "a= \"<<\"b=1",
+        ] {
+            let script = format!("#!/bin/bash\n{script}\n");
+            let oracle = oracle_on(&script);
+            let port: Vec<_> = oracle.iter().filter(|k| k.code != 1007).cloned().collect();
+            assert_ne!(port, oracle, "{script}");
+            assert_eq!(ids_of(&script, &port, &oracle), [""; 0], "{script}");
         }
     }
 

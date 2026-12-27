@@ -47,6 +47,8 @@
   body of a function, for one after a command, `;`, `&&` or `|`, and for one at the end of the
   script. It still gets SC1123, SC1124 or SC1126, and the rest of the script is checked.
   ShellCheck stops there.
+- SC1007 no longer reports the space in `a= b=1` or `a= 2>/dev/null`, where nothing behind it
+  can be the value of `a`. It still reports `a= value`.
 - A test that goes on after a backslash and a line break, such as `[[ $a \` and
   `!= $b ]]`, is valid. The parser refused it.
 - A dash such as `–` in the index of an assignment, as in `a[x – 1]=2`, no longer gets

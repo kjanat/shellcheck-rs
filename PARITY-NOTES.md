@@ -6,7 +6,7 @@ a faithful port and gating it against the Haskell binary as an oracle.
 Correct output comes first. An entry's **Port** line says whether the port
 already differs. An entry that the port still reproduces is a bug to fix here.
 A difference needs a *sanctioned deviation*, a class that the conformance
-harness proves from evidence it gathers while comparing. Today there are nineteen
+harness proves from evidence it gathers while comparing. Today there are twenty
 classes: `upstream-false-parse-error` (the oracle rejects or misreads the file,
 the port does not, the shell agrees with the port, and the oracle gives the
 port's findings for a twin of the script that it does parse),
@@ -16,7 +16,8 @@ port's findings for a twin of the script that it does parse),
 `backticks-over-lines`, `backticks-end-here-document`,
 `signal-only-cleanup-trap`, `refused-by-bash`, `split-keyword`,
 `guard-after-line-feed`, `bats-test-without-name`, `letters-outside-ascii`,
-`text-over-lines`, `short-escape` and `unicode-minus`. See
+`text-over-lines`, `short-escape`, `unicode-minus` and
+`empty-assignment-before-another`. See
 `crates/conformance/src/deviations.rs`; missing evidence means the difference
 counts as a divergence, so each class fails closed. For every class ShellCheck must
 also give the same report when it is asked about the script again.
@@ -2069,6 +2070,26 @@ still count as a divergence: both tools give SC2291 only for the text on one lin
 A `sed` script with one command has no class, also where blank lines, comments or the
 braces of a group stand on lines of their own, such as `# c` and `s/a/b/`. ShellCheck is
 right to give SC2001 for it, and the port misses it.
+
+## SC1007: an empty assignment before another
+
+ShellCheck warns about the first `=` of `a= b=1`:
+
+```
+-:2:3: warning: Remove space after = if trying to assign a value (for empty string, use var='' ... ). [SC1007]
+```
+
+Without the space, `a=b=1` gives `a` the value `b=1`. With it, bash 3.2 to 5.3, dash,
+busybox, ksh93u+m, mksh, oksh, loksh, posh, yash, bosh and zsh make `a` empty and give
+`b` the value `1`. The port reports no SC1007 where another assignment or a redirection
+comes next, as in `local LC_ALL= LC_CTYPE=C` and `a= 2>/dev/null`. It still reports the
+space before any other word, as in `a= value` and `CDPATH= cd x`, because that word can
+be the value that was meant. In a script that does not parse, SC1007 stays, because the
+parser has no tree that says what comes next.
+
+Deviation `empty-assignment-before-another`. The harness accepts that the port lacks an
+SC1007 only where the space starts behind a `=` and ends where an assignment or a
+redirection starts.
 
 ## SC2141: an escape after a short one
 
