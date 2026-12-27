@@ -13,6 +13,8 @@ use crate::ast::InnerToken;
 use crate::ast::Token;
 use crate::ast_lib::get_literal_string;
 use crate::ast_lib::get_literal_string_ext;
+use crate::ast_lib::oversimplify_concat;
+use crate::cfg::get_braced_modifier;
 use crate::dialect::Dialect;
 use crate::parser::ParseSpec;
 use crate::parser::parse_script_as;
@@ -266,6 +268,7 @@ fn in_order(params: &Parameters, root: &Token) -> InOrder {
     let (mut lastpipe, mut job_control, mut stopped, mut ended) = (false, false, false, false);
     // Whether a command that fails may end the script: with `set -e`, or in a trap for ERR.
     let mut ends_on_errors = params.has_set_e();
+    let ends_on_unset = is_option_set("nounset", Some('u'), root);
     let in_a_function = |t: &Token| {
         path_iter(params, t).any(|t| matches!(&*t.inner, InnerToken::T_Function { .. }))
     };
@@ -305,6 +308,10 @@ fn in_order(params: &Parameters, root: &Token) -> InOrder {
         InnerToken::T_Condition { .. } | InnerToken::T_Arithmetic(_) => {
             ended |= ends_on_errors && !in_a_function(t);
         }
+        InnerToken::T_DollarBraced { op, .. } => {
+            ended |= needs_a_value(params, op, ends_on_unset) && !in_a_function(t);
+        }
+        InnerToken::TA_Variable { .. } => ended |= ends_on_unset && !in_a_function(t),
         InnerToken::T_SimpleCommand { words, .. } => {
             let name = get_command_name(t);
             let name = name.as_deref();
@@ -338,6 +345,24 @@ fn in_order(params: &Parameters, root: &Token) -> InOrder {
         _ => {}
     });
     known
+}
+
+/// Whether an expansion ends the script where its variable is unset: `${name?}` does, and with
+/// `set -u` each one does that gives no other value. `op` is what stands between the braces.
+fn needs_a_value(params: &Parameters, op: &Token, ends_on_unset: bool) -> bool {
+    let text = oversimplify_concat(op);
+    let modifier = get_braced_modifier(params.dialect, &text);
+    match modifier
+        .strip_prefix(':')
+        .unwrap_or(&modifier)
+        .chars()
+        .next()
+    {
+        Some('?') => true,
+        Some('-' | '=' | '+') => false,
+        // These always have a value.
+        _ => ends_on_unset && !matches!(&*text, "?" | "#" | "$" | "-" | "0" | "@" | "*"),
+    }
 }
 
 /// Whether a command is `set -m`, or `set +m` for the `sign` `+`, with any spelling of the option.
@@ -846,6 +871,15 @@ ${ENGINE} stop "${CONTAINER_ID}" 2>/dev/null || true
             ("trap 'exit 1' ERR; work; end() { :; }", 0),
             ("set -e; end() { :; }; work", 1),
             ("set -e; fail() { work; }; unset -f end; fail", 1),
+            // And here a variable without a value does.
+            ("set -u; echo \"$name\"; end() { :; }", 0),
+            ("set -o nounset; x=${name%/}; end() { :; }", 0),
+            ("set -u; echo $((name + 1)); unset -f end", 0),
+            (": \"${name?}\"; end() { :; }", 0),
+            (": \"${name:?no name}\"; end() { :; }", 0),
+            ("set -u; : \"${name:-a}${name+b} $# $?\"; end() { :; }", 1),
+            ("set -u; end() { :; }; echo \"$name\"", 1),
+            ("echo \"$name\"; end() { :; }", 1),
         ] {
             let script = format!("{traps}; {rest}");
             let found = codes(&script, &[]).iter().filter(|&&c| c == 9002).count();
