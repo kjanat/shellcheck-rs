@@ -1,8 +1,10 @@
 //! Test conditions `[ .. ]` and `[[ .. ]]` (`ShellCheck.Parser.readCondition`).
 use super::COMMON_COMMANDS;
+use super::Checkpoint;
 use super::ConditionType;
 use super::InnerToken;
 use super::PResult;
+use super::ParseNote;
 use super::Parser;
 use super::Position;
 use super::Severity;
@@ -15,6 +17,7 @@ use super::bash_refusals::end_of_the_word;
 use super::bash_refusals::is_a_unary_operator;
 use super::columns;
 use super::directives::BEHIND_THE_COMMANDS;
+use super::syntax_errors::FailedSyntax;
 use crate::syntax_error::Construct;
 use reblessive::Stk;
 
@@ -85,30 +88,146 @@ fn literal(word: &Token) -> Option<&str> {
     }
 }
 
+/// What is wrong with a test that is read as a plain command.
+#[derive(Debug, Clone, Default)]
+pub(super) struct TestError {
+    notes: Vec<ParseNote>,
+    failure: Option<FailedSyntax>,
+}
+
 impl Parser {
     /// `readConditionCommand`: a condition plus optional redirects, wrapped in
     /// `T_Redirecting` like every other command. Returns Err (with full reset)
     /// on any failure so the caller can fall back to a simple command.
     pub(super) async fn read_condition_command(&mut self, stk: &mut Stk) -> PResult<Token> {
         let m = self.mark();
-        let start = self.pos();
-        if self.tests_by_word.contains(&m.idx) {
-            return self.read_simple_command(stk).await;
+        if self.tests_by_word.contains_key(&m.idx) {
+            return self.read_test_by_word(stk, m.idx).await;
         }
         let is_single = self.peek() == Some('[') && self.peek_at(1) != Some('[');
-        let before = is_single.then(|| self.checkpoint());
-        let mut cond = self.read_condition(stk).await;
-        if cond.is_err()
-            && self.unknown_test_operator.take() == Some(m.idx)
-            && let Some(before) = before
-        {
-            self.go_back_to(before);
-            if self.is_test_with_an_unknown_operator(stk).await {
-                self.tests_by_word.insert(m.idx);
-                return self.read_simple_command(stk).await;
-            }
-            cond = self.read_condition(stk).await;
+        // `if[` and `![` are other names.
+        let is_a_word_start = m.idx == 0 || " \t\r\n;&|()<>`".contains(self.input[m.idx - 1]);
+        if !is_single || !is_a_word_start || self.tests_without_end.contains(&m.idx) {
+            return self
+                .read_condition_and_redirections(stk)
+                .await
+                .map(|it| it.0);
         }
+        let before = self.checkpoint();
+        let read = self.read_condition_and_redirections(stk).await;
+        if self.idx == m.idx {
+            return read.map(|it| it.0);
+        }
+        let error = match read {
+            Ok((test, false)) => return Ok(test),
+            Ok((_, true)) => {
+                // Behind any redirections.
+                self.after_single_bracket_test = Some(self.pos());
+                let failure = match self.words_after_a_test() {
+                    Some(failure) => Some(self.locate(stk, failure).await),
+                    None => None,
+                };
+                let mut notes = self.problems.split_off(before.problems);
+                notes.extend(self.notes.split_off(before.notes));
+                TestError {
+                    notes,
+                    failure: failure.map(|error| FailedSyntax::Located(Box::new(error))),
+                }
+            }
+            Err(()) => self.error_of_a_test(stk, &before).await,
+        };
+        self.go_back_to(before);
+        self.tests_by_word.insert(m.idx, error);
+        if self.is_whole_command(stk).await {
+            return self.read_test_by_word(stk, m.idx).await;
+        }
+        self.tests_by_word.remove(&m.idx);
+        self.tests_without_end.insert(m.idx);
+        self.read_condition_and_redirections(stk)
+            .await
+            .map(|it| it.0)
+    }
+
+    /// The error of the test that failed after `before`: none where the operator of the test comes
+    /// from an expansion.
+    async fn error_of_a_test(&mut self, stk: &mut Stk, before: &Checkpoint) -> TestError {
+        let index = before.mark.idx;
+        if self.unknown_test_operator.take() == Some(index) {
+            let end = self.checkpoint();
+            self.committed = before.committed;
+            self.reset(before.mark);
+            let is_test = self.is_test_with_an_unknown_operator(stk).await;
+            self.go_back_to(end);
+            if is_test {
+                return TestError::default();
+            }
+        }
+        self.commit();
+        let failure = self.failed_syntax();
+        let mut notes = self.problems.split_off(before.problems);
+        notes.extend(self.failure_notes());
+        TestError { notes, failure }
+    }
+
+    /// The name of the test here that is read as a command. SC1035 asks for a space behind the
+    /// bracket of `[-f x]`, so the rest of that word is an argument.
+    pub(super) fn read_bracket_of_a_test(&mut self) -> Option<Token> {
+        if !self.tests_by_word.contains_key(&self.idx) || self.peek_at(1) == Some('#') {
+            return None;
+        }
+        let start = self.pos();
+        self.char('[').ok()?;
+        let id = self.next_id_between(start, self.pos());
+        let bracket = Token::new(id, InnerToken::T_Literal("[".to_string()));
+        let id = self.next_id_between(start, self.pos());
+        Some(Token::new(id, InnerToken::T_NormalWord(vec![bracket])))
+    }
+
+    /// Whether the test here is a whole command for the shell, to which `[` is a name as any other.
+    /// `[ a (b) ]` is none.
+    async fn is_whole_command(&mut self, stk: &mut Stk) -> bool {
+        self.peek_ahead(stk, async |p, stk| {
+            p.read_simple_command(stk).await?;
+            let is_end = |c| "\r\n;&|)`#".contains(c);
+            p.peek().is_none_or(is_end).then_some(()).ok_or(())
+        })
+        .await
+        .is_some()
+    }
+
+    /// Report what is wrong with the test at `index`, and read it as a command with the name `[`.
+    /// Upstream reads no further than such a test. See PARITY-NOTES.md, `read-on-after-a-test`.
+    async fn read_test_by_word(&mut self, stk: &mut Stk, index: usize) -> PResult<Token> {
+        let (start, start_of_notes) = (self.problems.len(), self.notes.len());
+        let command = self.read_simple_command(stk).await?;
+        if let Some(error) = self.tests_by_word.get(&index).cloned() {
+            // The command reports again what is wrong inside its words.
+            let mut notes = error.notes;
+            notes.retain(|note| {
+                !self.problems[start..].contains(note)
+                    && !self.notes[start_of_notes..].contains(note)
+            });
+            self.problems.extend(notes);
+            if let Some(failure) = error.failure
+                && self.needs_error(None)
+                && !self.code_is_disabled(1072)
+            {
+                let located = self.locate(stk, failure).await;
+                self.syntax_errors
+                    .push(self.with_a_code_in_use(located.clone()));
+                if let Some(error) = self.tests_by_word.get_mut(&index) {
+                    error.failure = Some(FailedSyntax::Located(Box::new(located)));
+                }
+            }
+        }
+        Ok(command)
+    }
+
+    /// The test here with its redirections, and whether words of the same command follow it.
+    async fn read_condition_and_redirections(&mut self, stk: &mut Stk) -> PResult<(Token, bool)> {
+        let m = self.mark();
+        let start = self.pos();
+        let cond = self.read_condition(stk).await;
         let Ok(cond) = cond else {
             // As in `readCommand`'s `choice`: once the test expression has
             // consumed input there is no falling back to a simple command.
@@ -186,10 +305,8 @@ impl Parser {
                 "Unexpected parameters after condition. Missing &&/||, or bad expression?",
             );
         }
-        Ok(Token::new(
-            id,
-            InnerToken::T_Redirecting { redirs, cmd: cond },
-        ))
+        let test = Token::new(id, InnerToken::T_Redirecting { redirs, cmd: cond });
+        Ok((test, has_word && !has_keyword))
     }
 
     /// Read the redirections that stand between the words of `[ .. ]`. `[` is an
