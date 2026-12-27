@@ -798,6 +798,34 @@ pub(crate) fn get_all_flags(t: &Token) -> Vec<(&Token, String)> {
     get_flags_until(&|s| s == "--", t)
 }
 
+pub(crate) fn is_scoped_function(shell: Shell, t: &Token) -> bool {
+    match &*t.inner {
+        InnerToken::T_BatsTest { .. } => true,
+        // In ksh, only functions declared with 'function' have their own scope.
+        InnerToken::T_Function { keyword, .. } => shell != Shell::Ksh || *keyword,
+        _ => false,
+    }
+}
+
+fn is_scoped_declaration(command: &Token) -> bool {
+    let name = get_command_name(command);
+    matches!(name.as_deref(), Some("local" | "declare" | "typeset"))
+}
+
+/// Whether a command declares variables of the script, also from a function.
+pub(crate) fn declares_global(command: &Token) -> bool {
+    is_scoped_declaration(command) && has_flag(command, "g")
+}
+
+/// Whether a command makes the variables that it names local to a function.
+pub(crate) fn makes_local(params: &Parameters, command: &Token) -> bool {
+    is_scoped_declaration(command)
+        && !has_flag(command, "g")
+        && get_path(params, command)
+            .iter()
+            .any(|parent| is_scoped_function(params.shell, parent))
+}
+
 /// `getAssociativeArrays`: the names that `declare`, `local` or `typeset` gets
 /// with `-A`, also behind `builtin` and `command`.
 pub(crate) fn get_associative_arrays(root: &Token) -> std::collections::HashSet<String> {

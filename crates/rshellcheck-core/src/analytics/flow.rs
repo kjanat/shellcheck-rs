@@ -16,6 +16,7 @@ use crate::analyzer_lib::is_counting_reference;
 use crate::analyzer_lib::is_param_to;
 use crate::analyzer_lib::is_quote_free;
 use crate::analyzer_lib::is_quoted_alternative_reference;
+use crate::analyzer_lib::makes_local;
 use crate::analyzer_lib::replace_end;
 use crate::analyzer_lib::replace_start;
 use crate::analyzer_lib::style_with_fix;
@@ -104,13 +105,6 @@ pub(super) fn check_unused_assignments(params: &Parameters, root: &Token, out: &
     unused_assignments_except(params, with_rc_common(root, READ_BY_RC_COMMON), out);
 }
 
-/// Whether a command makes the variables that it names local to a function.
-fn makes_local(command: &Token) -> bool {
-    let name = crate::analyzer_lib::get_command_name(command);
-    matches!(name.as_deref(), Some("local" | "declare" | "typeset"))
-        && !get_all_flags(command).iter().any(|(_, flag)| flag == "g")
-}
-
 fn unused_assignments_except(params: &Parameters, read_elsewhere: &[&str], out: &mut Out) {
     if params.has_allexport() {
         return;
@@ -145,7 +139,7 @@ fn unused_assignments_except(params: &Parameters, read_elsewhere: &[&str], out: 
             && !matches!(&*base.inner, InnerToken::T_SimpleCommand { words, .. }
                 if words.first().and_then(crate::ast_lib::get_literal_string).as_deref() == Some("run"))
         {
-            if makes_local(base)
+            if makes_local(params, base)
                 && let Some((_, locals)) = scopes.last_mut()
             {
                 locals.push(name);

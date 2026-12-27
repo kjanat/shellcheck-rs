@@ -53,6 +53,9 @@
   reads no comment, and the directive is still an error.
 - SC2128 no longer reports `$FUNCNAME` and `$BASH_SOURCE`. The first element is the function or
   the file that runs now.
+- An array that is local to a function, or made in a subshell, is no array in the rest of the
+  script. So SC2128, SC2178 and SC2179 no longer report another variable with that name, and
+  SC2128 reports `$a` after `a=(1 2); f() { local a; }`.
 - A check reads each sourced file once, also when the parser reads the script again or the
   script sources the file twice. So `. /dev/stdin` and a named pipe work with `-x` in each of
   these cases. The check could wait for ever, or give a false SC2154.

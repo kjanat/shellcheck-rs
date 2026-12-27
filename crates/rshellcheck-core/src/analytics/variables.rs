@@ -6,11 +6,18 @@ use crate::analyzer_lib::Out;
 use crate::analyzer_lib::Parameters;
 use crate::analyzer_lib::Scope;
 use crate::analyzer_lib::StackData;
+use crate::analyzer_lib::declares_global;
 use crate::analyzer_lib::err;
 use crate::analyzer_lib::get_associative_arrays;
+use crate::analyzer_lib::get_command_name;
 use crate::analyzer_lib::get_path;
+use crate::analyzer_lib::has_flag;
 use crate::analyzer_lib::info;
+use crate::analyzer_lib::is_option_set;
 use crate::analyzer_lib::is_true_assignment_source;
+use crate::analyzer_lib::lead_type;
+use crate::analyzer_lib::makes_local;
+use crate::analyzer_lib::path_iter;
 use crate::analyzer_lib::style;
 use crate::analyzer_lib::warn;
 use crate::analyzer_lib::warn_with_fix;
@@ -29,8 +36,8 @@ use crate::dialect::Dialect;
 use crate::interface::Fix;
 use crate::interface::Shell;
 use crate::regex_lib::mk_regex;
+use std::cell::LazyCell;
 use std::collections::HashMap;
-use std::collections::HashSet;
 use std::sync::OnceLock;
 
 pub(super) fn check_subshell_assignment(params: &Parameters, _root: &Token, out: &mut Out) {
@@ -112,30 +119,183 @@ pub(super) fn check_subshell_assignment(params: &Parameters, _root: &Token, out:
 const CALL_STACK: [&str; 2] = ["BASH_SOURCE", "FUNCNAME"];
 
 pub(super) fn check_array_without_index(params: &Parameters, _root: &Token, out: &mut Out) {
-    arrays_without_index_where(params, out, |is_of_the_call_stack| !is_of_the_call_stack);
+    arrays_without_index_where(params, out, true, |is_of_the_call_stack| {
+        !is_of_the_call_stack
+    });
 }
 
 /// The SC2128 that [`check_array_without_index`] withholds.
 pub(super) fn withheld_arrays_without_index(params: &Parameters, out: &mut Out) {
-    arrays_without_index_where(params, out, |is_of_the_call_stack| is_of_the_call_stack);
+    arrays_without_index_where(params, out, false, |is_of_the_call_stack| {
+        is_of_the_call_stack
+    });
+}
+
+/// The warnings of [`check_array_without_index`] where an array of a function or a subshell is one
+/// in the rest of the script too, as it is for upstream.
+pub(super) fn arrays_without_scopes(params: &Parameters, out: &mut Out) {
+    arrays_without_index_where(params, out, false, |is_of_the_call_stack| {
+        !is_of_the_call_stack
+    });
+}
+
+/// The variables that hold an array, and whether the script made it itself.
+struct Arrays<'a> {
+    own: HashMap<&'a str, bool>,
+    scopes: Vec<ArrayScope<'a>>,
+}
+
+struct Change<'a> {
+    name: &'a str,
+    was: Option<bool>,
+    /// The scope with the local variable that hides this one.
+    hidden_by: Option<usize>,
+}
+
+struct ArrayScope<'a> {
+    is_function: bool,
+    /// The local variables, and what the ones are that they hide.
+    locals: HashMap<&'a str, Option<bool>>,
+    /// What changes back at the end of a subshell, oldest first.
+    before: Vec<Change<'a>>,
+}
+
+impl<'a> Arrays<'a> {
+    fn enter(&mut self, scope: &Scope) {
+        self.scopes.push(ArrayScope {
+            is_function: matches!(scope, Scope::FunctionScope),
+            locals: HashMap::new(),
+            before: Vec::new(),
+        });
+    }
+
+    fn leave(&mut self) {
+        let Some(scope) = self.scopes.pop() else {
+            return;
+        };
+        if scope.is_function {
+            for (name, hidden) in scope.locals {
+                self.put(name, hidden);
+            }
+        } else {
+            for change in scope.before.into_iter().rev() {
+                match change.hidden_by {
+                    Some(index) => {
+                        self.scopes[index].locals.insert(change.name, change.was);
+                    }
+                    None => {
+                        self.put(change.name, change.was);
+                    }
+                }
+            }
+        }
+    }
+
+    fn put(&mut self, name: &'a str, own: Option<bool>) -> Option<bool> {
+        match own {
+            Some(own) => self.own.insert(name, own),
+            None => self.own.remove(name),
+        }
+    }
+
+    fn set(&mut self, name: &'a str, own: Option<bool>) {
+        let was = self.put(name, own);
+        // A function changes the variables of the script, unless they are its own.
+        let ends_with =
+            |scope: &&mut ArrayScope| !scope.is_function || scope.locals.contains_key(name);
+        if let Some(scope) = self.scopes.iter_mut().rev().find(ends_with)
+            && !scope.is_function
+        {
+            scope.before.push(Change {
+                name,
+                was,
+                hidden_by: None,
+            });
+        }
+    }
+
+    /// The scope that hides the variable of the script behind a local one.
+    fn hiding(&self, name: &str) -> Option<usize> {
+        let hides = |scope: &ArrayScope| scope.locals.contains_key(name);
+        self.scopes.iter().position(hides)
+    }
+
+    /// Whether the variable of the script is an array, also behind a local one.
+    fn is_global_array(&self, name: &str) -> bool {
+        let hidden = self
+            .hiding(name)
+            .map(|index| self.scopes[index].locals[name]);
+        hidden.map_or_else(|| self.own.contains_key(name), |own| own.is_some())
+    }
+
+    /// `declare -g` in a function changes the variable of the script, also behind a local one.
+    fn set_global(&mut self, name: &'a str, own: Option<bool>) {
+        let Some(index) = self.hiding(name) else {
+            return self.set(name, own);
+        };
+        let was = self.scopes[index].locals.insert(name, own).flatten();
+        let is_subshell = |(_, scope): &(usize, &mut ArrayScope)| !scope.is_function;
+        let mut scopes = self.scopes.iter_mut().enumerate().rev();
+        // What a subshell with the local variable itself hides is gone with it.
+        if let Some((subshell, scope)) = scopes.find(is_subshell)
+            && subshell != index
+        {
+            scope.before.push(Change {
+                name,
+                was,
+                hidden_by: (subshell > index).then_some(index),
+            });
+        }
+    }
+
+    /// A local variable is a new one, unless the function has it already or it `inherits` the value
+    /// of the other.
+    fn declare_local(&mut self, name: &'a str, inherits: bool) {
+        let function = self.scopes.iter().rposition(|scope| scope.is_function);
+        let is_known = |scope: &ArrayScope| scope.locals.contains_key(name);
+        if self.scopes[function.unwrap_or(0)..].iter().any(is_known) {
+            return;
+        }
+        if let Some(scope) = self.scopes.last_mut() {
+            let hidden = self.own.get(name).copied();
+            scope.locals.insert(name, hidden);
+            self.set(name, hidden.filter(|_| inherits));
+        }
+    }
+}
+
+/// Whether the script runs `shopt -s localvar_inherit`. The option of a subshell ends with it.
+fn locals_inherit(params: &Parameters) -> bool {
+    let mut found = false;
+    params.root.visit_preorder(&mut |t| {
+        found |= get_command_name(t).as_deref() == Some("shopt")
+            && is_option_set("localvar_inherit", None, t)
+            && !path_iter(params, t).any(|t| {
+                let scope = lead_type(|| params.parent(t), params.has_lastpipe(), t);
+                matches!(scope, Scope::SubshellScope(_))
+            });
+    });
+    found
 }
 
 fn arrays_without_index_where(
     params: &Parameters,
     out: &mut Out,
+    has_scopes: bool,
     is_reported: impl Fn(bool) -> bool,
 ) {
     // doVariableFlowAnalysis readF writeF defaultSet (variableFlow params)
-    let mut arrays: HashSet<String> = if params.shell == Shell::Bash {
-        ARRAY_VARIABLES
-            .iter()
-            .map(std::string::ToString::to_string)
-            .collect()
-    } else {
-        HashSet::new()
+    let mut arrays = Arrays {
+        own: HashMap::new(),
+        scopes: Vec::new(),
     };
-    // An array that the script makes itself is none of these, whatever its name is.
-    let mut own_arrays: HashSet<String> = HashSet::new();
+    if params.shell == Shell::Bash {
+        arrays
+            .own
+            .extend(ARRAY_VARIABLES.iter().map(|name| (*name, false)));
+    }
+
+    let locals_inherit = LazyCell::new(|| locals_inherit(params));
 
     for sd in &params.variable_flow {
         match sd {
@@ -143,10 +303,9 @@ fn arrays_without_index_where(
                 // readF _ (T_DollarBraced id _ token) _
                 if let InnerToken::T_DollarBraced { op, .. } = &*place.inner
                     && let Some(name) = ast_lib::get_literal_string(op)
-                    && arrays.contains(&name)
-                    && is_reported(
-                        CALL_STACK.contains(&name.as_str()) && !own_arrays.contains(&name),
-                    )
+                    && let Some(&own) = arrays.own.get(name.as_str())
+                    // An array that the script makes itself is none of these, whatever its name is.
+                    && is_reported(CALL_STACK.contains(&name.as_str()) && !own)
                 {
                     warn(
                         out,
@@ -156,16 +315,33 @@ fn arrays_without_index_where(
                     );
                 }
             }
-            StackData::Assignment(_base, place, name, dt) => {
+            StackData::Assignment(base, place, name, dt) => {
+                let is_local = has_scopes && makes_local(params, base);
+                if is_local {
+                    let inherits = has_flag(base, "I") || *locals_inherit;
+                    arrays.declare_local(name, inherits);
+                }
+                let has_type = is_local && ["a", "A"].iter().any(|flag| has_flag(base, flag));
+                let is_global = has_scopes && declares_global(base);
+                let is_array = if is_global {
+                    arrays.is_global_array(name)
+                } else {
+                    arrays.own.contains_key(name.as_str())
+                };
+                let mut set = |own| {
+                    if is_global {
+                        arrays.set_global(name, own);
+                    } else {
+                        arrays.set(name, own);
+                    }
+                };
                 match dt {
                     // writeF _ (T_Assignment id mode name [] _) _ (DataString _)
                     DataType::DataString(_)
                         if matches!(&*place.inner,
                             InnerToken::T_Assignment { indices, .. } if indices.is_empty()) =>
                     {
-                        if arrays.contains(name)
-                            && let InnerToken::T_Assignment { mode, .. } = &*place.inner
-                        {
+                        if is_array && let InnerToken::T_Assignment { mode, .. } = &*place.inner {
                             match mode {
                                 AssignmentMode::Assign => warn(
                                     out,
@@ -184,21 +360,20 @@ fn arrays_without_index_where(
                         // No state change.
                     }
                     // writeF _ t name (DataArray _)
-                    DataType::DataArray(_) => {
-                        arrays.insert(name.clone());
-                        own_arrays.insert(name.clone());
-                    }
+                    DataType::DataArray(_) => set(Some(true)),
+                    // A local name without a value stays what it is.
+                    DataType::DataString(_)
+                        if is_local
+                            && !matches!(&*place.inner, InnerToken::T_Assignment { .. }) => {}
                     // writeF _ expr name _
-                    DataType::DataString(_) => {
-                        if is_indexed(place) {
-                            arrays.insert(name.clone());
-                            own_arrays.insert(name.clone());
-                        } else {
-                            arrays.remove(name);
-                        }
-                    }
+                    DataType::DataString(_) => set(is_indexed(place).then_some(true)),
+                }
+                if has_type {
+                    arrays.set(name, Some(true));
                 }
             }
+            StackData::StackScope(scope) if has_scopes => arrays.enter(scope),
+            StackData::StackScopeEnd if has_scopes => arrays.leave(),
             _ => {}
         }
     }
