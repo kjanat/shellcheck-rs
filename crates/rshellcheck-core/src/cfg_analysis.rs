@@ -1391,10 +1391,15 @@ impl Ctx {
     /// The value after a command sets or unsets a variable. Bash refuses that for a readonly one,
     /// also for a local one of that name, and most commands go on with the old value.
     fn value_unless_readonly(&mut self, name: &str, val: &VariableValue) -> VariableValue {
-        let (props, _) = self.read_variable_properties_with_scope(name);
-        let may_be_readonly = props
-            .iter()
-            .any(|p| p.contains(&CFVariableProp::CFVPReadonly));
+        // Only a readonly one becomes a dependency: a caller sees each variable that a function
+        // depends on, also a local one.
+        let outside = (unknown_variable_state(), Scope::GlobalScope);
+        let (state, _) = self.peek_var_with_scope(name, outside);
+        let mut props = state.variable_properties.iter();
+        let may_be_readonly = props.any(|p| p.contains(&CFVariableProp::CFVPReadonly));
+        if may_be_readonly {
+            let _ = self.read_variable_scope(name);
+        }
         VariableValue {
             literal_value: val.literal_value.filter(|_| !may_be_readonly),
             ..val.clone()
