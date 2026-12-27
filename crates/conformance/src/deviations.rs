@@ -733,7 +733,8 @@ fn function_tail_cd(
     };
     // Dash returns the status of the `cd` from `x=$(cd dir) >$(cmd)`, and bash the one of `cmd`.
     // A difference counts only in a dialect that is known to do what it needs.
-    let params = std::cell::LazyCell::new(|| port_parameters(script, filename, shell));
+    let dialect =
+        std::cell::LazyCell::new(|| port_parameters(script, filename, shell).map(|p| p.dialect));
     let parsed = rshellcheck_core::parser::parse_script_with(
         filename,
         script,
@@ -758,7 +759,7 @@ fn function_tail_cd(
                 return false;
             }
             if missing.contains(finding) {
-                return ends_a_subshell_function(command, &parents, &tokens, params.as_ref());
+                return ends_a_subshell_function(command, &parents, &tokens, *dialect);
             }
             let mut child = command;
             let mut overwritten = false;
@@ -801,9 +802,7 @@ fn function_tail_cd(
                                 parent,
                                 &parents,
                                 &tokens,
-                                |redirection| {
-                                    takes_the_status(redirection, params.as_ref()) == Some(true)
-                                },
+                                |redirection| takes_the_status(redirection, *dialect) == Some(true),
                             )
                             .is_none();
                     }
@@ -897,22 +896,13 @@ fn assignment_with_the_status_of<'a>(
 }
 
 /// Whether `redirection` of a command without a name leaves its own status in `dialect`. `None`
-/// when it runs a command and no run of that shell settles what the status is. The port says which
-/// commands never run, as the one in `n=a; .. >"${n:-$(cmd)}"`.
+/// when it runs a command and no run of that shell settles what the status is.
 fn takes_the_status(
     redirection: &rshellcheck_core::ast::Token,
-    params: Option<&rshellcheck_core::analyzer_lib::Parameters>,
+    dialect: Option<rshellcheck_core::Dialect>,
 ) -> Option<bool> {
     use rshellcheck_core::Dialect;
     use rshellcheck_core::ast::InnerToken;
-    let dialect = params.map(|params| params.dialect);
-    let never_runs = |op| {
-        params.is_some_and(|params| {
-            let redirecting = params.parent(redirection).map(|t| &*t.inner);
-            matches!(redirecting, Some(InnerToken::T_Redirecting { cmd, .. })
-                if rshellcheck_core::analytics::leaves_its_word_out(params, cmd, op))
-        })
-    };
     let mut answers = Vec::new();
     let mut pending = vec![redirection];
     while let Some(t) = pending.pop() {
@@ -925,7 +915,6 @@ fn takes_the_status(
             InnerToken::T_ProcSub { op, .. } => {
                 answers.push(dialect.and_then(|d| d.process_substitution_takes_the_status(op)));
             }
-            InnerToken::T_DollarBraced { op, .. } if never_runs(op) => {}
             _ => t.inner.for_each_child(|c| pending.push(c)),
         }
     }
@@ -945,7 +934,7 @@ fn ends_a_subshell_function(
         rshellcheck_core::ast::Id,
         rshellcheck_core::ast::Token,
     >,
-    params: Option<&rshellcheck_core::analyzer_lib::Parameters>,
+    dialect: Option<rshellcheck_core::Dialect>,
 ) -> bool {
     use rshellcheck_core::ast::InnerToken;
     use rshellcheck_core::ast::Token;
@@ -973,7 +962,7 @@ fn ends_a_subshell_function(
             InnerToken::T_DollarExpansion(commands) | InnerToken::T_Backticked(commands) => {
                 let returned =
                     assignment_with_the_status_of(parent, parents, tokens, |redirection| {
-                        takes_the_status(redirection, params) != Some(false)
+                        takes_the_status(redirection, dialect) != Some(false)
                     });
                 match returned.filter(|_| last(commands)) {
                     Some(assignment) => {
@@ -6420,301 +6409,6 @@ mod tests {
         }
     }
 
-    /// The shell runs each script, and ends with the status of `f`. A 0 means that the script lost the
-    /// failure of its `cd`, so SC2164 must stand there. `IF_EMPTY` runs its substitution where `n` is
-    /// empty, and `IF_SET` where it has a value.
-    fn assert_sc2164_follows(shell: &str, scripts: &[&str], is_lost: bool) {
-        const IF_EMPTY: &str = "f() { x=$(cd /missing) >\"${n:-$(echo /dev/null)}\"; }; ";
-        const IF_SET: &str = "f() { x=$(cd /missing)${n:+$(true)}; }; ";
-        for script in scripts {
-            let script = script.replace("IF_EMPTY ", IF_EMPTY);
-            let script = script.replace("IF_SET ", IF_SET) + "\n";
-            let keys = crate::port_keys(&script, "-", Some(shell)).expect("port");
-            assert_eq!(codes(&keys).contains(&2164), is_lost, "{shell}: {script}");
-            // Bash before 5.1 has no `wait -p`, and before 5.0 no `localvar_inherit`.
-            let is_newer = script.contains("wait ") || script.contains("localvar_inherit");
-            if let Some(succeeds) = crate::shells::shell_parses(shell, &["-c", &script], "") {
-                assert!(
-                    succeeds == is_lost || is_newer && !succeeds,
-                    "{shell} runs: {script}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn a_cd_whose_failure_bash_loses_keeps_its_finding() {
-        // The status is safe there, and the checker knows it.
-        let silent = [
-            "n=/dev/null; IF_EMPTY f",
-            "n=/dev/null; IF_EMPTY : ${n:=a}; f",
-            "n=/dev/null; IF_EMPTY readonly n; export n; read -rp 'in: ' a <<<b; f",
-            "n=; IF_SET f",
-            "n=; IF_SET : ${n:-a}; f",
-            "n=; IF_SET echo 'in=1 n == 1'; mapfile -t a </dev/null; f",
-            "n=; IF_SET [[ 2 -eq 2 ]]; a=(1); : ${a[0]} ${a[@]}; f",
-            "n=; IF_SET g() { :; }; g; f",
-        ];
-        let lost = [
-            "n=/dev/null; IF_EMPTY mapfile -C 'n=; :' -c 1 a <<<line; f",
-            "n=/dev/null; IF_EMPTY readarray -tC 'n=; :' -c 1 a <<<line; f",
-            "n=$'\\0'; IF_EMPTY f",
-            "n=$'\\0a'; IF_EMPTY f",
-            "n=$'\\x00'; IF_EMPTY f",
-            "n=/dev/null; IF_EMPTY cb() { n=; }; compgen -F cb; f",
-            "n=/dev/null; IF_EMPTY coproc n { :; }; wait; f",
-            "n=/dev/null; IF_EMPTY : $((n=0)); n=; f",
-            "n=/dev/null; IF_EMPTY v=-v; printf \"$v\" n ''; f",
-            "n=/dev/null; IF_EMPTY v=n; wait -p \"$v\"; f",
-            "n=/dev/null; IF_EMPTY unset n; f",
-            "n=/dev/null; IF_EMPTY unset -v n; f",
-            "n=/dev/null; IF_EMPTY unset 'n[0]'; f",
-            "n=/dev/null; IF_EMPTY unset n[0]; f",
-            "n=/dev/null; IF_EMPTY n[0]=; f",
-            "n=/dev/null; IF_EMPTY declare n[0]=; f",
-            "n=/dev/null; IF_EMPTY declare 'n[0]='; f",
-            "n=/dev/null; IF_EMPTY read 'n[0]' <<<''; f",
-            "n=/dev/null; IF_EMPTY printf -v 'n[0]' ''; f",
-            "n=/dev/null; IF_EMPTY n=(); f",
-            "n=/dev/null; IF_EMPTY mapfile n </dev/null; f",
-            "n=/dev/null; IF_EMPTY declare -n r=n; r=; f",
-            "n=/dev/null; IF_EMPTY eval n=; f",
-            "n=/dev/null; IF_EMPTY . /dev/stdin <<<'n='; f",
-            "n=; IF_SET exec {n}>/dev/null; f",
-            "n=; IF_SET exec {n[0]}>/dev/null; f",
-            "n=; IF_SET [[ 1 -eq n=1 ]]; f",
-            "n=; IF_SET [[ 1 -eq 'n[0]=1' ]]; f",
-            "n=; IF_SET a=(1 2); : ${a[n=1]}; f",
-            "n=; IF_SET [ -v 'a[n=1]' ]; f",
-            "n=; IF_SET declare 'a[n=1]=2'; f",
-            "n=; IF_SET declare -i i=n=1; f",
-            "n=; IF_SET i='n=1'; : $((i)); f",
-            "n=; IF_SET for ((n=1; n<1; n++)); do :; done; f",
-            "n=; IF_SET for n in a; do :; done; f",
-            "n=; IF_SET select n in a; do break; done <<<1; f",
-            "n=; IF_SET (( n[0]=1 )); f",
-            "n=; IF_SET let n=1; f",
-            "n=; IF_SET let n++; f",
-            "n=; IF_SET read n <<<a; f",
-            "n=; IF_SET read -a n <<<a; f",
-            "n=; IF_SET n+=a; f",
-            "n=; IF_SET export n=a; f",
-            "n=; IF_SET getopts a n -a; f",
-            "n=; IF_SET v=-p; sleep 0.05 & wait -n \"$v\" n; f",
-            "n=; IF_SET v=-pn; sleep 0.05 & wait -n \"$v\"; f",
-            "n=; IF_SET sleep 0.05 & wait -n -pn; f",
-            "n=; IF_SET : ${n:=a}; f",
-            "n=; IF_SET : ${n[0]:=a}; f",
-            "n=; IF_SET : \"${n[$((0))]:=a[1]}\"; f",
-            "n=; IF_SET : \"${m:=$((n=1))}\"; f",
-            "declare -i n=; IF_SET f",
-            "declare -i n; n=; IF_SET f",
-            "declare -ix n; n=; IF_SET f",
-            "f() { local -i n=; x=$(cd /missing)${n:+$(true)}; }; f",
-            "n=; f() { y=${n:=a} x=$(cd /missing)${n:+$(true)}; }; f",
-            "OPTARG=; f() { x=$(cd /missing)${OPTARG:+$(true)}; }; getopts a: n -a b; f",
-            "REPLY=; f() { x=$(cd /missing)${REPLY:+$(true)}; }; read <<<a; f",
-            "n=/dev/null; IF_EMPTY read() { n=; }; read x; f",
-            "n=/dev/null; IF_EMPTY printf() { n=; }; printf x; f",
-            "n=/dev/null; IF_EMPTY wait() { n=; }; wait x; f",
-            "n=/dev/null; IF_EMPTY unset() { n=; }; unset x; f",
-            "n=/dev/null; IF_EMPTY export() { n=; }; export x; f",
-            "n=/dev/null; IF_EMPTY getopts() { n=; }; getopts x; f",
-            "n=/dev/null; IF_EMPTY exit() { n=; }; exit x; f",
-            "n=/dev/null; IF_EMPTY mapfile() { n=; }; mapfile x; f",
-        ];
-        for (scripts, is_lost) in [(&silent[..], false), (&lost[..], true)] {
-            assert_sc2164_follows("bash", scripts, is_lost);
-        }
-    }
-
-    /// The value of `i` is `n=1` here. Bash runs that where it reads the value as arithmetic.
-    #[test]
-    fn a_value_that_bash_reads_as_arithmetic_can_set_a_variable() {
-        const VALUE: &str = "n=; IF_SET i=$(printf 'n%s' =1); ";
-        for command in [
-            "((i))",
-            ": $((i))",
-            ": $((i + 1))",
-            "[[ i -eq 1 ]]",
-            "[[ $i -eq 1 ]]",
-            "a=(1 2); : ${a[i]}",
-            "a=(1 2); : ${a[$i]}",
-            "a[$i]=2",
-            "a[i]=2",
-            "a=([i]=1)",
-            "x=abc; : ${x:i}",
-            "x=abc; : ${x:$i}",
-            "x=abc; : ${x:0:i}",
-            "a=(1 2); : ${a[@]:i}",
-            "a=(1 2); [[ -v a[$i] ]]",
-            "a=(1 2); [ -v \"a[$i]\" ]",
-            "a=(1 2); test -v \"a[$i]\"",
-            "declare \"a[$i]=1\"",
-            "let \"$i\"",
-            "for ((; i < 1; )); do :; done",
-        ] {
-            assert_sc2164_follows("bash", &[&format!("{VALUE}{command}; f")], true);
-        }
-    }
-
-    /// These set or keep a value where the command does not look like it.
-    #[test]
-    fn a_variable_that_a_command_sets_in_an_unusual_way_keeps_the_finding() {
-        let lost = [
-            "n=a; f() { local -I n; x=$(cd /missing)${n:+$(true)}; }; f",
-            "n=a; f() { declare +p n; x=$(cd /missing)${n:+$(true)}; }; f",
-            "n=a; f() { local +p n; x=$(cd /missing)${n:+$(true)}; }; f",
-            "n=a; f() { local +I n; x=$(cd /missing)${n:+$(true)}; }; f",
-            "n=a; f() { declare -p n; x=$(cd /missing)${n:+$(true)}; }; f",
-            "n=a; f() { local -p n; x=$(cd /missing)${n:+$(true)}; }; f",
-            "n=a; f() { typeset -xp n; x=$(cd /missing)${n:+$(true)}; }; f",
-            "n=a; f() { export -p n; x=$(cd /missing)${n:+$(true)}; }; f",
-            "n=a; f() { readonly -p n; x=$(cd /missing)${n:+$(true)}; }; f",
-            "n=a; f() { declare -F n; x=$(cd /missing)${n:+$(true)}; }; f",
-            "n=a; f() { declare -g n; x=$(cd /missing)${n:+$(true)}; }; f",
-            "g() { n=a; }; f() { local n=; g; x=$(cd /missing)${n:+$(true)}; }; f",
-            "g() { read n <<<a; }; f() { local n=; g; x=$(cd /missing)${n:+$(true)}; }; f",
-            "g() { : $((n=1)); }; f() { local n=; g; x=$(cd /missing)${n:+$(true)}; }; f",
-            "g() { h() { n=a; }; h; }; f() { local n=; g; x=$(cd /missing)${n:+$(true)}; }; f",
-            "g() { n=a; local n; }; f() { local n=; g; x=$(cd /missing)${n:+$(true)}; }; f",
-            "g() { [ a ] || local n; n=a; }; f() { local n=; g; x=$(cd /missing)${n:+$(true)}; }; f",
-            "n_PID=; f() { x=$(cd /missing)${n_PID:+$(true)}; }; coproc n { read -r; }; f",
-            "COPROC_PID=; f() { x=$(cd /missing)${COPROC_PID:+$(true)}; }; coproc { read -r; }; f",
-            "f() { local n=; x=$(cd /missing)${n:+$(true)}; }; f; readonly n=a; f",
-            "f() { local n=; x=$(cd /missing)${n:+$(true)}; }; f; declare -r n=a; f",
-            "readonly n=a; f() { local n; unset n; x=$(cd /missing)${n:+$(true)}; }; f",
-            "readonly n=a; f() { local n=; unset n; x=$(cd /missing)${n:+$(true)}; }; f",
-            "g() { unset n; }; f() { local n=/dev/null; g; x=$(cd /missing) >\"${n:-$(echo /dev/null)}\"; }; f",
-            "n=; IF_SET command read n <<<a; f",
-            "n=; IF_SET builtin read n <<<a; f",
-            "n=; IF_SET command export n=a; f",
-            "n=; IF_SET \\read n <<<a; f",
-            "n=; IF_SET printf '%n' n; f",
-            "n=; IF_SET printf 'a%5.2hn' n; f",
-            "n=; IF_SET printf '%s%-n' a n; f",
-            "n=; IF_SET printf -- '%n' n; f",
-            "n=; IF_SET printf -v b '%n' n; f",
-            "n=; IF_SET v=n; printf \"%$v\" n; f",
-            "n=; IF_SET set -o posix; n=a :; f",
-            "n=; IF_SET { read n; } <<<a; f",
-            "n=; IF_SET shopt -s lastpipe; echo a | read n; f",
-            "n=; IF_SET g() { n=a; }; g; f",
-            "n=; IF_SET case a in *) n=a;; esac; f",
-            "n=; IF_SET command -p read n <<<a; f",
-            "n=; IF_SET printf '%ln' n; f",
-            "n=; IF_SET time read n <<<a; f",
-            "n=; IF_SET ! read n <<<a; f",
-            "n=; IF_SET exec 3<<<a; read -u 3 n; f",
-            "n=; IF_SET while read n; do break; done <<<a; f",
-            "n=; IF_SET g() { n=a; }; g 2>/dev/null; f",
-            "n=; IF_SET g() { local n=a; f; }; g",
-            "n=; IF_SET until n=a; do :; done; f",
-            "n=; IF_SET n=a; n=; f; n=a; f",
-            "n=; IF_SET set -k; f n=a",
-            "n=; IF_SET n=a f",
-            "n=a; IF_EMPTY n= f",
-            "shopt -s localvar_inherit; n=a; f() { local n; x=$(cd /missing)${n:+$(true)}; }; f",
-        ];
-        let silent = [
-            "n=a; f() { local n; x=$(cd /missing)${n:+$(true)}; }; f",
-            "n=a; f() { declare +x n; x=$(cd /missing)${n:+$(true)}; }; f",
-            "n=a; f() { declare -a n; x=$(cd /missing)${n:+$(true)}; }; f",
-            "g() { local n; n=a; }; f() { local n=; g; x=$(cd /missing)${n:+$(true)}; }; f",
-            "g() { local n=a; }; f() { local n=; g; x=$(cd /missing)${n:+$(true)}; }; f",
-            "n=; IF_SET printf '%%n %s' n; f",
-            "n=; IF_SET printf '%s\\n' n; f",
-            "n=; IF_SET echo a | read n; f",
-            "n=; IF_SET ( n=a ); f",
-        ];
-        assert_sc2164_follows("bash", &lost, true);
-        assert_sc2164_follows("bash", &silent, false);
-        // Bash keeps the status here. The checker cannot be sure of the value, so it warns.
-        for command in ["printf \"$1\"", "env n=a true", "n=a true", "n=a :"] {
-            let script = format!("n=; f() {{ x=$(cd /missing)${{n:+$(true)}}; }}; {command}; f\n");
-            let keys = crate::port_keys(&script, "-", Some("bash")).expect("port");
-            assert!(codes(&keys).contains(&2164), "{script}");
-            let succeeds = crate::shells::shell_parses("bash", &["-c", &script], "");
-            assert_ne!(succeeds, Some(true), "bash: {script}");
-        }
-        // Dash keeps the outer value in `local n`, and the value that stands before `:`.
-        let lost = [
-            "n=a; f() { local n; x=$(cd /missing)${n:+$(true)}; }; f",
-            "n=; IF_SET n=a :; f",
-        ];
-        assert_sc2164_follows("dash", &lost, true);
-        assert_sc2164_follows("dash", &["n=; IF_SET f"], false);
-    }
-
-    /// A tilde gives the text of a variable, which may be empty.
-    #[test]
-    fn a_variable_with_a_tilde_keeps_the_finding() {
-        let lost = [
-            "HOME=; n=~; IF_EMPTY f",
-            "HOME=; IF_EMPTY for n in ~; do f; done",
-            "HOME=; IF_EMPTY declare n=~; f",
-            "HOME=; IF_EMPTY export n=~; f",
-            "HOME=; IF_EMPTY readonly n=~; f",
-            "OLDPWD=; n=~-; IF_EMPTY f",
-            "PWD=; n=~+; IF_EMPTY f",
-            "HOME=; IF_EMPTY : ${n:=~}; f",
-            "HOME=; n=${u:-~}; IF_EMPTY f",
-            "HOME=; f() { local n=~; x=$(cd /missing) >\"${n:-$(echo /dev/null)}\"; }; f",
-            "HOME=; IF_EMPTY read n <<<~; f",
-            "HOME=; IF_EMPTY printf -v n %s ~; f",
-        ];
-        let silent = [
-            "HOME=; n=/missing/a~; IF_EMPTY f",
-            "HOME=; n=/missing/a:~; IF_EMPTY f",
-            "HOME=; n=/missing/~; IF_EMPTY f",
-        ];
-        assert_sc2164_follows("bash", &lost, true);
-        assert_sc2164_follows("bash", &silent, false);
-        assert_sc2164_follows("dash", &["HOME=; n=~; IF_SET n=a; f"], true);
-    }
-
-    /// A command that sets or unsets a readonly variable fails, and leaves the value as it is.
-    #[test]
-    fn a_readonly_variable_that_a_command_sets_keeps_the_finding() {
-        let lost = [
-            "n=a; readonly n; IF_SET unset n; f",
-            "readonly n=a; IF_SET unset n; f",
-            "readonly n=a; IF_SET unset n; unset n; f",
-            "readonly n=a; IF_SET unset n; unset n; unset n; f",
-            "readonly n=a; IF_SET unset n; read n <<<''; f",
-            "declare -r n=a; IF_SET unset n; f",
-            "n=a; readonly \"n\"; IF_SET unset n; f",
-            "n=a; v=n; readonly \"$v\"; IF_SET unset n; f",
-            "v=n; readonly n=a; IF_SET unset $v; f",
-            "readonly n=a; IF_SET export n=; f",
-            "readonly n=a; IF_SET declare n=; f",
-            "readonly n=a; IF_SET read n <<<''; f",
-            "readonly n=a; IF_SET printf -v n ''; f",
-            "readonly n=a; IF_SET n= :; f",
-            "readonly n=a; IF_SET for n in ''; do :; done; f",
-            "readonly n=a; f() { local n=; x=$(cd /missing)${n:+$(true)}; }; f",
-            "readonly n=a; f() { local n; x=$(cd /missing)${n:+$(true)}; }; f",
-            "f() { local n=a; readonly n; unset n; x=$(cd /missing)${n:+$(true)}; }; f",
-            "readonly n=a; IF_SET unset -f n; f",
-            "n=a; IF_SET unset -f n; f",
-            "readonly n=; IF_EMPTY export n=/dev/null; f",
-            "readonly n=; IF_EMPTY read n <<<a; f",
-            "if :; then readonly n=a; fi; IF_SET unset n; f",
-        ];
-        let silent = [
-            "n=a; IF_SET unset n; f",
-            "n=a; IF_SET unset -v -- n; f",
-            "n=a; IF_SET unset n; unset n; f",
-            "n=a; IF_SET (unset n; f)",
-            "n=a; readonly m=1; IF_SET unset n; f",
-            "readonly n=; IF_SET f",
-            "readonly n=/dev/null; IF_EMPTY f",
-            "n=; readonly n; IF_SET f",
-        ];
-        assert_sc2164_follows("bash", &lost, true);
-        assert_sc2164_follows("bash", &silent, false);
-    }
-
     /// Bash and dash return the status of the `cd` from `f` in the first script of each pair. The
     /// second one loses it, and gives the same SC2164 at the same place.
     #[test]
@@ -6841,24 +6535,6 @@ mod tests {
             );
             let own = crate::port_keys(script, "-", Some(shell)).expect("port");
             assert!(own.iter().all(|k| k.code != 2164), "{shell}: {own:?}");
-        }
-        // Bash runs no substitution of the redirection in the first one, so `f` fails.
-        for (script, accepted) in [
-            ("n=a; f() ( x=$(cd /missing) >\"${n:-$(echo b)}\" )", true),
-            ("f() ( x=$(cd /missing) >\"${n:-$(echo b)}\" )", false),
-        ] {
-            let port = crate::port_keys(script, "-", Some("bash")).expect("port");
-            // ShellCheck warns for both, as the port does where `n` is empty.
-            let empty = script.replacen("n=a", "n= ", 1);
-            let oracle = crate::port_keys(&empty, "-", Some("bash")).expect("port");
-            assert!(oracle.iter().any(|k| k.code == 2164), "{oracle:?}");
-            let silent: Vec<_> = oracle.iter().filter(|k| k.code != 2164).cloned().collect();
-            assert_eq!(
-                function_tail_cd(script, "-", Some("bash"), &silent, &oracle),
-                accepted,
-                "{script}"
-            );
-            assert_eq!(port.iter().any(|k| k.code == 2164), !accepted, "{port:?}");
         }
     }
 

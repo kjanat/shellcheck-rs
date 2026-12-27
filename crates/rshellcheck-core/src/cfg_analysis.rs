@@ -288,11 +288,6 @@ impl ProgramState {
         self.variable_state(name)
             .map(|s| s.variable_value.space_status)
     }
-    /// Whether a variable in scope is empty or unset, where it is the same known text on every path.
-    pub(crate) fn is_known_to_be_empty(&self, name: &str) -> Option<bool> {
-        let value = &self.variable_state(name)?.variable_value;
-        value.literal_value.map(|text| text == LiteralText::EMPTY)
-    }
     /// The numerical status of a variable in scope.
     #[must_use]
     pub fn numerical_status(&self, name: &str) -> Option<NumericalStatus> {
@@ -808,9 +803,7 @@ fn literal_to_numerical_status(s: &str) -> NumericalStatus {
 }
 fn literal_to_variable_value(s: &str) -> VariableValue {
     VariableValue {
-        // What a shell keeps of `$'a\0b'` differs: bash ends the text at the NUL, and zsh does not.
-        // In `n=~` the text is that of a variable such as `HOME`, which may be empty.
-        literal_value: (!s.contains('\0') && !s.starts_with('~')).then(|| LiteralText::new(s)),
+        literal_value: Some(LiteralText::new(s)),
         space_status: literal_to_space_status(s),
         numerical_status: literal_to_numerical_status(s),
     }
@@ -1388,25 +1381,7 @@ impl Ctx {
             Scope::LocalScope | Scope::PrefixScope => self.write_local(name, val),
         }
     }
-    /// The value after a command sets or unsets a variable. Bash refuses that for a readonly one,
-    /// also for a local one of that name, and most commands go on with the old value.
-    fn value_unless_readonly(&mut self, name: &str, val: &VariableValue) -> VariableValue {
-        // Only a readonly one becomes a dependency: a caller sees each variable that a function
-        // depends on, also a local one.
-        let outside = (unknown_variable_state(), Scope::GlobalScope);
-        let (state, _) = self.peek_var_with_scope(name, outside);
-        let mut props = state.variable_properties.iter();
-        let may_be_readonly = props.any(|p| p.contains(&CFVariableProp::CFVPReadonly));
-        if may_be_readonly {
-            let _ = self.read_variable_scope(name);
-        }
-        VariableValue {
-            literal_value: val.literal_value.filter(|_| !may_be_readonly),
-            ..val.clone()
-        }
-    }
-    fn update_variable_value(&mut self, name: &str, val: &VariableValue) {
-        let val = self.value_unless_readonly(name, val);
+    fn update_variable_value(&mut self, name: &str, val: VariableValue) {
         let (props, scope) = self.read_variable_properties_with_scope(name);
         let vs = VariableState {
             variable_value: val,
@@ -1417,8 +1392,7 @@ impl Ctx {
             Scope::LocalScope | Scope::PrefixScope => self.write_local(name, vs),
         }
     }
-    fn update_global_value(&mut self, name: &str, val: &VariableValue) {
-        let val = self.value_unless_readonly(name, val);
+    fn update_global_value(&mut self, name: &str, val: VariableValue) {
         let props = self.read_global_properties(name);
         self.write_global(
             name,
@@ -1428,8 +1402,7 @@ impl Ctx {
             },
         );
     }
-    fn update_local_value(&mut self, name: &str, val: &VariableValue) {
-        let val = self.value_unless_readonly(name, val);
+    fn update_local_value(&mut self, name: &str, val: VariableValue) {
         let props = self.read_local_properties(name);
         self.write_local(
             name,
@@ -1449,15 +1422,7 @@ impl Ctx {
         );
     }
     fn undefine_variable(&mut self, name: &str) {
-        let mut state = unset_variable_state();
-        state.variable_value = self.value_unless_readonly(name, &state.variable_value);
-        // A readonly one stays as it is.
-        let outside = (state.clone(), Scope::GlobalScope);
-        let (before, _) = self.peek_var_with_scope(name, outside);
-        let is_readonly = |p: &&BTreeSet<CFVariableProp>| p.contains(&CFVariableProp::CFVPReadonly);
-        let kept = before.variable_properties.iter().filter(is_readonly);
-        state.variable_properties.extend(kept.cloned());
-        self.write_variable(name, state);
+        self.write_variable(name, unset_variable_state());
     }
     fn undefine_function(&mut self, name: &str) {
         self.write_function(name, FunctionDefinition::FunctionUnknown);
@@ -1516,15 +1481,15 @@ impl Ctx {
             }
             CFEffect::CFWriteVariable(name, value) => {
                 let val = self.cf_value_to_variable_value(value);
-                self.update_variable_value(name, &val);
+                self.update_variable_value(name, val);
             }
             CFEffect::CFWriteGlobal(name, value) => {
                 let val = self.cf_value_to_variable_value(value);
-                self.update_global_value(name, &val);
+                self.update_global_value(name, val);
             }
             CFEffect::CFWriteLocal(name, value) => {
                 let val = self.cf_value_to_variable_value(value);
-                self.update_local_value(name, &val);
+                self.update_local_value(name, val);
             }
             CFEffect::CFWritePrefix(name, value) => {
                 let val = self.cf_value_to_variable_value(value);
@@ -1540,9 +1505,7 @@ impl Ctx {
                     self.write_global(name, add_properties(props, &state));
                 }
                 Some(Scope::LocalScope | Scope::PrefixScope) => {
-                    // `local n`, where the global `n` may be readonly.
-                    let mut state = self.read_local(name);
-                    state.variable_value = self.value_unless_readonly(name, &state.variable_value);
+                    let state = self.read_local(name);
                     self.write_local(name, add_properties(props, &state));
                 }
             },
