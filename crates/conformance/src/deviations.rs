@@ -1677,11 +1677,25 @@ fn without_late_here_documents(
         .collect();
     let own = crate::port_keys(script, filename, shell).ok()?;
     let without_bodies = with_blanks_at(script, &bodies)?;
-    let mut upstream = crate::port_keys(&without_bodies, filename, shell).ok()?;
+    let rest = crate::port_keys(&without_bodies, filename, shell).ok()?;
     let is_in_a_body = |key: &CommentKey| {
         let (start, end) = ((key.line, key.column), (key.end_line, key.end_column));
         bodies.iter().any(|body| body.0 <= start && end <= body.1)
     };
+    // Upstream drops a body that it has parsed, so what its parser finds in there stays.
+    let mut upstream = Vec::new();
+    let mut rest = rest.into_iter().peekable();
+    for key in own
+        .iter()
+        .filter(|key| key.code < 2000 && is_in_a_body(key))
+    {
+        let place = |key: &CommentKey| (key.line, key.column, key.code);
+        while let Some(before) = rest.next_if(|other| place(other) < place(key)) {
+            upstream.push(before);
+        }
+        upstream.push(key.clone());
+    }
+    upstream.extend(rest);
     // SC2030 stands at a change in a subshell, and SC2031 at the use that gets another value.
     let is_lost_for_a_body = |key: &CommentKey| {
         let rest = key.message.strip_prefix("Modification of ");
@@ -9428,6 +9442,12 @@ mod tests {
             // The body uses a value that is lost with a subshell.
             ("(key=2; echo)\ncat <<E\n$(cat <<F\n$key\nF\n)\nE\n", &[]),
             ("cat <<E\n$(a[$(cat <<F\n$x\nF\n)]=1)\nE\n", &[]),
+            // The parser of the oracle has notes on a body too, and they stay.
+            ("cat <<E\n$(cat <<F\n$x[0]\n\tF\nF\n)\nE\necho $y\n", &[]),
+            (
+                "a[$(cat <<E\n$x $(echo “a”)\n E\nE\n)]=1\necho $y “a”\n",
+                &[],
+            ),
             (
                 "f() {\n  (cd /x; echo)\n}\nf\ncat <<E\n$(cat <<F\n$x\nF\n)\nE\n",
                 &["upstream-function-tail-cd"],
@@ -9454,6 +9474,11 @@ mod tests {
         assert_eq!(port, oracle);
         let late = without_late_here_documents(script, "-", Some("bash"), &port, &[], None);
         assert!(late.is_none());
+        // The fuzzer found this one. Only a note of the parser stands in the late body.
+        let script = "!/zsh\nc<<EOF\n`<<END\n\tEOF\nEND`\nEOF\n";
+        let (port, oracle) = both(script, None, &runner);
+        let found = sanctioned(script, "-", None, &port, &oracle, Some(&runner));
+        assert_eq!(ids(&found), ["added-dialect"]);
     }
 
     /// dash and bash end the here document where the backticks close and run the lines below.
@@ -10384,6 +10409,13 @@ mod tests {
         };
         let expected = ["later-parse-stop"];
         assert_eq!(sanctions(&port, &oracle), expected, "{shell}: {script}");
+        let unrelated = |keys: &[CommentKey]| [keys, &[key(9999)]].concat();
+        for (port, oracle) in [
+            (unrelated(&port), oracle.clone()),
+            (port.clone(), unrelated(&oracle)),
+        ] {
+            assert_eq!(sanctions(&port, &oracle), [""; 0], "{shell}: {script}");
+        }
         for (change, port) in doctored(&port, &oracle) {
             let ids = sanctions(&port, &oracle);
             assert_eq!(ids, [""; 0], "{shell}: {script}: {change}");
