@@ -308,6 +308,14 @@ fn an_error_at_the_end_of_backticks_stops_at_the_closing_backtick() {
 }
 
 #[test]
+fn a_word_behind_a_test_is_blamed_behind_the_redirections() {
+    for script in ["[ a ] b", "[ a ] >out b", "[ a >out ] 2>&1 b"] {
+        let error = syntax_error_in(script).expect(script);
+        assert_eq!(error.stopped_at, script.len() - 1, "{script}");
+    }
+}
+
+#[test]
 fn a_here_document_names_the_line_that_nearly_ends_it() {
     let script = "cat <<\"END TEXT\"\nhello\n  END TEXT\necho after\n";
     let ErrorKind::UnterminatedHereDocument {

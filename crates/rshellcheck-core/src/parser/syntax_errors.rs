@@ -41,7 +41,8 @@ pub(super) struct Blame {
 }
 
 /// What the parser knows about a failure before it reads the text around it.
-struct PendingSyntaxError {
+#[derive(Debug, Clone)]
+pub(super) struct PendingSyntaxError {
     blame: Option<Box<Blame>>,
     /// `Failure::word`.
     word: Option<Position>,
@@ -53,6 +54,13 @@ struct PendingSyntaxError {
     stop: Position,
     at_end: bool,
     open: Vec<(Construct, Position)>,
+}
+
+/// The syntax error behind a failure. To locate one, the parser reads the text around it again.
+#[derive(Debug, Clone)]
+pub(super) enum FailedSyntax {
+    Located(Box<LocatedSyntaxError>),
+    Pending(Box<PendingSyntaxError>),
 }
 
 impl PendingSyntaxError {
@@ -369,13 +377,32 @@ impl Parser {
         &self,
         stk: &mut Stk,
     ) -> Option<LocatedSyntaxError> {
+        let failed = self.failed_syntax()?;
+        Some(self.locate(stk, failed).await)
+    }
+
+    /// What [`Parser::locate`] needs of the failure that this parser holds.
+    pub(super) fn failed_syntax(&self) -> Option<FailedSyntax> {
         let failure = self.failure.as_ref()?;
         if let FailureOrigin::SubParse(error) = &failure.origin {
-            return error.as_deref().cloned();
+            return error.clone().map(FailedSyntax::Located);
         }
         let stack = self.frozen_contexts.as_ref().unwrap_or(&self.contexts);
         let pending = self.pending_syntax_error(failure, stack);
-        Some(stk.run(|stk| self.located(stk, pending)).await)
+        Some(FailedSyntax::Pending(Box::new(pending)))
+    }
+
+    /// The error of `[ a ] b`, for a parser that stands at `b`.
+    pub(super) fn words_after_a_test(&self) -> Option<FailedSyntax> {
+        let pending = self.pending(self.after_single_bracket_test?, false, &self.contexts);
+        Some(FailedSyntax::Pending(Box::new(pending)))
+    }
+
+    pub(super) async fn locate(&self, stk: &mut Stk, failed: FailedSyntax) -> LocatedSyntaxError {
+        match failed {
+            FailedSyntax::Located(error) => *error,
+            FailedSyntax::Pending(pending) => stk.run(|stk| self.located(stk, *pending)).await,
+        }
     }
 
     /// The syntax error behind a failure that [`Parser::report_sub_failure`] reports. No directive
@@ -399,7 +426,7 @@ impl Parser {
 
     /// The error with the code of the comment that every such error gets, where a directive
     /// disables the precise one.
-    fn with_a_code_in_use(&self, error: LocatedSyntaxError) -> LocatedSyntaxError {
+    pub(super) fn with_a_code_in_use(&self, error: LocatedSyntaxError) -> LocatedSyntaxError {
         let code = if self.code_is_disabled(error.code) {
             error.comment()
         } else {

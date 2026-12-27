@@ -1780,6 +1780,31 @@ fn a_misplaced_directive_changes_no_other_text_of_a_file() {
     assert_eq!(codes, [0; 0]);
 }
 
+/// Each shell passes these braces to `git`.
+#[test]
+fn the_braces_of_a_git_revision_are_meant() {
+    for (word, warnings) in [
+        ("HEAD^{tree}", 0),
+        ("v1^{} HEAD^2^{commit}", 0),
+        ("HEAD^{/fix}", 0),
+        ("stash@{0} @{u}", 0),
+        ("\"$1\"@{$2} \"$1\"@{${2}}", 0),
+        ("$(git rev-parse HEAD^{tree})", 0),
+        ("a{b}", 2),
+        ("HEAD^{tree}}", 1),
+        ("HEAD^{tree", 1),
+        ("HEAD@{2 days ago}", 2),
+        // With the argument `stash`, git gets `stash{0}` and `$@{0}`.
+        ("$@{0}", 2),
+        ("\\$@{0}", 0),
+        ("`git rev-parse stash@{\\$n}`", 0),
+    ] {
+        let codes = codes(Shell::Sh, &format!("git show {word}"));
+        let found = codes.iter().filter(|code| **code == 1083).count();
+        assert_eq!(found, warnings, "{word}: {codes:?}");
+    }
+}
+
 /// ShellCheck gives these findings too, but for a directive behind an assignment, which it takes for
 /// a comment. It leaves out the tree of a file that it refuses.
 #[test]
@@ -1908,27 +1933,101 @@ fn an_empty_assignment_before_another_gets_no_warning() {
     }
 }
 
-/// Each shell passes these braces to `git`.
+/// Each shell runs the `echo`. ShellCheck stops at the test.
 #[test]
-fn the_braces_of_a_git_revision_are_meant() {
-    for (word, warnings) in [
-        ("HEAD^{tree}", 0),
-        ("v1^{} HEAD^2^{commit}", 0),
-        ("HEAD^{/fix}", 0),
-        ("stash@{0} @{u}", 0),
-        ("\"$1\"@{$2} \"$1\"@{${2}}", 0),
-        ("$(git rev-parse HEAD^{tree})", 0),
-        ("a{b}", 2),
-        ("HEAD^{tree}}", 1),
-        ("HEAD^{tree", 1),
-        ("HEAD@{2 days ago}", 2),
-        // With the argument `stash`, git gets `stash{0}` and `$@{0}`.
-        ("$@{0}", 2),
-        ("\\$@{0}", 0),
-        ("`git rev-parse stash@{\\$n}`", 0),
+fn a_test_that_is_wrong_does_not_hide_what_follows() {
+    for (test, errors) in [
+        ("[ a b ]", [1072, 1073].as_slice()),
+        ("[ a = b", &[1072, 1073]),
+        ("[ a = b]", &[1020, 1072, 1073]),
+        ("[ -z ]", &[1019, 1072, 1073]),
+        ("[-f a]", &[1020, 1035, 1072, 1073]),
+        ("[*?]", &[1020, 1035, 1072, 1073]),
+        ("[ = b ]", &[1072, 1073, 1108]),
+        ("[ a == b\n]", &[1080]),
+        ("[ a ] b", &[1140]),
+        ("[ a ] ]", &[1140]),
+        ("[ a ] -o [ b ]", &[1139]),
     ] {
-        let codes = codes(Shell::Sh, &format!("git show {word}"));
-        let found = codes.iter().filter(|code| **code == 1083).count();
-        assert_eq!(found, warnings, "{word}: {codes:?}");
+        for shell in [Shell::Sh, Shell::Bash, Shell::Dash, Shell::Ksh] {
+            for (before, after) in [("", "\n"), ("if ", "; then :; fi\n"), ("(", ")\n")] {
+                let codes = codes(shell, &format!("{before}{test}{after}echo $x"));
+                for code in errors.iter().chain(&[2086, 2154]) {
+                    assert!(codes.contains(code), "{test}: {codes:?}");
+                }
+                for advice_on_a_name in [2211, 2276, 2283, 2284, 2288] {
+                    assert!(!codes.contains(&advice_on_a_name), "{test}: {codes:?}");
+                }
+            }
+        }
+    }
+}
+
+/// Both `echo` get their warnings, and each test its own errors.
+#[test]
+fn every_wrong_test_in_a_script_has_its_errors() {
+    let codes = codes(
+        Shell::Bash,
+        "[ a b ]\necho $x\n[ \"$([ c d ]; echo $y)\" = e f ]",
+    );
+    let times = |code| codes.iter().filter(|other| **other == code).count();
+    assert_eq!([1072, 1073, 2154].map(times), [3, 3, 2], "{codes:?}");
+}
+
+/// The parser reads a test only at a plain `[`, so nothing else says what is wrong here.
+#[test]
+fn a_comparison_behind_a_quoted_bracket_is_still_reported() {
+    for (script, warnings) in [("\"[\" = b ]", 1), ("\\[ = b ]", 1), ("[ = b ]", 0)] {
+        let codes = codes(Shell::Bash, script);
+        let found = codes.iter().filter(|code| **code == 2283).count();
+        assert_eq!(found, warnings, "{script}: {codes:?}");
+    }
+}
+
+/// The words are read twice: as a test and as a command.
+#[test]
+fn a_comment_on_a_word_of_a_wrong_test_comes_once() {
+    for test in ["[ $10 ] b", "[ a b $10 ]", "[ $10 = a b ]"] {
+        let script = format!("#!/bin/bash\n{test}\n");
+        let parsed = rshellcheck_core::parser::parse_script_with("-", &script, false, None);
+        let is_the_comment = |code: &i64| *code == 1037;
+        let found = parsed.notes.iter().map(|note| note.code);
+        assert_eq!(found.filter(is_the_comment).count(), 1, "{test}");
+    }
+}
+
+#[test]
+fn a_directive_on_a_wrong_test_does_not_hide_what_follows() {
+    let script = "# shellcheck disable=SC1072,SC1073\n[ a b ]\necho $x";
+    assert_eq!(codes(Shell::Bash, script), [2154, 2086]);
+}
+
+/// No shell runs the `echo` of these.
+#[test]
+fn a_test_that_no_command_can_be_still_ends_the_parse() {
+    for test in [
+        "[ a (b) ]",
+        "[[ a b ]]",
+        "[ a \"b ]",
+        "[ a ] b (c)",
+        "if[ a b ]",
+    ] {
+        let codes = codes(Shell::Bash, &format!("{test}\necho $x"));
+        assert!(!codes.contains(&2154), "{test}: {codes:?}");
+    }
+}
+
+/// Each level was read twice at the level around it.
+#[test]
+fn wrong_tests_inside_each_other_take_no_longer_than_others() {
+    for (open, close) in [
+        ("[ a \"$( ", " )\" ]"),
+        ("[ a = b \"$( ", " )\" ]"),
+        ("[ a ] \"$( ", " )\""),
+    ] {
+        let script = format!("{}[ a b ]{}", open.repeat(40), close.repeat(40));
+        let codes = codes(Shell::Bash, &script);
+        let errors = codes.iter().filter(|code| matches!(code, 1073 | 1140));
+        assert_eq!(errors.count(), 41, "{open}");
     }
 }

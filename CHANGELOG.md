@@ -41,7 +41,8 @@
 
 ### Fixed
 
-- SC1083 no longer reports the braces of a Git revision, such as `HEAD^{tree}` and `stash@{0}`.
+- A wrong `[ .. ]` test, such as `[ $a eq 0 ]`, `[ -f x]` or `[ a ] b`, no longer hides
+  everything below it. The test keeps its errors, and the rest of the file is checked.
 - SC1007 no longer reports the space in `a= b=1` or `a= 2>/dev/null`, where nothing behind it
   can be the value of `a`. It still reports `a= value`.
 - A directive such as `# shellcheck disable=SC2086` with no command behind it no longer
@@ -60,6 +61,7 @@
   A file with a directive in an expression gets SC1094 too.
 - With `-x`, a `return` in a sourced file no longer makes the rest of the script unreachable
   (SC2317, SC2329).
+- SC1083 no longer reports the braces of a Git revision, such as `HEAD^{tree}` and `stash@{0}`.
 - A test that goes on after a backslash and a line break, such as `[[ $a \` and
   `!= $b ]]`, is valid. The parser refused it.
 - `coproc` with a backslash and a line break in it, such as `co\` and `proc { a; }`, is
