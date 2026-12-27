@@ -6723,6 +6723,13 @@ mod tests {
             ("unset() { :; }; command unset -f end", "", true),
             ("unset() { :; }; builtin unset -f end", "", true),
             ("set() { exit 0; }; set +x", OTHER, false),
+            ("flags=-v; unset -f \"$flags\" end", "", false),
+            ("unset -f \"$(echo -v)\" end", "", false),
+            (": \"${a[0]?missing}\"", OTHER, false),
+            (": \"${a[0]:?missing}\"", OTHER, false),
+            (": \"${a[@]?missing}\"", OTHER, false),
+            ("set -u; : \"${a[0]}\"", OTHER, false),
+            ("set -u; : \"${a[0]:-b}\"", OTHER, true),
             ("exec 1>&-; unset -f end 2>&1", "", false),
             ("exec >&-; unset -f end 2>&1", "", false),
             ("exec >&-; { unset -f end; } 2>&1", "", false),
@@ -6759,6 +6766,9 @@ mod tests {
             ("", "set -o nope -m;", false),
             ("", "shopt -Z -so monitor;", false),
             ("", "shopt -so monitor;", true),
+            ("set() { :; };", "set -m;", false),
+            ("set() { :; };", "command set -m;", true),
+            ("set() { :; };", "builtin set -m;", true),
         ] {
             let subshell = "trap 'rm \"$tmp\"' INT; true | trap 'rm \"$tmp\"' EXIT; work";
             let checked = format!("shopt -s lastpipe; {before} ({inside} {subshell})\n");

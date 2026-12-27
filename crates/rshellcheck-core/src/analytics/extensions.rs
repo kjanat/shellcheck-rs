@@ -346,16 +346,16 @@ fn in_order(params: &Parameters, root: &Token) -> InOrder {
             let name = name.as_deref();
             lastpipe |= is_option_set("lastpipe", None, t);
             stopped |= sets_job_control(t, '+');
+            // The script may have a function with the name of a built-in.
+            let is_shadowed = calls_one_of(&defined, words);
             let shell = shell_of(params, &known.children, t);
-            if sets_job_control(t, '-') && always_runs_in(params, shell, t) {
+            if !is_shadowed && sets_job_control(t, '-') && always_runs_in(params, shell, t) {
                 job_control.insert(shell);
             }
             let literals = || arguments(t, words).iter().filter_map(get_literal_string);
             let runs_other_code = runs_other_code(t, words);
             lastpipe |= runs_other_code;
             stopped |= runs_other_code;
-            // The script may have a function with the name of a built-in.
-            let is_shadowed = calls_one_of(&defined, words);
             let (a_function, a_variable) = makes_readonly(t, words);
             is_fixed |= a_function;
             has_readonly |= a_variable;
@@ -364,7 +364,7 @@ fn in_order(params: &Parameters, root: &Token) -> InOrder {
                 && !is_shadowed
                 && !ended
                 && !is_fixed
-                && removes_functions(&literals().collect::<Vec<_>>())
+                && removes_functions(arguments(t, words))
                 && always_runs(params, t)
                 && !may_fail_before_it_runs(params, t, options)
             {
@@ -474,7 +474,12 @@ fn takes_its_signals(words: &[Token]) -> bool {
 }
 
 /// Whether `unset` with these words takes its options, and unsets functions.
-fn removes_functions(words: &[String]) -> bool {
+fn removes_functions(words: &[Token]) -> bool {
+    // The text of an expansion may be an option.
+    let words: Option<Vec<_>> = words.iter().map(get_literal_string).collect();
+    let Some(words) = words else {
+        return false;
+    };
     let options = || words.iter().filter_map(|word| word.strip_prefix('-'));
     options().any(|flags| flags.contains('f'))
         && options().all(|flags| flags == "-" || flags.chars().all(|flag| "fn".contains(flag)))
@@ -645,9 +650,11 @@ fn needs_a_value(params: &Parameters, op: &Token, ends_on_unset: bool) -> bool {
     {
         return true;
     }
+    // `${a[0]?}`: the index stands before the operator.
+    let modifier = index.map_or(&*modifier, |(_, rest)| rest);
     match modifier
         .strip_prefix(':')
-        .unwrap_or(&modifier)
+        .unwrap_or(modifier)
         .chars()
         .next()
     {
