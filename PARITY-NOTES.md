@@ -2794,6 +2794,30 @@ return, also when it is written this way. So a file named `a<U+0001>b.sh` gives
 report. The port keeps ShellCheck's bytes here. Rename the file, or use
 `-f json1`.
 
+## A `return` in a sourced file
+
+With `-x`, ShellCheck lets a `return` in a sourced file end the whole script. Take
+`lib.sh` with `a=1` and `return 0`, and this script:
+
+```sh
+#!/bin/bash
+. ./lib.sh
+echo "$a"
+```
+
+It prints `1`. bash 3.2 to 5.3, dash, busybox, ksh93u+m, mksh, oksh, loksh, posh, yash,
+bosh and zsh all go on after the file. ShellCheck says of `echo "$a"`:
+
+```
+In main.sh line 3:
+echo "$a"
+^-------^ SC2317 (info): Command appears to be unreachable. Check usage (or ignore if invoked indirectly).
+```
+
+In the port, the `return` ends the file. The script goes on, with the values that the
+variables have there. An `exit` in the file still ends the script. The harness checks
+scripts without the files they source, so this difference needs no deviation class.
+
 ## An internal error in the dataflow analysis
 
 Where an invariant of the control flow graph or of its dataflow analysis does
