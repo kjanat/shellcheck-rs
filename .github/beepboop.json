@@ -146,7 +146,7 @@
           "ref": "master",
           "setup": {
             "job": "prepare",
-            "commands": "go -C go mod tidy -diff; go -C go mod tidy"
+            "commands": "go -C go mod tidy; go -C go mod tidy -diff"
           }
         }
       },

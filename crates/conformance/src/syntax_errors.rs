@@ -1,7 +1,7 @@
 //! The typed syntax errors against bash: does [`SyntaxError::stops_the_shell`] say what bash does?
 //!
 //! `shells` compares whether a tool reads a script at all. This mode compares the verdict that
-//! `ParsedScript::syntax_error` adds, with the host's `bash -n`:
+//! `ParsedScript::syntax_error` adds, with the host's `bash -O extglob -n`:
 //!
 //! * the property scripts and generated shell, where each disagreement is listed by kind;
 //! * the bash scripts below each `--scripts` directory, where each disagreement fails the run and
@@ -81,7 +81,7 @@ struct Judged<'script> {
 }
 
 pub fn run(args: &Args) -> Result<bool, String> {
-    println!("bash: {}", bash_version()?);
+    println!("bash: {}", bash_asked()?);
     let src = Path::new(&args.repo).join("src/ShellCheck");
     let mut scripts: Vec<String> = corpus::extract(&src)?
         .into_iter()
@@ -221,9 +221,13 @@ fn line_of(judged: &Judged<'_>) -> String {
     line
 }
 
-/// The first line of `bash --version`. Another bash can judge a script differently, so a run says
-/// which one it asked.
-fn bash_version() -> Result<String, String> {
+/// The options with which bash is asked about a script. A script can turn `extglob` on itself, and
+/// `-n` doesn't run its `shopt`, so the option is on for each script.
+const BASH_OPTIONS: [&str; 5] = ["--noprofile", "--norc", "-O", "extglob", "-n"];
+
+/// The first line of `bash --version`, and the options. Another bash can judge a script
+/// differently, and so can one with other options, so a run says what it asked.
+fn bash_asked() -> Result<String, String> {
     let output = Command::new("bash")
         .arg("--version")
         .env("LC_ALL", "C")
@@ -231,7 +235,9 @@ fn bash_version() -> Result<String, String> {
         .map_err(|error| format!("start bash: {error}"))?;
     let printed = String::from_utf8_lossy(&output.stdout);
     match printed.lines().next() {
-        Some(version) if output.status.success() => Ok(version.to_string()),
+        Some(version) if output.status.success() => {
+            Ok(format!("{version}, with {}", BASH_OPTIONS.join(" ")))
+        }
         _ => Err("bash --version gives no version".to_string()),
     }
 }
@@ -239,7 +245,7 @@ fn bash_version() -> Result<String, String> {
 /// What bash says about a script it refuses. A bash that ends without a verdict is an error.
 pub fn bash_refusal(script: &str) -> Result<Option<String>, String> {
     let mut child = Command::new("bash")
-        .args(["--noprofile", "--norc", "-O", "extglob", "-n"])
+        .args(BASH_OPTIONS)
         .env("LC_ALL", "C")
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
@@ -388,12 +394,11 @@ mod tests {
     }
 
     #[test]
-    fn a_run_names_the_bash_that_it_asks() {
-        let version = bash_version().expect("bash is installed");
-        assert!(
-            version.contains("bash") && version.contains("version"),
-            "{version}"
-        );
+    fn a_run_names_the_bash_that_it_asks_and_its_options() {
+        let asked = bash_asked().expect("bash is installed");
+        for part in ["bash", "version", "-O extglob -n"] {
+            assert!(asked.contains(part), "{asked}");
+        }
     }
 
     #[test]

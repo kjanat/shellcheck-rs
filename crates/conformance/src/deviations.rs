@@ -18,6 +18,7 @@
 //! explaining what upstream does and why the port refuses to, and a test in the
 //! port pinning the better behaviour.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -168,6 +169,18 @@ const SHORT_ESCAPE: Deviation = Deviation {
     id: "short-escape",
     what: "the port reads the escape after a short one in $'..', as the shell does, and upstream \
            leaves its backslash",
+};
+
+const RETURN_OUTSIDE_A_FUNCTION: Deviation = Deviation {
+    id: "return-outside-a-function",
+    what: "bash goes on after a `return` that has nothing to return from, so the port calls \
+           the command behind it reachable",
+};
+
+const EMPTY_BEFORE_ANOTHER: Deviation = Deviation {
+    id: "empty-assignment-before-another",
+    what: "in `a= b=1` and `a= 2>/dev/null` nothing behind the space can be the value of `a`, \
+           so the port has no SC1007",
 };
 
 const UNICODE_MINUS: Deviation = Deviation {
@@ -973,6 +986,50 @@ fn without_withheld(
         .filter(|k| !is_missing(k) || times(&withheld, k) != times(oracle, k))
         .cloned()
         .collect();
+    (rest.len() < oracle.len()).then_some(rest)
+}
+
+/// The oracle's findings without each SC1007 that the port lacks, where the space behind `a=` ends
+/// at another assignment or a redirection. `None` where none qualifies.
+fn without_empty_before_another(
+    script: &str,
+    filename: &str,
+    shell: Option<&str>,
+    port: &[CommentKey],
+    oracle: &[CommentKey],
+) -> Option<Vec<CommentKey>> {
+    use rshellcheck_core::ast::InnerToken;
+    let is_missing = |k: &CommentKey| k.code == 1007 && !port.contains(k);
+    if !oracle.iter().any(is_missing) {
+        return None;
+    }
+    let hint = shell_hint(filename, shell);
+    let parsed =
+        rshellcheck_core::parser::parse_script_with(filename, script, shell.is_some(), hint);
+    let mut starts = Vec::new();
+    parsed.root.as_ref()?.visit_preorder(&mut |token: &Token| {
+        if matches!(
+            &*token.inner,
+            InnerToken::T_Assignment { .. } | InnerToken::T_FdRedirect { .. }
+        ) && let Some((start, _)) = parsed.positions.get(&token.id())
+        {
+            starts.extend(reported_place(script, start));
+        }
+    });
+    let is_false = |k: &CommentKey| {
+        let behind_the_operator = byte_at(script, k.line, k.column)
+            .is_some_and(|at| script.get(..at).is_some_and(|before| before.ends_with('=')));
+        is_missing(k)
+            && k.level == "warning"
+            && k.message
+                == "Remove space after = if trying to assign a value (for empty string, use \
+                    var='' ... )."
+            && k.fix.is_none()
+            && times(oracle, k) == 1
+            && behind_the_operator
+            && starts.contains(&(k.end_line, k.end_column))
+    };
+    let rest: Vec<_> = oracle.iter().filter(|k| !is_false(k)).cloned().collect();
     (rest.len() < oracle.len()).then_some(rest)
 }
 
@@ -3195,13 +3252,15 @@ fn codes(keys: &[CommentKey]) -> Vec<i64> {
     keys.iter().map(|k| k.code).collect()
 }
 
-const CLASSES: [&Deviation; 19] = [
+const CLASSES: [&Deviation; 21] = [
     &LETTERS_OUTSIDE_ASCII,
     &BACKTICKS_END_HERE_DOCUMENT,
     &SPLIT_KEYWORD,
     &TEXT_OVER_LINES,
     &SHORT_ESCAPE,
     &UNICODE_MINUS,
+    &RETURN_OUTSIDE_A_FUNCTION,
+    &EMPTY_BEFORE_ANOTHER,
     &INTERPRETER_PATH_TYPO,
     &SIGNAL_ONLY_CLEANUP_TRAP,
     &REFUSED_BY_BASH,
@@ -3327,7 +3386,7 @@ type OnATwin = fn(
     Option<&Oracle>,
 ) -> Option<Vec<&'static Deviation>>;
 
-const ON_A_TWIN: [(&Deviation, OnATwin); 13] = [
+const ON_A_TWIN: [(&Deviation, OnATwin); 14] = [
     (&SPLIT_KEYWORD, keywords_over_lines),
     (&FALSE_PARSE_ERROR, hash_in_a_function_name),
     (&FALSE_PARSE_ERROR, nothing_to_negate),
@@ -3344,6 +3403,7 @@ const ON_A_TWIN: [(&Deviation, OnATwin); 13] = [
     (&SHORT_ESCAPE, equal_scripts::short_escapes),
     (&UNICODE_MINUS, equal_scripts::unicode_minus),
     (&LETTERS_OUTSIDE_ASCII, letters_with_a_case),
+    (&RETURN_OUTSIDE_A_FUNCTION, return_outside_a_function),
 ];
 
 fn explain(
@@ -3425,6 +3485,14 @@ fn explain(
                 agree_or_explain(classes, script, filename, shell, port, &rest, runner),
             );
         }
+    }
+    if enabled(&EMPTY_BEFORE_ANOTHER)
+        && let Some(rest) = without_empty_before_another(script, filename, shell, port, oracle)
+    {
+        return with(
+            &EMPTY_BEFORE_ANOTHER,
+            agree_or_explain(classes, script, filename, shell, port, &rest, runner),
+        );
     }
     explain_as_a_whole(classes, script, filename, shell, port, oracle, runner)
 }
@@ -4113,8 +4181,10 @@ type Span = (Place, Place);
 struct Edit {
     /// The line and column where the replaced text starts.
     at: Place,
-    replaced: &'static str,
-    by: &'static str,
+    replaced: Cow<'static, str>,
+    by: Cow<'static, str>,
+    /// Where the text of `by` stood, behind the blank that it starts with.
+    carries: Option<Place>,
     /// The column from which on a position moves.
     moves_from: i64,
     /// Where the form starts, for its last edit. A range that starts before the form and ends with
@@ -4126,12 +4196,18 @@ struct Edit {
 }
 
 impl Edit {
-    fn new(at: Place, replaced: &'static str, by: &'static str) -> Self {
+    fn new(
+        at: Place,
+        replaced: impl Into<Cow<'static, str>>,
+        by: impl Into<Cow<'static, str>>,
+    ) -> Self {
+        let replaced = replaced.into();
         Self {
             at,
+            moves_from: at.1 + width(&replaced),
             replaced,
-            by,
-            moves_from: at.1 + width(replaced),
+            by: by.into(),
+            carries: None,
             closes: None,
             deeper: 0,
         }
@@ -4145,7 +4221,7 @@ impl Edit {
         }
     }
 
-    const fn closing(self, start: Place, deeper: i64) -> Self {
+    fn closing(self, start: Place, deeper: i64) -> Self {
         Self {
             closes: Some(start),
             deeper,
@@ -4436,34 +4512,207 @@ fn runs_a_hidden_text(words: &[Token]) -> bool {
         || !trap.iter().skip(2).all(is_late) && !trap.iter().all(is_readable)
 }
 
+/// The classes of what else differs, where the script has a `return` that fails in bash. The oracle
+/// answers for a twin with `false` in its place. That also fails, and the oracle knows no more of
+/// `false`, so the twin has a `;` for the `||` behind it. Each finding keeps its place. On the script
+/// itself the oracle may only have more findings, of commands that nothing reaches.
+///
+/// Three other findings are about the `return`, and both tools have to agree about them: the ones of
+/// its number, that nothing reaches the `echo` of `return 0 && echo`, and that no script which sources
+/// this one can use a function.
+fn return_outside_a_function(
+    classes: &[&'static Deviation],
+    script: &str,
+    filename: &str,
+    shell: Option<&str>,
+    port: &[CommentKey],
+    oracle: &[CommentKey],
+    runner: Option<&Oracle>,
+) -> Option<Vec<&'static Deviation>> {
+    let lost: Vec<_> = oracle.iter().filter(|key| !port.contains(key)).collect();
+    if lost.is_empty() || lost.iter().any(|key| key.code != 2317) {
+        return None;
+    }
+    let (twin, lists) = with_false_for_return(script, filename, shell)?;
+    // What stood in the list of the `||` is now one level up.
+    let depth = |start: Place, end: Place| {
+        let holds = |list: &&Span| list.0 <= start && end <= list.1;
+        lists.iter().filter(holds).map(|_| -1).sum()
+    };
+    let moved = |key: &CommentKey| moved_to(key, |start, end| (start.1, end.1), depth);
+    let keys: Vec<_> = port.iter().map(moved).collect();
+    let of_both: Vec<_> = oracle.iter().map(moved).collect();
+    let on_the_twin = crate::port_keys(&twin, filename, shell).ok()?;
+    let is_of_the_return =
+        |key: &&CommentKey| matches!(key.code, 2151 | 2152 | 2317 | 2341) && of_both.contains(key);
+    let is_of_the_end = |key: &&CommentKey| key.code == 2329 && !of_both.contains(key);
+    let only_in =
+        |these: &[CommentKey], those: &[CommentKey], is_expected: &dyn Fn(&&CommentKey) -> bool| {
+            let mut only = these.iter().filter(|key| !those.contains(key));
+            only.all(|key| is_expected(&key))
+        };
+    let probe = "return 1 2>/dev/null || exit 0\nexit 1\n";
+    if interpreter(script, filename, shell)? != "bash"
+        || !only_in(&keys, &on_the_twin, &is_of_the_return)
+        || !only_in(&on_the_twin, &keys, &is_of_the_end)
+        || crate::shells::shell_parses("bash", &[], probe) != Some(true)
+    {
+        return None;
+    }
+    let answer = oracle_on_a_twin(runner?, &twin, filename, shell)?;
+    if lost.iter().any(|key| answer.contains(key)) {
+        return None;
+    }
+    let others = except(classes, &RETURN_OUTSIDE_A_FUNCTION);
+    agree_or_explain(
+        &others,
+        &twin,
+        filename,
+        shell,
+        &on_the_twin,
+        &answer,
+        runner,
+    )
+}
+
+/// `false  1 2>/dev/null  ; exit 1` for `return 1 2>/dev/null || exit 1`, outside a function and a
+/// Bats test, and where each list with such a `||` starts and ends. `None` where there is none.
+pub fn with_false_for_return(
+    script: &str,
+    filename: &str,
+    shell: Option<&str>,
+) -> Option<(String, Vec<Span>)> {
+    use rshellcheck_core::ast::InnerToken;
+    use rshellcheck_core::ast_lib::get_literal_string;
+    let parsed = rshellcheck_core::parser::parse_script_with(
+        filename,
+        script,
+        shell.is_some(),
+        shell_hint(filename, shell),
+    );
+    let places = |token: &Token| {
+        let (start, end) = parsed.positions.get(&token.id())?;
+        Some((reported_place(script, start)?, reported_place(script, end)?))
+    };
+    let span = |token: &Token| {
+        let (start, end) = places(token)?;
+        let byte = |place: Place| byte_at(script, place.0, place.1);
+        Some((byte(start)?, byte(end)?))
+    };
+    let has_return = |token: &Token| {
+        matches!(
+            &*token.inner,
+            InnerToken::T_Function { .. } | InnerToken::T_BatsTest { .. }
+        )
+    };
+    let around = std::cell::Cell::new(0);
+    let mut edits: Vec<Option<(usize, &str, &str)>> = Vec::new();
+    let mut lists = Vec::new();
+    parsed.root.as_ref()?.visit_stack(
+        &mut |token: &Token| {
+            around.set(around.get() + usize::from(has_return(token)));
+            if around.get() > 0 {
+                return;
+            }
+            if let Some(word) = failing_return(token)
+                && matches!(&*token.inner, InnerToken::T_SimpleCommand { .. })
+            {
+                let start = span(word).map(|(start, _)| (start, "return", "false "));
+                edits.push(start.filter(|_| get_literal_string(word).is_some()));
+            }
+            if let InnerToken::T_OrIf { lhs, rhs } = &*token.inner
+                && failing_return(lhs).is_some()
+            {
+                let between = span(lhs).zip(span(rhs)).and_then(|(lhs, rhs)| {
+                    let at = script.get(lhs.1..rhs.0)?.find("||")?;
+                    Some((lhs.1 + at, "||", " ;"))
+                });
+                edits.push(between);
+                let list = places(lhs).zip(places(rhs));
+                lists.extend(list.map(|(lhs, rhs)| (lhs.0, rhs.1)));
+            }
+        },
+        &mut |token: &Token| around.set(around.get() - usize::from(has_return(token))),
+    );
+    let mut twin = script.to_string();
+    let edits: Vec<_> = edits.into_iter().collect::<Option<_>>()?;
+    for (at, from, to) in &edits {
+        twin.get(*at..)?.starts_with(from).then_some(())?;
+        twin.replace_range(*at..at + from.len(), to);
+    }
+    (!edits.is_empty()).then_some((twin, lists))
+}
+
+/// The word `return` of a command that is, or ends with, a `return`.
+fn failing_return(token: &Token) -> Option<&Token> {
+    use rshellcheck_core::ast::InnerToken;
+    use rshellcheck_core::ast_lib::get_literal_string;
+    let mut token = token;
+    loop {
+        token = match &*token.inner {
+            InnerToken::T_Annotation { token, .. } => token,
+            InnerToken::T_Redirecting { cmd, .. } => cmd,
+            InnerToken::T_Pipeline { commands, .. } => match commands.as_slice() {
+                [only] => only,
+                _ => return None,
+            },
+            InnerToken::T_BraceGroup(commands) => commands.last()?,
+            InnerToken::T_SimpleCommand { words, .. } => {
+                let is = |word: &&Token, text| get_literal_string(word).as_deref() == Some(text);
+                let name = words.iter().find(|word| !is(word, "builtin"))?;
+                return is(&name, "return").then_some(name);
+            }
+            _ => return None,
+        };
+    }
+}
+
 /// The script with each edit. `None` where the text that an edit replaces is not there.
 fn with_edits(script: &str, edits: &[&Edit]) -> Option<String> {
     let mut places = Vec::new();
     for edit in edits {
         let start = byte_at(script, edit.at.0, edit.at.1)?;
-        script[start..].starts_with(edit.replaced).then_some(())?;
+        script[start..].starts_with(&*edit.replaced).then_some(())?;
         places.push((start, *edit));
     }
     // The last edit of a form follows those inside the form.
     places.sort_by_key(|(start, _)| *start);
     let mut twin = script.to_string();
     for (start, edit) in places.into_iter().rev() {
-        twin.replace_range(start..start + edit.replaced.len(), edit.by);
+        twin.replace_range(start..start + edit.replaced.len(), &edit.by);
     }
     Some(twin)
 }
 
 /// The columns that the text of an edit takes.
 fn width(text: &str) -> i64 {
-    text.bytes().map(|_| 1).sum()
+    text.chars().map(|_| 1).sum()
 }
 
 /// The start and end column of a range in the twin.
 fn columns_after_edits(edits: &[&Edit], start: Place, end: Place) -> (i64, i64) {
+    let holds = |edit: &&&Edit| {
+        edit.carries
+            .is_some_and(|from| from <= start && end <= (from.0, from.1 + width(&edit.by) - 1))
+    };
+    if let Some(index) = edits.iter().position(|edit| holds(&edit)) {
+        // The text now stands behind the bracket, and behind what was put there before it.
+        let edit = edits[index];
+        let before = edits.iter().enumerate().filter(|(other, earlier)| {
+            earlier.at.0 == edit.at.0
+                && (earlier.at < edit.at || earlier.at == edit.at && *other < index)
+        });
+        let added: i64 = before
+            .map(|(_, earlier)| width(&earlier.by) - width(&earlier.replaced))
+            .sum();
+        let from = edit.carries.map_or(0, |from| from.1);
+        let distance = edit.at.1 + 1 + added - from;
+        return (start.1 + distance, end.1 + distance);
+    }
     let mut moved = (start.1, end.1);
     for edit in edits {
         let from = (edit.at.0, edit.moves_from);
-        let added = width(edit.by) - width(edit.replaced);
+        let added = width(&edit.by) - width(&edit.replaced);
         if start.0 == from.0 && start >= from {
             moved.0 += added;
         }
@@ -4502,6 +4751,8 @@ fn spellings(script: &str, filename: &str, shell: Option<&str>) -> Option<Vec<Sp
     parsed.root?.visit_preorder(&mut |token| {
         found.extend(function_without_braces(script, token, &span));
         found.extend(test_as_a_command(token, &span));
+        found.extend(redirection_in_a_test(script, token, &span));
+        found.extend(lone_exclamation_mark(script, token, &span));
         found.extend(arithmetic_for_upstream(token, &span));
     });
     found.into_iter().collect()
@@ -4570,6 +4821,76 @@ fn test_as_a_command(
         // SC1076 takes the `/` of `[ $op /bin ]` for arithmetic.
         advice: &[1076],
         place: (start, end),
+    });
+    vec![spelling]
+}
+
+/// The text of a token that stands on one line.
+fn text_of(script: &str, (start, end): Span) -> Option<String> {
+    let from = byte_at(script, start.0, start.1)?;
+    let to = byte_at(script, end.0, end.1)?;
+    (start.0 == end.0).then(|| script[from..to].to_string())
+}
+
+/// `[ $a -gt 0 ] 2>/dev/null` for `[ $a -gt 0 2>/dev/null ]`, with blanks where the redirection
+/// stood.
+fn redirection_in_a_test(
+    script: &str,
+    token: &Token,
+    span: &impl Fn(&Token) -> Option<Span>,
+) -> Vec<Option<Spelling>> {
+    use rshellcheck_core::ast::InnerToken;
+    let InnerToken::T_Redirecting { redirs, cmd } = &*token.inner else {
+        return Vec::new();
+    };
+    if !matches!(&*cmd.inner, InnerToken::T_Condition { .. }) {
+        return Vec::new();
+    }
+    let Some(test) = span(cmd) else {
+        return vec![None];
+    };
+    let is_inside = |place: &Option<Span>| place.is_none_or(|(start, _)| start < test.1);
+    let places = redirs.iter().map(span).filter(is_inside);
+    let spelling = |place: Option<Span>| {
+        let (start, end) = place?;
+        let moved = text_of(script, (start, end)).filter(|_| start.0 == test.1.0)?;
+        let blanks = " ".repeat(moved.chars().count());
+        let mut behind = Edit::new(test.1, "", format!(" {moved}"));
+        behind.carries = Some(start);
+        Some(Spelling {
+            probe: "[ 1 -gt 0 2>/dev/null ]\n".to_string(),
+            edits: vec![Edit::new(start, moved, blanks), behind],
+            // Upstream takes the redirection for an operator or an operand, or blames the word that
+            // a test inside it stands in.
+            advice: &[1019, 1027, 1035],
+            place: test,
+        })
+    };
+    places.map(spelling).collect()
+}
+
+/// `[ x ]` for `[ ! ]`: a test of one word.
+fn lone_exclamation_mark(
+    script: &str,
+    token: &Token,
+    span: &impl Fn(&Token) -> Option<Span>,
+) -> Vec<Option<Spelling>> {
+    use rshellcheck_core::ast::InnerToken;
+    let InnerToken::TC_Nullary { token: word, .. } = &*token.inner else {
+        return Vec::new();
+    };
+    if rshellcheck_core::ast_lib::get_literal_string(word).as_deref() != Some("!") {
+        return Vec::new();
+    }
+    let spelling = span(word).and_then(|place| {
+        let text = text_of(script, place)?;
+        let other = text.replace("\\!", "xx").replace('!', "x");
+        Some(Spelling {
+            probe: "[ ! ]\n".to_string(),
+            edits: vec![Edit::new(place.0, text, other)],
+            advice: &[],
+            place,
+        })
     });
     vec![spelling]
 }
@@ -7933,6 +8254,143 @@ mod tests {
             for shell in ["bash", "dash", "sh"] {
                 assert_only_the_exact_findings_are_sanctioned(&runner, shell, script);
             }
+        }
+    }
+
+    /// The oracle refuses most of these, and reads `[ 1>2 ]` as a comparison. It answers for
+    /// `[ $a -gt 0 ] 2>/dev/null` and `[ x ]`.
+    #[test]
+    fn a_redirection_in_a_test_needs_the_oracles_answer_for_one_behind_it() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        for script in [
+            "if [ $1 -gt 0 2>/dev/null ]; then echo $x; fi\n",
+            "[ \"$1\" -gt 0 2>é$f ]; echo $x\n",
+            "[ 2>/dev/null \"$1\" -gt 0 ]; echo $x\n",
+            "[ \"$1\" >>$f -gt 0 2>&1 ]; echo $x\n",
+            "\t[ $1 -gt 0 2>$f ] && [ $1 -le 9 2>$g ] >$h; echo $x\n",
+            "[ -n \"$( [ $1 -gt 0 2>$f ]; echo $x )\" 2>$g ]; echo $x\n",
+            "[ 1>2 ]; echo $x\n",
+            "[ ! ]; echo $x\n",
+            "[ '!' ]; echo $x\n",
+            "[ \\! ]; echo $x\n",
+            "[ ! 2>/dev/null ]; echo $x\n",
+            "[ ! >/dev/null 2>&1 ]; echo $x\n",
+        ] {
+            for shell in ["bash", "dash", "sh"] {
+                assert_only_the_exact_findings_are_sanctioned(&runner, shell, script);
+            }
+        }
+        // `]` is no file that a redirection of a test names. Both tools blame the same place.
+        for script in ["[-x f<]", "[ -x f <]", "[ -x f 2>]", "[ $1 -gt 0 2> ]"] {
+            let shell = Some("busybox");
+            let port = crate::port_keys(script, "-", shell).expect("port");
+            let (comments, _) = runner.check_one(script, shell).expect("oracle runs");
+            assert_eq!(port, crate::oracle_keys(&comments), "{script}");
+        }
+    }
+
+    /// The oracle answers for `false  1 2>/dev/null  ; exit 1`.
+    #[test]
+    fn a_return_that_fails_needs_the_oracles_answer_for_false() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        let ids_of = |script: &str, port: &[CommentKey], oracle: &[CommentKey]| {
+            ids(&sanctioned(script, "-", None, port, oracle, Some(&runner)))
+        };
+        for script in [
+            "#!/bin/bash\nif [ $1 ]; then\n\treturn 1 2>/dev/null || exit 1\nfi\necho $x\n",
+            "#!/bin/bash\n{ return 1 2>/dev/null; } || builtin exit 1\necho $x\n",
+            "#!/bin/bash\nif [ $1 ]; then return; echo $x; fi\n",
+            "# shellcheck shell=bash\nbuiltin return 1 2>/dev/null || echo $x\n",
+            "#!/bin/bash\nreturn 0 && echo never\necho $x\n",
+            "#!/bin/bash\nreturn 256\necho $x\n",
+            "#!/bin/bash\nreturn ?()\necho $x\n",
+            "#!/bin/bash\nf() { echo; }\nif [ $1 ]; then return 1 || exit 1; fi\nexit\n",
+        ] {
+            let port = crate::port_keys(script, "-", None).expect("port");
+            let (comments, _) = runner.check_one(script, None).expect("oracle runs");
+            let oracle = crate::oracle_keys(&comments);
+            assert_eq!(
+                ids_of(script, &port, &oracle),
+                ["return-outside-a-function"],
+                "{script}"
+            );
+            for index in 0..port.len() {
+                let mut shifted = port.clone();
+                shifted[index].column += 1;
+                assert_eq!(ids_of(script, &shifted, &oracle), [""; 0], "{script}");
+            }
+            let unrelated = |keys: &[CommentKey]| [keys, &[key(9999)]].concat();
+            assert_eq!(ids_of(script, &unrelated(&port), &oracle), [""; 0]);
+            assert_eq!(ids_of(script, &port, &unrelated(&oracle)), [""; 0]);
+        }
+        // In a function, in another shell and after `exit`, the oracle is right.
+        for script in [
+            "#!/bin/bash\nf() { return 1 || exit 1; }; f\n",
+            "#!/bin/dash\nreturn 1 2>/dev/null || exit 1\n",
+            "#!/bin/bash\nexit 1; echo $x\n",
+        ] {
+            let (comments, _) = runner.check_one(script, None).expect("oracle runs");
+            let oracle = crate::oracle_keys(&comments);
+            let port: Vec<_> = oracle.iter().filter(|k| k.code != 2317).cloned().collect();
+            assert_ne!(port, oracle, "{script}");
+            assert_eq!(ids_of(script, &port, &oracle), [""; 0], "{script}");
+        }
+    }
+
+    #[test]
+    fn an_empty_assignment_is_excused_only_before_another_or_a_redirection() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        let class = "empty-assignment-before-another";
+        let ids_of = |script: &str, port: &[CommentKey], oracle: &[CommentKey]| {
+            ids(&sanctioned(script, "-", None, port, oracle, Some(&runner)))
+        };
+        let oracle_on = |script: &str| {
+            let (comments, _) = runner.check_one(script, None).expect("oracle runs");
+            crate::oracle_keys(&comments)
+        };
+        for script in [
+            "#!/bin/bash\n\ta= b=1; echo $a $c\n",
+            "#!/bin/bash\nf() { local a= b= c=$1; echo \"$a$b$c\" $d; }; f 1\n",
+            "#!/bin/bash\na= \\\n  b[1]=2 c= 2>/dev/null; echo $a $d\n",
+            "#!/bin/bash\na= b= echo $c\n",
+        ] {
+            let port = crate::port_keys(script, "-", None).expect("port");
+            let oracle = oracle_on(script);
+            assert_eq!(ids_of(script, &port, &oracle), [class], "{script}");
+            for index in 0..oracle.len() {
+                let mut shifted = oracle.clone();
+                shifted[index].end_column += 1;
+                assert_eq!(ids_of(script, &port, &shifted), [""; 0], "{script}");
+            }
+            let unrelated = |keys: &[CommentKey]| [keys, &[key(9999)]].concat();
+            assert_eq!(ids_of(script, &unrelated(&port), &oracle), [""; 0]);
+            assert_eq!(ids_of(script, &port, &unrelated(&oracle)), [""; 0]);
+        }
+        for script in [
+            "a= value",
+            "a= \"b=1\"",
+            "a= <(ls)",
+            "CDPATH= cd x",
+            "a= -x=1",
+            "a= <",
+            "a= value; if",
+            // No tree says what comes next.
+            "a= b=1; if",
+            "a= <<f",
+            "a= '<<f'",
+            "a= \"<<\"b=1",
+        ] {
+            let script = format!("#!/bin/bash\n{script}\n");
+            let oracle = oracle_on(&script);
+            let port: Vec<_> = oracle.iter().filter(|k| k.code != 1007).cloned().collect();
+            assert_ne!(port, oracle, "{script}");
+            assert_eq!(ids_of(&script, &port, &oracle), [""; 0], "{script}");
         }
     }
 

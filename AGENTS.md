@@ -95,7 +95,9 @@ A deviation class is a predicate, never a list of scripts.
 
 1. Move the pin in `UPSTREAM.md`, `tools/oracle.json` and
    `crates/rshellcheck/upstream.json`, and add one table row per imported
-   commit.
+   commit. Record the new counts in `PINNED` in
+   `crates/conformance/src/corpus.rs` and in `UPSTREAM.md`: the gate stops on
+   a tree that gives others, and prints them.
 2. Port each commit with its `prop_` tests.
 3. Rebuild the oracle with `tools/oracle.sh`.
 4. Run `cargo conformance-snapshot`, review the diff, commit it with the port.

@@ -314,6 +314,16 @@ func ghRelease(t *testing.T, mode string) (*release, *fakeRelease, string) {
 	return rel, fake, calls
 }
 
+func TestInstallSaysThatANewReleaseMayStillBeBuilt(t *testing.T) {
+	rel, _ := fixtureRelease("v7.7.7", "linux", "amd64", "", t.TempDir())
+	fake := serve(t, nil)
+	rel.base = fake.server.URL + "/rshellcheck-v7.7.7"
+	_, err := rel.ensure(fake.server.Client())
+	if err == nil || !strings.Contains(err.Error(), "404 Not Found") || !strings.Contains(err.Error(), "try again later") {
+		t.Fatal(err)
+	}
+}
+
 func TestInstallVerifiesProvenanceWithGh(t *testing.T) {
 	rel, fake, calls := ghRelease(t, "ok")
 	var log bytes.Buffer

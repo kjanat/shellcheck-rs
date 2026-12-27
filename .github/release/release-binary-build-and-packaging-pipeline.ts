@@ -221,6 +221,24 @@ export function requireGoModuleTagsOnReleaseCommit(
 	}
 }
 
+/** GitHub must show the commit's signature as verified. A release, its resumption and its aliases all need this. */
+export function requireVerifiedCommitSignature(
+	repository: string,
+	commit: string,
+	runGitHubCommand = runGitHubCommandAndRequireSuccess,
+): void {
+	const verified = runGitHubCommand([
+		'gh',
+		'api',
+		`repos/${repository}/commits/${commit}`,
+		'--jq',
+		'.commit.verification.verified',
+	]);
+	if (verified !== 'true') {
+		throw new Error(`The signature of release commit ${commit.slice(0, 12)} is not verified`);
+	}
+}
+
 export const releaseWorkflowEvents = ['push', 'pull_request', 'workflow_dispatch'] as const;
 export type ReleaseWorkflowEvent = (typeof releaseWorkflowEvents)[number];
 
@@ -232,17 +250,15 @@ export function planRelease(
 		readonly existingRelease: string;
 		readonly repository: string | undefined;
 	},
+	runGitHubCommand = runGitHubCommandAndRequireSuccess,
 ): Record<string, string | boolean | object> {
 	if (existingRelease !== '') {
 		if (eventName !== 'workflow_dispatch' || existingRelease !== releaseTagPrefix + readReleaseCargoVersion()) {
 			throw new Error('Existing release dispatch must match the package version');
 		}
-		if (repository === undefined) {
-			throw new Error('An existing release needs --repository or GITHUB_REPOSITORY');
-		}
 		const state = requireJsonObject(
 			parseJsonText(
-				runGitHubCommandAndRequireSuccess(['gh', 'release', 'view', existingRelease, '--json', 'isDraft,isImmutable']),
+				runGitHubCommand(['gh', 'release', 'view', existingRelease, '--json', 'isDraft,isImmutable']),
 			),
 			'gh release view',
 		);
@@ -250,16 +266,6 @@ export function planRelease(
 			throw new Error('Registry publication requires an immutable published release');
 		}
 		const commit = runCommandAndRequireSuccess(['git', 'rev-parse', `refs/tags/${existingRelease}^{commit}`]);
-		const verified = runGitHubCommandAndRequireSuccess([
-			'gh',
-			'api',
-			`repos/${repository}/commits/${commit}`,
-			'--jq',
-			'.commit.verification.verified',
-		]);
-		if (verified !== 'true') {
-			throw new Error('Release commit signature is not verified');
-		}
 		process.env['RELEASE_SOURCE_COMMIT'] = commit;
 	}
 	const metadata = readReleaseSourceMetadata();
@@ -269,7 +275,13 @@ export function planRelease(
 		if (gitReference !== `refs/tags/${tag}`) {
 			throw new Error(`Tag must be ${tag}, matching both Cargo package versions`);
 		}
-		requireGoModuleTagsOnReleaseCommit(metadata.version, metadata.commit);
+		requireGoModuleTagsOnReleaseCommit(metadata.version, metadata.commit, runGitHubCommand);
+	}
+	if (publishing) {
+		if (repository === undefined) {
+			throw new Error('A release needs --repository or GITHUB_REPOSITORY');
+		}
+		requireVerifiedCommitSignature(repository, metadata.commit, runGitHubCommand);
 	}
 	return {
 		version: metadata.version,
@@ -436,6 +448,27 @@ export function smokeTestReleaseBinaryCommand(
 	}
 }
 
+// What Cargo compiles into the binary.
+const compiledSourcePaths = ['Cargo.toml', 'Cargo.lock', '.cargo', 'crates'];
+
+/**
+ * `BUILD.json` names a commit and a compiler. Fails when the compiled source
+ * has changes that are not in the commit, or when `rustc` is another version.
+ */
+export function requireCommittedSourceAndDeclaredCompiler(
+	declaredRustVersion: string,
+	runCommand: (commandArguments: readonly [string, ...string[]]) => string = runCommandAndRequireSuccess,
+): void {
+	const changes = runCommand(['git', 'status', '--porcelain', '--', ...compiledSourcePaths]);
+	if (changes !== '') {
+		throw new Error(`Commit these changes before a release build:\n${changes}`);
+	}
+	const compiler = runCommand(['rustc', '--version']);
+	if (compiler.split(' ')[1] !== declaredRustVersion) {
+		throw new Error(`A release build needs rustc ${declaredRustVersion}, not ${compiler}`);
+	}
+}
+
 /** The digest `build.rs` reads from `RSHELLCHECK_BUILD_IDENTITY` to name the release source. */
 function releaseBuildIdentityDigest(metadata: ReleaseSourceMetadata): string {
 	return sha256HexDigest(JSON.stringify([metadata.commit, metadata.rust, metadata.version]));
@@ -574,6 +607,7 @@ export function buildVerifyAndSmokeTestReleaseBinary(
 		environment['MACOSX_DEPLOYMENT_TARGET'] = '11.0';
 	}
 	const metadata = readReleaseSourceMetadata();
+	requireCommittedSourceAndDeclaredCompiler(metadata.rust);
 	environment['RSHELLCHECK_BUILD_IDENTITY'] = releaseBuildIdentityDigest(metadata);
 	// Cargo prints its JSON messages on stdout and the rendered diagnostics on stderr.
 	const cargoMessages = runCommandWithInheritedStandardErrorAndReturnStandardOutput(
