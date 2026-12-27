@@ -27,9 +27,12 @@ fn is_a_dash(c: char) -> bool {
     c == '-' || UNICODE_MINUSES.contains(c)
 }
 
-fn without_blanks(text: &[char]) -> &[char] {
-    let blanks = text.iter().take_while(|c| [' ', '\t'].contains(c));
-    &text[blanks.count()..]
+/// A text without the blanks and the continued lines that it starts with.
+const fn without_blanks(mut text: &[char]) -> &[char] {
+    while let [' ' | '\t', rest @ ..] | ['\\', '\n', rest @ ..] = text {
+        text = rest;
+    }
+    text
 }
 
 /// Whether the text of a test starts with a binary operator and an operand.
