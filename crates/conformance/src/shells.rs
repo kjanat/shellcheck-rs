@@ -43,6 +43,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::process::Command;
+use std::process::Output;
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -106,15 +107,20 @@ type AskOracle<'a> = &'a dyn Fn(&str, &[String]) -> Result<OracleCodes, String>;
 /// all or ends without an answer, which the caller reports rather than silently
 /// treating as agreement or as a refusal.
 pub fn shell_parses(program: &str, args: &[&str], script: &str) -> Option<bool> {
-    let mut child = Command::new(program)
-        .args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    child.stdin.as_mut()?.write_all(script.as_bytes()).ok()?;
-    verdict(child.wait().ok()?.code()?)
+    let mut shell = Command::new(program);
+    let output = answer_on(shell.args(args).stderr(Stdio::null()), script).ok()?;
+    verdict(output.status.code()?)
+}
+
+/// What a shell answers on a script that it reads from its standard input. It closes the pipe where it
+/// gives up on a long script, and that is no error.
+pub fn answer_on(shell: &mut Command, script: &str) -> std::io::Result<Output> {
+    let mut child = shell.stdin(Stdio::piped()).stdout(Stdio::null()).spawn()?;
+    let input = child.stdin.take();
+    std::thread::scope(|scope| {
+        scope.spawn(move || input.map(|mut input| input.write_all(script.as_bytes())));
+        child.wait_with_output()
+    })
 }
 
 /// What the exit status of a shell with `-n` says: whether the script is valid. `None` for one that
@@ -519,6 +525,23 @@ mod tests {
             assert_eq!(shell_parses("sh", &["-c", &shell], ":\n"), answer, "{end}");
         }
         assert_eq!(shell_parses("/no/such/shell", &["-n"], ":\n"), None);
+    }
+
+    /// A pipe holds less than this script, and the shell stops at its first line.
+    #[cfg(unix)]
+    #[test]
+    fn a_shell_that_gives_up_on_a_long_script_refuses_it() {
+        let rest = "echo a\n".repeat(100_000);
+        for (shell, start, answer) in [
+            ("bash", "fi\n", Some(false)),
+            ("dash", "fi\n", Some(false)),
+            ("bash", ":\n", Some(true)),
+        ] {
+            if shell_parses(shell, &["-n"], ":\n").is_some() {
+                let script = format!("{start}{rest}");
+                assert_eq!(shell_parses(shell, &["-n"], &script), answer, "{shell}");
+            }
+        }
     }
 
     #[cfg(unix)]

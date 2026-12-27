@@ -444,12 +444,12 @@ parity! {
             ],
         )
     };
-    sources_read_before_a_strict_reparse_are_listed = Case {
+    sources_read_before_a_syntax_error_are_listed = Case {
         sources: &["./lib.sh"],
         ..files(
             &["-x", "-f", "json1", "main.sh"],
             &[
-                ("main.sh", b"#!/bin/bash\n! # comment\n. ./lib.sh\nfi\n"),
+                ("main.sh", b"#!/bin/bash\n. ./lib.sh\nfi\n"),
                 ("lib.sh", b"v=1\n"),
             ],
         )
@@ -762,7 +762,6 @@ parity! {
         args: &["-s", "bash", "-f", "json1", "-"],
         ..script(b"o '$('\r")
     };
-    fuzz_seed_2_line_continuation_after_in = script(b"for o\nin\\\n");
     carriage_return_between_words = script(b"#!/bin/sh\necho a\rb\n");
     carriage_return_at_the_end = script(b"#!/bin/sh\necho a\r");
     carriage_return_before_a_blank_line = script(b"#!/bin/sh\necho a\r\r\necho b\n");
@@ -800,10 +799,6 @@ parity! {
         args: &["-s", "busybox", "-f", "json1", "-"],
         ..script(b"((a=2>))")
     };
-    fuzz_seed_30_directive_where_a_test_ends = Case {
-        args: &["-s", "sh", "-f", "json1", "-"],
-        ..script(b"[a =b\n#shellcheck")
-    };
     fuzz_seed_185_array_in_a_coproc_brace_group = Case {
         args: &["-s", "dash", "-f", "json1", "-"],
         ..script(b"(coproc { x=('")
@@ -815,14 +810,6 @@ parity! {
     fuzz_seed_185_empty_negation_in_a_backtick = Case {
         args: &["-s", "dash", "-f", "json1", "-"],
         ..script(b"\"`!;done\n`")
-    };
-    empty_negation_before_a_stray_keyword = Case {
-        args: &["-s", "bash", "-f", "json1", "-"],
-        ..script(b"!;done")
-    };
-    empty_negation_in_a_backtick_before_a_stray_keyword = Case {
-        args: &["-s", "bash", "-f", "json1", "-"],
-        ..script(b"`!;done`")
     };
     fuzz_seed_185_unterminated_heredoc_before_esac = Case {
         args: &["-s", "sh", "-f", "json1", "-"],

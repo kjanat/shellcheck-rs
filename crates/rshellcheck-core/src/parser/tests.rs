@@ -469,8 +469,10 @@ mod redirect_heredoc_tests {
             let script = format!("#!/bin/{shell}\ncat <<E; (( x = 1 +\n 2 ))\nE\n");
             assert_eq!(failure(&script), unclosed);
         }
-        // The `if` has no end, whatever the body is.
-        assert_eq!(failure("cat <<E $(( 1 +\n 2 ))\nE\nif\n"), unclosed);
+        assert_eq!(
+            failure("cat <<E $(( 1 +\n 2 ))\nE\nif\n"),
+            ["1072 Expected a command. Fix any mentioned problems and try again."]
+        );
         assert_eq!(failure("cat <<E $((1+1))\n$((2\n+2))\nE\n"), [""; 0]);
     }
 
@@ -2189,7 +2191,7 @@ mod coproc_glob_dollar_tests {
     }
 
     #[test]
-    fn a_script_that_fails_anyway_reports_upstreams_error() {
+    fn a_script_that_fails_behind_a_lone_negation_reports_that_failure() {
         let codes_at = |script: &str| -> Vec<(i64, i64)> {
             parse_script_with("-", script, true, Some(Shell::Bash))
                 .notes
@@ -2197,10 +2199,10 @@ mod coproc_glob_dollar_tests {
                 .map(|n| (n.code, n.start.column))
                 .collect()
         };
-        assert_eq!(codes_at("!;done"), [(1035, 2), (1072, 2)]);
-        assert_eq!(codes_at("! ;\nif"), [(1072, 3)]);
-        assert!(codes_at("`!;done`").contains(&(1072, 3)));
-        assert!(!codes_at("`!;done`").iter().any(|(c, _)| *c == 1089));
+        assert_eq!(codes_at("!;done"), [(1035, 2), (1089, 3)]);
+        assert_eq!(codes_at("! ;\nif"), [(1073, 1), (1072, 3)]);
+        assert!(codes_at("`!;done`").contains(&(1089, 4)));
+        assert!(!codes_at("`!;done`").iter().any(|(c, _)| *c == 1072));
     }
 
     #[test]
@@ -2235,13 +2237,13 @@ mod coproc_glob_dollar_tests {
     }
 
     #[test]
-    fn a_script_that_fails_after_a_partly_quoted_word_reports_upstreams_error() {
+    fn a_script_that_fails_after_a_partly_quoted_word_reports_that_failure() {
         let parsed = parse_script_detailed(&ParseSpec {
             script: "cat <<'a'b\nab\nif".to_string(),
             ..ParseSpec::default()
         });
         let is_reported = |code: i64| parsed.output.notes.iter().any(|note| note.code == code);
-        assert!(is_reported(1044) && !is_reported(1049));
+        assert!(is_reported(1072) && !is_reported(1044));
         assert_eq!(parsed.syntax_error.unwrap().byte_range, 14..16);
     }
 
@@ -2284,70 +2286,6 @@ mod coproc_glob_dollar_tests {
                 .iter()
                 .any(|note| note.code == 1091 && note.message.contains("other"))
         );
-    }
-
-    /// The port reads on at these, also in a script that does not parse for another reason.
-    #[test]
-    fn a_carriage_return_is_no_reason_to_read_as_upstream() {
-        for script in [
-            "x=`!\n(`\necho ${x#\\\r}\necho $u",
-            "echo ${x#\\\r}\n!\nif",
-            "{ :\n# shellcheck disable=2086\rz\n}\n!\nif",
-        ] {
-            let spec = ParseSpec {
-                script: format!("#!/bin/bash\n{script}\n"),
-                ..ParseSpec::default()
-            };
-            let stops = |parsed: &DetailedParse| {
-                let is_the_stop = |note: &&ParseNote| note.code == 1072;
-                let stops = parsed.output.notes.iter().filter(is_the_stop);
-                let places = stops.map(|note| (note.start.line, note.start.column));
-                places.collect::<Vec<_>>()
-            };
-            let found = stops(&parse_script_as(&spec, None));
-            let upstream = stops(&parse_script_as_upstream(&spec, None));
-            let mut at_the_carriage_return = upstream.iter().filter(|place| !found.contains(place));
-            assert!(
-                at_the_carriage_return.next().is_some(),
-                "{script:?}: {found:?}"
-            );
-        }
-    }
-
-    /// Only the reading of the shell takes these.
-    #[test]
-    fn upstreams_reading_refuses_what_the_shell_reads() {
-        for (script, place) in [
-            ("echo ${x#\\\r}", (1, 12)),
-            ("echo \"${x#\\\r}\"; x=1", (1, 13)),
-            ("# shellcheck disable=2086\rz\necho $x", (1, 27)),
-            ("{ a\n# shellcheck disable=2086\r\r\n}", (2, 27)),
-            ("!", (1, 2)),
-            ("cat <<'a'b\nab", (3, 1)),
-            ("{ a\n# shellcheck disable=2086\n}", (3, 2)),
-            ("a # shellcheck disable=2086", (1, 28)),
-            ("[ \"$n\" -gt 0 2>/dev/null ]", (1, 14)),
-            ("[ ! ]", (1, 6)),
-            ("[ ! >/dev/null ]", (1, 6)),
-        ] {
-            let spec = ParseSpec {
-                script: format!("{script}\n"),
-                ..ParseSpec::default()
-            };
-            let stop = |parsed: &DetailedParse| {
-                let mut notes = parsed.output.notes.iter();
-                let note = notes.find(|note| note.code == 1072)?;
-                Some((note.start.line, note.start.column))
-            };
-            assert_eq!(stop(&parse_script_as(&spec, None)), None, "{script:?}");
-            let upstream = parse_script_as_upstream(&spec, None);
-            assert_eq!(stop(&upstream), Some(place), "{script:?}");
-        }
-        let spec = ParseSpec {
-            script: "echo ${x#\\\r\n}\n# shellcheck disable=2086\r\necho $x\n".to_string(),
-            ..ParseSpec::default()
-        };
-        assert!(parse_script_as_upstream(&spec, None).output.root.is_some());
     }
 
     #[test]
@@ -2560,10 +2498,11 @@ mod keyword_separator_and_failure_tests {
     }
 
     #[test]
-    fn an_unmatched_split_keyword_reports_upstreams_error() {
+    fn an_unmatched_split_keyword_gets_the_error_of_a_whole_one() {
         assert!(!parses("if true; th\\\nen echo ok"));
-        assert!(has("if true; th\\\nen echo ok", 1050, 2, 11));
-        assert!(has("i\\\nf true; then echo ok; fi; done", 1089, 2, 9));
+        assert!(has("if true; th\\\nen echo ok", 1047, 2, 11));
+        assert!(!has("if true; th\\\nen echo ok", 1050, 2, 11));
+        assert!(has("i\\\nf true; then echo ok; fi; done", 1089, 2, 27));
         // Bash reads an item here.
         assert!(has("for x in a d\\\no; do b; done", 1010, 1, 12));
     }

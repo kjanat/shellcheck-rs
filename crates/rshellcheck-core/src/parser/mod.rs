@@ -298,14 +298,9 @@ pub struct DetailedParse {
     pub syntax_error: Option<SyntaxError>,
     /// The dialect the script was read as.
     pub dialect: Dialect,
-    /// The bytes of each keyword of a compound command that the shell reads, in a script that
-    /// upstream misreads. Empty for another script. `output` can hold a keyword as the name of a
-    /// command: a script that does not parse is read again as upstream reads it, which misses a
-    /// keyword that a line continuation splits, and with a `for` the `in` that belongs to it.
+    /// The bytes of each keyword of a compound command that the parser read. A line continuation can
+    /// split one.
     pub keywords: Vec<Range<usize>>,
-    /// What the parser made of the script as the shell reads it, where that reading stops the shell
-    /// and `output` holds upstream's reading, which finds no end to the script.
-    pub(crate) refused_by_the_shell: Option<Box<ParseOutput>>,
     /// Where the parser read what the author meant and bash reads something else, also where a
     /// directive disables the comment on it.
     misread: Vec<FilePosition>,
@@ -338,7 +333,6 @@ struct Checkpoint {
     bodies: usize,
     syntax_errors: usize,
     keywords: usize,
-    outcome: Outcome,
 }
 
 type PResult<T> = Result<T, ()>;
@@ -424,9 +418,6 @@ pub struct Parser {
     /// Notes from complete, separated top-level statements survive later failures.
     completed_notes: usize,
     problems: Vec<ParseNote>,
-    /// Where the last directive ends that has a carriage return in it or a here document that starts
-    /// below it.
-    end_of_a_lone_directive: Option<usize>,
     /// Where the last directives that no command follows and that refuse nothing end.
     end_of_idle_directives: Option<usize>,
     /// Where the last comment or directive ends.
@@ -435,7 +426,6 @@ pub struct Parser {
     misplaced_directives: BTreeMap<DirectivePlace, MisplacedDirective>,
     /// Those of the passes before this one, which reads them as comments. See [`finish_parse`].
     directives_as_comments: Rc<BTreeMap<DirectivePlace, MisplacedDirective>>,
-    outcome: Outcome,
     pending_heredocs: Vec<PendingHereDoc>,
     /// While `$((` or `((` is tried as the shell reads it: whether a line feed went by with a here
     /// document waiting. `None` at any other time, when such a line feed starts the body.
@@ -443,7 +433,6 @@ pub struct Parser {
     /// The body of each here document read so far. Bodies are only added at the end, so an attempt
     /// goes back by cutting off what it added.
     heredoc_bodies: Vec<HereDocBody>,
-    end_of_upstream: EndOfUpstream,
     /// The productions currently being parsed, innermost last. Haskell keeps
     /// the same stack as `ContextName pos str` and reports the innermost two
     /// when a parse fails (`notesForContext`).
@@ -492,14 +481,11 @@ pub struct Parser {
     /// The parse decisions that consult it are a ksh `|&` (see
     /// `ksh_coprocess_op_ahead`), a letter outside ASCII in the name of a
     /// variable (see `read_variable_name`), and what the shell reads and
-    /// upstream's parser rejects for every dialect (see `ReadingOfTheShell`
-    /// and `PARITY-NOTES.md`).
+    /// upstream's parser rejects for every dialect (see `PARITY-NOTES.md`).
     parse_dialect: Dialect,
     /// Whether this parser reads the checked script or a file it sources
     /// (`readScriptFile sourced`).
     script_file: ScriptFile,
-    /// What this parse does where upstream misreads the script.
-    reading_of_the_shell: ReadingOfTheShell,
     /// Where each keyword starts and ends that [`Parser::consume_keyword`] read.
     keywords: Vec<(Position, Position)>,
     /// `rcAnnotations`, which only the top-level `readScriptFile` reads.
@@ -569,67 +555,11 @@ fn hash_of(text: &str) -> u64 {
     hasher.finish()
 }
 
-/// Whether the parser came to the end. A `disable=` can hide the findings that say so. The last one
-/// says the most.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Outcome {
-    Read,
-    /// It did not, in the script or in backticks.
-    Refused,
-    /// The same as the next one, in backticks or in the argument of `trap`. Upstream keeps the file
-    /// around these commands.
-    RefusedExpressionInAText,
-    /// The shell reads an expression where the parser takes a directive for a comment. Upstream has
-    /// no tree for such a file.
-    RefusedExpression,
-}
-
 /// What a `disable=` of a directive does. See [`parse_script_ignoring_disables`].
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Disables {
     Applied,
     Ignored,
-}
-
-/// Whether the parser reads what the shell reads and upstream refuses: a `!` with
-/// nothing to negate, for bash, a here document whose word is partly quoted, a
-/// keyword that a line continuation splits, a function body without braces, a test
-/// whose operator comes from an expansion, a redirection or a lone `!` in `[ .. ]`, two kinds of
-/// assignment in arithmetic, a ShellCheck directive where no command can follow, and a word of
-/// `[[ .. ]]` that looks like its end or an operator.
-/// `Upstream` is also about a carriage return in a directive or behind a backslash in `${..}`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ReadingOfTheShell {
-    /// It may, and nothing has needed it yet.
-    Allowed,
-    /// It may, and something did.
-    Taken,
-    /// It may not, but for a carriage return.
-    Refused,
-    /// It may not at all, as upstream has it.
-    Upstream,
-}
-
-impl ReadingOfTheShell {
-    const fn for_sub_parse(self) -> Self {
-        match self {
-            Self::Refused | Self::Upstream => self,
-            Self::Allowed | Self::Taken => Self::Allowed,
-        }
-    }
-
-    const fn is_refused(self) -> bool {
-        matches!(self, Self::Refused | Self::Upstream)
-    }
-}
-
-/// Whether upstream ends a here document at a line that is part of the body for the shell. What
-/// upstream says of the script is then about text that the shell runs no command of. A pass that
-/// starts with `InABody` ends each here document as the shell does, also in the strict reading.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum EndOfUpstream {
-    AsInTheShell,
-    InABody,
 }
 
 /// One open production, mirroring Haskell's `ContextName pos str`.
@@ -763,7 +693,6 @@ impl Parser {
             shell_flag_specified,
             parse_dialect: Dialect::Bash,
             script_file: ScriptFile::Checked,
-            reading_of_the_shell: ReadingOfTheShell::Allowed,
             keywords: Vec::new(),
             rc_annotations: Vec::new(),
             rc_notes: Vec::new(),
@@ -797,16 +726,13 @@ impl Parser {
             notes: Vec::new(),
             completed_notes: 0,
             problems: Vec::new(),
-            end_of_a_lone_directive: None,
             end_of_idle_directives: None,
             end_of_comment: None,
             misplaced_directives: BTreeMap::new(),
             directives_as_comments: Rc::default(),
-            outcome: Outcome::Read,
             pending_heredocs: Vec::new(),
             line_feed_passed: None,
             heredoc_bodies: Vec::new(),
-            end_of_upstream: EndOfUpstream::AsInTheShell,
             contexts: ContextStack::new(),
             open_starts: Vec::new(),
             ann_contexts: Vec::new(),
@@ -1034,21 +960,17 @@ impl Parser {
         let bodies = self.heredoc_bodies.len();
         if self.reads_parentheses_before_heredocs() {
             let problems = self.problems.len();
-            let outcome = self.outcome;
             let contexts = self.contexts.clone();
             let annotations = self.ann_contexts.clone();
             self.line_feed_passed = Some(false);
             let read = expected(self, stk).await;
-            let passed = self.line_feed_passed.take() == Some(true);
+            self.line_feed_passed = None;
             // A here document that starts inside is read inside, and this reading has no place
             // for it.
             if let Ok(t) = read
                 && self.committed == committed
                 && self.pending_heredocs.len() == pending.len()
             {
-                if passed {
-                    self.reading_of_the_shell = ReadingOfTheShell::Taken;
-                }
                 return Ok(t);
             }
             self.committed = committed;
@@ -1057,7 +979,6 @@ impl Parser {
             self.heredoc_bodies.truncate(bodies);
             self.notes.truncate(notes);
             self.problems.truncate(problems);
-            self.outcome = outcome;
             self.contexts = contexts;
             self.ann_contexts = annotations;
             self.failure.clone_from(&failure);
@@ -1079,7 +1000,6 @@ impl Parser {
         // Problems and contexts live outside Parsec, so the first attempt's
         // survive: `forgetOnFailure` only rewinds what the *alternative* adds.
         let problems = self.problems.len();
-        let outcome = self.outcome;
         let contexts = self.contexts.clone();
         let annotations = self.ann_contexts.clone();
         if let Ok(t) = alternative(self, stk).await
@@ -1090,7 +1010,6 @@ impl Parser {
         }
         self.notes.truncate(notes);
         self.problems.truncate(problems);
-        self.outcome = outcome;
         self.contexts = contexts;
         self.ann_contexts = annotations;
         // Both attempts sat behind `try`, so neither error escapes; the last
@@ -1116,10 +1035,7 @@ impl Parser {
             Shell::Bash | Shell::Ksh => true,
             Shell::Sh | Shell::Dash | Shell::BusyboxSh => self.peek() == Some('$'),
         };
-        is_read_first
-            && !self.pending_heredocs.is_empty()
-            && self.line_feed_passed.is_none()
-            && !self.reading_of_the_shell.is_refused()
+        is_read_first && !self.pending_heredocs.is_empty() && self.line_feed_passed.is_none()
     }
 
     /// Fail the current production outright, Haskell `fail "msg"`. The message
@@ -1293,7 +1209,6 @@ impl Parser {
             bodies: self.heredoc_bodies.len(),
             syntax_errors: self.syntax_errors.len(),
             keywords: self.keywords.len(),
-            outcome: self.outcome,
         }
     }
 
@@ -1313,7 +1228,6 @@ impl Parser {
         self.heredoc_bodies.truncate(before.bodies);
         self.syntax_errors.truncate(before.syntax_errors);
         self.keywords.truncate(before.keywords);
-        self.outcome = before.outcome;
     }
 
     /// `shouldIgnoreCode`: any frame in scope that disables this code, where a
@@ -1466,20 +1380,16 @@ impl Parser {
         let committed = self.committed;
         let frozen = self.frozen_contexts.clone();
         let syntax_errors = self.syntax_errors.len();
-        let outcome = self.outcome;
         let r = f(self, stk).await;
         let failed = r.is_err() || self.committed != committed;
         let end = self.idx;
         self.reset(m);
-        self.outcome = outcome;
         self.syntax_errors.truncate(syntax_errors);
         self.notes.truncate(notes);
         let forgotten = self.problems.split_off(problems);
-        if !self.reading_of_the_shell.is_refused() {
-            // Nothing reads an array index in the argument of `trap` a second time.
-            let is_kept = |problem: &ParseNote| directives::WRONG_PLACE.contains(&problem.code);
-            self.problems.extend(forgotten.into_iter().filter(is_kept));
-        }
+        // Nothing reads an array index in the argument of `trap` a second time.
+        let is_kept = |problem: &ParseNote| directives::WRONG_PLACE.contains(&problem.code);
+        self.problems.extend(forgotten.into_iter().filter(is_kept));
         self.contexts = contexts;
         self.ann_contexts = annotations;
         self.committed = committed;
@@ -1517,7 +1427,6 @@ impl Parser {
     pub(super) fn sub_parser(&self, input: &str, start: &Position) -> Self {
         let mut sub = Self::with_shell_flag(&self.filename, input, self.shell_flag_specified, None);
         sub.shell_hint = self.shell_hint;
-        sub.reading_of_the_shell = self.reading_of_the_shell.for_sub_parse();
         sub.body_for_dash = self.body_for_dash;
         sub.parse_dialect = self.parse_dialect;
         sub.script_file = self.script_file;
@@ -1530,7 +1439,6 @@ impl Parser {
         sub.ann_contexts.clone_from(&self.ann_contexts);
         sub.sys = Rc::clone(&self.sys);
         sub.check_sourced = self.check_sourced;
-        sub.end_of_upstream = self.end_of_upstream;
         sub.disables = self.disables;
         sub.directives_as_comments = Rc::clone(&self.directives_as_comments);
         sub.root_filename.clone_from(&self.root_filename);
@@ -1543,12 +1451,6 @@ impl Parser {
     pub(super) fn merge_sub(&mut self, sub: Self) {
         self.next_id = sub.next_id;
         self.next_serial = sub.next_serial;
-        if sub.reading_of_the_shell == ReadingOfTheShell::Taken {
-            self.reading_of_the_shell = ReadingOfTheShell::Taken;
-        }
-        if sub.end_of_upstream == EndOfUpstream::InABody {
-            self.end_of_upstream = EndOfUpstream::InABody;
-        }
         for (k, v) in sub.positions {
             self.positions.entry(k).or_insert(v);
         }
@@ -1570,7 +1472,6 @@ impl Parser {
         if !self.committed {
             self.problems.extend(sub.problems);
             self.hidden_misreads.extend(sub.hidden_misreads);
-            self.outcome = self.outcome.max(sub.outcome);
             let nested = sub.nested_text;
             let shell = self.parse_shell_type();
             for error in sub.syntax_errors {
@@ -1590,7 +1491,6 @@ impl Parser {
             // original never reached, let alone reported on.
             return;
         }
-        self.outcome = self.outcome.max(Outcome::Refused);
         // The sub-parse reports against its own stack, which is the one it
         // froze when it committed.
         let outer = self.frozen_contexts.replace(contexts);
@@ -2244,17 +2144,6 @@ pub fn parse_script_ignoring_disables(spec: &ParseSpec, dialect: Option<Dialect>
     })
 }
 
-/// [`parse_script_as`], with a syntax error where upstream has a false one that the port otherwise
-/// leaves out. See PARITY-NOTES.md, `upstream-false-parse-error`.
-#[must_use]
-pub fn parse_script_as_upstream(spec: &ParseSpec, dialect: Option<Dialect>) -> DetailedParse {
-    finish_parse(|| {
-        let mut p = parser_for(spec, dialect);
-        p.reading_of_the_shell = ReadingOfTheShell::Upstream;
-        p
-    })
-}
-
 /// The parser for a script. `dialect` is the one that `--shell` names, if any.
 fn parser_for(spec: &ParseSpec, dialect: Option<Dialect>) -> Parser {
     let mut p = Parser::with_shell_flag(
@@ -2285,9 +2174,6 @@ pub fn parse_script_with(
     finish_parse(|| Parser::with_shell_flag(filename, script, shell_flag_specified, shell_hint))
         .output
 }
-
-/// The codes that say the parse failed or stopped short of the end.
-const STOPPED_PARSE_CODES: [i64; 6] = [1009, 1070, 1072, 1073, 1088, 1089];
 
 /// Haskell's `isAlpha`: a letter of the Unicode categories L. `char::is_alphabetic` takes a vowel
 /// sign and a circled letter too.
@@ -2323,65 +2209,25 @@ fn is_upstream_variable_char(c: char) -> bool {
     c == '_' || c.is_ascii_alphanumeric() || is_cased_letter_outside_ascii(c)
 }
 
-/// Parse as the shell reads, and again as upstream reads when the script still
-/// does not parse, unless upstream takes text of a here document for commands. The typed error
-/// stays that of the first parse. See PARITY-NOTES.md, `upstream-false-parse-error`.
+/// Parse as the shell reads. See PARITY-NOTES.md, `upstream-false-parse-error`.
 fn finish_parse(parser: impl Fn() -> Parser) -> DetailedParse {
     // A directive in the wrong place is a comment for the shell. Where that is so is known only once
     // the parser stands there, often behind the point where it reads comments. So the next pass reads
     // it as one. That gives the findings that a comment there gives. The passes share what they read
     // of the sourced files, so there are only so many directives to find.
     let mut sources: Option<Rc<dyn System>> = None;
-    let mut next_parser = || {
+    let mut directives = Rc::new(BTreeMap::new());
+    loop {
         let mut p = parser();
         let shared = sources.get_or_insert_with(|| Rc::new(AskedOnce::new(Rc::clone(&p.sys))));
         p.sys = Rc::clone(shared);
-        p
-    };
-    let mut directives = Rc::new(BTreeMap::new());
-    let (lenient, parsed) = loop {
-        let mut lenient = next_parser();
-        lenient.directives_as_comments = Rc::clone(&directives);
-        let parsed = parse_to_output(&mut lenient);
+        p.directives_as_comments = Rc::clone(&directives);
+        let parsed = parse_to_output(&mut p);
         let known = directives.len();
-        Rc::make_mut(&mut directives).append(&mut lenient.misplaced_directives);
+        Rc::make_mut(&mut directives).append(&mut p.misplaced_directives);
         if directives.len() == known {
-            break (lenient, parsed);
+            return parsed;
         }
-    };
-    let has_stopped = |output: &ParseOutput| {
-        let mut notes = output.notes.iter();
-        notes.any(|n| STOPPED_PARSE_CODES.contains(&n.code))
-    };
-    // Behind a directive, a `disable=` that hides the stop must not make the parser go on.
-    let is_refused = !directives.is_empty() && lenient.outcome != Outcome::Read;
-    let is_refused_expression = lenient.outcome >= Outcome::RefusedExpressionInAText;
-    let is_taken = lenient.reading_of_the_shell == ReadingOfTheShell::Taken
-        && lenient.end_of_upstream != EndOfUpstream::InABody;
-    if !(is_refused_expression || is_taken && (is_refused || has_stopped(&parsed.output))) {
-        return parsed;
-    }
-    let mut parse_again = |reading_of_the_shell| {
-        let mut strict = next_parser();
-        strict.reading_of_the_shell = reading_of_the_shell;
-        strict.end_of_upstream = lenient.end_of_upstream;
-        strict.sources.clone_from(&parsed.output.sources);
-        let parsed = parse_to_output(&mut strict);
-        (parsed.output, parsed.misread, strict.outcome)
-    };
-    let (mut output, mut misread, outcome) = parse_again(ReadingOfTheShell::Refused);
-    // A directive with a carriage return in it is a comment there too, also in an expression.
-    if is_refused_expression && output.root.is_some() && outcome == Outcome::Read {
-        (output, misread, _) = parse_again(ReadingOfTheShell::Upstream);
-    }
-    let error = parsed.syntax_error.as_ref();
-    let is_missed =
-        !is_refused && !has_stopped(&output) && error.is_some_and(|error| error.stops_the_shell);
-    DetailedParse {
-        output,
-        refused_by_the_shell: is_missed.then(|| Box::new(parsed.output)),
-        misread,
-        ..parsed
     }
 }
 
@@ -2395,9 +2241,6 @@ fn parse_to_output(p: &mut Parser) -> DetailedParse {
 
 /// `DetailedParse::keywords`.
 fn keywords_of(p: &Parser) -> Vec<Range<usize>> {
-    if p.reading_of_the_shell != ReadingOfTheShell::Taken {
-        return Vec::new();
-    }
     let offsets = p.offsets();
     let byte = |position: Position| offsets.byte_at(offsets.index_of(position));
     let keywords = p.keywords.iter();
@@ -2419,7 +2262,6 @@ async fn parse_to_output_on(p: &mut Parser, stk: &mut Stk) -> DetailedParse {
         p.fail_implicitly();
     }
     if root.is_none() || committed_failure {
-        p.outcome = Outcome::Refused;
         // Haskell `parseShell`'s `Left err` branch: prRoot = Nothing, so no
         // analysis runs at all. Retain notes only from completed top-level
         // statements; speculative notes from the failing statement are discarded.
@@ -2437,7 +2279,6 @@ async fn parse_to_output_on(p: &mut Parser, stk: &mut Stk) -> DetailedParse {
             syntax_error,
             dialect: p.parse_dialect,
             keywords: keywords_of(p),
-            refused_by_the_shell: None,
             misread: Vec::new(),
         };
     }
@@ -2455,7 +2296,6 @@ async fn parse_to_output_on(p: &mut Parser, stk: &mut Stk) -> DetailedParse {
     // failure is the file's: `mapM` in the parser monad has nothing to recover
     // with, so there is no tree to analyse after it.
     if p.has_committed_failure() {
-        p.outcome = Outcome::Refused;
         let mut notes = p.problems.clone();
         notes.extend(p.failure_notes());
         let syntax_error = p.fatal_syntax_error(stk).await;
@@ -2469,7 +2309,6 @@ async fn parse_to_output_on(p: &mut Parser, stk: &mut Stk) -> DetailedParse {
             syntax_error,
             dialect: p.parse_dialect,
             keywords: keywords_of(p),
-            refused_by_the_shell: None,
             misread: Vec::new(),
         };
     }
@@ -2517,7 +2356,6 @@ async fn parse_to_output_on(p: &mut Parser, stk: &mut Stk) -> DetailedParse {
         syntax_error,
         dialect: p.parse_dialect,
         keywords: keywords_of(p),
-        refused_by_the_shell: None,
         misread,
     }
 }
@@ -2589,36 +2427,21 @@ impl Parser {
             .collect();
         let mut pending: Vec<&mut Token> = vec![&mut root];
         while let Some(t) = pending.pop() {
-            let read = bodies.get(&t.id());
-            if let InnerToken::T_HereDoc { body, .. } = &*t.inner
-                && body.is_empty()
-                && let Some(read) = read
-            {
-                if let InnerToken::T_HereDoc {
+            if let Some(read) = bodies.get(&t.id())
+                && let InnerToken::T_HereDoc {
                     quoted,
                     delim,
                     body,
                     ..
                 } = t.inner_mut()
-                {
-                    *quoted = read.quoted;
-                    delim.clone_from(&read.delim);
-                    body.extend_from_slice(&read.tokens);
-                }
-                if self.drops_late_heredocs() {
-                    continue;
-                }
+                && body.is_empty()
+            {
+                *quoted = read.quoted;
+                delim.clone_from(&read.delim);
+                body.extend_from_slice(&read.tokens);
             }
             t.inner_mut().for_each_child_mut(|c| pending.push(c));
         }
         root
-    }
-
-    /// Whether a here document in an array index or in the body of another one stays without its
-    /// body, as in the script that upstream checks. In a file that the script sources upstream has
-    /// it, but for more than two here documents in each other.
-    fn drops_late_heredocs(&self) -> bool {
-        self.reading_of_the_shell == ReadingOfTheShell::Upstream
-            && self.script_file == ScriptFile::Checked
     }
 }

@@ -13,7 +13,6 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::io::Write as _;
 use std::path::Path;
 use std::process::Command;
 use std::process::Output;
@@ -244,24 +243,41 @@ fn bash_asked() -> Result<String, String> {
 
 /// What bash says about a script it refuses. A bash that ends without a verdict is an error.
 pub fn bash_refusal(script: &str) -> Result<Option<String>, String> {
-    let mut child = Command::new("bash")
-        .args(BASH_OPTIONS)
+    let mut bash = Command::new("bash");
+    bash.args(BASH_OPTIONS)
         .env("LC_ALL", "C")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|error| format!("start bash: {error}"))?;
-    let input = child.stdin.take();
-    let output = std::thread::scope(|scope| {
-        scope.spawn(move || {
-            // Bash closes the pipe where it gives up on a long script.
-            input.map(|mut input| input.write_all(script.as_bytes()))
-        });
-        child.wait_with_output()
-    })
-    .map_err(|error| format!("wait for bash: {error}"))?;
+        .stderr(Stdio::piped());
+    let output = crate::shells::answer_on(&mut bash, script);
+    let output = output.map_err(|error| format!("ask bash: {error}"))?;
     verdict_of(&output)
+}
+
+/// Whether a script is valid as far as it goes: bash reads it, or refuses it only for its end. `None`
+/// where bash gives no verdict.
+pub fn bash_reads_to_the_end(script: &str) -> Option<bool> {
+    let refusal = bash_refusal(script).ok()?;
+    // The message can name a word of the script behind that.
+    let is_for_the_end = |message: String| {
+        let error = message.splitn(3, ": ").nth(2).unwrap_or_default();
+        error.starts_with("syntax error: unexpected end of file")
+            || error.starts_with("unexpected EOF while looking for")
+    };
+    Some(refusal.is_none_or(is_for_the_end))
+}
+
+/// [`bash_reads_to_the_end`] for dash.
+pub fn dash_reads_to_the_end(script: &str) -> Option<bool> {
+    let mut dash = Command::new("dash");
+    dash.arg("-n").stderr(Stdio::piped());
+    let output = crate::shells::answer_on(&mut dash, script).ok()?;
+    let is_accepted = crate::shells::verdict(output.status.code()?)?;
+    let message = String::from_utf8_lossy(&output.stderr);
+    let ends = [
+        "end of file unexpected",
+        "Unterminated quoted string",
+        "EOF in ",
+    ];
+    Some(is_accepted || ends.iter().any(|end| message.contains(end)))
 }
 
 /// The message with which bash refuses a script, or `None` where it reads the script to its end.
@@ -338,6 +354,30 @@ mod tests {
         assert_eq!(bash_refusal("echo a"), Ok(None));
         assert!(bash_refusal("fi").is_ok_and(|refusal| refusal.is_some()));
         assert!(bash_refusal("[[ a $b c ]]").is_ok_and(|refusal| refusal.is_some()));
+    }
+
+    #[test]
+    fn a_script_can_be_valid_as_far_as_it_goes() {
+        for (script, bash, dash) in [
+            ("echo a\n", true, true),
+            ("f() if :; then for i in 1; ", true, true),
+            ("f() if :; then for i in 1; {", true, false),
+            ("echo 'a", true, true),
+            ("x=`a", true, true),
+            ("a\n)", false, false),
+            ("fi", false, false),
+            ("[[ $1 == ]]b\n", true, true),
+            ("[[ a b ]]", false, true),
+            ("f('unexpected EOF') { :; }\n!;", false, false),
+            (
+                "f('syntax error: unexpected end of file') { :; }",
+                false,
+                false,
+            ),
+        ] {
+            assert_eq!(bash_reads_to_the_end(script), Some(bash), "bash: {script}");
+            assert_eq!(dash_reads_to_the_end(script), Some(dash), "dash: {script}");
+        }
     }
 
     #[test]

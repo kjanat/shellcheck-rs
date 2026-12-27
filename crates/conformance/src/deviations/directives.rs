@@ -9,19 +9,17 @@ use rshellcheck_core::ast::InnerToken;
 use rshellcheck_core::parser::ParseSpec;
 use rshellcheck_core::parser::parse_script_ignoring_disables;
 
-use super::ADDED_DIALECT;
 use super::CARRIAGE_RETURN;
 use super::Deviation;
-use super::FALSE_PARSE_ERROR;
 use super::agree_or_explain;
 use super::answer_for_a_twin;
+use super::answer_in_the_dialect;
 use super::blanks_for;
 use super::byte_at;
 use super::carriage_return_at;
 use super::carriage_returns_behind_backslashes;
 use super::carriage_returns_in_directives;
 use super::directive_in;
-use super::except;
 use super::is_disabled;
 use super::oracle_on_a_twin;
 use super::parsed_root;
@@ -440,11 +438,10 @@ pub(super) fn without_a_command(
     if misplaced.is_empty() {
         return None;
     }
-    // Where the port stops as upstream does, the two must agree on all of the script.
-    let upstream = crate::port_keys_as_upstream(script, filename, shell).ok()?;
-    let others = except(classes, &FALSE_PARSE_ERROR);
-    agree_or_explain(&others, script, filename, shell, &upstream, oracle, runner)?;
     let runner = runner?;
+    if answer_in_the_dialect(classes, script, filename, shell, runner)? != oracle {
+        return None;
+    }
     // The oracle stops at a carriage return too.
     let text = with_text_at(script, &carriage_returns_behind_backslashes(script))?;
     let carriage_returns = carriage_returns_in_directives(script);
@@ -498,12 +495,7 @@ pub(super) fn without_a_command(
     {
         return None;
     }
-    // As for a carriage return that the oracle refuses.
-    let answer = if classes.iter().any(|class| class.id == ADDED_DIALECT.id) {
-        oracle_on_a_twin(runner, &twin, filename, shell)?
-    } else {
-        answer_for_a_twin(&twin, filename, shell, runner)?
-    };
+    let answer = answer_in_the_dialect(classes, &twin, filename, shell, runner)?;
     agree_or_explain(
         classes,
         &twin,
@@ -620,22 +612,37 @@ mod tests {
         };
         for script in [
             "{ a; }\\\n# shellcheck disable=2086\necho $y\n",
-            "if a\n# shellcheck disable=2\nthen # shellcheck disable=2\nb $y\nfi\n)\n",
-            "x=`a\n# shellcheck foo=bar\n`\n)\n",
-            "cat <<E; # shellcheck disable=2\n$y\nE\n)\n",
-            "# shellcheck disable=1089\n\necho $y # shellcheck disable=2\n)\n",
             // The shell reads an expression.
             "(( i += 1 # shellcheck disable=2\n))\n",
             "echo $(( 1 + x # shellcheck disable=2\n))\n",
             "((echo a # shellcheck disable=2 ))\n) )\necho $y\n",
-            "(\\\n(1 + 2 # shellcheck disable=2\n))\necho $y\n",
             "x=$((1 + 2 # shellcheck disable=2\n)\\\n)\necho $y\n",
-            "f() ((1 + 2 # shellcheck disable=2\n))\necho $y\n",
             "((1 + 2\n# shellcheck disable=2\rx\n))\necho $y\n",
         ] {
             let port = crate::port_keys(script, "-", Some("bash")).expect("port");
             let (comments, _) = runner.check_one(script, Some("bash")).expect("oracle runs");
             assert_eq!(port, crate::oracle_keys(&comments), "{script:?}");
+        }
+        // The oracle finds the same as the port here, once the directive is a plain comment.
+        for script in [
+            "cat <<E; # shellcheck disable=2\n$y\nE\n)\n",
+            "if a\n# shellcheck disable=2\nthen # shellcheck disable=2\nb $y\nfi\n)\n",
+            "[a =b\n#shellcheck",
+            "x=`a\n# shellcheck foo=bar\n`\n)\n",
+            "# shellcheck disable=1089\n\necho $y # shellcheck disable=2\n)\n",
+        ] {
+            assert_a_false_parse_error(&runner, script, "");
+        }
+        // The two refuse these with other words, and that counts as a difference.
+        for script in [
+            "(\\\n(1 + 2 # shellcheck disable=2\n))\necho $y\n",
+            "f() ((1 + 2 # shellcheck disable=2\n))\necho $y\n",
+        ] {
+            let port = crate::port_keys(script, "-", Some("bash")).expect("port");
+            let (comments, _) = runner.check_one(script, Some("bash")).expect("oracle runs");
+            let oracle = crate::oracle_keys(&comments);
+            let found = sanctioned(script, "-", Some("bash"), &port, &oracle, Some(&runner));
+            assert_eq!(ids(&found), [""; 0], "{script:?}");
         }
         for (script, is_a_comment) in [
             ("a # shellcheck disable=2\n", true),

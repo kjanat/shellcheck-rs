@@ -188,11 +188,6 @@ const REFUSED: &[(&str, i64, &str)] = &[
         "Bash can't read this script: `a[` starts an array index without a closing `]`.",
     ),
     (
-        "[[ -y == ]]",
-        4,
-        "Bash can't read this script: `-y` is not an operator in `[[ .. ]]`.",
-    ),
-    (
         "! fi",
         3,
         "Bash can't read this script: `fi` can't start a command.",
@@ -276,11 +271,16 @@ fn a_keyword_that_a_line_continuation_splits_is_no_command() {
         let range = syntax_error_in(script).unwrap().byte_range;
         assert_eq!(script[range].replace("\\\n", ""), blamed, "{script}");
     }
-    // Bash stops at the `then`, before it reads the `if`.
-    assert_eq!(places("a | th\\\nen b; i\\\nf x; done"), [(1, 5)]);
-    assert_eq!(places("true; th\\\nen echo ok"), [(1, 7)]);
-    assert_eq!(places("echo i\\\nf; th\\\nen echo ok"), [(2, 4)]);
-    assert_eq!(places("x=1 i\\\nf true; th\\\nen echo ok"), [(2, 9)]);
+    // Each `then` belongs to nothing, and the parser stops there as at a whole one.
+    for script in [
+        "true; th\\\nen echo ok",
+        "echo i\\\nf; th\\\nen echo ok",
+        "x=1 i\\\nf true; th\\\nen echo ok",
+    ] {
+        assert_eq!(places(script), [], "{script}");
+        let range = syntax_error_in(script).unwrap().byte_range;
+        assert_eq!(&script[range], "th\\\nen", "{script}");
+    }
     let error = syntax_error_in("i\\\nf true; th\\\nen fi").unwrap();
     assert_eq!(error.byte_range, 11..17);
 }
@@ -318,12 +318,11 @@ fn a_script_that_only_shellcheck_accepts_gets_the_errors_of_the_shell() {
             );
         }
     }
-    // SC9003 names the word already where bash stops. After that word it proves nothing.
     let places = |script: &str| -> Vec<(i64, i64)> {
         let refusals = refusals(&spec(script)).into_iter();
         refusals.map(|(line, column, _)| (line, column)).collect()
     };
-    assert_eq!(places("{ a; d\\\none; }"), [(1, 6)]);
+    assert_eq!(places("{ a; d\\\none; }"), []);
     assert_eq!(places("while a; do b; d\\\none; done; a | then b"), []);
     // A directive hides the errors, as in every script.
     let hidden = "# shellcheck disable=SC1089\nwhile a; do b; d\\\none; done";
@@ -366,7 +365,7 @@ fn nothing_after_an_unclosed_index_gets_an_error() {
     let error = syntax_error_in("a=(\\$(b))").unwrap();
     assert_eq!((error.code, error.byte_range), (9003, 5..6));
     assert_eq!(places("a[$\\\n{v:-[}"), [(1, 2)]);
-    assert_eq!(places("[[ -y == ]\\\n]"), [(1, 4)]);
+    assert_eq!(places("[[ -y == ]\\\n]"), []);
     assert_eq!(
         places("x\n# shellcheck disable=SC9003\na | then\nb | then"),
         [(4, 5)]

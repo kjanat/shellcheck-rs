@@ -17,7 +17,8 @@ port's findings for a twin of the script that it does parse),
 `signal-only-cleanup-trap`, `refused-by-bash`, `split-keyword`,
 `guard-after-line-feed`, `bats-test-without-name`, `letters-outside-ascii`,
 `text-over-lines`, `short-escape`, `unicode-minus`, `late-here-document`,
-`return-outside-a-function` and `empty-assignment-before-another`. See
+`return-outside-a-function`, `empty-assignment-before-another` and
+`later-parse-stop`. See
 `crates/conformance/src/deviations.rs`; missing evidence means the difference
 counts as a divergence, so each class fails closed. For every class ShellCheck must
 also give the same report when it is asked about the script again.
@@ -503,8 +504,7 @@ The port looks for `ab` and says that it is missing, as both tools do for `<<'ab
 ```
 
 Where a line `ab` comes later, the port goes on after it, and its comments are its own,
-also when the script stops there. The class is the same one, with the same twin. The
-port must also find what the oracle finds when it reads the script as upstream does.
+also when the script stops there. The class is the same one, with the same twin.
 Without an end the twin changes the word that SC1041, SC1043 or SC1044 names, or the
 one behind the `<<` in the index of `((a[..] = 1))`, where neither tool gives one of
 these. The quotes can make that word longer. Where a line `\EOF` ends `<<\\EOF` below a
@@ -878,9 +878,10 @@ $ printf 'f() if :; then for i in 1; { :; }; fi\n' | dash -n
 dash: 1: Syntax error: "{" unexpected (expecting "do")
 ```
 
-Upstream reads these loops for every dialect. In `sh` and `dash` the port keeps
-upstream's error for a body that has one, at any depth and also in a command
-substitution. It reads one outside such a body as upstream does.
+Upstream reads these loops for every dialect. In `sh` and `dash` the port refuses a body
+that has one where dash does, at the `{`, at any depth and also in a command
+substitution. Upstream blames the start of the body, so that is the class
+`later-parse-stop`. The port reads a loop outside such a body as upstream does.
 
 The body gets the findings that it would get between braces. So SC2264 does not
 warn of `f() for i in "$@"; do f; done`: without arguments, the loop runs nothing.
@@ -1161,14 +1162,9 @@ script has no `disable=`. ShellCheck also reads some text a second way when the 
 fails, as in `$(( a=1 echo ${u:="a"\<CR>} ))`, and stops somewhere else then. That counts as a
 divergence.
 
-The port can also read a script as ShellCheck does, and refuse each of these carriage
-returns. The harness asks for that too, and it must give all that ShellCheck gives, with the
-same SC1072, SC1073, SC1009 and SC1019. Another finding, or one in another place, is a
-divergence.
-
 This says that the shell reads on behind the carriage return, not that it accepts the
 whole script. Below that place both tools can refuse the script for another reason, and
-then they must do so with the same findings on the twin.
+then they must do so with the same findings on the twin, or satisfy another class.
 
 A carriage return without a line feed between commands, in a plain comment such as
 `# a\rb`, or behind a backslash in double quotes, such as `"a\<CR>b"`, still ends
@@ -1251,8 +1247,7 @@ The harness checks that with the oracle. It asks for the findings on the script 
 of the same length for each of these directives. The port must give those too, plus the ones on the
 directives. For each directive it asks the oracle about the script with that one alone. The warning
 must be the oracle's if it has one. What the port says of the keys, such as SC1107 for `foo=bar`,
-must be what the oracle says of the same directive in front of a command. The port can also read the
-script as ShellCheck does, and must then give all that ShellCheck gives.
+must be what the oracle says of the same directive in front of a command.
 
 The harness also asks bash and dash whether each `#` starts a comment. Then `&&&` behind it changes
 nothing, and neither does a line feed in front of it. That proves nothing where the shell refuses the
@@ -1271,10 +1266,11 @@ The harness does not ask whether the shell accepts all of the script. In
 that with a plain comment. So the port does so with the directive.
 
 bash reads `((1 + 2 # shellcheck disable=2086`, a line feed and `))` as an expression, and refuses the
-`#` when it runs. dash does the same for `$((`. The port then gives ShellCheck's findings, SC1073,
-SC1009 and SC1072. A line continuation between the parentheses changes nothing, as in `(\`, a line
-feed and `(1 + 2`. bash refuses one between the two that close a `((..))`, whatever is in there. The
-body of a function in `((..))` is an expression for bash too.
+`#` when it runs. dash does the same for `$((`. The port gives SC1073, SC1009 and SC1072 there, also
+for `((x=1 # shellcheck disable=2086`, which ShellCheck reads as a subshell. A line continuation
+between the parentheses changes nothing, as in `(\`, a line feed and `(1 + 2`. bash refuses one
+between the two that close a `((..))`, whatever is in there. The body of a function in `((..))` is an
+expression for bash too.
 
 For dash and sh, `((` opens two subshells, so the directive is a comment there. For bash it is one if
 the parentheses close apart, as in `((echo a # shellcheck disable=2086`, a line feed and `) )`. The
@@ -1312,8 +1308,7 @@ then gets a false SC2154.
 
 With such a directive in an expression, the port gives SC1094 too, and leaves out the file as the
 message says. So a variable that is set there gets SC2154 in both tools, also where bash goes on
-behind a `((..))` with an error in it and does set the variable. Some of these files have no error
-for ShellCheck, such as one with `((x=1 # shellcheck disable=2086`. Then the port gives no SC1094.
+behind a `((..))` with an error in it and does set the variable.
 
 ---
 
@@ -2716,13 +2711,11 @@ for `t2`.
 ```
 
 **Port: diverges.** Deviation `split-keyword`. The port reads the keywords and
-reports nothing for the three scripts. A script that still does not parse is parsed
-again as ShellCheck reads it, so its errors stay ShellCheck's.
+reports nothing for the three scripts.
 
 ShellCheck can accept a script that the shell refuses, where it reads the split keyword
 as the name of a command. Bash and dash stop at `if a; then b; e\` and `lif c; fi` for its
-missing `then`. There the port gives the errors of the first parse, which are those of
-the same script on one line. An SC9003 at the word where bash stops takes their place, as
+missing `then`. There the port gives the errors of the same script on one line. An SC9003 at the word where bash stops takes their place, as
 for `{ a; d\` and `one; }`.
 
 The harness writes a twin of the script with each keyword in one piece, and spaces
@@ -2746,6 +2739,35 @@ difference in it counts.
 
 Both tools still miss `[[` with a line continuation between the brackets. Both also
 refuse `coproc (a)`, on one line or two: they read a function with the name `coproc`.
+
+## A script that the shell refuses further on
+
+ShellCheck can stop at a place where the shell reads on, in a script that the shell
+refuses for something below it. Then both tools refuse the script, and only one names
+the place where it is wrong:
+
+```sh
+printf '[[ $1 == ]]b\n' | shellcheck -s bash -
+```
+
+bash takes `]]b` for the word to compare with, and misses the `]]`:
+
+```
+bash: line 1: unexpected EOF while looking for `]]'
+```
+
+ShellCheck takes the `]]` for the end of the test, and says that the operator has no
+argument. The port stops where bash does.
+
+**Port: diverges.** Deviation `later-parse-stop`. The port has one way to read a script,
+that of the shell. It does not read a script that it refuses a second time to give the
+errors of ShellCheck.
+
+The harness asks the shell of the script, bash or dash. The shell must refuse the script.
+It must also read all of the script in front of the port's stop: for that text alone, it
+may only miss the rest, as in `unexpected end of file`. The findings before the construct
+that ShellCheck can't read must be the same in both tools. A script that the shell accepts
+is never in this class, also where both tools refuse it: there, the stop is a bug.
 
 ## SC1008: `env -S` in a shebang
 
@@ -2850,8 +2872,7 @@ script and for the second
 -:3:1: warning: undefined is referenced but not assigned. [SC2154]
 ```
 
-The harness lets the port read the script as upstream does, without these bodies. The
-oracle must find the same as that. What the port finds in addition must stand in such a
+The harness gives the port the script with spaces in place of these bodies. The oracle must find the same as that. What the port finds in addition must stand in such a
 body, or be an SC2030 for an SC2031 there. What it no longer finds must be an SC2034 or
 an SC2154 for a variable that such a body uses.
 
