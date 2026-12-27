@@ -5157,6 +5157,7 @@ fn spellings(script: &str, filename: &str, shell: Option<&str>) -> Option<Vec<Sp
     let mut found = Vec::new();
     parsed.root?.visit_preorder(&mut |token| {
         found.extend(function_without_braces(script, token, &span));
+        found.extend(coprocess_in_parentheses(token, &span));
         found.extend(test_as_a_command(token, &span));
         found.extend(redirection_in_a_test(script, token, &span));
         found.extend(lone_exclamation_mark(script, token, &span));
@@ -5198,6 +5199,59 @@ fn function_without_braces(
             &[1064]
         },
         place: (start, end),
+    });
+    vec![spelling]
+}
+
+/// `coproc ""NAME (ls)` for `coproc NAME (ls)`, and `coproc { (ls); }` for `coproc (ls)`. Upstream
+/// takes the last word before the `(` for the name of a function.
+fn coprocess_in_parentheses(
+    token: &Token,
+    span: &impl Fn(&Token) -> Option<Span>,
+) -> Vec<Option<Spelling>> {
+    use rshellcheck_core::ast::InnerToken;
+    let InnerToken::T_CoProc { name, body } = &*token.inner else {
+        return Vec::new();
+    };
+    let InnerToken::T_CoProcBody(redirecting) = &*body.inner else {
+        return Vec::new();
+    };
+    let InnerToken::T_Redirecting { cmd, .. } = &*redirecting.inner else {
+        return Vec::new();
+    };
+    let example = match &*cmd.inner {
+        InnerToken::T_Subshell(_) => "(:)",
+        InnerToken::T_Arithmetic(_) => "((1))",
+        _ => return Vec::new(),
+    };
+    let is_plain = |name: &Token| {
+        matches!(&*name.inner, InnerToken::T_NormalWord(parts)
+            if matches!(parts.as_slice(), [part] if matches!(&*part.inner, InnerToken::T_Literal(_))))
+    };
+    if name.as_ref().is_some_and(|name| !is_plain(name)) {
+        return Vec::new();
+    }
+    let spelling = span(cmd).and_then(|(start, end)| {
+        let edits = match name {
+            Some(name) => {
+                let (name, behind) = span(name)?;
+                let space = (behind == start).then(|| Edit::before(start, " "));
+                std::iter::once(Edit::before(name, "\"\""))
+                    .chain(space)
+                    .collect()
+            }
+            None => vec![
+                Edit::new(start, "", " { "),
+                Edit::new(end, "", "; } ").closing(start, 3),
+            ],
+        };
+        Some(Spelling {
+            probe: format!("coproc {example}; wait\n"),
+            edits,
+            // Upstream reads what stands in the parentheses as parameters.
+            advice: &[1036, 1064, 1065],
+            place: (span(token)?.0, end),
+        })
     });
     vec![spelling]
 }
@@ -8772,6 +8826,25 @@ mod tests {
             "f() (( (1 + 2) * 3 > $1 )); f 1; echo $x\n",
             "f() (( $1 * (1 + 2) )); f 1; echo $x\n",
             "f() (( $1 << 2 )); f 1; echo $x\n",
+        ] {
+            assert_only_the_exact_findings_are_sanctioned(&runner, "bash", script);
+        }
+    }
+
+    #[test]
+    fn a_coprocess_in_parentheses_needs_the_oracles_answer_for_another_spelling() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        for script in [
+            "coproc N (echo $1); cat <&\"${N[0]}\"; echo $x\n",
+            "coproc N (\n\techo $1\n) 2>$1\necho $x\n",
+            "coproc N (( $1 > 2 )); echo $x\n",
+            "coproc N(echo $1); echo $x\n",
+            "coproc (echo $1); echo $x\n",
+            "coproc(echo $1); echo $x\n",
+            "coproc ( (echo $1); echo $1 ) 2>$1 | cat; echo $x\n",
+            "f() { coproc (\n\techo $1\n); }; f $x\n",
         ] {
             assert_only_the_exact_findings_are_sanctioned(&runner, "bash", script);
         }

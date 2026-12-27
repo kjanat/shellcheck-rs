@@ -1468,6 +1468,36 @@ Upstream reads `]#x` as a `]` and a comment, so there the refusal can also be a 
 
 ---
 
+### 24. A coprocess in parentheses does not parse
+
+**Reproduce**
+
+```sh
+cat > coproc.sh <<'EOF'
+coproc LIST (echo hi)
+cat <&"${LIST[0]}"
+EOF
+bash coproc.sh; shellcheck -s bash coproc.sh
+```
+
+**What the shell does.** Bash prints `hi`. It takes any compound command behind `coproc`, with
+or without a name, and no function: `coproc f() { :; }` is a syntax error.
+
+**You get**
+
+```
+-:1:14: error: Trying to declare parameters? Don't. Use () and refer to params as $1, $2.. [SC1065]
+-:2:1: error: Expected a { to open the function definition. [SC1064]
+```
+
+**Why.** `readCompoundCommand` tries a function first, so `LIST (` and `coproc (` start one.
+
+**Port: fixed, not reproduced.** Deviation `upstream-false-parse-error`. In bash the word before
+the `(` is the name of the coprocess, or `coproc` itself. The harness asks as in item 16. The
+twin has `coproc ""LIST (echo hi)`, or braces around the body where there is no name.
+
+---
+
 ## Consistent but surprising
 
 ### 6. An error positioned inside quotes that were never quotes

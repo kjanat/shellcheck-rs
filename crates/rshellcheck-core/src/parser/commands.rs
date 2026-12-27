@@ -955,7 +955,9 @@ impl Parser {
             return Err(());
         }
         let end = self.pos();
-        if self.spacing1().is_err() {
+        let is_before_a_subshell =
+            self.peek() == Some('(') && self.parse_shell_type() == Shell::Bash;
+        if !is_before_a_subshell && self.spacing1().is_err() {
             self.reset(m);
             return Err(());
         }
@@ -998,6 +1000,15 @@ impl Parser {
         }
         self.try_parse(stk, async |p, stk| {
             let var = p.read_normal_word(stk).await?;
+            // `coproc NAME(ls)`: the word reader has just blamed the parenthesis.
+            if p.peek() == Some('(')
+                && p.parse_shell_type() == Shell::Bash
+                && p.problems
+                    .last()
+                    .is_some_and(|problem| problem.code == 1036)
+            {
+                p.problems.pop();
+            }
             p.spacing();
             let body = p.read_coproc_body(stk, true).await?;
             let id = p.next_id_between(start, p.pos());

@@ -1907,3 +1907,32 @@ fn an_empty_assignment_before_another_gets_no_warning() {
         assert_eq!(warnings(script), 1, "{script}");
     }
 }
+
+/// Bash has no function behind `coproc`, so the parentheses are a subshell or arithmetic.
+#[test]
+fn a_coprocess_can_be_in_parentheses() {
+    for command in [
+        "coproc N (echo $x)",
+        "coproc N ( (:); echo $x )",
+        "coproc N(echo $x)",
+        "coproc N (( $x ))",
+        "coproc (echo $x)",
+        "coproc(\n echo $x\n)",
+        "coproc (( $x ))",
+    ] {
+        let mut found = codes(Shell::Bash, &format!("{command} >f; wait"));
+        found.retain(|code| *code != 2034);
+        assert!(found.contains(&2154), "{command}: {found:?}");
+        assert!(
+            found.iter().all(|code| *code >= 2000),
+            "{command}: {found:?}"
+        );
+    }
+    for command in ["coproc ()", "coproc N (ls", "coproc N x (ls)"] {
+        let found = codes(Shell::Bash, command);
+        assert!(
+            found.iter().any(|code| *code < 2000),
+            "{command}: {found:?}"
+        );
+    }
+}
