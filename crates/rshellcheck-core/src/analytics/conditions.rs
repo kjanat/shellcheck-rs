@@ -1339,8 +1339,18 @@ fn is_failed_test(params: &Parameters, command: &Token) -> bool {
                 if redirs.first().is_some_and(|first| start(first) < start(&words[0])))
         })
     };
-    let name = words.first().and_then(get_literal_string);
-    name.as_deref() == Some("[") && assignments.is_empty() && !is_after_a_redirection()
+    // The parser reads no test at `"["` or `\[` either.
+    let is_plain = |t: &Token| {
+        params
+            .token_positions
+            .get(&t.id())
+            .is_some_and(|(start, end)| (start.line, start.column + 1) == (end.line, end.column))
+    };
+    words
+        .first()
+        .is_some_and(|name| get_literal_string(name).as_deref() == Some("[") && is_plain(name))
+        && assignments.is_empty()
+        && !is_after_a_redirection()
 }
 
 /// SC2283 / SC2284 / SC2285 — `checkSecondArgIsComparison`.

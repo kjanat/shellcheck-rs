@@ -1949,6 +1949,16 @@ fn every_wrong_test_in_a_script_has_its_errors() {
     assert_eq!([1072, 1073, 2154].map(times), [3, 3, 2], "{codes:?}");
 }
 
+/// The parser reads a test only at a plain `[`, so nothing else says what is wrong here.
+#[test]
+fn a_comparison_behind_a_quoted_bracket_is_still_reported() {
+    for (script, warnings) in [("\"[\" = b ]", 1), ("\\[ = b ]", 1), ("[ = b ]", 0)] {
+        let codes = codes(Shell::Bash, script);
+        let found = codes.iter().filter(|code| **code == 2283).count();
+        assert_eq!(found, warnings, "{script}: {codes:?}");
+    }
+}
+
 /// The words are read twice: as a test and as a command.
 #[test]
 fn a_comment_on_a_word_of_a_wrong_test_comes_once() {
