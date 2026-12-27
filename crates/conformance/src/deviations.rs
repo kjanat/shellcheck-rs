@@ -5856,8 +5856,8 @@ mod tests {
             let script = script.replace("IF_SET ", IF_SET) + "\n";
             let keys = crate::port_keys(&script, "-", Some(shell)).expect("port");
             assert_eq!(codes(&keys).contains(&2164), is_lost, "{shell}: {script}");
-            // Bash before 5.1 has no `wait -p`.
-            let is_newer = script.contains("wait ");
+            // Bash before 5.1 has no `wait -p`, and before 5.0 no `localvar_inherit`.
+            let is_newer = script.contains("wait ") || script.contains("localvar_inherit");
             if let Some(succeeds) = crate::shells::shell_parses(shell, &["-c", &script], "") {
                 assert!(
                     succeeds == is_lost || is_newer && !succeeds,
@@ -6003,15 +6003,38 @@ mod tests {
             "n=; IF_SET shopt -s lastpipe; echo a | read n; f",
             "n=; IF_SET g() { n=a; }; g; f",
             "n=; IF_SET case a in *) n=a;; esac; f",
+            "n=; IF_SET command -p read n <<<a; f",
+            "n=; IF_SET printf '%ln' n; f",
+            "n=; IF_SET time read n <<<a; f",
+            "n=; IF_SET ! read n <<<a; f",
+            "n=; IF_SET exec 3<<<a; read -u 3 n; f",
+            "n=; IF_SET while read n; do break; done <<<a; f",
+            "n=; IF_SET g() { n=a; }; g 2>/dev/null; f",
+            "n=; IF_SET g() { local n=a; f; }; g",
+            "n=; IF_SET until n=a; do :; done; f",
+            "n=; IF_SET n=a; n=; f; n=a; f",
+            "n=; IF_SET set -k; f n=a",
+            "n=; IF_SET n=a f",
+            "n=a; IF_EMPTY n= f",
+            "shopt -s localvar_inherit; n=a; f() { local n; x=$(cd /missing)${n:+$(true)}; }; f",
         ];
         let silent = [
             "n=a; f() { local n; x=$(cd /missing)${n:+$(true)}; }; f",
             "n=; IF_SET printf '%%n %s' n; f",
+            "n=; IF_SET printf '%s\\n' n; f",
             "n=; IF_SET echo a | read n; f",
             "n=; IF_SET ( n=a ); f",
         ];
         assert_sc2164_follows("bash", &lost, true);
         assert_sc2164_follows("bash", &silent, false);
+        // Bash keeps the status here. The checker cannot be sure of the value, so it warns.
+        for command in ["printf \"$1\"", "env n=a true", "n=a true", "n=a :"] {
+            let script = format!("n=; f() {{ x=$(cd /missing)${{n:+$(true)}}; }}; {command}; f\n");
+            let keys = crate::port_keys(&script, "-", Some("bash")).expect("port");
+            assert!(codes(&keys).contains(&2164), "{script}");
+            let succeeds = crate::shells::shell_parses("bash", &["-c", &script], "");
+            assert_ne!(succeeds, Some(true), "bash: {script}");
+        }
         // Dash keeps the outer value in `local n`, and the value that stands before `:`.
         let lost = [
             "n=a; f() { local n; x=$(cd /missing)${n:+$(true)}; }; f",
