@@ -1,5 +1,4 @@
 //! Compound commands: subshells, groups, if/while/until/for/select/case and function definitions.
-use super::ALMOST_SPACE_CHARS;
 use super::CaseClause;
 use super::CaseType;
 use super::Dialect;
@@ -18,7 +17,9 @@ use super::directives::BEFORE_A_CASE_BRANCH;
 use super::directives::BEFORE_HALF_A_COMMAND;
 use super::directives::BEHIND_THE_COMMANDS;
 use super::is_cased_letter_outside_ascii;
+use super::looks_blank;
 use super::syntax_errors::after;
+use crate::data::COMPOUND_KEYWORDS;
 use crate::syntax_error::Construct;
 use crate::syntax_error::ErrorKind;
 use reblessive::Stk;
@@ -53,7 +54,7 @@ impl Parser {
                 // warning outlives the attempt.
                 // `function` is a plain `string`, not a word token, so it has no
                 // missing-space warning of its own.
-                for kw in ["if", "while", "until", "for", "case", "select"] {
+                for kw in COMPOUND_KEYWORDS {
                     if self.word_matches(kw) {
                         self.warn_keyword_needs_space(kw);
                     }
@@ -317,13 +318,9 @@ impl Parser {
         let Some(c) = self.peek_at(offset) else {
             return true;
         };
-        let spacing = c == ' '
-            || c == '\t'
-            || c == '\n'
-            || c == '\r'
-            || c == '#'
-            || (c == '\\' && self.peek_at(offset + 1) == Some('\n'))
-            || ALMOST_SPACE_CHARS.contains(c);
+        let spacing = looks_blank(c)
+            || matches!(c, '\n' | '\r' | '#')
+            || (c == '\\' && self.peek_at(offset + 1) == Some('\n'));
         if !spacing {
             return ";()[<>&|".contains(c);
         }
@@ -387,8 +384,8 @@ impl Parser {
                 '\r' => return true,
                 '\n' => is_in_comment = false,
                 '#' => is_in_comment = true,
-                ' ' | '\t' | '\\' => {}
-                c if is_in_comment || ALMOST_SPACE_CHARS.contains(*c) => {}
+                '\\' => {}
+                c if is_in_comment || looks_blank(*c) => {}
                 _ => return false,
             }
         }
@@ -1110,30 +1107,40 @@ impl Parser {
         }
         let var = self.read_variable_name()?;
         self.allspacing_and_directives(stk).await;
-        let in_start = self.idx;
-        let items = match self.read_in_clause(stk).await {
-            Ok(v) => v,
-            // `readInClause <|> ...`: `g_In` is a `tryWordToken`, so a missing
-            // `in` backs out consuming nothing and the alternative runs. Once
-            // the keyword is read, a failure in the word list has consumed,
-            // and `<|>` cannot take over from that one.
-            Err(()) if self.idx != in_start => return Err(()),
-            Err(()) => {
-                // `optional readSequentialSep >> return []`
-                let m = self.mark();
-                // `g_Semi`: a `;;` is no separator here.
-                if self.g_semi().is_ok() {
-                    self.line_break(stk).await;
-                } else {
-                    self.reset(m);
-                    self.allspacing(stk).await;
-                }
-                Vec::new()
-            }
-        };
+        let items = self.read_items(stk, false).await?;
         let body = self.read_braced_or_do_group(stk, &kw).await?;
         let id = self.next_id_between(start, for_end);
         Ok(Token::new(id, InnerToken::T_ForIn { var, items, body }))
+    }
+
+    /// The words of a `for` or `select`, or none where it has no `in`.
+    async fn read_items(&mut self, stk: &mut Stk, needs_separator: bool) -> PResult<Vec<Token>> {
+        let start = self.idx;
+        let read = self.read_in_clause(stk).await;
+        // `readInClause <|> ...`: `g_In` is a `tryWordToken`, so a missing
+        // `in` backs out consuming nothing and the alternative runs. Once
+        // the keyword is read, a failure in the word list has consumed,
+        // and `<|>` cannot take over from that one.
+        if read.is_ok() || self.idx != start {
+            return read;
+        }
+        // `readSequentialSep >> return []`, which is optional for a `for` loop.
+        let m = self.mark();
+        // `g_Semi`: a `;;` is no separator here.
+        if self.g_semi().is_ok() {
+            self.line_break(stk).await;
+            return Ok(Vec::new());
+        }
+        self.reset(m);
+        if !needs_separator {
+            self.allspacing(stk).await;
+        } else if matches!(self.peek(), Some('\n' | '\r')) {
+            self.newline_list(stk).await;
+        } else {
+            self.failure_is_in_the_word_here();
+            return Err(());
+        }
+        Ok(Vec::new())
     }
 
     /// `readInClause`: `in`, the words up to the first `;`, linefeed or `do`,
@@ -1251,29 +1258,7 @@ impl Parser {
         let var = self.read_variable_name()?;
         self.spacing();
         self.skip_misplaced_directive(BEFORE_HALF_A_COMMAND);
-        let in_start = self.idx;
-        let items = match self.read_in_clause(stk).await {
-            Ok(v) => v,
-            // As in the `for` loop: `<|>` recovers only the `in`-less case.
-            Err(()) if self.idx != in_start => return Err(()),
-            Err(()) => {
-                // `readSequentialSep >> return []`: required here, unlike the
-                // `for` loop's optional one.
-                let m = self.mark();
-                // `g_Semi`: a `;;` is no separator here.
-                if self.g_semi().is_ok() {
-                    self.line_break(stk).await;
-                } else {
-                    self.reset(m);
-                    if !matches!(self.peek(), Some('\n' | '\r')) {
-                        self.failure_is_in_the_word_here();
-                        return Err(());
-                    }
-                    self.newline_list(stk).await;
-                }
-                Vec::new()
-            }
-        };
+        let items = self.read_items(stk, true).await?;
         // Dash runs a command `select` before the `;`, and stops at the `do`.
         if self.body_for_dash.is_some() {
             return self.fail_with("");
@@ -1637,15 +1622,11 @@ impl Parser {
                 None
             });
         }
-        let keywords: &[&str] = if takes_all {
-            &["if", "while", "until", "for", "case", "select", "[["]
-        } else {
-            &["if", "while", "until", "for", "case"]
-        };
         let mut found = None;
-        for keyword in keywords {
-            if self.keyword_ahead(stk, keyword).await {
-                found = Some(*keyword);
+        for keyword in COMPOUND_KEYWORDS.into_iter().chain(["[["]) {
+            let is_taken = takes_all || !matches!(keyword, "select" | "[[");
+            if is_taken && self.keyword_ahead(stk, keyword).await {
+                found = Some(keyword);
                 break;
             }
         }

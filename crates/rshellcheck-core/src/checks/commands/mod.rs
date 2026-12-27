@@ -11,8 +11,8 @@ use crate::ast::Token;
 use crate::ast_lib::basename;
 use crate::ast_lib::get_literal_string;
 use crate::ast_lib::only_literal_string;
-use crate::data::DECLARING_COMMANDS;
 use crate::data::PRIVILEGE_ELEVATION_COMMANDS;
+use crate::data::declaring_commands;
 use crate::interface::PositionedComment;
 
 pub(crate) mod builtins;
@@ -209,19 +209,19 @@ fn all_checks() -> Vec<CommandCheck> {
         coreutils::check_fgrep_sends_pipefail(),
     ];
     // ++ map checkArgComparison ("alias" : declaringCommands)
-    for cmd in std::iter::once("alias").chain(DECLARING_COMMANDS.iter().copied()) {
+    for cmd in std::iter::once("alias").chain(declaring_commands()) {
         checks.push(builtins::check_arg_comparison(cmd));
     }
     // ++ map checkMaskedReturns declaringCommands
-    for cmd in DECLARING_COMMANDS.iter().copied() {
+    for cmd in declaring_commands() {
         checks.push(builtins::check_masked_returns(cmd));
     }
     // ++ map checkMultipleDeclaring declaringCommands
-    for cmd in DECLARING_COMMANDS.iter().copied() {
+    for cmd in declaring_commands() {
         checks.push(builtins::check_multiple_declaring(cmd));
     }
     // ++ map checkBackreferencingDeclaration declaringCommands
-    for cmd in DECLARING_COMMANDS.iter().copied() {
+    for cmd in declaring_commands() {
         checks.push(builtins::check_backreferencing_declaration(cmd));
     }
     // ++ map checkSudoArgs privilegeElevationCommands

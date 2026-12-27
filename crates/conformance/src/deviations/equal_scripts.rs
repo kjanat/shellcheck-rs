@@ -94,6 +94,28 @@ impl Difference<'_> {
         )
     }
 
+    /// The classes of what else differs where the oracle misreads some commands and gives other
+    /// findings of `codes` for them. `edits` gives the edits for one that it reads right, and
+    /// those commands.
+    fn where_misread(
+        &self,
+        others: &[&'static Deviation],
+        codes: &'static [i64],
+        edits: impl Fn(&Self, &[&CommentKey]) -> (Edits, Vec<Range<usize>>),
+    ) -> Option<Vec<&'static Deviation>> {
+        let findings = self.findings(codes);
+        if findings.is_empty() {
+            return None;
+        }
+        let (edits, misread) = edits(self, &findings);
+        let changes = Changes {
+            misread,
+            codes: Some(codes),
+            ..Changes::default()
+        };
+        self.on_the_edited_script(others, &edits, self.port, &changes)
+    }
+
     /// The classes of what else differs on the script with `edits`. `expected` is what the port
     /// must find there, at the places of this script, and `changes` says which findings the
     /// oracle may give for one of the two scripts alone. `None` where the other classes explain
@@ -450,18 +472,8 @@ pub(super) fn text_over_lines(
         oracle,
         runner,
     };
-    let findings = difference.findings(&WHOLE_TEXT_CODES);
-    if findings.is_empty() {
-        return None;
-    }
-    let (edits, misread) = on_one_line(&difference, &findings);
     let others = super::except(classes, &super::TEXT_OVER_LINES);
-    let changes = Changes {
-        misread,
-        codes: Some(&WHOLE_TEXT_CODES),
-        ..Changes::default()
-    };
-    difference.on_the_edited_script(&others, &edits, port, &changes)
+    difference.where_misread(&others, &WHOLE_TEXT_CODES, on_one_line)
 }
 
 /// The edits that put the texts of these findings on one line, and the commands with them.
@@ -715,17 +727,10 @@ pub(super) fn short_escapes(
         oracle,
         runner,
     };
-    if difference.findings(&ESCAPE_CODES).is_empty() {
-        return None;
-    }
-    let (edits, misread) = with_full_escapes(script, &difference.parsed());
     let others = super::except(classes, &super::SHORT_ESCAPE);
-    let changes = Changes {
-        misread,
-        codes: Some(&ESCAPE_CODES),
-        ..Changes::default()
-    };
-    difference.on_the_edited_script(&others, &edits, port, &changes)
+    difference.where_misread(&others, &ESCAPE_CODES, |difference, _| {
+        with_full_escapes(difference.script, &difference.parsed())
+    })
 }
 
 /// The edits that give each escape in `$'..'` all its digits, where the oracle takes a backslash

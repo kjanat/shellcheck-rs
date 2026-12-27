@@ -21,6 +21,7 @@ use super::located_syntax_error::NestedText;
 use super::located_syntax_error::is_before;
 use super::located_syntax_error::past;
 use crate::ast_lib;
+use crate::data::LOOP_KEYWORDS;
 use crate::interface::NoExternalSources;
 use crate::syntax_error::Construct;
 use crate::syntax_error::ErrorKind;
@@ -1206,14 +1207,13 @@ pub(super) fn after(start: Position, text: &str) -> Position {
 pub(super) fn openings_of(
     is_the_closing: impl Fn(&str) -> bool,
 ) -> Option<(&'static str, &'static [&'static str])> {
-    const LOOPS: &[&str] = &["for", "while", "until", "select"];
     const CLOSINGS: [(&str, &[&str]); 12] = [
         ("then", &["if"]),
         ("else", &["if"]),
         ("elif", &["if"]),
         ("fi", &["if"]),
-        ("done", LOOPS),
-        ("do", LOOPS),
+        ("done", LOOP_KEYWORDS),
+        ("do", LOOP_KEYWORDS),
         ("esac", &["case"]),
         (";;&", &["case"]),
         (";;", &["case"]),

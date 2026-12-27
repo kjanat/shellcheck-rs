@@ -5,10 +5,70 @@ use crate::ast::Annotation;
 use crate::dialect::Dialect;
 use crate::interface::Shell;
 
-/// `internalVariables`.
-pub(crate) const INTERNAL_VARIABLES: &[&str] = &[
-    "",
+/// `internalVariables`: the variables that a shell or a tool sets or reads.
+pub(crate) fn internal_variables() -> impl Iterator<Item = &'static str> {
+    let of_bash = BASH_VARIABLES.iter().chain(BASH_DYNAMIC_VARIABLES);
+    of_bash
+        .chain(PROMPT_VARIABLES)
+        .chain(OTHER_INTERNAL_VARIABLES)
+        .copied()
+}
+
+/// The variables that bash sets, and a POSIX shell does not.
+pub(crate) const BASH_VARIABLES: &[&str] = &[
+    "OSTYPE",
+    "MACHTYPE",
+    "HOSTTYPE",
+    "HOSTNAME",
+    "DIRSTACK",
+    "EUID",
+    "UID",
+    "SHLVL",
+    "PIPESTATUS",
+    "SHELLOPTS",
     "_",
+    "BASH",
+    "BASHOPTS",
+    "BASHPID",
+    "BASH_ALIASES",
+    "BASH_ARGC",
+    "BASH_ARGV",
+    "BASH_ARGV0",
+    "BASH_CMDS",
+    "BASH_COMMAND",
+    "BASH_EXECUTION_STRING",
+    "BASH_LINENO",
+    "BASH_LOADABLES_PATH",
+    "BASH_REMATCH",
+    "BASH_SOURCE",
+    "BASH_SUBSHELL",
+    "BASH_VERSINFO",
+    "COMP_CWORD",
+    "COMP_KEY",
+    "COMP_LINE",
+    "COMP_POINT",
+    "COMP_TYPE",
+    "COMP_WORDBREAKS",
+    "COMP_WORDS",
+    "COPROC",
+    "FUNCNAME",
+    "GROUPS",
+    "HISTCMD",
+    "MAPFILE",
+];
+
+/// The variables of bash with another number at each use.
+pub(crate) const BASH_DYNAMIC_VARIABLES: &[&str] = &[
+    "BASH_MONOSECONDS",
+    "EPOCHREALTIME",
+    "EPOCHSECONDS",
+    "RANDOM",
+    "SECONDS",
+    "SRANDOM",
+];
+
+const OTHER_INTERNAL_VARIABLES: &[&str] = &[
+    "",
     "rest",
     "REST",
     "CDPATH",
@@ -34,55 +94,12 @@ pub(crate) const INTERNAL_VARIABLES: &[&str] = &[
     "OPTIND",
     "PATH",
     "PWD",
-    "BASH",
-    "BASHOPTS",
-    "BASHPID",
-    "BASH_ALIASES",
-    "BASH_ARGC",
-    "BASH_ARGV",
-    "BASH_ARGV0",
-    "BASH_CMDS",
-    "BASH_COMMAND",
-    "BASH_EXECUTION_STRING",
-    "BASH_LINENO",
-    "BASH_LOADABLES_PATH",
-    "BASH_REMATCH",
-    "BASH_SOURCE",
-    "BASH_SUBSHELL",
-    "BASH_VERSINFO",
     "BASH_VERSION",
-    "COMP_CWORD",
-    "COMP_KEY",
-    "COMP_LINE",
-    "COMP_POINT",
-    "COMP_TYPE",
-    "COMP_WORDBREAKS",
-    "COMP_WORDS",
-    "COPROC",
-    "DIRSTACK",
-    "EPOCHREALTIME",
-    "EPOCHSECONDS",
-    "EUID",
-    "FUNCNAME",
-    "GROUPS",
-    "HISTCMD",
-    "HOSTNAME",
-    "HOSTTYPE",
-    "MACHTYPE",
-    "MAPFILE",
-    "OSTYPE",
-    "PIPESTATUS",
-    "RANDOM",
     "READLINE_ARGUMENT",
     "READLINE_LINE",
     "READLINE_MARK",
     "READLINE_POINT",
     "REPLY",
-    "SECONDS",
-    "SHELLOPTS",
-    "SHLVL",
-    "SRANDOM",
-    "UID",
     "BASH_COMPAT",
     "BASH_ENV",
     "BASH_XTRACEFD",
@@ -105,17 +122,11 @@ pub(crate) const INTERNAL_VARIABLES: &[&str] = &[
     "LINES",
     "OPTERR",
     "POSIXLY_CORRECT",
-    "PROMPT_COMMAND",
     "PROMPT_DIRTRIM",
     "PS0",
-    "PS1",
-    "PS2",
-    "PS3",
-    "PS4",
     "SHELL",
     "TIMEFORMAT",
     "TMOUT",
-    "BASH_MONOSECONDS",
     "BASH_TRAPSIG",
     "GLOBSORT",
     "auto_resume",
@@ -127,7 +138,6 @@ pub(crate) const INTERNAL_VARIABLES: &[&str] = &[
     "LD_LIBRARY_PATH",
     "LANGUAGE",
     "DISPLAY",
-    "HOSTNAME",
     "KRB5CCNAME",
     "LINENO",
     "PPID",
@@ -158,7 +168,10 @@ pub(crate) fn is_special_variable_without_spaces(name: &str) -> bool {
 /// `variablesWithoutSpaces`: `specialVariablesWithoutSpaces ++ [..]`.
 pub(crate) fn variables_without_spaces() -> impl Iterator<Item = &'static str> {
     let special = std::iter::once(&"-").chain(SPECIAL_INTEGER_VARIABLES);
-    special.chain(NAMED_VARIABLES_WITHOUT_SPACES).copied()
+    special
+        .chain(BASH_DYNAMIC_VARIABLES)
+        .chain(NAMED_VARIABLES_WITHOUT_SPACES)
+        .copied()
 }
 
 const NAMED_VARIABLES_WITHOUT_SPACES: &[&str] = &[
@@ -167,25 +180,19 @@ const NAMED_VARIABLES_WITHOUT_SPACES: &[&str] = &[
     "BASH_LINENO",
     "BASH_SUBSHELL",
     "EUID",
-    "EPOCHREALTIME",
-    "EPOCHSECONDS",
     "LINENO",
     "OPTIND",
     "PPID",
-    "RANDOM",
     "READLINE_ARGUMENT",
     "READLINE_MARK",
     "READLINE_POINT",
-    "SECONDS",
     "SHELLOPTS",
     "SHLVL",
-    "SRANDOM",
     "UID",
     "COLUMNS",
     "HISTFILESIZE",
     "HISTSIZE",
     "LINES",
-    "BASH_MONOSECONDS",
     "BASH_TRAPSIG",
     "FLAGS_ERROR",
     "FLAGS_FALSE",
@@ -378,13 +385,13 @@ pub(crate) const SAMPLE_WORDS: &[&str] = &[
     "uniform", "victor", "whiskey", "xray", "yankee", "zulu",
 ];
 
-/// `arithmeticBinaryTestOps`.
-pub(crate) const ARITHMETIC_BINARY_TEST_OPS: &[&str] = &["-eq", "-ne", "-lt", "-le", "-gt", "-ge"];
-
 /// The binary operators of `[[ .. ]]` in bash. An operator stands before the ones that it ends with.
 pub(crate) const BINARY_OPERATORS: [&str; 15] = [
-    "-nt", "-ot", "-ef", "==", "!=", "-eq", "-ne", "-lt", "-le", "-gt", "-ge", "=~", ">", "<", "=",
+    "-eq", "-ne", "-lt", "-le", "-gt", "-ge", "-nt", "-ot", "-ef", "==", "!=", "=~", ">", "<", "=",
 ];
+
+/// `arithmeticBinaryTestOps`.
+pub(crate) const ARITHMETIC_BINARY_TEST_OPS: &[&str] = BINARY_OPERATORS.split_at(6).0;
 
 /// `ShellCheck.Data.binaryTestOps`: also the operators that no shell has, and those of `[ .. ]`
 /// behind a backslash.
@@ -413,6 +420,12 @@ pub(crate) const ARITHMETIC_ASSIGNMENT_OPS: &[&str] = &[
 /// The variables whose value the shell expands when it prints a prompt.
 pub(crate) const PROMPT_VARIABLES: &[&str] = &["PS1", "PS2", "PS3", "PS4", "PROMPT_COMMAND"];
 
+/// The words that start a compound command.
+pub(crate) const COMPOUND_KEYWORDS: [&str; 6] = ["if", "case", "for", "while", "until", "select"];
+
+/// Those that start a loop.
+pub(crate) const LOOP_KEYWORDS: &[&str] = COMPOUND_KEYWORDS.split_at(2).1;
+
 /// The words that end a part of a compound command.
 pub(crate) const CLOSING_KEYWORDS: [&str; 7] = ["then", "else", "elif", "fi", "do", "done", "esac"];
 
@@ -425,9 +438,16 @@ pub(crate) const FLAGS_FOR_READ: &str = "sreu:n:N:i:p:a:t:";
 /// `flagsForMapfile`.
 pub(crate) const FLAGS_FOR_MAPFILE: &str = "d:n:O:s:u:C:c:t";
 
+/// The commands whose arguments can be assignments.
+pub const DECLARATION_COMMANDS: [&str; 5] = ["local", "declare", "export", "readonly", "typeset"];
+
 /// `declaringCommands`.
-pub(crate) const DECLARING_COMMANDS: &[&str] =
-    &["local", "declare", "export", "readonly", "typeset", "let"];
+pub(crate) fn declaring_commands() -> impl Iterator<Item = &'static str> {
+    DECLARATION_COMMANDS.into_iter().chain(["let"])
+}
+
+/// The commands that end a list with a message or a status, and do no work.
+pub(crate) const STATUS_COMMANDS: [&str; 5] = [":", "echo", "exit", "printf", "return"];
 
 /// `privilegeElevationCommands`.
 pub(crate) const PRIVILEGE_ELEVATION_COMMANDS: &[&str] = &["sudo", "doas", "run0"];

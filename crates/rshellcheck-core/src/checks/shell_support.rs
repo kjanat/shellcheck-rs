@@ -55,6 +55,8 @@ use crate::cfg::get_braced_modifier;
 use crate::cfg::get_braced_reference;
 use crate::cfg::is_variable_char;
 use crate::cfg::is_variable_name;
+use crate::data::BASH_DYNAMIC_VARIABLES;
+use crate::data::BASH_VARIABLES;
 use crate::dialect::Dialect;
 use crate::interface::PositionedComment;
 use crate::interface::Shell;
@@ -463,57 +465,6 @@ fn check_test_op(out: &mut Out, p: &Parameters, id: Id, op: &str, table: Bashism
     }
 }
 
-const BASH_VARS: &[&str] = &[
-    "OSTYPE",
-    "MACHTYPE",
-    "HOSTTYPE",
-    "HOSTNAME",
-    "DIRSTACK",
-    "EUID",
-    "UID",
-    "SHLVL",
-    "PIPESTATUS",
-    "SHELLOPTS",
-    "_",
-    "BASH",
-    "BASHOPTS",
-    "BASHPID",
-    "BASH_ALIASES",
-    "BASH_ARGC",
-    "BASH_ARGV",
-    "BASH_ARGV0",
-    "BASH_CMDS",
-    "BASH_COMMAND",
-    "BASH_EXECUTION_STRING",
-    "BASH_LINENO",
-    "BASH_LOADABLES_PATH",
-    "BASH_REMATCH",
-    "BASH_SOURCE",
-    "BASH_SUBSHELL",
-    "BASH_VERSINFO",
-    "COMP_CWORD",
-    "COMP_KEY",
-    "COMP_LINE",
-    "COMP_POINT",
-    "COMP_TYPE",
-    "COMP_WORDBREAKS",
-    "COMP_WORDS",
-    "COPROC",
-    "FUNCNAME",
-    "GROUPS",
-    "HISTCMD",
-    "MAPFILE",
-];
-
-const BASH_DYNAMIC_VARS: &[&str] = &[
-    "BASH_MONOSECONDS",
-    "EPOCHREALTIME",
-    "EPOCHSECONDS",
-    "RANDOM",
-    "SECONDS",
-    "SRANDOM",
-];
-
 const DASH_VARS: &[&str] = &["_"];
 
 /// `isAssigned var = any f (variableFlow params)`: every assignment the flow
@@ -525,8 +476,8 @@ fn is_assigned(p: &Parameters, name: &str) -> bool {
 }
 
 fn is_bash_variable(p: &Parameters, var: &str) -> bool {
-    let dyn_or_static =
-        BASH_DYNAMIC_VARS.contains(&var) || (BASH_VARS.contains(&var) && !is_assigned(p, var));
+    let dyn_or_static = BASH_DYNAMIC_VARIABLES.contains(&var)
+        || (BASH_VARIABLES.contains(&var) && !is_assigned(p, var));
     dyn_or_static && !(is_dash(p) && DASH_VARS.contains(&var))
 }
 
@@ -950,13 +901,11 @@ fn allowed_flags(name: &str, p: &Parameters) -> Option<Vec<&'static str>> {
             }
         }
         "ulimit" => {
+            let mut flags = vec!["H", "S", "a", "c", "d", "f", "n", "s", "t", "v"];
             if dash {
-                vec![
-                    "H", "S", "a", "c", "d", "f", "l", "m", "n", "p", "r", "s", "t", "v", "w",
-                ]
-            } else {
-                vec!["H", "S", "a", "c", "d", "f", "n", "s", "t", "v"]
+                flags.extend(["l", "m", "p", "r", "w"]);
             }
+            flags
         }
         "umask" => vec!["S"],
         "unset" => vec!["f", "v"],

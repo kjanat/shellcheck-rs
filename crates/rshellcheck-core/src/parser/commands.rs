@@ -28,6 +28,7 @@ use super::located_syntax_error::NestedText;
 use super::located_syntax_error::past;
 use super::located_syntax_error::without_quotes;
 use crate::data::CLOSING_KEYWORDS;
+use crate::data::DECLARATION_COMMANDS;
 use crate::interface::ErrorMessage;
 use crate::syntax_error::Construct;
 use crate::syntax_error::ErrorKind;
@@ -35,12 +36,14 @@ use reblessive::Stk;
 
 /// Which `readCmdSuffix` variant a command's arguments get: the plain one,
 /// `readModifierSuffix` (assignments stay assignments) or `readEvalSuffix`
-/// (a bare `(` is warned about before it fails).
+/// (a bare `(` is warned about before it fails) or `readLetSuffix` (each word
+/// is an expression, where it can be one).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum CmdSuffix {
     Plain,
     Modifier,
     Eval,
+    Let,
 }
 
 /// `readSeparator`'s `Maybe BackgroundOperator`: `;` or a newline, `&`, or
@@ -1117,24 +1120,17 @@ impl Parser {
             } else {
                 name
             };
-            let is_modifier = matches!(
-                effective.as_deref(),
-                Some("declare" | "export" | "local" | "readonly" | "typeset")
-            );
-            // `let`, `time`, `source` and `trap` are rare and parse much
+            // `time`, `source` and `trap` are rare and parse much
             // more than a word list. `stk.run` gives each its own future, so
             // the future of every other command stays small.
-            if effective.as_deref() == Some("let") {
-                suffix = stk.run(|stk| self.read_let_suffix(stk)).await?;
-            } else if effective.as_deref() == Some("time") {
+            if effective.as_deref() == Some("time") {
                 suffix = stk.run(|stk| self.read_time_suffix(stk)).await?;
             } else {
-                let kind = if is_modifier {
-                    CmdSuffix::Modifier
-                } else if effective.as_deref() == Some("eval") {
-                    CmdSuffix::Eval
-                } else {
-                    CmdSuffix::Plain
+                let kind = match effective.as_deref() {
+                    Some("eval") => CmdSuffix::Eval,
+                    Some("let") => CmdSuffix::Let,
+                    Some(name) if DECLARATION_COMMANDS.contains(&name) => CmdSuffix::Modifier,
+                    _ => CmdSuffix::Plain,
                 };
                 suffix = self.read_cmd_suffix(stk, kind).await?;
             }
@@ -1618,7 +1614,7 @@ impl Parser {
         }
     }
 
-    /// `readCmdSuffix = many1 (readIoRedirect <|> readCmdWord)` and its two
+    /// `readCmdSuffix = many1 (readIoRedirect <|> readCmdWord)` and its three
     /// variants. `many1` recovers only from a failure that consumed nothing,
     /// so a redirection, assignment or word that failed past its first
     /// character fails the command, and the cursor stays where it failed: a
@@ -1632,17 +1628,14 @@ impl Parser {
         let mut out = Vec::new();
         loop {
             self.spacing();
-            let rm = self.mark();
+            let rm = self.idx;
             match self.read_io_redirect(stk).await {
                 Ok(r) => {
                     out.push(r);
                     continue;
                 }
-                Err(()) => {
-                    if self.idx != rm.idx {
-                        return Err(());
-                    }
-                }
+                Err(()) if self.idx != rm => return Err(()),
+                Err(()) => {}
             }
             // Modifier commands (declare/export/local/readonly/typeset) parse
             // well-formed assignments as T_Assignment (readModifierSuffix).
@@ -1665,6 +1658,16 @@ impl Parser {
                 break;
             }
             let m = self.mark();
+            if kind == CmdSuffix::Let {
+                // The future of every other command stays small.
+                let read = stk.run(|stk| self.read_let_expression(stk)).await;
+                if let Some(expression) = read {
+                    out.push(expression);
+                    continue;
+                }
+                // `try readLetExpression` rewinds, and `readCmdWord` reads the word for what it is.
+                self.reset(m);
+            }
             self.skip_annotation_and_warn();
             if let Ok(w) = self.read_normal_word(stk).await {
                 out.push(w);
@@ -1748,35 +1751,10 @@ impl Parser {
                 InnerToken::T_Assignment { .. } => NestedText::AssignedIndex,
                 _ => NestedText::ArrayIndex,
             };
-            let indices: Option<&mut Vec<Token>> = match t.inner_mut() {
-                InnerToken::T_Assignment { indices, .. }
-                | InnerToken::TA_Variable { indices, .. } => Some(indices),
-                _ => None,
-            };
-            if let Some(indices) = indices {
-                let jobs: Vec<(usize, Position, String)> = indices
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(i, slot)| match &*slot.inner {
-                        InnerToken::T_UnparsedIndex { pos, str } => {
-                            Some((i, Self::local_pos(pos), str.clone()))
-                        }
-                        _ => None,
-                    })
-                    .collect();
-                for (i, pos, src) in jobs {
-                    let newtok = self.reparse_index(stk, (&pos, &src), is_assoc, text).await;
-                    if let Some(nt) = newtok {
-                        // Re-fetch the indices vec (borrow released after sub_parse).
-                        if let Some(slot) = match t.inner_mut() {
-                            InnerToken::T_Assignment { indices, .. }
-                            | InnerToken::TA_Variable { indices, .. } => indices.get_mut(i),
-                            _ => None,
-                        } {
-                            *slot = nt;
-                        }
-                    }
-                }
+            if let InnerToken::T_Assignment { indices, .. }
+            | InnerToken::TA_Variable { indices, .. } = t.inner_mut()
+            {
+                self.reparse_all(stk, indices, is_assoc, text).await;
             }
             // Reparse T_IndexedElement indices inside a T_Assignment's array value,
             // using the assignment's array name (fixIndexElement).
@@ -1786,6 +1764,25 @@ impl Parser {
                 for elem in elems.iter_mut() {
                     self.reparse_indexed_element(stk, elem, is_assoc).await;
                 }
+            }
+        }
+    }
+
+    /// Puts the token of each index in the place of its text.
+    async fn reparse_all(
+        &mut self,
+        stk: &mut Stk,
+        indices: &mut [Token],
+        is_assoc: bool,
+        text: NestedText,
+    ) {
+        for index in indices {
+            let InnerToken::T_UnparsedIndex { pos, str } = &*index.inner else {
+                continue;
+            };
+            let source = (&Self::local_pos(pos), str.as_str());
+            if let Some(read) = self.reparse_index(stk, source, is_assoc, text).await {
+                *index = read;
             }
         }
     }
@@ -1814,27 +1811,9 @@ impl Parser {
         elem: &mut Token,
         is_assoc: bool,
     ) {
-        if let InnerToken::T_IndexedElement { indices, .. } = &*elem.inner {
-            let jobs: Vec<(usize, Position, String)> = indices
-                .iter()
-                .enumerate()
-                .filter_map(|(i, slot)| match &*slot.inner {
-                    InnerToken::T_UnparsedIndex { pos, str } => {
-                        Some((i, Self::local_pos(pos), str.clone()))
-                    }
-                    _ => None,
-                })
-                .collect();
-            for (i, pos, src) in jobs {
-                let text = NestedText::AssignedIndex;
-                let newtok = self.reparse_index(stk, (&pos, &src), is_assoc, text).await;
-                if let Some(nt) = newtok
-                    && let InnerToken::T_IndexedElement { indices, .. } = elem.inner_mut()
-                    && let Some(slot) = indices.get_mut(i)
-                {
-                    *slot = nt;
-                }
-            }
+        if let InnerToken::T_IndexedElement { indices, .. } = elem.inner_mut() {
+            let text = NestedText::AssignedIndex;
+            self.reparse_all(stk, indices, is_assoc, text).await;
         }
     }
 
@@ -1962,67 +1941,19 @@ impl Parser {
         Some((raw, start))
     }
 
-    /// `readLetSuffix = many1 (readIoRedirect <|> try readLetExpression <|>
-    /// readCmdWord)`: `let` arguments as arithmetic expressions. Only the
-    /// expression sits behind a `try`, so a redirection or a word that failed
-    /// after consuming input fails the suffix, and with it the command:
-    /// `let "` is an unterminated string, not a `let` with no arguments.
-    pub(super) async fn read_let_suffix(&mut self, stk: &mut Stk) -> PResult<Vec<Token>> {
-        let mut out = Vec::new();
-        loop {
-            self.spacing();
-            let rm = self.mark();
-            match self.read_io_redirect(stk).await {
-                Ok(r) => {
-                    out.push(r);
-                    continue;
-                }
-                Err(()) => {
-                    if self.idx != rm.idx {
-                        return Err(());
-                    }
-                }
-            }
-            if self.skip_misplaced_directive(BEHIND_THE_COMMANDS) {
-                break;
-            }
-            let m = self.mark();
-            if let Some((raw, start)) = self.read_let_arg_raw(stk).await {
-                // kludgeAwayQuotes: strip matching surrounding quotes.
-                let chars: Vec<char> = raw.chars().collect();
-                let (unquoted, adj_pos) = if chars.len() >= 2
-                    && (chars[0] == '\'' || chars[0] == '"')
-                    && chars[0] == chars[chars.len() - 1]
-                {
-                    let mut p = start;
-                    p.column += 1;
-                    (chars[1..chars.len() - 1].iter().collect::<String>(), p)
-                } else {
-                    (raw.clone(), start)
-                };
-                if let Some(tok) = self
-                    .sub_parse_let_expression(stk, &adj_pos, &unquoted)
-                    .await
-                {
-                    out.push(tok);
-                    continue;
-                }
-            }
-            // `try readLetExpression` rewinds; `readCmdWord` reads the word
-            // for what it is, and a failure that consumed is the command's.
-            self.reset(m);
-            self.skip_annotation_and_warn();
-            if let Ok(w) = self.read_normal_word(stk).await {
-                out.push(w);
-            } else {
-                if self.idx != m.idx {
-                    self.commit();
-                    return Err(());
-                }
-                break;
-            }
+    /// `readLetExpression`: an argument of `let` as an expression.
+    async fn read_let_expression(&mut self, stk: &mut Stk) -> Option<Token> {
+        let (raw, mut start) = self.read_let_arg_raw(stk).await?;
+        // `kludgeAwayQuotes`: strip matching surrounding quotes.
+        let unquoted = ['\'', '"'].into_iter().find_map(|quote| {
+            let rest = raw.strip_prefix(quote)?;
+            rest.strip_suffix(quote)
+        });
+        if unquoted.is_some() {
+            start.column += 1;
         }
-        Ok(out)
+        self.sub_parse_let_expression(stk, &start, unquoted.unwrap_or(&raw))
+            .await
     }
 
     /// `validateCommand` (Parser.hs): emit SC1127 when a command word is really

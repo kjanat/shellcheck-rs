@@ -7,19 +7,20 @@
 //! bash parses backticks and the text of a here document when the command runs. A sourced file is
 //! another script. The walk skips all three.
 
+use crate::data::COMPOUND_KEYWORDS;
 use std::cell::Cell;
 use std::cell::OnceCell;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ops::Range;
 
-use super::ALMOST_SPACE_CHARS;
 use super::DetailedParse;
 use super::ParseNote;
 use super::ParseOutput;
 use super::Parser;
 use super::Position;
 use super::located_syntax_error::Offsets;
+use super::looks_blank;
 use super::syntax_errors::openings_of;
 use crate::ast::ConditionType;
 use crate::ast::Id;
@@ -39,11 +40,6 @@ const REFUSED_BY_BASH: i64 = 9003;
 /// A no-break space, `[[ a ]`, `{a`, and `if[`, `if#`, `if!` and `if:`. The parser reads the space,
 /// the test or the keyword that the author meant, and bash reads other commands from there on.
 pub(super) const READ_AS_MEANT: [i64; 7] = [1018, 1033, 1054, 1069, 1099, 1129, 1130];
-
-/// The words that start a compound command of bash.
-const OPENINGS: [&str; 9] = [
-    "if", "while", "until", "for", "select", "case", "function", "{", "[[",
-];
 
 /// A place where bash stops reading the script.
 pub struct Refusal {
@@ -387,9 +383,8 @@ impl<'a> Text<'a> {
             return Vec::new();
         }
         let ends = words.iter().filter_map(|word| self.span_of(word));
-        let is_blank = |c: &&char| **c == ' ' || **c == '\t' || ALMOST_SPACE_CHARS.contains(**c);
         ends.map(|(_, end)| {
-            let blanks = self.read().0[end..].iter().take_while(is_blank);
+            let blanks = self.read().0[end..].iter().take_while(|c| looks_blank(**c));
             end..end + blanks.count()
         })
         .collect()
@@ -581,8 +576,9 @@ impl<'a> Text<'a> {
 
     /// Where a word starts that opens a compound command.
     fn start_of_a_compound(&self, word: &Token) -> Option<usize> {
-        let mut spans = OPENINGS
-            .iter()
+        let mut spans = COMPOUND_KEYWORDS
+            .into_iter()
+            .chain(["function", "{", "[["])
             .filter_map(|opening| self.unquoted_span_of(word, opening));
         spans.next().map(|(start, _)| start)
     }

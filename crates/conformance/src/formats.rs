@@ -11,14 +11,13 @@
 //! sampled script whose findings differ is skipped, and the summary counts it. Those findings are
 //! what `real-scripts` reports.
 
+use crate::workers::in_parallel;
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
 use std::process::Stdio;
-use std::sync::atomic::AtomicUsize;
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use actions_rs::Annotation;
@@ -102,7 +101,8 @@ pub fn run(args: &Args, sample: Option<&Sample>) -> Result<bool, String> {
         .flat_map(|script| FORMATS.map(|format| (script.as_path(), format)))
         .collect();
     let shell = args.shell.as_deref();
-    let printed = in_parallel(&runs, |(script, format)| {
+    let workers = std::thread::available_parallelism().map_or(1, NonZeroUsize::get);
+    let printed = in_parallel(&runs, workers, |(script, format)| {
         compare(&oracle, &port, format, shell, script)
     })?;
 
@@ -194,44 +194,6 @@ fn built_binary(messages: &str) -> Option<PathBuf> {
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
         .filter(|message| message["target"]["name"] == "rshellcheck")
         .find_map(|message| message["executable"].as_str().map(PathBuf::from))
-}
-
-/// What `work` gives for each of `items`, in order.
-fn in_parallel<Item: Sync, Done: Send>(
-    items: &[Item],
-    work: impl Fn(&Item) -> Result<Done, String> + Sync,
-) -> Result<Vec<Done>, String> {
-    let workers = std::thread::available_parallelism().map_or(1, NonZeroUsize::get);
-    let next = AtomicUsize::new(0);
-    let shares: Vec<Result<Vec<(usize, Done)>, String>> = std::thread::scope(|scope| {
-        let mut running = Vec::with_capacity(workers);
-        for _ in 0..workers {
-            running.push(scope.spawn(|| {
-                let mut done = Vec::new();
-                loop {
-                    let index = next.fetch_add(1, Ordering::Relaxed);
-                    let Some(item) = items.get(index) else {
-                        return Ok(done);
-                    };
-                    done.push((index, work(item)?));
-                }
-            }));
-        }
-        running
-            .into_iter()
-            .map(|worker| {
-                worker
-                    .join()
-                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-            })
-            .collect()
-    });
-    let mut done = Vec::with_capacity(items.len());
-    for share in shares {
-        done.extend(share?);
-    }
-    done.sort_unstable_by_key(|(index, _)| *index);
-    Ok(done.into_iter().map(|(_, done)| done).collect())
 }
 
 /// Run both commands on `script` in one format.

@@ -49,6 +49,7 @@ mod snapshot;
 mod syntax_errors;
 mod unanswered;
 mod validity;
+mod workers;
 #[cfg(test)]
 mod workflow;
 

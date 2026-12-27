@@ -10,6 +10,7 @@
 //! than the one where the port stops, so the run names these scripts as well. A script that no shell
 //! gives an answer for fails the run with an error, because it may be one of those that this counts.
 
+use crate::workers::in_parallel;
 use std::path::Path;
 use std::process::Command;
 use std::rc::Rc;
@@ -62,34 +63,9 @@ impl Refused {
             })
             .map(|(path, _)| *path)
             .collect();
-        let judge_share = |worker: usize| -> Result<Vec<_>, String> {
-            let share = paths.iter().enumerate().skip(worker).step_by(workers);
-            share
-                .filter_map(|(index, path)| {
-                    let judged = judge(path, shell).transpose()?;
-                    Some(judged.map(|judged| (index, judged)))
-                })
-                .collect()
-        };
-        let shares: Result<Vec<_>, String> = std::thread::scope(|scope| {
-            let mut running = Vec::with_capacity(workers);
-            for worker in 0..workers {
-                let judge_share = &judge_share;
-                running.push(scope.spawn(move || judge_share(worker)));
-            }
-            running
-                .into_iter()
-                .map(|worker| {
-                    worker
-                        .join()
-                        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-                })
-                .collect()
-        });
-        let mut judged = shares?.concat();
-        judged.sort_by_key(|(index, _)| *index);
+        let judged = in_parallel(&paths, workers, |path| judge(path, shell))?;
         let mut refused = Self::default();
-        for (_, judged) in judged {
+        for judged in judged.into_iter().flatten() {
             match judged {
                 Judged::Valid(report) => refused.valid.push(report),
                 Judged::Unjudged(report) => refused.unjudged.push(report),
@@ -277,7 +253,7 @@ fn options(shell: &str) -> &'static [&'static [&'static str]] {
     match shell {
         "bash" => &[
             &["--noprofile", "--norc", "-n"],
-            &["--noprofile", "--norc", "-O", "extglob", "-n"],
+            &crate::syntax_errors::BASH_OPTIONS,
         ],
         "busybox" => &[&["sh", "-n"]],
         _ => &[&["-n"]],

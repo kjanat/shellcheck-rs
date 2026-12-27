@@ -484,6 +484,11 @@ const UNICODE_SINGLE_QUOTES: &str = "\u{2018}\u{2019}";
 pub const ALMOST_SPACE_CHARS: &str =
     "\u{A0}\u{2002}\u{2003}\u{2004}\u{2005}\u{2006}\u{2007}\u{2008}\u{2009}\u{200B}\u{202F}";
 
+/// Whether `c` leaves a space on its line: a space, a tab, or one that only looks like it.
+fn looks_blank(c: char) -> bool {
+    matches!(c, ' ' | '\t') || ALMOST_SPACE_CHARS.contains(c)
+}
+
 /// True if `c` terminates a glob character class body (`readClass`'s inner
 /// literal run). This is `customEnd ("]") ++ standardEnd` from `readNormalLiteralPart`,
 /// where `standardEnd = "[{}" ++ quotableChars ++ extglobStartChars ++ unicodeDoubleQuotes`.
@@ -2085,6 +2090,26 @@ fn keywords_of(p: &Parser) -> Vec<Range<usize>> {
         .collect()
 }
 
+/// What a parse gives that failed, with the first `completed` of its notes.
+async fn without_a_tree(p: &mut Parser, stk: &mut Stk, completed: usize) -> DetailedParse {
+    let mut notes = p.problems.clone();
+    notes.extend(p.notes.iter().take(completed).cloned());
+    notes.extend(p.failure_notes());
+    let syntax_error = p.fatal_syntax_error(stk).await;
+    DetailedParse {
+        output: ParseOutput {
+            root: None,
+            notes,
+            positions: BTreeMap::new(),
+            sources: std::mem::take(&mut p.sources),
+        },
+        syntax_error,
+        dialect: p.parse_dialect,
+        keywords: keywords_of(p),
+        misread: Vec::new(),
+    }
+}
+
 /// [`parse_to_output`], on the heap stack `stk`.
 async fn parse_to_output_on(p: &mut Parser, stk: &mut Stk) -> DetailedParse {
     let root = p.read_script_file(stk).await;
@@ -2101,22 +2126,7 @@ async fn parse_to_output_on(p: &mut Parser, stk: &mut Stk) -> DetailedParse {
         // Haskell `parseShell`'s `Left err` branch: prRoot = Nothing, so no
         // analysis runs at all. Retain notes only from completed top-level
         // statements; speculative notes from the failing statement are discarded.
-        let mut notes = p.problems.clone();
-        notes.extend(p.notes.iter().take(p.completed_notes).cloned());
-        notes.extend(p.failure_notes());
-        let syntax_error = p.fatal_syntax_error(stk).await;
-        return DetailedParse {
-            output: ParseOutput {
-                root: None,
-                notes,
-                positions: BTreeMap::new(),
-                sources: std::mem::take(&mut p.sources),
-            },
-            syntax_error,
-            dialect: p.parse_dialect,
-            keywords: keywords_of(p),
-            misread: Vec::new(),
-        };
+        return without_a_tree(p, stk, p.completed_notes).await;
     }
     // Reattach here-doc bodies collected during parsing.
     let root = root.map(|r| p.reattach_heredocs(r, 0));
@@ -2132,21 +2142,7 @@ async fn parse_to_output_on(p: &mut Parser, stk: &mut Stk) -> DetailedParse {
     // failure is the file's: `mapM` in the parser monad has nothing to recover
     // with, so there is no tree to analyse after it.
     if p.has_committed_failure() {
-        let mut notes = p.problems.clone();
-        notes.extend(p.failure_notes());
-        let syntax_error = p.fatal_syntax_error(stk).await;
-        return DetailedParse {
-            output: ParseOutput {
-                root: None,
-                notes,
-                positions: BTreeMap::new(),
-                sources: std::mem::take(&mut p.sources),
-            },
-            syntax_error,
-            dialect: p.parse_dialect,
-            keywords: keywords_of(p),
-            misread: Vec::new(),
-        };
+        return without_a_tree(p, stk, 0).await;
     }
     // Parse succeeded (we always return a tree in the slice); emit notes+problems.
     let mut notes = p.problems.clone();

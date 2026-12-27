@@ -2325,3 +2325,21 @@ fn wrong_tests_inside_each_other_take_no_longer_than_others() {
         assert_eq!(errors.count(), 41, "{open}");
     }
 }
+
+/// `find` runs a shell under any name and path, and `-o` binds each test of a name the same.
+#[test]
+fn find_knows_every_shell_and_every_test_of_a_name() {
+    for shell in ["/bin/sh", "/usr/bin/env bash", "zsh", "busybox ash", "mksh"] {
+        let script = format!("find . -exec {shell} -c 'rm {{}}' \\;");
+        assert!(codes(Shell::Bash, &script).contains(&2156), "{script}");
+        let script = format!("find . -exec {shell} -c 'rm \"$1\"' _ {{}} \\;");
+        assert!(!codes(Shell::Bash, &script).contains(&2156), "{script}");
+    }
+    assert!(!codes(Shell::Bash, "find . -exec csharp -c 'rm {}' \\;").contains(&2156));
+    for test in ["-name", "-path", "-ipath", "-lname", "-ilname", "-regex"] {
+        let script = format!("find . {test} a -o {test} b -print");
+        assert!(codes(Shell::Bash, &script).contains(&2146), "{script}");
+        let script = format!("find . \\( {test} a -o {test} b \\) -print");
+        assert!(!codes(Shell::Bash, &script).contains(&2146), "{script}");
+    }
+}

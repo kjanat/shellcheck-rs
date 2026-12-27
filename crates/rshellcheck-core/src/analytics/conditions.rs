@@ -83,10 +83,7 @@ pub(super) fn check_shorthand_if(params: &Parameters, x: &Token, out: &mut Out) 
         let cmd = &commands[0];
         is_assignment(cmd)
             || get_command_basename(cmd).is_some_and(|name| {
-                matches!(
-                    name.as_str(),
-                    "echo" | "exit" | "return" | "printf" | "true" | ":"
-                )
+                name == "true" || crate::data::STATUS_COMMANDS.contains(&name.as_str())
             })
     } else {
         false
@@ -367,216 +364,104 @@ struct TwoConstants {
 
 /// SC2055 / SC2056 / SC2252 — `checkOrNeq`. ShellCheck also warns where the value can equal both.
 pub(super) fn check_or_neq(params: &Parameters, t: &Token, out: &mut Out) {
-    let found = two_different_constants(params, t).filter(|found| !found.can_equal_both);
+    let found = two_constants(params, t, true).filter(|found| !found.can_equal_both);
     out.extend(found.map(|found| found.warning));
 }
 
 /// SC2333 / SC2334 — `checkAndEq`. ShellCheck also warns where the value can equal both.
 pub(super) fn check_and_eq(params: &Parameters, t: &Token, out: &mut Out) {
-    let found = two_equal_constants(params, t).filter(|found| !found.can_equal_both);
+    let found = two_constants(params, t, false).filter(|found| !found.can_equal_both);
     out.extend(found.map(|found| found.warning));
 }
 
 /// The warnings that `check_or_neq` and `check_and_eq` withhold.
 pub(super) fn withheld_equal_constants(params: &Parameters, t: &Token, out: &mut Out) {
-    let found = two_different_constants(params, t)
-        .or_else(|| two_equal_constants(params, t))
+    let found = two_constants(params, t, true)
+        .or_else(|| two_constants(params, t, false))
         .filter(|found| found.can_equal_both);
     out.extend(found.map(|found| found.warning));
 }
 
-/// Two tests with `!=`, joined by "or".
-fn two_different_constants(params: &Parameters, t: &Token) -> Option<TwoConstants> {
+/// Two tests of one value, each with a constant, of which one always fits (`is_or`) or never both.
+fn two_constants(params: &Parameters, t: &Token, is_or: bool) -> Option<TwoConstants> {
+    use InnerToken::T_AndIf;
     use InnerToken::T_OrIf;
     use InnerToken::TA_Binary;
-    use InnerToken::TC_Binary;
+    use InnerToken::TC_And;
     use InnerToken::TC_Or;
-    let found = |code, connective: &str, op: &str, value, first, second| {
-        let message = format!("You probably wanted {connective} here, otherwise it's always true.");
-        Some(TwoConstants {
-            warning: make_comment(Severity::WarningC, t.id(), code, &message),
-            // A test with a number that the shell refuses fails, so the other one decides.
-            can_equal_both: can_equal_both(params, op == "-ne", true, value, first, second),
-        })
+    let (level, first, second) = match &*t.inner {
+        // `[ x != y -o x != z ]` and `[ x = y -a x = z ]`
+        TC_Or { typ, lhs, rhs, .. } if is_or => (Level::Test(*typ), plain(lhs)?, plain(rhs)?),
+        TC_And { typ, lhs, rhs, .. } if !is_or => (Level::Test(*typ), plain(lhs)?, plain(rhs)?),
+        TA_Binary { op, lhs, rhs } if op == if is_or { "||" } else { "&&" } => {
+            (Level::Arithmetic, plain(lhs)?, plain(rhs)?)
+        }
+        // `[ x != y ] || [ x != z ]` and `[ x = y ] && [ x = z ]`. Both lookups are pure, and their
+        // order does not change the result. The right side is a single command. It goes first, and
+        // a chain whose right side is no test skips the walk down its left side.
+        T_OrIf { lhs, rhs } if is_or => {
+            let second = get_expr(params, rhs, is_or)?;
+            (Level::Command, get_expr(params, lhs, is_or)?, second)
+        }
+        T_AndIf { lhs, rhs } if !is_or => {
+            let second = get_expr(params, rhs, is_or)?;
+            (Level::Command, get_expr(params, lhs, is_or)?, second)
+        }
+        _ => return None,
     };
-    match &*t.inner {
-        // Test-level "or": [ x != y -o x != z ]
-        TC_Or { typ, lhs, rhs, .. } => {
-            if let (
-                TC_Binary {
-                    op: op1,
-                    lhs: lhs1,
-                    rhs: rhs1,
-                    ..
-                },
-                TC_Binary {
-                    op: op2,
-                    lhs: lhs2,
-                    rhs: rhs2,
-                    ..
-                },
-            ) = (&*lhs.inner, &*rhs.inner)
-                && op1 == op2
-                && (op1 == "-ne" || op1 == "!=")
-                && lhs1 == lhs2
-                && rhs1 != rhs2
-                && !is_glob(rhs1)
-                && !is_glob(rhs2)
-            {
-                let connective = if *typ == ConditionType::SingleBracket {
-                    "-a"
-                } else {
-                    "&&"
-                };
-                let reader = Reader::Test(*typ);
-                return found(2055, connective, op1, lhs1, (reader, rhs1), (reader, rhs2));
-            }
+    let op = first.op.as_str();
+    let (constant1, constant2) = (&first.constant, &second.constant);
+    let is_decided = match (level, is_or) {
+        (Level::Arithmetic, true) => op == "!=",
+        (Level::Arithmetic, false) => {
+            op == "==" && is_literal_number(constant1) && is_literal_number(constant2)
         }
-        // Arithmetic "or"
-        TA_Binary { op, lhs, rhs } if op == "||" => {
-            if let (
-                TA_Binary {
-                    op: o1,
-                    lhs: w1,
-                    rhs: rhs1,
-                },
-                TA_Binary {
-                    op: o2,
-                    lhs: w2,
-                    rhs: rhs2,
-                },
-            ) = (&*lhs.inner, &*rhs.inner)
-                && o1 == "!="
-                && o2 == "!="
-                && w1 == w2
-            {
-                let reader = Reader::Arithmetic;
-                return found(2056, "&&", "-ne", w1, (reader, rhs1), (reader, rhs2));
-            }
+        (_, true) => {
+            matches!(op, "-ne" | "!=")
+                && constant1 != constant2
+                && !is_glob(constant1)
+                && !is_glob(constant2)
         }
-        // Command-level "or": [ x != y ] || [ x != z ]
-        T_OrIf { lhs, rhs } => {
-            // Both lookups are pure, and their order does not change the result.
-            // The right side is a single command. It goes first, and a chain whose
-            // right side is no test skips the walk down its left side.
-            if let Some(second) = or_get_expr(params, rhs)
-                && let Some(first) = or_get_expr(params, lhs)
-                && first.op == second.op
-                && (first.op == "-ne" || first.op == "!=")
-                && first.value == second.value
-                && first.constant != second.constant
-                && !is_glob(&first.constant)
-                && !is_glob(&second.constant)
-            {
-                return found(
-                    2252,
-                    "&&",
-                    &first.op,
-                    &first.value,
-                    (Reader::Test(first.typ), &first.constant),
-                    (Reader::Test(second.typ), &second.constant),
-                );
-            }
-        }
-        _ => {}
+        (_, false) => constant1 != constant2 && check_and_eq_operands(op, constant1, constant2),
+    };
+    if op != second.op || !is_decided || first.value != second.value {
+        return None;
     }
-    None
+    let code = match (level, is_or) {
+        (Level::Test(_), true) => 2055,
+        (Level::Arithmetic, true) => 2056,
+        (Level::Command, true) => 2252,
+        (Level::Arithmetic, false) => 2334,
+        (_, false) => 2333,
+    };
+    let connective = match (level, is_or) {
+        (Level::Test(ConditionType::SingleBracket), true) => "-a",
+        (Level::Test(ConditionType::SingleBracket), false) => "-o",
+        (_, true) => "&&",
+        (_, false) => "||",
+    };
+    let message = format!("You probably wanted {connective} here, otherwise it's always {is_or}.");
+    let are_numbers = matches!(level, Level::Arithmetic) || matches!(op, "-ne" | "-eq");
+    Some(TwoConstants {
+        warning: make_comment(Severity::WarningC, t.id(), code, &message),
+        // For `is_or`, a test with a number that the shell refuses fails, so the other one decides.
+        can_equal_both: can_equal_both(
+            params,
+            are_numbers,
+            is_or,
+            &first.value,
+            (first.reader, constant1),
+            (second.reader, constant2),
+        ),
+    })
 }
 
-/// Two tests with `=`, joined by "and".
-fn two_equal_constants(params: &Parameters, t: &Token) -> Option<TwoConstants> {
-    use InnerToken::T_AndIf;
-    use InnerToken::TA_Binary;
-    use InnerToken::TC_And;
-    use InnerToken::TC_Binary;
-    let found = |code, connective: &str, op: &str, value, first, second| {
-        let message =
-            format!("You probably wanted {connective} here, otherwise it's always false.");
-        Some(TwoConstants {
-            warning: make_comment(Severity::WarningC, t.id(), code, &message),
-            can_equal_both: can_equal_both(params, op == "-eq", false, value, first, second),
-        })
-    };
-    match &*t.inner {
-        // Test-level "and": [ x = y -a x = z ]
-        TC_And { typ, lhs, rhs, .. } => {
-            if let (
-                TC_Binary {
-                    op: op1,
-                    lhs: lhs1,
-                    rhs: rhs1,
-                    ..
-                },
-                TC_Binary {
-                    op: op2,
-                    lhs: lhs2,
-                    rhs: rhs2,
-                    ..
-                },
-            ) = (&*lhs.inner, &*rhs.inner)
-                && op1 == op2
-                && lhs1 == lhs2
-                && rhs1 != rhs2
-                && check_and_eq_operands(op1, rhs1, rhs2)
-            {
-                let connective = if *typ == ConditionType::SingleBracket {
-                    "-o"
-                } else {
-                    "||"
-                };
-                let reader = Reader::Test(*typ);
-                return found(2333, connective, op1, lhs1, (reader, rhs1), (reader, rhs2));
-            }
-        }
-        // Arithmetic "and"
-        TA_Binary { op, lhs, rhs } if op == "&&" => {
-            if let (
-                TA_Binary {
-                    op: o1,
-                    lhs: lhs1,
-                    rhs: rhs1,
-                },
-                TA_Binary {
-                    op: o2,
-                    lhs: lhs2,
-                    rhs: rhs2,
-                },
-            ) = (&*lhs.inner, &*rhs.inner)
-                && o1 == "=="
-                && o2 == "=="
-                && lhs1 == lhs2
-                && is_literal_number(rhs1)
-                && is_literal_number(rhs2)
-            {
-                let reader = Reader::Arithmetic;
-                return found(2334, "||", "-eq", lhs1, (reader, rhs1), (reader, rhs2));
-            }
-        }
-        // Command-level "and": [ x = y ] && [ x = z ]
-        T_AndIf { lhs, rhs } => {
-            // Both lookups are pure, and their order does not change the result.
-            // The right side is a single command. It goes first, and a chain whose
-            // right side is no test skips the walk down its left side.
-            if let Some(second) = and_get_expr(params, rhs)
-                && let Some(first) = and_get_expr(params, lhs)
-                && first.op == second.op
-                && first.value == second.value
-                && first.constant != second.constant
-                && check_and_eq_operands(&first.op, &first.constant, &second.constant)
-            {
-                return found(
-                    2333,
-                    "||",
-                    &first.op,
-                    &first.value,
-                    (Reader::Test(first.typ), &first.constant),
-                    (Reader::Test(second.typ), &second.constant),
-                );
-            }
-        }
-        _ => {}
-    }
-    None
+/// Where two tests are joined.
+#[derive(Clone, Copy)]
+enum Level {
+    Test(ConditionType),
+    Arithmetic,
+    Command,
 }
 
 /// What reads a constant.
@@ -2050,53 +1935,42 @@ fn words_can_be_equal(x: &Token, y: &Token) -> bool {
 
 /// A test such as `[ $x = y ]`.
 struct TestAgainstConstant {
-    typ: ConditionType,
+    reader: Reader,
     value: Token,
     op: String,
     constant: Token,
 }
 
-/// `getExpr` of `checkOrNeq`. It fetches x and y in `T_OrIf x (T_OrIf y z)`.
-fn or_get_expr(params: &Parameters, x: &Token) -> Option<TestAgainstConstant> {
-    let x = match &*x.inner {
-        InnerToken::T_OrIf { .. } => params.list_head(x),
-        _ => x.clone(),
+/// A test as it stands, the constant behind the operator.
+fn plain(t: &Token) -> Option<TestAgainstConstant> {
+    let (reader, lhs, op, rhs) = match &*t.inner {
+        InnerToken::TC_Binary { typ, op, lhs, rhs } => (Reader::Test(*typ), lhs, op, rhs),
+        InnerToken::TA_Binary { op, lhs, rhs } => (Reader::Arithmetic, lhs, op, rhs),
+        _ => return None,
     };
-    cmd_level_get_expr(&x, |t| match t {
-        InnerToken::T_OrIf { lhs, .. } => Some(lhs),
-        _ => None,
+    Some(TestAgainstConstant {
+        reader,
+        value: lhs.clone(),
+        op: op.clone(),
+        constant: rhs.clone(),
     })
 }
 
-/// `getExpr` of `checkAndEq`. It fetches x and y in
-/// `T_AndIf x (T_AndIf y z)`.
-fn and_get_expr(params: &Parameters, x: &Token) -> Option<TestAgainstConstant> {
-    let x = match &*x.inner {
-        InnerToken::T_AndIf { .. } => params.list_head(x),
-        _ => x.clone(),
-    };
-    cmd_level_get_expr(&x, |t| match t {
-        InnerToken::T_AndIf { lhs, .. } => Some(lhs),
-        _ => None,
-    })
-}
-
-/// The shared part of the `getExpr` of `checkOrNeq` and `checkAndEq`. The
-/// two differ only in the list operator they look through, and `list_lhs`
-/// returns the left side of that operator.
-fn cmd_level_get_expr(
-    mut x: &Token,
-    list_lhs: fn(&InnerToken) -> Option<&Token>,
-) -> Option<TestAgainstConstant> {
+/// `getExpr` of `checkOrNeq` (`is_or`) and `checkAndEq`. It fetches x and y in
+/// `T_OrIf x (T_OrIf y z)`.
+fn get_expr(params: &Parameters, x: &Token, is_or: bool) -> Option<TestAgainstConstant> {
     use InnerToken::T_Condition;
     use InnerToken::T_Pipeline;
     use InnerToken::T_Redirecting;
     use InnerToken::TC_Binary;
+    let is_a_list = match &*x.inner {
+        InnerToken::T_OrIf { .. } => is_or,
+        InnerToken::T_AndIf { .. } => !is_or,
+        _ => false,
+    };
+    let head = is_a_list.then(|| params.list_head(x));
+    let mut x = head.as_ref().unwrap_or(x);
     loop {
-        if let Some(lhs) = list_lhs(&x.inner) {
-            x = lhs;
-            continue;
-        }
         x = match &*x.inner {
             T_Pipeline { commands, .. } if commands.len() == 1 => &commands[0],
             T_Redirecting { cmd, .. } => cmd,
@@ -2104,7 +1978,7 @@ fn cmd_level_get_expr(
             TC_Binary { typ, op, lhs, rhs } => {
                 let (value, op, constant) = orient(lhs, op, rhs)?;
                 return Some(TestAgainstConstant {
-                    typ: *typ,
+                    reader: Reader::Test(*typ),
                     value,
                     op,
                     constant,

@@ -11,11 +11,13 @@ use crate::analyzer_lib::warn;
 use crate::ast::Id;
 use crate::ast::InnerToken;
 use crate::ast::Token;
+use crate::ast_lib::basename;
 use crate::ast_lib::get_literal_string;
 use crate::ast_lib::get_literal_string_def;
 use crate::ast_lib::is_glob;
 use crate::ast_lib::only_literal_string;
 use crate::data::FIND_ACTIONS_WITH_A_COMMAND;
+use crate::dialect::Dialect;
 
 pub(super) fn check_find_name_glob() -> CommandCheck {
     CommandCheck::new(Basename("find"), |_p, t, out| {
@@ -210,7 +212,7 @@ fn find_is_leading_flag(flag: &str) -> bool {
 fn injectable_pred(idx: usize, arg: &str) -> bool {
     match idx {
         0 => FIND_ACTIONS_WITH_A_COMMAND.contains(&arg),
-        1 => matches!(arg, "sh" | "bash" | "dash" | "ksh"),
+        1 => Dialect::from_name(&basename(arg)).is_some(),
         2 => arg == "-c",
         _ => false,
     }
@@ -255,27 +257,18 @@ fn fap_is_param(t: &Token, strs: &[&str]) -> bool {
 }
 
 fn fap_is_match(t: &Token) -> bool {
-    fap_is_param(
-        t,
-        &[
-            "-name",
-            "-regex",
-            "-iname",
-            "-iregex",
-            "-wholename",
-            "-iwholename",
-        ],
-    )
+    get_literal_string(t).is_some_and(|s| find_accepts_glob(&s))
 }
 
 fn fap_is_action(t: &Token) -> bool {
-    fap_is_param(
-        t,
-        &[
-            "-exec", "-execdir", "-delete", "-print", "-print0", "-fls", "-fprint", "-fprint0",
-            "-fprintf", "-ls", "-ok", "-okdir", "-printf",
-        ],
-    )
+    fap_is_param(t, &FIND_ACTIONS_WITH_A_COMMAND)
+        || fap_is_param(
+            t,
+            &[
+                "-delete", "-fls", "-fprint", "-fprint0", "-fprintf", "-ls", "-print", "-print0",
+                "-printf",
+            ],
+        )
 }
 
 #[cfg(test)]

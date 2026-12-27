@@ -163,10 +163,9 @@ fn env_words_set_options(words: &[String]) -> bool {
 }
 
 fn env_prefix_word(word: &str) -> bool {
-    matches!(
-        word,
-        "-" | "--" | "-i" | "--ignore-environment" | "-v" | "--debug"
-    ) || (!word.starts_with('-') && word.contains('='))
+    matches!(word, "-" | "--")
+        || crate::ast_lib::ENV_FLAGS.contains(&word)
+        || (!word.starts_with('-') && word.contains('='))
 }
 
 const PRECOMMAND_MODIFIERS: [&str; 6] = ["-", "builtin", "command", "exec", "nocorrect", "noglob"];

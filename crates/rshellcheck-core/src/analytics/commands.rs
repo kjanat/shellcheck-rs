@@ -1123,9 +1123,8 @@ fn spurious_cleanup(t: &Token) -> bool {
         && commands.len() == 1
     {
         let cmd = &commands[0];
-        let is_match = get_command_name(cmd).is_some_and(|name| {
-            matches!(name.as_str(), ":" | "echo" | "exit" | "printf" | "return")
-        });
+        let is_match = get_command_name(cmd)
+            .is_some_and(|name| crate::data::STATUS_COMMANDS.contains(&name.as_str()));
         return is_match || is_assignment(cmd);
     }
     false

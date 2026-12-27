@@ -41,8 +41,10 @@ use crate::cfg::get_gnu_opts;
 use crate::cfg::get_unquoted_literal;
 use crate::cfg::is_variable_name;
 use crate::cfg::may_become_multiple_args;
-use crate::data::DECLARING_COMMANDS;
+use crate::data::BASH_DYNAMIC_VARIABLES;
+use crate::data::DECLARATION_COMMANDS;
 use crate::data::FLAGS_FOR_READ;
+use crate::data::declaring_commands;
 use crate::dialect::Dialect;
 use crate::interface::Shell;
 use std::collections::BTreeMap;
@@ -110,14 +112,10 @@ fn stable_trap_variables(params: &Parameters, trap: &Token, action: &Token) -> H
     assigned.retain(|n| {
         !changed.contains(n)
             && !n.starts_with("BASH")
+            && !BASH_DYNAMIC_VARIABLES.contains(&n.as_str())
             && !matches!(
                 n.as_str(),
-                "RANDOM"
-                    | "SRANDOM"
-                    | "SECONDS"
-                    | "EPOCHSECONDS"
-                    | "EPOCHREALTIME"
-                    | "LINENO"
+                "LINENO"
                     | "_"
                     | "REPLY"
                     | "OPTIND"
@@ -168,9 +166,9 @@ fn trap_execution_is_visible(
     };
     let safe_command = |name: &str, words: &[Token]| {
         match name {
-            "eval" | "." | "source" | "unset" | "declare" | "typeset" | "local" | "export"
-            | "readonly" | "getopts" | "let" | "builtin" | "enable" | "alias" | "unalias"
-            | "trap" | "mapfile" | "readarray" | "wait" | "bind" => false,
+            name if DECLARATION_COMMANDS.contains(&name) => false,
+            "eval" | "." | "source" | "unset" | "getopts" | "let" | "builtin" | "enable"
+            | "alias" | "unalias" | "trap" | "mapfile" | "readarray" | "wait" | "bind" => false,
             "read" => words.len() == 1, // only the excluded implicit REPLY
             "command" => words
                 .get(1)
@@ -705,7 +703,7 @@ pub(super) fn check_multiple_declaring(cmd: &'static str) -> CommandCheck {
             let Some(lit) = get_unquoted_literal(arg) else {
                 continue;
             };
-            if DECLARING_COMMANDS.contains(&lit.as_str()) {
+            if declaring_commands().any(|command| command == lit) {
                 err(
                     out,
                     get_command_token_or_this(arg).id(),

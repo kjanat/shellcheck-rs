@@ -11,6 +11,7 @@ use crate::ast::Token;
 use crate::ast_lib;
 use crate::ast_lib::oversimplify_concat;
 use crate::cfg::get_bsd_opts;
+use crate::data::DECLARATION_COMMANDS;
 
 pub(super) fn check_sudo_args(cmd: &'static str) -> CommandCheck {
     CommandCheck::new(Basename(cmd), move |_params, te, out| {
@@ -20,7 +21,8 @@ pub(super) fn check_sudo_args(cmd: &'static str) -> CommandCheck {
         // find (null . fst) opts  -> first operand
         if let Some((_, (command_arg, _))) = opts.iter().find(|(name, _)| name.is_empty())
             && let Some(command) = ast_lib::get_literal_string(command_arg)
-            && SUDO_BUILTINS.contains(&command.as_str())
+            && (SUDO_BUILTINS.contains(&command.as_str())
+                || DECLARATION_COMMANDS.contains(&command.as_str()))
         {
             warn(
                 out,
@@ -50,10 +52,10 @@ pub(super) fn check_sudo_redirect(cmd: &'static str) -> CommandCheck {
     })
 }
 
-const SUDO_BUILTINS: [&str; 25] = [
-    "cd", "command", "declare", "eval", "exec", "exit", "export", "hash", "history", "local",
-    "popd", "pushd", "read", "readonly", "return", "set", "source", "trap", "type", "typeset",
-    "ulimit", "umask", "unset", "wait", "builtin",
+/// The builtins that `sudo` does not find, besides [`DECLARATION_COMMANDS`].
+const SUDO_BUILTINS: [&str; 20] = [
+    "cd", "command", "eval", "exec", "exit", "hash", "history", "popd", "pushd", "read", "return",
+    "set", "source", "trap", "type", "ulimit", "umask", "unset", "wait", "builtin",
 ];
 
 fn sudo_redirect_warn_about(redir: &Token, out: &mut Out) {

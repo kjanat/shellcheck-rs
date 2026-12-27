@@ -32,7 +32,7 @@ use crate::cfg::get_braced_reference;
 use crate::cfg::is_variable_char;
 use crate::cfg_analysis::SpaceStatus;
 use crate::data::COMMON_COMMANDS;
-use crate::data::INTERNAL_VARIABLES;
+use crate::data::internal_variables;
 use crate::data::is_special_variable_without_spaces;
 use crate::dialect::Dialect;
 use std::collections::BTreeMap;
@@ -118,9 +118,7 @@ fn unused_assignments_except(params: &Parameters, read_elsewhere: &[&str], out: 
             references.insert(strip_suffix(params.dialect, name));
         }
     }
-    for v in INTERNAL_VARIABLES {
-        references.insert((*v).to_string());
-    }
+    references.extend(internal_variables().map(str::to_string));
     // assignments: Map.fromList (last write per name), only real variable names.
     // Each with whether its value outlives the scope that it stands in.
     let mut assignments: BTreeMap<String, (Token, bool)> = BTreeMap::new();
@@ -309,7 +307,7 @@ fn is_checked_elsewhere(params: &Parameters, t: &Token) -> bool {
             // `local -r x=$(false)` is deliberately left to SC2155.
             return false;
         }
-        crate::data::DECLARING_COMMANDS.contains(&basename.as_str())
+        crate::data::declaring_commands().any(|command| command == basename)
     })
 }
 
@@ -476,11 +474,8 @@ fn unassigned_references_except(
         }
     }
 
-    let default_assigned: std::collections::BTreeSet<&str> = INTERNAL_VARIABLES
-        .iter()
-        .copied()
-        .filter(|s| !s.is_empty())
-        .collect();
+    let default_assigned: std::collections::BTreeSet<&str> =
+        internal_variables().filter(|s| !s.is_empty()).collect();
 
     let written_vars: Vec<String> = write_map
         .iter()

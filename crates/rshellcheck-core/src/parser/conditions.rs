@@ -1137,14 +1137,18 @@ impl Parser {
     /// Reports the dash of an operator that starts at `idx` and `pos`, unless it is a `-`.
     fn note_unicode_dash(&mut self, idx: usize, pos: Position) {
         if self.input[idx] != '-' {
-            self.problem_at(
-                pos,
-                pos,
-                Severity::ErrorC,
-                1100,
-                "This is a unicode dash. Delete and retype as ASCII minus.",
-            );
+            self.report_unicode_dash(pos, pos);
         }
+    }
+
+    pub(super) fn report_unicode_dash(&mut self, start: Position, end: Position) {
+        self.problem_at(
+            start,
+            end,
+            Severity::ErrorC,
+            1100,
+            "This is a unicode dash. Delete and retype as ASCII minus.",
+        );
     }
 
     pub(super) async fn read_cond_nullary_or_binary(

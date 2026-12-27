@@ -379,24 +379,28 @@ pub(super) fn check_prefix_assignment_reference(params: &Parameters, root: &Toke
     );
 }
 
-pub(super) fn check_overriding_path(_params: &Parameters, t: &Token, out: &mut Out) {
-    let InnerToken::T_SimpleCommand { assignments, words } = &*t.inner else {
-        return;
+/// The assignments `a=x` of a command without a name, each with the variable and its value.
+fn values_of_variables(t: &Token) -> impl Iterator<Item = (&Token, &str, &Token)> {
+    let assignments = match &*t.inner {
+        InnerToken::T_SimpleCommand { assignments, words } if words.is_empty() => &assignments[..],
+        _ => &[],
     };
-    if !words.is_empty() {
-        return;
-    }
-    for var in assignments {
-        let InnerToken::T_Assignment {
-            mode,
-            var: name,
-            indices,
-            value,
-        } = &*var.inner
-        else {
-            continue;
-        };
-        if *mode != AssignmentMode::Assign || name != "PATH" || !indices.is_empty() {
+    assignments
+        .iter()
+        .filter_map(|assignment| match &*assignment.inner {
+            InnerToken::T_Assignment {
+                mode: AssignmentMode::Assign,
+                var,
+                indices,
+                value,
+            } if indices.is_empty() => Some((assignment, var.as_str(), value)),
+            _ => None,
+        })
+}
+
+pub(super) fn check_overriding_path(_params: &Parameters, t: &Token, out: &mut Out) {
+    for (var, name, value) in values_of_variables(t) {
+        if name != "PATH" {
             continue;
         }
         let string = oversimplify(value).concat();
@@ -476,29 +480,11 @@ pub(super) fn check_suspicious_ifs(params: &Parameters, t: &Token, out: &mut Out
 }
 
 pub(super) fn check_assign_to_self(_params: &Parameters, t: &Token, out: &mut Out) {
-    let InnerToken::T_SimpleCommand { assignments, words } = &*t.inner else {
-        return;
-    };
-    if !words.is_empty() {
-        return;
-    }
-    for var in assignments {
-        let InnerToken::T_Assignment {
-            mode,
-            var: name,
-            indices,
-            value,
-        } = &*var.inner
-        else {
-            continue;
-        };
-        if *mode != AssignmentMode::Assign || !indices.is_empty() {
-            continue;
-        }
+    for (var, name, value) in values_of_variables(t) {
         let parts = get_word_parts(value);
         if parts.len() == 1
             && let InnerToken::T_DollarBraced { op, .. } = &*parts[0].inner
-            && ast_lib::get_literal_string(op).as_deref() == Some(name.as_str())
+            && ast_lib::get_literal_string(op).as_deref() == Some(name)
         {
             info(
                 out,

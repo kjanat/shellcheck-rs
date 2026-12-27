@@ -284,7 +284,7 @@ fn assignment(r: &mut Rng, depth: usize) -> String {
         25..=34 => format!("{v}[{}]={}", r.pick(&["0", "$i", "x"]), word(r, depth)),
         35..=44 => format!(
             "{} {v}={}",
-            r.pick(&["local", "declare", "export", "readonly", "typeset"]),
+            r.pick(&rshellcheck_core::data::DECLARATION_COMMANDS),
             word(r, depth)
         ),
         45..=54 => format!(

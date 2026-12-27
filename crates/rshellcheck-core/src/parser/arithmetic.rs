@@ -157,13 +157,7 @@ impl Parser {
         }
         let start = self.pos();
         self.bump();
-        self.problem_at(
-            start,
-            self.pos(),
-            Severity::ErrorC,
-            1100,
-            "This is a unicode dash. Delete and retype as ASCII minus.",
-        );
+        self.report_unicode_dash(start, self.pos());
         true
     }
 
@@ -782,7 +776,7 @@ impl Parser {
             let piece = match self.peek() {
                 Some('\'') => self.read_single_quoted(stk).await,
                 Some('"') => self.read_double_quoted(stk).await,
-                Some('$') => self.read_normal_dollar(stk).await,
+                Some('$') => self.read_dollar(stk, false).await,
                 Some('`') => self.read_backticked(stk, false).await,
                 Some('{') => self.read_braced(stk).await,
                 Some('#') => {

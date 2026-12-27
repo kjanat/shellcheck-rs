@@ -438,12 +438,15 @@ fn from_split_env(mut rest: &str) -> Option<String> {
             // shell: the text is as upstream reads it, and no name of an interpreter.
             return crate::env_split::stops_at_an_expansion(payload).then(String::new);
         }
-        if !matches!(word, "-i" | "--ignore-environment" | "-v" | "--debug") {
+        if !ENV_FLAGS.contains(&word) {
             return None;
         }
         rest = tail;
     }
 }
+
+/// The options of `env` that only change how it runs the program.
+pub(crate) const ENV_FLAGS: [&str; 4] = ["-i", "--ignore-environment", "-v", "--debug"];
 
 /// The program that `env` runs for these words: the first one that is no option, no operand of one
 /// and no `VAR=val`. ShellCheck takes the `X` in `env -S -u X bash` for it.

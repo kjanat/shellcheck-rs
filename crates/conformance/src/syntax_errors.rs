@@ -222,7 +222,7 @@ fn line_of(judged: &Judged<'_>) -> String {
 
 /// The options with which bash is asked about a script. A script can turn `extglob` on itself, and
 /// `-n` doesn't run its `shopt`, so the option is on for each script.
-const BASH_OPTIONS: [&str; 5] = ["--noprofile", "--norc", "-O", "extglob", "-n"];
+pub const BASH_OPTIONS: [&str; 5] = ["--noprofile", "--norc", "-O", "extglob", "-n"];
 
 /// The first line of `bash --version`, and the options. Another bash can judge a script
 /// differently, and so can one with other options, so a run says what it asked.

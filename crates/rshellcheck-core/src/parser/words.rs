@@ -1,5 +1,4 @@
 //! Words: literals, quotes, globs, brace expansion and `$`-expansions (`ShellCheck.Parser` readNormalWord family).
-use super::ALMOST_SPACE_CHARS;
 use super::BRACED_QUOTABLE;
 use super::DOUBLE_QUOTABLE;
 use super::InnerToken;
@@ -18,7 +17,9 @@ use super::is_cased_letter_outside_ascii;
 use super::is_glob_class_terminator;
 use super::is_letter;
 use super::is_upstream_variable_char;
+use super::looks_blank;
 use super::unescape_backtick;
+use crate::data::CLOSING_KEYWORDS;
 use crate::syntax_error::Construct;
 use reblessive::Stk;
 
@@ -45,20 +46,23 @@ impl Parser {
 
     /// `readNormalWord` = many1 word parts -> `T_NormalWord`
     pub(super) async fn read_normal_word(&mut self, stk: &mut Stk) -> PResult<Token> {
-        self.read_normalish_word(stk, &["do", "done", "then", "fi", "esac"])
-            .await
+        self.read_normalish_word(stk, |word| {
+            // `echo or else` is English.
+            CLOSING_KEYWORDS.contains(&word) && !matches!(word, "else" | "elif")
+        })
+        .await
     }
 
     /// `readPatternWord`: only `esac` can be the keyword a case pattern was
     /// meant to close.
     pub(super) async fn read_pattern_word(&mut self, stk: &mut Stk) -> PResult<Token> {
-        self.read_normalish_word(stk, &["esac"]).await
+        self.read_normalish_word(stk, |word| word == "esac").await
     }
 
     pub(super) async fn read_normalish_word(
         &mut self,
         stk: &mut Stk,
-        terms: &[&str],
+        is_a_closing: fn(&str) -> bool,
     ) -> PResult<Token> {
         let start = self.pos();
         let pos = self.pos();
@@ -84,7 +88,7 @@ impl Parser {
         // keyword was probably meant to close the block.
         if let [only] = parts.as_slice()
             && let InnerToken::T_Literal(s) = only.inner()
-            && terms.contains(&s.as_str())
+            && is_a_closing(s)
         {
             let msg =
                 format!("Use semicolon or linefeed before '{s}' (or quote to make it literal).");
@@ -130,7 +134,7 @@ impl Parser {
             Some(c) => match c {
                 '\'' => self.read_single_quoted(stk).await,
                 '"' => self.read_double_quoted(stk).await,
-                '$' => self.read_normal_dollar(stk).await,
+                '$' => self.read_dollar(stk, false).await,
                 '`' | '´' => self.read_backticked(stk, false).await,
                 // extglob start: ?*@!+ followed by '('
                 _ if "?*@!+".contains(c) && self.peek_at(1) == Some('(') => {
@@ -293,7 +297,7 @@ impl Parser {
                 }
             }
         }
-        match self.read_double_quoted_dollar(stk).await {
+        match self.read_dollar(stk, true).await {
             Ok(t) => return Ok(t),
             Err(()) => {
                 if self.idx != m.idx {
@@ -534,8 +538,7 @@ impl Parser {
         // this inside `lookAhead . try`, which rolls back the SC1018 notes a
         // unicode space would otherwise leave behind.
         let mut i = 0;
-        while matches!(self.peek_at(i), Some(c) if c == ' ' || c == '\t' || ALMOST_SPACE_CHARS.contains(c))
-        {
+        while self.peek_at(i).is_some_and(looks_blank) {
             i += 1;
         }
         let at_end = matches!(
@@ -1134,7 +1137,8 @@ impl Parser {
 
     // dollar expansions
 
-    pub(super) async fn read_normal_dollar(&mut self, stk: &mut Stk) -> PResult<Token> {
+    /// `readNormalDollar` and, inside double quotes, `readDoubleQuotedDollar`.
+    pub(super) async fn read_dollar(&mut self, stk: &mut Stk, is_quoted: bool) -> PResult<Token> {
         // ensureDollar
         if self.peek() != Some('$') {
             return Err(());
@@ -1143,55 +1147,28 @@ impl Parser {
         // <|> readDollarLonely False`: bare alternations, so an alternative
         // that consumed before failing leaves the rest out of reach. Each is
         // atomic otherwise, since it may have read the `$` before backing out.
+        // Between double quotes the two in the middle are no alternatives.
         let m = self.mark();
-        match self.read_dollar_exp(stk).await {
-            Ok(t) => return Ok(t),
-            Err(()) => {
-                if self.idx != m.idx {
-                    return Err(());
-                }
-            }
+        let read = self.read_dollar_exp(stk).await;
+        if read.is_ok() || self.idx != m.idx {
+            return read;
         }
         self.reset(m);
-        // $'...'
-        match self.read_dollar_single_quote(stk).await {
-            Ok(t) => return Ok(t),
-            Err(()) => {
-                if self.idx != m.idx {
-                    return Err(());
-                }
+        if !is_quoted {
+            // $'...'
+            let read = self.read_dollar_single_quote(stk).await;
+            if read.is_ok() || self.idx != m.idx {
+                return read;
             }
-        }
-        self.reset(m);
-        // $"..."
-        match self.read_dollar_double_quote(stk).await {
-            Ok(t) => return Ok(t),
-            Err(()) => {
-                if self.idx != m.idx {
-                    return Err(());
-                }
+            self.reset(m);
+            // $"..."
+            let read = stk.run(|stk| self.read_dollar_double_quote(stk)).await;
+            if read.is_ok() || self.idx != m.idx {
+                return read;
             }
+            self.reset(m);
         }
-        self.reset(m);
-        self.read_dollar_lonely(false)
-    }
-
-    pub(super) async fn read_double_quoted_dollar(&mut self, stk: &mut Stk) -> PResult<Token> {
-        if self.peek() != Some('$') {
-            return Err(());
-        }
-        // `readDollarExp <|> readDollarLonely True`
-        let m = self.mark();
-        match self.read_dollar_exp(stk).await {
-            Ok(t) => return Ok(t),
-            Err(()) => {
-                if self.idx != m.idx {
-                    return Err(());
-                }
-            }
-        }
-        self.reset(m);
-        self.read_dollar_lonely(true)
+        self.read_dollar_lonely(is_quoted)
     }
 
     pub(super) async fn read_dollar_exp(&mut self, stk: &mut Stk) -> PResult<Token> {
@@ -1609,7 +1586,7 @@ impl Parser {
                 Some('\'') => self.read_single_quoted(stk).await,
                 Some('"') => self.read_double_quoted(stk).await,
                 Some('`') => self.read_backticked(stk, false).await,
-                Some('$') => self.read_normal_dollar(stk).await,
+                Some('$') => self.read_dollar(stk, false).await,
                 // `readParamSubSpecialChar`, which comes before the literal:
                 // the `:-` of `${x:-y}` is a token of its own, and `${+}` is a
                 // modifier with no name rather than a name of `+`.

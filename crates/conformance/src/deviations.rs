@@ -233,6 +233,11 @@ const UNICODE_MINUS: Deviation = Deviation {
     what: "the port names a Unicode dash in arithmetic, where upstream reads a command or stops",
 };
 
+const WORDS_OF_FIND: Deviation = Deviation {
+    id: "words-of-find",
+    what: "the port knows every shell behind `-exec` and every test of a name in `find`",
+};
+
 const LATE_HERE_DOCUMENT: Deviation = Deviation {
     id: "late-here-document",
     what: "the port reads the body of a here document in an array index or in another here \
@@ -1360,6 +1365,61 @@ fn without_guards_after_a_line_feed(
                         answer.into_iter().partition(|given| given == k);
                     found.len() == times(port, k) && rest == given
                 })
+    };
+    let rest: Vec<_> = port.iter().filter(|k| !is_ours(k)).cloned().collect();
+    (rest.len() < port.len()).then_some(rest)
+}
+
+/// The port's findings without each SC2146 and SC2156 that the oracle lacks for a word of `find`
+/// that it does not know: `/bin/bash` or `zsh` for a shell, and `-path` for a test of a name. The
+/// evidence is that it gives the finding for `sh` and `-name` in their place.
+fn without_words_of_find(
+    script: &str,
+    filename: &str,
+    shell: Option<&str>,
+    port: &[CommentKey],
+    oracle: &[CommentKey],
+    runner: Option<&Oracle>,
+) -> Option<Vec<CommentKey>> {
+    use rshellcheck_core::ast::InnerToken;
+    let is_added = |k: &CommentKey| matches!(k.code, 2146 | 2156) && !oracle.contains(k);
+    if !port.iter().any(is_added) {
+        return None;
+    }
+    let params = port_parameters(script, filename, shell)?;
+    let mut edits = Vec::new();
+    params.root.visit_preorder(&mut |token| {
+        let InnerToken::T_SimpleCommand { words, .. } = &*token.inner else {
+            return;
+        };
+        let texts = words
+            .iter()
+            .map(rshellcheck_core::ast_lib::get_literal_string);
+        let texts: Vec<_> = texts.map(Option::unwrap_or_default).collect();
+        let name_of = |text: &str| text.rsplit('/').next().unwrap_or_default().to_string();
+        if texts.first().is_none_or(|name| name_of(name) != "find") {
+            return;
+        }
+        for (word, text) in words.iter().zip(texts).skip(1) {
+            let known = match text.as_str() {
+                "-path" | "-ipath" | "-lname" | "-ilname" => "-name",
+                "sh" | "bash" | "dash" | "ksh" => continue,
+                other if Dialect::from_name(&name_of(other)).is_some() => "sh",
+                _ => continue,
+            };
+            if let Some((start, _)) = params.token_positions.get(&word.id()) {
+                edits.push(Edit::new((start.line, start.column), text, known));
+            }
+        }
+    });
+    let edits: Vec<&Edit> = edits.iter().collect();
+    let answer = oracle_on_a_twin(runner?, &with_edits(script, &edits)?, filename, shell)?;
+    let is_ours = |k: &&CommentKey| {
+        let columns = |start, end| columns_after_edits(&edits, start, end);
+        let moved = moved_to(k, columns, |start, end| {
+            depth_after_edits(&edits, start, end)
+        });
+        is_added(k) && times(&answer, &moved) == times(port, k)
     };
     let rest: Vec<_> = port.iter().filter(|k| !is_ours(k)).cloned().collect();
     (rest.len() < port.len()).then_some(rest)
@@ -3394,6 +3454,7 @@ const CLASSES: &[&Deviation] = &[
     &REFUSED_BY_BASH,
     &BACKTICKS_OVER_LINES,
     &GUARD_AFTER_LINE_FEED,
+    &WORDS_OF_FIND,
     &LATE_HERE_DOCUMENT,
     &VARIABLES_OF_RC_COMMON,
     &STABLE_TRAP_VARIABLES,
@@ -3598,6 +3659,7 @@ fn explain(
         (&REFUSED_BY_BASH, without_refusals as Without),
         (&BACKTICKS_OVER_LINES, without_backticks_over_lines),
         (&GUARD_AFTER_LINE_FEED, without_guards_after_a_line_feed),
+        (&WORDS_OF_FIND, without_words_of_find),
         (&LATE_HERE_DOCUMENT, without_late_here_documents),
     ];
     for (class, without) in additions {
@@ -4658,7 +4720,7 @@ fn is_harmless_command(line: &str) -> bool {
             || value.bytes().all(is_plain),
             |text| text == "$IFS" || text.bytes().all(|c| c == b' ' || is_plain(c)),
         );
-        let is_readonly = ["EUID", "PPID", "SHELLOPTS", "UID"].contains(&name);
+        let is_readonly = READONLY_IN_BASH.contains(&name);
         return is_name(name) && !name.starts_with("BASH") && !is_readonly && is_text;
     }
     let mut words = line.split_whitespace();
@@ -5322,11 +5384,22 @@ fn operand_for_a_probe(operand: &Token) -> Option<String> {
     }
 }
 
-/// Bash makes some variables readonly, and a probe assigns to each one.
+/// The variables that bash makes readonly.
+const READONLY_IN_BASH: [&str; 6] = [
+    "BASHOPTS",
+    "BASH_VERSINFO",
+    "EUID",
+    "PPID",
+    "SHELLOPTS",
+    "UID",
+];
+
+/// Another name for a variable that is readonly, because a probe assigns to each one.
 fn name_for_a_probe(name: &str) -> &str {
-    match name {
-        "UID" | "EUID" | "PPID" | "BASHOPTS" | "BASH_VERSINFO" | "SHELLOPTS" => "a",
-        _ => name,
+    if READONLY_IN_BASH.contains(&name) {
+        "a"
+    } else {
+        name
     }
 }
 
@@ -8774,6 +8847,41 @@ mod tests {
             ["a#b", "a#g"]
         );
         assert_eq!(names("function #a\nfunction"), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn a_word_of_find_that_the_oracle_lacks_needs_its_answer_for_one_that_it_knows() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        for script in [
+            "find . -exec /bin/sh -c 'rm {}' \\;\n",
+            "find . -exec env zsh -c 'rm {}' \\; -exec busybox ash -c 'ls {}' \\;\n",
+            "find . -path ./a -o -path ./b -delete\n",
+            "find . -lname a -o -name b -print; echo $1\n",
+        ] {
+            let port = crate::port_keys(script, "-", Some("bash")).expect("port");
+            let (comments, _) = runner.check_one(script, Some("bash")).expect("oracle");
+            let oracle = crate::oracle_keys(&comments);
+            let classes = |port: &[CommentKey], runner| {
+                ids(&sanctioned(
+                    script,
+                    "-",
+                    Some("bash"),
+                    port,
+                    &oracle,
+                    runner,
+                ))
+            };
+            assert_eq!(classes(&port, Some(&runner)), ["words-of-find"], "{script}");
+            assert_eq!(classes(&port, None), [""; 0], "{script}");
+            let mut shifted = port.clone();
+            let is_added = |k: &&mut CommentKey| matches!(k.code, 2146 | 2156);
+            shifted.iter_mut().find(is_added).expect("a finding").column += 1;
+            assert_eq!(classes(&shifted, Some(&runner)), [""; 0], "{script}");
+            let unrelated = [&port[..], &[key(9999)]].concat();
+            assert_eq!(classes(&unrelated, Some(&runner)), [""; 0], "{script}");
+        }
     }
 
     /// Whether the port finds the same in a script with a misread here-document word and in its twin.

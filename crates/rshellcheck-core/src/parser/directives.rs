@@ -1,5 +1,4 @@
 //! ShellCheck directive annotations (`# shellcheck ...`).
-use super::ALMOST_SPACE_CHARS;
 use super::Annotation;
 use super::FilePosition;
 use super::InnerToken;
@@ -13,6 +12,7 @@ use super::Severity;
 use super::Shell;
 use super::Token;
 use super::bash_refusals::after_continuations;
+use super::looks_blank;
 use crate::Dialect;
 use crate::interface::ExtendedAnalysisMode;
 use crate::interface::RcDirectives;
@@ -714,12 +714,7 @@ impl Parser {
                 );
                 // `anyChar `reluctantlyTill` whitespace`
                 while let Some(c) = self.peek() {
-                    if c == ' '
-                        || c == '\t'
-                        || c == '\r'
-                        || c == '\n'
-                        || ALMOST_SPACE_CHARS.contains(c)
-                    {
+                    if looks_blank(c) || matches!(c, '\r' | '\n') {
                         break;
                     }
                     self.bump();
