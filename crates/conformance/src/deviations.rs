@@ -6702,6 +6702,19 @@ mod tests {
         }
     }
 
+    /// Whether SC9002 stands where `other` replaces the `end` that cleans up, behind `code`, and bash
+    /// runs the first `end` only where it does not.
+    fn assert_cleanup(code: &str, other: &str, finds: bool) {
+        let checked = "trap 'rm \"$tmp\"' INT; end() { rm \"$tmp\"; }; trap end EXIT; ";
+        let checked = format!("{checked}{code}{other}\n");
+        let keys = crate::port_keys(&checked, "-", Some("bash")).expect("port");
+        assert_eq!(codes(&keys).contains(&9002), finds, "{checked}");
+        let run = format!("end() {{ exit 0; }}; trap end EXIT; {code}{other}; exit 7\n");
+        if let Some(cleans) = crate::shells::shell_parses("bash", &["-c", &run], "") {
+            assert_eq!(cleans, !finds, "bash: {run}");
+        }
+    }
+
     /// Where bash runs the first `end` at the end, and where the script replaces it.
     #[test]
     fn a_command_that_stops_the_shell_or_does_nothing_keeps_the_cleanup() {
@@ -6776,14 +6789,66 @@ mod tests {
             ("{ unset -f end 2>&1; } 1>&-", "", false),
             ("exec 5>&1; exec 5>&-; unset -f end 2>&1", "", true),
         ] {
-            let checked = "trap 'rm \"$tmp\"' INT; end() { rm \"$tmp\"; }; trap end EXIT; ";
-            let checked = format!("{checked}{code}{other}\n");
-            let keys = crate::port_keys(&checked, "-", Some("bash")).expect("port");
-            assert_eq!(codes(&keys).contains(&9002), finds, "{checked}");
-            let run = format!("end() {{ exit 0; }}; trap end EXIT; {code}{other}; exit 7\n");
-            if let Some(cleans) = crate::shells::shell_parses("bash", &["-c", &run], "") {
-                assert_eq!(cleans, !finds, "bash: {run}");
-            }
+            assert_cleanup(code, other, finds);
+        }
+    }
+
+    /// An alias can give a built-in another meaning, and some built-ins run a function by its name.
+    #[test]
+    fn an_alias_or_a_function_that_a_built_in_runs_keeps_the_cleanup() {
+        const OTHER: &str = "; end() { :; }";
+        for (code, other, finds) in [
+            ("alias unset=:\nunset -f end", "", true),
+            (
+                "shopt -s expand_aliases; alias unset=:\nunset -f end",
+                "",
+                false,
+            ),
+            (
+                "alias unset=:; shopt -s expand_aliases\nunset -f end",
+                "",
+                false,
+            ),
+            (
+                "shopt -s expand_aliases; BASH_ALIASES[unset]=:\nunset -f end",
+                "",
+                false,
+            ),
+            (
+                "shopt -s expand_aliases; BASH_ALIASES=([unset]=:)\nunset -f end",
+                "",
+                false,
+            ),
+            ("shopt -s expand_aliases; alias\nunset -f end", "", true),
+            ("shopt -s expand_aliases; alias -p\nunset -f end", "", true),
+            ("set -o posix; alias unset=:\nunset -f end", "", false),
+            (
+                "stop() { exit 0; }; mapfile -C stop -c 1 <<<x",
+                OTHER,
+                false,
+            ),
+            (
+                "stop() { exit 0; }; mapfile -tCstop -c 1 <<<x",
+                OTHER,
+                false,
+            ),
+            (
+                "stop() { exit 0; }; readarray -t -C stop -c 1 a <<<x",
+                OTHER,
+                false,
+            ),
+            (
+                "stop() { exit 0; }; flag=-C; mapfile \"$flag\" stop -c 1 <<<x",
+                OTHER,
+                false,
+            ),
+            ("mapfile -t a <<<x", OTHER, true),
+            ("stop() { exit 0; }; compgen -F stop 2>&1", OTHER, false),
+            ("compgen -W 'a b'", OTHER, true),
+            ("jobs -x exit 0", OTHER, false),
+            ("jobs -p", OTHER, true),
+        ] {
+            assert_cleanup(code, other, finds);
         }
     }
 

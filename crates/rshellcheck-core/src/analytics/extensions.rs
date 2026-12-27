@@ -360,7 +360,7 @@ fn in_order(params: &Parameters, root: &Token) -> InOrder {
                 job_control.insert(shell);
             }
             let literals = || arguments(t, words).iter().filter_map(get_literal_string);
-            let runs_other_code = runs_other_code(t, words);
+            let runs_other_code = runs_other_code(params, t, words);
             lastpipe |= runs_other_code;
             stopped |= runs_other_code;
             is_fixed |= makes_readonly(t, words).0;
@@ -561,9 +561,21 @@ fn has_options_of_set(flags: &str) -> bool {
 }
 
 /// Whether a command runs code that is not in sight, or has a name that is not known.
-fn runs_other_code(command: &Token, words: &[Token]) -> bool {
+fn runs_other_code(params: &Parameters, command: &Token, words: &[Token]) -> bool {
+    if defines_an_alias(command, words) && expands_aliases(params) {
+        return true;
+    }
+    let may_have = |flag: char| {
+        let is_it = |word: String| word.starts_with('-') && word.contains(flag);
+        let mut arguments = arguments(command, words).iter();
+        arguments.any(|word| get_literal_string(word).is_none_or(is_it))
+    };
     match get_command_name(command).as_deref() {
         Some("eval" | "source" | ".") => true,
+        // These run a command or a function that they get as an argument.
+        Some("mapfile" | "readarray") => may_have('C'),
+        Some("compgen") => may_have('F'),
+        Some("jobs") => may_have('x'),
         Some("trap") => {
             let mut literals = arguments(command, words)
                 .iter()
@@ -573,6 +585,27 @@ fn runs_other_code(command: &Token, words: &[Token]) -> bool {
         Some(_) => hides_its_command(command, words),
         None => !words.is_empty(),
     }
+}
+
+/// Whether the shell may expand aliases in the script. Bash does so with an option, or as a POSIX
+/// shell.
+fn expands_aliases(params: &Parameters) -> bool {
+    params.dialect != Dialect::Bash
+        || contains_posix(&params.root)
+        || is_option_set("expand_aliases", None, &params.root)
+}
+
+/// Whether a command may define an alias. The name of a built-in can stand for something else then.
+fn defines_an_alias(command: &Token, words: &[Token]) -> bool {
+    let InnerToken::T_SimpleCommand { assignments, .. } = &*command.inner else {
+        return false;
+    };
+    let sets_the_array = |t: &Token| matches!(&*t.inner, InnerToken::T_Assignment { var, .. } if var == "BASH_ALIASES");
+    let is_definition =
+        |word: &Token| get_literal_string(word).is_none_or(|word| word.contains('='));
+    assignments.iter().chain(words).any(sets_the_array)
+        || get_command_name(command).as_deref() == Some("alias")
+            && arguments(command, words).iter().any(is_definition)
 }
 
 /// Whether `command` or `builtin` runs a command that stands behind options, as in
