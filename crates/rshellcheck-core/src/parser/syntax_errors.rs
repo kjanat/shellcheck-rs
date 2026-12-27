@@ -392,7 +392,7 @@ impl Parser {
         Some(FailedSyntax::Pending(Box::new(pending)))
     }
 
-    /// The error of `[ a ] b`, for a parser right behind that test.
+    /// The error of `[ a ] b`, for a parser that stands at `b`.
     pub(super) fn words_after_a_test(&self) -> Option<FailedSyntax> {
         let pending = self.pending(self.after_single_bracket_test?, false, &self.contexts);
         Some(FailedSyntax::Pending(Box::new(pending)))

@@ -121,6 +121,8 @@ impl Parser {
         let error = match read {
             Ok((test, false)) => return Ok(test),
             Ok((_, true)) => {
+                // Behind any redirections.
+                self.after_single_bracket_test = Some(self.pos());
                 let failure = match self.words_after_a_test() {
                     Some(failure) => Some(self.locate(stk, failure).await),
                     None => None,
@@ -196,12 +198,15 @@ impl Parser {
     /// Report what is wrong with the test at `index`, and read it as a command with the name `[`.
     /// Upstream reads no further than such a test. See PARITY-NOTES.md, `read-on-after-a-test`.
     async fn read_test_by_word(&mut self, stk: &mut Stk, index: usize) -> PResult<Token> {
-        let start = self.problems.len();
+        let (start, start_of_notes) = (self.problems.len(), self.notes.len());
         let command = self.read_simple_command(stk).await?;
         if let Some(error) = self.tests_by_word.get(&index).cloned() {
             // The command reports again what is wrong inside its words.
             let mut notes = error.notes;
-            notes.retain(|note| !self.problems[start..].contains(note));
+            notes.retain(|note| {
+                !self.problems[start..].contains(note)
+                    && !self.notes[start_of_notes..].contains(note)
+            });
             self.problems.extend(notes);
             if let Some(failure) = error.failure
                 && self.needs_error(None)

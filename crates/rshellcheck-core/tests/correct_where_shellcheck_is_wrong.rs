@@ -1949,6 +1949,18 @@ fn every_wrong_test_in_a_script_has_its_errors() {
     assert_eq!([1072, 1073, 2154].map(times), [3, 3, 2], "{codes:?}");
 }
 
+/// The words are read twice: as a test and as a command.
+#[test]
+fn a_comment_on_a_word_of_a_wrong_test_comes_once() {
+    for test in ["[ $10 ] b", "[ a b $10 ]", "[ $10 = a b ]"] {
+        let script = format!("#!/bin/bash\n{test}\n");
+        let parsed = rshellcheck_core::parser::parse_script_with("-", &script, false, None);
+        let is_the_comment = |code: &i64| *code == 1037;
+        let found = parsed.notes.iter().map(|note| note.code);
+        assert_eq!(found.filter(is_the_comment).count(), 1, "{test}");
+    }
+}
+
 #[test]
 fn a_directive_on_a_wrong_test_does_not_hide_what_follows() {
     let script = "# shellcheck disable=SC1072,SC1073\n[ a b ]\necho $x";
