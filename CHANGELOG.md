@@ -53,8 +53,6 @@
   reads no comment, and the directive is still an error.
 - SC2128 no longer reports `$FUNCNAME` and `$BASH_SOURCE`. The first element is the function or
   the file that runs now.
-- SC2164 is silent for a function that ends in `a=($(cd dir))`, `a[0]=$(cd dir)`,
-  `x=${y:-$(cd dir)}` or `x=$(cd dir) y=<(cmd)`. The function returns the failure of the `cd`.
 - A check reads each sourced file once, also when the parser reads the script again or the
   script sources the file twice. So `. /dev/stdin` and a named pipe work with `-x` in each of
   these cases. The check could wait for ever, or give a false SC2154.
@@ -89,6 +87,8 @@
   array, so its keys no longer get SC2154.
 - `coproc (ls)`, `coproc NAME (ls)` and `coproc NAME ((x))` no longer end the parse in bash.
   ShellCheck takes the word before the parenthesis for the name of a function.
+- SC2164 is silent for a function that ends in `a=($(cd dir))`, `a[0]=$(cd dir)`,
+  `x=${y:-$(cd dir)}` or `x=$(cd dir) y=<(cmd)`. The function returns the failure of the `cd`.
 - SC1133 also reports a line in a `case` expression, or after `select x`, that starts
   with `|`, `||`, `&&` or `&`.
 - SC2333 and SC2334 ("always false") and SC2055, SC2056 and SC2252 ("always true") stay
