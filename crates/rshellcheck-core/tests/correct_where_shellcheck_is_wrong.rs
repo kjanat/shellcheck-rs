@@ -788,7 +788,8 @@ fn is_analysed(shell: Shell, script: &str) -> bool {
     !codes.contains(&1072) && codes.contains(&2154)
 }
 
-/// Bash runs each of these functions. Dash runs those with its own compound commands.
+/// Bash runs each of these functions, and ksh those without the keyword `function`. Dash and busybox
+/// run those with their own compound commands.
 #[test]
 fn a_function_body_is_any_compound_command() {
     for script in [
@@ -800,12 +801,18 @@ fn a_function_body_is_any_compound_command() {
         "f()\n# comment\ncase $1 in a) echo ;; esac",
         "f() if true; then echo; fi > /dev/null",
     ] {
-        for shell in [Shell::Bash, Shell::Dash, Shell::Sh] {
-            assert!(is_analysed(shell, script), "{shell:?}: {script}");
-        }
         let with_keyword = format!("function {script}");
-        assert!(is_analysed(Shell::Bash, &with_keyword), "{with_keyword}");
-        assert!(!is_analysed(Shell::Dash, &with_keyword), "{with_keyword}");
+        for (shell, has_the_keyword) in [
+            (Shell::Bash, true),
+            (Shell::BusyboxSh, true),
+            (Shell::Dash, false),
+            (Shell::Sh, false),
+            (Shell::Ksh, false),
+        ] {
+            assert!(is_analysed(shell, script), "{shell:?}: {script}");
+            let is_read = is_analysed(shell, &with_keyword);
+            assert_eq!(is_read, has_the_keyword, "{shell:?}: {with_keyword}");
+        }
     }
     for script in [
         "f() [[ $1 ]]",
@@ -813,8 +820,15 @@ fn a_function_body_is_any_compound_command() {
         "f() for ((i = 0; i < 1; i++)); do echo; done",
         "f() select i in 1; do echo; done",
     ] {
-        assert!(is_analysed(Shell::Bash, script), "{script}");
-        assert!(!is_analysed(Shell::Dash, script), "{script}");
+        let is_for_ksh = !script.starts_with("function");
+        for (shell, expected) in [
+            (Shell::Bash, true),
+            (Shell::Ksh, is_for_ksh),
+            (Shell::Dash, false),
+            (Shell::BusyboxSh, false),
+        ] {
+            assert_eq!(is_analysed(shell, script), expected, "{shell:?}: {script}");
+        }
     }
     assert_eq!(
         codes(Shell::Bash, "f() if true; then echo $1; fi; f a"),
@@ -828,6 +842,7 @@ fn a_function_body_is_any_compound_command() {
 fn a_function_body_in_double_parentheses_is_arithmetic_in_bash() {
     assert_eq!(codes(Shell::Bash, "f() (( $1 > 2 )); f 1"), [0; 0]);
     assert_eq!(codes(Shell::Bash, "function f (( $1 > 2 )); f 1"), [0; 0]);
+    assert_eq!(codes(Shell::Ksh, "f() (( $1 > 2 )); f 1"), [0; 0]);
     assert!(codes(Shell::Dash, "f() (( $1 > 2 )); f 1").contains(&2210));
     assert_eq!(codes(Shell::Bash, "f() ((echo $1); (echo)); f 1"), [2086]);
 }
@@ -941,7 +956,8 @@ fn a_loop_that_dash_refuses_is_an_error_deep_in_a_function_body() {
     ] {
         let script = format!("f() {body}");
         assert_eq!(is_analysed(Shell::Bash, &script), bash, "{script}");
-        for shell in [Shell::Dash, Shell::Sh] {
+        assert_eq!(is_analysed(Shell::Ksh, &script), bash, "{script}");
+        for shell in [Shell::Dash, Shell::Sh, Shell::BusyboxSh] {
             assert!(!is_analysed(shell, &script), "{script}");
         }
     }

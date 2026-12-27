@@ -1585,14 +1585,11 @@ impl Parser {
         }
     }
 
-    /// The arithmetic command that bash runs as the body of a function. Where the
-    /// `((` opens no arithmetic, bash reads it as a subshell too.
+    /// The arithmetic command that bash and ksh run as the body of a function. Where
+    /// the `((` opens no arithmetic, they read it as a subshell too.
     async fn read_arithmetic_body(&mut self, stk: &mut Stk) -> Option<Token> {
         let start = self.idx;
-        if self.parse_shell_type() != Shell::Bash
-            || !self.string_peek("((")
-            || self.subshells_by_word.contains(&start)
-        {
+        if !self.string_peek("((") || self.subshells_by_word.contains(&start) {
             return None;
         }
         let before = self.checkpoint();
@@ -1609,23 +1606,29 @@ impl Parser {
 
     /// A function body without braces, such as `f() case $1 in a) ;; esac`.
     /// Upstream refuses these, and reads `f() (( a > b ))` as a subshell. Bash
-    /// takes any compound command. Dash takes those that it has, and has no
-    /// `function` keyword. `None` where none of them starts here. See
-    /// PARITY-NOTES.md, `upstream-false-parse-error`.
+    /// takes any compound command, and ksh does too but after `function f`. Dash and
+    /// busybox take those that they have, and dash has no `function` keyword. `None`
+    /// where none of them starts here. See PARITY-NOTES.md, `upstream-false-parse-error`.
     async fn read_bare_function_body(
         &mut self,
         stk: &mut Stk,
         has_keyword: bool,
     ) -> PResult<Option<Token>> {
-        let is_bash = self.parse_shell_type() == Shell::Bash;
-        let is_posix = matches!(self.parse_shell_type(), Shell::Sh | Shell::Dash);
-        if !(is_bash || is_posix && !has_keyword) {
-            return Ok(None);
-        }
+        let takes_all = match self.parse_shell_type() {
+            Shell::Bash => true,
+            Shell::Ksh if !has_keyword => true,
+            Shell::Sh | Shell::Dash if !has_keyword => false,
+            Shell::BusyboxSh => false,
+            _ => return Ok(None),
+        };
         if self.peek() == Some('(') {
-            return Ok(self.read_arithmetic_body(stk).await);
+            return Ok(if takes_all {
+                self.read_arithmetic_body(stk).await
+            } else {
+                None
+            });
         }
-        let keywords: &[&str] = if is_bash {
+        let keywords: &[&str] = if takes_all {
             &["if", "while", "until", "for", "case", "select", "[["]
         } else {
             &["if", "while", "until", "for", "case"]
@@ -1640,8 +1643,8 @@ impl Parser {
         let Some(keyword) = found else {
             return Ok(None);
         };
-        // The loops that dash refuses are errors in there, at any depth.
-        let own_body = (!is_bash).then(|| self.pos());
+        // The loops that dash and busybox refuse are errors in there, at any depth.
+        let own_body = (!takes_all).then(|| self.pos());
         let outer_body = std::mem::replace(&mut self.body_for_dash, own_body);
         let body = match keyword {
             "if" => self.read_if_clause(stk).await,
@@ -1718,7 +1721,9 @@ impl Parser {
                 let name = p.read_function_name_ext(true)?;
                 let had_spaces = !p.spacing().is_empty();
                 // optional ()
-                let arithmetic = if p.coproc_body == Some(start) {
+                let takes_none =
+                    p.coproc_body == Some(start) || p.parse_shell_type() != Shell::Bash;
+                let arithmetic = if takes_none {
                     None
                 } else {
                     p.read_arithmetic_body(stk).await

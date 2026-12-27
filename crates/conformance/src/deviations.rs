@@ -2560,6 +2560,16 @@ fn shell_accepts(script: &str, interpreter: &str) -> Option<bool> {
     crate::shells::shell_parses(interpreter, args, script)
 }
 
+/// Whether `interpreter` runs a script and ends with 0. `None` as in [`shell_accepts`].
+fn runs_in(interpreter: &str, script: &str) -> Option<bool> {
+    let args: &[&str] = if interpreter == "busybox" {
+        &["sh"]
+    } else {
+        &[]
+    };
+    crate::shells::shell_parses(interpreter, args, script)
+}
+
 /// The twin of a script where the oracle misses the end of a here document only for the spelling of
 /// its word: quotes around a part of it or before a carriage return, an escaped backslash, or a
 /// line continuation in it or right after it. Also the places where a line of the script goes on,
@@ -4688,7 +4698,7 @@ fn spelled_for_upstream(
         return None;
     }
     let interpreter = interpreter(script, filename, shell)?;
-    let runs = |s: &Spelling| crate::shells::shell_parses(interpreter, &[], &s.probe) == Some(true);
+    let runs = |s: &Spelling| runs_in(interpreter, &s.probe) == Some(true);
     if !accepts_where_it_runs(script, filename, shell, interpreter) || !spellings.iter().all(runs) {
         return None;
     }
@@ -8756,6 +8766,12 @@ mod tests {
             "f() while read -r x; do ssh h \"$x\"; done \\\n  < $1; f a\n",
         ] {
             for shell in ["bash", "dash", "sh"] {
+                assert_only_the_exact_findings_are_sanctioned(&runner, shell, script);
+            }
+            for shell in ["ksh", "busybox"]
+                .into_iter()
+                .filter(|shell| shell_accepts(":\n", shell) == Some(true))
+            {
                 assert_only_the_exact_findings_are_sanctioned(&runner, shell, script);
             }
         }

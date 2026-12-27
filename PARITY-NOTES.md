@@ -846,8 +846,9 @@ printf 'f() (( 2 > 1 ))\nf && echo yes\n' | shellcheck -s bash -
 body of a function. Bash takes `if`, `while`, `until`, `for`, `case`, `select`,
 `[[ .. ]]` and `(( .. ))` there, also after the keyword `function`. Dash takes
 the first five, and has no such keyword. The second script prints `yes`: bash
-reads arithmetic, and two subshells only where the text is none. Neither ksh nor
-busybox was at hand to ask.
+reads arithmetic, and two subshells only where the text is none. ksh93 (93u+m 1.0.8)
+does as bash, but takes only a group behind `function f`. busybox 1.36.1 does as dash,
+and has the keyword.
 
 **You get**
 
@@ -865,8 +866,8 @@ busybox was at hand to ask.
 `readBraceGroup <|> readSubshell`.
 
 **Port: fixed, not reproduced.** Deviation `upstream-false-parse-error`. The port
-reads what bash takes for bash, and what dash takes for `sh` and `dash`. For the
-other dialects it keeps upstream's error. It also keeps it for the bodies that
+reads what bash takes for bash, what dash takes for `sh` and `dash`, and what ksh93
+and busybox take for those two. It keeps upstream's error for the bodies that
 bash refuses, such as `f() echo`, `f() [ a = b ]` and `f() ! true`, which dash
 partly takes. The same goes for a function right after `coproc`, where bash takes none.
 A script that still does not parse gets upstream's comments, as in item 2.
@@ -878,7 +879,7 @@ $ printf 'f() if :; then for i in 1; { :; }; fi\n' | dash -n
 dash: 1: Syntax error: "{" unexpected (expecting "do")
 ```
 
-Upstream reads these loops for every dialect. In `sh` and `dash` the port refuses a body
+Upstream reads these loops for every dialect. In `sh`, `dash` and `busybox` the port refuses a body
 that has one where dash does, at the `{`, at any depth and also in a command
 substitution. Upstream blames the start of the body, so that is the class
 `later-parse-stop`. The port reads a loop outside such a body as upstream does.
