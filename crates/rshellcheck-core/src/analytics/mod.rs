@@ -32,6 +32,19 @@ pub fn cleanup_trap_warnings(params: &Parameters) -> Vec<crate::interface::Posit
         .collect()
 }
 
+/// The SC2034, SC2153 and SC2154 that the port withholds because `/etc/rc.common` of `OpenWrt` reads or
+/// sets the variable.
+#[must_use]
+pub fn withheld_rc_common_warnings(
+    params: &Parameters,
+) -> Vec<crate::interface::PositionedComment> {
+    let mut out = Out::new();
+    flow::withheld_in_rc_common(params, &mut out);
+    out.iter()
+        .map(|tc| crate::checker::token_to_position(tc, &params.token_positions))
+        .collect()
+}
+
 /// The warnings "always true" and "always false" that the port withholds because both constants are
 /// the same value.
 #[must_use]
@@ -42,19 +55,6 @@ pub fn withheld_equal_constant_warnings(
     params
         .root
         .visit_preorder(&mut |t| conditions::withheld_equal_constants(params, t, &mut out));
-    out.iter()
-        .map(|tc| crate::checker::token_to_position(tc, &params.token_positions))
-        .collect()
-}
-
-/// The SC2034, SC2153 and SC2154 that the port withholds because `/etc/rc.common` of `OpenWrt` reads or
-/// sets the variable.
-#[must_use]
-pub fn withheld_rc_common_warnings(
-    params: &Parameters,
-) -> Vec<crate::interface::PositionedComment> {
-    let mut out = Out::new();
-    flow::withheld_in_rc_common(params, &mut out);
     out.iter()
         .map(|tc| crate::checker::token_to_position(tc, &params.token_positions))
         .collect()
