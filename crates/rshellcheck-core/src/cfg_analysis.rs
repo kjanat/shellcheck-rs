@@ -2005,15 +2005,47 @@ impl Ctx {
         let (states, deps) = self.dataflow_in_new_frame(stk, entry, true).await;
         let res = match states.get(&exit) {
             Some((_input, output)) => {
-                // Discard local variables.
+                // The function's own locals end here, and the assignments in front of the call too.
+                // What it wrote to a local variable of a function that called it stays. Upstream
+                // drops that as well.
                 let mut o = output.clone();
-                o.s_local_values = VMap::empty();
+                let own = self.locals_declared_at(states.keys());
+                let ends_here = |name: &str| {
+                    own.contains(name) || self.output.s_prefix_values.lookup(name).is_some()
+                };
+                let locals = o.s_local_values.iter();
+                let kept: Vec<_> = locals
+                    .filter(|(name, _)| !ends_here(name))
+                    .map(|(name, state)| (Rc::clone(name), Rc::clone(state)))
+                    .collect();
+                o.s_local_values = if kept.is_empty() {
+                    VMap::empty()
+                } else {
+                    VMap::from_entries(kept)
+                };
                 modified(o)
             }
             None => unreachable_state(),
         };
         self.register_flow_result(entry, states, &deps);
         (deps, res)
+    }
+
+    /// The names that become local variables at these nodes.
+    fn locals_declared_at<'a>(&self, nodes: impl Iterator<Item = &'a Node>) -> BTreeSet<String> {
+        let mut names = BTreeSet::new();
+        for node in nodes {
+            let Some(CFNode::CFApplyEffects(effects)) = self.labels.get(node) else {
+                continue;
+            };
+            names.extend(effects.iter().filter_map(|effect| match &effect.value {
+                CFEffect::CFWriteLocal(name, _)
+                | CFEffect::CFInheritLocal(name)
+                | CFEffect::CFSetProps(Some(Scope::LocalScope), name, _) => Some(name.clone()),
+                _ => None,
+            }));
+        }
+        names
     }
 
     // the iterative DFA
