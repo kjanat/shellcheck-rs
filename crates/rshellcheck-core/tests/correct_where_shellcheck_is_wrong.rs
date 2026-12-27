@@ -1210,6 +1210,8 @@ fn the_middle_of_a_conditional_expression_assigns_only_to_a_variable() {
         "$#",
         "$?",
         "$!",
+        "$!5",
+        "$?a",
         "${#a}",
         "5${a}",
         "2 + $a",
@@ -1222,6 +1224,8 @@ fn the_middle_of_a_conditional_expression_assigns_only_to_a_variable() {
     }
     for operand in [
         "a", "$a", "${a}", "${a}b", "$1", "$(b)", "`b`", "a = b", "a = $b",
+        // `$!` is empty where the shell started no background command.
+        "$!a", "${!}a",
     ] {
         for shell in both {
             assert!(is_read(shell, operand), "{shell:?}: {operand}");
@@ -1230,7 +1234,7 @@ fn the_middle_of_a_conditional_expression_assigns_only_to_a_variable() {
     // Dash has no arrays, no comma and no quotes there. It takes `b${a}`, but the port reads that for
     // bash only.
     for operand in [
-        "a[1]", "${a}[1]", "b${a}", "\"a\"", "\"$a\"", "$\"a\"", "\"\"a", "3, a",
+        "a[1]", "${a}[1]", "b${a}", "\"$!\"a", "\"a\"", "\"$a\"", "$\"a\"", "\"\"a", "3, a",
     ] {
         assert!(is_read(Shell::Bash, operand), "{operand}");
         assert!(!is_read(Shell::Dash, operand), "{operand}");
