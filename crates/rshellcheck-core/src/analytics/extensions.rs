@@ -269,6 +269,8 @@ fn in_order(params: &Parameters, root: &Token) -> InOrder {
     // Whether a command that fails may end the script: with `set -e`, or in a trap for ERR.
     let mut ends_on_errors = params.has_set_e();
     let ends_on_unset = is_option_set("nounset", Some('u'), root);
+    // Whether the script may have made a function readonly: then no command replaces it.
+    let mut is_fixed = false;
     let in_a_function = |t: &Token| {
         path_iter(params, t).any(|t| matches!(&*t.inner, InnerToken::T_Function { .. }))
     };
@@ -286,7 +288,7 @@ fn in_order(params: &Parameters, root: &Token) -> InOrder {
             defined.insert(name.clone());
             if cleans_up(body, &HashSet::new()) {
                 known.cleanups.insert(name.clone());
-            } else if !ended && always_runs(params, t) {
+            } else if !ended && !is_fixed && always_runs(params, t) {
                 known.cleanups.remove(name);
             }
         }
@@ -319,10 +321,30 @@ fn in_order(params: &Parameters, root: &Token) -> InOrder {
             stopped |= sets_job_control(t, '+');
             job_control |= sets_job_control(t, '-') && always_runs(params, t);
             let literals = || arguments(t, words).iter().filter_map(get_literal_string);
+            let has_flag =
+                |flag: char| literals().any(|word| word.starts_with('-') && word.contains(flag));
+            // These run code that is not in sight, or a command with an unknown name.
+            let runs_other_code = match name {
+                Some("eval" | "source" | ".") => true,
+                Some("trap") => {
+                    literals().any(|word| word.contains("set") || word.contains("shopt"))
+                }
+                Some(_) => false,
+                None => !words.is_empty(),
+            };
+            lastpipe |= runs_other_code;
+            stopped |= runs_other_code;
+            is_fixed |= match name {
+                Some("readonly") => has_flag('f'),
+                Some("declare" | "typeset") => has_flag('f') && has_flag('r'),
+                _ => false,
+            };
             if name == Some("unset")
                 && !ended
+                && !is_fixed
                 && literals().any(|word| word == "-f")
                 && always_runs(params, t)
+                && !may_fail_before_it_runs(params, t, ends_on_unset)
             {
                 literals().for_each(|word| {
                     known.cleanups.remove(&word);
@@ -345,6 +367,26 @@ fn in_order(params: &Parameters, root: &Token) -> InOrder {
         _ => {}
     });
     known
+}
+
+/// Whether the shell may not come to run `command`: an expansion in it needs a value, or it has a
+/// redirection of another file than `/dev/null`.
+fn may_fail_before_it_runs(params: &Parameters, command: &Token, ends_on_unset: bool) -> bool {
+    let mut may_fail = false;
+    params
+        .parent(command)
+        .unwrap_or(command)
+        .visit_preorder(&mut |t| {
+            may_fail |= match &*t.inner {
+                InnerToken::T_DollarBraced { op, .. } => needs_a_value(params, op, ends_on_unset),
+                InnerToken::TA_Variable { .. } => ends_on_unset,
+                InnerToken::T_IoFile { file, .. } => {
+                    get_literal_string(file).as_deref() != Some("/dev/null")
+                }
+                _ => false,
+            };
+        });
+    may_fail
 }
 
 /// Whether an expansion ends the script where its variable is unset: `${name?}` does, and with
@@ -401,7 +443,11 @@ fn sets_job_control(command: &Token, sign: char) -> bool {
             let words: Vec<_> = words.flatten().take_while(|word| word != "--").collect();
             let flag = if sign == '+' { 'u' } else { 's' };
             let has_flag = |word: &String| word.starts_with('-') && word.contains(flag);
-            words.iter().any(|word| word == "monitor") && words.iter().any(has_flag)
+            // Without `-o`, `monitor` is no option of `shopt`.
+            let is_set_option = |word: &String| word.starts_with('-') && word.contains('o');
+            words.iter().any(|word| word == "monitor")
+                && words.iter().any(has_flag)
+                && words.iter().any(is_set_option)
         }
         _ => false,
     }
@@ -880,6 +926,16 @@ ${ENGINE} stop "${CONTAINER_ID}" 2>/dev/null || true
             ("set -u; : \"${name:-a}${name+b} $# $?\"; end() { :; }", 1),
             ("set -u; end() { :; }; echo \"$name\"", 1),
             ("echo \"$name\"; end() { :; }", 1),
+            // The shell refuses to replace the function, or does not come to run `unset`.
+            ("readonly -f end; unset -f end", 0),
+            ("readonly -f end; end() { :; }", 0),
+            ("declare -fr end; unset -f end", 0),
+            ("typeset -r -f end; unset -f end", 0),
+            ("unset -f end \"${name?}\"", 0),
+            ("x=${name?} unset -f end", 0),
+            ("unset -f end 2>\"${name?}\"", 0),
+            ("unset -f end >/missing/file", 0),
+            ("readonly x=1; declare -f; unset -f end 2>/dev/null", 1),
         ] {
             let script = format!("{traps}; {rest}");
             let found = codes(&script, &[]).iter().filter(|&&c| c == 9002).count();
@@ -913,6 +969,9 @@ ${ENGINE} stop "${CONTAINER_ID}" 2>/dev/null || true
             "set -m; set positional +m; shopt -s lastpipe; PIPE; work",
             "set -m; shopt -s lastpipe; if work; then PIPE; fi",
             "set -m; shopt -s lastpipe; PIPE; set +m",
+            "shopt -so monitor; shopt -s lastpipe; PIPE",
+            "set -m; shopt -u monitor; shopt -s lastpipe; PIPE",
+            "set -m; shopt -s lastpipe; PIPE; eval 'set +m'",
         ];
         let silent = [
             "shopt -s lastpipe; PIPE; work",
@@ -930,6 +989,11 @@ ${ENGINE} stop "${CONTAINER_ID}" 2>/dev/null || true
             "set -o errexit monitor; shopt -s lastpipe; PIPE",
             "set \"$1\" -m; shopt -s lastpipe; PIPE",
             "set -m; set \"$1\" +m; shopt -s lastpipe; PIPE",
+            "shopt -s monitor; shopt -s lastpipe; PIPE",
+            "set -m; eval 'set +m'; shopt -s lastpipe; PIPE",
+            "set -m; . ./options.sh; shopt -s lastpipe; PIPE",
+            "set -m; \"$1\" +m; shopt -s lastpipe; PIPE",
+            "set -m; trap 'set +m' DEBUG; shopt -s lastpipe; PIPE",
         ];
         for script in warned {
             let script = format!("trap 'rm -f \"$tmp\"' INT; {}", set_in(script));
