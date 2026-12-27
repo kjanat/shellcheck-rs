@@ -32,6 +32,7 @@ use crate::ast_lib::only_literal_string;
 use crate::ast_lib::oversimplify;
 
 use crate::ast_lib;
+use crate::cfg;
 use crate::cfg::get_unquoted_literal;
 use crate::cfg::will_become_multiple_args;
 use crate::data::COMMON_COMMANDS;
@@ -940,6 +941,7 @@ fn last_substitution_of_the_assignments(
                 return None;
             }
             InnerToken::T_DollarExpansion(_) | InnerToken::T_Backticked(_) => last = Some(t.id()),
+            InnerToken::T_DollarBraced { op, .. } if leaves_its_word_out(params, command, op) => {}
             _ => {
                 let first = pending.len();
                 t.inner.for_each_child(|c| pending.push(c));
@@ -971,6 +973,9 @@ fn a_redirection_takes_the_status(params: &Parameters, command: &Token) -> Optio
             InnerToken::T_ProcSub { op, .. } => {
                 params.dialect.process_substitution_takes_the_status(op)
             }
+            InnerToken::T_DollarBraced { op, .. } if leaves_its_word_out(params, command, op) => {
+                continue;
+            }
             _ => {
                 t.inner.for_each_child(|c| pending.push(c));
                 continue;
@@ -983,6 +988,78 @@ fn a_redirection_takes_the_status(params: &Parameters, command: &Token) -> Optio
         }
     }
     taken
+}
+
+/// Whether the shell does not expand the word in `${name:-word}`, with `op` as what stands between
+/// the braces, or stops there: at `${name?word}` the status of a substitution in the word is lost.
+/// For the other operators the value of the variable before `command` decides, where it is known.
+pub(super) fn leaves_its_word_out(params: &Parameters, command: &Token, op: &Token) -> bool {
+    let text = ast_lib::oversimplify_concat(op);
+    let name = cfg::get_braced_reference(params.dialect, &text);
+    // `${!name:-word}` and `${#name}` read something else than the name.
+    if name.is_empty() || !text.starts_with(&name) {
+        return false;
+    }
+    let InnerToken::T_SimpleCommand { assignments, .. } = &*command.inner else {
+        return false;
+    };
+    let is_assigned_here = assignments
+        .iter()
+        .any(|t| matches!(&*t.inner, InnerToken::T_Assignment { var, .. } if *var == name));
+    let is_empty = || {
+        if may_set_unseen_variables(params) {
+            return None;
+        }
+        let state = params
+            .cfg_analysis
+            .as_ref()?
+            .get_incoming_state(command.id())?;
+        state
+            .is_known_to_be_empty(&name)
+            .filter(|_| !is_assigned_here)
+    };
+    let modifier = &text[name.len()..];
+    match modifier
+        .strip_prefix(':')
+        .unwrap_or(modifier)
+        .chars()
+        .next()
+    {
+        Some('?') => true,
+        Some('-' | '=') => is_empty() == Some(false),
+        Some('+') => modifier.starts_with(':') && is_empty() == Some(true),
+        _ => false,
+    }
+}
+
+/// Whether the script has a command that can set a variable where the control flow graph does not see
+/// it: one that runs other code, or one that takes the name of the variable from a value.
+fn may_set_unseen_variables(params: &Parameters) -> bool {
+    let mut found = false;
+    params.root.visit_preorder(&mut |t| {
+        let InnerToken::T_SimpleCommand { words, .. } = &*t.inner else {
+            return;
+        };
+        found |= match crate::analyzer_lib::get_command_name(t).as_deref() {
+            Some("eval" | "." | "source" | "trap" | "alias" | "builtin" | "command") => true,
+            Some(
+                "declare" | "typeset" | "local" | "export" | "readonly" | "unset" | "read"
+                | "mapfile" | "readarray" | "getopts" | "let",
+            ) => words.iter().skip(1).any(|word| {
+                // The name in `declare n="$1"` is known, unless `-n` makes it another one's.
+                !matches!(&*word.inner, InnerToken::T_Assignment { .. })
+                    && ast_lib::get_literal_string(word)
+                        .is_none_or(|text| text.starts_with('-') && text.contains('n'))
+            }),
+            Some("printf") => words.get(1).is_some_and(|flag| {
+                ast_lib::get_literal_string(flag).is_some_and(|flag| flag == "-v")
+                    && words.get(2).and_then(ast_lib::get_literal_string).is_none()
+            }),
+            Some(_) => false,
+            None => !words.is_empty(),
+        };
+    });
+    found
 }
 
 /// Upstream's second `checkUncheckedCdPushdPopd` function-body case: `child`

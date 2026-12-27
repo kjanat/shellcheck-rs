@@ -675,8 +675,7 @@ fn function_tail_cd(
     };
     // Dash returns the status of the `cd` from `x=$(cd dir) >$(cmd)`, and bash the one of `cmd`.
     // A difference counts only in a dialect that is known to do what it needs.
-    let dialect =
-        std::cell::LazyCell::new(|| port_parameters(script, filename, shell).map(|p| p.dialect));
+    let params = std::cell::LazyCell::new(|| port_parameters(script, filename, shell));
     let parsed = rshellcheck_core::parser::parse_script_with(
         filename,
         script,
@@ -701,7 +700,7 @@ fn function_tail_cd(
                 return false;
             }
             if missing.contains(finding) {
-                return ends_a_subshell_function(command, &parents, &tokens, *dialect);
+                return ends_a_subshell_function(command, &parents, &tokens, params.as_ref());
             }
             let mut child = command;
             let mut overwritten = false;
@@ -744,7 +743,9 @@ fn function_tail_cd(
                                 parent,
                                 &parents,
                                 &tokens,
-                                |redirection| takes_the_status(redirection, *dialect) == Some(true),
+                                |redirection| {
+                                    takes_the_status(redirection, params.as_ref()) == Some(true)
+                                },
                             )
                             .is_none();
                     }
@@ -838,13 +839,22 @@ fn assignment_with_the_status_of<'a>(
 }
 
 /// Whether `redirection` of a command without a name leaves its own status in `dialect`. `None`
-/// when it runs a command and no run of that shell settles what the status is.
+/// when it runs a command and no run of that shell settles what the status is. The port says which
+/// commands never run, as the one in `n=a; .. >"${n:-$(cmd)}"`.
 fn takes_the_status(
     redirection: &rshellcheck_core::ast::Token,
-    dialect: Option<rshellcheck_core::Dialect>,
+    params: Option<&rshellcheck_core::analyzer_lib::Parameters>,
 ) -> Option<bool> {
     use rshellcheck_core::Dialect;
     use rshellcheck_core::ast::InnerToken;
+    let dialect = params.map(|params| params.dialect);
+    let never_runs = |op| {
+        params.is_some_and(|params| {
+            let redirecting = params.parent(redirection).map(|t| &*t.inner);
+            matches!(redirecting, Some(InnerToken::T_Redirecting { cmd, .. })
+                if rshellcheck_core::analytics::leaves_its_word_out(params, cmd, op))
+        })
+    };
     let mut answers = Vec::new();
     let mut pending = vec![redirection];
     while let Some(t) = pending.pop() {
@@ -857,6 +867,7 @@ fn takes_the_status(
             InnerToken::T_ProcSub { op, .. } => {
                 answers.push(dialect.and_then(|d| d.process_substitution_takes_the_status(op)));
             }
+            InnerToken::T_DollarBraced { op, .. } if never_runs(op) => {}
             _ => t.inner.for_each_child(|c| pending.push(c)),
         }
     }
@@ -876,7 +887,7 @@ fn ends_a_subshell_function(
         rshellcheck_core::ast::Id,
         rshellcheck_core::ast::Token,
     >,
-    dialect: Option<rshellcheck_core::Dialect>,
+    params: Option<&rshellcheck_core::analyzer_lib::Parameters>,
 ) -> bool {
     use rshellcheck_core::ast::InnerToken;
     use rshellcheck_core::ast::Token;
@@ -904,7 +915,7 @@ fn ends_a_subshell_function(
             InnerToken::T_DollarExpansion(commands) | InnerToken::T_Backticked(commands) => {
                 let returned =
                     assignment_with_the_status_of(parent, parents, tokens, |redirection| {
-                        takes_the_status(redirection, dialect) != Some(false)
+                        takes_the_status(redirection, params) != Some(false)
                     });
                 match returned.filter(|_| last(commands)) {
                     Some(assignment) => {
@@ -5960,6 +5971,24 @@ mod tests {
             );
             let own = crate::port_keys(script, "-", Some(shell)).expect("port");
             assert!(own.iter().all(|k| k.code != 2164), "{shell}: {own:?}");
+        }
+        // Bash runs no substitution of the redirection in the first one, so `f` fails.
+        for (script, accepted) in [
+            ("n=a; f() ( x=$(cd /missing) >\"${n:-$(echo b)}\" )", true),
+            ("f() ( x=$(cd /missing) >\"${n:-$(echo b)}\" )", false),
+        ] {
+            let port = crate::port_keys(script, "-", Some("bash")).expect("port");
+            // ShellCheck warns for both, as the port does where `n` is empty.
+            let empty = script.replacen("n=a", "n= ", 1);
+            let oracle = crate::port_keys(&empty, "-", Some("bash")).expect("port");
+            assert!(oracle.iter().any(|k| k.code == 2164), "{oracle:?}");
+            let silent: Vec<_> = oracle.iter().filter(|k| k.code != 2164).cloned().collect();
+            assert_eq!(
+                function_tail_cd(script, "-", Some("bash"), &silent, &oracle),
+                accepted,
+                "{script}"
+            );
+            assert_eq!(port.iter().any(|k| k.code == 2164), !accepted, "{port:?}");
         }
     }
 

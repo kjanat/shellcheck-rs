@@ -761,6 +761,55 @@ mod source_tests {
         }
     }
 
+    /// The word of `${n:-word}` only runs where `n` is unset or empty, and at `${n?word}` the shell
+    /// stops. Bash returns 1 from `f` for each of the first list, and 0 for the second one, with the
+    /// argument "" or where nothing sets `n`.
+    #[test]
+    fn a_substitution_that_never_runs_does_not_lose_the_status_of_an_assignment() {
+        for script in [
+            "n=/dev/null; f() { x=$(cd /missing) >\"${n:-$(echo /dev/null)}\"; }; f",
+            "n=/dev/null; f() { x=$(cd /missing) >\"${n-$(echo /dev/null)}\"; }; f",
+            "n=/dev/null; f() { x=$(cd /missing) >\"${n:=$(echo /dev/null)}\"; }; f",
+            "f() { local n=/dev/null; x=$(cd /missing) >\"${n:-$(echo /dev/null)}\"; }; f",
+            "n=; f() { x=$(cd /missing) >\"/dev/null${n:+$(echo /x)}\"; }; f",
+            "n=/dev/null; f() { x=$(cd /missing) >\"${n:?$(echo unset)}\"; }; f",
+            "f() { x=$(cd /missing) >\"${1?$(echo unset)}\"; }; f /dev/null",
+            "n=a; f() { x=$(cd /missing)${n:-$(true)}; }; f",
+            "n=a; f() { x=$(cd /missing)${n:-$(true)}; }; f; printf '%s' \"$x\"; declare y=\"$1\"",
+        ] {
+            assert!(
+                !check(&format!("#!/bin/bash\n{script}\n")).contains(&2164),
+                "{script}"
+            );
+        }
+        for script in [
+            "f() { x=$(cd /missing) >\"${n:-$(echo /dev/null)}\"; }; f",
+            "n=; f() { x=$(cd /missing) >\"${n:-$(echo /dev/null)}\"; }; f",
+            "n=$1; f() { x=$(cd /missing) >\"${n:-$(echo /dev/null)}\"; }; f",
+            "[ \"$1\" ] && n=/dev/null; f() { x=$(cd /missing) >\"${n:-$(echo /dev/null)}\"; }; f",
+            "n=/dev/null; f() { x=$(cd /missing) >\"${n:-$(echo a)}$(true)\"; }; f",
+            "n=/dev/null; f() { x=$(cd /missing) >\"${n:+$(echo /dev/null)}\"; }; f",
+            "n=/dev/null; f() { x=$(cd /missing) >\"${n%$(echo a)}\"; }; f",
+            "n=m; f() { x=$(cd /missing) >\"${!n:-$(echo /dev/null)}\"; }; f",
+            "n=/dev/null; f() { x=$(cd /missing) >\"${n:-$(echo a)}\"; }; n=; f",
+            "n=/dev/null; f() { n='' x=$(cd /missing) >\"${n:-$(echo /dev/null)}\"; }; f",
+            // Code that is not in sight can change `n` before `f` runs.
+            "n=/dev/null; f() { x=$(cd /missing) >\"${n:-$(echo a)}\"; }; trap 'n=; f' EXIT",
+            "n=/dev/null; f() { x=$(cd /missing) >\"${n:-$(echo a)}\"; }; eval \"$1\"; f",
+            "n=/dev/null; f() { x=$(cd /missing) >\"${n:-$(echo a)}\"; }; builtin eval n=; f",
+            "n=/dev/null; f() { x=$(cd /missing) >\"${n:-$(echo a)}\"; }; . ./other; f",
+            "n=/dev/null; f() { x=$(cd /missing) >\"${n:-$(echo a)}\"; }; \"$1\" n=; f",
+            "n=/dev/null; f() { x=$(cd /missing) >\"${n:-$(echo a)}\"; }; unset \"$1\"; f",
+            "n=/dev/null; f() { x=$(cd /missing) >\"${n:-$(echo a)}\"; }; declare -n r=n; r=; f",
+            "n=/dev/null; f() { x=$(cd /missing) >\"${n:-$(echo a)}\"; }; printf -v \"$1\" ''; f",
+        ] {
+            assert!(
+                check(&format!("#!/bin/bash\n{script}\n")).contains(&2164),
+                "{script}"
+            );
+        }
+    }
+
     /// Ksh93 returns 0 from `f` for a process substitution in either direction. Bash returns 1
     /// for `>(...)`, and for `<(...)` up to 4.4. From 5.0 on it returns 0 for `<(...)`, so the
     /// port follows ShellCheck there: silence for braces and SC2164 for a subshell.
