@@ -6551,6 +6551,64 @@ mod tests {
         }
     }
 
+    /// Whether bash replaces `end` before the exit, and whether the checker says so. It may stay silent
+    /// where it cannot be sure, but never report a cleanup that runs.
+    #[test]
+    fn a_command_before_a_replaced_cleanup_ends_the_script_or_not() {
+        for (code, is_replaced, finds) in [
+            ("exec 3>/dev/null; end() { :; }", true, true),
+            ("readonly r=1; read r <<<2; end() { :; }", true, true),
+            (
+                "readonly r=1; for r in 2; do :; done; end() { :; }",
+                true,
+                true,
+            ),
+            ("[[ 1/0 -eq 1 ]]; end() { :; }", true, true),
+            ("let 1/0; end() { :; }", true, true),
+            ("break; end() { :; }", true, true),
+            ("echo /missing*; end() { :; }", true, true),
+            ("exec /missing/x; end() { :; }", true, true),
+            ("exec >/missing/x; end() { :; }", true, true),
+            ("builtin exit; end() { :; }", false, false),
+            ("return; end() { :; }", true, false),
+            (". /missing/x; end() { :; }", true, false),
+        ] {
+            let checked = format!("end() {{ rm -f \"$tmp\"; }}; trap end EXIT; {code}\n");
+            let checked = format!("trap 'rm -f \"$tmp\"' INT; {checked}");
+            let keys = crate::port_keys(&checked, "-", Some("bash")).expect("port");
+            assert_eq!(codes(&keys).contains(&9002), finds, "{checked}");
+            let run = format!("end() {{ exit 0; }}; trap end EXIT; {code}; exit 7\n");
+            if let Some(cleans) = crate::shells::shell_parses("bash", &["-c", &run], "") {
+                assert_eq!(cleans, !is_replaced, "bash: {run}");
+            }
+        }
+    }
+
+    /// The last signal option of `kill` decides. Bash runs each one here on a process of its own.
+    #[test]
+    fn a_kill_cleans_up_where_bash_stops_the_process() {
+        for (options, stops) in [
+            ("-0 -s TERM", true),
+            ("-0 -n 15", true),
+            ("-s 0 -s TERM", true),
+            ("-0 -sTERM", true),
+            ("-0 -TERM", false),
+            ("-0 -9", false),
+            ("-0 -s 0", false),
+            ("-0 --", false),
+            ("-0", false),
+            ("-s TERM -s 0", false),
+        ] {
+            let checked = format!("trap 'kill {options} \"$pid\"' INT; work\n");
+            let keys = crate::port_keys(&checked, "-", Some("bash")).expect("port");
+            assert_eq!(codes(&keys).contains(&9002), stops, "{checked}");
+            let run = format!("sleep 0.5 & kill {options} $! 2>/dev/null; wait $!; [ $? = 143 ]");
+            if let Some(stopped) = crate::shells::shell_parses("bash", &["-c", &run], "") {
+                assert_eq!(stopped, stops, "bash: {run}");
+            }
+        }
+    }
+
     /// A `return` ends a file that another one sources, and the first `end` stays in that shell.
     #[test]
     fn a_cleanup_that_a_sourced_file_leaves_gets_no_finding() {
