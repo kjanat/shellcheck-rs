@@ -33,7 +33,8 @@ use std::ops::Range;
 
 use crate::interface::Code;
 
-/// Why the parser stopped before the end of a script.
+/// Why the parser stopped before the end of a script, or bash does. With SC9003 the parser read on,
+/// and there is a tree: ShellCheck's grammar accepts the text, and bash refuses it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct SyntaxError {
@@ -42,20 +43,19 @@ pub struct SyntaxError {
     /// The opening, the keyword or the token to blame, as bytes of the script.
     pub byte_range: Range<usize>,
     /// The byte of the script where the parser gave up. An unclosed quote is blamed at the quote
-    /// and stops the parser at the end of the script.
+    /// and stops the parser at the end of the script. With SC9003 it is the byte where bash gives up.
     pub stopped_at: usize,
-    /// What the parser was reading, outermost first.
+    /// What the parser was reading, outermost first. It is empty with SC9003.
     pub open_constructs: Vec<OpenConstruct>,
-    /// The ShellCheck code that names the problem most precisely. Where a `disable=` directive
-    /// disables that one, it is the code of the comment that the parse stopped: SC1072, or SC1070,
-    /// SC1088 or SC1089 for text that no command starts with.
+    /// The code that names the problem most precisely: one of ShellCheck, or SC9003. Where a
+    /// `disable=` directive disables that one, it is the code of the comment that the parse stopped:
+    /// SC1072, or SC1070, SC1088 or SC1089 for text that no command starts with.
     pub code: Code,
     /// Whether the shell refuses to run the script past this point. It is `false` where the shell
     /// only warns, where it drops one command with the list or compound command around it and goes
     /// on with the next line, and where this parser reads less than the shell.
     ///
-    /// It judges this error alone. The parser stops here, so a later error in the script can still
-    /// stop the shell.
+    /// It judges this error alone. A later error in the script can still stop the shell.
     pub stops_the_shell: bool,
 }
 

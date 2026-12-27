@@ -1376,6 +1376,59 @@ and a script that sources this one can use the function after the `return`.
 
 ---
 
+### 23. A word of `[[ .. ]]` that looks like its end or an operator does not parse
+
+**Reproduce**
+
+```sh
+cat > words.sh <<'EOF'
+a=']]x'
+[[ $a == ]]x ]] && echo end
+[[ -foo == $a ]] || echo word
+echo $undefined
+EOF
+bash words.sh; shellcheck -s bash words.sh
+printf '[[ -foo == $1 ]]\n' | shellcheck -s bash -
+printf '[[ ]]x == $1 ]]\n' | shellcheck -s bash -
+```
+
+**What the shell does.** Bash prints `end`, `word` and an empty line. For bash only the whole word
+`]]` ends the test. A `-foo` that is no operator of bash is a word where a binary operator is behind it.
+
+**You get**
+
+```
+-:2:1: error: Couldn't parse this test expression. Fix to allow more checks. [SC1073]
+-:2:7: error: Expected another argument for this operator. [SC1027]
+-:2:11: error: Unexpected . Fix any mentioned problems and try again. [SC1072]
+
+-:1:1: error: Couldn't parse this test expression. Fix to allow more checks. [SC1073]
+-:1:12: error: Expected test to end here (don't wrap commands in []/[[]]). Fix any mentioned problems and try again. [SC1072]
+
+-:1:1: note: Use 'false' instead of empty [/[[ conditionals. [SC2212]
+-:1:6: error: Parsing stopped here. Mismatched keywords or invalid parentheses? [SC1070]
+-:1:6: error: Unexpected parameters after condition. Missing &&/||, or bad expression? [SC1140]
+```
+
+**Why.** `readCondWord` takes any `]` at the start of a word for the end of the test, and
+`readCondUnaryOp` takes any `-` with letters for an operator.
+
+**Port: fixed, not reproduced.** Deviation `upstream-false-parse-error`. For bash, the port reads a
+word that starts with `]` or `]]` and goes on behind it. It does so where bash takes a word: behind an
+operator that bash knows, or as the first word of a test with an operator or the `]]` behind it on the
+same line. It reads `-foo` as a word where bash has no such operator and `==`, `-eq` or another binary
+operator and its operand are behind it. In all other places upstream's errors stay, also for
+`[[ $1 ]]x ]]` and `[[ -e == $1 ]]`, which bash refuses. They also stay for some words that bash takes:
+`]]]`, a word behind a `]` with a no-break space, `]]<(a)`, and a single `]`.
+
+The harness asks as in item 16. The twin has a backslash before the `]`, as in `\]]x`, and `""` before
+the `-foo`. Upstream reads both, and the values are the same. SC1019, SC1027, SC1033, SC1050 and SC1140
+at the test count as part of the refusal.
+Upstream reads `]#x` as a `]` and a comment, so there the refusal can also be a missing `then`, `do`,
+`done`, `fi` or `}` below the test.
+
+---
+
 ## Consistent but surprising
 
 ### 6. An error positioned inside quotes that were never quotes
@@ -2489,6 +2542,15 @@ word.
 
 The class gets one pass. The rest must equal the oracle's findings, or
 satisfy another class. Without bash the difference counts as a divergence.
+
+The parser reads some text in another way than bash, and then a `then` behind
+it can be part of a word for bash. For bash a word ends only at a space, a tab, a
+line feed and `|&;()<>`. So `: | !<NBSP>then` is one word, and so is
+`` -y`b` `` in ``[[ -y`b` ]]``. The port gives no SC9003 behind the first place
+where the parser goes on in such another way: behind SC1018, SC1069 and the
+like, also where a directive hides them, behind `coproc for i` and a line feed,
+behind `$\` and a line feed before a `{`, and behind the `=` of `a=#b`. A no-break space between two
+arguments is no such place.
 
 `cargo conformance-syntax` lists the scripts that bash refuses and that get no
 error at all.

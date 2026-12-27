@@ -17,6 +17,7 @@
 //!   *problems* are always emitted. (`ShellCheck.Parser.parseNote` vs
 //!   `parseProblem`.)
 
+use self::bash_refusals::READ_AS_MEANT;
 pub(crate) use self::bash_refusals::refusals_of_bash;
 use self::located_syntax_error::LocatedSyntaxError;
 use self::located_syntax_error::NestedText;
@@ -303,6 +304,9 @@ pub struct DetailedParse {
     /// What the parser made of the script as the shell reads it, where that reading stops the shell
     /// and `output` holds upstream's reading, which finds no end to the script.
     pub(crate) refused_by_the_shell: Option<Box<ParseOutput>>,
+    /// Where the parser read what the author meant and bash reads something else, also where a
+    /// directive disables the comment on it.
+    misread: Vec<FilePosition>,
 }
 
 /// Cursor snapshot for backtracking.
@@ -508,6 +512,9 @@ pub struct Parser {
     check_sourced: bool,
     /// Whether a directive can disable a code.
     disables: Disables,
+    /// Where a directive hides that the parser read what the author meant. See
+    /// [`DetailedParse::misread`].
+    hidden_misreads: Vec<FilePosition>,
     /// `Environment.currentFilename`: the script the check started from, which
     /// stays put while sourced files are read -- `SCRIPTDIR` is relative to it,
     /// not to whichever file the `source` was written in.
@@ -580,7 +587,8 @@ enum Disables {
 /// nothing to negate, for bash, a here document whose word is partly quoted, a
 /// keyword that a line continuation splits, a function body without braces, a test
 /// whose operator comes from an expansion, a redirection or a lone `!` in `[ .. ]`, two kinds of
-/// assignment in arithmetic, and a ShellCheck directive where no command can follow.
+/// assignment in arithmetic, a ShellCheck directive where no command can follow, and a word of
+/// `[[ .. ]]` that looks like its end or an operator.
 /// `Upstream` is also about a carriage return in a directive or behind a backslash in `${..}`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ReadingOfTheShell {
@@ -753,6 +761,7 @@ impl Parser {
             sys: Rc::new(NoExternalSources),
             check_sourced: false,
             disables: Disables::Applied,
+            hidden_misreads: Vec::new(),
             root_filename: filename.to_string(),
             sources: Vec::new(),
             syntax_errors: Vec::new(),
@@ -1552,6 +1561,7 @@ impl Parser {
         // [`Parser::problem_at`].
         if !self.committed {
             self.problems.extend(sub.problems);
+            self.hidden_misreads.extend(sub.hidden_misreads);
             if sub.outcome == Outcome::Refused {
                 self.outcome = Outcome::Refused;
             }
@@ -1739,6 +1749,7 @@ impl Parser {
     fn note_at(&mut self, start: Position, end: Position, sev: Severity, code: i64, msg: &str) {
         // `addParseNote` checks `shouldIgnoreCode` too.
         if self.code_is_disabled(code) {
+            self.note_a_hidden_misread(start, code);
             return;
         }
         self.notes.push(ParseNote {
@@ -1750,10 +1761,17 @@ impl Parser {
         });
     }
 
+    fn note_a_hidden_misread(&mut self, start: Position, code: i64) {
+        if READ_AS_MEANT.contains(&code) {
+            self.hidden_misreads.push(self.file_pos(start));
+        }
+    }
+
     fn problem_at(&mut self, start: Position, end: Position, sev: Severity, code: i64, msg: &str) {
         // `parseProblemAt` checks `shouldIgnoreCode` against the annotation
         // frames in scope.
         if self.code_is_disabled(code) {
+            self.note_a_hidden_misread(start, code);
             return;
         }
         if self.committed {
@@ -2331,13 +2349,16 @@ fn finish_parse(parser: impl Fn() -> Parser) -> DetailedParse {
     let mut strict = parser();
     strict.reading_of_the_shell = ReadingOfTheShell::Refused;
     strict.sources.clone_from(&parsed.output.sources);
-    let output = parse_to_output(&mut strict).output;
+    let DetailedParse {
+        output, misread, ..
+    } = parse_to_output(&mut strict);
     let error = parsed.syntax_error.as_ref();
     let is_missed =
         !is_refused && !has_stopped(&output) && error.is_some_and(|error| error.stops_the_shell);
     DetailedParse {
         output,
         refused_by_the_shell: is_missed.then(|| Box::new(parsed.output)),
+        misread,
         ..parsed
     }
 }
@@ -2395,6 +2416,7 @@ async fn parse_to_output_on(p: &mut Parser, stk: &mut Stk) -> DetailedParse {
             dialect: p.parse_dialect,
             keywords: keywords_of(p),
             refused_by_the_shell: None,
+            misread: Vec::new(),
         };
     }
     // Reattach here-doc bodies collected during parsing.
@@ -2426,11 +2448,20 @@ async fn parse_to_output_on(p: &mut Parser, stk: &mut Stk) -> DetailedParse {
             dialect: p.parse_dialect,
             keywords: keywords_of(p),
             refused_by_the_shell: None,
+            misread: Vec::new(),
         };
     }
     // Parse succeeded (we always return a tree in the slice); emit notes+problems.
     let mut notes = p.problems.clone();
     notes.extend(p.notes.clone());
+    let mut misread = std::mem::take(&mut p.hidden_misreads);
+    let is_misread = |note: &&ParseNote| READ_AS_MEANT.contains(&note.code);
+    misread.extend(
+        notes
+            .iter()
+            .filter(is_misread)
+            .map(|note| note.start.clone()),
+    );
     notes.append(&mut p.rc_notes);
     if let Some(root) = &root {
         drop_spaces_before_another_assignment(p, root, &mut notes);
@@ -2465,6 +2496,7 @@ async fn parse_to_output_on(p: &mut Parser, stk: &mut Stk) -> DetailedParse {
         dialect: p.parse_dialect,
         keywords: keywords_of(p),
         refused_by_the_shell: None,
+        misread,
     }
 }
 

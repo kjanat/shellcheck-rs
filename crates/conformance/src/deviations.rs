@@ -3419,6 +3419,84 @@ fn times(keys: &[CommentKey], finding: &CommentKey) -> usize {
     keys.iter().filter(|k| *k == finding).count()
 }
 
+/// `[[ $a == \]]b ]]` for `[[ $a == ]]b ]]`, and `[[ ""-foo == $a ]]` for `[[ -foo == $a ]]`.
+fn words_of_a_test(
+    script: &str,
+    token: &Token,
+    span: &impl Fn(&Token) -> Option<Span>,
+) -> Vec<Option<Spelling>> {
+    use rshellcheck_core::ast::ConditionType::DoubleBracket;
+    use rshellcheck_core::ast::InnerToken;
+    let starts_with = |word: &Token, text: &str| {
+        let start = span(word).and_then(|(start, _)| byte_at(script, start.0, start.1));
+        start.is_some_and(|start| script[start..].starts_with(text))
+    };
+    let (first, last, words) = match &*token.inner {
+        InnerToken::TC_Binary {
+            typ: DoubleBracket,
+            op,
+            lhs,
+            rhs,
+        } => {
+            // Upstream reads any text as a regular expression.
+            let operand = (op != "=~").then_some(rhs);
+            (lhs, rhs, std::iter::once(lhs).chain(operand).collect())
+        }
+        // After `!` stands another test.
+        InnerToken::TC_Unary {
+            typ: DoubleBracket,
+            op,
+            token: operand,
+        } if op != "!" => (operand, operand, vec![operand]),
+        InnerToken::TC_Nullary {
+            typ: DoubleBracket,
+            token: operand,
+        } => (operand, operand, vec![operand]),
+        _ => return Vec::new(),
+    };
+    let spelling = |word: &Token, probe: &str, quote| {
+        // Upstream reads `]#b ]]; then a; fi` as the end of the test and a comment. It misses the
+        // `then`, a `}` or another end somewhere below.
+        let hides_a_line = starts_with(word, "]#") || starts_with(word, "]]#");
+        let end = if hides_a_line {
+            (i64::MAX, 0)
+        } else {
+            span(last)?.1
+        };
+        Some(Spelling {
+            probe: probe.to_string(),
+            edits: vec![Edit::before(span(word)?.0, quote)],
+            advice: if hides_a_line {
+                &[
+                    1019, 1027, 1033, 1046, 1047, 1050, 1056, 1058, 1061, 1062, 1140,
+                ]
+            } else {
+                // What upstream misses at an operator, and behind the `]` where the test ends for it.
+                &[1019, 1027, 1033, 1050, 1140]
+            },
+            place: (span(first)?.0, end),
+        })
+    };
+    let is_compared = |word: &Token| {
+        matches!(&*token.inner, InnerToken::TC_Binary { .. })
+            && word.id() == first.id()
+            && rshellcheck_core::ast_lib::get_literal_string(word).is_some_and(|text| {
+                let letters = text.strip_prefix('-').unwrap_or_default();
+                !letters.is_empty() && letters.chars().all(|c| c.is_ascii_alphabetic())
+            })
+            && starts_with(word, "-")
+    };
+    let mut found = Vec::new();
+    for word in words {
+        if starts_with(word, "]") {
+            found.push(spelling(word, "[[ a != ]]b && ! ]c == ]d ]]\n", "\\"));
+        } else if is_compared(word) {
+            found.push(spelling(word, "[[ -foo != a ]]\n", "\"\""));
+        }
+    }
+    found
+}
+
 fn codes(keys: &[CommentKey]) -> Vec<i64> {
     keys.iter().map(|k| k.code).collect()
 }
@@ -4928,6 +5006,7 @@ fn spellings(script: &str, filename: &str, shell: Option<&str>) -> Option<Vec<Sp
         found.extend(redirection_in_a_test(script, token, &span));
         found.extend(lone_exclamation_mark(script, token, &span));
         found.extend(arithmetic_for_upstream(token, &span));
+        found.extend(words_of_a_test(script, token, &span));
     });
     found.into_iter().collect()
 }
@@ -8629,6 +8708,36 @@ mod tests {
         }
     }
 
+    /// The oracle answers for `[[ $a == \]]b ]]` and `[[ ""-foo == $a ]]`.
+    #[test]
+    fn a_word_of_a_test_that_the_oracle_misreads_needs_its_answer_for_another_spelling() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        for script in [
+            "a=$1; [[ $a == ]]b ]]; echo $x\n",
+            "a=$1; [[ $a != ]b && ! ]]\"$a\" == $(echo $x) ]]; echo $x\n",
+            "a=$1; if [[ -n ]]b || ]]$a ]]; then echo $x; fi\n",
+            "a=$1; if [[ ]]b && $a ]]; then echo $x; fi\n",
+            "a=$1; if [[ ]b == ]c ]]; then echo $x; fi\n",
+            "a=$1; [[ -foo == \"$a\" ]]; echo $x\n",
+            "a=$1; [[ $a == ]]#b ]]; echo $x\n",
+            "a=$1; if [[ ]#b == $a ]]; then echo $x; fi\n",
+            "if [[ -y == ]]#b ]]; then echo $x; fi\n",
+            "while [[ -y == ]#b ]]; do echo $x; done\n",
+            "f() { [[ ]]#b -ef $1 ]]; }; f $x\n",
+            "a=$1; [[ ( -y == ]]b || $a ) ]]; echo $x\n",
+        ] {
+            assert_only_the_exact_findings_are_sanctioned(&runner, "bash", script);
+        }
+        // Bash refuses these, and the port reads them as the oracle does.
+        for script in ["[[ $1 == ]]b\n", "[[ $1 ]]b ]]\n", "[[ -e == $1 ]]\n"] {
+            let port = crate::port_keys(script, "-", Some("bash")).expect("port");
+            let (comments, _) = runner.check_one(script, Some("bash")).expect("oracle runs");
+            assert_eq!(port, crate::oracle_keys(&comments), "{script}");
+        }
+    }
+
     /// A failed run of the oracle on the twin is no answer.
     #[cfg(unix)]
     #[test]
@@ -8675,6 +8784,10 @@ mod tests {
                 "f() { [ a = b ]; }; f() (echo); echo $((a ? b : c)) $((1$x))\n",
                 "f() { [ a = b ]; }; f() (echo); echo $((a ? b : c)) $((1$x))\n",
             ),
+            (
+                "[[ -y == ]]x || ! ]a || -n ]]$b || a =~ ]b || -1 == \\]c ]]\n",
+                "[[ \"\"-y == \\]]x || ! \\]a || -n \\]]$b || a =~ ]b || -1 == \\]c ]]\n",
+            ),
         ] {
             assert_eq!(twin(script), expected);
         }
@@ -8698,6 +8811,7 @@ mod tests {
                 "f() for ((;;)); do a; done; f() select a in b; do c; done; [ $a $b ]",
             ),
             ("bash", "((a?b=1:2, a?b=1,c:2, ${n}a[1], a${n}))"),
+            ("bash", "[[ -y == ]]x ]]"),
             (
                 "dash",
                 "f() if a; then b; fi; f() while a; do b; done; f() until a; do b; done",

@@ -528,6 +528,90 @@ fn text_that_bash_accepts_gets_no_sc9003() {
     }
 }
 
+/// Scripts that `bash -O extglob -n` accepts and this parser reads in another way than bash.
+const READ_IN_ANOTHER_WAY: &[(&str, &[&str])] = &[
+    (
+        "bash ends a word at a space, a tab, a line feed and an operator, and nowhere else",
+        &[
+            ": | !\u{a0}then",
+            ": | then\u{a0}b",
+            ":|\u{2003}then",
+            ": | then\r",
+            "time\u{a0}a[",
+            "[[ -y\u{a0}! ]]",
+            "[[ -i\u{a0}y ]]",
+            "[[ -E\u{c} ]]",
+            "[[\u{b} -Q = ]",
+            "[[ -y`b` ]]",
+            "[[ -y == ]]x ]]",
+            "[[ -y == ]]\"\" ]]",
+            "[[ -y == ]][ ]]",
+            "[[ -y == ]]#x ]]",
+            "[[ -y == ]]\u{a0}x ]]",
+            "\r\n]]\r",
+        ],
+    ),
+    (
+        "a line continuation joins the start of a word",
+        &[
+            "$\\\n{ a | then b; }",
+            "$\\\n[1 | then ]",
+            "a $\\\n{ b | then; }",
+        ],
+    ),
+    (
+        "a compound command after `coproc`",
+        &[
+            "coproc [[\nx == b\n]]; ]]=",
+            "coproc for i\nin; do \"$[a#]\"; done",
+        ],
+    ),
+    (
+        "arithmetic, an extended glob and an argument in quotes are text",
+        &[
+            "echo $(( { <(a | then b); } ))",
+            "echo $(( ${ <(a | then b); } }))",
+            "cat <(( a | then b ))",
+            "cat <(( { <(a | then b); } ))",
+            "!(a | then b)",
+            "x | time !(a | then)",
+            "echo ${x:-$<(( ${ { a; } | then b; } ))}",
+            "let \" ${ { a; } | then b; }\"",
+            "let 'a' \" ${ { a; } | then; }\"",
+            "let >\"x=$(echo \"'\" )\u{a0}\" 'a[$(a | then)]'",
+        ],
+    ),
+    (
+        "an index ends in another place",
+        &["a=(1)b x[$c | ]] ]", "a[1 # ]|| $[ <(\n ]]"],
+    ),
+    (
+        "a backslash at the end of a comment joins no lines",
+        &["#\\\na[ | then ]", "x # y\\\na[ | then ]"],
+    ),
+    (
+        "a `#` behind a `=` starts a value and no comment",
+        &["a[1]=#b\\\n ]]", "export a+=\\\n#b\\\n ]]"],
+    ),
+    (
+        "a directive hides that the parser reads on in another way",
+        &[
+            "# shellcheck disable=SC1018\na |\u{a0}b; c |\u{a0}then",
+            "# shellcheck disable=SC1018\necho a; \u{a0}x[ b",
+        ],
+    ),
+];
+
+#[test]
+fn text_that_bash_reads_in_another_way_gets_no_sc9003() {
+    for (reason, scripts) in READ_IN_ANOTHER_WAY {
+        for script in *scripts {
+            let found = refusals(&spec(&format!("{script}\n")));
+            assert!(found.is_empty(), "{reason}: {script:?}: {found:?}");
+        }
+    }
+}
+
 /// Bash 5.2 reads `${ ..; }` as the text of a parameter expansion: `bash -n` accepts each of
 /// these, and the expansion fails when it runs. A `$(..)` in that text is still a command.
 #[test]

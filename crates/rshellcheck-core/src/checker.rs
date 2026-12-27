@@ -124,7 +124,7 @@ impl<'spec> ParsedScript<'spec> {
         let mut names_the_stop = false;
         if is_for_bash {
             let mut errors = Vec::from_iter(parsed.syntax_error.take());
-            for refusal in parser::refusals_of_bash(&spec.script, &parsed.output) {
+            for refusal in parser::refusals_of_bash(&spec.script, &parsed) {
                 let start = refusal.error.byte_range.start;
                 if parsed.keywords.iter().any(|keyword| keyword.start == start) {
                     continue;
