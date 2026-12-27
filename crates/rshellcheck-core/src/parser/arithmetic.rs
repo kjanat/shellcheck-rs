@@ -30,18 +30,19 @@ fn can_be_a_variable(operand: &Token, shell: Shell) -> bool {
     let is_bash = shell == Shell::Bash;
     match &*operand.inner {
         InnerToken::TA_Variable { indices, .. } => indices.len() <= usize::from(is_bash),
-        InnerToken::TA_Expansion(pieces) => starts_a_name(pieces, is_bash) == Some(true),
+        InnerToken::TA_Expansion(pieces) => starts_a_name(pieces, is_bash, false) == Some(true),
         _ => false,
     }
 }
 
 /// Whether the text of `pieces` can start with a name. `None` where it can only be empty or a number,
 /// so that what follows it decides.
-fn starts_a_name(pieces: &[Token], is_bash: bool) -> Option<bool> {
+fn starts_a_name(pieces: &[Token], is_bash: bool, is_quoted: bool) -> Option<bool> {
     pieces.iter().find_map(|piece| match &*piece.inner {
         InnerToken::T_Literal(text) => {
-            // The shell skips white space in a text too, as in `" a"`.
-            let first = text.trim_start_matches([' ', '\t', '\n']).chars().next()?;
+            // Bash skips white space in quotes, as in `" a"`, and refuses `\ a`.
+            let is_skipped = |c| is_quoted && [' ', '\t', '\n'].contains(&c);
+            let first = text.trim_start_matches(is_skipped).chars().next()?;
             Some(first.is_ascii_alphabetic() || first == '_')
         }
         InnerToken::T_DollarBraced { op, .. } => {
@@ -61,7 +62,7 @@ fn starts_a_name(pieces: &[Token], is_bash: bool) -> Option<bool> {
         InnerToken::T_DollarBraceCommandExpansion { .. } => Some(is_bash),
         // Dash refuses quotes in arithmetic.
         InnerToken::T_DoubleQuoted(text) | InnerToken::T_DollarDoubleQuoted(text) if is_bash => {
-            starts_a_name(text, is_bash)
+            starts_a_name(text, is_bash, true)
         }
         _ => Some(false),
     })

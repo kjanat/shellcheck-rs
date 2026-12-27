@@ -7838,6 +7838,63 @@ mod tests {
         }
     }
 
+    /// The parser reads `1 ? operand = 4 : 5` where the shell runs it, and stops where the shell
+    /// does. The shells give the answers here, so the list of operands holds none.
+    #[test]
+    fn an_assignment_in_the_middle_is_read_where_the_shell_runs_it() {
+        for operand in [
+            "a",
+            "\" a\"",
+            "\" \"a",
+            "\" \"$n",
+            "\" $n\"",
+            "\"  \"\" a\"",
+            "\"\ta\"",
+            "\"\na\"",
+            "\"\\ta\"",
+            "\" \"",
+            "\" 1\"",
+            "\" \"1",
+            "$\" a\"",
+            "\" ${n}\"",
+            "\"\"a",
+            "$!a",
+            "$!\" a\"",
+            "$(echo \" a\")",
+            "${?:+a}",
+            "${$:+a}",
+            "${#:+a}",
+            "${#:+ a}",
+            "${#+a}",
+            "${##}",
+            "${#?}",
+            "${#1}",
+            "${#@}",
+            "${#a}",
+            "$#a",
+            "(a)",
+            "2",
+            "${!:-a}",
+            "\"${?:+a}\"",
+            "\" ${?:+a}\"",
+            "${?}",
+            "${?#0}a",
+            "${*:-a}",
+            "\\ a",
+            "\" \"$#",
+            "\" \"`echo a`",
+        ] {
+            for shell in ["bash", "dash"] {
+                let script = format!("n=a; [ \"$((1 ? {operand} = 4 : 5))\" = 4 ]\n");
+                let keys = crate::port_keys(&script, "-", Some(shell)).expect("port");
+                let is_read = !keys.iter().any(|key| [1072, 1102].contains(&key.code));
+                if let Some(runs) = crate::shells::shell_parses(shell, &[], &script) {
+                    assert_eq!(is_read, runs, "{shell}: {operand:?}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn a_twin_with_whole_keywords_keeps_what_follows_in_place() {
         let twin_of = |script: &str| twin_with_whole_keywords(script, "-", Some("bash"));
