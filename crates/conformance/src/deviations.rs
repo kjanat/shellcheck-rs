@@ -5845,6 +5845,99 @@ mod tests {
         }
     }
 
+    /// Bash runs each script here, and ends with the status of `f`. A 0 means that the script lost the
+    /// failure of its `cd`, so SC2164 must stand there. `IF_EMPTY` runs its substitution where `n` is
+    /// empty, and `IF_SET` where it has a value.
+    #[test]
+    fn a_cd_whose_failure_bash_loses_keeps_its_finding() {
+        const IF_EMPTY: &str = "f() { x=$(cd /missing) >\"${n:-$(echo /dev/null)}\"; }; ";
+        const IF_SET: &str = "f() { x=$(cd /missing)${n:+$(true)}; }; ";
+        // The status is safe there, and the checker knows it.
+        let silent = [
+            "n=/dev/null; IF_EMPTY f",
+            "n=/dev/null; IF_EMPTY : ${n:=a}; f",
+            "n=/dev/null; IF_EMPTY readonly n; export n; read -rp 'in: ' a <<<b; f",
+            "n=; IF_SET f",
+            "n=; IF_SET : ${n:-a}; f",
+            "n=; IF_SET echo 'in=1 n == 1'; mapfile -t a </dev/null; f",
+        ];
+        let lost = [
+            "n=/dev/null; IF_EMPTY mapfile -C 'n=; :' -c 1 a <<<line; f",
+            "n=/dev/null; IF_EMPTY readarray -tC 'n=; :' -c 1 a <<<line; f",
+            "n=$'\\0'; IF_EMPTY f",
+            "n=$'\\0a'; IF_EMPTY f",
+            "n=$'\\x00'; IF_EMPTY f",
+            "n=/dev/null; IF_EMPTY cb() { n=; }; compgen -F cb; f",
+            "n=/dev/null; IF_EMPTY coproc n { :; }; f",
+            "n=/dev/null; IF_EMPTY : $((n=0)); n=; f",
+            "n=/dev/null; IF_EMPTY v=-v; printf \"$v\" n ''; f",
+            "n=/dev/null; IF_EMPTY v=n; wait -p \"$v\"; f",
+            "n=/dev/null; IF_EMPTY unset n; f",
+            "n=/dev/null; IF_EMPTY unset -v n; f",
+            "n=/dev/null; IF_EMPTY unset 'n[0]'; f",
+            "n=/dev/null; IF_EMPTY unset n[0]; f",
+            "n=/dev/null; IF_EMPTY n[0]=; f",
+            "n=/dev/null; IF_EMPTY declare n[0]=; f",
+            "n=/dev/null; IF_EMPTY declare 'n[0]='; f",
+            "n=/dev/null; IF_EMPTY read 'n[0]' <<<''; f",
+            "n=/dev/null; IF_EMPTY printf -v 'n[0]' ''; f",
+            "n=/dev/null; IF_EMPTY n=(); f",
+            "n=/dev/null; IF_EMPTY mapfile n </dev/null; f",
+            "n=/dev/null; IF_EMPTY declare -n r=n; r=; f",
+            "n=/dev/null; IF_EMPTY eval n=; f",
+            "n=/dev/null; IF_EMPTY . /dev/stdin <<<'n='; f",
+            "n=; IF_SET exec {n}>/dev/null; f",
+            "n=; IF_SET exec {n[0]}>/dev/null; f",
+            "n=; IF_SET [[ 1 -eq n=1 ]]; f",
+            "n=; IF_SET [[ 1 -eq 'n[0]=1' ]]; f",
+            "n=; IF_SET a=(1 2); : ${a[n=1]}; f",
+            "n=; IF_SET [ -v 'a[n=1]' ]; f",
+            "n=; IF_SET declare 'a[n=1]=2'; f",
+            "n=; IF_SET declare -i i=n=1; f",
+            "n=; IF_SET i='n=1'; : $((i)); f",
+            "n=; IF_SET for ((n=1; n<1; n++)); do :; done; f",
+            "n=; IF_SET for n in a; do :; done; f",
+            "n=; IF_SET select n in a; do break; done <<<1; f",
+            "n=; IF_SET (( n[0]=1 )); f",
+            "n=; IF_SET let n=1; f",
+            "n=; IF_SET let n++; f",
+            "n=; IF_SET read n <<<a; f",
+            "n=; IF_SET read -a n <<<a; f",
+            "n=; IF_SET n+=a; f",
+            "n=; IF_SET export n=a; f",
+            "n=; IF_SET getopts a n -a; f",
+            "n=; IF_SET v=-p; sleep 0.05 & wait -n \"$v\" n; f",
+            "n=; IF_SET v=-pn; sleep 0.05 & wait -n \"$v\"; f",
+            "n=; IF_SET sleep 0.05 & wait -n -pn; f",
+            "n=; IF_SET : ${n:=a}; f",
+            "n=; IF_SET : ${n[0]:=a}; f",
+            "n=; IF_SET : \"${n[$((0))]:=a[1]}\"; f",
+            "n=; IF_SET : \"${m:=$((n=1))}\"; f",
+            "declare -i n=; IF_SET f",
+            "declare -i n; n=; IF_SET f",
+            "declare -ix n; n=; IF_SET f",
+            "f() { local -i n=; x=$(cd /missing)${n:+$(true)}; }; f",
+            "n=; f() { y=${n:=a} x=$(cd /missing)${n:+$(true)}; }; f",
+            "OPTARG=; f() { x=$(cd /missing)${OPTARG:+$(true)}; }; getopts a: n -a b; f",
+            "REPLY=; f() { x=$(cd /missing)${REPLY:+$(true)}; }; read <<<a; f",
+        ];
+        let silent = silent.map(|script| (script, false));
+        for (script, is_lost) in silent.into_iter().chain(lost.map(|script| (script, true))) {
+            let script = script.replace("IF_EMPTY ", IF_EMPTY);
+            let script = script.replace("IF_SET ", IF_SET) + "\n";
+            let keys = crate::port_keys(&script, "-", Some("bash")).expect("port");
+            assert_eq!(codes(&keys).contains(&2164), is_lost, "{script}");
+            // Bash before 5.1 has no `wait -p`.
+            let is_newer = script.contains("wait ");
+            if let Some(succeeds) = crate::shells::shell_parses("bash", &["-c", &script], "") {
+                assert!(
+                    succeeds == is_lost || is_newer && !succeeds,
+                    "bash: {script}"
+                );
+            }
+        }
+    }
+
     /// Bash and dash return the status of the `cd` from `f` in the first script of each pair. The
     /// second one loses it, and gives the same SC2164 at the same place.
     #[test]
