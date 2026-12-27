@@ -5845,13 +5845,30 @@ mod tests {
         }
     }
 
-    /// Bash runs each script here, and ends with the status of `f`. A 0 means that the script lost the
+    /// Bash runs each script, and ends with the status of `f`. A 0 means that the script lost the
     /// failure of its `cd`, so SC2164 must stand there. `IF_EMPTY` runs its substitution where `n` is
     /// empty, and `IF_SET` where it has a value.
-    #[test]
-    fn a_cd_whose_failure_bash_loses_keeps_its_finding() {
+    fn assert_sc2164_follows_bash(scripts: &[&str], is_lost: bool) {
         const IF_EMPTY: &str = "f() { x=$(cd /missing) >\"${n:-$(echo /dev/null)}\"; }; ";
         const IF_SET: &str = "f() { x=$(cd /missing)${n:+$(true)}; }; ";
+        for script in scripts {
+            let script = script.replace("IF_EMPTY ", IF_EMPTY);
+            let script = script.replace("IF_SET ", IF_SET) + "\n";
+            let keys = crate::port_keys(&script, "-", Some("bash")).expect("port");
+            assert_eq!(codes(&keys).contains(&2164), is_lost, "{script}");
+            // Bash before 5.1 has no `wait -p`.
+            let is_newer = script.contains("wait ");
+            if let Some(succeeds) = crate::shells::shell_parses("bash", &["-c", &script], "") {
+                assert!(
+                    succeeds == is_lost || is_newer && !succeeds,
+                    "bash: {script}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_cd_whose_failure_bash_loses_keeps_its_finding() {
         // The status is safe there, and the checker knows it.
         let silent = [
             "n=/dev/null; IF_EMPTY f",
@@ -5860,6 +5877,8 @@ mod tests {
             "n=; IF_SET f",
             "n=; IF_SET : ${n:-a}; f",
             "n=; IF_SET echo 'in=1 n == 1'; mapfile -t a </dev/null; f",
+            "n=; IF_SET [[ 2 -eq 2 ]]; a=(1); : ${a[0]} ${a[@]}; f",
+            "n=; IF_SET g() { :; }; g; f",
         ];
         let lost = [
             "n=/dev/null; IF_EMPTY mapfile -C 'n=; :' -c 1 a <<<line; f",
@@ -5920,21 +5939,47 @@ mod tests {
             "n=; f() { y=${n:=a} x=$(cd /missing)${n:+$(true)}; }; f",
             "OPTARG=; f() { x=$(cd /missing)${OPTARG:+$(true)}; }; getopts a: n -a b; f",
             "REPLY=; f() { x=$(cd /missing)${REPLY:+$(true)}; }; read <<<a; f",
+            "n=/dev/null; IF_EMPTY read() { n=; }; read x; f",
+            "n=/dev/null; IF_EMPTY printf() { n=; }; printf x; f",
+            "n=/dev/null; IF_EMPTY wait() { n=; }; wait x; f",
+            "n=/dev/null; IF_EMPTY unset() { n=; }; unset x; f",
+            "n=/dev/null; IF_EMPTY export() { n=; }; export x; f",
+            "n=/dev/null; IF_EMPTY getopts() { n=; }; getopts x; f",
+            "n=/dev/null; IF_EMPTY exit() { n=; }; exit x; f",
+            "n=/dev/null; IF_EMPTY mapfile() { n=; }; mapfile x; f",
         ];
-        let silent = silent.map(|script| (script, false));
-        for (script, is_lost) in silent.into_iter().chain(lost.map(|script| (script, true))) {
-            let script = script.replace("IF_EMPTY ", IF_EMPTY);
-            let script = script.replace("IF_SET ", IF_SET) + "\n";
-            let keys = crate::port_keys(&script, "-", Some("bash")).expect("port");
-            assert_eq!(codes(&keys).contains(&2164), is_lost, "{script}");
-            // Bash before 5.1 has no `wait -p`.
-            let is_newer = script.contains("wait ");
-            if let Some(succeeds) = crate::shells::shell_parses("bash", &["-c", &script], "") {
-                assert!(
-                    succeeds == is_lost || is_newer && !succeeds,
-                    "bash: {script}"
-                );
-            }
+        for (scripts, is_lost) in [(&silent[..], false), (&lost[..], true)] {
+            assert_sc2164_follows_bash(scripts, is_lost);
+        }
+    }
+
+    /// The value of `i` is `n=1` here. Bash runs that where it reads the value as arithmetic.
+    #[test]
+    fn a_value_that_bash_reads_as_arithmetic_can_set_a_variable() {
+        const VALUE: &str = "n=; IF_SET i=$(printf 'n%s' =1); ";
+        for command in [
+            "((i))",
+            ": $((i))",
+            ": $((i + 1))",
+            "[[ i -eq 1 ]]",
+            "[[ $i -eq 1 ]]",
+            "a=(1 2); : ${a[i]}",
+            "a=(1 2); : ${a[$i]}",
+            "a[$i]=2",
+            "a[i]=2",
+            "a=([i]=1)",
+            "x=abc; : ${x:i}",
+            "x=abc; : ${x:$i}",
+            "x=abc; : ${x:0:i}",
+            "a=(1 2); : ${a[@]:i}",
+            "a=(1 2); [[ -v a[$i] ]]",
+            "a=(1 2); [ -v \"a[$i]\" ]",
+            "a=(1 2); test -v \"a[$i]\"",
+            "declare \"a[$i]=1\"",
+            "let \"$i\"",
+            "for ((; i < 1; )); do :; done",
+        ] {
+            assert_sc2164_follows_bash(&[&format!("{VALUE}{command}; f")], true);
         }
     }
 

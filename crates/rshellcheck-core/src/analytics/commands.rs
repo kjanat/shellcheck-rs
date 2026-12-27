@@ -19,6 +19,7 @@ use crate::analyzer_lib::token_is_just_command_output;
 use crate::analyzer_lib::warn;
 use crate::analyzer_lib::warn_with_fix;
 use crate::ast::CaseType;
+use crate::ast::ConditionType;
 use crate::ast::Id;
 use crate::ast::InnerToken;
 use crate::ast::Token;
@@ -1076,9 +1077,18 @@ fn may_be_set_unseen(params: &Parameters, name: &str) -> bool {
             InnerToken::T_DollarBraced { op, .. } => {
                 let text = ast_lib::oversimplify_concat(op);
                 found |= has_an_assignment_to(params.dialect, &text, name);
+                found |= reads_a_value_as_arithmetic(params, t);
                 return;
             }
-            _ => return,
+            // The graph reads a call of it as the command that the shell has.
+            InnerToken::T_Function { name, .. } => {
+                found |= COMMANDS_IN_THE_GRAPH.contains(&name.as_str());
+                return;
+            }
+            _ => {
+                found |= reads_a_value_as_arithmetic(params, t);
+                return;
+            }
         };
         let command = crate::analyzer_lib::get_command_name(t);
         let command = command.as_deref();
@@ -1110,6 +1120,9 @@ fn may_be_set_unseen(params: &Parameters, name: &str) -> bool {
                         }
                     })
             }
+            Some("test") => words
+                .iter()
+                .any(|word| ast_lib::get_literal_string(word).as_deref() == Some("-v")),
             Some("printf") => words.get(1).is_some_and(|flag| {
                 // What an expansion gives can be `-v`, and the name can stand in the same word.
                 let unknown = |_: &InnerToken| Some("\0".to_string());
@@ -1131,6 +1144,70 @@ fn may_be_set_unseen(params: &Parameters, name: &str) -> bool {
         };
     });
     found
+}
+
+/// The commands whose effect on variables the control flow graph has, or `may_be_set_unseen` judges.
+const COMMANDS_IN_THE_GRAPH: &[&str] = &[
+    "declare",
+    "exit",
+    "export",
+    "getopts",
+    "let",
+    "local",
+    "mapfile",
+    "printf",
+    "read",
+    "readarray",
+    "readonly",
+    "return",
+    "typeset",
+    "unset",
+    "wait",
+];
+
+/// Whether the shell reads a value as arithmetic at `t`, which can be `n=1` for `$i` in `((i))`,
+/// `${a[i]}`, `${x:i}` and `[[ $i -eq 1 ]]`.
+fn reads_a_value_as_arithmetic(params: &Parameters, t: &Token) -> bool {
+    let is_number = |token: &Token| {
+        ast_lib::get_literal_string(token)
+            .is_some_and(|text| text.bytes().all(|digit| digit.is_ascii_digit()))
+    };
+    match &*t.inner {
+        InnerToken::TA_Variable { .. } => true,
+        InnerToken::TA_Expansion(pieces) => !pieces.iter().all(is_number),
+        InnerToken::T_Assignment { indices, .. } | InnerToken::T_IndexedElement { indices, .. } => {
+            !indices.is_empty()
+        }
+        InnerToken::TC_Binary {
+            typ: ConditionType::DoubleBracket,
+            op,
+            lhs,
+            rhs,
+        } => {
+            matches!(op.as_str(), "-eq" | "-ne" | "-lt" | "-le" | "-gt" | "-ge")
+                && !(is_number(lhs) && is_number(rhs))
+        }
+        // The operand can be `a[i]`.
+        InnerToken::TC_Unary { op, token, .. } => {
+            op == "-v" && ast_lib::get_literal_string(token).is_none_or(|text| text.contains('['))
+        }
+        InnerToken::T_DollarBraced { op, .. } => {
+            let text = ast_lib::oversimplify_concat(op);
+            let modifier = cfg::get_braced_modifier(params.dialect, &text);
+            let index = modifier
+                .strip_prefix('[')
+                .and_then(|rest| rest.split_once(']'));
+            let is_plain = |index: &str| {
+                matches!(index, "@" | "*") || index.bytes().all(|digit| digit.is_ascii_digit())
+            };
+            let rest = index.map_or(&*modifier, |(_, rest)| rest);
+            index.is_some_and(|(index, _)| !is_plain(index))
+                || rest
+                    .strip_prefix(':')
+                    .is_some_and(|part| !part.starts_with(['?', '-', '=', '+']))
+        }
+        _ => false,
+    }
 }
 
 /// Whether the script has `${name:=word}`, which sets the variable where it is empty.
