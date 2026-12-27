@@ -264,6 +264,11 @@ fn in_order(params: &Parameters, root: &Token) -> InOrder {
     // Whether the script may have set `lastpipe`, has started job control, may have stopped it,
     // and may have run an EXIT trap.
     let (mut lastpipe, mut job_control, mut stopped, mut ended) = (false, false, false, false);
+    // Whether a command that fails may end the script: with `set -e`, or in a trap for ERR.
+    let mut ends_on_errors = params.has_set_e();
+    let in_a_function = |t: &Token| {
+        path_iter(params, t).any(|t| matches!(&*t.inner, InnerToken::T_Function { .. }))
+    };
     root.visit_preorder(&mut |t| match &*t.inner {
         // The next round comes after all that stands in the loop.
         InnerToken::T_ForArithmetic { .. }
@@ -288,15 +293,17 @@ fn in_order(params: &Parameters, root: &Token) -> InOrder {
             let is_a_child = |part: &Token| {
                 runs_in_a_subshell(params, part) || known.children.contains(&part.id())
             };
-            let is_function = |t: &Token| matches!(&*t.inner, InnerToken::T_Function { .. });
             let under_job_control =
                 || job_control && !stopped && !path_iter(params, t).any(is_a_child);
             if (!lastpipe || under_job_control())
-                && !path_iter(params, t).any(is_function)
+                && !in_a_function(t)
                 && let Some(last) = commands.last()
             {
                 known.children.insert(last.id());
             }
+        }
+        InnerToken::T_Condition { .. } | InnerToken::T_Arithmetic(_) => {
+            ended |= ends_on_errors && !in_a_function(t);
         }
         InnerToken::T_SimpleCommand { words, .. } => {
             let name = get_command_name(t);
@@ -316,14 +323,17 @@ fn in_order(params: &Parameters, root: &Token) -> InOrder {
             }
             // A function may end the script, and an EXIT trap of a subshell runs when that ends.
             let may_end = match name {
-                Some("trap") => !always_runs(params, t),
+                Some("trap") => {
+                    ends_on_errors |= literals().any(|word| word == "ERR");
+                    !always_runs(params, t)
+                }
+                Some("set" | "shopt") => false,
+                _ if ends_on_errors => true,
                 Some("exit" | "eval" | "source" | "." | "kill") => true,
                 Some(name) => defined.contains(name),
                 None => !words.is_empty(),
             };
-            ended |= may_end
-                && !path_iter(params, t)
-                    .any(|t| matches!(&*t.inner, InnerToken::T_Function { .. }));
+            ended |= may_end && !in_a_function(t);
         }
         _ => {}
     });
@@ -335,19 +345,39 @@ fn sets_job_control(command: &Token, sign: char) -> bool {
     let InnerToken::T_SimpleCommand { words, .. } = &*command.inner else {
         return false;
     };
-    let words = arguments(command, words).iter().map(get_literal_string);
-    let words: Vec<_> = words
-        .map(Option::unwrap_or_default)
-        .take_while(|word| word != "--")
-        .collect();
-    let has = |sign, flag| {
-        let mut flags = words.iter().filter_map(|word| word.strip_prefix(sign));
-        flags.any(|flags| flags.contains(flag))
-    };
-    let named = words.iter().any(|word| word == "monitor");
+    let mut words = arguments(command, words).iter().map(get_literal_string);
     match get_command_name(command).as_deref() {
-        Some("set") => has(sign, 'm') || (named && has(sign, 'o')),
-        Some("shopt") => named && has('-', if sign == '+' { 'u' } else { 's' }),
+        Some("set") => {
+            while let Some(word) = words.next() {
+                let Some(word) = word else {
+                    // This may be an option or the first positional parameter. So job control may
+                    // stop behind it, and has not started for certain.
+                    if sign == '-' {
+                        return false;
+                    }
+                    continue;
+                };
+                // The options end at the first other word, and at `-` and `--`.
+                let Some(flags) = word.strip_prefix(['-', '+']) else {
+                    return false;
+                };
+                if matches!(&*word, "-" | "--") {
+                    return false;
+                }
+                let is_monitor =
+                    flags.contains('o') && words.next().flatten().as_deref() == Some("monitor");
+                if word.starts_with(sign) && (is_monitor || flags.contains('m')) {
+                    return true;
+                }
+            }
+            false
+        }
+        Some("shopt") => {
+            let words: Vec<_> = words.flatten().take_while(|word| word != "--").collect();
+            let flag = if sign == '+' { 'u' } else { 's' };
+            let has_flag = |word: &String| word.starts_with('-') && word.contains(flag);
+            words.iter().any(|word| word == "monitor") && words.iter().any(has_flag)
+        }
         _ => false,
     }
 }
@@ -808,6 +838,14 @@ ${ENGINE} stop "${CONTAINER_ID}" 2>/dev/null || true
             ("work && unset -f end", 0),
             ("(end() { :; }); work", 0),
             ("stop() { end() { :; }; }; work", 0),
+            // Here a command that fails ends the script.
+            ("set -e; work; end() { :; }", 0),
+            ("set -e; [[ $1 ]]; end() { :; }", 0),
+            ("set -e; (( $# )); end() { :; }", 0),
+            ("set -e; work; unset -f end", 0),
+            ("trap 'exit 1' ERR; work; end() { :; }", 0),
+            ("set -e; end() { :; }; work", 1),
+            ("set -e; fail() { work; }; unset -f end; fail", 1),
         ] {
             let script = format!("{traps}; {rest}");
             let found = codes(&script, &[]).iter().filter(|&&c| c == 9002).count();
@@ -836,6 +874,9 @@ ${ENGINE} stop "${CONTAINER_ID}" 2>/dev/null || true
             "shopt -s lastpipe; set -m; PIPE; work",
             "set -m; shopt -s lastpipe; PIPE; work",
             "set -o monitor; shopt -s lastpipe; PIPE; work",
+            "set -eo monitor; shopt -s lastpipe; PIPE; work",
+            "set -o errexit -m positional; shopt -s lastpipe; PIPE; work",
+            "set -m; set positional +m; shopt -s lastpipe; PIPE; work",
             "set -m; shopt -s lastpipe; if work; then PIPE; fi",
             "set -m; shopt -s lastpipe; PIPE; set +m",
         ];
@@ -850,6 +891,11 @@ ${ENGINE} stop "${CONTAINER_ID}" 2>/dev/null || true
             "work && set -m; shopt -s lastpipe; PIPE",
             "set -m; shopt -s lastpipe; for i in 1 2; do PIPE; set +m; done",
             "set -- -m; shopt -s lastpipe; PIPE",
+            "set - -m; shopt -s lastpipe; PIPE",
+            "set positional -m; shopt -s lastpipe; PIPE",
+            "set -o errexit monitor; shopt -s lastpipe; PIPE",
+            "set \"$1\" -m; shopt -s lastpipe; PIPE",
+            "set -m; set \"$1\" +m; shopt -s lastpipe; PIPE",
         ];
         for script in warned {
             let script = format!("trap 'rm -f \"$tmp\"' INT; {}", set_in(script));
