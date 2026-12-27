@@ -194,6 +194,8 @@
   script. `[ 1>2 ]` writes a file and tests nothing, so it gets SC2212 and SC2210
   and no longer SC2071.
 - `[ ! ]` is valid: it tests the text `!`. ShellCheck and the parser refused the script.
+- SC2317 no longer reports `exit 1` in `return 1 2>/dev/null || exit 1`, outside a function
+  in a bash script. Executed, bash cannot return there and goes on.
 - Arithmetic takes an assignment in the middle of `?:`, such as
   `((a < 0 ? a = 0 : 1))`, and in bash a variable whose name has an expansion in it,
   such as `((${name}_list[i] = 3))`. ShellCheck and the parser refused the script,
