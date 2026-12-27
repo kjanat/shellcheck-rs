@@ -2074,12 +2074,11 @@ ShellCheck gives nothing. With `printf hello` on one line it gives SC2016.
 **Port: diverges.** Deviation `backticks-over-lines`. The port gives SC2016 at 1:6
 for both. Backticks on different lines count when they come in pairs, a command
 name follows the first one, and it is not in a comment. So a drawing of a
-tree with `` `-- `` stays silent. The name can stand on a later line with an
-indent, when nothing follows the backtick on its own line and the backticks
-hold the whole quoted text. Inside other text a line break after the backtick
-also opens a template literal of JavaScript or a name in SQL. The port stays
-silent there, and so misses a command that starts on the next line inside
-other text. A backtick next to
+tree with `` `-- `` stays silent. Blanks and line breaks can stand before the
+name when the backticks hold the whole quoted text. Inside other text they also
+follow the last backtick of a name in prose, and a line break opens a template
+literal of JavaScript or a name in SQL. The port stays silent there, and so misses
+a command with a blank before it inside other text. A backtick next to
 another one counts for nothing: it is a code fence of Markdown, such as
 ` ```sh `, and in double quotes bash would run the lines of the fence.
 The harness puts the text on one line and asks ShellCheck again. It must give
