@@ -40,7 +40,8 @@ fn can_be_a_variable(operand: &Token, shell: Shell) -> bool {
 fn starts_a_name(pieces: &[Token], is_bash: bool) -> Option<bool> {
     pieces.iter().find_map(|piece| match &*piece.inner {
         InnerToken::T_Literal(text) => {
-            let first = text.chars().next()?;
+            // The shell skips white space in a text too, as in `" a"`.
+            let first = text.trim_start_matches([' ', '\t', '\n']).chars().next()?;
             Some(first.is_ascii_alphabetic() || first == '_')
         }
         InnerToken::T_DollarBraced { op, .. } => {

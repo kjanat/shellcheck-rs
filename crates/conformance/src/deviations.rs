@@ -4983,9 +4983,18 @@ fn text_for_a_probe(pieces: &[Token]) -> Option<String> {
         InnerToken::TA_Sequence(_) => Some("[1]".to_string()),
         InnerToken::T_DollarBraced { op, .. } => {
             let parameter = rshellcheck_core::ast_lib::only_literal_string(op);
-            // `$?`, `$$`, `$!`, `$#` and `${#a}` are numbers.
-            let is_a_number = parameter.starts_with(['?', '$', '#']) || parameter == "!";
-            (!is_a_number).then(|| "${n}".to_string())
+            // `${#a}` and `${#?}` are lengths, and `${#:+a}` is `$#` with an operator.
+            let is_a_length = |of: &str| {
+                of.chars().count() == 1
+                    || of.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+            };
+            match parameter.as_str() {
+                "?" | "$" | "#" => None,
+                // Empty here, as in a script that started no background command.
+                "!" => Some("${!}".to_string()),
+                text if text.strip_prefix('#').is_some_and(is_a_length) => None,
+                _ => Some("${n}".to_string()),
+            }
         }
         InnerToken::T_DollarExpansion(_)
         | InnerToken::T_DollarBraceCommandExpansion { .. }
@@ -7783,6 +7792,10 @@ mod tests {
             (&["bash", "dash"], "${x}b", &["${n}b"]),
             (&["bash", "dash"], "a = b", &["a", "b"]),
             (&["bash", "dash"], "${x:-$y}", &["${n}"]),
+            (&["bash", "dash"], "${?:+a}", &["${n}"]),
+            (&["bash", "dash"], "${#:+a}", &["${n}"]),
+            (&["bash", "dash"], "$!a", &["${!}a"]),
+            (&["bash"], "\" a\"", &["\" a\""]),
             (&["bash"], "a[x]", &["a[1]"]),
             (&["bash"], "${x}b[x]", &["${n}b[1]"]),
             (&["bash"], "\"a$x\"", &["\"a${n}\""]),
@@ -7804,6 +7817,9 @@ mod tests {
             ("(2 + 3)", false),
             ("a + b", false),
             ("$#", false),
+            ("${#a}", false),
+            ("${#?}", false),
+            ("$!", true),
             ("5", true),
         ] {
             let script = format!(": \"$(({operand} = 4))\"\n");
