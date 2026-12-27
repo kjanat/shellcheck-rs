@@ -17,8 +17,8 @@ port's findings for a twin of the script that it does parse),
 `signal-only-cleanup-trap`, `refused-by-bash`, `split-keyword`,
 `guard-after-line-feed`, `bats-test-without-name`, `letters-outside-ascii`,
 `text-over-lines`, `short-escape`, `unicode-minus`, `late-here-document`,
-`return-outside-a-function`, `empty-assignment-before-another` and
-`later-parse-stop`. See
+`return-outside-a-function`, `empty-assignment-before-another`,
+`read-on-after-a-test` and `later-parse-stop`. See
 `crates/conformance/src/deviations.rs`; missing evidence means the difference
 counts as a divergence, so each class fails closed. For every class ShellCheck must
 also give the same report when it is asked about the script again.
@@ -952,7 +952,7 @@ bash, `sh` and `dash`, the port reads such a test as a command with the name `[`
 so SC2086 and SC2154 look at each word. It does so only where the words make a
 test: `$op`, `"$op"` or `-$op` is the second of three words or the first of two,
 after any `!`, between any `-a` and `-o`. Where upstream is right to refuse, the
-port keeps its error: `[ $a eq 0 ]`, `[ -f $a $b ]`, `[ $a/x $b ]`, and
+port gives upstream's error and reads on (`read-on-after-a-test`): `[ $a eq 0 ]`, `[ -f $a $b ]`, `[ $a/x $b ]`, and
 `[ grep $x file ]`, which is a command between brackets.
 
 The harness asks as in item 16. The twin has `command ` before the `[`, which
@@ -2736,6 +2736,56 @@ It must also read all of the script in front of the port's stop: for that text a
 may only miss the rest, as in `unexpected end of file`. The findings before the construct
 that ShellCheck can't read must be the same in both tools. A script that the shell accepts
 is never in this class, also where both tools refuse it: there, the stop is a bug.
+
+## A test that is wrong hides the rest of the file
+
+For the shell, `[` is a command like any other. A test that `[` can't read makes that
+command fail, and the shell goes on:
+
+```sh
+printf '[ a b ]\necho $x\n' | shellcheck -s bash -f gcc -
+printf '[ a ] b\necho $x\n' | shellcheck -s bash -f gcc -
+```
+
+```
+bash: line 1: [: a: unary operator expected
+bash: line 1: [: missing `]'
+```
+
+ShellCheck stops there, and says nothing of the `$x` below.
+
+**You get**
+
+```
+-:1:1: error: Couldn't parse this test expression. Fix to allow more checks. [SC1073]
+-:1:5: error: Expected test to end here (don't wrap commands in []/[[]]). Fix any mentioned problems and try again. [SC1072]
+```
+
+```
+-:1:3: error: This expression is constant. Did you forget a $ somewhere? [SC2078]
+-:1:7: error: Parsing stopped here. Mismatched keywords or invalid parentheses? [SC1070]
+-:1:7: error: Unexpected parameters after condition. Missing &&/||, or bad expression? [SC1140]
+```
+
+**Port: diverges.** Deviation `read-on-after-a-test`. The port gives the errors of the
+test, SC1073 and SC1072 or SC1139 and SC1140, and then reads it as a command with the name
+`[`. So the words of the test and all that follows get their findings too. It does not say
+that the parse stopped (SC1070) or that an `if` around the test has no `then` (SC1050).
+Findings about the test as a test, such as SC2078, stay away. `[-f x]` is read as
+`[ -f x]`, since SC1035 asks for that space.
+
+The parse still ends where no command of that shape can stand: at `[ a (b) ]`, at an open
+quote and at `if[ a b ]`. It also ends in `[[ .. ]]`, which is part of the grammar.
+
+`[ ! = x ]` and `[ ! ! a ]` are tests that the shell can read. Both tools still give their
+errors for them, as a word seems to be missing. The port reads on there too.
+
+The harness asks the oracle for each such test, with `command ` before all others: the
+oracle must have the port's errors there. Then it asks about the twin with `command ` before
+all of them. ShellCheck reads that as the port reads the script, and the other findings must
+be the same.
+
+---
 
 ## SC1008: `env -S` in a shebang
 
