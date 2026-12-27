@@ -1733,6 +1733,20 @@ fn rc_common_reads_and_sets_variables_of_the_script() {
         let found = codes.iter().filter(|code| **code == 2034).count();
         assert_eq!(found, warnings, "{command}: {codes:?}");
     }
+    // Bash makes a variable of the whole script with `-g`.
+    for (command, warnings) in [
+        ("declare -g START=95", 0),
+        ("typeset -g START=95", 0),
+        ("local -g START=95", 0),
+        ("declare -g -i START=95", 0),
+        ("declare -i START=95", 1),
+        ("declare +g START=95", 1),
+    ] {
+        let script = format!("#!/bin/sh /etc/rc.common\nstart_service() {{ {command}; }}\n");
+        let codes = codes(Shell::Bash, &script);
+        let found = codes.iter().filter(|code| **code == 2034).count();
+        assert_eq!(found, warnings, "{command}: {codes:?}");
+    }
     let codes = codes(Shell::Sh, "#!/bin/sh /opt/rc.common\nSTART=95\n");
     assert!(codes.contains(&2034), "{codes:?}");
 }

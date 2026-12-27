@@ -108,6 +108,7 @@ pub(super) fn check_unused_assignments(params: &Parameters, root: &Token, out: &
 fn makes_local(command: &Token) -> bool {
     let name = crate::analyzer_lib::get_command_name(command);
     matches!(name.as_deref(), Some("local" | "declare" | "typeset"))
+        && !get_all_flags(command).iter().any(|(_, flag)| flag == "g")
 }
 
 fn unused_assignments_except(params: &Parameters, read_elsewhere: &[&str], out: &mut Out) {
