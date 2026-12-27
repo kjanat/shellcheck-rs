@@ -1133,10 +1133,12 @@ fn may_be_set_unseen(params: &Parameters, name: &str) -> bool {
                         match command {
                             Some("getopts") => text == name,
                             // In dash, `local n` keeps the value that `n` has outside, and
-                            // `declare -p n` and `declare -F n` make no variable. `-g` is not local.
+                            // `declare -p n`, `declare +p n` and `declare -F n` make no variable. `-g`
+                            // is not local.
                             Some("local" | "declare" | "typeset") => {
                                 params.dialect != Dialect::Bash && text == name
                                     || text.starts_with('-') && text.contains(['p', 'f', 'F', 'g'])
+                                    || text.starts_with('+') && text.contains(['p', 'I'])
                             }
                             // The name can stand in the same word, as in `wait -pn`.
                             Some("wait") => {

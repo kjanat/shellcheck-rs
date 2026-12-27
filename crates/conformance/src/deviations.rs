@@ -5988,6 +5988,9 @@ mod tests {
     fn a_variable_that_a_command_sets_in_an_unusual_way_keeps_the_finding() {
         let lost = [
             "n=a; f() { local -I n; x=$(cd /missing)${n:+$(true)}; }; f",
+            "n=a; f() { declare +p n; x=$(cd /missing)${n:+$(true)}; }; f",
+            "n=a; f() { local +p n; x=$(cd /missing)${n:+$(true)}; }; f",
+            "n=a; f() { local +I n; x=$(cd /missing)${n:+$(true)}; }; f",
             "n=a; f() { declare -p n; x=$(cd /missing)${n:+$(true)}; }; f",
             "n=a; f() { local -p n; x=$(cd /missing)${n:+$(true)}; }; f",
             "n=a; f() { typeset -xp n; x=$(cd /missing)${n:+$(true)}; }; f",
