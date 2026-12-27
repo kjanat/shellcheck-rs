@@ -4,6 +4,8 @@ import argparse
 import json
 import re
 import shlex
+import subprocess
+import sys
 import tomllib
 from importlib import metadata
 from pathlib import Path
@@ -23,8 +25,10 @@ HARNESS_REPO = "https://github.com/kjanat/shellcheck-rs"
 HARNESS_SUBDIRECTORY = "#subdirectory=benchmarks"
 
 
-def harness_source() -> str:
-    """The recorded VCS source or local directory used to install the harness."""
+def harness_source(github: dict[str, str] | None = None) -> str:
+    """The recorded VCS source or local directory used to install the harness.
+    `github` is what a run in CI recorded: the runner's checkout is gone after
+    the job, so the revision it was made from stands in for the directory."""
     try:
         recorded = metadata.distribution("shellcheck-bench").read_text(
             "direct_url.json"
@@ -38,6 +42,11 @@ def harness_source() -> str:
         return f"git+{origin['url']}@{commit}{HARNESS_SUBDIRECTORY}"
     local = urlsplit(origin.get("url", ""))
     if local.scheme == "file":
+        if github and github.keys() >= {"GITHUB_REPOSITORY", "GITHUB_SHA"}:
+            return (
+                f"git+https://github.com/{github['GITHUB_REPOSITORY']}"
+                f"@{github['GITHUB_SHA']}{HARNESS_SUBDIRECTORY}"
+            )
         return shlex.quote(unquote(local.path))
     return f"git+{HARNESS_REPO}{HARNESS_SUBDIRECTORY}"
 
@@ -79,6 +88,25 @@ def actions_summary(results: Path, artifact_url: str) -> str:
     )
 
 
+def formatted(markdown: str) -> str:
+    """`markdown` through `kprint`, or as it was when that fails. `kprint` can
+    fetch its config and plugins, and a network error must not cost the summary."""
+    try:
+        result = subprocess.run(
+            ["kprint", "fmt", "--stdin", "md"],
+            input=markdown,
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=True,
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        detail = getattr(error, "stderr", None) or error
+        print(f"bench: the summary is not formatted: {detail}", file=sys.stderr)
+        return markdown
+    return result.stdout or markdown
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
         description="Publish an Actions-safe benchmark summary"
@@ -86,7 +114,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("results", type=Path)
     parser.add_argument("--artifact-url", required=True)
     args = parser.parse_args(argv)
-    print(actions_summary(args.results, args.artifact_url))
+    print(formatted(actions_summary(args.results, args.artifact_url)))
 
 
 def count(number: int, noun: str) -> str:
@@ -293,7 +321,7 @@ def render(run: Run, summary: Summary, plot_paths: dict[str, str] | None = None)
                 for flag in flags
             )
             if pair and pair.verdict == "slower" and not unstable and base.median:
-                reliable.append((cell.median / base.median, scenario))
+                reliable.append((1 / pair.speedup_median, scenario))
             if base.peak_rss_median and not any(
                 flag.startswith("not comparable") for flag in flags
             ):
@@ -362,6 +390,7 @@ def render(run: Run, summary: Summary, plot_paths: dict[str, str] | None = None)
         "  - **baseline timed once**: the baseline ran once",
         "  - ≈ marks a ratio from a single run, without interval",
         "- **budget spent**: the candidate's total measurement budget ran out",
+        "- **baseline stopped**: the baseline did not finish its rounds, so nothing can be compared with it",
     ]
     for scenario in run.scenarios:
         lines += [
@@ -440,6 +469,9 @@ def render(run: Run, summary: Summary, plot_paths: dict[str, str] | None = None)
             if cell and base and base.median:
                 ratio = f"{cell.median / base.median:.2f}×"
                 if pair:
+                    # The interval belongs to the ratio over the rounds. That can
+                    # differ a little from the ratio of the two medians shown.
+                    ratio = f"{1 / pair.speedup_median:.2f}×"
                     low, high = pair.speedup_median_ci
                     if low > 0:
                         ratio += f" [{1 / high:.2f}, {1 / low:.2f}]"
@@ -480,8 +512,10 @@ def render(run: Run, summary: Summary, plot_paths: dict[str, str] | None = None)
                 status = "not comparable"
             elif once(base_check) and name != baseline:
                 status = "baseline timed once"
+            elif cell and run.samples[scenario][baseline].stop_reason:
+                status = "baseline stopped"
             # `analyze.verdict` grants these only with an interval excluding 1
-            # and a Holm-adjusted p < 0.05, both computed over the noisy samples.
+            # and a Holm-adjusted p < 0.05, both computed over the noisy rounds.
             elif pair and pair.verdict in ("faster", "slower"):
                 status = pair.verdict + (
                     f" ({', '.join(unsteady)})" if unsteady else ""
@@ -545,8 +579,9 @@ def render(run: Run, summary: Summary, plot_paths: dict[str, str] | None = None)
         ]
     lines += [
         "- **Statistics**",
-        "  - Intervals from seeded bootstrap resampling",
-        r"  - Verdicts need an interval excluding 1 and a Holm-adjusted Mann–Whitney $p < 0.05$",
+        "  - One time ratio per round, because runs of the same round are not independent",
+        "  - Ratio and interval from a paired t-test on the logarithms of the round ratios",
+        r"  - Verdicts need an interval excluding 1 and a Holm-adjusted $p < 0.05$",
         "  - Mismatched output gets no verdict",
         "- **Memory**",
         "  - Median of the isolated per-round process peaks",
@@ -563,7 +598,12 @@ def render(run: Run, summary: Summary, plot_paths: dict[str, str] | None = None)
         )
     lines += [
         "- **Rebuild this report**",
-        f"  - `uvx --from {harness_source()} bench report <directory>`",
+        f"  - `uvx --from {harness_source(run.environment.github)} bench report <directory>`",
+        "  - Computed with "
+        + ", ".join(
+            f"{name} {version}"
+            for name, version in {"Python": summary.python, **summary.packages}.items()
+        ),
         "",
     ]
     return "\n".join(lines)

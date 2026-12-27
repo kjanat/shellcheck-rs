@@ -4,8 +4,10 @@ import { test } from 'node:test';
 
 import {
 	composeReleaseArchiveFileName,
+	planRelease,
 	readReleaseSourceMetadata,
 	releaseBuildTargets,
+	requireCommittedSourceAndDeclaredCompiler,
 	requireGoModuleTagsOnReleaseCommit,
 	verifyBinaryMatchesReleaseTarget,
 } from './release-binary-build-and-packaging-pipeline.ts';
@@ -58,6 +60,41 @@ test('a v2 release requires both physical Go module tags on its commit', () => {
 		() => requireGoModuleTagsOnReleaseCommit('2.0.0', commit, () => `${installerTag}\n${tagObject}\t${binding}`),
 		/bindings\/wasm\/go\/v2\.0\.0 must point at the release commit/u,
 	);
+});
+
+test('a release tag starts nothing while its commit signature is not verified', () => {
+	const { version, commit } = readReleaseSourceMetadata();
+	const planTaggedRelease = (verified: string) =>
+		planRelease(
+			{
+				gitReference: `refs/tags/rshellcheck-v${version}`,
+				eventName: 'push',
+				existingRelease: '',
+				repository: 'owner/name',
+			},
+			([program, ...rest]) => {
+				if (program === 'git') {
+					return [`go/v${version}`, `bindings/wasm/go/v${version}`].map((tag) => `${commit}\trefs/tags/${tag}`).join(
+						'\n',
+					);
+				}
+				assert.deepEqual(rest.slice(0, 2), ['api', `repos/owner/name/commits/${commit}`]);
+				return verified;
+			},
+		);
+	assert.equal(planTaggedRelease('true')['publish'], true);
+	for (const answer of ['false', 'null', '']) {
+		assert.throws(() => planTaggedRelease(answer), /signature of release commit [0-9a-f]{12} is not verified/u);
+	}
+});
+
+test('a release build needs committed source and the declared compiler', () => {
+	const check = (changes: string, compiler: string) =>
+		requireCommittedSourceAndDeclaredCompiler('7.7.0', ([program]) => (program === 'git' ? changes : compiler));
+	check('', 'rustc 7.7.0 (0123456789 2026-01-01)');
+	assert.throws(() => check('M crates/rshellcheck/src/main.rs', 'rustc 7.7.0'), /Commit these changes.*\nM crates/u);
+	assert.throws(() => check('', 'rustc 7.7.1 (0123456789 2026-01-01)'), /needs rustc 7\.7\.0, not rustc 7\.7\.1/u);
+	assert.throws(() => check('', 'rustc 7.7.0-nightly (0123456789 2026-01-01)'), /needs rustc 7\.7\.0/u);
 });
 
 /** A little-endian x86-64 ELF64 executable header, with one `PT_INTERP` program header when an interpreter is given. */
