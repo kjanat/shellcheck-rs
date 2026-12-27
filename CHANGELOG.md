@@ -41,8 +41,8 @@
 
 ### Fixed
 
-- SC2128 no longer reports `$FUNCNAME` and `$BASH_SOURCE`. The first element is the function or
-  the file that runs now.
+- A wrong `[ .. ]` test, such as `[ $a eq 0 ]`, `[ -f x]` or `[ a ] b`, no longer hides
+  everything below it. The test keeps its errors, and the rest of the file is checked.
 - SC1007 no longer reports the space in `a= b=1` or `a= 2>/dev/null`, where nothing behind it
   can be the value of `a`. It still reports `a= value`.
 - A directive such as `# shellcheck disable=SC2086` with no command behind it no longer
@@ -51,6 +51,8 @@
   script. It still gets SC1123, SC1124 or SC1126, and the rest of the script is checked.
   ShellCheck stops there. In an expression such as `((1 + 2 # shellcheck ..`, the shell
   reads no comment, and the directive is still an error.
+- SC2128 no longer reports `$FUNCNAME` and `$BASH_SOURCE`. The first element is the function or
+  the file that runs now.
 - A check reads each sourced file once, also when the parser reads the script again or the
   script sources the file twice. So `. /dev/stdin` and a named pipe work with `-x` in each of
   these cases. The check could wait for ever, or give a false SC2154.

@@ -44,6 +44,7 @@ use crate::oracle::Oracle;
 
 mod directives;
 mod equal_scripts;
+mod failed_tests;
 
 /// The codes ShellCheck emits when a script does not parse: SC1073 names the
 /// construct, SC1009 the enclosing one, SC1072 ends the run. Nothing else is
@@ -135,6 +136,12 @@ const LATER_STOP: Deviation = Deviation {
     id: "later-parse-stop",
     what: "the shell refuses this script too, but reads past the place where upstream stops, and the \
            port stops where the shell does",
+};
+
+const READ_ON_AFTER_A_TEST: Deviation = Deviation {
+    id: "read-on-after-a-test",
+    what: "both tools find the test wrong, and the port reads on where upstream stops: for the shell \
+           it is a command with the name `[`",
 };
 
 const BACKTICKS_OVER_LINES: Deviation = Deviation {
@@ -3621,6 +3628,7 @@ const CLASSES: &[&Deviation] = &[
     &FUNCTION_TAIL_CD,
     &BATS_TEST_WITHOUT_NAME,
     &LATER_STOP,
+    &READ_ON_AFTER_A_TEST,
     &FALSE_PARSE_ERROR,
 ];
 
@@ -3734,8 +3742,9 @@ type OnATwin = fn(
     Option<&Oracle>,
 ) -> Option<Vec<&'static Deviation>>;
 
-const ON_A_TWIN: [(&Deviation, OnATwin); 15] = [
+const ON_A_TWIN: [(&Deviation, OnATwin); 16] = [
     (&SPLIT_KEYWORD, keywords_over_lines),
+    (&READ_ON_AFTER_A_TEST, failed_tests::read_on_after),
     (&FALSE_PARSE_ERROR, hash_in_a_function_name),
     (&FALSE_PARSE_ERROR, nothing_to_negate),
     (&FALSE_PARSE_ERROR, quoted_here_document),
@@ -9093,7 +9102,9 @@ mod tests {
         // `]` is no file that a redirection of a test names. Both tools blame the same place.
         for script in ["[-x f<]", "[ -x f <]", "[ -x f 2>]", "[ $1 -gt 0 2> ]"] {
             let shell = Some("busybox");
-            let port = crate::port_keys(script, "-", shell).expect("port");
+            let mut port = crate::port_keys(script, "-", shell).expect("port");
+            // The port also has SC2086 for the words of the test.
+            port.retain(|key| key.code < 2000);
             let (comments, _) = runner.check_one(script, shell).expect("oracle runs");
             assert_eq!(port, crate::oracle_keys(&comments), "{script}");
         }
