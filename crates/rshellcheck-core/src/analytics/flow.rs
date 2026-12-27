@@ -120,7 +120,7 @@ fn unused_assignments_except(params: &Parameters, read_elsewhere: &[&str], out: 
         references.insert((*v).to_string());
     }
     // assignments: Map.fromList (last write per name), only real variable names.
-    let mut assignments: BTreeMap<String, Token> = BTreeMap::new();
+    let mut assignments: BTreeMap<String, (Token, Token)> = BTreeMap::new();
     for sd in flow {
         if let StackData::Assignment(base, token, name, _) = sd
             && crate::cfg::is_variable_name(params.dialect, name)
@@ -128,13 +128,15 @@ fn unused_assignments_except(params: &Parameters, read_elsewhere: &[&str], out: 
             && !matches!(&*base.inner, InnerToken::T_SimpleCommand { words, .. }
                 if words.first().and_then(crate::ast_lib::get_literal_string).as_deref() == Some("run"))
         {
-            assignments.insert(name.clone(), token.clone());
+            assignments.insert(name.clone(), (base.clone(), token.clone()));
         }
     }
 
     // unused = assignments not in references (Map.assocs -> sorted by name).
-    for (name, token) in &assignments {
-        if references.contains(name) || read_elsewhere.contains(&name.as_str()) {
+    for (name, (base, token)) in &assignments {
+        let is_read_elsewhere = read_elsewhere.contains(&name.as_str())
+            && crate::analyzer_lib::get_command_name(base).as_deref() != Some("local");
+        if references.contains(name) || is_read_elsewhere {
             continue;
         }
         if name.starts_with('_') {

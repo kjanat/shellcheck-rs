@@ -1923,4 +1923,8 @@ fn rc_common_reads_and_sets_variables_of_the_script() {
         found.sort_unstable();
         assert_eq!(found, expected, "{shebang}");
     }
+    // `START` is gone when the function returns.
+    let script = "#!/bin/sh /etc/rc.common\nstart_service() { local START=95; }\n";
+    let codes = codes(Shell::Sh, script);
+    assert!(codes.contains(&2034), "{codes:?}");
 }
