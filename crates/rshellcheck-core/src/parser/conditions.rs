@@ -121,7 +121,9 @@ impl Parser {
             self.reset(m);
             return Err(());
         };
-        let redirs = self.read_redirect_list(stk).await?;
+        // The ones between the brackets come first in the text.
+        let mut redirs = self.take_test_redirections(m.idx);
+        redirs.extend(self.read_redirect_list(stk).await?);
         self.skip_misplaced_directive(BEHIND_THE_COMMANDS);
         let id = self.next_id_between(start, self.pos());
         let pos = self.pos();
@@ -190,6 +192,108 @@ impl Parser {
             id,
             InnerToken::T_Redirecting { redirs, cmd: cond },
         ))
+    }
+
+    /// Read the redirections that stand between the words of `[ .. ]`. `[` is an
+    /// ordinary command, so `[ "$n" -gt 0 2>/dev/null ]` sends the errors of the
+    /// test away. Upstream refuses the script. See PARITY-NOTES.md,
+    /// `upstream-false-parse-error`.
+    ///
+    /// A lone `<` or `>` behind an operand is taken for a comparison, as upstream
+    /// does. It is only a redirection where `comparison_is_complete`.
+    async fn read_test_redirections(
+        &mut self,
+        stk: &mut Stk,
+        single: bool,
+        comparison_is_complete: bool,
+    ) -> PResult<()> {
+        let is_read = single && !self.reading_of_the_shell.is_refused();
+        while is_read && self.test_redirection_ahead(comparison_is_complete) {
+            let index = self.idx;
+            let redirection = self.read_io_redirect(stk).await?;
+            // What a rewound attempt read from here is read again.
+            self.test_redirections.retain(|&(at, _)| at < index);
+            self.test_redirections.push((index, redirection));
+            self.cond_spacing_checked(stk, single, false).await;
+        }
+        Ok(())
+    }
+
+    /// Whether the only word of `[ .. ]` is a `!`, however it is quoted. The test is
+    /// then about that text, and succeeds. A `!` only negates what follows it.
+    async fn is_lone_exclamation_mark(&mut self, stk: &mut Stk, single: bool) -> bool {
+        if !single
+            || self.reading_of_the_shell.is_refused()
+            || !matches!(self.peek(), Some('!' | '\\' | '\'' | '"'))
+        {
+            return false;
+        }
+        let before = self.checkpoint();
+        let is_mark = self.read_cond_escaped_lit("!").is_some() || self.char('!').is_ok();
+        let end = self.idx;
+        let is_alone = is_mark && {
+            self.cond_spacing(stk).await;
+            self.idx != end
+                && self.read_test_redirections(stk, single, true).await.is_ok()
+                && self.peek() == Some(']')
+        };
+        self.go_back_to(before);
+        is_alone
+    }
+
+    /// The `!` where [`Self::is_lone_exclamation_mark`]. Nothing is compared with it,
+    /// so a `>` behind it is a redirection.
+    async fn read_exclamation_mark(&mut self, stk: &mut Stk, single: bool) -> PResult<Token> {
+        let start = self.pos();
+        let word = self.read_normal_word(stk).await?;
+        let id = self.next_id_between(start, self.pos());
+        self.cond_spacing_checked(stk, single, false).await;
+        self.read_test_redirections(stk, single, true).await?;
+        let typ = Self::cond_typ(single);
+        Ok(Token::new(id, InnerToken::TC_Nullary { typ, token: word }))
+    }
+
+    fn test_redirection_ahead(&self, comparison_is_complete: bool) -> bool {
+        let run_from = |start: usize, belongs: fn(char) -> bool| {
+            let is_past = |at: &usize| !self.peek_at(*at).is_some_and(belongs);
+            (start..self.input.len()).find(is_past).unwrap_or(start)
+        };
+        let offset = match self.peek() {
+            Some('&') => 1,
+            Some('{') => {
+                let end = run_from(1, |c| c.is_ascii_alphanumeric() || c == '_');
+                let is_name = self.peek_at(1).is_some_and(|c| !c.is_ascii_digit());
+                if end == 1 || !is_name || self.peek_at(end) != Some('}') {
+                    return false;
+                }
+                end + 1
+            }
+            _ => run_from(0, |c| c.is_ascii_digit()),
+        };
+        // The shell would open a file named `]`, and the test would lack its end.
+        let target = run_from(offset, |c| matches!(c, '<' | '>' | '&' | '|' | ' ' | '\t'));
+        if self.peek_at(target) == Some(']') {
+            return false;
+        }
+        let names_a_descriptor = offset > 0;
+        match (self.peek_at(offset), self.peek_at(offset + 1)) {
+            // `<(..)` is a word.
+            (Some('<' | '>'), Some('(')) => false,
+            (Some('<' | '>'), _) if names_a_descriptor || comparison_is_complete => true,
+            (Some('<' | '>'), Some('&')) | (Some('<'), Some('<')) | (Some('>'), Some('>')) => true,
+            _ => false,
+        }
+    }
+
+    /// The redirections that were read since `start`, the index of the `[`.
+    fn take_test_redirections(&mut self, start: usize) -> Vec<Token> {
+        let first = self
+            .test_redirections
+            .partition_point(|&(index, _)| index < start);
+        self.test_redirections
+            .drain(first..)
+            .map(|(_, redirection)| redirection)
+            .collect()
     }
 
     /// Whether `[ $a $op $b ]` is next: a test whose operator the shell learns
@@ -309,8 +413,15 @@ impl Parser {
 
         self.warn_command_as_condition();
 
+        // `[ 1>2 ]` gets no operand: the `1` is a descriptor.
+        self.read_test_redirections(stk, single, false).await?;
         let contents_start = self.mark();
-        let contents = self.read_cond_contents(stk, single).await.ok();
+        let contents = if self.is_lone_exclamation_mark(stk, single).await {
+            self.read_exclamation_mark(stk, single).await
+        } else {
+            self.read_cond_contents(stk, single).await
+        };
+        let contents = contents.ok();
         if contents.is_none() && self.idx != contents_start.idx {
             // The contents committed before failing, so the `<|>` that would
             // have made this an empty condition is never reached.
@@ -534,6 +645,7 @@ impl Parser {
         // word `=`, which is what upstream reports (SC1035, then SC1108).
         // In `[ ]` the `!` may also be escaped or quoted. A negation that
         // fails without consuming leaves the expression to `readCondExpr`.
+        self.read_test_redirections(stk, single, false).await?;
         let m = self.mark();
         let t = match self.read_cond_not(stk, single).await {
             Ok(t) => t,
@@ -541,6 +653,7 @@ impl Parser {
             Err(()) => self.read_cond_expr(stk, single).await?,
         };
         self.cond_spacing_checked(stk, single, false).await;
+        self.read_test_redirections(stk, single, true).await?;
         Ok(t)
     }
 
@@ -576,6 +689,7 @@ impl Parser {
         // immediately after `char '!'`), not the whole negated expression.
         let id = self.next_id_between(start, self.pos());
         self.cond_spacing_checked(stk, single, true).await;
+        self.read_test_redirections(stk, single, false).await?;
         let expr = stk.run(|stk| self.read_cond_expr(stk, single)).await?;
         let typ = Self::cond_typ(single);
         Ok(Token::new(
@@ -1075,6 +1189,7 @@ impl Parser {
     /// A condition word: a normal word, not the closing bracket. Stops at
     /// whitespace/operators/brackets like the normal word reader.
     pub(super) async fn read_cond_word(&mut self, stk: &mut Stk, single: bool) -> PResult<Token> {
+        self.read_test_redirections(stk, single, false).await?;
         // `notFollowedBy2 (try (spacing >> string "]"))`: the closing bracket is
         // not a word. The error is recorded from past it, where the `fail`
         // inside the lookahead happens.
@@ -1141,6 +1256,7 @@ impl Parser {
             return self.fail_with("Missing space before )");
         }
         self.spacing();
+        self.read_test_redirections(stk, single, false).await?;
         Ok(w)
     }
 

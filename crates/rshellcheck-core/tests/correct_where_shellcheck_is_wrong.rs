@@ -8,6 +8,7 @@ use rshellcheck_core::Dialect;
 use rshellcheck_core::Shell;
 use rshellcheck_core::checker::ParsedScript;
 use rshellcheck_core::checker::check_script_as;
+use rshellcheck_core::interface::MockSystem;
 use rshellcheck_core::interface::NoExternalSources;
 use rshellcheck_core::interface::PositionedComment;
 use rshellcheck_core::interface::System;
@@ -905,6 +906,155 @@ fn a_test_can_take_its_operator_from_an_expansion() {
     assert_eq!(codes(Shell::Bash, script), [2086, 2086]);
 }
 
+/// `[` is an ordinary command, so a redirection can stand anywhere among its words.
+#[test]
+fn a_test_can_have_a_redirection_between_its_brackets() {
+    for script in [
+        "[ \"$1\" -gt 0 2>/dev/null ]",
+        "[ \"$1\" -gt 2>/dev/null 0 ]",
+        "[ \"$1\" 2>/dev/null -gt 0 ]",
+        "[ 2>/dev/null \"$1\" -gt 0 ]",
+        "[ ! 2>/dev/null -e \"$1\" ]",
+        "[ \"$1\" -gt 0 >/dev/null 2>&1 ]",
+        "[ \"$1\" -gt 0 2>/dev/null -a \"$2\" -gt 0 ]",
+        "[ -t 0 <&3 ] || [ -t 1 >&2 ]",
+        "[ \"$1\" = x &>/dev/null ]",
+        "[ \"$1\" = x {fd}>/dev/null ]",
+        "[ \"$1\" = x <<< y ]",
+    ] {
+        assert!(is_analysed(Shell::Bash, script), "{script}");
+    }
+    let script = "if [ $1 -gt 0 2>/dev/null ]; then echo $1; fi";
+    for shell in [Shell::Bash, Shell::Dash, Shell::Sh] {
+        assert_eq!(codes(shell, script), [2086, 2086], "{shell:?}");
+    }
+    // The checks see the redirection.
+    let script = "[ \"$1\" -gt 0 2>$f ]; [ \"$1\" -gt 0 2>&1 >/dev/null ]";
+    assert_eq!(codes(Shell::Bash, script), [2154, 2086, 2069]);
+    // The outer test has one redirection. The other is that of the inner test.
+    let script = "[ \"$( [ 2>&1 \"$1\" \"$2\" \"$3\" ] )\" ] >/dev/null";
+    assert_eq!(codes(Shell::Bash, script), [0; 0]);
+    // A name can't start with a digit, so `{1}` is a word.
+    assert!(is_analysed(Shell::Bash, "[ {1}>/dev/null ]"));
+}
+
+/// Every shell opens the file `2` here, and tests nothing: a digit right before the `>` is a
+/// descriptor.
+#[test]
+fn a_digit_before_a_redirection_is_no_operand_of_a_test() {
+    assert_eq!(codes(Shell::Bash, "[ 1>2 ]"), [2212, 2210]);
+    assert_eq!(codes(Shell::Bash, "[ 2>/dev/null ]"), [2212]);
+    assert_eq!(codes(Shell::Bash, "[ \"$1\" > 2 ]"), [2071]);
+    assert_eq!(codes(Shell::Bash, "[ \"$1\" > \"$2\" ]"), [2073]);
+}
+
+/// A `!` with nothing to negate is a word, and the test succeeds.
+#[test]
+fn a_test_of_an_exclamation_mark_is_valid() {
+    for script in [
+        "[ ! ]",
+        "[ '!' ]",
+        "[ \\! ]",
+        "[ ! 2>/dev/null ]",
+        "[ ! >/dev/null ]",
+        "[ ! >/dev/null 2>&1 ]",
+    ] {
+        assert!(is_analysed(Shell::Bash, script), "{script}");
+        assert_eq!(codes(Shell::Bash, script), [2078], "{script}");
+    }
+    for (script, comparison) in [("[ a > b ]", 2073), ("[ 1 > 2 ]", 2071)] {
+        assert_eq!(codes(Shell::Bash, script), [comparison, 2050], "{script}");
+    }
+}
+
+/// `[` fails without its bracket, also where the error goes to `/dev/null`. Bash refuses the
+/// redirection in `[[ .. ]]`, and has no use for a `!` behind `-a`.
+#[test]
+fn a_malformed_test_with_a_redirection_still_does_not_parse() {
+    for script in [
+        "[ \"$1\" -gt 0 2>/dev/null",
+        "if [ \"$1\" -gt 0 2>/dev/null; then echo; fi",
+        "[ \"$1\" -gt 0 2>/dev/null]",
+        "[ \"$1\" -gt 0 2> ]",
+        "[ \"$1\" -gt 0 2>/dev/null 1 ]",
+        "[ \"$1\" -gt 2>/dev/null ]",
+        "[ grep x file 2>/dev/null ]",
+        "[[ \"$1\" -gt 0 2>/dev/null ]]",
+        "[ -e \"$1\" -a ! ]",
+        "[ !]",
+        "[[ ! ]]",
+    ] {
+        assert!(!is_analysed(Shell::Bash, script), "{script}");
+    }
+}
+
+/// Executed, bash says that it can only return from a function or a sourced script, and goes on.
+/// Sourced, it returns. The other shells end the script at the `return`.
+#[test]
+fn bash_goes_on_after_a_return_that_has_nothing_to_return_from() {
+    let is_unreachable = |script: &str| codes_as(None, script).contains(&2317);
+    for script in [
+        "#!/bin/bash\nreturn 1 2>/dev/null || exit 1",
+        "# shellcheck shell=bash\nreturn 1 2>/dev/null || exit 1",
+        "#!/bin/bash\n{ return 1 2>/dev/null; } || builtin exit 1",
+        "#!/bin/bash\nx=1 return 1 2>/dev/null || exit 1",
+        "#!/bin/bash\nif ! return 0 2>/dev/null; then exit 0; fi",
+        "#!/bin/bash\nreturn 1\necho executed",
+    ] {
+        assert!(!is_unreachable(script), "{script}");
+    }
+    for script in [
+        "#!/bin/dash\nreturn 1 2>/dev/null || exit 1",
+        "#!/bin/ksh\nreturn 1 2>/dev/null || exit 1",
+        "#!/bin/bash\nf() { return 1 || exit 1; }; f",
+        "#!/bin/bash\nf() { { return 1; }; echo; }; f",
+        "#!/usr/bin/env bats\n@test x { return 1; echo; }",
+        // Sourced or executed, nothing gets here.
+        "#!/bin/bash\nreturn 0 2>/dev/null || exit 0\necho",
+        "#!/bin/bash\nx=1 return 0 2>/dev/null || exit 0\necho",
+        "#!/bin/bash\nreturn 0 && echo",
+        // Without a shebang, the file is there to be sourced.
+        "# shellcheck shell=bash\nreturn 1\necho",
+    ] {
+        assert!(is_unreachable(script), "{script}");
+    }
+}
+
+/// Every shell goes on with the script after a `return` in the file that it sources.
+#[test]
+fn a_return_in_a_sourced_file_does_not_end_the_script() {
+    let places = |script: &str, sourced: &str| -> Vec<(i64, i64)> {
+        let spec = CheckSpec {
+            script: format!("{script}\n"),
+            ..CheckSpec::default()
+        };
+        let files = MockSystem::new(&[("./lib.sh", sourced)]);
+        check_script_as(Rc::new(files), &spec, None)
+            .comments
+            .iter()
+            .map(|comment| (comment.start.line, comment.comment.code))
+            .collect()
+    };
+    for shell in ["sh", "bash", "dash", "ksh"] {
+        let script = |rest: &str| format!("#!/bin/{shell}\n{rest}");
+        let main = script(". ./lib.sh\necho \"$a\"\nf() { echo; }\nf");
+        assert_eq!(places(&main, "a=1\nreturn 0\na=2\n"), []);
+        // What comes after the file still gets its warnings.
+        let unquoted = script(". ./lib.sh\necho $b");
+        assert_eq!(places(&unquoted, "return 0\n"), [(3, 2154), (3, 2086)]);
+        // The function returns, not the file.
+        let function = script("f() {\n. ./lib.sh\nreturn 1\necho\n}\nf\necho");
+        assert_eq!(places(&function, "return 0\n"), [(5, 2317)]);
+        // `exit` ends the script from the file too.
+        let main = script(". ./lib.sh\necho");
+        assert_eq!(places(&main, "exit 1\n"), [(3, 2317)]);
+        // The value from before the `return` counts, and the one from behind it does not.
+        let value = script(". ./lib.sh\necho $a");
+        assert_eq!(places(&value, "a=1\nreturn 0\na='1 2'\n"), []);
+        assert_eq!(places(&value, "a='1 2'\nreturn 0\na=1\n"), [(3, 2086)]);
+    }
+}
+
 /// Bash refuses the operator in `[[ .. ]]`. The other tests fail, whatever the expansions hold in
 /// a script that means them, and `[ grep $1 file ]` is a command between brackets.
 #[test]
@@ -1289,5 +1439,47 @@ fn a_directive_is_no_command() {
         for shell in [Shell::Dash, Shell::Bash] {
             assert!(codes(shell, script).contains(&1072), "{shell:?}: {script}");
         }
+    }
+}
+
+/// Every shell sets `a` to nothing in each of these. Only in the second list can the next word
+/// have been meant as its value.
+#[test]
+fn an_empty_assignment_before_another_gets_no_warning() {
+    let warnings = |script: &str| {
+        let codes = codes(Shell::Bash, script);
+        codes.iter().filter(|&&code| code == 1007).count()
+    };
+    for script in [
+        "a= b=",
+        "a= b=1 c= d=\"$x\"",
+        "f() { local a= b=C; }",
+        "a= b=1 command",
+        "a= \\\n  b=1",
+        "a= b[1]=2",
+        "a= b[$i]=2",
+        "a= b+=2",
+        "a= 2>/dev/null",
+        "a= >file",
+    ] {
+        assert_eq!(warnings(script), 0, "{script}");
+    }
+    for script in [
+        "a= value",
+        "a= -x=1",
+        "a= \"b=1\"",
+        "a= $b=1",
+        "a= 1b=2",
+        "a= b[1]",
+        "a= <(ls)",
+        "a= command --set b=1",
+        "a= b= command",
+        "CDPATH= cd x",
+        "a= '<<f'",
+        "a= \"<<\"b=1",
+        "a= <",
+        "a= b=1; if",
+    ] {
+        assert_eq!(warnings(script), 1, "{script}");
     }
 }
