@@ -1626,6 +1626,35 @@ fn an_error_in_an_expression_is_reported_next_to_a_here_document() {
     }
 }
 
+/// Bash has no function behind `coproc`, so the parentheses are a subshell or arithmetic.
+#[test]
+fn a_coprocess_can_be_in_parentheses() {
+    for command in [
+        "coproc N (echo $x)",
+        "coproc N ( (:); echo $x )",
+        "coproc N(echo $x)",
+        "coproc N (( $x ))",
+        "coproc (echo $x)",
+        "coproc(\n echo $x\n)",
+        "coproc (( $x ))",
+    ] {
+        let mut found = codes(Shell::Bash, &format!("{command} >f; wait"));
+        found.retain(|code| *code != 2034);
+        assert!(found.contains(&2154), "{command}: {found:?}");
+        assert!(
+            found.iter().all(|code| *code >= 2000),
+            "{command}: {found:?}"
+        );
+    }
+    for command in ["coproc ()", "coproc N (ls", "coproc N x (ls)"] {
+        let found = codes(Shell::Bash, command);
+        assert!(
+            found.iter().any(|code| *code < 2000),
+            "{command}: {found:?}"
+        );
+    }
+}
+
 /// bash reads commands where the parentheses of a `$((` close apart. dash reads an expression up to the
 /// next `))`, and refuses a script without one.
 #[test]

@@ -82,6 +82,8 @@
   SC1100. The array can be associative, and then the index is any text.
 - `builtin declare -A map` and `command declare -A map` declare an associative
   array, so its keys no longer get SC2154.
+- `coproc (ls)`, `coproc NAME (ls)` and `coproc NAME ((x))` no longer end the parse in bash.
+  ShellCheck takes the word before the parenthesis for the name of a function.
 - SC1133 also reports a line in a `case` expression, or after `select x`, that starts
   with `|`, `||`, `&&` or `&`.
 - SC2333 and SC2334 ("always false") and SC2055, SC2056 and SC2252 ("always true") stay

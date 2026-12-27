@@ -1504,6 +1504,15 @@ impl Parser {
         while matches!(self.input.get(i), Some(' ' | '\t')) {
             i += 1;
         }
+        // Bash has no function there: `coproc (ls)` and `coproc NAME (ls)`. See PARITY-NOTES.md,
+        // `upstream-false-parse-error`.
+        let is_in_coproc = name == "coproc" || self.coproc_body == Some(self.pos());
+        if is_in_coproc
+            && self.parse_shell_type() == Shell::Bash
+            && self.input.get(i).is_some_and(|c| *c != ')')
+        {
+            return false;
+        }
         // `readWithoutFunction` is a bare `try` with no lookahead: a `(` after
         // the name is enough to attempt it, and `readParens` reports SC1065 on
         // the way out when the parameter list is botched.
