@@ -197,6 +197,12 @@ const EMPTY_BEFORE_ANOTHER: Deviation = Deviation {
            so the port has no SC1007",
 };
 
+const BRACES_OF_A_REVISION: Deviation = Deviation {
+    id: "braces-of-a-revision",
+    what: "the port withholds SC1083 for the braces of a Git revision such as `HEAD^{tree}` or \
+           `stash@{0}`",
+};
+
 const ENV_SPLIT_SHEBANG: Deviation = Deviation {
     id: "env-split-shebang",
     what: "the port reads the options, quotes and variables of `env -S` in a shebang as env does; \
@@ -1091,6 +1097,54 @@ fn without_empty_before_another(
             && times(oracle, k) == 1
             && behind_the_operator
             && starts.contains(&(k.end_line, k.end_column))
+    };
+    let rest: Vec<_> = oracle.iter().filter(|k| !is_false(k)).cloned().collect();
+    (rest.len() < oracle.len()).then_some(rest)
+}
+
+/// The oracle's findings without each SC1083 that the port lacks, for a brace of `^{..}` or `@{..}`
+/// in one word. `None` where none qualifies.
+fn without_braces_of_a_revision(
+    script: &str,
+    port: &[CommentKey],
+    oracle: &[CommentKey],
+) -> Option<Vec<CommentKey>> {
+    let is_missing = |k: &CommentKey| k.code == 1083 && !port.contains(k);
+    if !oracle.iter().any(is_missing) {
+        return None;
+    }
+    let mut braces = Vec::new();
+    for (line, number) in script.split('\n').zip(1..) {
+        let mut open: Option<(i64, i64)> = None;
+        let mut before = ' ';
+        for (character, column) in line.chars().zip(1..) {
+            match (character, open) {
+                ('{', _) if matches!(before, '^' | '@') => open = Some((column, 0)),
+                ('{', Some((start, depth))) if before == '$' => open = Some((start, depth + 1)),
+                ('}', Some((start, 0))) => {
+                    braces.extend([(number, start, '{'), (number, column, '}')]);
+                    open = None;
+                }
+                ('}', Some((start, depth))) => open = Some((start, depth - 1)),
+                (c, _) if c.is_whitespace() || "{;|&<>()`'\"\\".contains(c) => open = None,
+                _ => {}
+            }
+            before = character;
+        }
+    }
+    let is_false = |k: &CommentKey| {
+        is_missing(k)
+            && times(oracle, k) == 1
+            && k.level == "warning"
+            && k.fix.is_none()
+            && (k.end_line, k.end_column) == (k.line, k.column)
+            && braces.iter().any(|(line, column, brace)| {
+                (*line, *column) == (k.line, k.column)
+                    && k.message
+                        == format!(
+                            "This {brace} is literal. Check expression (missing ;/\\n?) or quote it."
+                        )
+            })
     };
     let rest: Vec<_> = oracle.iter().filter(|k| !is_false(k)).cloned().collect();
     (rest.len() < oracle.len()).then_some(rest)
@@ -3593,6 +3647,7 @@ const CLASSES: &[&Deviation] = &[
     &UNICODE_MINUS,
     &RETURN_OUTSIDE_A_FUNCTION,
     &EMPTY_BEFORE_ANOTHER,
+    &BRACES_OF_A_REVISION,
     &INTERPRETER_PATH_TYPO,
     &SIGNAL_ONLY_CLEANUP_TRAP,
     &REFUSED_BY_BASH,
@@ -3829,6 +3884,14 @@ fn explain(
     {
         return with(
             &EMPTY_BEFORE_ANOTHER,
+            agree_or_explain(classes, script, filename, shell, port, &rest, runner),
+        );
+    }
+    if enabled(&BRACES_OF_A_REVISION)
+        && let Some(rest) = without_braces_of_a_revision(script, port, oracle)
+    {
+        return with(
+            &BRACES_OF_A_REVISION,
             agree_or_explain(classes, script, filename, shell, port, &rest, runner),
         );
     }
@@ -9102,6 +9165,43 @@ mod tests {
             assert_ne!(port, oracle, "{script}");
             assert_eq!(ids_of(script, &port, &oracle), [""; 0], "{script}");
         }
+    }
+
+    #[test]
+    fn a_literal_brace_is_excused_only_in_a_revision() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        let ids_of = |script: &str, port: &[CommentKey], oracle: &[CommentKey]| {
+            ids(&sanctioned(script, "-", None, port, oracle, Some(&runner)))
+        };
+        let oracle_on = |script: &str| {
+            let (comments, _) = runner.check_one(script, None).expect("oracle runs");
+            crate::oracle_keys(&comments)
+        };
+        for script in [
+            "#!/bin/bash\ngit show HEAD^{tree} a{b} $c\n",
+            "#!/bin/bash\ngit show \"$1\"@{${2}} $c\n",
+        ] {
+            let port = crate::port_keys(script, "-", None).expect("port");
+            let oracle = oracle_on(script);
+            assert_eq!(
+                ids_of(script, &port, &oracle),
+                ["braces-of-a-revision"],
+                "{script}"
+            );
+            for index in 0..oracle.len() {
+                let mut shifted = oracle.clone();
+                shifted[index].end_column += 1;
+                assert_eq!(ids_of(script, &port, &shifted), [""; 0], "{script}");
+            }
+            let unrelated = |keys: &[CommentKey]| [keys, &[key(9999)]].concat();
+            assert_eq!(ids_of(script, &unrelated(&port), &oracle), [""; 0]);
+            assert_eq!(ids_of(script, &port, &unrelated(&oracle)), [""; 0]);
+        }
+        let script = "#!/bin/bash\necho a{b} ^{c @{2 days ago}\n";
+        let port = crate::port_keys(script, "-", None).expect("port");
+        assert_eq!(port, oracle_on(script));
     }
 
     #[test]

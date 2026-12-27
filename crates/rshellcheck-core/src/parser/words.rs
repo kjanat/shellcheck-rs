@@ -675,7 +675,11 @@ impl Parser {
                 let id = self.next_id_between(start, self.pos());
                 return Ok(Token::new(id, InnerToken::T_Literal("{}".to_string())));
             }
-            self.literal_brace_problem('{', start);
+            if let Some(end) = self.end_of_a_revision_brace() {
+                self.revision_brace_end = Some(end);
+            } else {
+                self.literal_brace_problem('{', start);
+            }
             self.bump();
             let id = self.next_id_between(start, self.pos());
             return Ok(Token::new(id, InnerToken::T_Literal("{".to_string())));
@@ -684,10 +688,32 @@ impl Parser {
         if self.peek() != Some('}') {
             return Err(());
         }
-        self.literal_brace_problem('}', start);
+        if self.revision_brace_end != Some(self.idx) {
+            self.literal_brace_problem('}', start);
+        }
         self.bump();
         let id = self.next_id_between(start, self.pos());
         Ok(Token::new(id, InnerToken::T_Literal("}".to_string())))
+    }
+
+    /// The index of the `}` of a Git revision such as `HEAD^{tree}` or `stash@{$n}`, for a parser at
+    /// its `{`. The shell passes those braces on as they are.
+    fn end_of_a_revision_brace(&self) -> Option<usize> {
+        let before = self.idx.checked_sub(1).map(|index| self.input[index]);
+        if !matches!(before, Some('^' | '@')) {
+            return None;
+        }
+        let mut depth = 0;
+        for index in self.idx + 1..self.input.len() {
+            match self.input[index] {
+                '{' if self.input[index - 1] == '$' => depth += 1,
+                '}' if depth > 0 => depth -= 1,
+                '}' => return Some(index),
+                c if c.is_whitespace() || "{;|&<>()`'\"\\".contains(c) => return None,
+                _ => {}
+            }
+        }
+        None
     }
 
     /// `literalBraces`: a curly brace that is not part of an expansion is

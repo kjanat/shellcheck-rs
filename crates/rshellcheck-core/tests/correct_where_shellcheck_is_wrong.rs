@@ -1907,3 +1907,24 @@ fn an_empty_assignment_before_another_gets_no_warning() {
         assert_eq!(warnings(script), 1, "{script}");
     }
 }
+
+/// Each shell passes these braces to `git`.
+#[test]
+fn the_braces_of_a_git_revision_are_meant() {
+    for (word, warnings) in [
+        ("HEAD^{tree}", 0),
+        ("v1^{} HEAD^2^{commit}", 0),
+        ("HEAD^{/fix}", 0),
+        ("stash@{0} @{u}", 0),
+        ("\"$1\"@{$2} \"$1\"@{${2}}", 0),
+        ("$(git rev-parse HEAD^{tree})", 0),
+        ("a{b}", 2),
+        ("HEAD^{tree}}", 1),
+        ("HEAD^{tree", 1),
+        ("HEAD@{2 days ago}", 2),
+    ] {
+        let codes = codes(Shell::Sh, &format!("git show {word}"));
+        let found = codes.iter().filter(|code| **code == 1083).count();
+        assert_eq!(found, warnings, "{word}: {codes:?}");
+    }
+}

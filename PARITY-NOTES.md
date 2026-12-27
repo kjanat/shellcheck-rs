@@ -17,7 +17,8 @@ port's findings for a twin of the script that it does parse),
 `signal-only-cleanup-trap`, `refused-by-bash`, `split-keyword`,
 `guard-after-line-feed`, `bats-test-without-name`, `letters-outside-ascii`,
 `text-over-lines`, `short-escape`, `unicode-minus`, `late-here-document`,
-`return-outside-a-function`, `empty-assignment-before-another` and
+`return-outside-a-function`, `empty-assignment-before-another`,
+`braces-of-a-revision` and
 `later-parse-stop`. See
 `crates/conformance/src/deviations.rs`; missing evidence means the difference
 counts as a divergence, so each class fails closed. For every class ShellCheck must
@@ -2325,6 +2326,33 @@ parser has no tree that says what comes next.
 Deviation `empty-assignment-before-another`. The harness accepts that the port lacks an
 SC1007 only where the space starts behind a `=` and ends where an assignment or a
 redirection starts.
+
+## SC1083: the braces of a Git revision
+
+```sh
+printf '%s\n' 'git show HEAD^{tree}' | shellcheck -f gcc -s bash -
+```
+
+```
+-:1:15: warning: This { is literal. Check expression (missing ;/\n?) or quote it. [SC1083]
+-:1:20: warning: This } is literal. Check expression (missing ;/\n?) or quote it. [SC1083]
+```
+
+**What the shell does**
+
+```
+$ bash -c 'echo HEAD^{tree} stash@{0}'; dash -c 'echo HEAD^{tree} stash@{0}'
+HEAD^{tree} stash@{0}
+HEAD^{tree} stash@{0}
+```
+
+**Port: diverges.** Deviation `braces-of-a-revision`. Git writes `^{tree}` and `@{0}`, and the
+shell passes the braces on. No `;` is missing. The port withholds both warnings where a `{`
+right behind `^` or `@` has its `}` in the same word, also with an expansion between them, as in
+`stash@{$n}`. It still warns for `a{b}`, and for `HEAD@{2 days ago}`, which is three words. The
+harness looks for the same braces in the text of the script.
+
+---
 
 ## SC2051 and SC2175: a `$` that is text in a list in braces
 

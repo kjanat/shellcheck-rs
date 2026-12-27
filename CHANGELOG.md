@@ -41,6 +41,7 @@
 
 ### Fixed
 
+- SC1083 no longer reports the braces of a Git revision, such as `HEAD^{tree}` and `stash@{0}`.
 - SC1007 no longer reports the space in `a= b=1` or `a= 2>/dev/null`, where nothing behind it
   can be the value of `a`. It still reports `a= value`.
 - A directive such as `# shellcheck disable=SC2086` with no command behind it no longer
