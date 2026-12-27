@@ -163,6 +163,8 @@
   backtick, with or without an indent, when the backticks hold the whole quoted
   text. It stays silent for a Markdown code fence in a quoted text, such as
   ` ```sh ` before the lines of an example.
+- SC2016 also finds a command over several lines with a blank between the backtick and
+  its name, when the backticks hold the whole quoted text.
 - SC2164 stays silent for a `cd` whose status a function returns through an
   assignment, such as `f() { x=$(cd "$dir"); }`. The port warned there, and
   ShellCheck does not. It still warns for `x=$(cd "$dir") >"$(mktemp)"` in bash,

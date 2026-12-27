@@ -6602,6 +6602,11 @@ mod tests {
                 vec!["backticks-over-lines"],
             ),
             (
+                "echo '`  printf hello\n`'",
+                "a.bash",
+                vec!["backticks-over-lines"],
+            ),
+            (
                 "#!/bin/zsh\necho '`a\nb`'",
                 "-",
                 vec!["backticks-over-lines", "added-dialect"],

@@ -600,18 +600,15 @@ fn is_in_a_comment(before: &str) -> bool {
 fn starts_with_a_command_name(text: &str, is_the_whole_text: bool) -> bool {
     static NAME: LazyLock<regex::Regex> =
         LazyLock::new(|| mk_regex(r"^\.{0,2}/?[0-9a-zA-Z_][-+./0-9a-zA-Z_]*([[:space:];|&<>]|$)"));
-    let mut lines = text.lines();
-    let first = lines.next().unwrap_or_default();
-    if !first.trim().is_empty() {
-        return NAME.is_match(first);
-    }
-    // Nothing follows the backtick on its line. The command starts on a later one, and can have
-    // an indent there. A template literal of JavaScript, a name in SQL and prose open in the
-    // same way inside other text, so the backticks must hold the whole text.
-    is_the_whole_text
-        && lines
-            .find(|line| !line.trim().is_empty())
-            .is_some_and(|line| NAME.is_match(line.trim_start()))
+    // Blanks and line breaks can stand before a command. They can also follow the last backtick of a
+    // name in prose or in SQL, or open a template literal of JavaScript. So they only count where the
+    // backticks hold the whole text.
+    let text = if is_the_whole_text {
+        text.trim_start()
+    } else {
+        text
+    };
+    text.lines().next().is_some_and(|line| NAME.is_match(line))
 }
 
 /// Upstream's sed address/command exceptions to SC2016. A letter outside ASCII that the dialect
