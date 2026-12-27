@@ -987,45 +987,35 @@ fn a_malformed_test_with_a_redirection_still_does_not_parse() {
     }
 }
 
-/// Every shell sets `a` to nothing in each of these. Only in the second list can the next word
-/// have been meant as its value.
+/// Executed, bash says that it can only return from a function or a sourced script, and goes on.
+/// Sourced, it returns. The other shells end the script at the `return`.
 #[test]
-fn an_empty_assignment_before_another_gets_no_warning() {
-    let warnings = |script: &str| {
-        let codes = codes(Shell::Bash, script);
-        codes.iter().filter(|&&code| code == 1007).count()
-    };
+fn bash_goes_on_after_a_return_that_has_nothing_to_return_from() {
+    let is_unreachable = |script: &str| codes_as(None, script).contains(&2317);
     for script in [
-        "a= b=",
-        "a= b=1 c= d=\"$x\"",
-        "f() { local a= b=C; }",
-        "a= b=1 command",
-        "a= \\\n  b=1",
-        "a= b[1]=2",
-        "a= b[$i]=2",
-        "a= b+=2",
-        "a= 2>/dev/null",
-        "a= >file",
+        "#!/bin/bash\nreturn 1 2>/dev/null || exit 1",
+        "# shellcheck shell=bash\nreturn 1 2>/dev/null || exit 1",
+        "#!/bin/bash\n{ return 1 2>/dev/null; } || builtin exit 1",
+        "#!/bin/bash\nx=1 return 1 2>/dev/null || exit 1",
+        "#!/bin/bash\nif ! return 0 2>/dev/null; then exit 0; fi",
+        "#!/bin/bash\nreturn 1\necho executed",
     ] {
-        assert_eq!(warnings(script), 0, "{script}");
+        assert!(!is_unreachable(script), "{script}");
     }
     for script in [
-        "a= value",
-        "a= -x=1",
-        "a= \"b=1\"",
-        "a= $b=1",
-        "a= 1b=2",
-        "a= b[1]",
-        "a= <(ls)",
-        "a= command --set b=1",
-        "a= b= command",
-        "CDPATH= cd x",
-        "a= '<<f'",
-        "a= \"<<\"b=1",
-        "a= <",
-        "a= b=1; if",
+        "#!/bin/dash\nreturn 1 2>/dev/null || exit 1",
+        "#!/bin/ksh\nreturn 1 2>/dev/null || exit 1",
+        "#!/bin/bash\nf() { return 1 || exit 1; }; f",
+        "#!/bin/bash\nf() { { return 1; }; echo; }; f",
+        "#!/usr/bin/env bats\n@test x { return 1; echo; }",
+        // Sourced or executed, nothing gets here.
+        "#!/bin/bash\nreturn 0 2>/dev/null || exit 0\necho",
+        "#!/bin/bash\nx=1 return 0 2>/dev/null || exit 0\necho",
+        "#!/bin/bash\nreturn 0 && echo",
+        // Without a shebang, the file is there to be sourced.
+        "# shellcheck shell=bash\nreturn 1\necho",
     ] {
-        assert_eq!(warnings(script), 1, "{script}");
+        assert!(is_unreachable(script), "{script}");
     }
 }
 
@@ -1362,5 +1352,47 @@ fn a_directive_is_no_command() {
         for shell in [Shell::Dash, Shell::Bash] {
             assert!(codes(shell, script).contains(&1072), "{shell:?}: {script}");
         }
+    }
+}
+
+/// Every shell sets `a` to nothing in each of these. Only in the second list can the next word
+/// have been meant as its value.
+#[test]
+fn an_empty_assignment_before_another_gets_no_warning() {
+    let warnings = |script: &str| {
+        let codes = codes(Shell::Bash, script);
+        codes.iter().filter(|&&code| code == 1007).count()
+    };
+    for script in [
+        "a= b=",
+        "a= b=1 c= d=\"$x\"",
+        "f() { local a= b=C; }",
+        "a= b=1 command",
+        "a= \\\n  b=1",
+        "a= b[1]=2",
+        "a= b[$i]=2",
+        "a= b+=2",
+        "a= 2>/dev/null",
+        "a= >file",
+    ] {
+        assert_eq!(warnings(script), 0, "{script}");
+    }
+    for script in [
+        "a= value",
+        "a= -x=1",
+        "a= \"b=1\"",
+        "a= $b=1",
+        "a= 1b=2",
+        "a= b[1]",
+        "a= <(ls)",
+        "a= command --set b=1",
+        "a= b= command",
+        "CDPATH= cd x",
+        "a= '<<f'",
+        "a= \"<<\"b=1",
+        "a= <",
+        "a= b=1; if",
+    ] {
+        assert_eq!(warnings(script), 1, "{script}");
     }
 }
