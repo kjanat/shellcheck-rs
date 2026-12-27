@@ -174,6 +174,69 @@ fn a_pipe_is_read_once() {
     );
 }
 
+/// The contents of a pipe that `-x` allowed are no way around `external-sources=false`.
+#[cfg(unix)]
+#[test]
+fn a_pipe_that_was_read_still_needs_permission() {
+    let f = Fixture::new();
+    f.write(
+        "a.sh",
+        "#!/bin/sh\n. /dev/stdin\n# shellcheck external-sources=false\n. /dev/stdin\n",
+    );
+    let output = f.compare(&["-x", "-f", "gcc", "a.sh"], "value=1; echo \"$value\"\n");
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(text.matches("SC1091").count(), 1, "{text}");
+    assert!(text.contains("a.sh:4:"), "{text}");
+}
+
+/// The writer opens both pipes before it writes to one, so the read of one waits for the other.
+#[cfg(unix)]
+#[test]
+fn workers_read_two_pipes_at_once() {
+    // One worker reads one pipe at a time.
+    if std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get) < 2 {
+        return;
+    }
+    let f = Fixture::new();
+    let pipes = ["one", "two"].map(|name| f.0.join(name));
+    let made = Command::new("mkfifo")
+        .args(&pipes)
+        .status()
+        .unwrap_or_else(|error| panic!("fixture operation failed: {error}"));
+    assert!(made.success());
+    f.write("a.sh", "#!/bin/sh\n. ./one\n");
+    f.write("b.sh", "#!/bin/sh\n. ./two\n");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_rshellcheck"))
+        .current_dir(&f.0)
+        .env_remove("SHELLCHECK_OPTS")
+        .args(["--jobs", "2", "--norc", "-x", "-f", "gcc", "a.sh", "b.sh"])
+        .stdin(Stdio::null())
+        .spawn()
+        .unwrap_or_else(|error| panic!("fixture operation failed: {error}"));
+    std::thread::spawn(move || {
+        let open = |pipe| std::fs::OpenOptions::new().write(true).open(pipe);
+        let mut writers = pipes.map(open);
+        for writer in writers.iter_mut().flatten() {
+            let _ = writer.write_all(b"true\n");
+        }
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let status = loop {
+        let status = child
+            .try_wait()
+            .unwrap_or_else(|error| panic!("fixture operation failed: {error}"));
+        if status.is_some() || std::time::Instant::now() >= deadline {
+            break status;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    if status.is_none() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    assert_eq!(status.and_then(|status| status.code()), Some(0));
+}
+
 #[test]
 fn quiet_workers_do_not_read_stdin_after_a_finding() {
     let f = Fixture::new();

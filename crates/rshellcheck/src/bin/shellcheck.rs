@@ -132,7 +132,10 @@ struct IoSystem {
     source_paths: Vec<String>,
     /// `inputFile`'s cache for inputs that cannot be reopened -- stdin and
     /// pipes. A regular file is re-read instead, as upstream does.
-    cache: Arc<Mutex<HashMap<PathBuf, String>>>,
+    ///
+    /// Each stream has a lock of its own: a read of one can last until something
+    /// opens another one.
+    cache: Arc<Mutex<HashMap<PathBuf, Arc<Mutex<Option<String>>>>>>,
     /// Native root input for this analysis. Display names may collide, so
     /// each input and its formatter use their own filesystem view.
     input: Option<PathBuf>,
@@ -189,27 +192,30 @@ impl System for IoSystem {
         external_sources: Option<bool>,
         file: &str,
     ) -> Result<String, ErrorMessage> {
-        let path = self.os_path(file);
-        // Hold the cache lock through the read of a stream so workers share the
-        // same cached contents rather than racing to consume it.
-        let mut cache = is_read_only_once(file, &path)
-            .then(|| self.cache.lock())
-            .transpose()
-            .map_err(|_| "Input cache lock poisoned".to_string())?;
-        if let Some(hit) = cache.as_ref().and_then(|cache| cache.get(&path)) {
-            return Ok(hit.clone());
-        }
+        // Also for a stream that is in the cache: another directive can have allowed it there.
         if !self.allowable(external_sources, file) {
             return Err(rshellcheck_core::interface::not_an_input(
                 external_sources,
                 file,
             ));
         }
-        let contents = input_file(file, &path)?;
-        if let Some(cache) = &mut cache {
-            cache.insert(path, contents.clone());
+        let path = self.os_path(file);
+        if !is_read_only_once(file, &path) {
+            return input_file(file, &path);
         }
-        drop(cache);
+        let poisoned = || "Input cache lock poisoned".to_string();
+        let stream = {
+            let mut cache = self.cache.lock().map_err(|_| poisoned())?;
+            Arc::clone(cache.entry(path.clone()).or_default())
+        };
+        // Hold the lock through the read, so workers share the contents rather than racing to
+        // consume the stream.
+        let mut cached = stream.lock().map_err(|_| poisoned())?;
+        if let Some(contents) = &*cached {
+            return Ok(contents.clone());
+        }
+        let contents = input_file(file, &path)?;
+        *cached = Some(contents.clone());
         Ok(contents)
     }
 
