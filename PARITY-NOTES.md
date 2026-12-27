@@ -10,7 +10,7 @@ harness proves from evidence it gathers while comparing. These are the
 classes: `upstream-false-parse-error` (the oracle rejects or misreads the file,
 the port does not, the shell agrees with the port, and the oracle gives the
 port's findings for a twin of the script that it does parse),
-`interpreter-path-typo`, `upstream-function-tail-cd`,
+`first-of-the-call-stack`, `interpreter-path-typo`, `upstream-function-tail-cd`,
 `completed-statement-notes`, `unclosed-test-quote`, `env-split-shebang`,
 `added-dialect`, `stable-trap-variables`, `equal-constants`,
 `backticks-over-lines`, `backticks-end-here-document`, `brace-list-with-a-dollar`,
@@ -2350,6 +2350,34 @@ of those, and there is no variable. `{1..'$n'}` is a range that does not work, a
 warn. So they do for `{a,1..$n}`. The harness removes one of these from the oracle's
 findings when `withheld_brace_expansion_warnings` in
 `crates/rshellcheck-core/src/checks/shell_support.rs` reports the same one.
+
+## SC2128: the function and the file that run now
+
+```sh
+printf '%s\n' 'f() { echo "$FUNCNAME" "$BASH_SOURCE"; }' | shellcheck -f gcc -s bash -
+```
+
+```
+-:1:12: warning: Expanding an array without an index only gives the first element. [SC2128]
+-:1:24: warning: Expanding an array without an index only gives the first element. [SC2128]
+```
+
+**What the shell does**
+
+```
+$ bash -c 'f() { echo "$FUNCNAME"; g; }; g() { echo "$FUNCNAME" "${FUNCNAME[1]}"; }; f'
+f
+g f
+```
+
+**Port: diverges.** Deviation `first-of-the-call-stack`. The first element of `FUNCNAME` is
+the function that runs now, and that of `BASH_SOURCE` its file. That is what a script asks
+for with `$FUNCNAME`, and the rest of the call stack is not lost by mistake. The warning stays
+for the other arrays of bash, such as `PIPESTATUS`, and for an array of the script itself,
+also one with the name `FUNCNAME`. The harness removes one of these from the oracle's findings when `withheld_array_warnings` in
+`crates/rshellcheck-core/src/analytics/mod.rs` reports the same one.
+
+---
 
 ## SC2141: an escape after a short one
 
