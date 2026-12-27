@@ -10402,6 +10402,18 @@ mod tests {
             return;
         };
         assert_a_later_stop(&runner, "bash", "echo $x\n((o$", (2, 5));
+        assert_a_later_stop(&runner, "bash", "!;done", (1, 3));
+        let script = "#!/bin/bash\n! # comment\necho $x\nfi\n";
+        assert_a_later_stop(&runner, "bash", script, (4, 1));
+        for (script, class) in [
+            // Bash accepts this one, and only refuses the command in it when it runs that.
+            ("`!;done`", "upstream-false-parse-error"),
+            ("for o\nin\\\n", "split-keyword"),
+        ] {
+            let (port, oracle) = both(script, Some("bash"), &runner);
+            let found = sanctioned(script, "-", Some("bash"), &port, &oracle, Some(&runner));
+            assert_eq!(ids(&found), [class], "{script}");
+        }
         for shell in ["bash", "dash", "sh"] {
             // The two stop at different places, and the shell reads on behind both.
             let script = "f&time [b {d}>f";

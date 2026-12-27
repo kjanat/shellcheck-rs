@@ -627,6 +627,7 @@ mod tests {
         for script in [
             "cat <<E; # shellcheck disable=2\n$y\nE\n)\n",
             "if a\n# shellcheck disable=2\nthen # shellcheck disable=2\nb $y\nfi\n)\n",
+            "[a =b\n#shellcheck",
             "x=`a\n# shellcheck foo=bar\n`\n)\n",
             "# shellcheck disable=1089\n\necho $y # shellcheck disable=2\n)\n",
         ] {

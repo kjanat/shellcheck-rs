@@ -1187,8 +1187,7 @@ impl Parser {
         // not a word. The error is recorded from past it, where the `fail`
         // inside the lookahead happens.
         let starts_with_brackets = !single && self.is_word_after_brackets();
-        if starts_with_brackets {
-        } else {
+        if !starts_with_brackets {
             let m = self.mark();
             self.spacing();
             if self.char(']').is_ok() {
@@ -1201,7 +1200,7 @@ impl Parser {
         let start = self.idx;
         let w = self.read_normal_word(stk).await?;
         if starts_with_brackets && !self.has_a_place_in_a_test(start) {
-            // Bash refuses the test too. So the script is read again as upstream reads it.
+            // Bash refuses the test too.
             return Err(());
         }
         let pos = self.pos();
