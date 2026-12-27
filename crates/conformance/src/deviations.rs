@@ -6444,6 +6444,84 @@ mod tests {
         assert!(sanctioned(script, "-", None, &port, &oracle, None).is_empty());
     }
 
+    /// SC9002 says that no trap for EXIT cleans up. Bash runs each script here, and the handler ends
+    /// it with 0 where it runs in the shell that is checked. A finding there is a false one.
+    #[test]
+    fn a_cleanup_that_bash_runs_at_the_end_gets_no_finding() {
+        const FUNCTION: &str = "end() { HANDLER; }; trap end EXIT; ";
+        const PIPE: &str = "; true | trap 'HANDLER' EXIT";
+        // Whether a finding must stand there, because bash runs no cleanup in that shell.
+        let after_a_function = [
+            ("unset -f end", true),
+            ("unset -f end 2>/dev/null", true),
+            ("command unset -f end", true),
+            ("readonly x=1; unset -f end", true),
+            ("end() { :; }", true),
+            ("printf '%s' \"$missing\"; end() { :; }", true),
+            ("set -u; echo \"${missing:-a}\"; end() { :; }", true),
+            ("set -u; end() { :; }; echo \"$missing\"", true),
+            ("set -e; end() { :; }; work", true),
+            ("set -e; fail() { work; }; unset -f end; fail", true),
+            ("readonly -f end; unset -f end", false),
+            ("readonly -f end; end() { :; }", false),
+            ("declare -fr end; unset -f end", false),
+            ("typeset -rf end; unset -f end", false),
+            ("unset -f end \"${missing?}\"", false),
+            ("x=${missing?} unset -f end", false),
+            ("unset -f end 2>\"${missing?}\"", false),
+            ("unset -f end >/missing/x", false),
+            ("set -u; printf '%s' \"$missing\"; end() { :; }", false),
+            ("set -o nounset; x=$missing; end() { :; }", false),
+            ("set -o nounset; x=${missing%/}; end() { :; }", false),
+            ("set -u; ((missing)); end() { :; }", false),
+            ("set -u; echo $((missing + 1)); unset -f end", false),
+            (": \"${missing?no}\"; end() { :; }", false),
+            (": \"${missing:?no}\"; end() { :; }", false),
+            ("set -e; false; end() { :; }", false),
+            ("set -e; work; end() { :; }", false),
+            ("set -e; work; unset -f end", false),
+            ("set -e; [[ $missing ]]; end() { :; }", false),
+            ("set -e; (( $# > 5 )); end() { :; }", false),
+            ("trap 'exit 1' ERR; work; end() { :; }", false),
+        ];
+        let before_a_pipe = [
+            ("set -m; shopt -s lastpipe", true),
+            ("set -o monitor; shopt -s lastpipe", true),
+            ("set -eo monitor; shopt -s lastpipe", true),
+            ("set -o errexit -m positional; shopt -s lastpipe", true),
+            ("set -m; set positional +m; shopt -s lastpipe", true),
+            ("shopt -s lastpipe; shopt -so monitor", true),
+            ("shopt -s lastpipe; shopt -s -o monitor", true),
+            ("shopt -s lastpipe; set -m; shopt -u monitor", true),
+            ("shopt -s lastpipe", false),
+            ("set positional -m; shopt -s lastpipe", false),
+            ("set - -m; shopt -s lastpipe", false),
+            ("set -o errexit monitor; shopt -s lastpipe", false),
+            ("set -o errexit x +o monitor; shopt -s lastpipe", false),
+            ("shopt -s lastpipe; shopt -s monitor", false),
+            ("shopt -s lastpipe; set -m; shopt -uo monitor", false),
+            ("shopt -s lastpipe; set -m; eval 'set +m'", false),
+            ("shopt -s lastpipe; set -m; builtin set +m", false),
+            ("shopt -s lastpipe; set -m; command set +m", false),
+            ("shopt -s lastpipe; set -m; o=set; $o +m", false),
+            ("shopt -s lastpipe; set -m; . /dev/stdin <<<'set +m'", false),
+            ("shopt -s lastpipe; set -m; trap 'set +m' DEBUG", false),
+        ];
+        let functions = after_a_function.map(|(code, finds)| (format!("{FUNCTION}{code}"), finds));
+        let pipes = before_a_pipe.map(|(code, finds)| (format!("{code}{PIPE}"), finds));
+        for (script, finds) in functions.into_iter().chain(pipes) {
+            let checked = script.replace("HANDLER", "rm -f \"$tmp\"");
+            let checked = format!("trap 'rm -f \"$tmp\"' INT; {checked}\n");
+            let keys = crate::port_keys(&checked, "-", Some("bash")).expect("port");
+            assert_eq!(codes(&keys).contains(&9002), finds, "{checked}");
+            let run = script.replace("HANDLER", "[ \"$BASHPID\" = \"$$\" ] && exit 0");
+            let run = format!("work() {{ false; }}; {run}; exit 7\n");
+            if let Some(cleans) = crate::shells::shell_parses("bash", &["-c", &run], "") {
+                assert_eq!(cleans, !finds, "bash: {run}");
+            }
+        }
+    }
+
     const SC9002: &str = "This cleanup trap only handles signals. Consider EXIT to also clean up after errors, end of input, and normal exit.";
 
     const CLEANUP_TRAP: &str = "trap 'cleanup' INT\n";
