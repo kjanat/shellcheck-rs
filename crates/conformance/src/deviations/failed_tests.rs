@@ -24,6 +24,10 @@ const OPEN_CONSTRUCT: [i64; 2] = [1009, 1073];
 /// The oracle answers once for each test.
 const MOST_TESTS: usize = 24;
 
+/// How many brackets before the words behind a test can be the start of that test. The port answers
+/// once for each. Between the two stand only the tests inside the words of that test.
+const MOST_BRACKETS: usize = 24;
+
 /// The classes of what else differs, where the oracle stops at a test that is wrong. The evidence
 /// is the oracle's own: what it says of the test when every other one has `command ` before it, and
 /// its answer for the twin with that before each wrong test, which it then reads as the shell does.
@@ -136,36 +140,44 @@ fn tests_by_word(
     shell: Option<&str>,
     port: &[CommentKey],
 ) -> Option<Vec<Place>> {
-    let is_blamed = |(line, column): Place| {
-        port.iter().any(|k| {
-            k.code == 1073 && (k.line, k.column) == (line, column)
-                || WORDS_BEHIND_A_TEST.contains(&k.code) && k.line == line && k.column > column
-        })
-    };
-    let mut found = Vec::new();
+    let mut brackets = Vec::new();
     for (line, number) in script.split('\n').zip(1..) {
         let mut before = ' ';
         for (character, column) in line.chars().zip(1..) {
-            let at = (number, column);
-            let starts_a_word = " \t\r;&|()<>`".contains(before);
-            if character == '[' && starts_a_word && is_blamed(at) {
-                let edits = as_a_command(script, at);
-                let edits: Vec<_> = edits.iter().collect();
-                let twin = with_edits(script, &edits)?;
-                let keys = crate::port_keys(&twin, filename, shell).ok()?;
-                let columns = |start, end| columns_after_edits(&edits, start, end);
-                let mut rest = keys.iter().peekable();
-                let is_there_or_an_error = |key: &CommentKey| {
-                    rest.next_if(|k| **k == moved_to(key, columns, |_, _| 0))
-                        .is_some()
-                        || is_a_parse_error(key)
-                };
-                let is_wrong = keys.len() < port.len() && port.iter().all(is_there_or_an_error);
-                if is_wrong && rest.next().is_none() {
-                    found.push(at);
-                }
+            if character == '[' && " \t\r;&|()<>`".contains(before) {
+                brackets.push((number, column));
             }
             before = character;
+        }
+    }
+    let is_blamed = |index: usize, at: Place| {
+        port.iter().any(|k| {
+            let is_before = |bracket: &&Place| **bracket < (k.line, k.column);
+            k.code == 1073 && (k.line, k.column) == at
+                || WORDS_BEHIND_A_TEST.contains(&k.code)
+                    && at < (k.line, k.column)
+                    && brackets[index..].iter().take_while(is_before).count() <= MOST_BRACKETS
+        })
+    };
+    let mut found = Vec::new();
+    for (index, &at) in brackets.iter().enumerate() {
+        if !is_blamed(index, at) {
+            continue;
+        }
+        let edits = as_a_command(script, at);
+        let edits: Vec<_> = edits.iter().collect();
+        let twin = with_edits(script, &edits)?;
+        let keys = crate::port_keys(&twin, filename, shell).ok()?;
+        let columns = |start, end| columns_after_edits(&edits, start, end);
+        let mut rest = keys.iter().peekable();
+        let is_there_or_an_error = |key: &CommentKey| {
+            rest.next_if(|k| **k == moved_to(key, columns, |_, _| 0))
+                .is_some()
+                || is_a_parse_error(key)
+        };
+        let is_wrong = keys.len() < port.len() && port.iter().all(is_there_or_an_error);
+        if is_wrong && rest.next().is_none() {
+            found.push(at);
         }
     }
     Some(found)
@@ -203,6 +215,7 @@ mod tests {
             "f() {\n\t[ a ] b\n\techo $x\n}\nf\n",
             "[ \"$( [ a b ]; echo $x )\" = c d ] && echo $x\n",
             "[ a b ]\n[ c (d) ]\n",
+            "if [$(<e) \\\n] $x; then echo $x; fi\n",
         ] {
             let port = crate::port_keys(script, "-", Some("bash")).expect("port");
             let (comments, _) = runner.check_one(script, Some("bash")).expect("oracle runs");
