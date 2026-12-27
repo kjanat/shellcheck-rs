@@ -1022,7 +1022,7 @@ type WithheldWarnings = fn(
 ) -> Vec<rshellcheck_core::interface::PositionedComment>;
 
 /// The classes of warnings the port withholds, with their codes and what lists them.
-const WITHHELD: [(&Deviation, &[i64], WithheldWarnings); 4] = [
+const WITHHELD: &[(&Deviation, &[i64], WithheldWarnings)] = &[
     (
         &STABLE_TRAP_VARIABLES,
         &[2064],
@@ -3834,7 +3834,7 @@ fn explain(
             );
         }
     }
-    for (class, codes, warnings) in WITHHELD {
+    for &(class, codes, warnings) in WITHHELD {
         if enabled(class)
             && let Some(rest) =
                 without_withheld(script, filename, shell, port, oracle, codes, warnings)

@@ -10,13 +10,13 @@ harness proves from evidence it gathers while comparing. These are the
 classes: `upstream-false-parse-error` (the oracle rejects or misreads the file,
 the port does not, the shell agrees with the port, and the oracle gives the
 port's findings for a twin of the script that it does parse),
-`interpreter-path-typo`, `upstream-function-tail-cd`,
+`first-of-the-call-stack`, `interpreter-path-typo`, `upstream-function-tail-cd`,
 `completed-statement-notes`, `unclosed-test-quote`, `env-split-shebang`,
 `added-dialect`, `stable-trap-variables`, `equal-constants`,
 `backticks-over-lines`, `backticks-end-here-document`, `brace-list-with-a-dollar`,
 `signal-only-cleanup-trap`, `refused-by-bash`, `split-keyword`,
 `guard-after-line-feed`, `bats-test-without-name`, `letters-outside-ascii`,
-`first-of-the-call-stack`, `text-over-lines`, `short-escape`, `unicode-minus`, `late-here-document`,
+`text-over-lines`, `short-escape`, `unicode-minus`, `late-here-document`,
 `return-outside-a-function`, `empty-assignment-before-another`,
 `read-on-after-a-test` and `later-parse-stop`. See
 `crates/conformance/src/deviations.rs`; missing evidence means the difference
