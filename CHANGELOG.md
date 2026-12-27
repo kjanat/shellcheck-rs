@@ -51,6 +51,8 @@
   script. It still gets SC1123, SC1124 or SC1126, and the rest of the script is checked.
   ShellCheck stops there. In an expression such as `((1 + 2 # shellcheck ..`, the shell
   reads no comment, and the directive is still an error.
+- SC2128 no longer reports `$FUNCNAME` and `$BASH_SOURCE`. The first element is the function or
+  the file that runs now.
 - A check reads each sourced file once, also when the parser reads the script again or the
   script sources the file twice. So `. /dev/stdin` and a named pipe work with `-x` in each of
   these cases. The check could wait for ever, or give a false SC2154.

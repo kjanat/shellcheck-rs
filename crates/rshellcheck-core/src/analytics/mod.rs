@@ -60,6 +60,16 @@ pub fn withheld_equal_constant_warnings(
         .collect()
 }
 
+/// The SC2128 that the port withholds for `$FUNCNAME` and `$BASH_SOURCE`.
+#[must_use]
+pub fn withheld_array_warnings(params: &Parameters) -> Vec<crate::interface::PositionedComment> {
+    let mut out = Out::new();
+    variables::withheld_arrays_without_index(params, &mut out);
+    out.iter()
+        .map(|tc| crate::checker::token_to_position(tc, &params.token_positions))
+        .collect()
+}
+
 /// A check function, as the `treeChecks` and `nodeChecks` lists hold them.
 type CheckPtr = fn(&Parameters, &crate::ast::Token, &mut Out);
 
