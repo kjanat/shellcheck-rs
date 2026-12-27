@@ -15,7 +15,9 @@ class JudgeTests(unittest.TestCase):
     """A candidate whose output differs from the baseline asks its own judge
     whether every file differs only by sanctioned deviations."""
 
-    def exercise(self, verdicts: list[dict[str, object]], exit_code: int):
+    def exercise(
+        self, verdicts: list[dict[str, object]], exit_code: int, *, valid: bool
+    ):
         fixture, _ = _synthetic_run(True, SELFTEST_ORDERS)
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -84,10 +86,15 @@ sys.exit({exit_code})
             self.assertEqual([path for path in old if path.exists()], [])
             self.assertTrue(kept.is_file())
             report = root / "precheck/s/rshellcheck.judge.json"
-            self.assertEqual(json.loads(report.read_text()), {"files": verdicts})
-            self.assertEqual(
-                report.with_suffix(".stderr").read_text(), "oracle: version 1\n"
-            )
+            notes = report.with_suffix(".stderr").read_text()
+            if valid:
+                self.assertEqual(json.loads(report.read_text()), {"files": verdicts})
+                self.assertEqual(notes, "oracle: version 1\n")
+            else:
+                self.assertFalse(report.exists())
+                self.assertEqual(
+                    notes, json.dumps({"files": verdicts}) + "\noracle: version 1\n"
+                )
             return checks["s"]["rshellcheck"]
 
     def test_sanctioned_files_make_the_output_comparable(self):
@@ -105,6 +112,7 @@ sys.exit({exit_code})
                 },
             ],
             0,
+            valid=True,
         )
         self.assertEqual(check.parity, "sanctioned")
         self.assertEqual(
@@ -122,6 +130,7 @@ sys.exit({exit_code})
                 {"path": "b.sh", "verdict": "differs", "deviations": []},
             ],
             1,
+            valid=True,
         )
         self.assertEqual(check.parity, "differs")
         self.assertEqual(check.deviations, [])
@@ -131,10 +140,11 @@ sys.exit({exit_code})
         second = {"path": "b.sh", "verdict": "differs", "deviations": []}
         for report in ([], [first, first], [first, second]):
             with self.subTest(report=report):
-                self.assertEqual(self.exercise(report, 0).parity, "differs")
+                check = self.exercise(report, 0, valid=False)
+                self.assertEqual(check.parity, "differs")
 
     def test_a_judge_that_fails_keeps_the_output_different(self):
-        check = self.exercise([], 2)
+        check = self.exercise([], 2, valid=False)
         self.assertEqual(check.parity, "differs")
 
     def test_a_judge_without_a_report_leaves_its_reason_and_no_json(self):
@@ -175,6 +185,49 @@ sys.exit({exit_code})
                 kept = root / "port.judge.stderr"
                 self.assertEqual(kept.read_text(), notes)
                 self.assertIn(f"{warning}; see {kept}", said.getvalue())
+
+    def test_only_a_complete_report_with_its_exit_status_becomes_the_json(self):
+        def report(*files: tuple[str, str], extra: str = "") -> str:
+            listed = ", ".join(
+                f'{{"path": "{path}", "verdict": "{verdict}"}}'
+                for path, verdict in files
+            )
+            return f'{{"files": [{listed}]{extra}}}'
+
+        same, other = ("a.sh", "identical"), ("b.sh", "identical")
+        for printed, then, limit, warning in (
+            (report(same), "exit 1", 60, "did not report once on every workload file"),
+            (report(same), "exec sleep 60", 2, "timed out after 2s"),
+            (report(same, other), "exit 1", 60, "exited 1 against its own report"),
+            (report(same, other, extra=', "x": NaN'), "exit 0", 60, None),
+        ):
+            with (
+                self.subTest(printed=printed, then=then),
+                tempfile.TemporaryDirectory() as directory,
+            ):
+                root = Path(directory)
+                judge = root / "judge"
+                judge.write_text(f"#!/bin/sh\necho '{printed}'\n{then}\n")
+                judge.chmod(0o755)
+                path = root / "port.judge.json"
+                scenario = Scenario(
+                    description="judged", args=["a.sh", "b.sh"], format="gcc"
+                )
+                said = io.StringIO()
+                with contextlib.redirect_stderr(said):
+                    verdict = judged(str(judge), "oracle", scenario, root, path, limit)
+                notes = root / "port.judge.stderr"
+                if warning is None:
+                    self.assertEqual(verdict, [])
+                    self.assertEqual(said.getvalue(), "")
+                    # `json` reads NaN, which no other reader has to.
+                    self.assertNotIn("NaN", path.read_text())
+                    self.assertEqual(len(json.loads(path.read_text())["files"]), 2)
+                else:
+                    self.assertIsNone(verdict)
+                    self.assertFalse(path.exists())
+                    self.assertTrue(notes.read_text().startswith(printed + "\n"))
+                    self.assertIn(f"judge {warning}; see {notes}", said.getvalue())
 
     def test_a_judge_that_is_killed_keeps_what_it_printed_last(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -80,6 +80,9 @@ pub enum NumericalStatus {
 /// The text of a value, as far as the analysis needs it: whether two texts are
 /// the same. It holds the length and a polynomial hash instead of the text.
 ///
+/// So two different texts can compare as equal, though hardly by accident: see
+/// `BASES`.
+///
 /// `x="$x$x"` doubles the text each time. Upstream has a lazy list there and
 /// builds it only when it compares two texts. Here the text of forty such lines
 /// would fill the memory, while appending two of these takes the same time for
@@ -100,8 +103,10 @@ pub struct LiteralText {
 impl LiteralText {
     /// The hashes are numbers modulo this prime.
     const PRIME: u64 = (1 << 61) - 1;
-    /// Two arbitrary numbers below the prime. Two texts of the same length have
-    /// the same hash for both with a chance of about `(length / PRIME)^2`.
+    /// Two arbitrary numbers below the prime. For bases drawn at random, two
+    /// texts of the same length have the same hash for both with a chance of
+    /// about `(length / PRIME)^2`. These are fixed, so that is an estimate for
+    /// texts that nobody chose to collide, and no guarantee.
     const BASES: [u64; 2] = [0x0d1b_54a3_2d19_2ed0, 0x135_7aea_2e62_a9c5];
 
     const EMPTY: Self = Self {
@@ -1055,10 +1060,13 @@ impl InputMerges {
     /// comparison and the copies.
     const MANY: usize = 8;
 
-    /// Whether the merge of `inputs` is the same in any order. `merge_state`
-    /// returns the first of two states with the same version, and after a subshell
-    /// those can have other exit codes. The merge of two states with different
-    /// versions has none, so only the first two inputs decide.
+    /// Whether the merge of `inputs` in this order takes in all of each state.
+    /// `merge_state` returns the first of two states with the same version, and
+    /// after a subshell those can have other exit codes. The merge of two states
+    /// with different versions has none, so only the first two inputs decide.
+    ///
+    /// Two orders of the same states give the same result where this holds for
+    /// both of them. It says nothing about an order that it was not asked about.
     const fn any_order(inputs: &[&InternalState]) -> bool {
         !matches!(inputs, [a, b, ..] if state_is_quick_equal(a, b))
     }
@@ -2523,7 +2531,7 @@ mod tests {
     }
 
     #[test]
-    fn literal_texts_are_equal_exactly_when_the_strings_are() {
+    fn short_literal_texts_compare_as_their_strings_do() {
         let texts = [
             "", "a", "b", "ab", "ba", "aa", "aab", "aba", "\0", "\0\0", "é",
         ];

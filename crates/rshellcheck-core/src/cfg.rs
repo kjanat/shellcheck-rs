@@ -2878,8 +2878,6 @@ pub(crate) fn will_concat_in_assignment(t: &Token) -> bool {
     false
 }
 
-// pseudoglob (for case catch-all detection)
-
 // getOpts family
 
 fn lookup(key: &str, flags: &[(String, (Token, Token))]) -> Option<(Token, Token)> {

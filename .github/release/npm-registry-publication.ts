@@ -44,11 +44,22 @@ export function listVerifiedNpmTarballs(directory: string): string[] {
 	return [...listNativeNpmTarballs(directory), ...wasmTarballs];
 }
 
+/** The answer of `npm view --json` for one package. npm 12 prints it inside a list; an empty or longer list fails. */
+export function requireSingleNpmViewAnswer(output: string, spec: string): unknown {
+	const reply = parseJsonText(output);
+	const answers = isJsonArray(reply) ? reply : [reply];
+	const [answer] = answers;
+	if (answers.length !== 1 || answer === null) {
+		throw new Error(`npm view ${spec} must give one answer, not ${JSON.stringify(reply)}`);
+	}
+	return answer;
+}
+
 /** Whether npm holds this tarball's version; fails when it holds other contents or npm cannot answer. */
-export function isTarballAlreadyPublished(tarballPath: string): boolean {
+export function isTarballAlreadyPublished(tarballPath: string, runNpm = runCommandAndCaptureOutput): boolean {
 	const { name, version } = npmPackageNameAndVersionOfTarball(tarballPath);
 	const spec = `${name}@${version}`;
-	const view = runCommandAndCaptureOutput(
+	const view = runNpm(
 		['npm', 'view', spec, 'dist.integrity', '--json', `--registry=${npmRegistryUrl}`],
 	);
 	if (view.exitCode !== 0) {
@@ -59,10 +70,9 @@ export function isTarballAlreadyPublished(tarballPath: string): boolean {
 		}
 		throw new Error(`Cannot check ${spec}: ${view.standardError}`);
 	}
-	let published = parseJsonText(view.standardOutput);
-	// npm 12 prints the field of a single matching version inside a list.
-	if (isJsonArray(published) && published.length === 1) {
-		[published] = published;
+	const published = requireSingleNpmViewAnswer(view.standardOutput, spec);
+	if (typeof published !== 'string') {
+		throw new TypeError(`npm view ${spec} gave an integrity that is not a string: ${JSON.stringify(published)}`);
 	}
 	const integrity = `sha512-${createHash('sha512').update(readFileSync(tarballPath)).digest('base64')}`;
 	if (published !== integrity) {

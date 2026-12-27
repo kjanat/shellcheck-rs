@@ -5,6 +5,10 @@
 //! while the output itself always contains current cells (deleted cells
 //! therefore disappear). Cells without a resolved OCI digest are always
 //! selected.
+//!
+//! The current matrix is the one in the working tree, because CI pins it right
+//! before it asks. Which other files changed comes from the commits alone, so
+//! an uncommitted edit of a Dockerfile selects nothing.
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -452,11 +456,94 @@ source = { kind = "image" }
     }
 
     #[test]
+    fn a_new_cell_is_selected_alone() {
+        let repo = Repo::new();
+        let (_, last) = MATRIX.rsplit_once("[[cell]]").unwrap();
+        let new = last.replace("version = \"11\"", "version = \"12\"");
+        repo.change(crate::validity::MATRIX, &format!("{MATRIX}\n[[cell]]{new}"));
+        assert_eq!(repo.since_base(), ["netbsd-sh:12"]);
+    }
+
+    #[test]
+    fn an_edit_that_is_not_committed_counts_in_the_matrix_only() {
+        let mut repo = Repo::new();
+        repo.base = repo.change("docker/shells/zsh/Dockerfile", "FROM debian\n");
+        repo.write("docker/shells/zsh/Dockerfile", "FROM alpine\n");
+        assert_eq!(repo.since_base(), [""; 0]);
+        repo.write(
+            crate::validity::MATRIX,
+            &MATRIX.replacen("debian@sha256:a", "debian@sha256:b", 1),
+        );
+        assert_eq!(repo.since_base(), ["bash:5"]);
+    }
+
+    #[test]
+    fn sources_that_only_one_side_has_select_every_cell() {
+        let repo = Repo::new();
+        repo.git(&["rm", "-q", crate::validity::SOURCES]);
+        let without = repo.commit("remove the sources");
+        assert_eq!(repo.since_base(), ALL);
+        repo.change(crate::validity::SOURCES, SOURCES);
+        assert_eq!(repo.affected(Some(&without)).unwrap(), ALL);
+    }
+
+    #[test]
     fn malformed_current_matrix_fails() {
         let repo = Repo::new();
         repo.write(crate::validity::MATRIX, "[[cell]\n");
         let error = repo.affected(Some(&repo.base)).unwrap_err();
         assert!(error.contains("invalid TOML"), "{error}");
+    }
+
+    #[test]
+    fn malformed_old_matrix_fails_and_names_the_merge_base() {
+        let repo = Repo::new();
+        let malformed = repo.change(crate::validity::MATRIX, "[[cell]\n");
+        repo.change(crate::validity::MATRIX, MATRIX);
+        let error = repo.affected(Some(&malformed)).unwrap_err();
+        assert!(error.starts_with(&malformed), "{error}");
+        assert!(error.contains("invalid TOML"), "{error}");
+    }
+
+    #[test]
+    fn a_matrix_with_a_wrong_field_fails() {
+        let error_of = |text: &str| load_matrix(text, "matrix").err().unwrap_or_default();
+        let shell = "shell = \"bash\"";
+        for (from, to, expected) in [
+            (shell, "", "cell 0 is missing required fields"),
+            (shell, "shell = 5", "cell 0 has a non-string id"),
+            (
+                "version = \"5\"",
+                "version = 5",
+                "cell 0 has a non-string id",
+            ),
+            (
+                "dockerfile = \"bash\"",
+                "dockerfile = 5",
+                "cell 0 has invalid build fields",
+            ),
+            (
+                "\"zsh-sh\"\nversion",
+                "\"zsh\"\nversion",
+                "duplicate cell zsh:5.9",
+            ),
+        ] {
+            let text = MATRIX.replacen(from, to, 1);
+            assert_eq!(error_of(&text), format!("matrix: {expected}"));
+        }
+        for text in ["", "cell = 5\n"] {
+            assert_eq!(error_of(text), "matrix: expected a [[cell]] array");
+        }
+        let row = "cell = [5]\n";
+        assert_eq!(error_of(row), "matrix: cell 0 is missing required fields");
+    }
+
+    #[test]
+    fn sources_without_shell_tables_fail() {
+        let repo = Repo::new();
+        repo.change(crate::validity::SOURCES, "[defaults]\nbase = 'debian'\n");
+        let error = repo.affected(Some(&repo.base)).unwrap_err();
+        assert!(error.contains("expected [shell.NAME] tables"), "{error}");
     }
 
     #[test]
