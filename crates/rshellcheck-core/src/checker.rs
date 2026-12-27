@@ -776,6 +776,8 @@ mod source_tests {
             "f() { x=$(cd /missing) >\"${1?$(echo unset)}\"; }; f /dev/null",
             "n=a; f() { x=$(cd /missing)${n:-$(true)}; }; f",
             "n=a; f() { x=$(cd /missing)${n:-$(true)}; }; f; printf '%s' \"$x\"; declare y=\"$1\"",
+            "n=a; f() { x=$(cd /missing)${n:-$(true)}; }; printf \"a $1\"; printf -- \"$1\"; f",
+            "n=a; f() { y=${m:-b} x=$(cd /missing)${n:-$(true)}; }; f",
         ] {
             assert!(
                 !check(&format!("#!/bin/bash\n{script}\n")).contains(&2164),
@@ -802,6 +804,15 @@ mod source_tests {
             "n=/dev/null; f() { x=$(cd /missing) >\"${n:-$(echo a)}\"; }; unset \"$1\"; f",
             "n=/dev/null; f() { x=$(cd /missing) >\"${n:-$(echo a)}\"; }; declare -n r=n; r=; f",
             "n=/dev/null; f() { x=$(cd /missing) >\"${n:-$(echo a)}\"; }; printf -v \"$1\" ''; f",
+            "n=/dev/null; f() { x=$(cd /missing) >\"${n:-$(echo a)}\"; }; printf \"$1\" n ''; f",
+            "n=/dev/null; f() { x=$(cd /missing) >\"${n:-$(echo a)}\"; }; printf -\"$1\" n ''; f",
+            "n=/dev/null; f() { x=$(cd /missing) >\"${n:-$(echo a)}\"; }; printf -vn ''; f",
+            // An expansion before the last one sets `n`.
+            "n=; f() { y=${n:=a} x=$(cd /missing)${n:+$(true)}; }; f",
+            "n=; f() { y=$((n = 1)) x=$(cd /missing)${n:+$(true)}; }; f",
+            "n=; f() { y=$((n++)) x=$(cd /missing)${n:+$(true)}; }; f",
+            "n=; f() { y=${a[n++]} x=$(cd /missing)${n:+$(true)}; }; f",
+            "n=; f() { x=$(cd /missing)${n:=a} >\"/dev/null${n:+$(true)}\"; }; f",
         ] {
             assert!(
                 check(&format!("#!/bin/bash\n{script}\n")).contains(&2164),

@@ -1016,7 +1016,7 @@ pub(super) fn leaves_its_word_out(params: &Parameters, command: &Token, op: &Tok
             .get_incoming_state(command.id())?;
         state
             .is_known_to_be_empty(&name)
-            .filter(|_| !is_assigned_here)
+            .filter(|_| !is_assigned_here && !may_assign_in_an_expansion(params, command, op))
     };
     let modifier = &text[name.len()..];
     match modifier
@@ -1030,6 +1030,28 @@ pub(super) fn leaves_its_word_out(params: &Parameters, command: &Token, op: &Tok
         Some('+') => modifier.starts_with(':') && is_empty() == Some(true),
         _ => false,
     }
+}
+
+/// Whether an expansion of `command` or of its redirections, other than the one with `op`, may set a
+/// variable, as `${n:=a}`, `$((n = 1))` and `${a[n++]}` do. The state before the command does not say
+/// what the variable is after that.
+fn may_assign_in_an_expansion(params: &Parameters, command: &Token, op: &Token) -> bool {
+    let mut found = false;
+    params
+        .parent(command)
+        .unwrap_or(command)
+        .visit_preorder(&mut |t| {
+            found |= match &*t.inner {
+                InnerToken::T_DollarBraced { op: other, .. } if other.id() != op.id() => {
+                    let text = ast_lib::oversimplify_concat(other);
+                    ["=", "++", "--"].iter().any(|sign| text.contains(sign))
+                }
+                InnerToken::TA_Assignment { .. } => true,
+                InnerToken::TA_Unary { op, .. } => op.contains("++") || op.contains("--"),
+                _ => false,
+            };
+        });
+    found
 }
 
 /// Whether the script has a command that can set a variable where the control flow graph does not see
@@ -1052,8 +1074,17 @@ fn may_set_unseen_variables(params: &Parameters) -> bool {
                         .is_none_or(|text| text.starts_with('-') && text.contains('n'))
             }),
             Some("printf") => words.get(1).is_some_and(|flag| {
-                ast_lib::get_literal_string(flag).is_some_and(|flag| flag == "-v")
-                    && words.get(2).and_then(ast_lib::get_literal_string).is_none()
+                // What an expansion gives can be `-v`, and the name can stand in the same word.
+                let unknown = |_: &InnerToken| Some("\0".to_string());
+                let flag = ast_lib::get_literal_string_ext(flag, &unknown).unwrap_or_default();
+                match flag.strip_prefix('-').unwrap_or(&flag) {
+                    "v" => words.get(2).and_then(ast_lib::get_literal_string).is_none(),
+                    text => text.starts_with(if flag.starts_with('-') {
+                        &['v', '\0'][..]
+                    } else {
+                        &['\0']
+                    }),
+                }
             }),
             Some(_) => false,
             None => !words.is_empty(),
