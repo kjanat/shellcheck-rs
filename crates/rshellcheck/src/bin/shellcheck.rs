@@ -115,6 +115,9 @@ fn main() -> ExitCode {
     }
 }
 
+/// The contents of a stream, once something has read it.
+type Stream = Arc<Mutex<Option<String>>>;
+
 /// Port of `ioInterface` (shellcheck.hs): the real filesystem, as seen by the
 /// parser when it follows a `source`.
 ///
@@ -135,7 +138,7 @@ struct IoSystem {
     ///
     /// Each stream has a lock of its own: a read of one can last until something
     /// opens another one.
-    cache: Arc<Mutex<HashMap<PathBuf, Arc<Mutex<Option<String>>>>>>,
+    cache: Arc<Mutex<HashMap<PathBuf, Stream>>>,
     /// Native root input for this analysis. Display names may collide, so
     /// each input and its formatter use their own filesystem view.
     input: Option<PathBuf>,
@@ -216,6 +219,7 @@ impl System for IoSystem {
         }
         let contents = input_file(file, &path)?;
         *cached = Some(contents.clone());
+        drop(cached);
         Ok(contents)
     }
 
