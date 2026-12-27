@@ -3567,6 +3567,46 @@ fn times(keys: &[CommentKey], finding: &CommentKey) -> usize {
     keys.iter().filter(|k| *k == finding).count()
 }
 
+/// `[ ""-é = $a ]` for `[ -é = $a ]`, and the same for a word that starts with another dash than `-`.
+fn text_with_a_dash(
+    script: &str,
+    token: &Token,
+    span: &impl Fn(&Token) -> Option<Span>,
+) -> Vec<Option<Spelling>> {
+    use rshellcheck_core::ast::InnerToken;
+    let (word, last) = match &*token.inner {
+        InnerToken::TC_Binary { lhs, rhs, .. } => (lhs, rhs),
+        InnerToken::TC_Nullary { token: word, .. } => (word, word),
+        _ => return Vec::new(),
+    };
+    let is_one = span(word)
+        .and_then(|place| text_of(script, place))
+        .is_some_and(|text| {
+            text.starts_with(|c| "-֊־‐‑‒–—―﹣－−".contains(c))
+                && text.chars().skip(1).all(char::is_alphabetic)
+                && !text.is_ascii()
+        });
+    if !is_one {
+        return Vec::new();
+    }
+    let spelling = span(word).zip(span(last)).and_then(|(place, last)| {
+        // Upstream wants an operand, and stops behind the `]`.
+        let behind = &script[byte_at(script, last.1.0, last.1.1)?..];
+        let blanks = behind.chars().take_while(|c| *c == ' ').count();
+        Some(Spelling {
+            probe: "[ -é = -é ] && [ – != — ] && [ –f ]\n".to_string(),
+            // A word of one character ends where the edit does.
+            edits: vec![Edit::before(place.0, "\"\"").closing((place.0.0, place.0.1 + 1), 0)],
+            advice: &[1019, 1027, 1100],
+            place: (
+                place.0,
+                (last.1.0, last.1.1 + i64::try_from(blanks).ok()? + 1),
+            ),
+        })
+    });
+    vec![spelling]
+}
+
 /// `[[ $a == \]]b ]]` for `[[ $a == ]]b ]]`, and `[[ ""-foo == $a ]]` for `[[ -foo == $a ]]`.
 fn words_of_a_test(
     script: &str,
@@ -5241,6 +5281,7 @@ fn spellings(script: &str, filename: &str, shell: Option<&str>) -> Option<Vec<Sp
         found.extend(lone_exclamation_mark(script, token, &span));
         found.extend(arithmetic_for_upstream(token, &span));
         found.extend(words_of_a_test(script, token, &span));
+        found.extend(text_with_a_dash(script, token, &span));
     });
     found.into_iter().collect()
 }
@@ -9466,6 +9507,34 @@ mod tests {
         assert_a_later_stop(&runner, "bash", "[[ $1 == ]]b\n", (2, 1));
         // Bash refuses these, and the port reads them as the oracle does.
         for script in ["[[ $1 ]]b ]]\n", "[[ -e == $1 ]]\n"] {
+            let port = crate::port_keys(script, "-", Some("bash")).expect("port");
+            let (comments, _) = runner.check_one(script, Some("bash")).expect("oracle runs");
+            assert_eq!(port, crate::oracle_keys(&comments), "{script}");
+        }
+    }
+
+    /// The oracle answers for `[ ""– = $a ]`.
+    #[test]
+    fn a_text_with_a_dash_in_a_test_needs_the_oracles_answer_for_another_spelling() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        for script in [
+            "[ -é = \"$1\" ]; echo $x\n",
+            "[ -é ]; echo $x\n",
+            "[[ -é ]] && echo $x\n",
+            "[ – = \"$1\" ]; echo $x\n",
+            "[ — ]; echo $x\n",
+            "[ –f ]; echo $x\n",
+        ] {
+            assert_only_the_exact_findings_are_sanctioned(&runner, "bash", script);
+        }
+        // An operator for the shell and for the oracle.
+        for script in [
+            "[ \"$1\" –eq 1 ]; echo $x\n",
+            "[ –f \"$1\" ]; echo $x\n",
+            "[ \"$1\" -éq 1 ]; echo $x\n",
+        ] {
             let port = crate::port_keys(script, "-", Some("bash")).expect("port");
             let (comments, _) = runner.check_one(script, Some("bash")).expect("oracle runs");
             assert_eq!(port, crate::oracle_keys(&comments), "{script}");

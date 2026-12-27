@@ -10,6 +10,7 @@ use super::Position;
 use super::Severity;
 use super::Shell;
 use super::Token;
+use super::arithmetic::UNICODE_MINUSES;
 use super::ast_lib;
 use super::bash_refusals::BINARY_OPERATORS;
 use super::bash_refusals::after_continuations;
@@ -20,6 +21,34 @@ use super::directives::BEHIND_THE_COMMANDS;
 use super::syntax_errors::FailedSyntax;
 use crate::syntax_error::Construct;
 use reblessive::Stk;
+
+/// Whether a character is a dash, also one that a word processor makes of a `-`.
+fn is_a_dash(c: char) -> bool {
+    c == '-' || UNICODE_MINUSES.contains(c)
+}
+
+fn without_blanks(text: &[char]) -> &[char] {
+    let blanks = text.iter().take_while(|c| [' ', '\t'].contains(c));
+    &text[blanks.count()..]
+}
+
+/// Whether the text of a test starts with a binary operator and an operand.
+fn is_compared(text: &[char]) -> bool {
+    let mut operators = BINARY_OPERATORS.iter();
+    let Some(behind) = operators.find_map(|operator| {
+        let behind = &text[end_of_the_word(text, operator)?..];
+        let operand = without_blanks(behind);
+        (operand.len() < behind.len()).then_some(operand)
+    }) else {
+        return false;
+    };
+    match behind {
+        [first, ..] if "\n\r|&;()<>#".contains(*first) => false,
+        [']', ']', next, ..] => !next.is_whitespace() && !"|&;()<>".contains(*next),
+        [_, ..] => true,
+        [] => false,
+    }
+}
 
 /// Whether the words between `[` and `]` are tests, joined by `-a` and `-o`,
 /// and the operator of at least one of them comes from an expansion.
@@ -729,6 +758,10 @@ impl Parser {
             self.bump();
             return Some("&&".to_string());
         }
+        // `optional $ lookAhead weirdDash`: no operator between two tests starts with that dash.
+        if self.peek().is_some_and(is_a_dash) {
+            self.note_unicode_dash(self.idx, self.pos());
+        }
         // `readAndOrOp node "-a" True` is `try $ string op`: no word boundary
         // is asked for, since `condSpacing True` is what reports a missing one
         // (SC1035) once the operator has been read.
@@ -924,7 +957,7 @@ impl Parser {
     }
 
     pub(super) async fn read_cond_unary(&mut self, stk: &mut Stk, single: bool) -> PResult<Token> {
-        if !single && self.is_dash_word_compared() {
+        if !single && self.is_dash_word_compared() || self.is_text_with_a_dash() {
             return Err(());
         }
         let start = self.pos();
@@ -935,7 +968,9 @@ impl Parser {
         // already-parsed operands — so a left operand must exist first.
         let operator = self
             .try_parse(stk, async |p, stk| {
+                let idx = p.idx;
                 let op = p.read_cond_op_flag().ok_or(())?;
+                p.note_unicode_dash(idx, start);
                 // `readCondUnaryOp`: the TC_Unary id spans the OPERATOR ALONE
                 // (`startSpan .. endSpan` around `readOp`, before the trailing spacing),
                 // mirroring TC_Binary's operator-only span.
@@ -988,49 +1023,52 @@ impl Parser {
     /// `-` with letters as an operator, with `==` as its operand. See PARITY-NOTES.md,
     /// `upstream-false-parse-error`.
     fn is_dash_word_compared(&self) -> bool {
-        let blanks = |text: &[char]| text.iter().take_while(|c| [' ', '\t'].contains(c)).count();
         let ['-', rest @ ..] = &self.input[self.idx..] else {
             return false;
         };
         let letters = rest.iter().take_while(|c| c.is_ascii_alphabetic());
         let (letters, text) = rest.split_at(letters.count());
-        let text = &text[blanks(text)..];
-        let mut operators = BINARY_OPERATORS.iter();
-        let Some(length) = operators.find_map(|operator| {
-            let length = end_of_the_word(text, operator)?;
-            (blanks(&text[length..]) > 0).then_some(length)
-        }) else {
-            return false;
-        };
-        let operand = &text[length + blanks(&text[length..])..];
-        let is_operand = match operand {
-            [first, ..] if "\n\r|&;()<>#".contains(*first) => false,
-            [']', ']', next, ..] => !next.is_whitespace() && !"|&;()<>".contains(*next),
-            [_, ..] => true,
-            [] => false,
-        };
         let letters: String = letters.iter().collect();
-        is_operand
-            && !letters.is_empty()
+        !letters.is_empty()
             && !is_a_unary_operator(&format!("-{letters}"))
+            && is_compared(without_blanks(text))
             && self.reads_tests_as_bash()
     }
 
-    /// Read a `-` followed by letters (test operator), word-bounded.
+    /// Whether the next word starts with a dash, has a dash or a letter outside ASCII, and is no
+    /// operator for the shell, as in `[ – = "$x" ]` and `[ -é ]`. Upstream takes it for one. In
+    /// `[ –f "$x" ]` it is where an operator belongs, and the shell knows none like that.
+    fn is_text_with_a_dash(&self) -> bool {
+        let text = &self.input[self.idx..];
+        if !text.first().copied().is_some_and(is_a_dash) {
+            return false;
+        }
+        let letters = text[1..].iter().take_while(|c| c.is_alphabetic()).count();
+        let (word, text) = text.split_at(1 + letters);
+        if word.iter().all(char::is_ascii) {
+            return false;
+        }
+        let next = without_blanks(text);
+        let is_next = |word: &&str| end_of_the_word(next, word).is_some();
+        letters == 0
+            || next.len() == text.len()
+            || next.first().is_none_or(|c| "\n\r|&;()<>#".contains(*c))
+            || ["]", "]]", "-a", "-o", "\\)"].iter().any(is_next)
+            || is_compared(next)
+    }
+
+    /// Read a dash followed by letters, as a test operator with a `-`. `note_unicode_dash` reports
+    /// another dash.
     pub(super) fn read_cond_op_flag(&mut self) -> Option<String> {
-        if self.peek() != Some('-') {
+        if !self.peek().is_some_and(is_a_dash) {
             return None;
         }
         let m = self.mark();
         self.bump();
         let mut s = String::from("-");
-        while let Some(c) = self.peek() {
-            if c.is_ascii_alphabetic() {
-                self.bump();
-                s.push(c);
-            } else {
-                break;
-            }
+        while let Some(c) = self.peek().filter(|c| c.is_alphabetic()) {
+            self.bump();
+            s.push(c);
         }
         if s.len() < 2 {
             // `many1 letter <|> fail "Expected a test operator"`, from past the
@@ -1041,6 +1079,19 @@ impl Parser {
             return None;
         }
         Some(s)
+    }
+
+    /// Reports the dash of an operator that starts at `idx` and `pos`, unless it is a `-`.
+    fn note_unicode_dash(&mut self, idx: usize, pos: Position) {
+        if self.input[idx] != '-' {
+            self.problem_at(
+                pos,
+                pos,
+                Severity::ErrorC,
+                1100,
+                "This is a unicode dash. Delete and retype as ASCII minus.",
+            );
+        }
     }
 
     pub(super) async fn read_cond_nullary_or_binary(
@@ -1203,8 +1254,10 @@ impl Parser {
     /// that is not `-a`/`-o`; flaglessOp is one of the symbolic comparisons.
     pub(super) fn read_cond_any_op(&mut self) -> Option<String> {
         let m = self.mark();
+        let (idx, start) = (self.idx, self.pos());
         if let Some(o) = self.read_cond_op_flag() {
             if o != "-a" && o != "-o" {
+                self.note_unicode_dash(idx, start);
                 return Some(o);
             }
             // `when (s == "-a" || s == "-o") $ fail "Unexpected operator"`,

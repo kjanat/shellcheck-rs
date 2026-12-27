@@ -2047,6 +2047,37 @@ fn the_function_and_the_file_that_run_now_need_no_index() {
     assert!(codes.contains(&2128), "{codes:?}");
 }
 
+/// Bash and dash don't know the operators of the first list, and compare the texts of the second.
+/// ShellCheck takes these for operators too.
+#[test]
+fn a_dash_of_a_word_processor_is_one_where_an_operator_belongs() {
+    for (test, expected) in [
+        ("[ \"$1\" –eq 1 ]", vec![1100]),
+        ("[[ \"$1\" —eq 1 ]]", vec![1100]),
+        ("[ –f \"$1\" ]", vec![1100]),
+        ("[ ! ‐f \"$1\" ]", vec![1100]),
+        ("[ \"$1\" −eq 1 ]", vec![1100]),
+        ("[ -é \"$1\" ]", vec![2058]),
+        ("[ \"$1\" -éq 1 ]", vec![2057]),
+        ("[ – = \"$1\" ]", vec![]),
+        ("[ -é = \"$1\" ]", vec![]),
+        ("[ –f != \"$1\" ]", vec![]),
+        ("[ \"$1\" = –f ]", vec![]),
+        ("[[ -é || \"$1\" ]]", vec![2078]),
+        ("[ — ]", vec![2078]),
+    ] {
+        assert_eq!(codes(Shell::Bash, test), expected, "{test}");
+    }
+    // The shell refuses the test, and what stands below it is still read.
+    let codes = codes(Shell::Bash, "[ \"$1\" –a \"$2\" ]\necho $x");
+    assert_eq!(
+        codes.iter().filter(|code| **code == 1100).count(),
+        1,
+        "{codes:?}"
+    );
+    assert!(codes.contains(&2086), "{codes:?}");
+}
+
 /// Each shell runs the `echo`. ShellCheck stops at the test.
 #[test]
 fn a_test_that_is_wrong_does_not_hide_what_follows() {
