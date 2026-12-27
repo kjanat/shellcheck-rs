@@ -4969,17 +4969,25 @@ fn operand_for_a_probe(operand: &Token) -> Option<String> {
     use rshellcheck_core::ast::InnerToken;
     match &*operand.inner {
         InnerToken::TA_Variable { name, indices } => {
-            Some(name.clone() + &"[1]".repeat(indices.len()))
+            Some(name_for_a_probe(name).to_string() + &"[1]".repeat(indices.len()))
         }
         InnerToken::TA_Expansion(pieces) => text_for_a_probe(pieces),
         _ => None,
     }
 }
 
+/// Bash makes some variables readonly, and a probe assigns to each one.
+fn name_for_a_probe(name: &str) -> &str {
+    match name {
+        "UID" | "EUID" | "PPID" | "BASHOPTS" | "BASH_VERSINFO" | "SHELLOPTS" => "a",
+        _ => name,
+    }
+}
+
 fn text_for_a_probe(pieces: &[Token]) -> Option<String> {
     use rshellcheck_core::ast::InnerToken;
     let texts = pieces.iter().map(|piece| match &*piece.inner {
-        InnerToken::T_Literal(text) => Some(text.clone()),
+        InnerToken::T_Literal(text) => Some(name_for_a_probe(text).to_string()),
         InnerToken::TA_Sequence(_) => Some("[1]".to_string()),
         InnerToken::T_DollarBraced { op, .. } => {
             let parameter = rshellcheck_core::ast_lib::only_literal_string(op);
@@ -7796,6 +7804,9 @@ mod tests {
             (&["bash", "dash"], "${#:+a}", &["${n}"]),
             (&["bash", "dash"], "$!a", &["${!}a"]),
             (&["bash"], "\" a\"", &["\" a\""]),
+            (&["bash", "dash"], "UID", &["a"]),
+            (&["bash"], "\"PPID\"", &["\"a\""]),
+            (&["bash"], "BASH_VERSINFO[0]", &["a[1]"]),
             (&["bash"], "a[x]", &["a[1]"]),
             (&["bash"], "${x}b[x]", &["${n}b[1]"]),
             (&["bash"], "\"a$x\"", &["\"a${n}\""]),
