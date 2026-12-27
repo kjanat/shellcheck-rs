@@ -6483,6 +6483,13 @@ mod tests {
             ("set -e; [[ $missing ]]; end() { :; }", false),
             ("set -e; (( $# > 5 )); end() { :; }", false),
             ("trap 'exit 1' ERR; work; end() { :; }", false),
+            ("set -euo pipefail; end() { :; }", true),
+            ("set -e; set +x; end() { :; }", true),
+            ("shopt -s nonexistent; end() { :; }", true),
+            ("set -e; shopt -s nonexistent; end() { :; }", false),
+            ("set -e; set -o nonexistent; end() { :; }", false),
+            ("set -e; set -Z; end() { :; }", false),
+            ("set -e; shopt -s nonexistent; unset -f end", false),
             ("{ unset -f end; } 2>/dev/null", true),
             ("{ end() { :; }; } 2>&1", true),
             ("readonly r=1; r=2 true; end() { :; }", true),
@@ -6538,6 +6545,23 @@ mod tests {
             assert_eq!(codes(&keys).contains(&9002), finds, "{checked}");
             let run = script.replace("HANDLER", "[ \"$BASHPID\" = \"$$\" ] && exit 0");
             let run = format!("work() {{ false; }}; {run}; exit 7\n");
+            if let Some(cleans) = crate::shells::shell_parses("bash", &["-c", &run], "") {
+                assert_eq!(cleans, !finds, "bash: {run}");
+            }
+        }
+    }
+
+    /// A `return` ends a file that another one sources, and the first `end` stays in that shell.
+    #[test]
+    fn a_cleanup_that_a_sourced_file_leaves_gets_no_finding() {
+        const FILE: &str = "end() { HANDLER; }; trap end EXIT; RETURN end() { :; }\n";
+        for (end, finds) in [("return;", false), ("", true)] {
+            let file = FILE.replace("RETURN", end);
+            let checked = "trap cleanup INT; ".to_string() + &file.replace("HANDLER", "cleanup");
+            let keys = crate::port_keys(&checked, "-", Some("bash")).expect("port");
+            assert_eq!(codes(&keys).contains(&9002), finds, "{checked}");
+            let file = file.replace("HANDLER", "exit 0");
+            let run = format!(". /dev/stdin <<'FILE'\n{file}FILE\nexit 7\n");
             if let Some(cleans) = crate::shells::shell_parses("bash", &["-c", &run], "") {
                 assert_eq!(cleans, !finds, "bash: {run}");
             }

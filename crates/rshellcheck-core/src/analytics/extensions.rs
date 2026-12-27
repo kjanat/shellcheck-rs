@@ -329,15 +329,7 @@ fn in_order(params: &Parameters, root: &Token) -> InOrder {
             let literals = || arguments(t, words).iter().filter_map(get_literal_string);
             let has_flag =
                 |flag: char| literals().any(|word| word.starts_with('-') && word.contains(flag));
-            // These run code that is not in sight, or a command with an unknown name.
-            let runs_other_code = match name {
-                Some("eval" | "source" | ".") => true,
-                Some("trap") => {
-                    literals().any(|word| word.contains("set") || word.contains("shopt"))
-                }
-                Some(_) => false,
-                None => !words.is_empty(),
-            };
+            let runs_other_code = runs_other_code(t, words);
             lastpipe |= runs_other_code;
             stopped |= runs_other_code;
             is_fixed |= match name {
@@ -368,9 +360,12 @@ fn in_order(params: &Parameters, root: &Token) -> InOrder {
                     ends_on_errors |= literals().any(|word| word == "ERR");
                     !always_runs(params, t)
                 }
-                Some("set" | "shopt") => false,
+                Some("set") if takes_its_options(arguments(t, words)) => false,
+                // In a POSIX shell, a wrong option ends the script.
+                Some("set") if params.dialect != Dialect::Bash => true,
                 _ if ends_on_errors => true,
-                Some("exit" | "eval" | "source" | "." | "kill") => true,
+                // A file that another one sources ends at `return`.
+                Some("exit" | "eval" | "source" | "." | "kill" | "return") => true,
                 Some(name) => defined.contains(name),
                 None => !words.is_empty(),
             };
@@ -379,6 +374,38 @@ fn in_order(params: &Parameters, root: &Token) -> InOrder {
         _ => ended |= may_fail_to_expand(params, t, ends_on_unset) && !in_a_function(t),
     });
     known
+}
+
+/// Whether each word of a `set` is an option that every bash has, so that the command does not fail.
+fn takes_its_options(words: &[Token]) -> bool {
+    let is_option = |word: String| {
+        let is_name = matches!(
+            &*word,
+            "errexit" | "nounset" | "pipefail" | "xtrace" | "errtrace" | "monitor" | "noglob"
+        );
+        let is_known = |flags: &str| {
+            let mut flags = flags.chars();
+            flags.all(|flag| "abefhkmntuvxBCEHPTo".contains(flag))
+        };
+        is_name || word.strip_prefix(['-', '+']).is_some_and(is_known)
+    };
+    let mut words = words.iter().map(get_literal_string);
+    words.all(|word| word.is_some_and(is_option))
+}
+
+/// Whether a command runs code that is not in sight, or has a name that is not known.
+fn runs_other_code(command: &Token, words: &[Token]) -> bool {
+    match get_command_name(command).as_deref() {
+        Some("eval" | "source" | ".") => true,
+        Some("trap") => {
+            let mut literals = arguments(command, words)
+                .iter()
+                .filter_map(get_literal_string);
+            literals.any(|word| word.contains("set") || word.contains("shopt"))
+        }
+        Some(_) => false,
+        None => !words.is_empty(),
+    }
 }
 
 /// Whether the shell may not come to run `command`, as an expansion in it may fail.
