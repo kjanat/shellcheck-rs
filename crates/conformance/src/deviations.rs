@@ -3948,12 +3948,19 @@ fn stops_later(
         return Some(false);
     }
     let read = script.get(..byte_at(script, ours.0, ours.1)?)?;
-    let (interpreter, reads_on) = match dialect.floor() {
-        Shell::Bash => ("bash", crate::syntax_errors::bash_reads_to_the_end(read)?),
-        Shell::Sh | Shell::Dash => ("dash", crate::syntax_errors::dash_reads_to_the_end(read)?),
+    // Both answers must come from the same options: `extglob` changes what bash reads.
+    let (is_refused, reads_on) = match dialect.floor() {
+        Shell::Bash => (
+            crate::syntax_errors::bash_refusal(script).ok()?.is_some(),
+            crate::syntax_errors::bash_reads_to_the_end(read)?,
+        ),
+        Shell::Sh | Shell::Dash => (
+            shell_accepts(script, "dash") == Some(false),
+            crate::syntax_errors::dash_reads_to_the_end(read)?,
+        ),
         Shell::Ksh | Shell::BusyboxSh => return Some(false),
     };
-    Some(reads_on && shell_accepts(script, interpreter) == Some(false))
+    Some(is_refused && reads_on)
 }
 
 /// The classes of what else differs, where the oracle misses a keyword that a line continuation
@@ -11269,6 +11276,14 @@ mod tests {
                 assert_eq!(ids(&found), [""; 0], "{shell}");
             }
         }
+        // Bash refuses the first line only without `extglob`, and accepts the second.
+        let pattern = "f() if true; then echo !(a); fi\n";
+        let script = format!("{pattern}[ -n a\n");
+        let (port, oracle) = both(&script, Some("bash"), &runner);
+        let found = sanctioned(&script, "-", Some("bash"), &port, &oracle, Some(&runner));
+        assert_ne!(port, oracle);
+        assert_eq!(ids(&found), [""; 0]);
+        assert_a_later_stop(&runner, "bash", &format!("{pattern}!;\ndone"), (3, 1));
         // Bash stops in front of the backtick, at the second `(`.
         let script = "for x in \"\" do for((i`";
         let (port, oracle) = both(script, Some("bash"), &runner);

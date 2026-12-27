@@ -2747,7 +2747,7 @@ refuses for something below it. Then both tools refuse the script, and only one 
 the place where it is wrong:
 
 ```sh
-printf '[[ $1 == ]]b\n' | shellcheck -s bash -
+printf '[[ $1 == ]]b\n' | shellcheck -s bash -f gcc -
 ```
 
 bash takes `]]b` for the word to compare with, and misses the `]]`:
@@ -2758,6 +2758,14 @@ bash: line 1: unexpected EOF while looking for `]]'
 
 ShellCheck takes the `]]` for the end of the test, and says that the operator has no
 argument. The port stops where bash does.
+
+**You get**
+
+```
+-:1:1: error: Couldn't parse this test expression. Fix to allow more checks. [SC1073]
+-:1:7: error: Expected another argument for this operator. [SC1027]
+-:1:11: error: Unexpected . Fix any mentioned problems and try again. [SC1072]
+```
 
 **Port: diverges.** Deviation `later-parse-stop`. The port has one way to read a script,
 that of the shell. It does not read a script that it refuses a second time to give the
