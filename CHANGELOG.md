@@ -53,10 +53,6 @@
   reads no comment, and the directive is still an error.
 - SC2128 no longer reports `$FUNCNAME` and `$BASH_SOURCE`. The first element is the function or
   the file that runs now.
-- A test with a dash of a word processor, as in `[ "$1" –eq 1 ]`, gets SC1100 at the dash. It got
-  "Expected test to end here". `[ – = "$x" ]` compares a text, and has no error.
-- `[ -é "$x" ]` and `[ "$x" -éq 1 ]` get SC2058 and SC2057 for an unknown operator, and no longer a
-  parse error.
 - A check reads each sourced file once, also when the parser reads the script again or the
   script sources the file twice. So `. /dev/stdin` and a named pipe work with `-x` in each of
   these cases. The check could wait for ever, or give a false SC2154.
@@ -85,6 +81,10 @@
   and `[[ $1 == ]]b` blamed the `==` instead of the end, where the `]]` is missing.
 - `$((1 ? (2 + 3) = 4 : 5))` gets the errors of ShellCheck again. Bash and dash refuse an
   assignment to anything but a variable.
+- A test with a dash of a word processor, as in `[ "$1" –eq 1 ]`, gets SC1100 at the dash. It got
+  "Expected test to end here". `[ – = "$x" ]` compares a text, and has no error.
+- `[ -é "$x" ]` and `[ "$x" -éq 1 ]` get SC2058 and SC2057 for an unknown operator, and no longer a
+  parse error.
 - A dash such as `–` in the index of an assignment, as in `a[x – 1]=2`, no longer gets
   SC1100. The array can be associative, and then the index is any text.
 - `builtin declare -A map` and `command declare -A map` declare an associative
