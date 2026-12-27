@@ -189,8 +189,8 @@ fn only_asks(args: &[Token]) -> bool {
     // The last signal counts, as in `kill -0 -s TERM "$pid"`.
     while let Some(flag) = args.next() {
         let Some(flag) = flag else {
-            // This may be nothing, and then an option behind it counts.
-            if args.flatten().any(|word| word.starts_with('-')) {
+            // With another word behind it, this may be nothing, or an option such as `-s TERM`.
+            if args.next().is_some() {
                 return false;
             }
             break;
@@ -369,7 +369,7 @@ fn in_order(params: &Parameters, root: &Token) -> InOrder {
                 && !is_shadowed
                 && !ended
                 && !is_fixed
-                && removes_functions(arguments(t, words))
+                && removes_functions(t, words)
                 && always_runs(params, t)
                 && !may_fail_before_it_runs(params, t, options)
             {
@@ -425,6 +425,13 @@ fn sets_a_variable_of_bash(command: &Token) -> bool {
         ))
     };
     assignments.iter().chain(words).any(is_fixed)
+}
+
+/// Whether a command runs in another process, although [`get_command_name`] gives the name behind its
+/// first word: a program such as `busybox`, or `run` of Bats, which takes a subshell.
+fn runs_outside_the_shell(words: &[Token]) -> bool {
+    let name = words.first().and_then(get_literal_string);
+    name.is_some_and(|name| matches!(name.as_str(), "busybox" | "run" | "exec"))
 }
 
 /// Whether the first word of a command names one of the `functions`.
@@ -503,10 +510,14 @@ fn takes_its_signals(words: &[Token]) -> bool {
     signals.all(|word| word.is_some_and(is_known))
 }
 
-/// Whether `unset` with these words takes its options, and unsets functions.
-fn removes_functions(words: &[Token]) -> bool {
+/// Whether an `unset` with these words takes its options, and unsets functions of the shell.
+fn removes_functions(command: &Token, words: &[Token]) -> bool {
+    if runs_outside_the_shell(words) {
+        return false;
+    }
     // The text of an expansion may be an option.
-    let words: Option<Vec<_>> = words.iter().map(get_literal_string).collect();
+    let words = arguments(command, words).iter().map(get_literal_string);
+    let words: Option<Vec<_>> = words.collect();
     let Some(words) = words else {
         return false;
     };
@@ -754,6 +765,9 @@ fn sets_job_control(command: &Token, sign: char) -> bool {
     let InnerToken::T_SimpleCommand { words, .. } = &*command.inner else {
         return false;
     };
+    if sign == '-' && runs_outside_the_shell(words) {
+        return false;
+    }
     let mut words = arguments(command, words).iter().map(get_literal_string);
     match get_command_name(command).as_deref() {
         Some("set") => {
@@ -1279,6 +1293,7 @@ ${ENGINE} stop "${CONTAINER_ID}" 2>/dev/null || true
                 "trap 'kill \"$pid\"' INT; trap 'kill -0 -s TERM \"$pid\"' EXIT; work",
                 "trap 'kill \"$pid\"' INT; trap 'kill -0 -n 15 \"$pid\"' EXIT; work",
                 "trap 'kill \"$pid\"' INT; trap 'kill -0 $flags -s TERM \"$pid\"' EXIT; work",
+                "flags='-s TERM'; trap 'kill \"$pid\"' INT; trap 'kill -0 $flags \"$pid\"' EXIT; work",
             ],
         );
     }
@@ -1302,6 +1317,11 @@ ${ENGINE} stop "${CONTAINER_ID}" 2>/dev/null || true
             (". ./main.sh; end() { :; }", 0),
             ("if work; then end() { :; }; fi", 0),
             ("work && unset -f end", 0),
+            ("command unset -f end; work", 1),
+            ("builtin unset -f end; work", 1),
+            // Another process can't take the function away.
+            ("busybox unset -f end; work", 0),
+            ("run unset -f end; work", 0),
             ("(end() { :; }); work", 0),
             ("stop() { end() { :; }; }; work", 0),
             // Here a command that fails ends the script.
@@ -1373,6 +1393,7 @@ ${ENGINE} stop "${CONTAINER_ID}" 2>/dev/null || true
             "for i in 1 2; do PIPE; shopt -s lastpipe; done",
             "on() { shopt -s lastpipe; }; on; PIPE",
             "set -m; set +m; shopt -s lastpipe; PIPE",
+            "busybox set -m; shopt -s lastpipe; PIPE",
             "set -m; set +o monitor; shopt -s lastpipe; PIPE",
             "set -m; shopt -uo monitor; shopt -s lastpipe; PIPE",
             "off() { set +m; }; set -m; off; shopt -s lastpipe; PIPE",
