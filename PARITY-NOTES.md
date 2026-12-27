@@ -1329,10 +1329,11 @@ The harness runs `return 1 2>/dev/null || exit 0` in bash. It asks the oracle ab
 script with `false ` for each such `return` and ` ;` for the `||` behind it, so every
 finding keeps its place. The port must find there what it finds in the script, and the
 oracle must give the port's findings there. On the script itself it may only give more
-SC2317. `return && echo` has no such twin, so that difference counts.
+SC2317.
 
-Two kinds of findings may differ on the twin, if both tools agree about them on the script. SC2151,
-SC2152 and SC2341 are about the number of a `return`. SC2329 is about a function that nothing uses,
+Three kinds of findings may differ on the twin, if both tools agree about them on the script. SC2151,
+SC2152 and SC2341 are about the number of a `return`. SC2317 is about the `echo` of
+`return 0 && echo`, which nothing reaches. SC2329 is about a function that nothing uses,
 and a script that sources this one can use the function after the `return`.
 
 ---

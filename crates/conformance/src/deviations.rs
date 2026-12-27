@@ -4444,8 +4444,9 @@ fn runs_a_hidden_text(words: &[Token]) -> bool {
 /// `false`, so the twin has a `;` for the `||` behind it. Each finding keeps its place. On the script
 /// itself the oracle may only have more findings, of commands that nothing reaches.
 ///
-/// Two other findings are about the `return`, and both tools have to agree about them: the ones of its
-/// number, and that no script which sources this one can use a function.
+/// Three other findings are about the `return`, and both tools have to agree about them: the ones of
+/// its number, that nothing reaches the `echo` of `return 0 && echo`, and that no script which sources
+/// this one can use a function.
 fn return_outside_a_function(
     classes: &[&'static Deviation],
     script: &str,
@@ -4470,7 +4471,7 @@ fn return_outside_a_function(
     let of_both: Vec<_> = oracle.iter().map(moved).collect();
     let on_the_twin = crate::port_keys(&twin, filename, shell).ok()?;
     let is_of_the_return =
-        |key: &&CommentKey| matches!(key.code, 2151 | 2152 | 2341) && of_both.contains(key);
+        |key: &&CommentKey| matches!(key.code, 2151 | 2152 | 2317 | 2341) && of_both.contains(key);
     let is_of_the_end = |key: &&CommentKey| key.code == 2329 && !of_both.contains(key);
     let only_in =
         |these: &[CommentKey], those: &[CommentKey], is_expected: &dyn Fn(&&CommentKey) -> bool| {
@@ -8221,6 +8222,7 @@ mod tests {
             "#!/bin/bash\n{ return 1 2>/dev/null; } || builtin exit 1\necho $x\n",
             "#!/bin/bash\nif [ $1 ]; then return; echo $x; fi\n",
             "# shellcheck shell=bash\nbuiltin return 1 2>/dev/null || echo $x\n",
+            "#!/bin/bash\nreturn 0 && echo never\necho $x\n",
             "#!/bin/bash\nreturn 256\necho $x\n",
             "#!/bin/bash\nreturn ?()\necho $x\n",
             "#!/bin/bash\nf() { echo; }\nif [ $1 ]; then return 1 || exit 1; fi\nexit\n",
