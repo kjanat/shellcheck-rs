@@ -44,6 +44,8 @@
 
 ### Fixed
 
+- SC1007 no longer reports the space in `a= b=1` or `a= 2>/dev/null`, where nothing behind it
+  can be the value of `a`. It still reports `a= value`.
 - A directive such as `# shellcheck disable=SC2086` with no command behind it no longer
   ends the parse. That goes for one before `fi`, `}`, `done`, `do`, a `case` branch or the
   body of a function, for one after a command, `;`, `&&` or `|`, and for one at the end of the

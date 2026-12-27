@@ -1390,3 +1390,45 @@ fn a_directive_is_no_command() {
         }
     }
 }
+
+/// Every shell sets `a` to nothing in each of these. Only in the second list can the next word
+/// have been meant as its value.
+#[test]
+fn an_empty_assignment_before_another_gets_no_warning() {
+    let warnings = |script: &str| {
+        let codes = codes(Shell::Bash, script);
+        codes.iter().filter(|&&code| code == 1007).count()
+    };
+    for script in [
+        "a= b=",
+        "a= b=1 c= d=\"$x\"",
+        "f() { local a= b=C; }",
+        "a= b=1 command",
+        "a= \\\n  b=1",
+        "a= b[1]=2",
+        "a= b[$i]=2",
+        "a= b+=2",
+        "a= 2>/dev/null",
+        "a= >file",
+    ] {
+        assert_eq!(warnings(script), 0, "{script}");
+    }
+    for script in [
+        "a= value",
+        "a= -x=1",
+        "a= \"b=1\"",
+        "a= $b=1",
+        "a= 1b=2",
+        "a= b[1]",
+        "a= <(ls)",
+        "a= command --set b=1",
+        "a= b= command",
+        "CDPATH= cd x",
+        "a= '<<f'",
+        "a= \"<<\"b=1",
+        "a= <",
+        "a= b=1; if",
+    ] {
+        assert_eq!(warnings(script), 1, "{script}");
+    }
+}

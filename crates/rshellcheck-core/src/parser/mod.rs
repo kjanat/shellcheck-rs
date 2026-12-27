@@ -2396,6 +2396,9 @@ async fn parse_to_output_on(p: &mut Parser, stk: &mut Stk) -> DetailedParse {
     let mut notes = p.problems.clone();
     notes.extend(p.notes.clone());
     notes.append(&mut p.rc_notes);
+    if let Some(root) = &root {
+        drop_spaces_before_another_assignment(p, root, &mut notes);
+    }
     // `isScriptLevelDisabled`: a script-level directive also covers what was
     // reported before it was read, such as a problem with the shebang.
     if let Some(r) = root.as_ref().filter(|_| p.disables == Disables::Applied) {
@@ -2427,6 +2430,25 @@ async fn parse_to_output_on(p: &mut Parser, stk: &mut Stk) -> DetailedParse {
         keywords: keywords_of(p),
         refused_by_the_shell: None,
     }
+}
+
+/// Take out each SC1007 for a space that ends where the parser read another assignment or a
+/// redirection, as in `a= b=1`. Neither can be meant as the value of `a`.
+fn drop_spaces_before_another_assignment(p: &Parser, root: &Token, notes: &mut Vec<ParseNote>) {
+    if !notes.iter().any(|note| note.code == 1007) {
+        return;
+    }
+    let mut starts = Vec::new();
+    root.visit_preorder(&mut |token| {
+        if matches!(
+            &*token.inner,
+            InnerToken::T_Assignment { .. } | InnerToken::T_FdRedirect { .. }
+        ) && let Some((start, _)) = p.positions.get(&token.id())
+        {
+            starts.push(p.file_pos(*start));
+        }
+    });
+    notes.retain(|note| note.code != 1007 || !starts.contains(&note.end));
 }
 
 /// `unEscape` from `readBackTicked`: process backslash escapes in backtick
