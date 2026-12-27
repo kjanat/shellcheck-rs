@@ -831,7 +831,8 @@ fn is_last_command_by_place(params: &Parameters, t: &Token) -> bool {
         if let InnerToken::T_BraceGroup(commands) = &*parent.inner
             && is_body_of_a_function(params, parent)
         {
-            return ends_with(commands, child) || is_followed_by_status_passthrough(commands, child);
+            return ends_with(commands, child)
+                || is_followed_by_status_passthrough(commands, child);
         }
         child = parent;
     }

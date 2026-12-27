@@ -3,7 +3,6 @@ use super::CommandCheck;
 use super::CommandName::Basename;
 use super::common::word_args;
 use super::common::word_flags;
-use crate::data::FIND_ACTIONS_WITH_A_COMMAND;
 use crate::analyzer_lib::Out;
 use crate::analyzer_lib::get_closest_command;
 use crate::analyzer_lib::info;
@@ -16,6 +15,7 @@ use crate::ast_lib::get_literal_string;
 use crate::ast_lib::get_literal_string_def;
 use crate::ast_lib::is_glob;
 use crate::ast_lib::only_literal_string;
+use crate::data::FIND_ACTIONS_WITH_A_COMMAND;
 
 pub(super) fn check_find_name_glob() -> CommandCheck {
     CommandCheck::new(Basename("find"), |_p, t, out| {

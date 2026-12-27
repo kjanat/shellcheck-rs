@@ -3,7 +3,6 @@
 //! The productions name the cause with [`Parser::blame`] where they fail. A cause never changes
 //! which failure the parser reports, or its comments. The rest follows from the open constructs.
 
-use super::bash_refusals::BINARY_OPERATORS;
 use super::ContextStack;
 use super::Dashed;
 use super::Failure;
@@ -13,6 +12,7 @@ use super::Parser;
 use super::Position;
 use super::Severity;
 use super::Shell;
+use super::bash_refusals::BINARY_OPERATORS;
 use super::bash_refusals::after_continuations;
 use super::bash_refusals::end_of_the_word;
 use super::located_syntax_error::LocatedSyntaxError;

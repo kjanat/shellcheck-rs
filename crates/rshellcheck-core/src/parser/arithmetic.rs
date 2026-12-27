@@ -304,10 +304,7 @@ impl Parser {
     ) -> PResult<Token> {
         let m = self.mark();
         if let Ok((id, op)) = self
-            .arith_read_combo_op(
-                stk,
-                crate::data::ARITHMETIC_ASSIGNMENT_OPS,
-            )
+            .arith_read_combo_op(stk, crate::data::ARITHMETIC_ASSIGNMENT_OPS)
             .await
         {
             // Upstream takes any operand. The shell refuses `a ? b = 1 : c = 2`,

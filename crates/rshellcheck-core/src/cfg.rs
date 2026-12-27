@@ -17,9 +17,9 @@
 //!
 //! Public entry point: [`build_graph`] (Haskell `buildGraph`).
 
-use crate::analyzer_lib::is_scoped_function;
 use crate::analyzer_lib::is_array_expansion;
 use crate::analyzer_lib::is_closing_file_op;
+use crate::analyzer_lib::is_scoped_function;
 use crate::ast::AssignmentMode;
 use crate::ast::CaseClause;
 use crate::ast::CaseType;
@@ -258,12 +258,10 @@ pub enum Scope {
 }
 
 /// Options when generating CFG (`data CFGParameters`).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct CFGParameters {
     /// Whether the last element in a pipeline runs in the current shell.
     pub cf_lastpipe: bool,
-    /// Whether all elements in a pipeline count towards the exit status.
-    pub cf_pipefail: bool,
     /// Treat 'source'd files as data-flow boundaries: don't inline their
     /// bodies into the CFG. Bounds memory when many inputs source a shared
     /// tree (each includer would otherwise re-analyze the whole tree).
@@ -1587,8 +1585,7 @@ impl Builder {
                         .new_node_range(apply_single(t.id, CFEffect::CFReadVariable(var.clone()))),
                     AssignmentMode::Assign => self.none(),
                 };
-                let value_type =
-                    assignment_value(self.dialect, t.id, *mode, var, indices, value);
+                let value_type = assignment_value(self.dialect, t.id, *mode, var, indices, value);
                 let effect = match scope {
                     Some(Scope::PrefixScope) => CFEffect::CFWritePrefix(var.clone(), value_type),
                     Some(Scope::LocalScope) => CFEffect::CFWriteLocal(var.clone(), value_type),
@@ -1826,7 +1823,6 @@ impl Builder {
         is_readonly_command: bool,
     ) -> Range {
         let args = &words[1..];
-        let is_func = self.ctx.is_function;
 
         let opts: Vec<String> = get_generic_opts(args).into_iter().map(|(s, _)| s).collect();
         let associative = opts.iter().any(|s| s == "A");
@@ -1867,37 +1863,24 @@ impl Builder {
         if unset_options.contains('i') {
             removed_props.insert(CFVariableProp::CFVPInteger);
         }
-        if unset_options.contains('e') {
+        if unset_options.contains('x') {
             removed_props.insert(CFVariableProp::CFVPExport);
         }
 
-        let writer = |global: bool, is_func: bool| -> fn(String, CFValue) -> CFEffect {
-            if global {
-                CFEffect::CFWriteGlobal
-            } else if is_func {
-                CFEffect::CFWriteLocal
-            } else {
-                CFEffect::CFWriteVariable
-            }
+        let (writer, scope): (fn(String, CFValue) -> CFEffect, _) = if global {
+            (CFEffect::CFWriteGlobal, Some(Scope::GlobalScope))
+        } else if self.ctx.is_function && !is_readonly_command {
+            (CFEffect::CFWriteLocal, Some(Scope::LocalScope))
+        } else {
+            (CFEffect::CFWriteVariable, None)
         };
-        let scope = |global: bool, is_func: bool| -> Option<Scope> {
-            if global {
-                Some(Scope::GlobalScope)
-            } else if is_func {
-                Some(Scope::LocalScope)
-            } else {
-                None
-            }
-        };
-        let w = writer(global, is_func && !is_readonly_command);
-        let sc = scope(global, is_func && !is_readonly_command);
 
         let inherits = self.params.cf_localvar_inherit || opts.iter().any(|s| s == "I");
         // mconcat of per-arg (evaluated, assignments, added, removed)
         let mut effects = DeclareEffects::default();
         for a in args {
             if inherits
-                && sc == Some(Scope::LocalScope)
+                && scope == Some(Scope::LocalScope)
                 && let Some(name) = declared_name(self.dialect, a)
             {
                 let effect = CFEffect::CFInheritLocal(name);
@@ -1907,8 +1890,8 @@ impl Builder {
                 self.dialect,
                 &mut effects,
                 a,
-                w,
-                sc,
+                writer,
+                scope,
                 &added_props,
                 &removed_props,
             );
@@ -3232,16 +3215,7 @@ mod tests {
         let root = crate::parser::parse_script("test.sh", &src)
             .root
             .expect("parses");
-        let result = build_graph(
-            CFGParameters {
-                cf_lastpipe: false,
-                cf_pipefail: false,
-                cf_source_as_boundary: false,
-            cf_localvar_inherit: false,
-            },
-            &root,
-        )
-        .expect("the graph builds");
+        let result = build_graph(CFGParameters::default(), &root).expect("the graph builds");
         let (main_start, main_exit) = result.cf_id_to_range[&root.id];
         assert!(result.cf_post_dominators.contains(main_start, main_exit));
         assert!(!result.cf_post_dominators.contains(main_exit, main_start));
@@ -3283,16 +3257,7 @@ mod tests {
                 .unwrap();
             // build_graph's test-only reference compares every lazy set with
             // the original eager algorithm, including collapsed nodes.
-            let graph = build_graph(
-                CFGParameters {
-                    cf_lastpipe: false,
-                    cf_pipefail: false,
-                    cf_source_as_boundary: false,
-            cf_localvar_inherit: false,
-                },
-                &root,
-            )
-            .unwrap();
+            let graph = build_graph(CFGParameters::default(), &root).unwrap();
             let ranges: usize = graph
                 .cf_id_to_nodes
                 .entries
@@ -3369,15 +3334,7 @@ mod tests {
 
     #[test]
     fn a_return_with_no_target_is_an_internal_error() {
-        let mut builder = Builder::new(
-            CFGParameters {
-                cf_lastpipe: false,
-                cf_pipefail: false,
-                cf_source_as_boundary: false,
-            cf_localvar_inherit: false,
-            },
-            Dialect::Bash,
-        );
+        let mut builder = Builder::new(CFGParameters::default(), Dialect::Bash);
         builder.handle_return(Id(0));
         assert_eq!(
             builder.internal_error,
@@ -3390,12 +3347,7 @@ mod tests {
         // A small end-to-end build to ensure construction + post-dominators run.
         let out = crate::parser::parse_script("test.sh", "x=1\necho \"$x\"\n");
         let root = out.root.expect("parse produced a root");
-        let params = CFGParameters {
-            cf_lastpipe: false,
-            cf_pipefail: false,
-            cf_source_as_boundary: false,
-            cf_localvar_inherit: false,
-        };
+        let params = CFGParameters::default();
         let result = build_graph(params, &root).expect("the graph builds");
         // The root's range must exist and its exit must be post-dominated by itself.
         let (_, main_exit) = result.cf_id_to_range[&root.id];
@@ -3420,9 +3372,7 @@ mod tests {
         ];
         let params = CFGParameters {
             cf_lastpipe: true,
-            cf_pipefail: true,
-            cf_source_as_boundary: false,
-            cf_localvar_inherit: false,
+            ..CFGParameters::default()
         };
         for src in scripts {
             let out = crate::parser::parse_script("test.sh", src);

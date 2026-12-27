@@ -1,7 +1,5 @@
 //! Quoting and word-splitting checks from `ShellCheck.Analytics`.
 use super::common::surround_with;
-use crate::data::FIND_ACTIONS_WITH_A_COMMAND;
-use crate::data::PROMPT_VARIABLES;
 use crate::analyzer_lib::DataSource;
 use crate::analyzer_lib::DataType;
 use crate::analyzer_lib::Out;
@@ -43,6 +41,8 @@ use crate::cfg::get_braced_modifier;
 use crate::cfg::is_variable_char;
 use crate::cfg::will_become_multiple_args;
 use crate::cfg::will_concat_in_assignment;
+use crate::data::FIND_ACTIONS_WITH_A_COMMAND;
+use crate::data::PROMPT_VARIABLES;
 use crate::data::VARIABLES_WITHOUT_SPACES;
 use crate::dialect::Dialect;
 use crate::interface::Shell;
@@ -637,9 +637,10 @@ fn get_find_command(cmd: &Token) -> String {
     };
     let lits: Vec<Option<String>> = words.iter().map(ast_lib::get_literal_string).collect();
     // dropWhile (not in execFlags)
-    let start = lits
-        .iter()
-        .position(|x| x.as_deref().is_some_and(|s| FIND_ACTIONS_WITH_A_COMMAND.contains(&s)));
+    let start = lits.iter().position(|x| {
+        x.as_deref()
+            .is_some_and(|s| FIND_ACTIONS_WITH_A_COMMAND.contains(&s))
+    });
     start.map_or_else(
         || "find".to_string(),
         |idx| {

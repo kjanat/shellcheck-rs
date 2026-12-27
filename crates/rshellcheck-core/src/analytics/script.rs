@@ -1,5 +1,4 @@
 //! Script-structure checks (shebang, functions, aliases, reachability) from `ShellCheck.Analytics`.
-use crate::data::FIND_ACTIONS_WITH_A_COMMAND;
 use crate::analyzer_lib::Out;
 use crate::analyzer_lib::Parameters;
 use crate::analyzer_lib::StackData;
@@ -32,6 +31,7 @@ use crate::ast_lib::oversimplify;
 use crate::cfg::get_braced_modifier;
 use crate::cfg::get_unquoted_literal;
 use crate::cfg::is_variable_name;
+use crate::data::FIND_ACTIONS_WITH_A_COMMAND;
 use crate::dialect::Dialect;
 use crate::interface::Shell;
 use crate::regex_lib::mk_regex;

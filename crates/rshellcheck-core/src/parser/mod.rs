@@ -39,6 +39,7 @@ use crate::ast_lib;
 use crate::dialect::Dialect;
 use crate::interface::NoExternalSources;
 use crate::interface::Position as FilePosition;
+use crate::interface::RcDirectives;
 use crate::interface::Severity;
 use crate::interface::Shell;
 use crate::interface::System;
@@ -68,9 +69,8 @@ mod syntax_errors;
 mod tests;
 mod words;
 
-pub use directives::read_disable_list;
+pub use directives::parse_config;
 pub use directives::read_extended_analysis_value;
-pub use directives::unknown_disable_value_message;
 
 /// A place in the file a parser reads: a [`FilePosition`] without the file
 /// name. The parser names the file only where it reports a place.
@@ -316,11 +316,8 @@ pub struct Parser {
     script_file: ScriptFile,
     /// Where each keyword starts and ends that [`Parser::consume_keyword`] read.
     keywords: Vec<(Position, Position)>,
-    /// `rcAnnotations`, which only the top-level `readScriptFile` reads.
-    rc_annotations: Vec<Annotation>,
-    /// The parse notes `readConfigFile` added from the rc file. Like every
-    /// parse note, they only reach the result when the script parses.
-    rc_notes: Vec<ParseNote>,
+    /// What `readConfigFile` got from the rc file, for the top-level `readScriptFile`.
+    rc: RcDirectives,
     /// `Environment.systemInterface`: how a sourced file is resolved and read.
     sys: Rc<dyn System>,
     /// `Environment.checkSourced`: whether diagnostics from inside a sourced
@@ -372,13 +369,16 @@ pub struct Parser {
     body_for_dash: Option<Position>,
 }
 
-/// The `sourced` argument of `readScriptFile`.
+/// What a parser reads: the `sourced` argument of `readScriptFile`, and `sandboxed` of
+/// `readAnnotationWithoutPrefix`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ScriptFile {
     /// The script being checked.
     Checked,
     /// A file the checked script sources.
     Sourced,
+    /// No script but a `.shellcheckrc`, which has directives alone (`readConfigKVs`).
+    Config,
 }
 
 fn hash_of(text: &str) -> u64 {
@@ -436,6 +436,17 @@ pub(super) struct Failure {
     /// the letters match, and a line continuation can stand before that.
     word: Option<Position>,
     origin: FailureOrigin,
+}
+
+impl Failure {
+    /// `getStringFromParsec`: the explicit message and a period, or nothing.
+    fn suggestion(&self) -> String {
+        if self.message.is_empty() {
+            String::new()
+        } else {
+            format!("{}.", self.message)
+        }
+    }
 }
 
 /// Which text a failure comes from.
@@ -526,8 +537,7 @@ impl Parser {
             parse_dialect: Dialect::Bash,
             script_file: ScriptFile::Checked,
             keywords: Vec::new(),
-            rc_annotations: Vec::new(),
-            rc_notes: Vec::new(),
+            rc: RcDirectives::default(),
             sys: Rc::new(NoExternalSources),
             check_sourced: false,
             disables: Disables::Applied,
@@ -1177,12 +1187,7 @@ impl Parser {
                 message: format!("The mentioned syntax error was in this {name}."),
             });
         }
-        // `getStringFromParsec`: the explicit message, then the fixed tail.
-        let detail = if f.message.is_empty() {
-            String::new()
-        } else {
-            format!("{}.", f.message)
-        };
+        let detail = f.suggestion();
         let pos = self.file_pos(Position {
             line: f.pos.0,
             column: f.pos.1,
@@ -1919,13 +1924,8 @@ pub struct ParseSpec {
     pub shell_flag_specified: bool,
     /// The dialect as far as the caller knows it.
     pub shell_hint: Option<Shell>,
-    /// The annotations `readConfigFile` would have read for this script.
-    pub rc_annotations: Vec<Annotation>,
-    /// The parse notes `readConfigFile` adds from the rc file.
-    pub rc_notes: Vec<ParseNote>,
-    /// The parse problems `readConfigFile` reports for the rc file,
-    /// including SC1134 when it does not parse.
-    pub rc_problems: Vec<ParseNote>,
+    /// What `readConfigFile` would have read for this script.
+    pub rc: RcDirectives,
     /// How `source` statements are resolved and read.
     pub sys: Rc<dyn System>,
 }
@@ -1940,9 +1940,7 @@ impl Default for ParseSpec {
             check_sourced: false,
             shell_flag_specified: false,
             shell_hint: None,
-            rc_annotations: Vec::new(),
-            rc_notes: Vec::new(),
-            rc_problems: Vec::new(),
+            rc: RcDirectives::default(),
             sys: Rc::new(NoExternalSources),
         }
     }
@@ -1988,9 +1986,8 @@ fn parser_for(spec: &ParseSpec, dialect: Option<Dialect>) -> Parser {
     );
     p.shell_hint = dialect.or(p.shell_hint);
     p.sys = Rc::clone(&spec.sys);
-    p.rc_annotations.clone_from(&spec.rc_annotations);
-    p.rc_notes.clone_from(&spec.rc_notes);
-    p.problems.extend(spec.rc_problems.iter().cloned());
+    p.rc.clone_from(&spec.rc);
+    p.problems.append(&mut p.rc.parse_problems);
     p.check_sourced = spec.check_sourced;
     p.root_filename.clone_from(&spec.filename);
     p
@@ -2157,7 +2154,7 @@ async fn parse_to_output_on(p: &mut Parser, stk: &mut Stk) -> DetailedParse {
             .filter(is_misread)
             .map(|note| note.start.clone()),
     );
-    notes.append(&mut p.rc_notes);
+    notes.append(&mut p.rc.parse_notes);
     if let Some(root) = &root {
         drop_spaces_before_another_assignment(p, root, &mut notes);
     }

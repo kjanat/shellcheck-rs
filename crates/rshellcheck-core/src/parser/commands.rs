@@ -3263,7 +3263,7 @@ impl Parser {
 
     pub(super) async fn read_script_file(&mut self, stk: &mut Stk) -> Option<Token> {
         let start = self.pos();
-        let rc_annotations = std::mem::take(&mut self.rc_annotations);
+        let rc_annotations = std::mem::take(&mut self.rc.annotations);
         self.push_disables(&rc_annotations);
         let has_bom = self.string("\u{FEFF}").is_ok();
         let shebang = self.read_shebang().unwrap_or_else(|| self.empty_literal());

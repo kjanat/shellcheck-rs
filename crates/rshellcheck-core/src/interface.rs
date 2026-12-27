@@ -8,6 +8,8 @@
 
 use std::collections::BTreeMap;
 
+use crate::parser::ParseNote;
+
 /// `ErrorMessage`.
 pub type ErrorMessage = String;
 /// `Code`: the number of a diagnostic, such as 2086 for SC2086.
@@ -437,44 +439,6 @@ pub enum ColorOption {
 }
 
 /// A half-open range of codes `[from, to)`, as carried by
-/// A configuration file that failed to parse, as reported by SC1134.
-///
-/// The Haskell driver reads the rc file inside the parser
-/// (`Parser.readConfigFile`), so a failure there becomes a parse problem at its
-/// position in the configuration file. This port reads rc files in the CLI, so
-/// the failure travels on the spec instead and the checker emits the comment;
-/// the message is assembled exactly as `errorFor` does.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RcParseProblem {
-    /// The rc file path, as it was used to open the file.
-    pub filename: String,
-    /// 1-based line of the parse failure (`sourceLine $ errorPos err`).
-    pub line: i64,
-    /// 1-based column of the parse failure (`sourceColumn $ errorPos err`).
-    pub column: i64,
-    /// `getStringFromParsec`'s suggestion: the explicit `fail` message plus a
-    /// period, or empty when the failure carried no message.
-    pub suggestion: String,
-}
-
-/// A note or problem that parsing an rc file reports, positioned in the rc
-/// file.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RcParseNote {
-    /// The rc file path, as it was used to open the file.
-    pub filename: String,
-    /// 1-based line.
-    pub line: i64,
-    /// 1-based column.
-    pub column: i64,
-    /// How serious the note is.
-    pub severity: Severity,
-    /// The `SC` code number.
-    pub code: Code,
-    /// The message text.
-    pub message: String,
-}
-
 /// What an rc file contributes to a check.
 ///
 /// Upstream `readScriptFile` reads the rc file itself, puts its annotations in
@@ -484,16 +448,14 @@ pub struct RcParseNote {
 pub struct RcDirectives {
     /// `rcAnnotations`, in file order.
     pub annotations: Vec<crate::ast::Annotation>,
-    /// Set when the rc file itself could not be parsed; the checker turns it
-    /// into the SC1134 comment and no rc directive takes effect.
-    pub parse_problem: Option<RcParseProblem>,
     /// The parse notes of an rc file that parsed (`readConfig`'s
     /// `mapM_ addParseNote`). Like the script's own parse notes, they are
     /// dropped when the script does not parse.
-    pub parse_notes: Vec<RcParseNote>,
+    pub parse_notes: Vec<ParseNote>,
     /// The parse problems of the rc file, such as SC1017, which stand whether
-    /// or not the rc file or the script parses.
-    pub parse_problems: Vec<RcParseNote>,
+    /// or not the rc file or the script parses. SC1134 is the one of a file that
+    /// did not parse, and then no directive applies.
+    pub parse_problems: Vec<ParseNote>,
 }
 
 /// `ShellCheck.Interface.CheckSpec`.

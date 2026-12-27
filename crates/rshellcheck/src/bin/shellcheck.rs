@@ -33,7 +33,6 @@ use rshellcheck::paths::drop_file_name;
 use rshellcheck::paths::normalize_path;
 use rshellcheck::paths::read_file;
 use rshellcheck::paths::read_stdin;
-use rshellcheck::rc;
 use rshellcheck::rc::ConfigLookup;
 use rshellcheck_core::Dialect;
 use rshellcheck_core::cfg::InternalError;
@@ -386,17 +385,13 @@ fn prepare_spec(
             });
         }
     };
-    let mut spec = CheckSpec {
+    Ok(CheckSpec {
         filename: name.to_string(),
         script: contents,
+        // A flag wins over the rc file where they conflict.
+        rc: config.and_then(|c| c.get(name)).map(Box::new),
         ..spec_template.clone()
-    };
-    // Merge rc directives into the per-input `CheckSpec`; see `rc::merge_into`,
-    // which holds the rules (CLI flags win over rc where they conflict).
-    if let Some(rc) = config.and_then(|c| c.get(name)) {
-        rc::merge_into(&mut spec, &rc);
-    }
-    Ok(spec)
+    })
 }
 
 fn analyze_input(spec: CheckSpec, dialect: Option<Dialect>, sys: Rc<IoSystem>) -> Input {

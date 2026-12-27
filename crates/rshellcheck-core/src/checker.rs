@@ -14,8 +14,6 @@ use crate::interface::Comment;
 use crate::interface::NoExternalSources;
 use crate::interface::Position;
 use crate::interface::PositionedComment;
-use crate::interface::RcParseNote;
-use crate::interface::RcParseProblem;
 use crate::interface::Severity;
 use crate::interface::System;
 use crate::interface::TokenComment;
@@ -80,18 +78,7 @@ impl<'spec> ParsedScript<'spec> {
                 check_sourced: spec.check_sourced,
                 shell_flag_specified: dialect.is_some(),
                 shell_hint: shell_from_filename(&spec.filename),
-                rc_annotations: spec.rc.as_ref().map_or_default(|rc| rc.annotations.clone()),
-                rc_notes: spec
-                    .rc
-                    .as_ref()
-                    .map_or_default(|rc| rc.parse_notes.iter().map(rc_parse_note).collect()),
-                rc_problems: spec.rc.as_ref().map_or_default(|rc| {
-                    rc.parse_problems
-                        .iter()
-                        .map(rc_parse_note)
-                        .chain(rc.parse_problem.as_ref().map(rc_problem_note))
-                        .collect()
-                }),
+                rc: spec.rc.as_deref().cloned().unwrap_or_default(),
                 sys,
             },
             dialect,
@@ -344,47 +331,6 @@ impl Silencers {
     }
 }
 
-/// `readConfigFile`'s failure branch:
-/// `parseProblemAt (errorPos err) ErrorC 1134 $ errorFor ..`. Report the error
-/// at its location in the config file (e.g. .shellcheckrc or .editorconfig),
-/// not at the current position in the script being checked. It is a parse
-/// problem, emitted whether or not the script itself parses.
-fn rc_problem_note(problem: &RcParseProblem) -> ParseNote {
-    let pos = Position {
-        file: problem.filename.clone(),
-        line: problem.line,
-        column: problem.column,
-    };
-    ParseNote {
-        start: pos.clone(),
-        end: pos,
-        severity: Severity::ErrorC,
-        code: 1134,
-        message: format!(
-            "Failed to process {}, line {}: {} Fix any mentioned problems and try again.",
-            crate::ast_lib::e4m(&problem.filename),
-            problem.line,
-            problem.suggestion
-        ),
-    }
-}
-
-/// A note or problem from parsing the rc file, at its position there.
-fn rc_parse_note(note: &RcParseNote) -> ParseNote {
-    let pos = Position {
-        file: note.filename.clone(),
-        line: note.line,
-        column: note.column,
-    };
-    ParseNote {
-        start: pos.clone(),
-        end: pos,
-        severity: note.severity,
-        code: note.code,
-        message: note.message.clone(),
-    }
-}
-
 fn note_to_positioned(n: &ParseNote) -> PositionedComment {
     PositionedComment {
         start: n.start.clone(),
@@ -472,13 +418,13 @@ fn order_key(pc: &PositionedComment) -> OrderKey<'_> {
 #[allow(non_snake_case)]
 mod source_tests {
     //! The properties of `ShellCheck.Checker`, which upstream runs against
-    //! `mockedSystemInterface`. The ones that read an rc file are in
-    //! `rshellcheck::rc`, where this port reads it.
+    //! `mockedSystemInterface`.
     use super::*;
     use crate::interface::ErrorMessage;
     use crate::interface::ExtendedAnalysisMode;
     use crate::interface::MockSystem;
     use crate::interface::Shell;
+    use crate::parser::parse_config;
     use std::cell::RefCell;
 
     /// `getErrors`: the codes, sorted.
@@ -2050,6 +1996,340 @@ mod source_tests {
         );
     }
 
+    /// `checkWithRcIncludesAndSourcePath`. `mockRcFile` is never read when
+    /// `csIgnoreRC` is set, so neither is `rc`.
+    fn check_with_rc_includes(
+        rc: impl FnOnce() -> &'static str,
+        includes: &[(&str, &str)],
+        find: impl Fn(&str, Option<bool>, &[String], &str) -> String + 'static,
+        mut spec: CheckSpec,
+    ) -> Vec<i64> {
+        if !spec.ignore_rc {
+            spec.rc = Some(Box::new(parse_config(".shellcheckrc", rc())));
+        }
+        let sys = FindSourceMock {
+            files: MockSystem::new(includes),
+            find: Box::new(find),
+            asked: RefCell::new(Vec::new()),
+        };
+        errors(Rc::new(sys), &spec)
+    }
+
+    /// `checkWithRc`.
+    fn check_with_rc(rc: impl FnOnce() -> &'static str, spec: CheckSpec) -> Vec<i64> {
+        check_with_rc_includes(rc, &[], |_, _, _, name| name.to_string(), spec)
+    }
+
+    fn script(s: &str) -> CheckSpec {
+        CheckSpec {
+            script: s.to_string(),
+            ..CheckSpec::default()
+        }
+    }
+
+    fn sourcing(s: &str) -> CheckSpec {
+        CheckSpec {
+            filename: "dir/myscript".to_string(),
+            check_sourced: true,
+            ..script(s)
+        }
+    }
+
+    #[test]
+    fn prop_readsRcFile() {
+        assert_eq!(
+            check_with_rc(|| "disable=2086", script("#!/bin/sh\necho $1")),
+            Vec::<i64>::new()
+        );
+    }
+
+    #[test]
+    fn prop_kshCoprocessRc() {
+        assert_eq!(
+            check_with_rc(|| "shell=ksh\n", script("#!/bin/bash\ntrue|&")),
+            Vec::<i64>::new()
+        );
+    }
+
+    #[test]
+    fn prop_kshCoprocessDirectiveOverridesRc() {
+        assert_eq!(
+            check_with_rc(
+                || "shell=bash\n",
+                script("#!/bin/bash\n#shellcheck shell=ksh\ntrue|&")
+            ),
+            Vec::<i64>::new()
+        );
+    }
+
+    #[test]
+    fn prop_canUseNoRC() {
+        let spec = CheckSpec {
+            ignore_rc: true,
+            ..script("#!/bin/sh\necho $1")
+        };
+        assert_eq!(check_with_rc(|| "disable=2086", spec), vec![2086]);
+    }
+
+    #[test]
+    fn prop_NoRCWontLookAtFile() {
+        let spec = CheckSpec {
+            ignore_rc: true,
+            ..script("#!/bin/sh\necho $1")
+        };
+        assert_eq!(check_with_rc(|| panic!("Fail"), spec), vec![2086]);
+    }
+
+    #[test]
+    fn prop_brokenRcGetsWarning() {
+        assert_eq!(
+            check_with_rc(|| "rofl", script("#!/bin/sh\necho $1")),
+            vec![1134, 2086]
+        );
+    }
+
+    #[test]
+    fn prop_unknownRcDirectiveGetsWarning() {
+        assert_eq!(
+            check_with_rc(|| "foo=bar", script("#!/bin/sh\necho $1")),
+            vec![1107, 2086]
+        );
+    }
+
+    #[test]
+    fn a_script_level_disable_drops_rc_notes_and_problems() {
+        // `isScriptLevelDisabled`: the rc file's own `disable=` and the
+        // script's both cover what the rc file reported.
+        assert_eq!(
+            check_with_rc(|| "disable=SC1107\nfoo=bar", script("#!/bin/sh\necho $1")),
+            vec![2086]
+        );
+        assert_eq!(
+            check_with_rc(
+                || "foo=bar",
+                script("#!/bin/sh\n# shellcheck disable=SC1107\necho $1")
+            ),
+            vec![2086]
+        );
+        assert_eq!(
+            check_with_rc(
+                || "foo bar",
+                script("#!/bin/sh\n# shellcheck disable=SC1134\necho $1")
+            ),
+            vec![2086]
+        );
+        // A script that does not parse drops the notes but no problem.
+        assert_eq!(
+            check_with_rc(|| "foo=bar", script("#!/bin/sh\necho $1\nif\n")),
+            vec![1072, 1073]
+        );
+        assert_eq!(
+            check_with_rc(|| "disable=SC1017\r\n", script("#!/bin/sh\necho $1\nif\n")),
+            vec![1017, 1072, 1073]
+        );
+    }
+
+    #[test]
+    fn prop_canEnableOptionalsWithRc() {
+        assert_eq!(
+            check_with_rc(
+                || "enable=avoid-nullary-conditions",
+                script("#!/bin/sh\n[ \"$1\" ]")
+            ),
+            vec![2244]
+        );
+    }
+
+    #[test]
+    fn prop_rcCanAllowExternalSources() {
+        assert_eq!(
+            check_with_rc_includes(
+                || "external-sources=true",
+                &[("resolved/mylib", "echo $1")],
+                |script, external, _, name| {
+                    assert_eq!(
+                        (script, external, name),
+                        ("dir/myscript", Some(true), "mylib")
+                    );
+                    "resolved/mylib".to_string()
+                },
+                sourcing("#!/bin/bash\nsource mylib"),
+            ),
+            vec![2086]
+        );
+    }
+
+    #[test]
+    fn prop_rcCanDenyExternalSources() {
+        assert_eq!(
+            check_with_rc_includes(
+                || "external-sources=false",
+                &[("resolved/mylib", "echo $1")],
+                |script, external, _, name| {
+                    assert_eq!(
+                        (script, external, name),
+                        ("dir/myscript", Some(false), "mylib")
+                    );
+                    "resolved/mylib".to_string()
+                },
+                sourcing("#!/bin/bash\nsource mylib"),
+            ),
+            vec![2086]
+        );
+    }
+
+    #[test]
+    fn prop_rcCanLeaveExternalSourcesUnspecified() {
+        assert_eq!(
+            check_with_rc_includes(
+                || "",
+                &[("resolved/mylib", "echo $1")],
+                |script, external, _, name| {
+                    assert_eq!((script, external, name), ("dir/myscript", None, "mylib"));
+                    "resolved/mylib".to_string()
+                },
+                sourcing("#!/bin/bash\nsource mylib"),
+            ),
+            vec![2086]
+        );
+    }
+
+    #[test]
+    fn prop_fileCanDisableExternalSources() {
+        assert_eq!(
+            check_with_rc_includes(
+                || "external-sources=true",
+                &[("withExternal", "echo $1"), ("withoutExternal", "_=`foo`")],
+                |script, external, _, name| {
+                    match (script, external, name) {
+                        ("dir/myscript", Some(true), "withExternal")
+                        | ("dir/myscript", Some(false), "withoutExternal") => name.to_string(),
+                        unexpected => panic!("Unexpected {unexpected:?}"),
+                    }
+                },
+                sourcing(
+                    "#!/bin/bash\ntrue\nsource withExternal\n# shellcheck external-sources=false\nsource withoutExternal"
+                ),
+            ),
+            vec![2006, 2086]
+        );
+    }
+
+    #[test]
+    fn prop_fileCannotEnableExternalSources2() {
+        assert_eq!(
+            check_with_rc_includes(
+                || "external-sources=false",
+                &[("foo", "true")],
+                |script, external, _, name| {
+                    assert_eq!(
+                        (script, external, name),
+                        ("dir/myscript", Some(false), "foo")
+                    );
+                    "foo".to_string()
+                },
+                sourcing("#!/bin/bash\n# shellcheck external-sources=true\nsource foo"),
+            ),
+            vec![1144]
+        );
+    }
+
+    #[test]
+    fn prop_rcCanSuppressEarlyProblems1() {
+        assert_eq!(
+            check_with_rc(|| "disable=1071", script("#!/usr/bin/python\necho $1")),
+            Vec::<i64>::new()
+        );
+    }
+
+    #[test]
+    fn prop_rcCanSuppressEarlyProblems2() {
+        assert_eq!(
+            check_with_rc(|| "disable=1104", script("!/bin/bash\necho 'hello world'")),
+            Vec::<i64>::new()
+        );
+    }
+
+    #[test]
+    fn prop_rcCanSuppressDfa() {
+        assert_eq!(
+            check_with_rc(
+                || "extended-analysis=false",
+                script("#!/bin/sh\nexit; foo;")
+            ),
+            Vec::<i64>::new()
+        );
+    }
+
+    #[test]
+    fn prop_fileCanSuppressDfa() {
+        assert_eq!(
+            check_with_rc(
+                || "",
+                script("#!/bin/sh\n# shellcheck extended-analysis=false\nexit; foo;")
+            ),
+            Vec::<i64>::new()
+        );
+    }
+
+    #[test]
+    fn prop_fileWinsWhenSuppressingDfa1() {
+        assert_eq!(
+            check_with_rc(
+                || "extended-analysis=true",
+                script("#!/bin/sh\n# shellcheck extended-analysis=false\nexit; foo;")
+            ),
+            Vec::<i64>::new()
+        );
+    }
+
+    #[test]
+    fn prop_fileWinsWhenSuppressingDfa2() {
+        assert_eq!(
+            check_with_rc(
+                || "extended-analysis=false",
+                script("#!/bin/sh\n# shellcheck extended-analysis=true\nexit; foo;")
+            ),
+            vec![2317]
+        );
+    }
+
+    #[test]
+    fn prop_flagWinsWhenSuppressingDfa1() {
+        let spec = CheckSpec {
+            extended_analysis: Some(ExtendedAnalysisMode::Full),
+            ..script("#!/bin/sh\n# shellcheck extended-analysis=none\nexit; foo;")
+        };
+        assert_eq!(
+            check_with_rc(|| "extended-analysis=false", spec),
+            vec![2317]
+        );
+    }
+
+    #[test]
+    fn prop_flagWinsWhenSuppressingDfa2() {
+        let spec = CheckSpec {
+            extended_analysis: Some(ExtendedAnalysisMode::None),
+            ..script("#!/bin/sh\n# shellcheck extended-analysis=full\nexit; foo;")
+        };
+        assert_eq!(
+            check_with_rc(|| "extended-analysis=true", spec),
+            Vec::<i64>::new()
+        );
+    }
+
+    #[test]
+    fn shell_accepts_an_added_dialect() {
+        assert_eq!(
+            check_with_rc(|| "shell=posh", script("[[ -n $1 ]]")),
+            vec![3010]
+        );
+        assert_eq!(
+            check_with_rc(|| "shell=bash", script("[[ -n $1 ]]")),
+            Vec::<i64>::new()
+        );
+    }
+
     fn check_file(filename: &str, script: &str) -> Vec<i64> {
         check_with_spec(
             &[],
@@ -2414,7 +2694,6 @@ mod tests {
             CheckSpec {
                 rc: Some(Box::new(RcDirectives {
                     annotations: vec![Annotation::DisableComment(0, 1_000_000)],
-                    parse_problem: None,
                     ..RcDirectives::default()
                 })),
                 ..CheckSpec::default()
@@ -2458,7 +2737,7 @@ mod tests {
 
     use crate::ast::Annotation;
     use crate::interface::RcDirectives;
-    use crate::interface::RcParseProblem;
+    use crate::parser::parse_config;
 
     fn spec(script: &str) -> CheckSpec {
         CheckSpec {
@@ -2483,7 +2762,6 @@ mod tests {
                     .iter()
                     .map(|&(from, to)| Annotation::DisableComment(from, to))
                     .collect(),
-                parse_problem: None,
                 ..RcDirectives::default()
             })),
             ..spec(script)
@@ -2597,18 +2875,12 @@ mod tests {
     }
 
     #[test]
-    fn unparsable_rc_becomes_sc1134() {
+    fn an_unparsable_rc_applies_nothing_and_becomes_sc1134() {
         let spec = CheckSpec {
-            rc: Some(Box::new(RcDirectives {
-                annotations: Vec::new(),
-                parse_problem: Some(RcParseProblem {
-                    filename: "/tmp/.shellcheckrc".to_string(),
-                    line: 2,
-                    column: 7,
-                    suggestion: "Expected '=' after directive key.".to_string(),
-                }),
-                ..RcDirectives::default()
-            })),
+            rc: Some(Box::new(parse_config(
+                "/tmp/.shellcheckrc",
+                "disable=all\nfoobar x",
+            ))),
             ..spec("echo $x\n")
         };
         let result = check_script(&spec);
@@ -2640,16 +2912,7 @@ mod tests {
     #[test]
     fn an_unparsable_rc_is_reported_even_when_the_script_does_not_parse() {
         let spec = CheckSpec {
-            rc: Some(Box::new(RcDirectives {
-                annotations: Vec::new(),
-                parse_problem: Some(RcParseProblem {
-                    filename: "rc".to_string(),
-                    line: 1,
-                    column: 1,
-                    suggestion: String::new(),
-                }),
-                ..RcDirectives::default()
-            })),
+            rc: Some(Box::new(parse_config("rc", "shell="))),
             ..spec("if true\n")
         };
         let result = check_script(&spec);

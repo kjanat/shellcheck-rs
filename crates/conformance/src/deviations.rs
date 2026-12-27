@@ -716,16 +716,12 @@ const WITHHELD: &[(&Deviation, &[i64], OwnWarnings)] = &[
         &[2051, 2175],
         rshellcheck_core::checks::shell_support::withheld_brace_expansion_warnings,
     ),
-    (
-        &ARRAYS_BY_FLOW,
-        &ARRAY_CODES,
-        |params| rshellcheck_core::analytics::arrays_by_flow(params).withheld,
-    ),
-    (
-        &FUNCTION_TAIL_CD,
-        &[2164],
-        |params| rshellcheck_core::analytics::returned_directory_changes(params).withheld,
-    ),
+    (&ARRAYS_BY_FLOW, &ARRAY_CODES, |params| {
+        rshellcheck_core::analytics::arrays_by_flow(params).withheld
+    }),
+    (&FUNCTION_TAIL_CD, &[2164], |params| {
+        rshellcheck_core::analytics::returned_directory_changes(params).withheld
+    }),
 ];
 
 /// The classes of warnings that only the port gives, with their codes and what lists them.
@@ -735,16 +731,12 @@ const ADDED: &[(&Deviation, &[i64], OwnWarnings)] = &[
         &[9002],
         rshellcheck_core::analytics::cleanup_trap_warnings,
     ),
-    (
-        &ARRAYS_BY_FLOW,
-        &ARRAY_CODES,
-        |params| rshellcheck_core::analytics::arrays_by_flow(params).added,
-    ),
-    (
-        &FUNCTION_TAIL_CD,
-        &[2164],
-        |params| rshellcheck_core::analytics::returned_directory_changes(params).added,
-    ),
+    (&ARRAYS_BY_FLOW, &ARRAY_CODES, |params| {
+        rshellcheck_core::analytics::arrays_by_flow(params).added
+    }),
+    (&FUNCTION_TAIL_CD, &[2164], |params| {
+        rshellcheck_core::analytics::returned_directory_changes(params).added
+    }),
 ];
 
 /// The port's findings without those of `codes` that the oracle lacks and the port adds itself, as

@@ -992,7 +992,9 @@ fn create_environment_state(dialect: Dialect) -> InternalState {
     let arrays: Vec<(&str, Rc<VariableState>)> = ARRAY_VARIABLES
         .iter()
         // The first element of these is the function and the file that run now.
-        .filter(|name| dialect.floor() == Shell::Bash && !["BASH_SOURCE", "FUNCNAME"].contains(name))
+        .filter(|name| {
+            dialect.floor() == Shell::Bash && !["BASH_SOURCE", "FUNCNAME"].contains(name)
+        })
         .map(|name| {
             let state = entries.get(name).copied().unwrap_or(&unknown);
             let array = BTreeSet::from([CFVariableProp::CFVPArray]);
@@ -2871,12 +2873,7 @@ mod tests {
     fn an_internal_error_is_recorded_and_the_first_one_kept() {
         let out = parse_script("t.sh", "echo hi\n");
         let root = out.root.expect("parse produced a root");
-        let params = CFGParameters {
-            cf_lastpipe: false,
-            cf_pipefail: false,
-            cf_source_as_boundary: false,
-            cf_localvar_inherit: false,
-        };
+        let params = CFGParameters::default();
         let cfg = build_graph_as(params, Dialect::Bash, &root).expect("the graph builds");
         let mut ctx = Ctx::new(&cfg.cf_graph);
         let mut reachable = new_internal_state();
@@ -2900,12 +2897,7 @@ mod tests {
     fn analyze(src: &str) -> (CFGAnalysis, Token) {
         let out = parse_script("test.sh", src);
         let root = out.root.expect("parse produced a root");
-        let params = CFGParameters {
-            cf_lastpipe: false,
-            cf_pipefail: false,
-            cf_source_as_boundary: false,
-            cf_localvar_inherit: false,
-        };
+        let params = CFGParameters::default();
         let a = analyze_control_flow(&params, &root).expect("the analysis succeeds");
         (a, root)
     }

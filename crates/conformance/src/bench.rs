@@ -143,15 +143,7 @@ fn time_port(script: &str, filename: &str) -> Result<Split, String> {
     let d_maps = t1.elapsed();
 
     let t2 = Instant::now();
-    let _cfg = cfg_analysis::analyze_control_flow(
-        &CFGParameters {
-            cf_lastpipe: false,
-            cf_pipefail: false,
-            cf_source_as_boundary: false,
-            cf_localvar_inherit: false,
-        },
-        &root,
-    );
+    let _cfg = cfg_analysis::analyze_control_flow(&CFGParameters::default(), &root);
     let d_cfg = t2.elapsed();
 
     // Phase 4: the real `make_parameters`, which redoes both of the above.

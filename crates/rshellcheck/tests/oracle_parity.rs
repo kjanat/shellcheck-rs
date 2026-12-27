@@ -243,6 +243,45 @@ fn every_format_of_the_command_is_compared() {
     );
 }
 
+/// Any two lines of an rc file, with each way that a line can end between them.
+#[test]
+fn an_rc_file_of_any_two_lines_reads_as_the_oracle_reads_it() -> io::Result<()> {
+    const LINES: [&str; 12] = [
+        "",
+        "disable=SC2086",
+        "disable=\"SC2086\" # why",
+        "disable=\u{201c}SC2086\u{201d}",
+        "\u{a0}disable=all",
+        "enable=caf\u{e9}",
+        "caf\u{e9}=1",
+        "1=2",
+        "shell=fish extended-analysis=maybe",
+        "external-sources=true",
+        "source=\"a",
+        "# comment",
+    ];
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("parity-rc-lines-{}", std::process::id()));
+    std::fs::create_dir_all(&dir)?;
+    std::fs::write(dir.join("x.sh"), "#!/bin/sh\necho $1\n")?;
+    let case = files(&["--rcfile", "rc", "-f", "gcc", "x.sh"], &[]);
+    let (oracle, port) = (oracle()?, Path::new(env!("CARGO_BIN_EXE_rshellcheck")));
+    for first in LINES {
+        for second in LINES {
+            for end in ["\n", "\r\n", "\r", "\\\n"] {
+                let rc = format!("{first}{end}{second}\n");
+                std::fs::write(dir.join("rc"), &rc)?;
+                assert_eq!(
+                    run(port, &dir, &case)?,
+                    run(&oracle, &dir, &case)?,
+                    "{rc:?}"
+                );
+            }
+        }
+    }
+    std::fs::remove_dir_all(&dir)
+}
+
 /// Run `case` once in every format, with its arguments after those of the format.
 fn assert_parity_in_every_format(name: &str, case: &Case) -> io::Result<()> {
     for format in FORMATS {

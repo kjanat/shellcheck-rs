@@ -814,9 +814,7 @@ impl Parser {
             let saved = self.failure.clone();
             let is_operand = if self.read_cond_escaped_lit("!").is_some() {
                 self.cond_spacing_checked(stk, single, true).await;
-                BINARY_TEST_OPS
-                    .iter()
-                    .any(|op| self.string(op).is_ok())
+                BINARY_TEST_OPS.iter().any(|op| self.string(op).is_ok())
             } else {
                 false
             };
@@ -1084,7 +1082,11 @@ impl Parser {
     async fn skip_to_operand(&mut self, stk: &mut Stk, single: bool) -> bool {
         let before = self.idx;
         self.cond_spacing(stk).await;
-        self.idx != before && self.read_test_redirections(stk, single, false).await.is_ok()
+        self.idx != before
+            && self
+                .read_test_redirections(stk, single, false)
+                .await
+                .is_ok()
     }
 
     /// Whether no word is next, but the end of the test or an operator of the shell itself.
@@ -1235,9 +1237,7 @@ impl Parser {
         // `checkTrailingOp`: a word ending in a test operator ran into it.
         if let Some(lit) = ast_lib::get_trailing_unquoted_literal(&x)
             && let InnerToken::T_Literal(s) = lit.inner()
-            && let Some(op) = BINARY_TEST_OPS
-                .iter()
-                .find(|o| s.ends_with(**o))
+            && let Some(op) = BINARY_TEST_OPS.iter().find(|o| s.ends_with(**o))
         {
             let (ls, le) = self.span_for(lit.id());
             self.problem_at(

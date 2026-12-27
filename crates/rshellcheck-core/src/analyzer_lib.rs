@@ -961,7 +961,6 @@ pub fn make_parameters_as(
     } else {
         let cf_params = CFGParameters {
             cf_lastpipe: has_lastpipe,
-            cf_pipefail: has_pipefail,
             // In 'local' mode, sourced files are data-flow boundaries: their
             // bodies are not inlined into the CFG (bounds memory on large
             // mutually-sourcing trees). See CFG.cfSourceAsBoundary.
