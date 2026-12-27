@@ -26,6 +26,12 @@ pub const RSC_DATAFLOW_SKIPPED: &str = "RSC1001";
 ///
 /// `siGetConfig` has no counterpart here: this port reads rc files in the CLI
 /// (see `rshellcheck::rc`) rather than from inside the parser.
+///
+/// One check asks each question once and keeps the answer until the parse ends,
+/// also when the script sources a file twice or the parser reads the script
+/// again. A question is all the arguments of one call. So a file is read again
+/// only if the directives say something else about external files. A pipe
+/// or a file that changes is no problem for one check. The next check asks again.
 pub trait System {
     /// `siReadFile`: given what annotations say about including external files
     /// (`None` when nothing said anything) and a resolved filename from

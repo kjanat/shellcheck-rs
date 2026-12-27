@@ -1,6 +1,7 @@
 //! Scripts where the port and ShellCheck 0.12.0 gave a wrong or a missing warning.
 
 use std::cell::Cell;
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use rshellcheck_core::CheckSpec;
@@ -1521,6 +1522,79 @@ fn a_directive_in_an_expression_is_no_comment() {
     }
 }
 
+/// The shell takes a line continuation away before it looks for the parentheses of an expression. bash
+/// does not between the two that end a `((..))`, and refuses the script for that. dash reads
+/// commands in `((..))`.
+#[test]
+fn a_line_continuation_does_not_hide_an_expression() {
+    const EXPRESSION: &str = "1 + 2 # shellcheck disable=SC2086";
+    let closes_at_once = ["\n))", "\n)\\\n)", "\n)\\\n\\\n)"];
+    let commands = [
+        ("((", ""),
+        ("(\\\n(", ""),
+        ("(\\\n\\\n(", ""),
+        ("if (\\\n(", "; then a; fi"),
+        ("f() ((", ""),
+        ("f() (\\\n(", ""),
+        ("coproc (\\\n(", ""),
+        ("trap '(\\\n(", "' EXIT"),
+    ];
+    let expansions = [
+        ("echo $((", ""),
+        ("echo $(\\\n(", ""),
+        ("echo \"$(\\\n(", "\""),
+        ("a[$(\\\n(", "]=1"),
+        ("cat <<E\n$(\\\n(", "\nE"),
+    ];
+    let is_refused = |shell, script: &str| {
+        let codes = codes(shell, script);
+        // ShellCheck gives an SC1126 as well where it reads commands.
+        codes.contains(&1072) && codes.contains(&1073)
+    };
+    for close in closes_at_once {
+        for (open, end) in commands {
+            let script = format!("{open}{EXPRESSION}{close}{end}");
+            assert!(is_refused(Shell::Bash, &script), "{script}");
+            assert!(!is_refused(Shell::Dash, &script), "{script}");
+        }
+        for (open, end) in expansions {
+            let script = format!("{open}{EXPRESSION}{close}{end}");
+            assert!(is_refused(Shell::Bash, &script), "{script}");
+            assert!(is_refused(Shell::Dash, &script), "{script}");
+        }
+    }
+    // The shell reads commands in each of these, as it does with a blank between the parentheses.
+    for script in [
+        "( \\\n(echo a # shellcheck disable=SC2086\n))",
+        "((echo a # shellcheck disable=SC2086\n) \\\n)",
+        "(\\\n(echo a # shellcheck disable=SC2086\n) )",
+        "(\\\n(echo \\) # shellcheck disable=SC2086\n) )",
+        "cat <(\\\n(echo a # shellcheck disable=SC2086\n))",
+        "echo \"$(\\\n(1 + $(echo 2 # shellcheck disable=SC2086\n)))\"",
+    ] {
+        assert!(!is_refused(Shell::Bash, script), "{script}");
+    }
+}
+
+/// A directive in the wrong place still counts as a comment with a carriage return in it, where
+/// the script has another error. It does not in an expression.
+#[test]
+fn a_directive_with_a_carriage_return_is_no_comment_in_an_expression() {
+    let directive = "# shellcheck disable=SC2086\rx";
+    for script in [
+        format!("((1 + 2\n{directive}\n))"),
+        format!("echo $((1 + 2\n{directive}\n))"),
+        format!("trap '((1 + 2\n{directive}\n))' EXIT"),
+        format!("value=`((1 + 2\n{directive}\n))`; export value"),
+    ] {
+        let mut found = codes(Shell::Bash, &script);
+        found.retain(|code| *code != 2006);
+        assert_eq!(found, [1073, 1009, 1072], "{script}");
+    }
+    let apart = format!("((a\n{directive}\n) )");
+    assert_eq!(codes(Shell::Bash, &apart), [1105, 1123, 1017]);
+}
+
 /// The shell counts the parentheses in a comment as well to find where `((` ends.
 #[test]
 fn parentheses_in_a_directive_count_for_an_expression() {
@@ -1529,6 +1603,72 @@ fn parentheses_in_a_directive_count_for_an_expression() {
     let expression = "((a # shellcheck disable=SC2086 ))\n) )\n";
     let found = codes(Shell::Bash, expression);
     assert!(found.contains(&1072) && !found.contains(&1126), "{found:?}");
+}
+
+/// ShellCheck ends this here document at the second `'a'b`, and reads the rest of its body as commands.
+/// An expression that bash refuses is the only error in each script.
+#[test]
+fn an_error_in_an_expression_is_reported_next_to_a_here_document() {
+    for body in ["echo $x", "if (", ")"] {
+        let here_document = format!("cat <<'a'b\ntext\n'a'b\n{body}\nab");
+        assert_eq!(codes(Shell::Bash, &here_document), [0; 0], "{body}");
+        for expression in [
+            "$((1 + 2 # shellcheck disable=SC2086\n))",
+            "$((1 + 2\n# shellcheck disable=SC2086\rx\n))",
+            "`echo $((1 + 2 # shellcheck disable=SC2086\n))`",
+        ] {
+            for script in [
+                format!("echo {expression}"),
+                format!("{here_document}\necho {expression}"),
+                format!("echo {expression}\n{here_document}"),
+                format!("v=$(\n{here_document}\necho {expression}\n)\necho \"$v\""),
+            ] {
+                let found = codes(Shell::Bash, &script);
+                assert_eq!(found, [1073, 1009, 1072], "{script}");
+            }
+        }
+    }
+}
+
+/// bash reads commands where the parentheses of a `$((` close apart. dash reads an expression up to the
+/// next `))`, and refuses a script without one.
+#[test]
+fn dash_reads_an_expression_in_each_expansion_with_two_parentheses() {
+    for script in [
+        "echo $((echo a # shellcheck disable=SC2086\n) )",
+        "echo \"$(\\\n(echo a\n# shellcheck disable=SC2086\n)\n)\"",
+        "echo $((1 + 2 # shellcheck disable=SC2086 :)\n))",
+        "cat <<E\n$(( (1) # shellcheck disable=SC2086 )\n) \\\n)\nE",
+    ] {
+        for shell in [Shell::Sh, Shell::Dash, Shell::BusyboxSh] {
+            let found = codes(shell, script);
+            assert!(found.contains(&1072), "{shell:?}: {script}: {found:?}");
+        }
+        let found = codes(Shell::Bash, script);
+        assert!(!found.contains(&1072), "{script}: {found:?}");
+    }
+    // These are commands in dash too.
+    for script in [
+        "((echo a # shellcheck disable=SC2086\n) )",
+        "echo $( (echo a # shellcheck disable=SC2086\n))",
+        "echo $((1 + $(echo 2 # shellcheck disable=SC2086\n)))",
+    ] {
+        let found = codes(Shell::Dash, script);
+        assert!(!found.contains(&1072), "{script}: {found:?}");
+    }
+}
+
+/// Each `$(..)` with the directive in it was looked at for each `$(..)` around it. This took over half a
+/// minute.
+#[test]
+fn a_directive_deep_in_expansions_takes_no_longer() {
+    let depth = 1000;
+    let (open, close) = (": $(".repeat(depth), ")".repeat(depth));
+    let script = format!("{open}a # shellcheck disable=SC2086\n{close}");
+    let started = std::time::Instant::now();
+    assert!(codes(Shell::Bash, &script).contains(&1126));
+    let took = started.elapsed();
+    assert!(took < std::time::Duration::from_secs(10), "{took:?}");
 }
 
 /// The text of a `trap` in `$'..'` has places of its own, which are those of other lines here.
@@ -1544,44 +1684,160 @@ fn a_misplaced_directive_in_a_trap_changes_no_other_directive() {
     assert_eq!(codes(Shell::Bash, two), [1126, 1105]);
 }
 
-/// A file that changes while the parser reads it.
-struct ChangedFile {
-    reads: Cell<usize>,
+/// A system that writes down what it is asked, and gives another text each time.
+struct Changing {
+    text: fn(usize, Option<bool>) -> String,
+    read: RefCell<Vec<(Option<bool>, String)>>,
+    found: Cell<usize>,
 }
 
-impl System for ChangedFile {
-    fn read_file(&self, _: Option<bool>, _: &str) -> Result<String, String> {
-        let reads = self.reads.replace(self.reads.get() + 1);
-        let (command, end) = if reads == 0 {
+impl System for Changing {
+    fn read_file(&self, external_sources: Option<bool>, file: &str) -> Result<String, String> {
+        let mut read = self.read.borrow_mut();
+        read.push((external_sources, file.to_string()));
+        assert!(read.len() < 9, "the parser reads on and on: {read:?}");
+        Ok((self.text)(read.len(), external_sources))
+    }
+
+    /// Another place each time, too.
+    fn find_source(&self, _: &str, _: Option<bool>, paths: &[String], name: &str) -> String {
+        self.found.set(self.found.get() + 1);
+        format!("{}{name}.{}", paths.concat(), self.found.get())
+    }
+}
+
+/// The codes, and what was read under which name.
+fn codes_with_sources(
+    script: &str,
+    text: fn(usize, Option<bool>) -> String,
+) -> (Vec<i64>, Vec<(Option<bool>, String)>) {
+    let system = Rc::new(Changing {
+        text,
+        read: RefCell::default(),
+        found: Cell::default(),
+    });
+    let spec = CheckSpec {
+        script: format!("#!/bin/bash\n{script}\n"),
+        check_sourced: true,
+        ..CheckSpec::default()
+    };
+    let shared: Rc<dyn System> = Rc::<Changing>::clone(&system);
+    let result = check_script_as(shared, &spec, None);
+    let codes = result.comments.iter().map(|c| c.comment.code).collect();
+    (codes, system.read.take())
+}
+
+/// The parser reads a script again behind a directive in the wrong place, and once more where it has
+/// another error. A pipe has nothing to give then, and a file that changes each time can have
+/// such a directive each time.
+#[test]
+fn a_sourced_file_is_read_once_in_a_check() {
+    let first_only = |count, _: Option<bool>| ["", "value=1"][usize::from(count == 1)].to_string();
+    let always_new = |count, _: Option<bool>| {
+        format!("# {count}\n{{ a\n# shellcheck disable=SC2086\n}}\nvalue=1")
+    };
+    let misplaced = "{ echo \"$value\"\n# shellcheck disable=SC2086\n}";
+    for (rest, codes) in [
+        (misplaced.to_string(), [1123].as_slice()),
+        (format!(". ./a.sh\n{misplaced}"), &[1123]),
+        (format!("!\n{misplaced}\n)"), &[1072]),
+    ] {
+        for text in [first_only, always_new] {
+            let (found, read) = codes_with_sources(&format!(". ./a.sh\n{rest}"), text);
+            assert_eq!(read, [(None, "./a.sh.1".to_string())], "{rest:?}");
+            let last = found.iter().copied().filter(|code| codes.contains(code));
+            assert_eq!(last.collect::<Vec<_>>(), codes, "{rest:?}: {found:?}");
+            assert!(!found.contains(&2154), "{rest:?}: {found:?}");
+        }
+    }
+}
+
+/// Which file a name stands for, and whether it can be read, depends on the directives. So the first
+/// answer is not the one for the same name below other directives.
+#[test]
+fn each_directive_for_a_source_counts_in_each_pass() {
+    let script = ". ./a.sh\n# shellcheck source-path=x\n. ./a.sh\n\
+                  # shellcheck external-sources=false\n. ./a.sh\n{ a\n# shellcheck disable=2\n}";
+    let (codes, read) = codes_with_sources(script, |_, _| String::new());
+    let expected = [
+        (None, "./a.sh.1".to_string()),
+        (None, "x./a.sh.2".to_string()),
+        (Some(false), "./a.sh.3".to_string()),
+    ];
+    assert_eq!((codes, read.as_slice()), (vec![1123], &expected[..]));
+}
+
+/// A file can have two texts in one check. A directive that is in the wrong place in the first one
+/// can be in its proper place in the other.
+#[test]
+fn a_misplaced_directive_changes_no_other_text_of_a_file() {
+    let text = |_, external_sources: Option<bool>| {
+        let (command, end) = if external_sources.is_none() {
             ("{", "}      ")
         } else {
             (":", "echo $1")
         };
-        Ok(format!("{command} a\n# shellcheck disable=SC2086\n{end}\n"))
-    }
-
-    fn find_source(&self, _: &str, _: Option<bool>, _: &[String], name: &str) -> String {
-        name.to_string()
-    }
+        format!("{command} a\n# shellcheck disable=SC2086\n{end}\n")
+    };
+    let script = ". ./a.sh\n# shellcheck external-sources=false\n. ./a.sh";
+    let (codes, read) = codes_with_sources(script, text);
+    assert_eq!(read.len(), 2, "{read:?}");
+    assert_eq!(codes, [0; 0]);
 }
 
-/// The parser reads a sourced file in each pass. A directive that was in the wrong place in the
-/// first text can be in its proper place in the next one.
+/// ShellCheck gives these findings too. It leaves out the tree of a file that it refuses.
 #[test]
-fn a_misplaced_directive_changes_no_other_text_of_a_file() {
-    let system = Rc::new(ChangedFile {
-        reads: Cell::new(0),
-    });
-    let spec = CheckSpec {
-        script: "#!/bin/bash\n. ./a.sh\n".to_string(),
-        check_sourced: true,
-        ..CheckSpec::default()
+fn a_refused_sourced_file_is_reported() {
+    let codes = |shell: &str, library: &'static str| {
+        let spec = CheckSpec {
+            script: format!("#!/bin/{shell}\n. ./a.sh\necho \"$value\"\n"),
+            check_sourced: true,
+            ..CheckSpec::default()
+        };
+        let system = MockSystem::new(&[("./a.sh", library)]);
+        let result = check_script_as(Rc::new(system), &spec, None);
+        let found = result.comments.iter().map(|c| c.comment.code);
+        found.collect::<Vec<_>>()
     };
-    let shared: Rc<dyn System> = Rc::<ChangedFile>::clone(&system);
-    let result = check_script_as(shared, &spec, None);
-    let found: Vec<_> = result.comments.iter().map(|c| c.comment.code).collect();
-    assert!(system.reads.get() > 1, "the file is read once");
-    assert_eq!(found, [0; 0]);
+    for library in [
+        "((1 + 2 # shellcheck disable=2\n))\nvalue=1\n",
+        "(\\\n(1 + 2 # shellcheck disable=2\n))\nvalue=1\n",
+        "f() ((1 + 2 # shellcheck disable=2\n))\nvalue=1\n",
+        "((1 + 2\n# shellcheck disable=2\rx\n))\nvalue=1\n",
+    ] {
+        assert_eq!(codes("bash", library), [1094, 2154], "{library:?}");
+        // dash reads commands.
+        assert!(!codes("sh", library).contains(&1094), "{library:?}");
+    }
+    for library in [
+        "value=1; echo $((1 + 2 # shellcheck disable=2\n))\n",
+        "value=1; cat <<E\n$((1 + 2 # shellcheck disable=2\n)\\\n)\nE\n",
+        "value=1; a[$((1 + 2 # shellcheck disable=2\n))]=2\n",
+        // An index that is no expression ends the parse of its file, and not of the script.
+        "value=1; a[(]=1\n",
+    ] {
+        for shell in ["bash", "sh"] {
+            assert_eq!(codes(shell, library), [1094, 2154], "{shell}: {library:?}");
+        }
+    }
+    // Behind an assignment, ShellCheck takes the directive for a comment as well.
+    for library in [
+        "((a = 1)); ((x=1 # shellcheck disable=2\n))\nvalue=1\n",
+        "a[$((x=1 # shellcheck disable=2\n))]=2\nvalue=1\n",
+        "value=1; ((1 + 2 # a comment\n))\n",
+    ] {
+        let found = codes("bash", library);
+        let is_refused = found.iter().any(|code| [1094, 2154].contains(code));
+        assert!(!is_refused, "{library:?}: {found:?}");
+    }
+    // An error in backticks or in the argument of `trap` does not end the parse around it. It hides the
+    // findings in there.
+    for library in [
+        "value=1; : `((1 + 2 # shellcheck disable=2\n))`\n",
+        "value=1; trap '((1 + 2 # shellcheck disable=2\n))' EXIT\n",
+    ] {
+        assert_eq!(codes("bash", library), [0; 0], "{library:?}");
+    }
 }
 
 /// A `disable=` that hides the end of the parse does not make the script one that parses.

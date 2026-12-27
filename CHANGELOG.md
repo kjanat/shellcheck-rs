@@ -50,7 +50,16 @@
   ends the parse. That goes for one before `fi`, `}`, `done`, `do`, a `case` branch or the
   body of a function, for one after a command, `;`, `&&` or `|`, and for one at the end of the
   script. It still gets SC1123, SC1124 or SC1126, and the rest of the script is checked.
-  ShellCheck stops there.
+  ShellCheck stops there. In an expression such as `((1 + 2 # shellcheck ..`, the shell
+  reads no comment, and the directive is still an error.
+- A check reads each sourced file once, also when the parser reads the script again or the
+  script sources the file twice. So `. /dev/stdin` and a named pipe work with `-x` in each of
+  these cases. The check could wait for ever, or give a false SC2154.
+- The output shows the line of a finding in a pipe, as in `rshellcheck /dev/stdin` and
+  `rshellcheck <(echo 'echo $1')`. The line was empty, or the check waited for ever.
+- A sourced file with an array index that is no expression, such as `a[(]=1`, gets SC1094
+  at the `source` command, as in ShellCheck. The errors in that file were reported instead.
+  A file with a directive in an expression gets SC1094 too.
 - With `-x`, a `return` in a sourced file no longer makes the rest of the script unreachable
   (SC2317, SC2329).
 - A test that goes on after a backslash and a line break, such as `[[ $a \` and
@@ -199,7 +208,7 @@
   line that has a carriage return.
 - A carriage return inside a `# shellcheck` directive does not end the line: what is
   behind it still belongs to the comment, as in the shell. The parser read the `x` in
-  `# shellcheck disable=2086\rx` as a command.
+  `# shellcheck disable=2086\rx` as a command. SC1017 reports each carriage return there.
 - A directive can stand on the line where a here document starts, as in
   `cat <<E; # shellcheck disable=SC2086`. The parser read the body as commands.
 - A `!` alone at the end of a bash script is valid below a directive too, such as

@@ -4,6 +4,7 @@ use super::Annotation;
 use super::FilePosition;
 use super::InnerToken;
 use super::Mark;
+use super::Outcome;
 use super::PResult;
 use super::Parser;
 use super::Position;
@@ -11,6 +12,8 @@ use super::ReadingOfTheShell;
 use super::Severity;
 use super::Shell;
 use super::Token;
+use super::bash_refusals::after_continuations;
+use crate::Dialect;
 use crate::interface::ExtendedAnalysisMode;
 use crate::syntax_error::Construct;
 use reblessive::Stk;
@@ -31,7 +34,8 @@ pub(super) const WRONG_PLACE: [i64; 3] = [
 
 /// Where a directive starts. The parser reads a text in quotes or backticks apart, and its places can
 /// be those of other lines of the script. So this has the place in the text that the parser reads too.
-/// A sourced file can change between two passes, and then its directives are other ones.
+/// Two texts can have the same name, as [`System::read_file`](crate::interface::System::read_file) can
+/// give another one under another directive.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct DirectivePlace {
     in_the_file: FilePosition,
@@ -182,8 +186,11 @@ impl Parser {
         }
         if self.carriage_return().is_ok() {
             let after_the_carriage_return = self.idx;
+            // Each one is reported, as at the end of a line.
             while matches!(self.peek(), Some(c) if c != '\n') {
-                self.bump();
+                if self.carriage_return().is_err() {
+                    self.bump();
+                }
             }
             self.end_of_comment = Some(self.idx);
             if self.idx != after_the_carriage_return || self.eof() {
@@ -242,7 +249,7 @@ impl Parser {
     ) {
         if !self.reading_of_the_shell.is_refused() {
             let place = self.directive_place(index, place);
-            self.misplaced_directives.push((place, directive));
+            self.misplaced_directives.insert(place, directive);
         }
     }
 
@@ -254,10 +261,24 @@ impl Parser {
         }
     }
 
-    /// Whether the shell reads an expression in the `((` or `$((` at `start`, where the parser found the
-    /// commands of `token`, and a directive in it is read as a comment. A `#` starts no comment in an
-    /// expression. dash has no arithmetic in `((..))`.
-    pub(super) fn is_arithmetic_with_a_directive(&self, start: usize, token: &Token) -> bool {
+    /// The parser read the commands of `token`, which starts at `start`. The script is refused if the
+    /// shell reads an expression there, and this pass reads a directive in it as a comment. A `#`
+    /// starts no comment in an expression.
+    pub(super) fn refuse_arithmetic_with_a_directive(&mut self, start: usize, token: &Token) {
+        if self.is_arithmetic_with_a_directive(start, token) {
+            self.outcome = Outcome::RefusedExpression;
+        }
+    }
+
+    /// See [`Parser::refuse_arithmetic_with_a_directive`]. dash has no arithmetic in `((..))`.
+    fn is_arithmetic_with_a_directive(&self, start: usize, token: &Token) -> bool {
+        // Each other subshell and `$(..)` comes here too, so the cheapest question is the first one. A
+        // line continuation can split the parentheses.
+        let first = start + usize::from(self.input[start] == '$');
+        let second = after_continuations(&self.input, first + 1);
+        if self.input.get(second) != Some(&'(') {
+            return false;
+        }
         let is_in_there = |place: &&DirectivePlace| {
             place.text == self.text_hash && (start..self.idx).contains(&place.index)
         };
@@ -274,7 +295,7 @@ impl Parser {
             return false;
         }
         let apart = self.texts_apart_from_the_expression(start, token);
-        let end = self.end_of_the_expression(start, &apart);
+        let end = self.end_of_the_expression(second + 1, &apart);
         end.is_some_and(|end| {
             directives.any(|place| {
                 place.index < end && !apart.iter().any(|range| range.contains(&place.index))
@@ -310,10 +331,17 @@ impl Parser {
         found
     }
 
-    /// Where the `))` is that closes the `((` or `$((` at `start`. The shell counts the parentheses, also
-    /// those in comments. `None` if they close apart: then it reads commands.
+    /// Where the `))` is that closes the `((` or `$((` before `start`. The shell counts the parentheses,
+    /// also those in comments. `None` if they close apart: then it reads commands. dash does not: it
+    /// reads on to the next `))`, and refuses the script without one. A line continuation can split
+    /// the `))`. bash refuses that for a `((`, whatever is in there.
     fn end_of_the_expression(&self, start: usize, apart: &[Range<usize>]) -> Option<usize> {
-        let mut at = start + if self.input[start] == '$' { 3 } else { 2 };
+        // The caller gives no `((` for these. Of the shells checked as sh, only dash was run.
+        let is_always_an_expression = matches!(
+            self.parse_dialect,
+            Dialect::Sh | Dialect::Dash | Dialect::BusyboxSh
+        );
+        let mut at = start;
         let mut depth = 1;
         while let Some(character) = self.input.get(at) {
             if let Some(text) = apart.iter().find(|range| range.start == at) {
@@ -327,11 +355,18 @@ impl Parser {
                 _ => {}
             }
             if depth == 0 {
-                return (self.input.get(at + 1) == Some(&')')).then_some(at);
+                let next = after_continuations(&self.input, at + 1);
+                if self.input.get(next) == Some(&')') {
+                    return Some(at);
+                }
+                if !is_always_an_expression {
+                    return None;
+                }
+                depth = 1;
             }
             at += 1;
         }
-        None
+        is_always_an_expression.then_some(at)
     }
 
     /// Whether a `#` at the cursor starts a comment for the shell. It does not inside a word, also

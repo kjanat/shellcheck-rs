@@ -1320,6 +1320,7 @@ impl Parser {
 
     async fn read_dollar_expansion_body(&mut self, stk: &mut Stk) -> PResult<Token> {
         let start = self.pos();
+        let first = self.idx;
         self.string("$(")?;
         // The contents are parsed in place, not scanned for a matching paren:
         // `readCompoundListOrEmpty` and then `char ')'`, so a failure inside
@@ -1329,7 +1330,9 @@ impl Parser {
             return self.fail_with("Expected end of $(..) expression");
         }
         let id = self.next_id_between(start, self.pos());
-        Ok(Token::new(id, InnerToken::T_DollarExpansion(cmds)))
+        let expansion = Token::new(id, InnerToken::T_DollarExpansion(cmds));
+        self.refuse_arithmetic_with_a_directive(first, &expansion);
+        Ok(expansion)
     }
 
     pub(super) async fn read_dollar_braced(&mut self, stk: &mut Stk) -> PResult<Token> {
@@ -1747,6 +1750,7 @@ impl Parser {
             // `tryWithErrors` puts back Parsec's state, and the notes are in that.
             sub.notes.clear();
         }
+        sub.outcome = sub.outcome.min(super::Outcome::RefusedExpressionInAText);
         self.merge_sub(sub);
         if failed {
             // `tryWithErrors .. <|> return []`: the error and the contexts it

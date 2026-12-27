@@ -214,7 +214,10 @@ impl Parser {
         // `linefeed`, with no here document to read yet. What it reports for a
         // carriage return outlives the backtrack.
         if is_a_directive {
+            // The directive itself reports the other ones, if they are not part of a value.
+            let first = self.problems.len() + 1;
             self.end_of_directive_line();
+            self.problems.truncate(first);
         }
         let _ = self.carriage_return();
         if self.char('\n').is_ok() {
@@ -1342,6 +1345,7 @@ impl Parser {
         // sourced file's name (`prop_sourcedFileUsesOriginalShellExtension`).
         sub.shell_hint = self.shell_hint;
         sub.reading_of_the_shell = self.reading_of_the_shell.for_sub_parse();
+        sub.end_of_upstream = self.end_of_upstream;
         sub.parse_dialect = self.parse_dialect;
         sub.script_file = super::ScriptFile::Sourced;
         sub.next_id = self.next_id;
@@ -1358,26 +1362,37 @@ impl Parser {
         // `pendingHereDocs = []`: the caller's unread here documents are not the
         // sourced file's business, and are put back afterwards.
         let root = sub.read_script_file(stk).await;
+        // `readScriptFile` finishes each file itself: here documents reattached
+        // and array indices reparsed, within that file's own state.
+        let root = match root {
+            Some(r) if !sub.has_committed_failure() => {
+                let r = sub.reattach_heredocs(r, 0);
+                let assoc = crate::analyzer_lib::get_associative_arrays(&r);
+                Some(sub.reparse_indices_root(stk, r, &assoc).await)
+            }
+            _ => None,
+        };
         for nested in std::mem::take(&mut sub.sources) {
             self.record_source(&nested);
         }
-        let failed = root.is_none() || sub.has_committed_failure();
-        if failed {
+        if root.is_none() || sub.has_committed_failure() {
             // `included <|> failed`: `try` rewinds the parse notes too, and
             // `inSeparateContext` the problems, so nothing of the attempt is
             // kept -- not even the ids, which Parsec's state holds as well.
             return None;
         }
-        // `readScriptFile` finishes each file itself: here documents reattached
-        // and array indices reparsed, within that file's own state.
-        let root = root.map(|r| sub.reattach_heredocs(r, 0));
-        let root = match root {
-            Some(r) => {
-                let assoc = crate::analyzer_lib::get_associative_arrays(&r);
-                Some(sub.reparse_indices_root(stk, r, &assoc).await)
-            }
-            None => None,
-        };
+        if sub.outcome >= super::Outcome::RefusedExpressionInAText {
+            // As in [`super::finish_parse`]. Upstream has no tree for most of these files.
+            let upstream = super::ReadingOfTheShell::Upstream;
+            let reading = std::mem::replace(&mut self.reading_of_the_shell, upstream);
+            let directives = std::mem::take(&mut self.directives_as_comments);
+            let end = std::mem::replace(&mut self.end_of_upstream, sub.end_of_upstream);
+            let root = stk.run(|stk| self.sub_read(stk, name, script)).await;
+            self.reading_of_the_shell = reading;
+            self.directives_as_comments = directives;
+            self.end_of_upstream = end;
+            return root;
+        }
         self.next_id = sub.next_id;
         self.next_serial = sub.next_serial;
         for (k, (start, end)) in std::mem::take(&mut sub.positions) {
@@ -2773,7 +2788,10 @@ impl Parser {
     /// `upstream-false-parse-error`.
     fn end_here_doc_as_the_shell_does(&mut self, hd: &mut PendingHereDoc) {
         let end = &hd.end_in_the_shell;
-        if self.reading_of_the_shell.is_refused() || end.can_be_a_line && end.token == hd.delim {
+        let is_refused = self.reading_of_the_shell.is_refused();
+        if is_refused && self.end_of_upstream == EndOfUpstream::AsInTheShell
+            || end.can_be_a_line && end.token == hd.delim
+        {
             return;
         }
         let mut ends_for_upstream = false;
@@ -2796,7 +2814,9 @@ impl Parser {
         if !ends_for_the_shell && !ends_for_upstream {
             return;
         }
-        self.reading_of_the_shell = ReadingOfTheShell::Taken;
+        if !is_refused {
+            self.reading_of_the_shell = ReadingOfTheShell::Taken;
+        }
         if ends_for_upstream {
             self.end_of_upstream = EndOfUpstream::InABody;
         }
@@ -3205,7 +3225,7 @@ impl Parser {
                 "Parsing stopped here. Mismatched keywords or invalid parentheses?",
             )
         };
-        self.outcome = super::Outcome::Refused;
+        self.outcome = self.outcome.max(super::Outcome::Refused);
         self.problem_at(p, p, Severity::ErrorC, code, message);
         if self.needs_error(Some(code)) {
             let error = self.unread_rest(stk, code).await;

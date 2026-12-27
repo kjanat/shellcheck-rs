@@ -115,6 +115,9 @@ fn main() -> ExitCode {
     }
 }
 
+/// The contents of a stream, once something has read it.
+type Stream = Arc<Mutex<Option<String>>>;
+
 /// Port of `ioInterface` (shellcheck.hs): the real filesystem, as seen by the
 /// parser when it follows a `source`.
 ///
@@ -130,9 +133,12 @@ struct IoSystem {
     external_sources: bool,
     /// `sourcePaths options` (`-P`), in flag order.
     source_paths: Vec<String>,
-    /// `inputFile`'s cache for inputs that cannot be reopened -- stdin. A
-    /// seekable file is re-read instead, exactly as upstream does.
-    cache: Arc<Mutex<HashMap<String, String>>>,
+    /// `inputFile`'s cache for inputs that cannot be reopened -- stdin and
+    /// pipes. A regular file is re-read instead, as upstream does.
+    ///
+    /// Each stream has a lock of its own: a read of one can last until something
+    /// opens another one.
+    cache: Arc<Mutex<HashMap<PathBuf, Stream>>>,
     /// Native root input for this analysis. Display names may collide, so
     /// each input and its formatter use their own filesystem view.
     input: Option<PathBuf>,
@@ -189,26 +195,31 @@ impl System for IoSystem {
         external_sources: Option<bool>,
         file: &str,
     ) -> Result<String, ErrorMessage> {
-        // Hold the cache lock through a stdin read so workers share the same
-        // cached contents rather than racing to consume the stream.
-        let mut cache = (file == "-")
-            .then(|| self.cache.lock())
-            .transpose()
-            .map_err(|_| "Input cache lock poisoned".to_string())?;
-        if let Some(hit) = cache.as_ref().and_then(|cache| cache.get(file)) {
-            return Ok(hit.clone());
-        }
+        // Also for a stream that is in the cache: another directive can have allowed it there.
         if !self.allowable(external_sources, file) {
             return Err(rshellcheck_core::interface::not_an_input(
                 external_sources,
                 file,
             ));
         }
-        let (contents, should_cache) = input_file(file, self.os_path(file).as_os_str())?;
-        if should_cache && let Some(cache) = &mut cache {
-            cache.insert(file.to_string(), contents.clone());
+        let path = self.os_path(file);
+        if !is_read_only_once(file, &path) {
+            return input_file(file, &path);
         }
-        drop(cache);
+        let poisoned = || "Input cache lock poisoned".to_string();
+        let stream = {
+            let mut cache = self.cache.lock().map_err(|_| poisoned())?;
+            Arc::clone(cache.entry(path.clone()).or_default())
+        };
+        // Hold the lock through the read, so workers share the contents rather than racing to
+        // consume the stream.
+        let mut cached = stream.lock().map_err(|_| poisoned())?;
+        if let Some(contents) = &*cached {
+            return Ok(contents.clone());
+        }
+        let contents = input_file(file, &path)?;
+        *cached = Some(contents.clone());
+        drop(cached);
         Ok(contents)
     }
 
@@ -242,17 +253,22 @@ impl System for IoSystem {
     }
 }
 
-/// `inputFile`: the contents, plus whether they must be cached because the
-/// input cannot be reopened (stdin).
-fn input_file(file: &str, path: &std::ffi::OsStr) -> Result<(String, bool), ErrorMessage> {
+/// Whether `inputFile` says that the contents must be cached: stdin and pipes give
+/// them once. A pipe can also be there as `/dev/stdin` or `/dev/fd/63`.
+fn is_read_only_once(file: &str, path: &Path) -> bool {
+    file == "-" || std::fs::metadata(path).is_ok_and(|data| !data.is_file() && !data.is_dir())
+}
+
+/// `inputFile`: the contents.
+fn input_file(file: &str, path: &Path) -> Result<String, ErrorMessage> {
     // Upstream reads bytes (`openBinaryFile`/`hGetContents`) and decodes them
     // with `decodeString`, which falls back to ISO-8859-1 for anything that is
     // not valid UTF-8. Reading into a `String` directly would instead reject the
     // file, so read bytes and decode them the same way.
     if file == "-" {
-        return Ok((decode_bytes(&read_stdin()?), true));
+        return Ok(decode_bytes(&read_stdin()?));
     }
-    Ok((decode_bytes(&read_file(file, path)?), false))
+    Ok(decode_bytes(&read_file(file, path)?))
 }
 
 /// `System.FilePath.Posix.splitDrive`: the leading run of slashes, then the rest.

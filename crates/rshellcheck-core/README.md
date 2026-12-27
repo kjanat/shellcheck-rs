@@ -49,10 +49,10 @@ run the dataflow analysis. `CheckSpec::default()` is ShellCheck's empty spec.
 
 The crate reads no files. `check_script` treats every `source` as unreadable and
 reports SC1091 for it. To follow sourced files, implement the `System` trait and
-call `check_script_with`. `check_script_as` checks a script as one of the 16
-shells in `Dialect`: the five ShellCheck supports (sh, bash, dash, ksh and
-BusyBox sh) and 11 more, each checked with the rules of its closest upstream
-shell.
+call `check_script_with`. One check reads each file once. `check_script_as` checks
+a script as one of the 16 shells in `Dialect`: the five ShellCheck supports (sh,
+bash, dash, ksh and BusyBox sh) and 11 more, each checked with the rules of its
+closest upstream shell.
 
 The parser and the dataflow analysis keep their recursion on the heap, so a
 script nested thousands of levels deep needs no large thread stack. The crate
