@@ -228,7 +228,7 @@ fn bytes_of(lines: &Lines, key: &CommentKey) -> Option<Range<usize>> {
 }
 
 /// ShellCheck's order of findings: by place, level, code and message.
-fn order(a: &CommentKey, b: &CommentKey) -> Ordering {
+pub(super) fn order(a: &CommentKey, b: &CommentKey) -> Ordering {
     let level = |key: &CommentKey| Severity::from_name(&key.level);
     let by_place = (a.line, a.column).cmp(&(b.line, b.column));
     let by_kind = || (level(a), a.code, &a.message).cmp(&(level(b), b.code, &b.message));

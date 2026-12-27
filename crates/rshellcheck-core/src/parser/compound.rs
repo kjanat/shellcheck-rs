@@ -16,7 +16,6 @@ use super::columns;
 use super::directives::BEFORE_A_CASE_BRANCH;
 use super::directives::BEFORE_HALF_A_COMMAND;
 use super::directives::BEHIND_THE_COMMANDS;
-use super::is_cased_letter_outside_ascii;
 use super::looks_blank;
 use super::syntax_errors::after;
 use crate::data::COMPOUND_KEYWORDS;
@@ -1051,6 +1050,7 @@ impl Parser {
             let id_span = (start, for_end);
             return self
                 .called(stk, Construct::ArithmeticForCondition, async |p, stk| {
+                    let waiting = p.set_aside_here_documents(Construct::ArithmeticCommand);
                     p.read_arithmetic_delimiter(
                         '(',
                         "Missing second '(' to start arithmetic for ((;;)) loop",
@@ -1067,6 +1067,9 @@ impl Parser {
                         ')',
                         "Missing second ')' to terminate 'for ((;;))' loop condition",
                     )?;
+                    if let Some(waiting) = waiting {
+                        p.close_over_here_documents(Construct::ArithmeticCommand, waiting)?;
+                    }
                     p.spacing();
                     // `optional $ readSequentialSep >> spacing`, where
                     // `readSequentialSep = (g_Semi >> readLineBreak) <|> readNewlineList`.
@@ -1460,15 +1463,12 @@ impl Parser {
     /// `spacing` reads, so a line continuation counts as one.
     pub(super) fn looks_like_posix_function(&self) -> bool {
         let mut i = self.idx;
-        let is_letter = |c: char| c.is_ascii_alphanumeric() || is_cased_letter_outside_ascii(c);
-        let is_start = |c: char| is_letter(c) || "_:+?-./^@,".contains(c);
-        let is_cont = |c: char| is_letter(c) || "_#:+?-./^@,".contains(c);
         match self.input.get(i) {
-            Some(&c) if is_start(c) => i += 1,
+            Some(&c) if c != '#' && self.is_function_char(c, "") => i += 1,
             _ => return false,
         }
         let name_start = self.idx;
-        while matches!(self.input.get(i), Some(&c) if is_cont(c)) {
+        while matches!(self.input.get(i), Some(&c) if self.is_function_char(c, "")) {
             i += 1;
         }
         let name: String = self.input[name_start..i].iter().collect();
@@ -1777,21 +1777,26 @@ impl Parser {
         self.read_function_name_ext(false)
     }
 
+    /// `functionChars`, with the characters `extra`.
+    fn is_function_char(&self, c: char, extra: &str) -> bool {
+        c.is_ascii_alphanumeric()
+            || "_#:+?-./^@,".contains(c)
+            || extra.contains(c)
+            || self.parse_dialect.takes_in_a_function_name(c)
+    }
+
     pub(super) fn read_function_name_ext(&mut self, extended: bool) -> PResult<String> {
         let extra = if extended { "[]*=!" } else { "" };
-        let is_letter = |c: char| c.is_ascii_alphanumeric() || is_cased_letter_outside_ascii(c);
-        let is_start = |c: char| is_letter(c) || "_:+?-./^@,".contains(c) || extra.contains(c);
-        let is_cont = |c: char| is_letter(c) || "_#:+?-./^@,".contains(c) || extra.contains(c);
         let mut s = String::new();
         match self.peek() {
-            Some(c) if is_start(c) => {
+            Some(c) if c != '#' && self.is_function_char(c, extra) => {
                 self.bump();
                 s.push(c);
             }
             _ => return Err(()),
         }
         while let Some(c) = self.peek() {
-            if is_cont(c) {
+            if self.is_function_char(c, extra) {
                 self.bump();
                 s.push(c);
             } else {

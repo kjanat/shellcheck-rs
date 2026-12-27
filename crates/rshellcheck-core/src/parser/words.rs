@@ -13,24 +13,21 @@ use super::Token;
 use super::UNICODE_DOUBLE_QUOTES;
 use super::UNICODE_SINGLE_QUOTES;
 use super::ast_lib;
-use super::is_cased_letter_outside_ascii;
 use super::is_glob_class_terminator;
 use super::is_letter;
+use super::is_unicode_quote;
 use super::is_upstream_variable_char;
 use super::looks_blank;
 use super::unescape_backtick;
+use crate::cfg::is_variable_char;
+use crate::cfg::is_variable_start_char;
 use crate::data::CLOSING_KEYWORDS;
+use crate::dialect::Dialect;
 use crate::syntax_error::Construct;
 use reblessive::Stk;
 
 use super::located_syntax_error::NestedText;
 use super::located_syntax_error::TextInTheScript;
-
-/// Whether `c` starts the name of a variable. `letters` says whether a letter outside ASCII that
-/// has a case does.
-fn starts_a_name(c: char, letters: bool) -> bool {
-    c == '_' || c.is_ascii_alphabetic() || letters && is_cased_letter_outside_ascii(c)
-}
 
 /// Whether the text ends with a `$` that starts an expansion: not one in `\$`, nor the end of `$$`.
 fn ends_with_a_dollar(text: &[char]) -> bool {
@@ -167,9 +164,7 @@ impl Parser {
                     }
                 }
                 // `readUnicodeQuote`: a curly quote is a literal, and a warning.
-                _ if UNICODE_SINGLE_QUOTES.contains(c) || UNICODE_DOUBLE_QUOTES.contains(c) => {
-                    self.read_unicode_quote()
-                }
+                _ if is_unicode_quote(c) => self.read_unicode_quote(),
                 '{' | '}' => self.read_brace_or_literal(stk).await,
                 _ => self.read_normal_literal(stk, end).await,
             },
@@ -1432,11 +1427,13 @@ impl Parser {
                     },
                 ));
             }
-            let letters = self
-                .parse_dialect
-                .takes_letters_outside_ascii_without_braces();
-            if starts_a_name(c, letters) {
-                let name = self.read_name(letters)?;
+            let mut dialect = self.parse_dialect;
+            if !dialect.takes_letters_outside_ascii_without_braces() {
+                // yash reads the names in `${é}` in its own way, and this one as `sh` does.
+                dialect = Dialect::from(dialect.floor());
+            }
+            if is_variable_start_char(dialect, c) {
+                let name = self.read_name(dialect)?;
                 let word = self.make_literal_word(&name, word_pos);
                 let id = self.next_id_between(start, self.pos());
                 if self.peek() == Some('[') {
@@ -1463,14 +1460,13 @@ impl Parser {
     }
 
     pub(super) fn read_variable_name(&mut self) -> PResult<String> {
-        self.read_name(self.parse_dialect.takes_letters_outside_ascii_in_names())
+        self.read_name(self.parse_dialect)
     }
 
-    /// `letters` says whether a letter outside ASCII that has a case is part of the name.
-    fn read_name(&mut self, letters: bool) -> PResult<String> {
+    fn read_name(&mut self, dialect: Dialect) -> PResult<String> {
         let mut s = String::new();
         match self.peek() {
-            Some(c) if starts_a_name(c, letters) => {
+            Some(c) if is_variable_start_char(dialect, c) => {
                 self.bump();
                 s.push(c);
             }
@@ -1483,7 +1479,7 @@ impl Parser {
             }
         }
         while let Some(c) = self.peek() {
-            if starts_a_name(c, letters) || c.is_ascii_digit() {
+            if is_variable_char(dialect, c) {
                 self.bump();
                 s.push(c);
             } else {
@@ -1733,6 +1729,13 @@ impl Parser {
         if !failed && !sub.eof() {
             sub.verify_eof(stk).await;
         }
+        let closed = match nested_text {
+            NestedText::Backticks if !failed => {
+                sub.close_over_here_documents(Construct::BacktickExpansion, Vec::new())
+            }
+            _ => Ok(()),
+        };
+        debug_assert!(closed.is_ok(), "no shell refuses the script for these");
         // The stack the sub-parse reports from: the one it froze when it
         // committed, or the live one if nothing did.
         let contexts = sub

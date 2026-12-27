@@ -175,12 +175,15 @@ fn check_sed(id: Id, cmd: &[String], out: &mut Out) {
 }
 
 /// Port of `isSimpleSed`: matches `^s(.)([^\n]*)g?$` and requires exactly two
-/// occurrences of the delimiter in the tail.
+/// occurrences of the delimiter in the tail. A script over several lines is a simple one with one
+/// command, among empty lines and comments.
 fn is_simple_sed(s: &str) -> bool {
-    if s.contains('\n') {
+    let lines = s.split('\n').map(str::trim_start);
+    let mut commands = lines.filter(|line| !line.is_empty() && !line.starts_with('#'));
+    let (Some(command), None) = (commands.next(), commands.next()) else {
         return false;
-    }
-    let chars: Vec<char> = s.chars().collect();
+    };
+    let chars: Vec<char> = command.chars().collect();
     if chars.len() < 2 || chars[0] != 's' {
         return false;
     }

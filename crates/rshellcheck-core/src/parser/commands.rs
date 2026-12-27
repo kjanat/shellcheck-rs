@@ -27,6 +27,7 @@ use super::is_upstream_variable_char;
 use super::located_syntax_error::NestedText;
 use super::located_syntax_error::past;
 use super::located_syntax_error::without_quotes;
+use super::open_here_documents::LeftOpen;
 use crate::data::CLOSING_KEYWORDS;
 use crate::data::DECLARATION_COMMANDS;
 use crate::interface::ErrorMessage;
@@ -2120,7 +2121,10 @@ impl Parser {
             self.peek(),
             None | Some('\r' | '\n' | ';' | '&' | '|' | ')')
         );
-        if has_right_space || at_end_of_command {
+        // `A=>file`, but not the `A=>(..)` of a process substitution.
+        let at_a_redirection =
+            matches!(self.peek(), Some('<' | '>')) && self.peek_at(1) != Some('(');
+        if has_right_space || at_end_of_command || at_a_redirection {
             if name != "IFS" && has_right_space && !at_end_of_command {
                 self.problem_at(
                     right_start,
@@ -2602,7 +2606,7 @@ impl Parser {
                 .await;
         }
         self.called(stk, Construct::HereDocument, async |p, stk| {
-            p.read_here_doc(stk, start, op_start, fd).await
+            p.read_here_doc(stk, start, fd).await
         })
         .await
     }
@@ -2629,7 +2633,6 @@ impl Parser {
         &mut self,
         stk: &mut Stk,
         start: Position,
-        _op_start: Position,
         fd: String,
     ) -> PResult<Token> {
         self.string("<<")?;
@@ -2667,6 +2670,7 @@ impl Parser {
             delim: delim.clone(),
             can_end: true,
             end_in_the_shell: end_in_the_shell(&word, self.has_dollar_quotes()),
+            left_open: None,
             id: hd_id,
             contexts: self.contexts.clone(),
             ann_contexts: self.ann_contexts.clone(),
@@ -2702,7 +2706,7 @@ impl Parser {
 
     /// Gives a here document the end token of the shell, which removes the quotes of a word like
     /// `'a'b`. See PARITY-NOTES.md, `upstream-false-parse-error`.
-    fn end_here_doc_as_the_shell_does(hd: &mut PendingHereDoc) {
+    pub(super) fn end_here_doc_as_the_shell_does(hd: &mut PendingHereDoc) {
         let end = &hd.end_in_the_shell;
         hd.delim.clone_from(&end.token);
         hd.quoted = end.quoted;
@@ -2717,14 +2721,15 @@ impl Parser {
             return Ok(());
         }
         let pending: Vec<PendingHereDoc> = std::mem::take(&mut self.pending_heredocs);
-        for mut hd in pending {
+        let last = pending.len() - 1;
+        for (index, mut hd) in pending.into_iter().enumerate() {
             Self::end_here_doc_as_the_shell_does(&mut hd);
             // `swapContext`: the body is read long after the redirection was
             // parsed, so the diagnostics name the `<<` and what contained it.
             let outer = std::mem::replace(&mut self.contexts, hd.contexts.clone());
             let outer_disabled = std::mem::replace(&mut self.ann_contexts, hd.ann_contexts.clone());
             let from = self.idx;
-            let r = self.read_pending_here_doc(stk, &hd).await;
+            let r = self.read_pending_here_doc(stk, &hd, index == last).await;
             // `parsecBracket` restores the outer stack unless the body both
             // failed and consumed: an unterminated document with no lines at
             // all leaves nothing behind to name.
@@ -2742,72 +2747,102 @@ impl Parser {
         Ok(())
     }
 
-    async fn read_pending_here_doc(&mut self, stk: &mut Stk, hd: &PendingHereDoc) -> PResult<()> {
-        {
-            // `docStartPos`: the position of the first byte of the body (this is
-            // invoked right after the `<<EOF` line's newline).
-            let doc_start = self.pos();
-            let (terminated, was_warned, lines, near_miss) = self.read_doc_lines(hd);
-            let doc_end = self.pos();
-            let body: String = lines.iter().flat_map(|l| [l.as_str(), "\n"]).collect();
-            if !terminated {
+    async fn read_pending_here_doc(
+        &mut self,
+        stk: &mut Stk,
+        hd: &PendingHereDoc,
+        is_last: bool,
+    ) -> PResult<()> {
+        // `docStartPos`: the position of the first byte of the body (this is
+        // invoked right after the `<<EOF` line's newline).
+        let mark = self.mark();
+        let problems = self.problems.len();
+        let doc_start = self.pos();
+        let ends_at_a_parenthesis = is_last && self.can_end_at_a_parenthesis(hd);
+        let DocLines {
+            end,
+            was_warned,
+            lines,
+            near_miss,
+        } = self.read_doc_lines(hd, ends_at_a_parenthesis);
+        let mut body: String = lines.iter().flat_map(|l| [l.as_str(), "\n"]).collect();
+        if let (None, Some((LeftOpen::TextBelowIfItEnds, close))) = (&end, hd.left_open) {
+            self.reset(mark);
+            self.problems.truncate(problems);
+            self.push_empty_here_document(hd, close);
+            return Ok(());
+        }
+        let doc_end = match end {
+            Some(end) => end,
+            None if self.ends_here_documents() => {
+                if self.input.last() != Some(&'\n') {
+                    body.pop();
+                }
+                self.pos()
+            }
+            None => {
                 if !was_warned {
                     self.debug_here_doc(hd, &body);
                 }
-                // Reached from `linefeed`, deep inside `spacing`: in Parsec the
-                // consuming failure propagates straight out of `readScript`,
-                // with nothing above it able to recover.
-                // Record the failure before committing: the commitment is what
-                // makes it the last word, so it must not suppress its own
-                // message.
-                let r: PResult<()> = self.fail_with("Here document was not correctly terminated");
-                let start = hd
-                    .contexts
-                    .back()
-                    .map_or(doc_start, |here_document| here_document.pos);
-                self.blame_here_document(
-                    start,
-                    &hd.end_in_the_shell.token,
-                    near_miss,
-                    &hd.contexts,
-                    &lines,
-                    hd.dashed,
-                );
-                self.commit();
-                return r;
+                return self.refuse_here_document(hd, near_miss, &lines);
             }
-            // `parseHereData`: a quoted delimiter keeps the body verbatim as one
-            // literal; an unquoted delimiter sub-parses the body for expansions
-            // (`$(..)`, `` `..` ``, `${..}`, `$var`) exactly like a double-quoted
-            // string, so stdin-consumer detection sees them.
-            let tokens = match hd.quoted {
-                Quoted::Quoted => {
-                    let lit_id = self.next_id_between(doc_start, doc_end);
-                    vec![Token::new(lit_id, InnerToken::T_Literal(body))]
-                }
-                Quoted::Unquoted => self.read_here_data(stk, &body, &doc_start).await?,
-            };
-            self.heredoc_bodies.push(HereDocBody {
-                id: hd.id,
-                quoted: hd.quoted,
-                delim: hd.delim.clone(),
-                tokens,
-            });
-        }
+        };
+        // `parseHereData`: a quoted delimiter keeps the body verbatim as one
+        // literal; an unquoted delimiter sub-parses the body for expansions
+        // (`$(..)`, `` `..` ``, `${..}`, `$var`) exactly like a double-quoted
+        // string, so stdin-consumer detection sees them.
+        let tokens = match hd.quoted {
+            Quoted::Quoted => {
+                let lit_id = self.next_id_between(doc_start, self.pos());
+                vec![Token::new(lit_id, InnerToken::T_Literal(body))]
+            }
+            Quoted::Unquoted => self.read_here_data(stk, &body, &doc_start).await?,
+        };
+        self.heredoc_bodies.push(HereDocBody {
+            id: hd.id,
+            quoted: hd.quoted,
+            delim: hd.delim.clone(),
+            tokens,
+            text: (doc_start, doc_end),
+            has_end_token: end.is_some(),
+        });
         Ok(())
     }
 
-    /// `readDocLines`: the body lines up to the end token, with whether it was
-    /// found and whether a near-miss was already explained.
-    /// The last value is the first near-miss.
-    fn read_doc_lines(
+    /// Ends the parse at a here document without an end. Reached from `linefeed`, deep inside
+    /// `spacing`: in Parsec the consuming failure propagates straight out of `readScript`, with
+    /// nothing above it able to recover.
+    pub(super) fn refuse_here_document(
         &mut self,
         hd: &PendingHereDoc,
-    ) -> (bool, bool, Vec<String>, Option<(Position, Position)>) {
-        let mut lines = Vec::new();
-        let mut warned = false;
-        let mut near_miss = None;
+        near_miss: Option<(Position, Position)>,
+        lines: &[String],
+    ) -> PResult<()> {
+        // Record the failure before committing: the commitment is what makes it the last word, so it
+        // must not suppress its own message.
+        let r: PResult<()> = self.fail_with("Here document was not correctly terminated");
+        let start = hd
+            .contexts
+            .back()
+            .map_or_else(|| self.pos(), |here_document| here_document.pos);
+        self.blame_here_document(
+            start,
+            &hd.end_in_the_shell.token,
+            near_miss,
+            &hd.contexts,
+            lines,
+            hd.dashed,
+        );
+        self.commit();
+        r
+    }
+
+    /// `readDocLines`: the body lines up to the end token. Where the document can end
+    /// at a parenthesis, the parser goes on at the `)` behind the end token.
+    fn read_doc_lines(&mut self, hd: &PendingHereDoc, ends_at_a_parenthesis: bool) -> DocLines {
+        let mut read = DocLines::default();
         loop {
+            let line_start = self.mark();
             let line_pos = self.pos();
             let mut line = String::new();
             while let Some(c) = self.peek() {
@@ -2825,16 +2860,25 @@ impl Parser {
             let _ = self.char('\n');
             let at_eof = self.eof();
             let (is_end, was_warned) = self.check_here_doc_end(hd, &line, &line_pos);
-            warned = warned || was_warned;
+            read.was_warned |= was_warned;
             if is_end {
-                return (true, warned, lines, near_miss);
+                read.end = Some(line_end);
+                return read;
+            }
+            if ends_at_a_parenthesis && let Some(length) = length_before_a_parenthesis(hd, &line) {
+                self.reset(line_start);
+                for _ in 0..length {
+                    self.bump();
+                }
+                read.end = Some(self.pos());
+                return read;
             }
             if was_warned {
-                near_miss.get_or_insert((line_pos, line_end));
+                read.near_miss.get_or_insert((line_pos, line_end));
             }
-            lines.push(line);
+            read.lines.push(line);
             if at_eof {
-                return (false, warned, lines, near_miss);
+                return read;
             }
         }
     }
@@ -2847,6 +2891,10 @@ impl Parser {
         line: &str,
         line_pos: &Position,
     ) -> (bool, bool) {
+        // The end of `<<''` is an empty line. Any other line starts with that end token too.
+        if hd.delim.is_empty() {
+            return (is_here_doc_indent(line, hd.dashed), false);
+        }
         let split = split_here_doc_end(line, &hd.delim).filter(|_| hd.can_end);
         let Some((leading, trailing, trailer)) = split else {
             return (false, false);
@@ -2940,7 +2988,7 @@ impl Parser {
     }
 
     /// `debugHereDoc`: the end token was never found, so guess at why.
-    fn debug_here_doc(&mut self, hd: &PendingHereDoc, doc: &str) {
+    pub(super) fn debug_here_doc(&mut self, hd: &PendingHereDoc, doc: &str) {
         let (start, end) = self.span_for(hd.id);
         // `parseProblemAtId`, so a `disable=` in scope at the `<<` -- the
         // scope this body is read in -- silences these like any problem.
@@ -3411,6 +3459,29 @@ fn unquote_here_delim(s: &str) -> (String, Quoted) {
 /// Whether an end token can stand after `leading`: tabs after `<<-`, and nothing after `<<`.
 fn is_here_doc_indent(leading: &str, dashed: Dashed) -> bool {
     leading.is_empty() || dashed == Dashed::Dashed && leading.chars().all(|c| c == '\t')
+}
+
+/// The number of characters up to the `)` right behind the end token, where the line starts so.
+fn length_before_a_parenthesis(hd: &PendingHereDoc, line: &str) -> Option<usize> {
+    let (leading, trailing, trailer) = split_here_doc_end(line, &hd.delim)?;
+    let is_right_behind = hd.can_end
+        && !hd.delim.is_empty()
+        && is_here_doc_indent(leading, hd.dashed)
+        && trailing.is_empty()
+        && trailer.starts_with(')');
+    is_right_behind.then(|| leading.len() + hd.delim.chars().count())
+}
+
+/// The lines of a here document.
+#[derive(Default)]
+struct DocLines {
+    /// Where the end token ends. `None` where no line has it.
+    end: Option<Position>,
+    /// Whether a near-miss was already explained.
+    was_warned: bool,
+    lines: Vec<String>,
+    /// The first near-miss.
+    near_miss: Option<(Position, Position)>,
 }
 
 /// `checkEnd`'s match of a here document line against its end token: the

@@ -106,6 +106,9 @@ pub(super) struct TestError {
     failure: Option<FailedSyntax>,
 }
 
+/// The code for a dash of a word processor in the place of a minus.
+pub(super) const UNICODE_DASH: i64 = 1100;
+
 impl Parser {
     /// `readConditionCommand`: a condition plus optional redirects, wrapped in
     /// `T_Redirecting` like every other command. Returns Err (with full reset)
@@ -1146,7 +1149,7 @@ impl Parser {
             start,
             end,
             Severity::ErrorC,
-            1100,
+            UNICODE_DASH,
             "This is a unicode dash. Delete and retype as ASCII minus.",
         );
     }

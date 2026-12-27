@@ -440,12 +440,11 @@ mod redirect_heredoc_tests {
         }
     }
 
-    /// ShellCheck tries `$((` as arithmetic, then as `$( (`, then as arithmetic again for the
-    /// error. `try` puts the here documents still to read back each time, so each attempt
-    /// reads them at the line feed, and the body starts inside the parentheses. The port reads
-    /// a script so where the shell does, and where the script parses in no other way.
+    /// The parser tries `$((` as arithmetic, then as `$( (`, then as arithmetic again for the
+    /// error. Each attempt finds the here documents that still wait. In bash `((` closes before
+    /// their text starts, and dash and busybox sh read it as two subshells.
     #[test]
-    fn each_attempt_at_an_ambiguous_paren_reads_the_open_here_document() {
+    fn each_attempt_at_an_ambiguous_paren_finds_the_open_here_document() {
         let failure = |script: &str| -> Vec<String> {
             let mut messages: Vec<_> = parse_script("-", script)
                 .notes
@@ -459,12 +458,11 @@ mod redirect_heredoc_tests {
         let unterminated = [
             "1072 Here document was not correctly terminated. Fix any mentioned problems and try again.",
         ];
-        assert_eq!(failure("cat <<E $((\n"), unterminated);
-        assert_eq!(failure("cat <<E; ((\n"), unterminated);
-        // ` 2 ))` is the body, and nothing closes the `$((`.
         let unclosed = ["1072  Fix any mentioned problems and try again."];
-        // dash and busybox sh read `((` as two subshells, and the body starts at the line feed in
-        // them.
+        assert_eq!(failure("cat <<E $((\n"), unclosed);
+        assert_eq!(failure("cat <<E; ((\n"), unclosed);
+        assert_eq!(failure("#!/bin/dash\ncat <<E; ((\n"), unterminated);
+        // ` 2 ))` is the text, and nothing closes the `((`.
         for shell in ["dash", "busybox sh"] {
             let script = format!("#!/bin/{shell}\ncat <<E; (( x = 1 +\n 2 ))\nE\n");
             assert_eq!(failure(&script), unclosed);
@@ -566,7 +564,7 @@ mod redirect_heredoc_tests {
             ),
             // The same for `$((`, with one attempt inside the other.
             (
-                "cat <<A\na\nA\ncat <<E $((echo $((echo b\n$e\nE\n) ) ) )\n",
+                "cat <<A\na\nA\ncat <<E $((echo $((echo b\n) ) ) )\n$e\nE\n",
                 &[("A", "a\n"), ("E", "$e\n")],
             ),
             // The reading as arithmetic opens `F` too, and fails.
@@ -575,11 +573,11 @@ mod redirect_heredoc_tests {
                 &[("A", "a\n"), ("F", "f\n")],
             ),
             (
-                "cat <<E $((cat <<F\ne\nE\nf\nF\n) )\n",
+                "cat <<E $((cat <<F\nf\nF\n) )\ne\nE\n",
                 &[("E", "e\n"), ("F", "f\n")],
             ),
             (
-                "cat <<E <<F; cat <<G $((echo b\ne\nE\n$f\nF\ng\nG\n) )\n",
+                "cat <<E <<F; cat <<G $((echo b\n) )\ne\nE\n$f\nF\ng\nG\n",
                 &[("E", "e\n"), ("F", "$f\n"), ("G", "g\n")],
             ),
             // Backticks have a parser of their own, and a document before it in the outer one.
@@ -598,7 +596,7 @@ mod redirect_heredoc_tests {
             ),
             // The word after `builtin` is read once to see which command it is.
             (
-                "cat <<A\na\nA\ncat <<E; builtin \"$(echo\n$e\nE\n)\"\n",
+                "cat <<A\na\nA\ncat <<E; builtin \"$(echo\n)\"\n$e\nE\n",
                 &[("A", "a\n"), ("E", "$e\n")],
             ),
         ] {
@@ -665,9 +663,7 @@ mod redirect_heredoc_tests {
                 assert!(p.at_keyword_separator(stk, 0).await);
                 assert_eq!(state(&p), before);
 
-                // As in bash: arithmetic to its end, arithmetic, two subshells, and arithmetic for
-                // the error. The first passes the line feed without a body, so it reads one that
-                // starts and ends in backticks.
+                // Arithmetic, two subshells, and arithmetic for the error.
                 let starts = std::cell::RefCell::new(Vec::new());
                 let attempt = async |p: &mut Parser, stk: &mut Stk| -> PResult<Token> {
                     starts.borrow_mut().push(state(p));
@@ -675,14 +671,12 @@ mod redirect_heredoc_tests {
                     let bodies = p.heredoc_bodies.len();
                     p.read_here_data(stk, nested, &p.pos()).await?;
                     assert_eq!(p.heredoc_bodies.len(), bodies + 1);
-                    if p.line_feed_passed.is_none() {
-                        read_on(p, stk).await?;
-                    }
+                    read_on(p, stk).await?;
                     Err(())
                 };
                 let read = p.read_ambiguous(stk, attempt, attempt, |_, _| {}).await;
                 assert!(read.is_err());
-                assert_eq!(starts.into_inner(), vec![before; 4]);
+                assert_eq!(starts.into_inner(), vec![before; 3]);
                 Ok::<(), ()>(())
             })
             .finish()
@@ -708,7 +702,10 @@ mod redirect_heredoc_tests {
         }
         // A here document that starts inside the parentheses is read inside them.
         let inside = "cat <<E $(( $(cat <<F\nf\nF\n) +\n 2 ))\nhi\nE\necho\n";
-        assert_ne!(parse_script("-", inside).notes.len(), 0);
+        assert_eq!(
+            documents(inside),
+            [("E", "hi\n"), ("F", "f\n")].map(|(end, text)| (end.to_string(), text.to_string()))
+        );
     }
 
     /// A column counts a tab as 8, and a report counts it as 1. ShellCheck reports the five

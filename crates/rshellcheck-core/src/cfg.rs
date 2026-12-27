@@ -38,7 +38,7 @@ use crate::data::FLAGS_FOR_READ;
 use crate::dialect::Dialect;
 use crate::idhash::IdMap;
 use crate::idhash::IdSet;
-use crate::parser::is_cased_letter_outside_ascii;
+use crate::interface::Shell;
 use crate::pseudo_glob::PseudoGlob;
 use crate::pseudo_glob::pseudo_glob_is_superset_of;
 use crate::pseudo_glob::word_to_exact_pseudo_glob;
@@ -169,7 +169,10 @@ pub enum CFEffect {
     /// Write a function-local variable.
     CFWriteLocal(String, CFValue),
     /// Give a function-local variable the value of the one that it hides, as `local -I` does.
-    CFInheritLocal(String),
+    CFInheritLocal(String, Inherits),
+    /// Say whether each local variable starts with the value of the one that it hides, as
+    /// `shopt -s localvar_inherit` does. `None` when the command does not show it.
+    CFInheritLocals(Option<bool>),
     /// Write a prefix assignment such as `x=1 cmd`.
     CFWritePrefix(String, CFValue),
     /// Define a function: name, defining token, entry node and exit node.
@@ -186,6 +189,15 @@ pub enum CFEffect {
     CFHintArray(String),
     /// Operation implies that the variable will be defined (e.g. `[ -z "$var" ]`).
     CFHintDefined(String),
+}
+
+/// When a function-local variable gets the value of the one that it hides.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Inherits {
+    /// The declaration has `-I`.
+    Always,
+    /// The shell option `localvar_inherit` decides.
+    ByOption,
 }
 
 /// `data IdTagged a = IdTagged Id a`.
@@ -267,8 +279,6 @@ pub struct CFGParameters {
     /// bodies into the CFG. Bounds memory when many inputs source a shared
     /// tree (each includer would otherwise re-analyze the whole tree).
     pub cf_source_as_boundary: bool,
-    /// Whether each local variable starts with the value of the one that it hides.
-    pub cf_localvar_inherit: bool,
 }
 
 /// Compact token-to-node associations, expanded only when requested.
@@ -1649,6 +1659,12 @@ impl Builder {
             Some(name @ ("declare" | "local" | "typeset" | "readonly")) => {
                 self.handle_declare(stk, cmd_id, name, words).await
             }
+            Some("shopt") if names_word(words, "localvar_inherit") => {
+                self.regular_expansion_with_status(stk, cmd_id, vars, words, async |b, _stk| {
+                    b.handle_localvar_inherit(cmd_id, words)
+                })
+                .await
+            }
             Some("printf") => {
                 self.regular_expansion_with_status(stk, cmd_id, vars, words, async |b, _stk| {
                     b.handle_printf(words)
@@ -1791,6 +1807,20 @@ impl Builder {
         Range(ret, next)
     }
 
+    fn handle_localvar_inherit(&mut self, cmd_id: Id, words: &[Token]) -> Range {
+        let has = |flags: &[(String, (Token, Token))], flag: &str| lookup(flag, flags).is_some();
+        let value = match get_gnu_opts("supqo", &words[1..]) {
+            // The option is none of those of `set -o`, and bash refuses both at once.
+            Some(flags) if has(&flags, "o") || has(&flags, "s") == has(&flags, "u") => {
+                return self.none();
+            }
+            Some(flags) => Some(has(&flags, "s")),
+            None => None,
+        };
+        let effect = IdTagged::new(cmd_id, CFEffect::CFInheritLocals(value));
+        self.new_node_range(CFNode::CFApplyEffects(vec![effect]))
+    }
+
     fn handle_unset(&mut self, words: &[Token]) -> Range {
         let args = &words[1..];
         // pairs :: [(flagString, token)]
@@ -1888,15 +1918,19 @@ impl Builder {
             (CFEffect::CFWriteVariable, None)
         };
 
-        let inherits = self.params.cf_localvar_inherit || opts.iter().any(|s| s == "I");
+        let inherits = if opts.iter().any(|s| s == "I") {
+            Some(Inherits::Always)
+        } else {
+            (self.dialect.floor() == Shell::Bash).then_some(Inherits::ByOption)
+        };
         // mconcat of per-arg (evaluated, assignments, added, removed)
         let mut effects = DeclareEffects::default();
         for a in args {
-            if inherits
+            if let Some(inherits) = inherits
                 && scope == Some(Scope::LocalScope)
                 && let Some(name) = declared_name(self.dialect, a)
             {
-                let effect = CFEffect::CFInheritLocal(name);
+                let effect = CFEffect::CFInheritLocal(name, inherits);
                 effects.assignments.push(IdTagged::new(a.id, effect));
             }
             to_effects(
@@ -2095,6 +2129,12 @@ struct DeclareEffects {
     assignments: Vec<IdTagged<CFEffect>>,
     added: Vec<IdTagged<CFEffect>>,
     removed: Vec<IdTagged<CFEffect>>,
+}
+
+/// Whether one of the arguments of a command is this word.
+fn names_word(words: &[Token], word: &str) -> bool {
+    let mut arguments = words.iter().skip(1);
+    arguments.any(|t| get_literal_string(t).as_deref() == Some(word))
 }
 
 /// The variable that an argument of `declare` names.
@@ -2772,7 +2812,7 @@ pub(crate) fn is_variable_start_char(dialect: Dialect, c: char) -> bool {
         || c.is_ascii_alphabetic()
         || !c.is_ascii()
             && dialect.takes_letters_outside_ascii_in_names()
-            && is_cased_letter_outside_ascii(c)
+            && dialect.is_letter_outside_ascii(c)
 }
 pub(crate) fn is_variable_char(dialect: Dialect, c: char) -> bool {
     is_variable_start_char(dialect, c) || c.is_ascii_digit()

@@ -819,28 +819,6 @@ pub(crate) fn makes_local(params: &Parameters, command: &Token) -> bool {
     }) && !has_flag(command, "g")
 }
 
-/// Whether the script runs `shopt -s localvar_inherit`. The option of a subshell ends with it.
-fn contains_localvar_inherit<'a>(
-    root: &'a Token,
-    parent: impl Fn(&Token) -> Option<&'a Token>,
-    has_lastpipe: bool,
-) -> bool {
-    let mut found = false;
-    root.visit_preorder(&mut |t| {
-        let is_in_a_subshell = || {
-            std::iter::successors(Some(t), |t| parent(t)).any(|t| {
-                let scope = lead_type(|| parent(t), has_lastpipe, t);
-                matches!(scope, Scope::SubshellScope(_))
-            })
-        };
-        found = found
-            || get_command_name(t).as_deref() == Some("shopt")
-                && is_option_set("localvar_inherit", None, t)
-                && !is_in_a_subshell();
-    });
-    found
-}
-
 /// `getAssociativeArrays`: the names that `declare`, `local` or `typeset` gets
 /// with `-A`, also behind `builtin` and `command`.
 pub(crate) fn get_associative_arrays(root: &Token) -> std::collections::HashSet<String> {
@@ -968,12 +946,6 @@ pub fn make_parameters_as(
             // bodies are not inlined into the CFG (bounds memory on large
             // mutually-sourcing trees). See CFG.cfSourceAsBoundary.
             cf_source_as_boundary: extended_analysis_mode == ExtendedAnalysisMode::Local,
-            cf_localvar_inherit: shell == Shell::Bash
-                && contains_localvar_inherit(
-                    &root,
-                    |t| parent_of(&parent_map, &id_map, t),
-                    has_lastpipe,
-                ),
         };
         match analyze_control_flow(cf_params, dialect, &root) {
             Ok(analysis) => (Some(analysis), None),

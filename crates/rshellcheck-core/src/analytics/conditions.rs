@@ -1565,7 +1565,8 @@ fn invert_comparison(op: &str) -> &'static str {
 
 fn is_fraction(t: &Token) -> bool {
     let o = oversimplify(t);
-    o.len() == 1 && matches_float(&o[0])
+    // The regular expression looks at each line.
+    o.len() == 1 && o[0].split('\n').any(matches_float)
 }
 
 /// `matchRegex "^[-+]?[0-9]+\.[0-9]+$"` — implemented directly to avoid a regex dep.

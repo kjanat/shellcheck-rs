@@ -30,6 +30,7 @@ use crate::cfg::CFNode;
 use crate::cfg::CFStringPart;
 use crate::cfg::CFValue;
 use crate::cfg::CFVariableProp;
+use crate::cfg::Inherits;
 use crate::cfg::InternalError;
 use crate::cfg::Node;
 use crate::cfg::Scope;
@@ -697,6 +698,22 @@ fn unset_variable_state() -> VariableState {
     }
 }
 
+/// The name under which the global state holds the shell option `localvar_inherit`, so that a
+/// subshell, a call and a branch treat it as a variable. No variable can have this name.
+const LOCALVAR_INHERIT: &str = "shopt localvar_inherit";
+
+/// The state of a shell option, which `None` leaves open.
+fn option_state(value: Option<bool>) -> VariableState {
+    let literal = |on: bool| LiteralText::new(if on { "on" } else { "off" });
+    VariableState {
+        variable_value: VariableValue {
+            literal_value: value.map(literal),
+            ..unknown_variable_value()
+        },
+        variable_properties: default_properties(),
+    }
+}
+
 fn add_properties(props: &BTreeSet<CFVariableProp>, state: &VariableState) -> VariableState {
     let new_props = state
         .variable_properties
@@ -1005,6 +1022,7 @@ fn create_environment_state(dialect: Dialect) -> InternalState {
     state.s_global_values = VMap::from_entries(
         entries
             .into_iter()
+            .chain([(LOCALVAR_INHERIT, &Rc::new(option_state(Some(false))))])
             .map(|(k, v)| (Rc::from(k), Rc::clone(v))),
     );
     state = modified(state);
@@ -1469,7 +1487,19 @@ impl Ctx {
             },
         );
     }
-    fn inherit_local(&mut self, name: &str) {
+    fn inherit_local(&mut self, name: &str, inherits: Inherits) {
+        let inherits = match inherits {
+            Inherits::Always => Some(true),
+            Inherits::ByOption => {
+                let option = self.read_global(LOCALVAR_INHERIT).variable_value;
+                option
+                    .literal_value
+                    .map(|value| value == LiteralText::new("on"))
+            }
+        };
+        if inherits == Some(false) {
+            return;
+        }
         let own = self.lookup_stack(
             true,
             |s| s.s_local_values.lookup(name).cloned().map(Some),
@@ -1481,7 +1511,12 @@ impl Ctx {
         );
         if own.is_none() {
             let hidden = self.read_variable(name);
-            self.write_local(name, hidden);
+            let start = if inherits.is_some() {
+                hidden
+            } else {
+                merge_variable_state(&hidden, &unset_variable_state())
+            };
+            self.write_local(name, start);
         }
     }
     fn undefine_variable(&mut self, name: &str) {
@@ -1545,7 +1580,10 @@ impl Ctx {
             CFEffect::CFWriteVariable(name, value) => self.update_variable_value(name, value),
             CFEffect::CFWriteGlobal(name, value) => self.update_global_value(name, value),
             CFEffect::CFWriteLocal(name, value) => self.update_local_value(name, value),
-            CFEffect::CFInheritLocal(name) => self.inherit_local(name),
+            CFEffect::CFInheritLocal(name, inherits) => self.inherit_local(name, *inherits),
+            CFEffect::CFInheritLocals(value) => {
+                self.write_global(LOCALVAR_INHERIT, option_state(*value));
+            }
             CFEffect::CFWritePrefix(name, value) => self.update_prefix_value(name, value),
             CFEffect::CFSetProps(scope, name, props) => match scope {
                 None => {
@@ -2042,7 +2080,7 @@ impl Ctx {
             };
             names.extend(effects.iter().filter_map(|effect| match &effect.value {
                 CFEffect::CFWriteLocal(name, _)
-                | CFEffect::CFInheritLocal(name)
+                | CFEffect::CFInheritLocal(name, Inherits::Always)
                 | CFEffect::CFSetProps(Some(Scope::LocalScope), name, _) => Some(name.clone()),
                 _ => None,
             }));

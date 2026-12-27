@@ -21,6 +21,7 @@ use self::bash_refusals::READ_AS_MEANT;
 pub(crate) use self::bash_refusals::refusals_of_bash;
 use self::located_syntax_error::LocatedSyntaxError;
 use self::located_syntax_error::NestedText;
+use self::open_here_documents::LeftOpen;
 use self::sources::AskedOnce;
 use self::syntax_errors::Blame;
 use crate::ast::Annotation;
@@ -63,6 +64,7 @@ mod compound;
 mod conditions;
 mod directives;
 mod located_syntax_error;
+mod open_here_documents;
 mod sources;
 mod syntax_errors;
 #[cfg(test)]
@@ -131,9 +133,26 @@ pub struct DetailedParse {
     /// The bytes of each keyword of a compound command that the parser read. A line continuation can
     /// split one.
     pub keywords: Vec<Range<usize>>,
+    /// The here documents of the script, in the order in which they end.
+    pub here_documents: Vec<HereDocumentPlace>,
     /// Where the parser read what the author meant and bash reads something else, also where a
     /// directive disables the comment on it.
     misread: Vec<FilePosition>,
+}
+
+/// Where a here document stands in the script.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HereDocumentPlace {
+    /// The word after the `<<`.
+    pub word: (FilePosition, FilePosition),
+    /// What ends it, without the quotes and backslashes of the word.
+    pub end_token: String,
+    /// From the line where the text starts to the end of the end token. Without an end token, it
+    /// ends where the substitution around the word closes. It is empty there where the substitution
+    /// closes before any text.
+    pub text: (FilePosition, FilePosition),
+    /// Whether a line of the script is the end token.
+    pub has_end_token: bool,
 }
 
 /// Cursor snapshot for backtracking.
@@ -184,13 +203,16 @@ struct EndInTheShell {
 }
 
 /// The body of a here document, and the end token that it was read with.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct HereDocBody {
     /// The id of the here document's token.
     id: Id,
     quoted: Quoted,
     delim: String,
     tokens: Vec<Token>,
+    /// As [`HereDocumentPlace::text`].
+    text: (Position, Position),
+    has_end_token: bool,
 }
 
 #[derive(Clone)]
@@ -201,6 +223,9 @@ struct PendingHereDoc {
     /// Whether a line can be `delim`.
     can_end: bool,
     end_in_the_shell: EndInTheShell,
+    /// What the shell makes of it, where the substitution around its word closed before its text
+    /// started, and where that is.
+    left_open: Option<(LeftOpen, Position)>,
     // id of the T_HereDoc token to fill in once the body is read
     id: Id,
     /// The context stack as it stood at the `<<`. `readPendingHereDocs` runs
@@ -257,9 +282,6 @@ pub struct Parser {
     /// Those of the passes before this one, which reads them as comments. See [`finish_parse`].
     directives_as_comments: Rc<BTreeMap<DirectivePlace, MisplacedDirective>>,
     pending_heredocs: Vec<PendingHereDoc>,
-    /// While `$((` or `((` is tried as the shell reads it: whether a line feed went by with a here
-    /// document waiting. `None` at any other time, when such a line feed starts the body.
-    line_feed_passed: Option<bool>,
     /// The body of each here document read so far. Bodies are only added at the end, so an attempt
     /// goes back by cutting off what it added.
     heredoc_bodies: Vec<HereDocBody>,
@@ -479,6 +501,11 @@ const PARAM_SUB_SPECIAL_CHARS: &str = "/:+-=%";
 const UNICODE_DOUBLE_QUOTES: &str = "\u{201C}\u{201D}\u{2033}\u{2036}";
 const UNICODE_SINGLE_QUOTES: &str = "\u{2018}\u{2019}";
 
+/// Whether this is a quote of a word processor.
+pub(crate) fn is_unicode_quote(c: char) -> bool {
+    UNICODE_SINGLE_QUOTES.contains(c) || UNICODE_DOUBLE_QUOTES.contains(c)
+}
+
 /// `almostSpace`'s character set: the unicode spaces that a shell does *not*
 /// treat as whitespace, so a script containing one behaves unexpectedly.
 pub const ALMOST_SPACE_CHARS: &str =
@@ -585,7 +612,6 @@ impl Parser {
             misplaced_directives: BTreeMap::new(),
             directives_as_comments: Rc::default(),
             pending_heredocs: Vec::new(),
-            line_feed_passed: None,
             heredoc_bodies: Vec::new(),
             contexts: ContextStack::new(),
             open_starts: Vec::new(),
@@ -753,7 +779,15 @@ impl Parser {
         self.push_ctx(Some(construct));
         let serial = self.contexts.back().map_or(0, |c| c.serial);
         self.open_starts.push(start_idx);
+        let waiting = self.set_aside_here_documents(construct);
         let r = body(self, stk).await;
+        let r = match waiting {
+            Some(waiting) => {
+                let closed = self.close_over_here_documents(construct, waiting);
+                r.and_then(|read| closed.map(|()| read))
+            }
+            None => r,
+        };
         self.open_starts.pop();
         // `parsecBracket` runs no `after val` once the body has committed.
         if self.committed {
@@ -812,33 +846,7 @@ impl Parser {
         // attempt that crosses a line feed reads them again.
         let pending = self.pending_heredocs.clone();
         let bodies = self.heredoc_bodies.len();
-        if self.reads_parentheses_before_heredocs() {
-            let problems = self.problems.len();
-            let contexts = self.contexts.clone();
-            let annotations = self.ann_contexts.clone();
-            self.line_feed_passed = Some(false);
-            let read = expected(self, stk).await;
-            self.line_feed_passed = None;
-            // A here document that starts inside is read inside, and this reading has no place
-            // for it.
-            if let Ok(t) = read
-                && self.committed == committed
-                && self.pending_heredocs.len() == pending.len()
-            {
-                return Ok(t);
-            }
-            self.committed = committed;
-            self.reset(m);
-            self.pending_heredocs.clone_from(&pending);
-            self.heredoc_bodies.truncate(bodies);
-            self.notes.truncate(notes);
-            self.problems.truncate(problems);
-            self.contexts = contexts;
-            self.ann_contexts = annotations;
-            self.failure.clone_from(&failure);
-            self.syntax_errors.truncate(syntax_errors);
-            self.frozen_contexts.clone_from(&frozen);
-        }
+        let first_problems = self.problems.len();
         if let Ok(t) = expected(self, stk).await
             && self.committed == committed
         {
@@ -859,6 +867,12 @@ impl Parser {
         if let Ok(t) = alternative(self, stk).await
             && self.committed == committed
         {
+            // The dash that the first attempt took for a minus is a part of a word.
+            let of_the_second = self.problems.split_off(problems);
+            let mut of_the_first = self.problems.split_off(first_problems);
+            of_the_first.retain(|problem| problem.code != conditions::UNICODE_DASH);
+            self.problems.extend(of_the_first);
+            self.problems.extend(of_the_second);
             warn(self, pos);
             return Ok(t);
         }
@@ -876,20 +890,6 @@ impl Parser {
         self.pending_heredocs = pending;
         self.heredoc_bodies.truncate(bodies);
         expected(self, stk).await
-    }
-
-    /// Whether the shell reads all of the `$((` or `((` here before the body of a here document
-    /// that waits, where ShellCheck starts the body at the first line feed inside. For `$((` dash,
-    /// bash, ksh93 and busybox sh do, and so do mksh, oksh, loksh, zsh, yash and posh, which are
-    /// checked as one of those. bash and ksh do for `((`, which dash and busybox sh read as two
-    /// subshells. osh, brush, bosh, FreeBSD sh and NetBSD sh were not run. They get the reading of
-    /// the shell that they are checked as.
-    fn reads_parentheses_before_heredocs(&self) -> bool {
-        let is_read_first = match self.parse_shell_type() {
-            Shell::Bash | Shell::Ksh => true,
-            Shell::Sh | Shell::Dash | Shell::BusyboxSh => self.peek() == Some('$'),
-        };
-        is_read_first && !self.pending_heredocs.is_empty() && self.line_feed_passed.is_none()
     }
 
     /// Fail the current production outright, Haskell `fail "msg"`. The message
@@ -1311,6 +1311,16 @@ impl Parser {
         // `hereDocMap` is in the state that `subParse` shares, so a here
         // document read inside backticks gets its body back like any other.
         self.heredoc_bodies.extend(sub.heredoc_bodies);
+        // An index is read twice, and only the first reading comes past the lines below it.
+        for document in sub.pending_heredocs {
+            let word = self.span_for(document.id);
+            let mut bodies = self.heredoc_bodies.iter();
+            let body = bodies.rfind(|body| self.span_for(body.id) == word).cloned();
+            self.heredoc_bodies.extend(body.map(|body| HereDocBody {
+                id: document.id,
+                ..body
+            }));
+        }
         for name in sub.sources {
             self.record_source(&name);
         }
@@ -1782,11 +1792,7 @@ impl Parser {
         // Most line feeds have no here-document waiting. Only one that has
         // starts a future for the bodies.
         if !self.pending_heredocs.is_empty() && !self.committed {
-            if let Some(passed) = &mut self.line_feed_passed {
-                *passed = true;
-            } else {
-                stk.run(|stk| self.read_pending_heredocs(stk)).await?;
-            }
+            stk.run(|stk| self.read_pending_heredocs(stk)).await?;
         }
         Ok('\n')
     }
@@ -2031,9 +2037,9 @@ fn is_letter(c: char) -> bool {
 /// Whether Parsec's `upper <|> lower` takes a character outside ASCII: a letter of the Unicode
 /// categories Lu, Lt or Ll.
 ///
-/// `variableStart` and `variableChars` take one. The port reads it in the name of a function, as
-/// the start of a word after a quote, a `&` or a `\`, and in the name of a variable where
-/// [`Dialect::takes_letters_outside_ascii_in_names`] says that the shell takes it.
+/// `variableStart` and `variableChars` take one. The port reads it as the start of a word after a
+/// quote, a `&` or a `\`, and in the name of a function. The name of a variable depends on
+/// [`Dialect::takes_letters_outside_ascii_in_names`].
 #[must_use]
 pub fn is_cased_letter_outside_ascii(c: char) -> bool {
     static CASED: std::sync::LazyLock<Option<regex::Regex>> =
@@ -2090,6 +2096,23 @@ fn keywords_of(p: &Parser) -> Vec<Range<usize>> {
         .collect()
 }
 
+/// `DetailedParse::here_documents`.
+fn here_documents_of(p: &Parser) -> Vec<HereDocumentPlace> {
+    let in_the_file = |(start, end): (Position, Position)| (p.file_pos(start), p.file_pos(end));
+    let mut words = std::collections::BTreeSet::new();
+    let documents = p.heredoc_bodies.iter();
+    documents
+        .map(|body| HereDocumentPlace {
+            word: in_the_file(p.span_for(body.id)),
+            end_token: body.delim.clone(),
+            text: in_the_file(body.text),
+            has_end_token: body.has_end_token,
+        })
+        // An index is read twice.
+        .filter(|document| words.insert((document.word.0.line, document.word.0.column)))
+        .collect()
+}
+
 /// What a parse gives that failed, with the first `completed` of its notes.
 async fn without_a_tree(p: &mut Parser, stk: &mut Stk, completed: usize) -> DetailedParse {
     let mut notes = p.problems.clone();
@@ -2106,6 +2129,7 @@ async fn without_a_tree(p: &mut Parser, stk: &mut Stk, completed: usize) -> Deta
         syntax_error,
         dialect: p.parse_dialect,
         keywords: keywords_of(p),
+        here_documents: here_documents_of(p),
         misread: Vec::new(),
     }
 }
@@ -2168,6 +2192,7 @@ async fn parse_to_output_on(p: &mut Parser, stk: &mut Stk) -> DetailedParse {
         p.syntax_errors
             .retain(|error| error.unread_rest.is_some() || !hides_failures);
     }
+    let here_documents = here_documents_of(p);
     let mut positions: BTreeMap<Id, (FilePosition, FilePosition)> =
         std::mem::take(&mut p.positions)
             .into_iter()
@@ -2188,6 +2213,7 @@ async fn parse_to_output_on(p: &mut Parser, stk: &mut Stk) -> DetailedParse {
         syntax_error,
         dialect: p.parse_dialect,
         keywords: keywords_of(p),
+        here_documents,
         misread,
     }
 }

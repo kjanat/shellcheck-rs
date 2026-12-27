@@ -2,6 +2,8 @@
 //! validity matrix runs, each checked with the rules of its upstream floor.
 
 use crate::interface::Shell;
+use regex::Regex;
+use std::sync::LazyLock;
 
 /// A shell the port can check a script as.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -139,6 +141,39 @@ impl Dialect {
     #[must_use]
     pub const fn takes_letters_outside_ascii_in_names(self) -> bool {
         matches!(self, Self::Ksh | Self::Zsh | Self::Yash)
+    }
+
+    /// Whether this character outside ASCII is a letter of a name to the shells that take one
+    /// there: a letter or a digit of any script. zsh and yash also take the marks that have a width.
+    pub(crate) fn is_letter_outside_ascii(self, c: char) -> bool {
+        static LETTER: LazyLock<Option<Regex>> =
+            LazyLock::new(|| Regex::new(r"^[\p{L}\p{Nd}\p{Nl}]$").ok());
+        static MARK: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"^\p{Mc}$").ok());
+        let is_a = |class: &LazyLock<Option<Regex>>| {
+            let class = class.as_ref();
+            class.is_some_and(|class| class.is_match(c.encode_utf8(&mut [0; 4])))
+        };
+        !c.is_ascii() && (is_a(&LETTER) || matches!(self, Self::Zsh | Self::Yash) && is_a(&MARK))
+    }
+
+    /// Whether this character outside ASCII can be in the name of a function. ksh93 and yash take
+    /// letters. bash, zsh, mksh, oksh and loksh take any character, and the port leaves blanks and
+    /// quotes to the checks that say so. dash, busybox and posh take none, but `sh` can be a shell
+    /// that does, so that a letter with a case stays one for all of them.
+    pub(crate) fn takes_in_a_function_name(self, c: char) -> bool {
+        match self {
+            Self::Bash
+            | Self::Osh
+            | Self::Brush
+            | Self::Zsh
+            | Self::Mksh
+            | Self::Oksh
+            | Self::Loksh => {
+                !c.is_ascii() && !c.is_whitespace() && !crate::parser::is_unicode_quote(c)
+            }
+            Self::Ksh | Self::Yash => self.is_letter_outside_ascii(c),
+            _ => crate::parser::is_cased_letter_outside_ascii(c),
+        }
     }
 
     /// Whether the shell takes such a letter in `$é` too. yash takes it in `${é}`, and prints `$é` as

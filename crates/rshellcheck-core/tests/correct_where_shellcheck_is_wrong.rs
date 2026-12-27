@@ -2227,6 +2227,163 @@ fn an_array_is_one_in_its_own_scope_only() {
     }
 }
 
+/// How the scripts use an array without an index.
+fn array_warnings(script: &str) -> Vec<i64> {
+    let codes = codes(Shell::Bash, script).into_iter();
+    codes.filter(|c| matches!(c, 2128 | 2178 | 2179)).collect()
+}
+
+/// Each script ran in bash, with `declare -p a` in the place of the `echo`. The warnings say where
+/// `a` is an array.
+#[test]
+fn an_array_is_one_on_the_paths_that_make_it_one() {
+    for (script, expected) in [
+        (
+            "a=(1 2); f() { : <(local a=x); echo \"$a\"; }; f",
+            vec![2128],
+        ),
+        (": <(a=(1 2)); a=x; echo \"$a\"", vec![]),
+        (": >(a=(1 2)); a=x; echo \"$a\"", vec![]),
+        ("f() { local a=x; : <(a=(1 2)); echo \"$a\"; }; f", vec![]),
+        ("a=(1 2); f() { cat <(local a=x; echo \"$a\"); }; f", vec![]),
+        ("a=(1 2); unset a; a=x; echo \"$a\"", vec![]),
+        ("a=(1 2); unset -v a; a+=x; echo \"$a\"", vec![]),
+        ("a=(1 2); f() { unset a; }; f; a=x; echo \"$a\"", vec![]),
+        (
+            "a=(1 2); f() { unset a; }; a=x; echo \"$a\"",
+            vec![2178, 2128],
+        ),
+        (
+            "if true; then a=(1 2); else a=x; fi; echo \"$a\"",
+            vec![2128],
+        ),
+        (
+            "case $# in 0) a=(1 2);; *) a=x;; esac; echo \"$a\"",
+            vec![2128],
+        ),
+        ("for i in 1 2; do echo \"$a\"; a=(1 2); done", vec![2128]),
+        (
+            "for i in 1; do a=(1 2); unset a; done; a=x; echo \"$a\"",
+            vec![],
+        ),
+        (
+            "while true; do a=(1 2); break; done; echo \"$a\"",
+            vec![2128],
+        ),
+        ("f() { echo \"$a\"; }; f; a=(1 2)", vec![]),
+        ("f() { echo \"$a\"; }; a=(1 2); f", vec![2128]),
+        (
+            "f() { a=x; }; g() { local a=(1 2); f; echo \"$a\"; }; g",
+            vec![2178, 2128],
+        ),
+        (
+            "f() { a=(1 2); }; g() { local a; f; echo \"$a\"; }; g",
+            vec![2128],
+        ),
+        (
+            "f() { a=(1 2); }; g() { local a; f; }; g; a=x; echo \"$a\"",
+            vec![],
+        ),
+        (
+            "f() { unset a; }; g() { local a=(1 2); f; a=x; echo \"$a\"; }; g",
+            vec![],
+        ),
+        ("a=(1 2); a=x f; echo \"$a\"", vec![2128]),
+        ("a=(1 2); a=x; echo \"$a\"", vec![2178, 2128]),
+        ("a=(1 2); a[0]=x; echo \"$a\"", vec![2128]),
+        ("a[1]=x; echo \"$a\"", vec![2128]),
+        ("a=x; a[1]=y; echo \"$a\"", vec![2128]),
+        ("a=x; a+=(y); echo \"$a\"", vec![2128]),
+        ("read -ra a <<< \"1 2\"; echo \"$a\"", vec![2128]),
+        ("mapfile -t a <<< \"1\"; echo \"$a\"", vec![2128]),
+        ("a=(1 2); read -r a <<< \"1 2\"; echo \"$a\"", vec![]),
+        ("declare -A a; a[k]=v; echo \"$a\"", vec![2128]),
+        ("a=(1 2); true | a=x; echo \"$a\"", vec![2178, 2128]),
+        ("true | a=(1 2); a=x; echo \"$a\"", vec![]),
+        ("shopt -s lastpipe; true | a=(1 2); echo \"$a\"", vec![2128]),
+        ("a=(1 2); { a=x; } & echo \"$a\"", vec![2178, 2128]),
+        ("f() { return; a=(1 2); }; f; a=x; echo \"$a\"", vec![]),
+        ("a=(1 2); echo \"${a:0:1}\"", vec![]),
+        ("a=(1 2); echo \"${a%2}\"", vec![]),
+    ] {
+        assert_eq!(array_warnings(script), expected, "{script}");
+    }
+    // Without the data flow, the order of the lines decides.
+    let without = "# shellcheck extended-analysis=false\n";
+    for (script, expected) in [
+        ("a=x; echo \"$a\"; a=(1 2)", vec![]),
+        ("a=(1 2); echo \"$a\"", vec![2128]),
+        ("a=(1 2); f() { local a=x; echo \"$a\"; }", vec![2178, 2128]),
+    ] {
+        assert_eq!(
+            array_warnings(&format!("{without}{script}")),
+            expected,
+            "{script}"
+        );
+    }
+}
+
+/// The option decides where the declaration runs. Each script ran in bash.
+#[test]
+fn a_local_variable_inherits_an_array_where_the_option_is_on() {
+    for (script, expected) in [
+        (
+            "a=(1 2); shopt -s localvar_inherit; shopt -u localvar_inherit; f() { local a=x; echo \"$a\"; }; f",
+            vec![],
+        ),
+        (
+            "a=(1 2); f() { local a=x; echo \"$a\"; }; f; shopt -s localvar_inherit",
+            vec![],
+        ),
+        (
+            "a=(1 2); on() { shopt -s localvar_inherit; }; f() { local a=x; echo \"$a\"; }; f",
+            vec![],
+        ),
+        (
+            "a=(1 2); on() { shopt -s localvar_inherit; }; f() { local a=x; echo \"$a\"; }; on; f",
+            vec![2178, 2128],
+        ),
+        (
+            "a=(1 2); f() { (shopt -s localvar_inherit; local a=x; echo \"$a\"); }; f",
+            vec![2178, 2128],
+        ),
+        (
+            "a=(1 2); f() { (shopt -s localvar_inherit); local a=x; echo \"$a\"; }; f",
+            vec![],
+        ),
+        (
+            "a=(1 2); f() { : <(shopt -s localvar_inherit); local a=x; echo \"$a\"; }; f",
+            vec![],
+        ),
+        (
+            "a=(1 2); shopt -s localvar_inherit; f() { (shopt -u localvar_inherit; local a=x; echo \"$a\"); }; f",
+            vec![],
+        ),
+        (
+            "a=(1 2); shopt -s localvar_inherit nullglob; f() { local a=x; echo \"$a\"; }; f",
+            vec![2178, 2128],
+        ),
+        (
+            "a=(1 2); builtin shopt -s localvar_inherit; f() { local a=x; echo \"$a\"; }; f",
+            vec![2178, 2128],
+        ),
+        (
+            "a=(1 2); shopt localvar_inherit; f() { local a=x; echo \"$a\"; }; f",
+            vec![],
+        ),
+        (
+            "a=(1 2); if true; then shopt -s localvar_inherit; fi; f() { local a=x; echo \"$a\"; }; f",
+            vec![2178, 2128],
+        ),
+        (
+            "a=(1 2); shopt -s localvar_inherit; f() { local a=x; shopt -u localvar_inherit; local a; echo \"$a\"; }; f",
+            vec![2178, 2128],
+        ),
+    ] {
+        assert_eq!(array_warnings(script), expected, "{script}");
+    }
+}
+
 /// Each shell runs the `echo`. ShellCheck stops at the test.
 #[test]
 fn a_test_that_is_wrong_does_not_hide_what_follows() {
