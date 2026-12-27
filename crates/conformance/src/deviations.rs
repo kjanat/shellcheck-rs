@@ -4450,7 +4450,7 @@ fn with_edits(script: &str, edits: &[&Edit]) -> Option<String> {
 
 /// The columns that the text of an edit takes.
 fn width(text: &str) -> i64 {
-    text.bytes().map(|_| 1).sum()
+    text.chars().map(|_| 1).sum()
 }
 
 /// The start and end column of a range in the twin.
@@ -8020,6 +8020,7 @@ mod tests {
         };
         for script in [
             "if [ $1 -gt 0 2>/dev/null ]; then echo $x; fi\n",
+            "[ \"$1\" -gt 0 2>é$f ]; echo $x\n",
             "[ 2>/dev/null \"$1\" -gt 0 ]; echo $x\n",
             "[ \"$1\" >>$f -gt 0 2>&1 ]; echo $x\n",
             "\t[ $1 -gt 0 2>$f ] && [ $1 -le 9 2>$g ] >$h; echo $x\n",

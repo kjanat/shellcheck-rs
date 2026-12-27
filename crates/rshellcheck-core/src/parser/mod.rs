@@ -556,8 +556,8 @@ enum Disables {
 /// Whether the parser reads what the shell reads and upstream refuses: a `!` with
 /// nothing to negate, for bash, a here document whose word is partly quoted, a
 /// keyword that a line continuation splits, a function body without braces, a test
-/// whose operator comes from an expansion, two kinds of assignment in arithmetic, and a
-/// ShellCheck directive where no command can follow.
+/// whose operator comes from an expansion, a redirection or a lone `!` in `[ .. ]`, two kinds of
+/// assignment in arithmetic, and a ShellCheck directive where no command can follow.
 /// `Upstream` is also about a carriage return in a directive or behind a backslash in `${..}`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ReadingOfTheShell {
@@ -1253,6 +1253,8 @@ impl Parser {
     /// Undo everything read since `before`, the failures and the problems too.
     fn go_back_to(&mut self, before: Checkpoint) {
         self.committed = before.committed;
+        let index = before.mark.idx;
+        self.test_redirections.retain(|&(at, _)| at < index);
         self.reset(before.mark);
         self.notes.truncate(before.notes);
         self.problems.truncate(before.problems);

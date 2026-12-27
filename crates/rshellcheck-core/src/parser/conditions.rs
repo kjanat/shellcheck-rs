@@ -203,7 +203,8 @@ impl Parser {
         single: bool,
         comparison_is_complete: bool,
     ) -> PResult<()> {
-        while single && self.test_redirection_ahead(comparison_is_complete) {
+        let is_read = single && !self.reading_of_the_shell.is_refused();
+        while is_read && self.test_redirection_ahead(comparison_is_complete) {
             let index = self.idx;
             let redirection = self.read_io_redirect(stk).await?;
             // What a rewound attempt read from here is read again.
@@ -217,7 +218,10 @@ impl Parser {
     /// Whether the only word of `[ .. ]` is a `!`, however it is quoted. The test is
     /// then about that text, and succeeds. A `!` only negates what follows it.
     async fn is_lone_exclamation_mark(&mut self, stk: &mut Stk, single: bool) -> bool {
-        if !single || !matches!(self.peek(), Some('!' | '\\' | '\'' | '"')) {
+        if !single
+            || self.reading_of_the_shell.is_refused()
+            || !matches!(self.peek(), Some('!' | '\\' | '\'' | '"'))
+        {
             return false;
         }
         let before = self.checkpoint();
@@ -229,7 +233,6 @@ impl Parser {
                 && self.read_test_redirections(stk, single, true).await.is_ok()
                 && self.peek() == Some(']')
         };
-        self.test_redirections.retain(|&(at, _)| at < end);
         self.go_back_to(before);
         is_alone
     }
@@ -255,7 +258,8 @@ impl Parser {
             Some('&') => 1,
             Some('{') => {
                 let end = run_from(1, |c| c.is_ascii_alphanumeric() || c == '_');
-                if end == 1 || self.peek_at(end) != Some('}') {
+                let is_name = self.peek_at(1).is_some_and(|c| !c.is_ascii_digit());
+                if end == 1 || !is_name || self.peek_at(end) != Some('}') {
                     return false;
                 }
                 end + 1

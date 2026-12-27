@@ -930,6 +930,11 @@ fn a_test_can_have_a_redirection_between_its_brackets() {
     // The checks see the redirection.
     let script = "[ \"$1\" -gt 0 2>$f ]; [ \"$1\" -gt 0 2>&1 >/dev/null ]";
     assert_eq!(codes(Shell::Bash, script), [2154, 2086, 2069]);
+    // The outer test has one redirection. The other is that of the inner test.
+    let script = "[ \"$( [ 2>&1 \"$1\" \"$2\" \"$3\" ] )\" ] >/dev/null";
+    assert_eq!(codes(Shell::Bash, script), [0; 0]);
+    // A name can't start with a digit, so `{1}` is a word.
+    assert!(is_analysed(Shell::Bash, "[ {1}>/dev/null ]"));
 }
 
 /// Every shell opens the file `2` here, and tests nothing: a digit right before the `>` is a
