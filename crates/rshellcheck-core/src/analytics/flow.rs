@@ -1,6 +1,7 @@
 //! Data-flow checks (CFG based) from `ShellCheck.Analytics`.
 use crate::analyzer_lib::Out;
 use crate::analyzer_lib::Parameters;
+use crate::analyzer_lib::Scope;
 use crate::analyzer_lib::StackData;
 use crate::analyzer_lib::dist;
 use crate::analyzer_lib::fix_with;
@@ -35,7 +36,82 @@ use crate::data::SPECIAL_VARIABLES_WITHOUT_SPACES;
 use crate::dialect::Dialect;
 use std::collections::BTreeMap;
 
-pub(super) fn check_unused_assignments(params: &Parameters, _root: &Token, out: &mut Out) {
+/// The variables that `OpenWrt`'s `/etc/rc.common` and the `service.sh` it sources read. It sources the
+/// script that names it as `#!/bin/sh /etc/rc.common`.
+const READ_BY_RC_COMMON: &[&str] = &[
+    "EXTRA_COMMANDS",
+    "EXTRA_HELP",
+    "SERVICE_DAEMONIZE",
+    "SERVICE_DEBUG",
+    "SERVICE_GID",
+    "SERVICE_MATCH_EXEC",
+    "SERVICE_MATCH_NAME",
+    "SERVICE_NAME",
+    "SERVICE_PID_FILE",
+    "SERVICE_QUIET",
+    "SERVICE_SIG",
+    "SERVICE_SIG_RELOAD",
+    "SERVICE_SIG_STOP",
+    "SERVICE_STOP_TIME",
+    "SERVICE_UID",
+    "SERVICE_USE_PID",
+    "SERVICE_WRITE_PID",
+    "START",
+    "STOP",
+    "USE_PROCD",
+];
+
+/// The variables that `/etc/rc.common` gives a value before it sources the script.
+const SET_BY_RC_COMMON: &[&str] = &["action", "initscript"];
+
+/// Whether the shebang is `#!/bin/sh /etc/rc.common`.
+fn is_run_by_rc_common(root: &Token) -> bool {
+    let script = match &*root.inner {
+        InnerToken::T_Annotation { token, .. } => token,
+        _ => root,
+    };
+    let InnerToken::T_Script { shebang, .. } = &*script.inner else {
+        return false;
+    };
+    matches!(&*shebang.inner, InnerToken::T_Literal(line)
+        if line.split_whitespace().nth(1).is_some_and(|file| file == "/etc/rc.common"))
+}
+
+/// The names of `list` in a script that `/etc/rc.common` runs, and none in another.
+fn with_rc_common(root: &Token, list: &'static [&'static str]) -> &'static [&'static str] {
+    if is_run_by_rc_common(root) { list } else { &[] }
+}
+
+/// The SC2034, SC2153 and SC2154 that the port withholds in a script that `/etc/rc.common` runs.
+pub(super) fn withheld_in_rc_common(params: &Parameters, out: &mut Out) {
+    let root = &params.root;
+    if !is_run_by_rc_common(root) {
+        return;
+    }
+    let (mut given, mut upstream) = (Out::new(), Out::new());
+    check_unused_assignments(params, root, &mut given);
+    check_unassigned_references(params, root, &mut given);
+    unused_assignments_except(params, &[], &mut upstream);
+    unassigned_references_except(params, &[], &mut upstream, false);
+    out.extend(
+        upstream
+            .into_iter()
+            .filter(|warning| !given.contains(warning)),
+    );
+}
+
+pub(super) fn check_unused_assignments(params: &Parameters, root: &Token, out: &mut Out) {
+    unused_assignments_except(params, with_rc_common(root, READ_BY_RC_COMMON), out);
+}
+
+/// Whether a command makes the variables that it names local to a function.
+fn makes_local(command: &Token) -> bool {
+    let name = crate::analyzer_lib::get_command_name(command);
+    matches!(name.as_deref(), Some("local" | "declare" | "typeset"))
+        && !get_all_flags(command).iter().any(|(_, flag)| flag == "g")
+}
+
+fn unused_assignments_except(params: &Parameters, read_elsewhere: &[&str], out: &mut Out) {
     if params.has_allexport() {
         return;
     }
@@ -52,21 +128,39 @@ pub(super) fn check_unused_assignments(params: &Parameters, _root: &Token, out: 
         references.insert((*v).to_string());
     }
     // assignments: Map.fromList (last write per name), only real variable names.
-    let mut assignments: BTreeMap<String, Token> = BTreeMap::new();
+    // Each with whether its value outlives the scope that it stands in.
+    let mut assignments: BTreeMap<String, (Token, bool)> = BTreeMap::new();
+    let mut scopes: Vec<(Scope, Vec<&str>)> = Vec::new();
     for sd in flow {
+        match sd {
+            StackData::StackScope(scope) => scopes.push((scope.clone(), Vec::new())),
+            StackData::StackScopeEnd => {
+                scopes.pop();
+            }
+            _ => {}
+        }
         if let StackData::Assignment(base, token, name, _) = sd
             && crate::cfg::is_variable_name(params.dialect, name)
             && !matches!(&*base.inner, InnerToken::T_BatsTest { .. })
             && !matches!(&*base.inner, InnerToken::T_SimpleCommand { words, .. }
                 if words.first().and_then(crate::ast_lib::get_literal_string).as_deref() == Some("run"))
         {
-            assignments.insert(name.clone(), token.clone());
+            if makes_local(base)
+                && let Some((_, locals)) = scopes.last_mut()
+            {
+                locals.push(name);
+            }
+            let outlives = !scopes.iter().any(|(scope, locals)| {
+                matches!(scope, Scope::SubshellScope(_)) || locals.contains(&name.as_str())
+            });
+            assignments.insert(name.clone(), (token.clone(), outlives));
         }
     }
 
     // unused = assignments not in references (Map.assocs -> sorted by name).
-    for (name, token) in &assignments {
-        if references.contains(name) {
+    for (name, (token, outlives)) in &assignments {
+        let is_read_elsewhere = *outlives && read_elsewhere.contains(&name.as_str());
+        if references.contains(name) || is_read_elsewhere {
             continue;
         }
         if name.starts_with('_') {
@@ -355,7 +449,17 @@ fn strip_suffix(dialect: Dialect, name: &str) -> String {
 
 fn check_unassigned_references_impl(
     params: &Parameters,
-    _root: &Token,
+    root: &Token,
+    out: &mut Out,
+    include_globals: bool,
+) {
+    let set_elsewhere = with_rc_common(root, SET_BY_RC_COMMON);
+    unassigned_references_except(params, set_elsewhere, out, include_globals);
+}
+
+fn unassigned_references_except(
+    params: &Parameters,
+    set_elsewhere: &[&str],
     out: &mut Out,
     include_globals: bool,
 ) {
@@ -392,7 +496,10 @@ fn check_unassigned_references_impl(
 
     // unassigned = readMap - writeMap - defaultAssigned, sorted by name.
     for (var, place) in &read_map {
-        if write_map.contains(var) || default_assigned.contains(var.as_str()) {
+        if write_map.contains(var)
+            || default_assigned.contains(var.as_str())
+            || set_elsewhere.contains(&var.as_str())
+        {
             continue;
         }
         if !crate::cfg::is_variable_name(params.dialect, var) {

@@ -72,6 +72,9 @@
   are valid. Dash has neither keyword. The parser refused them.
 - `f() if a; then for i in 1; { b; }; fi` is a syntax error in a script for `sh`, `dash` or busybox,
   as in ShellCheck. The parser found such a loop only where it was the whole body.
+- In an init script of OpenWrt (`#!/bin/sh /etc/rc.common`), SC2034 no longer reports `START`,
+  `STOP`, `USE_PROCD` and the other variables that `rc.common` reads, and SC2154 no longer reports
+  `initscript` and `action`, which it sets.
 - A script that does not parse gets the error of what the shell reads. The parser read such
   a script a second time, as ShellCheck does, and gave the errors of that. So
   `if true; th\` and `en echo ok` gave "Expected 'then'" instead of "Couldn't find 'fi'",

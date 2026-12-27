@@ -121,6 +121,12 @@ const STABLE_TRAP_VARIABLES: Deviation = Deviation {
            written after it",
 };
 
+const VARIABLES_OF_RC_COMMON: Deviation = Deviation {
+    id: "variables-of-rc-common",
+    what: "with the shebang `#!/bin/sh /etc/rc.common`, the port withholds SC2034, SC2153 and SC2154 \
+           for the variables that this file of OpenWrt reads or sets",
+};
+
 const EQUAL_CONSTANTS: Deviation = Deviation {
     id: "equal-constants",
     what: "the port withholds \"always true\" and \"always false\" where the value can equal both \
@@ -1033,6 +1039,11 @@ const WITHHELD: &[(&Deviation, &[i64], WithheldWarnings)] = &[
         &STABLE_TRAP_VARIABLES,
         &[2064],
         rshellcheck_core::checks::commands::withheld_trap_warnings,
+    ),
+    (
+        &VARIABLES_OF_RC_COMMON,
+        &[2034, 2153, 2154],
+        rshellcheck_core::analytics::withheld_rc_common_warnings,
     ),
     (
         &EQUAL_CONSTANTS,
@@ -3654,6 +3665,7 @@ const CLASSES: &[&Deviation] = &[
     &BACKTICKS_OVER_LINES,
     &GUARD_AFTER_LINE_FEED,
     &LATE_HERE_DOCUMENT,
+    &VARIABLES_OF_RC_COMMON,
     &STABLE_TRAP_VARIABLES,
     &BRACE_LIST_WITH_A_DOLLAR,
     &FIRST_OF_THE_CALL_STACK,
@@ -7857,6 +7869,33 @@ mod tests {
             Some("bash")
         );
         assert_eq!(interpreter("echo hi", "-", None), Some("bash"));
+    }
+
+    #[test]
+    fn a_variable_is_excused_only_in_a_script_of_rc_common() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        let check = |script: &str| {
+            let (comments, _) = runner.check_one(script, None).expect("oracle runs");
+            let port = crate::port_keys(script, "-", None).expect("port");
+            (port, crate::oracle_keys(&comments))
+        };
+        let commands = "START=95\nNAME=x\nstart() { echo \"$initscript\" \"$other\"; }\n";
+        let (port, oracle) = check(&format!("#!/bin/sh\n{commands}"));
+        assert_eq!(port, oracle);
+        let script = format!("#!/bin/sh /etc/rc.common\n{commands}");
+        let (port, oracle) = check(&script);
+        assert_eq!((port.len(), oracle.len()), (2, 4), "{port:?} {oracle:?}");
+        let sanctions =
+            |oracle: &[CommentKey]| ids(&sanctioned(&script, "-", None, &port, oracle, None));
+        assert_eq!(sanctions(&oracle), ["variables-of-rc-common"]);
+        assert_eq!(sanctions(&[&oracle[..], &[key(9999)]].concat()), [""; 0]);
+        for index in 0..oracle.len() {
+            let mut shifted = oracle.clone();
+            shifted[index].column += 1;
+            assert_eq!(sanctions(&shifted), [""; 0]);
+        }
     }
 
     #[test]

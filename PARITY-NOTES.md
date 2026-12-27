@@ -12,7 +12,7 @@ the port does not, the shell agrees with the port, and the oracle gives the
 port's findings for a twin of the script that it does parse),
 `first-of-the-call-stack`, `interpreter-path-typo`, `upstream-function-tail-cd`,
 `completed-statement-notes`, `unclosed-test-quote`, `env-split-shebang`,
-`added-dialect`, `stable-trap-variables`, `equal-constants`,
+`variables-of-rc-common`, `added-dialect`, `stable-trap-variables`, `equal-constants`,
 `backticks-over-lines`, `backticks-end-here-document`, `brace-list-with-a-dollar`,
 `signal-only-cleanup-trap`, `refused-by-bash`, `split-keyword`,
 `braces-of-a-revision`, `guard-after-line-feed`, `bats-test-without-name`, `letters-outside-ascii`,
@@ -2244,6 +2244,38 @@ another one counts for nothing: it is a code fence of Markdown, such as
 ` ```sh `, and in double quotes bash would run the lines of the fence.
 The harness puts the text on one line and asks ShellCheck again. It must give
 SC2016 at the same place.
+
+## SC2034 and SC2154: the variables of `/etc/rc.common`
+
+```sh
+printf '%s\n' '#!/bin/sh /etc/rc.common' 'START=95' 'start() { echo "$initscript"; }' |
+	shellcheck -f gcc -
+```
+
+```
+-:2:1: warning: START appears unused. Verify use (or export if used externally). [SC2034]
+-:3:17: warning: initscript is referenced but not assigned. [SC2154]
+```
+
+**What the shell does**
+
+The kernel starts `/bin/sh /etc/rc.common SCRIPT`. That file of OpenWrt sets `initscript` and
+`action`, sources the script and reads its variables. With a `demo` that sets `START=95` and
+`STOP=10`, in dash:
+
+```
+$ dash rc.common "$PWD/demo" enable; ls etc/rc.d
+K10demo  S95demo
+```
+
+**Port: diverges.** Deviation `variables-of-rc-common`. With `/etc/rc.common` in the shebang, the
+port knows the variables that `rc.common` and the `service.sh` it sources read, and the two
+that it sets. Any other variable still gets the warning, and so does one that is
+`local` to a function or set in a subshell. The harness removes one of these from
+the oracle's findings when `withheld_rc_common_warnings` in
+`crates/rshellcheck-core/src/analytics/mod.rs` reports the same one.
+
+---
 
 ## SC2001, SC2164 and others: one line of a text taken for the whole text
 
