@@ -255,7 +255,7 @@ pub(super) struct Position {
 }
 
 /// A pending parse note/problem (SC1xxx), before id/position resolution.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParseNote {
     /// Where the note starts.
     pub start: FilePosition,
@@ -530,7 +530,9 @@ pub struct Parser {
     /// the index of each.
     test_redirections: Vec<(usize, Token)>,
     /// The index of each `[` whose test is read as a plain command.
-    tests_by_word: std::collections::BTreeSet<usize>,
+    tests_by_word: BTreeMap<usize, conditions::TestError>,
+    /// The index of each `[` that starts neither a test nor another command.
+    tests_without_end: std::collections::BTreeSet<usize>,
     /// The index of each `((` after a function name that opens no arithmetic. A command around it can
     /// be read twice.
     subshells_by_word: std::collections::BTreeSet<usize>,
@@ -710,7 +712,8 @@ impl Parser {
             after_single_bracket_test: None,
             unknown_test_operator: None,
             test_redirections: Vec::new(),
-            tests_by_word: std::collections::BTreeSet::new(),
+            tests_by_word: BTreeMap::new(),
+            tests_without_end: std::collections::BTreeSet::new(),
             subshells_by_word: std::collections::BTreeSet::new(),
             coproc_body: None,
             body_for_dash: None,

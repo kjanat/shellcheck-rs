@@ -1583,6 +1583,9 @@ impl Parser {
     /// `option` recovers only from a failure that consumed nothing and the
     /// cursor stays where that failure left it.
     pub(super) async fn read_cmd_name(&mut self, stk: &mut Stk) -> PResult<Option<Token>> {
+        if let Some(bracket) = self.read_bracket_of_a_test() {
+            return Ok(Some(bracket));
+        }
         // `optional . try $ char '\\' >> lookAhead (variableChars <|> oneOf ":.")`:
         // a leading backslash here suppresses alias expansion, so it is not an
         // escape and reports nothing.

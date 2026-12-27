@@ -41,6 +41,8 @@
 
 ### Fixed
 
+- A wrong `[ .. ]` test, such as `[ $a eq 0 ]`, `[ -f x]` or `[ a ] b`, no longer hides
+  everything below it. The test keeps its errors, and the rest of the file is checked.
 - SC1007 no longer reports the space in `a= b=1` or `a= 2>/dev/null`, where nothing behind it
   can be the value of `a`. It still reports `a= value`.
 - A directive such as `# shellcheck disable=SC2086` with no command behind it no longer
@@ -49,8 +51,6 @@
   script. It still gets SC1123, SC1124 or SC1126, and the rest of the script is checked.
   ShellCheck stops there. In an expression such as `((1 + 2 # shellcheck ..`, the shell
   reads no comment, and the directive is still an error.
-- `coproc (ls)`, `coproc NAME (ls)` and `coproc NAME ((x))` no longer end the parse in bash.
-  ShellCheck takes the word before the parenthesis for the name of a function.
 - A check reads each sourced file once, also when the parser reads the script again or the
   script sources the file twice. So `. /dev/stdin` and a named pipe work with `-x` in each of
   these cases. The check could wait for ever, or give a false SC2154.
@@ -79,6 +79,8 @@
   SC1100. The array can be associative, and then the index is any text.
 - `builtin declare -A map` and `command declare -A map` declare an associative
   array, so its keys no longer get SC2154.
+- `coproc (ls)`, `coproc NAME (ls)` and `coproc NAME ((x))` no longer end the parse in bash.
+  ShellCheck takes the word before the parenthesis for the name of a function.
 - SC1133 also reports a line in a `case` expression, or after `select x`, that starts
   with `|`, `||`, `&&` or `&`.
 - SC2333 and SC2334 ("always false") and SC2055, SC2056 and SC2252 ("always true") stay
