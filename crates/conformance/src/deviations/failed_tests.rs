@@ -136,12 +136,19 @@ fn tests_by_word(
     shell: Option<&str>,
     port: &[CommentKey],
 ) -> Option<Vec<Place>> {
+    let is_blamed = |(line, column): Place| {
+        port.iter().any(|k| {
+            k.code == 1073 && (k.line, k.column) == (line, column)
+                || WORDS_BEHIND_A_TEST.contains(&k.code) && k.line == line && k.column > column
+        })
+    };
     let mut found = Vec::new();
     for (line, number) in script.split('\n').zip(1..) {
         let mut before = ' ';
         for (character, column) in line.chars().zip(1..) {
             let at = (number, column);
-            if character == '[' && " \t\r;&|()<>`".contains(before) {
+            let starts_a_word = " \t\r;&|()<>`".contains(before);
+            if character == '[' && starts_a_word && is_blamed(at) {
                 let edits = as_a_command(script, at);
                 let edits: Vec<_> = edits.iter().collect();
                 let twin = with_edits(script, &edits)?;
