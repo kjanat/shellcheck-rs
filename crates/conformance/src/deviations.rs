@@ -3590,17 +3590,17 @@ fn text_with_a_dash(
         return Vec::new();
     }
     let spelling = span(word).zip(span(last)).and_then(|(place, last)| {
-        // Upstream wants an operand, and stops behind the `]`.
+        // Upstream wants an operand, and stops behind the `]` or the `\)`.
         let behind = &script[byte_at(script, last.1.0, last.1.1)?..];
         let blanks = behind.chars().take_while(|c| *c == ' ').count();
         Some(Spelling {
             probe: "[ -é = -é ] && [ – != — ] && [ –f ]\n".to_string(),
             // A word of one character ends where the edit does.
             edits: vec![Edit::before(place.0, "\"\"").closing((place.0.0, place.0.1 + 1), 0)],
-            advice: &[1019, 1027, 1100],
+            advice: &[1019, 1021, 1027, 1100],
             place: (
                 place.0,
-                (last.1.0, last.1.1 + i64::try_from(blanks).ok()? + 1),
+                (last.1.0, last.1.1 + i64::try_from(blanks).ok()? + 2),
             ),
         })
     });
@@ -9526,6 +9526,8 @@ mod tests {
             "[ – = \"$1\" ]; echo $x\n",
             "[ — ]; echo $x\n",
             "[ –f ]; echo $x\n",
+            "[ \\( –f \\) ]; echo $x\n",
+            "[ –f 2>/dev/null ]; echo $x\n",
         ] {
             assert_only_the_exact_findings_are_sanctioned(&runner, "bash", script);
         }

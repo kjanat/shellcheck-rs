@@ -960,7 +960,7 @@ impl Parser {
     }
 
     pub(super) async fn read_cond_unary(&mut self, stk: &mut Stk, single: bool) -> PResult<Token> {
-        if !single && self.is_dash_word_compared() || self.is_text_with_a_dash() {
+        if !single && self.is_dash_word_compared() || self.is_no_operator_of_a_shell() {
             return Err(());
         }
         let start = self.pos();
@@ -1038,26 +1038,58 @@ impl Parser {
             && self.reads_tests_as_bash()
     }
 
-    /// Whether the next word starts with a dash, has a dash or a letter outside ASCII, and is no
-    /// operator for the shell, as in `[ – = "$x" ]` and `[ -é ]`. Upstream takes it for one. In
-    /// `[ –f "$x" ]` it is where an operator belongs, and the shell knows none like that.
-    fn is_text_with_a_dash(&self) -> bool {
+    /// Whether the next word is `–f` or `-é`: a dash and letters, and one of them outside ASCII. A
+    /// shell knows no operator like that. [`Self::read_mistyped_unary`] decides what it is.
+    fn is_no_operator_of_a_shell(&self) -> bool {
         let text = &self.input[self.idx..];
-        if !text.first().copied().is_some_and(is_a_dash) {
-            return false;
+        text.first().copied().is_some_and(is_a_dash)
+            && text
+                .iter()
+                .enumerate()
+                .take_while(|(index, c)| *index == 0 || c.is_alphabetic())
+                .any(|(_, c)| !c.is_ascii())
+    }
+
+    /// Reads the operand of `word` in `[ –f "$x" ]`, where the shell looks for an operator. `None`
+    /// for a text, as in `[ –f ]`, `[ -é = "$x" ]` and `[ –f -a "$x" ]`.
+    async fn read_mistyped_unary(
+        &mut self,
+        stk: &mut Stk,
+        single: bool,
+        (idx, start): (usize, Position),
+        word: &Token,
+    ) -> Option<Token> {
+        let text = literal(word)?;
+        let letters = text.strip_prefix(is_a_dash)?;
+        if letters.is_empty() || text.is_ascii() || !letters.chars().all(char::is_alphabetic) {
+            return None;
         }
-        let letters = text[1..].iter().take_while(|c| c.is_alphabetic()).count();
-        let (word, text) = text.split_at(1 + letters);
-        if word.iter().all(char::is_ascii) {
-            return false;
+        let m = self.mark();
+        let joins = self
+            .read_cond_op_flag()
+            .is_some_and(|op| op == "-a" || op == "-o");
+        self.reset(m);
+        if joins || single && self.is_closing_paren() {
+            return None;
         }
-        let next = without_blanks(text);
-        let is_next = |word: &&str| end_of_the_word(next, word).is_some();
-        letters == 0
-            || next.len() == text.len()
-            || next.first().is_none_or(|c| "\n\r|&;()<>#".contains(*c))
-            || ["]", "]]", "-a", "-o", "\\)"].iter().any(is_next)
-            || is_compared(next)
+        let op = format!("-{letters}");
+        let operand = self
+            .try_parse(stk, async |p, stk| p.read_cond_word(stk, single).await)
+            .await
+            .ok()?;
+        self.note_unicode_dash(idx, start);
+        let id = self.next_id_between(start, self.span_for(word.id()).1);
+        let typ = Self::cond_typ(single);
+        let token = operand;
+        Some(Token::new(id, InnerToken::TC_Unary { typ, op, token }))
+    }
+
+    /// Whether `\)`, `")"` or `')'` is next, the end of a group in `[ .. ]`.
+    fn is_closing_paren(&mut self) -> bool {
+        let m = self.mark();
+        let is_one = self.read_cond_escaped_lit(")").is_some();
+        self.reset(m);
+        is_one
     }
 
     /// Read a dash followed by letters, as a test operator with a `-`. `note_unicode_dash` reports
@@ -1102,7 +1134,7 @@ impl Parser {
         stk: &mut Stk,
         single: bool,
     ) -> PResult<Token> {
-        let start = self.pos();
+        let (idx, start) = (self.idx, self.pos());
         // `attempting`: the branch runs first, so a `[` where an operand
         // belongs is flagged as a grouping attempt with the wrong brackets
         // whether or not the word itself reads.
@@ -1156,6 +1188,15 @@ impl Parser {
                 return Err(());
             }
             if !is_regex {
+                // `[ –f = ]` has the `=` for an operand.
+                self.reset(m);
+                if let Some(unary) = self
+                    .read_mistyped_unary(stk, single, (idx, start), &x)
+                    .await
+                {
+                    return Ok(unary);
+                }
+                self.reset(ym);
                 // The operator was there, so there is no falling back to
                 // a nullary expression: what is missing is its argument.
                 self.problem_at(
@@ -1169,6 +1210,12 @@ impl Parser {
             }
         }
         self.reset(m);
+        if let Some(unary) = self
+            .read_mistyped_unary(stk, single, (idx, start), &x)
+            .await
+        {
+            return Ok(unary);
+        }
         // `checkTrailingOp`: a word ending in a test operator ran into it.
         if let Some(lit) = ast_lib::get_trailing_unquoted_literal(&x)
             && let InnerToken::T_Literal(s) = lit.inner()

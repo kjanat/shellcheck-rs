@@ -1769,6 +1769,12 @@ fn a_dash_of_a_word_processor_is_one_where_an_operator_belongs() {
         ("[[ –f \\\n\\\n ]]", vec![2078]),
         ("[ –f \\\n = \"$1\" ]", vec![]),
         ("[ –f \\\n \"$1\" ]", vec![1100]),
+        ("[ –f \"=\" –f ]", vec![2050]),
+        ("[ –f \\= \"$1\" ]", vec![]),
+        ("[ \\( –f \\) ]", vec![2078]),
+        ("[ –f 2>/dev/null ]", vec![2078]),
+        ("[ –f = ]", vec![1100]),
+        ("[ –f 2>/dev/null \"$1\" ]", vec![1100]),
     ] {
         assert_eq!(codes(Shell::Bash, test), expected, "{test}");
     }
