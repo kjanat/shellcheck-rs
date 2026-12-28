@@ -32,7 +32,7 @@ results/                     deliberately archived runs
 .bench/                      ignored checkouts, builds, generated workloads/runs
 ```
 
-Use the same commands locally and in CI. Entry point: `uv run --no-project --with-editable ./benchmarks bench`, with `prepare`, `run`, and `report` subcommands. A default run composes those stages; an explicit prepared binary skips building it. Tool setup and candidate builds remain visible tasks in mise. Dependencies used only by optional plots belong in an optional dependency group.
+Use the same commands locally and in CI. Entry point: `bench`, the script of the `benchmarks/` project. The mise wrapper `bench` runs it with `uv run`: `mise -E bench exec -- bench` locally, and plain `bench` in CI, which sets `MISE_ENV=bench`. It comes with `prepare`, `run`, and `report` subcommands. A default run composes those stages; an explicit prepared binary skips building it. Tool setup and candidate builds remain visible tasks in mise. Dependencies used only by optional plots belong in an optional dependency group.
 
 ```mermaid
 flowchart LR

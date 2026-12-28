@@ -1,0 +1,19 @@
+#:schema https://cdn.jsdelivr.net/gh/kjanat/actionlint@master/actionlint.schema.json
+
+plugins = [
+  "github.com/kjanat/actionlint-plugin-shellcheck@v0.3.1",
+  "github.com/kjanat/actionlint-plugin-ruff@v0.4.0",
+]
+
+[lint]
+experimental = true
+
+[lint.dependencies]
+fail-on-all = false
+
+[lint.rules]
+preset  = "all"
+disable = ["unpinned-reference", "script-interpolation"]
+
+[lint.rules.suspicious]
+case-insensitive-conditions = "info"

@@ -1,8 +1,6 @@
 {
 	"$schema": "https://docs.renovatebot.com/renovate-schema.json",
-	"extends": [
-		"github>kjanat/kjanat//configs/renovate/nice"
-	],
+	"extends": ["github>kjanat/kjanat//configs/renovate/nice"],
 	"packageRules": [
 		{
 			"description": "Leave anchored uses to the shared actions-anchors manager.",
@@ -33,6 +31,16 @@
 		}
 	],
 	"customManagers": [
+		{
+			"customType": "jsonata",
+			"description": "Track the prebuilt test shells and resolve their mise aliases.",
+			"managerFilePatterns": ["**/mise{,.*}.toml", "**/.mise{,.*}.toml"],
+			"fileFormat": "toml",
+			"matchStrings": [
+				"($busybox := $lookup(tools, \"http:busybox\"); $type($busybox.version) = \"string\" ? { \"depName\": \"busybox\", \"currentValue\": $busybox.version, \"datasource\": \"custom.busybox\", \"versioning\": \"semver\", \"extractVersion\": \"(?:^|/)(?<version>\\\\d+\\\\.\\\\d+\\\\.\\\\d+)-x86_64-linux-musl/?$\" })",
+				"$each(tool_alias, function($alias, $name) { ( $version := $lookup($$.tools, $name); $conda := $match($alias, /^conda:([A-Za-z0-9_.-]+)$/); $github := $match($alias, /^github:([A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+)(?:\\[version_prefix=([A-Za-z0-9_-]+)\\])?$/); $type($version) = \"string\" ? ( $conda ? { \"depName\": $name, \"packageName\": \"conda-forge/\" & $conda.groups[0], \"currentValue\": $version, \"datasource\": \"conda\", \"versioning\": \"semver-coerced\" } : $github ? { \"depName\": $name, \"packageName\": $github.groups[0], \"currentValue\": $version, \"datasource\": \"github-releases\", \"versioning\": \"semver\", \"extractVersion\": $github.groups[1] ? \"^\" & $github.groups[1] & \"(?<version>.+)$\" } ) ) })"
+			]
+		},
 		{
 			"customType": "regex",
 			"description": "The ShellCheck release that the port follows.",
@@ -86,6 +94,10 @@
 	],
 	"forkProcessing": "enabled",
 	"customDatasources": {
+		"busybox": {
+			"defaultRegistryUrlTemplate": "https://busybox.net/downloads/binaries/",
+			"format": "html"
+		},
 		"ghcup": {
 			"defaultRegistryUrlTemplate": "https://raw.githubusercontent.com/haskell/ghcup-metadata/master/ghcup-0.0.9.yaml",
 			"format": "yaml",

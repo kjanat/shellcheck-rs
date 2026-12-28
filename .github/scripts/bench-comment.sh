@@ -64,7 +64,7 @@ section() {
 		printf 'The results for %s cannot be shown here: master does not know their format, or they could not be read. See the %s.\n\n' "${revision}" "${evidence}"
 	else
 		cat "${work}/head.md"
-		if uv run --no-project --with-editable ./benchmarks bench summary "$1" --artifact-url "${ARTIFACT_URL}" >"${work}/report.md"; then
+		if bench summary "$1" --artifact-url "${ARTIFACT_URL}" >"${work}/report.md"; then
 			printf '<details><summary>Full report</summary>\n\n'
 			cat "${work}/report.md"
 			printf '\n</details>\n\n'

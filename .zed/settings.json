@@ -8,25 +8,28 @@
 {
 	"formatter": [
 		// { "language_server": { "name": "dprint" } },
-		{ "external": { "command": "dprint", "arguments": ["fmt", "--stdin", "{buffer_path}"] } }
+		{ "external": { "command": "kprint", "arguments": ["fmt", "--stdin", "{buffer_path}"] } }
 	],
 	"prettier": { "allowed": false },
 	"languages": { "Markdown": { "language_servers": ["!markdownlint", "!rumdl", "..."] } },
 	"file_scan_exclusions": ["**/ports", "**/.bench"],
 	"file_scan_inclusions": [".git/info/*"],
+	"file_types": {
+		"GitHub Actions": [".github/workflows/*.yml", ".github/workflows/*.yaml"]
+	},
 	"lsp": {
 		"dprint": {
 			"binary": {
 				"path": "mise",
-				"arguments": ["exec", "--quiet", "--silent", "github:kjanat/dprint", "--", "dprint", "lsp"]
+				"arguments": ["exec", "--quiet", "--silent", "kprint", "--", "kprint", "lsp"]
 			}
 		},
 		"tombi": {
 			"binary": {
 				"path": "mise",
 				"arguments": ["exec", "--quiet", "--silent", "tombi", "--", "tombi", "lsp", "-vv"],
-				"env": { "NO_COLOR": "true" },
+				"env": { "NO_COLOR": "true" }
 			}
-		},
+		}
 	}
 }

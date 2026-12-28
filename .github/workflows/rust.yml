@@ -42,13 +42,13 @@ jobs:
             uses: kjanat/actionlint/preview@master
             with:
               ref: master
-              flags: --network-stats --experimental -o pretty --summary --ignore script-interpolation
+              flags: --network-stats --experimental -o pretty --summary --dependency-findings=full
           - name: actionlint (shell)
             env: { status: 0 }
             run: |
               npx -y --allow-remote=all https://pkg.pr.new/kjanat/actionlint/@kjanat/actionlint@master check -v \
                 --network-stats --experimental -o github -o pretty --summary \
-                --ignore script-interpolation \
+                --dependency-findings=full \
                 2>"${RUNNER_TEMP}/actionlint.stderr" || status=$?
               echo "::group::actionlint stderr"
               cat "${RUNNER_TEMP}/actionlint.stderr"

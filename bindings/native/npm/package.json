@@ -2,15 +2,25 @@
 	"name": "@kjanat/rshellcheck",
 	"version": "2.1.0",
 	"description": "Native Rust ShellCheck CLI",
+	"bugs": {
+		"url": "https://github.com/kjanat/shellcheck-rs/issues"
+	},
 	"repository": {
 		"type": "git",
 		"url": "git+https://github.com/kjanat/shellcheck-rs.git",
 		"directory": "bindings/native/npm"
 	},
+	"funding": {
+		"type": "github",
+		"url": "https://github.com/sponsors/kjanat"
+	},
 	"license": "GPL-3.0-or-later",
 	"type": "module",
 	"exports": {
-		".": "./index.mjs"
+		".": "./index.mjs",
+		"./bin": "./bin.mjs",
+		"./package.json": "./package.json",
+		"./platforms.json": "./platforms.json"
 	},
 	"bin": {
 		"rshellcheck": "bin.mjs"

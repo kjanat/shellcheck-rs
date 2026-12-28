@@ -9,6 +9,7 @@ ghcup      = "0.2.6.2"
 hyperfine  = "2.0.0"
 rust       = "1.101.0"
 shellcheck = "0.12.0"
+uv         = "latest"
 
 [tool_alias]
 ghc        = "mise-ghcup:ghc"
@@ -20,26 +21,13 @@ shellcheck = "github:koalaman/shellcheck"
 [settings]
 lockfile = false
 
-[tasks.bench]
-description = "Prepare, measure, and report on ShellCheck candidates"
-run         = "uv run --no-project --with-editable ./benchmarks bench"
+[env]
+UV_PROJECT    = "{{ config_root }}/benchmarks"
+_.python.venv = { path = "{{ config_root }}/benchmarks/.venv" }
 
-[tasks."bench:prepare"]
-description = "Resolve and prepare benchmark candidates"
-run         = "uv run --no-project --with-editable ./benchmarks bench prepare"
-
-[tasks."bench:run"]
-description = "Measure binaries from the prepared benchmark plan"
-run         = "uv run --no-project --with-editable ./benchmarks bench run --plan .bench/plan.json"
-
-[tasks."bench:corpus"]
-description = "Generate the benchmark corpus"
-run         = "uv run --no-project --with-editable ./benchmarks bench corpus --out .bench/corpus"
-
-[tasks."bench:report"]
-description = "Regenerate a report from an existing benchmark run"
-run         = "uv run --no-project --with-editable ./benchmarks bench report"
+[wrappers]
+bench = { command = "uv", args = ["run", "bench"] }
 
 [tasks."bench:selftest"]
-description = "Test candidate preparation, measurement, and reporting"
-run         = "uv run --no-project --with-editable ./benchmarks python -m unittest discover -s benchmarks/tests -t benchmarks"
+description = "Test the benchmark harness"
+run         = "uv run python -m unittest discover -s benchmarks/tests -t benchmarks"

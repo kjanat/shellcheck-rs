@@ -11,38 +11,38 @@ Compare upstream ShellCheck with the handwritten Rust port and the GHC Core → 
 
 Requires Linux, [mise](https://mise.jdx.dev), git, and GNU time (`/usr/bin/time`). For cold upstream-head and h2r builds, install GHC's system dependencies (`libgmp-dev libnuma-dev zlib1g-dev pkg-config` on Debian/Ubuntu). The first h2r preparation can take several hours.
 
-Run these commands from the repository root. The dedicated `bench` mise environment and Python package do not add a lockfile or change the root Python workspace. Candidate checkouts still honor their own existing toolchain locks.
+Run these commands from the repository root. The `bench` mise environment points uv at `benchmarks/`, which has its own lockfile and virtual environment, apart from the root Python workspace. Candidate checkouts still honor their own existing toolchain locks.
 
 Preparation resolves the upstream default branch once per run. When its HEAD is the commit of the release tag matching `upstream-release`, the plan drops `upstream-head` and `upstream-release` becomes the baseline. The plan, `run.json` and the report state which case applied, with the commits.
 
 ```sh
 mise -E bench install
-mise -E bench run bench
+mise -E bench exec -- bench
 ```
 
 ## Work independently
 
 ```sh
-mise -E bench run bench -- prepare                           # resolve exact revisions; reuse or build
-mise -E bench run bench -- corpus --out .bench/corpus         # generate repeatable workloads
-mise -E bench run bench:run                                  # measure prepared binaries; no compilation
-mise -E bench run bench -- report .bench/results/<run>        # report from recorded samples; no compilation
+mise -E bench exec -- bench prepare                          # resolve exact revisions; reuse or build
+mise -E bench exec -- bench corpus --out .bench/corpus       # generate repeatable workloads
+mise -E bench exec -- bench run --plan .bench/plan.json      # measure prepared binaries; no compilation
+mise -E bench exec -- bench report .bench/results/<run>      # report from recorded samples; no compilation
 ```
 
-`bench` composes those stages. `mise -E bench run bench` invokes the same command. Each stage has `--help`. `bench prepare` writes the resolved plan to `.bench/plan.json`; `bench:run` uses that plan for candidate identities, baseline and notes. To use another plan, pass `mise -E bench run bench:run -- --plan path/to/plan.json`.
+`bench` composes those stages. Each stage has `--help`. `bench prepare` writes the resolved plan to `.bench/plan.json`; `bench run --plan` reads a plan for candidate identities, baseline and notes.
 
 For a focused run:
 
 ```sh
-mise -E bench run bench:run -- --scenarios startup,small --rounds 5 --runs 10 --warmup 3 --pin 2
+mise -E bench exec -- bench run --plan .bench/plan.json --scenarios startup,small --rounds 5 --runs 10 --warmup 3 --pin 2
 ```
 
 Prepare an already-built binary or a local checkout:
 
 ```sh
-mise -E bench run bench -- prepare --binary h2r=/path/to/rshellcheck
-mise -E bench run bench -- prepare --candidates h2r --source h2r=ports/h2r
-mise -E bench run bench -- prepare --verify
+mise -E bench exec -- bench prepare --binary h2r=/path/to/rshellcheck
+mise -E bench exec -- bench prepare --candidates h2r --source h2r=ports/h2r
+mise -E bench exec -- bench prepare --verify
 ```
 
 Explicit local binaries are labelled as supplied binaries. A local checkout records its revision, modified state, and source fingerprint. Preparation leaves that checkout's changes intact. Supply `--binary` and `--source` together when you can attest that the binary was built from that source. Paths and candidate names are defined in `src/bench/candidates.toml`.
@@ -64,12 +64,12 @@ Workloads cover startup, small/medium/large scripts, JSON formatting, and a batc
 CI also runs [Omarchy](https://github.com/omacom/omarchy) at the exact commit in [corpora.toml](src/bench/corpora.toml). The pinned snapshot contains **1,228 shell files and 119,468 lines**. Separate workloads cover runtime commands, installation scripts, migrations, tests, other shell files, the largest command, and the whole corpus in GCC and JSON formats. Test scripts are analyzed as source files; none of the Omarchy scripts are executed.
 
 ```sh
-mise -E bench run bench -- corpus --omarchy --out .bench/corpus
-mise -E bench run bench:run -- --scenarios omarchy-commands,omarchy-installation,omarchy-migrations
-mise -E bench run bench -- report .bench/results/<run>
+mise -E bench exec -- bench corpus --omarchy --out .bench/corpus
+mise -E bench exec -- bench run --plan .bench/plan.json --scenarios omarchy-commands,omarchy-installation,omarchy-migrations
+mise -E bench exec -- bench report .bench/results/<run>
 ```
 
-Use `mise -E bench run bench -- --omarchy` to compose preparation, corpus import, measurement, and reporting. An existing clean checkout at the pinned commit can supply the inputs with `bench corpus --omarchy --omarchy-source /path/to/omarchy --out .bench/corpus`; otherwise the importer uses `gh repo clone` and caches the checkout under `.bench/corpora/`. Authentication follows the normal `gh` configuration; CI supplies its read-only token.
+Use `mise -E bench exec -- bench --omarchy` to compose preparation, corpus import, measurement, and reporting. An existing clean checkout at the pinned commit can supply the inputs with `bench corpus --omarchy --omarchy-source /path/to/omarchy --out .bench/corpus`; otherwise the importer uses `gh repo clone` and caches the checkout under `.bench/corpora/`. Authentication follows the normal `gh` configuration; CI supplies its read-only token.
 
 Selection includes tracked shell extensions and shell shebangs, even without execute permission, plus the explicit Bash setup, UWSM, mkinitcpio, and Limine source patterns in `corpora.toml`. Readline `inputrc`, symlinks, and other languages are excluded. Every selected file gets a checksum. Reports show the source commit as a hyperlink, workload purpose, exact file and line counts, output diffs, and observed winners qualified by measurement status. Glob expansion uses the recorded input inventory, so unrelated files cannot enter a timed batch.
 
@@ -108,7 +108,7 @@ A `*.judge.json` file is there only when the judge ended by itself with one verd
 
 An output directory belongs to one run. A second run that wants the same `--out` stops with an error, also while the first is still busy. Runs on the same corpus wait for each other, so with one corpus the error comes only after the first run has ended. After an interrupted run you can use the directory again: the next run first removes the raw and pre-check files of the old one. A timeout, Ctrl-C or an error also stops every process that the run started, and removes its temporary files.
 
-`bench report` regenerates the report and statistics from `run.json`. For timing plots, use `uv run --no-project --with-editable "./benchmarks[plots]" bench report <run> --plots`. Archive a complete run under `benchmarks/results/`. The historical `2026-09-28-local` archive has no raw `run.json` and remains a historical snapshot.
+`bench report` regenerates the report and statistics from `run.json`. For timing plots, install the extra with `mise -E bench exec -- uv sync --extra plots`, then run `mise -E bench exec -- bench report <run> --plots`. Archive a complete run under `benchmarks/results/`. The historical `2026-09-28-local` archive has no raw `run.json` and remains a historical snapshot.
 
 ## Expensive builds and caching
 
@@ -129,10 +129,10 @@ The results go into one comment on the pull request. A new run first marks the n
 ## Development
 
 ```sh
-uv run --directory benchmarks --no-project --with-editable . python -m unittest discover -s tests -v
-uv run --directory benchmarks --no-project --with-editable . --with ruff ruff check src tests
-uv run --directory benchmarks --no-project --with-editable . --with ty ty check
+mise -E bench exec -- uv sync --extra plots
 mise -E bench run bench:selftest
+mise -E bench exec -- uv-ruff check benchmarks
+mise -E bench exec -- uv-ty check --project benchmarks
 kprint check
 ```
 

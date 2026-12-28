@@ -70,9 +70,8 @@ jobs:
       - uses: actions/checkout@v7
         with: { persist-credentials: false }
       - uses: kjanat/mise-action@v6
-        with: { install_args: "python uv hyperfine shellcheck node kprint" }
       - name: Test the benchmark suite
-        run: uv run --no-project --with-editable ./benchmarks python -m unittest discover -s benchmarks/tests -t benchmarks
+        run: mise run bench:selftest
       - name: Compare with the base branch
         id: pr
         if: github.event_name == 'pull_request'
@@ -102,10 +101,7 @@ jobs:
           echo "config=.bench/pr-candidates.toml" >> "${GITHUB_OUTPUT}"
       - name: Prepare bench plan
         env: { CONFIG: "${{ steps.pr.outputs.config && format('--config {0}', steps.pr.outputs.config) || '' }}" }
-        run: uv run --no-project --with-editable ./benchmarks bench prepare
-          --resolve-only
-          --plan .bench/plan.json
-          ${{ env.CONFIG }}
+        run: bench prepare --resolve-only --plan .bench/plan.json ${{ env.CONFIG }}
       - name: Resolve once
         id: plan
         env:
@@ -130,7 +126,6 @@ jobs:
       - uses: actions/checkout@v7
         with: { persist-credentials: false }
       - uses: kjanat/mise-action@v6
-        with: { install_args: "python uv shellcheck" }
       - uses: actions/download-artifact@v8
         with: { name: candidate-plan, path: .bench }
       - name: Restore binary
@@ -163,9 +158,11 @@ jobs:
           restore-keys: bench-dependencies-${{ matrix.name }}-${{ matrix.layers_key }}-
       - name: Install GHC system libraries
         if: matrix.cabal
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq libgmp-dev libnuma-dev zlib1g-dev pkg-config
+        run: sudo apt-get update -qq
+          && sudo apt-get install -y -qq
+          libgmp-dev libnuma-dev zlib1g-dev pkg-config
       - name: Prepare binary
-        run: uv run --no-project --with-editable ./benchmarks bench prepare --plan .bench/plan.json --candidates "${CANDIDATE}"
+        run: bench prepare --plan .bench/plan.json --candidates "${CANDIDATE}"
         env: { CANDIDATE: "${{ matrix.name }}" }
       - name: Save completed binary
         if: ${{ steps.binary.outputs.cache-hit != 'true' }}
@@ -195,11 +192,12 @@ jobs:
     needs: [resolve, prepare]
     runs-on: ubuntu-26.04
     timeout-minutes: 360
+    env:
+      out: .bench/results/ci
     steps:
       - uses: actions/checkout@v7
         with: { persist-credentials: false }
       - uses: kjanat/mise-action@v6
-        with: { install_args: "python uv hyperfine node kprint" }
       - name: Install runtime libraries
         run: sudo apt-get update -qq && sudo apt-get install -y -qq time libgmp10 libnuma1
       - uses: actions/download-artifact@v8
@@ -212,45 +210,50 @@ jobs:
           for directory in .bench/artifacts/prepared-*; do mv "${directory}" ".bench/prepared/${directory##*/prepared-}"; done
           # Artifacts drop the executable bit of every published binary, the judge included.
           find .bench/prepared -mindepth 3 -maxdepth 3 -type f \( -name rshellcheck -o -name judge \) -exec chmod +x {} +
-          uv run --no-project --with-editable ./benchmarks bench prepare --verify --plan .bench/plan.json
+          bench prepare --verify --plan .bench/plan.json
       - name: Read the Omarchy revision
         id: omarchy
-        run: uv run --no-project --with-editable ./benchmarks python
-          -c 'from bench.omarchy import spec; print(f"pin={spec().pin}")' >>"${GITHUB_OUTPUT}"
+        run: printf 'pin=%s\n'
+          "$(grep --only-matching --perl-regexp '^pin\s*=\s*"\K[0-9a-f]{40}' benchmarks/src/bench/corpora.toml)"
+          >>"${GITHUB_OUTPUT}"
       - name: Restore pinned Omarchy source
         uses: actions/cache@v6
         with:
           path: .bench/corpora/omarchy-source
           key: bench-corpus-omarchy-${{ runner.os }}-${{ steps.omarchy.outputs.pin }}
       - name: Generate workloads
-        run: uv run --no-project --with-editable ./benchmarks bench corpus --omarchy --out .bench/corpus
+        run: bench corpus --omarchy --out .bench/corpus
         env: { GH_TOKEN: "${{ github.token }}" }
       - name: Measure
         env:
           ROUNDS: ${{ inputs.rounds || '5' }}
           RUNS: ${{ inputs.runs || '4' }}
           WARMUP: ${{ inputs.warmup || '1' }}
-          MAX_RUN_SECONDS: ${{ inputs.max_run_seconds || (github.event_name == 'pull_request' && '5' || '30') }}
+          MAX_RUN_SECONDS: ${{ inputs.max_run_seconds || case(github.event_name == 'pull_request', '5', '30') }}
           SCENARIOS: ${{ inputs.scenarios && format('--scenarios {0}', inputs.scenarios) || '' }}
-        run: uv run --no-project --with-editable ./benchmarks bench run
+        run: bench run
           --plan .bench/plan.json
           --rounds "${ROUNDS}"
           --runs "${RUNS}"
           --warmup "${WARMUP}"
           --max-run-seconds "${MAX_RUN_SECONDS}"
           --h2r-budget-seconds 600
+          --out ${{ env.out }}
           ${{ env.SCENARIOS }}
-          --out .bench/results/ci
       - name: Report
-        run: uv run --no-project --with-editable ./benchmarks bench report .bench/results/ci
+        run: bench report ${{ env.out }}
       - uses: actions/upload-artifact@v7
         id: results
         if: ${{ !cancelled() }}
-        with: { name: bench-results, path: .bench/results/ci, include-hidden-files: true, retention-days: 90 }
+        with:
+          name: bench-results
+          path: ${{ env.out }}
+          include-hidden-files: true
+          retention-days: 90
       - name: Publish summary
         env: { ARTIFACT_URL: "${{ steps.results.outputs.artifact-url }}" }
-        run: uv run --no-project --with-editable ./benchmarks bench summary .bench/results/ci
-          --artifact-url "${ARTIFACT_URL}" >>"${GITHUB_STEP_SUMMARY}"
+        run: bench summary ${{ env.out }} --artifact-url "${ARTIFACT_URL}"
+          >>"${GITHUB_STEP_SUMMARY}"
 
   comment:
     name: Comment results
@@ -268,7 +271,6 @@ jobs:
       - uses: kjanat/mise-action@v6
         if: needs.measure.result == 'success'
         continue-on-error: true
-        with: { install_args: "python uv node kprint" }
       - uses: actions/download-artifact@v8
         if: needs.measure.result == 'success'
         continue-on-error: true

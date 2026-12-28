@@ -955,7 +955,9 @@ def measure(args: Args, resolved_plan: Plan | None = None) -> Path:
 
     corpus_manifest = args.corpus / "corpus.json"
     if not corpus_manifest.exists():
-        sys.exit(f"bench: {corpus_manifest} missing; run `mise run bench:corpus` first")
+        sys.exit(
+            f"bench: {corpus_manifest} missing; run `mise -E bench exec -- bench corpus --out .bench/corpus` first"
+        )
     corpus_info = CorpusManifest.model_validate_json(corpus_manifest.read_text())
 
     out = (
