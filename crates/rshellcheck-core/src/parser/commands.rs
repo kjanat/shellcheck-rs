@@ -2169,7 +2169,7 @@ impl Parser {
             // `called "variable assignment"` left behind is what names the
             // failure. An assignment that really has no value took the
             // `readEmptyLiteral` branch above.
-            self.read_normal_word(stk).await?
+            self.read_assigned_word(stk).await?
         };
         let id = self.next_id_between(start, op_start);
         Ok(Token::new(

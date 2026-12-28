@@ -426,6 +426,13 @@ pub enum InnerToken {
     T_Banged(Token),
     /// `T_BraceExpansion`: a `{a,b}` brace expansion.
     T_BraceExpansion(Vec<Token>),
+    /// The `{ ..; } always { ..; }` of zsh. The second group runs also where the first one returns.
+    T_Always {
+        /// The group before `always`.
+        attempt: Token,
+        /// The group after it.
+        always: Token,
+    },
     /// `T_BraceGroup`: a `{ ...; }` command group.
     T_BraceGroup(Vec<Token>),
     /// `T_CLOBBER`: the `>|` operator.
@@ -729,6 +736,7 @@ pub enum InnerToken {
 macro_rules! children_of {
     ($inner:expr, $visit:ident) => {{
         use InnerToken::T_AND_IF;
+        use InnerToken::T_Always;
         use InnerToken::T_AndIf;
         use InnerToken::T_Annotation;
         use InnerToken::T_Arithmetic;
@@ -838,7 +846,11 @@ macro_rules! children_of {
             | TC_Binary { lhs, rhs, .. }
             | TC_Or { lhs, rhs, .. }
             | T_AndIf { lhs, rhs }
-            | T_OrIf { lhs, rhs } => {
+            | T_OrIf { lhs, rhs }
+            | T_Always {
+                attempt: lhs,
+                always: rhs,
+            } => {
                 $visit(lhs)?;
                 $visit(rhs)?;
             }

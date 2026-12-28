@@ -379,6 +379,18 @@ impl Dialect {
         matches!(self, Self::Zsh)
     }
 
+    /// Whether `{ echo a }` and `{ echo a}` are groups. To the others that `}` is part of the command.
+    #[must_use]
+    pub const fn ends_a_group_without_a_semicolon(self) -> bool {
+        matches!(self, Self::Zsh)
+    }
+
+    /// Whether the shell has `{ ..; } always { ..; }`.
+    #[must_use]
+    pub const fn has_always_blocks(self) -> bool {
+        matches!(self, Self::Zsh)
+    }
+
     /// Whether the shell has only the loops of POSIX, without `for i in a; { ..; }`,
     /// `for ((;;))` and `select`.
     #[must_use]
@@ -438,6 +450,26 @@ mod tests {
             (1064, "f() if true; then :; fi", "posh"),
             (3010, "f() [[ a = a ]]", "dash bosh"),
             (1064, REFUSED, "sh dash posh bosh ksh mksh oksh loksh zsh"),
+        ]);
+    }
+
+    #[test]
+    fn each_shell_ends_a_group_its_own_way() {
+        const EVERY: &str = "sh dash busybox yash posh bosh ksh mksh oksh loksh osh brush bash";
+        assert_rows(&[
+            (1056, "f() { echo hi }", EVERY),
+            (1056, "{ echo a}", EVERY),
+            (1056, "{ { echo {a}} } | cat", EVERY),
+            (1056, "{ echo a}b }", EVERY),
+            (
+                1056,
+                "{ x=1}",
+                "sh dash busybox yash posh bosh ksh mksh oksh loksh zsh osh brush bash",
+            ),
+            (1089, "echo a}", "zsh"),
+            (1070, "{ echo a; } always { echo b; }", EVERY),
+            (1141, "{ echo a; } always { echo b; }", EVERY),
+            (2317, "f() { { return; } always { echo b; } }; f", ""),
         ]);
     }
 
@@ -547,6 +579,9 @@ mod tests {
             (1072, "{}", ""),
             (1072, "{} >f | cat", ""),
             (1072, "{}a", ""),
+            (1070, "{echo,a} b", "zsh"),
+            (1072, "{e,}cho a", "zsh"),
+            (1072, "{echo,{a,b}} | cat", ""),
             (
                 1072,
                 "if then :; fi",

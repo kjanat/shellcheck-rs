@@ -28,6 +28,7 @@ use reblessive::Stk;
 
 use super::located_syntax_error::NestedText;
 use super::located_syntax_error::TextInTheScript;
+use super::syntax_errors::ends_a_word;
 
 /// Whether the text ends with a `$` that starts an expansion: not one in `\$`, nor the end of `$$`.
 fn ends_with_a_dollar(text: &[char]) -> bool {
@@ -38,34 +39,48 @@ fn ends_with_a_dollar(text: &[char]) -> bool {
     dollars > 0 && (dollars - backslashes % 2) % 2 == 1
 }
 
+/// Whether the word was probably meant to close a block. `echo or else` is English.
+fn is_a_misplaced_keyword(word: &str) -> bool {
+    CLOSING_KEYWORDS.contains(&word) && !matches!(word, "else" | "elif")
+}
+
 impl Parser {
     // words
 
     /// `readNormalWord` = many1 word parts -> `T_NormalWord`
     pub(super) async fn read_normal_word(&mut self, stk: &mut Stk) -> PResult<Token> {
-        self.read_normalish_word(stk, |word| {
-            // `echo or else` is English.
-            CLOSING_KEYWORDS.contains(&word) && !matches!(word, "else" | "elif")
-        })
-        .await
+        let ends_at_a_brace = self.parse_dialect.ends_a_group_without_a_semicolon();
+        self.read_normalish_word(stk, is_a_misplaced_keyword, ends_at_a_brace)
+            .await
+    }
+
+    /// The value of an assignment, which keeps the `}` of `{ x=1}` in zsh too.
+    pub(super) async fn read_assigned_word(&mut self, stk: &mut Stk) -> PResult<Token> {
+        self.read_normalish_word(stk, is_a_misplaced_keyword, false)
+            .await
     }
 
     /// `readPatternWord`: only `esac` can be the keyword a case pattern was
     /// meant to close.
     pub(super) async fn read_pattern_word(&mut self, stk: &mut Stk) -> PResult<Token> {
-        self.read_normalish_word(stk, |word| word == "esac").await
+        self.read_normalish_word(stk, |word| word == "esac", false)
+            .await
     }
 
     pub(super) async fn read_normalish_word(
         &mut self,
         stk: &mut Stk,
         is_a_closing: fn(&str) -> bool,
+        ends_at_a_brace: bool,
     ) -> PResult<Token> {
         let start = self.pos();
         let pos = self.pos();
         let mut parts = Vec::new();
         loop {
             let before = self.idx;
+            if ends_at_a_brace && self.is_at_the_brace_of_a_group(&parts) {
+                break;
+            }
             if let Ok(p) = self.read_normal_word_part(stk).await {
                 parts.push(p);
             } else {
@@ -93,6 +108,19 @@ impl Parser {
         }
         let id = self.next_id_between(start, self.pos());
         Ok(Token::new(id, InnerToken::T_NormalWord(parts)))
+    }
+
+    /// Whether the `}` here ends both the word of these parts and the group around it, as in the
+    /// `{ echo a}` of zsh. The one of `{a}` belongs to the word.
+    fn is_at_the_brace_of_a_group(&self, parts: &[Token]) -> bool {
+        let count = |brace: &str| {
+            let is_one =
+                |part: &&Token| matches!(part.inner(), InnerToken::T_Literal(s) if s == brace);
+            parts.iter().filter(is_one).count()
+        };
+        self.peek() == Some('}')
+            && self.peek_at(1).is_none_or(ends_a_word)
+            && count("{") <= count("}")
     }
 
     pub(super) async fn read_normal_word_part(&mut self, stk: &mut Stk) -> PResult<Token> {
@@ -740,12 +768,42 @@ impl Parser {
     /// elements, or a single element whose literal string contains "..".
     /// Returns `Err` (leaving the input untouched) when it is not one.
     pub(super) async fn read_braced(&mut self, stk: &mut Stk) -> PResult<Token> {
-        let start = self.pos();
-        let m = self.mark();
-        if self.char('{').is_err() {
-            self.reset(m);
+        let index = self.idx;
+        if self.peek() != Some('{') {
+            self.fail_implicitly();
             return Err(());
         }
+        if let Some(Err(failure)) = self.brace_expansions.get(&index) {
+            // Reading the `{` drops the failure from before it.
+            self.failure.clone_from(failure);
+            return Err(());
+        }
+        let was_committed = self.committed;
+        let braced = self.read_new_braced(stk).await;
+        if self.committed == was_committed {
+            let answer = match braced {
+                Ok(_) => Ok(()),
+                Err(()) => Err(self.failure.clone()),
+            };
+            self.brace_expansions.insert(index, answer);
+        }
+        braced
+    }
+
+    /// Whether the `{` here starts a brace expansion, as in `{echo,a}`.
+    pub(super) async fn is_at_a_brace_expansion(&mut self, stk: &mut Stk) -> bool {
+        if let Some(answer) = self.brace_expansions.get(&self.idx) {
+            return answer.is_ok();
+        }
+        self.peek_ahead(stk, async |p, stk| stk.run(|stk| p.read_braced(stk)).await)
+            .await
+            .is_some()
+    }
+
+    async fn read_new_braced(&mut self, stk: &mut Stk) -> PResult<Token> {
+        let start = self.pos();
+        let m = self.mark();
+        self.char('{')?;
         // bracedElement `sepBy1` ','  — bracedElement always succeeds (`many`),
         // so there is at least one element.
         let mut elements = vec![self.read_braced_element(stk).await];

@@ -47,6 +47,7 @@ use std::cell::OnceCell;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
 
+use crate::ast::InnerToken::T_Always;
 use crate::ast::InnerToken::T_AndIf;
 use crate::ast::InnerToken::T_Annotation;
 use crate::ast::InnerToken::T_Arithmetic;
@@ -852,6 +853,7 @@ impl Builder {
             T_AndIf { lhs, rhs } => self.build_and_if(stk, lhs, rhs).await,
             T_OrIf { lhs, rhs } => self.build_or_if(stk, lhs, rhs).await,
             T_Assignment { .. } => self.build_assignment(stk, None, t).await,
+            T_Always { attempt, always } => self.build_always(stk, attempt, always).await,
             T_Backgrounded(b) | T_KshCoprocess(b) => self.build_background(stk, t, b).await,
             T_Backticked(body) => {
                 self.subshell(stk, id, "`..` expansion", async |b, stk| {
@@ -1163,6 +1165,16 @@ impl Builder {
         self.link_range(left, right);
         self.link_range(right, end);
         self.link_range(left, end)
+    }
+
+    /// `{ ..; } always { ..; }`: a `return` in the first group doesn't skip the second one.
+    async fn build_always(&mut self, stk: &mut Stk, attempt: &Token, always: &Token) -> Range {
+        let start = self.new_structural_node();
+        let attempt = self.build(stk, attempt).await;
+        self.link_range(start, attempt);
+        let always = self.build(stk, always).await;
+        self.link_range(start, always);
+        self.link_range(attempt, always)
     }
 
     /// `buildBackground`, for `T_Backgrounded` and `T_KshCoprocess`.

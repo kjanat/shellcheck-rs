@@ -321,6 +321,10 @@
 - `f() echo hi` and `f() [[ $1 ]]` are valid in `dash`, `ksh`, `zsh`, `mksh`, `bosh` and busybox,
   where they run. So are `&;` in `zsh`, `ksh` and `bosh`, and a `!` alone in `zsh`, `ksh` and `bosh`.
 - SC3040 also reports the options of bash that `zsh` refuses, such as `set -o posix`.
+- A brace expansion as a command, as in `{echo,hi} there`, is valid where the shell has them. ShellCheck and
+  the parser refused the script. Braces in braces, as in `{$({$(..)})}`, no longer take seconds to read.
+- zsh closes a group without a `;`, as in `f() { echo hi }`, and has `{ ..; } always { ..; }`. Both were syntax
+  errors here.
 - `{}` as the name of a command, as in `{} 2>/dev/null`, no longer ends the parse. Each shell reads
   it, and SC2288 reports it. Empty bodies such as `{ }`, `( )`, `do done` and `then fi`, empty
   conditions such as `while do`, and a `;` right after `then` or `do` are errors only in the shells

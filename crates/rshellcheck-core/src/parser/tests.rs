@@ -1948,6 +1948,15 @@ mod coproc_glob_dollar_tests {
         assert_eq!(expansions, 1);
     }
 
+    /// Each level read what it holds twice, so forty of them never ended.
+    #[test]
+    fn braces_in_braces_are_read_once() {
+        for (opening, closing) in [("echo {$(", ")}"), ("{$(", "),a} b")] {
+            let script = format!("{}true{}", opening.repeat(40), closing.repeat(40));
+            assert!(parse_script("-", &script).root.is_some(), "{opening}");
+        }
+    }
+
     #[test]
     fn a_brace_literal_that_starts_on_a_terminator_fails_past_it() {
         // `reluctantlyTill1`'s `notFollowedBy2 end`: `unexpecting` runs `try

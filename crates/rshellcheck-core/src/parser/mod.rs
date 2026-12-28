@@ -389,6 +389,9 @@ pub struct Parser {
     tests_by_word: BTreeMap<usize, conditions::TestError>,
     /// The index of each `[` that starts neither a test nor another command.
     tests_without_end: std::collections::BTreeSet<usize>,
+    /// Whether the `{` at an index starts a brace expansion, or else how the attempt failed. A brace that starts none is read again
+    /// as text, and so is each brace in it.
+    brace_expansions: std::collections::BTreeMap<usize, Result<(), Option<Failure>>>,
     /// The index of each `((` after a function name that opens no arithmetic. A command around it can
     /// be read twice.
     subshells_by_word: std::collections::BTreeSet<usize>,
@@ -595,6 +598,7 @@ impl Parser {
             test_redirections: Vec::new(),
             tests_by_word: BTreeMap::new(),
             tests_without_end: std::collections::BTreeSet::new(),
+            brace_expansions: std::collections::BTreeMap::new(),
             subshells_by_word: std::collections::BTreeSet::new(),
             coproc_body: None,
             body_for_dash: None,

@@ -45,11 +45,11 @@ impl Parser {
         let cmd = match c {
             Some('(') if self.peek_at(1) == Some('(') => self.read_ambiguous_arithmetic(stk).await,
             Some('(') => self.read_subshell(stk).await,
-            Some('{') if self.has_braces_as_a_word() => {
+            Some('{') if self.has_braces_as_a_word(stk).await => {
                 self.fail_implicitly();
                 Err(())
             }
-            Some('{') => self.read_brace_group(stk).await,
+            Some('{') => self.read_brace_group_and_always(stk).await,
             _ => {
                 // Each of these is a `tryWordToken`, whose missing-space
                 // warning outlives the attempt.
@@ -504,6 +504,22 @@ impl Parser {
         Ok(subshell)
     }
 
+    /// `{ ..; }`, and in zsh `{ ..; } always { ..; }`.
+    async fn read_brace_group_and_always(&mut self, stk: &mut Stk) -> PResult<Token> {
+        let start = self.pos();
+        let attempt = self.read_brace_group(stk).await?;
+        if !self.parse_dialect.has_always_blocks() || !self.keyword_ahead(stk, "always").await {
+            return Ok(attempt);
+        }
+        for _ in "always".chars() {
+            self.bump();
+        }
+        self.allspacing(stk).await;
+        let always = self.read_brace_group(stk).await?;
+        let id = self.next_id_between(start, self.pos());
+        Ok(Token::new(id, InnerToken::T_Always { attempt, always }))
+    }
+
     pub(super) async fn read_brace_group(&mut self, stk: &mut Stk) -> PResult<Token> {
         self.called(stk, Construct::BraceGroup, async |p, stk| {
             p.read_brace_group_body(stk).await
@@ -905,9 +921,12 @@ impl Parser {
         .await
     }
 
-    /// Whether `{}` stands here as the name of a command, which is what it is to most shells.
-    fn has_braces_as_a_word(&self) -> bool {
-        self.string_peek("{}") && !self.parse_dialect.starts_a_group_without_a_space()
+    /// Whether the `{` here starts a word, as in `{}` and `{echo,a} b`. To zsh it starts a group.
+    async fn has_braces_as_a_word(&mut self, stk: &mut Stk) -> bool {
+        let is_glued = self.peek_at(1).is_some_and(|next| !next.is_whitespace());
+        is_glued
+            && !self.parse_dialect.starts_a_group_without_a_space()
+            && (self.string_peek("{}") || self.is_at_a_brace_expansion(stk).await)
     }
 
     /// Whether a `}` stands here that closes the `{` before it. The `{}` of `f() {}` is a word to most
@@ -1624,7 +1643,8 @@ impl Parser {
         let takes_any_command = !has_keyword
             && !is_in_coproc
             && self.parse_dialect.takes_a_plain_command_as_a_function();
-        if self.peek() == Some('{') && !(takes_any_command && self.has_braces_as_a_word()) {
+        if self.peek() == Some('{') && !(takes_any_command && self.has_braces_as_a_word(stk).await)
+        {
             self.read_brace_group(stk).await
         } else if self.peek() == Some('(') {
             self.read_subshell(stk).await

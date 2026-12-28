@@ -1203,7 +1203,7 @@ impl Parser {
 
 const PUNCTUATION: &str = "(){}[];'\"`\n";
 
-fn ends_a_word(character: char) -> bool {
+pub(super) fn ends_a_word(character: char) -> bool {
     character.is_whitespace() || "&|<>".contains(character) || PUNCTUATION.contains(character)
 }
 
