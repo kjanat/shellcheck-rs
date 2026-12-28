@@ -10,18 +10,19 @@ use crate::script::tree::Token;
 use crate::shells::dialect::Dialect;
 use regex::Regex;
 
+/// `isPositional`: `$1`, `$@`, `$*` or their number `$#`.
+pub(crate) fn is_positional(name: &str) -> bool {
+    let is_a_number = |name: &str| !name.is_empty() && name.chars().all(|c| c.is_ascii_digit());
+    matches!(name, "*" | "@" | "#") || name != "0" && is_a_number(name)
+}
+
 /// `getUnmodifiedParameterExpansion`.
 pub(crate) fn get_unmodified_parameter_expansion(dialect: Dialect, t: &Token) -> Option<String> {
-    if let InnerToken::T_DollarBraced { op, .. } = &*t.inner {
-        let str = oversimplify_concat(op);
-        if get_braced_reference(dialect, &str) == str {
-            Some(str)
-        } else {
-            None
-        }
-    } else {
-        None
-    }
+    let InnerToken::T_DollarBraced { op, .. } = &*t.inner else {
+        return None;
+    };
+    let text = oversimplify_concat(op);
+    (get_braced_reference(dialect, &text) == text).then_some(text)
 }
 
 /// `getSingleUnmodifiedBracedString`.
@@ -29,17 +30,10 @@ pub(crate) fn get_single_unmodified_braced_string(
     dialect: Dialect,
     word: &Token,
 ) -> Option<String> {
-    let parts = get_word_parts(word);
-    if parts.len() == 1
-        && let InnerToken::T_DollarBraced { op, .. } = &*parts[0].inner
-    {
-        let contents = oversimplify_concat(op);
-        let name = get_braced_reference(dialect, &contents);
-        if contents == name {
-            return Some(contents);
-        }
+    match &get_word_parts(word)[..] {
+        [part] => get_unmodified_parameter_expansion(dialect, part),
+        _ => None,
     }
-    None
 }
 
 // predicates for SC2086
@@ -213,14 +207,8 @@ impl<'a> OtherText<'a> {
 
 /// `isUnmodifiedParameterExpansion`.
 pub(crate) fn is_unmodified_parameter_expansion(dialect: Dialect, t: &Token) -> bool {
-    match &*t.inner {
-        InnerToken::T_DollarBraced { braced: false, .. } => true,
-        InnerToken::T_DollarBraced { op, .. } => {
-            let str = oversimplify_concat(op);
-            get_braced_reference(dialect, &str) == str
-        }
-        _ => false,
-    }
+    matches!(&*t.inner, InnerToken::T_DollarBraced { braced: false, .. })
+        || get_unmodified_parameter_expansion(dialect, t).is_some()
 }
 
 #[cfg(test)]

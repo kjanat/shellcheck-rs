@@ -79,7 +79,7 @@ pub fn check_extra_masked_returns(params: &Parameters, root: &Token, out: &mut O
         let Some(original) = params.id_map.get(&t.id()) else {
             continue;
         };
-        if is_harmless_command(&t)
+        if hardly_ever_fails(&t)
             || is_checked_elsewhere(params, original)
             || is_mask_deliberate(params, original)
         {
@@ -114,7 +114,7 @@ fn remove_transparent_commands(t: &Token) -> Token {
     copy
 }
 
-fn is_harmless_command(t: &Token) -> bool {
+fn hardly_ever_fails(t: &Token) -> bool {
     const HARMLESS: [&str; 6] = ["echo", "basename", "dirname", "printf", "set", "shopt"];
     get_command_basename(t).is_some_and(|b| HARMLESS.contains(&b.as_str()))
 }

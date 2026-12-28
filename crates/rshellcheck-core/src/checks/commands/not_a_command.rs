@@ -314,7 +314,7 @@ fn leading_number_msg(out: &mut Out, id: Id) {
 
 /// Whether the command is a bare `[`. The parser reads it as a command where the operator comes from
 /// an expansion, and behind a redirection or an assignment.
-fn is_test_command(params: &Parameters, cmd: &Token) -> bool {
+fn is_a_bare_bracket(params: &Parameters, cmd: &Token) -> bool {
     let is_bare = params
         .token_positions
         .get(&cmd.id())
@@ -333,7 +333,7 @@ pub fn check_command_with_trailing_symbol(params: &Parameters, t: &Token, out: &
     let last = str.chars().last().unwrap_or('x');
     match str.as_str() {
         "." | ":" | " " | "//" => {}
-        "[" if is_test_command(params, cmd) => {}
+        "[" if is_a_bare_bracket(params, cmd) => {}
         "" => err(
             out,
             cmd.id(),

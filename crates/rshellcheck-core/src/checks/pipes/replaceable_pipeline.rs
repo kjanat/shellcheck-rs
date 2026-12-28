@@ -7,9 +7,9 @@ use crate::checks::finding::info;
 use crate::checks::finding::style;
 use crate::checks::finding::warn;
 use crate::facts::context::Parameters;
-use crate::script::commands::get_all_flags;
-use crate::script::commands::get_command;
+use crate::script::commands::command_flag_strings;
 use crate::script::commands::get_command_token_or_this;
+use crate::script::commands::simple_command_words;
 use crate::script::literals::oversimplify;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
@@ -46,7 +46,7 @@ pub fn check_pipe_pitfalls(_params: &Parameters, t: &Token, out: &mut Out) {
     // for ["ps", "grep"] -> SC2009
     for n in index_of_sublists(&["ps", "grep"], &names) {
         let ps = &commands[n];
-        let ps_flags = command_flag_strings(get_command(ps));
+        let ps_flags = flags_of(ps);
         if !ps_flags
             .iter()
             .any(|f| matches!(f.as_str(), "p" | "pid" | "q" | "quick-pid"))
@@ -117,8 +117,8 @@ fn has_parameter(args: &[String], string: &str) -> bool {
 
 /// The `for ["grep", "wc"]` arm of `checkPipePitfalls` (SC2126).
 fn check_grep_wc(grep: &Token, wc: &Token, out: &mut Out) {
-    let flags_grep = command_flag_strings(get_command(grep));
-    let flags_wc = command_flag_strings(get_command(wc));
+    let flags_grep = flags_of(grep);
+    let flags_wc = flags_of(wc);
     let grep_ok = flags_grep.iter().any(|f| {
         matches!(
             f.as_str(),
@@ -171,11 +171,9 @@ pub fn check_echo_wc(_params: &Parameters, t: &Token, out: &mut Out) {
     }
 }
 
-/// The flag strings of a command (`map snd . getAllFlags`), given a command token.
-fn command_flag_strings(cmd: Option<&Token>) -> Vec<String> {
-    cmd.map_or_else(Vec::new, |c| {
-        get_all_flags(c).into_iter().map(|(_, s)| s).collect()
-    })
+/// The flags of the command in `t`, if there is one.
+fn flags_of(t: &Token) -> Vec<String> {
+    simple_command_words(t).map_or_else(Vec::new, |words| command_flag_strings(words))
 }
 
 /// `indexOfSublists sub list` with "?" wildcard matching any element.

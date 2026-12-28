@@ -12,9 +12,10 @@ use std::collections::HashMap;
 
 /// `arguments`: the words after the command name.
 pub(crate) fn word_args(words: &[Token]) -> &[Token] {
-    &words[1..]
+    words.get(1..).unwrap_or_default()
 }
 
+/// `getAllFlags`, for the words of a command.
 pub(crate) fn word_flags(words: &[Token]) -> Vec<(&Token, String)> {
     get_flags_until_args(&|x| x == "--", word_args(words))
 }
@@ -199,11 +200,8 @@ pub(crate) fn is_command(t: &Token, str: &str) -> bool {
 
 /// The flags of `getAllFlags`, for the words of a command.
 pub(crate) fn command_flag_strings(words: &[Token]) -> Vec<String> {
-    let arguments = words.get(1..).unwrap_or_default();
-    get_flags_until_args(&|s| s == "--", arguments)
-        .into_iter()
-        .map(|(_, flag)| flag)
-        .collect()
+    let flags = word_flags(words).into_iter();
+    flags.map(|(_, flag)| flag).collect()
 }
 
 // helpers consolidated from the check batches (ports of AnalyzerLib)
@@ -211,7 +209,7 @@ pub(crate) fn command_flag_strings(words: &[Token]) -> Vec<String> {
 /// The words after the command name of a `T_SimpleCommand`.
 pub(crate) fn arguments(t: &Token) -> &[Token] {
     match &*t.inner {
-        InnerToken::T_SimpleCommand { words, .. } if !words.is_empty() => &words[1..],
+        InnerToken::T_SimpleCommand { words, .. } => word_args(words),
         InnerToken::T_AnonymousFunction { arguments, .. } => arguments,
         _ => &[],
     }

@@ -9,6 +9,7 @@ use crate::facts::context::Parameters;
 use crate::facts::context::path_iter;
 use crate::facts::context::should_ignore_code;
 use crate::facts::expansions::get_braced_modifier;
+use crate::facts::expansions::is_positional;
 use crate::facts::variables::StackData;
 use crate::facts::variables::token_variable_flow;
 use crate::script::literals::e4m;
@@ -79,14 +80,6 @@ pub fn check_unpassed_in_functions(params: &Parameters, root: &Token, out: &mut 
             &format!("{name} references arguments, but none are ever passed."),
         );
     }
-}
-
-/// `isPositional str`.
-fn is_positional(s: &str) -> bool {
-    s == "*"
-        || s == "@"
-        || s == "#"
-        || (!s.is_empty() && s != "0" && s.chars().all(|c| c.is_ascii_digit()))
 }
 
 /// `isDefaultValueModifier str`.

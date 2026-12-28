@@ -9,13 +9,14 @@ use crate::checks::finding::Out;
 use crate::checks::finding::err;
 use crate::checks::finding::warn;
 use crate::checks::registry::Check;
+use crate::facts::command_effects::filled_variables;
 use crate::facts::context::Parameters;
 use crate::facts::context::get_path;
 use crate::facts::places::always_runs_in;
 use crate::facts::places::always_runs_what_it_holds;
 use crate::facts::variables::StackData;
+use crate::script::commands::effective_arguments;
 use crate::script::commands::get_command_name;
-use crate::script::commands::get_command_name_and_token;
 use crate::script::commands::is_flag;
 use crate::script::commands::simple_command_words;
 use crate::script::commands::word_args;
@@ -133,13 +134,6 @@ fn only_asks(args: &[Token]) -> bool {
     )
 }
 
-/// The words behind the name of a command, also where that stands behind `command` or `builtin`.
-fn arguments<'a>(command: &Token, words: &'a [Token]) -> &'a [Token] {
-    let name = get_command_name_and_token(false, command).1.id();
-    let at = words.iter().position(|word| word.id() == name);
-    words.get(at.unwrap_or(0) + 1..).unwrap_or_default()
-}
-
 /// The text of a trap, which the shell of the script reads when the trap runs.
 fn parse_action(dialect: Dialect, action: &str) -> Option<Token> {
     let spec = ParseSpec {
@@ -186,7 +180,7 @@ fn cleans_up(root: &Token, is_a_cleanup: &dyn Fn(&str) -> bool) -> bool {
             return false;
         };
         let name = get_command_name(t);
-        let args = arguments(t, words);
+        let args = effective_arguments(t);
         let is_engine = match name.as_deref() {
             Some("rm" | "rmdir") => return true,
             Some("kill") if !only_passes_the_signal_on(args) && !only_asks(args) => return true,
@@ -698,20 +692,22 @@ fn trap_execution_is_visible(
         return false;
     };
     let safe_command = |name: &str, words: &[Token]| {
+        // An implicit `REPLY` is no variable that this asks about.
+        let sets_a_variable = || {
+            let filled = filled_variables(params.dialect, words);
+            filled
+                .iter()
+                .any(|filled| filled.name.as_deref() != Some("REPLY"))
+        };
         match name {
             name if DECLARATION_COMMANDS.contains(&name) => false,
             "eval" | "." | "source" | "unset" | "getopts" | "let" | "builtin" | "enable"
-            | "alias" | "unalias" | "trap" | "mapfile" | "readarray" | "wait" | "bind" => false,
-            "read" => words.len() == 1, // only the excluded implicit REPLY
+            | "alias" | "unalias" | "trap" | "wait" | "bind" => false,
             "command" => words
                 .get(1)
                 .and_then(get_literal_string)
                 .is_some_and(|s| matches!(s.as_str(), "-v" | "-V")),
-            "printf" => words
-                .get(1)
-                .and_then(get_literal_string)
-                .is_some_and(|s| !s.starts_with('-')),
-            _ => !name.is_empty(),
+            _ => !name.is_empty() && !sets_a_variable(),
         }
     };
     let mut opaque = false;

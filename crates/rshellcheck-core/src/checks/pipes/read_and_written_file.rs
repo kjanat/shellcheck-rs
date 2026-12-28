@@ -81,7 +81,7 @@ fn check_occurrences(params: &Parameters, x: &Token, u: &Token, out: &mut Out) {
     if special(x) {
         return;
     }
-    if is_harmless_command(params, x) || is_harmless_command(params, u) {
+    if can_have_the_file_twice(params, x) || can_have_the_file_twice(params, u) {
         return;
     }
     if contains_assignment(params, u) {
@@ -124,7 +124,7 @@ fn special(t: &Token) -> bool {
     oversimplify(t).concat().starts_with("/dev/")
 }
 
-fn is_harmless_command(params: &Parameters, arg: &Token) -> bool {
+fn can_have_the_file_twice(params: &Parameters, arg: &Token) -> bool {
     get_closest_command(params, arg)
         .and_then(get_command_basename)
         .is_some_and(|name| matches!(name.as_str(), "echo" | "mapfile" | "printf" | "sponge"))

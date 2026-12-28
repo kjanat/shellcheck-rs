@@ -29,6 +29,7 @@ use std::path::Path;
 use std::time::Duration;
 use std::time::Instant;
 
+use rshellcheck_core::Dialect;
 use rshellcheck_core::checks::registry;
 use rshellcheck_core::facts::context;
 use rshellcheck_core::facts::control_flow::CFGParameters;
@@ -143,7 +144,7 @@ fn time_port(script: &str, filename: &str) -> Result<Split, String> {
     let d_maps = t1.elapsed();
 
     let t2 = Instant::now();
-    let _cfg = analyze_control_flow(&CFGParameters::default(), &root);
+    let _cfg = analyze_control_flow(CFGParameters::default(), Dialect::DEFAULT, &root);
     let d_cfg = t2.elapsed();
 
     // Phase 4: the real `make_parameters`, which redoes both of the above.

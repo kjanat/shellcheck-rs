@@ -4,7 +4,7 @@ use crate::facts::control_flow::CFGParameters;
 use crate::facts::control_flow::InternalError;
 use crate::facts::data_flow::CFGAnalysis;
 use crate::facts::data_flow::ProgramState;
-use crate::facts::data_flow::analyze_control_flow_as;
+use crate::facts::data_flow::analyze_control_flow;
 use crate::facts::last_commands::LastCommands;
 use crate::facts::places::lead_type;
 use crate::facts::set_and_shopt::ShellOption;
@@ -445,7 +445,7 @@ pub fn make_parameters_as(
             // mutually-sourcing trees). See CFG.cfSourceAsBoundary.
             cf_source_as_boundary: extended_analysis_mode == ExtendedAnalysisMode::Local,
         };
-        match analyze_control_flow(cf_params, dialect, &root) {
+        match flow_of(cf_params, dialect, &root) {
             Ok(analysis) => (Some(analysis), None),
             Err(e) => (None, Some(e)),
         }
@@ -506,7 +506,8 @@ thread_local! {
         const { std::cell::Cell::new(None) };
 }
 
-fn analyze_control_flow(
+/// [`analyze_control_flow`], or the error that a test wants to see.
+fn flow_of(
     params: CFGParameters,
     dialect: Dialect,
     root: &Token,
@@ -515,7 +516,7 @@ fn analyze_control_flow(
     if let Some(error) = INJECTED_DATAFLOW_ERROR.with(std::cell::Cell::take) {
         return Err(error);
     }
-    analyze_control_flow_as(params, dialect, root)
+    analyze_control_flow(params, dialect, root)
 }
 
 /// `getExtendedAnalysisDirective`: the first `extended-analysis=` annotation, if any.

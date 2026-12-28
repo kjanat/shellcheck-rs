@@ -8,6 +8,7 @@ use crate::facts::expansions::OtherText;
 use crate::facts::expansions::after_an_index;
 use crate::facts::expansions::get_braced_modifier;
 use crate::facts::expansions::get_braced_reference;
+use crate::facts::expansions::is_positional;
 use crate::facts::references::stands_for;
 use crate::facts::words::may_become_multiple_args;
 use crate::facts::words::will_become_multiple_args;
@@ -523,8 +524,8 @@ fn texts_of_an_expansion<'a>(
     let text = oversimplify_concat(op);
     let name = get_braced_reference(dialect, &text);
     // `${#n}` is a number, and so is `$#`.
-    let is_number = text.len() > 1 && text.starts_with('#');
-    if is_number || !is_variable_name(dialect, &name) && !is_parameter(&name) {
+    let is_number = text.starts_with('#');
+    if is_number || !is_variable_name(dialect, &name) && !is_positional(&name) {
         return vec![vec![Piece::Number]];
     }
     // `${!n}` is what another variable holds.
@@ -603,11 +604,6 @@ fn other_texts<'a>(params: &Parameters, op: &Token, name: &str, scope: Scope<'a>
     let start = vec![vec![Piece::Text(start.to_string())]];
     let parts = parts.iter().map(|part| texts(params, part, scope));
     joined(std::iter::once(start).chain(parts))
-}
-
-/// Whether `name` is one of the arguments, or all of them.
-fn is_parameter(name: &str) -> bool {
-    matches!(name, "@" | "*") || name.parse::<usize>().is_ok_and(|number| number > 0)
 }
 
 /// Whether `word` is one argument, whatever its expansions give.

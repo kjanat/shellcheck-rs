@@ -2810,25 +2810,14 @@ fn node_range(g: &CFGraph) -> (Node, Node) {
     (mn, mx)
 }
 
-/// The abstract-interpretation entry point (Haskell `analyzeControlFlow`), for a bash script.
+/// The abstract-interpretation entry point (Haskell `analyzeControlFlow`). The dialect says which names
+/// are those of a variable.
 ///
 /// # Errors
 ///
 /// When an invariant of the graph or of the analysis does not hold, where
 /// upstream dies.
 pub fn analyze_control_flow(
-    params: &CFGParameters,
-    t: &Token,
-) -> Result<CFGAnalysis, InternalError> {
-    analyze_control_flow_as(params.clone(), Dialect::DEFAULT, t)
-}
-
-/// [`analyze_control_flow`] with the dialect that says which names are those of a variable.
-///
-/// # Errors
-///
-/// As [`analyze_control_flow`].
-pub fn analyze_control_flow_as(
     params: CFGParameters,
     dialect: Dialect,
     t: &Token,
@@ -3310,7 +3299,8 @@ mod tests {
         let out = parse_script("test.sh", src);
         let root = out.root.expect("parse produced a root");
         let params = CFGParameters::default();
-        let a = analyze_control_flow(&params, &root).expect("the analysis succeeds");
+        let a =
+            analyze_control_flow(params, Dialect::DEFAULT, &root).expect("the analysis succeeds");
         (a, root)
     }
 
