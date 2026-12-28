@@ -323,15 +323,32 @@ impl ProgramState {
     /// declaration makes, `scope` says where to look.
     #[must_use]
     pub fn variable_may_be_array(&self, var: &str, scope: Option<Scope>) -> bool {
+        self.variable_may_have(var, scope, |props| {
+            props.contains(&CFVariableProp::CFVPArray)
+        })
+    }
+
+    /// Whether `$var` may leave out elements of an array that the script did not mean to.
+    #[must_use]
+    pub fn variable_may_need_an_index(&self, var: &str) -> bool {
+        self.variable_may_have(var, None, |props| {
+            props.contains(&CFVariableProp::CFVPArray)
+                && !props.contains(&CFVariableProp::CFVPFirstElement)
+        })
+    }
+
+    fn variable_may_have(
+        &self,
+        var: &str,
+        scope: Option<Scope>,
+        has: impl Fn(&BTreeSet<CFVariableProp>) -> bool,
+    ) -> bool {
         let state = match scope {
             Some(Scope::GlobalScope) => self.global_values.lookup(var),
             Some(Scope::LocalScope) => self.local_values.lookup(var),
             Some(Scope::PrefixScope) | None => self.variable_state(var),
         };
-        state.is_some_and(|state| {
-            let mut sets = state.variable_properties.iter();
-            sets.any(|s| s.contains(&CFVariableProp::CFVPArray))
-        })
+        state.is_some_and(|state| state.variable_properties.iter().any(has))
     }
 
     /// See if any execution path declares the variable an integer (`declare -i`).
@@ -420,6 +437,15 @@ impl CFGAnalysis {
         self.node_to_data
             .get(&node)
             .is_some_and(|(before, _)| before.variable_may_be_array(name, scope))
+    }
+
+    /// Whether `$name` at `node` may need an index. See
+    /// [`ProgramState::variable_may_need_an_index`].
+    #[must_use]
+    pub fn may_need_an_index(&self, node: Node, name: &str) -> bool {
+        self.node_to_data
+            .get(&node)
+            .is_some_and(|(before, _)| before.variable_may_need_an_index(name))
     }
 
     /// Whether `target` always unconditionally runs after `base`.
@@ -740,26 +766,6 @@ fn remove_properties(props: &BTreeSet<CFVariableProp>, state: &VariableState) ->
     VariableState {
         variable_value: state.variable_value.clone(),
         variable_properties: new_props,
-    }
-}
-
-/// The state of a variable with these properties after a write.
-fn written_state(
-    value: &CFValue,
-    variable_value: VariableValue,
-    props: &VariableProperties,
-) -> VariableState {
-    let state = VariableState {
-        variable_value,
-        variable_properties: props.clone(),
-    };
-    let array = || BTreeSet::from([CFVariableProp::CFVPArray]);
-    match value {
-        CFValue::CFValueArray => add_properties(&array(), &state),
-        // A command such as `read` writes these. The first element is what the script means then.
-        CFValue::CFValueString | CFValue::CFValueInteger => remove_properties(&array(), &state),
-        // An assignment leaves the array as it is, with another first element.
-        CFValue::CFValueComputed(..) | CFValue::CFValueUninitialized => state,
     }
 }
 
@@ -1204,12 +1210,14 @@ struct Ctx {
     labels: IdMap<Node, CFNode>,
     pred_flow: IdMap<Node, Vec<Node>>,
     succ_all: IdMap<Node, Vec<Node>>,
+    /// Whether `a=5` leaves no array of `a`.
+    replaces_arrays: bool,
     /// The first internal error, after which the analysis is discarded.
     internal_error: Option<InternalError>,
 }
 
 impl Ctx {
-    fn new(graph: &CFGraph) -> Self {
+    fn new(graph: &CFGraph, dialect: Dialect) -> Self {
         let mut labels = IdMap::default();
         for (n, l) in &graph.nodes {
             labels.insert(*n, l.clone());
@@ -1234,6 +1242,7 @@ impl Ctx {
             labels,
             pred_flow,
             succ_all,
+            replaces_arrays: dialect.replaces_an_array_by_a_string(),
             internal_error: None,
         }
     }
@@ -1466,24 +1475,53 @@ impl Ctx {
             Scope::LocalScope | Scope::PrefixScope => self.write_local(name, val),
         }
     }
+    /// The state of a variable with these properties after a write.
+    fn written_state(&mut self, value: &CFValue, props: &VariableProperties) -> VariableState {
+        let state = VariableState {
+            variable_value: self.cf_value_to_variable_value(value),
+            variable_properties: props.clone(),
+        };
+        let array = BTreeSet::from([CFVariableProp::CFVPArray]);
+        let first_element = BTreeSet::from([CFVariableProp::CFVPFirstElement]);
+        match value {
+            CFValue::CFValueUninitialized => state,
+            CFValue::CFValueArray => {
+                add_properties(&array, &remove_properties(&first_element, &state))
+            }
+            _ if self.replaces_arrays => remove_properties(&(&array | &first_element), &state),
+            CFValue::CFValueString | CFValue::CFValueInteger => {
+                let with_first_element = |props: &BTreeSet<CFVariableProp>| {
+                    if props.is_superset(&array) {
+                        props | &first_element
+                    } else {
+                        props.clone()
+                    }
+                };
+                VariableState {
+                    variable_properties: props.iter().map(with_first_element).collect(),
+                    ..state
+                }
+            }
+            CFValue::CFValueComputed(..) => state,
+        }
+    }
     fn update_variable_value(&mut self, name: &str, value: &CFValue) {
-        let variable_value = self.cf_value_to_variable_value(value);
         let (props, scope) = self.read_variable_properties_with_scope(name);
-        let vs = written_state(value, variable_value, &props);
+        let vs = self.written_state(value, &props);
         match scope {
             Scope::GlobalScope => self.write_global(name, vs),
             Scope::LocalScope | Scope::PrefixScope => self.write_local(name, vs),
         }
     }
     fn update_global_value(&mut self, name: &str, value: &CFValue) {
-        let variable_value = self.cf_value_to_variable_value(value);
         let props = self.read_global_properties(name);
-        self.write_global(name, written_state(value, variable_value, &props));
+        let state = self.written_state(value, &props);
+        self.write_global(name, state);
     }
     fn update_local_value(&mut self, name: &str, value: &CFValue) {
-        let variable_value = self.cf_value_to_variable_value(value);
         let props = self.read_local_properties(name);
-        self.write_local(name, written_state(value, variable_value, &props));
+        let state = self.written_state(value, &props);
+        self.write_local(name, state);
     }
     fn update_prefix_value(&mut self, name: &str, value: &CFValue) {
         let variable_value = self.cf_value_to_variable_value(value);
@@ -2611,7 +2649,7 @@ pub fn analyze_control_flow_as(
         return Err(InternalError("Missing root"));
     };
 
-    let mut ctx = Ctx::new(&cfg.cf_graph);
+    let mut ctx = Ctx::new(&cfg.cf_graph, dialect);
     let env = create_environment_state(dialect);
 
     // The analysis recurses into function and subshell bodies as deep as the
@@ -2937,7 +2975,7 @@ mod tests {
                     .zip(&states)
                     .map(|(base, state)| patch_state(base, state))
                     .collect();
-                let mut ctx = Ctx::new(&cfg);
+                let mut ctx = Ctx::new(&cfg, Dialect::Bash);
                 let expected = internal_to_external(&ctx.merge_states_nonempty(&patched));
                 let merged = invocations.merge(&mut ctx, &states.iter().collect::<Vec<_>>());
                 for scope in [
@@ -2999,7 +3037,7 @@ mod tests {
         };
         let cfg = CFGraph::mk_graph(Vec::new(), Vec::new());
         for _ in 0..200 {
-            let mut ctx = Ctx::new(&cfg);
+            let mut ctx = Ctx::new(&cfg, Dialect::Bash);
             let forked = ctx.version_state(insert_global(
                 "x",
                 unset_variable_state(),
@@ -3037,7 +3075,7 @@ mod tests {
         let root = out.root.expect("parse produced a root");
         let params = CFGParameters::default();
         let cfg = build_graph_as(params, Dialect::Bash, &root).expect("the graph builds");
-        let mut ctx = Ctx::new(&cfg.cf_graph);
+        let mut ctx = Ctx::new(&cfg.cf_graph, Dialect::Bash);
         let mut reachable = new_internal_state();
         reachable.s_is_reachable = Some(true);
         ctx.do_merge(&reachable, &unreachable_state());
@@ -3048,7 +3086,7 @@ mod tests {
                 "Unexpected merge of reachable and unreachable state"
             ))
         );
-        let mut fresh = Ctx::new(&cfg.cf_graph);
+        let mut fresh = Ctx::new(&cfg.cf_graph, Dialect::Bash);
         fresh.merge_states_nonempty(&[]);
         assert_eq!(
             fresh.internal_error,

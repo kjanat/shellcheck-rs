@@ -12,6 +12,8 @@ use crate::ast_lib::oversimplify;
 use crate::ast_lib::script_shebang;
 use crate::dialect::Dialect;
 use crate::idhash::IdSet;
+use std::cell::OnceCell;
+use std::collections::HashSet;
 
 /// Which pipelines run their last command in the shell itself.
 #[derive(Debug, Clone, Default)]
@@ -34,7 +36,7 @@ impl LastCommands {
         }
         Self {
             in_the_shell: true,
-            in_a_child: Walk::default().run(root),
+            in_a_child: Walk::new(root).run(),
         }
     }
 
@@ -67,78 +69,166 @@ enum Runs {
 /// Where a token stands in the script.
 #[derive(Clone, Copy)]
 struct Place {
-    /// The shell of the script runs it, whatever happened before.
+    /// The shell or the subshell around it runs it, whatever happened before.
     is_always_run: bool,
     runs: Runs,
-    /// `set -m` works here. A subshell turns it off, except `$( )`.
+}
+
+/// The options of a shell at one place. A child starts with a copy, and its changes end with it.
+#[derive(Clone, Copy, Default)]
+struct Options {
+    can_have_lastpipe: bool,
     has_job_control: bool,
+    ever_ends_job_control: bool,
+}
+
+enum Step<'a> {
+    Visit(&'a Token, Place),
+    /// A command that a child runs.
+    Child(&'a Token, Place),
+    /// The end of a child, or of a function with this name, and what was there before it.
+    End {
+        function: Option<&'a str>,
+        before: Options,
+        /// The length of [`Walk::in_a_loop`].
+        in_a_loop: usize,
+    },
 }
 
 /// The options, read from the top of the script down.
 ///
 /// The last command runs in a child as long as no `shopt -s lastpipe` stands above it, and with
 /// `set -m`. Both count only where they are certain.
-#[derive(Default)]
-struct Walk {
-    can_have_lastpipe: bool,
-    has_job_control: bool,
-    ever_ends_job_control: bool,
+struct Walk<'a> {
+    root: &'a Token,
+    options: Options,
+    /// The words of the script, which the name of a function that never runs is not in.
+    words: OnceCell<HashSet<&'a str>>,
     in_a_child: IdSet<Id>,
     /// Those in a loop, which can come round after a `set +m` below them.
     in_a_loop: Vec<Id>,
 }
 
-impl Walk {
-    fn run(mut self, root: &Token) -> IdSet<Id> {
-        self.has_job_control =
+impl<'a> Walk<'a> {
+    fn new(root: &'a Token) -> Self {
+        let has_job_control =
             script_shebang(root).is_some_and(|line| shebang_has_short_flag(line, 'm'));
-        let mut pending = vec![(
+        Self {
             root,
-            Place {
-                is_always_run: true,
-                runs: Runs::Once,
-                has_job_control: true,
+            options: Options {
+                has_job_control,
+                ..Options::default()
             },
-        )];
-        while let Some((t, place)) = pending.pop() {
+            words: OnceCell::new(),
+            in_a_child: IdSet::default(),
+            in_a_loop: Vec::new(),
+        }
+    }
+
+    fn run(mut self) -> IdSet<Id> {
+        let place = Place {
+            is_always_run: true,
+            runs: Runs::Once,
+        };
+        let mut pending = vec![Step::Visit(self.root, place)];
+        while let Some(step) = pending.pop() {
             let from = pending.len();
-            self.visit(t, place, &mut pending);
+            match step {
+                Step::Visit(t, place) => self.visit(t, place, &mut pending),
+                Step::Child(t, place) => {
+                    let end = self.end_of(None);
+                    self.options.has_job_control = false;
+                    let inside = Place {
+                        is_always_run: true,
+                        ..place
+                    };
+                    pending.extend([Step::Visit(t, inside), end]);
+                }
+                Step::End {
+                    function,
+                    before,
+                    in_a_loop,
+                } => {
+                    if function.is_none_or(|name| !self.has_word(name)) {
+                        if self.options.ever_ends_job_control && !before.ever_ends_job_control {
+                            self.in_a_loop.truncate(in_a_loop);
+                        }
+                        self.options = before;
+                    }
+                }
+            }
             pending[from..].reverse();
         }
-        if !self.ever_ends_job_control {
+        if !self.options.ever_ends_job_control {
             self.in_a_child.extend(self.in_a_loop);
         }
         self.in_a_child
     }
 
-    fn visit<'a>(&mut self, t: &'a Token, place: Place, pending: &mut Vec<(&'a Token, Place)>) {
+    /// Whether `name` is a word of the script, or stands in one, as in `trap 'f; g' EXIT`.
+    fn has_word(&self, name: &str) -> bool {
+        let words = self.words.get_or_init(|| {
+            let mut words = HashSet::new();
+            let mut pending = vec![self.root];
+            while let Some(t) = pending.pop() {
+                if let InnerToken::T_Literal(text)
+                | InnerToken::T_SingleQuoted(text)
+                | InnerToken::T_DollarSingleQuoted(text) = &*t.inner
+                {
+                    words.extend(text.split(|c: char| c.is_whitespace() || ";&|(){}".contains(c)));
+                }
+                t.inner.for_each_child(|child| pending.push(child));
+            }
+            words
+        });
+        words.contains(name)
+    }
+
+    const fn end_of(&self, function: Option<&'a str>) -> Step<'a> {
+        Step::End {
+            function,
+            before: self.options,
+            in_a_loop: self.in_a_loop.len(),
+        }
+    }
+
+    fn visit(&mut self, t: &'a Token, place: Place, pending: &mut Vec<Step<'a>>) {
         let mut inside = Place {
             is_always_run: place.is_always_run && always_runs_what_it_holds(t),
             ..place
         };
+        let mut end = None;
         match &*t.inner {
             // The command that reads the file, and then what is in there.
             InnerToken::T_SourceCommand { included, .. } => {
-                pending.push((included, place));
+                pending.push(Step::Visit(included, place));
                 return;
             }
             InnerToken::T_Pipeline { commands, .. } => {
                 if let [leading @ .., last] = &commands[..] {
                     let has_a_child = !leading.is_empty() && self.starts_a_child(t.id(), place);
-                    let in_a_child = Place {
-                        has_job_control: false,
-                        ..inside
-                    };
-                    pending.extend(leading.iter().map(|command| (command, in_a_child)));
-                    pending.push((last, if has_a_child { in_a_child } else { place }));
+                    let last_child = has_a_child.then_some(last);
+                    for command in leading.iter().chain(last_child) {
+                        pending.push(Step::Child(command, place));
+                    }
+                    if !has_a_child {
+                        pending.push(Step::Visit(last, place));
+                    }
                 }
                 return;
             }
             InnerToken::T_SimpleCommand { words, .. } if !words.is_empty() => {
                 self.switch(t, place);
             }
-            InnerToken::T_Function { .. } | InnerToken::T_BatsTest { .. } => {
+            InnerToken::T_Function { name, .. } => {
                 inside.runs = Runs::InAFunction;
+                end = Some(self.end_of(Some(name)));
+            }
+            InnerToken::T_BatsTest { .. } => inside.runs = Runs::InAFunction,
+            // The commands in `$( )` keep `set -m`.
+            InnerToken::T_DollarExpansion(_) | InnerToken::T_Backticked(_) => {
+                end = Some(self.end_of(None));
+                inside.is_always_run = true;
             }
             InnerToken::T_WhileExpression { .. }
             | InnerToken::T_UntilExpression { .. }
@@ -153,15 +243,20 @@ impl Walk {
             | InnerToken::T_Backgrounded(_)
             | InnerToken::T_ProcSub { .. }
             | InnerToken::T_CoProcBody(_)
-            | InnerToken::T_KshCoprocess(_) => inside.has_job_control = false,
+            | InnerToken::T_KshCoprocess(_) => {
+                end = Some(self.end_of(None));
+                self.options.has_job_control = false;
+                inside.is_always_run = true;
+            }
             _ => {}
         }
         t.inner
-            .for_each_child(|child| pending.push((child, inside)));
+            .for_each_child(|child| pending.push(Step::Visit(child, inside)));
+        pending.extend(end);
     }
 
     fn starts_a_child(&mut self, pipeline: Id, place: Place) -> bool {
-        let has_job_control = self.has_job_control && place.has_job_control;
+        let has_job_control = self.options.has_job_control;
         match place.runs {
             Runs::InAFunction => false,
             Runs::InALoop => {
@@ -171,7 +266,7 @@ impl Walk {
                 false
             }
             Runs::Once => {
-                let starts_one = has_job_control || !self.can_have_lastpipe;
+                let starts_one = has_job_control || !self.options.can_have_lastpipe;
                 if starts_one {
                     self.in_a_child.insert(pipeline);
                 }
@@ -187,16 +282,16 @@ impl Walk {
             || matches!(name.as_deref(), Some("set" | "shopt"))
                 && oversimplify(command).iter().any(|word| word.contains('$'));
         match option_switch(command, "lastpipe", None) {
-            Some(false) if place.is_always_run => self.can_have_lastpipe = false,
-            Some(true) => self.can_have_lastpipe = true,
-            _ => self.can_have_lastpipe |= can_do_both,
+            Some(false) if place.is_always_run => self.options.can_have_lastpipe = false,
+            Some(true) => self.options.can_have_lastpipe = true,
+            _ => self.options.can_have_lastpipe |= can_do_both,
         }
         match option_switch(command, "monitor", Some('m')) {
-            Some(true) if place.is_always_run => self.has_job_control = true,
+            Some(true) if place.is_always_run => self.options.has_job_control = true,
             Some(true) => {}
             switched if switched == Some(false) || can_do_both => {
-                self.has_job_control = false;
-                self.ever_ends_job_control = true;
+                self.options.has_job_control = false;
+                self.options.ever_ends_job_control = true;
             }
             _ => {}
         }
@@ -241,6 +336,26 @@ mod tests {
             (format!("f() {{ {READ}; }}; {ON}; f"), false),
             (format!("while a; do {READ}; {ON}; done"), false),
             (format!("eval \"$1\"; {READ}; {ON}"), false),
+            // What a child switches ends with it.
+            (format!("{ON}; set -m; (set +m); {READ}"), true),
+            (format!("{ON}; set -m; y=$(set +m); {READ}"), true),
+            (format!("{ON}; set -m; set +m | cat; {READ}"), true),
+            (format!("{ON}; set -m; cat | set +m; {READ}"), true),
+            (format!("{ON}; set -m; {{ set +m; }} & wait; {READ}"), true),
+            (
+                format!("{ON}; set -m; for i in 1 2; do (set +m); {READ}; done"),
+                true,
+            ),
+            (format!("{ON}; (shopt -u lastpipe); {READ}"), false),
+            (format!("{ON}; (shopt -u lastpipe; {READ})"), true),
+            (format!("{ON}; (set -m; {READ})"), true),
+            (format!("(shopt -s lastpipe); {READ}"), true),
+            (format!("{ON}; set -m; f() {{ set +m; }}; {READ}"), true),
+            (format!("{ON}; set -m; f() {{ set +m; }}; f; {READ}"), false),
+            (
+                format!("{ON}; set -m; f() {{ set +m; }}; trap 'f; a' INT; {READ}"),
+                false,
+            ),
             (format!("shopt -s \"$1\"; {READ}; {ON}"), false),
             (format!("f() {{ {ON}; }}; f; {READ}"), false),
         ] {

@@ -252,6 +252,8 @@ pub enum CFVariableProp {
     CFVPExport,
     /// An indexed array.
     CFVPArray,
+    /// An array whose first element a command such as `read` wrote. `$a` is that text then.
+    CFVPFirstElement,
     /// An associative array.
     CFVPAssociative,
     /// Declared integer with `declare -i`.

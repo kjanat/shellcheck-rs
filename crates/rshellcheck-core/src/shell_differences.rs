@@ -72,6 +72,12 @@ impl Dialect {
         )
     }
 
+    /// Whether `a=(1 2); a=5` leaves no array. In the others, only the first element becomes 5.
+    #[must_use]
+    pub const fn replaces_an_array_by_a_string(self) -> bool {
+        matches!(self, Self::Zsh | Self::Osh | Self::Yash)
+    }
+
     /// Whether `read -A` reads an array. bash, osh and brush have `read -a` and `mapfile`.
     #[must_use]
     pub const fn reads_arrays_with_a_capital_a(self) -> bool {

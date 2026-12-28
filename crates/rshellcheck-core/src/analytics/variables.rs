@@ -123,7 +123,7 @@ pub(super) fn check_array_without_index(params: &Parameters, root: &Token, out: 
             };
             let is_array = effects_of(t.id()).any(|(node, effect)| {
                 matches!(effect, CFEffect::CFReadVariable(read) if *read == name)
-                    && analysis.may_be_array(*node, &name, None)
+                    && analysis.may_need_an_index(*node, &name)
             });
             if is_array {
                 warn_about_expanded_array(t, out);

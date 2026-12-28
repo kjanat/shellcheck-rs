@@ -2944,3 +2944,22 @@ fn a_here_document_in_a_trap_has_its_place_in_the_script() {
     };
     assert!(!parse_script_detailed(&spec).here_documents[0].has_end_token);
 }
+
+/// bash, ksh and mksh leave the other elements of `a` as they are. zsh, osh and yash replace it.
+#[test]
+fn an_array_stays_one_when_a_command_writes_its_first_element() {
+    for (script, in_bash, in_osh) in [
+        ("a=(1 2); read -r a; echo \"$a\"", &[][..], &[][..]),
+        ("a=(1 2); read -r a; a+=b; echo \"$a\"", &[2179], &[]),
+        ("a=(1 2); read -r a; a=b; echo \"$a\"", &[2178], &[]),
+        ("a=(1 2); read -r a; a+=(b); echo \"$a\"", &[2128], &[2128]),
+        ("a=(1 2); a=5; echo \"$a\"", &[2178, 2128], &[2178]),
+        ("a=(1 2); printf -v a 5; echo \"$a\"; a+=6", &[2179], &[]),
+    ] {
+        for (dialect, expected) in [(Dialect::Bash, in_bash), (Dialect::Osh, in_osh)] {
+            let mut found = codes_as(Some(dialect), script);
+            found.retain(|code| [2128, 2178, 2179].contains(code));
+            assert_eq!(found, expected, "{dialect:?}: {script}");
+        }
+    }
+}
