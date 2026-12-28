@@ -92,6 +92,9 @@ know nothing about shell scripts, such as the hasher.
 - No function has a branch per shell. If one grows them, make it a method.
 - Every shell gives every field and every method. Neither has a default, so that a
   new one doesn't compile until each shell has an answer.
+- A shell has one implementation for all its versions. What differs between them
+  is in a struct of its own in the file of that shell, which says since or until
+  which version something holds. There is no `Bash52` next to a `Bash53`.
 - One `match` turns the name of a shell into its implementation. There is no
   second one.
 - A shell can start from the answers of a related one and list what differs. Do
