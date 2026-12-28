@@ -22,7 +22,10 @@ pub fn check_array_assignment_indices(params: &Parameters, t: &Token, out: &mut 
         && indices.is_empty()
         && let InnerToken::T_Array(list) = &*value.inner
     {
-        let is_assoc = params.associative_arrays().contains(var);
+        // `declare -A a=(..)` makes the array.
+        let command = params.parent(t);
+        let command = command.filter(|t| matches!(&*t.inner, InnerToken::T_SimpleCommand { .. }));
+        let is_assoc = params.is_associative_after(var, command.unwrap_or(t));
         for el in list {
             caai_check_element(params, is_assoc, el, out);
         }

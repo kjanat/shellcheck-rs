@@ -204,6 +204,10 @@ impl Shell for Oksh {
         BUILTINS.variables.contains(&name)
     }
 
+    fn own_variables(&self) -> &'static [&'static str] {
+        &[]
+    }
+
     fn options_by_their_start(&self) -> Option<&'static [&'static str]> {
         None
     }

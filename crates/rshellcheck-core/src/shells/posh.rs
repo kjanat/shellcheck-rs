@@ -176,6 +176,10 @@ impl Shell for Posh {
         false
     }
 
+    fn own_variables(&self) -> &'static [&'static str] {
+        &["POSH_VERSION"]
+    }
+
     fn options_by_their_start(&self) -> Option<&'static [&'static str]> {
         None
     }

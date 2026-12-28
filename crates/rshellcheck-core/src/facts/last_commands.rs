@@ -99,6 +99,8 @@ impl Options {
 }
 
 enum Step<'a> {
+    /// Run the command that has these words.
+    Run(&'a Token, &'a [Token], Place),
     Visit(&'a Token, Place),
     /// A command that a child runs.
     Child(&'a Token, Place),
@@ -169,6 +171,10 @@ impl<'a> Walk<'a> {
             let from = pending.len();
             match step {
                 Step::Visit(t, place) => self.visit(t, place, &mut pending),
+                Step::Run(t, words, place) => {
+                    self.switch(t, place);
+                    self.call(words, place);
+                }
                 Step::Child(t, place) => {
                     let end = self.end_of();
                     self.options.has_job_control = Some(false);
@@ -256,9 +262,9 @@ impl<'a> Walk<'a> {
                 }
                 return;
             }
+            // The shell expands the words first.
             InnerToken::T_SimpleCommand { words, .. } if !words.is_empty() => {
-                self.switch(t, place);
-                self.call(words, place);
+                end = Some(Step::Run(t, words, place));
             }
             // A call runs it.
             InnerToken::T_Function { .. } => return,
@@ -386,6 +392,8 @@ mod tests {
                 false,
             ),
             (format!("{ON}; set -m; {READ}"), true),
+            (format!("{ON}; set -m \"$({READ})\""), false),
+            (format!("{ON}; set -m; set +m \"$({READ})\""), true),
             (format!("{ON}; set -o monitor; {READ}"), true),
             (format!("{ON}; set -em; {{ {READ}; }}"), true),
             (format!("{ON}; set -m; set +m; {READ}"), false),

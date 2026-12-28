@@ -5,14 +5,11 @@
 use crate::checks::finding::Out;
 use crate::checks::finding::warn;
 use crate::facts::context::Parameters;
-use crate::script::keywords::ARITHMETIC_BINARY_TEST_OPS;
-use crate::script::tree::ConditionType;
-use crate::script::tree::InnerToken;
+use crate::facts::nested_indices::indices_with_backslashes;
 use crate::script::tree::Token;
 use crate::shells::feature::Feature;
 
-/// SC9006: `$((a[b[0]] + $i))`. Where the shell expands something in the expression, bash 5.2 to
-/// 5.3.2 puts backslashes before the brackets in an index, and then can't read `b\[0\]`.
+/// SC9006: `$((a[b[0]] + $i))`. Bash 5.2 to 5.3.2 can't read `b\[0\]`.
 pub fn check_index_in_an_index(params: &Parameters, t: &Token, out: &mut Out) {
     if !(params.dialect)
         .support(Feature::BreaksOnAnIndexInAnIndex)
@@ -20,162 +17,14 @@ pub fn check_index_in_an_index(params: &Parameters, t: &Token, out: &mut Out) {
     {
         return;
     }
-    let report = |place: &Token, out: &mut Out| {
+    for place in indices_with_backslashes(params, t) {
         warn(
             out,
             place.id(),
             9006,
             "Bash 5.2 to 5.3.2 can't read an index in an index here. Use $((..)) around the inner array.",
         );
-    };
-    // The key of an associative array is a text.
-    let state = params.state_before(t);
-    let is_associative = |name: &str| {
-        let state = state.filter(|state| state.knows(name));
-        state.map_or_else(
-            || params.associative_arrays().contains(name),
-            |state| state.may_be_associative(name),
-        )
-    };
-    let expressions = match &*t.inner {
-        InnerToken::T_DollarArithmetic(inner)
-        | InnerToken::T_Arithmetic(inner)
-        | InnerToken::T_DollarBracket(inner) => vec![inner],
-        InnerToken::T_ForArithmetic {
-            init, cond, step, ..
-        } => vec![init, cond, step],
-        // `[[ a[b[0]] -gt 1 ]]`, where bash always puts the backslashes.
-        InnerToken::TC_Binary {
-            typ: ConditionType::DoubleBracket,
-            op,
-            lhs,
-            rhs,
-        } if ARITHMETIC_BINARY_TEST_OPS.contains(&op.as_str()) => {
-            for operand in [lhs, rhs] {
-                if has_an_index_in_an_index(operand, is_associative) {
-                    report(operand, out);
-                }
-            }
-            return;
-        }
-        _ => return,
-    };
-    for expression in expressions {
-        let (has_expansion, nested) = expansions_and_nested_indices(expression, is_associative);
-        for index in nested.iter().filter(|_| has_expansion) {
-            report(index, out);
-        }
     }
-}
-
-/// Whether the shell expands something in an arithmetic expression, and the arrays with an index that
-/// stand in the index of another one. What is in an expansion is an expression of its own.
-fn expansions_and_nested_indices(
-    expression: &Token,
-    is_associative: impl Fn(&str) -> bool,
-) -> (bool, Vec<&Token>) {
-    #[derive(Clone, Copy, PartialEq)]
-    enum In {
-        TheExpression,
-        AnIndex,
-        AKey,
-    }
-    let mut has_expansion = false;
-    let mut nested = Vec::new();
-    let mut left = vec![(expression, In::TheExpression)];
-    while let Some((t, place)) = left.pop() {
-        let (has_an_index, is_a_key) = match &*t.inner {
-            InnerToken::T_DollarBraced { .. }
-            | InnerToken::T_DollarExpansion(_)
-            | InnerToken::T_DollarBraceCommandExpansion { .. }
-            | InnerToken::T_Backticked(_)
-            | InnerToken::T_DollarArithmetic(_)
-            | InnerToken::T_DollarBracket(_) => {
-                has_expansion = true;
-                continue;
-            }
-            InnerToken::TA_Variable { name, indices } => (
-                !indices.is_empty(),
-                !indices.is_empty() && is_associative(name),
-            ),
-            // The index of `${name}[0]`.
-            InnerToken::TA_Expansion(pieces) => {
-                let is_index = |piece: &Token| matches!(&*piece.inner, InnerToken::TA_Sequence(_));
-                (pieces.iter().any(is_index), false)
-            }
-            _ => (false, false),
-        };
-        if has_an_index && place == In::AnIndex {
-            nested.push(t);
-        }
-        let inside = match place {
-            In::AKey => In::AKey,
-            _ if has_an_index && is_a_key => In::AKey,
-            _ if has_an_index => In::AnIndex,
-            _ => place,
-        };
-        t.inner.for_each_child(|child| left.push((child, inside)));
-    }
-    (has_expansion, nested)
-}
-
-/// Whether an operand of `[[ .. -gt .. ]]` has an array with an index in the index of another one.
-/// An expansion gives a value. Bash finds no index where the `[` stands in single quotes.
-fn has_an_index_in_an_index(operand: &Token, is_associative: impl Fn(&str) -> bool) -> bool {
-    enum Bracket {
-        Index,
-        Key,
-        Other,
-    }
-    // The characters, and whether each stands in single quotes.
-    let mut text = Vec::new();
-    let mut pending = vec![operand];
-    while let Some(part) = pending.pop() {
-        let mut add = |part: &str, is_quoted| text.extend(part.chars().map(|c| (c, is_quoted)));
-        match &*part.inner {
-            InnerToken::T_NormalWord(parts) | InnerToken::T_DoubleQuoted(parts) => {
-                pending.extend(parts.iter().rev());
-            }
-            InnerToken::T_Literal(literal) | InnerToken::T_Glob(literal) => add(literal, false),
-            InnerToken::T_SingleQuoted(literal) | InnerToken::T_DollarSingleQuoted(literal) => {
-                add(literal, true);
-            }
-            // The value can be a name.
-            InnerToken::T_DollarBraced { .. } => add("_", false),
-            _ => add(" ", false),
-        }
-    }
-    let mut open = Vec::new();
-    let mut name = String::new();
-    for (character, is_quoted) in text {
-        match character {
-            '[' => {
-                let has_an_index = !name.is_empty();
-                let is_in_a_key = open.iter().any(|bracket| matches!(bracket, Bracket::Key));
-                let is_in_an_index = open.iter().any(|bracket| matches!(bracket, Bracket::Index));
-                if has_an_index && is_in_an_index && !is_in_a_key {
-                    return true;
-                }
-                open.push(if !has_an_index || is_quoted {
-                    Bracket::Other
-                } else if is_associative(&name) {
-                    Bracket::Key
-                } else {
-                    Bracket::Index
-                });
-            }
-            ']' => {
-                open.pop();
-            }
-            _ if character.is_alphanumeric() || character == '_' => {
-                name.push(character);
-                continue;
-            }
-            _ => {}
-        }
-        name.clear();
-    }
-    false
 }
 
 #[cfg(test)]

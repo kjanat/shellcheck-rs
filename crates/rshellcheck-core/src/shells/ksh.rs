@@ -186,6 +186,10 @@ impl Shell for Ksh {
         false
     }
 
+    fn own_variables(&self) -> &'static [&'static str] {
+        &["JOBMAX", "KSH_VERSION"]
+    }
+
     fn options_by_their_start(&self) -> Option<&'static [&'static str]> {
         Some(OPTIONS)
     }

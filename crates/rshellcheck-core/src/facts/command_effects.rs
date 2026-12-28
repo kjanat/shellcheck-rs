@@ -355,6 +355,13 @@ pub fn get_modified_variable_command(
             })
             .into_iter()
             .collect(),
+        "test" => tested_names(args)
+            .filter_map(|word| {
+                let variable = get_variable_for_test_dash_v(dialect, word)?;
+                let value = DataType::DataString(DataSource::SourceChecked);
+                Some((base.clone(), word.clone(), variable, value))
+            })
+            .collect(),
         _ => filled_variables(dialect, words)
             .into_iter()
             .filter_map(|filled| {
@@ -415,6 +422,12 @@ pub(crate) fn get_referenced_variable_command(
                 vec![]
             }
         }
+        "test" => tested_names(rest)
+            .filter_map(|word| {
+                let variable = get_variable_for_test_dash_v(dialect, word)?;
+                Some((base.clone(), word.clone(), variable))
+            })
+            .collect(),
         "trap" => rest.first().map_or_else(Vec::new, |head| {
             get_variables_from_literal_token(dialect, head)
                 .into_iter()
@@ -431,6 +444,29 @@ pub(crate) fn get_referenced_variable_command(
             .collect(),
         _ => vec![],
     }
+}
+
+/// `getVariableForTestDashV`.
+pub(crate) fn get_variable_for_test_dash_v(dialect: Dialect, t: &Token) -> Option<String> {
+    let full = get_literal_string_ext(t, &|inner| match inner {
+        InnerToken::T_Glob(s) => Some(s.clone()),
+        _ => Some("\0".to_string()),
+    })?;
+    let str: String = full.chars().take_while(|c| *c != '[').collect();
+    if is_variable_name(dialect, &str) {
+        Some(str)
+    } else {
+        None
+    }
+}
+
+/// The words of `test` that name a variable, as `test -v x` does.
+fn tested_names(words: &[Token]) -> impl Iterator<Item = &Token> {
+    let pairs = words.windows(2);
+    pairs.filter_map(|pair| {
+        let operator = get_literal_string(&pair[0])?;
+        matches!(operator.as_str(), "-v" | "-R").then_some(&pair[1])
+    })
 }
 
 /// The commands that make the variables that they name local to `t`.

@@ -3963,3 +3963,99 @@ fn a_default_changes_a_variable_without_a_value() {
         assert_eq!(warns, is_split, "{script}");
     }
 }
+
+/// The name or the code that `echo` and `printf` give, in bash 5.2 and 5.3.
+#[test]
+fn a_name_can_come_from_the_output_of_echo_and_printf() {
+    assert_sets_m(&[
+        ("n=m; printf -v \"$(printf 'x%s' \"$n\")\" 5", false),
+        ("n=m; printf -v \"$(printf '%s' \"$n\")\" 5", true),
+        ("n=m; printf -v \"$(printf '%s\\n' \"$n\")\" 5", true),
+        ("n=m; printf -v \"$(echo \"$n\")\" 5", true),
+        ("n=m; printf -v \"$(echo \"x$n\")\" 5", false),
+        ("n=m; printf -v \"$(echo $n)\" 5", true),
+        ("n=m; eval \"$(printf '%s=5' \"$n\")\"", true),
+        ("n=m; eval \"$(printf '%s=%d' \"$n\" 5)\"", true),
+        ("n=m; eval \"$(printf 'x_%s=5' \"$n\")\"", false),
+        ("n=m; eval \"$(printf '%s=5;' x \"$n\")\"", true),
+        ("n=m; eval \"$(printf 'x=%s; %s=5' \"$n\")\"", false),
+        ("n=m; eval \"$(echo \"$n=5\")\"", true),
+        ("n=m; eval \"`echo \"x$n=5\"`\"", false),
+        ("eval \"$(echo m=5)\"", true),
+        ("eval \"$(echo x m=5)\"", false),
+        (
+            "n=m; f() { printf '%s' \"$1\"; }; printf -v \"$(f \"$n\")\" 5",
+            true,
+        ),
+        (
+            "n=m; printf -v \"$(printf '%s' \"$n\" | tr a-z a-z)\" 5",
+            true,
+        ),
+    ]);
+}
+
+/// `print -l ${(k)parameters}` of zsh 5.9 has each of these but `match`, which `=~` fills in.
+#[test]
+fn zsh_has_variables_of_its_own() {
+    for script in [
+        "[[ ab =~ \"(.)\" ]] && echo \"$match[1]\"",
+        "echo \"${funcsourcetrace[1]}\"",
+        "false; echo \"$status\"",
+        "echo \"$path[1]\"",
+        "echo \"$commands[ls]\"",
+    ] {
+        assert!(
+            !codes_as(Some(Dialect::Zsh), script).contains(&2154),
+            "{script}"
+        );
+        assert!(codes(Shell::Bash, script).contains(&2154), "{script}");
+    }
+    for script in ["WORDCHARS=x", "path=(/bin)", "RPROMPT=x"] {
+        assert!(
+            !codes_as(Some(Dialect::Zsh), script).contains(&2034),
+            "{script}"
+        );
+        assert!(codes(Shell::Bash, script).contains(&2034), "{script}");
+    }
+}
+
+/// `test ref = x` compares texts. Only `test -v ref` asks for the variable that `ref` stands for.
+#[test]
+fn a_test_reads_a_reference_behind_v() {
+    for (test, reads) in [
+        ("test -v ref", true),
+        ("test 1 = 1 -a -v ref", true),
+        ("test ref = other", false),
+        ("test -n ref", false),
+    ] {
+        let script = format!("missing=5; declare -n ref=missing; {test}");
+        let warns = codes(Shell::Bash, &script).contains(&2034);
+        assert_eq!(warns, !reads, "{script}");
+    }
+}
+
+/// `a=(1 2)` gives bash 5.2 and 5.3 the key `1` where the array is associative, and else two elements.
+#[test]
+fn an_array_needs_keys_where_it_is_associative() {
+    for (script, needs_keys) in [
+        ("declare -A a=(1 2); echo \"${a[1]}\"", true),
+        ("declare -A a; a=(1 2); echo \"${a[1]}\"", true),
+        ("f() { local -A a=(1 2); echo \"${a[1]}\"; }; f", true),
+        ("declare -A a; f() { a=(1 2); }; f; echo \"${a[1]}\"", true),
+        (
+            "f() { local -A a; a[x]=1; echo \"${a[x]}\"; }; f; a=(1 2); echo \"${a[1]}\"",
+            false,
+        ),
+        (
+            "declare -A a; a[x]=1; f() { local -a a=(1 2); echo \"${a[1]}\"; }; f",
+            false,
+        ),
+        (
+            "a=(1 2); echo \"${a[1]}\"; unset a; declare -A a; a[x]=1",
+            false,
+        ),
+    ] {
+        let warns = codes(Shell::Bash, script).contains(&2190);
+        assert_eq!(warns, needs_keys, "{script}");
+    }
+}

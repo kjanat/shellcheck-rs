@@ -223,6 +223,10 @@ impl Shell for Yash {
         BUILTINS.variables.contains(&name)
     }
 
+    fn own_variables(&self) -> &'static [&'static str] {
+        &["YASH_LOADPATH", "YASH_VERSION"]
+    }
+
     fn options_by_their_start(&self) -> Option<&'static [&'static str]> {
         Some(OPTIONS)
     }

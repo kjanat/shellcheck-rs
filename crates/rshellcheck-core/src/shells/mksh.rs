@@ -211,6 +211,18 @@ impl Shell for Mksh {
         BUILTINS.variables.contains(&name)
     }
 
+    fn own_variables(&self) -> &'static [&'static str] {
+        &[
+            "KSHEGID",
+            "KSHGID",
+            "KSHUID",
+            "KSH_VERSION",
+            "PATHSEP",
+            "PGRP",
+            "USER_ID",
+        ]
+    }
+
     fn options_by_their_start(&self) -> Option<&'static [&'static str]> {
         None
     }

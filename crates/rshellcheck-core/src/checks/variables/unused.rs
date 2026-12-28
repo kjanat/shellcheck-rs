@@ -17,7 +17,6 @@ use crate::script::names::is_variable_char;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
 use crate::shells::dialect::Dialect;
-use crate::shells::known_variables::internal_variables;
 use std::collections::BTreeMap;
 
 /// The variables that `OpenWrt`'s `/etc/rc.common` and the `service.sh` it sources read. It sources the
@@ -64,7 +63,7 @@ pub fn unused_assignments_except(params: &Parameters, root: &Token, hidden: Hidd
             references.insert(strip_suffix(params.dialect, name));
         }
     }
-    references.extend(internal_variables().map(str::to_string));
+    references.extend(params.dialect.internal_variables().map(str::to_string));
     // assignments: Map.fromList (last write per name), only real variable names.
     // Each with whether its value outlives the scope that it stands in.
     let mut assignments: BTreeMap<String, (Token, bool)> = BTreeMap::new();

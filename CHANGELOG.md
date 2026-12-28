@@ -358,8 +358,14 @@
   goes for a name from a subshell, from one element of an array, or behind `declare +n`.
 - `${x:=value}` gives `x` that value where it is empty. SC2086 no longer reports `$x` in
   `x=; : "${x:=5}"; echo $x`, and does in `x=5; [ "$1" ] && x=; : "${x:=a b}"; echo $x`.
-- SC9006 looks at what `a` is at that place. One `declare -A a` anywhere in the script no longer
-  hides the warning for an ordinary array `a` before it or in another function.
+- SC9006 and SC2190 look at what `a` is at that place. One `local -A a` in a function no longer makes
+  SC2190 report every `a=(1 2)` in the script, or hides an SC9006.
+- SC2154 and SC2034 read the text that `echo` and `printf` give, as in
+  `eval "$(printf '%s=5' "$name")"`.
+- SC2154 and SC2034 know the variables of zsh, such as `match`, `path`, `status` and `funcstack`, and
+  those that only ksh, mksh, yash or posh has.
+- `test -v x` uses `x`, as `[ -v x ]` does, so SC2034 no longer reports it.
+- `set -m "$(..)"` switches the option after the shell expanded its words, for SC2030 and SC2031.
 - zsh runs a function without a name right away, as in `() { echo "$1"; } a` and `function { a; }`. Both were
   syntax errors here.
 - `set --errexit`, `set --allexport` and their short forms, such as `set --err`, set the option in `ksh` and

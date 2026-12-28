@@ -154,6 +154,25 @@ impl Parameters {
         })
     }
 
+    /// Whether `name` can be an associative array where the shell comes to `t`.
+    pub(crate) fn is_associative_before(&self, name: &str, t: &Token) -> bool {
+        self.is_associative_in(self.state_before(t), name)
+    }
+
+    /// Whether `name` can be an associative array after the command `t`.
+    pub(crate) fn is_associative_after(&self, name: &str, t: &Token) -> bool {
+        self.is_associative_in(self.state_after(t), name)
+    }
+
+    /// The state of a function lacks the variables that it does not use. Without an answer, any
+    /// declaration in the script counts.
+    fn is_associative_in(&self, state: Option<&ProgramState>, name: &str) -> bool {
+        state.filter(|state| state.knows(name)).map_or_else(
+            || self.associative_arrays().contains(name),
+            |state| state.may_be_associative(name),
+        )
+    }
+
     /// The associative arrays that the script declares.
     pub fn associative_arrays(&self) -> &std::collections::HashSet<String> {
         self.associative_arrays
@@ -225,6 +244,14 @@ impl Parameters {
             .0;
         let (before, _) = flow.node_to_data.get(&node)?;
         before.state_is_reachable.then_some(before)
+    }
+
+    /// What the variables hold after `t`. `None` without data flow, or where the shell never comes.
+    fn state_after(&self, t: &Token) -> Option<&ProgramState> {
+        let flow = self.cfg_analysis.as_ref()?;
+        let node = flow.token_to_range.get(&t.id())?.1;
+        let (_, after) = flow.node_to_data.get(&node)?;
+        after.state_is_reachable.then_some(after)
     }
 
     /// The parent of `t` in `parentMap`.

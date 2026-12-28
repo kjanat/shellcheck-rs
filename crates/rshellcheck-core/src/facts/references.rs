@@ -72,11 +72,8 @@ pub fn references_in_use(params: &Parameters, access: Access) -> Vec<(String, &T
     };
     let mut used: Vec<(String, &Token)> = Vec::new();
     for of in params.placed() {
-        let gets_names = of.command.as_deref().is_some_and(|name| {
-            // `test -v name`.
-            can_be_a_function(params, name) || access == Access::Read && name == "test"
-        });
-        if gets_names {
+        let command = of.command.as_deref();
+        if command.is_some_and(|name| can_be_a_function(params, name)) {
             let names = arguments(&of.token).iter().filter_map(get_literal_string);
             used.extend(names.map(|name| (name, &of.token)));
         }

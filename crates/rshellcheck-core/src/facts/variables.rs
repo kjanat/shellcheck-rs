@@ -4,6 +4,7 @@ use crate::facts::command_effects::DefCtor;
 use crate::facts::command_effects::data_type_from;
 use crate::facts::command_effects::get_modified_variable_command;
 use crate::facts::command_effects::get_referenced_variable_command;
+use crate::facts::command_effects::get_variable_for_test_dash_v;
 use crate::facts::command_effects::get_variables_from_literal_token;
 use crate::facts::context::parent_of;
 use crate::facts::expansions::OtherText;
@@ -17,7 +18,6 @@ use crate::facts::words::is_closing_file_op;
 use crate::facts::words::word_parts;
 use crate::idhash::IdMap;
 use crate::script::literals::get_literal_string;
-use crate::script::literals::get_literal_string_ext;
 use crate::script::literals::oversimplify_concat;
 use crate::script::names::is_variable_name;
 use crate::script::tree::AssignmentMode;
@@ -245,22 +245,6 @@ fn stack_analysis(ctx: &FlowCtx, root: &Token, out: &mut Vec<StackData>) {
 fn push_modified(dialect: Dialect, t: &Token, out: &mut Vec<StackData>) {
     for (b, tok, name, dt) in get_modified_variables(dialect, t) {
         out.push(StackData::Assignment(b, tok, name, dt));
-    }
-}
-
-// getModifiedVariables
-
-/// `getVariableForTestDashV`.
-fn get_variable_for_test_dash_v(dialect: Dialect, t: &Token) -> Option<String> {
-    let full = get_literal_string_ext(t, &|inner| match inner {
-        InnerToken::T_Glob(s) => Some(s.clone()),
-        _ => Some("\0".to_string()),
-    })?;
-    let str: String = full.chars().take_while(|c| *c != '[').collect();
-    if is_variable_name(dialect, &str) {
-        Some(str)
-    } else {
-        None
     }
 }
 

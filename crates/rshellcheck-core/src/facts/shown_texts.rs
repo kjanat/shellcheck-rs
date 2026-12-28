@@ -10,6 +10,10 @@ use crate::facts::expansions::get_braced_modifier;
 use crate::facts::expansions::get_braced_reference;
 use crate::facts::references::stands_for;
 use crate::facts::words::may_become_multiple_args;
+use crate::facts::words::will_become_multiple_args;
+use crate::script::commands::arguments;
+use crate::script::commands::get_command;
+use crate::script::commands::get_command_name;
 use crate::script::literals::decode_escapes;
 use crate::script::literals::get_literal_string;
 use crate::script::literals::oversimplify_concat;
@@ -398,6 +402,11 @@ pub fn texts<'a>(params: &Parameters, word: &Token, scope: Scope<'a>) -> Vec<Tex
             .collect(),
         InnerToken::T_DollarBraced { op, .. } => texts_of_an_expansion(params, word, op, scope),
         InnerToken::T_DollarArithmetic(_) => vec![vec![Piece::Number]],
+        InnerToken::T_DollarExpansion(body) | InnerToken::T_Backticked(body)
+            if let Some(printed) = printed_by(params, body, scope) =>
+        {
+            printed
+        }
         _ => {
             let mut inside = BTreeSet::new();
             word.visit_preorder(&mut |t| {
@@ -413,6 +422,94 @@ pub fn texts<'a>(params: &Parameters, word: &Token, scope: Scope<'a>) -> Vec<Tex
             inside.into_iter().map(text).collect()
         }
     }
+}
+
+/// What `$(..)` with these commands gives, if that is one `echo` or `printf` without flags whose output
+/// follows from its words.
+fn printed_by<'a>(
+    params: &Parameters,
+    commands: &[Token],
+    scope: Scope<'a>,
+) -> Option<Vec<Text<'a>>> {
+    let command = match commands {
+        [command] => match &*command.inner {
+            InnerToken::T_Pipeline { commands, .. } if commands.len() == 1 => &commands[0],
+            _ => command,
+        },
+        _ => return None,
+    };
+    if matches!(&*command.inner, InnerToken::T_Redirecting { redirs, .. } if !redirs.is_empty()) {
+        return None;
+    }
+    let command = get_command(command)?;
+    let name = get_command_name(command)?;
+    let words = arguments(command);
+    let first = words.first().and_then(get_literal_string);
+    let has_flags = first.is_some_and(|word| word.starts_with('-'));
+    // The other shells read an escape in the words of `echo`, and an array gives any number of words.
+    let is_plain = |word: &Token| {
+        !will_become_multiple_args(word) && !oversimplify_concat(word).contains('\\')
+    };
+    if has_flags || params.function_names().contains(&name) {
+        return None;
+    }
+    let mut parts = Vec::new();
+    match (name.as_str(), words) {
+        ("echo", words) if words.iter().all(is_plain) => {
+            for word in words {
+                if !parts.is_empty() {
+                    parts.push(vec![vec![Piece::Text(" ".to_string())]]);
+                }
+                parts.push(texts(params, word, scope));
+            }
+        }
+        ("printf", [format, words @ ..]) if words.iter().all(is_plain) => {
+            let format = decode_escapes(&get_literal_string(format)?);
+            let format = format.trim_end_matches('\n');
+            let mut words = words.iter();
+            loop {
+                let left = words.len();
+                parts.extend(formatted(params, format, &mut words, scope)?);
+                // The format starts again for the words that are left.
+                if words.len() == 0 || words.len() == left {
+                    break;
+                }
+            }
+        }
+        _ => return None,
+    }
+    Some(joined(parts.into_iter()))
+}
+
+/// The parts of what `printf` prints for `format`, which takes its values from `words`. `None` if it has
+/// something else than `%s`, `%d`, `%i` and `%%`.
+fn formatted<'a>(
+    params: &Parameters,
+    format: &str,
+    words: &mut std::slice::Iter<Token>,
+    scope: Scope<'a>,
+) -> Option<Vec<Vec<Text<'a>>>> {
+    let shown = |text: &str| vec![vec![Piece::Text(text.to_string())]];
+    let mut parts = Vec::new();
+    let mut left = format;
+    while let Some((before, behind)) = left.split_once('%') {
+        parts.push(shown(before));
+        let sign = behind.chars().next()?;
+        parts.push(match sign {
+            '%' => shown("%"),
+            's' => words
+                .next()
+                .map_or_else(|| shown(""), |word| texts(params, word, scope)),
+            'd' | 'i' => {
+                words.next();
+                vec![vec![Piece::Number]]
+            }
+            _ => return None,
+        });
+        left = &behind[1..];
+    }
+    parts.push(shown(left));
+    Some(parts)
 }
 
 /// The texts that `t`, a `${..}` with the parts `op`, can give.

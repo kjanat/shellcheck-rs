@@ -39,7 +39,6 @@ use crate::script::tree::Id;
 use crate::script::tree::Token;
 use crate::shells::dialect::Dialect;
 use crate::shells::known_variables::SPECIAL_INTEGER_VARIABLES;
-use crate::shells::known_variables::internal_variables;
 use crate::shells::known_variables::variables_without_spaces;
 
 // The number of iterations for DFA to stabilize
@@ -1095,7 +1094,7 @@ fn create_environment_state(dialect: Dialect) -> InternalState {
     let spaceless = Rc::new(spaceless);
     let integer = Rc::new(integer);
     let mut entries: BTreeMap<&str, &Rc<VariableState>> = BTreeMap::new();
-    for name in internal_variables() {
+    for name in dialect.internal_variables() {
         entries.insert(name, &unknown);
     }
     for name in variables_without_spaces() {

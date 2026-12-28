@@ -15,6 +15,10 @@ pub trait Shell: Sync {
     /// Whether it sets the array `name` that bash sets.
     fn sets_the_array(&self, name: &str) -> bool;
 
+    /// The variables that it sets or reads itself, without those that `known_variables.rs` has for every
+    /// shell.
+    fn own_variables(&self) -> &'static [&'static str];
+
     /// The names of `set -o name`, in a shell that also takes the start of one.
     fn options_by_their_start(&self) -> Option<&'static [&'static str]>;
 

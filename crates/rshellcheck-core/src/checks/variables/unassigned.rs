@@ -20,7 +20,6 @@ use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
 use crate::shells::dialect::Dialect;
 use crate::shells::known_commands::COMMON_COMMANDS;
-use crate::shells::known_variables::internal_variables;
 use std::collections::BTreeMap;
 
 /// The variables that `/etc/rc.common` gives a value before it sources the script.
@@ -74,8 +73,11 @@ pub fn unassigned_references_except(
         }
     }
 
-    let default_assigned: std::collections::BTreeSet<&str> =
-        internal_variables().filter(|s| !s.is_empty()).collect();
+    let default_assigned: std::collections::BTreeSet<&str> = params
+        .dialect
+        .internal_variables()
+        .filter(|s| !s.is_empty())
+        .collect();
 
     let written_vars: Vec<String> = write_map
         .iter()

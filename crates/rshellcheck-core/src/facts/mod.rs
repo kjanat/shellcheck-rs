@@ -6,6 +6,7 @@ pub mod control_flow;
 pub mod data_flow;
 pub mod expansions;
 pub mod last_commands;
+pub(crate) mod nested_indices;
 pub mod places;
 pub(crate) mod pseudo_glob;
 pub(crate) mod references;
