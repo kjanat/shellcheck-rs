@@ -26,7 +26,75 @@ rg --max-count 1 '^//! .*ShellCheck\.' crates
 ```
 
 Ported functions mostly have the Haskell name in snake_case, so you can search
-for it. Put code where it fits best: the map only shows where it is today.
+for it. The map only shows where code is today. [Layout](#layout) says where it
+belongs.
+
+## Layout
+
+The checker is `crates/rshellcheck-core/src`. Each folder answers one question.
+The code is moving to this layout. Put new code where it belongs here, also when
+the code around it has not moved yet.
+
+```text
+shells/              What can each shell do?
+  mod.rs               the questions, as the fields of one struct
+  bash.rs, dash.rs, …  one file per shell, with its answers
+
+script/              What does the script say?
+  tree.rs              the parsed script
+  parser/              text to tree
+
+facts/               What is true about this script?
+  commands.rs          a command's name, options and arguments
+  command_effects.rs   the variables that a command sets or reads
+  expansions.rs        what is inside `${..}`
+  words.rs             fixed text, quotes and wildcards
+  variables.rs         where each variable is set and used
+  places.rs            in a function, loop or subshell, and whether it always runs
+  flow/                the order in which the code runs
+
+checks/              What is wrong with it?
+  quoting/  variables/  conditions/  commands/  loops/
+  pipes/  functions/  arithmetic/  portability/
+
+report/              How do we tell the user?
+                       positions, ignored codes, order
+```
+
+Three kinds of files stay next to the folders: the public types that all folders
+use (`interface.rs`), the function that runs the steps in order, and tools that
+know nothing about shell scripts, such as the hasher.
+
+### Rules
+
+1. A folder uses only itself, the folders above it in this list and the files
+   next to the folders.
+2. A check decides and reports. It never works out a fact itself: it asks
+   `facts/`. If the fact is missing, add it there.
+3. Each fact has one place. Search for it before you write a function. If two
+   places answer the same question, remove one.
+4. A file in `checks/` holds one problem and is named after it, such as
+   `quoting/unquoted_variable.rs`. Checks on one command share a file, such as
+   `commands/find.rs`. The codes stand at the top and the tests at the bottom.
+5. No file is named `common`, `lib`, `utils`, `data` or `extensions`. The crate's
+   own `lib.rs` is the only exception.
+6. Code that only serves the comparison with ShellCheck is in
+   `crates/conformance`.
+
+### Shells
+
+- Only `shells/` names a shell. Other code asks for a fact, `shell.has_arrays`,
+  and never `shell == Ksh`. Message texts and tests may name one.
+- Where shells give another answer, use a field. Every shell fills in every
+  field, so that a new question doesn't compile until each one has an answer.
+- Where shells take other steps, use a field that holds a function. zsh needs its
+  own way to read `${(U)name}`, for example. The callers can't tell the
+  difference.
+- A shell can start from the answers of a related one and list what differs. Do
+  that only if both were run.
+- Handle a difference once, as early as possible. `facts/places.rs` knows that
+  bash runs the `read` of `echo a | read x` in a subshell and ksh doesn't. A check
+  only asks whether a command runs in a subshell.
 
 ## Tests
 
