@@ -5,6 +5,9 @@
 //! for all.
 
 use crate::ast::ConditionType;
+use crate::builtins_by_shell::KSH_OPTIONS;
+use crate::builtins_by_shell::Options;
+use crate::data::COMMON_COMMANDS;
 use crate::dialect::Dialect;
 
 impl Dialect {
@@ -19,6 +22,13 @@ impl Dialect {
     pub(crate) fn has_command(self, name: &str) -> bool {
         self.builtins()
             .is_none_or(|builtins| builtins.commands.contains(&name))
+    }
+
+    /// Whether some shell has the command itself, or POSIX does.
+    pub(crate) fn is_a_known_command(name: &str) -> bool {
+        let mut builtins = Self::ALL.into_iter().filter_map(Self::builtins);
+        COMMON_COMMANDS.contains(&name)
+            || builtins.any(|builtins| builtins.commands.contains(&name))
     }
 
     /// Whether the shell has `[[ .. ]]`.
@@ -426,18 +436,41 @@ impl Dialect {
     }
 
     /// Whether `name` in `set -o name` stands for `option`, or with `Some(false)` for its opposite, as
-    /// `noerrexit` does. Two shells take the start of a name, and refuse one that fits two options.
+    /// `noerrexit` does.
     pub(crate) fn names_an_option(self, name: &str, option: &str) -> Option<bool> {
-        let is_the_option = |name: &str| {
-            name == option
-                || self.has_set_with_long_options() && name.len() > 1 && option.starts_with(name)
-        };
-        if is_the_option(name) {
+        if self.has_set_with_long_options() {
+            // `noglob` is `glob` switched off.
+            let (named, is_on) = self.option_with_the_start(name)?;
+            let (wanted, is_on_there) = self.option_with_the_start(option)?;
+            return (named == wanted).then_some(is_on == is_on_there);
+        }
+        if name == option {
             return Some(true);
         }
-        let has_opposites = self.has_set_with_long_options() || self == Self::Zsh;
-        let opposite = name.strip_prefix("no").filter(|_| has_opposites)?;
-        is_the_option(opposite).then_some(false)
+        let opposite = name.strip_prefix("no").filter(|_| self == Self::Zsh)?;
+        (opposite == option).then_some(false)
+    }
+
+    /// The option that `name` in `set -o name` stands for, and whether it switches that on. Ksh and
+    /// yash take the start of a name, and refuse one that fits two options.
+    pub(crate) fn option_with_the_start(self, name: &str) -> Option<(&'static str, bool)> {
+        let options = match self {
+            Self::Ksh => KSH_OPTIONS,
+            Self::Yash => match self.builtins()?.set_options {
+                Options::Only(options) => options,
+                Options::AllBut(_) => return None,
+            },
+            _ => return None,
+        };
+        let candidates: Vec<_> = [(Some(name), true), (name.strip_prefix("no"), false)]
+            .into_iter()
+            .filter_map(|(name, is_on)| Some((name?, is_on)))
+            .flat_map(|(name, is_on)| options.iter().map(move |option| (name, *option, is_on)))
+            .filter(|(name, option, _)| option.starts_with(name))
+            .collect();
+        let exact = candidates.iter().find(|(name, option, _)| name == option);
+        let only = (candidates.len() == 1).then(|| &candidates[0]);
+        exact.or(only).map(|(_, option, is_on)| (*option, *is_on))
     }
 
     /// Whether the shell has `{ ..; } always { ..; }`.

@@ -129,6 +129,8 @@ pub enum CFNode {
     CFExecuteCommand(Option<String>),
     /// Execute a subshell (disjoint subgraph): reason, entry node, exit node.
     CFExecuteSubshell(String, Node, Node),
+    /// Execute a function without a name where it stands (disjoint subgraph): entry node, exit node.
+    CFExecuteFunction(Node, Node),
     /// Assignment of `$?`.
     CFSetExitCode(Id),
     /// The virtual 'exit' at the natural end of a subshell.
@@ -390,21 +392,6 @@ pub struct CFGraph {
 }
 
 impl CFGraph {
-    /// The effects on variables of each token, with the node that each stands in.
-    #[must_use]
-    pub fn effects(&self) -> IdMap<Id, Vec<(Node, &CFEffect)>> {
-        let mut effects: IdMap<Id, Vec<(Node, &CFEffect)>> = IdMap::default();
-        for (node, label) in &self.nodes {
-            if let CFNode::CFApplyEffects(list) = label {
-                for effect in list {
-                    let of = effects.entry(effect.id).or_default();
-                    of.push((*node, &effect.value));
-                }
-            }
-        }
-        effects
-    }
-
     /// `mkGraph nodes edges`.
     #[must_use]
     pub const fn mk_graph(nodes: Vec<(Node, CFNode)>, edges: Vec<(Node, Node, CFEdge)>) -> Self {
@@ -1219,10 +1206,9 @@ impl Builder {
     ) -> Range {
         let arguments = self.sequentially(stk, arguments).await;
         let commands = commands_for_locals(self.dialect, t);
-        let body = self
-            .with_function_scope(stk, commands, async |b, stk| b.build(stk, body).await)
-            .await;
-        self.link_range(arguments, body)
+        let (entry, exit) = self.function_body(stk, "", commands, body).await;
+        let call = self.new_node_range(CFNode::CFExecuteFunction(entry, exit));
+        self.link_range(arguments, call)
     }
 
     /// `{ ..; } always { ..; }`: in a function, a `return` or `exit` in the first group runs the
@@ -1380,6 +1366,25 @@ impl Builder {
         commands_for_locals: &'static [&'static str],
         body: &Token,
     ) -> Range {
+        let (entry, exit) = self
+            .function_body(stk, name, commands_for_locals, body)
+            .await;
+        let definition = self.new_node_range(apply_single(
+            id,
+            CFEffect::CFDefineFunction(name.to_string(), id, entry, exit),
+        ));
+        let exe = self.new_node_range(CFNode::CFSetExitCode(id));
+        self.link_range(definition, exe)
+    }
+
+    /// The nodes at the start and the end of a function. Nothing leads to them: a call runs them.
+    async fn function_body(
+        &mut self,
+        stk: &mut Stk,
+        name: &str,
+        commands_for_locals: &'static [&'static str],
+        body: &Token,
+    ) -> (Node, Node) {
         let saved_exit = self.ctx.exit_target;
         self.ctx.exit_target = None;
         let entry = self.new_node_range(CFNode::CFEntryPoint(format!("function {name}")));
@@ -1390,13 +1395,7 @@ impl Builder {
             .await;
         let range = self.link_range(entry, f);
         self.ctx.exit_target = saved_exit;
-        let (entry_n, exit_n) = (range.0, range.1);
-        let definition = self.new_node_range(apply_single(
-            id,
-            CFEffect::CFDefineFunction(name.to_string(), id, entry_n, exit_n),
-        ));
-        let exe = self.new_node_range(CFNode::CFSetExitCode(id));
-        self.link_range(definition, exe)
+        (range.0, range.1)
     }
 
     async fn build_proc_sub(&mut self, stk: &mut Stk, id: Id, op: &str, list: &[Token]) -> Range {
@@ -2448,6 +2447,9 @@ fn remap_node(m: &IdMap<Node, Node>, (node, label): &(Node, CFNode)) -> (Node, C
         CFNode::CFExecuteSubshell(s, a, b) => {
             CFNode::CFExecuteSubshell(s.clone(), remap_helper(m, *a), remap_helper(m, *b))
         }
+        CFNode::CFExecuteFunction(a, b) => {
+            CFNode::CFExecuteFunction(remap_helper(m, *a), remap_helper(m, *b))
+        }
         other => other.clone(),
     };
     (remap_helper(m, *node), new_label)
@@ -2660,7 +2662,8 @@ fn find_terminal_nodes(g: &MutGraph) -> Vec<Node> {
     out
 }
 
-/// Change all subshell invocations to instead link directly to their contents.
+/// Change all subshell invocations to instead link directly to their contents, and those of
+/// functions without a name.
 // The working tuple mirrors the shape used in CFG.hs inlineSubshells.
 #[allow(clippy::type_complexity)]
 fn inline_subshells(g: &mut MutGraph) {
@@ -2674,7 +2677,10 @@ fn inline_subshells(g: &mut MutGraph) {
         Vec<(Node, CFEdge)>,
     )> = Vec::new();
     for n in g.node_list() {
-        if let Some(CFNode::CFExecuteSubshell(_, start, end)) = g.labels.get(&n).cloned() {
+        if let Some(
+            CFNode::CFExecuteSubshell(_, start, end) | CFNode::CFExecuteFunction(start, end),
+        ) = g.labels.get(&n).cloned()
+        {
             let (incoming, _, label, outgoing) = g.context(n);
             // `ufold` hands `find` the context of a graph that has already had
             // every earlier node taken out of it -- `matchAny` decomposes in

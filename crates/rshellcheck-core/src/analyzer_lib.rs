@@ -83,6 +83,22 @@ pub struct Parameters {
     pub(crate) status_substitutions: std::cell::RefCell<IdMap<Id, Option<Id>>>,
     /// [`Parameters::function_names`] fills it.
     function_names: std::cell::OnceCell<std::collections::HashSet<String>>,
+    /// [`Parameters::placed`] fills it.
+    placed: std::cell::OnceCell<Vec<Placed>>,
+    /// [`Parameters::associative_arrays`] fills it.
+    associative_arrays: std::cell::OnceCell<std::collections::HashSet<String>>,
+}
+
+/// A command, an assignment, a `for` loop, a `${..}` or a function without a name, with the place
+/// that it stands in.
+pub(crate) struct Placed {
+    pub(crate) token: Token,
+    /// The name of the command, if it is one.
+    pub(crate) command: Option<String>,
+    /// The innermost function around it.
+    pub(crate) function: Option<Token>,
+    /// The innermost subshell around it.
+    pub(crate) subshell: Option<Token>,
 }
 
 impl Parameters {
@@ -230,6 +246,68 @@ impl Parameters {
             });
             names
         })
+    }
+
+    /// The associative arrays that the script declares.
+    pub(crate) fn associative_arrays(&self) -> &std::collections::HashSet<String> {
+        self.associative_arrays
+            .get_or_init(|| get_associative_arrays(&self.root))
+    }
+
+    /// Everything in the script that [`Placed`] is about, in its order.
+    pub(crate) fn placed(&self) -> &[Placed] {
+        self.placed.get_or_init(|| {
+            let mut found = Vec::new();
+            let mut pending: Vec<(&Token, Option<&Token>, _)> = vec![(&self.root, None, None)];
+            while let Some((t, function, mut subshell)) = pending.pop() {
+                // The words behind the body of `() { ..; } a b` stand around the function.
+                let (is_function, words) = match &*t.inner {
+                    InnerToken::T_Function { .. } => (true, &[][..]),
+                    InnerToken::T_AnonymousFunction { arguments, .. } => (true, &arguments[..]),
+                    _ => (false, &[][..]),
+                };
+                let is_word = |child: &Token| words.iter().any(|word| word.id() == child.id());
+                if self.runs_in_a_subshell(t) {
+                    subshell = Some(t);
+                }
+                let is_command = matches!(&*t.inner, InnerToken::T_SimpleCommand { .. });
+                if is_command
+                    || matches!(
+                        &*t.inner,
+                        InnerToken::T_Assignment { .. }
+                            | InnerToken::T_ForIn { .. }
+                            | InnerToken::T_DollarBraced { .. }
+                            | InnerToken::T_AnonymousFunction { .. }
+                    )
+                {
+                    found.push(Placed {
+                        token: t.clone(),
+                        command: is_command.then(|| get_command_name(t)).flatten(),
+                        function: function.cloned(),
+                        subshell: subshell.cloned(),
+                    });
+                }
+                let next = pending.len();
+                t.inner.for_each_child(|child| {
+                    let is_inside = is_function && !is_word(child);
+                    let function = if is_inside { Some(t) } else { function };
+                    pending.push((child, function, subshell));
+                });
+                pending[next..].reverse();
+            }
+            found
+        })
+    }
+
+    /// Whether a subshell runs what `t` holds: a part of a pipeline, a background command, a
+    /// coprocess, a process substitution, `( )` or `$( )`. With `shopt -s lastpipe` the last part of
+    /// a pipeline runs in the shell itself.
+    pub(crate) fn runs_in_a_subshell(&self, t: &Token) -> bool {
+        matches!(&*t.inner, InnerToken::T_ProcSub { .. })
+            || matches!(
+                lead_type(|| self.parent(t), &self.last_commands, t),
+                Scope::SubshellScope(_)
+            )
     }
 
     /// The parent of `t` in `parentMap`.
@@ -702,7 +780,7 @@ pub(crate) fn option_switch(
     long_opt: &str,
     short_opt: Option<char>,
 ) -> Option<bool> {
-    match get_command_name(t).as_deref() {
+    match command_name_and_token(false, t).0.as_deref() {
         Some("set") => {
             let (options, _) = read_set(dialect, effective_arguments(t));
             let switched = |option: &SetOption| {
@@ -983,6 +1061,8 @@ pub fn make_parameters_as(
         list_heads: std::cell::RefCell::default(),
         status_substitutions: std::cell::RefCell::default(),
         function_names: std::cell::OnceCell::default(),
+        placed: std::cell::OnceCell::default(),
+        associative_arrays: std::cell::OnceCell::default(),
     }
 }
 
@@ -2515,6 +2595,7 @@ fn get_referenced_variable_command(dialect: Dialect, base: &Token) -> Vec<(Token
 pub(crate) fn arguments(t: &Token) -> &[Token] {
     match &*t.inner {
         InnerToken::T_SimpleCommand { words, .. } if !words.is_empty() => &words[1..],
+        InnerToken::T_AnonymousFunction { arguments, .. } => arguments,
         _ => &[],
     }
 }

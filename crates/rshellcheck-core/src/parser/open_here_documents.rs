@@ -122,18 +122,18 @@ impl Parser {
     /// Here documents whose text was still to come where the parse failed. The end of the parser's
     /// text stands for their place.
     pub(super) fn without_a_text(&self, documents: &[PendingHereDoc]) -> Vec<HereDocBody> {
-        let end = self.offsets().last();
+        let end = std::cell::LazyCell::new(|| self.offsets().last());
         let documents = documents.iter();
         documents
-            .map(|document| self.without_a_text_at(document, end))
+            .map(|document| self.without_a_text_at(document, *end))
             .collect()
     }
 
     fn without_a_text_at(&self, document: &PendingHereDoc, place: Position) -> HereDocBody {
         HereDocBody {
             id: document.id,
-            quoted: document.quoted,
-            delim: document.delim.clone(),
+            quoted: document.end.quoted,
+            delim: document.end.token.clone(),
             tokens: Vec::new(),
             word: self.span_for(document.id),
             text: (place, place),
@@ -169,7 +169,6 @@ impl Parser {
             close.column -= 1;
         }
         for mut document in still_open {
-            Self::end_here_doc_as_the_shell_does(&mut document);
             let left = left_open(construct, self.parse_dialect);
             let (_, close) = *document.left_open.get_or_insert((left, close));
             match left {

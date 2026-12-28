@@ -192,7 +192,7 @@ pub struct ProgramState {
     local_values: ScopeValues,
     /// `None` where there are none, as at most nodes.
     caller_values: Option<Rc<ScopeValues>>,
-    prefix_values: ScopeValues,
+    prefix_values: Option<Rc<ScopeValues>>,
     /// The variables that the calls of a function see in different scopes, as one that is local in
     /// one caller and global for another. Each has the merge of what the calls see.
     seen_in_different_scopes: OrdMap<Rc<str>, Rc<VariableState>>,
@@ -267,7 +267,7 @@ impl ProgramState {
         self.seen_in_different_scopes
             .get(name)
             .map(Rc::as_ref)
-            .or_else(|| self.prefix_values.lookup(name))
+            .or_else(|| self.prefix_values.as_ref()?.lookup(name))
             .or_else(|| self.local_values.lookup(name))
             .or_else(|| self.caller_values.as_ref()?.lookup(name))
             .or_else(|| self.global_values.lookup(name))
@@ -280,7 +280,7 @@ impl ProgramState {
         let mut flat: BTreeMap<String, VariableState> = BTreeMap::new();
         let scopes = [Some(&self.global_values), self.caller_values.as_deref()]
             .into_iter()
-            .chain([Some(&self.local_values), Some(&self.prefix_values)]);
+            .chain([Some(&self.local_values), self.prefix_values.as_deref()]);
         for scope in scopes.flatten() {
             for (k, v) in scope.entries() {
                 flat.insert(k.to_string(), (**v).clone());
@@ -2052,6 +2052,9 @@ impl Ctx {
             CFNode::CFExecuteSubshell(_reason, entry, exit) => {
                 self.transfer_subshell(stk, *entry, *exit).await;
             }
+            CFNode::CFExecuteFunction(entry, exit) => {
+                self.transfer_function(stk, *entry, *exit).await;
+            }
             CFNode::CFApplyEffects(effects) => {
                 for e in effects {
                     self.transfer_effect(&e.value);
@@ -2120,7 +2123,9 @@ impl Ctx {
         let mut branches = Vec::new();
         for f in funcs {
             self.output = original.clone();
-            self.transfer_function_value(stk, f).await;
+            if let FunctionDefinition::FunctionDefinition(_name, entry, exit) = f {
+                self.transfer_function(stk, *entry, *exit).await;
+            }
             branches.push(self.output.clone());
         }
         let merged = self.merge_states(original.clone(), &branches);
@@ -2128,19 +2133,14 @@ impl Ctx {
         self.output = patched;
     }
 
-    async fn transfer_function_value(&mut self, stk: &mut Stk, fv: &FunctionDefinition) {
-        match fv {
-            FunctionDefinition::FunctionUnknown => {}
-            FunctionDefinition::FunctionDefinition(_name, entry, exit) => {
-                let (entry, exit) = (*entry, *exit);
-                let is_recursive = self.would_be_recursive(entry);
-                if is_recursive {
-                    // TODO: Find a better strategy for recursion
-                } else if !self.use_cached(entry) {
-                    let result = self.tfv_recompute(stk, entry, exit).await;
-                    self.cache_result(entry, result);
-                }
-            }
+    /// `transferFunctionValue`, for a function that is known.
+    async fn transfer_function(&mut self, stk: &mut Stk, entry: Node, exit: Node) {
+        let is_recursive = self.would_be_recursive(entry);
+        if is_recursive {
+            // TODO: Find a better strategy for recursion
+        } else if !self.use_cached(entry) {
+            let result = self.tfv_recompute(stk, entry, exit).await;
+            self.cache_result(entry, result);
         }
     }
 
@@ -2301,10 +2301,10 @@ impl Ctx {
         for def in stragglers {
             self.input = state.clone();
             self.output = state.clone();
-            if let FunctionDefinition::FunctionDefinition(_, entry, _) = def {
+            if let FunctionDefinition::FunctionDefinition(_, entry, exit) = def {
                 self.node = *entry;
+                self.transfer_function(stk, *entry, *exit).await;
             }
-            self.transfer_function_value(stk, def).await;
         }
     }
 }
@@ -2380,7 +2380,7 @@ fn internal_to_external(s: &InternalState) -> ProgramState {
         global_values: ScopeValues::flat(&s.s_global_values),
         local_values: ScopeValues::flat(&s.s_local_values),
         caller_values: ScopeValues::flat(&s.s_caller_values).shared(),
-        prefix_values: ScopeValues::flat(&s.s_prefix_values),
+        prefix_values: ScopeValues::flat(&s.s_prefix_values).shared(),
         seen_in_different_scopes: VariableState::empty_storage(),
         exit_codes: s.s_exit_codes.clone().unwrap_or_default(),
         state_is_reachable: s.s_is_reachable.unwrap_or(true),
@@ -2402,7 +2402,7 @@ fn patched_to_external(base: &InternalState, diff: &InternalState) -> ProgramSta
         global_values: ScopeValues::patched(&base.s_global_values, &diff.s_global_values),
         local_values: ScopeValues::patched(&base.s_local_values, &diff.s_local_values),
         caller_values: ScopeValues::patched(&base.s_caller_values, &diff.s_caller_values).shared(),
-        prefix_values: ScopeValues::patched(&base.s_prefix_values, &diff.s_prefix_values),
+        prefix_values: ScopeValues::patched(&base.s_prefix_values, &diff.s_prefix_values).shared(),
         seen_in_different_scopes: VariableState::empty_storage(),
         exit_codes: diff
             .s_exit_codes
@@ -2569,7 +2569,7 @@ impl<'a> MergedInvocations<'a> {
             global_values,
             local_values,
             caller_values: caller_values.shared(),
-            prefix_values,
+            prefix_values: prefix_values.shared(),
             seen_in_different_scopes: self.seen_in_different_scopes.clone(),
             exit_codes: merged.s_exit_codes.unwrap_or_default(),
             state_is_reachable: true,
@@ -3017,13 +3017,19 @@ mod tests {
                 let mut ctx = Ctx::new(&cfg, Dialect::Bash);
                 let expected = internal_to_external(&ctx.merge_states_nonempty(&patched));
                 let merged = invocations.merge(&mut ctx, &states.iter().collect::<Vec<_>>());
-                for scope in [
-                    |s: &ProgramState| s.global_values.clone(),
-                    |s: &ProgramState| s.local_values.clone(),
-                    |s: &ProgramState| s.prefix_values.clone(),
-                ] {
-                    assert_eq!(scope(&merged).top.storage, scope(&expected).top.storage);
-                }
+                let scopes = |state: &ProgramState| {
+                    let or_none = |values: &Option<Rc<ScopeValues>>| {
+                        let none = VariableState::empty_storage;
+                        values.as_ref().map_or_else(none, |v| v.top.storage.clone())
+                    };
+                    [
+                        state.global_values.top.storage.clone(),
+                        state.local_values.top.storage.clone(),
+                        or_none(&state.caller_values),
+                        or_none(&state.prefix_values),
+                    ]
+                };
+                assert_eq!(scopes(&merged), scopes(&expected));
                 let all = MergedInvocations::all_seen_in_different_scopes(
                     &bases.iter().collect::<Vec<_>>(),
                     &states.iter().collect::<Vec<_>>(),

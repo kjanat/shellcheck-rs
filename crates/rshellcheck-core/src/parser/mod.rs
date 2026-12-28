@@ -218,7 +218,7 @@ struct HereDocBody {
     word: (Position, Position),
     /// As [`HereDocumentPlace::text`].
     text: (Position, Position),
-    /// Whether the parser had read it before, as it does with an index.
+    /// Whether the parser had read it before, as it does with an index and with `let`.
     is_read_again: bool,
     has_end_token: bool,
 }
@@ -226,11 +226,7 @@ struct HereDocBody {
 #[derive(Clone)]
 struct PendingHereDoc {
     dashed: Dashed,
-    quoted: Quoted,
-    delim: String,
-    /// Whether a line can be `delim`.
-    can_end: bool,
-    end_in_the_shell: EndInTheShell,
+    end: EndInTheShell,
     /// What the shell makes of it, where the substitution around its word closed before its text
     /// started, and where that is.
     left_open: Option<(LeftOpen, Position)>,
@@ -1301,6 +1297,15 @@ impl Parser {
         sub.directives_as_comments = Rc::clone(&self.directives_as_comments);
         sub.root_filename.clone_from(&self.root_filename);
         sub
+    }
+
+    /// [`Parser::merge_sub`], where the parser had read the same text before.
+    pub(super) fn merge_second_reading(&mut self, sub: Self) {
+        let first = self.heredoc_bodies.len();
+        self.merge_sub(sub);
+        for body in &mut self.heredoc_bodies[first..] {
+            body.is_read_again = true;
+        }
     }
 
     /// Take back what a sub-parser produced: ids, spans and diagnostics. Its keywords stay with it.

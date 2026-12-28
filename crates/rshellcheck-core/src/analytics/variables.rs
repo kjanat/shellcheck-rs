@@ -1,5 +1,4 @@
 //! Variable and array checks from `ShellCheck.Analytics`.
-use super::by_name::runs_in_a_subshell;
 use super::common::surround_with;
 use crate::analyzer_lib::DataSource;
 use crate::analyzer_lib::DataType;
@@ -9,7 +8,6 @@ use crate::analyzer_lib::Scope;
 use crate::analyzer_lib::Scope as StackScope;
 use crate::analyzer_lib::StackData;
 use crate::analyzer_lib::err;
-use crate::analyzer_lib::get_associative_arrays;
 use crate::analyzer_lib::get_path;
 use crate::analyzer_lib::has_flag;
 use crate::analyzer_lib::info;
@@ -32,6 +30,7 @@ use crate::ast_lib::is_literal;
 use crate::ast_lib::oversimplify;
 use crate::cfg;
 use crate::cfg::CFEffect;
+use crate::cfg::CFNode;
 use crate::cfg::CFValue;
 use crate::dialect::Dialect;
 use crate::interface::Fix;
@@ -117,41 +116,43 @@ pub(super) fn check_subshell_assignment(params: &Parameters, _root: &Token, out:
 }
 
 /// Goes by the data flow. Without it, an array is one from its assignment to the end of the script.
-pub(super) fn check_array_without_index(params: &Parameters, root: &Token, out: &mut Out) {
+pub(super) fn check_array_without_index(params: &Parameters, _root: &Token, out: &mut Out) {
     let Some(analysis) = &params.cfg_analysis else {
         let from_the_start = params.dialect.arrays_that_need_an_index();
         return arrays_by_order(params, from_the_start, true, out);
     };
-    let effects = analysis.graph.effects();
-    let effects_of = |id| effects.get(&id).into_iter().flatten();
-    root.visit_preorder(&mut |t| match &*t.inner {
-        InnerToken::T_DollarBraced { op, .. } => {
-            let Some(name) = ast_lib::get_literal_string(op) else {
-                return;
-            };
-            let is_array = effects_of(t.id()).any(|(node, effect)| {
-                matches!(effect, CFEffect::CFReadVariable(read) if *read == name)
-                    && analysis.may_need_an_index(*node, &name)
-            });
-            if is_array {
+    let mut found = HashSet::new();
+    let nodes = analysis.graph.nodes.iter();
+    let effects = nodes.flat_map(|(node, label)| {
+        let effects = match label {
+            CFNode::CFApplyEffects(effects) => effects.as_slice(),
+            _ => &[],
+        };
+        effects.iter().map(move |effect| (*node, effect))
+    });
+    for (node, effect) in effects {
+        let Some(t) = params.id_map.get(&effect.id) else {
+            continue;
+        };
+        match (&*t.inner, &effect.value) {
+            (InnerToken::T_DollarBraced { op, .. }, CFEffect::CFReadVariable(name))
+                if analysis.may_need_an_index(node, name)
+                    && ast_lib::get_literal_string(op).as_ref() == Some(name)
+                    && found.insert(t.id()) =>
+            {
                 warn_about_expanded_array(t, out);
             }
-        }
-        InnerToken::T_Assignment { mode, .. } => {
-            let is_array = effects_of(t.id()).any(|(node, effect)| match effect {
+            (
+                InnerToken::T_Assignment { mode, .. },
                 CFEffect::CFWriteVariable(name, CFValue::CFValueComputed(..))
                 | CFEffect::CFWriteLocal(name, CFValue::CFValueComputed(..))
-                | CFEffect::CFWriteGlobal(name, CFValue::CFValueComputed(..)) => {
-                    analysis.writes_text_to_an_array(*node, name)
-                }
-                _ => false,
-            });
-            if is_array {
+                | CFEffect::CFWriteGlobal(name, CFValue::CFValueComputed(..)),
+            ) if analysis.writes_text_to_an_array(node, name) && found.insert(t.id()) => {
                 warn_about_assigned_array(t, *mode, out);
             }
+            _ => {}
         }
-        _ => {}
-    });
+    }
 }
 
 fn warn_about_expanded_array(place: &Token, out: &mut Out) {
@@ -190,7 +191,7 @@ enum Before<'a> {
 }
 
 /// Whether the variable of the script behind a local one is an array. What a subshell makes of it
-/// is `gone` with the subshell.
+/// is `gone` with the subshell, and stands there meanwhile.
 fn hidden_by_a_local<'s>(
     scopes: &'s mut [Before],
     name: &str,
@@ -204,6 +205,11 @@ fn hidden_by_a_local<'s>(
     let at = scopes.iter().position(hides)?;
     let is_subshell = |scope: &Before| matches!(scope, Before::Subshell(..));
     let keeps = !scopes[at..].iter().any(is_subshell);
+    *gone = match &scopes[at] {
+        Before::Function(own) => own[name],
+        Before::Subshell(before, _) => before.contains(name),
+        Before::Other => false,
+    };
     match &mut scopes[at] {
         Before::Function(own) if keeps => own.get_mut(name),
         _ => Some(gone),
@@ -217,7 +223,7 @@ fn locals_inherit(params: &Parameters) -> bool {
         found = found
             || matches!(&*t.inner, InnerToken::T_SimpleCommand { .. })
                 && option_switch(params.dialect, t, "localvar_inherit", None) == Some(true)
-                && !path_iter(params, t).any(|t| runs_in_a_subshell(params, t));
+                && !path_iter(params, t).any(|t| params.runs_in_a_subshell(t));
     });
     found
 }
@@ -331,24 +337,21 @@ pub(super) fn arrays_by_order(
     }
 }
 
-pub(super) fn check_array_assignment_indices(params: &Parameters, root: &Token, out: &mut Out) {
-    let assocs = get_associative_arrays(root);
-    root.visit_preorder(&mut |t| {
-        if let InnerToken::T_Assignment {
-            var,
-            indices,
-            value,
-            ..
-        } = &*t.inner
-            && indices.is_empty()
-            && let InnerToken::T_Array(list) = &*value.inner
-        {
-            let is_assoc = assocs.contains(var);
-            for el in list {
-                caai_check_element(params, is_assoc, el, out);
-            }
+pub(super) fn check_array_assignment_indices(params: &Parameters, t: &Token, out: &mut Out) {
+    if let InnerToken::T_Assignment {
+        var,
+        indices,
+        value,
+        ..
+    } = &*t.inner
+        && indices.is_empty()
+        && let InnerToken::T_Array(list) = &*value.inner
+    {
+        let is_assoc = params.associative_arrays().contains(var);
+        for el in list {
+            caai_check_element(params, is_assoc, el, out);
         }
-    });
+    }
 }
 
 pub(super) fn check_array_value_used_as_index(params: &Parameters, _root: &Token, out: &mut Out) {
@@ -1619,7 +1622,7 @@ mod tests {
 
     #[test]
     fn prop_checkArrayAssignmentIndices1() {
-        assert!(tree_emits(
+        assert!(emits(
             check_array_assignment_indices,
             "declare -A foo; foo=(bar)"
         ));
@@ -1627,7 +1630,7 @@ mod tests {
 
     #[test]
     fn prop_checkArrayAssignmentIndices2() {
-        assert!(!tree_emits(
+        assert!(!emits(
             check_array_assignment_indices,
             "declare -a foo; foo=(bar)"
         ));
@@ -1635,7 +1638,7 @@ mod tests {
 
     #[test]
     fn prop_checkArrayAssignmentIndices3() {
-        assert!(!tree_emits(
+        assert!(!emits(
             check_array_assignment_indices,
             "declare -A foo; foo=([i]=bar)"
         ));
@@ -1643,7 +1646,7 @@ mod tests {
 
     #[test]
     fn prop_checkArrayAssignmentIndices4() {
-        assert!(tree_emits(
+        assert!(emits(
             check_array_assignment_indices,
             "typeset -A foo; foo+=(bar)"
         ));
@@ -1651,47 +1654,32 @@ mod tests {
 
     #[test]
     fn prop_checkArrayAssignmentIndices5() {
-        assert!(tree_emits(
-            check_array_assignment_indices,
-            "arr=( [foo]= bar )"
-        ));
+        assert!(emits(check_array_assignment_indices, "arr=( [foo]= bar )"));
     }
 
     #[test]
     fn prop_checkArrayAssignmentIndices6() {
-        assert!(tree_emits(
-            check_array_assignment_indices,
-            "arr=( [foo] = bar )"
-        ));
+        assert!(emits(check_array_assignment_indices, "arr=( [foo] = bar )"));
     }
 
     #[test]
     fn prop_checkArrayAssignmentIndices7() {
-        assert!(!tree_emits(
-            check_array_assignment_indices,
-            "arr=( var=value )"
-        ));
+        assert!(!emits(check_array_assignment_indices, "arr=( var=value )"));
     }
 
     #[test]
     fn prop_checkArrayAssignmentIndices8() {
-        assert!(!tree_emits(
-            check_array_assignment_indices,
-            "arr=( [foo]=bar )"
-        ));
+        assert!(!emits(check_array_assignment_indices, "arr=( [foo]=bar )"));
     }
 
     #[test]
     fn prop_checkArrayAssignmentIndices9() {
-        assert!(!tree_emits(
-            check_array_assignment_indices,
-            "arr=( [foo]=\"\" )"
-        ));
+        assert!(!emits(check_array_assignment_indices, "arr=( [foo]=\"\" )"));
     }
 
     #[test]
     fn prop_checkArrayAssignmentIndices10() {
-        assert!(tree_emits(
+        assert!(emits(
             check_array_assignment_indices,
             "declare -A arr; arr=( var=value )"
         ));
@@ -1699,23 +1687,17 @@ mod tests {
 
     #[test]
     fn prop_checkArrayAssignmentIndices11() {
-        assert!(tree_emits(
-            check_array_assignment_indices,
-            "arr=( 1=value )"
-        ));
+        assert!(emits(check_array_assignment_indices, "arr=( 1=value )"));
     }
 
     #[test]
     fn prop_checkArrayAssignmentIndices12() {
-        assert!(tree_emits(
-            check_array_assignment_indices,
-            "arr=( $a=value )"
-        ));
+        assert!(emits(check_array_assignment_indices, "arr=( $a=value )"));
     }
 
     #[test]
     fn prop_checkArrayAssignmentIndices13() {
-        assert!(tree_emits(
+        assert!(emits(
             check_array_assignment_indices,
             "arr=( $((1+1))=value )"
         ));
@@ -1726,7 +1708,7 @@ mod tests {
         for prefix in ["", "builtin ", "command "] {
             for name in ["declare", "local", "typeset"] {
                 assert!(
-                    tree_emits(
+                    emits(
                         check_array_assignment_indices,
                         &format!("{prefix}{name} -A foo; foo=(bar)")
                     ),

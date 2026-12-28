@@ -545,24 +545,6 @@ fn has_default_value(dialect: Dialect, t: &Token) -> bool {
     }
 }
 
-/// The redirections of the body of a function, in `f() { ..; } >"$1"`, each with its function. The
-/// shell expands them in each call, with the arguments of the call.
-fn redirections_of_functions(root: &Token) -> HashMap<Id, Id> {
-    let mut found = HashMap::new();
-    root.visit_preorder(&mut |t| {
-        if let InnerToken::T_Redirecting { redirs, cmd } = &*t.inner
-            && matches!(&*cmd.inner, InnerToken::T_Function { .. })
-        {
-            found.extend(
-                redirs
-                    .iter()
-                    .map(|redirection| (redirection.id(), cmd.id())),
-            );
-        }
-    });
-    found
-}
-
 /// Returns one entry per function, in preorder. An entry holds the
 /// function's name, the function, whether its body references a positional
 /// parameter that `isDirectChildOf` the function without `hasDefaultValue`,
@@ -581,8 +563,14 @@ fn positional_use(params: &Parameters, root: &Token) -> Vec<(String, Token, bool
         function: Option<usize>,
         assigns: bool,
     }
-    /// The open frames, and one entry per function found so far.
-    type Open = (Vec<Frame>, Vec<(String, Token, bool, bool)>);
+    /// The open frames, and one entry per function found so far. Then the redirections of the body
+    /// of a function, in `f() { ..; } >"$1"`, each with its function. The shell expands them in each
+    /// call, with the arguments of the call.
+    type Open = (
+        Vec<Frame>,
+        Vec<(String, Token, bool, bool)>,
+        HashMap<Id, Id>,
+    );
     let is_scope = |t: &Token| {
         matches!(
             &*t.inner,
@@ -592,12 +580,20 @@ fn positional_use(params: &Parameters, root: &Token) -> Vec<(String, Token, bool
         )
     };
     let open: std::cell::RefCell<Open> = std::cell::RefCell::default();
-    let of_a_body = redirections_of_functions(root);
     // The functions and scripts nearest to a positional reference.
     let mut referenced: HashSet<Id> = HashSet::new();
     root.visit_stack(
         &mut |t| {
-            let (frames, found) = &mut *open.borrow_mut();
+            let (frames, found, of_a_body) = &mut *open.borrow_mut();
+            if let InnerToken::T_Redirecting { redirs, cmd } = &*t.inner
+                && matches!(&*cmd.inner, InnerToken::T_Function { .. })
+            {
+                of_a_body.extend(
+                    redirs
+                        .iter()
+                        .map(|redirection| (redirection.id(), cmd.id())),
+                );
+            }
             if let Some(&function) = of_a_body.get(&t.id()) {
                 frames.push(Frame {
                     id: function,
@@ -617,23 +613,14 @@ fn positional_use(params: &Parameters, root: &Token) -> Vec<(String, Token, bool
                     StackData::Reference(_, tok, str)
                         if is_positional(str) && !has_default_value(params.dialect, tok) =>
                     {
-                        // `isDirectChildOf`. The search walks up from the reference to
-                        // the first function or script. Above `t`, the innermost open
-                        // frame is that function or script.
-                        let mut x: &Token = tok;
-                        let nearest = loop {
-                            if is_scope(x) {
-                                break Some(x.id());
-                            }
-                            if x.id() == t.id() {
-                                break frames.last().map(|f| f.id);
-                            }
-                            match params.parent(x) {
-                                Some(up) => x = up,
-                                None => break None,
-                            }
-                        };
-                        referenced.extend(nearest);
+                        // `isDirectChildOf`: the function or script nearest to the reference.
+                        // Above `t`, that is the innermost open frame.
+                        let around = path_iter(params, tok);
+                        let nearest = around
+                            .take_while(|x| x.id() != t.id() || is_scope(x))
+                            .find(|x| is_scope(x))
+                            .map(Token::id);
+                        referenced.extend(nearest.or_else(|| frames.last().map(|f| f.id)));
                     }
                     StackData::Assignment(_, _, str, _) if is_positional(str) => {
                         if let Some(frame) = frames.last_mut() {
@@ -659,7 +646,7 @@ fn positional_use(params: &Parameters, root: &Token) -> Vec<(String, Token, bool
             }
         },
         &mut |t| {
-            let (frames, found) = &mut *open.borrow_mut();
+            let (frames, found, of_a_body) = &mut *open.borrow_mut();
             if (is_scope(t) || of_a_body.contains_key(&t.id()))
                 && let Some(frame) = frames.pop()
             {
@@ -672,7 +659,7 @@ fn positional_use(params: &Parameters, root: &Token) -> Vec<(String, Token, bool
             }
         },
     );
-    let (_, mut found) = open.into_inner();
+    let (_, mut found, _) = open.into_inner();
     for entry in &mut found {
         entry.2 = referenced.contains(&entry.1.id());
     }

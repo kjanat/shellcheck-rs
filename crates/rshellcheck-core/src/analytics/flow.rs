@@ -206,9 +206,9 @@ fn unused_assignments_except(params: &Parameters, root: &Token, hidden: Hidden, 
     let names = unread.iter().map(|(name, _)| name.as_str()).collect();
     let (reached, set_references) = if hidden.by_name {
         (
-            reached_by_name(params, root, Access::Read, &names),
+            reached_by_name(params, Access::Read, &names),
             // An assignment to a reference sets the variable that it stands for.
-            references_in_use(params, root, Access::Write),
+            references_in_use(params, Access::Write),
         )
     } else {
         Default::default()
@@ -551,7 +551,7 @@ fn unassigned_references_except(
     let unassigned: Vec<_> = read_map.iter().filter(is_unassigned).collect();
     let names = unassigned.iter().map(|(var, _)| var.as_str()).collect();
     let reached = if hidden.by_name {
-        reached_by_name(params, root, Access::Write, &names)
+        reached_by_name(params, Access::Write, &names)
     } else {
         std::collections::HashSet::new()
     };

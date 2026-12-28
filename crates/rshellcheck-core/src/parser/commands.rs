@@ -33,6 +33,7 @@ use crate::interface::ErrorMessage;
 use crate::syntax_error::Construct;
 use crate::syntax_error::ErrorKind;
 use reblessive::Stk;
+use std::collections::VecDeque;
 
 /// Which `readCmdSuffix` variant a command's arguments get: the plain one,
 /// `readModifierSuffix` (assignments stay assignments) or `readEvalSuffix`
@@ -1805,9 +1806,6 @@ impl Parser {
         } else {
             self.sub_parse_array_index(stk, pos, src, text).await
         };
-        for body in &mut self.heredoc_bodies[first..] {
-            body.is_read_again = true;
-        }
         Some(self.reattach_heredocs(index?, first))
     }
 
@@ -1849,7 +1847,7 @@ impl Parser {
             self.problems.extend(sub.problems);
             return None;
         }
-        self.merge_sub(sub);
+        self.merge_second_reading(sub);
         tok
     }
 
@@ -1874,7 +1872,7 @@ impl Parser {
             })
             .await;
         if let Ok(tok) = r {
-            self.merge_sub(sub);
+            self.merge_second_reading(sub);
             Some(tok)
         } else {
             // `reparseIndices` runs `mapM` in the parser monad, so a
@@ -1899,7 +1897,7 @@ impl Parser {
             self.committed = true;
             self.frozen_contexts = Some(contexts);
             self.ann_contexts.clone_from(&sub.ann_contexts);
-            self.merge_sub(sub);
+            self.merge_second_reading(sub);
             None
         }
     }
@@ -1924,7 +1922,7 @@ impl Parser {
             .ok()?;
         let id = sub.next_id_between(start, sub.pos());
         let tok = Token::new(id, InnerToken::T_NormalWord(parts));
-        self.merge_sub(sub);
+        self.merge_second_reading(sub);
         Some(tok)
     }
 
@@ -2665,16 +2663,13 @@ impl Parser {
             self.blame_quote_in_a_here_document_word();
             return Err(());
         };
-        let (delim, quoted) = unquote_here_delim(&word);
+        let end = end_in_the_shell(&word, self.has_dollar_quotes());
         // Body is read lazily at next newline; for the slice, capture nothing now
         // and register a pending heredoc.
         let hd_id = self.next_id_between(delim_start, self.pos());
         self.pending_heredocs.push(PendingHereDoc {
             dashed,
-            quoted,
-            delim: delim.clone(),
-            can_end: true,
-            end_in_the_shell: end_in_the_shell(&word, self.has_dollar_quotes()),
+            end: end.clone(),
             left_open: None,
             id: hd_id,
             contexts: self.contexts.clone(),
@@ -2684,8 +2679,8 @@ impl Parser {
             hd_id,
             InnerToken::T_HereDoc {
                 dashed,
-                quoted,
-                delim,
+                quoted: end.quoted,
+                delim: end.token,
                 body: Vec::new(),
             },
         );
@@ -2709,15 +2704,6 @@ impl Parser {
         Ok(str)
     }
 
-    /// Gives a here document the end token of the shell, which removes the quotes of a word like
-    /// `'a'b`. See PARITY-NOTES.md, `upstream-false-parse-error`.
-    pub(super) fn end_here_doc_as_the_shell_does(hd: &mut PendingHereDoc) {
-        let end = &hd.end_in_the_shell;
-        hd.delim.clone_from(&end.token);
-        hd.quoted = end.quoted;
-        hd.can_end = end.can_be_a_line;
-    }
-
     pub(super) async fn read_pending_heredocs(&mut self, stk: &mut Stk) -> PResult<()> {
         // Past a commitment the parse is over in Parsec: a `<<` read after
         // the failure that ended it (`e<;<<x`) has no body to look for, and
@@ -2725,16 +2711,16 @@ impl Parser {
         if self.pending_heredocs.is_empty() || self.committed {
             return Ok(());
         }
-        let pending: Vec<PendingHereDoc> = std::mem::take(&mut self.pending_heredocs);
-        let last = pending.len() - 1;
-        for (index, mut hd) in pending.into_iter().enumerate() {
-            Self::end_here_doc_as_the_shell_does(&mut hd);
+        let mut pending = VecDeque::from(std::mem::take(&mut self.pending_heredocs));
+        while let Some(hd) = pending.pop_front() {
             // `swapContext`: the body is read long after the redirection was
             // parsed, so the diagnostics name the `<<` and what contained it.
             let outer = std::mem::replace(&mut self.contexts, hd.contexts.clone());
             let outer_disabled = std::mem::replace(&mut self.ann_contexts, hd.ann_contexts.clone());
             let from = self.idx;
-            let r = self.read_pending_here_doc(stk, &hd, index == last).await;
+            let r = self
+                .read_pending_here_doc(stk, &hd, pending.is_empty())
+                .await;
             // `parsecBracket` restores the outer stack unless the body both
             // failed and consumed: an unterminated document with no lines at
             // all leaves nothing behind to name.
@@ -2747,7 +2733,12 @@ impl Parser {
                     self.frozen_contexts = Some(outer);
                 }
             }
-            r?;
+            if r.is_err() {
+                // The text of this one and of those behind it is still to come.
+                self.pending_heredocs.push(hd);
+                self.pending_heredocs.extend(pending);
+                return r;
+            }
         }
         Ok(())
     }
@@ -2798,7 +2789,7 @@ impl Parser {
         // literal; an unquoted delimiter sub-parses the body for expansions
         // (`$(..)`, `` `..` ``, `${..}`, `$var`) exactly like a double-quoted
         // string, so stdin-consumer detection sees them.
-        let tokens = match hd.quoted {
+        let tokens = match hd.end.quoted {
             Quoted::Quoted => {
                 let lit_id = self.next_id_between(doc_start, self.pos());
                 vec![Token::new(lit_id, InnerToken::T_Literal(body))]
@@ -2807,8 +2798,8 @@ impl Parser {
         };
         self.heredoc_bodies.push(HereDocBody {
             id: hd.id,
-            quoted: hd.quoted,
-            delim: hd.delim.clone(),
+            quoted: hd.end.quoted,
+            delim: hd.end.token.clone(),
             tokens,
             text: (doc_start, doc_end),
             word: self.span_for(hd.id),
@@ -2836,7 +2827,7 @@ impl Parser {
             .map_or_else(|| self.pos(), |here_document| here_document.pos);
         self.blame_here_document(
             start,
-            &hd.end_in_the_shell.token,
+            &hd.end.token,
             near_miss,
             &hd.contexts,
             lines,
@@ -2901,10 +2892,10 @@ impl Parser {
         line_pos: &Position,
     ) -> (bool, bool) {
         // The end of `<<''` is an empty line. Any other line starts with that end token too.
-        if hd.delim.is_empty() {
+        if hd.end.token.is_empty() {
             return (is_here_doc_indent(line, hd.dashed), false);
         }
-        let split = split_here_doc_end(line, &hd.delim).filter(|_| hd.can_end);
+        let split = split_here_doc_end(line, &hd.end.token).filter(|_| hd.end.can_be_a_line);
         let Some((leading, trailing, trailer)) = split else {
             return (false, false);
         };
@@ -2917,8 +2908,8 @@ impl Parser {
 
         // A tab in front of the place takes its columns, as in Parsec.
         let col = |offset: usize| line.chars().take(offset).fold(*line_pos, past);
-        let trailing_pos = col(leading.len() + hd.delim.chars().count());
-        let trailer_pos = col(leading.len() + hd.delim.chars().count() + trailing.len());
+        let trailing_pos = col(leading.len() + hd.end.token.chars().count());
+        let trailer_pos = col(leading.len() + hd.end.token.chars().count() + trailing.len());
         let mut ppt = |pos: Position, code: i64, msg: &str| {
             // `ppt` is `parseProblemAt`, which checks `shouldIgnoreCode`: a
             // `disable=` in front of the command covers this.
@@ -3005,9 +2996,9 @@ impl Parser {
             self.problem_at(start, end, Severity::ErrorC, code, &msg);
         };
         // The containment tests use the raw text; only the messages are escaped.
-        let token = &hd.delim;
+        let token = &hd.end.token;
         let tok = ast_lib::e4m(token);
-        let doc = if hd.can_end { doc } else { "" };
+        let doc = if hd.end.can_be_a_line { doc } else { "" };
         if doc.contains(token.as_str()) {
             at_token(
                 1041,
@@ -3445,24 +3436,6 @@ fn end_in_the_shell(word: &str, has_dollar_quotes: bool) -> EndInTheShell {
     }
 }
 
-/// `unquote`: a delimiter wrapped in matching quotes is quoted and loses them;
-/// otherwise a backslash anywhere makes it quoted, and the backslashes go.
-fn unquote_here_delim(s: &str) -> (String, Quoted) {
-    let chars: Vec<char> = s.chars().collect();
-    if chars.len() < 2 {
-        return (s.to_string(), Quoted::Unquoted);
-    }
-    let first = chars[0];
-    let last = chars[chars.len() - 1];
-    if first == last && (first == '"' || first == '\'') {
-        return (chars[1..chars.len() - 1].iter().collect(), Quoted::Quoted);
-    }
-    if s.contains('\\') {
-        return (s.chars().filter(|c| *c != '\\').collect(), Quoted::Quoted);
-    }
-    (s.to_string(), Quoted::Unquoted)
-}
-
 /// Whether an end token can stand after `leading`: tabs after `<<-`, and nothing after `<<`.
 fn is_here_doc_indent(leading: &str, dashed: Dashed) -> bool {
     leading.is_empty() || dashed == Dashed::Dashed && leading.chars().all(|c| c == '\t')
@@ -3470,13 +3443,13 @@ fn is_here_doc_indent(leading: &str, dashed: Dashed) -> bool {
 
 /// The number of characters up to the `)` right behind the end token, where the line starts so.
 fn length_before_a_parenthesis(hd: &PendingHereDoc, line: &str) -> Option<usize> {
-    let (leading, trailing, trailer) = split_here_doc_end(line, &hd.delim)?;
-    let is_right_behind = hd.can_end
-        && !hd.delim.is_empty()
+    let (leading, trailing, trailer) = split_here_doc_end(line, &hd.end.token)?;
+    let is_right_behind = hd.end.can_be_a_line
+        && !hd.end.token.is_empty()
         && is_here_doc_indent(leading, hd.dashed)
         && trailing.is_empty()
         && trailer.starts_with(')');
-    is_right_behind.then(|| leading.len() + hd.delim.chars().count())
+    is_right_behind.then(|| leading.len() + hd.end.token.chars().count())
 }
 
 /// The lines of a here document.

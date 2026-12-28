@@ -814,12 +814,6 @@ fn bashism_io_file(p: &Parameters, id: Id, file: &Token, out: &mut Out) {
     }
 }
 
-/// `matches` under regex-tdfa's default `multiline`, where `^`, `$`, `.` and
-/// a negated class all stop at a line feed: some line of `s` matches.
-fn on_some_line(s: &[char], re: fn(&[char]) -> bool) -> bool {
-    s.split(|&c| c == '\n').any(re)
-}
-
 /// The text of an expansion for the expressions here, which know the ASCII letters of a name.
 fn with_ascii_names(p: &Parameters, op: &Token) -> Vec<char> {
     let is_another_letter = |c: char| !c.is_ascii() && is_variable_char(p.dialect, c);
@@ -830,7 +824,7 @@ fn with_ascii_names(p: &Parameters, op: &Token) -> Vec<char> {
 }
 
 fn case_modification(p: &Parameters, id: Id, text: &[char], out: &mut Out) {
-    if on_some_line(text, re_3059) {
+    if re_3059(text) {
         warn_lacking(out, p, id, 3059, "case modification is");
     }
 }
@@ -838,25 +832,25 @@ fn case_modification(p: &Parameters, id: Id, text: &[char], out: &mut Out) {
 fn bashism_dollar_braced(p: &Parameters, id: Id, op: &Token, out: &mut Out) {
     let s = oversimplify_concat(op);
     let cs = with_ascii_names(p, op);
-    if on_some_line(&cs, re_3057) {
+    if re_3057(&cs) {
         warn_lacking(out, p, id, 3057, "string indexing is");
     }
-    if on_some_line(&cs, re_3058) {
+    if re_3058(&cs) {
         warn_lacking(out, p, id, 3058, "string operations on $@/$* are");
     }
-    if on_some_line(&cs, re_3060) {
+    if re_3060(&cs) {
         warn_lacking(out, p, id, 3060, "string replacement is");
     }
-    if on_some_line(&cs, re_3053) {
+    if re_3053(&cs) {
         warn_lacking(out, p, id, 3053, "indirect expansion is");
     }
-    if on_some_line(&cs, re_3054) {
+    if re_3054(&cs) {
         warn_lacking(out, p, id, 3054, "array references are");
     }
-    if on_some_line(&cs, re_3055) {
+    if re_3055(&cs) {
         warn_lacking(out, p, id, 3055, "array key expansion is");
     }
-    if on_some_line(&cs, re_3056) {
+    if re_3056(&cs) {
         warn_lacking(out, p, id, 3056, "name matching prefixes are");
     }
     case_modification(p, id, &cs, out);
@@ -1141,7 +1135,9 @@ fn check_set_options_rec(p: &Parameters, shell: &Builtins, args: &[(Id, String)]
             Next::Options => {
                 if let [.., (oid, opt), (_fid, flag)] = &args[..] {
                     if set_o_flag(flag, shell.set_flags) {
-                        if !shell.set_options.contains(opt) {
+                        if !shell.set_options.contains(opt)
+                            && p.dialect.option_with_the_start(opt).is_none()
+                        {
                             warn_unlisted(
                                 out,
                                 p,

@@ -3,12 +3,9 @@ use super::script::is_unreachable;
 use super::variables::bps_is_indirection;
 use crate::analyzer_lib::Out;
 use crate::analyzer_lib::Parameters;
-use crate::analyzer_lib::Scope as StackScope;
 use crate::analyzer_lib::err;
-use crate::analyzer_lib::get_associative_arrays;
 use crate::analyzer_lib::get_command_name;
 use crate::analyzer_lib::get_command_name_and_token;
-use crate::analyzer_lib::lead_type;
 use crate::analyzer_lib::path_iter;
 use crate::analyzer_lib::warn;
 use crate::ast::ConditionType;
@@ -198,7 +195,7 @@ pub(super) fn check_assigned_operand(params: &Parameters, t: &Token, out: &mut O
 
 /// SC9006: `$((a[b[0]] + $i))`. Where the shell expands something in the expression, bash 5.2 to
 /// 5.3.2 puts backslashes before the brackets in an index, and then can't read `b\[0\]`.
-pub(super) fn check_index_in_an_index(params: &Parameters, root: &Token, out: &mut Out) {
+pub(super) fn check_index_in_an_index(params: &Parameters, t: &Token, out: &mut Out) {
     if params.dialect != Dialect::Bash {
         return;
     }
@@ -211,39 +208,36 @@ pub(super) fn check_index_in_an_index(params: &Parameters, root: &Token, out: &m
         );
     };
     // The key of an associative array is a text.
-    let associative = LazyCell::new(|| get_associative_arrays(root));
-    root.visit_preorder(&mut |t| {
-        let expressions = match &*t.inner {
-            InnerToken::T_DollarArithmetic(inner)
-            | InnerToken::T_Arithmetic(inner)
-            | InnerToken::T_DollarBracket(inner) => vec![inner],
-            InnerToken::T_ForArithmetic {
-                init, cond, step, ..
-            } => vec![init, cond, step],
-            // `[[ a[b[0]] -gt 1 ]]`, where bash always puts the backslashes.
-            InnerToken::TC_Binary {
-                typ: ConditionType::DoubleBracket,
-                op,
-                lhs,
-                rhs,
-            } if ARITHMETIC_BINARY_TEST_OPS.contains(&op.as_str()) => {
-                for operand in [lhs, rhs] {
-                    if has_an_index_in_an_index(operand, |name| associative.contains(name)) {
-                        report(operand, out);
-                    }
+    let is_associative = |name: &str| params.associative_arrays().contains(name);
+    let expressions = match &*t.inner {
+        InnerToken::T_DollarArithmetic(inner)
+        | InnerToken::T_Arithmetic(inner)
+        | InnerToken::T_DollarBracket(inner) => vec![inner],
+        InnerToken::T_ForArithmetic {
+            init, cond, step, ..
+        } => vec![init, cond, step],
+        // `[[ a[b[0]] -gt 1 ]]`, where bash always puts the backslashes.
+        InnerToken::TC_Binary {
+            typ: ConditionType::DoubleBracket,
+            op,
+            lhs,
+            rhs,
+        } if ARITHMETIC_BINARY_TEST_OPS.contains(&op.as_str()) => {
+            for operand in [lhs, rhs] {
+                if has_an_index_in_an_index(operand, is_associative) {
+                    report(operand, out);
                 }
-                return;
             }
-            _ => return,
-        };
-        for expression in expressions {
-            let (has_expansion, nested) =
-                expansions_and_nested_indices(expression, |name| associative.contains(name));
-            for index in nested.iter().filter(|_| has_expansion) {
-                report(index, out);
-            }
+            return;
         }
-    });
+        _ => return,
+    };
+    for expression in expressions {
+        let (has_expansion, nested) = expansions_and_nested_indices(expression, is_associative);
+        for index in nested.iter().filter(|_| has_expansion) {
+            report(index, out);
+        }
+    }
 }
 
 /// Whether the shell expands something in an arithmetic expression, and the arrays with an index that
@@ -272,9 +266,10 @@ fn expansions_and_nested_indices(
                 has_expansion = true;
                 continue;
             }
-            InnerToken::TA_Variable { name, indices } => {
-                (!indices.is_empty(), is_associative(name))
-            }
+            InnerToken::TA_Variable { name, indices } => (
+                !indices.is_empty(),
+                !indices.is_empty() && is_associative(name),
+            ),
             // The index of `${name}[0]`.
             InnerToken::TA_Expansion(pieces) => {
                 let is_index = |piece: &Token| matches!(&*piece.inner, InnerToken::TA_Sequence(_));
@@ -553,6 +548,16 @@ fn parse_action(dialect: Dialect, action: &str) -> Option<Token> {
     })
 }
 
+/// Whether the shell runs it as one command. With `set -e` each of them can end the script.
+fn is_a_command(t: &Token) -> bool {
+    matches!(
+        &*t.inner,
+        InnerToken::T_SimpleCommand { .. }
+            | InnerToken::T_Arithmetic(_)
+            | InnerToken::T_Condition { .. }
+    )
+}
+
 /// The commands below `root` in order, without those of a function that is only defined there and of what
 /// `is_left_out` says.
 fn commands_below(root: &Token, is_left_out: impl Fn(&Token) -> bool) -> Vec<&Token> {
@@ -562,7 +567,7 @@ fn commands_below(root: &Token, is_left_out: impl Fn(&Token) -> bool) -> Vec<&To
         if matches!(&*t.inner, InnerToken::T_Function { .. }) || is_left_out(t) {
             continue;
         }
-        if matches!(&*t.inner, InnerToken::T_SimpleCommand { .. }) {
+        if is_a_command(t) {
             commands.push(t);
         }
         let from = pending.len();
@@ -660,7 +665,7 @@ impl Cleanups {
     ) -> Self {
         let mut definitions = definitions.to_vec();
         definitions.retain(|(name, ..)| !emptied.contains(*name));
-        let in_a_subshell = |t: &Token| runs_in_a_subshell(params, t);
+        let in_a_subshell = |t: &Token| params.runs_in_a_subshell(t);
         // With those that call one of them, and so on.
         let with_callers =
             |definitions: &[(&str, &Token, &Token)],
@@ -837,17 +842,6 @@ fn emptied_functions(
     emptied
 }
 
-/// Whether a subshell runs what `token` holds: a part of a pipeline, a background command, a
-/// coprocess, a process substitution, `( )` or `$( )`. With `shopt -s lastpipe` the last part of a
-/// pipeline runs in the shell itself.
-fn runs_in_a_subshell(params: &Parameters, token: &Token) -> bool {
-    matches!(&*token.inner, InnerToken::T_ProcSub { .. })
-        || matches!(
-            lead_type(|| params.parent(token), &params.last_commands, token),
-            StackScope::SubshellScope(_)
-        )
-}
-
 /// Whether `signal` is INT, TERM or HUP, by name or by number.
 fn ends_the_shell(signal: &str) -> bool {
     matches!(
@@ -915,7 +909,7 @@ pub(super) fn check_cleanup_traps(params: &Parameters, root: &Token, out: &mut O
             // A trap in a subshell cannot establish an EXIT handler in the shell around it. One in
             // a function does so only when the function is called.
             if matches!(&*token.inner, InnerToken::T_Function { .. })
-                || runs_in_a_subshell(params, token)
+                || params.runs_in_a_subshell(token)
             {
                 if !matches!(&*token.inner, InnerToken::T_Function { .. }) {
                     scope.commands.push(None);
@@ -923,7 +917,7 @@ pub(super) fn check_cleanup_traps(params: &Parameters, root: &Token, out: &mut O
                 scopes.push(Scope::new(token));
                 continue;
             }
-            if matches!(&*token.inner, InnerToken::T_SimpleCommand { .. }) {
+            if is_a_command(token) {
                 scope.commands.push(Some(token));
             }
             if let Some((action, signals)) = trap(params.dialect, token) {
