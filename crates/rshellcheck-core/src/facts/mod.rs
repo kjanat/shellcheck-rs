@@ -1,4 +1,5 @@
 //! What is true about a script. The checks ask here.
+pub mod arrays;
 mod changed_text;
 pub mod command_effects;
 pub mod context;
@@ -11,6 +12,7 @@ pub mod places;
 mod printed;
 pub(crate) mod pseudo_glob;
 pub(crate) mod references;
+pub mod scopes;
 pub mod set_and_shopt;
 pub(crate) mod shown_texts;
 pub(crate) mod variable_texts;

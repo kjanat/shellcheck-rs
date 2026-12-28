@@ -4,16 +4,18 @@
 
 use crate::checks::finding::Out;
 use crate::checks::finding::warn;
-use crate::facts::command_effects::makes_local;
 use crate::facts::context::Parameters;
 use crate::facts::references::references_in_use;
+use crate::facts::scopes;
+use crate::facts::scopes::Assigned;
 use crate::facts::variables::ALL_HIDDEN;
 use crate::facts::variables::Hidden;
-use crate::facts::variables::Scope;
 use crate::facts::variables::StackData;
 use crate::facts::variables_by_name::Access;
 use crate::facts::variables_by_name::reached_by_name;
+use crate::script::literals::get_literal_string;
 use crate::script::names::is_variable_char;
+use crate::script::names::is_variable_name;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
 use crate::shells::dialect::Dialect;
@@ -65,45 +67,30 @@ pub fn unused_assignments_except(params: &Parameters, root: &Token, hidden: Hidd
     }
     references.extend(hidden.variables_of(params.dialect).map(str::to_string));
     // assignments: Map.fromList (last write per name), only real variable names.
-    // Each with whether its value outlives the scope that it stands in.
-    let mut assignments: BTreeMap<String, (Token, bool)> = BTreeMap::new();
-    let mut scopes: Vec<(Scope, Vec<&str>)> = Vec::new();
-    for sd in flow {
-        match sd {
-            StackData::StackScope(scope) => scopes.push((scope.clone(), Vec::new())),
-            StackData::StackScopeEnd => {
-                scopes.pop();
+    let mut assignments: BTreeMap<&str, Assigned> = BTreeMap::new();
+    for assigned in scopes::assignments(params) {
+        let is_for_bats = match &*assigned.base.inner {
+            InnerToken::T_BatsTest { .. } => true,
+            InnerToken::T_SimpleCommand { words, .. } => {
+                words.first().and_then(get_literal_string).as_deref() == Some("run")
             }
-            _ => {}
-        }
-        if let StackData::Assignment(base, token, name, _) = sd
-            && crate::script::names::is_variable_name(params.dialect, name)
-            && !matches!(&*base.inner, InnerToken::T_BatsTest { .. })
-            && !matches!(&*base.inner, InnerToken::T_SimpleCommand { words, .. }
-                if words.first().and_then(crate::script::literals::get_literal_string).as_deref() == Some("run"))
-        {
-            if makes_local(params, base)
-                && let Some((_, locals)) = scopes.last_mut()
-            {
-                locals.push(name);
-            }
-            let outlives = !scopes.iter().any(|(scope, locals)| {
-                matches!(scope, Scope::SubshellScope(_)) || locals.contains(&name.as_str())
-            });
-            assignments.insert(name.clone(), (token.clone(), outlives));
+            _ => false,
+        };
+        if is_variable_name(params.dialect, assigned.name) && !is_for_bats {
+            assignments.insert(assigned.name, assigned);
         }
     }
 
     // unused = assignments not in references (Map.assocs -> sorted by name).
-    let is_unread = |(name, (_, outlives)): &(&String, &(Token, bool))| {
-        let is_read_elsewhere = *outlives && read_elsewhere.contains(&name.as_str());
-        !references.contains(*name) && !is_read_elsewhere && !name.starts_with('_')
+    let is_unread = |(name, assigned): &(&&str, &Assigned)| {
+        let is_read_elsewhere = assigned.outlives_its_scope && read_elsewhere.contains(name);
+        !references.contains(**name) && !is_read_elsewhere && !name.starts_with('_')
     };
     let unread: Vec<_> = assignments.iter().filter(is_unread).collect();
     if unread.is_empty() {
         return;
     }
-    let names = unread.iter().map(|(name, _)| name.as_str()).collect();
+    let names = unread.iter().map(|(name, _)| **name).collect();
     let (reached, set_references) = if hidden.by_name {
         (
             reached_by_name(params, Access::Read, &names),
@@ -113,16 +100,16 @@ pub fn unused_assignments_except(params: &Parameters, root: &Token, hidden: Hidd
     } else {
         Default::default()
     };
-    for (name, (token, _)) in unread {
+    for (name, assigned) in unread {
         let is_a_reference = set_references
             .iter()
-            .any(|(reference, _)| reference == name);
-        if reached.contains_key(name.as_str()) || is_a_reference {
+            .any(|(reference, _)| reference == *name);
+        if reached.contains_key(*name) || is_a_reference {
             continue;
         }
         warn(
             out,
-            token.id(),
+            assigned.place.id(),
             2034,
             &format!("{name} appears unused. Verify use (or export if used externally)."),
         );

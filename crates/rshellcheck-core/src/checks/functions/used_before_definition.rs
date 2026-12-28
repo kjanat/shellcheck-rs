@@ -10,13 +10,12 @@ use crate::facts::context::Parameters;
 use crate::facts::context::is_sourced;
 use crate::facts::context::should_ignore_code;
 use crate::script::commands::get_command_sequences;
-use crate::script::literals::get_literal_string_def;
+use crate::script::commands::names_of_aliases;
 use crate::script::literals::get_unquoted_literal;
 use crate::script::names::is_variable_name;
 use crate::script::tree::Id;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
-use crate::shells::dialect::Dialect;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 
@@ -173,8 +172,10 @@ fn process_alias_node(
     };
     match get_unquoted_literal(cmd).as_deref() {
         Some("alias") => {
-            for arg in args {
-                add_alias(params.dialect, arg, aliases);
+            for (name, arg) in names_of_aliases(args) {
+                if is_variable_name(params.dialect, &name) {
+                    aliases.entry(name).or_insert_with(|| arg.clone());
+                }
             }
         }
         Some(name) if !name.contains('/') => {
@@ -196,19 +197,6 @@ fn process_alias_node(
             }
         }
         _ => {}
-    }
-}
-
-fn add_alias(dialect: Dialect, arg: &Token, aliases: &mut HashMap<String, Token>) {
-    let full = get_literal_string_def("-", arg);
-    let (name, value) = full
-        .find('=')
-        .map_or((full.as_str(), ""), |i| (&full[..i], &full[i..]));
-    if is_variable_name(dialect, name) && !value.is_empty() {
-        // insertWith (\new old -> old): keep the first inserted.
-        aliases
-            .entry(name.to_string())
-            .or_insert_with(|| arg.clone());
     }
 }
 

@@ -165,7 +165,7 @@ pub(super) fn arrays_by_flow(params: &Parameters) -> Difference {
                 .visit_preorder(&mut |t| check_array_assignment_indices(params, t, out));
         },
         |out| {
-            arrays_by_order(params, params.dialect.array_variables(), false, out);
+            arrays_by_order(params, params.dialect.array_variables(), out);
             let associative = params.associative_arrays();
             params.root.visit_preorder(&mut |t| {
                 indices_in_arrays_where(params, t, |name, _| associative.contains(name), out);
@@ -222,7 +222,7 @@ pub(super) fn variables_of_commands(params: &Parameters) -> Difference {
     let as_upstream = with_the_flow_of_upstream(params);
     let check = |params: &Parameters, out: &mut Out| {
         check_variables_with(params, ALL_HIDDEN, out);
-        arrays_by_order(params, params.dialect.array_variables(), false, out);
+        arrays_by_order(params, params.dialect.array_variables(), out);
     };
     let mut difference = Difference::between(
         params,

@@ -228,6 +228,16 @@ pub(crate) fn is_unqualified_command(t: &Token, str: &str) -> bool {
     get_command_name(t).as_deref() == Some(str)
 }
 
+/// The names that `alias` with these arguments gives a meaning, each with its argument. A part that the
+/// script doesn't show is a `-` in the name.
+pub(crate) fn names_of_aliases(args: &[Token]) -> impl Iterator<Item = (String, &Token)> {
+    args.iter().filter_map(|arg| {
+        let text = get_literal_string_def("-", arg);
+        let (name, _) = text.split_once('=')?;
+        Some((name.to_string(), arg))
+    })
+}
+
 pub(crate) fn head_id(t: &Token) -> Id {
     match &*t.inner {
         InnerToken::T_NormalWord(list) if !list.is_empty() => list[0].id(),

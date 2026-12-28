@@ -55,9 +55,11 @@ facts/               What is true about this script?
   expansions.rs        what is inside `${..}`
   words.rs             what a word can become: wildcards, quotes and splitting
   variables.rs         where each variable is set and used
+  scopes.rs            what is left of a variable after a subshell or function
   places.rs            in a function, loop or subshell, and whether it always runs
   control_flow.rs      which code runs after which
   data_flow.rs         what is in each variable when that code runs
+  arrays.rs            which variables are arrays, and where one is used as text
   set_and_shopt.rs     the options that the script sets
   context.rs           all of the above for one script, for the checks
 

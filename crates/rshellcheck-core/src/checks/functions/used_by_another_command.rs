@@ -9,6 +9,7 @@ use crate::facts::context::Parameters;
 use crate::script::commands::get_command_name;
 use crate::script::commands::get_command_token_or_this;
 use crate::script::commands::is_unqualified_command;
+use crate::script::commands::names_of_aliases;
 use crate::script::literals::basename;
 use crate::script::literals::get_unquoted_literal;
 use crate::script::literals::only_literal_string;
@@ -76,12 +77,8 @@ fn functions_and_aliases(root: &Token) -> HashMap<String, Id> {
         InnerToken::T_SimpleCommand { words, .. }
             if !words.is_empty() && is_unqualified_command(t, "alias") =>
         {
-            for arg in &words[1..] {
-                let string = only_literal_string(arg);
-                if string.contains('=') {
-                    let key: String = string.chars().take_while(|c| *c != '=').collect();
-                    aliases.entry(key).or_insert_with(|| arg.id());
-                }
+            for (name, arg) in names_of_aliases(&words[1..]) {
+                aliases.entry(name).or_insert_with(|| arg.id());
             }
         }
         _ => {}
@@ -146,6 +143,15 @@ mod tests {
         assert!(tree_emits(
             check_functions_used_externally,
             "alias f='a'; xargs -0 f"
+        ));
+    }
+
+    /// The alias is `foob` in bash 5.2 and 5.3.
+    #[test]
+    fn an_alias_with_a_variable_in_its_name_has_another_name() {
+        assert!(!tree_emits(
+            check_functions_used_externally,
+            "x=b; alias foo$x='a'; sudo foo"
         ));
     }
 

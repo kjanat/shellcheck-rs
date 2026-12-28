@@ -5,99 +5,35 @@
 use crate::checks::finding::Out;
 use crate::checks::finding::info;
 use crate::facts::context::Parameters;
-use crate::facts::variables::Scope;
-use crate::facts::variables::StackData;
-use crate::facts::variables::is_true_assignment_source;
-use crate::script::tree::AssignmentMode;
-use crate::script::tree::InnerToken;
+use crate::facts::scopes::lost_changes;
 use crate::script::tree::Token;
-use std::collections::HashMap;
 
 pub fn check_subshell_assignment(params: &Parameters, _root: &Token, out: &mut Out) {
-    enum SubshellCheckScope {
-        Subshell(String),
-        Function(HashMap<String, VarState>),
-    }
-    let mut scopes = vec![(SubshellCheckScope::Subshell("oops".to_string()), Vec::new())];
-    let mut dead: HashMap<String, VarState> = HashMap::new();
-
-    for sd in &params.variable_flow {
-        match sd {
-            StackData::Assignment(_base, place, name, dt) => {
-                if is_true_assignment_source(dt) {
-                    if let Some(top) = scopes.last_mut() {
-                        top.1.push((place.clone(), name.clone()));
-                    }
-                    dead.insert(name.clone(), VarState::Alive);
-                }
-            }
-            StackData::Reference(_base, read_token, name) => {
-                let assigned_here = matches!(&*read_token.inner,
-                    InnerToken::T_Assignment { mode: AssignmentMode::Assign, var, .. } if var == name);
-                if !subshell_should_ignore(name)
-                    && !assigned_here
-                    && let Some(VarState::Dead(write_token, reason)) = dead.get(name).cloned()
-                {
-                    info(
-                        out,
-                        write_token.id(),
-                        2030,
-                        &format!(
-                            "Modification of {name} is local (to subshell caused by {reason})."
-                        ),
-                    );
-                    info(
-                        out,
-                        read_token.id(),
-                        2031,
-                        &format!("{name} was modified in a subshell. That change might be lost."),
-                    );
-                }
-            }
-            StackData::StackScope(Scope::SubshellScope(reason)) => {
-                scopes.push((SubshellCheckScope::Subshell(reason.clone()), Vec::new()));
-            }
-            StackData::StackScope(Scope::FunctionScope) => {
-                scopes.push((
-                    SubshellCheckScope::Function(std::mem::take(&mut dead)),
-                    Vec::new(),
-                ));
-            }
-            StackData::StackScope(Scope::NoneScope) => {}
-            StackData::StackScopeEnd => {
-                // The Haskell scope is built by prepending (`x:scope`) and
-                // folded from its head, so the *first* assignment is inserted
-                // last and is the one the map keeps: `for((i=0;;i++))` names
-                // the `i=0`, not the `i++`.
-                if let Some((kind, scope)) = scopes.pop() {
-                    match kind {
-                        SubshellCheckScope::Subshell(reason) => {
-                            for (token, var) in scope.into_iter().rev() {
-                                dead.insert(var, VarState::Dead(token, reason.clone()));
-                            }
-                        }
-                        SubshellCheckScope::Function(outer) => {
-                            for (name, state) in outer {
-                                dead.entry(name).or_insert(state);
-                            }
-                        }
-                    }
-                }
-            }
+    for lost in lost_changes(params) {
+        let name = lost.name;
+        if subshell_should_ignore(name) {
+            continue;
         }
+        info(
+            out,
+            lost.written.id(),
+            2030,
+            &format!(
+                "Modification of {name} is local (to subshell caused by {}).",
+                lost.subshell
+            ),
+        );
+        info(
+            out,
+            lost.read.id(),
+            2031,
+            &format!("{name} was modified in a subshell. That change might be lost."),
+        );
     }
 }
 
 fn subshell_should_ignore(name: &str) -> bool {
     matches!(name, "@" | "*" | "_" | "IFS")
-}
-
-/// `data VariableState = Dead Token String | Alive`.
-#[derive(Clone)]
-enum VarState {
-    Alive,
-    /// `Dead writeToken reason`
-    Dead(Token, String),
 }
 
 #[cfg(test)]
