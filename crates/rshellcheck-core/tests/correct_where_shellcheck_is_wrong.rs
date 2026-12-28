@@ -3117,6 +3117,9 @@ fn a_here_document_in_a_trap_has_its_place_in_the_script() {
     // The parser reads an index twice.
     assert_eq!(documents("a[$(cat <<E\n1\nE\n)]=x\n").len(), 1);
     assert_eq!(documents("let $(cat <<E\n1\nE\n)\n").len(), 1);
+    assert_eq!(documents("let \"a[$(cat <<E\n1\nE\n)]=7\"\n").len(), 1);
+    // The parser finds this one in the second reading, when the quotes are gone.
+    assert_eq!(documents("let 'a[$(cat <<E\n1\nE\n)]=7'\n").len(), 1);
     // The comment makes it read the word again.
     assert_eq!(documents("let $(cat <<E\n1\nE\n) # c\n").len(), 1);
     // The parser stops in the text of the first one.
@@ -3410,6 +3413,14 @@ fn code_for_eval_reads_what_it_expands() {
 fn a_changed_name_is_the_name_of_another_variable() {
     for (script, sets) in [
         ("f() { printf -v \"${1#pre}\" 5; }; f prem", true),
+        // The shell refuses a name with another text around it.
+        ("f() { printf -v \"$1\" 5; }; f ' m'", false),
+        ("f() { printf -v \"$1\" 5; }; f 'm '", false),
+        ("f() { printf -v \"$1\" 5; }; f -m", false),
+        ("f() { read -r \"$1\" <<<5; }; f ' m'", false),
+        ("f() { declare -g \"$1=5\"; }; f ' m'", false),
+        ("f() { eval \"$1=5\"; }; f ' m'", true),
+        ("f() { printf -v \"$1\" 5; }; f 'm[0]'", true),
         ("f() { printf -v \"${1#pre}\" 5; }; f m", true),
         ("f() { printf -v \"${1#m}\" 5; }; f m", false),
         ("f() { printf -v \"${1%%x}\" 5; }; f mx", true),
@@ -3606,5 +3617,35 @@ fn a_global_array_is_one_in_a_subshell_of_a_function() {
                 "{script}"
             );
         }
+    }
+}
+
+/// ksh refuses the command, and the parse stops with both documents still without a text.
+#[test]
+fn a_refused_here_document_is_still_in_the_list() {
+    use rshellcheck_core::parser::ParseSpec;
+    use rshellcheck_core::parser::parse_script_detailed;
+    let spec = ParseSpec {
+        script: "#!/bin/ksh\necho $(cat <<E <<F)\n1\nE\n2\nF\n".into(),
+        ..ParseSpec::default()
+    };
+    let documents = parse_script_detailed(&spec).here_documents;
+    let ends: Vec<_> = documents
+        .iter()
+        .map(|document| &document.end_token)
+        .collect();
+    assert_eq!(ends, ["E", "F"]);
+}
+
+/// `() { ..; } "$1"` hands the argument of the function around it to the one without a name.
+#[test]
+fn an_argument_of_a_function_without_a_name_is_read_outside_of_it() {
+    for (script, reads) in [
+        ("f() { () { :; } \"$1\"; }; f", true),
+        ("f() { () { echo \"$1\"; } a; }; f", false),
+        ("f() { () { echo \"$1\"; } \"$1\"; }; f", true),
+    ] {
+        let warns = codes_as(Some(Dialect::Zsh), script).contains(&2120);
+        assert_eq!(warns, reads, "{script}");
     }
 }

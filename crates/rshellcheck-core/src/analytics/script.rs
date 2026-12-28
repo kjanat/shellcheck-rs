@@ -545,6 +545,23 @@ fn has_default_value(dialect: Dialect, t: &Token) -> bool {
     }
 }
 
+/// What `t` holds that counts for another scope than the one it stands in, with that scope. The shell
+/// expands the redirections of a body, in `f() { ..; } >"$1"`, in each call with its arguments. The
+/// words behind the body in `() { ..; } "$1"` are about what is `around` the function.
+fn placed_elsewhere(t: &Token, around: Option<Id>) -> Vec<(Id, Id)> {
+    let (tokens, scope) = match &*t.inner {
+        InnerToken::T_Redirecting { redirs, cmd }
+            if matches!(&*cmd.inner, InnerToken::T_Function { .. }) =>
+        {
+            (redirs, Some(cmd.id()))
+        }
+        InnerToken::T_AnonymousFunction { arguments, .. } => (arguments, around),
+        _ => return Vec::new(),
+    };
+    let tokens = tokens.iter().map(Token::id);
+    scope.map_or_else(Vec::new, |scope| tokens.map(|id| (id, scope)).collect())
+}
+
 /// Returns one entry per function, in preorder. An entry holds the
 /// function's name, the function, whether its body references a positional
 /// parameter that `isDirectChildOf` the function without `hasDefaultValue`,
@@ -563,9 +580,7 @@ fn positional_use(params: &Parameters, root: &Token) -> Vec<(String, Token, bool
         function: Option<usize>,
         assigns: bool,
     }
-    /// The open frames, and one entry per function found so far. Then the redirections of the body
-    /// of a function, in `f() { ..; } >"$1"`, each with its function. The shell expands them in each
-    /// call, with the arguments of the call.
+    /// The open frames, and one entry per function found so far. Then what [`placed_elsewhere`] gave.
     type Open = (
         Vec<Frame>,
         Vec<(String, Token, bool, bool)>,
@@ -584,17 +599,9 @@ fn positional_use(params: &Parameters, root: &Token) -> Vec<(String, Token, bool
     let mut referenced: HashSet<Id> = HashSet::new();
     root.visit_stack(
         &mut |t| {
-            let (frames, found, of_a_body) = &mut *open.borrow_mut();
-            if let InnerToken::T_Redirecting { redirs, cmd } = &*t.inner
-                && matches!(&*cmd.inner, InnerToken::T_Function { .. })
-            {
-                of_a_body.extend(
-                    redirs
-                        .iter()
-                        .map(|redirection| (redirection.id(), cmd.id())),
-                );
-            }
-            if let Some(&function) = of_a_body.get(&t.id()) {
+            let (frames, found, placed_in) = &mut *open.borrow_mut();
+            placed_in.extend(placed_elsewhere(t, frames.last().map(|frame| frame.id)));
+            if let Some(&function) = placed_in.get(&t.id()) {
                 frames.push(Frame {
                     id: function,
                     function: None,
@@ -646,8 +653,8 @@ fn positional_use(params: &Parameters, root: &Token) -> Vec<(String, Token, bool
             }
         },
         &mut |t| {
-            let (frames, found, of_a_body) = &mut *open.borrow_mut();
-            if (is_scope(t) || of_a_body.contains_key(&t.id()))
+            let (frames, found, placed_in) = &mut *open.borrow_mut();
+            if (is_scope(t) || placed_in.contains_key(&t.id()))
                 && let Some(frame) = frames.pop()
             {
                 if let Some(i) = frame.function {

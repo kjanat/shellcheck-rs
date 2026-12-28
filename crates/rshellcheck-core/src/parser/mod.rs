@@ -1299,12 +1299,14 @@ impl Parser {
         sub
     }
 
-    /// [`Parser::merge_sub`], where the parser had read the same text before.
+    /// [`Parser::merge_sub`], where the parser had read the same text before. In quotes, as in
+    /// `let 'a[$(cat <<E`, that reading found no here document.
     pub(super) fn merge_second_reading(&mut self, sub: Self) {
         let first = self.heredoc_bodies.len();
         self.merge_sub(sub);
-        for body in &mut self.heredoc_bodies[first..] {
-            body.is_read_again = true;
+        let (known, again) = self.heredoc_bodies.split_at_mut(first);
+        for body in again {
+            body.is_read_again = known.iter().any(|other| other.word == body.word);
         }
     }
 

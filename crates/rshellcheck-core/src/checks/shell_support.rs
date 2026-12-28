@@ -53,6 +53,7 @@ use crate::ast_lib::is_only_redirection;
 use crate::ast_lib::only_literal_string;
 use crate::ast_lib::oversimplify_concat;
 use crate::builtins_by_shell::Builtins;
+use crate::cfg::after_an_index;
 use crate::cfg::get_braced_modifier;
 use crate::cfg::get_braced_reference;
 use crate::cfg::is_variable_char;
@@ -600,22 +601,16 @@ fn re_3056(s: &[char]) -> bool {
     i + 1 == s.len() && (s[i] == '*' || s[i] == '@')
 }
 
+/// What stands behind the name and the index in the text of an expansion, where it has a name.
+fn change_in(s: &[char]) -> Option<char> {
+    let name = s.iter().take_while(|&&c| is_v_star_at(c)).count();
+    let modifier: String = s[name..].iter().collect();
+    let change = after_an_index(&modifier).chars().next();
+    change.filter(|_| name > 0)
+}
+
 fn re_3059(s: &[char]) -> bool {
-    let i = s.iter().take_while(|&&c| is_v_star_at(c)).count();
-    if i == 0 {
-        return false;
-    }
-    if i < s.len() && (s[i] == ',' || s[i] == '^') {
-        return true;
-    }
-    if i < s.len() && s[i] == '[' {
-        for p in (i + 1)..s.len() {
-            if s[p] == ']' && p + 1 < s.len() && (s[p + 1] == ',' || s[p + 1] == '^') {
-                return true;
-            }
-        }
-    }
-    false
+    matches!(change_in(s), Some(',' | '^'))
 }
 
 fn re_3057(s: &[char]) -> bool {
@@ -632,21 +627,7 @@ const fn re_3058(s: &[char]) -> bool {
 }
 
 fn re_3060(s: &[char]) -> bool {
-    let i = s.iter().take_while(|&&c| is_v_star_at(c)).count();
-    if i == 0 {
-        return false;
-    }
-    if i < s.len() && s[i] == '/' {
-        return true;
-    }
-    if i < s.len() && s[i] == '[' {
-        for p in (i + 1)..s.len() {
-            if s[p] == ']' && p + 1 < s.len() && s[p + 1] == '/' {
-                return true;
-            }
-        }
-    }
-    false
+    change_in(s) == Some('/')
 }
 
 fn matches_radix(s: &str) -> bool {
@@ -951,16 +932,25 @@ fn check_echo(p: &Parameters, words: &[Token], out: &mut Out) {
 }
 
 fn check_exec(p: &Parameters, words: &[Token], out: &mut Out) {
-    let Some(arg) = words.get(1) else { return };
-    let Some(letters) = flag_letters(arg).filter(|l| l != "-") else {
+    let Some(shell) = p.dialect.builtins() else {
         return;
     };
-    // `-a` takes the rest of the word as a name.
-    let end = letters.find('a').map_or(letters.len(), |a| a + 1);
-    warn_unlisted(out, p, arg.id(), 3038, "exec flags are", |b| {
-        let taken = b.flags_of("exec").unwrap_or_default();
-        letters[..end].chars().all(|c| taken.contains(c))
-    });
+    let taken = shell.flags_of("exec").unwrap_or_default();
+    let mut words = words[1..].iter();
+    while let Some(word) = words.next() {
+        let Some(letters) = flag_letters(word).filter(|l| l != "-") else {
+            return;
+        };
+        // `-a` takes the rest of the word as a name, or the next word.
+        let end = letters.find('a').map_or(letters.len(), |a| a + 1);
+        if !letters[..end].chars().all(|c| taken.contains(c)) {
+            warn_unlisted(out, p, word.id(), 3038, "exec flags are", |_| false);
+            return;
+        }
+        if letters.ends_with('a') && end == letters.len() {
+            words.next();
+        }
+    }
 }
 
 const UNSUPPORTED_COMMANDS: &[&str] = &[
@@ -2301,6 +2291,46 @@ mod tests {
             ),
         ] {
             assert_eq!(shells_with(code, script), without, "SC{code}: {script}");
+        }
+    }
+
+    /// What busybox, mksh, yash and zsh say to each, such as `exec: illegal option -c`.
+    #[test]
+    fn each_option_of_exec_counts() {
+        for (script, dialect, is_reported) in [
+            ("exec -a n true", Dialect::BusyboxSh, false),
+            ("exec -a n -c true", Dialect::BusyboxSh, true),
+            ("exec -an -l true", Dialect::BusyboxSh, true),
+            ("exec -a n true -c", Dialect::BusyboxSh, false),
+            ("exec -a -c true", Dialect::BusyboxSh, false),
+            ("exec -a n -- -c", Dialect::BusyboxSh, false),
+            ("exec -an -l true", Dialect::Mksh, true),
+            ("exec -an -l true", Dialect::Yash, true),
+            ("exec -a n -c -l true", Dialect::Zsh, false),
+        ] {
+            let name = dialect.name();
+            let reported = crate::test_support::shells_with(name, 3038, script);
+            assert_eq!(!reported.is_empty(), is_reported, "{name}: {script}");
+        }
+    }
+
+    /// ksh prints `x]^` and `x]/y` here: the `]` is a part of the text behind `:-`.
+    #[test]
+    fn a_change_is_one_right_after_an_index() {
+        for (code, script, is_reported) in [
+            (3059, "a=(1); echo \"${a[0]:-x]^}\"", false),
+            (3059, "a=(1); echo \"${a[0]:-\nx]^}\"", false),
+            (3059, "a=(1); echo \"${a[0]^}\"", true),
+            (3059, "a=(1); b=(0); echo \"${a[b[0]]^}\"", true),
+            (3060, "a=(1); echo \"${a[0]:-x]/y}\"", false),
+            (3060, "a=(1); b=(0); echo \"${a[b[0]]/1/2}\"", true),
+        ] {
+            let shells = shells_with(code, script);
+            assert_eq!(
+                !shells.is_empty(),
+                is_reported,
+                "SC{code}: {script}: {shells}"
+            );
         }
     }
 

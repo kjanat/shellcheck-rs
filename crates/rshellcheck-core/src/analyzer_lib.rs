@@ -249,7 +249,7 @@ impl Parameters {
     }
 
     /// The associative arrays that the script declares.
-    pub(crate) fn associative_arrays(&self) -> &std::collections::HashSet<String> {
+    pub fn associative_arrays(&self) -> &std::collections::HashSet<String> {
         self.associative_arrays
             .get_or_init(|| get_associative_arrays(&self.root))
     }

@@ -2962,7 +2962,8 @@ pub(crate) fn get_unquoted_literal(t: &Token) -> Option<String> {
 }
 
 /// `getBracedReference`.
-pub(crate) fn get_braced_reference(dialect: Dialect, s: &str) -> String {
+#[must_use]
+pub fn get_braced_reference(dialect: Dialect, s: &str) -> String {
     let no_prefix = s.strip_prefix(['!', '#']).unwrap_or(s);
     let take_name = |cs: &str| -> Option<String> {
         let end = cs
@@ -2995,7 +2996,8 @@ pub(crate) fn get_braced_reference(dialect: Dialect, s: &str) -> String {
 }
 
 /// `getBracedModifier`.
-pub(crate) fn get_braced_modifier(dialect: Dialect, s: &str) -> String {
+#[must_use]
+pub fn get_braced_modifier(dialect: Dialect, s: &str) -> String {
     let var = get_braced_reference(dialect, s);
     // dropModifier: candidates in list-monad order.
     s.strip_prefix(['#', '!'])
@@ -3004,6 +3006,27 @@ pub(crate) fn get_braced_modifier(dialect: Dialect, s: &str) -> String {
         .find_map(|a| a.strip_prefix(var.as_str()))
         .unwrap_or_default()
         .to_string()
+}
+
+/// What follows the index in `text`, where it starts with one. An index can hold brackets in pairs.
+#[must_use]
+pub fn after_an_index(text: &str) -> &str {
+    let mut depth = 0;
+    let mut chars = text.char_indices();
+    while let Some((at, c)) = chars.next() {
+        match c {
+            '[' => depth += 1,
+            ']' => depth -= 1,
+            '\\' => {
+                chars.next();
+            }
+            _ => {}
+        }
+        if depth == 0 {
+            return if c == ']' { &text[at + 1..] } else { text };
+        }
+    }
+    text
 }
 
 /// The matches of `[_a-zA-Z][_a-zA-Z0-9]*`, with the letters of the dialect.

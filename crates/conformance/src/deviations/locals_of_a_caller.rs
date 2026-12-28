@@ -133,23 +133,30 @@ fn without_locals(script: &str, filename: &str, shell: Option<&str>, name: &str)
         return None;
     }
     for (command, variables) in found {
-        let from = span(&command)?.start;
-        let to = span(variables.last()?)?.end;
-        let mut assignments = String::new();
+        let command = span(&command)?;
+        let width = |text: &str| text.chars().count();
+        let mut text = " ".repeat(width(&script[command.clone()]));
+        let mut end = command.end;
         for variable in &variables {
-            let text = &script[span(variable)?];
+            let place = span(variable)?;
+            let shown = &script[place.clone()];
             // An option such as `-r` has no such assignment.
             let is_assigned = matches!(&*variable.inner, InnerToken::T_Assignment { .. });
-            (is_assigned || is_a_name(text)).then_some(())?;
-            assignments.push(' ');
-            assignments.push_str(text);
+            (is_assigned || is_a_name(shown)).then_some(())?;
+            text.push_str(&script[end..place.end]);
             if !is_assigned {
-                assignments.push('=');
+                text.push('=');
             }
+            end = place.end;
         }
-        let width = |text: &str| text.chars().count();
-        let missing = width(&script[from..to]).checked_sub(width(&assignments))?;
-        twin.replace_range(from..to, &format!("{}{assignments}", " ".repeat(missing)));
+        // Each `=` takes the place of a blank at the start of its line.
+        let before = script[command.start..end].split('\n');
+        let lines = text.split('\n').zip(before).map(|(line, before)| {
+            let added = width(line) - width(before);
+            line.strip_prefix(&" ".repeat(added))
+        });
+        let lines: Vec<_> = lines.collect::<Option<_>>()?;
+        twin.replace_range(command.start..end, &lines.join("\n"));
     }
     Some(twin)
 }

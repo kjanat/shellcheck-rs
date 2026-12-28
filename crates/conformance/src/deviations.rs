@@ -9021,6 +9021,11 @@ mod tests {
             // The function leaves the text of the script as it is.
             ("b='a b'\nf() { local b=1; }\nf\necho $b\n", false),
             ("f() { b='a b'; local b=1; }\nf\necho $b\n", false),
+            // The `local` has two lines, and what stands below it stays there.
+            (
+                "f() {\n  local \\\n    b=$1 \\\n    c\n  c=$b\n  echo $b\n}\nf \"$1\"\n",
+                false,
+            ),
         ] {
             let (port, oracle) = both(script, shell, &runner);
             let quotes = |keys: &[CommentKey]| codes(keys).contains(&2086);
@@ -9068,6 +9073,15 @@ mod tests {
                 "a=(1) b=(0); echo \"$((a[b[0]] + $#))\"\n",
                 when_it_runs,
             ),
+            // Only a declaration gives an array words for keys.
+            (
+                Some("bash"),
+                "a=(1) b=(0); printf '%s\\n' -A a; echo \"$((a[b[0]] + $#))\"\n",
+                when_it_runs,
+            ),
+            (Some("bash"), "echo \"${a[b[0]];x}\"\n", when_it_runs),
+            (Some("bash"), "echo \"${!a;x}\"\n", when_it_runs),
+            (Some("bash"), "echo \"${?;x}\"\n", when_it_runs),
             (
                 Some("bash"),
                 "a=(1) b=(0); [[ \"a[b[0]]\" -gt 1 ]]; echo \"${a[0]}${b[0]}\"\n",
@@ -9099,11 +9113,29 @@ mod tests {
             };
             assert_eq!(explained(&port, &oracle), classes, "{script}");
             // A finding that stands elsewhere.
-            let shift = |keys: &[CommentKey], others: &[CommentKey]| {
-                let mut shifted = keys.to_vec();
-                let own = shifted.iter_mut().find(|key| !others.contains(key));
-                own.map(|key| key.column += 1).map(|()| shifted)
+            let change = |keys: &[CommentKey], others: &[CommentKey], to: fn(&mut CommentKey)| {
+                let mut changed = keys.to_vec();
+                let own = changed.iter_mut().find(|key| !others.contains(key));
+                own.map(to).map(|()| changed)
             };
+            let shift = |keys: &[CommentKey], others: &[CommentKey]| {
+                change(keys, others, |key| key.column += 1)
+            };
+            // Another end, another text and a second one of the same.
+            if classes == when_it_runs {
+                let to: [fn(&mut CommentKey); 3] = [
+                    |key| key.end_column += 1,
+                    |key| key.message.push('.'),
+                    |key| key.level = "info".to_string(),
+                ];
+                for to in to {
+                    let changed = change(&port, &oracle, to).expect("a finding");
+                    assert_eq!(explained(&changed, &oracle), [""; 0], "{script}");
+                }
+                let own = port.iter().find(|key| !oracle.contains(key));
+                let twice = [&port[..], own.map(std::slice::from_ref).expect("a finding")];
+                assert_eq!(explained(&twice.concat(), &oracle), [""; 0], "{script}");
+            }
             if let Some(shifted) = shift(&port, &oracle) {
                 assert_eq!(explained(&shifted, &oracle), [""; 0], "{script}");
             }

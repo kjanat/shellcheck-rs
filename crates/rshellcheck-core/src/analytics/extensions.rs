@@ -16,6 +16,7 @@ use crate::ast_lib::e4m;
 use crate::ast_lib::get_literal_string;
 use crate::ast_lib::get_literal_string_ext;
 use crate::ast_lib::only_literal_string;
+use crate::cfg::after_an_index;
 use crate::cfg::get_braced_modifier;
 use crate::cfg::get_braced_reference;
 use crate::data::ARITHMETIC_BINARY_TEST_OPS;
@@ -348,26 +349,6 @@ fn has_an_index_in_an_index(operand: &Token, is_associative: impl Fn(&str) -> bo
         name.clear();
     }
     false
-}
-
-/// What follows the index in `text`, where it starts with one. An index can hold brackets in pairs.
-fn after_an_index(text: &str) -> &str {
-    let mut depth = 0;
-    let mut chars = text.char_indices();
-    while let Some((at, c)) = chars.next() {
-        match c {
-            '[' => depth += 1,
-            ']' => depth -= 1,
-            '\\' => {
-                chars.next();
-            }
-            _ => {}
-        }
-        if depth == 0 {
-            return if c == ']' { &text[at + 1..] } else { text };
-        }
-    }
-    text
 }
 
 /// SC9005: `${a b}`, `${a;b}` and `${a"b"}`, which no shell expands.

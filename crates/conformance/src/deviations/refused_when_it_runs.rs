@@ -4,13 +4,18 @@
 use rshellcheck_core::ast::ConditionType;
 use rshellcheck_core::ast::InnerToken;
 use rshellcheck_core::ast::Token;
-use rshellcheck_core::ast_lib::get_literal_string;
+use rshellcheck_core::cfg::after_an_index;
+use rshellcheck_core::cfg::get_braced_modifier;
+use rshellcheck_core::cfg::get_braced_reference;
 use rshellcheck_core::data::ARITHMETIC_BINARY_TEST_OPS;
+use rshellcheck_core::dialect::Dialect;
 
 use super::Lines;
+use super::Span;
 use super::interpreter;
 use super::port_parameters;
 use super::runs_in;
+use super::times;
 use crate::CommentKey;
 use crate::oracle::Oracle;
 
@@ -33,21 +38,19 @@ pub(super) fn without_errors(
         return None;
     }
     let interpreter = interpreter(script, filename, shell)?;
-    let operands = assigned_operands(script, filename, shell)?;
+    let refusals = refusals(script, filename, shell)?;
     let indices = indices_in_an_index(script, filename, shell)?;
     let stops_at = |fine: &str, wrong: &str| {
         runs_in(interpreter, fine) == Some(true) && runs_in(interpreter, wrong) == Some(false)
     };
     let is_confirmed = |key: &CommentKey| {
-        let start = (key.line, key.column);
         match key.code {
-            9004 => operands.iter().any(|(place, operand)| {
-                *place == start
-                    && stops_at(": $((a = 2))\n", &format!("n=a; : $(({operand} = 2))\n"))
+            9004 | 9005 => refusals.iter().any(|refusal| {
+                let [fine, wrong] = &refusal.commands;
+                refusal.code == key.code
+                    && is_finding(key, refusal.place, "error", &refusal.message)
+                    && stops_at(fine, wrong)
             }),
-            9005 => between(script, start, (key.end_line, key.end_column))
-                .and_then(with_the_same_start)
-                .is_some_and(|wrong| stops_at("a=1; : ${a}\n", &wrong)),
             // The finding names the versions that stop there, so another one must run it.
             _ => {
                 let Some(place) = indices.iter().find(|index| index.is_about(key)) else {
@@ -71,38 +74,84 @@ pub(super) fn without_errors(
     };
     let rest: Vec<_> = port
         .iter()
-        .filter(|key| !(is_added(key) && is_confirmed(key)))
+        .filter(|key| !(is_added(key) && times(port, key) == 1 && is_confirmed(key)))
         .cloned()
         .collect();
     (rest.len() < port.len()).then_some(rest)
 }
 
-/// What stands before the operator of each assignment in arithmetic, with the place of the
-/// assignment. An operand that could run something is left out.
-fn assigned_operands(
-    script: &str,
-    filename: &str,
-    shell: Option<&str>,
-) -> Option<Vec<((i64, i64), String)>> {
+/// Whether the finding is this one, as a whole.
+fn is_finding(key: &CommentKey, (start, end): Span, level: &str, message: &str) -> bool {
+    (key.line, key.column) == start
+        && (key.end_line, key.end_column) == end
+        && key.level == level
+        && key.message == message
+        && key.fix.is_none()
+}
+
+/// What the shell can refuse, with the finding that it then gets.
+struct Refusal {
+    code: i64,
+    place: Span,
+    message: String,
+    /// A script that runs, and the same one with the start of the refused text.
+    commands: [String; 2],
+}
+
+/// Each assignment in arithmetic and each `${..}` with a text behind its name. An operand that could
+/// run something is left out.
+fn refusals(script: &str, filename: &str, shell: Option<&str>) -> Option<Vec<Refusal>> {
     let lines = Lines::of(script);
     let params = port_parameters(script, filename, shell)?;
-    let span = |token: &Token| {
+    let place = |token: &Token| {
         let (start, end) = params.token_positions.get(&token.id())?;
         Some((lines.reported_place(start)?, lines.reported_place(end)?))
     };
-    let mut operands = Vec::new();
-    params.root.visit_preorder(&mut |token| {
-        let InnerToken::TA_Assignment { lhs, .. } = &*token.inner else {
-            return;
-        };
-        let runs_nothing =
-            |text: &String| !text.contains("$(") && !text.contains(['`', '{', '\\', '<', '>']);
-        let operand = span(lhs).and_then(|span| lines.text_of(span));
-        if let (Some((start, _)), Some(operand)) = (span(token), operand.filter(runs_nothing)) {
-            operands.push((start, operand));
+    let text_of = |token: &Token| {
+        let (start, end) = params.token_positions.get(&token.id())?;
+        script.get(lines.byte_of(start)?..lines.byte_of(end)?)
+    };
+    let refusal = |token: &Token| match &*token.inner {
+        InnerToken::TA_Assignment { lhs, .. } => {
+            let runs_something =
+                |text: &str| text.contains("$(") || text.contains(['`', '{', '\\', '<', '>']);
+            let operand = text_of(lhs).filter(|text| !runs_something(text))?;
+            Some(Refusal {
+                code: 9004,
+                place: place(token)?,
+                message:
+                    "Only a variable can be assigned to. Use == to compare, or ( ) around the \
+                          assignment."
+                        .to_string(),
+                commands: [
+                    ": $((a = 2))\n".to_string(),
+                    format!("n=a; : $(({operand} = 2))\n"),
+                ],
+            })
         }
-    });
-    Some(operands)
+        InnerToken::T_DollarBraced { braced: true, .. } => {
+            let content = text_of(token)?.strip_prefix("${")?;
+            let name = get_braced_reference(params.dialect, content);
+            Some(Refusal {
+                code: 9005,
+                place: place(token)?,
+                message: format!(
+                    "Shells can't expand this. Remove what is after `{name}`, or use an operator \
+                     such as `:-`."
+                ),
+                commands: [
+                    "a=1; : ${a}\n".to_string(),
+                    with_the_same_start(params.dialect, content, &name)?,
+                ],
+            })
+        }
+        _ => None,
+    };
+    let mut found = Vec::new();
+    params
+        .root
+        .visit_preorder(&mut |token| found.extend(refusal(token)));
+    Some(found)
 }
 
 /// An index in an index that bash 5.2 to 5.3.2 can't read.
@@ -116,10 +165,7 @@ impl IndexInAnIndex {
     fn is_about(&self, key: &CommentKey) -> bool {
         const MESSAGE: &str = "Bash 5.2 to 5.3.2 can't read an index in an index here. \
              Use $((..)) around the inner array.";
-        self.start == (key.line, key.column)
-            && self.end == (key.end_line, key.end_column)
-            && key.message == MESSAGE
-            && key.level == "warning"
+        is_finding(key, (self.start, self.end), "warning", MESSAGE)
     }
 }
 
@@ -132,23 +178,7 @@ fn indices_in_an_index(
 ) -> Option<Vec<IndexInAnIndex>> {
     let lines = Lines::of(script);
     let params = port_parameters(script, filename, shell)?;
-    let has_keys = |name: &str| {
-        let mut found = false;
-        params.root.visit_preorder(&mut |token| {
-            if let InnerToken::T_SimpleCommand { words, .. } = &*token.inner {
-                let is_option = |word: &Token| {
-                    let text = get_literal_string(word);
-                    text.is_some_and(|text| text.starts_with('-') && text.contains('A'))
-                };
-                let is_it = |word: &Token| match &*word.inner {
-                    InnerToken::T_Assignment { var, .. } => var == name,
-                    _ => get_literal_string(word).as_deref() == Some(name),
-                };
-                found |= words.iter().any(is_option) && words.iter().any(is_it);
-            }
-        });
-        found
-    };
+    let has_keys = |name: &str| params.associative_arrays().contains(name);
     let place = |token: &Token, is_in_a_test: bool| {
         let (start, end) = params.token_positions.get(&token.id())?;
         Some(IndexInAnIndex {
@@ -233,37 +263,20 @@ fn expands_something(expression: &Token) -> bool {
     found
 }
 
-/// A part of the script, which can have several lines.
-fn between(script: &str, start: (i64, i64), end: (i64, i64)) -> Option<&str> {
-    let lines = Lines::of(script);
-    script.get(lines.byte_at(start.0, start.1)?..lines.byte_at(end.0, end.1)?)
-}
-
-/// `: ${a;b}` for an expansion such as `${name;$(command)}`: the first character behind the name and
-/// its index decides, and whether `#` asks for the length or `!` for another name.
-fn with_the_same_start(expansion: &str) -> Option<String> {
-    let content = expansion.strip_prefix("${")?;
-    let rest = content.strip_prefix(['#', '!']);
-    let rest = rest.filter(|rest| !rest.starts_with('}'));
-    let (sign, content) = content.split_at(rest.map_or(0, |_| 1));
-    let is_in_a_name = |c: char| c == '_' || c.is_alphanumeric();
-    let behind = content.trim_start_matches(is_in_a_name);
-    let name = if behind.len() < content.len() {
-        "a"
-    } else {
-        ""
-    };
-    let (_, behind) = match behind.strip_prefix('[') {
-        // `${a]}` and `${a[0]b}`.
-        Some(index) => index.split_once(']')?,
-        None => ("", behind),
-    };
-    let first = behind.chars().next().filter(|c| *c != '}')?;
-    let text = match first {
-        '"' | '\'' | '`' => format!("{first}{first}"),
+/// `: ${a;b}` for an expansion such as `${name;$(command)}`, from its text behind the `${`: the first
+/// character behind the name and its index decides, and whether `#` asks for the length or `!` for
+/// another name.
+fn with_the_same_start(dialect: Dialect, content: &str, name: &str) -> Option<String> {
+    let modifier = get_braced_modifier(dialect, content);
+    let sign = content.strip_suffix(&modifier)?.strip_suffix(name)?;
+    let is_a_word = name.starts_with(|c: char| c == '_' || c.is_alphanumeric());
+    let name = if is_a_word { "a" } else { name };
+    let first = after_an_index(&modifier).chars().next();
+    let text = match first.filter(|c| *c != '}')? {
+        quote @ ('"' | '\'' | '`') => format!("{quote}{quote}"),
         '$' => "$b".to_string(),
         '\\' => "\\b".to_string(),
-        _ => format!("{first}b"),
+        other => format!("{other}b"),
     };
     Some(format!("a=1; : ${{{sign}{name}{text}}}\n"))
 }

@@ -168,7 +168,8 @@ impl Parser {
             // The parser has read the `)` or `}`.
             close.column -= 1;
         }
-        for mut document in still_open {
+        let mut still_open = still_open.into_iter();
+        while let Some(mut document) = still_open.next() {
             let left = left_open(construct, self.parse_dialect);
             let (_, close) = *document.left_open.get_or_insert((left, close));
             match left {
@@ -179,9 +180,13 @@ impl Parser {
                 }
                 LeftOpen::TextBelowIfItEnds => outside.push(document),
                 LeftOpen::Refused if !is_in_a_text => {
-                    self.pending_heredocs = outside;
                     self.debug_here_doc(&document, "");
-                    return self.refuse_here_document(&document, None, &[]);
+                    let refused = self.refuse_here_document(&document, None, &[]);
+                    // Neither this one nor those behind it got a text.
+                    outside.push(document);
+                    outside.extend(still_open);
+                    self.pending_heredocs = outside;
+                    return refused;
                 }
                 LeftOpen::Refused | LeftOpen::Empty | LeftOpen::EmptyWithAnError => {
                     if left == LeftOpen::EmptyWithAnError && !is_in_a_text {

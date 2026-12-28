@@ -509,8 +509,8 @@ impl<'a> Name<'a> {
             let (place, pieces) = names.swap_remove(0);
             let after = &text[place.end..];
             // The name can also end in the value before it.
-            let is_one =
-                after.is_empty() || after.starts_with(['[', '=', '+']) || !is_shown(&pieces);
+            let is_one = place.start == 0
+                && (after.is_empty() || after.starts_with(['[', '=', '+']) || !is_shown(&pieces));
             let code = None;
             let name = is_one.then_some(Self {
                 pieces,

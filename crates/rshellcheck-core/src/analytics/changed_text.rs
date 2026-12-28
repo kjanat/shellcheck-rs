@@ -2,6 +2,7 @@
 use crate::ast::InnerToken;
 use crate::ast::Token;
 use crate::ast_lib::oversimplify_concat;
+use crate::cfg::after_an_index;
 use crate::cfg::get_braced_modifier;
 use crate::dialect::Dialect;
 use regex::Regex;
@@ -73,16 +74,9 @@ fn escaped(c: char) -> String {
     }
 }
 
-/// `#b` for the `[0]#b` in `${a[0]#b}`.
-fn without_the_index(modifier: &str) -> &str {
-    modifier.strip_prefix('[').map_or(modifier, |index| {
-        index.split_once(']').map_or("", |(_, behind)| behind)
-    })
-}
-
 /// The place in `modifier` of the `/` before the new text of `${name/pattern/text}`.
 fn end_of_the_pattern(modifier: &str) -> Option<usize> {
-    let pattern = without_the_index(modifier).strip_prefix('/')?;
+    let pattern = after_an_index(modifier).strip_prefix('/')?;
     // The first one is the second `/` of `${name//pattern/text}`.
     let end = pattern.get(1..)?.find('/')? + 1;
     Some(modifier.len() - pattern.len() + end)
@@ -150,7 +144,7 @@ impl Change {
     /// What the modifier of a `${..}` does, or `None` where the text stays as it is. An error where
     /// the script doesn't show that, as in `${name#$x}`.
     pub(super) fn of(dialect: Dialect, modifier: &str, is_shown: bool) -> Result<Option<Self>, ()> {
-        let modifier = without_the_index(modifier);
+        let modifier = after_an_index(modifier);
         let keeps_the_text = modifier
             .trim_start_matches(':')
             .starts_with(['-', '=', '+', '?']);
