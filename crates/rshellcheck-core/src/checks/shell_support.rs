@@ -1,4 +1,4 @@
-//! Port of `ShellCheck.Checks.ShellSupport`: dialect-specific checks ([`ForShell`]).
+//! Port of `ShellCheck.Checks.ShellSupport`: dialect-specific checks (`ForShell`).
 use crate::analyzer_lib::Check;
 use crate::analyzer_lib::Checker;
 use crate::analyzer_lib::Out;

@@ -1,6 +1,6 @@
 //! Port of `ShellCheck.Formatter.TTY`: the default human-readable output.
 //!
-//! Reproduces the "In <file> line N:" context blocks, the caret/underline
+//! Reproduces the `In <file> line N:` context blocks, the caret/underline
 //! arrows, the "Did you mean:" fix excerpts, and the trailing "For more
 //! information:" wiki list. Coloring is gated on the resolved color mode
 //! (see `super::ColorFunc`).

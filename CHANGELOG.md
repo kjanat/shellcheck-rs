@@ -41,6 +41,8 @@
 
 ### Fixed
 
+- The `rshellcheck` API documentation builds on docs.rs again. Rustdoc read
+  `<file>` in an example of terminal output as an unclosed HTML tag.
 - A wrong `[ .. ]` test, such as `[ $a eq 0 ]`, `[ -f x]` or `[ a ] b`, no longer hides
   everything below it. The test keeps its errors, and the rest of the file is checked.
 - SC1007 no longer reports the space in `a= b=1` or `a= 2>/dev/null`, where nothing behind it
