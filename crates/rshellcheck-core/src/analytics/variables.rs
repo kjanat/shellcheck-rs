@@ -177,8 +177,8 @@ fn warn_about_assigned_array(place: &Token, mode: AssignmentMode, out: &mut Out)
 
 /// What the end of a scope brings back.
 enum Before<'a> {
-    /// The arrays before a subshell.
-    Subshell(HashSet<&'a str>),
+    /// The arrays before a subshell, and the variables that a function makes its own in there.
+    Subshell(HashSet<&'a str>, HashSet<&'a str>),
     /// The variables of a function itself, and whether one of that name was an array before.
     Function(HashMap<&'a str, bool>),
     Other,
@@ -207,15 +207,25 @@ pub(super) fn arrays_by_order(
                 }
             }
             StackData::Assignment(base, place, name, dt) => {
-                let function = scopes.iter_mut().rev().find_map(|scope| match scope {
-                    Before::Function(own) => Some(own),
-                    _ => None,
+                let function = scopes
+                    .iter()
+                    .rposition(|scope| matches!(scope, Before::Function(_)));
+                let in_function = function.map_or(&mut [][..], |start| &mut scopes[start..]);
+                let is_own = in_function.iter().any(|scope| match scope {
+                    Before::Function(own) => own.contains_key(name.as_str()),
+                    Before::Subshell(_, own) => own.contains(name.as_str()),
+                    Before::Other => false,
                 });
-                if let Some(own) = function
-                    && !own.contains_key(name.as_str())
-                    && makes_local(params, base)
-                {
-                    own.insert(name, arrays.remove(name.as_str()));
+                if !in_function.is_empty() && !is_own && makes_local(params, base) {
+                    let was_an_array = arrays.remove(name.as_str());
+                    for scope in in_function.iter_mut().rev() {
+                        match scope {
+                            Before::Function(own) => _ = own.insert(name, was_an_array),
+                            Before::Subshell(_, own) => _ = own.insert(name),
+                            Before::Other => continue,
+                        }
+                        break;
+                    }
                 }
                 match (dt, &*place.inner) {
                     // writeF _ (T_Assignment id mode name [] _) _ (DataString _)
@@ -240,12 +250,12 @@ pub(super) fn arrays_by_order(
                 }
             }
             StackData::StackScope(scope) if has_scopes => scopes.push(match scope {
-                StackScope::SubshellScope(_) => Before::Subshell(arrays.clone()),
+                StackScope::SubshellScope(_) => Before::Subshell(arrays.clone(), HashSet::new()),
                 StackScope::FunctionScope => Before::Function(HashMap::new()),
                 StackScope::NoneScope => Before::Other,
             }),
             StackData::StackScopeEnd if has_scopes => match scopes.pop() {
-                Some(Before::Subshell(before)) => arrays = before,
+                Some(Before::Subshell(before, _)) => arrays = before,
                 Some(Before::Function(own)) => {
                     for (name, was_an_array) in own {
                         if was_an_array {

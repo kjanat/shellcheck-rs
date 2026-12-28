@@ -1219,7 +1219,7 @@ impl Builder {
         }
         let always = self.build(stk, always).await;
         let both = self.link_range(attempt, always);
-        if let Some((returned, exited, target, _)) = leaving {
+        if let Some((returned, exited, target, outer)) = leaving {
             let edges = self.edges[first_edge..].iter();
             let [has_return, has_exit] =
                 [returned, exited].map(|node| edges.clone().any(|(_, to, _)| *to == node.0));
@@ -1231,6 +1231,9 @@ impl Builder {
             }
             if has_exit {
                 self.link_range(exited, always);
+                if let Some(outer) = outer {
+                    self.link(always.1, outer, CFEdge::CFEFlow);
+                }
             }
         }
         if self.comes_to(attempt, first_edge) {

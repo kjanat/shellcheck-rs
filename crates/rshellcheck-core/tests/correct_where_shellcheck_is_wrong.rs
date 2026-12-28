@@ -2633,6 +2633,11 @@ fn a_variable_can_be_reached_by_its_name() {
         "n=x; x=1; echo \"${!n}\"",
         "f() { local n=; g \"$1\"; printf -v \"$n\" 5; }; g() { n=$1; }; f x; echo \"$x\"",
         "declare -n r=x; declare -n s=r; s=1; echo \"$x\"",
+        "declare -n r; x=1; r=x; echo \"$r\"",
+        "f() { local -n r; r=$1; echo \"$r\"; }; x=1; f x",
+        "x=1; y=1; declare -n r; for r in x y; do echo \"$r\"; done",
+        "declare -n r=a; for r in x y; do r=1; done; echo \"$x$y\"",
+        "f() { echo \"${!1}\"; }; a=(1 2); f \"a[@]\"",
         "f() { local -n r=$1; read -r r; }; f x; echo \"$x\"",
         "f() { local -n r=$1; g r; }; g() { printf -v \"$1\" 5; }; f x; echo \"$x\"",
     ] {
@@ -2952,6 +2957,10 @@ fn an_always_group_runs_before_the_function_ends() {
     for (script, unreachable) in [
         ("f() { { return; } always { echo a; }; }; f; echo b", 0),
         ("f() { { exit; } always { echo a; }; }; f", 0),
+        (
+            "f() { { { exit; } always { echo a; }; echo b; } always { echo c; }; }; f",
+            1,
+        ),
         ("f() { { return; } always { echo a; }; echo b; }; f", 1),
         (
             "f() { { [ -e x ] && return; } always { echo a; }; echo b; }; f",
@@ -2968,6 +2977,9 @@ fn an_always_group_runs_before_the_function_ends() {
     assert!(value_after(
         "f() { { x=1; return; } always { x=a; }; }; f; [ $x -eq x ]"
     ));
+    // The second group of the outer block runs too.
+    let nested = "f() { { { exit; } always { a; }; b; } always { [ -e c ]; echo $?; }; }; f";
+    assert!(codes_as(Some(Dialect::Zsh), nested).contains(&2319));
 }
 
 #[test]
@@ -3015,6 +3027,12 @@ fn a_here_document_in_a_trap_has_its_place_in_the_script() {
     };
     // The text of the trap has no places of its own, and both documents are there.
     let both = documents("trap $'cat <<A\\nx\\nA\\ncat <<B\\ny\\nB\\n' EXIT\n");
+    let ends: Vec<_> = both.iter().map(|document| &document.end_token).collect();
+    assert_eq!(ends, ["A", "B"]);
+    // Each trap in the trap starts on a first line of its own.
+    let both = documents(
+        "trap $'trap $\\'a\\\\ncat <<A\\\\nx\\\\nA\\\\n\\' INT; trap $\\'a\\\\ncat <<B\\\\ny\\\\nB\\\\n\\' TERM' EXIT\n",
+    );
     let ends: Vec<_> = both.iter().map(|document| &document.end_token).collect();
     assert_eq!(ends, ["A", "B"]);
     // The parser reads an index twice.
@@ -3080,6 +3098,9 @@ fn an_array_ends_with_its_scope_without_the_data_flow() {
         ("a=(1 2); f() { local a=text; }; f; echo \"$a\"", true),
         ("a=(1 2); (a=(3)); echo \"$a\"", true),
         ("f() { a=(1 2); }; f; echo \"$a\"", true),
+        ("f() { (local a=x); a=(1 2); }; f; echo \"$a\"", true),
+        ("f() { local a=(1 2); (local a=x); echo \"$a\"; }; f", true),
+        ("a=(1 2); f() { (local a; echo \"$a\"); }; f", false),
     ] {
         let script = format!("# shellcheck extended-analysis=false\n{script}");
         let found = codes_as(Some(Dialect::Bash), &script).contains(&2128);

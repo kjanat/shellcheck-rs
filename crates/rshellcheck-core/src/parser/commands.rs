@@ -1804,8 +1804,11 @@ impl Parser {
             self.sub_parse_index_word(stk, pos, src).await
         } else {
             self.sub_parse_array_index(stk, pos, src, text).await
-        }?;
-        Some(self.reattach_heredocs(index, first))
+        };
+        for body in &mut self.heredoc_bodies[first..] {
+            body.is_read_again = true;
+        }
+        Some(self.reattach_heredocs(index?, first))
     }
 
     pub(super) async fn reparse_indexed_element(
@@ -2809,7 +2812,7 @@ impl Parser {
             tokens,
             text: (doc_start, doc_end),
             word: self.span_for(hd.id),
-            read_at: self.span_for(hd.id).0,
+            is_read_again: false,
             has_end_token: end.is_some() && has_a_line,
         });
         Ok(())

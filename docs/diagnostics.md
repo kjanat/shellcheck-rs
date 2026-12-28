@@ -178,8 +178,11 @@ echo "$((a[b[0]] + 1))"          # nothing is expanded here
 
 The script is valid. Bash 5.2 to 5.3.2 stops at it with "invalid arithmetic operator", because it puts
 backslashes before the brackets of `b[0]` and doesn't take them out again. Patch 3 of bash 5.3 fixes that.
-Bash 4.0 to 5.1 has no such error. `a[$((b[0]))]` works in all of them, also where `b[0]` is not set.
-Then `a[${b[0]}]` stops at the empty index.
+Bash 4.0 to 5.1 has no such error. `a[$((b[0]))]` works in all of them. Where `b[0]` is not set, it reads 0,
+and `a[${b[0]}]` stops at the empty index. With `set -u`, both stop there.
+
+The shell reads `$((b[0]))` before the rest of the expression, so also in `$((0 && a[$((b[0]))]))`. Where that
+matters, as with `set -u` or `b[i++]`, use an `if` around it.
 
 The check is for bash scripts. It leaves `let`, `${a[b[0]]}` and associative arrays alone, which work.
 

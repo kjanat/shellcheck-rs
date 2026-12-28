@@ -105,7 +105,7 @@ impl Parser {
             tokens: Vec::new(),
             text: (close, close),
             word: self.span_for(document.id),
-            read_at: self.span_for(document.id).0,
+            is_read_again: false,
             has_end_token: false,
         });
     }

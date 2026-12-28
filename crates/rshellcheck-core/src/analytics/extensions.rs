@@ -445,6 +445,9 @@ fn trap_or_reset(dialect: Dialect, token: &Token) -> Option<(Option<String>, Vec
     let mut action = trap_action(dialect, args.next()?)?;
     if action == "--" {
         action = trap_action(dialect, args.next()?)?;
+    } else if dialect != Dialect::Zsh && action.len() > 1 && action.starts_with('-') {
+        // `trap -p EXIT` shows the trap. Zsh would run `-p`.
+        return None;
     }
     let signals: Option<Vec<_>> = args.map(get_literal_string).collect();
     let signals = signals?;
@@ -1271,6 +1274,8 @@ ${ENGINE} stop "${CONTAINER_ID}" 2>/dev/null || true
             "f() { trap 'cleanup' INT; }; trap 'cleanup' EXIT",
             "trap 'cleanup' EXIT; f() { g() { trap 'cleanup' TERM; }; }",
             "(f() { trap 'cleanup' INT; }; trap 'cleanup' EXIT)",
+            // This only shows the trap.
+            "trap 'cleanup' INT; trap 'cleanup' EXIT; trap -p EXIT",
         ] {
             assert!(!codes(script, &[]).contains(&9002), "{script}");
         }
@@ -1279,6 +1284,7 @@ ${ENGINE} stop "${CONTAINER_ID}" 2>/dev/null || true
             "f() { trap 'cleanup' INT; }; g() { trap 'cleanup' EXIT; }",
             "f() { trap 'cleanup' INT; }",
             "(f() { trap 'cleanup' INT; }); trap 'cleanup' EXIT",
+            "trap 'cleanup' INT; trap 'cleanup' EXIT; trap - EXIT",
         ] {
             assert_eq!(
                 codes(script, &[]).iter().filter(|&&c| c == 9002).count(),

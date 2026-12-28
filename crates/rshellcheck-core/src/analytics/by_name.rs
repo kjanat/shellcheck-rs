@@ -583,6 +583,10 @@ fn names_used<'a>(
             });
             name.into_iter().collect()
         }
+        // Each word is the name that the reference then stands for.
+        InnerToken::T_ForIn { var, items, .. } if references.contains(var) => {
+            items.iter().flat_map(|word| in_word(word, false)).collect()
+        }
         InnerToken::T_SimpleCommand { .. } => {
             let args = arguments(t);
             // The words that an option of the command takes, or none.
@@ -607,6 +611,13 @@ fn names_used<'a>(
                     if is_reference(t, &name) {
                         // The script can show this name itself.
                         names.extend(targets(t, references).flat_map(|word| in_word(word, false)));
+                        // `r=x` can follow a `declare -n r`.
+                        let declared = args.iter().filter(is_a_word).filter_map(get_literal_string);
+                        let used = declared.filter(|name| references.contains(name));
+                        names.extend(used.map(|name| Name {
+                            pieces: vec![Piece::Value(name, scope)],
+                            is_code: false,
+                        }));
                     }
                     names
                 }
