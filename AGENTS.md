@@ -37,8 +37,8 @@ the code around it has not moved yet.
 
 ```text
 shells/              What can each shell do?
-  mod.rs               the questions, as the fields of one struct
-  bash.rs, dash.rs, …  one file per shell, with its answers
+  mod.rs               the struct `Facts`, the trait `Shell`, and the choice by name
+  bash.rs, zsh.rs, …   one file per shell, with its facts and its behavior
 
 script/              What does the script say?
   tree.rs              the parsed script
@@ -83,13 +83,17 @@ know nothing about shell scripts, such as the hasher.
 
 ### Shells
 
-- Only `shells/` names a shell. Other code asks for a fact, `shell.has_arrays`,
-  and never `shell == Ksh`. Message texts and tests may name one.
-- Where shells give another answer, use a field. Every shell fills in every
-  field, so that a new question doesn't compile until each one has an answer.
-- Where shells take other steps, use a field that holds a function. zsh needs its
-  own way to read `${(U)name}`, for example. The callers can't tell the
-  difference.
+- Only `shells/` names a shell. Other code never asks `shell == Ksh`. Message
+  texts and tests may name one.
+- What a shell **has** is a field of the struct `Facts`, such as `has_arrays`.
+- What a shell **does** in its own way is a method of the trait `Shell`. zsh reads
+  `${(U)name}` in other steps than bash, so each has its own `read_expansion`.
+  Shells that take the same steps call the same function.
+- No function has a branch per shell. If one grows them, make it a method.
+- Every shell gives every field and every method. Neither has a default, so that a
+  new one doesn't compile until each shell has an answer.
+- One `match` turns the name of a shell into its implementation. There is no
+  second one.
 - A shell can start from the answers of a related one and list what differs. Do
   that only if both were run.
 - Handle a difference once, as early as possible. `facts/places.rs` knows that
