@@ -546,28 +546,35 @@ fn exit_4_outranks_a_clean_input() -> io::Result<()> {
     Ok(())
 }
 
+/// Nobody can open a socket as a file, also not root. A file without permissions only stops others.
 #[cfg(unix)]
 #[test]
 fn an_unreadable_editorconfig_is_reported_for_every_input() -> io::Result<()> {
+    let is_reported = |f: &Fixture, why: &str| -> io::Result<()> {
+        let line = format!("{{T}}/u/.editorconfig: {{T}}/u/.editorconfig: openBinaryFile: {why}");
+        let script = on(X_2154_2086, "u/x.sh");
+        let run = f.run(&["-f", "json1", "u/x.sh"])?;
+        f.assert(&run, &json1(std::slice::from_ref(&script)), &line, 1);
+        let run = f.run(&["-f", "json1", "u/x.sh", "u/x.sh"])?;
+        let twice = json1(&[script.clone(), script]);
+        f.assert(&run, &twice, &format!("{line}\n{line}"), 1);
+        Ok(())
+    };
     let f = Fixture::new("unreadable")?;
     let ec = f.0.join("u/.editorconfig");
     std::fs::set_permissions(&ec, std::fs::Permissions::from_mode(0o000))?;
-    assert!(
-        std::fs::read(&ec).is_err(),
-        "the fixture needs a user who cannot read a mode 000 file"
-    );
-    let denied = "{T}/u/.editorconfig: {T}/u/.editorconfig: openBinaryFile: permission denied (Permission denied)";
-    let script = on(X_2154_2086, "u/x.sh");
-
-    let run = f.run(&["-f", "json1", "u/x.sh"])?;
-    f.assert(&run, &json1(std::slice::from_ref(&script)), denied, 1);
-
-    let run = f.run(&["-f", "json1", "u/x.sh", "u/x.sh"])?;
-    f.assert(
-        &run,
-        &json1(&[script.clone(), script]),
-        &format!("{denied}\n{denied}"),
-        1,
-    );
+    if std::fs::read(&ec).is_err() {
+        is_reported(&f, "permission denied (Permission denied)")?;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        std::fs::remove_file(&ec)?;
+        // The path of a socket has to be short, and this is one for the same directory.
+        let directory = std::fs::File::open(f.0.join("u"))?;
+        let descriptor = std::os::fd::AsRawFd::as_raw_fd(&directory);
+        let short = format!("/proc/self/fd/{descriptor}/.editorconfig");
+        let _socket = std::os::unix::net::UnixListener::bind(short)?;
+        is_reported(&f, "does not exist (No such device or address)")?;
+    }
     Ok(())
 }
