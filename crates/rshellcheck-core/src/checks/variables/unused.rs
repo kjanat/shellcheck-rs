@@ -20,6 +20,7 @@ use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
 use crate::shells::dialect::Dialect;
 use std::collections::BTreeMap;
+use std::collections::HashSet;
 
 /// The variables that `OpenWrt`'s `/etc/rc.common` and the `service.sh` it sources read. It sources the
 /// script that names it as `#!/bin/sh /etc/rc.common`.
@@ -59,13 +60,15 @@ pub fn unused_assignments_except(params: &Parameters, root: &Token, hidden: Hidd
     let flow = &params.variable_flow;
 
     // references: stripSuffix of every Reference name, plus internalVariables.
-    let mut references: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut references: HashSet<&str> = HashSet::new();
     for sd in flow {
         if let StackData::Reference(_, _, name) = sd {
             references.insert(strip_suffix(params.dialect, name));
         }
     }
-    references.extend(hidden.variables_of(params.dialect).map(str::to_string));
+    for name in hidden.variables_of(params.dialect) {
+        references.insert(name);
+    }
     // assignments: Map.fromList (last write per name), only real variable names.
     let mut assignments: BTreeMap<&str, Assigned> = BTreeMap::new();
     for assigned in scopes::assignments(params) {
@@ -116,10 +119,9 @@ pub fn unused_assignments_except(params: &Parameters, root: &Token, hidden: Hidd
     }
 }
 
-fn strip_suffix(dialect: Dialect, name: &str) -> String {
-    name.chars()
-        .take_while(|c| is_variable_char(dialect, *c))
-        .collect()
+fn strip_suffix(dialect: Dialect, name: &str) -> &str {
+    let end = name.find(|c| !is_variable_char(dialect, c));
+    &name[..end.unwrap_or(name.len())]
 }
 
 #[cfg(test)]

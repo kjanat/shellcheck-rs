@@ -87,7 +87,9 @@ fn run_and_get_comments(params: &Parameters, f: impl FnOnce(&Parameters, &Token)
 fn run_node(params: &Parameters, f: impl Check) -> Out {
     run_and_get_comments(params, move |params, root| {
         let mut out = Out::new();
-        root.visit_preorder(&mut |t| f.run(params, t, &mut out));
+        if f.is_for(params.dialect) {
+            root.visit_preorder(&mut |t| f.run(params, t, &mut out));
+        }
         out
     })
 }
@@ -106,7 +108,9 @@ pub fn emits(f: impl Check, s: &str) -> bool {
 pub fn tree_emits(f: impl Check, s: &str) -> bool {
     !run_and_get_comments(&params_for(s), move |params, root| {
         let mut out = Out::new();
-        f.run(params, root, &mut out);
+        if f.is_for(params.dialect) {
+            f.run(params, root, &mut out);
+        }
         out
     })
     .is_empty()

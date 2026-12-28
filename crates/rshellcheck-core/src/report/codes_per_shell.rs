@@ -6,7 +6,7 @@ use crate::script::tree::Token;
 use crate::script::which_shell::script_shebang;
 use crate::shells::dialect::Dialect;
 use crate::shells::feature::Feature;
-use crate::shells::recorded_outcomes::RULES;
+use crate::shells::validity::RULES;
 use crate::shells::validity::applies_by;
 
 /// The codes that count for one script.

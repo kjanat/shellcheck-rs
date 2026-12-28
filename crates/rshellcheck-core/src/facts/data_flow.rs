@@ -735,6 +735,16 @@ fn state_is_slow_equal(a: &InternalState, b: &InternalState) -> bool {
         && a.s_is_reachable == b.s_is_reachable
 }
 
+/// What is in one of the maps only, or has another value in the other one.
+fn differences<'a, V: Eq>(
+    a: &'a VMap<V>,
+    b: &'a VMap<V>,
+) -> impl Iterator<Item = DiffItem<'a, Rc<str>, Rc<V>>> {
+    let is_one_map = a.storage.ptr_eq(&b.storage);
+    let differences = (!is_one_map).then(|| a.storage.diff(&b.storage));
+    differences.into_iter().flatten()
+}
+
 /// Whether the states are copies of one state.
 fn state_is_shared(a: &InternalState, b: &InternalState) -> bool {
     fn shared<V>(a: &VMap<V>, b: &VMap<V>) -> bool {
@@ -1112,11 +1122,11 @@ fn create_environment_state(dialect: Dialect) -> InternalState {
     for name in SPECIAL_INTEGER_VARIABLES {
         entries.insert(name, &integer);
     }
+    let array = BTreeSet::from([CFVariableProp::CFVPArray]);
     let arrays: Vec<(&str, Rc<VariableState>)> = dialect
         .arrays_that_need_an_index()
         .map(|name| {
             let state = entries.get(name).copied().unwrap_or(&unknown);
-            let array = BTreeSet::from([CFVariableProp::CFVPArray]);
             (name, Rc::new(add_properties(&array, state)))
         })
         .collect();
@@ -1289,7 +1299,7 @@ enum VReader {
     Variable,
 }
 
-struct Ctx {
+struct Ctx<'g> {
     node: Node,
     input: InternalState,
     output: InternalState,
@@ -1301,7 +1311,7 @@ struct Ctx {
     // Data.Map. Randomized iteration must not decide state/version ordering.
     invocations: BTreeMap<(Node, Node, CallSites), (Rc<Dependencies>, StateMap)>,
     // Graph adjacency, derived from CFGraph.
-    labels: IdMap<Node, CFNode>,
+    labels: IdMap<Node, &'g CFNode>,
     pred_flow: IdMap<Node, Vec<Node>>,
     succ_all: IdMap<Node, Vec<Node>>,
     /// Whether `a=5` leaves no array of `a`.
@@ -1312,11 +1322,11 @@ struct Ctx {
     internal_error: Option<InternalError>,
 }
 
-impl Ctx {
-    fn new(graph: &CFGraph, dialect: Dialect) -> Self {
+impl<'g> Ctx<'g> {
+    fn new(graph: &'g CFGraph, dialect: Dialect) -> Self {
         let mut labels = IdMap::default();
         for (n, l) in &graph.nodes {
-            labels.insert(*n, l.clone());
+            labels.insert(*n, l);
         }
         let mut pred_flow: IdMap<Node, Vec<Node>> = IdMap::default();
         let mut succ_all: IdMap<Node, Vec<Node>> = IdMap::default();
@@ -1609,27 +1619,32 @@ impl Ctx {
             variable_properties: props.clone(),
             sources: self.sources_after(name, props, writer),
         };
-        let array = BTreeSet::from([CFVariableProp::CFVPArray]);
-        let first_element = BTreeSet::from([CFVariableProp::CFVPFirstElement]);
-        if matches!(value, CFValue::CFValueComputed(..))
-            && props.iter().any(|props| props.is_superset(&array))
-        {
+        let array = CFVariableProp::CFVPArray;
+        let first_element = CFVariableProp::CFVPFirstElement;
+        let may_be_an_array = props.iter().any(|props| props.contains(&array));
+        if matches!(value, CFValue::CFValueComputed(..)) && may_be_an_array {
             let names = self.text_in_arrays.entry(self.node).or_default();
             names.insert(name.to_string());
         }
         match value {
             CFValue::CFValueUninitialized => state,
             CFValue::CFValueArray => {
-                add_properties(&array, &remove_properties(&first_element, &state))
+                let without_an_element =
+                    remove_properties(&BTreeSet::from([first_element]), &state);
+                add_properties(&BTreeSet::from([array]), &without_an_element)
             }
-            _ if self.replaces_arrays => remove_properties(&(&array | &first_element), &state),
+            // Only an array has the property of a first element.
+            _ if !may_be_an_array => state,
+            _ if self.replaces_arrays => {
+                remove_properties(&BTreeSet::from([array, first_element]), &state)
+            }
             CFValue::CFValueString | CFValue::CFValueInteger => {
                 let with_first_element = |props: &BTreeSet<CFVariableProp>| {
-                    if props.is_superset(&array) {
-                        props | &first_element
-                    } else {
-                        props.clone()
+                    let mut props = props.clone();
+                    if props.contains(&array) {
+                        props.insert(first_element);
                     }
+                    props
                 };
                 VariableState {
                     variable_properties: props.iter().map(with_first_element).collect(),
@@ -1773,7 +1788,7 @@ impl Ctx {
     }
 }
 
-impl Ctx {
+impl<'g> Ctx<'g> {
     // value abstraction
 
     fn cf_value_to_variable_value(&mut self, val: &CFValue) -> VariableValue {
@@ -1895,7 +1910,7 @@ impl Ctx {
         // to that value (the merge is idempotent), so only the keys where the
         // maps differ need work, and the diff skips the subtrees they share.
         let mut out = a.storage.clone();
-        for item in a.storage.diff(&b.storage) {
+        for item in differences(a, b) {
             match item {
                 // Only in b.
                 DiffItem::Add(k, y) => {
@@ -1933,7 +1948,7 @@ impl Ctx {
             return a.clone();
         }
         let mut out = a.storage.clone();
-        for item in a.storage.diff(&b.storage) {
+        for item in differences(a, b) {
             match item {
                 DiffItem::Add(k, y) => {
                     let other = self.read_function(k);
@@ -2352,14 +2367,14 @@ impl Ctx {
         states: &mut StateMap,
         merges: &mut InputMerges,
         node: Node,
-    ) -> Vec<Node> {
+    ) -> bool {
         let incoming = self.pred_flow.get(&node).map_or(&[][..], Vec::as_slice);
-        let outgoing = self.succ_all.get(&node).cloned().unwrap_or_default();
-        let label = self
+        let branches = self.succ_all.get(&node).is_some_and(|next| next.len() >= 2);
+        let label: &'g CFNode = self
             .labels
             .get(&node)
-            .cloned()
-            .unwrap_or(CFNode::CFStructuralNode);
+            .copied()
+            .unwrap_or(&CFNode::CFStructuralNode);
 
         let inputs: Vec<&InternalState> = incoming
             .iter()
@@ -2375,25 +2390,15 @@ impl Ctx {
         self.input = input.clone();
         self.output = input.clone();
         self.node = node;
-        self.transfer(stk, &label).await;
+        self.transfer(stk, label).await;
         let new_output = self.output.clone();
-        let result = if outgoing.len() >= 2 {
+        let result = if branches {
             self.version_state(new_output)
         } else {
             new_output
         };
-        let old = states.get(&node).cloned();
-        states.insert(node, (input, result.clone()));
-        match old {
-            None => outgoing,
-            Some((_, old_output)) => {
-                if state_eq(&old_output, &result) {
-                    Vec::new()
-                } else {
-                    outgoing
-                }
-            }
-        }
+        let old = states.insert(node, (input, result.clone()));
+        old.is_none_or(|(_, old_output)| !state_eq(&old_output, &result))
     }
 
     async fn dataflow(&mut self, stk: &mut Stk, entry: Node) -> StateMap {
@@ -2414,13 +2419,11 @@ impl Ctx {
             if n == FALLBACK_THRESHOLD {
                 self.enable_cache = false;
             }
-            let Some(next) = pending.iter().next().copied() else {
+            let Some(next) = pending.pop_first() else {
                 break;
             };
-            pending.remove(&next);
-            let nexts = self.process(stk, &mut states, &mut merges, next).await;
-            for x in nexts {
-                pending.insert(x);
+            if self.process(stk, &mut states, &mut merges, next).await {
+                pending.extend(self.succ_all.get(&next).into_iter().flatten());
             }
             n -= 1;
         }
@@ -2694,7 +2697,7 @@ impl<'a> MergedInvocations<'a> {
     }
 
     /// The merge for a node that has `states` in the invocations in order.
-    fn merge(&mut self, ctx: &mut Ctx, states: &[&InternalState]) -> ProgramState {
+    fn merge(&mut self, ctx: &mut Ctx<'_>, states: &[&InternalState]) -> ProgramState {
         if states.iter().any(|state| state.s_is_reachable.is_some()) {
             // Two unreachable states merge to one without variables, so here
             // the order matters.
@@ -2791,7 +2794,7 @@ impl<'a> MergedInvocations<'a> {
     /// Patches and merges what `part` takes from the bases and the states.
     fn merge_in_order(
         &self,
-        ctx: &mut Ctx,
+        ctx: &mut Ctx<'_>,
         states: &[&InternalState],
         part: fn(&InternalState) -> InternalState,
     ) -> InternalState {
@@ -2864,23 +2867,25 @@ pub fn analyze_control_flow(
         .map(|(_, v)| v.clone())
         .collect();
 
-    let straggler_input = {
+    if !uninvoked.is_empty() {
         let mut s = patch_state(&env, &exit_state);
         s.s_exit_codes = None;
         // The script doesn't show what else ran before a function that it never calls.
-        let globals = s.s_global_values.iter().map(|(name, state)| {
-            let state = VariableState {
-                sources: merge_sources(&state.sources, &unknown_sources()),
-                ..(**state).clone()
-            };
-            (Rc::clone(name), Rc::new(state))
-        });
-        s.s_global_values = VMap::from_entries(globals);
-        modified(s)
-    };
-    stack
-        .enter(|stk| ctx.analyze_stragglers(stk, &straggler_input, &uninvoked))
-        .finish();
+        let globals = s.s_global_values.storage.clone();
+        for (name, state) in &globals {
+            if !state.sources.contains(&None) {
+                let state = VariableState {
+                    sources: merge_sources(&state.sources, &unknown_sources()),
+                    ..(**state).clone()
+                };
+                s.s_global_values = s.s_global_values.insert(name, state);
+            }
+        }
+        let input = modified(s);
+        stack
+            .enter(|stk| ctx.analyze_stragglers(stk, &input, &uninvoked))
+            .finish();
+    }
 
     // Round up all the states from all data flows:
     // flattenByNode ∘ groupByNode ∘ addDeps, then internalToExternal.
@@ -2942,13 +2947,14 @@ pub fn analyze_control_flow(
             .or_insert_with(|| (unreachable.clone(), unreachable.clone()));
     }
 
+    let text_in_arrays = ctx.text_in_arrays;
     Ok(CFGAnalysis {
         graph: cfg.cf_graph,
         token_to_range: cfg.cf_id_to_range,
         token_to_nodes: cfg.cf_id_to_nodes,
         post_dominators: cfg.cf_post_dominators,
         node_to_data,
-        text_in_arrays: ctx.text_in_arrays,
+        text_in_arrays,
     })
 }
 

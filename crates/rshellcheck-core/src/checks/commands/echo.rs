@@ -94,7 +94,7 @@ pub fn check_unused_echo_escapes() -> CommandCheck {
         }
         for token in args {
             let str = only_literal_string(token);
-            if echo_escapes_re().is_match(&str) {
+            if str.contains('\\') && echo_escapes_re().is_match(&str) {
                 info(
                     out,
                     token.id(),

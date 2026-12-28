@@ -355,6 +355,11 @@ pub trait Check {
         true
     }
 
+    /// Whether this check is for scripts in this shell. Asked once per script.
+    fn is_for(&self, _dialect: Dialect) -> bool {
+        true
+    }
+
     /// Run the check on `t`, pushing its comments into `out`.
     fn run(&self, params: &Parameters, t: &Token, out: &mut Out);
 }
@@ -373,6 +378,10 @@ struct KindCheck<C> {
 impl<C: Check> Check for KindCheck<C> {
     fn accepts_kind(&self, kind: &InnerToken) -> bool {
         (self.accepts)(kind)
+    }
+
+    fn is_for(&self, dialect: Dialect) -> bool {
+        self.check.is_for(dialect)
     }
 
     fn run(&self, params: &Parameters, t: &Token, out: &mut Out) {
@@ -425,18 +434,23 @@ impl Checker {
 #[must_use]
 pub fn run_checker(params: &Parameters, checker: &Checker) -> Out {
     let mut out = Out::new();
-    for c in &checker.tree_checks {
+    let is_for_this_shell = |c: &&CheckFn| c.is_for(params.dialect);
+    for c in checker.tree_checks.iter().filter(is_for_this_shell) {
         c.run(params, &params.root, &mut out);
     }
-    if !checker.node_checks.is_empty() {
+    let node_checks: Vec<_> = checker
+        .node_checks
+        .iter()
+        .filter(is_for_this_shell)
+        .collect();
+    if !node_checks.is_empty() {
         let mut dispatch = crate::idhash::IdMap::default();
         params.root.visit_preorder(&mut |t| {
             let checks = dispatch
                 .entry(std::mem::discriminant(&*t.inner))
                 .or_insert_with(|| {
-                    checker
-                        .node_checks
-                        .iter()
+                    let checks = node_checks.iter().copied();
+                    checks
                         .filter(|c| c.accepts_kind(&t.inner))
                         .collect::<Vec<_>>()
                 });
@@ -461,10 +475,12 @@ impl ForShell {
 }
 
 impl Check for ForShell {
+    fn is_for(&self, dialect: Dialect) -> bool {
+        (self.shells)(dialect)
+    }
+
     fn run(&self, params: &Parameters, t: &Token, out: &mut Out) {
-        if (self.shells)(params.dialect) {
-            (self.f)(params, t, out);
-        }
+        (self.f)(params, t, out);
     }
 }
 

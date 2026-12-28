@@ -11,10 +11,10 @@ use crate::script::tree::Annotation;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
 use crate::script::which_shell::executable_from_shebang;
+use std::sync::LazyLock;
 
 pub fn check_shebang_parameters(_params: &Parameters, t: &Token, out: &mut Out) {
-    use std::sync::OnceLock;
-    static RE: OnceLock<regex::Regex> = OnceLock::new();
+    static RE: LazyLock<regex::Regex> = LazyLock::new(|| mk_regex(r"env +(-S|--split-string)"));
     let mut t = t;
     while let InnerToken::T_Annotation { token, .. } = &*t.inner {
         t = token;
@@ -22,8 +22,7 @@ pub fn check_shebang_parameters(_params: &Parameters, t: &Token, out: &mut Out) 
     if let InnerToken::T_Script { shebang, .. } = &*t.inner
         && let InnerToken::T_Literal(sb) = &*shebang.inner
     {
-        let re = RE.get_or_init(|| mk_regex(r"env +(-S|--split-string)"));
-        let is_multi_word = sb.split_whitespace().count() > 2 && !re.is_match(sb);
+        let is_multi_word = sb.split_whitespace().count() > 2 && !RE.is_match(sb);
         if is_multi_word {
             err(
                 out,

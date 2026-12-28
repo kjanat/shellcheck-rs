@@ -1,7 +1,7 @@
 //! What the real runs of the validity matrix showed for each shell. The table itself is
 //! in `recorded_outcomes.rs`.
 use crate::shells::dialect::Dialect;
-use crate::shells::recorded_outcomes::RULES;
+use crate::shells::recorded_outcomes;
 
 /// What the validity matrix recorded for one diagnostic in one cell.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,9 +33,12 @@ pub struct Rule {
     pub outcome: Outcome,
 }
 
+/// Every recorded cell. The program holds a `static` once, and a `const` once for each place that uses it.
+pub(crate) static RULES: &[Rule] = recorded_outcomes::RULES;
+
 /// Every recorded cell.
 #[must_use]
-pub const fn recorded() -> &'static [Rule] {
+pub fn recorded() -> &'static [Rule] {
     RULES
 }
 

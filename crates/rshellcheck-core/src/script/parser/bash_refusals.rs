@@ -580,11 +580,11 @@ impl<'a> Text<'a> {
 
     /// Where a word starts that opens a compound command.
     fn start_of_a_compound(&self, word: &Token) -> Option<usize> {
-        let mut spans = COMPOUND_KEYWORDS
-            .into_iter()
-            .chain(["function", "{", "[["])
-            .filter_map(|opening| self.unquoted_span_of(word, opening));
-        spans.next().map(|(start, _)| start)
+        let (start, end) = self.unquoted_span(word)?;
+        let mut openings = COMPOUND_KEYWORDS.into_iter().chain(["function", "{", "[["]);
+        openings
+            .any(|opening| self.end_of_unquoted(opening, start) == Some(end))
+            .then_some(start)
     }
 
     /// `(( a[$i ))`, `$((a) b)` and `<((a) b)`, which this parser reads as subshells where bash reads
@@ -1440,11 +1440,14 @@ impl<'a> Text<'a> {
 
     /// The span of a word that the script writes without quotes or a backslash.
     fn unquoted_span_of(&self, token: &Token, word: &str) -> Option<(usize, usize)> {
+        let (start, end) = self.unquoted_span(token)?;
+        (self.end_of_unquoted(word, start) == Some(end)).then_some((start, end))
+    }
+
+    /// The span of a word without a quote or a backslash around it.
+    fn unquoted_span(&self, token: &Token) -> Option<(usize, usize)> {
         let (start, end) = self.span_of(token)?;
-        let is_unquoted = self.stands_apart(start)
-            && self.end_of_unquoted(word, start) == Some(end)
-            && self.ends_a_word(end);
-        is_unquoted.then_some((start, end))
+        (self.stands_apart(start) && self.ends_a_word(end)).then_some((start, end))
     }
 
     /// Where a word ends that starts at an index, over the line continuations in and after it.

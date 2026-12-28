@@ -110,13 +110,13 @@ pub(crate) fn without_prefixes(mut words: &[Token]) -> &[Token] {
     words
 }
 
-fn get_effective_command_token(words: &[Token]) -> Option<&Token> {
-    let command = without_prefixes(words);
-    if command.len() < words.len() {
-        return command.first();
-    }
-    let (name, args) = words.split_first()?;
-    match &*literal_text(name)? {
+fn get_effective_command_token<'a>(name: &str, words: &'a [Token]) -> Option<&'a Token> {
+    let args = words.get(1..)?;
+    match name {
+        "builtin" | "command" => {
+            let command = without_prefixes(words);
+            (command.len() < words.len()).then(|| command.first())?
+        }
         "busybox" | "run" => args.first().filter(|arg| !is_flag(arg)),
         "exec" => {
             let opts = get_bsd_opts("cla:", args)?;
@@ -144,7 +144,7 @@ pub(crate) fn command_name_and_token(
         && let Some(w) = words.first()
         && let Some(s) = literal_text(w)
     {
-        if !direct && let Some(actual) = get_effective_command_token(words) {
+        if !direct && let Some(actual) = get_effective_command_token(&s, words) {
             return (literal_text(actual), actual);
         }
         return (Some(s), w);

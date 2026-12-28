@@ -29,6 +29,7 @@ use crate::shells::known_commands::DECLARATION_COMMANDS;
 use crate::shells::known_commands::FLAG_DEFINITIONS;
 use crate::shells::known_commands::FLAGS_FOR_MAPFILE;
 use crate::shells::known_commands::FLAGS_FOR_READ;
+use std::cell::LazyCell;
 
 /// The assignments `a=x` of a command without a name, each with the variable and its value.
 pub(crate) fn values_of_variables(t: &Token) -> impl Iterator<Item = (&Token, &str, &Token)> {
@@ -312,7 +313,7 @@ pub fn get_modified_variable_command(
         return Vec::new();
     };
     let args = &words[1..];
-    let flags = command_flag_strings(words);
+    let flags = LazyCell::new(|| command_flag_strings(words));
     let has = |flags_of: &[&str]| flags.iter().any(|flag| flags_of.contains(&flag.as_str()));
     let at_base = |name: &str, value| (base.clone(), base.clone(), name.to_string(), value);
     match name.as_str() {
@@ -416,7 +417,7 @@ pub(crate) fn get_referenced_variable_command(
         return vec![];
     };
     let rest = &words[1..];
-    let flags = command_flag_strings(words);
+    let flags = LazyCell::new(|| command_flag_strings(words));
     let has = |f: &str| flags.iter().any(|s| s == f);
 
     match x.as_str() {

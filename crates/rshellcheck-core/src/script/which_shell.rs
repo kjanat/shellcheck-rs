@@ -1,6 +1,5 @@
 //! The shell that a script is for, by its directive, its first line or its file name.
 use crate::interface::Shell;
-use crate::regex_lib::mk_regex;
 use crate::script::literals::basename;
 use crate::script::tree::Annotation;
 use crate::script::tree::InnerToken;
@@ -61,21 +60,23 @@ fn from_shebang(shebang: &Token) -> String {
 
 /// `executableFromShebang`: extract the interpreter name from a shebang string.
 pub fn executable_from_shebang(sb: &str) -> String {
-    use std::sync::OnceLock;
-    static ENV_RE: OnceLock<regex::Regex> = OnceLock::new();
     if let Some((first, rest)) = sb.trim_start().split_once(char::is_whitespace)
         && basename(first) == "env"
         && let Some(executable) = from_split_env(rest)
     {
         return executable;
     }
-    // `re = mkRegex "/env +(-S|--split-string=?)? *(.*)"`, unanchored and
+    // `mkRegex "/env +(-S|--split-string=?)? *(.*)"`, unanchored and
     // applied to the whole string, so it is the *path* `/env` that selects the
     // env form -- not the word `env` appearing anywhere. `#!n\tenv bash` is an
     // interpreter called `n`, not bash.
-    let env_re = ENV_RE.get_or_init(|| mk_regex(r"/env +(-S|--split-string=?)? *(.*)"));
-    if let Some(caps) = env_re.captures(sb) {
-        let rest = caps.get(2).map_or("", |m| m.as_str());
+    if let Some((_, rest)) = sb.split_once("/env ") {
+        let rest = rest.trim_start_matches(' ');
+        let rest = rest
+            .strip_prefix("-S")
+            .or_else(|| rest.strip_prefix("--split-string="))
+            .or_else(|| rest.strip_prefix("--split-string"))
+            .unwrap_or(rest);
         let args: Vec<&str> = rest.split_whitespace().collect();
         return from_env_args(&args);
     }
