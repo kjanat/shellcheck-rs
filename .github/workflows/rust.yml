@@ -211,6 +211,37 @@ jobs:
           tar -xzf target/package/rshellcheck-core-*.crate -C "${RUNNER_TEMP}"
           cargo test --doc --locked --manifest-path "${RUNNER_TEMP}"/rshellcheck-core-*/Cargo.toml
 
+  shell-table:
+    name: Shell table
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: { contents: read, pull-requests: write }
+    steps:
+      - name: Checkout repository
+        uses: *CO
+        with: { persist-credentials: false }
+
+      - name: Print the recorded runs per message and shell
+        run: |
+          python3 .github/scripts/shell-table.py validity > "${RUNNER_TEMP}/table.md"
+          cat "${RUNNER_TEMP}/table.md" >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Comment on the pull request
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          comments="repos/${GITHUB_REPOSITORY}/issues/${PR}/comments"
+          id="$(gh api --paginate "${comments}" --jq '
+            .[] | select(.user.login == "github-actions[bot]" and (.body | startswith("## 🐚"))) | .id
+          ' | tail -n 1)"
+          if [[ -n "${id}" ]]; then
+            gh api --method PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${id}" -F body=@"${RUNNER_TEMP}/table.md" --silent
+          else
+            gh api --method POST "${comments}" -F body=@"${RUNNER_TEMP}/table.md" --silent
+          fi
+
   validity-smoke:
     name: Validity smoke
     runs-on: ubuntu-latest
