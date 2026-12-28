@@ -1,14 +1,12 @@
 //! Compound commands: subshells, groups, if/while/until/for/select/case and function definitions.
 use super::CaseClause;
 use super::CaseType;
-use super::Dialect;
 use super::IfClause;
 use super::InnerToken;
 use super::PResult;
 use super::Parser;
 use super::Position;
 use super::Severity;
-use super::Shell;
 use super::Token;
 use super::bash_refusals::after_continuations;
 use super::bash_refusals::end_of_the_word;
@@ -268,11 +266,11 @@ impl Parser {
     /// Where the letters of `kw` at the cursor end, and where the text behind any line continuations
     /// after them starts. `None` where the shell has no such keyword.
     fn letters_of_a_keyword(&self, kw: &str) -> Option<(usize, usize)> {
-        let shell = self.parse_shell_type();
+        let shell = self.parse_dialect;
         let has_the_keyword = match kw {
-            "coproc" => shell == Shell::Bash,
-            "select" => matches!(shell, Shell::Bash | Shell::Ksh),
-            "function" => !matches!(self.parse_dialect, Dialect::Sh | Dialect::Dash),
+            "coproc" => shell.has_the_coproc_keyword(),
+            "select" => shell.has_the_select_keyword(),
+            "function" => shell.has_the_function_keyword(),
             _ => true,
         };
         if !has_the_keyword {
@@ -1493,7 +1491,7 @@ impl Parser {
         // `upstream-false-parse-error`.
         let is_in_coproc = name == "coproc" || self.coproc_body == Some(self.pos());
         if is_in_coproc
-            && self.parse_shell_type() == Shell::Bash
+            && self.parse_dialect.has_the_coproc_keyword()
             && self.input.get(i).is_some_and(|c| *c != ')')
         {
             return false;
@@ -1566,6 +1564,17 @@ impl Parser {
         } else if self.peek() == Some('(') {
             self.read_subshell(stk).await
         } else {
+            let takes_any_command = !has_keyword
+                && !is_in_coproc
+                && self.parse_dialect.takes_a_plain_command_as_a_function();
+            if takes_any_command
+                && let Some(command) = self
+                    .try_parse(stk, async |p, stk| p.read_simple_command(stk).await)
+                    .await
+                    .ok()
+            {
+                return Ok(command);
+            }
             let pos = self.pos();
             self.problem_at(
                 pos,
@@ -1599,24 +1608,17 @@ impl Parser {
     }
 
     /// A function body without braces, such as `f() case $1 in a) ;; esac`.
-    /// Upstream refuses these, and reads `f() (( a > b ))` as a subshell. Bash
-    /// takes any compound command, and ksh does too but after `function f`. Dash and
-    /// busybox take those that they have, and dash has no `function` keyword. `None`
-    /// where none of them starts here. See PARITY-NOTES.md, `upstream-false-parse-error`.
+    /// Upstream refuses these, and reads `f() (( a > b ))` as a subshell. `None` where
+    /// the shell takes none that starts here.
     async fn read_bare_function_body(
         &mut self,
         stk: &mut Stk,
         has_keyword: bool,
     ) -> PResult<Option<Token>> {
-        let takes_all = match self.parse_shell_type() {
-            Shell::Bash => true,
-            Shell::Ksh if !has_keyword => true,
-            Shell::Sh | Shell::Dash if !has_keyword => false,
-            Shell::BusyboxSh => false,
-            _ => return Ok(None),
-        };
+        let dialect = self.parse_dialect;
+        let takes = |keyword| dialect.takes_as_the_body_of_a_function(keyword, has_keyword);
         if self.peek() == Some('(') {
-            return Ok(if takes_all {
+            return Ok(if takes("((") {
                 self.read_arithmetic_body(stk).await
             } else {
                 None
@@ -1624,8 +1626,7 @@ impl Parser {
         }
         let mut found = None;
         for keyword in COMPOUND_KEYWORDS.into_iter().chain(["[["]) {
-            let is_taken = takes_all || !matches!(keyword, "select" | "[[");
-            if is_taken && self.keyword_ahead(stk, keyword).await {
+            if takes(keyword) && self.keyword_ahead(stk, keyword).await {
                 found = Some(keyword);
                 break;
             }
@@ -1633,8 +1634,8 @@ impl Parser {
         let Some(keyword) = found else {
             return Ok(None);
         };
-        // The loops that dash and busybox refuse are errors in there, at any depth.
-        let own_body = (!takes_all).then(|| self.pos());
+        // The loops that the shell refuses are errors in there, at any depth.
+        let own_body = dialect.has_only_posix_loops().then(|| self.pos());
         let outer_body = std::mem::replace(&mut self.body_for_dash, own_body);
         let body = match keyword {
             "if" => self.read_if_clause(stk).await,
@@ -1711,8 +1712,8 @@ impl Parser {
                 let name = p.read_function_name_ext(true)?;
                 let had_spaces = !p.spacing().is_empty();
                 // optional ()
-                let takes_none =
-                    p.coproc_body == Some(start) || p.parse_shell_type() != Shell::Bash;
+                let takes_none = p.coproc_body == Some(start)
+                    || !(p.parse_dialect).takes_as_the_body_of_a_function("((", true);
                 let arithmetic = if takes_none {
                     None
                 } else {

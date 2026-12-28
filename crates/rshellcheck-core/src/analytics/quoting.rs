@@ -45,13 +45,12 @@ use crate::data::FIND_ACTIONS_WITH_A_COMMAND;
 use crate::data::PROMPT_VARIABLES;
 use crate::data::variables_without_spaces;
 use crate::dialect::Dialect;
-use crate::interface::Shell;
 use crate::regex_lib::mk_regex;
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
 pub(super) fn check_quotes_in_literals(params: &Parameters, _root: &Token, out: &mut Out) {
-    let suggestion = if supports_arrays(params.shell) {
+    let suggestion = if params.dialect.has_arrays() {
         "Use an array."
     } else {
         "Rewrite using set/\"$@\" or functions."
@@ -733,11 +732,6 @@ fn should_be_split(t: &Token) -> bool {
     )
 }
 
-/// `supportsArrays`.
-const fn supports_arrays(shell: Shell) -> bool {
-    matches!(shell, Shell::Bash | Shell::Ksh)
-}
-
 /// `containsQuotes`.
 fn contains_quotes(s: &str) -> bool {
     static RE: LazyLock<regex::Regex> = LazyLock::new(|| mk_regex("\"|([/= ]|^)'|'( |$)|\\\\ "));
@@ -780,7 +774,7 @@ fn check_splitting_part(params: &Parameters, part: &Token, out: &mut Out) {
         InnerToken::T_DollarExpansion(_)
         | InnerToken::T_DollarBraceCommandExpansion { .. }
         | InnerToken::T_Backticked(_) => {
-            let msg = if params.shell == Shell::Ksh {
+            let msg = if params.dialect.reads_arrays_with_a_capital_a() {
                 "Prefer read -A or while read to split command output (or quote to avoid splitting)."
             } else {
                 "Prefer mapfile or read -a to split command output (or quote to avoid splitting)."
@@ -796,7 +790,7 @@ fn check_splitting_part(params: &Parameters, part: &Token, out: &mut Out) {
                 && !is_quoted_alternative_reference(params.dialect, part)
                 && !variables_without_spaces().any(|name| name == reference)
             {
-                let msg = if params.shell == Shell::Ksh {
+                let msg = if params.dialect.reads_arrays_with_a_capital_a() {
                     "Quote to prevent word splitting/globbing, or split robustly with read -A or while read."
                 } else {
                     "Quote to prevent word splitting/globbing, or split robustly with mapfile or read -a."
@@ -987,6 +981,7 @@ pub(super) fn check_variable_braces(params: &Parameters, t: &Token, out: &mut Ou
 #[allow(non_snake_case)]
 mod tests {
     use super::*;
+    use crate::interface::Shell;
     use crate::test_support::*;
 
     #[test]

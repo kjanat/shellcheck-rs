@@ -6,7 +6,6 @@ use super::PResult;
 use super::Parser;
 use super::Position;
 use super::Severity;
-use super::Shell;
 use super::Token;
 use crate::syntax_error::Construct;
 use reblessive::Stk;
@@ -276,15 +275,14 @@ impl Parser {
 
     /// The shell reads the middle of `a ? b = 1 : c` as if it stood in
     /// parentheses, and upstream takes no assignment there. This reads the rest
-    /// of one, after its first operand. Bash and ksh also take a comma there, and
-    /// dash has none. See PARITY-NOTES.md, `upstream-false-parse-error`.
+    /// of one, after its first operand. Some shells take a comma there. See PARITY-NOTES.md, `upstream-false-parse-error`.
     async fn read_arith_rest_of_middle(
         &mut self,
         stk: &mut Stk,
         start: Position,
         first: Token,
     ) -> PResult<Token> {
-        let takes_a_comma = matches!(self.parse_shell_type(), Shell::Bash | Shell::Ksh);
+        let takes_a_comma = self.parse_dialect.takes_a_comma_in_the_middle_of_a_choice();
         let m = self.mark();
         let failure = self.failure.clone();
         let mut list = vec![self.read_arith_assignment_to(stk, first).await?];
@@ -659,7 +657,7 @@ impl Parser {
     /// Whether an index can follow what was read of an operand: `${name}` or
     /// `${name}_list`, and not `list`, which `readVariable` reads.
     fn can_have_an_index(&self, operand: &[Token]) -> bool {
-        matches!(self.parse_shell_type(), Shell::Bash | Shell::Ksh)
+        self.parse_dialect.takes_an_index_after_an_expansion()
             // Bash refuses `${name}[1][2]`.
             && !operand
                 .iter()

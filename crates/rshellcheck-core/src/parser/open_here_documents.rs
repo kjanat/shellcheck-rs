@@ -32,23 +32,20 @@ pub(super) enum LeftOpen {
 /// outside. Otherwise the text starts at the first line feed inside, as in `(..)` and `{ ..; }`.
 ///
 /// Run in bash 3.2 to 5.3, dash 0.5.11 to 0.5.13, busybox sh 1.32 to 1.37, ksh93 1.0.0 to 1.0.10,
-/// mksh, oksh, loksh, posh, yash, zsh and bosh. dash and busybox sh had `$(..)` the other way until
-/// 0.5.10 and 1.31. osh, brush, FreeBSD sh and NetBSD sh were not run, and get the answer of the
-/// shell that they are checked as.
+/// mksh, oksh, loksh, posh, yash, zsh, bosh, osh and brush. dash and busybox sh had `$(..)` the
+/// other way until 0.5.10 and 1.31. FreeBSD sh and NetBSD sh were not run, and get the answer of
+/// `sh`.
 const fn is_read_first(construct: Construct, dialect: Dialect) -> bool {
-    use crate::interface::Shell;
     match construct {
         Construct::ArithmeticExpansion
         | Construct::CommandSubstitution
         | Construct::CommandSubstitutionInBraces
         | Construct::ExtendedGlob => true,
         Construct::ProcessSubstitution => !matches!(dialect, Dialect::Ksh),
-        // Also that of a `for` loop. The others read two subshells.
-        Construct::ArithmeticCommand => {
-            matches!(dialect.floor(), Shell::Bash | Shell::Ksh)
-        }
+        // Also that of a `for` loop.
+        Construct::ArithmeticCommand => dialect.has_arithmetic_commands(),
         // The others read a word.
-        Construct::LegacyArithmeticExpansion => matches!(dialect.floor(), Shell::Bash),
+        Construct::LegacyArithmeticExpansion => dialect.has_the_old_arithmetic_expansion(),
         _ => false,
     }
 }

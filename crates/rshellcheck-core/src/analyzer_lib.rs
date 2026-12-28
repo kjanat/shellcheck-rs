@@ -39,9 +39,9 @@ use crate::interface::TokenComment;
 /// Grown as checks require more fields. The linear `variableFlow` and CFG are
 /// added when their dependent checks are ported.
 pub struct Parameters {
-    /// `shellType`: the shell type, such as Bash or Ksh.
+    /// The nearest of upstream's five shells, for a caller that knows no others. No check asks for it.
     pub shell: Shell,
-    /// The dialect whose floor `shell` is.
+    /// `shellType`: the shell that runs the script.
     pub dialect: Dialect,
     /// `shellTypeSpecified`: true if the shell type was forced via flags.
     pub shell_type_specified: bool,
@@ -106,8 +106,7 @@ impl Parameters {
     }
 
     /// `hasInheritErrexit`: whether a command substitution inherits `set -e`.
-    /// Bash only when `shopt -s inherit_errexit`; always for the POSIX shells;
-    /// never for ksh.
+    /// See [`Dialect::keeps_errexit_in_a_substitution`].
     #[must_use]
     pub const fn has_inherit_errexit(&self) -> bool {
         self.options.has(ShellOption::InheritErrexit)
@@ -119,7 +118,8 @@ impl Parameters {
         self.options.has(ShellOption::Noglob)
     }
 
-    /// `hasExecfail`: `shopt -s execfail`, and bash only.
+    /// `hasExecfail`: whether the script goes on after an `exec` that fails: in bash with
+    /// `shopt -s execfail`, and in brush.
     #[must_use]
     pub const fn has_execfail(&self) -> bool {
         self.options.has(ShellOption::Execfail)
@@ -133,13 +133,13 @@ pub enum ShellOption {
     SetE,
     /// `set -o pipefail`.
     Pipefail,
-    /// `shopt -s lastpipe`, or ksh.
+    /// `shopt -s lastpipe`, or a shell that works like that.
     Lastpipe,
-    /// `shopt -s inherit_errexit`, or a POSIX shell.
+    /// `shopt -s inherit_errexit`, or a shell that works like that.
     InheritErrexit,
     /// `set -f` or `set -o noglob`.
     Noglob,
-    /// `shopt -s execfail` in bash.
+    /// `shopt -s execfail`, or a shell that works like that.
     Execfail,
     /// `set -a` or `set -o allexport`.
     Allexport,
@@ -892,30 +892,22 @@ pub fn make_parameters_as(
     extended_analysis_override: Option<ExtendedAnalysisMode>,
 ) -> Parameters {
     let dialect = dialect_override.unwrap_or_else(|| determine_dialect(fallback_shell, &root));
-    let shell = dialect.floor();
     let shell_type_specified = dialect_override.is_some() || fallback_shell.is_some();
     let (parent_map, id_map) = build_maps(&root);
     let has_set_e = contains_set_e(&root);
     let has_allexport = contains_allexport(&root);
     let has_noglob = contains_noglob(&root);
     let has_pipefail = contains_pipefail(&root);
-    let has_inherit_errexit = match shell {
+    let has_inherit_errexit = dialect.keeps_errexit_in_a_substitution()
+        || dialect.has_shopt() && contains_inherit_errexit(&root)
         // POSIX mode enables inherit_errexit by default in Bash.
-        Shell::Bash => contains_inherit_errexit(&root) || contains_posix(&root),
-        Shell::Dash | Shell::BusyboxSh | Shell::Sh => true,
-        Shell::Ksh => false,
-    };
-    let has_lastpipe = match shell {
-        Shell::Bash => contains_lastpipe(&root),
-        Shell::Ksh => true,
-        _ => false,
-    };
+        || dialect == Dialect::Bash && contains_posix(&root);
+    let has_lastpipe = dialect.runs_the_last_command_of_a_pipeline_itself()
+        || dialect.has_shopt() && contains_lastpipe(&root);
     // `hasExecfail`, computed here once as upstream does. `checkSpuriousExec`
     // consults it on every node, and `isOptionSet` walks the whole tree.
-    let has_execfail = match shell {
-        Shell::Bash => contains_execfail(&root),
-        _ => false,
-    };
+    let has_execfail =
+        dialect == Dialect::Brush || dialect == Dialect::Bash && contains_execfail(&root);
 
     // Linear variable-flow analysis (does not depend on itself or the CFG).
     let variable_flow = get_variable_flow(&parent_map, &id_map, has_lastpipe, dialect, &root);
@@ -943,7 +935,7 @@ pub fn make_parameters_as(
     };
 
     Parameters {
-        shell,
+        shell: dialect.floor(),
         dialect,
         shell_type_specified,
         root,
@@ -1436,10 +1428,8 @@ pub(crate) fn is_quote_free_context(params: &Parameters, t: &Token) -> Option<bo
 }
 
 pub(crate) fn assignment_is_quoting(params: &Parameters, assign: &Token) -> bool {
-    if params.shell != Shell::Sh {
-        return true;
-    }
-    !is_assignment_param_to_command(params, assign)
+    !params.dialect.splits_the_assignments_of_a_command()
+        || !is_assignment_param_to_command(params, assign)
 }
 
 pub(crate) fn is_assignment_param_to_command(params: &Parameters, assign: &Token) -> bool {
@@ -3182,12 +3172,13 @@ mod tests {
     }
 
     #[test]
-    fn parameters_check_a_dialect_as_its_floor() {
+    fn parameters_name_the_dialect() {
         let parsed = crate::parser::parse_script("script", "#!/bin/yash\necho hi\n");
         let params =
             super::make_parameters(parsed.root.expect("parses"), parsed.positions, None, None);
-        assert_eq!(params.shell, Shell::Sh);
         assert!(!params.shell_type_specified);
+        assert_eq!(params.dialect, Dialect::Yash);
+        assert_eq!(params.shell, Shell::Sh);
         let parsed = crate::parser::parse_script("script", "echo hi\n");
         let params = super::make_parameters_as(
             parsed.root.expect("parses"),
@@ -3196,8 +3187,9 @@ mod tests {
             None,
             None,
         );
-        assert_eq!(params.shell, Shell::Bash);
         assert!(params.shell_type_specified);
+        assert_eq!(params.dialect, Dialect::Zsh);
+        assert_eq!(params.shell, Shell::Bash);
         let parsed = crate::parser::parse_script("script", "echo hi\n");
         let params = super::make_parameters(
             parsed.root.expect("parses"),
@@ -3205,8 +3197,9 @@ mod tests {
             Some(Shell::Dash),
             None,
         );
-        assert_eq!(params.shell, Shell::Dash);
         assert!(params.shell_type_specified);
+        assert_eq!(params.dialect, Dialect::Dash);
+        assert_eq!(params.shell, Shell::Dash);
     }
 
     #[test]
@@ -3216,11 +3209,6 @@ mod tests {
             ["foo", "bar", "BAZ"]
         );
     }
-}
-
-/// `hasFloatingPoint` (Analytics): only ksh does floating point in arithmetic.
-pub(crate) fn has_floating_point(params: &Parameters) -> bool {
-    params.shell == Shell::Ksh
 }
 
 /// `shouldIgnoreCode`.

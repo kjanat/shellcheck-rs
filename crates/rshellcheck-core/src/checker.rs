@@ -1727,7 +1727,7 @@ mod source_tests {
     }
 
     #[test]
-    fn an_added_dialect_shebang_is_checked_as_its_floor() {
+    fn the_shebang_of_an_added_dialect_decides() {
         assert_eq!(check("#!/bin/zsh\necho $x\n"), vec![2154]);
         assert_eq!(check("#!/bin/posh\n[[ -n $1 ]]\n"), vec![3010]);
         assert_eq!(check("#!/bin/yash\n[[ -n $1 ]]\n"), Vec::<i64>::new());

@@ -1266,11 +1266,6 @@ impl Parser {
         Ok(str)
     }
 
-    /// The upstream shell whose grammar holds for the dialect.
-    const fn parse_shell_type(&self) -> Shell {
-        self.parse_dialect.floor()
-    }
-
     /// `subParse`: a parser over a different input, continuing this one's id
     /// space, context stack and annotation scope. Parsec's state is swapped,
     /// but everything in the `StateT` underneath it -- contexts, problems --
@@ -1335,10 +1330,11 @@ impl Parser {
             self.problems.extend(sub.problems);
             self.hidden_misreads.extend(sub.hidden_misreads);
             let nested = sub.nested_text;
-            let shell = self.parse_shell_type();
+            let dialect = self.parse_dialect;
             for error in sub.syntax_errors {
                 if self.needs_error(error.unread_rest) {
-                    self.syntax_errors.push(error.in_nested_text(nested, shell));
+                    self.syntax_errors
+                        .push(error.in_nested_text(nested, dialect));
                 }
             }
         }

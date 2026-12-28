@@ -93,6 +93,8 @@ impl Dialect {
             // Its `${a[0]}` works on an array, and not on the plain variable of the recorded run.
             Self::Zsh if code == 3054 => false,
             Self::Osh if matches!(code, 3054 | 3055) => false,
+            // `select` there fails at the end of its input, which was all that the recorded run gave it.
+            Self::Bosh if code == 3008 => false,
             // It only quotes in another way than bash does.
             _ if code == 3050 => !RULES.iter().any(|rule| {
                 rule.code == code

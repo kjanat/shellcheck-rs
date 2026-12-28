@@ -2155,7 +2155,7 @@ mod coproc_glob_dollar_tests {
     #[test]
     fn bare_bang_still_fails_for_posix_shells() {
         // dash rejects every one of these, so upstream's error is right there.
-        for shell in [Shell::Sh, Shell::Dash, Shell::Ksh, Shell::BusyboxSh] {
+        for shell in [Shell::Sh, Shell::Dash, Shell::BusyboxSh] {
             assert!(
                 !parses_as(Some(shell), "! # c"),
                 "{shell:?} must still reject a bare `!`"

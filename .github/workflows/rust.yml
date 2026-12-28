@@ -10,6 +10,7 @@ on:
       - "rustfmt.toml"
       - "tombi.toml"
       - ".github/actionlint.yaml"
+      - ".github/scripts/**"
       - ".github/workflows/**"
       - "**/Cargo.*"
       - ".cargo/**"

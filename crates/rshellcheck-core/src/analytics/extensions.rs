@@ -17,7 +17,6 @@ use crate::ast_lib::only_literal_string;
 use crate::cfg::get_braced_modifier;
 use crate::cfg::get_braced_reference;
 use crate::dialect::Dialect;
-use crate::interface::Shell;
 use crate::parser::ParseSpec;
 use crate::parser::parse_script_as;
 use std::cell::LazyCell;
@@ -146,7 +145,6 @@ fn can_be_assigned_to(dialect: Dialect, operand: &Token) -> bool {
 /// Whether the text of `pieces` can start with a name. `None` where it can only be empty or a number,
 /// so that what follows it decides.
 fn starts_a_name(dialect: Dialect, pieces: &[Token], is_quoted: bool) -> Option<bool> {
-    let is_bash = dialect.floor() == Shell::Bash;
     pieces.iter().find_map(|piece| match &*piece.inner {
         InnerToken::T_Literal(text) => {
             // Bash skips white space in quotes, as in `" a"`, and refuses `\ a`.
@@ -167,11 +165,10 @@ fn starts_a_name(dialect: Dialect, pieces: &[Token], is_quoted: bool) -> Option<
         },
         InnerToken::T_DollarExpansion(_) | InnerToken::T_Backticked(_) => Some(true),
         InnerToken::T_DollarBraceCommandExpansion { .. } => {
-            Some(is_bash || matches!(dialect, Dialect::Ksh | Dialect::Mksh))
+            Some(dialect.has_command_substitution_in_braces())
         }
-        // Dash refuses quotes in arithmetic.
         InnerToken::T_DoubleQuoted(text) | InnerToken::T_DollarDoubleQuoted(text)
-            if is_bash || dialect == Dialect::Ksh =>
+            if dialect.takes_quotes_in_arithmetic() =>
         {
             starts_a_name(dialect, text, true)
         }

@@ -35,12 +35,10 @@ use crate::cfg::InternalError;
 use crate::cfg::Node;
 use crate::cfg::Scope;
 use crate::cfg::build_graph_as;
-use crate::data::ARRAY_VARIABLES;
 use crate::data::SPECIAL_INTEGER_VARIABLES;
 use crate::data::internal_variables;
 use crate::data::variables_without_spaces;
 use crate::dialect::Dialect;
-use crate::interface::Shell;
 
 // The number of iterations for DFA to stabilize
 const ITERATION_COUNT: i64 = 1_000_000;
@@ -1014,16 +1012,14 @@ fn create_environment_state(dialect: Dialect) -> InternalState {
     for name in SPECIAL_INTEGER_VARIABLES {
         entries.insert(name, &integer);
     }
-    let arrays: Vec<(&str, Rc<VariableState>)> = ARRAY_VARIABLES
-        .iter()
+    let arrays: Vec<(&str, Rc<VariableState>)> = dialect
+        .array_variables()
         // The first element of these is the function and the file that run now.
-        .filter(|name| {
-            dialect.floor() == Shell::Bash && !["BASH_SOURCE", "FUNCNAME"].contains(name)
-        })
+        .filter(|name| !["BASH_SOURCE", "FUNCNAME"].contains(name))
         .map(|name| {
             let state = entries.get(name).copied().unwrap_or(&unknown);
             let array = BTreeSet::from([CFVariableProp::CFVPArray]);
-            (*name, Rc::new(add_properties(&array, state)))
+            (name, Rc::new(add_properties(&array, state)))
         })
         .collect();
     entries.extend(arrays.iter().map(|(name, state)| (*name, state)));

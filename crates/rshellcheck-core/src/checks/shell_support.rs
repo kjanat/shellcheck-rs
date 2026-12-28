@@ -97,10 +97,7 @@ pub fn register(c: &mut Checker) {
 
 /// ksh93, zsh and yash calculate with decimals.
 pub(super) fn check_for_decimals() -> ForShell {
-    ForShell::new(
-        |shell| !matches!(shell, Dialect::Ksh | Dialect::Zsh | Dialect::Yash),
-        for_decimals,
-    )
+    ForShell::new(|shell| !shell.calculates_with_fractions(), for_decimals)
 }
 
 pub(super) fn check_bashisms() -> ForShell {
@@ -1174,12 +1171,8 @@ fn check_set_options_rec(p: &Parameters, shell: &Builtins, args: &[(Id, String)]
 #[allow(non_snake_case)]
 mod tests {
     use super::*;
-    use crate::checker::check_script_as;
-    use crate::interface::CheckSpec;
-    use crate::interface::NoExternalSources;
     use crate::interface::Shell;
     use crate::test_support::*;
-    use std::rc::Rc;
 
     /// Upstream runs these without a look at the shell. Here a script that names none is for `sh`.
     fn emits(f: impl Check, s: &str) -> bool {
@@ -2234,22 +2227,9 @@ mod tests {
     }
 
     /// The added shells and the three of upstream that get these checks.
-    const SHELLS: &str = "sh dash busybox yash posh bosh mksh oksh loksh zsh osh brush";
-
     fn shells_with(code: i64, script: &str) -> String {
-        let has_finding = |name: &&str| {
-            let dialect = Dialect::from_name(name).expect("a shell");
-            let spec = CheckSpec {
-                script: format!("{script}\n"),
-                ..CheckSpec::default()
-            };
-            check_script_as(Rc::new(NoExternalSources), &spec, Some(dialect))
-                .comments
-                .iter()
-                .any(|c| c.comment.code == code)
-        };
-        let found: Vec<&str> = SHELLS.split(' ').filter(has_finding).collect();
-        found.join(" ")
+        const SHELLS: &str = "sh dash busybox yash posh bosh mksh oksh loksh zsh osh brush";
+        crate::test_support::shells_with(SHELLS, code, script)
     }
 
     /// Each row was run in every shell. The third column has those where the script fails.
@@ -2271,7 +2251,7 @@ mod tests {
             (
                 3008,
                 "select x in a b; do break; done",
-                format!("{POSIX} osh brush"),
+                "sh dash busybox yash posh osh brush".to_owned(),
             ),
             (
                 3011,

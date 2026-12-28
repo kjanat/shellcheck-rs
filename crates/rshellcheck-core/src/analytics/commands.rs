@@ -38,7 +38,6 @@ use crate::data::COMMON_COMMANDS;
 use crate::data::FIND_ACTIONS_WITH_A_COMMAND;
 use crate::dialect::Dialect;
 use crate::interface::Fix;
-use crate::interface::Shell;
 
 pub(super) fn check_unchecked_cd_pushd_popd(params: &Parameters, t: &Token, out: &mut Out) {
     directory_changes_unless(is_last_command_in_function, params, t, out);
@@ -307,20 +306,23 @@ pub(super) fn check_cd_and_back(params: &Parameters, t: &Token, out: &mut Out) {
 }
 
 pub(super) fn check_unsupported(params: &Parameters, t: &Token, out: &mut Out) {
-    let (name, support) = shell_support(t);
-    if support.is_empty() || support.contains(&params.shell) {
+    let Some((name, has_it)) = shell_support(t) else {
+        return;
+    };
+    if has_it(params.dialect) {
         return;
     }
-    let shells: Vec<&str> = support.iter().map(|s| shell_lower(*s)).collect();
+    let shells: Vec<&str> = [Dialect::Bash, Dialect::Ksh]
+        .into_iter()
+        .filter(|shell| has_it(*shell))
+        .map(Dialect::name)
+        .collect();
+    let shells = shells.join(" or ");
     err(
         out,
         t.id(),
         2127,
-        &format!(
-            "To use {}, specify #!/usr/bin/env {}",
-            name,
-            shells.join(" or ")
-        ),
+        &format!("To use {name}, specify #!/usr/bin/env {shells}"),
     );
 }
 
@@ -460,7 +462,7 @@ fn equals_in_command_msg(
             let fix = fix_with(vec![replace_token(params, db_id, "BASH_ARGV0")]);
             assign0_msg(params, out, db_id, fix);
         } else if is_positional {
-            positional_msg(out, db_id);
+            positional_msg(params, out, db_id);
         } else if is_array || is_plain {
             let sigil = if *braced { "${}" } else { "$" };
             let msg = format!("Don't use {sigil} on the left side of assignments.");
@@ -483,7 +485,7 @@ fn equals_in_command_msg(
             let fix = fix_with(vec![replace_start(params, lit_id, 1, "BASH_ARGV0")]);
             assign0_msg(params, out, lit_id, fix);
         } else {
-            positional_msg(out, lit_id);
+            positional_msg(params, out, lit_id);
         }
         return;
     }
@@ -506,7 +508,11 @@ fn equals_in_command_msg(
 }
 
 /// `positionalMsg` from `checkEqualsInCommand`.
-fn positional_msg(out: &mut Out, id: Id) {
+fn positional_msg(params: &Parameters, out: &mut Out, id: Id) {
+    // `1=foo` works there.
+    if params.dialect == Dialect::Zsh {
+        return;
+    }
     err(
         out,
         id,
@@ -572,33 +578,41 @@ fn generic_msg(out: &mut Out, id: Id) {
 
 /// `assign0Msg` from `checkEqualsInCommand`.
 fn assign0_msg(params: &Parameters, out: &mut Out, id: Id, bashfix: Fix) {
-    match params.shell {
-        Shell::Bash => err_with_fix(
+    match params.dialect {
+        // It works there.
+        Dialect::Zsh => {}
+        Dialect::Bash => err_with_fix(
             out,
             id,
             2277,
             "Use BASH_ARGV0 to assign to $0 in bash (or use [ ] to compare).",
             bashfix,
         ),
-        Shell::Ksh => err(
+        shell @ (Dialect::Ksh | Dialect::Mksh | Dialect::Oksh | Dialect::Loksh) => err(
             out,
             id,
             2278,
-            "$0 can't be assigned in Ksh (but it does reflect the current function).",
+            &format!(
+                "$0 can't be assigned in {} (but it does reflect the current function).",
+                shell.title()
+            ),
         ),
-        Shell::Dash => err(
-            out,
-            id,
-            2279,
-            "$0 can't be assigned in Dash. This becomes a command name.",
-        ),
-        Shell::BusyboxSh => err(
+        Dialect::BusyboxSh => err(
             out,
             id,
             2279,
             "$0 can't be assigned in Busybox Ash. This becomes a command name.",
         ),
-        Shell::Sh => err(
+        shell if !shell.is_any_sh() => err(
+            out,
+            id,
+            2279,
+            &format!(
+                "$0 can't be assigned in {}. This becomes a command name.",
+                shell.title()
+            ),
+        ),
+        _ => err(
             out,
             id,
             2280,
@@ -1200,33 +1214,27 @@ fn may_be_variable_name(dialect: Dialect, leading: &[&Token]) -> bool {
     crate::cfg::is_variable_name(dialect, &s)
 }
 
-const fn shell_lower(s: Shell) -> &'static str {
-    match s {
-        Shell::Ksh => "ksh",
-        Shell::Sh => "sh",
-        Shell::Bash => "bash",
-        Shell::Dash => "dash",
-        Shell::BusyboxSh => "busyboxsh",
-    }
-}
+/// A construct by its name, and whether a shell has it.
+type Construct = (&'static str, fn(Dialect) -> bool);
 
-/// `shellSupport t` -> (name, supported shells).
-fn shell_support(t: &Token) -> (&'static str, Vec<Shell>) {
+/// `shellSupport t`.
+fn shell_support(t: &Token) -> Option<Construct> {
     match &*t.inner {
         InnerToken::T_CaseExpression { cases, .. } => {
             let seps: Vec<CaseType> = cases.iter().map(|(a, _, _)| *a).collect();
             if seps.contains(&CaseType::CaseContinue) {
-                ("cases with ;;&", vec![Shell::Bash])
+                Some(("cases with ;;&", Dialect::goes_on_matching_in_a_case))
             } else if seps.contains(&CaseType::CaseFallThrough) {
-                ("cases with ;&", vec![Shell::Bash, Shell::Ksh])
+                Some(("cases with ;&", Dialect::falls_through_in_a_case))
             } else {
-                ("", vec![])
+                None
             }
         }
-        InnerToken::T_DollarBraceCommandExpansion { .. } => {
-            ("${ ..; } command expansion", vec![Shell::Bash, Shell::Ksh])
-        }
-        _ => ("", vec![]),
+        InnerToken::T_DollarBraceCommandExpansion { .. } => Some((
+            "${ ..; } command expansion",
+            Dialect::has_command_substitution_in_braces,
+        )),
+        _ => None,
     }
 }
 

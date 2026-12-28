@@ -6,7 +6,7 @@
 
 use super::Parser;
 use super::Position;
-use crate::interface::Shell;
+use crate::dialect::Dialect;
 use crate::syntax_error::Construct;
 use crate::syntax_error::ErrorKind;
 use crate::syntax_error::OpenConstruct;
@@ -48,14 +48,18 @@ pub(super) enum NestedText {
 }
 
 impl NestedText {
-    /// Whether an error in the text fails that one command. dash, busybox and ksh parse more of it
-    /// with the script than bash does.
-    const fn is_parsed_later(self, shell: Shell) -> bool {
+    /// Whether an error in the text fails that one command. The others end there.
+    const fn is_parsed_later(self, dialect: Dialect) -> bool {
         match self {
-            Self::AssignedIndex | Self::ArrayIndex | Self::Backticks => {
-                matches!(shell, Shell::Bash)
+            Self::AssignedIndex | Self::ArrayIndex => dialect.goes_on_after_a_failed_expansion(),
+            Self::Backticks => matches!(dialect, Dialect::Bash | Dialect::Brush | Dialect::Yash),
+            Self::HereDocument => {
+                !dialect.is_any_sh()
+                    && !matches!(
+                        dialect,
+                        Dialect::Dash | Dialect::BusyboxSh | Dialect::Yash | Dialect::Osh
+                    )
             }
-            Self::HereDocument => matches!(shell, Shell::Bash | Shell::Ksh),
             Self::TrapArgument => true,
         }
     }
@@ -68,8 +72,8 @@ impl LocatedSyntaxError {
     }
 
     /// The error as the script around the text has it.
-    pub(super) fn in_nested_text(self, text: Option<NestedText>, shell: Shell) -> Self {
-        let is_parsed_later = text.is_some_and(|text| text.is_parsed_later(shell));
+    pub(super) fn in_nested_text(self, text: Option<NestedText>, dialect: Dialect) -> Self {
+        let is_parsed_later = text.is_some_and(|text| text.is_parsed_later(dialect));
         Self {
             stops_the_shell: self.stops_the_shell && !is_parsed_later,
             ..self

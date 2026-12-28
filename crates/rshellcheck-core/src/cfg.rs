@@ -38,7 +38,6 @@ use crate::data::FLAGS_FOR_READ;
 use crate::dialect::Dialect;
 use crate::idhash::IdMap;
 use crate::idhash::IdSet;
-use crate::interface::Shell;
 use crate::pseudo_glob::PseudoGlob;
 use crate::pseudo_glob::pseudo_glob_is_superset_of;
 use crate::pseudo_glob::word_to_exact_pseudo_glob;
@@ -1918,10 +1917,11 @@ impl Builder {
             (CFEffect::CFWriteVariable, None)
         };
 
-        let inherits = if opts.iter().any(|s| s == "I") {
+        let inherits = if opts.iter().any(|s| s == "I") || self.dialect.keeps_the_value_of_a_local()
+        {
             Some(Inherits::Always)
         } else {
-            (self.dialect.floor() == Shell::Bash).then_some(Inherits::ByOption)
+            (self.dialect == Dialect::Bash).then_some(Inherits::ByOption)
         };
         // mconcat of per-arg (evaluated, assignments, added, removed)
         let mut effects = DeclareEffects::default();

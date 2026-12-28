@@ -9,7 +9,6 @@ use crate::analyzer_lib::fix_with;
 use crate::analyzer_lib::get_closest_command;
 use crate::analyzer_lib::get_command_basename;
 use crate::analyzer_lib::get_path;
-use crate::analyzer_lib::has_floating_point;
 use crate::analyzer_lib::head_id;
 use crate::analyzer_lib::in_condition;
 use crate::analyzer_lib::info;
@@ -53,7 +52,6 @@ use crate::data::UNARY_TEST_OPS;
 use crate::data::is_binary_test_op;
 use crate::interface::Replacement;
 use crate::interface::Severity;
-use crate::interface::Shell;
 use crate::interface::TokenComment;
 use crate::pseudo_glob::PseudoGlob;
 use crate::pseudo_glob::pseudo_glob_is_superset_of;
@@ -106,7 +104,12 @@ pub(super) fn check_number_comparisons(params: &Parameters, t: &Token, out: &mut
     let typ = *typ;
     let op = op.as_str();
     let id = t.id();
-    let has_string_comparison = params.shell != Shell::Sh;
+    // yash has `<=` and `>=`. SC3012 is about them in the others that this leaves out.
+    let lacks_or_equal = !params.dialect.is_any_sh()
+        && !matches!(
+            params.dialect,
+            Dialect::Yash | Dialect::Posh | Dialect::Bosh
+        );
 
     if is_num(params, lhs) || is_num(params, rhs) {
         if is_lt_gt(op) {
@@ -117,7 +120,7 @@ pub(super) fn check_number_comparisons(params: &Parameters, t: &Token, out: &mut
                 &format!("{} is for string comparisons. Use {} instead.", op, eqv(op)),
             );
         }
-        if is_le_ge(op) && has_string_comparison {
+        if is_le_ge(op) && lacks_or_equal {
             err(
                 out,
                 id,
@@ -127,11 +130,11 @@ pub(super) fn check_number_comparisons(params: &Parameters, t: &Token, out: &mut
         }
     } else {
         if is_le_ge(op) || is_lt_gt(op) {
-            check_decimals(params, lhs, out);
-            check_decimals(params, rhs, out);
+            check_decimals(params, typ, lhs, out);
+            check_decimals(params, typ, rhs, out);
         }
 
-        if is_le_ge(op) && has_string_comparison {
+        if is_le_ge(op) && lacks_or_equal {
             err(
                 out,
                 id,
@@ -146,9 +149,16 @@ pub(super) fn check_number_comparisons(params: &Parameters, t: &Token, out: &mut
         }
 
         if typ == ConditionType::SingleBracket && (op == "<" || op == ">") {
-            match params.shell {
-                Shell::Sh => {} // Unsupported; caught by bashism checks.
-                Shell::Dash | Shell::BusyboxSh => err(
+            match params.dialect {
+                // Unsupported; caught by bashism checks.
+                shell if shell.is_any_sh() || matches!(shell, Dialect::Posh | Dialect::Bosh) => {}
+                Dialect::Zsh => err(
+                    out,
+                    id,
+                    2073,
+                    &format!("This {op} redirects, and [ .. ] has no \\{op} in zsh. Use [[ .. ]]."),
+                ),
+                Dialect::Dash | Dialect::BusyboxSh => err(
                     out,
                     id,
                     2073,
@@ -165,8 +175,8 @@ pub(super) fn check_number_comparisons(params: &Parameters, t: &Token, out: &mut
     }
 
     if ARITHMETIC_BINARY_TEST_OPS.contains(&op) {
-        check_decimals(params, lhs, out);
-        check_decimals(params, rhs, out);
+        check_decimals(params, typ, lhs, out);
+        check_decimals(params, typ, rhs, out);
         let assigned = assigned_variables(params);
         check_string(params, typ, op, lhs, &assigned, out);
         check_string(params, typ, op, rhs, &assigned, out);
@@ -181,7 +191,9 @@ pub(super) fn check_single_bracket_operators(params: &Parameters, t: &Token, out
         ..
     } = &*t.inner
         && op == "=~"
-        && matches!(params.shell, Shell::Bash | Shell::Ksh)
+        // ksh93 and yash have it there. SC3015 is about the shells without `[[ .. ]]`.
+        && params.dialect.matches_patterns_in_double_brackets()
+        && !matches!(params.dialect, Dialect::Ksh | Dialect::Yash)
     {
         err(
             out,
@@ -314,7 +326,7 @@ pub(super) fn check_comparison_against_glob(params: &Parameters, t: &Token, out:
         }
         // Clause 2: [ x = glob ]
         if *typ == SingleBracket && op_is_eq && is_glob(rhs) {
-            let msg = if matches!(params.shell, Shell::Bash | Shell::Ksh) {
+            let msg = if params.dialect.matches_patterns_in_double_brackets() {
                 "[ .. ] can't match globs. Use [[ .. ]] or case statement."
             } else {
                 "[ .. ] can't match globs. Use a case statement."
@@ -323,7 +335,8 @@ pub(super) fn check_comparison_against_glob(params: &Parameters, t: &Token, out:
             return;
         }
         // Clause 3: BusyBox [[ x == glob ]]
-        if *typ == DoubleBracket && params.shell == Shell::BusyboxSh && op_is_eq && is_glob(rhs) {
+        if *typ == DoubleBracket && params.dialect == Dialect::BusyboxSh && op_is_eq && is_glob(rhs)
+        {
             err(
                 out,
                 rhs.id(),
@@ -868,7 +881,9 @@ pub(super) fn check_test_argument_splitting(params: &Parameters, t: &Token, out:
                         "Use [[ ]] or quote arguments to -v to avoid glob expansion.",
                     );
                 }
-            } else if *typ == ConditionType::SingleBracket && params.shell == Shell::Ksh {
+            } else if *typ == ConditionType::SingleBracket
+                && params.dialect.tests_the_first_word_only()
+            {
                 // Ksh appears to stop processing after unrecognized tokens.
                 let ksh_ops: Vec<String> = "bcdfgkprsuwxLhNOGRS"
                     .chars()
@@ -1634,8 +1649,8 @@ fn assigned_variables(params: &Parameters) -> Vec<String> {
         .collect()
 }
 
-fn check_decimals(params: &Parameters, hs: &Token, out: &mut Out) {
-    if is_fraction(hs) && !has_floating_point(params) {
+fn check_decimals(params: &Parameters, typ: ConditionType, hs: &Token, out: &mut Out) {
+    if is_fraction(hs) && !params.dialect.compares_fractions(typ) {
         err(
             out,
             hs.id(),
@@ -1815,7 +1830,7 @@ fn tas_check_all(params: &Parameters, typ: ConditionType, token: &Token, out: &m
 
 fn tas_check_numerical_glob(params: &Parameters, token: &Token, out: &mut Out) {
     // Only the SingleBracket clause exists in Haskell; callers only pass SingleBracket.
-    if params.shell != Shell::Ksh && is_glob(token) {
+    if !params.dialect.calculates_in_single_brackets() && is_glob(token) {
         err(
             out,
             token.id(),
@@ -2186,7 +2201,7 @@ pub(super) fn check_require_double_bracket(params: &Parameters, root: &Token, ou
             _ => false,
         }
     }
-    if !matches!(params.shell, Shell::Bash | Shell::Ksh | Shell::BusyboxSh) {
+    if !params.dialect.has_double_brackets() {
         return;
     }
     root.visit_preorder(&mut |t: &Token| {
@@ -2220,7 +2235,10 @@ pub(super) fn check_require_double_bracket(params: &Parameters, root: &Token, ou
 /// `checkRequireDoubleEquals` (optional: `require-double-equals`): a tree
 /// check, since it does nothing at all outside Bash.
 pub(super) fn check_require_double_equals(params: &Parameters, root: &Token, out: &mut Out) {
-    if params.shell != Shell::Bash {
+    if !matches!(
+        params.dialect,
+        Dialect::Bash | Dialect::Osh | Dialect::Brush
+    ) {
         return;
     }
     root.visit_preorder(&mut |t: &Token| {

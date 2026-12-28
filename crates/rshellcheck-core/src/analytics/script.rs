@@ -33,7 +33,6 @@ use crate::cfg::get_unquoted_literal;
 use crate::cfg::is_variable_name;
 use crate::data::FIND_ACTIONS_WITH_A_COMMAND;
 use crate::dialect::Dialect;
-use crate::interface::Shell;
 use crate::regex_lib::mk_regex;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
@@ -351,36 +350,33 @@ pub(super) fn check_function_declarations(params: &Parameters, t: &Token, out: &
     let has_keyword = *keyword;
     let has_parens = *parens;
     let id = t.id();
-    match params.shell {
-        Shell::Bash => {}
-        Shell::Ksh => {
-            if has_keyword && has_parens {
-                err(
-                    out,
-                    id,
-                    2111,
-                    "ksh does not allow 'function' keyword and '()' at the same time.",
-                );
-            }
-        }
-        Shell::Dash | Shell::BusyboxSh | Shell::Sh => {
-            if has_keyword && has_parens {
-                warn(
-                    out,
-                    id,
-                    2112,
-                    "'function' keyword is non-standard. Delete it.",
-                );
-            }
-            if has_keyword && !has_parens {
-                warn(
-                    out,
-                    id,
-                    2113,
-                    "'function' keyword is non-standard. Use 'foo()' instead of 'function foo'.",
-                );
-            }
-        }
+    let dialect = params.dialect;
+    if !has_keyword || has_parens && dialect.takes_parentheses_with_the_function_keyword() {
+        return;
+    }
+    match (dialect.has_the_function_keyword(), has_parens) {
+        (true, false) => {}
+        (true, true) => err(
+            out,
+            id,
+            2111,
+            &format!(
+                "{} does not allow 'function' keyword and '()' at the same time.",
+                dialect.name()
+            ),
+        ),
+        (false, true) => warn(
+            out,
+            id,
+            2112,
+            "'function' keyword is non-standard. Delete it.",
+        ),
+        (false, false) => warn(
+            out,
+            id,
+            2113,
+            "'function' keyword is non-standard. Use 'foo()' instead of 'function foo'.",
+        ),
     }
 }
 

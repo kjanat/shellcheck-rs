@@ -1434,7 +1434,7 @@ impl Parser {
             let mut dialect = self.parse_dialect;
             if !dialect.takes_letters_outside_ascii_without_braces() {
                 // yash reads the names in `${é}` in its own way, and this one as `sh` does.
-                dialect = Dialect::from(dialect.floor());
+                dialect = Dialect::Sh;
             }
             if is_variable_start_char(dialect, c) {
                 let name = self.read_name(dialect)?;

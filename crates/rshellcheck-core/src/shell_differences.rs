@@ -1,0 +1,502 @@
+//! How the shells differ in what they do with a script.
+//!
+//! Each answer comes from a run in every version that `validity/matrix.toml` pins, and is that of the
+//! newest one where they differ. `sh` can be any of these shells, and gets the answer that is safe
+//! for all.
+
+use crate::ast::ConditionType;
+use crate::dialect::Dialect;
+
+impl Dialect {
+    /// Whether this is `sh`, and not the name of one shell. FreeBSD and NetBSD `sh` were not run.
+    #[must_use]
+    pub const fn is_any_sh(self) -> bool {
+        matches!(self, Self::Sh | Self::FreebsdSh | Self::NetbsdSh)
+    }
+
+    /// Whether the shell has a command that is not in POSIX.
+    #[must_use]
+    pub(crate) fn has_command(self, name: &str) -> bool {
+        self.builtins()
+            .is_none_or(|builtins| builtins.commands.contains(&name))
+    }
+
+    /// Whether the shell has `[[ .. ]]`.
+    #[must_use]
+    pub const fn has_double_brackets(self) -> bool {
+        !self.is_any_sh() && !matches!(self, Self::Dash | Self::Posh | Self::Bosh)
+    }
+
+    /// Whether `[[ $a = b* ]]` matches a pattern.
+    #[must_use]
+    pub const fn matches_patterns_in_double_brackets(self) -> bool {
+        self.has_double_brackets() && !matches!(self, Self::BusyboxSh)
+    }
+
+    /// Whether `[ 1+1 -eq 2 ]` calculates.
+    #[must_use]
+    pub const fn calculates_in_single_brackets(self) -> bool {
+        matches!(
+            self,
+            Self::Ksh | Self::Mksh | Self::Oksh | Self::Loksh | Self::Posh
+        )
+    }
+
+    /// Whether `$((1.5 * 2))` is 3.
+    #[must_use]
+    pub const fn calculates_with_fractions(self) -> bool {
+        matches!(self, Self::Ksh | Self::Zsh | Self::Yash)
+    }
+
+    /// Whether `[ 1.5 -lt 2 ]`, or `[[ 1.5 -lt 2 ]]`, compares the numbers.
+    #[must_use]
+    pub const fn compares_fractions(self, brackets: ConditionType) -> bool {
+        match brackets {
+            ConditionType::SingleBracket => matches!(self, Self::Ksh),
+            ConditionType::DoubleBracket => matches!(self, Self::Ksh | Self::Zsh),
+        }
+    }
+
+    /// Whether `[ -f a* ]` tests the first file, and says nothing about the others.
+    #[must_use]
+    pub const fn tests_the_first_word_only(self) -> bool {
+        matches!(self, Self::Ksh | Self::Bosh)
+    }
+
+    /// Whether the shell has `a=(1 2)`.
+    #[must_use]
+    pub const fn has_arrays(self) -> bool {
+        matches!(
+            self,
+            Self::Bash | Self::Zsh | Self::Osh | Self::Brush | Self::Ksh | Self::Mksh | Self::Yash
+        )
+    }
+
+    /// Whether `read -A` reads an array. bash, osh and brush have `read -a` and `mapfile`.
+    #[must_use]
+    pub const fn reads_arrays_with_a_capital_a(self) -> bool {
+        matches!(self, Self::Zsh | Self::Ksh | Self::Mksh | Self::Yash)
+    }
+
+    /// Whether the shell has `;&` between the branches of a `case`.
+    #[must_use]
+    pub const fn falls_through_in_a_case(self) -> bool {
+        matches!(self, Self::Zsh | Self::Ksh) || self.goes_on_matching_in_a_case()
+    }
+
+    /// Whether the shell has `;;&` there.
+    #[must_use]
+    pub const fn goes_on_matching_in_a_case(self) -> bool {
+        matches!(
+            self,
+            Self::Bash | Self::Osh | Self::Brush | Self::Mksh | Self::Yash | Self::Bosh
+        )
+    }
+
+    /// Whether the shell has `${ command; }`.
+    #[must_use]
+    pub const fn has_command_substitution_in_braces(self) -> bool {
+        matches!(self, Self::Bash | Self::Ksh | Self::Mksh)
+    }
+
+    /// Whether the shell has `function f { ..; }`.
+    #[must_use]
+    pub const fn has_the_function_keyword(self) -> bool {
+        !self.is_any_sh() && !matches!(self, Self::Dash | Self::Posh | Self::Bosh)
+    }
+
+    /// Whether the shell takes `function f() { ..; }` too.
+    #[must_use]
+    pub const fn takes_parentheses_with_the_function_keyword(self) -> bool {
+        self.has_the_function_keyword() && !matches!(self, Self::Ksh | Self::Oksh | Self::Loksh)
+    }
+
+    /// Whether `local` fails outside a function. ksh93 has no `local`.
+    #[must_use]
+    pub const fn wants_local_in_a_function(self) -> bool {
+        matches!(
+            self,
+            Self::Bash | Self::Brush | Self::Dash | Self::BusyboxSh | Self::Bosh
+        )
+    }
+
+    /// Whether `local x` leaves `x` as it was outside the function.
+    #[must_use]
+    pub const fn keeps_the_value_of_a_local(self) -> bool {
+        matches!(self, Self::Dash | Self::Bosh)
+    }
+
+    /// Whether `. file a` runs the file with `a` as `$1`.
+    #[must_use]
+    pub const fn passes_arguments_to_a_sourced_file(self) -> bool {
+        !self.is_any_sh() && !matches!(self, Self::Dash | Self::Bosh)
+    }
+
+    /// Whether `return 256` returns 0.
+    #[must_use]
+    pub const fn wraps_a_returned_status(self) -> bool {
+        matches!(
+            self,
+            Self::Bash | Self::Osh | Self::Brush | Self::Mksh | Self::BusyboxSh
+        )
+    }
+
+    /// Whether the shell takes `return -1`, or `exit -1`.
+    #[must_use]
+    pub const fn takes_a_negative_status(self, is_exit: bool) -> bool {
+        match self {
+            Self::Bash | Self::Zsh | Self::Osh | Self::Ksh | Self::Mksh => true,
+            Self::Brush | Self::Bosh => is_exit,
+            _ => false,
+        }
+    }
+
+    /// Whether `echo '\t'` prints a tab.
+    #[must_use]
+    pub const fn reads_escapes_in_echo(self) -> bool {
+        matches!(
+            self,
+            Self::Zsh
+                | Self::Mksh
+                | Self::Oksh
+                | Self::Loksh
+                | Self::Dash
+                | Self::Yash
+                | Self::Posh
+                | Self::Bosh
+        )
+    }
+
+    /// Whether `time` is a word of the shell, and not the program that times one command.
+    #[must_use]
+    pub const fn has_the_time_keyword(self) -> bool {
+        !self.is_any_sh() && !matches!(self, Self::Dash | Self::BusyboxSh | Self::Yash | Self::Posh)
+    }
+
+    /// Whether `time -x` runs the program `time` after all.
+    #[must_use]
+    pub const fn leaves_options_to_the_time_program(self) -> bool {
+        matches!(self, Self::Ksh | Self::Bosh) || !self.has_the_time_keyword() && !self.is_any_sh()
+    }
+
+    /// Whether a redirection of a command that is no part of the shell expands in the child process,
+    /// so that `cmd > $((i++))` leaves `i` as it was.
+    #[must_use]
+    pub const fn expands_redirections_in_the_child(self) -> bool {
+        self.is_any_sh() || matches!(self, Self::Bash | Self::Zsh)
+    }
+
+    /// Whether `export v=$x` splits the value into words. dash did until 0.5.10.
+    #[must_use]
+    pub const fn splits_the_assignments_of_a_command(self) -> bool {
+        self.is_any_sh() || matches!(self, Self::Posh | Self::Bosh)
+    }
+
+    /// Whether the shell takes quotes around a name in arithmetic, as in `$(("a" + 1))`.
+    #[must_use]
+    pub const fn takes_quotes_in_arithmetic(self) -> bool {
+        matches!(
+            self,
+            Self::Bash | Self::Zsh | Self::Osh | Self::Brush | Self::Ksh
+        )
+    }
+
+    /// Whether the last command of a pipeline runs in the shell itself, so that `a | read x` sets
+    /// `x`. bash and brush do it with `shopt -s lastpipe`.
+    #[must_use]
+    pub const fn runs_the_last_command_of_a_pipeline_itself(self) -> bool {
+        matches!(self, Self::Ksh | Self::Zsh | Self::Osh | Self::Bosh)
+    }
+
+    /// Whether the shell has the options that `shopt` sets.
+    #[must_use]
+    pub const fn has_shopt(self) -> bool {
+        matches!(self, Self::Bash | Self::Osh | Self::Brush)
+    }
+
+    /// Whether `$( )` has `set -e` when the script has. bash, osh and brush do it with
+    /// `shopt -s inherit_errexit`, and bash also in POSIX mode.
+    #[must_use]
+    pub const fn keeps_errexit_in_a_substitution(self) -> bool {
+        !self.has_shopt() && !matches!(self, Self::BusyboxSh)
+    }
+
+    /// The variables that are an array from the start.
+    pub(crate) fn array_variables(self) -> impl Iterator<Item = &'static str> {
+        crate::data::ARRAY_VARIABLES
+            .iter()
+            .copied()
+            .filter(move |name| match self {
+                Self::Bash => true,
+                Self::Ksh => false,
+                _ => {
+                    let lists = self.builtins();
+                    lists.is_some_and(|lists| lists.variables.contains(name))
+                }
+            })
+    }
+
+    /// Whether the shell has `(( .. ))`. The others read two subshells.
+    #[must_use]
+    pub const fn has_arithmetic_commands(self) -> bool {
+        matches!(
+            self,
+            Self::Bash
+                | Self::Zsh
+                | Self::Osh
+                | Self::Brush
+                | Self::Ksh
+                | Self::Mksh
+                | Self::Oksh
+                | Self::Loksh
+        )
+    }
+
+    /// Whether the shell calculates `$[1 + 1]`.
+    #[must_use]
+    pub const fn has_the_old_arithmetic_expansion(self) -> bool {
+        matches!(self, Self::Bash | Self::Zsh | Self::Osh | Self::Brush)
+    }
+
+    /// Whether `$((${name}_list[1]))` reads an array.
+    #[must_use]
+    pub const fn takes_an_index_after_an_expansion(self) -> bool {
+        self.has_arithmetic_commands() || matches!(self, Self::Posh)
+    }
+
+    /// Whether the shell takes `$((a ? b, c : d))`.
+    #[must_use]
+    pub const fn takes_a_comma_in_the_middle_of_a_choice(self) -> bool {
+        self.has_arithmetic_commands() && !matches!(self, Self::Zsh)
+            || matches!(self, Self::BusyboxSh | Self::Posh)
+    }
+
+    /// Whether `!` can stand without a command, as in `! ; echo $?`.
+    #[must_use]
+    pub const fn takes_a_negation_of_nothing(self) -> bool {
+        matches!(
+            self,
+            Self::Bash | Self::Zsh | Self::Brush | Self::Ksh | Self::Bosh
+        )
+    }
+
+    /// Whether the shell takes `a &; b`.
+    #[must_use]
+    pub const fn takes_a_semicolon_after_an_ampersand(self) -> bool {
+        matches!(self, Self::Zsh | Self::Ksh | Self::Bosh)
+    }
+
+    /// Whether `a |& b` starts `a` as a coprocess.
+    #[must_use]
+    pub const fn starts_a_coprocess_with_a_pipe(self) -> bool {
+        matches!(self, Self::Ksh | Self::Mksh | Self::Oksh | Self::Loksh)
+    }
+
+    /// Whether `coproc` is a keyword.
+    #[must_use]
+    pub const fn has_the_coproc_keyword(self) -> bool {
+        matches!(self, Self::Bash | Self::Zsh | Self::Brush)
+    }
+
+    /// Whether `select` is a keyword.
+    #[must_use]
+    pub const fn has_the_select_keyword(self) -> bool {
+        matches!(
+            self,
+            Self::Bash | Self::Zsh | Self::Ksh | Self::Mksh | Self::Oksh | Self::Loksh | Self::Bosh
+        )
+    }
+
+    /// Whether the shell takes this command as the body of a function: a `keyword` such as `if`,
+    /// `[[` or `((`. `after_function` is for `function f` with or without parentheses. See
+    /// PARITY-NOTES.md, `upstream-false-parse-error`.
+    #[must_use]
+    pub fn takes_as_the_body_of_a_function(self, keyword: &str, after_function: bool) -> bool {
+        let takes_any = if after_function {
+            self.takes_parentheses_with_the_function_keyword()
+                && !matches!(self, Self::Zsh | Self::Mksh)
+        } else {
+            !matches!(self, Self::Posh)
+        };
+        takes_any
+            && match keyword {
+                "((" => self.has_arithmetic_commands(),
+                "[[" => self.has_double_brackets() && !matches!(self, Self::Brush),
+                "select" => self.has_the_select_keyword(),
+                _ => true,
+            }
+    }
+
+    /// Whether the shell takes `f() echo a`.
+    #[must_use]
+    pub const fn takes_a_plain_command_as_a_function(self) -> bool {
+        matches!(
+            self,
+            Self::Zsh
+                | Self::Ksh
+                | Self::Mksh
+                | Self::Oksh
+                | Self::Loksh
+                | Self::Dash
+                | Self::BusyboxSh
+                | Self::Bosh
+        )
+    }
+
+    /// Whether the shell has only the loops of POSIX, without `for i in a; { ..; }`,
+    /// `for ((;;))` and `select`.
+    #[must_use]
+    pub const fn has_only_posix_loops(self) -> bool {
+        self.is_any_sh() || matches!(self, Self::Dash | Self::BusyboxSh | Self::Yash)
+    }
+
+    /// Whether `[ -f -a b ]` tests the word `-f`. The others want a file.
+    #[must_use]
+    pub const fn takes_an_operator_for_a_word_before_a_joining_one(self) -> bool {
+        !matches!(
+            self,
+            Self::Dash | Self::BusyboxSh | Self::Oksh | Self::Loksh | Self::Posh
+        )
+    }
+
+    /// Whether the shell goes on with the next line after an error in arithmetic, or in the name of
+    /// a loop. POSIX 2.8.1 ends the shell at an expansion error.
+    #[must_use]
+    pub const fn goes_on_after_a_failed_expansion(self) -> bool {
+        matches!(self, Self::Bash | Self::Brush)
+    }
+
+    /// Whether `$'a'` is a quoted word.
+    #[must_use]
+    pub(crate) fn has_ansi_c_quotes(self) -> bool {
+        let lists = self.builtins();
+        !self.is_any_sh() && lists.is_none_or(|lists| lists.ansi_c_quotes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::test_support::shells_with;
+
+    const SHELLS: &str = "sh dash busybox yash posh bosh ksh mksh oksh loksh zsh osh brush bash";
+
+    /// Each row was run in every shell. The third column has those that get the warning.
+    fn assert_rows(rows: &[(i64, &str, &str)]) {
+        for (code, script, shells) in rows {
+            let found = shells_with(SHELLS, *code, script);
+            assert_eq!(found, *shells, "SC{code}: {script}");
+        }
+    }
+
+    #[test]
+    fn each_shell_has_its_own_functions() {
+        const REFUSED: &str = "function f case a in a) :;; esac";
+        assert_rows(&[
+            (2111, "function f() { :; }", "ksh oksh loksh"),
+            (2112, "function f() { :; }", "sh dash posh bosh"),
+            (2113, "function f { :; }", "sh dash posh bosh"),
+            (2168, "local x=1", "dash busybox bosh brush bash"),
+            (2240, ". ./file a", "sh dash bosh"),
+            (1064, "f() echo a", "sh yash posh osh brush bash"),
+            (1064, "f() [[ a = a ]]", "sh posh brush"),
+            (1064, "f() if true; then :; fi", "posh"),
+            (1064, REFUSED, "sh dash posh bosh ksh mksh oksh loksh zsh"),
+        ]);
+    }
+
+    #[test]
+    fn each_shell_has_its_own_status_of_a_function() {
+        assert_rows(&[
+            (2341, "f() { return 256; }", "busybox mksh osh brush bash"),
+            (
+                2339,
+                "f() { return -1; }",
+                "dash busybox yash posh bosh oksh loksh brush",
+            ),
+            (2339, "exit -1", "dash busybox yash posh oksh loksh"),
+            (3426, "exit -1", "sh"),
+        ]);
+    }
+
+    #[test]
+    fn each_shell_has_its_own_tests() {
+        assert_rows(&[
+            (
+                2074,
+                "[ \"$1\" =~ a ]",
+                "mksh oksh loksh zsh osh brush bash",
+            ),
+            (
+                2255,
+                "[ a* -eq 2 ]",
+                "sh dash busybox yash bosh zsh osh brush bash",
+            ),
+            (2245, "[ -f a* ]", "bosh ksh"),
+            (
+                2072,
+                "[ \"$1\" -lt 1.5 ]",
+                "sh dash busybox yash posh bosh mksh oksh loksh zsh osh brush bash",
+            ),
+            (
+                2072,
+                "[[ $1 -lt 1.5 ]]",
+                "sh dash busybox yash posh bosh mksh oksh loksh osh brush bash",
+            ),
+            (
+                2122,
+                "[ \"$1\" \\<= b ]",
+                "dash busybox ksh mksh oksh loksh zsh osh brush bash",
+            ),
+            (
+                2073,
+                "[ \"$1\" < b ]",
+                "dash busybox yash ksh mksh oksh loksh zsh osh brush bash",
+            ),
+        ]);
+    }
+
+    #[test]
+    fn each_shell_has_its_own_pipelines() {
+        assert_rows(&[
+            (
+                2031,
+                "echo a | read -r x; echo \"$x\"",
+                "sh dash busybox yash posh mksh oksh loksh brush bash",
+            ),
+            (
+                2023,
+                "time -x true",
+                "sh mksh oksh loksh zsh osh brush bash",
+            ),
+            (2176, "time true | cat", "sh dash busybox yash posh"),
+            (
+                1045,
+                "true &; true",
+                "sh dash busybox yash posh mksh oksh loksh osh brush bash",
+            ),
+            (
+                1072,
+                "! ; echo $?",
+                "sh dash busybox yash posh mksh oksh loksh osh",
+            ),
+        ]);
+    }
+
+    #[test]
+    fn each_shell_has_its_own_expansions() {
+        assert_rows(&[
+            (2028, "echo 'a\\tb'", "sh busybox ksh osh brush bash"),
+            (2086, "v=$1; export v=$v", "sh posh bosh"),
+            (2257, "ls > $((i++))", "sh zsh bash"),
+            (
+                2270,
+                "1=foo",
+                "sh dash busybox yash posh bosh ksh mksh oksh loksh osh brush bash",
+            ),
+            (2277, "0=foo", "bash"),
+            (2278, "0=foo", "ksh mksh oksh loksh"),
+            (2279, "0=foo", "dash busybox yash posh bosh osh brush"),
+            (2280, "0=foo", "sh"),
+        ]);
+    }
+}

@@ -17,7 +17,6 @@ use super::Position;
 use super::QUOTABLE_CHARS;
 use super::Quoted;
 use super::Severity;
-use super::Shell;
 use super::Token;
 use super::ast_lib;
 use super::directives::BEFORE_HALF_A_COMMAND;
@@ -273,7 +272,7 @@ impl Parser {
     /// `readKshCoprocessOp`, as a lookahead: in Ksh, `|&` terminates the
     /// preceding and-or list, like `&`.
     fn ksh_coprocess_op_ahead(&self) -> bool {
-        self.parse_shell_type() == Shell::Ksh
+        self.parse_dialect.starts_a_coprocess_with_a_pipe()
             && self.peek() == Some('|')
             && self.peek_at(1) == Some('&')
     }
@@ -342,6 +341,9 @@ impl Parser {
                 self.spacing();
                 let semi = self.pos();
                 if self.char(';').is_ok() && self.peek() != Some(';') {
+                    if self.parse_dialect.takes_a_semicolon_after_an_ampersand() {
+                        return Some(Separator::Ampersand);
+                    }
                     self.problem_at(
                         semi,
                         semi,
@@ -807,7 +809,7 @@ impl Parser {
     /// word, so `!#` is one word and every shell treats it as a command name.
     /// That keeps upstream's reading, and its error.
     fn empty_negation_ok(&self) -> bool {
-        if self.parse_shell_type() != Shell::Bash {
+        if !self.parse_dialect.takes_a_negation_of_nothing() {
             return false;
         }
         match self.peek() {
@@ -960,7 +962,7 @@ impl Parser {
         }
         let end = self.pos();
         let is_before_a_subshell =
-            self.peek() == Some('(') && self.parse_shell_type() == Shell::Bash;
+            self.peek() == Some('(') && self.parse_dialect.has_the_coproc_keyword();
         if !is_before_a_subshell && self.spacing1().is_err() {
             self.reset(m);
             return Err(());
@@ -1006,7 +1008,7 @@ impl Parser {
             let var = p.read_normal_word(stk).await?;
             // `coproc NAME(ls)`: the word reader has just blamed the parenthesis.
             if p.peek() == Some('(')
-                && p.parse_shell_type() == Shell::Bash
+                && p.parse_dialect.has_the_coproc_keyword()
                 && p.problems
                     .last()
                     .is_some_and(|problem| problem.code == 1036)
@@ -1883,7 +1885,7 @@ impl Parser {
             let syntax_error = sub.failure_as_syntax_error(stk).await;
             self.failure = sub.failure.clone().map(|failure| Failure {
                 origin: FailureOrigin::SubParse(syntax_error.map(|error| {
-                    Box::new(error.in_nested_text(sub.nested_text, self.parse_shell_type()))
+                    Box::new(error.in_nested_text(sub.nested_text, self.parse_dialect))
                 })),
                 ..failure
             });
@@ -3067,16 +3069,14 @@ impl Parser {
             // here document's own among them -- are what gets reported.
             self.contexts.clone_from(&contexts);
             self.ann_contexts = annotations;
-            self.failure =
-                failure.map(|failure| Failure {
-                    origin: FailureOrigin::SubParse(syntax_error.map(|error| {
-                        Box::new(error.in_nested_text(
-                            Some(NestedText::HereDocument),
-                            self.parse_shell_type(),
-                        ))
-                    })),
-                    ..failure
-                });
+            self.failure = failure.map(|failure| Failure {
+                origin: FailureOrigin::SubParse(syntax_error.map(|error| {
+                    Box::new(
+                        error.in_nested_text(Some(NestedText::HereDocument), self.parse_dialect),
+                    )
+                })),
+                ..failure
+            });
             self.commit();
             self.frozen_contexts = Some(contexts);
             Err(())

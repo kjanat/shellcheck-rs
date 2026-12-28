@@ -38,7 +38,6 @@ use crate::cfg::get_bsd_opts;
 use crate::cfg::get_opts;
 use crate::cfg::may_become_multiple_args;
 use crate::data::SAMPLE_WORDS;
-use crate::interface::Shell;
 use crate::regex_lib::mk_regex;
 use std::sync::LazyLock;
 use std::sync::OnceLock;
@@ -183,7 +182,7 @@ pub(super) fn check_grep_re() -> CommandCheck {
 
 pub(super) fn check_unused_echo_escapes() -> CommandCheck {
     CommandCheck::new(Basename("echo"), |params, t, out| {
-        if !matches!(params.shell, Shell::Sh | Shell::Bash | Shell::Ksh) {
+        if params.dialect.reads_escapes_in_echo() {
             return;
         }
         let Some(words) = simple_command_words(t) else {
@@ -302,7 +301,7 @@ pub(super) fn check_time_parameters() -> CommandCheck {
         if words.len() < 2 {
             return;
         }
-        if !when_shell(p, &[Shell::Bash, Shell::Sh]) {
+        if p.dialect.leaves_options_to_the_time_program() {
             return;
         }
         let cmd = &words[0];
@@ -328,7 +327,7 @@ pub(super) fn check_timed_command() -> CommandCheck {
         let Some(cmd) = word_args(words).last() else {
             return;
         };
-        if !when_shell(p, &[Shell::Sh, Shell::Dash, Shell::BusyboxSh]) {
+        if p.dialect.has_the_time_keyword() {
             return;
         }
         let c = &words[0];
@@ -821,10 +820,6 @@ fn has_e_flag(args: &[Token]) -> bool {
         }
     }
     false
-}
-
-fn when_shell(p: &Parameters, shells: &[Shell]) -> bool {
-    shells.contains(&p.shell)
 }
 
 fn tr_arg(word: &Token, out: &mut Out) {

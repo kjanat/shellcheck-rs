@@ -7,7 +7,6 @@ use super::ParseNote;
 use super::Parser;
 use super::Position;
 use super::Severity;
-use super::Shell;
 use super::Token;
 use super::arithmetic::UNICODE_MINUSES;
 use super::ast_lib;
@@ -450,12 +449,8 @@ impl Parser {
     /// Remember the innermost `[` where a word with an expansion stands in the
     /// place of an operator: the next word, or `x` before another word.
     fn note_unknown_test_operator(&mut self, x: &Token) {
-        let has_operands = matches!(
-            self.parse_shell_type(),
-            Shell::Bash | Shell::Sh | Shell::Dash
-        );
         let is_followed = !matches!(self.peek(), None | Some(']' | ')' | '\\' | '\n'));
-        if has_operands && is_followed && (may_be_an_operator(x) || self.expansion_ahead()) {
+        if is_followed && (may_be_an_operator(x) || self.expansion_ahead()) {
             self.unknown_test_operator = self.open_starts.last().copied();
         }
     }
@@ -1037,10 +1032,10 @@ impl Parser {
         is_one.unwrap_or(true)
     }
 
-    /// Reads the `-a` or `-o` of `[ -f -a "$x" ]`. dash and busybox want an operand for the `-f`.
+    /// Reads the `-a` or `-o` of `[ -f -a "$x" ]`. Some shells want an operand for the `-f`.
     fn reads_a_text_before_a_joining_op(&mut self, single: bool) -> bool {
-        let is_wanted = matches!(self.parse_shell_type(), Shell::Dash | Shell::BusyboxSh);
-        single && !is_wanted && self.read_cond_joining_op("ao").is_some()
+        let is_a_word = (self.parse_dialect).takes_an_operator_for_a_word_before_a_joining_one();
+        single && is_a_word && self.read_cond_joining_op("ao").is_some()
     }
 
     /// Of the shells, only ksh93 and yash take the `=~` in `[ .. ]`.
@@ -1490,15 +1485,15 @@ impl Parser {
         Ok(w)
     }
 
-    /// Whether a word is next that starts with `]` or `]]`, as in `[[ $a == ]]b ]]`. For bash only a
-    /// whole word `]]` ends the test. See PARITY-NOTES.md, `upstream-false-parse-error`.
+    /// Whether a word is next that starts with `]` or `]]`, as in `[[ $a == ]]b ]]`. For the shell only
+    /// a whole word `]]` ends the test. See PARITY-NOTES.md, `upstream-false-parse-error`.
     fn is_word_after_brackets(&self) -> bool {
         let text = &self.input[self.idx..];
         let ends = ["]", "]]"].map(|brackets| end_of_the_word(text, brackets));
         let Some(end) = ends.into_iter().flatten().next_back() else {
             return false;
         };
-        self.reads_tests_as_bash()
+        self.parse_dialect.has_double_brackets()
             && text
                 .get(after_continuations(text, end))
                 .is_some_and(|next| !next.is_whitespace() && !"|&;()<>".contains(*next))
@@ -1529,10 +1524,6 @@ impl Parser {
         } else {
             BINARY_OPERATORS.contains(&word.as_str())
         }
-    }
-
-    fn reads_tests_as_bash(&self) -> bool {
-        self.parse_shell_type() == Shell::Bash
     }
 
     /// `readRegex`: the RHS of `=~`. `many1 readPart`, then trailing spacing.

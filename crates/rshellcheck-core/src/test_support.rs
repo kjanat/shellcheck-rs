@@ -12,9 +12,14 @@ use crate::analyzer_lib::make_parameters;
 use crate::ast::Annotation;
 use crate::ast::InnerToken;
 use crate::ast::Token;
+use crate::checker::check_script_as;
+use crate::dialect::Dialect;
+use crate::interface::CheckSpec;
 use crate::interface::Code;
+use crate::interface::NoExternalSources;
 use crate::interface::Shell;
 use crate::parser::parse_script;
+use std::rc::Rc;
 
 /// The message of the first `code` that the whole pipeline reports on `script`.
 pub fn message_of(script: &str, code: Code) -> String {
@@ -127,4 +132,21 @@ pub fn emits_code_shell(f: impl Check, s: &str, code: i64, shell: Shell) -> bool
     run_node(&params_for_shell(s, shell), f)
         .iter()
         .any(|c| c.comment.code == code)
+}
+
+/// Which of the `shells` get `code` for the script.
+pub fn shells_with(shells: &str, code: i64, script: &str) -> String {
+    let has_finding = |name: &&str| {
+        let dialect = Dialect::from_name(name).expect("a shell");
+        let spec = CheckSpec {
+            script: format!("{script}\n"),
+            ..CheckSpec::default()
+        };
+        check_script_as(Rc::new(NoExternalSources), &spec, Some(dialect))
+            .comments
+            .iter()
+            .any(|c| c.comment.code == code)
+    };
+    let found: Vec<&str> = shells.split(' ').filter(has_finding).collect();
+    found.join(" ")
 }

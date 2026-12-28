@@ -46,7 +46,6 @@ use crate::data::DECLARATION_COMMANDS;
 use crate::data::FLAGS_FOR_READ;
 use crate::data::declaring_commands;
 use crate::dialect::Dialect;
-use crate::interface::Shell;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
@@ -448,8 +447,7 @@ pub(super) fn check_unset_globs() -> CommandCheck {
 
 pub(super) fn check_local_scope() -> CommandCheck {
     CommandCheck::new(Exactly("local"), |params, te, out| {
-        // whenShell [Bash, Dash, BusyboxSh]
-        if !matches!(params.shell, Shell::Bash | Shell::Dash | Shell::BusyboxSh) {
+        if !params.dialect.wants_local_in_a_function() {
             return;
         }
         let path = get_path(params, te);
@@ -548,7 +546,7 @@ pub(super) fn check_while_getopts_case() -> CommandCheck {
 
 pub(super) fn check_let_usage() -> CommandCheck {
     CommandCheck::new(Exactly("let"), |params, t, out| {
-        if matches!(params.shell, Shell::Bash | Shell::Ksh) {
+        if params.dialect.has_arithmetic_commands() && params.dialect.has_command("let") {
             style(
                 out,
                 t.id(),
@@ -601,18 +599,23 @@ pub(super) fn check_read_expansions() -> CommandCheck {
 
 pub(super) fn check_source_args() -> CommandCheck {
     CommandCheck::new(Exactly("."), |params, te, out| {
-        // whenShell [Sh, Dash]
-        if !matches!(params.shell, Shell::Sh | Shell::Dash) {
+        if params.dialect.passes_arguments_to_a_sourced_file() {
             return;
         }
         let args = arguments(te);
         if args.len() >= 2 {
             // (file:arg1:_)
+            let shell = match params.dialect {
+                Dialect::Bosh => "bosh",
+                _ => "sh/dash",
+            };
             warn(
                 out,
                 args[1].id(),
                 2240,
-                "The dot command does not support arguments in sh/dash. Set them as variables.",
+                &format!(
+                    "The dot command does not support arguments in {shell}. Set them as variables."
+                ),
             );
         }
     })
@@ -843,12 +846,14 @@ fn return_or_exit(params: &Parameters, is_exit: bool, args: &[Token], out: &mut 
         }
         [] => {}
         [arg] => {
-            let shell = params.shell;
+            let shell = params.dialect;
             let id = arg.id();
-            let return_range = match shell {
-                Shell::Sh | Shell::Bash | Shell::BusyboxSh => "0-255",
-                // Dash: a positive one, at that
-                Shell::Ksh | Shell::Dash => "an integer",
+            let wraps = shell.wraps_a_returned_status();
+            let return_range = if wraps || shell.is_any_sh() {
+                "0-255"
+            } else {
+                // Of these, only ksh93 and zsh take a negative one.
+                "an integer"
             };
 
             let (is_negative, out_of_range, is_nan) = return_properties(arg);
@@ -856,9 +861,8 @@ fn return_or_exit(params: &Parameters, is_exit: bool, args: &[Token], out: &mut 
             // empty literal: `exit` in every shell, and `return` everywhere
             // but dash and ksh, which reach the silent fallback without it.
             // The port reports the script, as for any other non-number.
-            let is_nan = is_nan
-                || (out_of_range.is_none()
-                    && (is_exit || !matches!(shell, Shell::Dash | Shell::Ksh)));
+            let is_nan =
+                is_nan || (out_of_range.is_none() && (is_exit || wraps || shell.is_any_sh()));
             let is_out_of_range = out_of_range.unwrap_or(false);
             // These cases have strong overlap, so order matters.
             match shell {
@@ -882,23 +886,20 @@ fn return_or_exit(params: &Parameters, is_exit: bool, args: &[Token], out: &mut 
                     }
                 }
 
-                Shell::Sh if is_negative || is_out_of_range => err(
+                _ if shell.is_any_sh() && (is_negative || is_out_of_range) => err(
                     out,
                     id,
                     3426,
                     "Return/exit values outside 0-255 are undefined in POSIX sh.",
                 ),
-                Shell::Dash if is_negative => err(
+                _ if is_negative && !shell.takes_a_negative_status(is_exit) => err(
                     out,
                     id,
                     2339,
-                    "Dash does not wrap negative return/exit values. Use a positive integer.",
-                ),
-                Shell::BusyboxSh if is_negative => err(
-                    out,
-                    id,
-                    2339,
-                    "Busybox does not wrap negative return/exit values. Use a positive integer.",
+                    &format!(
+                        "{} does not wrap negative return/exit values. Use a positive integer.",
+                        shell.title()
+                    ),
                 ),
 
                 _ if is_exit && is_out_of_range => warn(
@@ -908,17 +909,14 @@ fn return_or_exit(params: &Parameters, is_exit: bool, args: &[Token], out: &mut 
                     "Exit codes wrap to the range of 0-255. Prefer a canonical exit code.",
                 ),
 
-                Shell::Bash if is_out_of_range => warn(
+                _ if is_out_of_range && wraps => warn(
                     out,
                     id,
                     2341,
-                    "Bash wraps return codes to the range 0-255. Prefer a canonical return code.",
-                ),
-                Shell::BusyboxSh if is_out_of_range => warn(
-                    out,
-                    id,
-                    2341,
-                    "Busybox wraps return codes to the range 0-255. Prefer a canonical return code.",
+                    &format!(
+                        "{} wraps return codes to the range 0-255. Prefer a canonical return code.",
+                        shell.title()
+                    ),
                 ),
 
                 _ => {}

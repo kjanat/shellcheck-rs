@@ -45,6 +45,7 @@ pub mod idhash;
 pub mod parser;
 mod pseudo_glob;
 pub mod regex_lib;
+mod shell_differences;
 pub mod syntax_error;
 pub mod tdfa;
 #[cfg(test)]

@@ -9,7 +9,6 @@ use super::Parser;
 use super::Position;
 use super::ScriptFile;
 use super::Severity;
-use super::Shell;
 use super::Token;
 use super::bash_refusals::after_continuations;
 use super::looks_blank;
@@ -279,10 +278,8 @@ impl Parser {
             .keys()
             .filter(is_in_there)
             .peekable();
-        let is_arithmetic_in_the_shell = match self.parse_shell_type() {
-            Shell::Bash | Shell::Ksh => true,
-            Shell::Sh | Shell::Dash | Shell::BusyboxSh => self.input[start] == '$',
-        };
+        let is_arithmetic_in_the_shell =
+            self.input[start] == '$' || self.parse_dialect.has_arithmetic_commands();
         if directives.peek().is_none() || !is_arithmetic_in_the_shell {
             return None;
         }

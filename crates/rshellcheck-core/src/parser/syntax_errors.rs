@@ -11,7 +11,6 @@ use super::PResult;
 use super::Parser;
 use super::Position;
 use super::Severity;
-use super::Shell;
 use super::bash_refusals::after_blanks;
 use super::bash_refusals::after_continuations;
 use super::bash_refusals::end_of_the_word;
@@ -22,6 +21,7 @@ use super::located_syntax_error::is_before;
 use super::located_syntax_error::past;
 use crate::ast_lib;
 use crate::data::LOOP_KEYWORDS;
+use crate::dialect::Dialect;
 use crate::interface::NoExternalSources;
 use crate::syntax_error::Construct;
 use crate::syntax_error::ErrorKind;
@@ -851,10 +851,13 @@ impl Parser {
         pending: &PendingSyntaxError,
     ) -> bool {
         let stop = self.index_of(pending.stop);
-        // dash and busybox skip what no command starts with between backticks.
+        // These skip what no command starts with between backticks.
+        let skips_the_rest = |dialect: Dialect| {
+            dialect.is_any_sh() || matches!(dialect, Dialect::Dash | Dialect::BusyboxSh)
+        };
         if pending.unread_rest.is_some()
             && self.nested_text == Some(NestedText::Backticks)
-            && !self.knows_double_brackets_and_parentheses()
+            && skips_the_rest(self.parse_dialect)
         {
             return false;
         }
@@ -862,15 +865,13 @@ impl Parser {
             ErrorKind::UnreadableDirective
             | ErrorKind::DirectiveWithoutCommand
             | ErrorKind::Unclosed { opening: "[", .. } => false,
-            ErrorKind::Unclosed { opening: "[[", .. } => {
-                self.knows_double_brackets_and_parentheses()
-            }
+            ErrorKind::Unclosed { opening: "[[", .. } => self.knows_double_brackets(),
             ErrorKind::UnterminatedHereDocument { .. } => pending
                 .blame
                 .as_ref()
                 .is_some_and(|blame| blame.takes_a_closing),
             ErrorKind::UnreadableTest => {
-                self.knows_double_brackets_and_parentheses()
+                self.knows_double_brackets()
                     && self.starts_with(blamed.start, "[[")
                     && !pending.asks_for_a_space_before_the_closing()
                     && !self.has_an_operator_after_a_line_continuation(stop)
@@ -956,15 +957,25 @@ impl Parser {
         {
             return false;
         }
-        if self.parse_shell_type() == Shell::Bash {
+        let dialect = self.parse_dialect;
+        if dialect.goes_on_after_a_failed_expansion() {
             return !nothing_left;
         }
+        // The error ends the process around it.
         let is_apart = pending.open[..innermost].iter().any(has_its_own_process);
-        let is_ksh = self.knows_double_brackets_and_parentheses();
         match construct {
             ArithmeticExpansion => is_apart && !nothing_left,
-            ArithmeticCommand => is_ksh && is_apart && !nothing_left,
-            ArithmeticArrayIndex if is_ksh && !is_apart => false,
+            ArithmeticCommand => {
+                let ends_the_shell = dialect == Dialect::Ksh;
+                let goes_on = is_apart || !ends_the_shell;
+                dialect.has_arithmetic_commands() && goes_on && !nothing_left
+            }
+            LegacyArithmeticExpansion if dialect.has_the_old_arithmetic_expansion() => {
+                is_apart && !nothing_left
+            }
+            ArithmeticArrayIndex if dialect.takes_an_index_after_an_expansion() && !is_apart => {
+                false
+            }
             _ => !self.has_a_bare_parenthesis(self.index_of(start)),
         }
     }
@@ -1005,7 +1016,7 @@ impl Parser {
             _ => return false,
         };
         let end = self.end_of_keyword(self.position_at(start), keyword);
-        self.parse_shell_type() == Shell::Bash
+        self.parse_dialect.goes_on_after_a_failed_expansion()
             && matches!(kind, ErrorKind::Unexpected { text } if !text.starts_with(['(', ')']))
             && after_blanks(&self.input, self.index_of(end), char::is_whitespace) == blamed.start
     }
@@ -1049,19 +1060,19 @@ impl Parser {
     }
 
     /// Whether `$'..'` and `$".."` are quotes. The dollar is text elsewhere.
-    pub(super) const fn has_dollar_quotes(&self) -> bool {
-        matches!(self.parse_shell_type(), Shell::Bash | Shell::Ksh)
+    pub(super) fn has_dollar_quotes(&self) -> bool {
+        self.parse_dialect.has_ansi_c_quotes()
     }
 
-    /// Whether `[[` is part of the grammar. It is an ordinary command elsewhere.
-    const fn knows_double_brackets_and_parentheses(&self) -> bool {
-        matches!(self.parse_shell_type(), Shell::Bash | Shell::Ksh)
+    /// Whether `[[` is part of the grammar. It is an ordinary command elsewhere, also in busybox.
+    const fn knows_double_brackets(&self) -> bool {
+        self.parse_dialect.matches_patterns_in_double_brackets()
     }
 
     /// `[[` opens a test only as a word of its own.
     fn is_in_a_test_command(&self, pending: &PendingSyntaxError) -> bool {
         self.innermost(pending).is_some_and(|(construct, start)| {
-            let is_double = self.knows_double_brackets_and_parentheses()
+            let is_double = self.knows_double_brackets()
                 && self.starts_with(start, "[[")
                 && self
                     .input

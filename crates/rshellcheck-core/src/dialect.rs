@@ -1,5 +1,5 @@
-//! The shells a script is checked as: upstream's five and the ones the
-//! validity matrix runs, each checked with the rules of its upstream floor.
+//! The shells a script is checked as: upstream's five and the ones the validity matrix runs. What
+//! they have is in `builtins_by_shell`, and what they do in `shell_differences`.
 
 use crate::interface::Shell;
 use regex::Regex;
@@ -18,27 +18,27 @@ pub enum Dialect {
     Ksh,
     /// `busybox sh`.
     BusyboxSh,
-    /// `zsh`, checked as bash.
+    /// `zsh`.
     Zsh,
-    /// `mksh`, checked as ksh.
+    /// `mksh`.
     Mksh,
-    /// `oksh`, checked as ksh.
+    /// `oksh`.
     Oksh,
-    /// `loksh`, checked as ksh.
+    /// `loksh`.
     Loksh,
-    /// `yash`, checked as sh.
+    /// `yash`.
     Yash,
-    /// `posh`, checked as sh.
+    /// `posh`.
     Posh,
-    /// `bosh`, checked as sh.
+    /// `bosh`.
     Bosh,
-    /// `osh`, checked as bash.
+    /// `osh`.
     Osh,
-    /// `brush`, checked as bash.
+    /// `brush`.
     Brush,
-    /// FreeBSD `sh`, checked as sh.
+    /// FreeBSD `sh`.
     FreebsdSh,
-    /// NetBSD `sh`, checked as sh.
+    /// NetBSD `sh`.
     NetbsdSh,
 }
 
@@ -89,7 +89,7 @@ impl Dialect {
         names
     };
 
-    /// The upstream shell whose checks run for this dialect.
+    /// The nearest of upstream's five shells, for a caller that knows no others. No check asks for it.
     #[must_use]
     pub const fn floor(self) -> Shell {
         match self {
@@ -218,6 +218,18 @@ impl Dialect {
             Self::BusyboxSh | Self::Zsh => Some(false),
             Self::Bash if op == ">" => Some(false),
             _ => None,
+        }
+    }
+
+    /// The name at the start of a sentence.
+    #[must_use]
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::Bash => "Bash",
+            Self::Dash => "Dash",
+            Self::Ksh => "Ksh",
+            Self::BusyboxSh => "Busybox",
+            _ => self.name(),
         }
     }
 

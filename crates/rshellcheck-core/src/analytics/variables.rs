@@ -27,10 +27,8 @@ use crate::ast_lib::oversimplify;
 use crate::cfg;
 use crate::cfg::CFEffect;
 use crate::cfg::CFValue;
-use crate::data::ARRAY_VARIABLES;
 use crate::dialect::Dialect;
 use crate::interface::Fix;
-use crate::interface::Shell;
 use crate::regex_lib::mk_regex;
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -181,11 +179,7 @@ fn warn_about_assigned_array(place: &Token, mode: AssignmentMode, out: &mut Out)
 /// `checkArrayWithoutIndex`.
 pub(super) fn arrays_by_order(params: &Parameters, out: &mut Out) {
     // doVariableFlowAnalysis readF writeF defaultSet (variableFlow params)
-    let mut arrays: HashSet<&str> = if params.shell == Shell::Bash {
-        ARRAY_VARIABLES.iter().copied().collect()
-    } else {
-        HashSet::new()
-    };
+    let mut arrays: HashSet<&str> = params.dialect.array_variables().collect();
     for sd in &params.variable_flow {
         match sd {
             StackData::Reference(_base, place, _name) => {
@@ -440,7 +434,7 @@ pub(super) fn check_suspicious_ifs(params: &Parameters, t: &Token, out: &mut Out
     let Some(v) = ast_lib::get_literal_string(value) else {
         return;
     };
-    let has_dollar_single = params.shell == Shell::Bash || params.shell == Shell::Ksh;
+    let has_dollar_single = params.dialect.has_ansi_c_quotes();
     let n = if has_dollar_single {
         "$'\\n'"
     } else {

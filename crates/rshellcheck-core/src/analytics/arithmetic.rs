@@ -4,7 +4,6 @@ use crate::analyzer_lib::Parameters;
 use crate::analyzer_lib::StackData;
 use crate::analyzer_lib::err;
 use crate::analyzer_lib::fix_with;
-use crate::analyzer_lib::has_floating_point;
 use crate::analyzer_lib::info;
 use crate::analyzer_lib::replace_end;
 use crate::analyzer_lib::replace_start;
@@ -23,7 +22,6 @@ use crate::cfg::get_unquoted_literal;
 use crate::cfg::is_variable_char;
 use crate::cfg::is_variable_start_char;
 use crate::dialect::Dialect;
-use crate::interface::Shell;
 use crate::regex_lib::mk_regex;
 
 pub(super) fn check_div_before_mult(params: &Parameters, t: &Token, out: &mut Out) {
@@ -38,7 +36,7 @@ pub(super) fn check_div_before_mult(params: &Parameters, t: &Token, out: &mut Ou
         && inner_op == "/"
     {
         let y = rhs;
-        if !has_floating_point(params) && x != y {
+        if !params.dialect.calculates_with_fractions() && x != y {
             info(
                 out,
                 lhs.id(),
@@ -166,7 +164,7 @@ pub(super) fn check_modified_arithmetic_in_redirection(
     t: &Token,
     out: &mut Out,
 ) {
-    if params.shell == Shell::Dash || params.shell == Shell::BusyboxSh {
+    if !params.dialect.expands_redirections_in_the_child() {
         return;
     }
     if let InnerToken::T_Redirecting { redirs, cmd } = &*t.inner {
