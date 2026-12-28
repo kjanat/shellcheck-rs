@@ -10,6 +10,7 @@ use crate::script::tree::AssignmentMode;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
 
+/// SC2324 for an assignment such as `x+=1`.
 pub fn check_plus_equals_number(params: &Parameters, t: &Token, out: &mut Out) {
     if let InnerToken::T_Assignment {
         mode: AssignmentMode::Append,

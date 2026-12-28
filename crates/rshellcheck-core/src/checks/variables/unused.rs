@@ -139,15 +139,20 @@ mod tests {
     use super::check_unused_assignments;
     use crate::test_support::tree_emits;
 
-    // `getModifierParam`'s word case needs the *whole* literal to be a variable
-    // name. A real `declare foo=bar` is a T_Assignment, so a word that merely
-    // looks like an assignment (the `\=` here is just an escaped `=`) declares
-    // nothing and must not be reported as an unused variable.
+    /// bash 5.2 and 5.3 set the variable in each of these.
     #[test]
-    fn declaration_word_that_only_looks_like_an_assignment_declares_nothing() {
-        assert!(!(tree_emits(check_unused_assignments, "f() { declare a\\=b; }")));
-        assert!(!(tree_emits(check_unused_assignments, "f() { declare 'q=1'; }")));
-        // The genuine forms still are.
+    fn a_quoted_assignment_behind_declare_sets_the_variable() {
+        for script in [
+            "f() { declare a\\=b; }",
+            "f() { declare 'q=1'; }",
+            "f() { local \"q=$1\"; }",
+        ] {
+            assert!(tree_emits(check_unused_assignments, script), "{script}");
+        }
+        assert!(!tree_emits(
+            check_unused_assignments,
+            "f() { declare 'q r'; }"
+        ));
         assert!(tree_emits(check_unused_assignments, "f() { declare a=b; }"));
         assert!(tree_emits(check_unused_assignments, "f() { declare a; }"));
     }

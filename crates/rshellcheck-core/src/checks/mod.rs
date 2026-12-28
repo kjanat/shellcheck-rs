@@ -19,6 +19,7 @@ pub mod registry;
 pub(crate) mod variables;
 
 // Checks and parts of them for a caller that runs one by itself.
+pub use self::arithmetic::appended_number::check_plus_equals_number;
 pub use self::commands::cd::check_unchecked_cd_pushd_popd;
 pub use self::commands::cd::directory_changes_unless;
 pub use self::commands::cd::ends_with;
@@ -29,6 +30,7 @@ pub use self::commands::trap::variables_in_traps;
 pub use self::conditions::contradiction::two_constants;
 pub use self::portability::brace_expansion::brace_expansion_vars_where;
 pub use self::portability::brace_expansion::has_range_with_an_expansion;
+pub use self::quoting::unquoted_variable::check_spacefulness_cfg;
 pub use self::variables::array_without_an_index::arrays_by_order;
 pub use self::variables::array_without_an_index::check_array_without_index;
 pub use self::variables::unassigned::unassigned_references_except;

@@ -1,6 +1,8 @@
 //! The variables that a script reads or sets through their names.
 use super::changed_text::Change;
 use super::changed_text::before_the_new_text;
+use crate::facts::command_effects::declared_name;
+use crate::facts::command_effects::filled_variables;
 use crate::facts::command_effects::makes_local;
 use crate::facts::context::Parameters;
 use crate::facts::context::Placed;
@@ -16,9 +18,8 @@ use crate::interface::ExtendedAnalysisMode;
 use crate::script::commands::arguments;
 use crate::script::commands::effective_arguments;
 use crate::script::commands::get_all_flags;
-use crate::script::commands::get_bsd_opts;
 use crate::script::commands::get_command_name;
-use crate::script::commands::get_gnu_opts;
+use crate::script::commands::without_prefixes;
 use crate::script::literals::get_literal_string;
 use crate::script::literals::oversimplify_concat;
 use crate::script::names::is_variable_char;
@@ -191,14 +192,14 @@ impl<'a> Function<'a> {
                         self.shifts |=
                             get_set_params(params.dialect, effective_arguments(t)).is_some();
                     }
-                    "read" | "mapfile" | "readarray" | "printf" | "getopts" => {
-                        self.filled.extend(words.filter_map(get_literal_string));
-                    }
                     _ if makes_local(params, t) => {
-                        self.own.extend(words.filter_map(declared_name));
+                        self.own
+                            .extend(words.filter_map(|word| declared_name(params.dialect, word)));
                     }
                     _ => {}
                 }
+                let filled = filled_variables(params.dialect, words_run(t)).into_iter();
+                self.filled.extend(filled.filter_map(|filled| filled.name));
                 self.commands.push(Scope::Function(name));
             }
             InnerToken::T_AnonymousFunction { .. } => self.commands.push(Scope::Unnamed(t.id())),
@@ -992,6 +993,14 @@ fn scope_of(of: &Placed) -> Scope<'_> {
         })
 }
 
+/// The words of the command that `t` runs.
+fn words_run(t: &Token) -> &[Token] {
+    match &*t.inner {
+        InnerToken::T_SimpleCommand { words, .. } => without_prefixes(words),
+        _ => &[],
+    }
+}
+
 /// The functions with a variable of their own that has the name of a reference and is none:
 /// `f() { local r=x; }` after `declare -n r=y`.
 #[derive(Default)]
@@ -1015,7 +1024,9 @@ impl<'a> Hiding<'a> {
             if !is_reference && !makes_local(params, &of.token) {
                 continue;
             }
-            let names = arguments(&of.token).iter().filter_map(declared_name);
+            let names = arguments(&of.token)
+                .iter()
+                .filter_map(|word| declared_name(params.dialect, word));
             for name in names.filter(|name| declared.iter().any(|(other, _)| other == name)) {
                 if is_reference {
                     hiding.references.insert((name, function.id()));
@@ -1061,14 +1072,6 @@ impl<'a> Hiding<'a> {
                 && self.order.get(&of.token.id()) < self.order.get(&t.id())
                 && always_runs_in(params, function, &of.token)
         })
-    }
-}
-
-/// The variable that a word of `local` and its like is about.
-fn declared_name(word: &Token) -> Option<String> {
-    match &*word.inner {
-        InnerToken::T_Assignment { var, .. } => Some(var.clone()),
-        _ => get_literal_string(word),
     }
 }
 
@@ -1194,7 +1197,9 @@ fn names_used<'a>(
     let in_word = |word: &Token| names_in(dialect, word, (scope, shell));
     let in_words = |words: &mut dyn Iterator<Item = &Token>| -> Vec<Name<'a>> {
         // The variable flow has the other names.
-        let has_a_value = |word: &&Token| get_literal_string(word).is_none();
+        let has_a_value = |word: &&Token| {
+            get_literal_string(word).is_none() && declared_name(dialect, word).is_none()
+        };
         words.filter(has_a_value).flat_map(in_word).collect()
     };
     let t = &of.token;
@@ -1223,13 +1228,7 @@ fn names_used<'a>(
             items.iter().flat_map(in_word).collect()
         }
         InnerToken::T_SimpleCommand { .. } => {
-            let args = arguments(t);
-            // The words that an option of the command takes, or none.
-            let operands = |options: Option<Vec<(String, (Token, Token))>>, flags: &[&str]| {
-                let options = options.unwrap_or_default();
-                let chosen = options.iter().filter(|(flag, _)| flags.contains(&&**flag));
-                in_words(&mut chosen.map(|(_, (_, value))| value))
-            };
+            let args = effective_arguments(t);
             let Some(name) = &of.command else {
                 return Vec::new();
             };
@@ -1254,10 +1253,6 @@ fn names_used<'a>(
                     };
                     joined(parts.into_iter()).into_iter().map(name).collect()
                 }
-                "printf" | "read" | "mapfile" | "readarray" if access == Access::Read => Vec::new(),
-                "printf" => operands(get_bsd_opts("v:", args), &["v"]),
-                "read" => operands(get_gnu_opts("sreu:n:N:i:p:a:t:d:", args), &["", "a"]),
-                "mapfile" | "readarray" => operands(get_bsd_opts("d:n:O:s:tu:C:c:", args), &[""]),
                 "declare" | "typeset" | "local" | "export" | "readonly" | "nameref" => {
                     let is_a_word =
                         |word: &&Token| matches!(&*word.inner, InnerToken::T_NormalWord(_));
@@ -1267,6 +1262,11 @@ fn names_used<'a>(
                         names.extend(targets(t, references).flat_map(in_word));
                     }
                     names
+                }
+                _ if access == Access::Write => {
+                    let filled = filled_variables(dialect, words_run(t)).into_iter();
+                    let words: Vec<_> = filled.filter_map(|filled| filled.word).collect();
+                    in_words(&mut words.iter())
                 }
                 _ => Vec::new(),
             }

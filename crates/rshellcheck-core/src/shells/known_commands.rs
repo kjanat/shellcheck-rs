@@ -183,7 +183,7 @@ pub(crate) const COMMON_COMMANDS: &[&str] = &[
 pub(crate) const FIND_ACTIONS_WITH_A_COMMAND: [&str; 4] = ["-exec", "-execdir", "-ok", "-okdir"];
 
 /// `flagsForRead`.
-pub(crate) const FLAGS_FOR_READ: &str = "sreu:n:N:i:p:a:t:";
+pub(crate) const FLAGS_FOR_READ: &str = "sreu:n:N:i:p:a:t:d:";
 
 /// `flagsForMapfile`.
 pub(crate) const FLAGS_FOR_MAPFILE: &str = "d:n:O:s:u:C:c:t";

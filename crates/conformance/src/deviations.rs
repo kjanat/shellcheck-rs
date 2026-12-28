@@ -144,6 +144,12 @@ const VARIABLES_BY_NAME: Deviation = Deviation {
            and upstream only sees the names that stand in the script as variables",
 };
 
+const VARIABLES_OF_COMMANDS: Deviation = Deviation {
+    id: "variables-of-commands",
+    what: "the port knows more of the variables that a command sets or uses: behind `command`, in quotes, \
+           with an index and behind `read -d`",
+};
+
 const EQUAL_CONSTANTS: Deviation = Deviation {
     id: "equal-constants",
     what: "the port withholds \"always true\" and \"always false\" where the value can equal both \
@@ -752,6 +758,9 @@ type OwnWarnings = fn(
     &rshellcheck_core::facts::context::Parameters,
 ) -> Vec<rshellcheck_core::interface::PositionedComment>;
 
+/// The codes on a variable whose name stands in the words of a command.
+const VARIABLE_CODES: [i64; 7] = [2034, 2046, 2128, 2153, 2154, 2178, 2179];
+
 /// The classes of warnings the port withholds, with their codes and what lists them.
 const WITHHELD: &[(&Deviation, &[i64], OwnWarnings)] = &[
     (
@@ -780,6 +789,9 @@ const WITHHELD: &[(&Deviation, &[i64], OwnWarnings)] = &[
     (&ARRAYS_BY_FLOW, &ARRAY_CODES, |params| {
         differences::arrays_by_flow(params).withheld
     }),
+    (&VARIABLES_OF_COMMANDS, &VARIABLE_CODES, |params| {
+        differences::variables_of_commands(params).withheld
+    }),
     (&FUNCTION_TAIL_CD, &[2164], |params| {
         differences::returned_directory_changes(params).withheld
     }),
@@ -798,6 +810,11 @@ const ADDED: &[(&Deviation, &[i64], OwnWarnings)] = &[
     (&ARRAYS_BY_FLOW, &ARRAY_CODES, |params| {
         differences::arrays_by_flow(params).added
     }),
+    (
+        &VARIABLES_OF_COMMANDS,
+        &[2034, 2086, 2128, 2153, 2154, 2178, 2179, 2324],
+        |params| differences::variables_of_commands(params).added,
+    ),
     (&FUNCTION_TAIL_CD, &[2164], |params| {
         differences::returned_directory_changes(params).added
     }),
@@ -3257,6 +3274,7 @@ const CLASSES: &[&Deviation] = &[
     &BY_SHELL,
     &VARIABLES_OF_RC_COMMON,
     &VARIABLES_BY_NAME,
+    &VARIABLES_OF_COMMANDS,
     &STABLE_TRAP_VARIABLES,
     &BRACE_LIST_WITH_A_DOLLAR,
     &ARRAYS_BY_FLOW,
@@ -9074,7 +9092,57 @@ mod tests {
         }
     }
 
-    /// Each class explains what the port adds or leaves out, and nothing beside it.
+    /// Whether these classes explain what the port adds or leaves out in the script, and nothing
+    /// beside it.
+    fn check_explained(runner: &Oracle, shell: Option<&str>, script: &str, classes: &[&str]) {
+        let when_it_runs = ["refused-when-it-runs"].as_slice();
+        let port = crate::port_keys(script, "-", shell).expect("port");
+        let (comments, _) = runner.check_one(script, shell).expect("oracle");
+        let oracle = crate::oracle_keys(&comments);
+        let explained = |port: &[CommentKey], oracle: &[CommentKey]| {
+            ids(&sanctioned(script, "-", shell, port, oracle, Some(runner)))
+        };
+        assert_eq!(explained(&port, &oracle), classes, "{script}");
+        // A finding that stands elsewhere.
+        let change = |keys: &[CommentKey], others: &[CommentKey], to: fn(&mut CommentKey)| {
+            let mut changed = keys.to_vec();
+            let own = changed.iter_mut().find(|key| !others.contains(key));
+            own.map(to).map(|()| changed)
+        };
+        let shift = |keys: &[CommentKey], others: &[CommentKey]| {
+            change(keys, others, |key| key.column += 1)
+        };
+        // Another end, text or level, a fix, and a second one of the same.
+        if classes == when_it_runs {
+            let to: [fn(&mut CommentKey); 4] = [
+                |key| key.end_column += 1,
+                |key| key.message.push('.'),
+                |key| key.level = "info".to_string(),
+                |key| key.fix = Some(Vec::new()),
+            ];
+            for to in to {
+                let changed = change(&port, &oracle, to).expect("a finding");
+                assert_eq!(explained(&changed, &oracle), [""; 0], "{script}");
+            }
+            let own = port.iter().find(|key| !oracle.contains(key));
+            let twice = [&port[..], own.map(std::slice::from_ref).expect("a finding")];
+            assert_eq!(explained(&twice.concat(), &oracle), [""; 0], "{script}");
+        }
+        if let Some(shifted) = shift(&port, &oracle) {
+            assert_eq!(explained(&shifted, &oracle), [""; 0], "{script}");
+        }
+        if let Some(shifted) = shift(&oracle, &port).filter(|_| shell.is_some()) {
+            assert_eq!(explained(&port, &shifted), [""; 0], "{script}");
+        }
+        let unrelated = [&port[..], &[key(9999)]].concat();
+        assert_eq!(explained(&unrelated, &oracle), [""; 0], "{script}");
+        let missing = [&oracle[..], &[key(2154)]].concat();
+        if shell.is_some() {
+            assert_eq!(explained(&port, &missing), [""; 0], "{script}");
+        }
+    }
+
+    /// Each class explains its own findings alone.
     #[test]
     fn a_finding_about_the_shell_itself_needs_evidence() {
         let Some(runner) = crate::oracle::test_oracle() else {
@@ -9086,7 +9154,6 @@ mod tests {
         let by_name = ["variables-by-name"].as_slice();
         let twice_by_name = ["variables-by-name"; 2].as_slice();
         for (shell, script, classes) in [
-            (Some("busybox"), "read -d x a; echo \"$a\"\n", by_shell),
             (Some("busybox"), "[ -o errexit ]\n", by_shell),
             (Some("busybox"), "echo \"${a^^}\"\n", by_shell),
             (Some("ksh"), "echo \"${a^^}\"\n", by_shell),
@@ -9130,50 +9197,52 @@ mod tests {
                 twice_by_name,
             ),
         ] {
-            let port = crate::port_keys(script, "-", shell).expect("port");
-            let (comments, _) = runner.check_one(script, shell).expect("oracle");
-            let oracle = crate::oracle_keys(&comments);
-            let explained = |port: &[CommentKey], oracle: &[CommentKey]| {
-                ids(&sanctioned(script, "-", shell, port, oracle, Some(&runner)))
-            };
-            assert_eq!(explained(&port, &oracle), classes, "{script}");
-            // A finding that stands elsewhere.
-            let change = |keys: &[CommentKey], others: &[CommentKey], to: fn(&mut CommentKey)| {
-                let mut changed = keys.to_vec();
-                let own = changed.iter_mut().find(|key| !others.contains(key));
-                own.map(to).map(|()| changed)
-            };
-            let shift = |keys: &[CommentKey], others: &[CommentKey]| {
-                change(keys, others, |key| key.column += 1)
-            };
-            // Another end, text or level, a fix, and a second one of the same.
-            if classes == when_it_runs {
-                let to: [fn(&mut CommentKey); 4] = [
-                    |key| key.end_column += 1,
-                    |key| key.message.push('.'),
-                    |key| key.level = "info".to_string(),
-                    |key| key.fix = Some(Vec::new()),
-                ];
-                for to in to {
-                    let changed = change(&port, &oracle, to).expect("a finding");
-                    assert_eq!(explained(&changed, &oracle), [""; 0], "{script}");
-                }
-                let own = port.iter().find(|key| !oracle.contains(key));
-                let twice = [&port[..], own.map(std::slice::from_ref).expect("a finding")];
-                assert_eq!(explained(&twice.concat(), &oracle), [""; 0], "{script}");
-            }
-            if let Some(shifted) = shift(&port, &oracle) {
-                assert_eq!(explained(&shifted, &oracle), [""; 0], "{script}");
-            }
-            if let Some(shifted) = shift(&oracle, &port).filter(|_| shell.is_some()) {
-                assert_eq!(explained(&port, &shifted), [""; 0], "{script}");
-            }
-            let unrelated = [&port[..], &[key(9999)]].concat();
-            assert_eq!(explained(&unrelated, &oracle), [""; 0], "{script}");
-            let missing = [&oracle[..], &[key(2154)]].concat();
-            if shell.is_some() {
-                assert_eq!(explained(&port, &missing), [""; 0], "{script}");
-            }
+            check_explained(&runner, shell, script, classes);
+        }
+    }
+
+    /// The variables that a command sets or uses, where the oracle doesn't see it.
+    #[test]
+    fn a_variable_in_the_words_of_a_command_is_explained() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        let of_commands = ["variables-of-commands"].as_slice();
+        let read_until = ["by-shell", "variables-of-commands"].as_slice();
+        for (shell, script, classes) in [
+            (Some("busybox"), "read -d x a; echo \"$a\"\n", read_until),
+            (Some("bash"), "export 'x'\n", of_commands),
+            (Some("bash"), "readonly$(a) 'x'\n", of_commands),
+            (Some("bash"), "command -p $(a)\n", of_commands),
+            (
+                Some("bash"),
+                "export \"x=$HOME\"; echo \"$x\"\n",
+                of_commands,
+            ),
+            (
+                Some("bash"),
+                "command read -r x; echo \"$x\"\n",
+                of_commands,
+            ),
+            (
+                Some("bash"),
+                "x=5; command read -r x; echo $x\n",
+                of_commands,
+            ),
+            (Some("bash"), "read -r -d x y; echo \"$x$y\"\n", of_commands),
+            (Some("bash"), "read -r \"x[1]\"\n", of_commands),
+            (
+                Some("bash"),
+                "x=1; typeset x+=1; echo \"$x\"\n",
+                of_commands,
+            ),
+            (
+                Some("bash"),
+                "builtin local -A x; echo \"$x\"\n",
+                of_commands,
+            ),
+        ] {
+            check_explained(&runner, shell, script, classes);
         }
     }
 

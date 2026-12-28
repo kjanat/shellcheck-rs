@@ -81,13 +81,42 @@ pub(crate) fn get_command(mut t: &Token) -> Option<&Token> {
     }
 }
 
-pub(crate) fn get_effective_command_token<'a>(s: &str, args: &'a [Token]) -> Option<&'a Token> {
-    let first_arg = || -> Option<&'a Token> {
-        let arg = args.first()?;
-        if is_flag(arg) { None } else { Some(arg) }
-    };
-    match s {
-        "busybox" | "builtin" | "command" | "run" => first_arg(),
+/// The words of the command that `builtin` and `command` run: `read x` for `command -p read x`.
+/// `command -v` runs nothing.
+pub(crate) fn without_prefixes(mut words: &[Token]) -> &[Token] {
+    let is = |word: &Token, text: &str| literal_text(word).as_deref() == Some(text);
+    while let [prefix, behind @ ..] = words
+        && (is(prefix, "builtin") || is(prefix, "command"))
+    {
+        let mut run = behind;
+        if is(prefix, "command") {
+            while let [option, behind @ ..] = run
+                && is(option, "-p")
+            {
+                run = behind;
+            }
+            if let [option, behind @ ..] = run
+                && is(option, "--")
+            {
+                run = behind;
+            }
+        }
+        if run.first().is_none_or(is_flag) {
+            break;
+        }
+        words = run;
+    }
+    words
+}
+
+fn get_effective_command_token(words: &[Token]) -> Option<&Token> {
+    let command = without_prefixes(words);
+    if command.len() < words.len() {
+        return command.first();
+    }
+    let (name, args) = words.split_first()?;
+    match &*literal_text(name)? {
+        "busybox" | "run" => args.first().filter(|arg| !is_flag(arg)),
         "exec" => {
             let opts = get_bsd_opts("cla:", args)?;
             let (_, (t, _)) = opts.into_iter().find(|(name, _)| name.is_empty())?;
@@ -111,10 +140,10 @@ pub(crate) fn command_name_and_token(
 ) -> (Option<std::borrow::Cow<'_, str>>, &Token) {
     if let Some(cmd) = get_command(t)
         && let InnerToken::T_SimpleCommand { words, .. } = &*cmd.inner
-        && let Some((w, rest)) = words.split_first()
+        && let Some(w) = words.first()
         && let Some(s) = literal_text(w)
     {
-        if !direct && let Some(actual) = get_effective_command_token(&s, rest) {
+        if !direct && let Some(actual) = get_effective_command_token(words) {
             return (literal_text(actual), actual);
         }
         return (Some(s), w);

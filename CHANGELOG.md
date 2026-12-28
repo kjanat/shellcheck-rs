@@ -71,6 +71,10 @@
 
 ### Fixed
 
+- A variable has a value behind `command read x`, `command export x=5`, `export "x=$y"`, `read "x[1]"` and
+  their like, so SC2154 no longer reports it and SC2086 knows that it changed. In
+  `read -r -d x y`, only `y` gets one. `export 'x'` uses `x`, so SC2034 no longer reports it.
+- SC2324 also reports `x+=1` behind `declare`, `local` and `typeset`.
 - SC3040 no longer reports `set -o emacs` and `set -o vi` in yash. Yash and ksh take the start of an
   option for the whole name, as in `set -o errex`, and refuse `set -o er` in yash, which fits two.
 - SC3053 to SC3060 no longer report a line of its own in the text of `${a:-..}`. SC3054 also reports an

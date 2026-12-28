@@ -3653,3 +3653,78 @@ fn an_argument_of_a_function_without_a_name_is_read_outside_of_it() {
         assert_eq!(warns, reads, "{script}");
     }
 }
+
+/// Each row was run in bash 5.2 and 5.3: whether `x` has a value behind the command. Where the row
+/// names more shells, those give the same answer.
+#[test]
+fn a_variable_has_a_value_behind_each_command_that_sets_it() {
+    const ALL: &[Dialect] = &[Dialect::Bash, Dialect::Ksh, Dialect::Mksh, Dialect::Dash];
+    const KORN: &[Dialect] = &[Dialect::Bash, Dialect::Ksh, Dialect::Mksh];
+    const BASH: &[Dialect] = &[Dialect::Bash];
+    for (shells, command, sets) in [
+        (ALL, "read -r x", true),
+        (ALL, "command read -r x", true),
+        (ALL, "command -p read -r x", true),
+        (ALL, "command -- read -r x", true),
+        (ALL, "command -v read x", false),
+        (ALL, "command -pv read x", false),
+        (KORN, "read -r -d x y", false),
+        (KORN, "read -rd x y", false),
+        (KORN, "read -d '' -r x", true),
+        (KORN, "read -ra x", true),
+        (BASH, "builtin command read -r x", true),
+        (BASH, "command builtin read -r x", true),
+        (BASH, "command mapfile -t x", true),
+        (BASH, "mapfile -d x y", false),
+        (BASH, "printf -v x a", true),
+        (BASH, "command printf -v x a", true),
+        (BASH, "command wait -n -p x", true),
+        (ALL, "command getopts a x -a", true),
+        (ALL, "command export x=5", true),
+        (ALL, "command readonly x=5", true),
+        (BASH, "command declare x=5", true),
+        (ALL, "export \"x=$HOME\"", true),
+        (BASH, "declare \"x=$HOME\"", true),
+        (BASH, "declare x\\=5", true),
+        (BASH, "declare \"x+=5\"", true),
+        (KORN, "command let x=5", true),
+    ] {
+        for shell in shells {
+            let script = format!("{command}; echo \"$x\"");
+            let warns = codes_as(Some(*shell), &script).contains(&2154);
+            assert_eq!(warns, !sets, "{shell:?}: {script}");
+        }
+    }
+}
+
+/// Whether `$x` gives other arguments than `"$x"` in bash 5.2 and 5.3, where `read` gets `a b` and
+/// `HOME` has a space. Without a value, `$x` gives no argument at all.
+#[test]
+fn a_command_behind_command_changes_the_value() {
+    for (script, differs) in [
+        ("x=5; command read -r x; echo $x", true),
+        ("x=5; command export \"x=$HOME\"; echo $x", true),
+        ("x='a b'; command export x=5; echo $x", false),
+        ("x='a b'; command declare x=5; echo $x", false),
+        ("x='a b'; command unset x; echo $x", true),
+        ("x='a b'; command -v export x=5; echo $x", true),
+    ] {
+        let warns = codes_as(Some(Dialect::Bash), script).contains(&2086);
+        assert_eq!(warns, differs, "{script}");
+    }
+}
+
+/// bash 5.2 and 5.3 give an array behind each command that should warn.
+#[test]
+fn a_command_that_fills_an_array_makes_one() {
+    for (command, is_an_array) in [
+        ("readarray -t x", true),
+        ("command readarray -t x", true),
+        ("read -ra x", true),
+        ("read -r x", false),
+    ] {
+        let script = format!("{command}; x=\"a b\"; echo \"$x\"");
+        let warns = codes_as(Some(Dialect::Bash), &script).contains(&2178);
+        assert_eq!(warns, is_an_array, "{script}");
+    }
+}

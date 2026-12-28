@@ -13,7 +13,7 @@ port's findings for a twin of the script that it does parse),
 `arrays-by-flow`, `interpreter-path-typo`, `upstream-function-tail-cd`,
 `completed-statement-notes`, `unclosed-test-quote`, `env-split-shebang`,
 `variables-of-rc-common`, `added-dialect`, `stable-trap-variables`, `equal-constants`,
-`variables-by-name`, `by-shell`, `backticks-over-lines`, `brace-list-with-a-dollar`,
+`variables-by-name`, `variables-of-commands`, `by-shell`, `backticks-over-lines`, `brace-list-with-a-dollar`,
 `signal-only-cleanup-trap`, `refused-by-bash`, `refused-when-it-runs`, `split-keyword`,
 `braces-of-a-revision`, `locals-of-a-caller`, `guard-after-line-feed`, `bats-test-without-name`, `letters-outside-ascii`,
 `text-over-lines`, `short-escape`, `unicode-minus`, `late-here-document`,
@@ -3311,6 +3311,40 @@ script and for the second
 The harness gives the port the script with spaces in place of these bodies. The oracle must find the same as that. What the port finds in addition must stand in such a
 body, or be an SC2030 for an SC2031 there. What it no longer finds must be an SC2034 or
 an SC2154 for a variable that such a body uses.
+
+## SC2034 and SC2154: a variable in the words of a command
+
+```sh
+#!/bin/bash
+command read -r line
+echo "$line"
+read -r -d , field
+echo "$field"
+export 'LEVEL'
+declare "size=$1"
+echo "$size"
+```
+
+```
+sc.sh:3:7: warning: line is referenced but not assigned. [SC2154]
+sc.sh:6:8: warning: LEVEL appears unused. Verify use (or export if used externally). [SC2034]
+sc.sh:8:7: warning: size is referenced but not assigned. [SC2154]
+```
+
+**What the shell does.** With the lines `one` and `two,` as input and `7` as `$1`, it prints `one`, `two`
+and `7`. bash 5.2 and 5.3, ksh, mksh, yash, dash and busybox all set `line` there. In
+`read -r -d x y`, bash, ksh, mksh, zsh and busybox set only `y`.
+
+**Port: diverges.** Deviation `variables-of-commands`. `getModifiedVariableCommand` and
+`getReferencedVariableCommand` in `AnalyzerLib.hs` take the first word for the command, except for
+`builtin`, and don't know `read -d`. Of a word in quotes, they see no assignment and no export.
+`CFG.hs` has rules of its own for the same commands. The port has one function for both,
+`filled_variables` in `facts/command_effects.rs`, and `without_prefixes` in `script/commands.rs` skips
+`builtin` and `command -p`. It also sees `read "x[1]"` as an assignment to `x`, and gives SC2324
+for `typeset x+=1` too.
+
+The harness adds and removes the findings that `variables_of_commands` in
+`crates/conformance/src/deviations/differences.rs` names, and compares the rest.
 
 ## A bats `@test` without a name
 

@@ -17,6 +17,8 @@
 //!
 //! Public entry point: [`build_graph`] (Haskell `buildGraph`).
 use crate::facts::command_effects::commands_for_locals;
+use crate::facts::command_effects::declared_name;
+use crate::facts::command_effects::filled_variables;
 use crate::facts::expansions::get_braced_modifier;
 use crate::facts::expansions::get_braced_reference;
 use crate::facts::expansions::get_index_references;
@@ -26,19 +28,19 @@ use crate::facts::last_commands::LastCommands;
 use crate::facts::pseudo_glob::PseudoGlob;
 use crate::facts::pseudo_glob::pseudo_glob_is_superset_of;
 use crate::facts::pseudo_glob::word_to_exact_pseudo_glob;
+use crate::facts::variables::DataSource;
+use crate::facts::variables::DataType;
 use crate::facts::words::is_closing_file_op;
 use crate::facts::words::will_split;
 use crate::idhash::IdMap;
 use crate::idhash::IdSet;
-use crate::script::commands::get_bsd_opts;
 use crate::script::commands::get_generic_opts;
 use crate::script::commands::get_gnu_opts;
 use crate::script::commands::lookup;
+use crate::script::commands::without_prefixes;
 use crate::script::literals::get_literal_string;
-use crate::script::literals::get_literal_string_def;
 use crate::script::literals::get_unquoted_literal;
 use crate::script::literals::oversimplify_concat;
-use crate::script::names::is_variable_name;
 use crate::script::tree::AssignmentMode;
 use crate::script::tree::CaseClause;
 use crate::script::tree::CaseType;
@@ -105,9 +107,8 @@ use crate::script::tree::InnerToken::TC_Unary;
 use crate::script::tree::Token;
 use crate::shells::dialect::Dialect;
 use crate::shells::feature::Feature;
+use crate::shells::known_commands::DECLARATION_COMMANDS;
 use crate::shells::known_commands::FLAG_DEFINITIONS;
-use crate::shells::known_commands::FLAGS_FOR_MAPFILE;
-use crate::shells::known_commands::FLAGS_FOR_READ;
 use reblessive::Stk;
 use std::cell::OnceCell;
 use std::collections::BTreeMap;
@@ -1739,15 +1740,14 @@ impl Builder {
         stk: &mut Stk,
         cmd_id: Id,
         vars: &[Token],
-        mut words: &[Token],
+        words: &[Token],
         mut literal_cmd: Option<String>,
     ) -> Range {
-        // `builtin cmd ..` is handled as `cmd ..`, however many times it is
-        // repeated.
-        while literal_cmd.as_deref() == Some("builtin") && words.len() > 1 {
-            literal_cmd = get_literal_string(&words[1]);
-            words = &words[1..];
+        let run = without_prefixes(words);
+        if run.len() < words.len() {
+            literal_cmd = get_literal_string(&run[0]);
         }
+        let words = run;
         match literal_cmd.as_deref() {
             Some("exit") => {
                 self.regular_expansion(stk, vars, words, async |b, _stk| b.handle_exit())
@@ -1763,7 +1763,7 @@ impl Builder {
                 })
                 .await
             }
-            Some(name @ ("declare" | "local" | "typeset" | "readonly")) => {
+            Some(name) if DECLARATION_COMMANDS.contains(&name) => {
                 self.handle_declare(stk, cmd_id, name, words).await
             }
             Some("shopt") if names_word(words, "localvar_inherit") => {
@@ -1772,47 +1772,21 @@ impl Builder {
                 })
                 .await
             }
-            Some("printf") => {
+            Some("printf" | "wait" | "mapfile" | "readarray" | "read" | "compgen" | "getopts") => {
                 self.regular_expansion_with_status(stk, cmd_id, vars, words, async |b, _stk| {
-                    b.handle_printf(words)
-                })
-                .await
-            }
-            Some("wait") => {
-                self.regular_expansion_with_status(stk, cmd_id, vars, words, async |b, _stk| {
-                    b.handle_wait(words)
-                })
-                .await
-            }
-            Some("mapfile" | "readarray") => {
-                self.regular_expansion_with_status(stk, cmd_id, vars, words, async |b, _stk| {
-                    b.handle_mapfile(cmd_id, words)
-                })
-                .await
-            }
-            Some("read") => {
-                self.regular_expansion_with_status(stk, cmd_id, vars, words, async |b, _stk| {
-                    b.handle_read(cmd_id, words)
+                    b.handle_filled(cmd_id, words)
                 })
                 .await
             }
             Some(name) if FLAG_DEFINITIONS.contains(&name) => {
                 self.regular_expansion_with_status(stk, cmd_id, vars, words, async |b, _stk| {
-                    b.handle_define(words)
+                    b.handle_filled(cmd_id, words)
                 })
                 .await
             }
-            Some("command") => {
-                if words.len() <= 1 {
-                    self.handle_others(stk, cmd_id, vars, words, literal_cmd)
-                        .await
-                } else {
-                    let lit = get_literal_string(&words[1]);
-                    self.handle_others(stk, cmd_id, vars, &words[1..], lit)
-                        .await
-                }
-            }
             _ => {
+                // `command f` runs no function, but `f() { command f; }` stands in for the program
+                // that others run, so it counts as one that is used.
                 self.handle_others(stk, cmd_id, vars, words, literal_cmd)
                     .await
             }
@@ -1977,32 +1951,9 @@ impl Builder {
         let args = &words[1..];
 
         let opts: Vec<String> = get_generic_opts(args).into_iter().map(|(s, _)| s).collect();
-        let associative = opts.iter().any(|s| s == "A");
-        let array = opts.iter().any(|s| s == "a") || associative;
         let integer = opts.iter().any(|s| s == "i");
         let global = opts.iter().any(|s| s == "g");
-        let export = opts.iter().any(|s| s == "x");
-        let func = opts.iter().any(|s| s == "f" || s == "F");
-        // 'readonly' is like 'declare -r', except it doesn't make variables local
-        let readonly = opts.iter().any(|s| s == "r") || command == "readonly";
-
-        let mut added_props: BTreeSet<CFVariableProp> = BTreeSet::new();
-        if array {
-            added_props.insert(CFVariableProp::CFVPArray);
-        }
-        if integer {
-            added_props.insert(CFVariableProp::CFVPInteger);
-        }
-        if export {
-            added_props.insert(CFVariableProp::CFVPExport);
-        }
-        if associative {
-            added_props.insert(CFVariableProp::CFVPAssociative);
-        }
-        // 'readonly -f' and 'declare -rf' apply to functions, not variables
-        if readonly && !func {
-            added_props.insert(CFVariableProp::CFVPReadonly);
-        }
+        let added_props = declared_properties(command, &opts);
 
         // find "ia" from `declare +i +a`
         let unset_options: String = args
@@ -2067,7 +2018,12 @@ impl Builder {
         // One node each, since `declare a=(1) a=2` changes the variable twice.
         let mut assignments_r = self.new_structural_node();
         for assignment in assignments {
+            let id = assignment.id;
             let next = self.new_node_range(CFNode::CFApplyEffects(vec![assignment]));
+            // With `-i`, the variable is a number before it gets the value.
+            if !integer {
+                self.register_node(id, next);
+            }
             assignments_r = self.link_range(assignments_r, next);
         }
         let added_r = if added.is_empty() {
@@ -2084,154 +2040,22 @@ impl Builder {
         self.link_ranges(before, &[assignments_r, added_r, removed_r, result])
     }
 
-    fn handle_printf(&mut self, words: &[Token]) -> Range {
-        let args = &words[1..];
-        let find_var = (|| {
-            let flags = get_bsd_opts("v:", args)?;
-            let (_flag, arg) = lookup("v", &flags)?;
-            let name = get_literal_string(&arg)?;
-            Some(IdTagged::new(
-                arg.id,
-                CFEffect::CFWriteVariable(name, CFValue::CFValueString),
-            ))
-        })();
-        self.new_node_range(CFNode::CFApplyEffects(find_var.into_iter().collect()))
-    }
-
-    fn handle_wait(&mut self, words: &[Token]) -> Range {
-        let args = &words[1..];
-        let flags = get_generic_opts(args);
-        let find_var = (|| {
-            let (_flag, arg) = lookup("p", &flags)?;
-            let name = get_literal_string(&arg)?;
-            Some(IdTagged::new(
-                arg.id,
-                CFEffect::CFWriteVariable(name, CFValue::CFValueInteger),
-            ))
-        })();
-        self.new_node_range(CFNode::CFApplyEffects(find_var.into_iter().collect()))
-    }
-
-    fn handle_mapfile(&mut self, cmd_id: Id, words: &[Token]) -> Range {
-        let args = &words[1..];
-        let get_from_arg = || -> Option<(Id, String)> {
-            let flags = get_gnu_opts(FLAGS_FOR_MAPFILE, args)?;
-            let (_, arg) = lookup("", &flags)?;
-            let name = get_literal_string(&arg)?;
-            Some((arg.id, name))
-        };
-        let get_from_fallback = || -> Option<(Id, String)> {
-            args.iter().rev().find_map(|c| {
-                let name = get_literal_string(c)?;
-                if is_variable_name(self.dialect, &name) {
-                    Some((c.id, name))
-                } else {
-                    None
-                }
-            })
-        };
-        let (id, name) = get_from_arg()
-            .or_else(get_from_fallback)
-            .unwrap_or_else(|| (cmd_id, "MAPFILE".to_string()));
-        let effect = IdTagged::new(id, CFEffect::CFWriteVariable(name, CFValue::CFValueArray));
-        self.new_node_range(CFNode::CFApplyEffects(vec![effect]))
-    }
-
-    fn handle_read(&mut self, cmd_id: Id, words: &[Token]) -> Range {
-        let args = &words[1..];
-
-        // Trailing run of literal args (or REPLY). Shared fallback, used both
-        // when getGnuOpts fails to parse and when `-a`'s value is not a valid
-        // array literal. Matches AnalyzerLib's getLiteralOfDataType, which
-        // rejects `-`-prefixed values so control falls back to the trailing
-        // literals (e.g. `read -ar foo`: getGnuOpts binds `-a`'s value to the
-        // bundled token `-ar`, which is not a real name, so `foo` is recorded
-        // via this fallback instead of a bogus `-ar` array write).
-        let fallback = |args: &[Token]| -> Vec<IdTagged<CFEffect>> {
-            let mut names: Vec<(Id, String)> = Vec::new();
-            for c in args.iter().rev() {
-                match get_literal_string(c) {
-                    Some(s) => names.push((c.id, s)),
-                    None => break,
-                }
-            }
-            names.reverse();
-            let names_or_default = if names.is_empty() {
-                vec![(cmd_id, "REPLY".to_string())]
-            } else {
-                names
+    /// Gives the variables of `read`, `printf -v` and their like a value.
+    fn handle_filled(&mut self, cmd_id: Id, words: &[Token]) -> Range {
+        let filled = filled_variables(self.dialect, words).into_iter();
+        let effects = filled.filter_map(|filled| {
+            let value = match filled.value {
+                DataType::DataArray(_) => CFValue::CFValueArray,
+                DataType::DataString(DataSource::SourceInteger) => CFValue::CFValueInteger,
+                DataType::DataString(_) => CFValue::CFValueString,
             };
-            let has_dash_a = get_generic_opts(args).iter().any(|(s, _)| s == "a");
-            let value = if has_dash_a {
-                CFValue::CFValueArray
-            } else {
-                CFValue::CFValueString
-            };
-            names_or_default
-                .into_iter()
-                .map(|(id, name)| IdTagged::new(id, CFEffect::CFWriteVariable(name, value.clone())))
-                .collect()
-        };
-
-        // `-a NAME` names a valid array literal. None when there is no `-a`, or
-        // its value is not a literal, or the literal is `-`-prefixed (a bundled
-        // flag such as `-ar`, not a real variable name).
-        let with_array = |flags: &[(String, (Token, Token))]| -> Option<Vec<IdTagged<CFEffect>>> {
-            let (_, token) = lookup("a", flags)?;
-            let name = get_literal_string(&token)?;
-            if name.starts_with('-') {
-                return None;
-            }
-            Some(vec![IdTagged::new(
-                token.id,
-                CFEffect::CFWriteVariable(name, CFValue::CFValueArray),
-            )])
-        };
-        let with_fields = |flags: &[(String, (Token, Token))]| -> Vec<IdTagged<CFEffect>> {
-            flags
-                .iter()
-                .filter_map(|(s, (t, _))| {
-                    if !s.is_empty() {
-                        return None;
-                    }
-                    let name = get_literal_string(t)?;
-                    Some(IdTagged::new(
-                        t.id,
-                        CFEffect::CFWriteVariable(name, CFValue::CFValueString),
-                    ))
-                })
-                .collect()
-        };
-
-        let main: Vec<IdTagged<CFEffect>> = get_gnu_opts(FLAGS_FOR_READ, args).map_or_else(
-            || fallback(args),
-            |flags| {
-                if lookup("a", &flags).is_some() {
-                    // `-a` present: use its array name, else fall back to the
-                    // trailing literal run (the `-a` value wasn't a real name).
-                    with_array(&flags).unwrap_or_else(|| fallback(args))
-                } else {
-                    with_fields(&flags)
-                }
-            },
-        );
-        self.new_node_range(CFNode::CFApplyEffects(main))
-    }
-
-    fn handle_define(&mut self, words: &[Token]) -> Range {
-        let args = &words[1..];
-        let find_var = (|| {
-            let name = args.get(1)?;
-            let str = get_literal_string(name)?;
-            if !is_variable_name(self.dialect, &str) {
-                return None;
-            }
+            let id = filled.word.map_or(cmd_id, |word| word.id);
             Some(IdTagged::new(
-                name.id,
-                CFEffect::CFWriteVariable(str, CFValue::CFValueString),
+                id,
+                CFEffect::CFWriteVariable(filled.name?, value),
             ))
-        })();
-        self.new_node_range(CFNode::CFApplyEffects(find_var.into_iter().collect()))
+        });
+        self.new_node_range(CFNode::CFApplyEffects(effects.collect()))
     }
 }
 
@@ -2250,14 +2074,27 @@ fn names_word(words: &[Token], word: &str) -> bool {
     arguments.any(|t| get_literal_string(t).as_deref() == Some(word))
 }
 
-/// The variable that an argument of `declare` names.
-fn declared_name(dialect: Dialect, argument: &Token) -> Option<String> {
-    if let InnerToken::T_Assignment { var, .. } = &*argument.inner {
-        return Some(var.clone());
+/// What `declare` and its like make of their variables, with these options.
+fn declared_properties(command: &str, opts: &[String]) -> BTreeSet<CFVariableProp> {
+    let has = |flag: &str| opts.iter().any(|opt| opt == flag);
+    let mut properties = BTreeSet::new();
+    if has("a") || has("A") {
+        properties.insert(CFVariableProp::CFVPArray);
     }
-    let text = get_literal_string_def("\0", argument);
-    let name = var_assign_match(dialect, &text).unwrap_or(text);
-    is_variable_name(dialect, &name).then_some(name)
+    if has("A") {
+        properties.insert(CFVariableProp::CFVPAssociative);
+    }
+    if has("i") {
+        properties.insert(CFVariableProp::CFVPInteger);
+    }
+    if has("x") || command == "export" && !has("n") {
+        properties.insert(CFVariableProp::CFVPExport);
+    }
+    // `readonly -f` and `declare -rf` are about functions.
+    if (has("r") || command == "readonly") && !has("f") && !has("F") {
+        properties.insert(CFVariableProp::CFVPReadonly);
+    }
+    properties
 }
 
 /// `toEffects` from `handleDeclare`, appending one argument's effects to `out`.
@@ -2296,55 +2133,32 @@ fn to_effects(
             ));
         }
     } else {
-        let literal = get_literal_string_def("\0", a);
-        let is_known = !literal.contains('\0');
-        let m = var_assign_match(dialect, &literal);
-        let name = m.clone().unwrap_or_else(|| literal.clone());
         out.evaluated.push(a.clone());
-        if !is_variable_name(dialect, &name) {
-            // (pre, [], [], [])
-        } else if m.is_some() && is_known {
-            let after_eq: String = {
-                let rest: String = literal.chars().skip_while(|c| *c != '=').collect();
-                rest.chars().skip(1).collect()
-            };
-            out.assignments.push(IdTagged::new(
-                a.id,
-                w(
-                    name.clone(),
-                    CFValue::CFValueComputed(a.id, vec![CFStringPart::CFStringLiteral(after_eq)]),
-                ),
-            ));
-            out.added.push(IdTagged::new(
-                a.id,
-                CFEffect::CFSetProps(sc, name.clone(), added_props.clone()),
-            ));
-            out.removed.push(IdTagged::new(
-                a.id,
-                CFEffect::CFUnsetProps(sc, name, removed_props.clone()),
-            ));
-        } else if m.is_some() {
+        let Some(name) = declared_name(dialect, a) else {
+            return;
+        };
+        // What stands behind the name, as `=5` in `declare "x=5"`.
+        let literal = get_literal_string(a);
+        let behind = literal.as_ref().map(|text| &text[name.len()..]);
+        if behind != Some("") {
+            let value = behind.and_then(|text| text.strip_prefix('=')).map_or(
+                CFValue::CFValueString,
+                |value| {
+                    let value = CFStringPart::CFStringLiteral(value.to_string());
+                    CFValue::CFValueComputed(a.id, vec![value])
+                },
+            );
             out.assignments
-                .push(IdTagged::new(a.id, w(name.clone(), CFValue::CFValueString)));
-            out.added.push(IdTagged::new(
-                a.id,
-                CFEffect::CFSetProps(sc, name.clone(), added_props.clone()),
-            ));
-            out.removed.push(IdTagged::new(
-                a.id,
-                CFEffect::CFUnsetProps(sc, name, removed_props.clone()),
-            ));
-        } else {
-            // e.g. declare -i x
-            out.added.push(IdTagged::new(
-                a.id,
-                CFEffect::CFSetProps(sc, name.clone(), added_props.clone()),
-            ));
-            out.removed.push(IdTagged::new(
-                a.id,
-                CFEffect::CFUnsetProps(sc, name, removed_props.clone()),
-            ));
+                .push(IdTagged::new(a.id, w(name.clone(), value)));
         }
+        out.added.push(IdTagged::new(
+            a.id,
+            CFEffect::CFSetProps(sc, name.clone(), added_props.clone()),
+        ));
+        out.removed.push(IdTagged::new(
+            a.id,
+            CFEffect::CFUnsetProps(sc, name, removed_props.clone()),
+        ));
     }
 }
 
@@ -2925,15 +2739,6 @@ fn dom(g: &MutGraph, root: Node) -> (Vec<Option<Node>>, Vec<bool>) {
         }
     }
     (idom, has_chain)
-}
-
-/// `variableAssignRegex` match: group 1 of `^([_a-zA-Z][_a-zA-Z0-9]*)=`, with the letters of the
-/// dialect. The `^` matches at each line.
-fn var_assign_match(dialect: Dialect, s: &str) -> Option<String> {
-    s.split('\n')
-        .filter_map(|line| line.split_once('='))
-        .find(|(name, _)| is_variable_name(dialect, name))
-        .map(|(name, _)| name.to_string())
 }
 
 /// `tokenToParts`.

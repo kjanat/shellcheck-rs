@@ -6,11 +6,14 @@ use crate::facts::set_and_shopt::get_set_params;
 use crate::facts::variables::DataSource;
 use crate::facts::variables::DataType;
 use crate::script::commands::command_flag_strings;
-use crate::script::commands::get_bsd_opts as cfg_get_bsd_opts;
+use crate::script::commands::get_bsd_opts;
 use crate::script::commands::get_command_name;
-use crate::script::commands::get_generic_opts as cfg_get_generic_opts;
-use crate::script::commands::get_gnu_opts as cfg_get_gnu_opts;
+use crate::script::commands::get_flags_until_args;
+use crate::script::commands::get_generic_opts;
+use crate::script::commands::get_gnu_opts;
 use crate::script::commands::has_flag;
+use crate::script::commands::lookup;
+use crate::script::commands::without_prefixes;
 use crate::script::literals::get_literal_string;
 use crate::script::literals::get_literal_string_def;
 use crate::script::literals::get_literal_string_ext;
@@ -22,7 +25,10 @@ use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
 use crate::shells::dialect::Dialect;
 use crate::shells::feature::Feature;
+use crate::shells::known_commands::DECLARATION_COMMANDS;
 use crate::shells::known_commands::FLAG_DEFINITIONS;
+use crate::shells::known_commands::FLAGS_FOR_MAPFILE;
+use crate::shells::known_commands::FLAGS_FOR_READ;
 
 /// The assignments `a=x` of a command without a name, each with the variable and its value.
 pub(crate) fn values_of_variables(t: &Token) -> impl Iterator<Item = (&Token, &str, &Token)> {
@@ -95,70 +101,6 @@ pub(crate) fn data_type_from(def: &DefCtor, value: &Token) -> DataType {
     apply_def(&ctor, DataSource::SourceFrom(vec![value.clone()]))
 }
 
-/// `getModifierParam def t`.
-fn get_modifier_param(
-    dialect: Dialect,
-    def: &DefCtor,
-    base: &Token,
-    t: &Token,
-) -> Vec<(Token, Token, String, DataType)> {
-    match &*t.inner {
-        InnerToken::T_Assignment { var, value, .. } => {
-            vec![(
-                base.clone(),
-                t.clone(),
-                var.clone(),
-                data_type_from(def, value),
-            )]
-        }
-        InnerToken::T_NormalWord(_) => {
-            // `getModifierParam def t@T_NormalWord{}`: the *whole* literal has
-            // to be a variable name. `declare foo=bar` is a T_Assignment by the
-            // time it gets here, and a word that merely looks like one
-            // (`declare a\=b`, `declare 'f=1'`) declares nothing.
-            match get_literal_string(t) {
-                Some(name) if is_variable_name(dialect, &name) => vec![(
-                    base.clone(),
-                    t.clone(),
-                    name,
-                    apply_def(def, DataSource::SourceDeclaration),
-                )],
-                _ => vec![],
-            }
-        }
-        _ => vec![],
-    }
-}
-
-fn get_modifier_param_string(
-    dialect: Dialect,
-    base: &Token,
-    t: &Token,
-) -> Vec<(Token, Token, String, DataType)> {
-    get_modifier_param(dialect, &DefCtor::Str, base, t)
-}
-
-/// `getLiteralOfDataType`.
-fn get_literal_of_data_type(
-    base: &Token,
-    t: &Token,
-    d: DataType,
-) -> Option<(Token, Token, String, DataType)> {
-    let s = get_literal_string(t)?;
-    if s.starts_with('-') {
-        return None;
-    }
-    Some((base.clone(), t.clone(), s, d))
-}
-
-fn get_literal_c(base: &Token, t: &Token) -> Option<(Token, Token, String, DataType)> {
-    get_literal_of_data_type(base, t, DataType::DataString(DataSource::SourceExternal))
-}
-
-fn get_literal_array_c(base: &Token, t: &Token) -> Option<(Token, Token, String, DataType)> {
-    get_literal_of_data_type(base, t, DataType::DataArray(DataSource::SourceExternal))
-}
-
 fn let_param_to_literal(
     dialect: Dialect,
     base: &Token,
@@ -179,189 +121,6 @@ fn let_param_to_literal(
             var,
             DataType::DataString(DataSource::SourceFrom(vec![token.clone()])),
         )]
-    }
-}
-
-fn get_flag_assigned_variable(
-    base: &Token,
-    flag_name: &str,
-    source: DataSource,
-    maybe_flags: Option<Vec<(String, (Token, Token))>>,
-) -> Option<(Token, Token, String, DataType)> {
-    let flags = maybe_flags?;
-    let (_, (_flag, value)) = flags.iter().find(|(f, _)| f == flag_name)?;
-    let variable_name = get_literal_string_ext(value, &|_| Some("!".to_string()))?;
-    let base_name: String = variable_name.chars().take_while(|c| *c != '[').collect();
-    let has_index = base_name.chars().count() != variable_name.chars().count();
-    let dt = if has_index {
-        DataType::DataArray(source)
-    } else {
-        DataType::DataString(source)
-    };
-    Some((base.clone(), value.clone(), base_name, dt))
-}
-
-fn get_mapfile_array(
-    dialect: Dialect,
-    base: &Token,
-    rest: &[Token],
-) -> Option<(Token, Token, String, DataType)> {
-    let parse_args = || -> Option<(Token, Token, String, DataType)> {
-        let args = cfg_get_gnu_opts("d:n:O:s:u:C:c:t", rest)?;
-        let non_opts: Vec<&(String, (Token, Token))> =
-            args.iter().filter(|(f, _)| f.is_empty()).collect();
-        match non_opts.first() {
-            None => Some((
-                base.clone(),
-                base.clone(),
-                "MAPFILE".into(),
-                DataType::DataArray(DataSource::SourceExternal),
-            )),
-            Some((_, (_, y))) => {
-                let name = get_literal_string(y)?;
-                if !is_variable_name(dialect, &name) {
-                    return None;
-                }
-                Some((
-                    base.clone(),
-                    y.clone(),
-                    name,
-                    DataType::DataArray(DataSource::SourceExternal),
-                ))
-            }
-        }
-    };
-    let fallback = || -> Option<(Token, Token, String, DataType)> {
-        for tok in rest.iter().rev() {
-            if let Some(name) = get_literal_string(tok)
-                && is_variable_name(dialect, &name)
-            {
-                return Some((
-                    base.clone(),
-                    tok.clone(),
-                    name,
-                    DataType::DataArray(DataSource::SourceExternal),
-                ));
-            }
-        }
-        None
-    };
-    parse_args().or_else(fallback)
-}
-
-fn get_flag_variable(base: &Token, rest: &[Token]) -> Option<(Token, Token, String, DataType)> {
-    if rest.len() >= 2 {
-        let name = get_literal_string(&rest[0])?;
-        Some((
-            base.clone(),
-            rest[0].clone(),
-            format!("FLAGS_{name}"),
-            DataType::DataString(DataSource::SourceExternal),
-        ))
-    } else {
-        None
-    }
-}
-
-/// The `x` of `T_NormalWord _ (T_Literal _ x:_)`: a word's leading literal.
-fn leading_literal(word: &Token) -> Option<&str> {
-    let InnerToken::T_NormalWord(parts) = &*word.inner else {
-        return None;
-    };
-    match &*parts.first()?.inner {
-        InnerToken::T_Literal(s) => Some(s),
-        _ => None,
-    }
-}
-
-/// `getPrintfVariable`.
-fn get_printf_variable(base: &Token, rest: &[Token]) -> Option<(Token, Token, String, DataType)> {
-    get_flag_assigned_variable(
-        base,
-        "v",
-        DataSource::SourceFrom(rest.to_vec()),
-        cfg_get_bsd_opts("v:", rest),
-    )
-}
-
-/// `getCompgenArray`: compgen -V arr stores the completions in the array arr
-/// rather than printing them.
-fn get_compgen_array(
-    dialect: Dialect,
-    base: &Token,
-    rest: &[Token],
-) -> Option<(Token, Token, String, DataType)> {
-    let flags = cfg_get_generic_opts(rest);
-    let (_, (_, value)) = flags.iter().find(|(f, _)| f == "V")?;
-    let name = get_literal_string(value)?;
-    if !crate::script::names::is_variable_name(dialect, &name) {
-        return None;
-    }
-    Some((
-        base.clone(),
-        value.clone(),
-        name,
-        DataType::DataArray(DataSource::SourceExternal),
-    ))
-}
-
-/// `getWaitVariable`.
-fn get_wait_variable(base: &Token, rest: &[Token]) -> Option<(Token, Token, String, DataType)> {
-    get_flag_assigned_variable(
-        base,
-        "p",
-        DataSource::SourceInteger,
-        Some(cfg_get_generic_opts(rest)),
-    )
-}
-
-/// `forDeclare`, with its `declaredVars`.
-fn for_declare(
-    dialect: Dialect,
-    base: &Token,
-    rest: &[Token],
-    has: &dyn Fn(&str) -> bool,
-) -> Vec<(Token, Token, String, DataType)> {
-    if has("F") || has("f") || has("p") {
-        return vec![];
-    }
-    let def = if has("a") || has("A") {
-        DefCtor::Arr
-    } else {
-        DefCtor::Str
-    };
-    rest.iter()
-        .flat_map(|t| get_modifier_param(dialect, &def, base, t))
-        .collect()
-}
-
-/// The `"read"` case of `getModifiedVariableCommand`.
-fn get_read_variables(base: &Token, rest: &[Token]) -> Vec<(Token, Token, String, DataType)> {
-    let fallback = || -> Vec<(Token, Token, String, DataType)> {
-        let mut v = Vec::new();
-        for tok in rest.iter().rev() {
-            match get_literal_c(base, tok) {
-                Some(a) => v.push(a),
-                None => break,
-            }
-        }
-        v
-    };
-    let Some(parsed) = cfg_get_gnu_opts("sreu:n:N:i:p:a:t:", rest) else {
-        return fallback();
-    };
-    match parsed.iter().find(|(f, _)| f == "a") {
-        // Haskell: `Just (_, var) -> (:[]) <$> getLiteralArray var`
-        // inside `fromMaybe fallback $ do ...`. When getLiteralArray
-        // is Nothing (non-literal, or `-`-prefixed such as the
-        // bundled `-ar` in `read -ar foo`), the whole `do` is Nothing
-        // and control falls back to the trailing-literal run.
-        Some((_, (_, var))) => get_literal_array_c(base, var).map_or_else(fallback, |a| vec![a]),
-        None => parsed
-            .iter()
-            .filter(|(f, _)| f.is_empty())
-            .filter_map(|(_, (_, v))| get_literal_c(base, v))
-            .collect(),
     }
 }
 
@@ -390,108 +149,225 @@ fn get_bats_run_variables(args: &[Token]) -> Vec<(&'static str, DataType)> {
     variables
 }
 
-/// `getModifiedVariableCommand` — `base` is the `T_SimpleCommand`, `words[0]` its name.
-pub(crate) fn get_modified_variable_command(
-    dialect: Dialect,
-    base: &Token,
-    mut words: &[Token],
-) -> Vec<(Token, Token, String, DataType)> {
-    // first word's leading literal is the command name x; `builtin cmd ..`
-    // is `cmd ..`, however many times it is repeated.
-    let x = loop {
-        let Some(x) = words.first().and_then(leading_literal) else {
-            return vec![];
-        };
-        if x != "builtin" {
-            break x;
-        }
-        words = &words[1..];
-    };
-    let rest = &words[1..];
-    let flags = command_flag_strings(words);
-    let has = |f: &str| flags.iter().any(|s| s == f);
+/// The variable that a word of `declare` and its like names: `x` in `x`, `x=1` and `"x=$y"`.
+pub(crate) fn declared_name(dialect: Dialect, word: &Token) -> Option<String> {
+    if let InnerToken::T_Assignment { var, .. } = &*word.inner {
+        return Some(var.clone());
+    }
+    let text = text_with_gaps(word);
+    let end = text.find(|c| !is_variable_char(dialect, c));
+    let (name, behind) = text.split_at(end.unwrap_or(text.len()));
+    let is_one = behind.is_empty() || behind.starts_with(['=', '[']) || behind.starts_with("+=");
+    (is_one && is_variable_name(dialect, name)).then(|| name.to_string())
+}
 
-    let result: Vec<(Token, Token, String, DataType)> = match x {
-        "read" => get_read_variables(base, rest),
-        "run" => get_bats_run_variables(rest)
-            .into_iter()
-            .map(|(name, value)| (base.clone(), base.clone(), name.to_string(), value))
-            .collect(),
-        "getopts" => {
-            if rest.len() >= 2 {
-                get_literal_c(base, &rest[1]).into_iter().collect()
-            } else {
-                vec![]
+/// The text of a word, with a character that no name has for each expansion in it.
+fn text_with_gaps(word: &Token) -> String {
+    let part = |part: &InnerToken| match part {
+        InnerToken::T_Glob(text) => Some(text.clone()),
+        _ => Some("\0".to_string()),
+    };
+    get_literal_string_ext(word, &part).unwrap_or_default()
+}
+
+/// A variable that a command gives a value.
+pub(crate) struct Filled {
+    /// The word that names it, or none if the command chooses it.
+    pub(crate) word: Option<Token>,
+    /// `None` where the word shows no name, as in `read "$x"`.
+    pub(crate) name: Option<String>,
+    pub(crate) value: DataType,
+}
+
+/// The variables that `read`, `printf -v` and their like fill, for the words of such a command.
+pub(crate) fn filled_variables(dialect: Dialect, words: &[Token]) -> Vec<Filled> {
+    use DataSource::SourceExternal;
+    use DataSource::SourceFrom;
+    use DataSource::SourceInteger;
+    use DataType::DataArray;
+    use DataType::DataString;
+    let Some((name, args)) = words.split_first() else {
+        return Vec::new();
+    };
+    let Some(name) = get_literal_string(name) else {
+        return Vec::new();
+    };
+    let in_word = |word: &Token, value: DataType| {
+        let text = text_with_gaps(word);
+        let (name, index) = text.split_at(text.find('[').unwrap_or(text.len()));
+        let is_one = is_variable_name(dialect, name) && (index.is_empty() || index.ends_with(']'));
+        Filled {
+            word: Some(word.clone()),
+            name: is_one.then(|| name.to_string()),
+            value: match value {
+                DataString(source) if !index.is_empty() => DataArray(source),
+                value => value,
+            },
+        }
+    };
+    let behind = |flag: &str, options: Option<Vec<(String, (Token, Token))>>, value: DataType| {
+        let options = options.unwrap_or_default();
+        let value_of = lookup(flag, &options).map(|(_, word)| in_word(&word, value));
+        value_of.into_iter().collect()
+    };
+    let without_a_name = |name: &str, value: DataType| {
+        let name = Some(name.to_string());
+        let word = None;
+        vec![Filled { word, name, value }]
+    };
+    match name.as_str() {
+        "read" => {
+            let filled = read_variables(args);
+            if filled.is_empty() {
+                return without_a_name("REPLY", DataString(SourceExternal));
+            }
+            filled
+                .iter()
+                .map(|(word, value)| in_word(word, value.clone()))
+                .collect()
+        }
+        "mapfile" | "readarray" => {
+            let value = DataArray(SourceExternal);
+            let options = get_gnu_opts(FLAGS_FOR_MAPFILE, args);
+            let word = options.map_or_else(
+                || {
+                    let mut last = args.iter().rev();
+                    let word = last.find(|word| in_word(word, value.clone()).name.is_some());
+                    word.cloned()
+                },
+                |options| lookup("", &options).map(|(word, _)| word),
+            );
+            match word {
+                Some(word) => vec![in_word(&word, value)],
+                None => without_a_name("MAPFILE", value),
             }
         }
-        "let" => rest
+        "printf" => behind(
+            "v",
+            get_bsd_opts("v:", args),
+            DataString(SourceFrom(args.to_vec())),
+        ),
+        "wait" => behind("p", Some(get_generic_opts(args)), DataString(SourceInteger)),
+        // It puts the completions in the array, and prints none.
+        "compgen" => behind("V", Some(get_generic_opts(args)), DataArray(SourceExternal)),
+        "getopts" => {
+            let word = args.get(1).into_iter();
+            word.map(|word| in_word(word, DataString(SourceExternal)))
+                .collect()
+        }
+        name if FLAG_DEFINITIONS.contains(&name) => {
+            let flag = args.first().filter(|_| args.len() > 1).into_iter();
+            flag.map(|word| Filled {
+                word: Some(word.clone()),
+                name: get_literal_string(word).map(|name| format!("FLAGS_{name}")),
+                value: DataString(SourceExternal),
+            })
+            .collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// The words that name the variables of a `read`.
+fn read_variables(args: &[Token]) -> Vec<(Token, DataType)> {
+    let text = || DataType::DataString(DataSource::SourceExternal);
+    let array = || DataType::DataArray(DataSource::SourceExternal);
+    let is_an_option =
+        |word: &Token| get_literal_string(word).is_some_and(|word| word.starts_with('-'));
+    let options = get_gnu_opts(FLAGS_FOR_READ, args);
+    let named = options.as_ref().and_then(|options| lookup("a", options));
+    if let Some((_, word)) = named.as_ref().filter(|(_, word)| !is_an_option(word)) {
+        return vec![(word.clone(), array())];
+    }
+    if let Some(options) = options.filter(|_| named.is_none()) {
+        let words = options.into_iter().filter(|(flag, _)| flag.is_empty());
+        return words.map(|(_, (word, _))| (word, text())).collect();
+    }
+    // `read -ar x`, or an option that this shell doesn't have. The words at the end then are the names.
+    let is_a_name =
+        |word: &&Token| get_literal_string(word).is_some_and(|word| !word.starts_with('-'));
+    let count = args.iter().rev().take_while(is_a_name).count();
+    let flags = get_flags_until_args(&|word| word == "--", args);
+    let is_array = flags.iter().any(|(_, flag)| flag == "a" || flag == "A");
+    let value = || if is_array { array() } else { text() };
+    let words = args[args.len() - count..].iter();
+    words.map(|word| (word.clone(), value())).collect()
+}
+
+/// `getModifiedVariableCommand`: the variables that the command `base` with these words sets. Each
+/// with the word that names it, and its value.
+pub fn get_modified_variable_command(
+    dialect: Dialect,
+    base: &Token,
+    words: &[Token],
+) -> Vec<(Token, Token, String, DataType)> {
+    let words = without_prefixes(words);
+    let Some(name) = words.first().and_then(get_literal_string) else {
+        return Vec::new();
+    };
+    let args = &words[1..];
+    let flags = command_flag_strings(words);
+    let has = |flags_of: &[&str]| flags.iter().any(|flag| flags_of.contains(&flag.as_str()));
+    let at_base = |name: &str, value| (base.clone(), base.clone(), name.to_string(), value);
+    match name.as_str() {
+        "run" => get_bats_run_variables(args)
+            .into_iter()
+            .map(|(name, value)| at_base(name, value))
+            .collect(),
+        "let" => args
             .iter()
             .flat_map(|t| let_param_to_literal(dialect, base, t))
             .collect(),
-        "export" => {
-            if has("f") {
-                vec![]
+        "export" | "readonly" if has(&["f"]) || name == "readonly" && has(&["p"]) => Vec::new(),
+        "declare" | "typeset" if has(&["F", "f", "p"]) => Vec::new(),
+        name if DECLARATION_COMMANDS.contains(&name) => {
+            let has_an_array = name != "export" && has(&["a", "A"]);
+            let def = if has_an_array {
+                DefCtor::Arr
             } else {
-                rest.iter()
-                    .flat_map(|t| get_modifier_param_string(dialect, base, t))
-                    .collect()
-            }
+                DefCtor::Str
+            };
+            let words = args.iter();
+            words
+                .filter_map(|word| {
+                    let variable = declared_name(dialect, word)?;
+                    let value = match &*word.inner {
+                        InnerToken::T_Assignment { value, .. } => data_type_from(&def, value),
+                        _ if text_with_gaps(word) == variable => {
+                            apply_def(&def, DataSource::SourceDeclaration)
+                        }
+                        _ => apply_def(&def, DataSource::SourceFrom(vec![word.clone()])),
+                    };
+                    Some((base.clone(), word.clone(), variable, value))
+                })
+                .collect()
         }
-        "declare" | "typeset" => for_declare(dialect, base, rest, &has),
-        "local" => rest
-            .iter()
-            .flat_map(|t| get_modifier_param_string(dialect, base, t))
-            .collect(),
-        "readonly" => {
-            if has("f") || has("p") {
-                vec![]
-            } else {
-                rest.iter()
-                    .flat_map(|t| get_modifier_param_string(dialect, base, t))
-                    .collect()
-            }
-        }
-        "set" => get_set_params(dialect, rest)
+        "set" => get_set_params(dialect, args)
             .map(|params| {
-                (
-                    base.clone(),
-                    base.clone(),
-                    "@".into(),
-                    DataType::DataString(DataSource::SourceFrom(params.to_vec())),
-                )
+                let value = DataType::DataString(DataSource::SourceFrom(params.to_vec()));
+                at_base("@", value)
             })
             .into_iter()
             .collect(),
-        "printf" => get_printf_variable(base, rest).into_iter().collect(),
-        "wait" => get_wait_variable(base, rest).into_iter().collect(),
-        "mapfile" | "readarray" => get_mapfile_array(dialect, base, rest).into_iter().collect(),
-        "compgen" => get_compgen_array(dialect, base, rest).into_iter().collect(),
-        name if FLAG_DEFINITIONS.contains(&name) => {
-            get_flag_variable(base, rest).into_iter().collect()
-        }
-        _ => vec![],
-    };
-    result
-        .into_iter()
-        .filter(|(_, _, s, _)| !s.starts_with('-'))
-        .collect()
+        _ => filled_variables(dialect, words)
+            .into_iter()
+            .filter_map(|filled| {
+                let word = filled.word.unwrap_or_else(|| base.clone());
+                Some((base.clone(), word, filled.name?, filled.value))
+            })
+            .collect(),
+    }
 }
 
-fn get_reference(t: &Token) -> Vec<(Token, Token, String)> {
-    match &*t.inner {
-        InnerToken::T_Assignment { var, .. } => vec![(t.clone(), t.clone(), var.clone())],
-        InnerToken::T_NormalWord(parts) => {
-            // `T_NormalWord [T_Literal name]` where not "-"-prefixed.
-            if parts.len() == 1
-                && let InnerToken::T_Literal(name) = &*parts[0].inner
-                && !name.starts_with('-')
-            {
-                return vec![(t.clone(), t.clone(), name.clone())];
-            }
-            vec![]
-        }
-        _ => vec![],
-    }
+/// The variables that `export` and its like name, each with its word.
+fn references_in(
+    dialect: Dialect,
+    words: &[Token],
+) -> impl Iterator<Item = (Token, Token, String)> + '_ {
+    words.iter().filter_map(move |word| {
+        let name = declared_name(dialect, word)?;
+        Some((word.clone(), word.clone(), name))
+    })
 }
 
 /// `getReferencedVariableCommand`.
@@ -503,17 +379,18 @@ pub(crate) fn get_referenced_variable_command(
         InnerToken::T_SimpleCommand { words, .. } if !words.is_empty() => words,
         _ => return vec![],
     };
-    let Some(x) = words.first().and_then(leading_literal) else {
+    let words = without_prefixes(words);
+    let Some(x) = words.first().and_then(get_literal_string) else {
         return vec![];
     };
     let rest = &words[1..];
     let flags = command_flag_strings(words);
     let has = |f: &str| flags.iter().any(|s| s == f);
 
-    match x {
+    match x.as_str() {
         "declare" | "typeset" => {
             if (has("x") || has("p")) && !(has("f") || has("F")) {
-                rest.iter().flat_map(get_reference).collect()
+                references_in(dialect, rest).collect()
             } else {
                 vec![]
             }
@@ -522,12 +399,12 @@ pub(crate) fn get_referenced_variable_command(
             if has("f") {
                 vec![]
             } else {
-                rest.iter().flat_map(get_reference).collect()
+                references_in(dialect, rest).collect()
             }
         }
         "local" => {
             if has("x") {
-                rest.iter().flat_map(get_reference).collect()
+                references_in(dialect, rest).collect()
             } else {
                 vec![]
             }

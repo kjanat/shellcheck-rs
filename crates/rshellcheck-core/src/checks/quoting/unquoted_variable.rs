@@ -27,6 +27,7 @@ use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
 use crate::shells::known_variables::is_special_variable_without_spaces;
 
+/// SC2086 for an expansion that the shell can split.
 pub fn check_spacefulness_cfg(params: &Parameters, token: &Token, out: &mut Out) {
     check_spacefulness_cfg_impl(true, params, token, out);
 }
