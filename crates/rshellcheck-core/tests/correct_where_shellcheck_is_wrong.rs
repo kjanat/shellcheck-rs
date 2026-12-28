@@ -2720,6 +2720,10 @@ fn a_name_can_have_text_around_it() {
         "for n in {x,y}_a; do printf -v \"$n\" 5; done; echo \"$x_a$y_a\"",
         "for n in {1..3}; do printf -v \"x$n\" 5; done; echo \"$x1$x2\"",
         "for n in {a..c}; do printf -v \"x$n\" 5; done; echo \"$xa$xb\"",
+        "f() { local n=; printf -v \"${n}x\" 5; }; f; echo \"$x\"",
+        "f() { local n=x; g; printf -v \"$n\" 5; }; g() { n=y; }; f; echo \"$y\"",
+        "f() { local n=; g; printf -v \"$n\" 5; }; g() { h; }; h() { n=y; }; f; echo \"$y\"",
+        "f() { local n=x; g; }; g() { printf -v \"$n\" 5; }; f; echo \"$x\"",
         "f() { local n=${1:-x}; printf -v \"$n\" 5; }; f y; echo \"$y\"",
     ] {
         let found = codes(Shell::Bash, script);
@@ -2728,6 +2732,10 @@ fn a_name_can_have_text_around_it() {
     for script in [
         "f() { printf -v \"${1}_a\" 5; }; f x; echo \"$x_a$x\"",
         "f() { eval \"$1_a=5\"; }; f x; echo \"$x_a$x\"",
+        // The function has an `n` of its own.
+        "n=a; f() { local n=; printf -v \"${n}x\" 5; }; f; echo \"$x$ax\"",
+        "f() { local n=x; g; printf -v \"$n\" 5; }; g() { local n=y; }; f; echo \"$x$y\"",
+        "f() { local n=x; printf -v \"$n\" 5; }; g() { n=y; }; g; f; echo \"$x$y\"",
         "f() { printf -v \"$1$2\" 5; }; f a b; f c d; echo \"$ab$cd$ad\"",
         "for n in {1..3}; do printf -v \"x$n\" 5; done; echo \"$x1$x_a\"",
         "f() { printf -v \"$1$#\" 5; }; f x; echo \"$x1$x_a\"",

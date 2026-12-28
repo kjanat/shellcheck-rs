@@ -4,6 +4,7 @@ use crate::analyzer_lib::StackData;
 use crate::analyzer_lib::arguments;
 use crate::analyzer_lib::get_all_flags;
 use crate::analyzer_lib::get_command_name;
+use crate::analyzer_lib::makes_local;
 use crate::ast::InnerToken;
 use crate::ast::Token;
 use crate::ast_lib::get_literal_string;
@@ -67,27 +68,48 @@ struct Function<'a> {
     assignments: Vec<(&'a str, &'a [Token])>,
     /// The variables that a command such as `read` gives a text that the script doesn't show.
     filled: HashSet<String>,
+    /// The variables that the function makes its own.
+    own: HashSet<String>,
+    /// The commands that it runs, some of which are functions.
+    commands: Vec<String>,
     /// Whether `$1` can be another argument than the first one.
     shifts: bool,
 }
 
 impl<'a> Function<'a> {
-    fn add(&mut self, t: &'a Token) {
+    fn add(&mut self, params: &Parameters, t: &'a Token) {
         match &*t.inner {
             InnerToken::T_Assignment { var, value, .. } => {
                 self.assignments.push((var, std::slice::from_ref(value)));
             }
             InnerToken::T_ForIn { var, items, .. } => self.assignments.push((var, items)),
-            InnerToken::T_SimpleCommand { .. } => match get_command_name(t).as_deref() {
-                Some("shift" | "set") => self.shifts = true,
-                Some("read" | "mapfile" | "readarray" | "printf" | "getopts") => {
-                    let texts = arguments(t).iter().filter_map(get_literal_string);
-                    self.filled.extend(texts);
+            InnerToken::T_SimpleCommand { .. } => {
+                let Some(name) = get_command_name(t) else {
+                    return;
+                };
+                let words = arguments(t).iter();
+                match name.as_str() {
+                    "shift" | "set" => self.shifts = true,
+                    "read" | "mapfile" | "readarray" | "printf" | "getopts" => {
+                        self.filled.extend(words.filter_map(get_literal_string));
+                    }
+                    _ if makes_local(params, t) => {
+                        self.own.extend(words.filter_map(|word| match &*word.inner {
+                            InnerToken::T_Assignment { var, .. } => Some(var.clone()),
+                            _ => get_literal_string(word),
+                        }));
+                    }
+                    _ => {}
                 }
-                _ => {}
-            },
+                self.commands.push(name);
+            }
             _ => {}
         }
+    }
+
+    /// Whether it gives `variable` a text.
+    fn sets(&self, variable: &str) -> bool {
+        self.filled.contains(variable) || self.assignments.iter().any(|(var, _)| *var == variable)
     }
 }
 
@@ -158,6 +180,10 @@ impl<'a> Names<'a> {
 
     /// What `variable` can hold in the function `scope`.
     fn texts_of(&self, variable: &str, scope: Scope<'a>) -> Vec<Vec<Piece<'a>>> {
+        let has_its_own = |scope: Scope<'a>| {
+            let function = self.functions.get(&scope);
+            function.is_some_and(|of| of.own.contains(variable))
+        };
         let assigned_in = |scope: Scope<'a>| {
             let assignments = self.functions.get(&scope).map(|of| &of.assignments);
             assignments
@@ -168,27 +194,57 @@ impl<'a> Names<'a> {
                 .flat_map(|word| texts(self.dialect, word, scope))
                 .collect::<Vec<_>>()
         };
-        // `local n=` only makes the variable.
-        let is_shown = |found: &[Vec<Piece>]| {
-            let is_empty = |piece: &Piece| matches!(piece, Piece::Text(text) if text.is_empty());
-            found.iter().any(|pieces| !pieces.iter().all(is_empty))
-        };
-        let is_filled_in = |scope| {
-            let function: Option<&Function> = self.functions.get(&scope);
-            function.is_some_and(|of| of.filled.contains(variable))
-        };
-        let mut found = assigned_in(scope);
-        let is_filled = if is_shown(&found) {
-            is_filled_in(scope)
+        let is_empty = |piece: &Piece| matches!(piece, Piece::Text(text) if text.is_empty());
+        let is_shown =
+            |found: &[Vec<Piece>]| found.iter().any(|pieces| !pieces.iter().all(is_empty));
+        let functions = self.functions.iter();
+        let (mut setters, mut others): (Vec<_>, Vec<_>) = functions
+            .filter(|(function, of)| **function == scope || of.sets(variable))
+            .map(|(function, _)| *function)
+            .partition(|function| *function == scope);
+        if !others.is_empty() {
+            // What it calls sets the same variable, unless that has one of its own.
+            let called = self.called_by(scope);
+            let is_the_same =
+                |function: &Scope<'a>| called.contains(function) && !has_its_own(*function);
+            setters.extend(others.extract_if(.., |function| is_the_same(function)));
+        }
+        let mut found: Vec<_> = setters.iter().copied().flat_map(assigned_in).collect();
+        let is_known = if has_its_own(scope) {
+            !found.is_empty()
         } else {
-            let scopes = || self.functions.keys().copied();
-            found.extend(scopes().flat_map(assigned_in));
-            scopes().any(is_filled_in)
+            if !is_shown(&found) {
+                // The variable of the script, or of a function that calls this one.
+                found.extend(others.iter().copied().flat_map(assigned_in));
+                setters.append(&mut others);
+            }
+            is_shown(&found)
         };
-        if is_filled || !is_shown(&found) {
+        let is_filled = setters.iter().any(|function| {
+            let function = self.functions.get(function);
+            function.is_some_and(|of| of.filled.contains(variable))
+        });
+        if is_filled || !is_known {
             found.push(vec![Piece::Value("@".to_string(), scope)]);
         }
         found
+    }
+
+    /// The functions that `scope` calls, also through another one.
+    fn called_by(&self, scope: Scope<'a>) -> HashSet<Scope<'_>> {
+        let mut called = HashSet::new();
+        let mut pending = vec![scope];
+        while let Some(of) = pending.pop().and_then(|scope| self.functions.get(&scope)) {
+            for command in &of.commands {
+                let function = self.functions.get_key_value(&Some(command.as_str()));
+                if let Some((function, _)) = function
+                    && called.insert(*function)
+                {
+                    pending.push(*function);
+                }
+            }
+        }
+        called
     }
 
     /// `name` with the arguments of each call of the function `scope`.
@@ -457,7 +513,7 @@ pub(super) fn reached_by_name<'a>(
             scope = Some(name.as_str());
         }
         let function = found.functions.entry(scope).or_default();
-        function.add(t);
+        function.add(params, t);
         function
             .names
             .extend(names_used(dialect, t, access, &references, scope));
