@@ -9,7 +9,6 @@ use crate::checks::finding::warn;
 use crate::facts::context::Parameters;
 use crate::facts::data_flow::NumericalStatus;
 use crate::facts::expansions::get_braced_reference;
-use crate::facts::variables::StackData;
 use crate::facts::words::is_quotes;
 use crate::script::keywords::ARITHMETIC_BINARY_TEST_OPS;
 use crate::script::literals::get_literal_string_def;
@@ -105,9 +104,8 @@ pub fn check_number_comparisons(params: &Parameters, t: &Token, out: &mut Out) {
     if ARITHMETIC_BINARY_TEST_OPS.contains(&op) {
         check_decimals(params, typ, lhs, out);
         check_decimals(params, typ, rhs, out);
-        let assigned = assigned_variables(params);
-        check_string(params, typ, op, lhs, &assigned, out);
-        check_string(params, typ, op, rhs, &assigned, out);
+        check_string(params, typ, op, lhs, out);
+        check_string(params, typ, op, rhs, out);
     }
 }
 
@@ -233,18 +231,6 @@ fn is_non_num(t: &Token) -> bool {
     !only_literal_string(t).chars().all(num_char)
 }
 
-/// The set of variable names assigned anywhere per the linear `variableFlow`.
-fn assigned_variables(params: &Parameters) -> Vec<String> {
-    params
-        .variable_flow
-        .iter()
-        .filter_map(|sd| match sd {
-            StackData::Assignment(_, _, name, _) => Some(name.clone()),
-            _ => None,
-        })
-        .collect()
-}
-
 /// Whether `[ 1.5 -lt 2 ]`, or `[[ 1.5 -lt 2 ]]`, compares the numbers.
 fn compares_fractions(dialect: Dialect, brackets: ConditionType) -> bool {
     dialect.has(match brackets {
@@ -264,14 +250,7 @@ fn check_decimals(params: &Parameters, typ: ConditionType, hs: &Token, out: &mut
     }
 }
 
-fn check_string(
-    params: &Parameters,
-    typ: ConditionType,
-    op: &str,
-    t: &Token,
-    assigned: &[String],
-    out: &mut Out,
-) {
+fn check_string(params: &Parameters, typ: ConditionType, op: &str, t: &Token, out: &mut Out) {
     let as_string = get_literal_string_def("\0", t);
     let is_var = is_variable_name(params.dialect, &as_string);
     let kind = if is_var {
@@ -299,7 +278,7 @@ fn check_string(
             // Warn if: not a variable name, OR any part is quoted, OR it is not
             // a recognized (assigned) variable name.
             let any_quotes = get_word_parts(t).iter().any(|p| is_quotes(p));
-            if !is_var || any_quotes || !assigned.iter().any(|v| v == &as_string) {
+            if !is_var || any_quotes || !params.assigns(&as_string) {
                 warn(
                     out,
                     t.id(),

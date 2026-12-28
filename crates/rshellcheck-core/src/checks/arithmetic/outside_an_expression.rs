@@ -5,7 +5,6 @@
 use crate::checks::finding::Out;
 use crate::checks::finding::warn;
 use crate::facts::context::Parameters;
-use crate::facts::variables::StackData;
 use crate::script::literals::get_literal_string_ext;
 use crate::script::names::is_variable_char;
 use crate::script::names::is_variable_start_char;
@@ -52,15 +51,7 @@ pub fn check_wrong_arithmetic_assignment(params: &Parameters, t: &Token, out: &m
     let Some((var, op)) = match_wrong_arith(params.dialect, &str) else {
         return;
     };
-    let references: std::collections::HashSet<&str> = params
-        .variable_flow
-        .iter()
-        .filter_map(|sd| match sd {
-            StackData::Assignment(_, _, name, _) => Some(name.as_str()),
-            _ => None,
-        })
-        .collect();
-    if references.contains(var.as_str()) {
+    if params.assigns(&var) {
         warn(
             out,
             value.id(),

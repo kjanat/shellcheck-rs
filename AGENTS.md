@@ -57,6 +57,7 @@ facts/               What is true about this script?
   variables.rs         where each variable is set and used
   scopes.rs            what is left of a variable after a subshell or function
   places.rs            in a function, loop or subshell, and whether it always runs
+  positional_parameters.rs  which functions use `$1`, `$2`, ..
   returned_status.rs   whether a function returns the status of a command
   control_flow.rs      which code runs after which
   data_flow.rs         what is in each variable when that code runs

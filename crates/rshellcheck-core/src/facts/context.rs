@@ -82,6 +82,8 @@ pub struct Parameters {
     pub(crate) status_substitutions: std::cell::RefCell<IdMap<Id, Option<Id>>>,
     /// [`Parameters::function_names`] fills it.
     function_names: std::cell::OnceCell<std::collections::HashSet<String>>,
+    /// [`Parameters::assigns`] fills it.
+    assigned_names: std::cell::OnceCell<std::collections::HashSet<String>>,
     /// [`Parameters::placed`] fills it.
     placed: std::cell::OnceCell<Vec<Placed>>,
     /// [`Parameters::associative_arrays`] fills it.
@@ -152,6 +154,18 @@ impl Parameters {
             });
             names
         })
+    }
+
+    /// Whether something in the script sets the variable, also `read` or `coproc`.
+    pub(crate) fn assigns(&self, name: &str) -> bool {
+        let names = self.assigned_names.get_or_init(|| {
+            let assigned = |data: &StackData| match data {
+                StackData::Assignment(_, _, name, _) => Some(name.clone()),
+                _ => None,
+            };
+            self.variable_flow.iter().filter_map(assigned).collect()
+        });
+        names.contains(name)
     }
 
     /// Whether `name` can be an associative array where the shell comes to `t`.
@@ -476,6 +490,7 @@ pub fn make_parameters_as(
         list_heads: std::cell::RefCell::default(),
         status_substitutions: std::cell::RefCell::default(),
         function_names: std::cell::OnceCell::default(),
+        assigned_names: std::cell::OnceCell::default(),
         placed: std::cell::OnceCell::default(),
         associative_arrays: std::cell::OnceCell::default(),
     }

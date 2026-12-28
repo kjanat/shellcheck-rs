@@ -10,7 +10,6 @@ use crate::facts::context::Parameters;
 use crate::facts::expansions::after_an_index;
 use crate::facts::expansions::get_braced_modifier;
 use crate::facts::expansions::get_braced_reference;
-use crate::facts::variables::StackData;
 use crate::facts::words::is_glob;
 use crate::facts::words::is_only_redirection;
 use crate::script::commands::arguments;
@@ -167,19 +166,9 @@ fn check_test_op(
     });
 }
 
-/// `isAssigned var = any f (variableFlow params)`: every assignment the flow
-/// knows about, so `read _` and `coproc` count as much as `_=`.
-fn is_assigned(p: &Parameters, name: &str) -> bool {
-    p.variable_flow
-        .iter()
-        .any(|x| matches!(x, StackData::Assignment(_, _, var, _) if var == name))
-}
-
 /// SC3028, for a variable that bash sets and this shell does not.
 fn check_bash_variable(out: &mut Out, p: &Parameters, id: Id, var: &str) {
-    if BASH_DYNAMIC_VARIABLES.contains(&var)
-        || (BASH_VARIABLES.contains(&var) && !is_assigned(p, var))
-    {
+    if BASH_DYNAMIC_VARIABLES.contains(&var) || (BASH_VARIABLES.contains(&var) && !p.assigns(var)) {
         warn_unlisted(out, p, id, 3028, &format!("{var} is"), |b| {
             b.variables.contains(&var)
         });

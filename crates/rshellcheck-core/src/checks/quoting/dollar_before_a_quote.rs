@@ -7,8 +7,6 @@ use crate::checks::finding::fix_with;
 use crate::checks::finding::replace_start;
 use crate::checks::finding::warn_with_fix;
 use crate::facts::context::Parameters;
-use crate::facts::variables::StackData;
-use crate::script::names::is_variable_char;
 use crate::script::names::is_variable_name;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
@@ -35,8 +33,8 @@ pub fn check_translated_string_variable(params: &Parameters, t: &Token, out: &mu
     if let InnerToken::T_DollarDoubleQuoted(list) = &*t.inner
         && list.len() == 1
         && let InnerToken::T_Literal(s) = &*list[0].inner
-        && s.chars().all(|c| is_variable_char(params.dialect, c))
-        && translated_assignments(params).contains(s)
+        && is_variable_name(params.dialect, s)
+        && params.assigns(s)
     {
         let fix = fix_with(vec![replace_start(params, t.id(), 2, "\"$")]);
         warn_with_fix(
@@ -47,18 +45,6 @@ pub fn check_translated_string_variable(params: &Parameters, t: &Token, out: &mu
             fix,
         );
     }
-}
-
-fn translated_assignments(params: &Parameters) -> std::collections::HashSet<String> {
-    let mut set = std::collections::HashSet::new();
-    for sd in &params.variable_flow {
-        if let StackData::Assignment(_, _, name, _) = sd
-            && is_variable_name(params.dialect, name)
-        {
-            set.insert(name.clone());
-        }
-    }
-    set
 }
 
 #[cfg(test)]
