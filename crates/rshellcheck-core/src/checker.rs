@@ -235,9 +235,9 @@ fn clarify_parse_errors(notes: &mut Vec<ParseNote>) {
     // token. Naming a nonexistent enclosing command is less useful than just
     // showing the actual failing construct there.
     notes.retain(|n| n.code != 1009 || !failed_at.contains(&n.start));
-    let arithmetic = notes
-        .iter()
-        .any(|n| n.code == 1073 && n.message.contains("((..))"));
+    let arithmetic = notes.iter().any(|n| {
+        n.code == 1073 && n.message.contains("arithmetic") || n.message.contains("((..))")
+    });
     for note in notes {
         if note.code == 1073 {
             note.message = note.message.replace(
@@ -245,7 +245,13 @@ fn clarify_parse_errors(notes: &mut Vec<ParseNote>) {
                 "${ ..; } command expansion (commands followed by '; }')",
             );
         }
-        if note.code == 1072 && note.message.trim() == "Fix any mentioned problems and try again." {
+        // Neither names what was unexpected.
+        let is_empty = matches!(
+            note.message.trim(),
+            "Fix any mentioned problems and try again."
+                | "Unexpected . Fix any mentioned problems and try again."
+        );
+        if note.code == 1072 && is_empty {
             note.message = if arithmetic {
                 "Incomplete arithmetic expression. Check for a missing operand or closing parenthesis."
             } else {

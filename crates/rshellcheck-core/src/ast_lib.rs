@@ -3,6 +3,7 @@
 use crate::ast::Annotation;
 use crate::ast::InnerToken;
 use crate::ast::Token;
+use crate::dialect::Dialect;
 use crate::regex_lib::mk_regex;
 
 /// `getLiteralString`: the literal string of a word, or None if any part is
@@ -837,6 +838,43 @@ pub fn get_trailing_unquoted_literal(t: &Token) -> Option<&Token> {
         }
     }
     None
+}
+
+/// The commands that make the variables that they name local to `t`.
+pub(crate) fn commands_for_locals(dialect: Dialect, t: &Token) -> &'static [&'static str] {
+    match &*t.inner {
+        // In ksh93, `typeset` does so only in a function with the keyword. It has no `local`, and a
+        // script that uses it means one.
+        InnerToken::T_Function { keyword: false, .. } if dialect == Dialect::Ksh => &["local"],
+        InnerToken::T_Function { .. } | InnerToken::T_BatsTest { .. } => {
+            &["local", "declare", "typeset"]
+        }
+        _ => &[],
+    }
+}
+
+/// `isArrayExpansion`.
+pub(crate) fn is_array_expansion(t: &Token) -> bool {
+    match &*t.inner {
+        InnerToken::T_DollarBraced { op, .. } => {
+            let s = oversimplify_concat(op);
+            s.starts_with('@') || (!s.starts_with('#') && s.contains("[@]"))
+        }
+        _ => false,
+    }
+}
+
+/// `isClosingFileOp`: `>&-` or `<&-`.
+pub(crate) fn is_closing_file_op(op: &Token) -> bool {
+    match &*op.inner {
+        InnerToken::T_IoDuplicate { op: inner, num } if num == "-" => {
+            matches!(
+                &*inner.inner,
+                InnerToken::T_GREATAND | InnerToken::T_LESSAND
+            )
+        }
+        _ => false,
+    }
 }
 
 #[cfg(test)]

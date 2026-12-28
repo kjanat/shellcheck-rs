@@ -10,13 +10,14 @@ harness proves from evidence it gathers while comparing. These are the
 classes: `upstream-false-parse-error` (the oracle rejects or misreads the file,
 the port does not, the shell agrees with the port, and the oracle gives the
 port's findings for a twin of the script that it does parse),
-`first-of-the-call-stack`, `array-of-a-scope`, `interpreter-path-typo`, `upstream-function-tail-cd`,
+`first-of-the-call-stack`, `arrays-by-flow`, `interpreter-path-typo`, `upstream-function-tail-cd`,
 `completed-statement-notes`, `unclosed-test-quote`, `env-split-shebang`,
 `variables-of-rc-common`, `added-dialect`, `stable-trap-variables`, `equal-constants`,
 `backticks-over-lines`, `backticks-end-here-document`, `brace-list-with-a-dollar`,
 `signal-only-cleanup-trap`, `refused-by-bash`, `split-keyword`,
 `braces-of-a-revision`, `guard-after-line-feed`, `bats-test-without-name`, `letters-outside-ascii`,
 `text-over-lines`, `short-escape`, `unicode-minus`, `late-here-document`,
+`here-document-text`, `words-of-find`,
 `return-outside-a-function`, `empty-assignment-before-another`,
 `read-on-after-a-test` and `later-parse-stop`. See
 `crates/conformance/src/deviations.rs`; missing evidence means the difference
@@ -1002,9 +1003,10 @@ subshell, and says so for the second and third script:
 the middle operand of `?:` is `readTrinary`, which has no assignment.
 
 **Port: fixed, not reproduced.** Deviation `upstream-false-parse-error`. The port
-reads an index after `${n}` or `${n}_list`, and a name with an expansion in it,
-for bash. It reads an assignment in the middle of `?:` for bash, `sh` and `dash`,
-and a comma there for bash. `$n[0]` keeps SC1087, which asks for braces.
+reads an index after `${n}`, `$n` or `${n}_list` for bash and ksh, and a name with an
+expansion in it for every shell. It reads an assignment in the middle of `?:` for
+every shell, and a comma there for bash and ksh. `$n[0]` keeps SC1087, which asks
+for braces.
 
 Both shells refuse an assignment in the middle to anything but a variable:
 
@@ -1014,12 +1016,11 @@ t: line 1: 1 ? (2 + 3) = 4 : 5: attempted assignment to non-variable (error toke
 t: 1: arithmetic expression: expecting ':': "1 ? (2 + 3) = 4 : 5"
 ```
 
-The port keeps upstream's error for `(a) = 1`, `5 = 1`, `b + a = 1` and `$# = 1`, and
-in dash for `a[1] = 1` and `"a" = 1`. It takes `$a = 1`, as the value can be a name.
-
-Both shells refuse `a ? b = 1 : c = 2`, an assignment to the whole expression. The
-port gives upstream's SC1102 or SC1105 there. Upstream takes such an assignment
-where the middle has none, as in `a ? 1 : c = 2`, and the port still does too.
+The port reads every operand of an assignment and gives SC9004 where the shell of the script
+refuses it, as for `5 = 1`, `b + a = 1` and `$# = 1`. Upstream gives SC1102 or SC1105 and calls the
+expression a subshell. The port takes `$a = 1`, as the value can be a name. SC9004 follows a table of
+57 expressions that ran in 34 versions of the shells: `(a) = 1` is fine in zsh, mksh, oksh, loksh,
+yash and posh, and `a ? 1 : c = 2` in ksh93 and bosh.
 
 The port reads each index as arithmetic. So it gives SC2154 for the `key` of
 `${n}_map[key]` also where that is an associative array: the script does not say
@@ -2519,18 +2520,16 @@ text
 text a
 ```
 
-**Port: diverges.** Deviation `array-of-a-scope`. `checkArrayWithoutIndex` in `Analytics.hs`
+**Port: diverges.** Deviation `arrays-by-flow`. `checkArrayWithoutIndex` in `Analytics.hs`
 keeps one list of arrays for the whole script. But `out` of `g` is another variable than `out` of
 `f`, and the array `sub` is gone when the subshell ends. The four warnings are false. ShellCheck
 also misses the real one: `local all` takes the array `all` off its list, and the last line prints
-the first element only. The port puts the list back at the end of a function, for the variables
-that are local to it, and at the end of a subshell. It gives one warning, at `$all`.
+the first element only. The port asks the data flow whether a variable can hold an array at the
+place of the expansion. That knows subshells, the variables of a caller and
+`shopt -s localvar_inherit`. It gives one warning, at `$all`.
 
-The harness removes one of the oracle's findings that the port lacks when
-`array_warnings_without_scopes` in `crates/rshellcheck-core/src/analytics/mod.rs` reports the same
-one, and one of the port's findings that the oracle lacks when it does not.
-
----
+The harness adds and removes the findings that `arrays_by_flow` in
+`crates/rshellcheck-core/src/analytics/mod.rs` names, and compares the rest.
 
 ## SC2141: an escape after a short one
 

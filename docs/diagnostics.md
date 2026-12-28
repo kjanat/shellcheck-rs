@@ -96,14 +96,15 @@ signal-only cleanup is intentional.
 
 An error for a bash script that ShellCheck's grammar accepts and bash refuses:
 
-| Script            | What bash does                                                       |
-| ----------------- | -------------------------------------------------------------------- |
-| `git[ "$a"`       | Reads an array index from `git[` to the end of the script, and stops |
-| `a=(1 [b)`        | The same, from bash 4.0 on                                           |
-| `a=(1 (2 3))`     | Refuses the assignment, and goes on with the next line               |
-| `a \| then b`     | Stops at a keyword that can't start a command                        |
-| `[[ $a -xz $b ]]` | Stops at an operator it does not know, and at `-a` and `-o`          |
-| `time \|\| a`     | Stops at an operator after a `time` without a command                |
+| Script              | What bash does                                                       |
+| ------------------- | -------------------------------------------------------------------- |
+| `git[ "$a"`         | Reads an array index from `git[` to the end of the script, and stops |
+| `a=(1 [b)`          | The same, from bash 4.0 on                                           |
+| `a=(1 (2 3))`       | Refuses the assignment, and goes on with the next line               |
+| `a \| then b`       | Stops at a keyword that can't start a command                        |
+| `[[ $a -xz $b ]]`   | Stops at an operator it does not know, and at `-a` and `-o`          |
+| `time \|\| a`       | Stops at an operator after a `time` without a command                |
+| `coproc f() { a; }` | Stops at the `(`: a coprocess can't define a function                |
 
 The error stands at the text that bash refuses. Where another error covers the same text, such as
 SC2108 for `-a`, only that error appears. `ParsedScript::syntax_error` returns the refusal as data.
@@ -138,6 +139,30 @@ The check reports nothing when it can't tell how bash reads the text. `a[ # $(b 
 example: the parser reads a comment, and bash reads a command substitution in an array index. It also
 reports nothing below a place where the parser took the text for something else than bash does, such as
 a no-break space before a command (SC1018) or `if[` (SC1069).
+
+## SC9004
+
+An error for an assignment in `$(( ))`, `(( ))` or an array index to something that is no variable:
+
+```sh
+echo "$((a % 2 = 0))"    # SC9004 at the `=`: use == to compare
+echo "$((a ? 1 : b = 2))"
+```
+
+The shell stops there when it reads the expression. An operand with an expansion can still give a
+name, so `$n = 2` and `x$n = 2` are left alone, and `2$n = 2` is not.
+
+The shells differ. ksh93 and bosh read `a ? 1 : b = 2` as `a ? 1 : (b = 2)`, and the others as
+`(a ? 1 : b) = 2`. zsh, mksh, oksh, loksh, yash and posh take `(a) = 2`. The check follows the dialect
+of the script.
+
+## SC9005
+
+An error for text behind the name in `${ }` that no shell can expand, such as `${a b}`, `${a!}`,
+`${1 b}` and `${a;b}`. The shell stops with "bad substitution" when it gets there. ShellCheck reads
+these as an expansion of `a`.
+
+`${a.b}` is a variable of ksh93, so a ksh script gets no error for it.
 
 ## RSC1001
 

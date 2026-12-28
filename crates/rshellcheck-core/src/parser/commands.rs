@@ -3358,7 +3358,7 @@ fn is_string_expansion(t: &Token) -> bool {
     ast_lib::is_command_substitution(t)
         || match &*t.inner {
             InnerToken::T_DollarArithmetic(_) => true,
-            InnerToken::T_DollarBraced { .. } => !crate::analyzer_lib::is_array_expansion(t),
+            InnerToken::T_DollarBraced { .. } => !crate::ast_lib::is_array_expansion(t),
             _ => false,
         }
 }

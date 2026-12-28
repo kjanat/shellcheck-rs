@@ -2333,94 +2333,104 @@ fn patched_to_external(base: &InternalState, diff: &InternalState) -> ProgramSta
 /// The variables of one scope of a state.
 type ScopeOf = fn(&InternalState) -> &VMap<VariableState>;
 
+/// One scope of [`MergedInvocations`]: the states of the last node, and their merge.
+struct MergedScope {
+    scope: ScopeOf,
+    states: Vec<OrdMap<Rc<str>, Rc<VariableState>>>,
+    merged: OrdMap<Rc<str>, Rc<VariableState>>,
+}
+
+impl MergedScope {
+    fn new(bases: &[&InternalState], scope: ScopeOf) -> Self {
+        let mut out = Self {
+            scope,
+            states: vec![VariableState::empty_storage(); bases.len()],
+            merged: VariableState::empty_storage(),
+        };
+        let names = bases.iter().flat_map(|base| scope(base).storage.keys());
+        out.merge(bases, names.cloned().collect());
+        out
+    }
+
+    /// The merge where the invocations in order have `states` over their bases. Only the names that
+    /// changed since the last node are merged. That is one where a command writes one variable, out
+    /// of all that the function wrote.
+    fn of(&mut self, bases: &[&InternalState], states: &[&InternalState]) -> ScopeValues {
+        let mut changed = BTreeSet::new();
+        for (last, state) in self.states.iter_mut().zip(states) {
+            let new = &(self.scope)(state).storage;
+            if last.ptr_eq(new) {
+                continue;
+            }
+            changed.extend(last.diff(new).map(|item| match item {
+                DiffItem::Add(name, _) | DiffItem::Remove(name, _) => Rc::clone(name),
+                DiffItem::Update { new, .. } => Rc::clone(new.0),
+            }));
+            *last = new.clone();
+        }
+        self.merge(bases, changed);
+        ScopeValues::flat(&VMap {
+            version: -1,
+            storage: self.merged.clone(),
+        })
+    }
+
+    fn merge(&mut self, bases: &[&InternalState], names: BTreeSet<Rc<str>>) {
+        for name in names {
+            let values: Vec<_> = self
+                .states
+                .iter()
+                .zip(bases)
+                .map(|(state, base)| {
+                    let base = &(self.scope)(base).storage;
+                    state.get(&name).or_else(|| base.get(&name))
+                })
+                .collect();
+            if values.iter().all(Option::is_none) {
+                self.merged.remove(&name);
+                continue;
+            }
+            // No frame is open any more, so there is no other state to read a value from.
+            let unknown = Rc::new(unknown_variable_state());
+            let merged = values
+                .into_iter()
+                .map(|value| Rc::clone(value.unwrap_or(&unknown)))
+                .reduce(|merged, value| merge_shared_variable_state(&merged, &value));
+            if let Some(merged) = merged {
+                self.merged.insert(name, merged);
+            }
+        }
+    }
+}
+
 /// What the nodes that occur in the same invocations get as their states: for
 /// each invocation the state patched onto the dependency base of it, merged.
 ///
 /// The merge of two values is their least upper bound, so its order does not
-/// matter, and a name can be merged alone. The bases are merged once. For a
-/// node only the names that an invocation wrote are merged again, which are few
-/// next to those that a function reads.
+/// matter, and a name can be merged alone.
 ///
 /// The exit codes are merged in order. The state after a subshell has other exit
 /// codes than the state before it, and the same version, as upstream has it. So
 /// `patch_state` and `merge_state` can take the two for one state.
 struct MergedInvocations<'a> {
     bases: Vec<&'a InternalState>,
-    global_values: VMap<VariableState>,
-    local_values: VMap<VariableState>,
-    prefix_values: VMap<VariableState>,
-    /// The value of a name that an invocation does not have. No frame is open
-    /// any more, so there is no other state to read it from.
-    unknown: Rc<VariableState>,
+    global_values: MergedScope,
+    local_values: MergedScope,
+    prefix_values: MergedScope,
 }
 
 impl<'a> MergedInvocations<'a> {
     fn new(bases: Vec<&'a InternalState>) -> Self {
-        let mut out = Self {
+        Self {
+            global_values: MergedScope::new(&bases, |s| &s.s_global_values),
+            local_values: MergedScope::new(&bases, |s| &s.s_local_values),
+            prefix_values: MergedScope::new(&bases, |s| &s.s_prefix_values),
             bases,
-            global_values: VMap::empty(),
-            local_values: VMap::empty(),
-            prefix_values: VMap::empty(),
-            unknown: Rc::new(unknown_variable_state()),
-        };
-        let merge = |scope: ScopeOf| {
-            let names: BTreeSet<&Rc<str>> = out
-                .bases
-                .iter()
-                .flat_map(|base| scope(base).storage.keys())
-                .collect();
-            VMap::from_entries(
-                names
-                    .into_iter()
-                    .map(|name| (Rc::clone(name), out.value(name, scope, &[]))),
-            )
-        };
-        let global_values = merge(|s| &s.s_global_values);
-        let local_values = merge(|s| &s.s_local_values);
-        let prefix_values = merge(|s| &s.s_prefix_values);
-        out.global_values = global_values;
-        out.local_values = local_values;
-        out.prefix_values = prefix_values;
-        out
-    }
-
-    /// The merged value of `name`, where the invocations in order have
-    /// `states` over their bases.
-    fn value(&self, name: &str, scope: ScopeOf, states: &[&InternalState]) -> Rc<VariableState> {
-        let of = |i: usize| {
-            states
-                .get(i)
-                .and_then(|state| scope(state).storage.get(name))
-                .or_else(|| scope(self.bases[i]).storage.get(name))
-                .unwrap_or(&self.unknown)
-        };
-        (1..self.bases.len()).fold(Rc::clone(of(0)), |merged, i| {
-            merge_shared_variable_state(&merged, of(i))
-        })
-    }
-
-    fn scope(
-        &self,
-        bases: &VMap<VariableState>,
-        scope: ScopeOf,
-        states: &[&InternalState],
-    ) -> ScopeValues {
-        let names: BTreeSet<&Rc<str>> = states
-            .iter()
-            .flat_map(|state| scope(state).storage.keys())
-            .collect();
-        let mut storage = bases.storage.clone();
-        for name in names {
-            storage.insert(Rc::clone(name), self.value(name, scope, states));
         }
-        ScopeValues::flat(&VMap {
-            version: -1,
-            storage,
-        })
     }
 
     /// The merge for a node that has `states` in the invocations in order.
-    fn merge(&self, ctx: &mut Ctx, states: &[&InternalState]) -> ProgramState {
+    fn merge(&mut self, ctx: &mut Ctx, states: &[&InternalState]) -> ProgramState {
         if states.iter().any(|state| state.s_is_reachable.is_some()) {
             // Two unreachable states merge to one without variables, so here
             // the order matters.
@@ -2432,9 +2442,9 @@ impl<'a> MergedInvocations<'a> {
             ..new_internal_state()
         });
         ProgramState {
-            global_values: self.scope(&self.global_values, |s| &s.s_global_values, states),
-            local_values: self.scope(&self.local_values, |s| &s.s_local_values, states),
-            prefix_values: self.scope(&self.prefix_values, |s| &s.s_prefix_values, states),
+            global_values: self.global_values.of(&self.bases, states),
+            local_values: self.local_values.of(&self.bases, states),
+            prefix_values: self.prefix_values.of(&self.bases, states),
             exit_codes: merged.s_exit_codes.unwrap_or_default(),
             state_is_reachable: true,
         }
@@ -2471,7 +2481,7 @@ fn node_range(g: &CFGraph) -> (Node, Node) {
     (mn, mx)
 }
 
-/// The abstract-interpretation entry point (Haskell `analyzeControlFlow`).
+/// The abstract-interpretation entry point (Haskell `analyzeControlFlow`), for a bash script.
 ///
 /// # Errors
 ///
@@ -2485,7 +2495,11 @@ pub fn analyze_control_flow(
 }
 
 /// [`analyze_control_flow`] with the dialect that says which names are those of a variable.
-pub(crate) fn analyze_control_flow_as(
+///
+/// # Errors
+///
+/// As [`analyze_control_flow`].
+pub fn analyze_control_flow_as(
     params: CFGParameters,
     dialect: Dialect,
     t: &Token,
@@ -2569,7 +2583,7 @@ pub(crate) fn analyze_control_flow_as(
         }
     }
     for (of, nodes) in together {
-        let merged = MergedInvocations::new(of.iter().map(|i| &bases[*i]).collect());
+        let mut merged = MergedInvocations::new(of.iter().map(|i| &bases[*i]).collect());
         for node in nodes {
             let states = occurrences[&node].iter().map(|(_, states)| states);
             let pre: Vec<_> = states.clone().map(|(pre, _)| pre).collect();
@@ -2812,25 +2826,28 @@ mod tests {
         for round in 0..2000 {
             let count = 2 + round % 4;
             let bases: Vec<_> = (0..count).map(|_| state(true)).collect();
-            let states: Vec<_> = (0..count).map(|_| state(false)).collect();
-            let patched: Vec<_> = bases
-                .iter()
-                .zip(&states)
-                .map(|(base, state)| patch_state(base, state))
-                .collect();
-            let mut ctx = Ctx::new(&cfg);
-            let expected = internal_to_external(&ctx.merge_states_nonempty(&patched));
-            let merged = MergedInvocations::new(bases.iter().collect())
-                .merge(&mut ctx, &states.iter().collect::<Vec<_>>());
-            for scope in [
-                |s: &ProgramState| s.global_values.clone(),
-                |s: &ProgramState| s.local_values.clone(),
-                |s: &ProgramState| s.prefix_values.clone(),
-            ] {
-                assert_eq!(scope(&merged).top.storage, scope(&expected).top.storage);
+            let mut invocations = MergedInvocations::new(bases.iter().collect());
+            // Each node goes on from the one before it.
+            for _ in 0..4 {
+                let states: Vec<_> = (0..count).map(|_| state(false)).collect();
+                let patched: Vec<_> = bases
+                    .iter()
+                    .zip(&states)
+                    .map(|(base, state)| patch_state(base, state))
+                    .collect();
+                let mut ctx = Ctx::new(&cfg);
+                let expected = internal_to_external(&ctx.merge_states_nonempty(&patched));
+                let merged = invocations.merge(&mut ctx, &states.iter().collect::<Vec<_>>());
+                for scope in [
+                    |s: &ProgramState| s.global_values.clone(),
+                    |s: &ProgramState| s.local_values.clone(),
+                    |s: &ProgramState| s.prefix_values.clone(),
+                ] {
+                    assert_eq!(scope(&merged).top.storage, scope(&expected).top.storage);
+                }
+                assert_eq!(merged.exit_codes, expected.exit_codes);
+                assert_eq!(merged.state_is_reachable, expected.state_is_reachable);
             }
-            assert_eq!(merged.exit_codes, expected.exit_codes);
-            assert_eq!(merged.state_is_reachable, expected.state_is_reachable);
         }
     }
 

@@ -441,6 +441,9 @@ impl<'a> Text<'a> {
                 .and_then(|command| self.time_without_a_command(command))
                 .into_iter()
                 .collect(),
+            InnerToken::T_CoProcBody(body) => {
+                self.function_of_a_coprocess(body).into_iter().collect()
+            }
             InnerToken::T_Array(elements) => self
                 .elements_of(elements)
                 .into_iter()
@@ -1172,6 +1175,30 @@ impl<'a> Text<'a> {
             start,
             &format!("Bash can't read this script: `{operator}` is not an operator in `[[ .. ]]`."),
         ))
+    }
+
+    /// `coproc f() { a; }`, where bash reads `f` as the name of the coprocess and `(` as the start
+    /// of a subshell, and `coproc function f { a; }`.
+    fn function_of_a_coprocess(&self, body: &Token) -> Option<Refusal> {
+        let command = match &*body.inner {
+            InnerToken::T_Redirecting { cmd, .. } => cmd,
+            _ => body,
+        };
+        let InnerToken::T_Function { keyword, .. } = &*command.inner else {
+            return None;
+        };
+        let (start, end) = self.span_of(command)?;
+        let (text, stop) = if *keyword {
+            ("function", start)
+        } else {
+            let characters = &self.read().0[start..end];
+            (")", start + characters.iter().position(|&c| c == ')')?)
+        };
+        let kind = ErrorKind::Unexpected {
+            text: text.to_string(),
+        };
+        let message = "Bash can't read this script: `coproc` can't define a function.";
+        Some(self.refusal(kind, (start, end), stop, message))
     }
 
     /// Bash reads no line feed before the operand of an operator, nor after a word alone.

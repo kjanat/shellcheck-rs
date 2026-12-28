@@ -1292,17 +1292,23 @@ fn the_middle_of_a_conditional_expression_takes_an_assignment() {
         "echo \"$((1 ? 2 : 1 ? a = 2 : b = 3)) $a\"",
     ] {
         for shell in [Shell::Bash, Shell::Dash, Shell::Sh] {
-            assert!(codes(shell, script).contains(&1102), "{shell:?}: {script}");
+            let codes = codes(shell, script);
+            assert!(
+                codes.contains(&9004) && !codes.contains(&1102),
+                "{shell:?}: {script}"
+            );
         }
     }
 }
 
-/// Neither shell runs any of these. The error is the one of ShellCheck.
+/// Neither shell runs any of these.
 #[test]
 fn the_middle_of_a_conditional_expression_assigns_only_to_a_variable() {
     let is_read = |shell, operand: &str| {
         let codes = codes(shell, &format!(": \"$((1 ? {operand} = 4 : 5))\""));
-        !codes.iter().any(|code| [1072, 1102].contains(code))
+        !codes
+            .iter()
+            .any(|code| [1072, 1102, 3054, 9004].contains(code))
     };
     let both = [Shell::Bash, Shell::Dash, Shell::Sh];
     for operand in [
@@ -1348,12 +1354,11 @@ fn the_middle_of_a_conditional_expression_assigns_only_to_a_variable() {
             assert!(is_read(shell, operand), "{shell:?}: {operand}");
         }
     }
-    // Dash has no arrays, no comma and no quotes there. It takes `b${a}`, but the port reads that for
-    // bash only.
+    assert!(is_read(Shell::Bash, "b${a}") && is_read(Shell::Dash, "b${a}"));
+    // Dash has no arrays, no comma and no quotes there.
     for operand in [
         "a[1]",
         "${a}[1]",
-        "b${a}",
         "\"$!\"a",
         "\"a\"",
         "\"$a\"",
@@ -2498,5 +2503,141 @@ fn find_knows_every_shell_and_every_test_of_a_name() {
         assert!(codes(Shell::Bash, &script).contains(&2146), "{script}");
         let script = format!("find . \\( {test} a -o {test} b \\) -print");
         assert!(!codes(Shell::Bash, &script).contains(&2146), "{script}");
+    }
+}
+
+/// Each expression ran in the last version of each shell. `!` is where the shell refuses it.
+#[test]
+fn only_a_variable_can_be_assigned_to() {
+    let shells = [
+        Dialect::Bash,
+        Dialect::Dash,
+        Dialect::BusyboxSh,
+        Dialect::Ksh,
+        Dialect::Mksh,
+        Dialect::Yash,
+        Dialect::Bosh,
+    ];
+    for (expression, refused) in [
+        ("2 = 3", "!!!!!!!"),
+        ("a % 2 = 0", "!!!!!!!"),
+        ("a ? a % 2 = 0 : 1", "!!!!!!!"),
+        ("a ? 1 : b = 2", "!!!.!!."),
+        ("a ? 1 : (b = 2)", "......."),
+        ("a ? b = 2 : 1", "......."),
+        ("(a) = 2", "!!!!..!"),
+        ("a + b = 2", "!!!!!!."),
+        ("! b = 2", "!!!!!!."),
+        ("a++ = 2", "!!!!!!!"),
+        ("a = 2 = 3", "!!!!!!!"),
+        ("$# = 2", "!!!!!!!"),
+        ("2$n = 2", "!!!!!!!"),
+        ("$n = 2", "......."),
+        ("x$n = 2", "......."),
+        ("a = b = 2", "......."),
+        ("a <= b", "......."),
+    ] {
+        for (shell, mark) in shells.iter().zip(refused.chars()) {
+            let found = codes_as(Some(*shell), &format!("x=$(({expression})); echo \"$x\""));
+            assert_eq!(
+                found.contains(&9004),
+                mark == '!',
+                "{shell:?}: {expression}"
+            );
+            assert!(!found.contains(&1102), "{shell:?}: {expression}");
+        }
+    }
+}
+
+/// `${a.b}` is a variable of ksh93. The rest ran in 27 versions of the shells, and each refuses it.
+#[test]
+fn text_behind_a_name_is_no_expansion() {
+    for bad in [
+        "a b", "a ", "a;b", "a!", "a&b", "a|b", "a$b", "a\"b\"", "1 b", "@ b", "!a b", "#a b",
+        "a[0] b", "a.b",
+    ] {
+        let script = format!("a=1; b=2; echo \"${{{bad}}}\" \"$a$b\"\n");
+        assert!(codes(Shell::Bash, &script).contains(&9005), "{script}");
+    }
+    for good in [
+        "a", "a:-b c", "a#* }", "a/ /b", "a^^", "a@Q", "!a*", "!a@", "#a", "#", "a[0]", "a[@]:1",
+        "a: -1", "@:1", "a:=;",
+    ] {
+        let script = format!("a=1; echo \"${{{good}}}\" \"$a\"\n");
+        assert!(!codes(Shell::Bash, &script).contains(&9005), "{script}");
+    }
+    assert!(!codes(Shell::Ksh, "a=(b=1); echo \"${a.b}\"\n").contains(&9005));
+}
+
+/// Bash ends each with a syntax error.
+#[test]
+fn a_coprocess_is_no_function() {
+    for script in [
+        "coproc f() { a; }",
+        "coproc function f { a; }",
+        "coproc n f() { a; }",
+    ] {
+        assert!(codes(Shell::Bash, script).contains(&9003), "{script}");
+    }
+    for script in ["coproc f { a; }", "coproc { a; }", "coproc f (a)"] {
+        assert!(!codes(Shell::Bash, script).contains(&9003), "{script}");
+    }
+}
+
+/// The shell expands the redirection in each call, with the arguments of the call.
+#[test]
+fn a_function_reads_its_arguments_in_its_redirections() {
+    assert!(codes(Shell::Bash, "f() { echo; } >\"$1\"\nf\n").contains(&2120));
+    assert!(!codes(Shell::Bash, "f() { echo; } >\"$1\"\nf a\n").contains(&2120));
+    assert!(!codes(Shell::Bash, "f() { echo; }\nf >\"$1\"\n").contains(&2120));
+}
+
+/// Bash prints the value of each variable, or sets it, through another name.
+#[test]
+fn a_variable_can_be_reached_by_its_name() {
+    for script in [
+        "f() { local -n r=$1; r=5; }; f x; echo \"$x\"",
+        "f() { local -n r=$1; echo \"$r\"; }; y=3; f y",
+        "x=1; declare -n r=x; echo \"$r\"",
+        "declare -n r=x; r=1; echo \"$x\"",
+        "f() { local -n r=$1; r=(1 2); }; f a; echo \"${a[@]}\"",
+        "f() { echo \"${!1}\"; }; v=2; f v",
+        "f() { printf -v \"$1\" %s 5; }; f x; echo \"$x\"",
+        "f() { read -r \"$1\"; }; f x; echo \"$x\"",
+        "f() { eval \"$1=5\"; }; f x; echo \"$x\"",
+        "f() { g \"$1\"; }; g() { local -n r=$1; r=5; }; f x; echo \"$x\"",
+        "f() { local -n r=$1; shift; local -n s=$1; r=$s; }; a=1; f b a; echo \"$b\"",
+    ] {
+        let found = codes(Shell::Bash, script);
+        assert!(
+            !found.contains(&2034) && !found.contains(&2154),
+            "{script}: {found:?}"
+        );
+    }
+    for (script, code) in [
+        ("f() { local -n r=$1; }; f x", 2034),
+        ("f() { echo \"$1\"; }; v=2; f v", 2034),
+        (
+            "f() { local -n r=$1; unused=1; r=1; }; f x; echo \"$x\"",
+            2034,
+        ),
+        ("f() { local -n r=$1; r=1; }; f x; echo \"$y\"", 2154),
+        (
+            "f() { read -rp \"$1\" answer; echo \"$answer\"; }; f x; echo \"$x\"",
+            2154,
+        ),
+    ] {
+        assert!(codes(Shell::Bash, script).contains(&code), "{script}");
+    }
+}
+
+/// Dash and busybox stop at the `[` with a syntax error.
+#[test]
+fn an_array_in_an_expression_is_reported_where_the_shell_has_none() {
+    for script in ["echo \"$((a[1] + 1))\"", "x=$((a[1] = 4)); echo \"$x\""] {
+        for shell in [Shell::Sh, Shell::Dash, Shell::BusyboxSh] {
+            assert!(codes(shell, script).contains(&3054), "{shell:?}: {script}");
+        }
+        assert!(!codes(Shell::Bash, script).contains(&3054), "{script}");
     }
 }

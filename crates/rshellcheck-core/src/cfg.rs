@@ -17,9 +17,6 @@
 //!
 //! Public entry point: [`build_graph`] (Haskell `buildGraph`).
 
-use crate::analyzer_lib::commands_for_locals;
-use crate::analyzer_lib::is_array_expansion;
-use crate::analyzer_lib::is_closing_file_op;
 use crate::ast::AssignmentMode;
 use crate::ast::CaseClause;
 use crate::ast::CaseType;
@@ -28,8 +25,11 @@ use crate::ast::Id;
 use crate::ast::IfClause;
 use crate::ast::InnerToken;
 use crate::ast::Token;
+use crate::ast_lib::commands_for_locals;
 use crate::ast_lib::get_literal_string;
 use crate::ast_lib::get_literal_string_def;
+use crate::ast_lib::is_array_expansion;
+use crate::ast_lib::is_closing_file_op;
 use crate::ast_lib::oversimplify_concat;
 use crate::ast_lib::will_split;
 use crate::data::FLAG_DEFINITIONS;
@@ -2237,7 +2237,7 @@ fn to_effects(
 
 // buildGraph
 
-/// `buildGraph :: CFGParameters -> Token -> CFGResult`.
+/// `buildGraph :: CFGParameters -> Token -> CFGResult`, for a bash script.
 ///
 /// # Errors
 ///
@@ -2247,7 +2247,11 @@ pub fn build_graph(params: CFGParameters, root: &Token) -> Result<CFGResult, Int
 }
 
 /// [`build_graph`] with the dialect that says which names are those of a variable.
-pub(crate) fn build_graph_as(
+///
+/// # Errors
+///
+/// As [`build_graph`].
+pub fn build_graph_as(
     params: CFGParameters,
     dialect: Dialect,
     root: &Token,

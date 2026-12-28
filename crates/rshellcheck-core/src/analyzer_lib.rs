@@ -13,8 +13,10 @@ use crate::ast::Id;
 use crate::ast::InnerToken;
 use crate::ast::Token;
 use crate::ast_lib;
+use crate::ast_lib::commands_for_locals;
 use crate::ast_lib::get_literal_string_def;
 use crate::ast_lib::is_annotation_ignoring_code;
+use crate::ast_lib::is_closing_file_op;
 use crate::ast_lib::oversimplify_concat;
 use crate::cfg::CFGParameters;
 use crate::cfg::InternalError;
@@ -798,19 +800,6 @@ pub(crate) fn get_all_flags(t: &Token) -> Vec<(&Token, String)> {
     get_flags_until(&|s| s == "--", t)
 }
 
-/// The commands that make the variables that they name local to `t`.
-pub(crate) fn commands_for_locals(dialect: Dialect, t: &Token) -> &'static [&'static str] {
-    match &*t.inner {
-        // In ksh93, `typeset` does so only in a function with the keyword. It has no `local`, and a
-        // script that uses it means one.
-        InnerToken::T_Function { keyword: false, .. } if dialect == Dialect::Ksh => &["local"],
-        InnerToken::T_Function { .. } | InnerToken::T_BatsTest { .. } => {
-            &["local", "declare", "typeset"]
-        }
-        _ => &[],
-    }
-}
-
 /// Whether a command makes the variables that it names local to a function.
 pub(crate) fn makes_local(params: &Parameters, command: &Token) -> bool {
     get_command_name(command).is_some_and(|name| {
@@ -1301,17 +1290,6 @@ fn command_flag_strings(words: &[Token]) -> Vec<String> {
 
 // predicates for SC2086
 
-/// `isArrayExpansion`.
-pub(crate) fn is_array_expansion(t: &Token) -> bool {
-    match &*t.inner {
-        InnerToken::T_DollarBraced { op, .. } => {
-            let s = oversimplify_concat(op);
-            s.starts_with('@') || (!s.starts_with('#') && s.contains("[@]"))
-        }
-        _ => false,
-    }
-}
-
 /// `isCountingReference` — `${#var}`.
 pub(crate) fn is_counting_reference(t: &Token) -> bool {
     match &*t.inner {
@@ -1730,18 +1708,6 @@ fn causes_subshell(parent: Option<&Token>, has_lastpipe: bool, t: &Token) -> boo
 }
 
 // getModifiedVariables
-
-pub(crate) fn is_closing_file_op(op: &Token) -> bool {
-    match &*op.inner {
-        InnerToken::T_IoDuplicate { op: inner, num } if num == "-" => {
-            matches!(
-                &*inner.inner,
-                InnerToken::T_GREATAND | InnerToken::T_LESSAND
-            )
-        }
-        _ => false,
-    }
-}
 
 /// `getVariableForTestDashV`.
 fn get_variable_for_test_dash_v(dialect: Dialect, t: &Token) -> Option<String> {

@@ -549,6 +549,24 @@ fn has_default_value(dialect: Dialect, t: &Token) -> bool {
     }
 }
 
+/// The redirections of the body of a function, in `f() { ..; } >"$1"`, each with its function. The
+/// shell expands them in each call, with the arguments of the call.
+fn redirections_of_functions(root: &Token) -> HashMap<Id, Id> {
+    let mut found = HashMap::new();
+    root.visit_preorder(&mut |t| {
+        if let InnerToken::T_Redirecting { redirs, cmd } = &*t.inner
+            && matches!(&*cmd.inner, InnerToken::T_Function { .. })
+        {
+            found.extend(
+                redirs
+                    .iter()
+                    .map(|redirection| (redirection.id(), cmd.id())),
+            );
+        }
+    });
+    found
+}
+
 /// Returns one entry per function, in preorder. An entry holds the
 /// function's name, the function, whether its body references a positional
 /// parameter that `isDirectChildOf` the function without `hasDefaultValue`,
@@ -576,11 +594,19 @@ fn positional_use(params: &Parameters, root: &Token) -> Vec<(String, Token, bool
         )
     };
     let open: std::cell::RefCell<Open> = std::cell::RefCell::default();
+    let of_a_body = redirections_of_functions(root);
     // The functions and scripts nearest to a positional reference.
     let mut referenced: HashSet<Id> = HashSet::new();
     root.visit_stack(
         &mut |t| {
             let (frames, found) = &mut *open.borrow_mut();
+            if let Some(&function) = of_a_body.get(&t.id()) {
+                frames.push(Frame {
+                    id: function,
+                    function: None,
+                    assigns: false,
+                });
+            }
             let flow = token_variable_flow(
                 &params.parent_map,
                 &params.id_map,
@@ -636,7 +662,7 @@ fn positional_use(params: &Parameters, root: &Token) -> Vec<(String, Token, bool
         },
         &mut |t| {
             let (frames, found) = &mut *open.borrow_mut();
-            if is_scope(t)
+            if (is_scope(t) || of_a_body.contains_key(&t.id()))
                 && let Some(frame) = frames.pop()
             {
                 if let Some(i) = frame.function {

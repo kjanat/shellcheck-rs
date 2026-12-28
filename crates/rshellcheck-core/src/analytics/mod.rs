@@ -12,6 +12,7 @@ use crate::checker::findings_of;
 use crate::interface::PositionedComment;
 
 pub(crate) mod arithmetic;
+mod by_name;
 pub(crate) mod commands;
 pub(crate) mod common;
 pub(crate) mod conditions;
@@ -182,6 +183,8 @@ node_checks! {
     conditions::check_globbed_regex => TC_Binary { .. },
     conditions::check_test_redirects => T_Redirecting { .. },
     variables::check_bad_parameter_substitution => T_DollarBraced { .. },
+    extensions::check_text_after_a_name => T_DollarBraced { .. },
+    extensions::check_assigned_operand => TA_Assignment { .. },
     variables::check_ps1_assignments => T_Assignment { .. },
     quoting::check_backticks => T_Backticked(..),
     quoting::check_inexplicably_unquoted => T_NormalWord(..),

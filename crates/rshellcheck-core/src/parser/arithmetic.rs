@@ -14,71 +14,6 @@ use reblessive::Stk;
 /// The dashes that look like a `-`.
 pub(super) const UNICODE_MINUSES: &str = "֊־‐‑‒–—―﹣－−";
 
-/// Whether an operand is a `?:` that `read_arith_rest_of_middle` read, or has one in it.
-fn has_an_assignment_in_the_middle(operand: &Token) -> bool {
-    let mut has_one = false;
-    if matches!(&*operand.inner, InnerToken::TA_Trinary { .. }) {
-        operand.visit_preorder(&mut |part| {
-            has_one |= matches!(&*part.inner, InnerToken::TA_Trinary { then, .. }
-                if matches!(&*then.inner, InnerToken::TA_Sequence(_)));
-        });
-    }
-    has_one
-}
-
-/// Whether the shell can assign to an operand: to a name, or to a text that can expand to one. It
-/// takes `$n = 2`, and neither `2 = 3`, `$# = 2` nor `(a) = 2`.
-fn can_be_a_variable(operand: &Token, shell: Shell) -> bool {
-    let is_bash = shell == Shell::Bash;
-    match &*operand.inner {
-        InnerToken::TA_Variable { indices, .. } => indices.len() <= usize::from(is_bash),
-        InnerToken::TA_Expansion(pieces) => starts_a_name(pieces, is_bash, false) == Some(true),
-        _ => false,
-    }
-}
-
-/// Whether the text of `pieces` can start with a name. `None` where it can only be empty or a number,
-/// so that what follows it decides.
-fn starts_a_name(pieces: &[Token], is_bash: bool, is_quoted: bool) -> Option<bool> {
-    pieces.iter().find_map(|piece| match &*piece.inner {
-        InnerToken::T_Literal(text) => {
-            // Bash skips white space in quotes, as in `" a"`, and refuses `\ a`.
-            let is_skipped = |c| is_quoted && [' ', '\t', '\n'].contains(&c);
-            let first = text.trim_start_matches(is_skipped).chars().next()?;
-            Some(first.is_ascii_alphabetic() || first == '_')
-        }
-        InnerToken::T_DollarBraced { op, .. } => {
-            match crate::ast_lib::only_literal_string(op).as_str() {
-                // Empty until the shell starts a background command.
-                "!" => None,
-                // These, and the length of a value, are always numbers.
-                "?" | "$" | "#" => Some(false),
-                // `${#a}` and `${#?}` are lengths, and `${#:+a}` is `$#` with an operator.
-                parameter => Some(parameter.strip_prefix('#').is_none_or(|of| {
-                    of.chars().count() > 1
-                        && !of.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
-                })),
-            }
-        }
-        InnerToken::T_DollarExpansion(_) | InnerToken::T_Backticked(_) => Some(true),
-        InnerToken::T_DollarBraceCommandExpansion { .. } => Some(is_bash),
-        // Dash refuses quotes in arithmetic.
-        InnerToken::T_DoubleQuoted(text) | InnerToken::T_DollarDoubleQuoted(text) if is_bash => {
-            starts_a_name(text, is_bash, true)
-        }
-        _ => Some(false),
-    })
-}
-
-/// Which operands `=` takes.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Assigned {
-    /// Any, as upstream has it.
-    Anything,
-    /// Those that the shell takes, in a place where upstream has no assignment.
-    Variable,
-}
-
 impl Parser {
     /// `spacing` local to arithmetic: many (whitespace | "\\\n").
     pub(super) async fn arith_spacing(&mut self, stk: &mut Stk) {
@@ -277,42 +212,20 @@ impl Parser {
 
     /// `readAssignment = chainr1 readTrinary readAssignmentOp` -> `TA_Assignment`.
     pub(super) async fn read_arith_assignment(&mut self, stk: &mut Stk) -> PResult<Token> {
-        self.read_arith_assignment_of(stk, Assigned::Anything).await
-    }
-
-    async fn read_arith_assignment_of(
-        &mut self,
-        stk: &mut Stk,
-        assigned: Assigned,
-    ) -> PResult<Token> {
         let x = self.read_arith_trinary(stk).await?;
-        self.read_arith_assignment_to(stk, x, assigned).await
+        self.read_arith_assignment_to(stk, x).await
     }
 
-    /// The rest of `readAssignment`, after its first operand.
-    async fn read_arith_assignment_to(
-        &mut self,
-        stk: &mut Stk,
-        x: Token,
-        assigned: Assigned,
-    ) -> PResult<Token> {
+    /// The rest of `readAssignment`, after its first operand. It takes any operand, and SC9004
+    /// reports the ones that the shell can't assign to.
+    async fn read_arith_assignment_to(&mut self, stk: &mut Stk, x: Token) -> PResult<Token> {
         let m = self.mark();
         if let Ok((id, op)) = self
             .arith_read_combo_op(stk, crate::data::ARITHMETIC_ASSIGNMENT_OPS)
             .await
         {
-            // Upstream takes any operand. The shell refuses `a ? b = 1 : c = 2`,
-            // and so does upstream, at the first `=`.
-            let is_refused =
-                assigned == Assigned::Variable && !can_be_a_variable(&x, self.parse_shell_type());
-            if is_refused || has_an_assignment_in_the_middle(&x) {
-                self.reset(m);
-                return Ok(x);
-            }
             // chainr1: right-recurse
-            let y = stk
-                .run(|stk| self.read_arith_assignment_of(stk, assigned))
-                .await?;
+            let y = stk.run(|stk| self.read_arith_assignment(stk)).await?;
             Ok(Token::new(
                 id,
                 InnerToken::TA_Assignment { op, lhs: x, rhs: y },
@@ -363,27 +276,22 @@ impl Parser {
 
     /// The shell reads the middle of `a ? b = 1 : c` as if it stood in
     /// parentheses, and upstream takes no assignment there. This reads the rest
-    /// of one, after its first operand. Bash also takes a comma there, and dash
-    /// has none. See PARITY-NOTES.md, `upstream-false-parse-error`.
+    /// of one, after its first operand. Bash and ksh also take a comma there, and
+    /// dash has none. See PARITY-NOTES.md, `upstream-false-parse-error`.
     async fn read_arith_rest_of_middle(
         &mut self,
         stk: &mut Stk,
         start: Position,
         first: Token,
     ) -> PResult<Token> {
-        let is_bash = self.parse_shell_type() == Shell::Bash;
-        if !(is_bash || matches!(self.parse_shell_type(), Shell::Sh | Shell::Dash)) {
-            return Ok(first);
-        }
+        let takes_a_comma = matches!(self.parse_shell_type(), Shell::Bash | Shell::Ksh);
         let m = self.mark();
         let failure = self.failure.clone();
-        let assigned = Assigned::Variable;
-        let first = self.read_arith_assignment_to(stk, first, assigned);
-        let mut list = vec![first.await?];
-        while is_bash && self.peek() == Some(',') {
+        let mut list = vec![self.read_arith_assignment_to(stk, first).await?];
+        while takes_a_comma && self.peek() == Some(',') {
             self.bump();
             self.arith_spacing(stk).await;
-            list.push(self.read_arith_assignment_of(stk, assigned).await?);
+            list.push(self.read_arith_assignment(stk).await?);
         }
         if self.idx == m.idx
             && let Some(only) = list.pop()
@@ -664,15 +572,14 @@ impl Parser {
         stk.run(|stk| self.read_arith_expansion(stk)).await
     }
 
-    /// `a${name}`. Bash expands the operand first, and upstream ends the variable
+    /// `a${name}`. The shell expands the operand first, and upstream ends the variable
     /// at the `$`. See PARITY-NOTES.md, `upstream-false-parse-error`.
     fn is_name_with_an_expansion(&self) -> bool {
         let name = self.input[self.idx..]
             .iter()
             .take_while(|c| c.is_ascii_alphanumeric() || **c == '_')
             .count();
-        self.parse_shell_type() == Shell::Bash
-            && name > 0
+        name > 0
             && !self.peek().is_some_and(|c| c.is_ascii_digit())
             && matches!(self.peek_at(name), Some('$' | '`'))
     }
@@ -752,7 +659,7 @@ impl Parser {
     /// Whether an index can follow what was read of an operand: `${name}` or
     /// `${name}_list`, and not `list`, which `readVariable` reads.
     fn can_have_an_index(&self, operand: &[Token]) -> bool {
-        self.parse_shell_type() == Shell::Bash
+        matches!(self.parse_shell_type(), Shell::Bash | Shell::Ksh)
             // Bash refuses `${name}[1][2]`.
             && !operand
                 .iter()
@@ -760,11 +667,6 @@ impl Parser {
             && operand
                 .iter()
                 .any(|piece| !matches!(&*piece.inner, InnerToken::T_Literal(_)))
-            // SC1087 asks for braces there.
-            && !matches!(
-                operand.last().map(|piece| &*piece.inner),
-                Some(InnerToken::T_DollarBraced { braced: false, .. })
-            )
     }
 
     /// `readExpansion`: `$`-expansions / quotes / literals -> `TA_Expansion`.

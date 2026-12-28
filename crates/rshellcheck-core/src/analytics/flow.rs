@@ -1,4 +1,6 @@
 //! Data-flow checks (CFG based) from `ShellCheck.Analytics`.
+use super::by_name::reached_by_name;
+use super::by_name::references as names_of_references;
 use crate::analyzer_lib::Out;
 use crate::analyzer_lib::Parameters;
 use crate::analyzer_lib::Scope;
@@ -11,7 +13,6 @@ use crate::analyzer_lib::get_command_basename;
 use crate::analyzer_lib::get_path;
 use crate::analyzer_lib::info;
 use crate::analyzer_lib::info_with_fix;
-use crate::analyzer_lib::is_array_expansion;
 use crate::analyzer_lib::is_counting_reference;
 use crate::analyzer_lib::is_param_to;
 use crate::analyzer_lib::is_quote_free;
@@ -25,6 +26,7 @@ use crate::analyzer_lib::warn;
 use crate::ast::Id;
 use crate::ast::InnerToken;
 use crate::ast::Token;
+use crate::ast_lib::is_array_expansion;
 use crate::ast_lib::oversimplify_concat;
 use crate::cfg::CFVariableProp;
 use crate::cfg::get_braced_modifier;
@@ -35,7 +37,9 @@ use crate::data::COMMON_COMMANDS;
 use crate::data::internal_variables;
 use crate::data::is_special_variable_without_spaces;
 use crate::dialect::Dialect;
+use std::cell::LazyCell;
 use std::collections::BTreeMap;
+use std::collections::HashMap;
 
 /// The variables that `OpenWrt`'s `/etc/rc.common` and the `service.sh` it sources read. It sources the
 /// script that names it as `#!/bin/sh /etc/rc.common`.
@@ -92,8 +96,8 @@ pub(super) fn withheld_in_rc_common(params: &Parameters, out: &mut Out) {
     let (mut given, mut upstream) = (Out::new(), Out::new());
     check_unused_assignments(params, root, &mut given);
     check_unassigned_references(params, root, &mut given);
-    unused_assignments_except(params, &[], &mut upstream);
-    unassigned_references_except(params, &[], &mut upstream, false);
+    unused_assignments_except(params, root, &[], &mut upstream);
+    unassigned_references_except(params, root, &[], &mut upstream, false);
     out.extend(
         upstream
             .into_iter()
@@ -102,10 +106,15 @@ pub(super) fn withheld_in_rc_common(params: &Parameters, out: &mut Out) {
 }
 
 pub(super) fn check_unused_assignments(params: &Parameters, root: &Token, out: &mut Out) {
-    unused_assignments_except(params, with_rc_common(root, READ_BY_RC_COMMON), out);
+    unused_assignments_except(params, root, with_rc_common(root, READ_BY_RC_COMMON), out);
 }
 
-fn unused_assignments_except(params: &Parameters, read_elsewhere: &[&str], out: &mut Out) {
+fn unused_assignments_except(
+    params: &Parameters,
+    root: &Token,
+    read_elsewhere: &[&str],
+    out: &mut Out,
+) {
     if params.has_allexport() {
         return;
     }
@@ -123,6 +132,7 @@ fn unused_assignments_except(params: &Parameters, read_elsewhere: &[&str], out: 
     // Each with whether its value outlives the scope that it stands in.
     let mut assignments: BTreeMap<String, (Token, bool)> = BTreeMap::new();
     let mut scopes: Vec<(Scope, Vec<&str>)> = Vec::new();
+    let mut times: HashMap<&String, usize> = HashMap::new();
     for sd in flow {
         match sd {
             StackData::StackScope(scope) => scopes.push((scope.clone(), Vec::new())),
@@ -142,6 +152,7 @@ fn unused_assignments_except(params: &Parameters, read_elsewhere: &[&str], out: 
             {
                 locals.push(name);
             }
+            *times.entry(name).or_default() += 1;
             let outlives = !scopes.iter().any(|(scope, locals)| {
                 matches!(scope, Scope::SubshellScope(_)) || locals.contains(&name.as_str())
             });
@@ -150,12 +161,23 @@ fn unused_assignments_except(params: &Parameters, read_elsewhere: &[&str], out: 
     }
 
     // unused = assignments not in references (Map.assocs -> sorted by name).
+    let by_name = LazyCell::new(|| {
+        (
+            reached_by_name(params.dialect, root),
+            names_of_references(root),
+        )
+    });
     for (name, (token, outlives)) in &assignments {
         let is_read_elsewhere = *outlives && read_elsewhere.contains(&name.as_str());
         if references.contains(name) || is_read_elsewhere {
             continue;
         }
         if name.starts_with('_') {
+            continue;
+        }
+        // An assignment to a reference sets the variable that it stands for. The first one declares it.
+        let (reached, references) = &*by_name;
+        if reached.contains(name) || (references.contains(name) && times[name] > 1) {
             continue;
         }
         warn(
@@ -446,11 +468,12 @@ fn check_unassigned_references_impl(
     include_globals: bool,
 ) {
     let set_elsewhere = with_rc_common(root, SET_BY_RC_COMMON);
-    unassigned_references_except(params, set_elsewhere, out, include_globals);
+    unassigned_references_except(params, root, set_elsewhere, out, include_globals);
 }
 
 fn unassigned_references_except(
     params: &Parameters,
+    root: &Token,
     set_elsewhere: &[&str],
     out: &mut Out,
     include_globals: bool,
@@ -483,6 +506,7 @@ fn unassigned_references_except(
         .cloned()
         .collect();
 
+    let by_name = LazyCell::new(|| reached_by_name(params.dialect, root));
     // unassigned = readMap - writeMap - defaultAssigned, sorted by name.
     for (var, place) in &read_map {
         if write_map.contains(var)
@@ -495,6 +519,9 @@ fn unassigned_references_except(
             continue;
         }
         if is_exception(params, var, place) || is_guarded(params.dialect, place) {
+            continue;
+        }
+        if by_name.contains(var) {
             continue;
         }
         if include_globals || is_local(var) {

@@ -654,6 +654,10 @@ fn bashism(p: &Parameters, t: &Token, out: &mut Out) {
             );
         }
 
+        // Dash, busybox, yash and bosh refuse the `[` of `$((a[1] + 1))`.
+        TA_Variable { indices, .. } if !indices.is_empty() => {
+            warn_msg(out, p, id, 3054, "array references are");
+        }
         TA_Variable { name, .. } if is_bash_variable(p, name) => {
             warn_msg(out, p, id, 3028, &format!("{name} is"));
         }
