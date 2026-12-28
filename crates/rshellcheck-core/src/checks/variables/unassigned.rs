@@ -73,9 +73,8 @@ pub fn unassigned_references_except(
         }
     }
 
-    let default_assigned: std::collections::BTreeSet<&str> = params
-        .dialect
-        .internal_variables()
+    let default_assigned: std::collections::BTreeSet<&str> = hidden
+        .variables_of(params.dialect)
         .filter(|s| !s.is_empty())
         .collect();
 

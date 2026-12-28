@@ -80,7 +80,22 @@ pub(super) fn withheld_rc_common_warnings(params: &Parameters) -> Vec<Positioned
         params,
         Hidden {
             by_rc_common: false,
-            by_name: true,
+            ..ALL_HIDDEN
+        },
+    )
+    .withheld
+}
+
+/// The SC2034, SC2153 and SC2154 that the port withholds because the shell has the variable itself, as
+/// zsh has `funcstack`.
+pub(super) fn withheld_warnings_on_variables_of_the_shell(
+    params: &Parameters,
+) -> Vec<PositionedComment> {
+    variables_without(
+        params,
+        Hidden {
+            by_the_shell: false,
+            ..ALL_HIDDEN
         },
     )
     .withheld
@@ -92,8 +107,8 @@ pub(super) fn variables_by_name(params: &Parameters) -> Difference {
     variables_without(
         params,
         Hidden {
-            by_rc_common: true,
             by_name: false,
+            ..ALL_HIDDEN
         },
     )
 }

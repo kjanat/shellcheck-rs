@@ -773,6 +773,11 @@ const WITHHELD: &[(&Deviation, &[i64], OwnWarnings)] = &[
         &[2034, 2153, 2154],
         differences::withheld_rc_common_warnings,
     ),
+    (
+        &BY_SHELL,
+        &[2034, 2153, 2154],
+        differences::withheld_warnings_on_variables_of_the_shell,
+    ),
     (&VARIABLES_BY_NAME, &[2034, 2153, 2154], |params| {
         differences::variables_by_name(params).withheld
     }),
@@ -9249,6 +9254,24 @@ mod tests {
             ),
         ] {
             check_explained(&runner, shell, script, classes);
+        }
+    }
+
+    /// zsh 5.9 and ksh 93u+ have these variables, and bash lacks them.
+    #[test]
+    fn a_variable_that_a_shell_has_of_its_own_is_explained() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        let calls = "#!/bin/zsh\necho \"${funcsourcetrace[1]}\"\n";
+        check_explained(&runner, None, calls, &["added-dialect", "by-shell"]);
+        let jobs = "JOBMAX=3\n";
+        check_explained(&runner, Some("ksh"), jobs, &["by-shell"]);
+        for (shell, script) in [("bash", jobs), ("ksh", "JOBMA=3\n")] {
+            let (port, oracle) = both(script, Some(shell), &runner);
+            assert_eq!(port, oracle, "{shell}: {script}");
+            let sanctions = sanctioned(script, "-", Some(shell), &[], &oracle, Some(&runner));
+            assert_eq!(ids(&sanctions), [""; 0], "{shell}: {script}");
         }
     }
 

@@ -13,7 +13,6 @@ use crate::shells::feature::Feature;
 use crate::shells::feature::Support;
 use crate::shells::known_commands::COMMON_COMMANDS;
 use crate::shells::known_variables::ARRAY_VARIABLES;
-use crate::shells::known_variables::internal_variables;
 use crate::shells::ksh::Ksh;
 use crate::shells::mksh::Mksh;
 use crate::shells::oksh::Oksh;
@@ -183,9 +182,9 @@ impl Dialect {
             .filter(|name| !["BASH_SOURCE", "FUNCNAME"].contains(name))
     }
 
-    /// The variables that this shell, another one or a tool sets or reads (`internalVariables`).
-    pub(crate) fn internal_variables(self) -> impl Iterator<Item = &'static str> {
-        internal_variables().chain(self.shell().own_variables().iter().copied())
+    /// The variables that this shell sets or reads itself, and that `internalVariables` lacks.
+    pub(crate) fn own_variables(self) -> &'static [&'static str] {
+        self.shell().own_variables()
     }
 
     /// The variables that are an array from the start.

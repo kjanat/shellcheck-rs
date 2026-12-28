@@ -35,6 +35,7 @@ use crate::facts::control_flow::InternalError;
 use crate::facts::control_flow::Node;
 use crate::facts::control_flow::Scope;
 use crate::facts::control_flow::build_graph_as;
+use crate::facts::variables::ALL_HIDDEN;
 use crate::script::tree::Id;
 use crate::script::tree::Token;
 use crate::shells::dialect::Dialect;
@@ -1094,7 +1095,7 @@ fn create_environment_state(dialect: Dialect) -> InternalState {
     let spaceless = Rc::new(spaceless);
     let integer = Rc::new(integer);
     let mut entries: BTreeMap<&str, &Rc<VariableState>> = BTreeMap::new();
-    for name in dialect.internal_variables() {
+    for name in ALL_HIDDEN.variables_of(dialect) {
         entries.insert(name, &unknown);
     }
     for name in variables_without_spaces() {

@@ -63,7 +63,7 @@ pub fn unused_assignments_except(params: &Parameters, root: &Token, hidden: Hidd
             references.insert(strip_suffix(params.dialect, name));
         }
     }
-    references.extend(params.dialect.internal_variables().map(str::to_string));
+    references.extend(hidden.variables_of(params.dialect).map(str::to_string));
     // assignments: Map.fromList (last write per name), only real variable names.
     // Each with whether its value outlives the scope that it stands in.
     let mut assignments: BTreeMap<String, (Token, bool)> = BTreeMap::new();

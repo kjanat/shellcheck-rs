@@ -2263,6 +2263,26 @@ another one counts for nothing: it is a code fence of Markdown, such as
 The harness puts the text on one line and asks ShellCheck again. It must give
 SC2016 at the same place.
 
+## SC2034 and SC2154: the variables of a shell
+
+```sh
+echo 'JOBMAX=3' | shellcheck -f gcc -s ksh -
+```
+
+```
+-:1:1: warning: JOBMAX appears unused. Verify use (or export if used externally). [SC2034]
+```
+
+**What the shell does.** ksh 93u+m runs three jobs at a time from there on. Bash has no such variable.
+
+**Port: diverges.** Deviation `by-shell`. ShellCheck has one list for all shells, `internalVariables`.
+Each shell of the port adds the variables that only it has: those of zsh are the names in its own
+`parameters`. The harness removes one of these from the oracle's findings when
+`withheld_warnings_on_variables_of_the_shell` in `crates/conformance/src/deviations/differences.rs`
+reports the same one.
+
+---
+
 ## SC2034 and SC2154: the variables of `/etc/rc.common`
 
 ```sh

@@ -26,6 +26,7 @@ use crate::script::tree::Id;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
 use crate::shells::dialect::Dialect;
+use crate::shells::known_variables::internal_variables;
 
 /// Whether the shebang is `#!/bin/sh /etc/rc.common`.
 fn is_run_by_rc_common(root: &Token) -> bool {
@@ -43,6 +44,8 @@ fn is_run_by_rc_common(root: &Token) -> bool {
 /// What sets or reads a variable without its name in the script.
 #[derive(Clone, Copy)]
 pub struct Hidden {
+    /// Whether the variables count that this shell has and most others lack.
+    pub by_the_shell: bool,
     /// Whether `/etc/rc.common` counts.
     pub by_rc_common: bool,
     /// Whether `eval`, a nameref, and what else gets the name as a text, count.
@@ -50,6 +53,16 @@ pub struct Hidden {
 }
 
 impl Hidden {
+    /// The variables that the shell, or a program that it runs, sets or reads itself.
+    pub(crate) fn variables_of(self, dialect: Dialect) -> impl Iterator<Item = &'static str> {
+        let own = if self.by_the_shell {
+            dialect.own_variables()
+        } else {
+            &[]
+        };
+        internal_variables().chain(own.iter().copied())
+    }
+
     /// The names of `list` in a script that `/etc/rc.common` runs, and none in another.
     pub(crate) fn in_rc_common(
         self,
@@ -64,8 +77,9 @@ impl Hidden {
     }
 }
 
-/// Both, as the checks have it.
+/// All of them, as the checks have it.
 pub const ALL_HIDDEN: Hidden = Hidden {
+    by_the_shell: true,
     by_rc_common: true,
     by_name: true,
 };
