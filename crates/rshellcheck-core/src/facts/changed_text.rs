@@ -21,6 +21,8 @@ pub enum Change {
     Case { is_upper: bool, all: bool },
     /// `${name:1:2}`.
     Part { from: usize, length: Option<usize> },
+    /// `$(..)`, for what its commands print.
+    NoLineFeedsAtTheEnd,
 }
 
 /// `pattern` as a regular expression between two parts of one. Its stars take as much as they can, or
@@ -246,6 +248,7 @@ impl Change {
                 let length = length.unwrap_or(usize::MAX);
                 text.chars().skip(*from).take(length).collect()
             }
+            Self::NoLineFeedsAtTheEnd => text.trim_end_matches('\n').to_string(),
         })
     }
 }

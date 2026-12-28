@@ -4021,6 +4021,22 @@ fn a_name_can_come_from_the_output_of_echo_and_printf() {
         ("n=m; printf -v \"$(printf '%s\\n' \"$n\" x)\" 5", false),
         ("n=x; printf -v \"$(printf '%s\\n' m \"$n\")\" 5", false),
         ("n=x; eval \"$(printf '%s=5\\n' m \"$n\")\"", true),
+        ("n=$'m\\n'; printf -v \"$(printf '%s' \"$n\")\" 5", true),
+        ("n=$'m\\n'; printf -v \"$(echo \"$n\")\" 5", true),
+        ("n=$'m\\n' e=; printf -v \"$(echo \"$n$e\")\" 5", true),
+        ("e=; printf -v \"$(printf 'm\\n%s' \"$e\")\" 5", true),
+        ("n=$'m\\n'; printf -v \"$(printf '%sx' \"$n\")\" 5", false),
+        ("n=$'m\\n'; printf -v \"$(printf 'x%s' \"$n\")\" 5", false),
+        ("n=$'m\\n'; printf -v \"$n\" 5", false),
+        (
+            "n=$'m\\n'; printf -v \"$(printf '%s' \"$n\" | tr a-z a-z)\" 5",
+            true,
+        ),
+        // The `%` of an escape is no sign for a value.
+        ("n=m; printf -v \"$(printf '\\x25s' \"$n\")\" 5", false),
+        ("n=m; printf -v \"$(printf '\\45s' \"$n\")\" 5", false),
+        ("n=5; printf -v \"$(printf '\\x6d' \"$n\")\" 5", true),
+        ("n=5; eval \"$(printf '\\x6d=%s' \"$n\")\"", true),
         // One command behind another.
         ("n=m; printf -v \"$(printf 'x%s' \"$n\"; :)\" 5", false),
         ("n=m; printf -v \"$(printf '%s' \"$n\"; :)\" 5", true),

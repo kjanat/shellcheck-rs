@@ -379,7 +379,6 @@ pub fn joined<'a>(parts: impl Iterator<Item = Vec<Text<'a>>>) -> Vec<Text<'a>> {
 
 /// The texts that `word` can give in the function `scope`.
 pub fn texts<'a>(params: &Parameters, word: &Token, scope: Scope<'a>) -> Vec<Text<'a>> {
-    let dialect = params.dialect;
     match &*word.inner {
         InnerToken::T_NormalWord(parts)
         | InnerToken::T_DoubleQuoted(parts)
@@ -408,30 +407,53 @@ pub fn texts<'a>(params: &Parameters, word: &Token, scope: Scope<'a>) -> Vec<Tex
             .collect(),
         InnerToken::T_DollarBraced { op, .. } => texts_of_an_expansion(params, word, op, scope),
         InnerToken::T_DollarArithmetic(_) => vec![vec![Piece::Number]],
-        InnerToken::T_DollarExpansion(body) | InnerToken::T_Backticked(body)
-            if let Some(printed) = printed_by(params, body, scope) =>
-        {
+        InnerToken::T_DollarExpansion(body) | InnerToken::T_Backticked(body) => {
+            let printed = printed_by(params, body, scope);
+            let printed = printed.unwrap_or_else(|| values_inside(params, word, scope));
             printed
+                .into_iter()
+                .map(without_line_feeds_at_the_end)
+                .collect()
         }
-        _ => {
-            let mut inside = BTreeSet::new();
-            word.visit_preorder(&mut |t| {
-                if let InnerToken::T_DollarBraced { op, .. } = &*t.inner {
-                    let name = get_braced_reference(dialect, &oversimplify_concat(op));
-                    inside.extend(values(params, &name, &Element::Any, scope, t));
-                }
-            });
-            if inside.is_empty() {
-                inside.insert(Value::any_parameter(scope));
-            }
-            let text = |value| vec![Piece::Value(value)];
-            inside.into_iter().map(text).collect()
-        }
+        _ => values_inside(params, word, scope),
     }
 }
 
-/// What `$(..)` with these commands gives, if each is an `echo` or `printf` without flags whose output
-/// follows from its words, or a `:`.
+/// Each value that `word` uses, for a word that can give any of them.
+fn values_inside<'a>(params: &Parameters, word: &Token, scope: Scope<'a>) -> Vec<Text<'a>> {
+    let mut inside = BTreeSet::new();
+    word.visit_preorder(&mut |t| {
+        if let InnerToken::T_DollarBraced { op, .. } = &*t.inner {
+            let name = get_braced_reference(params.dialect, &oversimplify_concat(op));
+            inside.extend(values(params, &name, &Element::Any, scope, t));
+        }
+    });
+    if inside.is_empty() {
+        inside.insert(Value::any_parameter(scope));
+    }
+    let text = |value| vec![Piece::Value(value)];
+    inside.into_iter().map(text).collect()
+}
+
+/// What `$(..)` makes of a text that its commands print.
+fn without_line_feeds_at_the_end(mut text: Text) -> Text {
+    let can_be_line_feeds = |piece: &Piece| match piece {
+        Piece::Text(shown) => shown.chars().all(|c| c == '\n'),
+        Piece::Number => false,
+        Piece::Value(_) | Piece::Changed { .. } | Piece::Unknown | Piece::Hidden => true,
+    };
+    let last = text.iter().rposition(|piece| !can_be_line_feeds(piece));
+    let mut end = text.split_off(last.map_or(0, |last| last + 1));
+    if let Some(Piece::Text(shown)) = text.last_mut() {
+        let line_feeds = shown.split_off(shown.trim_end_matches('\n').len());
+        end.insert(0, Piece::Text(line_feeds));
+    }
+    text.extend(changed(end, &Change::NoLineFeedsAtTheEnd, Vec::new()));
+    text
+}
+
+/// What these commands print, if each is an `echo` or `printf` without flags whose output follows from
+/// its words, or a `:`.
 fn printed_by<'a>(
     params: &Parameters,
     commands: &[Token],
@@ -441,17 +463,7 @@ fn printed_by<'a>(
         .iter()
         .map(|command| printed_by_one(params, command, scope))
         .collect();
-    let mut printed = joined(parts?.into_iter().flatten());
-    for text in &mut printed {
-        while let Some(Piece::Text(last)) = text.last_mut() {
-            last.truncate(last.trim_end_matches('\n').len());
-            if !last.is_empty() {
-                break;
-            }
-            text.pop();
-        }
-    }
-    Some(printed)
+    Some(joined(parts?.into_iter().flatten()))
 }
 
 /// The parts of what the command prints.
@@ -493,7 +505,7 @@ fn printed_by_one<'a>(
             parts.push(line_feed());
         }
         ("printf", [format, words @ ..]) if words.iter().all(is_plain) => {
-            let format = decode_escapes(&get_literal_string(format)?);
+            let format = get_literal_string(format)?;
             let mut words = words.iter();
             loop {
                 let left = words.len();
@@ -517,7 +529,8 @@ fn formatted<'a>(
     words: &mut std::slice::Iter<Token>,
     scope: Scope<'a>,
 ) -> Option<Vec<Vec<Text<'a>>>> {
-    let shown = |text: &str| vec![vec![Piece::Text(text.to_string())]];
+    // `\x25` prints a `%`, and takes no value.
+    let shown = |text: &str| vec![vec![Piece::Text(decode_escapes(text))]];
     let mut parts = Vec::new();
     let mut left = format;
     while let Some((before, behind)) = left.split_once('%') {
