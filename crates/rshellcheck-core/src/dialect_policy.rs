@@ -58,12 +58,48 @@ impl Policy {
         }
     }
 
+    /// Whether to show a finding with `code`. The checks of the `SC30xx` codes ask the shell
+    /// themselves. The options of zsh change what they are about, so with other options than the
+    /// default ones nothing is known.
+    pub(crate) fn shows(self, dialect: Dialect, code: i64) -> bool {
+        match code {
+            3001..=3099 => dialect != Dialect::Zsh || self != Self::Floor,
+            _ => self.keeps(code),
+        }
+    }
+
     /// Whether the script keeps `code`.
     #[must_use]
     pub fn keeps(self, code: i64) -> bool {
         match self {
             Self::Floor => true,
             Self::Measured(dialect) => applies_by(RULES, code, dialect),
+        }
+    }
+}
+
+impl Dialect {
+    /// Whether the shell does not have what the `SC30xx` code `code` is about. For `sh`, that is whatever
+    /// POSIX does not have.
+    #[must_use]
+    pub fn lacks(self, code: i64) -> bool {
+        match self {
+            Self::Bash | Self::Ksh => false,
+            // Process substitution came with 1.34.
+            Self::BusyboxSh => !matches!(
+                code,
+                3001 | 3010 | 3018..=3021 | 3023 | 3026 | 3057 | 3058 | 3060 | 3061
+            ),
+            // Its `${a[0]}` works on an array, and not on the plain variable of the recorded run.
+            Self::Zsh if code == 3054 => false,
+            Self::Osh if matches!(code, 3054 | 3055) => false,
+            // It only quotes in another way than bash does.
+            _ if code == 3050 => !RULES.iter().any(|rule| {
+                rule.code == code
+                    && rule.dialect == self
+                    && matches!(rule.outcome, Outcome::Absent | Outcome::Differs)
+            }),
+            _ => applies_by(RULES, code, self),
         }
     }
 }
@@ -255,11 +291,33 @@ fn starts_with_digit(value: &str) -> bool {
     value.as_bytes().first().is_some_and(u8::is_ascii_digit)
 }
 
+/// Whether the arguments of `set`, or of the shell itself, change what a word means. `-euxv` and
+/// `-o pipefail` do not.
 fn has_option_flag<S: AsRef<str>>(args: &[S]) -> bool {
-    args.iter()
+    let mut args = args
+        .iter()
         .map(AsRef::as_ref)
-        .take_while(|a| *a != "--" && *a != "-")
-        .any(|a| a.len() > 1 && (a.starts_with('-') || a.starts_with('+')))
+        .take_while(|a| *a != "--" && *a != "-");
+    while let Some(arg) = args.next() {
+        let Some(letters) = arg.strip_prefix(['-', '+']).filter(|l| !l.is_empty()) else {
+            continue;
+        };
+        if !letters.chars().all(|letter| "euxvo".contains(letter)) {
+            return true;
+        }
+        let named = letters.ends_with('o').then(|| args.next());
+        if letters.contains('o')
+            && !matches!(
+                named,
+                Some(Some(
+                    "errexit" | "nounset" | "xtrace" | "verbose" | "pipefail"
+                ))
+            )
+        {
+            return true;
+        }
+    }
+    false
 }
 
 fn applies_by(rules: &[Rule], code: i64, dialect: Dialect) -> bool {
@@ -368,6 +426,20 @@ mod tests {
     }
 
     #[test]
+    fn options_that_leave_the_words_alone_change_nothing() {
+        for script in [
+            "set -e\necho $x\n",
+            "set -euo pipefail\necho $x\n",
+            "set -o errexit -o nounset\necho $x\n",
+            "#!/bin/zsh -e\necho $x\n",
+        ] {
+            let measured = Policy::Measured(Dialect::Zsh);
+            assert_eq!(policy(Dialect::Zsh, script), measured, "{script:?}");
+        }
+        assert_eq!(policy(Dialect::Zsh, "set -eo\necho $x\n"), Policy::Floor);
+    }
+
+    #[test]
     fn a_script_that_changes_its_options_keeps_the_floor_codes() {
         for script in [
             "setopt SH_WORD_SPLIT\necho $x\n",
@@ -379,7 +451,6 @@ mod tests {
             "set -y\necho $x\n",
             "set -ey\necho $x\n",
             "set +y\necho $x\n",
-            "set -e\necho $x\n",
             "f() { setopt localoptions shwordsplit; echo $x; }\n",
             "builtin setopt SH_WORD_SPLIT\necho $x\n",
             "noglob builtin set -y\necho $x\n",

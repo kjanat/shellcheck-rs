@@ -172,7 +172,7 @@ impl<'spec> ParsedScript<'spec> {
                     tc.id,
                     tc.comment.code,
                     spec.check_sourced,
-                ) || !policy.keeps(tc.comment.code)
+                ) || !policy.shows(checked_as, tc.comment.code)
                 {
                     continue;
                 }

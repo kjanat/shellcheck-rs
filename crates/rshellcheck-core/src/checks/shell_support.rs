@@ -25,6 +25,7 @@ use crate::ast::InnerToken::T_DollarBraced;
 use crate::ast::InnerToken::T_DollarBracket;
 use crate::ast::InnerToken::T_DollarDoubleQuoted;
 use crate::ast::InnerToken::T_DollarExpansion;
+use crate::ast::InnerToken::T_DollarSingleQuoted;
 use crate::ast::InnerToken::T_Extglob;
 use crate::ast::InnerToken::T_FdRedirect;
 use crate::ast::InnerToken::T_ForArithmetic;
@@ -51,6 +52,7 @@ use crate::ast_lib::is_glob;
 use crate::ast_lib::is_only_redirection;
 use crate::ast_lib::only_literal_string;
 use crate::ast_lib::oversimplify_concat;
+use crate::builtins_by_shell::Builtins;
 use crate::cfg::get_braced_modifier;
 use crate::cfg::get_braced_reference;
 use crate::cfg::is_variable_char;
@@ -59,24 +61,22 @@ use crate::data::BASH_DYNAMIC_VARIABLES;
 use crate::data::BASH_VARIABLES;
 use crate::dialect::Dialect;
 use crate::interface::PositionedComment;
-use crate::interface::Shell;
 
-/// `ForShell shells f`: runs `f` only when the script's dialect is one of
-/// `shells`.
+/// `ForShell shells f`: runs `f` only when the script is for one of `shells`.
 pub(crate) struct ForShell {
-    shells: &'static [Shell],
+    shells: fn(Dialect) -> bool,
     f: fn(&Parameters, &Token, &mut Out),
 }
 
 impl ForShell {
-    pub(crate) fn new(shells: &'static [Shell], f: fn(&Parameters, &Token, &mut Out)) -> Self {
+    pub(crate) fn new(shells: fn(Dialect) -> bool, f: fn(&Parameters, &Token, &mut Out)) -> Self {
         Self { shells, f }
     }
 }
 
 impl Check for ForShell {
     fn run(&self, params: &Parameters, t: &Token, out: &mut Out) {
-        if self.shells.contains(&params.shell) {
+        if (self.shells)(params.dialect) {
             (self.f)(params, t, out);
         }
     }
@@ -95,42 +95,96 @@ pub fn register(c: &mut Checker) {
     // checkPS1Assignments: the Analytics.hs copy (registered there) covers it.
 }
 
+/// ksh93, zsh and yash calculate with decimals.
 pub(super) fn check_for_decimals() -> ForShell {
     ForShell::new(
-        &[Shell::Sh, Shell::Dash, Shell::BusyboxSh, Shell::Bash],
+        |shell| !matches!(shell, Dialect::Ksh | Dialect::Zsh | Dialect::Yash),
         for_decimals,
     )
 }
 
 pub(super) fn check_bashisms() -> ForShell {
-    ForShell::new(&[Shell::Sh, Shell::Dash, Shell::BusyboxSh], bashism)
+    ForShell::new(
+        |shell| !matches!(shell, Dialect::Bash | Dialect::Ksh),
+        bashism,
+    )
 }
 
+/// The shells with `${variable//search/replace}`. For `sh` there is nothing to suggest.
 pub(super) fn check_echo_sed() -> ForShell {
-    ForShell::new(&[Shell::Bash, Shell::Ksh], echo_sed)
+    ForShell::new(|shell| shell != Dialect::Sh && !shell.lacks(3060), echo_sed)
 }
 
+/// The shells with `{1..3}` that take no variable in it: ksh93 and zsh do.
 pub(super) fn check_brace_expansion_vars() -> ForShell {
-    ForShell::new(&[Shell::Bash], brace_expansion_vars)
+    ForShell::new(
+        |shell| matches!(shell, Dialect::Bash | Dialect::Osh | Dialect::Brush),
+        brace_expansion_vars,
+    )
 }
 
+/// Every shell with arrays but ksh93.
 pub(super) fn check_multi_dimensional_arrays() -> ForShell {
-    ForShell::new(&[Shell::Bash], multi_dimensional_arrays)
+    ForShell::new(
+        |shell| shell != Dialect::Ksh && !shell.lacks(3030),
+        multi_dimensional_arrays,
+    )
 }
 
 pub(super) fn check_multiple_bangs() -> ForShell {
-    ForShell::new(&[Shell::Dash, Shell::BusyboxSh, Shell::Sh], multiple_bangs)
+    ForShell::new(
+        |shell| {
+            !matches!(
+                shell,
+                Dialect::Bash
+                    | Dialect::Ksh
+                    | Dialect::Mksh
+                    | Dialect::Oksh
+                    | Dialect::Loksh
+                    | Dialect::Posh
+                    | Dialect::Bosh
+                    | Dialect::Osh
+                    | Dialect::Brush
+            )
+        },
+        multiple_bangs,
+    )
 }
 
 pub(super) fn check_bang_after_pipe() -> ForShell {
     ForShell::new(
-        &[Shell::Dash, Shell::BusyboxSh, Shell::Sh, Shell::Bash],
+        |shell| {
+            !matches!(
+                shell,
+                Dialect::Ksh
+                    | Dialect::Mksh
+                    | Dialect::Oksh
+                    | Dialect::Loksh
+                    | Dialect::Posh
+                    | Dialect::Bosh
+            )
+        },
         bang_after_pipe,
     )
 }
 
+/// ksh93, oksh and loksh read `[ ! -o x ]` as it looks. dash, busybox and posh have no `-o`.
 pub(super) fn check_negated_unary_ops() -> ForShell {
-    ForShell::new(&[Shell::Bash], negated_unary_ops)
+    ForShell::new(
+        |shell| {
+            matches!(
+                shell,
+                Dialect::Bash
+                    | Dialect::Zsh
+                    | Dialect::Osh
+                    | Dialect::Brush
+                    | Dialect::Mksh
+                    | Dialect::Yash
+                    | Dialect::Bosh
+            )
+        },
+        negated_unary_ops,
+    )
 }
 
 fn echo_sed(_params: &Parameters, t: &Token, out: &mut Out) {
@@ -191,21 +245,40 @@ fn is_simple_sed(s: &str) -> bool {
     chars[2..].iter().filter(|&&c| c == delim).count() == 2
 }
 
-fn is_busybox(p: &Parameters) -> bool {
-    p.shell == Shell::BusyboxSh
-}
-
-fn is_dash(p: &Parameters) -> bool {
-    p.shell == Shell::Dash || is_busybox(p)
-}
-
-/// `warnMsg`: dash/busybox -> err "In dash, X not supported.", sh -> warn
-/// "In POSIX sh, X undefined."
+/// `warnMsg`: names the shell when a run in it has shown what it lacks.
 fn warn_msg(out: &mut Out, p: &Parameters, id: Id, code: i64, s: &str) {
-    if is_dash(p) {
-        err(out, id, code, &format!("In dash, {s} not supported."));
-    } else {
-        warn(out, id, code, &format!("In POSIX sh, {s} undefined."));
+    match p.dialect {
+        Dialect::Sh | Dialect::FreebsdSh | Dialect::NetbsdSh => {
+            warn(out, id, code, &format!("In POSIX sh, {s} undefined."));
+        }
+        shell => {
+            let shell = shell.name();
+            err(out, id, code, &format!("In {shell}, {s} not supported."));
+        }
+    }
+}
+
+/// `warnMsg` for what `code` alone is about.
+fn warn_lacking(out: &mut Out, p: &Parameters, id: Id, code: i64, s: &str) {
+    if p.dialect.lacks(code) {
+        warn_msg(out, p, id, code, s);
+    }
+}
+
+/// `warnMsg` for one of the things that `code` is about, unless the lists of the shell have it.
+fn warn_unlisted(
+    out: &mut Out,
+    p: &Parameters,
+    id: Id,
+    code: i64,
+    s: &str,
+    is_listed: impl Fn(&Builtins) -> bool,
+) {
+    let has_no_lists = matches!(p.dialect, Dialect::FreebsdSh | Dialect::NetbsdSh);
+    if p.dialect.builtins().is_some_and(|b| !is_listed(b))
+        && (!has_no_lists || p.dialect.lacks(code))
+    {
+        warn_msg(out, p, id, code, s);
     }
 }
 
@@ -406,69 +479,56 @@ fn negated_unary_ops(_p: &Parameters, t: &Token, out: &mut Out) {
     }
 }
 
-fn bashism_binary_test(op: &str) -> Option<(i64, &'static [Shell], String)> {
+/// The code and the message about an operator with two sides.
+fn bashism_binary_test(op: &str) -> Option<(i64, String)> {
     Some(match op {
-        "<" | ">" | "\\<" | "\\>" | "<=" | ">=" | "\\<=" | "\\>=" => (
-            3012,
-            &[Shell::Dash, Shell::BusyboxSh][..],
-            format!("lexicographical {op} is"),
-        ),
-        "==" => (
-            3014,
-            &[Shell::BusyboxSh][..],
-            format!("{op} in place of = is"),
-        ),
-        "=~" => (3015, &[][..], format!("{op} regex matching is")),
+        "<" | ">" | "\\<" | "\\>" | "<=" | ">=" | "\\<=" | "\\>=" => {
+            (3012, format!("lexicographical {op} is"))
+        }
+        "==" => (3014, format!("{op} in place of = is")),
+        "=~" => (3015, format!("{op} regex matching is")),
         _ => return None,
     })
 }
 
-fn bashism_unary_test(op: &str) -> Option<(i64, &'static [Shell], String)> {
+/// The code and the message about an operator with one side.
+fn bashism_unary_test(op: &str) -> Option<(i64, String)> {
     Some(match op {
         "-v" => (
             3016,
-            &[][..],
             format!("test {op} (in place of [ -n \"${{var+x}}\" ]) is"),
         ),
-        "-a" => (3017, &[][..], format!("unary {op} in place of -e is")),
-        "-o" => (3062, &[][..], format!("test {op} to check options is")),
-        "-R" => (
-            3063,
-            &[][..],
-            format!("test {op} and namerefs in general are"),
-        ),
-        "-N" => (3064, &[][..], format!("test {op} is")),
-        "-k" => (
-            3065,
-            &[Shell::Dash, Shell::BusyboxSh][..],
-            format!("test {op} is"),
-        ),
-        "-G" => (
-            3066,
-            &[Shell::Dash, Shell::BusyboxSh][..],
-            format!("test {op} is"),
-        ),
-        "-O" => (
-            3067,
-            &[Shell::Dash, Shell::BusyboxSh][..],
-            format!("test {op} is"),
-        ),
+        "-a" => (3017, format!("unary {op} in place of -e is")),
+        "-o" => (3062, format!("test {op} to check options is")),
+        "-R" => (3063, format!("test {op} and namerefs in general are")),
+        "-N" => (3064, format!("test {op} is")),
+        "-k" => (3065, format!("test {op} is")),
+        "-G" => (3066, format!("test {op} is")),
+        "-O" => (3067, format!("test {op} is")),
         _ => return None,
     })
 }
 
-/// A bashism lookup: operator -> (code, shells where it is fine, message).
-type BashismTable = fn(&str) -> Option<(i64, &'static [Shell], String)>;
-
-fn check_test_op(out: &mut Out, p: &Parameters, id: Id, op: &str, table: BashismTable) {
-    if let Some((code, exempt, msg)) = table(op)
-        && !exempt.contains(&p.shell)
-    {
-        warn_msg(out, p, id, code, &msg);
-    }
+fn check_test_op(
+    out: &mut Out,
+    p: &Parameters,
+    id: Id,
+    brackets: ConditionType,
+    op: &str,
+    table: fn(&str) -> Option<(i64, String)>,
+) {
+    let Some((code, msg)) = table(op) else { return };
+    let op = op.trim_start_matches('\\');
+    warn_unlisted(out, p, id, code, &msg, |b| {
+        // The message about `[[ ]]` itself covers the operators that `[ ]` has too.
+        let has_double = !b.double_brackets.is_empty();
+        let operators = match brackets {
+            ConditionType::DoubleBracket if has_double => b.double_brackets,
+            _ => b.single_brackets,
+        };
+        operators.contains(&op)
+    });
 }
-
-const DASH_VARS: &[&str] = &["_"];
 
 /// `isAssigned var = any f (variableFlow params)`: every assignment the flow
 /// knows about, so `read _` and `coproc` count as much as `_=`.
@@ -478,10 +538,15 @@ fn is_assigned(p: &Parameters, name: &str) -> bool {
         .any(|x| matches!(x, StackData::Assignment(_, _, var, _) if var == name))
 }
 
-fn is_bash_variable(p: &Parameters, var: &str) -> bool {
-    let dyn_or_static = BASH_DYNAMIC_VARIABLES.contains(&var)
-        || (BASH_VARIABLES.contains(&var) && !is_assigned(p, var));
-    dyn_or_static && !(is_dash(p) && DASH_VARS.contains(&var))
+/// SC3028, for a variable that bash sets and this shell does not.
+fn check_bash_variable(out: &mut Out, p: &Parameters, id: Id, var: &str) {
+    if BASH_DYNAMIC_VARIABLES.contains(&var)
+        || (BASH_VARIABLES.contains(&var) && !is_assigned(p, var))
+    {
+        warn_unlisted(out, p, id, 3028, &format!("{var} is"), |b| {
+            b.variables.contains(&var)
+        });
+    }
 }
 
 const fn is_v(c: char) -> bool {
@@ -574,14 +639,6 @@ fn re_3060(s: &[char]) -> bool {
     false
 }
 
-fn echo_flag(s: &str) -> bool {
-    s.len() >= 2 && s.starts_with('-') && s[1..].chars().all(|c| "eEsn".contains(c))
-}
-
-fn busybox_echo_flag(s: &str) -> bool {
-    s.len() >= 2 && s.starts_with('-') && s[1..].chars().all(|c| "en".contains(c))
-}
-
 fn matches_radix(s: &str) -> bool {
     let mut it = s.chars();
     let mut saw_digit = false;
@@ -601,36 +658,35 @@ fn bashism(p: &Parameters, t: &Token, out: &mut Out) {
     let id = t.id();
     match &*t.inner {
         T_ProcSub { .. } => {
-            if !is_busybox(p) {
-                warn_msg(out, p, id, 3001, "process substitution is");
-            }
+            warn_lacking(out, p, id, 3001, "process substitution is");
         }
-        T_Extglob { .. } => warn_msg(out, p, id, 3002, "extglob is"),
-        T_DollarDoubleQuoted(_) => warn_msg(out, p, id, 3004, "$\"..\" is"),
-        T_ForArithmetic { .. } => warn_msg(out, p, id, 3005, "arithmetic for loops are"),
-        T_Arithmetic(_) => warn_msg(out, p, id, 3006, "standalone ((..)) is"),
-        T_DollarBracket(_) => warn_msg(out, p, id, 3007, "$[..] in place of $((..)) is"),
-        T_SelectIn { .. } => warn_msg(out, p, id, 3008, "select loops are"),
-        T_BraceExpansion(_) => warn_msg(out, p, id, 3009, "brace expansion is"),
+        T_Extglob { .. } => warn_lacking(out, p, id, 3002, "extglob is"),
+        T_DollarSingleQuoted(_) => {
+            warn_unlisted(out, p, id, 3003, "$'..' is", |b| b.ansi_c_quotes);
+        }
+        T_DollarDoubleQuoted(_) => warn_lacking(out, p, id, 3004, "$\"..\" is"),
+        T_ForArithmetic { .. } => warn_lacking(out, p, id, 3005, "arithmetic for loops are"),
+        T_Arithmetic(_) => warn_lacking(out, p, id, 3006, "standalone ((..)) is"),
+        T_DollarBracket(_) => warn_lacking(out, p, id, 3007, "$[..] in place of $((..)) is"),
+        T_SelectIn { .. } => warn_lacking(out, p, id, 3008, "select loops are"),
+        T_BraceExpansion(_) => warn_lacking(out, p, id, 3009, "brace expansion is"),
         T_Condition {
             typ: ConditionType::DoubleBracket,
             ..
         } => {
-            if !is_busybox(p) {
-                warn_msg(out, p, id, 3010, "[[ ]] is");
-            }
+            warn_lacking(out, p, id, 3010, "[[ ]] is");
         }
-        T_HereString(_) => warn_msg(out, p, id, 3011, "here-strings are"),
+        T_HereString(_) => warn_lacking(out, p, id, 3011, "here-strings are"),
 
-        TC_Binary { op, .. } => check_test_op(out, p, id, op, bashism_binary_test),
-        TC_Unary { op, .. } => check_test_op(out, p, id, op, bashism_unary_test),
+        TC_Binary { typ, op, .. } => check_test_op(out, p, id, *typ, op, bashism_binary_test),
+        TC_Unary { typ, op, .. } => check_test_op(out, p, id, *typ, op, bashism_unary_test),
 
         TA_Unary { op, .. } if matches!(op.as_str(), "|++" | "|--" | "++|" | "--|") => {
             let filtered: String = op.chars().filter(|&c| c != '|').collect();
-            warn_msg(out, p, id, 3018, &format!("{filtered} is"));
+            warn_lacking(out, p, id, 3018, &format!("{filtered} is"));
         }
         TA_Binary { op, .. } if op == "**" => {
-            warn_msg(out, p, id, 3019, "exponentials are");
+            warn_lacking(out, p, id, 3019, "exponentials are");
         }
 
         T_FdRedirect { fd, target } => bashism_fd_redirect(p, id, fd, target, out),
@@ -639,13 +695,13 @@ fn bashism(p: &Parameters, t: &Token, out: &mut Out) {
             mode: AssignmentMode::Append,
             ..
         } => {
-            warn_msg(out, p, id, 3024, "+= is");
+            warn_lacking(out, p, id, 3024, "+= is");
         }
 
         T_IoFile { file, .. } => bashism_io_file(p, id, file, out),
 
         T_Glob(s) if s.contains("[^") => {
-            warn_msg(
+            warn_lacking(
                 out,
                 p,
                 id,
@@ -656,18 +712,16 @@ fn bashism(p: &Parameters, t: &Token, out: &mut Out) {
 
         // Dash, busybox, yash and bosh refuse the `[` of `$((a[1] + 1))`.
         TA_Variable { indices, .. } if !indices.is_empty() => {
-            warn_msg(out, p, id, 3054, "array references are");
+            warn_lacking(out, p, id, 3054, "array references are");
         }
-        TA_Variable { name, .. } if is_bash_variable(p, name) => {
-            warn_msg(out, p, id, 3028, &format!("{name} is"));
-        }
+        TA_Variable { name, .. } => check_bash_variable(out, p, id, name),
 
-        T_Pipe(op) if op == "|&" => warn_msg(out, p, id, 3029, "|& in place of 2>&1 | is"),
-        T_Array(_) => warn_msg(out, p, id, 3030, "arrays are"),
-        T_CoProc { .. } => warn_msg(out, p, id, 3032, "coproc is"),
+        T_Pipe(op) if op == "|&" => warn_lacking(out, p, id, 3029, "|& in place of 2>&1 | is"),
+        T_Array(_) => warn_lacking(out, p, id, 3030, "arrays are"),
+        T_CoProc { .. } => warn_lacking(out, p, id, 3032, "coproc is"),
 
         T_Function { name, .. } if !is_variable_name(Dialect::Sh, name) => {
-            warn_msg(
+            warn_lacking(
                 out,
                 p,
                 id,
@@ -677,19 +731,19 @@ fn bashism(p: &Parameters, t: &Token, out: &mut Out) {
         }
 
         T_DollarExpansion(list) if list.len() == 1 && is_only_redirection(&list[0]) => {
-            warn_msg(out, p, id, 3034, "$(<file) to read files is");
+            warn_lacking(out, p, id, 3034, "$(<file) to read files is");
         }
         T_Backticked(list) if list.len() == 1 && is_only_redirection(&list[0]) => {
-            warn_msg(out, p, id, 3035, "`<file` to read files is");
+            warn_lacking(out, p, id, 3035, "`<file` to read files is");
         }
 
         T_DollarBraced { op, .. } => bashism_dollar_braced(p, id, op, out),
 
         T_SourceCommand { includer, .. } => {
-            if crate::analyzer_lib::get_command_name(includer).as_deref() == Some("source")
-                && !is_busybox(p)
-            {
-                warn_msg(out, p, id, 3051, "'source' in place of '.' is");
+            if crate::analyzer_lib::get_command_name(includer).as_deref() == Some("source") {
+                warn_unlisted(out, p, id, 3051, "'source' in place of '.' is", |b| {
+                    b.commands.contains(&"source")
+                });
             }
         }
 
@@ -698,7 +752,7 @@ fn bashism(p: &Parameters, t: &Token, out: &mut Out) {
                 && let T_Literal(s) = &*first.inner
                 && matches_radix(s)
             {
-                warn_msg(out, p, first.id(), 3052, "arithmetic base conversion is");
+                warn_lacking(out, p, first.id(), 3052, "arithmetic base conversion is");
             }
         }
 
@@ -714,9 +768,7 @@ fn bashism_fd_redirect(p: &Parameters, id: Id, fd: &str, target: &Token, out: &m
         && let InnerToken::T_IoFile { op, .. } = &*target.inner
         && matches!(&*op.inner, InnerToken::T_Greater)
     {
-        if !is_busybox(p) {
-            warn_msg(out, p, id, 3020, "&> is");
-        }
+        warn_lacking(out, p, id, 3020, "&> is");
         return;
     }
     // >& filename  (T_FdRedirect "" (T_IoFile (T_GREATAND) file))
@@ -728,27 +780,27 @@ fn bashism_fd_redirect(p: &Parameters, id: Id, fd: &str, target: &Token, out: &m
             .chars()
             .all(|c| c.is_ascii_digit())
         {
-            warn_msg(out, p, id, 3021, ">& filename (as opposed to >& fd) is");
+            warn_lacking(out, p, id, 3021, ">& filename (as opposed to >& fd) is");
         }
         return;
     }
     // named file descriptors  (T_FdRedirect ('{':_) _)
     if fd.starts_with('{') {
-        warn_msg(out, p, id, 3022, "named file descriptors are");
+        warn_lacking(out, p, id, 3022, "named file descriptors are");
         return;
     }
     // FDs outside 0-9  (all digits, length > 1)
     if fd.len() > 1 && fd.chars().all(|c| c.is_ascii_digit()) {
-        warn_msg(out, p, id, 3023, "FDs outside 0-9 are");
+        warn_lacking(out, p, id, 3023, "FDs outside 0-9 are");
     }
 }
 
 fn bashism_io_file(p: &Parameters, id: Id, file: &Token, out: &mut Out) {
     let f = only_literal_string(file);
     if f.starts_with("/dev/tcp") || f.starts_with("/dev/udp") {
-        warn_msg(out, p, id, 3025, "/dev/{tcp,udp} is");
+        warn_lacking(out, p, id, 3025, "/dev/{tcp,udp} is");
     } else if is_glob(file) {
-        warn_msg(out, p, id, 3031, "redirecting to/from globs is");
+        warn_lacking(out, p, id, 3031, "redirecting to/from globs is");
     }
 }
 
@@ -766,101 +818,137 @@ fn bashism_dollar_braced(p: &Parameters, id: Id, op: &Token, out: &mut Out) {
         .chars()
         .map(|c| if is_another_letter(c) { 'a' } else { c })
         .collect();
-    if !is_busybox(p) {
-        if on_some_line(&cs, re_3057) {
-            warn_msg(out, p, id, 3057, "string indexing is");
-        }
-        if on_some_line(&cs, re_3058) {
-            warn_msg(out, p, id, 3058, "string operations on $@/$* are");
-        }
-        if on_some_line(&cs, re_3060) {
-            warn_msg(out, p, id, 3060, "string replacement is");
-        }
+    if on_some_line(&cs, re_3057) {
+        warn_lacking(out, p, id, 3057, "string indexing is");
+    }
+    if on_some_line(&cs, re_3058) {
+        warn_lacking(out, p, id, 3058, "string operations on $@/$* are");
+    }
+    if on_some_line(&cs, re_3060) {
+        warn_lacking(out, p, id, 3060, "string replacement is");
     }
     if on_some_line(&cs, re_3053) {
-        warn_msg(out, p, id, 3053, "indirect expansion is");
+        warn_lacking(out, p, id, 3053, "indirect expansion is");
     }
     if on_some_line(&cs, re_3054) {
-        warn_msg(out, p, id, 3054, "array references are");
+        warn_lacking(out, p, id, 3054, "array references are");
     }
     if on_some_line(&cs, re_3055) {
-        warn_msg(out, p, id, 3055, "array key expansion is");
+        warn_lacking(out, p, id, 3055, "array key expansion is");
     }
     if on_some_line(&cs, re_3056) {
-        warn_msg(out, p, id, 3056, "name matching prefixes are");
+        warn_lacking(out, p, id, 3056, "name matching prefixes are");
     }
     if on_some_line(&cs, re_3059) {
-        warn_msg(out, p, id, 3059, "case modification is");
+        warn_lacking(out, p, id, 3059, "case modification is");
     }
     let var = get_braced_reference(p.dialect, &s);
-    if is_bash_variable(p, &var) {
-        warn_msg(out, p, id, 3028, &format!("{var} is"));
+    if !has_a_fallback(&get_braced_modifier(p.dialect, &s)) {
+        check_bash_variable(out, p, id, &var);
     }
+}
+
+/// Whether `${VAR-..}` or `${VAR:-..}` says what to use where the shell does not set `VAR`.
+fn has_a_fallback(modifier: &str) -> bool {
+    let modifier = modifier.strip_prefix(':').unwrap_or(modifier);
+    modifier.starts_with(['-', '+', '='])
 }
 
 fn check_simple_command(p: &Parameters, t: &Token, words: &[Token], out: &mut Out) {
-    if words.is_empty() {
+    let id = t.id();
+    let name = crate::analyzer_lib::get_command_name(t).unwrap_or_default();
+    if words.is_empty() || is_own_function(p, &name) {
         return;
     }
-    let id = t.id();
 
     // test-command forms: `test x == y`, `test -v var`.
-    if words.len() == 4
-        && get_literal_string(&words[0]).as_deref() == Some("test")
-        && let Some(op) = get_literal_string(&words[2])
-    {
-        check_test_op(out, p, id, &op, bashism_binary_test);
-    }
-    if words.len() == 3
-        && get_literal_string(&words[0]).as_deref() == Some("test")
-        && let Some(op) = get_literal_string(&words[1])
-    {
-        check_test_op(out, p, id, &op, bashism_unary_test);
-    }
-
-    let cmd = &words[0];
-
-    if words.len() >= 2 && crate::analyzer_lib::is_command(t, "echo") {
-        let arg = &words[1];
-        let arg_string = oversimplify_concat(arg);
-        if echo_flag(&arg_string) {
-            if is_busybox(p) {
-                if !busybox_echo_flag(&arg_string) {
-                    warn_msg(out, p, arg.id(), 3036, "echo flags besides -n and -e");
-                }
-            } else if is_dash(p) {
-                if arg_string != "-n" {
-                    warn_msg(out, p, arg.id(), 3036, "echo flags besides -n");
-                }
-            } else {
-                warn_msg(out, p, arg.id(), 3037, "echo flags are");
+    if get_literal_string(&words[0]).as_deref() == Some("test") {
+        let mut operator = |at: usize, table| {
+            if let Some(op) = get_literal_string(&words[at]) {
+                check_test_op(out, p, id, ConditionType::SingleBracket, &op, table);
             }
-            return;
+        };
+        match words.len() {
+            3 => {
+                operator(1, bashism_unary_test);
+            }
+            4 => {
+                operator(2, bashism_binary_test);
+            }
+            _ => {}
         }
-    }
-    if words.len() >= 2 && get_literal_string(cmd).as_deref() == Some("exec") {
-        let arg = &words[1];
-        if oversimplify_concat(arg).starts_with('-') {
-            warn_msg(out, p, arg.id(), 3038, "exec flags are");
-            return;
-        }
-    }
-    if crate::analyzer_lib::is_command(t, "let") {
-        warn_msg(out, p, id, 3039, "'let' is");
-        return;
-    }
-    if crate::analyzer_lib::is_command(t, "set") {
-        if !is_dash(p) {
-            check_set_options(p, t, out);
-        }
-        return;
     }
 
-    check_general_command(p, t, words, out);
+    match name.as_str() {
+        "echo" => check_echo(p, words, out),
+        // The name of `exec cmd` is `cmd`.
+        _ if get_literal_string(&words[0]).as_deref() == Some("exec") => check_exec(p, words, out),
+        "let" => warn_unlisted(out, p, id, 3039, "'let' is", |b| {
+            b.commands.contains(&"let")
+        }),
+        "set" => check_set_options(p, t, out),
+        _ => check_general_command(p, t, &name, words, out),
+    }
+}
+
+/// Whether the script has a function of this name, which runs instead of a command of the shell.
+fn is_own_function(p: &Parameters, command: &str) -> bool {
+    let is_reported =
+        UNSUPPORTED_COMMANDS.contains(&command) || matches!(command, "let" | "local" | "source");
+    let mut found = false;
+    if is_reported {
+        p.root.visit_preorder(&mut |t| {
+            found |= matches!(&*t.inner, T_Function { name, .. } if name == command);
+        });
+    }
+    found
+}
+
+/// The letters of a flag as `-ne`.
+fn flag_letters(word: &Token) -> Option<String> {
+    let word = oversimplify_concat(word);
+    word.strip_prefix('-')
+        .filter(|letters| !letters.is_empty())
+        .map(str::to_owned)
+}
+
+fn check_echo(p: &Parameters, words: &[Token], out: &mut Out) {
+    let Some(arg) = words.get(1) else { return };
+    let Some(letters) = flag_letters(arg).filter(|l| l.chars().all(|c| "eEsn".contains(c))) else {
+        return;
+    };
+    let Some(taken) = p.dialect.builtins().map(|b| b.echo_flags) else {
+        return;
+    };
+    if taken.is_empty() {
+        warn_msg(out, p, arg.id(), 3037, "echo flags are");
+    } else if !letters.chars().all(|c| taken.contains(c)) {
+        let taken: Vec<String> = taken.chars().map(|c| format!("-{c}")).collect();
+        let taken = taken.join(" and ");
+        warn_msg(
+            out,
+            p,
+            arg.id(),
+            3036,
+            &format!("echo flags besides {taken}"),
+        );
+    }
+}
+
+fn check_exec(p: &Parameters, words: &[Token], out: &mut Out) {
+    let Some(arg) = words.get(1) else { return };
+    let Some(letters) = flag_letters(arg).filter(|l| l != "-") else {
+        return;
+    };
+    // `-a` takes the rest of the word as a name.
+    let end = letters.find('a').map_or(letters.len(), |a| a + 1);
+    warn_unlisted(out, p, arg.id(), 3038, "exec flags are", |b| {
+        let taken = b.flags_of("exec").unwrap_or_default();
+        letters[..end].chars().all(|c| taken.contains(c))
+    });
 }
 
 const UNSUPPORTED_COMMANDS: &[&str] = &[
-    "let",
     "caller",
     "builtin",
     "complete",
@@ -878,102 +966,62 @@ const UNSUPPORTED_COMMANDS: &[&str] = &[
     "typeset",
 ];
 
-fn allowed_flags(name: &str, p: &Parameters) -> Option<Vec<&'static str>> {
-    let dash = is_dash(p);
-    let busybox = is_busybox(p);
-    Some(match name {
-        "cd" => vec!["L", "P"],
-        "exec" | "printf" | "trap" | "wait" => vec![],
-        "export" | "readonly" => vec!["p"],
-        "hash" => {
-            if dash {
-                vec!["r", "v"]
-            } else {
-                vec!["r"]
-            }
-        }
-        "jobs" => vec!["l", "p"],
-        "read" => {
-            if dash || busybox {
-                vec!["r", "p"]
-            } else {
-                vec!["r"]
-            }
-        }
-        "type" => {
-            if busybox {
-                vec!["p"]
-            } else {
-                vec![]
-            }
-        }
-        "ulimit" => {
-            let mut flags = vec!["H", "S", "a", "c", "d", "f", "n", "s", "t", "v"];
-            if dash {
-                flags.extend(["l", "m", "p", "r", "w"]);
-            }
-            flags
-        }
-        "umask" => vec!["S"],
-        "unset" => vec!["f", "v"],
-        _ => return None,
-    })
-}
+/// The flags that take the rest of their word for a value, as in `read -t5`.
+const FLAGS_WITH_A_VALUE: &[(&str, &str)] =
+    &[("printf", "v"), ("read", "adiknNptu"), ("wait", "p")];
 
-fn check_general_command(p: &Parameters, t: &Token, words: &[Token], out: &mut Out) {
+fn check_general_command(p: &Parameters, t: &Token, name: &str, words: &[Token], out: &mut Out) {
     let id = t.id();
-    let cmd = &words[0];
-    let name = crate::analyzer_lib::get_command_name(t).unwrap_or_default();
     let rest = &words[1..];
 
     // Upstream guards neither of these on the arguments: `local i=` and
     // `declare "f"=x` are both the command, whatever follows it.
-    if name == "local" && !is_dash(p) {
-        warn_msg(out, p, id, 3043, "'local' is");
+    if name == "local" {
+        warn_unlisted(out, p, id, 3043, "'local' is", |b| {
+            b.commands.contains(&name)
+        });
     }
-    if UNSUPPORTED_COMMANDS.contains(&name.as_str()) {
-        warn_msg(out, p, id, 3044, &format!("'{name}' is"));
+    if UNSUPPORTED_COMMANDS.contains(&name) {
+        warn_unlisted(out, p, id, 3044, &format!("'{name}' is"), |b| {
+            b.commands.contains(&name)
+        });
+    }
+    if name == "source" {
+        warn_unlisted(out, p, id, 3046, "'source' in place of '.' is", |b| {
+            b.commands.contains(&name)
+        });
     }
 
-    if let Some(allowed) = allowed_flags(&name, p) {
-        let flags = get_leading_flags(t);
-        if let Some((word, flag)) = flags
+    if let Some(taken) = p.dialect.builtins().and_then(|b| b.flags_of(name)) {
+        let with_a_value = FLAGS_WITH_A_VALUE
             .iter()
-            .find(|(_, f)| !f.is_empty() && !allowed.contains(&f.as_str()))
-        {
-            warn_msg(out, p, word.id(), 3045, &format!("{name} -{flag} is"));
+            .find(|(command, _)| *command == name);
+        let mut rest_of = None;
+        for (word, flag) in get_leading_flags(t) {
+            if flag.is_empty() || rest_of == Some(word.id()) {
+                continue;
+            }
+            if !taken.contains(&flag) {
+                warn_unlisted(
+                    out,
+                    p,
+                    word.id(),
+                    3045,
+                    &format!("{name} -{flag} is"),
+                    |_| false,
+                );
+                break;
+            }
+            if with_a_value.is_some_and(|(_, flags)| flags.contains(&flag)) {
+                rest_of = Some(word.id());
+            }
         }
-    }
-
-    if name == "source" && !is_busybox(p) {
-        warn_msg(out, p, id, 3046, "'source' in place of '.' is");
     }
 
     if name == "trap" {
         for token in rest.iter().skip(1) {
             if let Some(s) = get_literal_string(token) {
-                let upper = s.to_uppercase();
-                if matches!(upper.as_str(), "ERR" | "DEBUG" | "RETURN") {
-                    warn_msg(out, p, token.id(), 3047, &format!("trapping {s} is"));
-                }
-                if !is_busybox(p) && upper.starts_with("SIG") {
-                    warn_msg(
-                        out,
-                        p,
-                        token.id(),
-                        3048,
-                        "prefixing signal names with 'SIG' is",
-                    );
-                }
-                if !is_dash(p) && upper != s {
-                    warn_msg(
-                        out,
-                        p,
-                        token.id(),
-                        3049,
-                        "using lower/mixed case for signal names is",
-                    );
-                }
+                check_trapped_signal(p, token.id(), &s, out);
             }
         }
     }
@@ -982,32 +1030,42 @@ fn check_general_command(p: &Parameters, t: &Token, words: &[Token], out: &mut O
         && let Some(format) = rest.first()
         && only_literal_string(format).contains("%q")
     {
-        warn_msg(out, p, format.id(), 3050, "printf %q is");
+        warn_lacking(out, p, format.id(), 3050, "printf %q is");
     }
 
     if name == "read" && rest.iter().all(is_flag) {
-        warn_msg(out, p, cmd.id(), 3061, "read without a variable is");
+        warn_lacking(out, p, words[0].id(), 3061, "read without a variable is");
     }
 }
 
-const SET_OPTIONS: &str = "abCefhmnuvxo";
-
-const SET_LONG_OPTIONS: &[&str] = &[
-    "allexport",
-    "errexit",
-    "ignoreeof",
-    "monitor",
-    "noclobber",
-    "noexec",
-    "noglob",
-    "nolog",
-    "notify",
-    "nounset",
-    "pipefail",
-    "verbose",
-    "vi",
-    "xtrace",
-];
+fn check_trapped_signal(p: &Parameters, id: Id, signal: &str, out: &mut Out) {
+    let upper = signal.to_uppercase();
+    if matches!(upper.as_str(), "ERR" | "DEBUG" | "RETURN") {
+        warn_unlisted(out, p, id, 3047, &format!("trapping {signal} is"), |b| {
+            b.traps.contains(&upper.as_str())
+        });
+    }
+    if upper.starts_with("SIG") {
+        warn_unlisted(
+            out,
+            p,
+            id,
+            3048,
+            "prefixing signal names with 'SIG' is",
+            |b| b.traps.contains(&"SIG"),
+        );
+    }
+    if upper != signal {
+        warn_unlisted(
+            out,
+            p,
+            id,
+            3049,
+            "using lower/mixed case for signal names is",
+            |b| b.traps.contains(&"lowercase"),
+        );
+    }
+}
 
 fn set_starts_option(s: &str) -> bool {
     let b = s.as_bytes();
@@ -1018,22 +1076,23 @@ fn set_begins_double_dash(s: &str) -> bool {
     s.starts_with("--") && s.len() > 2
 }
 
-fn set_o_flag(s: &str) -> bool {
+fn set_o_flag(s: &str, letters: &str) -> bool {
     let b = s.as_bytes();
     b.len() >= 2
         && (b[0] == b'-' || b[0] == b'+')
         && s.ends_with('o')
-        && s[1..].chars().all(|c| SET_OPTIONS.contains(c))
+        && s[1..].chars().all(|c| letters.contains(c))
 }
 
-fn set_valid_flags(s: &str) -> bool {
+fn set_valid_flags(s: &str, letters: &str) -> bool {
     let b = s.as_bytes();
-    b.len() >= 2
-        && (b[0] == b'-' || b[0] == b'+')
-        && s[1..].chars().all(|c| SET_OPTIONS.contains(c))
+    b.len() >= 2 && (b[0] == b'-' || b[0] == b'+') && s[1..].chars().all(|c| letters.contains(c))
 }
 
 fn check_set_options(p: &Parameters, t: &Token, out: &mut Out) {
+    let Some(shell) = p.dialect.builtins() else {
+        return;
+    };
     let mut args: Vec<(Id, String)> = vec![];
     for a in arguments(t) {
         match get_literal_string(a) {
@@ -1041,13 +1100,13 @@ fn check_set_options(p: &Parameters, t: &Token, out: &mut Out) {
             None => break,
         }
     }
-    check_set_options_rec(p, &args, out);
+    check_set_options_rec(p, shell, &args, out);
 }
 
 /// `checkOptions` and `checkFlags`, which call each other once per argument.
 /// `checkOptions` drops the option name after an `-o` flag and passes the
 /// flag on. `checkFlags` reads one flag and passes the rest back.
-fn check_set_options_rec(p: &Parameters, args: &[(Id, String)], out: &mut Out) {
+fn check_set_options_rec(p: &Parameters, shell: &Builtins, args: &[(Id, String)], out: &mut Out) {
     enum Next {
         Options,
         Flags,
@@ -1059,9 +1118,18 @@ fn check_set_options_rec(p: &Parameters, args: &[(Id, String)], out: &mut Out) {
         match next {
             Next::Options => {
                 if let [.., (oid, opt), (_fid, flag)] = &args[..] {
-                    if set_o_flag(flag) {
-                        if !SET_LONG_OPTIONS.contains(&opt.as_str()) {
-                            warn_msg(out, p, *oid, 3040, &format!("set option {opt} is"));
+                    if set_o_flag(flag, shell.set_flags) {
+                        if !shell.set_options.is_empty()
+                            && !shell.set_options.contains(&opt.as_str())
+                        {
+                            warn_unlisted(
+                                out,
+                                p,
+                                *oid,
+                                3040,
+                                &format!("set option {opt} is"),
+                                |_| false,
+                            );
                         }
                         let flag = args.pop();
                         args.pop();
@@ -1077,15 +1145,22 @@ fn check_set_options_rec(p: &Parameters, args: &[(Id, String)], out: &mut Out) {
                     return;
                 };
                 if set_starts_option(&flag) {
-                    if !set_valid_flags(&flag) {
+                    if !set_valid_flags(&flag, shell.set_flags) {
                         for letter in flag.chars().skip(1) {
-                            if !SET_OPTIONS.contains(letter) {
-                                warn_msg(out, p, fid, 3041, &format!("set flag -{letter} is"));
+                            if !shell.set_flags.contains(letter) {
+                                warn_unlisted(
+                                    out,
+                                    p,
+                                    fid,
+                                    3041,
+                                    &format!("set flag -{letter} is"),
+                                    |_| false,
+                                );
                             }
                         }
                     }
                 } else if set_begins_double_dash(&flag) {
-                    warn_msg(out, p, fid, 3042, &format!("set flag {flag} is"));
+                    warn_lacking(out, p, fid, 3042, &format!("set flag {flag} is"));
                 } else {
                     return;
                 }
@@ -1099,7 +1174,21 @@ fn check_set_options_rec(p: &Parameters, args: &[(Id, String)], out: &mut Out) {
 #[allow(non_snake_case)]
 mod tests {
     use super::*;
+    use crate::checker::check_script_as;
+    use crate::interface::CheckSpec;
+    use crate::interface::NoExternalSources;
+    use crate::interface::Shell;
     use crate::test_support::*;
+    use std::rc::Rc;
+
+    /// Upstream runs these without a look at the shell. Here a script that names none is for `sh`.
+    fn emits(f: impl Check, s: &str) -> bool {
+        if s.starts_with("#!") {
+            crate::test_support::emits(f, s)
+        } else {
+            emits_shell(f, s, Shell::Sh)
+        }
+    }
 
     #[test]
     fn prop_checkEchoSed1() {
@@ -1588,7 +1677,8 @@ mod tests {
 
     #[test]
     fn prop_checkBashisms81() {
-        assert!(!emits(bashism, "#!/bin/dash\nhash -v"));
+        // Upstream asserts silence, but each dash says "Illegal option -v".
+        assert!(emits(bashism, "#!/bin/dash\nhash -v"));
     }
 
     #[test]
@@ -1811,7 +1901,8 @@ mod tests {
 
     #[test]
     fn prop_checkBashisms122() {
-        assert!(!emits(bashism, "#!/bin/dash\n$'a'"));
+        // Upstream asserts silence, but dash prints the `$` up to 0.5.12.
+        assert!(emits(bashism, "#!/bin/dash\n$'a'"));
     }
 
     #[test]
@@ -2140,5 +2231,187 @@ mod tests {
     #[test]
     fn prop_checkNegatedUnaryOps5() {
         assert!(emits(negated_unary_ops, "[ ! -a file ]"));
+    }
+
+    /// The added shells and the three of upstream that get these checks.
+    const SHELLS: &str = "sh dash busybox yash posh bosh mksh oksh loksh zsh osh brush";
+
+    fn shells_with(code: i64, script: &str) -> String {
+        let has_finding = |name: &&str| {
+            let dialect = Dialect::from_name(name).expect("a shell");
+            let spec = CheckSpec {
+                script: format!("{script}\n"),
+                ..CheckSpec::default()
+            };
+            check_script_as(Rc::new(NoExternalSources), &spec, Some(dialect))
+                .comments
+                .iter()
+                .any(|c| c.comment.code == code)
+        };
+        let found: Vec<&str> = SHELLS.split(' ').filter(has_finding).collect();
+        found.join(" ")
+    }
+
+    /// Each row was run in every shell. The third column has those where the script fails.
+    #[test]
+    fn each_shell_gets_the_warnings_about_the_syntax_it_lacks() {
+        const POSIX: &str = "sh dash busybox yash posh bosh";
+        const KSH: &str = "mksh oksh loksh";
+        for (code, script, without) in [
+            (
+                3003,
+                "echo $'a\\tb'",
+                "dash posh bosh oksh loksh".to_owned(),
+            ),
+            (
+                3005,
+                "for ((i=0;i<2;i++)); do :; done",
+                format!("{POSIX} {KSH}"),
+            ),
+            (
+                3008,
+                "select x in a b; do break; done",
+                format!("{POSIX} osh brush"),
+            ),
+            (
+                3011,
+                "cat <<< hi",
+                "sh dash busybox posh bosh oksh loksh".to_owned(),
+            ),
+            (
+                3014,
+                "x=1; [ \"$x\" == 1 ]",
+                "sh dash posh bosh zsh".to_owned(),
+            ),
+            (
+                3060,
+                "x=abc; echo \"${x//b/d}\"",
+                "sh dash posh bosh oksh loksh".to_owned(),
+            ),
+            (2051, "n=3; echo {1..$n}", "osh brush".to_owned()),
+            (
+                2079,
+                "echo $((1.5 * 2))",
+                format!("sh dash busybox posh bosh {KSH} osh brush"),
+            ),
+            (2325, "! ! true", "sh dash busybox yash zsh".to_owned()),
+            (
+                2326,
+                "true | ! false",
+                "sh dash busybox yash zsh osh brush".to_owned(),
+            ),
+        ] {
+            assert_eq!(shells_with(code, script), without, "SC{code}: {script}");
+        }
+    }
+
+    #[test]
+    fn each_shell_gets_the_warnings_about_the_commands_it_lacks() {
+        const POSIX: &str = "sh dash busybox yash posh bosh";
+        const KSH: &str = "mksh oksh loksh";
+        for (code, script, without) in [
+            (3018, "i=1; echo $((i++))", "sh dash".to_owned()),
+            (3028, "echo \"$RANDOM\"", "sh dash posh bosh osh".to_owned()),
+            (
+                3028,
+                "echo \"${PIPESTATUS[0]}\"",
+                "sh dash busybox yash posh bosh oksh loksh zsh".to_owned(),
+            ),
+            (3032, "coproc cat", format!("{POSIX} {KSH} osh")),
+            (3036, "echo -E a", "dash posh osh".to_owned()),
+            (3038, "exec -a n ls", "sh dash posh oksh loksh".to_owned()),
+            (
+                3039,
+                "let x=1+1; echo \"$x\"",
+                "sh dash yash posh bosh osh".to_owned(),
+            ),
+            (3040, "set -o pipefail", "dash posh bosh".to_owned()),
+            (
+                3044,
+                "typeset x=1; echo \"$x\"",
+                "sh dash busybox posh bosh".to_owned(),
+            ),
+            (3044, "shopt -s nullglob", format!("{POSIX} {KSH} zsh")),
+            (
+                3045,
+                "read -r -n 1 x; echo \"$x\"",
+                "sh dash yash posh bosh oksh loksh zsh".to_owned(),
+            ),
+            (
+                3045,
+                "read -r -t5 x; echo \"$x\"",
+                "sh dash yash posh bosh oksh loksh osh".to_owned(),
+            ),
+            (
+                3045,
+                "type -t ls",
+                "sh dash yash posh bosh mksh oksh loksh zsh".to_owned(),
+            ),
+            (
+                3045,
+                "export -n PATH",
+                format!("sh dash yash posh bosh {KSH} zsh"),
+            ),
+            (
+                3046,
+                "source ./x",
+                "sh dash yash posh bosh oksh loksh".to_owned(),
+            ),
+            (
+                3047,
+                "trap 'echo x' ERR",
+                "sh dash busybox yash posh".to_owned(),
+            ),
+            (3047, "trap 'echo x' DEBUG", format!("{POSIX} {KSH}")),
+            (3048, "trap 'echo x' SIGINT", "sh dash posh bosh".to_owned()),
+            (3049, "trap 'echo x' int", "sh posh bosh zsh".to_owned()),
+            (3053, "x=PATH; echo \"${!x}\"", format!("{POSIX} {KSH} zsh")),
+            (
+                3057,
+                "x=abc; echo \"${x:1:1}\"",
+                "sh dash yash posh bosh oksh loksh".to_owned(),
+            ),
+        ] {
+            assert_eq!(shells_with(code, script), without, "SC{code}: {script}");
+        }
+    }
+
+    #[test]
+    fn a_feature_that_the_script_can_do_without_is_no_problem() {
+        for script in [
+            "shopt() { :; }; shopt -s x",
+            "echo \"${HOSTNAME:-$(uname -n)}\"",
+            "HOSTNAME=x; echo \"$HOSTNAME\"",
+            "exec 3<&-",
+        ] {
+            for code in [3028, 3038, 3044, 3045] {
+                assert_eq!(shells_with(code, script), "", "SC{code}: {script}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_message_names_the_shell() {
+        let message = |shebang: &str| {
+            let script = format!("{shebang}\necho \"${{!x}}\"");
+            collect(bashism, &script)[0].comment.message.clone()
+        };
+        for (shebang, says) in [
+            ("#!/bin/sh", "In POSIX sh, indirect expansion is undefined."),
+            (
+                "#!/bin/dash",
+                "In dash, indirect expansion is not supported.",
+            ),
+            (
+                "#!/bin/busybox sh",
+                "In busybox, indirect expansion is not supported.",
+            ),
+            (
+                "#!/bin/mksh",
+                "In mksh, indirect expansion is not supported.",
+            ),
+        ] {
+            assert_eq!(message(shebang), says);
+        }
     }
 }

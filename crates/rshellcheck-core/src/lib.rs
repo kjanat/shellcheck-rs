@@ -30,6 +30,7 @@ pub mod interface;
 pub mod analytics;
 pub mod analyzer_lib;
 pub mod ast_lib;
+mod builtins_by_shell;
 pub mod cfg;
 pub mod cfg_analysis;
 pub mod checker;
