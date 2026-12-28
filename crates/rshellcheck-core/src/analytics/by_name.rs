@@ -5,6 +5,7 @@ use crate::analyzer_lib::StackData;
 use crate::analyzer_lib::arguments;
 use crate::analyzer_lib::get_all_flags;
 use crate::analyzer_lib::get_command_name;
+use crate::analyzer_lib::get_set_params;
 use crate::analyzer_lib::makes_local;
 use crate::ast::InnerToken;
 use crate::ast::Token;
@@ -95,7 +96,8 @@ impl<'a> Function<'a> {
                 };
                 let words = arguments(t).iter();
                 match name.as_str() {
-                    "shift" | "set" => self.shifts = true,
+                    "shift" => self.shifts = true,
+                    "set" => self.shifts |= get_set_params(arguments(t)).is_some(),
                     "read" | "mapfile" | "readarray" | "printf" | "getopts" => {
                         self.filled.extend(words.filter_map(get_literal_string));
                     }

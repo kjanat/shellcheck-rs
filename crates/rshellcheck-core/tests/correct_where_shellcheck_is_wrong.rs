@@ -2735,6 +2735,8 @@ fn a_name_can_have_text_around_it() {
         "f() { local n=; g; printf -v \"$n\" 5; }; g() { h; }; h() { n=y; }; f; echo \"$y\"",
         "f() { local n=x; g; }; g() { printf -v \"$n\" 5; }; f; echo \"$x\"",
         "f() { local n=${1:-x}; printf -v \"$n\" 5; }; f y; echo \"$y\"",
+        "f() { set -e \"$2\"; printf -v \"$1\" 5; }; f x y; echo \"$y\"",
+        "f() { set - \"$2\"; printf -v \"$1\" 5; }; f x y; echo \"$y\"",
     ] {
         let found = codes(Shell::Bash, script);
         assert!(!found.contains(&2154), "{script}: {found:?}");
@@ -2749,8 +2751,38 @@ fn a_name_can_have_text_around_it() {
         "f() { printf -v \"$1$2\" 5; }; f a b; f c d; echo \"$ab$cd$ad\"",
         "for n in {1..3}; do printf -v \"x$n\" 5; done; echo \"$x1$x_a\"",
         "f() { printf -v \"$1$#\" 5; }; f x; echo \"$x1$x_a\"",
+        "f() { set -e; printf -v \"$1\" 5; }; f x y; echo \"$x$y\"",
+        "f() { set +eo pipefail; printf -v \"$1\" 5; }; f x y; echo \"$x$y\"",
     ] {
         assert!(codes(Shell::Bash, script).contains(&2154), "{script}");
+    }
+}
+
+/// An option of `set` gives a function no arguments.
+#[test]
+fn only_other_words_than_the_options_of_set_are_arguments() {
+    let lacks_arguments = |set: &str| {
+        codes(Shell::Bash, &format!("f() {{ {set}; echo \"$1\"; }}\nf")).contains(&2120)
+    };
+    for set in [
+        "set -e",
+        "set +e",
+        "set -eo pipefail",
+        "set +o pipefail",
+        "set -",
+        "set +",
+    ] {
+        assert!(lacks_arguments(set), "{set}");
+    }
+    for set in [
+        "set x",
+        "set -- -x",
+        "set -e x",
+        "set -o pipefail x",
+        "set - x",
+        "set $x",
+    ] {
+        assert!(!lacks_arguments(set), "{set}");
     }
 }
 

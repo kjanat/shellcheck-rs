@@ -694,29 +694,15 @@ pub fn is_option_set(long_opt: &str, short_opt: Option<char>, root: &Token) -> b
 pub(crate) fn option_switch(t: &Token, long_opt: &str, short_opt: Option<char>) -> Option<bool> {
     match get_command_name(t).as_deref() {
         Some("set") => {
-            let words = ast_lib::oversimplify(t);
-            let mut words = words.iter().skip_while(|word| *word != "set").skip(1);
-            let mut switched = None;
-            while let Some(word) = words.next() {
-                let is_on = word.starts_with('-');
-                let Some(letters) = word.strip_prefix(['-', '+']) else {
-                    break;
-                };
-                if letters.is_empty() || letters.starts_with('-') {
-                    break;
-                }
-                for letter in letters.chars() {
-                    let is_this = if letter == 'o' {
-                        words.next().is_some_and(|name| name == long_opt)
-                    } else {
-                        short_opt == Some(letter)
-                    };
-                    if is_this {
-                        switched = Some(is_on);
-                    }
-                }
-            }
-            switched
+            // `set` can stand behind `builtin` or `command`.
+            let is_set = |word: &Token| ast_lib::get_literal_string(word).as_deref() == Some("set");
+            let start = arguments(t).iter().position(is_set).map_or(0, |at| at + 1);
+            let (options, _) = read_set(&arguments(t)[start..]);
+            let is_this = |option: &&SetOption| {
+                let name = option.name.as_deref();
+                name.map_or_else(|| short_opt == Some(option.letter), |name| name == long_opt)
+            };
+            options.iter().rfind(is_this).map(|option| option.is_on)
         }
         Some("shopt") if ast_lib::oversimplify(t).iter().any(|word| word == long_opt) => {
             let flags = get_all_flags(t);
@@ -1976,33 +1962,56 @@ fn let_param_to_literal(
     }
 }
 
-/// `getSetParams`.
-///
-/// Upstream recurses once per argument. It prepends a positional parameter
-/// to the result for the rest, where `Nothing` counts as no parameters, and
-/// it skips flags and `-o name` pairs. `params` holds what upstream would
-/// have prepended so far.
-fn get_set_params(mut tokens: &[Token]) -> Option<Vec<Token>> {
-    let mut params: Option<Vec<Token>> = None;
-    loop {
-        if tokens.len() >= 2 && ast_lib::get_literal_string(&tokens[0]).as_deref() == Some("-o") {
-            tokens = &tokens[2..];
-            continue;
-        }
-        let Some((first, rest)) = tokens.split_first() else {
-            return params;
+/// An option that `set` turns on or off: `e`, or `errexit` behind an `o`.
+struct SetOption {
+    is_on: bool,
+    letter: char,
+    name: Option<String>,
+}
+
+/// The options in the arguments of `set`, and then the words that become `$1`, `$2` and so on. Those
+/// stay as they are for none.
+fn read_set(mut words: &[Token]) -> (Vec<SetOption>, Option<&[Token]>) {
+    let mut options = Vec::new();
+    while let Some((word, rest)) = words.split_first() {
+        let text = ast_lib::oversimplify_concat(word);
+        let Some(letters) = text.strip_prefix(['-', '+']) else {
+            return (options, Some(words));
         };
-        match ast_lib::get_literal_string(first) {
-            Some(s) if s == "--" => {
-                let mut out = params.unwrap_or_default();
-                out.extend_from_slice(rest);
-                return Some(out);
-            }
-            Some(s) if s.starts_with('-') => {}
-            _ => params.get_or_insert_default().push(first.clone()),
+        words = rest;
+        if text == "--" {
+            return (options, Some(words));
         }
-        tokens = rest;
+        if letters.is_empty() {
+            return (options, Some(words).filter(|words| !words.is_empty()));
+        }
+        // `set --errexit` is an error.
+        if letters.starts_with('-') {
+            break;
+        }
+        for letter in letters.chars() {
+            let name = words.split_first().filter(|_| letter == 'o');
+            if let Some((_, rest)) = name {
+                words = rest;
+            }
+            let name = name.map(|(name, _)| ast_lib::oversimplify_concat(name));
+            options.push(SetOption {
+                is_on: text.starts_with('-'),
+                letter,
+                name,
+            });
+        }
+        // `set -A a x` fills the array `a` in ksh and zsh.
+        if letters.contains('A') {
+            return (options, None);
+        }
     }
+    (options, None)
+}
+
+/// The words that a `set` with these arguments makes the positional parameters, if it does.
+pub(crate) fn get_set_params(arguments: &[Token]) -> Option<&[Token]> {
+    read_set(arguments).1
 }
 
 fn get_flag_assigned_variable(
@@ -2280,7 +2289,7 @@ fn get_modified_variable_command(
                     base.clone(),
                     base.clone(),
                     "@".into(),
-                    DataType::DataString(DataSource::SourceFrom(params)),
+                    DataType::DataString(DataSource::SourceFrom(params.to_vec())),
                 )
             })
             .into_iter()
