@@ -1,5 +1,6 @@
 //! The texts that a word can give, as far as the script shows them.
 use crate::facts::changed_text::Change;
+use crate::facts::changed_text::NO_OPTION;
 use crate::facts::changed_text::before_the_new_text;
 use crate::facts::context::Parameters;
 use crate::facts::context::Placed;
@@ -12,7 +13,7 @@ use crate::facts::expansions::is_positional;
 use crate::facts::references::stands_for;
 use crate::facts::words::may_become_multiple_args;
 use crate::facts::words::will_become_multiple_args;
-use crate::script::commands::arguments;
+use crate::script::commands::effective_arguments;
 use crate::script::commands::get_command;
 use crate::script::commands::get_command_name;
 use crate::script::literals::decode_escapes;
@@ -240,7 +241,7 @@ fn changed<'a>(text: Text<'a>, change: &Change, new: Text<'a>) -> Text<'a> {
         let change = change.clone();
         return vec![Piece::Changed { text, change, new }];
     }
-    if change.counts() && !text.iter().all(Piece::is_shown) {
+    if change.needs_all_of_the_text() && !text.iter().all(Piece::is_shown) {
         return vec![Piece::Hidden];
     }
     // Each piece that is no text gets a character that no name has.
@@ -481,31 +482,26 @@ fn printed_by_one<'a>(
     }
     let command = get_command(command)?;
     let name = get_command_name(command)?;
-    let words = arguments(command);
-    let first = words.first().and_then(get_literal_string);
-    let has_flags = first.is_some_and(|word| word.starts_with('-'));
+    let words = effective_arguments(command);
     // The other shells read an escape in the words of `echo`, and an array gives any number of words.
     let is_plain = |word: &Token| {
         !will_become_multiple_args(word) && !oversimplify_concat(word).contains('\\')
     };
-    if has_flags || params.function_names().contains(&name) {
+    if params.function_names().contains(&name) {
         return None;
     }
-    let line_feed = || vec![vec![Piece::Text("\n".to_string())]];
     let mut parts = Vec::new();
     match (name.as_str(), words) {
         (":", _) => {}
         ("echo", words) if words.iter().all(is_plain) => {
-            for word in words {
-                if !parts.is_empty() {
-                    parts.push(vec![vec![Piece::Text(" ".to_string())]]);
-                }
-                parts.push(texts(params, word, scope));
-            }
-            parts.push(line_feed());
+            let words = words.iter().map(|word| texts(params, word, scope));
+            parts.push(echoed(&words.collect::<Vec<_>>()));
         }
         ("printf", [format, words @ ..]) if words.iter().all(is_plain) => {
             let format = get_literal_string(format)?;
+            if format.starts_with('-') {
+                return None;
+            }
             let mut words = words.iter();
             loop {
                 let left = words.len();
@@ -519,6 +515,39 @@ fn printed_by_one<'a>(
         _ => return None,
     }
     Some(parts)
+}
+
+/// What `echo` prints for words with these texts. A word at the start can be an option such as `-n`, also
+/// one from a variable, and is then not printed.
+fn echoed<'a>(words: &[Vec<Text<'a>>]) -> Vec<Text<'a>> {
+    let shown = |text: &str| vec![vec![Piece::Text(text.to_string())]];
+    let mut printed = Vec::new();
+    let mut options = vec![Vec::new()];
+    for start in 0..=words.len() {
+        let mut parts = vec![options.clone()];
+        for (index, word) in words[start..].iter().enumerate() {
+            if index > 0 {
+                parts.push(shown(" "));
+            }
+            parts.push(word.clone());
+        }
+        // `-n` also takes the line feed at the end.
+        if start > 0 {
+            printed.extend(joined(parts.iter().cloned()));
+        }
+        parts.push(shown("\n"));
+        printed.extend(joined(parts.into_iter()));
+        let Some(word) = words.get(start) else {
+            break;
+        };
+        let word = all_changed(word, &Change::NothingForAnOption, &[Vec::new()]);
+        options = joined([options, word].into_iter());
+        options.retain(|text| !text.contains(&Piece::Text(NO_OPTION.to_string())));
+        if options.is_empty() {
+            break;
+        }
+    }
+    printed
 }
 
 /// The parts of what `printf` prints for `format`, which takes its values from `words`. `None` if it has
