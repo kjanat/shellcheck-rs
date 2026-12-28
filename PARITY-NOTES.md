@@ -2750,12 +2750,29 @@ made
 clean
 ```
 
-The check does not follow values, and it follows a call only from an EXIT trap to a
-function. It stays silent, although the cleanup does not run at exit:
+In these an EXIT trap looks as if it cleans up, and bash and brush leave the file. The port
+warns. In the last one a function sets the trap, which works:
+
+```
+$ bash -c 'touch t; trap "rm -f t" INT; : | trap "rm -f t" EXIT; shopt -s lastpipe'; ls t
+t
+$ bash -c 'shopt -s lastpipe; set -m; touch t; trap "rm -f t" INT; : | trap "rm -f t" EXIT'; ls t
+t
+$ bash -c 'touch t; finish() { rm -f t; }; trap "rm -f t" INT; trap finish EXIT; finish() { :; }'; ls t
+t
+$ bash -c 'touch t; init() { trap "rm -f t" EXIT; }; init; trap "rm -f t; exit 1" INT'; ls t
+ls: cannot access 't': No such file or directory
+```
+
+The check does not follow values. It stays silent, although the cleanup does not run at exit:
 
 - when the EXIT trap removes something else than the signal trap;
 - when `trap - EXIT` removes the EXIT trap again, a later EXIT trap replaces it, or the
   script never reaches it;
+- when a later definition of the function in the EXIT trap does something that the check
+  can't judge, or only a branch, a function or a subshell defines it again;
+- when a pipeline above `shopt -s lastpipe` or with `set -m` stands in a function, where
+  the check does not know the options of the call;
 - when the EXIT trap calls a function that only a subshell defines, as in
   `(finish() { rm -f "$tmp"; }); trap finish EXIT`, where the shell says that it finds no
   `finish`;
@@ -2773,13 +2790,12 @@ It warns, although an EXIT trap does the work:
 
 - for a signal trap in `( )` or `$( )` below an EXIT trap that removes the same
   file;
-- for an EXIT trap that a function sets, as in `init() { trap cleanup EXIT; }; init`;
 - for an EXIT trap in a process substitution that ends together with the script, as in
   `exec > >(trap 'rm -f "$pipe"' EXIT; tee log)`;
 - for a signal trap in a function that a subshell with the EXIT trap calls, as in
   `{ trap cleanup EXIT; f; } | cat`;
-- for an EXIT trap whose function calls another function to clean up, or comes from
-  another file, unless one of the two has the name `cleanup`;
+- for an EXIT trap whose function comes from a file that the check does not read, unless
+  its name is `cleanup`;
 - for an EXIT trap with `sudo rm`, `xargs rm` or `find -delete`, for one in double
   quotes with `$(...)` or `${tmp%/}`, and for the signal name `exit` in lower case.
 
@@ -3454,9 +3470,9 @@ exit 0
 `yash`, `posh`, `bosh`, `osh`, `brush`, `freebsd-sh` and `netbsd-sh` are
 dialects (`crates/rshellcheck-core/src/dialect.rs`), accepted by `--shell`, rc
 `shell=`, `# shellcheck shell=`, EditorConfig `shellcheck.shell` and the
-shebang. Each is checked with the rules of its upstream floor: bash for zsh,
-osh and brush; ksh for mksh, oksh and loksh; sh for the rest. The three inputs
-above give
+shebang. Every check and the parser ask what the shell itself does
+(`crates/rshellcheck-core/src/shell_differences.rs` and `builtins_by_shell.rs`).
+The three inputs above give
 
 ```
 -:2:6: warning: x is referenced but not assigned. [SC2154]
@@ -3468,7 +3484,10 @@ from `validity/outcomes.toml` by `cargo validity rules`, records SC2086 absent
 in every tested zsh version, so the checker drops it for zsh. `tcsh` stays
 refused with SC1071: its grammar is unrelated.
 
-The harness sanctions the difference only when the harness passed no `--shell`,
+The harness still compares with the nearest upstream shell, the floor: bash for zsh,
+osh and brush; ksh for mksh, oksh and loksh; sh for the rest. Where the real shell does
+something else, the port now differs from that, and the harness calls it a divergence.
+It sanctions the difference only when the harness passed no `--shell`,
 the first `shell=` directive or else the shebang names an added dialect, the
 port reported none of SC1071, SC1008 and SC1103, the oracle reported at most one
 of them and that one matches upstream's own verdict on the interpreter (SC1071

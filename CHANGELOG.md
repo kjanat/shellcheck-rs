@@ -45,6 +45,9 @@
 - `read_disable_list`, `unknown_disable_value_message`, `shell_for_executable` and
   `SUPPORTED_SHELL_DIALECTS` of `rshellcheck-core` are no longer public.
 - `CFGParameters::cf_pipefail` is gone, since nothing read it.
+- `CFGParameters::cf_last_commands` takes the place of `cf_lastpipe`, and
+  `Parameters::last_commands` that of `Parameters::has_lastpipe`. They know for each pipeline
+  where its last command runs.
 - The Go installer says to try again later when the binaries of a new version are
   not there yet. `go install` can find a version before its release is built.
 
@@ -312,6 +315,16 @@
 - `$((echo – foo) )` no longer gets SC1100. It is a subshell, and the dash is text.
 - A letter outside ASCII or a no-break space in an rc file gives the same error as in a directive.
 - `--enable=clarify-parse-errors` also says more where SC1072 has "Unexpected .".
+- Every check and the parser ask what the shell of the script itself does. `mksh`, `oksh` and `loksh`
+  were checked as `ksh`, `zsh`, `osh` and `brush` as `bash`, and `yash`, `posh` and `bosh` as `sh`.
+  So SC2030 and SC2031 now report `echo a | read -r x; echo "$x"` in `mksh`, and no longer in `zsh`.
+- `f() echo hi` and `f() [[ $1 ]]` are valid in `dash`, `ksh`, `zsh`, `mksh`, `bosh` and busybox,
+  where they run. So are `&;` in `zsh`, `ksh` and `bosh`, and a `!` alone in `zsh`, `ksh` and `bosh`.
+- SC2030 and SC2031 also report a pipeline above `shopt -s lastpipe`, and one with `set -m`, where
+  bash runs the last command in a subshell.
+- SC9002 also reports a script whose EXIT trap calls a function that a later `finish() { :; }`
+  replaces. It is silent when a function that the script calls sets the EXIT trap, and when the
+  function in the trap cleans up through another one.
 
 ## [2.0.0] - 2026-12-12
 

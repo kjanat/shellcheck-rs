@@ -223,18 +223,18 @@ a code when it has no row for the code or any version records `reproduces`,
 and drops it when every weighted row records `absent`. `differs`,
 `unparsable`, `timeout` and `port-miss` rows carry no weight. Every cell runs
 under its shell's default options. A script that runs `setopt`, `unsetopt`,
-`emulate`, `eval`, `.`, `source`, `alias`, or `set` with an option flag keeps every code of its floor, also
+`emulate`, `eval`, `.`, `source`, `alias`, or `set` with an option flag keeps every code, also
 behind a zsh precommand modifier such as `builtin`. So does a script whose
 shebang passes the interpreter an option flag, as in `#!/bin/zsh -y` or
 `#!/usr/bin/env -S zsh -y` (also `-Szsh -y`), or a zsh script that assigns to the special
 `options` array, as in `options[shwordsplit]=on`.
 Writes to zsh's `functions`, `aliases`, `galiases`, `saliases` or their `dis_`
-variants also keep floor codes: their values can define commands that change options.
+variants also keep every code: their values can define commands that change options.
 Zsh `autoload` and its function-attribute equivalents (`functions -u`/`-U`,
-or `typeset`, `declare` and `readonly` with `-f` and `-u`/`-U`) also keep floor
-codes. Plain `functions`/`typeset` listings and ordinary variable attributes do not trigger this guard.
+or `typeset`, `declare` and `readonly` with `-f` and `-u`/`-U`) also keep every
+code. Plain `functions`/`typeset` listings and ordinary variable attributes do not trigger this guard.
 GNU `env -S` quoting, escapes and comments are decoded when identifying the
-interpreter and checking its flags. Dynamic expansions or unsupported `env` arguments keep floor codes.
+interpreter and checking its flags. Dynamic expansions or unsupported `env` arguments keep every code.
 `Policy::of(dialect, root)` returns `Measured` for an added dialect whose
 script keeps the default options, else `Floor`. The checker drops the analysis
 findings whose code `Policy::keeps` rejects, after analysis and alongside the
