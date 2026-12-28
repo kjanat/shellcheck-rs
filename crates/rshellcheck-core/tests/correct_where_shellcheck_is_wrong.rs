@@ -789,7 +789,8 @@ fn is_analysed(shell: Shell, script: &str) -> bool {
 }
 
 /// Bash runs each of these functions, and ksh those without the keyword `function`. Dash and busybox
-/// run those with their own compound commands.
+/// run those with their own compound commands. busybox has `[[`, and to dash that is a command, which
+/// can be the body too.
 #[test]
 fn a_function_body_is_any_compound_command() {
     for script in [
@@ -821,11 +822,12 @@ fn a_function_body_is_any_compound_command() {
         "f() select i in 1; do echo; done",
     ] {
         let is_for_ksh = !script.starts_with("function");
+        let has_brackets = script.contains("[[");
         for (shell, expected) in [
             (Shell::Bash, true),
             (Shell::Ksh, is_for_ksh),
-            (Shell::Dash, false),
-            (Shell::BusyboxSh, false),
+            (Shell::Dash, has_brackets && is_for_ksh),
+            (Shell::BusyboxSh, has_brackets),
         ] {
             assert_eq!(is_analysed(shell, script), expected, "{shell:?}: {script}");
         }
@@ -1235,9 +1237,8 @@ fn a_test_with_such_a_word_in_another_place_still_does_not_parse() {
     ] {
         assert!(!is_analysed(Shell::Bash, script), "{script}");
     }
-    for shell in [Shell::Ksh, Shell::Dash] {
-        assert!(!is_analysed(shell, "[[ $1 == ]]x ]]"), "{shell:?}");
-    }
+    assert!(!is_analysed(Shell::Dash, "[[ $1 == ]]x ]]"));
+    assert!(is_analysed(Shell::Ksh, "[[ $1 == ]]x ]]"));
 }
 
 /// Bash gives each of these its value.

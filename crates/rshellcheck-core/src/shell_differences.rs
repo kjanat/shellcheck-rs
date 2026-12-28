@@ -321,7 +321,11 @@ impl Dialect {
         takes_any
             && match keyword {
                 "((" => self.has_arithmetic_commands(),
-                "[[" => self.has_double_brackets() && !matches!(self, Self::Brush),
+                // Without `[[ ]]` it is a plain command, and SC3010 is about that.
+                "[[" if !self.has_double_brackets() => {
+                    !after_function && self.takes_a_plain_command_as_a_function()
+                }
+                "[[" => !matches!(self, Self::Brush),
                 "select" => self.has_the_select_keyword(),
                 _ => true,
             }
@@ -400,6 +404,7 @@ mod tests {
             (1064, "f() echo a", "sh yash posh osh brush bash"),
             (1064, "f() [[ a = a ]]", "sh posh brush"),
             (1064, "f() if true; then :; fi", "posh"),
+            (3010, "f() [[ a = a ]]", "dash bosh"),
             (1064, REFUSED, "sh dash posh bosh ksh mksh oksh loksh zsh"),
         ]);
     }
