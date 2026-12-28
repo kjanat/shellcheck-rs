@@ -364,6 +364,8 @@
   `eval "$(printf '%s=5' "$name")"`.
 - SC2154 and SC2034 know the variables of zsh, such as `match`, `path`, `status` and `funcstack`, and
   those that only ksh, mksh, yash or posh has.
+- `declare "$n=new"` only sets the variable that `n` names, so SC2034 still reports the value that it had.
+  `export "$n"`, `declare -p "$n"` and `declare "$n+=new"` use it.
 - `test -v x` uses `x`, as `[ -v x ]` does, so SC2034 no longer reports it.
 - `set -m "$(..)"` switches the option after the shell expanded its words, for SC2030 and SC2031.
 - zsh runs a function without a name right away, as in `() { echo "$1"; } a` and `function { a; }`. Both were

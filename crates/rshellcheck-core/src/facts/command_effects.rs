@@ -383,6 +383,16 @@ fn references_in(
     })
 }
 
+/// Whether a declaration gives the values of its variables to other programs, or shows them.
+pub(crate) fn passes_values_on(command: &str, has: &dyn Fn(&str) -> bool) -> bool {
+    match command {
+        "declare" | "typeset" => (has("x") || has("p")) && !(has("f") || has("F")),
+        "export" => !has("f"),
+        "local" => has("x"),
+        _ => false,
+    }
+}
+
 /// `getReferencedVariableCommand`.
 pub(crate) fn get_referenced_variable_command(
     dialect: Dialect,
@@ -401,27 +411,7 @@ pub(crate) fn get_referenced_variable_command(
     let has = |f: &str| flags.iter().any(|s| s == f);
 
     match x.as_str() {
-        "declare" | "typeset" => {
-            if (has("x") || has("p")) && !(has("f") || has("F")) {
-                references_in(dialect, rest).collect()
-            } else {
-                vec![]
-            }
-        }
-        "export" => {
-            if has("f") {
-                vec![]
-            } else {
-                references_in(dialect, rest).collect()
-            }
-        }
-        "local" => {
-            if has("x") {
-                references_in(dialect, rest).collect()
-            } else {
-                vec![]
-            }
-        }
+        name if passes_values_on(name, &has) => references_in(dialect, rest).collect(),
         "test" => tested_names(rest)
             .filter_map(|word| {
                 let variable = get_variable_for_test_dash_v(dialect, word)?;

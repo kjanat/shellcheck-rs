@@ -2682,6 +2682,32 @@ place of the expansion. That knows subshells, the variables of a caller and
 The harness adds and removes the findings that `arrays_by_flow` in
 `crates/conformance/src/deviations/differences.rs` names, and compares the rest.
 
+The same goes for SC2190. ShellCheck asks whether any line of the script makes the name an
+associative array, so one `local -A` in a function counts for all of it:
+
+```sh
+#!/bin/bash
+f() { local -A a=([x]=1); echo "${a[@]}"; }
+f
+a=(1 2)
+echo "${a[@]}"
+```
+
+```
+sc.sh:4:4: warning: Elements in associative arrays need index, e.g. array=( [index]=value ) . [SC2190]
+sc.sh:4:6: warning: Elements in associative arrays need index, e.g. array=( [index]=value ) . [SC2190]
+```
+
+**What the shell does**
+
+```
+$ bash sc.sh
+1
+1 2
+```
+
+The array on line 4 is an ordinary one, and the port gives no warning.
+
 ## The text of a here document
 
 ```sh
@@ -3341,7 +3367,8 @@ and `7`. bash 5.2 and 5.3, ksh, mksh, yash, dash and busybox all set `line` ther
 `CFG.hs` has rules of its own for the same commands. The port has one function for both,
 `filled_variables` in `facts/command_effects.rs`, and `without_prefixes` in `script/commands.rs` skips
 `builtin` and `command -p`. It also sees `read "x[1]"` as an assignment to `x`, and gives SC2324
-for `typeset x+=1` too.
+for `typeset x+=1` too. `test -v x` uses `x`, as `[ -v x ]` does, for which ShellCheck gives no
+SC2034 either.
 
 The harness adds and removes the findings that `variables_of_commands` in
 `crates/conformance/src/deviations/differences.rs` names, and compares the rest.

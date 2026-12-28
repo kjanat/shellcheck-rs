@@ -12,7 +12,19 @@ use crate::script::tree::Id;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
 
+/// SC2190, SC2191 and SC2192 for the elements of an array.
 pub fn check_array_assignment_indices(params: &Parameters, t: &Token, out: &mut Out) {
+    let is_associative = |name: &str, at: &Token| params.is_associative_after(name, at);
+    indices_in_arrays_where(params, t, is_associative, out);
+}
+
+/// The warnings, where `is_associative` says it of a variable behind a command or an assignment.
+pub fn indices_in_arrays_where(
+    params: &Parameters,
+    t: &Token,
+    is_associative: impl Fn(&str, &Token) -> bool,
+    out: &mut Out,
+) {
     if let InnerToken::T_Assignment {
         var,
         indices,
@@ -25,7 +37,7 @@ pub fn check_array_assignment_indices(params: &Parameters, t: &Token, out: &mut 
         // `declare -A a=(..)` makes the array.
         let command = params.parent(t);
         let command = command.filter(|t| matches!(&*t.inner, InnerToken::T_SimpleCommand { .. }));
-        let is_assoc = params.is_associative_after(var, command.unwrap_or(t));
+        let is_assoc = is_associative(var, command.unwrap_or(t));
         for el in list {
             caai_check_element(params, is_assoc, el, out);
         }

@@ -4,6 +4,7 @@
 
 use rshellcheck_core::checks::arrays_by_order;
 use rshellcheck_core::checks::brace_expansion_vars_where;
+use rshellcheck_core::checks::check_array_assignment_indices;
 use rshellcheck_core::checks::check_array_without_index;
 use rshellcheck_core::checks::check_cleanup_traps;
 use rshellcheck_core::checks::check_plus_equals_number;
@@ -14,6 +15,7 @@ use rshellcheck_core::checks::ends_with;
 use rshellcheck_core::checks::finding::Out;
 use rshellcheck_core::checks::finding::warn;
 use rshellcheck_core::checks::has_range_with_an_expansion;
+use rshellcheck_core::checks::indices_in_arrays_where;
 use rshellcheck_core::checks::is_body_of_a_function;
 use rshellcheck_core::checks::is_followed_by_status_passthrough;
 use rshellcheck_core::checks::two_constants;
@@ -136,12 +138,24 @@ pub(super) fn returned_directory_changes(params: &Parameters) -> Difference {
     )
 }
 
-/// SC2128, SC2178 and SC2179. The port follows the data flow, and ShellCheck the order of the lines.
+/// SC2128, SC2178, SC2179 and SC2190. The port follows the data flow. ShellCheck goes by the order of
+/// the lines, and for SC2190 by what any line of the script declares.
 pub(super) fn arrays_by_flow(params: &Parameters) -> Difference {
     Difference::between(
         params,
-        |out| check_array_without_index(params, &params.root, out),
-        |out| arrays_by_order(params, params.dialect.array_variables(), false, out),
+        |out| {
+            check_array_without_index(params, &params.root, out);
+            params
+                .root
+                .visit_preorder(&mut |t| check_array_assignment_indices(params, t, out));
+        },
+        |out| {
+            arrays_by_order(params, params.dialect.array_variables(), false, out);
+            let associative = params.associative_arrays();
+            params.root.visit_preorder(&mut |t| {
+                indices_in_arrays_where(params, t, |name, _| associative.contains(name), out);
+            });
+        },
     )
 }
 
@@ -374,7 +388,7 @@ fn upstream_sets(base: &Token, word: &Token, name: &str) -> bool {
         return !has_words || name_of_command(base).as_deref() != Some("command");
     }
     match name_of_command(base).as_deref() {
-        Some("command") => false,
+        Some("command" | "test") => false,
         Some("declare" | "typeset" | "local" | "export" | "readonly" | "read" | "getopts") => {
             word.id() == base.id() || get_literal_string(word).as_deref() == Some(name)
         }
@@ -393,7 +407,7 @@ fn upstream_exports(words: &[Token], word: &Token, name: &str) -> bool {
         ),
         _ => return true,
     };
-    is_plain && !matches!(first.as_deref(), Some("builtin" | "command"))
+    is_plain && !matches!(first.as_deref(), Some("builtin" | "command" | "test"))
 }
 
 /// The words at the end of a `read` with `-d`, each with its text.

@@ -147,7 +147,7 @@ const VARIABLES_BY_NAME: Deviation = Deviation {
 const VARIABLES_OF_COMMANDS: Deviation = Deviation {
     id: "variables-of-commands",
     what: "the port knows more of the variables that a command sets or uses: behind `command`, in quotes, \
-           with an index and behind `read -d`",
+           with an index, and behind `read -d` and `test -v`",
 };
 
 const EQUAL_CONSTANTS: Deviation = Deviation {
@@ -751,7 +751,7 @@ fn port_parameters(script: &str, filename: &str, shell: Option<&str>) -> Option<
 }
 
 /// The codes on a variable that is an array.
-const ARRAY_CODES: [i64; 3] = [2128, 2178, 2179];
+const ARRAY_CODES: [i64; 4] = [2128, 2178, 2179, 2190];
 
 /// The warnings that a check of the port withholds, or gives, on purpose.
 type OwnWarnings = fn(
@@ -6993,6 +6993,11 @@ mod tests {
                 2,
                 1,
             ),
+            (
+                "#!/bin/bash\nf() { local -A a=([x]=1); echo \"${a[@]}\"; }\nf\na=(1 2)\necho \"${a[@]}\"\n",
+                2,
+                0,
+            ),
         ] {
             let (comments, _) = runner.check_one(script, None).expect("oracle runs");
             let port = crate::port_keys(script, "-", None).expect("port");
@@ -9231,6 +9236,7 @@ mod tests {
             ),
             (Some("bash"), "read -r -d x y; echo \"$x$y\"\n", of_commands),
             (Some("bash"), "read -r \"x[1]\"\n", of_commands),
+            (Some("bash"), "x=1; test -v x\n", of_commands),
             (
                 Some("bash"),
                 "x=1; typeset x+=1; echo \"$x\"\n",

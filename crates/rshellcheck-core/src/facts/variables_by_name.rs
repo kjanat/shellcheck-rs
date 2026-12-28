@@ -3,6 +3,7 @@ use crate::facts::command_effects::declared_name;
 use crate::facts::command_effects::declares_references;
 use crate::facts::command_effects::filled_variables;
 use crate::facts::command_effects::makes_local;
+use crate::facts::command_effects::passes_values_on;
 use crate::facts::context::Parameters;
 use crate::facts::context::Placed;
 use crate::facts::context::make_parameters_as;
@@ -62,6 +63,8 @@ enum Use {
     Name,
     /// A word of `declare` and its like, which can also have a value: `x=1`.
     Declaration,
+    /// The same, where the value that the variable has only counts for `x+=1`.
+    Addition,
     /// Code, with this code before it and behind it.
     Code { before: String, behind: String },
 }
@@ -159,7 +162,9 @@ impl<'a> Names<'a> {
                     Some(Value::any_parameter(value.scope))
                 });
                 let Some(value) = next.filter(|_| tried < MOST_TEXTS) else {
-                    self.add_reached(&name, &mut found);
+                    if name.of != Use::Addition {
+                        self.add_reached(&name, &mut found);
+                    }
                     continue;
                 };
                 let mut seen = seen.clone();
@@ -244,7 +249,7 @@ impl<'a> Name<'a> {
             Use::Code { before, behind } => {
                 names_in_code(self.pieces, before, &behind, self.place, names_of, codes)
             }
-            Use::Name | Use::Declaration => {
+            Use::Name | Use::Declaration | Use::Addition => {
                 self.without_index_or_value(names_of).into_iter().collect()
             }
         }
@@ -271,13 +276,20 @@ impl<'a> Name<'a> {
         }
         let behind = &behind[at..];
         let after = after_an_index(behind);
-        let is_its_end = after.is_empty()
-            || self.of == Use::Declaration && (after.starts_with('=') || after.starts_with("+="));
+        let is_declared = self.of != Use::Name;
+        let adds = after.starts_with("+=");
+        let is_its_end = after.is_empty() || is_declared && (after.starts_with('=') || adds);
         let has_a_value = !self.pieces[..index].iter().all(Piece::is_shown);
         // A value can also be `x=1`, and what is behind it then belongs to that.
-        let can_end_before = self.of == Use::Declaration && has_a_value;
+        let can_end_before = is_declared && has_a_value;
         if !is_its_end && !can_end_before {
             return None;
+        }
+        if is_its_end && self.of == Use::Addition {
+            if !adds {
+                return None;
+            }
+            self.of = Use::Declaration;
         }
         self.pieces.truncate(index + 1);
         if let Some(Piece::Text(text)) = self.pieces.last_mut() {
@@ -620,7 +632,14 @@ fn names_used<'a>(params: &Parameters, of: &'a Placed, access: Access) -> Vec<Na
                     }
                     let is_a_word =
                         |word: &&Token| matches!(&*word.inner, InnerToken::T_NormalWord(_));
-                    in_words(&mut args.iter().filter(is_a_word), &Use::Declaration)
+                    let counts = access == Access::Write
+                        || passes_values_on(name, &|flag| has_flag(t, flag));
+                    let of = if counts {
+                        Use::Declaration
+                    } else {
+                        Use::Addition
+                    };
+                    in_words(&mut args.iter().filter(is_a_word), &of)
                 }
                 _ if access == Access::Write => {
                     let filled = filled_variables(dialect, words_run(t)).into_iter();

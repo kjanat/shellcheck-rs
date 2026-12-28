@@ -3737,6 +3737,42 @@ fn assert_sets_m(scripts: &[(&str, bool)]) {
     }
 }
 
+/// Whether bash 5.2 and 5.3 do anything with the `old` in `m`, whatever way its name is written.
+#[test]
+fn a_declaration_uses_a_value_where_it_passes_it_on() {
+    for (declaration, uses) in [
+        ("declare NAME=new", false),
+        ("declare NAME", false),
+        ("readonly NAME=new", false),
+        ("typeset -r NAME", false),
+        ("declare NAME+=new", true),
+        ("readonly NAME+=new", true),
+        ("declare -p NAME", true),
+        ("declare -x NAME", true),
+        ("export NAME", true),
+        ("command export NAME", true),
+        ("export -n NAME", true),
+    ] {
+        for name in ["m", "\"$n\"", "\"${n}\""] {
+            let declaration = declaration.replace("NAME", name);
+            let script = format!("n=m; m=old; {declaration}; echo \"$n\"");
+            let warns = codes(Shell::Bash, &script).contains(&2034);
+            assert_eq!(warns, !uses, "{script}");
+        }
+    }
+    // The value has the `+=` in it, or the text that the function gets.
+    for (script, uses) in [
+        ("n=m+=new; m=old; declare \"$n\"", true),
+        ("n=m=new; m=old; declare \"$n\"", false),
+        ("f() { declare -g \"$1=new\"; }; m=old; f m", false),
+        ("f() { declare -g \"$1+=new\"; }; m=old; f m", true),
+        ("f() { export \"$1\"; }; m=old; f m", true),
+    ] {
+        let warns = codes(Shell::Bash, script).contains(&2034);
+        assert_eq!(warns, !uses, "{script}");
+    }
+}
+
 /// The text of `n` is the one that the shell gave it last, in bash 5.2 and 5.3.
 #[test]
 fn a_name_has_the_text_that_the_variable_holds_there() {
