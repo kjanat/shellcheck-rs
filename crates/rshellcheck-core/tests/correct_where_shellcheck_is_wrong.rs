@@ -4016,6 +4016,17 @@ fn a_name_can_come_from_the_output_of_echo_and_printf() {
         ("n=m; eval \"$(printf '%s=5;' x \"$n\")\"", true),
         ("n=m; eval \"$(printf 'x=%s; %s=5' \"$n\")\"", false),
         ("n=m; eval \"$(echo \"$n=5\")\"", true),
+        // Only the line feeds at the end go.
+        ("n=m; printf -v \"$(printf '%s\\n\\n' \"$n\")\" 5", true),
+        ("n=m; printf -v \"$(printf '%s\\n' \"$n\" x)\" 5", false),
+        ("n=x; printf -v \"$(printf '%s\\n' m \"$n\")\" 5", false),
+        ("n=x; eval \"$(printf '%s=5\\n' m \"$n\")\"", true),
+        // One command behind another.
+        ("n=m; printf -v \"$(printf 'x%s' \"$n\"; :)\" 5", false),
+        ("n=m; printf -v \"$(printf '%s' \"$n\"; :)\" 5", true),
+        ("n=m; printf -v \"$(:; echo \"$n\")\" 5", true),
+        ("n=m; printf -v \"$(printf x; echo \"$n\")\" 5", false),
+        ("n=m; printf -v \"$(echo x; echo \"$n\")\" 5", false),
         ("n=m; eval \"`echo \"x$n=5\"`\"", false),
         ("eval \"$(echo m=5)\"", true),
         ("eval \"$(echo x m=5)\"", false),
@@ -4028,6 +4039,37 @@ fn a_name_can_come_from_the_output_of_echo_and_printf() {
             true,
         ),
     ]);
+}
+
+/// `$r` gives what the variable holds that `r` stands for, and not its name, in bash 5.2 and 5.3.
+#[test]
+fn a_name_can_come_from_what_a_reference_stands_for() {
+    assert_sets_m(&[
+        ("declare -n r=m; printf -v \"$r\" 5", false),
+        ("t=m; declare -n r=t; printf -v \"$r\" 5", true),
+        ("declare -n r=m; printf -v r 5", true),
+        ("r=m; printf -v \"$r\" 5", true),
+        ("r=m; f() { local -n r=x; }; f; printf -v \"$r\" 5", true),
+    ]);
+}
+
+/// Bash 5.2 and 5.3 only show the variable, or a function, for these.
+#[test]
+fn a_declaration_that_shows_something_sets_nothing() {
+    for name in ["m", "\"$n\""] {
+        for (command, sets) in [
+            ("declare -p", false),
+            ("declare -f", false),
+            ("typeset -F", false),
+            ("readonly -p", false),
+            ("export -f", false),
+            ("declare", true),
+            ("readonly", true),
+            ("declare -r", true),
+        ] {
+            assert_sets_m(&[(&format!("n=m; {command} {name}"), sets)]);
+        }
+    }
 }
 
 /// `print -l ${(k)parameters}` of zsh 5.9 has each of these but `match`, which `=~` fills in.

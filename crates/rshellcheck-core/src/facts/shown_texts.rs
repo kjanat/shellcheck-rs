@@ -167,6 +167,11 @@ impl<'a> Value<'a> {
         sources.copied().chain(is_open.then_some(None))
     }
 
+    /// Whether it can be what was given to the variable that a reference stands for.
+    pub const fn can_be_of_a_reference(&self) -> bool {
+        self.sources.is_none()
+    }
+
     pub fn is_a_variable(&self, dialect: Dialect) -> bool {
         is_variable_name(dialect, &self.name)
     }
@@ -425,19 +430,39 @@ pub fn texts<'a>(params: &Parameters, word: &Token, scope: Scope<'a>) -> Vec<Tex
     }
 }
 
-/// What `$(..)` with these commands gives, if that is one `echo` or `printf` without flags whose output
-/// follows from its words.
+/// What `$(..)` with these commands gives, if each is an `echo` or `printf` without flags whose output
+/// follows from its words, or a `:`.
 fn printed_by<'a>(
     params: &Parameters,
     commands: &[Token],
     scope: Scope<'a>,
 ) -> Option<Vec<Text<'a>>> {
-    let command = match commands {
-        [command] => match &*command.inner {
-            InnerToken::T_Pipeline { commands, .. } if commands.len() == 1 => &commands[0],
-            _ => command,
-        },
-        _ => return None,
+    let parts: Option<Vec<_>> = commands
+        .iter()
+        .map(|command| printed_by_one(params, command, scope))
+        .collect();
+    let mut printed = joined(parts?.into_iter().flatten());
+    for text in &mut printed {
+        while let Some(Piece::Text(last)) = text.last_mut() {
+            last.truncate(last.trim_end_matches('\n').len());
+            if !last.is_empty() {
+                break;
+            }
+            text.pop();
+        }
+    }
+    Some(printed)
+}
+
+/// The parts of what the command prints.
+fn printed_by_one<'a>(
+    params: &Parameters,
+    command: &Token,
+    scope: Scope<'a>,
+) -> Option<Vec<Vec<Text<'a>>>> {
+    let command = match &*command.inner {
+        InnerToken::T_Pipeline { commands, .. } if commands.len() == 1 => &commands[0],
+        _ => command,
     };
     if matches!(&*command.inner, InnerToken::T_Redirecting { redirs, .. } if !redirs.is_empty()) {
         return None;
@@ -454,8 +479,10 @@ fn printed_by<'a>(
     if has_flags || params.function_names().contains(&name) {
         return None;
     }
+    let line_feed = || vec![vec![Piece::Text("\n".to_string())]];
     let mut parts = Vec::new();
     match (name.as_str(), words) {
+        (":", _) => {}
         ("echo", words) if words.iter().all(is_plain) => {
             for word in words {
                 if !parts.is_empty() {
@@ -463,14 +490,14 @@ fn printed_by<'a>(
                 }
                 parts.push(texts(params, word, scope));
             }
+            parts.push(line_feed());
         }
         ("printf", [format, words @ ..]) if words.iter().all(is_plain) => {
             let format = decode_escapes(&get_literal_string(format)?);
-            let format = format.trim_end_matches('\n');
             let mut words = words.iter();
             loop {
                 let left = words.len();
-                parts.extend(formatted(params, format, &mut words, scope)?);
+                parts.extend(formatted(params, &format, &mut words, scope)?);
                 // The format starts again for the words that are left.
                 if words.len() == 0 || words.len() == left {
                     break;
@@ -479,7 +506,7 @@ fn printed_by<'a>(
         }
         _ => return None,
     }
-    Some(joined(parts.into_iter()))
+    Some(parts)
 }
 
 /// The parts of what `printf` prints for `format`, which takes its values from `words`. `None` if it has

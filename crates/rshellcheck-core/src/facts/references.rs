@@ -24,6 +24,15 @@ fn is_declaration(of: &Placed) -> bool {
     name.is_some_and(|name| declares_references(name, has_flag(&of.token, "n")))
 }
 
+/// Whether the assignment `t` says which variable a name stands for, as `r=x` in `declare -n r=x` does.
+/// That is no value of `r`.
+pub fn names_a_target(params: &Parameters, t: &Token) -> bool {
+    params.parent(t).is_some_and(|command| {
+        get_command_name(command)
+            .is_some_and(|name| declares_references(&name, has_flag(command, "n")))
+    })
+}
+
 /// The names that the script makes other names of variables.
 fn declared(params: &Parameters) -> HashSet<String> {
     let commands = params.placed().iter().filter(|of| is_declaration(of));

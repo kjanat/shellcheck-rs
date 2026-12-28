@@ -5,6 +5,7 @@ use crate::facts::command_effects::makes_local;
 use crate::facts::context::Parameters;
 use crate::facts::context::Placed;
 use crate::facts::context::path_iter;
+use crate::facts::references::names_a_target;
 use crate::facts::set_and_shopt::get_set_params;
 use crate::facts::shown_texts::MOST_TEXTS;
 use crate::facts::shown_texts::Piece;
@@ -261,7 +262,9 @@ impl<'a> VariableTexts<'a> {
             called.contains(&value.scope) || value.sources().any(|source| source.is_none());
         let is_one = |setter: &&&Placed| {
             if is_open {
+                let is_a_target = || names_a_target(self.params, &setter.token);
                 self.can_have_set(setter, value, &called)
+                    && !(value.can_be_of_a_reference() && is_a_target())
             } else {
                 self.params.state_before(&setter.token).is_none()
             }

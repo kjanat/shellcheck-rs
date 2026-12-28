@@ -324,8 +324,7 @@ pub fn get_modified_variable_command(
             .iter()
             .flat_map(|t| let_param_to_literal(dialect, base, t))
             .collect(),
-        "export" | "readonly" if has(&["f"]) || name == "readonly" && has(&["p"]) => Vec::new(),
-        "declare" | "typeset" if has(&["F", "f", "p"]) => Vec::new(),
+        name if declares_no_variable(name, &|flag| has(&[flag])) => Vec::new(),
         name if DECLARATION_COMMANDS.contains(&name) => {
             let has_an_array = name != "export" && has(&["a", "A"]);
             let def = if has_an_array {
@@ -381,6 +380,16 @@ fn references_in(
         let name = declared_name(dialect, word)?;
         Some((word.clone(), word.clone(), name))
     })
+}
+
+/// Whether a declaration is about functions, or only shows what there is.
+pub(crate) fn declares_no_variable(command: &str, has: &dyn Fn(&str) -> bool) -> bool {
+    match command {
+        "export" => has("f"),
+        "readonly" => has("f") || has("p"),
+        "declare" | "typeset" => has("F") || has("f") || has("p"),
+        _ => false,
+    }
 }
 
 /// Whether a declaration gives the values of its variables to other programs, or shows them.

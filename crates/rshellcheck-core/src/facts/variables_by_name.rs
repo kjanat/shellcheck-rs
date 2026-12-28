@@ -1,5 +1,6 @@
 //! The variables that a script reads or sets through their names.
 use crate::facts::command_effects::declared_name;
+use crate::facts::command_effects::declares_no_variable;
 use crate::facts::command_effects::declares_references;
 use crate::facts::command_effects::filled_variables;
 use crate::facts::command_effects::makes_local;
@@ -632,8 +633,11 @@ fn names_used<'a>(params: &Parameters, of: &'a Placed, access: Access) -> Vec<Na
                     }
                     let is_a_word =
                         |word: &&Token| matches!(&*word.inner, InnerToken::T_NormalWord(_));
-                    let counts = access == Access::Write
-                        || passes_values_on(name, &|flag| has_flag(t, flag));
+                    let has = |flag: &str| has_flag(t, flag);
+                    if access == Access::Write && declares_no_variable(name, &has) {
+                        return Vec::new();
+                    }
+                    let counts = access == Access::Write || passes_values_on(name, &has);
                     let of = if counts {
                         Use::Declaration
                     } else {
