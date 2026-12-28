@@ -9317,6 +9317,69 @@ mod tests {
         }
     }
 
+    /// That bash refuses `then;` says nothing about a finding elsewhere, with other words or given twice.
+    #[test]
+    fn a_wrong_finding_about_the_shell_is_not_explained() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        let at = |code: i64, column: i64, end_column: i64, level: &str, message: &str| CommentKey {
+            line: 1,
+            column,
+            end_line: 1,
+            end_column,
+            level: level.into(),
+            code,
+            message: message.into(),
+            fix: None,
+        };
+        let then = "Semicolons directly after 'then' are not allowed. Just remove it.";
+        let greater = "Escape \\> to prevent it redirecting (or switch to [[ .. ]]).";
+        let no_quotes = "In dash, $'..' is not supported.";
+        let refused = "if true; then; true; fi\n";
+        let quoted = "echo \"$HOME\" $'a'\n";
+        for (shell, script, findings) in [
+            ("bash", "echo hi\n", vec![at(1051, 1, 1, "error", then)]),
+            (
+                "bash",
+                "echo then hi\n",
+                vec![at(1051, 10, 10, "error", then)],
+            ),
+            ("bash", refused, vec![at(1051, 14, 14, "error", then); 2]),
+            (
+                "bash",
+                refused,
+                vec![at(1051, 14, 14, "error", "Something else.")],
+            ),
+            ("bash", refused, vec![at(1051, 14, 14, "info", then)]),
+            ("bash", refused, vec![at(1051, 15, 15, "error", then)]),
+            ("bash", "echo hi\n", vec![at(2073, 1, 5, "error", greater)]),
+            ("dash", quoted, vec![at(3003, 6, 13, "error", no_quotes)]),
+            (
+                "dash",
+                quoted,
+                vec![at(3003, 14, 18, "error", no_quotes); 2],
+            ),
+        ] {
+            let (mut port, mut oracle) = both(script, Some(shell), &runner);
+            let code = findings[0].code;
+            port.retain(|key| key.code != code);
+            oracle.retain(|key| key.code != code);
+            port.extend(findings.iter().cloned());
+            port.sort_by(equal_scripts::order);
+            let found = sanctioned(script, "-", Some(shell), &port, &oracle, Some(&runner));
+            assert_eq!(ids(&found), [""; 0], "{script}: {findings:?}");
+        }
+        // The right one is.
+        let (mut port, mut oracle) = both(quoted, Some("dash"), &runner);
+        port.retain(|key| key.code != 3003);
+        oracle.retain(|key| key.code != 3003);
+        port.push(at(3003, 14, 18, "error", no_quotes));
+        port.sort_by(equal_scripts::order);
+        let found = sanctioned(quoted, "-", Some("dash"), &port, &oracle, Some(&runner));
+        assert_eq!(ids(&found), ["by-shell"]);
+    }
+
     /// Whether the port finds the same in a script with a misread here-document word and in its twin.
     /// The port agrees with upstream on the twin, so it stands in for the oracle here.
     fn has_its_findings_on_the_twin(

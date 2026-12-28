@@ -117,7 +117,7 @@ fn without_known(
         depends_on_the_shell(key.code) && others.iter().all(is_lacking)
     };
     let mut rest = keys.to_vec();
-    rest.retain(|key| !(is_open(key) && is_proven(key)));
+    rest.retain(|key| !(is_open(key) && times(keys, key) == 1 && is_proven(key)));
     for shell in SHELLS {
         if !rest.iter().any(is_open) {
             break;
@@ -145,6 +145,9 @@ fn runs_what_is_reported(dialect: Dialect, script: &str, key: &CommentKey) -> Op
     };
     let start = lines.byte_at(key.line, key.column)?;
     let text = script.get(start..lines.byte_at(key.end_line, key.end_column)?)?;
+    if !is_about_its_place(script, key, start, text) {
+        return None;
+    }
     // `set -o pipe\\fail` is `set -o pipefail`, also with a line feed behind the backslash.
     let text = text.replace(['\\', '"', '\'', '\n'], "");
     let is_of_letters =
@@ -181,6 +184,51 @@ fn runs_what_is_reported(dialect: Dialect, script: &str, key: &CommentKey) -> Op
     runs_in(interpreter, &format!("{with}\n"))
 }
 
+/// Whether a finding says of `text`, which starts at `start`, what is wrong there.
+fn is_about_its_place(script: &str, key: &CommentKey, start: usize, text: &str) -> bool {
+    let is_error = |message: &str| key.level == "error" && key.message == message;
+    let is_a_semicolon_behind = |word: &str| {
+        let before = script[..start].trim_end_matches([' ', '\t']);
+        let before = before.strip_suffix(word);
+        let is_a_word = before.is_some_and(|before| !before.ends_with(is_in_a_name));
+        text.is_empty() && script[start..].starts_with(';') && is_a_word
+    };
+    let without_quotes = text.replace(['\\', '"', '\'', '\n'], "");
+    let subject = subject(key).unwrap_or_default();
+    match key.code {
+        1051 | 1053 => {
+            let word = if key.code == 1051 { "then" } else { "else" };
+            let message =
+                format!("Semicolons directly after '{word}' are not allowed. Just remove it.");
+            is_a_semicolon_behind(word) && is_error(&message)
+        }
+        1059 => {
+            is_a_semicolon_behind("do")
+                && is_error("Semicolon is not allowed directly after 'do'. You can just delete it.")
+        }
+        1065 => {
+            text.is_empty()
+                && is_error(
+                    "Trying to declare parameters? Don't. Use () and refer to params as $1, $2..",
+                )
+        }
+        2073 => {
+            let operator = text.trim_start_matches('\\');
+            matches!(operator, "<" | ">")
+                && (key.message.starts_with(&format!("Escape \\{operator} "))
+                    || key
+                        .message
+                        .starts_with(&format!("This {operator} redirects")))
+        }
+        3012 => subject == format!("lexicographical {text} is"),
+        3003 => text.starts_with("$'") && subject == "$'..' is",
+        3040 => subject == format!("set option {without_quotes} is"),
+        3041 => subject.starts_with("set flag "),
+        3054 => subject == "array references are",
+        _ => true,
+    }
+}
+
 /// Whether a finding stands behind the parenthesis of `+(`, `@(` or `?(`.
 fn starts_a_pattern(script: &str, key: &CommentKey) -> bool {
     let lines = Lines::of(script);
@@ -190,5 +238,9 @@ fn starts_a_pattern(script: &str, key: &CommentKey) -> bool {
 }
 
 pub(super) fn is_a_name(text: &str) -> bool {
-    !text.is_empty() && text.chars().all(|c| c == '_' || c.is_ascii_alphanumeric())
+    !text.is_empty() && text.chars().all(is_in_a_name)
+}
+
+const fn is_in_a_name(c: char) -> bool {
+    c == '_' || c.is_ascii_alphanumeric()
 }
