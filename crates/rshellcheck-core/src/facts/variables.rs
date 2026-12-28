@@ -5,8 +5,6 @@ use crate::facts::command_effects::data_type_from;
 use crate::facts::command_effects::get_modified_variable_command;
 use crate::facts::command_effects::get_referenced_variable_command;
 use crate::facts::command_effects::get_variables_from_literal_token;
-use crate::facts::commands::command_name_and_token;
-use crate::facts::commands::get_all_flags;
 use crate::facts::context::parent_of;
 use crate::facts::expansions::get_braced_modifier;
 use crate::facts::expansions::get_braced_reference;
@@ -15,11 +13,11 @@ use crate::facts::expansions::get_offset_references;
 use crate::facts::last_commands::LastCommands;
 use crate::facts::places::lead_type;
 use crate::facts::words::is_closing_file_op;
-use crate::facts::words::oversimplify_concat;
 use crate::facts::words::word_parts;
 use crate::idhash::IdMap;
 use crate::script::literals::get_literal_string;
 use crate::script::literals::get_literal_string_ext;
+use crate::script::literals::oversimplify_concat;
 use crate::script::names::is_variable_name;
 use crate::script::tree::AssignmentMode;
 use crate::script::tree::ConditionType;
@@ -119,35 +117,6 @@ pub enum StackData {
     Assignment(Token, Token, String, DataType),
     /// (base expression, specific position, var name)
     Reference(Token, Token, String),
-}
-
-/// `getAssociativeArrays`: the names that `declare`, `local` or `typeset` gets
-/// with `-A`, also behind `builtin` and `command`.
-pub(crate) fn get_associative_arrays(root: &Token) -> std::collections::HashSet<String> {
-    let mut names = std::collections::HashSet::new();
-    root.visit_preorder(&mut |t| {
-        if !matches!(&*t.inner, InnerToken::T_SimpleCommand { .. })
-            || !matches!(
-                command_name_and_token(false, t).0.as_deref(),
-                Some("declare" | "local" | "typeset")
-            )
-        {
-            return;
-        }
-        let flags = get_all_flags(t);
-        if !flags.iter().any(|(_, flag)| flag == "A") {
-            return;
-        }
-        names.extend(flags.iter().filter(|(_, flag)| flag.is_empty()).filter_map(
-            |(argument, _)| {
-                get_literal_string_ext(argument, &|part| match part {
-                    InnerToken::T_Assignment { var, .. } => Some(var.clone()),
-                    _ => None,
-                })
-            },
-        ));
-    });
-    names
 }
 
 // special variable data (ShellCheck.Data)

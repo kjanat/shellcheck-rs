@@ -6,8 +6,8 @@ use crate::checks::finding::Out;
 use crate::checks::finding::warn;
 use crate::facts::command_effects::values_of_variables;
 use crate::facts::context::Parameters;
-use crate::facts::words::oversimplify;
 use crate::script::literals::is_literal;
+use crate::script::literals::oversimplify;
 use crate::script::tree::Token;
 
 pub fn check_overriding_path(_params: &Parameters, t: &Token, out: &mut Out) {

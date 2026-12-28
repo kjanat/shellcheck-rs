@@ -1,7 +1,7 @@
 //! What is inside `${..}`: the name, the index and what follows them.
-use crate::facts::words::oversimplify_concat;
 use crate::regex_lib::mk_regex;
 use crate::script::literals::get_word_parts;
+use crate::script::literals::oversimplify_concat;
 use crate::script::names::is_special_variable_char;
 use crate::script::names::is_variable_char;
 use crate::script::names::is_variable_start_char;

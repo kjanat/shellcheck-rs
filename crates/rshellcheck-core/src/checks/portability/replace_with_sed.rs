@@ -19,14 +19,14 @@ fn echo_sed(_params: &Parameters, t: &Token, out: &mut Out) {
     match &*t.inner {
         InnerToken::T_Redirecting { redirs, cmd } => {
             if redirs.iter().any(redirect_here_string) {
-                let rcmd = crate::facts::words::oversimplify(cmd);
+                let rcmd = crate::script::literals::oversimplify(cmd);
                 check_sed(t.id(), &rcmd, out);
             }
         }
         InnerToken::T_Pipeline { commands, .. } if commands.len() == 2 => {
-            let acmd = crate::facts::words::oversimplify(&commands[0]);
+            let acmd = crate::script::literals::oversimplify(&commands[0]);
             if acmd == ["echo", "${VAR}"] {
-                let bcmd = crate::facts::words::oversimplify(&commands[1]);
+                let bcmd = crate::script::literals::oversimplify(&commands[1]);
                 check_sed(t.id(), &bcmd, out);
             }
         }

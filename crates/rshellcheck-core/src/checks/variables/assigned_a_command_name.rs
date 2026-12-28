@@ -5,9 +5,9 @@
 use crate::checks::finding::Out;
 use crate::checks::finding::err;
 use crate::checks::finding::warn;
-use crate::facts::commands::is_unquoted_flag;
 use crate::facts::context::Parameters;
 use crate::facts::words::is_glob;
+use crate::script::commands::is_unquoted_flag;
 use crate::script::literals::get_unquoted_literal;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;

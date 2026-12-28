@@ -5,7 +5,6 @@
 use crate::checks::finding::Out;
 use crate::checks::finding::warn;
 use crate::facts::command_effects::makes_local;
-use crate::facts::commands::has_flag;
 use crate::facts::context::Parameters;
 use crate::facts::context::path_iter;
 use crate::facts::control_flow::CFEffect;
@@ -16,6 +15,7 @@ use crate::facts::variables::DataSource;
 use crate::facts::variables::DataType;
 use crate::facts::variables::Scope as StackScope;
 use crate::facts::variables::StackData;
+use crate::script::commands::has_flag;
 use crate::script::literals::get_literal_string;
 use crate::script::tree::AssignmentMode;
 use crate::script::tree::InnerToken;

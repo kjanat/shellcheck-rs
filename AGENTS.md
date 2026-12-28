@@ -45,12 +45,12 @@ shells/              What can each shell do?
 script/              What does the script say?
   tree.rs              the parsed script
   parser/              text to tree
-  literals.rs          the text of a word that has nothing to expand
+  literals.rs          the text of a word
+  commands.rs          a command's name, options and arguments
   which_shell.rs       the shell that the script is for
   editor_config.rs     the directives in an EditorConfig file
 
 facts/               What is true about this script?
-  commands.rs          a command's name, options and arguments
   command_effects.rs   the variables that a command sets or reads
   expansions.rs        what is inside `${..}`
   words.rs             what a word can become: wildcards, quotes and splitting

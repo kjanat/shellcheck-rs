@@ -7,9 +7,9 @@ use crate::checks::commands::CommandName::Basename;
 use crate::checks::finding::Out;
 use crate::checks::finding::info;
 use crate::checks::finding::warn;
-use crate::facts::commands::simple_command_words;
-use crate::facts::commands::word_args;
 use crate::facts::words::is_glob;
+use crate::script::commands::simple_command_words;
+use crate::script::commands::word_args;
 use crate::script::literals::get_literal_string;
 use crate::script::tree::Token;
 

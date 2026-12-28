@@ -39,7 +39,7 @@ fn check_splitting_part(params: &Parameters, part: &Token, out: &mut Out) {
         InnerToken::T_DollarBraced { op, .. } => {
             let reference = crate::facts::expansions::get_braced_reference(
                 params.dialect,
-                &crate::facts::words::oversimplify(op).concat(),
+                &crate::script::literals::oversimplify(op).concat(),
             );
             if !is_counting_reference(part)
                 && !is_quoted_alternative_reference(params.dialect, part)

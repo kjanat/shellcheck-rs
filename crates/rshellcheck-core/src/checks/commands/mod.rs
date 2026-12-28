@@ -331,8 +331,8 @@ mod tests {
     use super::*;
     use crate::checks::finding::Out;
     use crate::checks::finding::style;
-    use crate::facts::commands::get_generic_opts;
-    use crate::facts::commands::get_opts;
+    use crate::script::commands::get_generic_opts;
+    use crate::script::commands::get_opts;
     use crate::script::tree::Id;
     use crate::test_support::collect;
 

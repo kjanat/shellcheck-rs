@@ -4,8 +4,8 @@
 
 use crate::checks::finding::Out;
 use crate::checks::finding::style;
-use crate::facts::commands::is_command;
 use crate::facts::context::Parameters;
+use crate::script::commands::is_command;
 use crate::script::literals::get_literal_string;
 use crate::script::tree::ConditionType;
 use crate::script::tree::InnerToken;

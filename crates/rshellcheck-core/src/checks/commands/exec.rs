@@ -4,9 +4,9 @@
 
 use crate::checks::finding::Out;
 use crate::checks::finding::warn;
-use crate::facts::commands::get_command_name;
 use crate::facts::context::Parameters;
 use crate::facts::words::is_assignment;
+use crate::script::commands::get_command_name;
 use crate::script::literals::get_literal_string;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;

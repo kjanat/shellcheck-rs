@@ -1,6 +1,6 @@
 //! Which findings count for a script, by its shell and the options that it sets.
-use crate::facts::words::oversimplify;
 use crate::script::literals::basename;
+use crate::script::literals::oversimplify;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
 use crate::script::which_shell::script_shebang;

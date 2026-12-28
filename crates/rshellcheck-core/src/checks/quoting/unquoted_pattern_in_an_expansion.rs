@@ -7,7 +7,7 @@ use crate::checks::finding::info_with_fix;
 use crate::checks::finding::surround_with;
 use crate::facts::context::Parameters;
 use crate::facts::expansions::get_braced_modifier;
-use crate::facts::words::oversimplify_concat;
+use crate::script::literals::oversimplify_concat;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
 

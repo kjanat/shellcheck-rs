@@ -4,8 +4,8 @@
 
 use crate::checks::finding::Out;
 use crate::checks::finding::style;
-use crate::facts::commands::get_command_sequences;
 use crate::facts::context::Parameters;
+use crate::script::commands::get_command_sequences;
 use crate::script::tree::Id;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;

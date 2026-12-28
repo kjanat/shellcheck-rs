@@ -4,12 +4,12 @@
 
 use crate::checks::finding::Out;
 use crate::checks::finding::info;
-use crate::facts::commands::get_closest_command;
-use crate::facts::commands::get_command_basename;
-use crate::facts::commands::simple_command_words;
 use crate::facts::context::Parameters;
 use crate::facts::context::get_path;
+use crate::facts::places::get_closest_command;
 use crate::regex_lib::mk_regex;
+use crate::script::commands::get_command_basename;
+use crate::script::commands::simple_command_words;
 use crate::script::literals::basename;
 use crate::script::literals::get_literal_string;
 use crate::script::names::is_variable_start_char;

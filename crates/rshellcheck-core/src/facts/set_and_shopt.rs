@@ -1,9 +1,9 @@
 //! The options that a script sets with `set` and `shopt`.
-use crate::facts::commands::command_name_and_token;
-use crate::facts::commands::effective_arguments;
-use crate::facts::commands::get_all_flags;
-use crate::facts::words::oversimplify;
-use crate::facts::words::oversimplify_concat;
+use crate::script::commands::command_name_and_token;
+use crate::script::commands::effective_arguments;
+use crate::script::commands::get_all_flags;
+use crate::script::literals::oversimplify;
+use crate::script::literals::oversimplify_concat;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
 use crate::script::which_shell::script_shebang;

@@ -6,9 +6,6 @@ use crate::checks::finding::Out;
 use crate::checks::finding::err;
 use crate::checks::finding::warn;
 use crate::checks::registry::ForShell;
-use crate::facts::commands::arguments;
-use crate::facts::commands::get_leading_flags;
-use crate::facts::commands::is_flag;
 use crate::facts::context::Parameters;
 use crate::facts::expansions::after_an_index;
 use crate::facts::expansions::get_braced_modifier;
@@ -16,9 +13,12 @@ use crate::facts::expansions::get_braced_reference;
 use crate::facts::variables::StackData;
 use crate::facts::words::is_glob;
 use crate::facts::words::is_only_redirection;
-use crate::facts::words::oversimplify_concat;
+use crate::script::commands::arguments;
+use crate::script::commands::get_leading_flags;
+use crate::script::commands::is_flag;
 use crate::script::literals::get_literal_string;
 use crate::script::literals::only_literal_string;
+use crate::script::literals::oversimplify_concat;
 use crate::script::names::is_posix_name;
 use crate::script::names::is_variable_char;
 use crate::script::tree::AssignmentMode;
@@ -360,7 +360,7 @@ fn bashism(p: &Parameters, t: &Token, out: &mut Out) {
         T_DollarBraced { op, .. } => bashism_dollar_braced(p, id, op, out),
 
         T_SourceCommand { includer, .. } => {
-            if crate::facts::commands::get_command_name(includer).as_deref() == Some("source") {
+            if crate::script::commands::get_command_name(includer).as_deref() == Some("source") {
                 warn_unlisted(out, p, id, 3051, "'source' in place of '.' is", |b| {
                     b.commands.contains(&"source")
                 });
@@ -479,7 +479,7 @@ fn has_a_fallback(modifier: &str) -> bool {
 
 fn check_simple_command(p: &Parameters, t: &Token, words: &[Token], out: &mut Out) {
     let id = t.id();
-    let name = crate::facts::commands::get_command_name(t).unwrap_or_default();
+    let name = crate::script::commands::get_command_name(t).unwrap_or_default();
     let Some(first) = words.first().map(get_literal_string) else {
         return;
     };

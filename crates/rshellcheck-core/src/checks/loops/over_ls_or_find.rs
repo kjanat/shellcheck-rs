@@ -6,7 +6,7 @@ use crate::checks::finding::Out;
 use crate::checks::finding::err;
 use crate::checks::finding::warn;
 use crate::facts::context::Parameters;
-use crate::facts::words::oversimplify;
+use crate::script::literals::oversimplify;
 use crate::script::tree::Id;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;

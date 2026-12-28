@@ -1,6 +1,5 @@
 //! What the checks get: the script, its shell and the facts that are worked out once
 //! (`ShellCheck.AnalyzerLib.Parameters`).
-use crate::facts::commands::get_command_name;
 use crate::facts::control_flow::CFGParameters;
 use crate::facts::control_flow::InternalError;
 use crate::facts::data_flow::CFGAnalysis;
@@ -18,12 +17,13 @@ use crate::facts::set_and_shopt::contains_posix;
 use crate::facts::set_and_shopt::contains_set_e;
 use crate::facts::variables::Scope;
 use crate::facts::variables::StackData;
-use crate::facts::variables::get_associative_arrays;
 use crate::facts::variables::get_variable_flow;
 use crate::idhash::IdMap;
 use crate::interface::ExtendedAnalysisMode;
 use crate::interface::PositionMap;
 use crate::interface::Shell;
+use crate::script::commands::get_associative_arrays;
+use crate::script::commands::get_command_name;
 use crate::script::ignored_codes::is_annotation_ignoring_code;
 use crate::script::tree::Annotation;
 use crate::script::tree::Id;

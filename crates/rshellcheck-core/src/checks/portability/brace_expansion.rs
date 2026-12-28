@@ -6,8 +6,8 @@ use crate::checks::finding::Out;
 use crate::checks::finding::style;
 use crate::checks::finding::warn;
 use crate::checks::registry::ForShell;
-use crate::facts::commands::get_closest_command;
 use crate::facts::context::Parameters;
+use crate::facts::places::get_closest_command;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
 use crate::shells::feature::Feature;
@@ -87,8 +87,9 @@ fn brace_element_to_string(t: &Token, expansion: &str) -> String {
 
 /// `isEvaled`: the closest enclosing command is an unqualified `eval`.
 fn is_evaled(p: &Parameters, t: &Token) -> bool {
-    get_closest_command(p, t)
-        .is_some_and(|cmd| crate::facts::commands::get_command_name(cmd).as_deref() == Some("eval"))
+    get_closest_command(p, t).is_some_and(|cmd| {
+        crate::script::commands::get_command_name(cmd).as_deref() == Some("eval")
+    })
 }
 
 #[cfg(test)]

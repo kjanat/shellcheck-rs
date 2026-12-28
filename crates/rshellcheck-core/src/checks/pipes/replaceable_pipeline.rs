@@ -6,11 +6,11 @@ use crate::checks::finding::Out;
 use crate::checks::finding::info;
 use crate::checks::finding::style;
 use crate::checks::finding::warn;
-use crate::facts::commands::get_all_flags;
-use crate::facts::commands::get_command;
-use crate::facts::commands::get_command_token_or_this;
 use crate::facts::context::Parameters;
-use crate::facts::words::oversimplify;
+use crate::script::commands::get_all_flags;
+use crate::script::commands::get_command;
+use crate::script::commands::get_command_token_or_this;
+use crate::script::literals::oversimplify;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
 

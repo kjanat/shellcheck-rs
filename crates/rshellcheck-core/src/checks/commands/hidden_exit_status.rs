@@ -4,11 +4,11 @@
 
 use crate::checks::finding::Out;
 use crate::checks::finding::info;
-use crate::facts::commands::get_all_flags;
-use crate::facts::commands::get_command;
-use crate::facts::commands::get_command_basename;
 use crate::facts::context::Parameters;
 use crate::facts::context::get_path;
+use crate::script::commands::get_all_flags;
+use crate::script::commands::get_command;
+use crate::script::commands::get_command_basename;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
 

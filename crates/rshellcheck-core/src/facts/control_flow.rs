@@ -17,10 +17,6 @@
 //!
 //! Public entry point: [`build_graph`] (Haskell `buildGraph`).
 use crate::facts::command_effects::commands_for_locals;
-use crate::facts::commands::get_bsd_opts;
-use crate::facts::commands::get_generic_opts;
-use crate::facts::commands::get_gnu_opts;
-use crate::facts::commands::lookup;
 use crate::facts::expansions::get_braced_modifier;
 use crate::facts::expansions::get_braced_reference;
 use crate::facts::expansions::get_index_references;
@@ -31,13 +27,17 @@ use crate::facts::pseudo_glob::PseudoGlob;
 use crate::facts::pseudo_glob::pseudo_glob_is_superset_of;
 use crate::facts::pseudo_glob::word_to_exact_pseudo_glob;
 use crate::facts::words::is_closing_file_op;
-use crate::facts::words::oversimplify_concat;
 use crate::facts::words::will_split;
 use crate::idhash::IdMap;
 use crate::idhash::IdSet;
+use crate::script::commands::get_bsd_opts;
+use crate::script::commands::get_generic_opts;
+use crate::script::commands::get_gnu_opts;
+use crate::script::commands::lookup;
 use crate::script::literals::get_literal_string;
 use crate::script::literals::get_literal_string_def;
 use crate::script::literals::get_unquoted_literal;
+use crate::script::literals::oversimplify_concat;
 use crate::script::names::is_variable_name;
 use crate::script::tree::AssignmentMode;
 use crate::script::tree::CaseClause;

@@ -1,10 +1,10 @@
 //! A command's name, options and arguments (`ShellCheck.ASTLib`, `ShellCheck.AnalyzerLib`).
-use crate::facts::context::Parameters;
-use crate::facts::words::oversimplify;
 use crate::script::literals::get_leading_unquoted_string;
 use crate::script::literals::get_literal_string;
 use crate::script::literals::get_literal_string_def;
+use crate::script::literals::get_literal_string_ext;
 use crate::script::literals::get_word_parts;
+use crate::script::literals::oversimplify;
 use crate::script::tree::Id;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
@@ -177,54 +177,6 @@ pub(crate) fn command_flag_strings(words: &[Token]) -> Vec<String> {
         .collect()
 }
 
-/// `usedAsCommandName`.
-pub(crate) fn used_as_command_name(params: &Parameters, token: &Token) -> bool {
-    use InnerToken::T_DoubleQuoted;
-    use InnerToken::T_NormalWord;
-    use InnerToken::T_SimpleCommand;
-    let mut current_id = token.id();
-    let mut node = params.parent(token);
-    while let Some(t) = node {
-        match &*t.inner {
-            T_NormalWord(list) if list.len() == 1 && list[0].id() == current_id => {
-                current_id = t.id();
-                node = params.parent(t);
-            }
-            T_DoubleQuoted(list) if list.len() == 1 && list[0].id() == current_id => {
-                current_id = t.id();
-                node = params.parent(t);
-            }
-            T_SimpleCommand { words, .. } if !words.is_empty() => {
-                return words[0].id() == current_id
-                    || get_command_token_or_this(t).id() == current_id;
-            }
-            _ => return false,
-        }
-    }
-    false
-}
-
-/// `isParamTo tree cmd t`.
-pub(crate) fn is_param_to(params: &Parameters, cmd: &str, t: &Token) -> bool {
-    let mut cur = t;
-    loop {
-        let Some(parent) = params.parent(cur) else {
-            return false;
-        };
-        match &*parent.inner {
-            InnerToken::T_SingleQuoted(_)
-            | InnerToken::T_DoubleQuoted(_)
-            | InnerToken::T_NormalWord(_) => {
-                cur = parent;
-            }
-            InnerToken::T_SimpleCommand { .. } | InnerToken::T_Redirecting { .. } => {
-                return is_command(parent, cmd);
-            }
-            _ => return false,
-        }
-    }
-}
-
 // helpers consolidated from the check batches (ports of AnalyzerLib)
 
 /// The words after the command name of a `T_SimpleCommand`.
@@ -242,21 +194,6 @@ pub(crate) fn effective_arguments(t: &Token) -> &[Token] {
     let words = arguments(t);
     let at = words.iter().position(|word| word.id() == name);
     at.map_or(words, |at| &words[at + 1..])
-}
-
-/// `getClosestCommand`: nearest enclosing `T_Redirecting` on the path, stopping
-/// at the enclosing `T_Script`.
-pub(crate) fn get_closest_command<'a>(params: &'a Parameters, t: &'a Token) -> Option<&'a Token> {
-    // `findFirst findCommand $ getPath tree t`, walking the path by reference.
-    let mut cur = t;
-    loop {
-        match &*cur.inner {
-            InnerToken::T_Redirecting { .. } => return Some(cur),
-            InnerToken::T_Script { .. } => return None,
-            _ => {}
-        }
-        cur = params.parent(cur)?;
-    }
 }
 
 /// `isUnqualifiedCommand token str` — exact command-name match.
@@ -520,4 +457,33 @@ pub(crate) fn get_generic_opts(args: &[Token]) -> Vec<(String, (Token, Token))> 
         }
     }
     out
+}
+
+/// `getAssociativeArrays`: the names that `declare`, `local` or `typeset` gets
+/// with `-A`, also behind `builtin` and `command`.
+pub(crate) fn get_associative_arrays(root: &Token) -> std::collections::HashSet<String> {
+    let mut names = std::collections::HashSet::new();
+    root.visit_preorder(&mut |t| {
+        if !matches!(&*t.inner, InnerToken::T_SimpleCommand { .. })
+            || !matches!(
+                command_name_and_token(false, t).0.as_deref(),
+                Some("declare" | "local" | "typeset")
+            )
+        {
+            return;
+        }
+        let flags = get_all_flags(t);
+        if !flags.iter().any(|(_, flag)| flag == "A") {
+            return;
+        }
+        names.extend(flags.iter().filter(|(_, flag)| flag.is_empty()).filter_map(
+            |(argument, _)| {
+                get_literal_string_ext(argument, &|part| match part {
+                    InnerToken::T_Assignment { var, .. } => Some(var.clone()),
+                    _ => None,
+                })
+            },
+        ));
+    });
+    names
 }

@@ -5,8 +5,8 @@
 use crate::checks::commands::CommandCheck;
 use crate::checks::commands::CommandName::Basename;
 use crate::checks::finding::warn;
-use crate::facts::commands::arguments;
-use crate::facts::commands::get_all_flags;
+use crate::script::commands::arguments;
+use crate::script::commands::get_all_flags;
 use crate::script::literals::get_literal_string;
 use crate::script::tree::Token;
 

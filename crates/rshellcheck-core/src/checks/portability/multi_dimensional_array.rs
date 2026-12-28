@@ -7,7 +7,7 @@ use crate::checks::finding::warn;
 use crate::checks::registry::ForShell;
 use crate::facts::context::Parameters;
 use crate::facts::expansions::get_braced_modifier;
-use crate::facts::words::oversimplify_concat;
+use crate::script::literals::oversimplify_concat;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
 use crate::shells::dialect::Dialect;

@@ -3,6 +3,8 @@ use crate::facts::context::Parameters;
 use crate::facts::context::path_iter;
 use crate::facts::last_commands::LastCommands;
 use crate::facts::variables::Scope;
+use crate::script::commands::get_command_token_or_this;
+use crate::script::commands::is_command;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
 
@@ -124,4 +126,67 @@ pub(crate) fn always_runs_what_it_holds(t: &Token) -> bool {
 /// `isFunction`.
 pub(crate) fn is_function(t: &Token) -> bool {
     matches!(&*t.inner, InnerToken::T_Function { .. })
+}
+
+/// `usedAsCommandName`.
+pub(crate) fn used_as_command_name(params: &Parameters, token: &Token) -> bool {
+    use InnerToken::T_DoubleQuoted;
+    use InnerToken::T_NormalWord;
+    use InnerToken::T_SimpleCommand;
+    let mut current_id = token.id();
+    let mut node = params.parent(token);
+    while let Some(t) = node {
+        match &*t.inner {
+            T_NormalWord(list) if list.len() == 1 && list[0].id() == current_id => {
+                current_id = t.id();
+                node = params.parent(t);
+            }
+            T_DoubleQuoted(list) if list.len() == 1 && list[0].id() == current_id => {
+                current_id = t.id();
+                node = params.parent(t);
+            }
+            T_SimpleCommand { words, .. } if !words.is_empty() => {
+                return words[0].id() == current_id
+                    || get_command_token_or_this(t).id() == current_id;
+            }
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// `isParamTo tree cmd t`.
+pub(crate) fn is_param_to(params: &Parameters, cmd: &str, t: &Token) -> bool {
+    let mut cur = t;
+    loop {
+        let Some(parent) = params.parent(cur) else {
+            return false;
+        };
+        match &*parent.inner {
+            InnerToken::T_SingleQuoted(_)
+            | InnerToken::T_DoubleQuoted(_)
+            | InnerToken::T_NormalWord(_) => {
+                cur = parent;
+            }
+            InnerToken::T_SimpleCommand { .. } | InnerToken::T_Redirecting { .. } => {
+                return is_command(parent, cmd);
+            }
+            _ => return false,
+        }
+    }
+}
+
+/// `getClosestCommand`: nearest enclosing `T_Redirecting` on the path, stopping
+/// at the enclosing `T_Script`.
+pub(crate) fn get_closest_command<'a>(params: &'a Parameters, t: &'a Token) -> Option<&'a Token> {
+    // `findFirst findCommand $ getPath tree t`, walking the path by reference.
+    let mut cur = t;
+    loop {
+        match &*cur.inner {
+            InnerToken::T_Redirecting { .. } => return Some(cur),
+            InnerToken::T_Script { .. } => return None,
+            _ => {}
+        }
+        cur = params.parent(cur)?;
+    }
 }

@@ -5,8 +5,8 @@
 use crate::checks::finding::Out;
 use crate::checks::finding::info;
 use crate::facts::context::Parameters;
-use crate::facts::words::oversimplify;
 use crate::regex_lib::mk_regex;
+use crate::script::literals::oversimplify;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
 use std::sync::OnceLock;

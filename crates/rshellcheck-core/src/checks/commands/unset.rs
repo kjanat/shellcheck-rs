@@ -5,8 +5,8 @@
 use crate::checks::commands::CommandCheck;
 use crate::checks::commands::CommandName::Exactly;
 use crate::checks::finding::warn;
-use crate::facts::commands::arguments;
 use crate::facts::words::is_glob;
+use crate::script::commands::arguments;
 
 pub fn check_unset_globs() -> CommandCheck {
     CommandCheck::new(Exactly("unset"), |_params, te, out| {

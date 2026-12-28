@@ -12,7 +12,7 @@ pub fn check_test_redirects(_params: &Parameters, t: &Token, out: &mut Out) {
     let InnerToken::T_Redirecting { redirs, cmd } = &*t.inner else {
         return;
     };
-    if !crate::facts::commands::is_command(cmd, "test") {
+    if !crate::script::commands::is_command(cmd, "test") {
         return;
     }
     for r in redirs {

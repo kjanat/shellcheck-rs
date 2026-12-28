@@ -5,7 +5,7 @@
 use crate::checks::commands::CommandCheck;
 use crate::checks::commands::CommandName::Exactly;
 use crate::checks::finding::warn;
-use crate::facts::commands::arguments;
+use crate::script::commands::arguments;
 use crate::script::names::is_variable_name;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;

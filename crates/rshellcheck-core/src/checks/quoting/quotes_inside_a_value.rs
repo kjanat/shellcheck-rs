@@ -4,14 +4,14 @@
 
 use crate::checks::finding::Out;
 use crate::checks::finding::warn;
-use crate::facts::commands::is_param_to;
 use crate::facts::context::Parameters;
+use crate::facts::places::is_param_to;
 use crate::facts::variables::DataSource;
 use crate::facts::variables::DataType;
 use crate::facts::variables::StackData;
 use crate::facts::words::is_quote_free;
-use crate::facts::words::oversimplify;
 use crate::regex_lib::mk_regex;
+use crate::script::literals::oversimplify;
 use crate::script::tree::Id;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;

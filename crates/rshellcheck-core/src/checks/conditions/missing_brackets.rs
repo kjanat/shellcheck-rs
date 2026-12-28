@@ -5,13 +5,13 @@
 use crate::checks::finding::Out;
 use crate::checks::finding::err;
 use crate::checks::finding::warn;
-use crate::facts::commands::head_id;
 use crate::facts::context::Parameters;
-use crate::facts::words::oversimplify;
+use crate::script::commands::head_id;
 use crate::script::keywords::UNARY_TEST_OPS;
 use crate::script::keywords::is_binary_test_op;
 use crate::script::literals::get_leading_unquoted_string;
 use crate::script::literals::get_literal_string;
+use crate::script::literals::oversimplify;
 use crate::script::tree::Id;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;

@@ -6,7 +6,7 @@ use crate::checks::finding::Out;
 use crate::checks::finding::warn;
 use crate::facts::context::Parameters;
 use crate::facts::expansions::get_braced_reference;
-use crate::facts::words::oversimplify_concat;
+use crate::script::literals::oversimplify_concat;
 use crate::script::tree::Id;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;

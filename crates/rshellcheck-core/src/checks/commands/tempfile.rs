@@ -5,7 +5,7 @@
 use crate::checks::commands::CommandCheck;
 use crate::checks::commands::CommandName::Basename;
 use crate::checks::finding::warn;
-use crate::facts::commands::simple_command_words;
+use crate::script::commands::simple_command_words;
 
 pub fn check_deprecated_tempfile() -> CommandCheck {
     CommandCheck::new(Basename("tempfile"), |_p, t, out| {

@@ -1,20 +1,20 @@
 //! The variables that a command sets or reads, such as `x` in `read -r x`
 //! (`ShellCheck.AnalyzerLib.getModifiedVariableCommand`).
-use crate::facts::commands::command_flag_strings;
-use crate::facts::commands::get_bsd_opts as cfg_get_bsd_opts;
-use crate::facts::commands::get_command_name;
-use crate::facts::commands::get_generic_opts as cfg_get_generic_opts;
-use crate::facts::commands::get_gnu_opts as cfg_get_gnu_opts;
-use crate::facts::commands::has_flag;
 use crate::facts::context::Parameters;
 use crate::facts::context::path_iter;
 use crate::facts::set_and_shopt::get_set_params;
 use crate::facts::variables::DataSource;
 use crate::facts::variables::DataType;
-use crate::facts::words::oversimplify_concat;
+use crate::script::commands::command_flag_strings;
+use crate::script::commands::get_bsd_opts as cfg_get_bsd_opts;
+use crate::script::commands::get_command_name;
+use crate::script::commands::get_generic_opts as cfg_get_generic_opts;
+use crate::script::commands::get_gnu_opts as cfg_get_gnu_opts;
+use crate::script::commands::has_flag;
 use crate::script::literals::get_literal_string;
 use crate::script::literals::get_literal_string_def;
 use crate::script::literals::get_literal_string_ext;
+use crate::script::literals::oversimplify_concat;
 use crate::script::names::is_variable_char;
 use crate::script::names::is_variable_name;
 use crate::script::tree::AssignmentMode;

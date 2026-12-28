@@ -5,10 +5,10 @@
 use crate::checks::finding::Out;
 use crate::checks::finding::info;
 use crate::checks::finding::warn;
-use crate::facts::commands::get_command_name;
-use crate::facts::commands::get_command_token_or_this;
-use crate::facts::commands::is_unqualified_command;
 use crate::facts::context::Parameters;
+use crate::script::commands::get_command_name;
+use crate::script::commands::get_command_token_or_this;
+use crate::script::commands::is_unqualified_command;
 use crate::script::literals::basename;
 use crate::script::literals::get_unquoted_literal;
 use crate::script::literals::only_literal_string;

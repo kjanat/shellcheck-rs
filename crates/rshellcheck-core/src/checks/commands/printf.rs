@@ -8,11 +8,11 @@ use crate::checks::finding::Out;
 use crate::checks::finding::err;
 use crate::checks::finding::info;
 use crate::checks::finding::warn;
-use crate::facts::commands::arguments;
 use crate::facts::words::may_become_multiple_args;
-use crate::facts::words::oversimplify_concat;
+use crate::script::commands::arguments;
 use crate::script::literals::get_literal_string;
 use crate::script::literals::is_literal;
+use crate::script::literals::oversimplify_concat;
 use crate::script::tree::Token;
 
 /// `getPrintfFormats` from `ShellCheck.Checks.Commands`: the format string's

@@ -1,7 +1,6 @@
 //! What is true about a script. The checks ask here.
 mod changed_text;
 pub mod command_effects;
-pub mod commands;
 pub mod context;
 pub mod control_flow;
 pub mod data_flow;

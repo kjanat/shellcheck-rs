@@ -5,9 +5,9 @@
 use crate::checks::finding::Out;
 use crate::checks::finding::style;
 use crate::facts::context::Parameters;
-use crate::facts::words::oversimplify;
 use crate::script::literals::get_literal_string;
 use crate::script::literals::get_word_parts;
+use crate::script::literals::oversimplify;
 use crate::script::tree::Id;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;

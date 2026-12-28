@@ -1371,7 +1371,7 @@ impl Parser {
         let root = match root {
             Some(r) if !sub.has_committed_failure() => {
                 let r = sub.reattach_heredocs(r, 0);
-                let assoc = crate::facts::variables::get_associative_arrays(&r);
+                let assoc = crate::script::commands::get_associative_arrays(&r);
                 Some(sub.reparse_indices_root(stk, r, &assoc).await)
             }
             _ => None,

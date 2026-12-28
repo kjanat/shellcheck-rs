@@ -5,7 +5,7 @@
 use crate::checks::commands::CommandCheck;
 use crate::checks::commands::CommandName::Exactly;
 use crate::checks::finding::warn;
-use crate::facts::commands::arguments;
+use crate::script::commands::arguments;
 use crate::shells::feature::Feature;
 
 pub fn check_source_args() -> CommandCheck {

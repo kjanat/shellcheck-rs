@@ -2174,7 +2174,7 @@ async fn parse_to_output_on(p: &mut Parser, stk: &mut Stk) -> DetailedParse {
     // Reparse array indices as arithmetic / index words (reparseIndices).
     let root = match root {
         Some(r) => {
-            let assoc = crate::facts::variables::get_associative_arrays(&r);
+            let assoc = crate::script::commands::get_associative_arrays(&r);
             Some(p.reparse_indices_root(stk, r, &assoc).await)
         }
         None => None,

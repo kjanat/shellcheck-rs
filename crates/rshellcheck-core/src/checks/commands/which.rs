@@ -5,7 +5,7 @@
 use crate::checks::commands::CommandCheck;
 use crate::checks::commands::CommandName::Basename;
 use crate::checks::finding::info;
-use crate::facts::commands::get_command_token_or_this;
+use crate::script::commands::get_command_token_or_this;
 
 /// `checkWhich` (optional: `deprecate-which`).
 pub fn check_which() -> CommandCheck {

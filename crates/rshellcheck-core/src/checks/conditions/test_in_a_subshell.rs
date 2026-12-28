@@ -5,8 +5,8 @@
 use crate::Dialect;
 use crate::checks::finding::Out;
 use crate::checks::finding::style;
-use crate::facts::commands::is_command;
 use crate::facts::context::Parameters;
+use crate::script::commands::is_command;
 use crate::script::tree::Id;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
@@ -195,7 +195,7 @@ pub fn sst_is_assignment_node(dialect: Dialect, t: &Token) -> bool {
         InnerToken::TA_Assignment { .. } | InnerToken::T_DollarBraceCommandExpansion { .. } => true,
         InnerToken::TA_Unary { op, .. } => op.contains("++") || op.contains("--"),
         InnerToken::T_DollarBraced { op, .. } => {
-            let str = crate::facts::words::oversimplify(op).concat();
+            let str = crate::script::literals::oversimplify(op).concat();
             let modifier = crate::facts::expansions::get_braced_modifier(dialect, &str);
             modifier.starts_with('=') || modifier.starts_with(":=")
         }

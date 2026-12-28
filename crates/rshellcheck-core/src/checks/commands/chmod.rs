@@ -5,8 +5,8 @@
 use crate::checks::commands::CommandCheck;
 use crate::checks::commands::CommandName::Basename;
 use crate::checks::finding::warn;
-use crate::facts::commands::simple_command_words;
-use crate::facts::commands::word_args;
+use crate::script::commands::simple_command_words;
+use crate::script::commands::word_args;
 use crate::script::literals::get_literal_string;
 
 pub fn check_chmod_dashr() -> CommandCheck {

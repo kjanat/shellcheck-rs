@@ -1,5 +1,4 @@
 //! The text of a word that the script has written out (`ShellCheck.ASTLib.getLiteralString`).
-use crate::facts::words::oversimplify_concat;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
 
@@ -333,6 +332,149 @@ pub(crate) fn get_unquoted_literal(t: &Token) -> Option<String> {
             Some(out)
         }
         _ => None,
+    }
+}
+
+/// `oversimplify`: flatten a token to its most literal string forms.
+///
+/// Faithful to `ShellCheck.ASTLib.oversimplify`: words concatenate their parts,
+/// expansions become `"${VAR}"`, globs and literals pass through, and a
+/// single-element pipeline / redirected / annotated command is looked through.
+/// This is the single implementation in the crate; `cfg::oversimplify`
+/// delegates here.
+pub fn oversimplify(t: &Token) -> Vec<String> {
+    use InnerToken::T_Annotation;
+    use InnerToken::T_Backticked;
+    use InnerToken::T_DollarArithmetic;
+    use InnerToken::T_DollarBraced;
+    use InnerToken::T_DollarExpansion;
+    use InnerToken::T_DollarSingleQuoted;
+    use InnerToken::T_DoubleQuoted;
+    use InnerToken::T_Glob;
+    use InnerToken::T_Literal;
+    use InnerToken::T_NormalWord;
+    use InnerToken::T_ParamSubSpecialChar;
+    use InnerToken::T_Pipeline;
+    use InnerToken::T_Redirecting;
+    use InnerToken::T_SimpleCommand;
+    use InnerToken::T_SingleQuoted;
+    use InnerToken::TA_Expansion;
+    use InnerToken::TA_Sequence;
+    /// Evaluate a token, or fold everything produced since `start` into one
+    /// string (`[concat $ concatMap oversimplify l]`).
+    enum Step<'a> {
+        Eval(&'a Token),
+        Join(usize),
+    }
+    // Every case concatenates the results of its children. The whole walk
+    // therefore appends its results to one list in order.
+    let mut out: Vec<String> = Vec::new();
+    let mut pending = vec![Step::Eval(t)];
+    while let Some(step) = pending.pop() {
+        let t = match step {
+            Step::Join(start) => {
+                let joined: String = out.drain(start..).collect();
+                out.push(joined);
+                continue;
+            }
+            Step::Eval(t) => t,
+        };
+        match &*t.inner {
+            T_NormalWord(l) | T_DoubleQuoted(l) => {
+                pending.push(Step::Join(out.len()));
+                pending.extend(l.iter().rev().map(Step::Eval));
+            }
+            T_SingleQuoted(s)
+            | T_Glob(s)
+            | T_Literal(s)
+            | T_ParamSubSpecialChar(s)
+            | T_DollarSingleQuoted(s) => out.push(s.clone()),
+            T_DollarBraced { .. }
+            | T_DollarArithmetic(_)
+            | T_DollarExpansion(_)
+            | T_Backticked(_) => out.push("${VAR}".to_string()),
+            T_Pipeline { commands, .. } if commands.len() == 1 => {
+                pending.push(Step::Eval(&commands[0]));
+            }
+            T_SimpleCommand { words, .. } => pending.extend(words.iter().rev().map(Step::Eval)),
+            T_Redirecting { cmd, .. } => pending.push(Step::Eval(cmd)),
+            T_Annotation { token, .. } => pending.push(Step::Eval(token)),
+            // Workaround for `let "foo = bar"` parsing (as in the Haskell source).
+            TA_Sequence(seq) if seq.len() == 1 && matches!(&*seq[0].inner, TA_Expansion(_)) => {
+                if let TA_Expansion(v) = &*seq[0].inner {
+                    pending.extend(v.iter().rev().map(Step::Eval));
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// `concat $ oversimplify t`, the form nearly every caller wants.
+pub(crate) fn oversimplify_concat(t: &Token) -> String {
+    let mut out = String::new();
+    oversimplify_into(t, &mut out, crate::script::tree::RECURSION_BUDGET);
+    out
+}
+
+/// Appends `concat $ oversimplify t` to `out`. The walk descends `budget`
+/// levels on the call stack and hands deeper tokens to [`oversimplify`].
+fn oversimplify_into(t: &Token, out: &mut String, budget: usize) {
+    use InnerToken::T_Annotation;
+    use InnerToken::T_Backticked;
+    use InnerToken::T_DollarArithmetic;
+    use InnerToken::T_DollarBraced;
+    use InnerToken::T_DollarExpansion;
+    use InnerToken::T_DollarSingleQuoted;
+    use InnerToken::T_DoubleQuoted;
+    use InnerToken::T_Glob;
+    use InnerToken::T_Literal;
+    use InnerToken::T_NormalWord;
+    use InnerToken::T_ParamSubSpecialChar;
+    use InnerToken::T_Pipeline;
+    use InnerToken::T_Redirecting;
+    use InnerToken::T_SimpleCommand;
+    use InnerToken::T_SingleQuoted;
+    use InnerToken::TA_Expansion;
+    use InnerToken::TA_Sequence;
+    let Some(budget) = budget.checked_sub(1) else {
+        out.extend(oversimplify(t));
+        return;
+    };
+    match &*t.inner {
+        T_NormalWord(l) | T_DoubleQuoted(l) => {
+            for c in l {
+                oversimplify_into(c, out, budget);
+            }
+        }
+        T_SingleQuoted(s)
+        | T_Glob(s)
+        | T_Literal(s)
+        | T_ParamSubSpecialChar(s)
+        | T_DollarSingleQuoted(s) => out.push_str(s),
+        T_DollarBraced { .. } | T_DollarArithmetic(_) | T_DollarExpansion(_) | T_Backticked(_) => {
+            out.push_str("${VAR}");
+        }
+        T_Pipeline { commands, .. } if commands.len() == 1 => {
+            oversimplify_into(&commands[0], out, budget);
+        }
+        T_SimpleCommand { words, .. } => {
+            for w in words {
+                oversimplify_into(w, out, budget);
+            }
+        }
+        T_Redirecting { cmd, .. } => oversimplify_into(cmd, out, budget),
+        T_Annotation { token, .. } => oversimplify_into(token, out, budget),
+        // Workaround for `let "foo = bar"` parsing (as in the Haskell source).
+        TA_Sequence(seq) if seq.len() == 1 && matches!(&*seq[0].inner, TA_Expansion(_)) => {
+            if let TA_Expansion(v) = &*seq[0].inner {
+                for c in v {
+                    oversimplify_into(c, out, budget);
+                }
+            }
+        }
+        _ => {}
     }
 }
 

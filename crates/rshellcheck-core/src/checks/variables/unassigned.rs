@@ -14,7 +14,7 @@ use crate::facts::variables::Hidden;
 use crate::facts::variables::StackData;
 use crate::facts::variables_by_name::Access;
 use crate::facts::variables_by_name::reached_by_name;
-use crate::facts::words::oversimplify_concat;
+use crate::script::literals::oversimplify_concat;
 use crate::script::names::is_variable_char;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;

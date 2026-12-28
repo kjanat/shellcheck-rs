@@ -5,12 +5,12 @@
 use crate::checks::finding::Out;
 use crate::checks::finding::err;
 use crate::checks::finding::warn;
-use crate::facts::commands::get_command_name;
 use crate::facts::context::Parameters;
 use crate::facts::context::get_path;
 use crate::facts::places::is_function;
 use crate::facts::places::lead_type;
 use crate::facts::variables::Scope;
+use crate::script::commands::get_command_name;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
 

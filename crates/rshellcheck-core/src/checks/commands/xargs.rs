@@ -5,9 +5,9 @@
 use crate::checks::commands::CommandCheck;
 use crate::checks::commands::CommandName::Basename;
 use crate::checks::finding::info;
-use crate::facts::commands::get_bsd_opts;
-use crate::facts::commands::simple_command_words;
-use crate::facts::commands::word_args;
+use crate::script::commands::get_bsd_opts;
+use crate::script::commands::simple_command_words;
+use crate::script::commands::word_args;
 
 pub fn check_xargs_dashi() -> CommandCheck {
     CommandCheck::new(Basename("xargs"), |_p, t, out| {

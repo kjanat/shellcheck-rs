@@ -10,12 +10,12 @@ use crate::checks::finding::replace_end;
 use crate::checks::finding::replace_start;
 use crate::checks::finding::replace_token;
 use crate::checks::finding::warn;
-use crate::facts::commands::is_unqualified_command;
-use crate::facts::commands::is_unquoted_flag;
 use crate::facts::context::Parameters;
 use crate::facts::words::is_quotes;
 use crate::facts::words::will_become_multiple_args;
 use crate::interface::Fix;
+use crate::script::commands::is_unqualified_command;
+use crate::script::commands::is_unquoted_flag;
 use crate::script::literals::get_literal_string_def;
 use crate::script::literals::get_literal_string_ext;
 use crate::script::literals::get_unquoted_literal;
@@ -120,7 +120,7 @@ fn equals_in_command_msg(
         && s.starts_with('=')
     {
         let db_id = leading[0].id();
-        let variable_str = crate::facts::words::oversimplify(op).concat();
+        let variable_str = crate::script::literals::oversimplify(op).concat();
         let variable_reference =
             crate::facts::expansions::get_braced_reference(params.dialect, &variable_str);
         let variable_modifier =

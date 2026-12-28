@@ -4,11 +4,11 @@
 
 use crate::checks::finding::Out;
 use crate::checks::finding::info;
-use crate::facts::commands::get_command_basename;
-use crate::facts::commands::is_test_command;
 use crate::facts::context::Parameters;
 use crate::facts::places::in_condition;
 use crate::facts::words::is_assignment;
+use crate::script::commands::get_command_basename;
+use crate::script::commands::is_test_command;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
 

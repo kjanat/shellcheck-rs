@@ -6,11 +6,11 @@ use crate::checks::commands::CommandCheck;
 use crate::checks::commands::CommandName::Exactly;
 use crate::checks::finding::err;
 use crate::checks::finding::warn;
-use crate::facts::commands::arguments;
-use crate::facts::words::oversimplify_concat;
+use crate::script::commands::arguments;
 use crate::script::literals::get_literal_string_def;
 use crate::script::literals::get_word_parts;
 use crate::script::literals::is_literal;
+use crate::script::literals::oversimplify_concat;
 
 pub fn check_aliases_uses_args() -> CommandCheck {
     CommandCheck::new(Exactly("alias"), |_params, te, out| {
