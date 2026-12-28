@@ -757,16 +757,6 @@ pub(super) fn check_char_range_glob(params: &Parameters, t: &Token, out: &mut Ou
         if !(str.starts_with('[') && str.ends_with(']')) {
             return;
         }
-        // Parser-gap guard: the shared parser reads bracketed words containing
-        // spaces (e.g. the argument `[ foo ]` in `run [ foo ]`) as a single
-        // T_Glob "[ foo ]". The oracle's parser never produces a glob char-class
-        // with an unquoted space there (it tokenizes `[`, `foo`, `]` as separate
-        // words), so such a glob is a Rust-parser artifact. Skipping it matches
-        // oracle behaviour on every input the oracle would turn into a glob and
-        // avoids a spurious SC2102.
-        if str.contains(' ') {
-            return;
-        }
         if is_ignored_command(params, t) || is_dereferenced(params, t) {
             return;
         }
@@ -4116,6 +4106,13 @@ mod tests {
     }
 
     // SC2101/2102 checkCharRangeGlob
+
+    /// Bash takes the space into the set: with a file `a`, both words give `a`.
+    #[test]
+    fn a_set_with_an_escaped_space_is_a_set() {
+        assert!(emits(check_char_range_glob, "ls [a\\ a]*"));
+        assert!(!emits(check_char_range_glob, "ls [a\\ b]*"));
+    }
 
     #[test]
     fn prop_checkCharRangeGlob1() {

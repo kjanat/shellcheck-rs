@@ -345,7 +345,6 @@ pub(super) fn check_glob_as_command(_params: &Parameters, t: &Token, out: &mut O
     if let InnerToken::T_SimpleCommand { words, .. } = &*t.inner
         && let Some(first) = words.first()
         && is_glob(first)
-        && !is_condition_fallback_glob(first)
     {
         warn(
             out,
@@ -1095,28 +1094,6 @@ fn first_word_is_arg(list: &[Token]) -> bool {
         .is_some_and(|head| is_glob(head) || is_unquoted_flag(head))
 }
 
-/// Parser-gap guard. The Rust parser does not yet parse every `[ .. ]` /
-/// `[[ .. ]]` test (e.g. operators like `-a`, `-o`, `<`, `\>`, `=~ (..)`);
-/// when it gives up it collapses the bracket expression into a `T_Glob`
-/// spanning the whole (or nearly whole) test, e.g. `T_Glob("[ -a foo ]")` or
-/// `T_Glob("[[ 3 \\< 4 ]")`. This check would otherwise report those as
-/// SC2211. The Haskell parser produces a `T_Condition` there instead, so the
-/// oracle never fires. A well-formed `T_Glob` token never contains an unquoted
-/// space or tab (that would split the word), so a glob part carrying one is
-/// always this fallback artifact — suppressing it drops the parser noise
-/// without hiding any real glob-as-command.
-fn is_condition_fallback_glob(first: &Token) -> bool {
-    let mut pending = vec![first];
-    while let Some(t) = pending.pop() {
-        match &*t.inner {
-            InnerToken::T_Glob(s) if s.chars().any(|c| c == ' ' || c == '\t') => return true,
-            InnerToken::T_NormalWord(l) | InnerToken::T_DoubleQuoted(l) => pending.extend(l),
-            _ => {}
-        }
-    }
-    false
-}
-
 fn spurious_cleanup(t: &Token) -> bool {
     if let InnerToken::T_Pipeline { commands, .. } = &*t.inner
         && commands.len() == 1
@@ -1786,7 +1763,6 @@ mod tests {
     // SC2283 — spaces around =
 
     // SC2288 — trailing symbol
-    // Fully-literal guard: parser-gap fallbacks with expansions/globs must not fire.
 
     #[test]
     fn prop_checkSpuriousExec1() {
