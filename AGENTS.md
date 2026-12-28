@@ -57,10 +57,13 @@ facts/               What is true about this script?
   variables.rs         where each variable is set and used
   scopes.rs            what is left of a variable after a subshell or function
   places.rs            in a function, loop or subshell, and whether it always runs
+  returned_status.rs   whether a function returns the status of a command
   control_flow.rs      which code runs after which
   data_flow.rs         what is in each variable when that code runs
   arrays.rs            which variables are arrays, and where one is used as text
   set_and_shopt.rs     the options that the script sets
+  traps.rs             what a `trap` sets, and what changes before it runs
+  cleanup_traps.rs     which traps clean up, and when
   context.rs           all of the above for one script, for the checks
 
 checks/              What is wrong with it?

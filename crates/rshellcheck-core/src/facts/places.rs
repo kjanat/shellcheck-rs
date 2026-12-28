@@ -100,8 +100,17 @@ pub(crate) fn in_condition(params: &Parameters, t: &Token) -> bool {
     }
 }
 
-/// Is the immediate parent of `t` a `T_Function`?
-pub(crate) fn is_function_body(params: &Parameters, t: &Token) -> bool {
+/// Whether the data flow shows that the shell never comes to `t`.
+pub(crate) fn is_unreachable(params: &Parameters, t: &Token) -> bool {
+    let analysis = params.cfg_analysis.as_ref();
+    analysis
+        .and_then(|analysis| analysis.get_incoming_state(t.id()))
+        .is_some_and(|state| !state.state_is_reachable())
+}
+
+/// Whether `t` is the body of a function, such as the braces of `f() { ..; }`.
+#[must_use]
+pub fn is_function_body(params: &Parameters, t: &Token) -> bool {
     matches!(
         params.parent(t).map(|p| &*p.inner),
         Some(InnerToken::T_Function { .. })

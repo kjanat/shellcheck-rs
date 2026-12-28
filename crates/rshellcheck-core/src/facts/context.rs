@@ -78,7 +78,7 @@ pub struct Parameters {
     /// Maps the id of a `&&` or `||` list to its [`Parameters::list_head`].
     list_heads: std::cell::RefCell<IdMap<Id, Token>>,
     /// Maps the id of a command that has assignments only to the substitution whose status it
-    /// returns. The check for SC2164 fills it.
+    /// returns. [`crate::facts::returned_status`] fills it.
     pub(crate) status_substitutions: std::cell::RefCell<IdMap<Id, Option<Id>>>,
     /// [`Parameters::function_names`] fills it.
     function_names: std::cell::OnceCell<std::collections::HashSet<String>>,

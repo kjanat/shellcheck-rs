@@ -11,13 +11,10 @@ use rshellcheck_core::checks::check_plus_equals_number;
 use rshellcheck_core::checks::check_spacefulness_cfg;
 use rshellcheck_core::checks::check_unchecked_cd_pushd_popd;
 use rshellcheck_core::checks::directory_changes_unless;
-use rshellcheck_core::checks::ends_with;
 use rshellcheck_core::checks::finding::Out;
 use rshellcheck_core::checks::finding::warn;
 use rshellcheck_core::checks::has_range_with_an_expansion;
 use rshellcheck_core::checks::indices_in_arrays_where;
-use rshellcheck_core::checks::is_body_of_a_function;
-use rshellcheck_core::checks::is_followed_by_status_passthrough;
 use rshellcheck_core::checks::two_constants;
 use rshellcheck_core::checks::unassigned_references_except;
 use rshellcheck_core::checks::unused_assignments_except;
@@ -25,6 +22,9 @@ use rshellcheck_core::checks::variables_in_traps;
 use rshellcheck_core::facts::command_effects::get_modified_variable_command;
 use rshellcheck_core::facts::context::Parameters;
 use rshellcheck_core::facts::context::make_parameters_as;
+use rshellcheck_core::facts::places::is_function_body;
+use rshellcheck_core::facts::returned_status::ends_with;
+use rshellcheck_core::facts::returned_status::is_followed_by_status_passthrough;
 use rshellcheck_core::facts::variables::ALL_HIDDEN;
 use rshellcheck_core::facts::variables::DataSource;
 use rshellcheck_core::facts::variables::DataType;
@@ -186,7 +186,7 @@ fn is_last_command_by_place(params: &Parameters, t: &Token) -> bool {
     let mut child = t;
     while let Some(parent) = params.parent(child) {
         if let InnerToken::T_BraceGroup(commands) = &*parent.inner
-            && is_body_of_a_function(params, parent)
+            && is_function_body(params, parent)
         {
             return ends_with(commands, child)
                 || is_followed_by_status_passthrough(commands, child);

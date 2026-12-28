@@ -7,28 +7,22 @@ use crate::checks::finding::info;
 use crate::facts::context::Parameters;
 use crate::facts::context::is_sourced;
 use crate::facts::context::path_iter;
+use crate::facts::places::is_unreachable;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
 
 pub fn check_command_is_unreachable(params: &Parameters, t: &Token, out: &mut Out) {
     match &*t.inner {
         InnerToken::T_Pipeline { .. } => {
-            (|| {
-                let cfga = params.cfg_analysis.as_ref()?;
-                let state = cfga.get_incoming_state(t.id())?;
-                if state.state_is_reachable() {
-                    return None;
-                }
+            if is_unreachable(params, t) {
                 // All guards are upstream's. The ancestor walk runs first. It usually
                 // stops at the nearest ancestor, and `isSourced` always walks to the root.
                 if path_iter(params, t)
                     .skip(1)
                     .any(|a| is_unreachable(params, a) || is_unreachable_function(params, a))
+                    || is_sourced(params, t)
                 {
-                    return None;
-                }
-                if is_sourced(params, t) {
-                    return None;
+                    return;
                 }
                 info(
                     out,
@@ -36,8 +30,7 @@ pub fn check_command_is_unreachable(params: &Parameters, t: &Token, out: &mut Ou
                     2317,
                     "Command appears to be unreachable. Check usage (or ignore if invoked indirectly).",
                 );
-                Some(())
-            })();
+            }
         }
         // As in Haskell, the path is walked lazily. Only an unreachable function
         // walks it, and only up to the first unreachable function around it.
@@ -57,15 +50,6 @@ pub fn check_command_is_unreachable(params: &Parameters, t: &Token, out: &mut Ou
         }
         _ => {}
     }
-}
-
-pub fn is_unreachable(params: &Parameters, t: &Token) -> bool {
-    (|| {
-        let cfga = params.cfg_analysis.as_ref()?;
-        let state = cfga.get_incoming_state(t.id())?;
-        Some(!state.state_is_reachable())
-    })()
-    .unwrap_or(false)
 }
 
 fn is_unreachable_function(params: &Parameters, f: &Token) -> bool {
