@@ -199,6 +199,21 @@ const fn simple_escape(c: char) -> Option<char> {
     })
 }
 
+/// Whether the shell that runs `t` runs what `t` holds, itself and whatever happened before.
+pub(crate) fn always_runs_what_it_holds(t: &Token) -> bool {
+    match &*t.inner {
+        InnerToken::T_Script { .. }
+        | InnerToken::T_Annotation { .. }
+        | InnerToken::T_BraceGroup(_)
+        | InnerToken::T_Include(_)
+        | InnerToken::T_SourceCommand { .. }
+        | InnerToken::T_Redirecting { .. }
+        | InnerToken::T_Banged(_) => true,
+        InnerToken::T_Pipeline { commands, .. } => commands.len() == 1,
+        _ => false,
+    }
+}
+
 /// `oversimplify`: flatten a token to its most literal string forms.
 ///
 /// Faithful to `ShellCheck.ASTLib.oversimplify`: words concatenate their parts,

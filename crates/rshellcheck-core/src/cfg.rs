@@ -38,6 +38,7 @@ use crate::data::FLAGS_FOR_READ;
 use crate::dialect::Dialect;
 use crate::idhash::IdMap;
 use crate::idhash::IdSet;
+use crate::last_commands::LastCommands;
 use crate::pseudo_glob::PseudoGlob;
 use crate::pseudo_glob::pseudo_glob_is_superset_of;
 use crate::pseudo_glob::word_to_exact_pseudo_glob;
@@ -270,10 +271,10 @@ pub enum Scope {
 }
 
 /// Options when generating CFG (`data CFGParameters`).
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct CFGParameters {
-    /// Whether the last element in a pipeline runs in the current shell.
-    pub cf_lastpipe: bool,
+    /// Which pipelines run their last command in the current shell.
+    pub cf_last_commands: LastCommands,
     /// Treat 'source'd files as data-flow boundaries: don't inline their
     /// bodies into the CFG. Bounds memory when many inputs source a shared
     /// tree (each includer would otherwise re-analyze the whole tree).
@@ -1405,8 +1406,8 @@ impl Builder {
 
     async fn build_pipeline(&mut self, stk: &mut Stk, id: Id, cmds: &[Token]) -> Range {
         let start = self.new_structural_node();
-        let has_lastpipe = self.params.cf_lastpipe;
-        let (leading, last) = self.build_pipe(stk, id, has_lastpipe, cmds).await;
+        let in_the_shell = self.params.cf_last_commands.run_in_the_shell(id);
+        let (leading, last) = self.build_pipe(stk, id, in_the_shell, cmds).await;
         let end = self.new_node_range(CFNode::CFSetExitCode(id));
         for c in &leading {
             self.link_range(start, *c);
@@ -3428,13 +3429,13 @@ mod tests {
             "mapfile -t arr < file; printf -v out '%s' done\n",
         ];
         let params = CFGParameters {
-            cf_lastpipe: true,
+            cf_last_commands: LastCommands::all(),
             ..CFGParameters::default()
         };
         for src in scripts {
             let out = crate::parser::parse_script("test.sh", src);
             if let Some(root) = out.root {
-                let result = build_graph(params, &root).expect("the graph builds");
+                let result = build_graph(params.clone(), &root).expect("the graph builds");
                 // Post-dominator array is well-formed and covers the exit node.
                 let (_, main_exit) = result.cf_id_to_range[&root.id];
                 assert!(main_exit < result.cf_post_dominators.len());

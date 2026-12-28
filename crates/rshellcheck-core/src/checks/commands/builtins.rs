@@ -1096,7 +1096,7 @@ fn modifies_variable(params: &Parameters, token: &Token, name: &str) -> bool {
     let flow = get_variable_flow(
         &params.parent_map,
         &params.id_map,
-        params.has_lastpipe(),
+        &params.last_commands,
         params.dialect,
         token,
     );

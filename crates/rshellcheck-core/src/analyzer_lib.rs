@@ -33,6 +33,7 @@ use crate::interface::PositionMap;
 use crate::interface::Severity;
 use crate::interface::Shell;
 use crate::interface::TokenComment;
+use crate::last_commands::LastCommands;
 
 /// Precomputed analysis context (`ShellCheck.AnalyzerLib.Parameters`).
 ///
@@ -54,9 +55,11 @@ pub struct Parameters {
     /// Id -> a clone of that token (for parent/ancestor inspection).
     /// Iteration order is unspecified; diagnostic ordering must not use it.
     pub id_map: IdMap<Id, Token>,
-    /// `hasSetE`, `hasPipefail`, `hasLastpipe`, `hasInheritErrexit`, `hasNoglob` and `hasExecfail`,
+    /// `hasSetE`, `hasPipefail`, `hasInheritErrexit`, `hasNoglob` and `hasExecfail`,
     /// read through the methods of the same names.
     pub options: ShellOptions,
+    /// `hasLastpipe`, for each pipeline.
+    pub last_commands: LastCommands,
     /// A linear (bad) analysis of data flow (`ShellCheck.AnalyzerLib.variableFlow`).
     pub variable_flow: Vec<StackData>,
     /// Result of the Control Flow Graph data-flow analysis, when extended
@@ -99,12 +102,6 @@ impl Parameters {
         self.options.has(ShellOption::Pipefail)
     }
 
-    /// `hasLastpipe`: whether this script has the `lastpipe` option set or default.
-    #[must_use]
-    pub const fn has_lastpipe(&self) -> bool {
-        self.options.has(ShellOption::Lastpipe)
-    }
-
     /// `hasInheritErrexit`: whether a command substitution inherits `set -e`.
     /// See [`Dialect::keeps_errexit_in_a_substitution`].
     #[must_use]
@@ -133,8 +130,6 @@ pub enum ShellOption {
     SetE,
     /// `set -o pipefail`.
     Pipefail,
-    /// `shopt -s lastpipe`, or a shell that works like that.
-    Lastpipe,
     /// `shopt -s inherit_errexit`, or a shell that works like that.
     InheritErrexit,
     /// `set -f` or `set -o noglob`.
@@ -679,16 +674,7 @@ pub fn is_option_set(long_opt: &str, short_opt: Option<char>, root: &Token) -> b
                 _ => false,
             },
             InnerToken::T_SimpleCommand { .. } => {
-                let has_flag = |flag: &str| get_all_flags(t).iter().any(|(_, f)| f == flag);
-                let has_long = || ast_lib::oversimplify(t).iter().any(|w| w == long_opt);
-                match get_command_name(t).as_deref() {
-                    Some("set") => {
-                        (has_long() && has_flag("o"))
-                            || short_opt.is_some_and(|c| has_flag(&c.to_string()))
-                    }
-                    Some("shopt") => has_long() && has_flag("s"),
-                    _ => false,
-                }
+                option_switch(t, long_opt, short_opt) == Some(true)
             }
             _ => false,
         };
@@ -696,9 +682,51 @@ pub fn is_option_set(long_opt: &str, short_opt: Option<char>, root: &Token) -> b
     found
 }
 
+/// Whether a command turns a shell option on (`set -o errexit`, `set -e`, `shopt -s lastpipe`) or off
+/// (`set +o errexit`, `set +e`, `shopt -u lastpipe`).
+pub(crate) fn option_switch(t: &Token, long_opt: &str, short_opt: Option<char>) -> Option<bool> {
+    match get_command_name(t).as_deref() {
+        Some("set") => {
+            let words = ast_lib::oversimplify(t);
+            let mut words = words.iter().skip_while(|word| *word != "set").skip(1);
+            let mut switched = None;
+            while let Some(word) = words.next() {
+                let is_on = word.starts_with('-');
+                let Some(letters) = word.strip_prefix(['-', '+']) else {
+                    break;
+                };
+                if letters.is_empty() || letters.starts_with('-') {
+                    break;
+                }
+                for letter in letters.chars() {
+                    let is_this = if letter == 'o' {
+                        words.next().is_some_and(|name| name == long_opt)
+                    } else {
+                        short_opt == Some(letter)
+                    };
+                    if is_this {
+                        switched = Some(is_on);
+                    }
+                }
+            }
+            switched
+        }
+        Some("shopt") if ast_lib::oversimplify(t).iter().any(|word| word == long_opt) => {
+            let flags = get_all_flags(t);
+            let has = |flag: &str| flags.iter().any(|(_, f)| f == flag);
+            if has("s") {
+                Some(true)
+            } else {
+                has("u").then_some(false)
+            }
+        }
+        _ => None,
+    }
+}
+
 /// `shebangRegex c`, the pattern `[[:space:]]-[^-]*c`: a whitespace
 /// character, a dash, and `flag` before the next dash.
-fn shebang_has_short_flag(shebang: &str, flag: char) -> bool {
+pub(crate) fn shebang_has_short_flag(shebang: &str, flag: char) -> bool {
     let is_space = |c: char| matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0b' | '\x0c');
     let mut chars = shebang.chars();
     while let Some(c) = chars.next() {
@@ -723,12 +751,6 @@ pub fn contains_noglob(root: &Token) -> bool {
 #[must_use]
 pub fn contains_pipefail(root: &Token) -> bool {
     is_option_set("pipefail", None, root)
-}
-
-/// `containsLastpipe`.
-#[must_use]
-pub fn contains_lastpipe(root: &Token) -> bool {
-    is_option_set("lastpipe", None, root)
 }
 
 /// `containsExecfail`.
@@ -902,15 +924,14 @@ pub fn make_parameters_as(
         || dialect.has_shopt() && contains_inherit_errexit(&root)
         // POSIX mode enables inherit_errexit by default in Bash.
         || dialect == Dialect::Bash && contains_posix(&root);
-    let has_lastpipe = dialect.runs_the_last_command_of_a_pipeline_itself()
-        || dialect.has_shopt() && contains_lastpipe(&root);
+    let last_commands = LastCommands::of(dialect, &root);
     // `hasExecfail`, computed here once as upstream does. `checkSpuriousExec`
     // consults it on every node, and `isOptionSet` walks the whole tree.
     let has_execfail =
         dialect == Dialect::Brush || dialect == Dialect::Bash && contains_execfail(&root);
 
     // Linear variable-flow analysis (does not depend on itself or the CFG).
-    let variable_flow = get_variable_flow(&parent_map, &id_map, has_lastpipe, dialect, &root);
+    let variable_flow = get_variable_flow(&parent_map, &id_map, &last_commands, dialect, &root);
 
     // Control Flow Graph data-flow analysis, gated on extended analysis. The
     // spec override (CLI/rc) wins over a `# shellcheck extended-analysis=...`
@@ -922,7 +943,7 @@ pub fn make_parameters_as(
         (None, None)
     } else {
         let cf_params = CFGParameters {
-            cf_lastpipe: has_lastpipe,
+            cf_last_commands: last_commands.clone(),
             // In 'local' mode, sourced files are data-flow boundaries: their
             // bodies are not inlined into the CFG (bounds memory on large
             // mutually-sourcing trees). See CFG.cfSourceAsBoundary.
@@ -946,10 +967,10 @@ pub fn make_parameters_as(
             .with(ShellOption::SetE, has_set_e)
             .with(ShellOption::Allexport, has_allexport)
             .with(ShellOption::Pipefail, has_pipefail)
-            .with(ShellOption::Lastpipe, has_lastpipe)
             .with(ShellOption::InheritErrexit, has_inherit_errexit)
             .with(ShellOption::Noglob, has_noglob)
             .with(ShellOption::Execfail, has_execfail),
+        last_commands,
         variable_flow,
         cfg_analysis,
         dataflow_error,
@@ -1496,11 +1517,7 @@ fn get_variables_from_literal_token(dialect: Dialect, t: &Token) -> Vec<String> 
 struct FlowCtx<'a> {
     parent_map: &'a IdMap<Id, Id>,
     id_map: &'a IdMap<Id, Token>,
-    // The only shell-dependent decision in this flow (whether the last pipeline
-    // element runs in a subshell) is captured by `has_lastpipe`, computed
-    // upstream exactly as Haskell's `hasLastpipe`; `shellType` itself is not used
-    // by getVariableFlow (see AnalyzerLib.hs `leadType`/`causesSubshell`).
-    has_lastpipe: bool,
+    last_commands: &'a LastCommands,
     dialect: Dialect,
 }
 
@@ -1545,14 +1562,14 @@ fn data_type_from(def: &DefCtor, value: &Token) -> DataType {
 pub(crate) fn get_variable_flow(
     parent_map: &IdMap<Id, Id>,
     id_map: &IdMap<Id, Token>,
-    has_lastpipe: bool,
+    last_commands: &LastCommands,
     dialect: Dialect,
     root: &Token,
 ) -> Vec<StackData> {
     let ctx = FlowCtx {
         parent_map,
         id_map,
-        has_lastpipe,
+        last_commands,
         dialect,
     };
     let mut out = Vec::new();
@@ -1566,14 +1583,14 @@ pub(crate) fn get_variable_flow(
 pub(crate) fn token_variable_flow(
     parent_map: &IdMap<Id, Id>,
     id_map: &IdMap<Id, Token>,
-    has_lastpipe: bool,
+    last_commands: &LastCommands,
     dialect: Dialect,
     t: &Token,
 ) -> Vec<StackData> {
     let ctx = FlowCtx {
         parent_map,
         id_map,
-        has_lastpipe,
+        last_commands,
         dialect,
     };
     let mut out: Vec<StackData> = get_referenced_variables(&ctx, t)
@@ -1608,7 +1625,7 @@ fn stack_analysis(ctx: &FlowCtx, root: &Token, out: &mut Vec<StackData>) {
         match step {
             Step::Enter(t) => {
                 // startScope
-                let scope = lead_type(|| ctx.parent(t), ctx.has_lastpipe, t);
+                let scope = lead_type(|| ctx.parent(t), ctx.last_commands, t);
                 let has_scope = !matches!(scope, Scope::NoneScope);
                 if has_scope {
                     out.push(StackData::StackScope(scope));
@@ -1656,7 +1673,7 @@ fn push_modified(dialect: Dialect, t: &Token, out: &mut Vec<StackData>) {
 /// `leadType`: the scope that `t` opens. `parent` looks up the parent of `t`.
 pub(crate) fn lead_type<'a>(
     parent: impl FnOnce() -> Option<&'a Token>,
-    has_lastpipe: bool,
+    last_commands: &LastCommands,
     t: &Token,
 ) -> Scope {
     use InnerToken::T_Backgrounded;
@@ -1678,7 +1695,7 @@ pub(crate) fn lead_type<'a>(
         InnerToken::T_Function { .. } => Scope::FunctionScope,
         T_CoProcBody(_) => s("coproc"),
         T_Redirecting { .. } => {
-            if causes_subshell(parent(), has_lastpipe, t) {
+            if causes_subshell(parent(), last_commands, t) {
                 s("pipeline")
             } else {
                 Scope::NoneScope
@@ -1688,10 +1705,12 @@ pub(crate) fn lead_type<'a>(
     }
 }
 
-fn causes_subshell(parent: Option<&Token>, has_lastpipe: bool, t: &Token) -> bool {
+fn causes_subshell(parent: Option<&Token>, last_commands: &LastCommands, t: &Token) -> bool {
     parent.is_some_and(|parent| match &*parent.inner {
         InnerToken::T_Pipeline { commands, .. } => {
-            commands.len() >= 2 && !(has_lastpipe && commands.last().map(Token::id) == Some(t.id()))
+            commands.len() >= 2
+                && !(commands.last().map(Token::id) == Some(t.id())
+                    && last_commands.run_in_the_shell(parent.id()))
         }
         _ => false,
     })
@@ -2676,16 +2695,20 @@ mod set_option_tests {
 
     #[test]
     fn option_set_shopt_and_set_o() {
-        assert!(contains_lastpipe(&root("shopt -s lastpipe")));
+        assert!(is_option_set("lastpipe", None, &root("shopt -s lastpipe")));
         assert!(contains_pipefail(&root("set -o pipefail")));
         assert!(contains_pipefail(&root("set -euo pipefail")));
         assert!(contains_pipefail(&root("shopt -s pipefail")));
-        assert!(!contains_lastpipe(&root("shopt -- -s lastpipe")));
-        assert!(!contains_lastpipe(&root("shopt -u lastpipe")));
+        assert!(!is_option_set(
+            "lastpipe",
+            None,
+            &root("shopt -- -s lastpipe")
+        ));
+        assert!(!is_option_set("lastpipe", None, &root("shopt -u lastpipe")));
         assert!(!contains_pipefail(&root("set -- -o pipefail")));
         assert!(!contains_pipefail(&root("set +o pipefail")));
         assert!(!contains_pipefail(&root("true")));
-        assert!(!contains_lastpipe(&root("set -e")));
+        assert!(!is_option_set("lastpipe", None, &root("set -e")));
         assert!(!contains_pipefail(&root("echo set -o pipefail")));
     }
 

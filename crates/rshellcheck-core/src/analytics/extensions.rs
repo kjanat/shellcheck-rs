@@ -1,4 +1,5 @@
 //! Diagnostics beyond the upstream rule set (SC9001, SC9002, SC9004 and SC9005).
+use super::script::is_unreachable;
 use super::variables::bps_is_indirection;
 use crate::analyzer_lib::Out;
 use crate::analyzer_lib::Parameters;
@@ -10,6 +11,7 @@ use crate::analyzer_lib::lead_type;
 use crate::analyzer_lib::warn;
 use crate::ast::InnerToken;
 use crate::ast::Token;
+use crate::ast_lib::always_runs_what_it_holds;
 use crate::ast_lib::e4m;
 use crate::ast_lib::get_literal_string;
 use crate::ast_lib::get_literal_string_ext;
@@ -365,55 +367,185 @@ fn parse_action(dialect: Dialect, action: &str) -> Option<Token> {
     })
 }
 
-/// Whether a command below `root` stops or removes something, or has the name of one of the
-/// `functions`. A function that is only defined there runs nothing.
-fn cleans_up(root: &Token, functions: &HashSet<String>) -> bool {
-    let mut cleanup = false;
+/// The commands below `root`, without those of a function that is only defined there and of what
+/// `is_left_out` says.
+fn commands_below(root: &Token, is_left_out: impl Fn(&Token) -> bool) -> Vec<&Token> {
+    let mut commands = Vec::new();
     let mut pending = vec![root];
     while let Some(t) = pending.pop() {
-        if matches!(&*t.inner, InnerToken::T_Function { .. }) {
+        if matches!(&*t.inner, InnerToken::T_Function { .. }) || is_left_out(t) {
             continue;
         }
+        if matches!(&*t.inner, InnerToken::T_SimpleCommand { .. }) {
+            commands.push(t);
+        }
         t.inner.for_each_child(|child| pending.push(child));
+    }
+    commands
+}
+
+/// Whether a command below `root` stops or removes something, or `is_a_cleanup` says so of its name.
+fn cleans_up(root: &Token, is_a_cleanup: &dyn Fn(&str) -> bool) -> bool {
+    let cleans = |t: &&Token| {
         let InnerToken::T_SimpleCommand { words, .. } = &*t.inner else {
-            continue;
+            return false;
         };
         let name = get_command_name(t);
         let args = arguments(t, words);
-        cleanup |= name.as_deref().is_some_and(|name| {
-            matches!(name, "rm" | "rmdir" | "cleanup") || functions.contains(name)
-        });
-        cleanup |=
-            name.as_deref() == Some("kill") && !only_passes_the_signal_on(args) && !only_asks(args);
-        let engine = matches!(name.as_deref(), Some("docker" | "podman"))
-            || (name.is_none()
-                && words.first().is_some_and(|word| {
-                    let mut variable = false;
-                    word.visit_preorder(&mut |part| {
-                        variable |= matches!(&*part.inner, InnerToken::T_DollarBraced { .. });
-                    });
-                    variable
-                }));
-        cleanup |= engine
+        let is_engine = match name.as_deref() {
+            Some("rm" | "rmdir") => return true,
+            Some("kill") if !only_passes_the_signal_on(args) && !only_asks(args) => return true,
+            Some("docker" | "podman") => true,
+            Some(name) if is_a_cleanup(name) => return true,
+            Some(_) => false,
+            None => words.first().is_some_and(|word| {
+                let mut variable = false;
+                word.visit_preorder(&mut |part| {
+                    variable |= matches!(&*part.inner, InnerToken::T_DollarBraced { .. });
+                });
+                variable
+            }),
+        };
+        is_engine
             && args
                 .first()
                 .and_then(get_literal_string)
-                .is_some_and(|verb| matches!(verb.as_str(), "stop" | "rm" | "kill"));
-    }
-    cleanup
+                .is_some_and(|verb| matches!(verb.as_str(), "stop" | "rm" | "kill"))
+    };
+    commands_below(root, |_| false).iter().any(cleans)
 }
 
-/// The names of the functions in the script that clean up in a command of their own.
-fn cleanup_functions(root: &Token) -> HashSet<String> {
-    let mut functions = HashSet::new();
-    root.visit_preorder(&mut |token| {
-        if let InnerToken::T_Function { name, body, .. } = &*token.inner
-            && cleans_up(body, &HashSet::new())
-        {
-            functions.insert(name.clone());
+/// A function that is called so cleans up, whatever is in there.
+fn is_called_cleanup(name: &str) -> bool {
+    name == "cleanup"
+}
+
+fn is_exit(signal: &str) -> bool {
+    matches!(signal, "EXIT" | "0")
+}
+
+/// What the functions of the script do about cleanup, by name.
+struct Functions {
+    /// Those that clean up, in a command of their own or in a function that they call.
+    cleaning: HashSet<String>,
+    /// Those that set an EXIT trap that cleans up, for the shell that calls them.
+    covering: HashSet<String>,
+    /// Those that do nothing any more when the script ends.
+    emptied: HashSet<String>,
+}
+
+impl Functions {
+    fn of(params: &Parameters, root: &Token) -> Self {
+        let mut definitions = Vec::new();
+        let mut pending = vec![root];
+        while let Some(t) = pending.pop() {
+            if let InnerToken::T_Function { name, body, .. } = &*t.inner {
+                definitions.push((name.as_str(), t, body));
+            }
+            let from = pending.len();
+            t.inner.for_each_child(|child| pending.push(child));
+            pending[from..].reverse();
         }
-    });
-    functions
+        // With those that call one of them, and so on.
+        let with_callers = |is_one: &dyn Fn(&Token) -> bool,
+                            is_left_out: &dyn Fn(&Token) -> bool| {
+            let mut others = Vec::new();
+            let mut found = HashSet::new();
+            for (name, _, body) in &definitions {
+                if is_one(body) {
+                    found.insert((*name).to_string());
+                } else {
+                    let commands = commands_below(body, is_left_out);
+                    let calls: Vec<_> = commands.into_iter().filter_map(get_command_name).collect();
+                    others.push((*name, calls));
+                }
+            }
+            loop {
+                let before = found.len();
+                for (name, calls) in &others {
+                    if calls.iter().any(|call| found.contains(call)) {
+                        found.insert((*name).to_string());
+                    }
+                }
+                if found.len() == before {
+                    return found;
+                }
+            }
+        };
+        let cleaning = with_callers(&|body| cleans_up(body, &is_called_cleanup), &|_| false);
+        let in_a_subshell = |t: &Token| runs_in_a_subshell(params, t);
+        let sets_an_exit_trap = |body: &Token| {
+            commands_below(body, in_a_subshell).iter().any(|command| {
+                trap(params.dialect, command).is_some_and(|(action, signals)| {
+                    signals.iter().any(|signal| is_exit(signal))
+                        && parse_action(params.dialect, &action).is_some_and(|root| {
+                            cleans_up(&root, &|name| {
+                                is_called_cleanup(name) || cleaning.contains(name)
+                            })
+                        })
+                })
+            })
+        };
+        let covering = with_callers(&sets_an_exit_trap, &in_a_subshell);
+        let emptied = emptied_functions(params, root, &definitions);
+        Self {
+            cleaning,
+            covering,
+            emptied,
+        }
+    }
+}
+
+/// The functions that the script replaces for good by one that does nothing, as in
+/// `finish() { :; }`. A script that calls the function itself has done the work before.
+fn emptied_functions(
+    params: &Parameters,
+    root: &Token,
+    definitions: &[(&str, &Token, &Token)],
+) -> HashSet<String> {
+    let does_nothing = |command: &Token| {
+        let InnerToken::T_SimpleCommand { words, .. } = &*command.inner else {
+            return false;
+        };
+        words.is_empty()
+            || matches!(
+                get_command_name(command).as_deref(),
+                Some(":" | "true" | "false" | "echo" | "printf" | "return" | "exit" | "local")
+            )
+    };
+    let mut always_run = HashSet::new();
+    let mut pending = vec![root];
+    while let Some(t) = pending.pop() {
+        if matches!(&*t.inner, InnerToken::T_Function { .. }) {
+            always_run.insert(t.id());
+        } else if always_runs_what_it_holds(t) {
+            t.inner.for_each_child(|child| pending.push(child));
+        }
+    }
+    let mut emptied = HashSet::new();
+    for (name, function, body) in definitions {
+        let is_empty = always_run.contains(&function.id())
+            && params.cfg_analysis.is_some()
+            && !is_unreachable(params, function)
+            && commands_below(body, |_| false)
+                .into_iter()
+                .all(does_nothing);
+        if is_empty {
+            emptied.insert((*name).to_string());
+        } else {
+            emptied.remove(*name);
+        }
+    }
+    if !emptied.is_empty() {
+        root.visit_preorder(&mut |t| {
+            if matches!(&*t.inner, InnerToken::T_SimpleCommand { .. })
+                && let Some(name) = get_command_name(t)
+            {
+                emptied.remove(&name);
+            }
+        });
+    }
+    emptied
 }
 
 /// Whether a subshell runs what `token` holds: a part of a pipeline, a background command, a
@@ -422,7 +554,7 @@ fn cleanup_functions(root: &Token) -> HashSet<String> {
 fn runs_in_a_subshell(params: &Parameters, token: &Token) -> bool {
     matches!(&*token.inner, InnerToken::T_ProcSub { .. })
         || matches!(
-            lead_type(|| params.parent(token), params.has_lastpipe(), token),
+            lead_type(|| params.parent(token), &params.last_commands, token),
             StackScope::SubshellScope(_)
         )
 }
@@ -435,35 +567,67 @@ fn ends_the_shell(signal: &str) -> bool {
     )
 }
 
-pub(super) fn check_cleanup_traps(params: &Parameters, root: &Token, out: &mut Out) {
-    struct Trap<'a> {
-        token: &'a Token,
-        action: String,
-        signals: Vec<String>,
-    }
-    /// An execution scope that the walk is collecting: a shell of its own or a function. It holds
-    /// the traps found so far and the tokens still to visit, with the last token first.
-    struct Scope<'a> {
-        root: &'a Token,
-        traps: Vec<Trap<'a>>,
-        pending: Vec<&'a Token>,
-        /// The signal traps of the scopes in here that found no cleanup at exit there.
-        from_inside: Vec<&'a Token>,
-    }
-    impl<'a> Scope<'a> {
-        fn new(root: &'a Token) -> Self {
-            let mut pending = Vec::new();
-            root.inner.for_each_child(|c| pending.push(c));
-            pending.reverse();
-            Self {
-                root,
-                traps: Vec::new(),
-                pending,
-                from_inside: Vec::new(),
-            }
+/// A `trap` with an action.
+struct Trap<'a> {
+    token: &'a Token,
+    action: String,
+    signals: Vec<String>,
+}
+/// An execution scope that the walk is collecting: a shell of its own or a function. It holds
+/// the traps found so far and the tokens still to visit, with the last token first.
+struct Scope<'a> {
+    root: &'a Token,
+    traps: Vec<Trap<'a>>,
+    /// The simple commands so far.
+    commands: Vec<&'a Token>,
+    pending: Vec<&'a Token>,
+    /// The signal traps of the scopes in here that found no cleanup at exit there.
+    from_inside: Vec<&'a Token>,
+}
+impl<'a> Scope<'a> {
+    fn new(root: &'a Token) -> Self {
+        let mut pending = Vec::new();
+        root.inner.for_each_child(|c| pending.push(c));
+        pending.reverse();
+        Self {
+            root,
+            traps: Vec::new(),
+            commands: Vec::new(),
+            pending,
+            from_inside: Vec::new(),
         }
     }
-    let functions = LazyCell::new(|| cleanup_functions(root));
+}
+
+impl Functions {
+    /// Whether one of the `traps` of a scope cleans up at exit, or a function that is called there
+    /// sets one that does.
+    fn clean_up_at_exit(
+        &self,
+        dialect: Dialect,
+        traps: &[Trap],
+        commands: &[&Token],
+        is_the_script: bool,
+    ) -> bool {
+        let is_a_cleanup = |name: &str| {
+            (is_called_cleanup(name) || self.cleaning.contains(name))
+                && !(is_the_script && self.emptied.contains(name))
+        };
+        let has_a_trap = traps.iter().any(|trap| {
+            trap.signals.iter().any(|signal| is_exit(signal))
+                && parse_action(dialect, &trap.action)
+                    .is_some_and(|root| cleans_up(&root, &is_a_cleanup))
+        });
+        let is_covering = |command: &&Token| {
+            get_command_name(command).is_some_and(|name| self.covering.contains(&name))
+        };
+        has_a_trap || !self.covering.is_empty() && commands.iter().any(is_covering)
+    }
+}
+
+pub(super) fn check_cleanup_traps(params: &Parameters, root: &Token, out: &mut Out) {
+    let script = root.id();
+    let functions = LazyCell::new(|| Functions::of(params, root));
     // The walk reports a nested scope as soon as it finishes collecting it,
     // before the scope around it.
     let mut scopes = vec![Scope::new(root)];
@@ -476,6 +640,9 @@ pub(super) fn check_cleanup_traps(params: &Parameters, root: &Token, out: &mut O
             {
                 scopes.push(Scope::new(token));
                 continue;
+            }
+            if matches!(&*token.inner, InnerToken::T_SimpleCommand { .. }) {
+                scope.commands.push(token);
             }
             if let Some((action, signals)) = trap(params.dialect, token) {
                 scope.traps.push(Trap {
@@ -492,6 +659,7 @@ pub(super) fn check_cleanup_traps(params: &Parameters, root: &Token, out: &mut O
         let Some(Scope {
             root,
             traps,
+            commands,
             from_inside,
             ..
         }) = scopes.pop()
@@ -499,27 +667,22 @@ pub(super) fn check_cleanup_traps(params: &Parameters, root: &Token, out: &mut O
             break;
         };
         let is_function = matches!(&*root.inner, InnerToken::T_Function { .. });
-        let exit = |s: &String| matches!(s.as_str(), "EXIT" | "0");
-        // Whether a trap of this scope cleans up at exit. Parsed once, and only when asked.
+        // Parsed once, and only when asked.
         let cleans_up_at_exit = LazyCell::new(|| {
-            traps.iter().any(|trap| {
-                trap.signals.iter().any(exit)
-                    && parse_action(params.dialect, &trap.action)
-                        .is_some_and(|root| cleans_up(&root, &functions))
-            })
+            functions.clean_up_at_exit(params.dialect, &traps, &commands, root.id() == script)
         });
         let mut uncovered = from_inside;
         for trap in &traps {
             // RETURN and ERR are no signals: the trap also runs when a function returns or a
             // command fails. Outside a function a RETURN trap only runs in a sourced file, and
             // a function does not run the RETURN trap that a subshell in it sets.
-            let no_signal = |s: &String| exit(s) || s == "ERR" || (is_function && s == "RETURN");
+            let no_signal = |s: &String| is_exit(s) || s == "ERR" || (is_function && s == "RETURN");
             let signals = &trap.signals;
             if signals.iter().any(no_signal) || !signals.iter().any(|s| ends_the_shell(s)) {
                 continue;
             }
             if parse_action(params.dialect, &trap.action)
-                .is_some_and(|root| cleans_up(&root, &HashSet::new()))
+                .is_some_and(|root| cleans_up(&root, &is_called_cleanup))
             {
                 uncovered.push(trap.token);
             }
@@ -934,6 +1097,71 @@ ${ENGINE} stop "${CONTAINER_ID}" 2>/dev/null || true
                 // The name says nothing in a trap for a signal.
                 "finish() { rm -f \"$tmp\"; }; trap finish INT",
             ],
+        );
+    }
+
+    /// Bash and dash leave the file in the first list, and remove it at a normal end in the second.
+    #[test]
+    fn an_exit_trap_calls_the_function_that_is_there_at_the_end() {
+        const BEFORE: &str = "finish() { rm -f \"$tmp\"; }; trap 'rm -f \"$tmp\"' INT; \
+            trap finish EXIT";
+        assert_9002(
+            &[
+                &format!("{BEFORE}; finish() {{ :; }}; work"),
+                &format!("{BEFORE}; {{ finish() {{ echo done; }}; }}; work"),
+                &format!("{BEFORE}; if [ \"$1\" ]; then exit 1; fi; finish() {{ :; }}; work"),
+                "cleanup() { rm \"$tmp\"; }; cleanup() { :; }; trap 'rm \"$tmp\"' INT; trap cleanup EXIT",
+            ],
+            &[
+                &format!("{BEFORE}; work"),
+                &format!("{BEFORE}; work; exit; finish() {{ :; }}"),
+                &format!("{BEFORE}; work; finish; finish() {{ :; }}"),
+                &format!("{BEFORE}; if [ \"$1\" ]; then finish() {{ :; }}; fi; work"),
+                &format!("{BEFORE}; keep() {{ finish() {{ :; }}; }}; work"),
+                &format!("{BEFORE}; (finish() {{ :; }}); work"),
+                &format!("{BEFORE}; finish() {{ :; }}; finish() {{ rm -f \"$tmp\"; }}; work"),
+                &format!("{BEFORE}; finish() {{ umount \"$tmp\"; }}; work"),
+                &format!("({BEFORE}; work); finish() {{ :; }}"),
+            ],
+        );
+    }
+
+    /// Bash and dash remove the file at a normal end in the second list, and leave it in the first.
+    #[test]
+    fn a_function_can_set_the_exit_trap_and_another_one_can_clean_up() {
+        const INIT: &str = "init() { trap 'rm -f \"$tmp\"' EXIT; }";
+        const ON_INT: &str = "trap 'rm -f \"$tmp\"; exit 1' INT";
+        assert_9002(
+            &[
+                &format!("{INIT}; {ON_INT}; work"),
+                &format!("{INIT}; (init); {ON_INT}; work"),
+                &format!("{INIT}; init | cat; {ON_INT}; work"),
+                &format!("init() (trap 'rm -f \"$tmp\"' EXIT); init; {ON_INT}; work"),
+                &format!("init() {{ trap 'echo done' EXIT; }}; init; {ON_INT}; work"),
+            ],
+            &[
+                &format!("{INIT}; init; {ON_INT}; work"),
+                &format!("{ON_INT}; {INIT}; init; work"),
+                &format!("main() {{ init; {ON_INT}; work; }}; {INIT}; main"),
+                &format!("{INIT}; start() {{ init; }}; start; {ON_INT}; work"),
+                &format!("{INIT}; (init; {ON_INT}; work)"),
+                &format!(
+                    "remove() {{ rm -f \"$tmp\"; }}; finish() {{ remove; }}; trap finish EXIT; {ON_INT}"
+                ),
+            ],
+        );
+    }
+
+    /// The last part of a pipeline runs in a child above `shopt -s lastpipe`, and with `set -m`.
+    #[test]
+    fn an_exit_trap_at_the_end_of_a_pipeline_needs_lastpipe_to_work_there() {
+        const TRAPS: &str = "trap 'rm -f \"$1\"' INT; : | trap 'rm -f \"$1\"' EXIT; touch \"$1\"";
+        assert_9002(
+            &[
+                &format!("{TRAPS}; shopt -s lastpipe"),
+                &format!("shopt -s lastpipe; set -m; {TRAPS}"),
+            ],
+            &[&format!("shopt -s lastpipe; {TRAPS}")],
         );
     }
 

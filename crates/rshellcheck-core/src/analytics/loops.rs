@@ -564,7 +564,7 @@ fn would_have_been_glob(s: &str) -> bool {
 
 /// The kind of subshell that `t` runs in.
 fn subshell_type(params: &Parameters, t: &Token) -> Option<String> {
-    match lead_type(|| params.parent(t), params.has_lastpipe(), t) {
+    match lead_type(|| params.parent(t), &params.last_commands, t) {
         Scope::SubshellScope(kind) => Some(kind),
         _ => None,
     }

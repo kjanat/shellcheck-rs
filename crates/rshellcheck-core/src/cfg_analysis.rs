@@ -2589,7 +2589,7 @@ pub fn analyze_control_flow(
     params: &CFGParameters,
     t: &Token,
 ) -> Result<CFGAnalysis, InternalError> {
-    analyze_control_flow_as(*params, Dialect::Bash, t)
+    analyze_control_flow_as(params.clone(), Dialect::Bash, t)
 }
 
 /// [`analyze_control_flow`] with the dialect that says which names are those of a variable.

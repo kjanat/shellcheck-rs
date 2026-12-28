@@ -606,7 +606,7 @@ fn positional_use(params: &Parameters, root: &Token) -> Vec<(String, Token, bool
             let flow = token_variable_flow(
                 &params.parent_map,
                 &params.id_map,
-                params.has_lastpipe(),
+                &params.last_commands,
                 params.dialect,
                 t,
             );
@@ -800,7 +800,7 @@ fn recursion_check_command(params: &Parameters, name: &str, cmd: &Token, out: &m
     }
 }
 
-fn is_unreachable(params: &Parameters, t: &Token) -> bool {
+pub(super) fn is_unreachable(params: &Parameters, t: &Token) -> bool {
     (|| {
         let cfga = params.cfg_analysis.as_ref()?;
         let state = cfga.get_incoming_state(t.id())?;

@@ -42,6 +42,7 @@ mod dialect_rules;
 pub mod editor_config;
 mod env_split;
 pub mod idhash;
+pub mod last_commands;
 pub mod parser;
 mod pseudo_glob;
 pub mod regex_lib;
