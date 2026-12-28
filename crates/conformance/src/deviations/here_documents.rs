@@ -190,7 +190,10 @@ pub(super) fn end_token_of_bash(
     }
     let renamed = |key: &CommentKey| {
         if key == theirs {
-            ours.clone()
+            CommentKey {
+                message: ours.message.clone(),
+                ..key.clone()
+            }
         } else {
             key.clone()
         }

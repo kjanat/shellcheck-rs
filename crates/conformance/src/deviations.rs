@@ -3580,16 +3580,22 @@ fn explain_as_a_whole(
 }
 
 /// The script with each name in front of a `(` as `f`, `ff` and so on, as long as the name. `!(a)` is
-/// a pattern.
+/// a pattern, and `for((` starts a loop.
 fn with_function_names(script: &str) -> String {
+    const RESERVED_WORDS: [&str; 14] = [
+        "case", "do", "done", "elif", "else", "esac", "fi", "for", "function", "if", "in", "then",
+        "until", "while",
+    ];
     let is_in_a_name = |c: &char| !c.is_whitespace() && !"$`'\"\\<>(){}[];&|=#!?*+@".contains(*c);
     let mut renamed: Vec<char> = script.chars().collect();
     for bracket in 0..renamed.len() {
         if renamed[bracket] == '(' {
-            let before = renamed[..bracket].iter_mut().rev();
-            before
-                .take_while(|c| is_in_a_name(c))
-                .for_each(|c| *c = 'f');
+            let before = renamed[..bracket].iter().rev();
+            let start = bracket - before.take_while(|c| is_in_a_name(c)).count();
+            let name: String = renamed[start..bracket].iter().collect();
+            if !RESERVED_WORDS.contains(&name.as_str()) {
+                renamed[start..bracket].fill('f');
+            }
         }
     }
     renamed.into_iter().collect()
@@ -3648,7 +3654,11 @@ fn stops_later(
         return Some(false);
     }
     // Dash and busybox refuse a function for its name alone, and neither tool stops there.
-    let script = &*with_function_names(script);
+    let renamed = match dialect.floor() {
+        Shell::Bash => None,
+        _ => Some(with_function_names(script)),
+    };
+    let script = renamed.as_deref().unwrap_or(script);
     let read = script.get(..Lines::of(script).byte_at(ours.0, ours.1)?)?;
     // Both answers must come from the same options: `extglob` changes what bash reads.
     let in_the_shell = |interpreter| {
@@ -5093,7 +5103,10 @@ fn option_behind_an_operand(
     };
     let (start, end) = span(arguments.get(at)?)?;
     Some(Spelling {
-        probe: format!("set {example} -f\ncase $- in *f*) exit 1;; esac\n"),
+        probe: format!(
+            "set '{}' -f\ncase $- in *f*) exit 1;; esac\n",
+            example.replace('\'', "'\\''")
+        ),
         edits: vec![Edit::new(start, "", "-- ")],
         advice: &[],
         place: (start, end),
@@ -9004,6 +9017,8 @@ mod tests {
                 "get() { echo $b; }\nset_it() { local b=$1; get; echo \"$b\"; }\n",
                 false,
             ),
+            // The function leaves the text of the script as it is.
+            ("b='a b'\nf() { local b=1; }\nf\necho $b\n", false),
         ] {
             let (port, oracle) = both(script, shell, &runner);
             let quotes = |keys: &[CommentKey]| codes(keys).contains(&2086);
@@ -9045,6 +9060,16 @@ mod tests {
             (None, "#!/bin/mksh\nmapfile -t a <b\n", of_mksh),
             (Some("bash"), "echo \"${#a$x}\"\n", when_it_runs),
             (Some("bash"), "echo \"$((2 = 3))\"\n", when_it_runs),
+            (
+                Some("bash"),
+                "a=(1) b=(0); echo \"$((a[b[0]] + $#))\"\n",
+                when_it_runs,
+            ),
+            (
+                Some("bash"),
+                "a=(1) b=(0); [[ \"a[b[0]]\" -gt 1 ]]; echo \"${a[0]}${b[0]}\"\n",
+                when_it_runs,
+            ),
             (Some("bash"), "a=1; n=a; echo \"${!n}\"\n", by_name),
             (
                 Some("bash"),
@@ -9082,6 +9107,72 @@ mod tests {
             if shell.is_some() {
                 assert_eq!(explained(&port, &missing), [""; 0], "{script}");
             }
+        }
+    }
+
+    /// SC9006 needs an index in an index at its own place, in an expression that expands something.
+    #[test]
+    fn a_wrong_finding_about_an_index_is_not_explained() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        let at = |script: &str, text: &str| {
+            let start = i64::try_from(script.find(text).expect("the text")).expect("a column") + 1;
+            CommentKey {
+                line: 1,
+                column: start,
+                end_line: 1,
+                end_column: start + i64::try_from(text.len()).expect("a length"),
+                level: "warning".into(),
+                code: 9006,
+                message: "Bash 5.2 to 5.3.2 can't read an index in an index here. \
+                          Use $((..)) around the inner array."
+                    .into(),
+                fix: None,
+            }
+        };
+        let right = "a=(1) b=(0); echo \"$((a[b[0]] + $#))\"\n";
+        let keyed = "declare -A a=([x]=1); b=(0); echo \"$((a[b[0]] + $#))\"\n";
+        let tested =
+            "declare -A a=([x]=1); b=(0); [[ \"a[b[0]]\" -gt 1 ]]; echo \"${a[x]}${b[0]}\"\n";
+        for (script, finding, is_explained) in [
+            (right, at(right, "b[0]"), true),
+            (right, at(right, "a[b[0]]"), false),
+            (right, at(right, "echo"), false),
+            (
+                right,
+                CommentKey {
+                    message: "Something else.".into(),
+                    ..at(right, "b[0]")
+                },
+                false,
+            ),
+            // Nothing is expanded, there is no second index, or the outer one is a key.
+            (
+                "a=(1) b=(0); echo \"$((a[b[0]] + 1))\"\n",
+                at("a=(1) b=(0); echo \"$((a[b[0]] + 1))\"\n", "b[0]"),
+                false,
+            ),
+            (
+                "a=(1) b=(0); echo \"$((a[b] + b[0] + $#))\"\n",
+                at("a=(1) b=(0); echo \"$((a[b] + b[0] + $#))\"\n", "b[0]"),
+                false,
+            ),
+            (keyed, at(keyed, "b[0]"), false),
+            (tested, at(tested, "\"a[b[0]]\""), false),
+        ] {
+            let (port, oracle) = both(script, Some("bash"), &runner);
+            let mut port = port;
+            port.retain(|key| key.code != 9006);
+            port.push(finding);
+            port.sort_by(equal_scripts::order);
+            let found = sanctioned(script, "-", Some("bash"), &port, &oracle, Some(&runner));
+            let expected = if is_explained {
+                vec!["refused-when-it-runs"]
+            } else {
+                vec![]
+            };
+            assert_eq!(ids(&found), expected, "{script}");
         }
     }
 
@@ -10365,6 +10456,9 @@ mod tests {
         assert_ne!(port, oracle);
         assert_eq!(ids(&found), [""; 0]);
         assert_a_later_stop(&runner, "bash", &format!("{pattern}!;\ndone"), (3, 1));
+        // The loop is no function.
+        assert_eq!(with_function_names("for((i; for ((j"), "for((i; for ((j");
+        assert_eq!(with_function_names("a-b() (c)"), "fff() (c)");
         // Bash stops in front of the backtick, at the second `(`.
         let script = "for x in \"\" do for((i`";
         let (port, oracle) = both(script, Some("bash"), &runner);

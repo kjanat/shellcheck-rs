@@ -2,6 +2,7 @@
 //! `get() { b=$((1)); echo $b; }` and `set() { local b=$1; get; }`. Upstream loses the number when it
 //! leaves `set`, and asks for quotes around `$b`.
 
+use rshellcheck_core::analyzer_lib::StackData;
 use rshellcheck_core::ast::InnerToken;
 use rshellcheck_core::ast::Token;
 use rshellcheck_core::ast_lib::get_literal_string;
@@ -16,7 +17,9 @@ use crate::oracle::Oracle;
 
 /// The oracle's findings without each SC2086 that the port lacks and that the oracle gives for a
 /// `local` alone. The evidence is a twin where each `local b=$1` of that variable is `b=$1`. The
-/// value goes the same ways there, so a text that can reach the expansion does so in the twin. `None`
+/// value goes the same ways there, so a text that can reach the expansion does so in the twin. That
+/// needs a number from every other assignment: the twin loses the text of `b='a b'` where
+/// `f() { local b=1; }` has ended. `None`
 /// where neither tool drops one, or without an oracle to ask.
 pub(super) fn without_words_that_are_numbers(
     script: &str,
@@ -39,6 +42,9 @@ pub(super) fn without_words_that_are_numbers(
         let name = name
             .strip_prefix('{')
             .map_or(Some(name), |name| name.strip_suffix('}'))?;
+        if !has_only_numbers_elsewhere(script, filename, shell, name)? {
+            return None;
+        }
         let twin = without_locals(script, filename, shell, name)?;
         let is_gone = |keys: &[CommentKey]| !keys.contains(key);
         let of_the_port = crate::port_keys(&twin, filename, shell).ok()?;
@@ -50,6 +56,49 @@ pub(super) fn without_words_that_are_numbers(
     let mut rest = oracle.to_vec();
     rest.retain(|key| !(is_open(key) && is_false(key) == Some(true)));
     (rest.len() < oracle.len()).then_some(rest)
+}
+
+/// Whether the variable `name` gets nothing but numbers outside the functions that have one of their
+/// own.
+fn has_only_numbers_elsewhere(
+    script: &str,
+    filename: &str,
+    shell: Option<&str>,
+    name: &str,
+) -> Option<bool> {
+    let params = port_parameters(script, filename, shell)?;
+    let function_of = |token: &Token| {
+        let mut around = std::iter::successors(Some(token), |t| params.parent(t));
+        let function = around.find(|t| matches!(&*t.inner, InnerToken::T_Function { .. }));
+        function.map(Token::id)
+    };
+    let is_local = |base: &Token| match &*base.inner {
+        InnerToken::T_SimpleCommand { words, .. } => {
+            let command = words.first().and_then(get_literal_string);
+            command.as_deref() == Some("local")
+        }
+        _ => false,
+    };
+    let assignments = || {
+        params.variable_flow.iter().filter_map(|data| match data {
+            StackData::Assignment(base, place, var, _) if var == name => Some((base, place)),
+            _ => None,
+        })
+    };
+    let locals = assignments().filter(|(base, _)| is_local(base));
+    let have_their_own: Vec<_> = locals.map(|(base, _)| function_of(base)).collect();
+    let is_a_number = |place: &Token| match &*place.inner {
+        InnerToken::T_Assignment { value, .. } => {
+            let is_calculated = matches!(&*value.inner, InnerToken::T_NormalWord(parts)
+                if parts.len() == 1 && matches!(&*parts[0].inner, InnerToken::T_DollarArithmetic(_)));
+            let text = get_literal_string(value);
+            is_calculated || text.is_some_and(|text| text.chars().all(|c| c.is_ascii_digit()))
+        }
+        _ => false,
+    };
+    let mut elsewhere =
+        assignments().filter(|(base, _)| !have_their_own.contains(&function_of(base)));
+    Some(elsewhere.all(|(_, place)| is_a_number(place)))
 }
 
 /// The script with an assignment in place of each `local` for the variable `name`. All else stands
