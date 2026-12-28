@@ -2196,7 +2196,7 @@ reads `010` as each shell does. It is 8 in arithmetic, except in ksh, mksh and z
 It is 10 in `[ ]`, except in posh, and in `[[ ]]`, except in bash, osh and brush.
 The harness removes one of these from the oracle's
 findings when `withheld_equal_constant_warnings` in
-`crates/rshellcheck-core/src/analytics/mod.rs` reports the same one.
+`crates/conformance/src/deviations/differences.rs` reports the same one.
 
 A string with an escape that shells read differently, such as `$'\cA'`, only
 equals the same text. For bash the port reads `\c` and a letter as bash does, so
@@ -2291,7 +2291,7 @@ port knows the variables that `rc.common` and the `service.sh` it sources read, 
 that it sets. Any other variable still gets the warning, and so does one that is
 `local` to a function or set in a subshell. The harness removes one of these from
 the oracle's findings when `withheld_rc_common_warnings` in
-`crates/rshellcheck-core/src/analytics/mod.rs` reports the same one.
+`crates/conformance/src/deviations/differences.rs` reports the same one.
 
 ---
 
@@ -2321,7 +2321,7 @@ function, a nameref, `eval`, `printf -v`, `read`, `${!name}` and an array of nam
 these warnings. Where only a subshell sets the variable, as in `(printf -v "$n" 5; echo "$x"); echo "$x"`,
 it warns at the first place that the subshell does not come to: the last `$x` here, which bash leaves
 empty. The harness accepts such a difference when `variables_by_name` in
-`crates/rshellcheck-core/src/analytics/mod.rs` reports the same one.
+`crates/conformance/src/deviations/differences.rs` reports the same one.
 
 ---
 
@@ -2609,7 +2609,7 @@ keeps the two apart where the braces hold more than one element. Bash makes no r
 of those, and there is no variable. `{1..'$n'}` is a range that does not work, and both tools
 warn. So they do for `{a,1..$n}`. The harness removes one of these from the oracle's
 findings when `withheld_brace_expansion_warnings` in
-`crates/rshellcheck-core/src/analytics/mod.rs` reports the same one.
+`crates/conformance/src/deviations/differences.rs` reports the same one.
 
 ## SC2128: the function and the file that run now
 
@@ -2635,7 +2635,7 @@ the function that runs now, and that of `BASH_SOURCE` its file. That is what a s
 for with `$FUNCNAME`, and the rest of the call stack is not lost by mistake. The warning stays
 for the other arrays of bash, such as `PIPESTATUS`, and for an array of the script itself,
 also one with the name `FUNCNAME`. The harness removes one of these from the oracle's findings when `withheld_array_warnings` in
-`crates/rshellcheck-core/src/analytics/mod.rs` reports the same one.
+`crates/conformance/src/deviations/differences.rs` reports the same one.
 
 ---
 
@@ -2680,7 +2680,7 @@ place of the expansion. That knows subshells, the variables of a caller and
 `shopt -s localvar_inherit`. It gives one warning, at `$all`.
 
 The harness adds and removes the findings that `arrays_by_flow` in
-`crates/rshellcheck-core/src/analytics/mod.rs` names, and compares the rest.
+`crates/conformance/src/deviations/differences.rs` names, and compares the rest.
 
 ## The text of a here document
 
@@ -2836,7 +2836,7 @@ The second adds the same warning at 1:16-1:42 and withholds SC2064, so it needs
 this class and `stable-trap-variables` together.
 
 The harness removes an SC9002 from the port's findings when the oracle lacks it
-and `cleanup_trap_warnings` in `crates/rshellcheck-core/src/analytics/mod.rs`
+and `cleanup_trap_warnings` in `crates/conformance/src/deviations/differences.rs`
 reports a warning with the same span and message for the script. That
 function runs the port's own SC9002 check over the AST. The rest must equal the
 oracle's findings, or satisfy another class. An unparsable script counts as a

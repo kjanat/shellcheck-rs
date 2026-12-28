@@ -43,7 +43,6 @@ use crate::checks::finding::Out;
 use crate::checks::registry::Check;
 use crate::checks::registry::Checker;
 use crate::facts::context::Parameters;
-use crate::interface::PositionedComment;
 use crate::script::literals::basename;
 use crate::script::literals::get_literal_string;
 use crate::script::literals::only_literal_string;
@@ -101,7 +100,6 @@ use crate::checks::commands::time::check_timed_command;
 use crate::checks::commands::tr::check_tr;
 use crate::checks::commands::trap::check_nonportable_signals;
 use crate::checks::commands::trap::check_trap_quotes;
-use crate::checks::commands::trap::withheld_trap_quotes;
 use crate::checks::commands::unset::check_unset_globs;
 use crate::checks::commands::xargs::check_xargs_dashi;
 use CommandName::Basename;
@@ -316,18 +314,6 @@ fn all_checks() -> Vec<CommandCheck> {
         checks.push(check_sudo_redirect(cmd));
     }
     checks
-}
-
-/// The SC2064 warnings the port withholds for trap actions whose plain
-/// variables its analysis judges stable.
-#[must_use]
-pub fn withheld_trap_warnings(params: &Parameters) -> Vec<PositionedComment> {
-    let check = withheld_trap_quotes();
-    crate::checker::findings_of(params, |out| {
-        params
-            .root
-            .visit_preorder(&mut |t| check.run(params, t, out));
-    })
 }
 
 /// `getChecker commandChecks`: adds every command check to `c` as one node check.

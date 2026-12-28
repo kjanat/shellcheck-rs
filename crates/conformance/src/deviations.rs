@@ -47,6 +47,7 @@ use crate::oracle::Oracle;
 use crate::recent::Recent;
 
 mod by_shell;
+mod differences;
 mod directives;
 mod equal_scripts;
 mod failed_tests;
@@ -756,31 +757,31 @@ const WITHHELD: &[(&Deviation, &[i64], OwnWarnings)] = &[
     (
         &STABLE_TRAP_VARIABLES,
         &[2064],
-        rshellcheck_core::checks::commands::withheld_trap_warnings,
+        differences::withheld_trap_warnings,
     ),
     (
         &VARIABLES_OF_RC_COMMON,
         &[2034, 2153, 2154],
-        rshellcheck_core::analytics::withheld_rc_common_warnings,
+        differences::withheld_rc_common_warnings,
     ),
     (&VARIABLES_BY_NAME, &[2034, 2153, 2154], |params| {
-        rshellcheck_core::analytics::variables_by_name(params).withheld
+        differences::variables_by_name(params).withheld
     }),
     (
         &EQUAL_CONSTANTS,
         &[2055, 2056, 2252, 2333, 2334],
-        rshellcheck_core::analytics::withheld_equal_constant_warnings,
+        differences::withheld_equal_constant_warnings,
     ),
     (
         &BRACE_LIST_WITH_A_DOLLAR,
         &[2051, 2175],
-        rshellcheck_core::analytics::withheld_brace_expansion_warnings,
+        differences::withheld_brace_expansion_warnings,
     ),
     (&ARRAYS_BY_FLOW, &ARRAY_CODES, |params| {
-        rshellcheck_core::analytics::arrays_by_flow(params).withheld
+        differences::arrays_by_flow(params).withheld
     }),
     (&FUNCTION_TAIL_CD, &[2164], |params| {
-        rshellcheck_core::analytics::returned_directory_changes(params).withheld
+        differences::returned_directory_changes(params).withheld
     }),
 ];
 
@@ -789,16 +790,16 @@ const ADDED: &[(&Deviation, &[i64], OwnWarnings)] = &[
     (
         &SIGNAL_ONLY_CLEANUP_TRAP,
         &[9002],
-        rshellcheck_core::analytics::cleanup_trap_warnings,
+        differences::cleanup_trap_warnings,
     ),
     (&VARIABLES_BY_NAME, &[2153, 2154], |params| {
-        rshellcheck_core::analytics::variables_by_name(params).added
+        differences::variables_by_name(params).added
     }),
     (&ARRAYS_BY_FLOW, &ARRAY_CODES, |params| {
-        rshellcheck_core::analytics::arrays_by_flow(params).added
+        differences::arrays_by_flow(params).added
     }),
     (&FUNCTION_TAIL_CD, &[2164], |params| {
-        rshellcheck_core::analytics::returned_directory_changes(params).added
+        differences::returned_directory_changes(params).added
     }),
 ];
 

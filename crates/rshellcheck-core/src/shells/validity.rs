@@ -33,6 +33,12 @@ pub struct Rule {
     pub outcome: Outcome,
 }
 
+/// Every recorded cell.
+#[must_use]
+pub const fn recorded() -> &'static [Rule] {
+    RULES
+}
+
 impl Dialect {
     /// Whether the shell does not have what the `SC30xx` code `code` is about. For `sh`, that is whatever
     /// POSIX does not have.
@@ -50,24 +56,10 @@ impl Dialect {
     }
 }
 
-/// Every code the recorded table drops for an added dialect, by dialect and code.
+/// Whether a finding with `code` says something about the shell: some run showed the bug, or none
+/// showed that the shell lacks it.
 #[must_use]
-pub fn dropped() -> Vec<(Dialect, i64)> {
-    dropped_by(RULES)
-}
-
-fn dropped_by(rules: &[Rule]) -> Vec<(Dialect, i64)> {
-    let mut pairs: Vec<(Dialect, i64)> = rules
-        .iter()
-        .map(|r| (r.dialect, r.code))
-        .filter(|&(dialect, code)| !applies_by(rules, code, dialect))
-        .collect();
-    pairs.sort_unstable_by_key(|&(dialect, code)| (dialect.name(), code));
-    pairs.dedup();
-    pairs
-}
-
-pub(crate) fn applies_by(rules: &[Rule], code: i64, dialect: Dialect) -> bool {
+pub fn applies_by(rules: &[Rule], code: i64, dialect: Dialect) -> bool {
     let mut absent = false;
     for rule in rules
         .iter()
@@ -87,8 +79,6 @@ mod tests {
     use super::Outcome;
     use super::Rule;
     use super::applies_by;
-    use super::dropped;
-    use super::dropped_by;
     use crate::shells::dialect::Dialect;
 
     const fn rule(code: i64, dialect: Dialect, version: &'static str, outcome: Outcome) -> Rule {
@@ -139,27 +129,5 @@ mod tests {
             let rules = [rule(2086, Dialect::Osh, "0.38.0", outcome)];
             assert!(applies_by(&rules, 2086, Dialect::Osh), "{outcome:?}");
         }
-    }
-
-    #[test]
-    fn dropped_lists_each_dialect_code_pair_once_when_no_version_reproduces() {
-        let rules = [
-            rule(2086, Dialect::Zsh, "5.8.1", Outcome::Absent),
-            rule(2086, Dialect::Zsh, "5.9", Outcome::Absent),
-            rule(2046, Dialect::Zsh, "5.9", Outcome::Absent),
-            rule(2046, Dialect::Zsh, "5.8.1", Outcome::Reproduces),
-            rule(2016, Dialect::Mksh, "R59c", Outcome::Absent),
-            rule(2016, Dialect::Osh, "0.38.0", Outcome::Differs),
-        ];
-        assert_eq!(
-            dropped_by(&rules),
-            [(Dialect::Mksh, 2016), (Dialect::Zsh, 2086)]
-        );
-    }
-
-    #[test]
-    fn the_recorded_table_drops_sc2086_for_zsh() {
-        assert!(dropped().contains(&(Dialect::Zsh, 2086)));
-        assert!(!dropped().iter().any(|&(dialect, _)| !dialect.is_added()));
     }
 }

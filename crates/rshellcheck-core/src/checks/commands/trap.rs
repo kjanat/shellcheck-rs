@@ -8,6 +8,7 @@ use crate::checks::commands::unreachable::is_unreachable;
 use crate::checks::finding::Out;
 use crate::checks::finding::err;
 use crate::checks::finding::warn;
+use crate::checks::registry::Check;
 use crate::facts::commands::get_command_name;
 use crate::facts::commands::get_command_name_and_token;
 use crate::facts::commands::is_flag;
@@ -494,6 +495,7 @@ impl Functions {
     }
 }
 
+/// SC9002: a trap that cleans up on a signal, where no trap of that shell cleans up at `EXIT`.
 pub fn check_cleanup_traps(params: &Parameters, root: &Token, out: &mut Out) {
     let functions = LazyCell::new(|| Functions::of(params, root));
     // The walk reports a nested scope as soon as it finishes collecting it,
@@ -813,27 +815,32 @@ fn is_readonly(params: &Parameters, id: Id, name: &str) -> bool {
         .unwrap_or(false)
 }
 
-fn trap_quotes(withheld: bool) -> CommandCheck {
+pub fn check_trap_quotes() -> CommandCheck {
+    trap_quotes(false)
+}
+
+/// SC2064 for the variables in the actions of all traps: those that can change until the trap runs, or
+/// the `stable` ones.
+pub fn variables_in_traps(params: &Parameters, stable: bool, out: &mut Out) {
+    let check = trap_quotes(stable);
+    params
+        .root
+        .visit_preorder(&mut |t| check.run(params, t, out));
+}
+
+fn trap_quotes(stable: bool) -> CommandCheck {
     CommandCheck::new(Exactly("trap"), move |params, t, out| {
-        for (r, stable) in trap_quote_expansions(params, t) {
-            if stable == withheld {
+        for (expansion, is_stable) in trap_quote_expansions(params, t) {
+            if is_stable == stable {
                 warn(
                     out,
-                    r.id(),
+                    expansion.id(),
                     2064,
                     "Use single quotes, otherwise this expands now rather than when signalled.",
                 );
             }
         }
     })
-}
-
-pub fn check_trap_quotes() -> CommandCheck {
-    trap_quotes(false)
-}
-
-pub fn withheld_trap_quotes() -> CommandCheck {
-    trap_quotes(true)
 }
 
 pub fn check_nonportable_signals() -> CommandCheck {

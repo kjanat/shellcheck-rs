@@ -8,7 +8,6 @@ use crate::checks::finding::warn;
 use crate::checks::registry::ForShell;
 use crate::facts::commands::get_closest_command;
 use crate::facts::context::Parameters;
-use crate::interface::PositionedComment;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
 use crate::shells::feature::Feature;
@@ -27,25 +26,15 @@ fn brace_expansion_vars(p: &Parameters, t: &Token, out: &mut Out) {
     });
 }
 
-/// The SC2051 and SC2175 of ShellCheck that the port withholds, for a `$` that is only text in one of
-/// several elements, as in `{a,'$..2'}`. The shell takes no range for one of those.
+/// Whether an element of a list in braces has an expansion next to a `..`.
 #[must_use]
-pub fn withheld_brace_expansion_warnings(p: &Parameters) -> Vec<PositionedComment> {
-    crate::checker::findings_of(p, |out| {
-        p.root.visit_preorder(&mut |t| {
-            brace_expansion_vars_where(p, t, out, |list, element| {
-                list.len() > 1 && !has_range_with_an_expansion(element)
-            });
-        });
-    })
-}
-
-fn has_range_with_an_expansion(element: &Token) -> bool {
+pub fn has_range_with_an_expansion(element: &Token) -> bool {
     let s = brace_element_to_string(element, EXPANSION);
     s.contains("\0..") || s.contains("..\0")
 }
 
-fn brace_expansion_vars_where(
+/// SC2051 and SC2175 for the elements of `t` that `is_reported` picks.
+pub fn brace_expansion_vars_where(
     p: &Parameters,
     t: &Token,
     out: &mut Out,

@@ -49,6 +49,7 @@ pub fn check_unused_assignments(params: &Parameters, root: &Token, out: &mut Out
     unused_assignments_except(params, root, ALL_HIDDEN, out);
 }
 
+/// SC2034, where only what `hidden` counts reads a variable without its name.
 pub fn unused_assignments_except(params: &Parameters, root: &Token, hidden: Hidden, out: &mut Out) {
     if params.has_allexport() {
         return;

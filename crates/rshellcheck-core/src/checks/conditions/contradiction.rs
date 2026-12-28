@@ -20,10 +20,11 @@ use crate::script::tree::Token;
 use crate::shells::feature::Feature;
 
 /// Two tests of one value against two constants.
-struct TwoConstants {
-    warning: TokenComment,
+pub struct TwoConstants {
+    /// That it is always true, or always false.
+    pub warning: TokenComment,
     /// The value can equal both constants, such as `1` and `"1"`, or `1` and `2` for `a++`.
-    can_equal_both: bool,
+    pub can_equal_both: bool,
 }
 
 /// SC2055 / SC2056 / SC2252 — `checkOrNeq`. ShellCheck also warns where the value can equal both.
@@ -38,16 +39,8 @@ pub fn check_and_eq(params: &Parameters, t: &Token, out: &mut Out) {
     out.extend(found.map(|found| found.warning));
 }
 
-/// The warnings that `check_or_neq` and `check_and_eq` withhold.
-pub fn withheld_equal_constants(params: &Parameters, t: &Token, out: &mut Out) {
-    let found = two_constants(params, t, true)
-        .or_else(|| two_constants(params, t, false))
-        .filter(|found| found.can_equal_both);
-    out.extend(found.map(|found| found.warning));
-}
-
 /// Two tests of one value, each with a constant, of which one always fits (`is_or`) or never both.
-fn two_constants(params: &Parameters, t: &Token, is_or: bool) -> Option<TwoConstants> {
+pub fn two_constants(params: &Parameters, t: &Token, is_or: bool) -> Option<TwoConstants> {
     use InnerToken::T_AndIf;
     use InnerToken::T_OrIf;
     use InnerToken::TA_Binary;

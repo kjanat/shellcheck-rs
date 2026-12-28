@@ -32,13 +32,14 @@ belongs.
 ## Layout
 
 The checker is `crates/rshellcheck-core/src`. Each folder answers one question.
-The code is moving to this layout. Put new code where it belongs here, also when
-the code around it has not moved yet.
+Put new code where it belongs here.
 
 ```text
 shells/              What can each shell do?
-  mod.rs               the enum `Feature`, the trait `Shell`, and the choice by name
+  feature.rs           everything that shells differ in, as the enum `Feature`
+  shell.rs             the trait `Shell`: what each shell answers
   bash.rs, zsh.rs, …   one file per shell, with its features and its behavior
+  dialect.rs           the names of the shells, and the choice by name
   validity.rs          what the recorded runs of each shell showed
 
 script/              What does the script say?
@@ -46,6 +47,7 @@ script/              What does the script say?
   parser/              text to tree
   literals.rs          the text of a word that has nothing to expand
   which_shell.rs       the shell that the script is for
+  editor_config.rs     the directives in an EditorConfig file
 
 facts/               What is true about this script?
   commands.rs          a command's name, options and arguments
@@ -67,11 +69,15 @@ checks/              What is wrong with it?
   optional.rs          the checks that a user can turn on
 
 report/              How do we tell the user?
-                       positions, ignored codes, order
+  places.rs            where a finding is in the script
+  turned_off.rs        the findings that a directive or an option turns off
+  codes_per_shell.rs   the findings that say nothing about this shell
+  syntax_errors.rs     how a syntax error reads
+  order.rs             the order of the findings
 ```
 
 Three kinds of files stay next to the folders: the public types that all folders
-use (`interface.rs`), the function that runs the steps in order, and tools that
+use (`interface.rs`), the function that runs the steps in order (`checker.rs`), and tools that
 know nothing about shell scripts, such as the hasher.
 
 ### Rules

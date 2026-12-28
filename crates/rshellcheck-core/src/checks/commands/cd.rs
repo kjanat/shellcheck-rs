@@ -20,16 +20,13 @@ use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
 use crate::shells::feature::Feature;
 
+/// SC2164, unless a function returns the status.
 pub fn check_unchecked_cd_pushd_popd(params: &Parameters, t: &Token, out: &mut Out) {
     directory_changes_unless(is_last_command_in_function, params, t, out);
 }
 
-/// The check as ShellCheck has it.
-pub fn directory_changes_by_place(params: &Parameters, t: &Token, out: &mut Out) {
-    directory_changes_unless(is_last_command_by_place, params, t, out);
-}
-
-fn directory_changes_unless(
+/// SC2164 for a `cd`, `pushd` or `popd`, unless `is_returned` says that a function returns its status.
+pub fn directory_changes_unless(
     is_returned: fn(&Parameters, &Token) -> bool,
     params: &Parameters,
     t: &Token,
@@ -159,29 +156,17 @@ fn is_safe_dir(t: &Token) -> bool {
     o.len() == 2 && matches_safe_dir(&o[1])
 }
 
-/// `isLastCommandInFunction`: whether the last command of a function in braces holds `t`, whatever
-/// becomes of its status.
-fn is_last_command_by_place(params: &Parameters, t: &Token) -> bool {
-    let mut child = t;
-    while let Some(parent) = params.parent(child) {
-        if let InnerToken::T_BraceGroup(commands) = &*parent.inner
-            && is_body_of_a_function(params, parent)
-        {
-            return ends_with(commands, child)
-                || is_followed_by_status_passthrough(commands, child);
-        }
-        child = parent;
-    }
-    false
-}
-
-fn is_body_of_a_function(params: &Parameters, t: &Token) -> bool {
+/// Whether `t` is the body of a function, such as the braces of `f() { ..; }`.
+#[must_use]
+pub fn is_body_of_a_function(params: &Parameters, t: &Token) -> bool {
     params
         .parent(t)
         .is_some_and(|f| matches!(&*f.inner, InnerToken::T_Function { .. }))
 }
 
-fn ends_with(commands: &[Token], child: &Token) -> bool {
+/// Whether `child` is the last one of `commands`.
+#[must_use]
+pub fn ends_with(commands: &[Token], child: &Token) -> bool {
     commands.last().is_some_and(|last| last.id() == child.id())
 }
 
@@ -367,7 +352,8 @@ fn a_redirection_takes_the_status(params: &Parameters, command: &Token) -> Optio
 /// Upstream's second `checkUncheckedCdPushdPopd` function-body case: `child`
 /// is followed by exactly one more command, a bare `return` or `exit`, or one
 /// passing `$?`. Either hands the status of `child` to the caller.
-fn is_followed_by_status_passthrough(commands: &[Token], child: &Token) -> bool {
+#[must_use]
+pub fn is_followed_by_status_passthrough(commands: &[Token], child: &Token) -> bool {
     let Some(at) = commands.iter().position(|c| c.id() == child.id()) else {
         return false;
     };

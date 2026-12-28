@@ -1,3 +1,6 @@
+use rshellcheck_core::shells::validity::Rule;
+use rshellcheck_core::shells::validity::applies_by;
+use rshellcheck_core::shells::validity::recorded;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -58,8 +61,19 @@ fn added() -> impl Iterator<Item = Dialect> {
     Dialect::ALL.into_iter().filter(|d| d.is_added())
 }
 
+/// Every code that `rules` drop for an added dialect, by dialect and code.
+fn dropped_codes(rules: &[Rule]) -> Vec<(Dialect, i64)> {
+    let mut pairs: Vec<(Dialect, i64)> = rules
+        .iter()
+        .map(|r| (r.dialect, r.code))
+        .filter(|&(dialect, code)| !applies_by(rules, code, dialect))
+        .collect();
+    pairs.sort_unstable_by_key(|&(dialect, code)| (dialect.name(), code));
+    pairs.dedup();
+    pairs
+}
 pub fn collect(args: &Args) -> Result<Findings, String> {
-    let dropped = rshellcheck_core::shells::validity::dropped()
+    let dropped = dropped_codes(recorded())
         .into_iter()
         .map(|(dialect, code)| (dialect.name().to_string(), code))
         .collect();
@@ -343,6 +357,7 @@ pub fn explain(before: &Findings, after: &Findings) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rshellcheck_core::shells::validity::Outcome;
 
     fn finding(code: i64, line: i64, message: &str) -> Finding {
         Finding {
@@ -524,5 +539,39 @@ mod tests {
         };
         let json = serde_json::to_string(&findings).unwrap();
         assert_eq!(serde_json::from_str::<Findings>(&json).unwrap(), findings);
+    }
+
+    const fn rule(code: i64, dialect: Dialect, version: &'static str, outcome: Outcome) -> Rule {
+        Rule {
+            code,
+            dialect,
+            version,
+            outcome,
+        }
+    }
+
+    #[test]
+    fn dropped_lists_each_dialect_code_pair_once_when_no_version_reproduces() {
+        let rules = [
+            rule(2086, Dialect::Zsh, "5.8.1", Outcome::Absent),
+            rule(2086, Dialect::Zsh, "5.9", Outcome::Absent),
+            rule(2046, Dialect::Zsh, "5.9", Outcome::Absent),
+            rule(2046, Dialect::Zsh, "5.8.1", Outcome::Reproduces),
+            rule(2016, Dialect::Mksh, "R59c", Outcome::Absent),
+            rule(2016, Dialect::Osh, "0.38.0", Outcome::Differs),
+        ];
+        assert_eq!(
+            dropped_codes(&rules),
+            [(Dialect::Mksh, 2016), (Dialect::Zsh, 2086)]
+        );
+    }
+    #[test]
+    fn the_recorded_table_drops_sc2086_for_zsh() {
+        assert!(dropped_codes(recorded()).contains(&(Dialect::Zsh, 2086)));
+        assert!(
+            !dropped_codes(recorded())
+                .iter()
+                .any(|&(dialect, _)| !dialect.is_added())
+        );
     }
 }

@@ -183,7 +183,7 @@ impl Dialect {
     }
 
     /// The variables that are an array from the start.
-    pub(crate) fn array_variables(self) -> impl Iterator<Item = &'static str> {
+    pub fn array_variables(self) -> impl Iterator<Item = &'static str> {
         let shell = self.shell();
         let names = ARRAY_VARIABLES.iter().copied();
         names.filter(move |name| shell.sets_the_array(name))

@@ -43,11 +43,11 @@ fn is_run_by_rc_common(root: &Token) -> bool {
 
 /// What sets or reads a variable without its name in the script.
 #[derive(Clone, Copy)]
-pub(crate) struct Hidden {
+pub struct Hidden {
     /// Whether `/etc/rc.common` counts.
-    by_rc_common: bool,
+    pub by_rc_common: bool,
     /// Whether `eval`, a nameref, and what else gets the name as a text, count.
-    pub(crate) by_name: bool,
+    pub by_name: bool,
 }
 
 impl Hidden {
@@ -65,18 +65,9 @@ impl Hidden {
     }
 }
 
-pub(crate) const ALL_HIDDEN: Hidden = Hidden {
+/// Both, as the checks have it.
+pub const ALL_HIDDEN: Hidden = Hidden {
     by_rc_common: true,
-    by_name: true,
-};
-
-pub(crate) const HIDDEN_BY_RC_COMMON: Hidden = Hidden {
-    by_rc_common: true,
-    by_name: false,
-};
-
-pub(crate) const HIDDEN_BY_NAME: Hidden = Hidden {
-    by_rc_common: false,
     by_name: true,
 };
 

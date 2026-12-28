@@ -30,10 +30,8 @@ pub mod report;
 pub mod script;
 pub mod shells;
 
-pub mod analytics;
 pub mod checker;
 pub mod checks;
-pub mod editor_config;
 pub mod idhash;
 pub mod regex_lib;
 pub mod tdfa;
@@ -56,6 +54,7 @@ pub use shells::dialect::Dialect;
 pub use facts::control_flow as cfg;
 pub use facts::data_flow as cfg_analysis;
 pub use facts::last_commands;
+pub use script::editor_config;
 pub use script::parser;
 pub use script::syntax_error;
 pub use script::tree as ast;

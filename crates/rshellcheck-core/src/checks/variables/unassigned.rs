@@ -46,6 +46,7 @@ pub fn check_unassigned_references_impl(
     unassigned_references_except(params, root, ALL_HIDDEN, out, include_globals);
 }
 
+/// SC2153 and SC2154, where only what `hidden` counts sets a variable without its name.
 pub fn unassigned_references_except(
     params: &Parameters,
     root: &Token,

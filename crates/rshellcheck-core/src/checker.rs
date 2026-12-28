@@ -3,28 +3,28 @@
 
 use crate::checks::optional;
 use crate::checks::registry;
-use crate::facts::context::Parameters;
 use crate::facts::context::get_enable_directives;
 use crate::facts::context::make_parameters_as;
 use crate::interface::CheckResult;
 use crate::interface::CheckSpec;
-use crate::interface::Code;
-use crate::interface::Comment;
 use crate::interface::NoExternalSources;
-use crate::interface::Position;
 use crate::interface::PositionedComment;
-use crate::interface::Severity;
 use crate::interface::System;
-use crate::interface::TokenComment;
 use crate::report::codes_per_shell;
+use crate::report::order::in_order;
+use crate::report::places::note_to_positioned;
+use crate::report::places::token_to_position;
+use crate::report::syntax_errors::clarify_parse_errors;
+use crate::report::syntax_errors::withhold_refusals_with_another_error;
+use crate::report::turned_off::Silencers;
+use crate::report::turned_off::annotation_ignores;
+use crate::report::turned_off::should_include;
 use crate::script::parser::DetailedParse;
-use crate::script::parser::ParseNote;
 use crate::script::parser::ParseOutput;
 use crate::script::parser::ParseSpec;
 use crate::script::parser::parse_script_as;
 use crate::script::parser::refusals_of_bash;
 use crate::script::syntax_error::SyntaxError;
-use crate::script::tree::Id;
 use crate::script::which_shell::determine_dialect;
 use crate::script::which_shell::shell_from_filename;
 use crate::shells::dialect::Dialect;
@@ -194,237 +194,13 @@ impl<'spec> ParsedScript<'spec> {
         positioned.retain(|pc| should_include(pc, spec));
         withhold_refusals_with_another_error(&mut positioned);
 
-        // Sort by (file, line, column, severity, code, message), then nub away
-        // exact duplicates and preserve the first occurrence. Upstream nubs
-        // first, with the same result. Duplicates share a key, and the stable
-        // sort leaves each run of one key in its original order.
-        positioned.sort_by(|a, b| order_key(a).cmp(&order_key(b)));
-        positioned = nub_sorted(positioned);
-
         CheckResult {
             filename: spec.filename.clone(),
-            comments: positioned,
+            comments: in_order(positioned),
             dataflow_error,
             sources: parse.sources,
         }
     }
-}
-
-/// Drop an SC9003 where another error already covers its text. SC2148 stands at the start of any
-/// script without a shebang.
-fn withhold_refusals_with_another_error(comments: &mut Vec<PositionedComment>) {
-    let errors: Vec<(Position, Position)> = comments
-        .iter()
-        .filter(|other| {
-            other.comment.severity == Severity::ErrorC
-                && other.comment.code != 9003
-                && other.comment.code != 2148
-        })
-        .map(|other| (other.start.clone(), other.end.clone()))
-        .collect();
-    comments.retain(|refusal| {
-        refusal.comment.code != 9003
-            || !errors
-                .iter()
-                .any(|(start, end)| *start <= refusal.start && refusal.start <= *end)
-    });
-}
-
-/// Improve presentation only: diagnostic positions and parsing decisions stay
-/// unchanged, and no new finding is introduced by this optional check.
-fn clarify_parse_errors(notes: &mut Vec<ParseNote>) {
-    let failed_at: Vec<_> = notes
-        .iter()
-        .filter(|n| n.code == 1073)
-        .map(|n| n.start.clone())
-        .collect();
-    // Failed alternatives can leave two context frames at the same opening
-    // token. Naming a nonexistent enclosing command is less useful than just
-    // showing the actual failing construct there.
-    notes.retain(|n| n.code != 1009 || !failed_at.contains(&n.start));
-    let arithmetic = notes.iter().any(|n| {
-        n.code == 1073 && (n.message.contains("arithmetic") || n.message.contains("((..))"))
-    });
-    for note in notes {
-        if note.code == 1073 {
-            note.message = note.message.replace(
-                "ksh-style ${ ..; } command expansion",
-                "${ ..; } command expansion (commands followed by '; }')",
-            );
-        }
-        // Neither names what was unexpected.
-        let is_empty = matches!(
-            note.message.trim(),
-            "Fix any mentioned problems and try again."
-                | "Unexpected . Fix any mentioned problems and try again."
-        );
-        if note.code == 1072 && is_empty {
-            note.message = if arithmetic {
-                "Incomplete arithmetic expression. Check for a missing operand or closing parenthesis."
-            } else {
-                "Unexpected token or end of input. Check the syntax of the construct identified above."
-            }.into();
-        }
-    }
-}
-
-/// Port of `filterByAnnotation` / `isAnnotationIgnoringCode`: a comment is
-/// ignored if any ancestor `T_Annotation` disables its code -- or if it comes
-/// from inside a sourced file (`T_Include`) and `--check-sourced` was not given
-/// (`shouldIgnoreFor _ T_Include {} = not $ asCheckSourced asSpec`).
-fn annotation_ignores(
-    params: &Parameters,
-    silencers: &mut Silencers,
-    id: Id,
-    code: Code,
-    check_sourced: bool,
-) -> bool {
-    use crate::script::tree::Annotation;
-    use crate::script::tree::InnerToken;
-    // Walk from the comment's token up to the root via the parent map, checking
-    // each ancestor token (getPath semantics). Only annotations and includes
-    // can decide, and the walk visits only those.
-    let mut at = silencers.nearest(params, id);
-    while let Some(sid) = at {
-        if let Some(tok) = params.id_map.get(&sid) {
-            if !check_sourced && matches!(&*tok.inner, InnerToken::T_Include(_)) {
-                return true;
-            }
-            if let InnerToken::T_Annotation { annotations, .. } = &*tok.inner {
-                for a in annotations {
-                    if let Annotation::DisableComment(from, to) = a
-                        && code >= *from
-                        && code < *to
-                    {
-                        return true;
-                    }
-                }
-            }
-        }
-        at = silencers.nearest(params, sid);
-    }
-    false
-}
-
-/// Maps an id to its nearest strict ancestor that is a `T_Annotation` or a
-/// `T_Include`. [`annotation_ignores`] asks only about those tokens.
-/// Lookups fill the map, and every token a lookup passes gets the same
-/// answer.
-#[derive(Default)]
-struct Silencers(crate::idhash::IdMap<Id, Option<Id>>);
-
-impl Silencers {
-    fn nearest(&mut self, params: &Parameters, id: Id) -> Option<Id> {
-        use crate::script::tree::InnerToken;
-        let silences = |pid: &Id| {
-            params.id_map.get(pid).is_some_and(|t| {
-                matches!(
-                    &*t.inner,
-                    InnerToken::T_Annotation { .. } | InnerToken::T_Include(_)
-                )
-            })
-        };
-        let mut climbed = Vec::new();
-        let mut cur = id;
-        let answer = loop {
-            if let Some(&known) = self.0.get(&cur) {
-                break known;
-            }
-            climbed.push(cur);
-            match params.parent_map.get(&cur) {
-                None => break None,
-                Some(pid) if silences(pid) => break Some(*pid),
-                Some(&pid) => cur = pid,
-            }
-        };
-        for c in climbed {
-            self.0.insert(c, answer);
-        }
-        answer
-    }
-}
-
-fn note_to_positioned(n: &ParseNote) -> PositionedComment {
-    PositionedComment {
-        start: n.start.clone(),
-        end: n.end.clone(),
-        comment: Comment {
-            severity: n.severity,
-            code: n.code,
-            message: n.message.clone(),
-        },
-        fix: None,
-    }
-}
-
-/// The findings of `check`, with their places in the script.
-pub(crate) fn findings_of(
-    params: &crate::facts::context::Parameters,
-    check: impl FnOnce(&mut crate::checks::finding::Out),
-) -> Vec<PositionedComment> {
-    let mut out = Vec::new();
-    check(&mut out);
-    out.iter()
-        .map(|tc| token_to_position(tc, &params.token_positions))
-        .collect()
-}
-
-pub(crate) fn token_to_position(
-    tc: &TokenComment,
-    positions: &std::collections::BTreeMap<Id, (Position, Position)>,
-) -> PositionedComment {
-    let (start, end) = positions.get(&tc.id).cloned().unwrap_or_default();
-    PositionedComment {
-        start,
-        end,
-        comment: tc.comment.clone(),
-        fix: tc.fix.clone(),
-    }
-}
-
-fn should_include(pc: &PositionedComment, spec: &CheckSpec) -> bool {
-    let code = pc.comment.code;
-    let severity = pc.comment.severity;
-    if severity > spec.min_severity {
-        return false;
-    }
-    spec.included_warnings.as_ref().map_or_else(
-        || !spec.excluded_warnings.contains(&code),
-        |included| included.contains(&code),
-    )
-}
-
-/// `nub` for comments sorted by [`order_key`]. A duplicate can only follow
-/// its first occurrence inside their run of equal keys.
-fn nub_sorted(v: Vec<PositionedComment>) -> Vec<PositionedComment> {
-    let mut out: Vec<PositionedComment> = Vec::with_capacity(v.len());
-    // The index in `out` where the run of the last comment's key begins.
-    let mut run = 0;
-    for pc in v {
-        if out
-            .get(run)
-            .is_some_and(|first| order_key(first) != order_key(&pc))
-        {
-            run = out.len();
-        }
-        if !out[run..].iter().any(|x| x == &pc) {
-            out.push(pc);
-        }
-    }
-    out
-}
-
-type OrderKey<'a> = (&'a str, i64, i64, Severity, Code, &'a str);
-
-fn order_key(pc: &PositionedComment) -> OrderKey<'_> {
-    (
-        &pc.start.file,
-        pc.start.line,
-        pc.start.column,
-        pc.comment.severity,
-        pc.comment.code,
-        &pc.comment.message,
-    )
 }
 
 #[cfg(test)]
@@ -2577,133 +2353,11 @@ mod source_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Text about `((..))` in another comment says nothing about what failed.
-    #[test]
-    fn only_the_construct_that_failed_makes_an_error_arithmetic() {
-        let note = |code, message: &str| ParseNote {
-            start: Position::default(),
-            end: Position::default(),
-            severity: Severity::ErrorC,
-            code,
-            message: message.into(),
-        };
-        for (code, construct, expected) in [
-            (
-                1073,
-                "Couldn't parse this $((..)) expression.",
-                "Incomplete arithmetic",
-            ),
-            (1134, "Bad value `((..))'.", "Unexpected token"),
-        ] {
-            let failure = note(1072, "Fix any mentioned problems and try again.");
-            let mut notes = vec![note(code, construct), failure];
-            clarify_parse_errors(&mut notes);
-            assert!(notes[1].message.starts_with(expected), "{code}: {notes:?}");
-        }
-    }
+    use crate::interface::Severity;
 
     use crate::facts::context::INJECTED_DATAFLOW_ERROR;
     use crate::facts::control_flow::InternalError;
     use crate::interface::ExtendedAnalysisMode;
-
-    #[test]
-    fn annotation_ignores_equals_the_plain_climb() {
-        use crate::script::tree::Annotation;
-        use crate::script::tree::InnerToken;
-        let params = crate::test_support::params_for(
-            "# shellcheck disable=SC2034\n\
-             f() {\n\
-               # shellcheck disable=SC2086\n\
-               { echo $a; x=1\n\
-                 # shellcheck disable=SC2154,SC2016\n\
-                 echo '$b' $c; }\n\
-               echo $d\n\
-             }\n\
-             # shellcheck disable=SC2046\n\
-             echo $(ls) $e\n",
-        );
-        let climb = |id, code| {
-            let mut cur = id;
-            while let Some(&pid) = params.parent_map.get(&cur) {
-                if let Some(tok) = params.id_map.get(&pid)
-                    && let InnerToken::T_Annotation { annotations, .. } = &*tok.inner
-                    && annotations.iter().any(|a| {
-                        matches!(a, Annotation::DisableComment(from, to) if code >= *from && code < *to)
-                    })
-                {
-                    return true;
-                }
-                cur = pid;
-            }
-            false
-        };
-        let mut silencers = Silencers::default();
-        let (mut ignored, mut reported) = (0, 0);
-        for _ in 0..2 {
-            for &id in params.id_map.keys() {
-                for code in [2016, 2034, 2046, 2086, 2154, 2155] {
-                    let expected = climb(id, code);
-                    assert_eq!(
-                        annotation_ignores(&params, &mut silencers, id, code, true),
-                        expected,
-                        "{id:?} SC{code}"
-                    );
-                    if expected {
-                        ignored += 1;
-                    } else {
-                        reported += 1;
-                    }
-                }
-            }
-        }
-        assert!(ignored > 50 && reported > 50);
-    }
-
-    #[test]
-    fn sorting_then_nub_equals_upstream_nub_then_sort() {
-        let mut seed: u64 = 0x9E37_79B9_7F4A_7C15;
-        let mut next = |bound: i64| {
-            seed = seed
-                .wrapping_mul(6_364_136_223_846_793_005)
-                .wrapping_add(1_442_695_040_888_963_407);
-            i64::try_from(seed >> 33).unwrap_or(0) % bound
-        };
-        let at = |line, column| Position {
-            file: String::new(),
-            line,
-            column,
-        };
-        for _ in 0..300 {
-            // The values come from small ranges. Keys repeat, and comments with
-            // one key differ only in their end or code.
-            let comments: Vec<PositionedComment> = (0..next(40))
-                .map(|_| {
-                    let (line, column) = (1 + next(2), 1 + next(3));
-                    PositionedComment {
-                        start: at(line, column),
-                        end: at(line, column + next(2)),
-                        comment: Comment {
-                            severity: Severity::WarningC,
-                            code: 2000 + next(2),
-                            message: String::new(),
-                        },
-                        fix: None,
-                    }
-                })
-                .collect();
-            let mut upstream: Vec<PositionedComment> = Vec::new();
-            for pc in &comments {
-                if !upstream.contains(pc) {
-                    upstream.push(pc.clone());
-                }
-            }
-            upstream.sort_by(|a, b| order_key(a).cmp(&order_key(b)));
-            let mut sorted = comments;
-            sorted.sort_by(|a, b| order_key(a).cmp(&order_key(b)));
-            assert_eq!(nub_sorted(sorted), upstream);
-        }
-    }
 
     fn with_dataflow_error(spec: &CheckSpec) -> CheckResult {
         INJECTED_DATAFLOW_ERROR.with(|e| e.set(Some(InternalError("Missing root"))));
