@@ -4,11 +4,11 @@
 //! newest one where they differ. `sh` can be any of these shells, and gets the answer that is safe
 //! for all.
 
-use crate::data::COMMON_COMMANDS;
 use crate::script::tree::ConditionType;
 use crate::shells::builtins::KSH_OPTIONS;
 use crate::shells::builtins::Options;
 use crate::shells::dialect::Dialect;
+use crate::shells::known_commands::COMMON_COMMANDS;
 
 impl Dialect {
     /// Whether this is `sh`, and not the name of one shell. FreeBSD and NetBSD `sh` were not run.
@@ -246,7 +246,7 @@ impl Dialect {
 
     /// The variables that are an array from the start.
     pub(crate) fn array_variables(self) -> impl Iterator<Item = &'static str> {
-        crate::data::ARRAY_VARIABLES
+        crate::shells::known_variables::ARRAY_VARIABLES
             .iter()
             .copied()
             .filter(move |name| match self {

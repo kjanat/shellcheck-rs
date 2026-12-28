@@ -26,16 +26,16 @@ use super::located_syntax_error::NestedText;
 use super::located_syntax_error::past;
 use super::located_syntax_error::without_quotes;
 use super::open_here_documents::LeftOpen;
-use crate::ast_lib::e4m;
-use crate::ast_lib::executable_from_shebang;
-use crate::ast_lib::get_literal_string;
-use crate::ast_lib::get_word_parts;
-use crate::ast_lib::is_command_substitution;
-use crate::data::CLOSING_KEYWORDS;
-use crate::data::DECLARATION_COMMANDS;
 use crate::interface::ErrorMessage;
+use crate::script::keywords::CLOSING_KEYWORDS;
+use crate::script::literals::e4m;
+use crate::script::literals::get_literal_string;
+use crate::script::literals::get_word_parts;
+use crate::script::literals::is_command_substitution;
 use crate::script::syntax_error::Construct;
 use crate::script::syntax_error::ErrorKind;
+use crate::script::which_shell::executable_from_shebang;
+use crate::shells::known_commands::DECLARATION_COMMANDS;
 use reblessive::Stk;
 use std::collections::VecDeque;
 
@@ -1370,7 +1370,7 @@ impl Parser {
         let root = match root {
             Some(r) if !sub.has_committed_failure() => {
                 let r = sub.reattach_heredocs(r, 0);
-                let assoc = crate::analyzer_lib::get_associative_arrays(&r);
+                let assoc = crate::facts::variables::get_associative_arrays(&r);
                 Some(sub.reparse_indices_root(stk, r, &assoc).await)
             }
             _ => None,
@@ -3294,7 +3294,9 @@ impl Parser {
                 _ => String::new(),
             };
             self.parse_dialect = shell_override
-                .or_else(|| crate::data::dialect_from_annotations(&annotations, &executable))
+                .or_else(|| {
+                    crate::script::which_shell::dialect_from_annotations(&annotations, &executable)
+                })
                 .or(filename_shell)
                 .unwrap_or(Dialect::Bash);
         }
@@ -3359,7 +3361,7 @@ fn is_string_expansion(t: &Token) -> bool {
     is_command_substitution(t)
         || match &*t.inner {
             InnerToken::T_DollarArithmetic(_) => true,
-            InnerToken::T_DollarBraced { .. } => !crate::ast_lib::is_array_expansion(t),
+            InnerToken::T_DollarBraced { .. } => !crate::script::literals::is_array_expansion(t),
             _ => false,
         }
 }

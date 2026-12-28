@@ -8,11 +8,11 @@
 //!
 //! Pipeline (see [`checker`]):
 //! 1. [`parser`] : source -> AST + id/position map + SC1xxx parse comments
-//! 2. [`analyzer_lib`] + [`analytics`] / [`checks`] : AST -> `TokenComment`s
+//! 2. [`analytics`] / [`checks`] : AST -> `TokenComment`s
 //!    (SC2xxx from `Analytics`, per-command checks from `Checks.Commands`, dialect checks from `Checks.ShellSupport`)
 //! 3. [`checker`] : resolve ids to positions, filter, dedup, sort
 //!
-//! The three check shapes are [`analyzer_lib::Check`] (a plain function or closure),
+//! The three check shapes are [`checks::registry::Check`] (a plain function or closure),
 //! [`checks::commands::CommandCheck`] (Haskell's `CommandCheck name f`)
 //! and [`checks::shell_support::ForShell`] (`ForShell shells f`).
 
@@ -26,15 +26,13 @@
 
 pub mod facts;
 pub mod interface;
+pub mod report;
 pub mod script;
 pub mod shells;
 
 pub mod analytics;
-pub mod analyzer_lib;
-pub mod ast_lib;
 pub mod checker;
 pub mod checks;
-pub mod data;
 pub mod editor_config;
 pub mod idhash;
 pub mod regex_lib;
@@ -62,7 +60,6 @@ pub use script::parser;
 pub use script::syntax_error;
 pub use script::tree as ast;
 pub use shells::dialect;
-pub use shells::kept_codes as dialect_policy;
 
 pub use interface::CheckResult;
 pub use interface::CheckSpec;

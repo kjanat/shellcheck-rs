@@ -16,7 +16,7 @@ use super::directives::BEFORE_HALF_A_COMMAND;
 use super::directives::BEHIND_THE_COMMANDS;
 use super::looks_blank;
 use super::syntax_errors::after;
-use crate::data::COMPOUND_KEYWORDS;
+use crate::script::keywords::COMPOUND_KEYWORDS;
 use crate::script::syntax_error::Construct;
 use crate::script::syntax_error::ErrorKind;
 use reblessive::Stk;

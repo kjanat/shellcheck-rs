@@ -20,9 +20,6 @@ use im_rc::OrdSet;
 use im_rc::ordmap::DiffItem;
 use reblessive::Stk;
 
-use crate::data::SPECIAL_INTEGER_VARIABLES;
-use crate::data::internal_variables;
-use crate::data::variables_without_spaces;
 use crate::facts::control_flow::CFEdge;
 use crate::facts::control_flow::CFEffect;
 use crate::facts::control_flow::CFGParameters;
@@ -39,6 +36,9 @@ use crate::facts::control_flow::build_graph_as;
 use crate::script::tree::Id;
 use crate::script::tree::Token;
 use crate::shells::dialect::Dialect;
+use crate::shells::known_variables::SPECIAL_INTEGER_VARIABLES;
+use crate::shells::known_variables::internal_variables;
+use crate::shells::known_variables::variables_without_spaces;
 
 // The number of iterations for DFA to stabilize
 const ITERATION_COUNT: i64 = 1_000_000;
@@ -3182,7 +3182,7 @@ mod tests {
         for t in all {
             if let InnerToken::T_SimpleCommand { words, .. } = &*t.inner
                 && let Some(w) = words.first()
-                && crate::ast_lib::get_literal_string(w).as_deref() == Some(name)
+                && crate::script::literals::get_literal_string(w).as_deref() == Some(name)
             {
                 out.push(t.id);
             }

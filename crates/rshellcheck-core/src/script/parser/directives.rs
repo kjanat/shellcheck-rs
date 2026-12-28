@@ -797,7 +797,7 @@ pub fn parse_config(filename: &str, contents: &str) -> RcDirectives {
             code: 1134,
             message: format!(
                 "Failed to process {}, line {line}: {} Fix any mentioned problems and try again.",
-                crate::ast_lib::e4m(filename),
+                crate::script::literals::e4m(filename),
                 failure.suggestion()
             ),
         });

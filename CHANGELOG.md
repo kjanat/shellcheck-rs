@@ -47,6 +47,12 @@
   its notes are of the type `ParseNote`.
 - `read_disable_list`, `unknown_disable_value_message`, `shell_for_executable` and
   `SUPPORTED_SHELL_DIALECTS` of `rshellcheck-core` are no longer public.
+- The modules `analyzer_lib`, `ast_lib`, `data` and `dialect_policy` of `rshellcheck-core` are gone.
+  What they held is now in `shells` (what each shell can do), `script` (the text and its tree),
+  `facts` (what is true about a script), `checks` and `report`. For example,
+  `analyzer_lib::Parameters` is `facts::context::Parameters`, `ast_lib::get_literal_string` is
+  `script::literals::get_literal_string` and `dialect_policy::Policy` is
+  `report::codes_per_shell::Policy`, whose `keeps` is now `includes`.
 - `CFGParameters::cf_pipefail` is gone, since nothing read it.
 - `CFGParameters::cf_last_commands` takes the place of `cf_lastpipe`, and
   `Parameters::last_commands` that of `Parameters::has_lastpipe`. They know for each pipeline

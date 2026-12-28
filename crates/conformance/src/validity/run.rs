@@ -15,7 +15,7 @@ use super::spec::Spec;
 use crate::port_keys;
 use crate::workers::in_parallel;
 use rshellcheck_core::Dialect;
-use rshellcheck_core::shells::kept_codes::Policy;
+use rshellcheck_core::report::codes_per_shell::Policy;
 
 pub fn run(args: &ValidityArgs) -> Result<bool, String> {
     let matrix = matrix::load()?;
@@ -490,7 +490,7 @@ fn port_check_claim(
     let on_snippet = codes(snippet)?;
     let on_fixed = codes(fixed)?;
     let floor_by_design = claim == Claim::Absent
-        && keeps_floor_by_design(dialect, snippet)
+        && has_floor_codes_by_design(dialect, snippet)
         && !on_fixed.contains(&spec.code);
     if floor_by_design || claim.agrees(spec.code, dialect, recorded, &on_snippet, &on_fixed) {
         return Ok((claim.outcome(), String::new()));
@@ -501,7 +501,7 @@ fn port_check_claim(
     ))
 }
 
-fn keeps_floor_by_design(dialect: &str, script: &str) -> bool {
+fn has_floor_codes_by_design(dialect: &str, script: &str) -> bool {
     let Some(dialect) = Dialect::from_name(dialect) else {
         return false;
     };
@@ -577,12 +577,18 @@ mod tests {
 
     #[test]
     fn added_dialect_scripts_that_change_options_keep_the_floor() {
-        assert!(keeps_floor_by_design("yash", "set -f; [ -o errexit ]\n"));
-        assert!(keeps_floor_by_design("yash", "set -o errtrace\n"));
+        assert!(has_floor_codes_by_design(
+            "yash",
+            "set -f; [ -o errexit ]\n"
+        ));
+        assert!(has_floor_codes_by_design("yash", "set -o errtrace\n"));
         // With these, the shell reads and runs each construct as it does without them.
-        assert!(!keeps_floor_by_design("yash", "set -e; [ -o errexit ]\n"));
-        assert!(!keeps_floor_by_design("yash", "[ -o errexit ]\n"));
-        assert!(!keeps_floor_by_design("sh", "set -e; [ -o errexit ]\n"));
+        assert!(!has_floor_codes_by_design(
+            "yash",
+            "set -e; [ -o errexit ]\n"
+        ));
+        assert!(!has_floor_codes_by_design("yash", "[ -o errexit ]\n"));
+        assert!(!has_floor_codes_by_design("sh", "set -e; [ -o errexit ]\n"));
     }
 
     fn port_check(

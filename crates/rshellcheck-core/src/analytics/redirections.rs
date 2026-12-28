@@ -1,31 +1,31 @@
 //! Redirection and pipeline checks from `ShellCheck.Analytics`.
-use crate::analyzer_lib::Out;
-use crate::analyzer_lib::Parameters;
-use crate::analyzer_lib::err;
-use crate::analyzer_lib::get_all_flags;
-use crate::analyzer_lib::get_closest_command;
-use crate::analyzer_lib::get_command;
-use crate::analyzer_lib::get_command_basename;
-use crate::analyzer_lib::get_command_token_or_this;
-use crate::analyzer_lib::get_path;
-use crate::analyzer_lib::has_flag;
-use crate::analyzer_lib::info;
-use crate::analyzer_lib::is_command;
-use crate::analyzer_lib::simple_command_words;
-use crate::analyzer_lib::style;
-use crate::analyzer_lib::warn;
-use crate::ast_lib::e4m;
-use crate::ast_lib::get_command_sequences;
-use crate::ast_lib::get_literal_string;
-use crate::ast_lib::is_assignment;
-use crate::ast_lib::is_constant;
-use crate::ast_lib::oversimplify;
-use crate::data::COMMON_COMMANDS;
-use crate::facts::control_flow::get_unquoted_literal;
+use crate::checks::finding::Out;
+use crate::checks::finding::err;
+use crate::checks::finding::info;
+use crate::checks::finding::style;
+use crate::checks::finding::warn;
+use crate::facts::commands::get_all_flags;
+use crate::facts::commands::get_closest_command;
+use crate::facts::commands::get_command;
+use crate::facts::commands::get_command_basename;
+use crate::facts::commands::get_command_sequences;
+use crate::facts::commands::get_command_token_or_this;
+use crate::facts::commands::has_flag;
+use crate::facts::commands::is_command;
+use crate::facts::commands::simple_command_words;
+use crate::facts::context::Parameters;
+use crate::facts::context::get_path;
+use crate::facts::words::is_assignment;
+use crate::facts::words::is_constant;
+use crate::facts::words::oversimplify;
+use crate::script::literals::e4m;
+use crate::script::literals::get_literal_string;
+use crate::script::literals::get_unquoted_literal;
 use crate::script::tree::Id;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Quoted;
 use crate::script::tree::Token;
+use crate::shells::known_commands::COMMON_COMMANDS;
 
 pub(super) fn check_pipe_pitfalls(_params: &Parameters, t: &Token, out: &mut Out) {
     let InnerToken::T_Pipeline { commands, .. } = &*t.inner else {
@@ -1045,8 +1045,8 @@ pub(super) fn check_uuoc(_params: &Parameters, t: &Token, out: &mut Out) {
     let [_, word] = words.as_slice() else {
         return;
     };
-    let is_option = crate::ast_lib::only_literal_string(word).starts_with('-');
-    if !crate::facts::control_flow::may_become_multiple_args(word) && !is_option {
+    let is_option = crate::script::literals::only_literal_string(word).starts_with('-');
+    if !crate::facts::words::may_become_multiple_args(word) && !is_option {
         style(
             out,
             word.id(),

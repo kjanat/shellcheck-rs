@@ -2,18 +2,18 @@
 //! order of the Haskell `commandChecks` list.
 use std::collections::HashMap;
 
-use crate::analyzer_lib::Check;
-use crate::analyzer_lib::Checker;
-use crate::analyzer_lib::Out;
-use crate::analyzer_lib::Parameters;
-use crate::ast_lib::basename;
-use crate::ast_lib::get_literal_string;
-use crate::ast_lib::only_literal_string;
-use crate::data::PRIVILEGE_ELEVATION_COMMANDS;
-use crate::data::declaring_commands;
+use crate::checks::finding::Out;
+use crate::checks::registry::Check;
+use crate::checks::registry::Checker;
+use crate::facts::context::Parameters;
 use crate::interface::PositionedComment;
+use crate::script::literals::basename;
+use crate::script::literals::get_literal_string;
+use crate::script::literals::only_literal_string;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
+use crate::shells::known_commands::PRIVILEGE_ELEVATION_COMMANDS;
+use crate::shells::known_commands::declaring_commands;
 
 pub(crate) mod builtins;
 pub(crate) mod common;
@@ -260,10 +260,10 @@ pub fn register(c: &mut Checker) {
 #[allow(non_snake_case)]
 mod tests {
     use super::*;
-    use crate::analyzer_lib::Out;
-    use crate::analyzer_lib::style;
-    use crate::facts::control_flow::get_generic_opts;
-    use crate::facts::control_flow::get_opts;
+    use crate::checks::finding::Out;
+    use crate::checks::finding::style;
+    use crate::facts::commands::get_generic_opts;
+    use crate::facts::commands::get_opts;
     use crate::script::tree::Id;
     use crate::test_support::collect;
 

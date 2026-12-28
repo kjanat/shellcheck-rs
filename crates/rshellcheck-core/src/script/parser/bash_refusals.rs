@@ -7,7 +7,7 @@
 //! bash parses backticks and the text of a here document when the command runs. A sourced file is
 //! another script. The walk skips all three.
 
-use crate::data::COMPOUND_KEYWORDS;
+use crate::script::keywords::COMPOUND_KEYWORDS;
 use std::cell::Cell;
 use std::cell::OnceCell;
 use std::cell::RefCell;
@@ -22,12 +22,12 @@ use super::Position;
 use super::located_syntax_error::Offsets;
 use super::looks_blank;
 use super::syntax_errors::openings_of;
-use crate::ast_lib::get_literal_string;
-use crate::ast_lib::is_annotation_ignoring_code;
-use crate::data::BINARY_OPERATORS;
-use crate::data::UNARY_TEST_OPS;
 use crate::interface::Position as FilePosition;
 use crate::interface::Severity;
+use crate::script::ignored_codes::is_annotation_ignoring_code;
+use crate::script::keywords::BINARY_OPERATORS;
+use crate::script::keywords::UNARY_TEST_OPS;
+use crate::script::literals::get_literal_string;
 use crate::script::syntax_error::ErrorKind;
 use crate::script::syntax_error::SyntaxError;
 use crate::script::tree::ConditionType;

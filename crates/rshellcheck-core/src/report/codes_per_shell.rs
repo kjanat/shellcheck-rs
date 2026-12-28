@@ -1,45 +1,14 @@
-//! Which codes an added dialect keeps, decided by what the validity matrix
-//! recorded for it in `dialect_rules.rs`.
-
-use crate::ast_lib::basename;
-use crate::ast_lib::oversimplify;
-use crate::ast_lib::script_shebang;
+//! Which findings count for a script, by its shell and the options that it sets.
+use crate::facts::words::oversimplify;
+use crate::script::literals::basename;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
+use crate::script::which_shell::script_shebang;
 use crate::shells::dialect::Dialect;
 use crate::shells::recorded_outcomes::RULES;
+use crate::shells::validity::applies_by;
 
-/// What the validity matrix recorded for one diagnostic in one cell.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Outcome {
-    /// The snippet shows the bug and the fix removes it.
-    Reproduces,
-    /// Both scripts behave like the fix: the shell lacks the bug.
-    Absent,
-    /// Some other output.
-    Differs,
-    /// The shell rejects the snippet or the fix.
-    Unparsable,
-    /// The run exceeded its limit.
-    Timeout,
-    /// The port disagreed with the shell about the snippet or the fix.
-    PortMiss,
-}
-
-/// One recorded cell: the diagnostic's code, the cell's dialect and version.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Rule {
-    /// The diagnostic the spec claims.
-    pub code: i64,
-    /// The cell's shell.
-    pub dialect: Dialect,
-    /// The cell's version.
-    pub version: &'static str,
-    /// What the cell recorded.
-    pub outcome: Outcome,
-}
-
-/// The codes one script keeps.
+/// The codes that count for one script.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Policy {
     /// Every code of the floor dialect.
@@ -49,10 +18,10 @@ pub enum Policy {
 }
 
 impl Policy {
-    /// `Measured` for an added dialect whose script keeps the default options.
+    /// `Measured` for an added dialect whose script leaves the default options alone.
     #[must_use]
     pub fn of(dialect: Dialect, root: &Token) -> Self {
-        if dialect.is_added() && keeps_default_options(dialect, root) {
+        if dialect.is_added() && has_default_options(dialect, root) {
             Self::Measured(dialect)
         } else {
             Self::Floor
@@ -66,13 +35,13 @@ impl Policy {
         match code {
             3040 => true,
             3001..=3099 => dialect != Dialect::Zsh || self != Self::Floor,
-            _ => self.keeps(code),
+            _ => self.includes(code),
         }
     }
 
-    /// Whether the script keeps `code`.
+    /// Whether the findings with `code` count for the script.
     #[must_use]
-    pub fn keeps(self, code: i64) -> bool {
+    pub fn includes(self, code: i64) -> bool {
         match self {
             Self::Floor => true,
             Self::Measured(dialect) => applies_by(RULES, code, dialect),
@@ -80,55 +49,8 @@ impl Policy {
     }
 }
 
-impl Dialect {
-    /// Whether the shell does not have what the `SC30xx` code `code` is about. For `sh`, that is whatever
-    /// POSIX does not have.
-    #[must_use]
-    pub fn lacks(self, code: i64) -> bool {
-        match self {
-            Self::Bash => false,
-            // ksh93 refuses the whole script for `${a^}`.
-            Self::Ksh => code == 3059,
-            // Process substitution came with 1.34.
-            Self::BusyboxSh => !matches!(
-                code,
-                3001 | 3010 | 3018..=3021 | 3023 | 3026 | 3057 | 3058 | 3060 | 3061
-            ),
-            // Its `${a[0]}` works on an array, and not on the plain variable of the recorded run.
-            Self::Zsh if code == 3054 => false,
-            Self::Osh if matches!(code, 3054 | 3055) => false,
-            // `select` there fails at the end of its input, which was all that the recorded run gave it.
-            Self::Bosh if code == 3008 => false,
-            // It only quotes in another way than bash does.
-            _ if code == 3050 => !RULES.iter().any(|rule| {
-                rule.code == code
-                    && rule.dialect == self
-                    && matches!(rule.outcome, Outcome::Absent | Outcome::Differs)
-            }),
-            _ => applies_by(RULES, code, self),
-        }
-    }
-}
-
-/// Every code the recorded table drops for an added dialect, by dialect and code.
-#[must_use]
-pub fn dropped() -> Vec<(Dialect, i64)> {
-    dropped_by(RULES)
-}
-
-fn dropped_by(rules: &[Rule]) -> Vec<(Dialect, i64)> {
-    let mut pairs: Vec<(Dialect, i64)> = rules
-        .iter()
-        .map(|r| (r.dialect, r.code))
-        .filter(|&(dialect, code)| !applies_by(rules, code, dialect))
-        .collect();
-    pairs.sort_unstable_by_key(|&(dialect, code)| (dialect.name(), code));
-    pairs.dedup();
-    pairs
-}
-
-fn keeps_default_options(dialect: Dialect, root: &Token) -> bool {
-    let mut keeps = !script_shebang(root).is_some_and(shebang_sets_options);
+fn has_default_options(dialect: Dialect, root: &Token) -> bool {
+    let mut has_defaults = !script_shebang(root).is_some_and(shebang_sets_options);
     root.visit_preorder(&mut |t| {
         let changes = match &*t.inner {
             InnerToken::T_SimpleCommand { .. } => sets_options(dialect, &oversimplify(t)),
@@ -150,10 +72,10 @@ fn keeps_default_options(dialect: Dialect, root: &Token) -> bool {
             _ => false,
         };
         if changes {
-            keeps = false;
+            has_defaults = false;
         }
     });
-    keeps
+    has_defaults
 }
 
 fn shebang_sets_options(shebang: &str) -> bool {
@@ -203,7 +125,7 @@ fn env_words_set_options(words: &[String]) -> bool {
 
 fn env_prefix_word(word: &str) -> bool {
     matches!(word, "-" | "--")
-        || crate::ast_lib::ENV_FLAGS.contains(&word)
+        || crate::script::which_shell::ENV_FLAGS.contains(&word)
         || (!word.starts_with('-') && word.contains('='))
 }
 
@@ -323,96 +245,10 @@ fn has_option_flag<S: AsRef<str>>(args: &[S]) -> bool {
     false
 }
 
-fn applies_by(rules: &[Rule], code: i64, dialect: Dialect) -> bool {
-    let mut absent = false;
-    for rule in rules
-        .iter()
-        .filter(|r| r.code == code && r.dialect == dialect)
-    {
-        match rule.outcome {
-            Outcome::Reproduces => return true,
-            Outcome::Absent => absent = true,
-            Outcome::Differs | Outcome::Unparsable | Outcome::Timeout | Outcome::PortMiss => {}
-        }
-    }
-    !absent
-}
-
 #[cfg(test)]
 mod tests {
-    use super::*;
-
-    const fn rule(code: i64, dialect: Dialect, version: &'static str, outcome: Outcome) -> Rule {
-        Rule {
-            code,
-            dialect,
-            version,
-            outcome,
-        }
-    }
-
-    #[test]
-    fn a_code_with_no_row_for_the_dialect_applies() {
-        let rules = [rule(2086, Dialect::Zsh, "5.9", Outcome::Absent)];
-        assert!(applies_by(&rules, 2086, Dialect::Mksh));
-        assert!(applies_by(&rules, 2164, Dialect::Zsh));
-        assert!(applies_by(&[], 2086, Dialect::Zsh));
-    }
-
-    #[test]
-    fn one_reproducing_version_keeps_the_code_despite_absent_ones() {
-        let rules = [
-            rule(2086, Dialect::Zsh, "5.8.1", Outcome::Absent),
-            rule(2086, Dialect::Zsh, "5.9", Outcome::Reproduces),
-            rule(2086, Dialect::Zsh, "5.9.1", Outcome::Absent),
-        ];
-        assert!(applies_by(&rules, 2086, Dialect::Zsh));
-    }
-
-    #[test]
-    fn a_code_absent_in_every_version_is_dropped() {
-        let rules = [
-            rule(2086, Dialect::Zsh, "5.8.1", Outcome::Absent),
-            rule(2086, Dialect::Zsh, "5.9", Outcome::Absent),
-            rule(2086, Dialect::Zsh, "5.9.1", Outcome::Differs),
-        ];
-        assert!(!applies_by(&rules, 2086, Dialect::Zsh));
-    }
-
-    #[test]
-    fn rows_without_a_verdict_carry_no_weight() {
-        for outcome in [
-            Outcome::Differs,
-            Outcome::Unparsable,
-            Outcome::Timeout,
-            Outcome::PortMiss,
-        ] {
-            let rules = [rule(2086, Dialect::Osh, "0.38.0", outcome)];
-            assert!(applies_by(&rules, 2086, Dialect::Osh), "{outcome:?}");
-        }
-    }
-
-    #[test]
-    fn dropped_lists_each_dialect_code_pair_once_when_no_version_reproduces() {
-        let rules = [
-            rule(2086, Dialect::Zsh, "5.8.1", Outcome::Absent),
-            rule(2086, Dialect::Zsh, "5.9", Outcome::Absent),
-            rule(2046, Dialect::Zsh, "5.9", Outcome::Absent),
-            rule(2046, Dialect::Zsh, "5.8.1", Outcome::Reproduces),
-            rule(2016, Dialect::Mksh, "R59c", Outcome::Absent),
-            rule(2016, Dialect::Osh, "0.38.0", Outcome::Differs),
-        ];
-        assert_eq!(
-            dropped_by(&rules),
-            [(Dialect::Mksh, 2016), (Dialect::Zsh, 2086)]
-        );
-    }
-
-    #[test]
-    fn the_recorded_table_drops_sc2086_for_zsh() {
-        assert!(dropped().contains(&(Dialect::Zsh, 2086)));
-        assert!(!dropped().iter().any(|&(dialect, _)| !dialect.is_added()));
-    }
+    use super::Policy;
+    use crate::shells::dialect::Dialect;
 
     fn policy(dialect: Dialect, script: &str) -> Policy {
         let root = crate::script::parser::parse_script("-", script)
@@ -423,9 +259,9 @@ mod tests {
 
     #[test]
     fn the_recorded_table_drops_sc2086_for_zsh_and_keeps_it_for_bash() {
-        assert!(!policy(Dialect::Zsh, "echo $x\n").keeps(2086));
-        assert!(policy(Dialect::Zsh, "echo $x\n").keeps(2164));
-        assert!(policy(Dialect::Bash, "echo $x\n").keeps(2086));
+        assert!(!policy(Dialect::Zsh, "echo $x\n").includes(2086));
+        assert!(policy(Dialect::Zsh, "echo $x\n").includes(2164));
+        assert!(policy(Dialect::Bash, "echo $x\n").includes(2086));
     }
 
     #[test]
@@ -476,7 +312,7 @@ mod tests {
             "options+=(shwordsplit on)\necho $x\n",
         ] {
             assert_eq!(policy(Dialect::Zsh, script), Policy::Floor, "{script:?}");
-            assert!(policy(Dialect::Zsh, script).keeps(2086), "{script:?}");
+            assert!(policy(Dialect::Zsh, script).includes(2086), "{script:?}");
         }
     }
 

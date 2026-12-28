@@ -4,11 +4,11 @@
 //! `checker` registers them in the order of the Haskell `treeChecks` /
 //! `nodeChecks` lists (a check missing from the port would show up here as a
 //! `not ported` line, generated from those lists).
-use crate::analyzer_lib::Checker;
-use crate::analyzer_lib::Out;
-use crate::analyzer_lib::Parameters;
-use crate::analyzer_lib::run_checker;
 use crate::checker::findings_of;
+use crate::checks::finding::Out;
+use crate::checks::registry::Checker;
+use crate::checks::registry::run_checker;
+use crate::facts::context::Parameters;
 use crate::interface::PositionedComment;
 
 pub(crate) mod arithmetic;

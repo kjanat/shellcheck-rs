@@ -366,19 +366,19 @@ mod tests {
             else {
                 continue;
             };
-            let Some(dialect) =
-                rshellcheck_core::analyzer_lib::named_dialect(&root).filter(|d| d.is_added())
+            let Some(dialect) = rshellcheck_core::script::which_shell::named_dialect(&root)
+                .filter(|d| d.is_added())
             else {
                 continue;
             };
             let checked = port_keys(&script, "-", None).unwrap();
             let floor =
                 port_keys(&script, "-", Some(Dialect::from(dialect.floor()).name())).unwrap();
-            let policy = rshellcheck_core::shells::kept_codes::Policy::of(dialect, &root);
+            let policy = rshellcheck_core::report::codes_per_shell::Policy::of(dialect, &root);
             let kept: Vec<_> = floor
                 .iter()
                 // SC9003 is about bash itself, and the dialect is another shell.
-                .filter(|k| k.code != 9003 && policy.keeps(k.code))
+                .filter(|k| k.code != 9003 && policy.includes(k.code))
                 .cloned()
                 .collect();
             // Bash alone goes on after a `return` that fails.

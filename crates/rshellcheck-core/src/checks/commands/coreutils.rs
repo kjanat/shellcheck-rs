@@ -1,46 +1,61 @@
 //! Checks on external commands, from `ShellCheck.Checks.Commands`.
-use super::CommandCheck;
-use super::CommandName::Basename;
-use super::CommandName::Exactly;
-use super::common::word_args;
-use super::common::word_flags;
-use crate::analyzer_lib::Out;
-use crate::analyzer_lib::Parameters;
-use crate::analyzer_lib::arguments;
-use crate::analyzer_lib::err;
-use crate::analyzer_lib::find_grep_regex;
-use crate::analyzer_lib::get_all_flags;
-use crate::analyzer_lib::get_closest_command;
-use crate::analyzer_lib::get_command_token_or_this;
-use crate::analyzer_lib::in_condition;
-use crate::analyzer_lib::info;
-use crate::analyzer_lib::is_confused_glob_regex;
-use crate::analyzer_lib::path_iter;
-use crate::analyzer_lib::simple_command_words;
-use crate::analyzer_lib::style;
-use crate::analyzer_lib::token_is_just_command_output;
-use crate::analyzer_lib::warn;
-use crate::ast_lib::get_literal_string;
-use crate::ast_lib::get_literal_string_ext;
-use crate::ast_lib::get_word_parts;
-use crate::ast_lib::is_constant;
-use crate::ast_lib::is_glob;
-use crate::ast_lib::only_literal_string;
-use crate::ast_lib::oversimplify_concat;
-use crate::ast_lib::will_split;
+use crate::checks::commands::CommandCheck;
+use crate::checks::commands::CommandName::Basename;
+use crate::checks::commands::CommandName::Exactly;
+use crate::checks::commands::common::word_args;
+use crate::checks::commands::common::word_flags;
+use crate::checks::finding::Out;
+use crate::checks::finding::err;
+use crate::checks::finding::info;
+use crate::checks::finding::style;
+use crate::checks::finding::warn;
+use crate::facts::commands::arguments;
+use crate::facts::commands::get_all_flags;
+use crate::facts::commands::get_bsd_opts;
+use crate::facts::commands::get_closest_command;
+use crate::facts::commands::get_command_token_or_this;
+use crate::facts::commands::get_opts;
+use crate::facts::commands::simple_command_words;
+use crate::facts::context::Parameters;
+use crate::facts::context::path_iter;
+use crate::facts::places::in_condition;
+use crate::facts::words::brace_expand;
+use crate::facts::words::is_confused_glob_regex;
+use crate::facts::words::is_constant;
+use crate::facts::words::is_glob;
+use crate::facts::words::may_become_multiple_args;
+use crate::facts::words::oversimplify_concat;
+use crate::facts::words::token_is_just_command_output;
+use crate::facts::words::will_split;
+use crate::regex_lib::mk_regex;
+use crate::script::literals::get_literal_string;
+use crate::script::literals::get_literal_string_def;
+use crate::script::literals::get_literal_string_ext;
+use crate::script::literals::get_word_parts;
+use crate::script::literals::only_literal_string;
 use crate::script::tree::Id;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
-
-use crate::ast_lib::brace_expand;
-
-use crate::data::SAMPLE_WORDS;
-use crate::facts::control_flow::get_bsd_opts;
-use crate::facts::control_flow::get_opts;
-use crate::facts::control_flow::may_become_multiple_args;
-use crate::regex_lib::mk_regex;
 use std::sync::LazyLock;
 use std::sync::OnceLock;
+
+/// checkGrepRe's `f`: walk args to find the regex argument.
+pub fn find_grep_regex(args: &[Token]) -> Option<&Token> {
+    let mut rest = args;
+    loop {
+        let (x, tail) = rest.split_first()?;
+        let s = get_literal_string_def("_", x);
+        if s == "--" || s == "-e" || s == "--regex" {
+            return tail.first(); // Regex is *after* this
+        }
+        // skippable: not "--regex=" prefix and starts with "-"
+        if !s.starts_with("--regex=") && s.starts_with('-') {
+            rest = tail; // Regex is elsewhere
+        } else {
+            return Some(x); // Regex is this
+        }
+    }
+}
 
 pub(super) fn check_tr() -> CommandCheck {
     CommandCheck::new(Basename("tr"), |_p, t, out| {
@@ -1018,12 +1033,42 @@ pub fn check_which() -> CommandCheck {
     })
 }
 
+/// `sampleWords`.
+pub const SAMPLE_WORDS: &[&str] = &[
+    "alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "india", "juliett",
+    "kilo", "lima", "mike", "november", "oscar", "papa", "quebec", "romeo", "sierra", "tango",
+    "uniform", "victor", "whiskey", "xray", "yankee", "zulu",
+];
+
 #[cfg(test)]
 #[allow(non_snake_case)]
 mod tests {
-    use super::*;
+    use super::check_catastrophic_rm;
+    use super::check_chmod_dashr;
+    use super::check_deprecated_egrep;
+    use super::check_deprecated_fgrep;
+    use super::check_deprecated_tempfile;
+    use super::check_egrep_sends_pipefail;
+    use super::check_expr;
+    use super::check_fgrep_sends_pipefail;
+    use super::check_grep_re;
+    use super::check_grep_sends_pipefail;
+    use super::check_interactive_su;
+    use super::check_mkdir_dash_pm;
+    use super::check_mv_arguments;
+    use super::check_ssh_command_string;
+    use super::check_time_parameters;
+    use super::check_timed_command;
+    use super::check_tr;
+    use super::check_unquoted_echo_spaces;
+    use super::check_unused_echo_escapes;
+    use super::check_uuoe_cmd;
+    use super::check_which;
+    use super::check_xargs_dashi;
     use crate::interface::Shell;
-    use crate::test_support::*;
+    use crate::test_support::codes;
+    use crate::test_support::emits;
+    use crate::test_support::emits_shell;
 
     #[test]
     fn prop_checkUuoeCmd1() {

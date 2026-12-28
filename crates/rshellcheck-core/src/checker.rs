@@ -2,11 +2,9 @@
 //! sort pipeline that turns a [`CheckSpec`] into a [`CheckResult`].
 
 use crate::analytics;
-use crate::analyzer_lib::Parameters;
-use crate::analyzer_lib::determine_dialect;
-use crate::analyzer_lib::get_enable_directives;
-use crate::analyzer_lib::make_parameters_as;
-use crate::data::shell_from_filename;
+use crate::facts::context::Parameters;
+use crate::facts::context::get_enable_directives;
+use crate::facts::context::make_parameters_as;
 use crate::interface::CheckResult;
 use crate::interface::CheckSpec;
 use crate::interface::Code;
@@ -17,6 +15,7 @@ use crate::interface::PositionedComment;
 use crate::interface::Severity;
 use crate::interface::System;
 use crate::interface::TokenComment;
+use crate::report::codes_per_shell;
 use crate::script::parser::DetailedParse;
 use crate::script::parser::ParseNote;
 use crate::script::parser::ParseOutput;
@@ -25,8 +24,9 @@ use crate::script::parser::parse_script_as;
 use crate::script::parser::refusals_of_bash;
 use crate::script::syntax_error::SyntaxError;
 use crate::script::tree::Id;
+use crate::script::which_shell::determine_dialect;
+use crate::script::which_shell::shell_from_filename;
 use crate::shells::dialect::Dialect;
-use crate::shells::kept_codes;
 use std::rc::Rc;
 
 /// `checkScript` with the default interface: no sourced file is ever read, and
@@ -166,7 +166,7 @@ impl<'spec> ParsedScript<'spec> {
                 spec.extended_analysis,
             );
             let analysis = analytics::analyze_with(&params, &optional);
-            let policy = kept_codes::Policy::of(checked_as, &params.root);
+            let policy = codes_per_shell::Policy::of(checked_as, &params.root);
             let mut silencers = Silencers::default();
             for tc in analysis {
                 if annotation_ignores(
@@ -355,8 +355,8 @@ fn note_to_positioned(n: &ParseNote) -> PositionedComment {
 
 /// The findings of `check`, with their places in the script.
 pub(crate) fn findings_of(
-    params: &crate::analyzer_lib::Parameters,
-    check: impl FnOnce(&mut crate::analyzer_lib::Out),
+    params: &crate::facts::context::Parameters,
+    check: impl FnOnce(&mut crate::checks::finding::Out),
 ) -> Vec<PositionedComment> {
     let mut out = Vec::new();
     check(&mut out);
@@ -2599,7 +2599,7 @@ mod tests {
         }
     }
 
-    use crate::analyzer_lib::INJECTED_DATAFLOW_ERROR;
+    use crate::facts::context::INJECTED_DATAFLOW_ERROR;
     use crate::facts::control_flow::InternalError;
     use crate::interface::ExtendedAnalysisMode;
 

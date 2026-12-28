@@ -1,5 +1,5 @@
 //! `PseudoGlob` of `ShellCheck.ASTLib`: which strings a word can match.
-use crate::ast_lib::get_word_parts;
+use crate::script::literals::get_word_parts;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
 

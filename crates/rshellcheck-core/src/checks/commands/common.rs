@@ -1,5 +1,5 @@
 //! Command dispatch and helpers shared by the `commands` modules.
-use crate::analyzer_lib::get_flags_until_args;
+use crate::facts::commands::get_flags_until_args;
 
 use crate::script::tree::Token;
 

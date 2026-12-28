@@ -7,7 +7,7 @@
 //! | phase          | what it is                                             |
 //! | -------------- | ------------------------------------------------------ |
 //! | `parse`        | `parser::parse_script_spec` — source to AST             |
-//! | `maps`         | `analyzer_lib::build_maps` — the id/parent maps         |
+//! | `maps`         | `context::build_maps`      — the id/parent maps         |
 //! | `cfg`          | `analyze_control_flow` — graph + dataflow |
 //! | `params-other` | the rest of `make_parameters` (mostly `variableFlow`)   |
 //! | `checks`       | `analytics::analyze_with` — the tree and node walks     |
@@ -30,7 +30,7 @@ use std::time::Duration;
 use std::time::Instant;
 
 use rshellcheck_core::analytics;
-use rshellcheck_core::analyzer_lib;
+use rshellcheck_core::facts::context;
 use rshellcheck_core::facts::control_flow::CFGParameters;
 use rshellcheck_core::facts::data_flow::analyze_control_flow;
 use rshellcheck_core::interface::CheckSpec;
@@ -139,7 +139,7 @@ fn time_port(script: &str, filename: &str) -> Result<Split, String> {
     // Phase 2/3: the two pure sub-phases of `make_parameters`, timed on their
     // own so the rest of it can be reported as a residual.
     let t1 = Instant::now();
-    let _maps = analyzer_lib::build_maps(&root);
+    let _maps = context::build_maps(&root);
     let d_maps = t1.elapsed();
 
     let t2 = Instant::now();
@@ -148,13 +148,8 @@ fn time_port(script: &str, filename: &str) -> Result<Split, String> {
 
     // Phase 4: the real `make_parameters`, which redoes both of the above.
     let t3 = Instant::now();
-    let params = analyzer_lib::make_parameters_ext(
-        root,
-        parse.positions,
-        None,
-        None,
-        spec.extended_analysis,
-    );
+    let params =
+        context::make_parameters_ext(root, parse.positions, None, None, spec.extended_analysis);
     let d_params = t3.elapsed();
 
     // Phase 5: the check walks.

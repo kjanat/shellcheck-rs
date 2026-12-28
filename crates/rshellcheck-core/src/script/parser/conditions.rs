@@ -16,13 +16,13 @@ use super::bash_refusals::is_a_unary_operator;
 use super::columns;
 use super::directives::BEHIND_THE_COMMANDS;
 use super::syntax_errors::FailedSyntax;
-use crate::ast_lib::get_trailing_unquoted_literal;
-use crate::data::BINARY_OPERATORS;
-use crate::data::COMMON_COMMANDS;
-use crate::data::binary_test_ops;
-use crate::data::is_binary_test_op;
+use crate::script::keywords::BINARY_OPERATORS;
+use crate::script::keywords::binary_test_ops;
+use crate::script::keywords::is_binary_test_op;
+use crate::script::literals::get_trailing_unquoted_literal;
 use crate::script::syntax_error::Construct;
 use crate::shells::dialect::Dialect;
+use crate::shells::known_commands::COMMON_COMMANDS;
 use reblessive::Stk;
 
 /// Whether a character is a dash, also one that a word processor makes of a `-`.

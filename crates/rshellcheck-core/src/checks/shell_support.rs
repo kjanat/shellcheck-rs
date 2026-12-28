@@ -1,29 +1,27 @@
 //! Port of `ShellCheck.Checks.ShellSupport`: dialect-specific checks ([`ForShell`]).
-use crate::analyzer_lib::Check;
-use crate::analyzer_lib::Checker;
-use crate::analyzer_lib::Out;
-use crate::analyzer_lib::Parameters;
-use crate::analyzer_lib::StackData;
-use crate::analyzer_lib::arguments;
-use crate::analyzer_lib::err;
-use crate::analyzer_lib::get_closest_command;
-use crate::analyzer_lib::get_leading_flags;
-use crate::analyzer_lib::style;
-use crate::analyzer_lib::warn;
-use crate::ast_lib::get_literal_string;
-use crate::ast_lib::is_flag;
-use crate::ast_lib::is_glob;
-use crate::ast_lib::is_only_redirection;
-use crate::ast_lib::only_literal_string;
-use crate::ast_lib::oversimplify_concat;
-use crate::data::BASH_DYNAMIC_VARIABLES;
-use crate::data::BASH_VARIABLES;
-use crate::facts::control_flow::after_an_index;
-use crate::facts::control_flow::get_braced_modifier;
-use crate::facts::control_flow::get_braced_reference;
-use crate::facts::control_flow::is_variable_char;
-use crate::facts::control_flow::is_variable_name;
+use crate::checks::finding::Out;
+use crate::checks::finding::err;
+use crate::checks::finding::style;
+use crate::checks::finding::warn;
+use crate::checks::registry::Check;
+use crate::checks::registry::Checker;
+use crate::facts::commands::arguments;
+use crate::facts::commands::get_closest_command;
+use crate::facts::commands::get_leading_flags;
+use crate::facts::commands::is_flag;
+use crate::facts::context::Parameters;
+use crate::facts::expansions::after_an_index;
+use crate::facts::expansions::get_braced_modifier;
+use crate::facts::expansions::get_braced_reference;
+use crate::facts::variables::StackData;
+use crate::facts::words::is_glob;
+use crate::facts::words::is_only_redirection;
+use crate::facts::words::oversimplify_concat;
 use crate::interface::PositionedComment;
+use crate::script::literals::get_literal_string;
+use crate::script::literals::only_literal_string;
+use crate::script::names::is_variable_char;
+use crate::script::names::is_variable_name;
 use crate::script::tree::AssignmentMode;
 use crate::script::tree::ConditionType;
 use crate::script::tree::Id;
@@ -62,6 +60,8 @@ use crate::script::tree::InnerToken::TC_Unary;
 use crate::script::tree::Token;
 use crate::shells::builtins::Builtins;
 use crate::shells::dialect::Dialect;
+use crate::shells::known_variables::BASH_DYNAMIC_VARIABLES;
+use crate::shells::known_variables::BASH_VARIABLES;
 
 /// `ForShell shells f`: runs `f` only when the script is for one of `shells`.
 pub(crate) struct ForShell {
@@ -202,14 +202,14 @@ fn echo_sed(_params: &Parameters, t: &Token, out: &mut Out) {
     match &*t.inner {
         InnerToken::T_Redirecting { redirs, cmd } => {
             if redirs.iter().any(redirect_here_string) {
-                let rcmd = crate::ast_lib::oversimplify(cmd);
+                let rcmd = crate::facts::words::oversimplify(cmd);
                 check_sed(t.id(), &rcmd, out);
             }
         }
         InnerToken::T_Pipeline { commands, .. } if commands.len() == 2 => {
-            let acmd = crate::ast_lib::oversimplify(&commands[0]);
+            let acmd = crate::facts::words::oversimplify(&commands[0]);
             if acmd == ["echo", "${VAR}"] {
-                let bcmd = crate::ast_lib::oversimplify(&commands[1]);
+                let bcmd = crate::facts::words::oversimplify(&commands[1]);
                 check_sed(t.id(), &bcmd, out);
             }
         }
@@ -295,7 +295,7 @@ fn warn_unlisted(
 
 fn for_decimals(_p: &Parameters, t: &Token, out: &mut Out) {
     if let InnerToken::TA_Expansion(_) = &*t.inner
-        && let Some(s) = crate::ast_lib::get_literal_string(t)
+        && let Some(s) = crate::script::literals::get_literal_string(t)
     {
         let mut chars = s.chars();
         if let Some(first) = chars.next() {
@@ -376,7 +376,7 @@ fn brace_element_to_string(t: &Token, expansion: &str) -> String {
     use InnerToken::T_DollarArithmetic;
     use InnerToken::T_DollarBraced;
     use InnerToken::T_DollarExpansion;
-    crate::ast_lib::get_literal_string_ext(t, &|part| {
+    crate::script::literals::get_literal_string_ext(t, &|part| {
         Some(match part {
             T_DollarBraced { .. } | T_DollarExpansion(_) | T_DollarArithmetic(_) => {
                 expansion.to_string()
@@ -390,7 +390,7 @@ fn brace_element_to_string(t: &Token, expansion: &str) -> String {
 /// `isEvaled`: the closest enclosing command is an unqualified `eval`.
 fn is_evaled(p: &Parameters, t: &Token) -> bool {
     get_closest_command(p, t)
-        .is_some_and(|cmd| crate::analyzer_lib::get_command_name(cmd).as_deref() == Some("eval"))
+        .is_some_and(|cmd| crate::facts::commands::get_command_name(cmd).as_deref() == Some("eval"))
 }
 
 fn multi_dimensional_arrays(p: &Parameters, t: &Token, out: &mut Out) {
@@ -731,7 +731,7 @@ fn bashism(p: &Parameters, t: &Token, out: &mut Out) {
         T_DollarBraced { op, .. } => bashism_dollar_braced(p, id, op, out),
 
         T_SourceCommand { includer, .. } => {
-            if crate::analyzer_lib::get_command_name(includer).as_deref() == Some("source") {
+            if crate::facts::commands::get_command_name(includer).as_deref() == Some("source") {
                 warn_unlisted(out, p, id, 3051, "'source' in place of '.' is", |b| {
                     b.commands.contains(&"source")
                 });
@@ -850,7 +850,7 @@ fn has_a_fallback(modifier: &str) -> bool {
 
 fn check_simple_command(p: &Parameters, t: &Token, words: &[Token], out: &mut Out) {
     let id = t.id();
-    let name = crate::analyzer_lib::get_command_name(t).unwrap_or_default();
+    let name = crate::facts::commands::get_command_name(t).unwrap_or_default();
     let Some(first) = words.first().map(get_literal_string) else {
         return;
     };

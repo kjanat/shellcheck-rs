@@ -220,7 +220,7 @@ impl Parser {
     async fn read_arith_assignment_to(&mut self, stk: &mut Stk, x: Token) -> PResult<Token> {
         let m = self.mark();
         if let Ok((id, op)) = self
-            .arith_read_combo_op(stk, crate::data::ARITHMETIC_ASSIGNMENT_OPS)
+            .arith_read_combo_op(stk, crate::script::keywords::ARITHMETIC_ASSIGNMENT_OPS)
             .await
         {
             // chainr1: right-recurse

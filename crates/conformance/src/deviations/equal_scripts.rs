@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 
 use rshellcheck_core::Severity;
-use rshellcheck_core::ast_lib::get_literal_string;
+use rshellcheck_core::script::literals::get_literal_string;
 use rshellcheck_core::script::parser::ParseOutput;
 use rshellcheck_core::script::tree::Id;
 use rshellcheck_core::script::tree::InnerToken;

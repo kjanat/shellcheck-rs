@@ -2,8 +2,8 @@
 //! `get() { b=$((1)); echo $b; }` and `set() { local b=$1; get; }`. Upstream loses the number when it
 //! leaves `set`, and asks for quotes around `$b`.
 
-use rshellcheck_core::analyzer_lib::StackData;
-use rshellcheck_core::ast_lib::get_literal_string;
+use rshellcheck_core::facts::variables::StackData;
+use rshellcheck_core::script::literals::get_literal_string;
 use rshellcheck_core::script::tree::InnerToken;
 use rshellcheck_core::script::tree::Token;
 

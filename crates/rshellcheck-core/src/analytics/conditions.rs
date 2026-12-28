@@ -1,61 +1,61 @@
 //! `[ ]` / `[[ ]]` / `case` condition checks from `ShellCheck.Analytics`.
 use crate::Dialect;
-use crate::analyzer_lib::Out;
-use crate::analyzer_lib::Parameters;
-use crate::analyzer_lib::StackData;
-use crate::analyzer_lib::err;
-use crate::analyzer_lib::err_with_fix;
-use crate::analyzer_lib::fix_with;
-use crate::analyzer_lib::get_closest_command;
-use crate::analyzer_lib::get_command_basename;
-use crate::analyzer_lib::get_path;
-use crate::analyzer_lib::head_id;
-use crate::analyzer_lib::in_condition;
-use crate::analyzer_lib::info;
-use crate::analyzer_lib::info_with_fix;
-use crate::analyzer_lib::is_command;
-use crate::analyzer_lib::is_command_match;
-use crate::analyzer_lib::is_confused_glob_regex;
-use crate::analyzer_lib::is_function_body;
-use crate::analyzer_lib::is_test_command;
-use crate::analyzer_lib::make_comment;
-use crate::analyzer_lib::replace_end;
-use crate::analyzer_lib::replace_start;
-use crate::analyzer_lib::style;
-use crate::analyzer_lib::style_with_fix;
-use crate::analyzer_lib::warn;
-use crate::analyzer_lib::warn_with_fix;
-use crate::analyzer_lib::word_parts;
-use crate::ast_lib::comparable_literal_string;
-use crate::ast_lib::get_leading_unquoted_string;
-use crate::ast_lib::get_literal_string;
-use crate::ast_lib::get_literal_string_def;
-use crate::ast_lib::get_word_parts;
-use crate::ast_lib::is_array_expansion;
-use crate::ast_lib::is_assignment;
-use crate::ast_lib::is_command_substitution;
-use crate::ast_lib::is_constant;
-use crate::ast_lib::is_glob;
-use crate::ast_lib::is_literal;
-use crate::ast_lib::is_quoteable_expansion;
-use crate::ast_lib::is_quotes;
-use crate::ast_lib::only_literal_string;
-use crate::ast_lib::oversimplify;
-use crate::ast_lib::oversimplify_concat;
-use crate::data::ARITHMETIC_BINARY_TEST_OPS;
-use crate::data::UNARY_TEST_OPS;
-use crate::data::is_binary_test_op;
-use crate::facts::control_flow::get_braced_reference;
-use crate::facts::control_flow::is_variable_name;
+use crate::checks::finding::Out;
+use crate::checks::finding::err;
+use crate::checks::finding::err_with_fix;
+use crate::checks::finding::fix_with;
+use crate::checks::finding::info;
+use crate::checks::finding::info_with_fix;
+use crate::checks::finding::make_comment;
+use crate::checks::finding::replace_end;
+use crate::checks::finding::replace_start;
+use crate::checks::finding::style;
+use crate::checks::finding::style_with_fix;
+use crate::checks::finding::warn;
+use crate::checks::finding::warn_with_fix;
+use crate::facts::commands::get_closest_command;
+use crate::facts::commands::get_command_basename;
+use crate::facts::commands::head_id;
+use crate::facts::commands::is_command;
+use crate::facts::commands::is_command_match;
+use crate::facts::commands::is_test_command;
+use crate::facts::context::Parameters;
+use crate::facts::context::get_path;
 use crate::facts::data_flow::NumericalStatus;
+use crate::facts::expansions::get_braced_reference;
+use crate::facts::places::in_condition;
+use crate::facts::places::is_function_body;
 use crate::facts::pseudo_glob::PseudoGlob;
 use crate::facts::pseudo_glob::pseudo_glob_is_superset_of;
 use crate::facts::pseudo_glob::pseudo_globs_can_overlap;
 use crate::facts::pseudo_glob::word_to_exact_pseudo_glob;
 use crate::facts::pseudo_glob::word_to_pseudo_glob;
+use crate::facts::variables::StackData;
+use crate::facts::words::is_assignment;
+use crate::facts::words::is_confused_glob_regex;
+use crate::facts::words::is_constant;
+use crate::facts::words::is_glob;
+use crate::facts::words::is_quoteable_expansion;
+use crate::facts::words::is_quotes;
+use crate::facts::words::oversimplify;
+use crate::facts::words::oversimplify_concat;
+use crate::facts::words::word_parts;
 use crate::interface::Replacement;
 use crate::interface::Severity;
 use crate::interface::TokenComment;
+use crate::script::keywords::ARITHMETIC_BINARY_TEST_OPS;
+use crate::script::keywords::UNARY_TEST_OPS;
+use crate::script::keywords::is_binary_test_op;
+use crate::script::literals::comparable_literal_string;
+use crate::script::literals::get_leading_unquoted_string;
+use crate::script::literals::get_literal_string;
+use crate::script::literals::get_literal_string_def;
+use crate::script::literals::get_word_parts;
+use crate::script::literals::is_array_expansion;
+use crate::script::literals::is_command_substitution;
+use crate::script::literals::is_literal;
+use crate::script::literals::only_literal_string;
+use crate::script::names::is_variable_name;
 use crate::script::tree::CaseType;
 use crate::script::tree::ConditionType;
 use crate::script::tree::Id;
@@ -84,7 +84,8 @@ pub(super) fn check_shorthand_if(params: &Parameters, x: &Token, out: &mut Out) 
         let cmd = &commands[0];
         is_assignment(cmd)
             || get_command_basename(cmd).is_some_and(|name| {
-                name == "true" || crate::data::STATUS_COMMANDS.contains(&name.as_str())
+                name == "true"
+                    || crate::shells::known_commands::STATUS_COMMANDS.contains(&name.as_str())
             })
     } else {
         false
@@ -752,7 +753,7 @@ pub(super) fn check_test_redirects(_params: &Parameters, t: &Token, out: &mut Ou
     let InnerToken::T_Redirecting { redirs, cmd } = &*t.inner else {
         return;
     };
-    if !crate::analyzer_lib::is_command(cmd, "test") {
+    if !crate::facts::commands::is_command(cmd, "test") {
         return;
     }
     for r in redirs {
@@ -1921,8 +1922,8 @@ fn sst_is_assignment_node(dialect: Dialect, t: &Token) -> bool {
         InnerToken::TA_Assignment { .. } | InnerToken::T_DollarBraceCommandExpansion { .. } => true,
         InnerToken::TA_Unary { op, .. } => op.contains("++") || op.contains("--"),
         InnerToken::T_DollarBraced { op, .. } => {
-            let str = crate::ast_lib::oversimplify(op).concat();
-            let modifier = crate::facts::control_flow::get_braced_modifier(dialect, &str);
+            let str = crate::facts::words::oversimplify(op).concat();
+            let modifier = crate::facts::expansions::get_braced_modifier(dialect, &str);
             modifier.starts_with('=') || modifier.starts_with(":=")
         }
         _ => false,

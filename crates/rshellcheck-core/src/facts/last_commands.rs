@@ -1,17 +1,17 @@
 //! Where the last command of each pipeline runs: `echo a | read -r x` leaves `x` empty in the shells
 //! that start a child for `read`.
-use crate::analyzer_lib::get_command_name;
-use crate::analyzer_lib::is_option_set;
-use crate::analyzer_lib::option_switch;
-use crate::analyzer_lib::shebang_has_short_flag;
-use crate::ast_lib::always_runs_what_it_holds;
-use crate::ast_lib::get_literal_string;
-use crate::ast_lib::oversimplify;
-use crate::ast_lib::script_shebang;
+use crate::facts::commands::get_command_name;
+use crate::facts::places::always_runs_what_it_holds;
+use crate::facts::set_and_shopt::is_option_set;
+use crate::facts::set_and_shopt::option_switch;
+use crate::facts::set_and_shopt::shebang_has_short_flag;
+use crate::facts::words::oversimplify;
 use crate::idhash::IdSet;
+use crate::script::literals::get_literal_string;
 use crate::script::tree::Id;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
+use crate::script::which_shell::script_shebang;
 use crate::shells::dialect::Dialect;
 use std::collections::HashMap;
 

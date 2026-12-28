@@ -1,17 +1,17 @@
 //! Privilege-elevation checks (sudo/doas/run0) from `ShellCheck.Checks.Commands`.
 use super::CommandCheck;
 use super::CommandName::Basename;
-use crate::analyzer_lib::Out;
-use crate::analyzer_lib::arguments;
-use crate::analyzer_lib::get_closest_command;
-use crate::analyzer_lib::info;
-use crate::analyzer_lib::warn;
-use crate::ast_lib::get_literal_string;
-use crate::ast_lib::oversimplify_concat;
-use crate::data::DECLARATION_COMMANDS;
-use crate::facts::control_flow::get_bsd_opts;
+use crate::checks::finding::Out;
+use crate::checks::finding::info;
+use crate::checks::finding::warn;
+use crate::facts::commands::arguments;
+use crate::facts::commands::get_bsd_opts;
+use crate::facts::commands::get_closest_command;
+use crate::facts::words::oversimplify_concat;
+use crate::script::literals::get_literal_string;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
+use crate::shells::known_commands::DECLARATION_COMMANDS;
 
 pub(super) fn check_sudo_args(cmd: &'static str) -> CommandCheck {
     CommandCheck::new(Basename(cmd), move |_params, te, out| {

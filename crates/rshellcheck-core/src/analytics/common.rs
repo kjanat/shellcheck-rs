@@ -1,8 +1,8 @@
 //! Helpers shared by more than one `analytics` module.
-use crate::analyzer_lib::Parameters;
-use crate::analyzer_lib::fix_with;
-use crate::analyzer_lib::replace_end;
-use crate::analyzer_lib::replace_start;
+use crate::checks::finding::fix_with;
+use crate::checks::finding::replace_end;
+use crate::checks::finding::replace_start;
+use crate::facts::context::Parameters;
 use crate::interface::Fix;
 use crate::script::tree::Id;
 

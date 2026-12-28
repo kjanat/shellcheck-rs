@@ -39,24 +39,31 @@ the code around it has not moved yet.
 shells/              What can each shell do?
   mod.rs               the enum `Feature`, the trait `Shell`, and the choice by name
   bash.rs, zsh.rs, …   one file per shell, with its features and its behavior
+  validity.rs          what the recorded runs of each shell showed
 
 script/              What does the script say?
   tree.rs              the parsed script
   parser/              text to tree
+  literals.rs          the text of a word that has nothing to expand
+  which_shell.rs       the shell that the script is for
 
 facts/               What is true about this script?
   commands.rs          a command's name, options and arguments
   command_effects.rs   the variables that a command sets or reads
   expansions.rs        what is inside `${..}`
-  words.rs             fixed text, quotes and wildcards
+  words.rs             what a word can become: wildcards, quotes and splitting
   variables.rs         where each variable is set and used
   places.rs            in a function, loop or subshell, and whether it always runs
   control_flow.rs      which code runs after which
   data_flow.rs         what is in each variable when that code runs
+  set_and_shopt.rs     the options that the script sets
+  context.rs           all of the above for one script, for the checks
 
 checks/              What is wrong with it?
   quoting/  variables/  conditions/  commands/  loops/
   pipes/  functions/  arithmetic/  portability/
+  finding.rs           a finding and its fix
+  registry.rs          the checks to run
 
 report/              How do we tell the user?
                        positions, ignored codes, order

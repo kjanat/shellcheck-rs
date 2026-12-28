@@ -3,21 +3,21 @@ use super::CommandCheck;
 use super::CommandName::Basename;
 use super::common::word_args;
 use super::common::word_flags;
-use crate::analyzer_lib::Out;
-use crate::analyzer_lib::get_closest_command;
-use crate::analyzer_lib::info;
-use crate::analyzer_lib::simple_command_words;
-use crate::analyzer_lib::warn;
-use crate::ast_lib::basename;
-use crate::ast_lib::get_literal_string;
-use crate::ast_lib::get_literal_string_def;
-use crate::ast_lib::is_glob;
-use crate::ast_lib::only_literal_string;
-use crate::data::FIND_ACTIONS_WITH_A_COMMAND;
+use crate::checks::finding::Out;
+use crate::checks::finding::info;
+use crate::checks::finding::warn;
+use crate::facts::commands::get_closest_command;
+use crate::facts::commands::simple_command_words;
+use crate::facts::words::is_glob;
+use crate::script::literals::basename;
+use crate::script::literals::get_literal_string;
+use crate::script::literals::get_literal_string_def;
+use crate::script::literals::only_literal_string;
 use crate::script::tree::Id;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
 use crate::shells::dialect::Dialect;
+use crate::shells::known_commands::FIND_ACTIONS_WITH_A_COMMAND;
 
 pub(super) fn check_find_name_glob() -> CommandCheck {
     CommandCheck::new(Basename("find"), |_p, t, out| {

@@ -563,7 +563,8 @@ fn compare_each<'path>(
 /// Whether a file is a script in a shell the port knows, by its first line or else its extension.
 fn is_shell_script(path: &Path, first_line: &str) -> bool {
     if let Some(interpreter) = first_line.strip_prefix("#!") {
-        let executable = rshellcheck_core::ast_lib::executable_from_shebang(interpreter.trim());
+        let executable =
+            rshellcheck_core::script::which_shell::executable_from_shebang(interpreter.trim());
         return rshellcheck_core::Dialect::from_name(&executable).is_some();
     }
     path.extension()

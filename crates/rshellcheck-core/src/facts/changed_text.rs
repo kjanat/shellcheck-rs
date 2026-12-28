@@ -1,7 +1,7 @@
 //! What an expansion such as `${name#text}` makes of the text of a variable.
-use crate::ast_lib::oversimplify_concat;
-use crate::facts::control_flow::after_an_index;
-use crate::facts::control_flow::get_braced_modifier;
+use crate::facts::expansions::after_an_index;
+use crate::facts::expansions::get_braced_modifier;
+use crate::facts::words::oversimplify_concat;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
 use crate::shells::dialect::Dialect;

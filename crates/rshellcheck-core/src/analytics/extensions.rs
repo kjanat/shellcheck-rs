@@ -1,22 +1,22 @@
 //! Diagnostics beyond the upstream rule set (SC9001, SC9002, SC9004, SC9005 and SC9006).
-use super::script::is_unreachable;
-use super::variables::bps_is_indirection;
-use crate::analyzer_lib::Out;
-use crate::analyzer_lib::Parameters;
-use crate::analyzer_lib::err;
-use crate::analyzer_lib::get_command_name;
-use crate::analyzer_lib::get_command_name_and_token;
-use crate::analyzer_lib::path_iter;
-use crate::analyzer_lib::warn;
-use crate::ast_lib::always_runs_what_it_holds;
-use crate::ast_lib::e4m;
-use crate::ast_lib::get_literal_string;
-use crate::ast_lib::get_literal_string_ext;
-use crate::ast_lib::only_literal_string;
-use crate::data::ARITHMETIC_BINARY_TEST_OPS;
-use crate::facts::control_flow::after_an_index;
-use crate::facts::control_flow::get_braced_modifier;
-use crate::facts::control_flow::get_braced_reference;
+use crate::analytics::script::is_unreachable;
+use crate::analytics::variables::bps_is_indirection;
+use crate::checks::finding::Out;
+use crate::checks::finding::err;
+use crate::checks::finding::warn;
+use crate::facts::commands::get_command_name;
+use crate::facts::commands::get_command_name_and_token;
+use crate::facts::context::Parameters;
+use crate::facts::expansions::after_an_index;
+use crate::facts::expansions::get_braced_modifier;
+use crate::facts::expansions::get_braced_reference;
+use crate::facts::places::always_runs_in;
+use crate::facts::places::always_runs_what_it_holds;
+use crate::script::keywords::ARITHMETIC_BINARY_TEST_OPS;
+use crate::script::literals::e4m;
+use crate::script::literals::get_literal_string;
+use crate::script::literals::get_literal_string_ext;
+use crate::script::literals::only_literal_string;
 use crate::script::parser::ParseSpec;
 use crate::script::parser::parse_script_as;
 use crate::script::tree::ConditionType;
@@ -154,9 +154,7 @@ fn starts_a_name(dialect: Dialect, pieces: &[Token], is_quoted: bool) -> Option<
             // Bash skips white space in quotes, as in `" a"`, and refuses `\ a`.
             let is_skipped = |c| is_quoted && [' ', '\t', '\n'].contains(&c);
             let first = text.trim_start_matches(is_skipped).chars().next()?;
-            Some(crate::facts::control_flow::is_variable_start_char(
-                dialect, first,
-            ))
+            Some(crate::script::names::is_variable_start_char(dialect, first))
         }
         InnerToken::T_DollarBraced { op, .. } => match only_literal_string(op).as_str() {
             // Empty until the shell starts a background command.
@@ -418,7 +416,7 @@ fn trap_action(dialect: Dialect, token: &Token) -> Option<String> {
             return None;
         };
         let name = get_literal_string(op)?;
-        crate::facts::control_flow::is_variable_name(dialect, &name).then(|| format!("${{{name}}}"))
+        crate::script::names::is_variable_name(dialect, &name).then(|| format!("${{{name}}}"))
     })
 }
 
@@ -744,14 +742,6 @@ impl Cleanups {
     }
 }
 
-/// Whether the shell runs `command` each time that it runs `scope`, as far as it comes.
-pub fn always_runs_in(params: &Parameters, scope: &Token, command: &Token) -> bool {
-    path_iter(params, command)
-        .skip(1)
-        .take_while(|parent| parent.id() != scope.id())
-        .all(always_runs_what_it_holds)
-}
-
 /// Whether the shell comes to a command of the function or subshell `scope`, unlike in
 /// `return; trap ..`. Nothing is known about a function that no call in the script reaches.
 fn can_run(params: &Parameters, scope: &Token, command: &Token) -> bool {
@@ -839,6 +829,7 @@ struct Trap<'a> {
     action: String,
     signals: Vec<String>,
 }
+
 /// An execution scope that the walk is collecting: a shell of its own or a function. It holds
 /// the traps found so far and the tokens still to visit, with the last token first.
 struct Scope<'a> {
@@ -850,6 +841,7 @@ struct Scope<'a> {
     /// The signal traps of the scopes in here that found no cleanup at exit there.
     from_inside: Vec<&'a Token>,
 }
+
 impl<'a> Scope<'a> {
     fn new(root: &'a Token) -> Self {
         let mut pending = Vec::new();
@@ -975,6 +967,7 @@ pub(super) fn check_cleanup_traps(params: &Parameters, root: &Token, out: &mut O
 mod tests {
     use crate::check_script;
     use crate::interface::CheckSpec;
+
     fn codes(script: &str, enable: &[&str]) -> Vec<i64> {
         check_script(&CheckSpec {
             filename: "test.bash".into(),
@@ -987,6 +980,7 @@ mod tests {
         .map(|c| c.comment.code)
         .collect()
     }
+
     #[test]
     fn a_function_covers_the_exit_only_where_a_call_reaches_it() {
         const ARM: &str = "arm() { trap 'rm -f \"$tmp\"' EXIT; }";
@@ -1112,7 +1106,7 @@ mod tests {
             ("/usr/local/bim/ksh", "/usr/local/bin/ksh"),
         ] {
             assert_eq!(
-                super::interpreter_suggestion(bad).as_deref(),
+                crate::analytics::extensions::interpreter_suggestion(bad).as_deref(),
                 Some(expected),
                 "{bad}"
             );
@@ -1127,11 +1121,15 @@ mod tests {
             "usr/bin/bash",
             "/use/bin/company-shell",
         ] {
-            assert_eq!(super::interpreter_suggestion(valid), None, "{valid}");
+            assert_eq!(
+                crate::analytics::extensions::interpreter_suggestion(valid),
+                None,
+                "{valid}"
+            );
         }
-        assert!(super::one_typo("bni", "bin"));
-        assert!(!super::one_typo("bin", "bin"));
-        assert!(!super::one_typo("company", "bin"));
+        assert!(crate::analytics::extensions::one_typo("bni", "bin"));
+        assert!(!crate::analytics::extensions::one_typo("bin", "bin"));
+        assert!(!crate::analytics::extensions::one_typo("company", "bin"));
     }
 
     #[test]
@@ -1155,18 +1153,19 @@ mod tests {
             assert!(!codes(&format!("#!{path}\necho ok"), &[]).contains(&9001));
         }
     }
+
     #[test]
     fn issue_4_expanded_container_cleanup_is_detected_by_default() {
         // kjanat/zed-editor@65953ede7e, script/mitm-proxy.sh:19.
         let script = r#"#!/usr/bin/env bash
-set -euo pipefail
-ENGINE=docker
-CONTAINER_ID=container
-trap "${ENGINE} stop \"$CONTAINER_ID\" 1> /dev/null || true; exit 1" SIGINT
-read
-http_proxy=http://localhost:9876 cargo run
-${ENGINE} stop "${CONTAINER_ID}" 2>/dev/null || true
-"#;
+    set -euo pipefail
+    ENGINE=docker
+    CONTAINER_ID=container
+    trap "${ENGINE} stop \"$CONTAINER_ID\" 1> /dev/null || true; exit 1" SIGINT
+    read
+    http_proxy=http://localhost:9876 cargo run
+    ${ENGINE} stop "${CONTAINER_ID}" 2>/dev/null || true
+    "#;
         assert!(codes(script, &[]).contains(&9002));
         let covered = script.replace("SIGINT", "EXIT SIGINT");
         assert!(!codes(&covered, &[]).contains(&9002));

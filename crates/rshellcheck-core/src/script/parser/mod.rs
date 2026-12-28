@@ -24,7 +24,6 @@ use self::located_syntax_error::NestedText;
 use self::open_here_documents::LeftOpen;
 use self::sources::AskedOnce;
 use self::syntax_errors::Blame;
-use crate::ast_lib::is_annotation_ignoring_code;
 use crate::interface::NoExternalSources;
 use crate::interface::Position as FilePosition;
 use crate::interface::RcDirectives;
@@ -32,6 +31,7 @@ use crate::interface::Severity;
 use crate::interface::Shell;
 use crate::interface::System;
 use crate::interface::columns;
+use crate::script::ignored_codes::is_annotation_ignoring_code;
 use crate::script::parser::directives::DirectivePlace;
 use crate::script::parser::directives::MisplacedDirective;
 use crate::script::syntax_error::Construct;
@@ -2174,7 +2174,7 @@ async fn parse_to_output_on(p: &mut Parser, stk: &mut Stk) -> DetailedParse {
     // Reparse array indices as arithmetic / index words (reparseIndices).
     let root = match root {
         Some(r) => {
-            let assoc = crate::analyzer_lib::get_associative_arrays(&r);
+            let assoc = crate::facts::variables::get_associative_arrays(&r);
             Some(p.reparse_indices_root(stk, r, &assoc).await)
         }
         None => None,

@@ -1,44 +1,44 @@
 //! Checks on how commands are invoked, from `ShellCheck.Analytics`.
-use crate::analyzer_lib::Out;
-use crate::analyzer_lib::Parameters;
-use crate::analyzer_lib::err;
-use crate::analyzer_lib::err_with_fix;
-use crate::analyzer_lib::fix_with;
-use crate::analyzer_lib::get_all_flags;
-use crate::analyzer_lib::get_command_name;
-use crate::analyzer_lib::in_condition;
-use crate::analyzer_lib::info;
-use crate::analyzer_lib::is_command;
-use crate::analyzer_lib::is_unqualified_command;
-use crate::analyzer_lib::replace_end;
-use crate::analyzer_lib::replace_start;
-use crate::analyzer_lib::replace_token;
-use crate::analyzer_lib::style;
-use crate::analyzer_lib::style_with_fix;
-use crate::analyzer_lib::token_is_just_command_output;
-use crate::analyzer_lib::warn;
-use crate::analyzer_lib::warn_with_fix;
-use crate::ast_lib::get_command_sequences;
-use crate::ast_lib::get_literal_string_def;
-use crate::ast_lib::is_assignment;
-use crate::ast_lib::is_glob;
-use crate::ast_lib::is_quotes;
-use crate::ast_lib::is_unquoted_flag;
-use crate::ast_lib::only_literal_string;
-use crate::ast_lib::oversimplify;
+use crate::checks::finding::Out;
+use crate::checks::finding::err;
+use crate::checks::finding::err_with_fix;
+use crate::checks::finding::fix_with;
+use crate::checks::finding::info;
+use crate::checks::finding::replace_end;
+use crate::checks::finding::replace_start;
+use crate::checks::finding::replace_token;
+use crate::checks::finding::style;
+use crate::checks::finding::style_with_fix;
+use crate::checks::finding::warn;
+use crate::checks::finding::warn_with_fix;
+use crate::facts::commands::get_all_flags;
+use crate::facts::commands::get_command_name;
+use crate::facts::commands::get_command_sequences;
+use crate::facts::commands::is_command;
+use crate::facts::commands::is_unqualified_command;
+use crate::facts::commands::is_unquoted_flag;
+use crate::facts::context::Parameters;
+use crate::facts::places::in_condition;
+use crate::facts::words::is_assignment;
+use crate::facts::words::is_glob;
+use crate::facts::words::is_quotes;
+use crate::facts::words::oversimplify;
+use crate::facts::words::token_is_just_command_output;
+use crate::script::literals::get_literal_string_def;
+use crate::script::literals::only_literal_string;
 use crate::script::tree::CaseType;
 use crate::script::tree::Id;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
 
-use crate::ast_lib::get_literal_string;
-use crate::ast_lib::get_literal_string_ext;
-use crate::data::COMMON_COMMANDS;
-use crate::data::FIND_ACTIONS_WITH_A_COMMAND;
-use crate::facts::control_flow::get_unquoted_literal;
-use crate::facts::control_flow::will_become_multiple_args;
+use crate::facts::words::will_become_multiple_args;
 use crate::interface::Fix;
+use crate::script::literals::get_literal_string;
+use crate::script::literals::get_literal_string_ext;
+use crate::script::literals::get_unquoted_literal;
 use crate::shells::dialect::Dialect;
+use crate::shells::known_commands::COMMON_COMMANDS;
+use crate::shells::known_commands::FIND_ACTIONS_WITH_A_COMMAND;
 
 pub(super) fn check_unchecked_cd_pushd_popd(params: &Parameters, t: &Token, out: &mut Out) {
     directory_changes_unless(is_last_command_in_function, params, t, out);
@@ -440,12 +440,12 @@ fn equals_in_command_msg(
         && s.starts_with('=')
     {
         let db_id = leading[0].id();
-        let variable_str = crate::ast_lib::oversimplify(op).concat();
+        let variable_str = crate::facts::words::oversimplify(op).concat();
         let variable_reference =
-            crate::facts::control_flow::get_braced_reference(params.dialect, &variable_str);
+            crate::facts::expansions::get_braced_reference(params.dialect, &variable_str);
         let variable_modifier =
-            crate::facts::control_flow::get_braced_modifier(params.dialect, &variable_str);
-        let is_plain = crate::facts::control_flow::is_variable_name(params.dialect, &variable_str);
+            crate::facts::expansions::get_braced_modifier(params.dialect, &variable_str);
+        let is_plain = crate::script::names::is_variable_name(params.dialect, &variable_str);
         let is_positional =
             !variable_str.is_empty() && variable_str.chars().all(|c| c.is_ascii_digit());
         let is_array = !variable_reference.is_empty()
@@ -501,7 +501,7 @@ fn equals_in_command_msg(
         if may_be_variable_name(params.dialect, leading)
             && before_eq
                 .chars()
-                .all(|c| crate::facts::control_flow::is_variable_char(params.dialect, c))
+                .all(|c| crate::script::names::is_variable_char(params.dialect, c))
         {
             indirection_msg(out, cmd_id);
             return;
@@ -1113,8 +1113,9 @@ fn spurious_cleanup(t: &Token) -> bool {
         && commands.len() == 1
     {
         let cmd = &commands[0];
-        let is_match = get_command_name(cmd)
-            .is_some_and(|name| crate::data::STATUS_COMMANDS.contains(&name.as_str()));
+        let is_match = get_command_name(cmd).is_some_and(|name| {
+            crate::shells::known_commands::STATUS_COMMANDS.contains(&name.as_str())
+        });
         return is_match || is_assignment(cmd);
     }
     false
@@ -1187,7 +1188,7 @@ fn is_leading_number_var(dialect: Dialect, s: &str) -> bool {
         x.is_ascii_digit()
             && lead
                 .chars()
-                .all(|c| crate::facts::control_flow::is_variable_char(dialect, c))
+                .all(|c| crate::script::names::is_variable_char(dialect, c))
             && !lead.chars().all(|c| c.is_ascii_digit())
     })
 }
@@ -1211,7 +1212,7 @@ fn may_be_variable_name(dialect: Dialect, leading: &[&Token]) -> bool {
     for p in leading {
         s.push_str(&get_literal_string_ext(p, &fb).unwrap_or_default());
     }
-    crate::facts::control_flow::is_variable_name(dialect, &s)
+    crate::script::names::is_variable_name(dialect, &s)
 }
 
 /// A construct by its name, and whether a shell has it.

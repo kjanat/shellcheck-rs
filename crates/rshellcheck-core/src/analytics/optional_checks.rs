@@ -5,7 +5,7 @@ use super::flow;
 use super::loops;
 use super::quoting;
 use super::redirections;
-use crate::analyzer_lib::Checker;
+use crate::checks::registry::Checker;
 use crate::interface::Code;
 
 /// One named, opt-in check supported by the engine.
@@ -210,8 +210,8 @@ mod tests {
 
     #[test]
     fn catalogue_examples_emit_exact_declared_codes() {
-        use crate::analyzer_lib::Checker;
-        use crate::analyzer_lib::run_checker;
+        use crate::checks::registry::Checker;
+        use crate::checks::registry::run_checker;
         use crate::test_support::params_for;
 
         for check in optional_checks() {

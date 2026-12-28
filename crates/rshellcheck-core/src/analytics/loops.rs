@@ -1,43 +1,43 @@
 //! Loop checks from `ShellCheck.Analytics`.
-use crate::analyzer_lib::Out;
-use crate::analyzer_lib::Parameters;
-use crate::analyzer_lib::Scope;
-use crate::analyzer_lib::arguments;
-use crate::analyzer_lib::err;
-use crate::analyzer_lib::fix_with;
-use crate::analyzer_lib::get_all_flags;
-use crate::analyzer_lib::get_command;
-use crate::analyzer_lib::get_command_basename;
-use crate::analyzer_lib::get_command_name;
-use crate::analyzer_lib::get_command_token_or_this;
-use crate::analyzer_lib::get_path;
-use crate::analyzer_lib::info;
-use crate::analyzer_lib::is_command;
-use crate::analyzer_lib::is_unqualified_command;
-use crate::analyzer_lib::lead_type;
-use crate::analyzer_lib::replace_end;
-use crate::analyzer_lib::warn;
-use crate::analyzer_lib::warn_with_fix;
+use crate::checks::finding::Out;
+use crate::checks::finding::err;
+use crate::checks::finding::fix_with;
+use crate::checks::finding::info;
+use crate::checks::finding::replace_end;
+use crate::checks::finding::warn;
+use crate::checks::finding::warn_with_fix;
+use crate::facts::commands::arguments;
+use crate::facts::commands::get_all_flags;
+use crate::facts::commands::get_command;
+use crate::facts::commands::get_command_basename;
+use crate::facts::commands::get_command_name;
+use crate::facts::commands::get_command_token_or_this;
+use crate::facts::commands::is_command;
+use crate::facts::commands::is_unqualified_command;
+use crate::facts::context::Parameters;
+use crate::facts::context::get_path;
+use crate::facts::places::lead_type;
+use crate::facts::variables::Scope;
 use crate::script::tree::Id;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
 
-use crate::ast_lib::get_command_sequences;
-use crate::ast_lib::get_literal_string;
-use crate::ast_lib::get_word_parts;
-use crate::ast_lib::is_function;
-use crate::ast_lib::is_glob;
-use crate::ast_lib::is_quoteable_expansion;
-use crate::ast_lib::oversimplify;
-use crate::ast_lib::will_split;
-use crate::data::FLAGS_FOR_READ;
-use crate::facts::control_flow::get_gnu_opts;
-use crate::facts::control_flow::get_unquoted_literal;
-use crate::facts::control_flow::may_become_multiple_args;
+use crate::facts::commands::get_command_sequences;
+use crate::facts::commands::get_gnu_opts;
+use crate::facts::places::is_function;
 use crate::facts::pseudo_glob::PseudoGlob;
 use crate::facts::pseudo_glob::pseudo_glob_is_superset_of;
 use crate::facts::pseudo_glob::word_to_exact_pseudo_glob;
+use crate::facts::words::is_glob;
+use crate::facts::words::is_quoteable_expansion;
+use crate::facts::words::may_become_multiple_args;
+use crate::facts::words::oversimplify;
+use crate::facts::words::will_split;
 use crate::interface::Fix;
+use crate::script::literals::get_literal_string;
+use crate::script::literals::get_unquoted_literal;
+use crate::script::literals::get_word_parts;
+use crate::shells::known_commands::FLAGS_FOR_READ;
 
 pub(super) fn check_for_in_quoted(params: &Parameters, t: &Token, out: &mut Out) {
     let InnerToken::T_ForIn { items, .. } = &*t.inner else {
@@ -105,7 +105,7 @@ pub(super) fn check_for_in_quoted(params: &Parameters, t: &Token, out: &mut Out)
 
     // Equation 4: multiple (or a single item that fell through) -> SC2258
     for arg in items {
-        if let Some(suffix) = crate::ast_lib::get_trailing_unquoted_literal(arg)
+        if let Some(suffix) = crate::script::literals::get_trailing_unquoted_literal(arg)
             && let Some(string) = get_literal_string(suffix)
             && string.ends_with(',')
         {

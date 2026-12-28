@@ -1,55 +1,55 @@
 //! Quoting and word-splitting checks from `ShellCheck.Analytics`.
 use super::common::surround_with;
-use crate::analyzer_lib::DataSource;
-use crate::analyzer_lib::DataType;
-use crate::analyzer_lib::Out;
-use crate::analyzer_lib::Parameters;
-use crate::analyzer_lib::StackData;
-use crate::analyzer_lib::assignment_is_quoting;
-use crate::analyzer_lib::err;
-use crate::analyzer_lib::fix_with;
-use crate::analyzer_lib::get_closest_command;
-use crate::analyzer_lib::get_command_basename;
-use crate::analyzer_lib::get_command_name;
-use crate::analyzer_lib::get_path;
-use crate::analyzer_lib::info;
-use crate::analyzer_lib::info_with_fix;
-use crate::analyzer_lib::is_counting_reference;
-use crate::analyzer_lib::is_param_to;
-use crate::analyzer_lib::is_quote_free;
-use crate::analyzer_lib::is_quote_free_element;
-use crate::analyzer_lib::is_quoted_alternative_reference;
-use crate::analyzer_lib::replace_end;
-use crate::analyzer_lib::replace_start;
-use crate::analyzer_lib::simple_command_words;
-use crate::analyzer_lib::style_with_fix;
-use crate::analyzer_lib::used_as_command_name;
-use crate::analyzer_lib::warn;
-use crate::analyzer_lib::warn_with_fix;
-use crate::ast_lib::basename;
-use crate::ast_lib::get_literal_string;
-use crate::ast_lib::get_word_parts;
-use crate::ast_lib::is_array_expansion;
-use crate::ast_lib::only_literal_string;
-use crate::ast_lib::oversimplify;
-use crate::ast_lib::oversimplify_concat;
-use crate::ast_lib::will_split;
-use crate::data::FIND_ACTIONS_WITH_A_COMMAND;
-use crate::data::PROMPT_VARIABLES;
-use crate::data::variables_without_spaces;
-use crate::facts::control_flow::get_braced_modifier;
-use crate::facts::control_flow::is_variable_char;
-use crate::facts::control_flow::is_variable_name;
-use crate::facts::control_flow::is_variable_start_char;
-use crate::facts::control_flow::will_become_multiple_args;
-use crate::facts::control_flow::will_concat_in_assignment;
+use crate::checks::finding::Out;
+use crate::checks::finding::err;
+use crate::checks::finding::fix_with;
+use crate::checks::finding::info;
+use crate::checks::finding::info_with_fix;
+use crate::checks::finding::replace_end;
+use crate::checks::finding::replace_start;
+use crate::checks::finding::style_with_fix;
+use crate::checks::finding::warn;
+use crate::checks::finding::warn_with_fix;
+use crate::facts::commands::get_closest_command;
+use crate::facts::commands::get_command_basename;
+use crate::facts::commands::get_command_name;
+use crate::facts::commands::is_param_to;
+use crate::facts::commands::simple_command_words;
+use crate::facts::commands::used_as_command_name;
+use crate::facts::context::Parameters;
+use crate::facts::context::get_path;
+use crate::facts::expansions::get_braced_modifier;
+use crate::facts::expansions::is_counting_reference;
+use crate::facts::expansions::is_quoted_alternative_reference;
+use crate::facts::variables::DataSource;
+use crate::facts::variables::DataType;
+use crate::facts::variables::StackData;
+use crate::facts::words::assignment_is_quoting;
+use crate::facts::words::is_quote_free;
+use crate::facts::words::is_quote_free_element;
+use crate::facts::words::oversimplify;
+use crate::facts::words::oversimplify_concat;
+use crate::facts::words::will_become_multiple_args;
+use crate::facts::words::will_concat_in_assignment;
+use crate::facts::words::will_split;
 use crate::regex_lib::mk_regex;
+use crate::script::literals::basename;
+use crate::script::literals::get_literal_string;
+use crate::script::literals::get_word_parts;
+use crate::script::literals::is_array_expansion;
+use crate::script::literals::only_literal_string;
+use crate::script::names::is_variable_char;
+use crate::script::names::is_variable_name;
+use crate::script::names::is_variable_start_char;
 use crate::script::tree::AssignmentMode;
 use crate::script::tree::ConditionType;
 use crate::script::tree::Id;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
 use crate::shells::dialect::Dialect;
+use crate::shells::known_commands::FIND_ACTIONS_WITH_A_COMMAND;
+use crate::shells::known_variables::PROMPT_VARIABLES;
+use crate::shells::known_variables::variables_without_spaces;
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
@@ -785,9 +785,9 @@ fn check_splitting_part(params: &Parameters, part: &Token, out: &mut Out) {
             warn(out, part.id(), 2207, msg);
         }
         InnerToken::T_DollarBraced { op, .. } => {
-            let reference = crate::facts::control_flow::get_braced_reference(
+            let reference = crate::facts::expansions::get_braced_reference(
                 params.dialect,
-                &crate::ast_lib::oversimplify(op).concat(),
+                &crate::facts::words::oversimplify(op).concat(),
             );
             if !is_counting_reference(part)
                 && !is_quoted_alternative_reference(params.dialect, part)
@@ -949,7 +949,7 @@ fn upep_check(params: &Parameters, t: &Token, out: &mut Out) {
 /// `unbracedVariables`: the names that never need braces -- the special
 /// variables, and the single-digit positionals.
 fn is_unbraced_variable(name: &str) -> bool {
-    crate::data::is_special_variable_without_spaces(name)
+    crate::shells::known_variables::is_special_variable_without_spaces(name)
         || name == "@"
         || name == "*"
         || (name.len() == 1 && name.chars().all(|c| c.is_ascii_digit()))
@@ -960,9 +960,9 @@ pub(super) fn check_variable_braces(params: &Parameters, t: &Token, out: &mut Ou
     let InnerToken::T_DollarBraced { braced: false, op } = &*t.inner else {
         return;
     };
-    let name = crate::facts::control_flow::get_braced_reference(
+    let name = crate::facts::expansions::get_braced_reference(
         params.dialect,
-        &crate::ast_lib::oversimplify(op).concat(),
+        &crate::facts::words::oversimplify(op).concat(),
     );
     if is_unbraced_variable(&name) || super::flow::quotes_may_conflict_with_sc2281(params, t) {
         return;

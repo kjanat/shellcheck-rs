@@ -16,24 +16,29 @@
 //! around `local`-style scoping.
 //!
 //! Public entry point: [`build_graph`] (Haskell `buildGraph`).
-
-use crate::ast_lib::commands_for_locals;
-use crate::ast_lib::get_literal_string;
-use crate::ast_lib::get_literal_string_def;
-use crate::ast_lib::is_array_expansion;
-use crate::ast_lib::is_closing_file_op;
-use crate::ast_lib::oversimplify_concat;
-use crate::ast_lib::will_split;
-use crate::data::FLAG_DEFINITIONS;
-use crate::data::FLAGS_FOR_MAPFILE;
-use crate::data::FLAGS_FOR_READ;
+use crate::facts::command_effects::commands_for_locals;
+use crate::facts::commands::get_bsd_opts;
+use crate::facts::commands::get_generic_opts;
+use crate::facts::commands::get_gnu_opts;
+use crate::facts::commands::lookup;
+use crate::facts::expansions::get_braced_modifier;
+use crate::facts::expansions::get_braced_reference;
+use crate::facts::expansions::get_index_references;
+use crate::facts::expansions::get_offset_references;
+use crate::facts::expansions::is_unmodified_parameter_expansion;
 use crate::facts::last_commands::LastCommands;
 use crate::facts::pseudo_glob::PseudoGlob;
 use crate::facts::pseudo_glob::pseudo_glob_is_superset_of;
 use crate::facts::pseudo_glob::word_to_exact_pseudo_glob;
+use crate::facts::words::is_closing_file_op;
+use crate::facts::words::oversimplify_concat;
+use crate::facts::words::will_split;
 use crate::idhash::IdMap;
 use crate::idhash::IdSet;
-use crate::regex_lib::mk_regex;
+use crate::script::literals::get_literal_string;
+use crate::script::literals::get_literal_string_def;
+use crate::script::literals::get_unquoted_literal;
+use crate::script::names::is_variable_name;
 use crate::script::tree::AssignmentMode;
 use crate::script::tree::CaseClause;
 use crate::script::tree::CaseType;
@@ -41,13 +46,6 @@ use crate::script::tree::ConditionType;
 use crate::script::tree::Id;
 use crate::script::tree::IfClause;
 use crate::script::tree::InnerToken;
-use crate::script::tree::Token;
-use crate::shells::dialect::Dialect;
-use std::cell::OnceCell;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
-use std::collections::HashMap;
-
 use crate::script::tree::InnerToken::T_Always;
 use crate::script::tree::InnerToken::T_AndIf;
 use crate::script::tree::InnerToken::T_Annotation;
@@ -104,8 +102,15 @@ use crate::script::tree::InnerToken::TC_Group;
 use crate::script::tree::InnerToken::TC_Nullary;
 use crate::script::tree::InnerToken::TC_Or;
 use crate::script::tree::InnerToken::TC_Unary;
+use crate::script::tree::Token;
+use crate::shells::dialect::Dialect;
+use crate::shells::known_commands::FLAG_DEFINITIONS;
+use crate::shells::known_commands::FLAGS_FOR_MAPFILE;
+use crate::shells::known_commands::FLAGS_FOR_READ;
 use reblessive::Stk;
-use regex::Regex;
+use std::cell::OnceCell;
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 
 /// Node id in the graph. Haskell `Node = Int`; all ids here are non-negative.
 pub type Node = usize;
@@ -529,6 +534,7 @@ const fn node_to_range(n: Node) -> Range {
 
 /// fgl's `Adj b`: adjacency as `(neighbor, label)` pairs.
 type Adj = Vec<(Node, CFEdge)>;
+
 /// fgl's `Context a b`: `(incoming, node, label, outgoing)`.
 type Context = (Adj, Node, CFNode, Adj);
 
@@ -2918,151 +2924,6 @@ fn dom(g: &MutGraph, root: Node) -> (Vec<Option<Node>>, Vec<bool>) {
     (idom, has_chain)
 }
 
-// ASTLib helpers ported locally (CFG.hs relies on these)
-
-/// `isVariableStartChar`, and each letter outside ASCII that the parser takes in a name for the
-/// dialect.
-pub(crate) fn is_variable_start_char(dialect: Dialect, c: char) -> bool {
-    c == '_'
-        || c.is_ascii_alphabetic()
-        || !c.is_ascii()
-            && dialect.takes_letters_outside_ascii_in_names()
-            && dialect.is_letter_outside_ascii(c)
-}
-pub(crate) fn is_variable_char(dialect: Dialect, c: char) -> bool {
-    is_variable_start_char(dialect, c) || c.is_ascii_digit()
-}
-pub(crate) fn is_special_variable_char(c: char) -> bool {
-    "*@#?-$!".contains(c)
-}
-
-/// `isVariableName`.
-pub(crate) fn is_variable_name(dialect: Dialect, s: &str) -> bool {
-    let mut it = s.chars();
-    it.next().is_some_and(|x| {
-        is_variable_start_char(dialect, x) && it.all(|c| is_variable_char(dialect, c))
-    })
-}
-
-/// `getUnquotedLiteral`.
-pub(crate) fn get_unquoted_literal(t: &Token) -> Option<String> {
-    match &*t.inner {
-        InnerToken::T_NormalWord(list) => {
-            let mut out = String::new();
-            for p in list {
-                match &*p.inner {
-                    InnerToken::T_Literal(s) => out.push_str(s),
-                    _ => return None,
-                }
-            }
-            Some(out)
-        }
-        _ => None,
-    }
-}
-
-/// `getBracedReference`.
-#[must_use]
-pub fn get_braced_reference(dialect: Dialect, s: &str) -> String {
-    let no_prefix = s.strip_prefix(['!', '#']).unwrap_or(s);
-    let take_name = |cs: &str| -> Option<String> {
-        let end = cs
-            .find(|c| !is_variable_char(dialect, c))
-            .unwrap_or(cs.len());
-        (end > 0).then(|| cs[..end].to_string())
-    };
-    let get_special = |cs: &str| -> Option<String> {
-        cs.chars()
-            .next()
-            .filter(|&c| is_special_variable_char(c))
-            .map(String::from)
-    };
-    // nameExpansion ('!':next:rest): e.g. ${!foo*}
-    let name_expansion = || -> Option<String> {
-        let mut rest = s.strip_prefix('!')?.chars();
-        let next = rest.next()?;
-        if !is_variable_char(dialect, next) {
-            return None;
-        }
-        let first = rest.find(|c| !is_variable_char(dialect, *c))?;
-        "*?@".contains(first).then(String::new)
-    };
-
-    name_expansion()
-        .or_else(|| take_name(no_prefix))
-        .or_else(|| get_special(no_prefix))
-        .or_else(|| get_special(s))
-        .unwrap_or_else(|| s.to_string())
-}
-
-/// `getBracedModifier`.
-#[must_use]
-pub fn get_braced_modifier(dialect: Dialect, s: &str) -> String {
-    let var = get_braced_reference(dialect, s);
-    // dropModifier: candidates in list-monad order.
-    s.strip_prefix(['#', '!'])
-        .into_iter()
-        .chain(std::iter::once(s))
-        .find_map(|a| a.strip_prefix(var.as_str()))
-        .unwrap_or_default()
-        .to_string()
-}
-
-/// What follows the index in `text`, where it starts with one. An index can hold brackets in pairs.
-#[must_use]
-pub fn after_an_index(text: &str) -> &str {
-    let mut depth = 0;
-    let mut chars = text.char_indices();
-    while let Some((at, c)) = chars.next() {
-        match c {
-            '[' => depth += 1,
-            ']' => depth -= 1,
-            '\\' => {
-                chars.next();
-            }
-            _ => {}
-        }
-        if depth == 0 {
-            return if c == ']' { &text[at + 1..] } else { text };
-        }
-    }
-    text
-}
-
-/// The matches of `[_a-zA-Z][_a-zA-Z0-9]*`, with the letters of the dialect.
-fn variable_names_in(dialect: Dialect, mut text: &str) -> Vec<String> {
-    let mut names = Vec::new();
-    while let Some(start) = text.find(|c| is_variable_start_char(dialect, c)) {
-        text = &text[start..];
-        let end = text
-            .find(|c| !is_variable_char(dialect, c))
-            .unwrap_or(text.len());
-        names.push(text[..end].to_string());
-        text = &text[end..];
-    }
-    names
-}
-
-/// `getIndexReferences`.
-pub(crate) fn get_index_references(dialect: Dialect, s: &str) -> Vec<String> {
-    use std::sync::OnceLock;
-    static RE: OnceLock<Regex> = OnceLock::new();
-    let re = RE.get_or_init(|| mk_regex(r"(\[.*\])"));
-    re.captures(s)
-        .and_then(|c| c.get(1))
-        .map_or_else(Vec::new, |m| variable_names_in(dialect, m.as_str()))
-}
-
-/// `getOffsetReferences`.
-pub(crate) fn get_offset_references(dialect: Dialect, mods: &str) -> Vec<String> {
-    use std::sync::OnceLock;
-    static RE: OnceLock<Regex> = OnceLock::new();
-    let re = RE.get_or_init(|| mk_regex(r"^(\[.+\])? *:([^-=?+].*)"));
-    re.captures(mods)
-        .and_then(|c| c.get(2))
-        .map_or_else(Vec::new, |m| variable_names_in(dialect, m.as_str()))
-}
-
 /// `variableAssignRegex` match: group 1 of `^([_a-zA-Z][_a-zA-Z0-9]*)=`, with the letters of the
 /// dialect. The `^` matches at each line.
 fn var_assign_match(dialect: Dialect, s: &str) -> Option<String> {
@@ -3070,18 +2931,6 @@ fn var_assign_match(dialect: Dialect, s: &str) -> Option<String> {
         .filter_map(|line| line.split_once('='))
         .find(|(name, _)| is_variable_name(dialect, name))
         .map(|(name, _)| name.to_string())
-}
-
-/// `isUnmodifiedParameterExpansion`.
-pub(crate) fn is_unmodified_parameter_expansion(dialect: Dialect, t: &Token) -> bool {
-    match &*t.inner {
-        InnerToken::T_DollarBraced { braced: false, .. } => true,
-        InnerToken::T_DollarBraced { op, .. } => {
-            let str = oversimplify_concat(op);
-            get_braced_reference(dialect, &str) == str
-        }
-        _ => false,
-    }
 }
 
 /// `tokenToParts`.
@@ -3142,228 +2991,25 @@ fn assignment_value(
     }
 }
 
-pub(crate) fn will_become_multiple_args(t: &Token) -> bool {
-    use InnerToken::T_BraceExpansion;
-    use InnerToken::T_Extglob;
-    use InnerToken::T_Glob;
-    use InnerToken::T_NormalWord;
-    let mut pending = vec![t];
-    while let Some(t) = pending.pop() {
-        if will_concat_in_assignment(t) {
-            return true;
-        }
-        match &*t.inner {
-            T_Extglob { .. } | T_Glob(_) | T_BraceExpansion(_) => return true,
-            T_NormalWord(l) => pending.extend(l),
-            _ => {}
-        }
-    }
-    false
-}
-
-pub(crate) fn will_concat_in_assignment(t: &Token) -> bool {
-    use InnerToken::T_DollarBraced;
-    use InnerToken::T_DoubleQuoted;
-    use InnerToken::T_NormalWord;
-    let mut pending = vec![t];
-    while let Some(t) = pending.pop() {
-        match &*t.inner {
-            T_DollarBraced { .. } if is_array_expansion(t) => return true,
-            T_DoubleQuoted(parts) | T_NormalWord(parts) => pending.extend(parts),
-            _ => {}
-        }
-    }
-    false
-}
-
-// getOpts family
-
-fn lookup(key: &str, flags: &[(String, (Token, Token))]) -> Option<(Token, Token)> {
-    flags.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone())
-}
-
-pub(crate) fn get_gnu_opts(spec: &str, args: &[Token]) -> Option<Vec<(String, (Token, Token))>> {
-    get_opts(true, false, spec, &[], args)
-}
-pub(crate) fn get_bsd_opts(spec: &str, args: &[Token]) -> Option<Vec<(String, (Token, Token))>> {
-    get_opts(false, false, spec, &[], args)
-}
-
-fn build_flag_map(spec: &str, longopts: &[(String, bool)]) -> HashMap<String, bool> {
-    let mut m: HashMap<String, bool> = HashMap::new();
-    m.insert(String::new(), false);
-    let chars: Vec<char> = spec.chars().collect();
-    let mut i = 0;
-    while i < chars.len() {
-        let c = chars[i];
-        if i + 1 < chars.len() && chars[i + 1] == ':' {
-            m.insert(c.to_string(), true);
-            i += 2;
-        } else {
-            m.insert(c.to_string(), false);
-            i += 1;
-        }
-    }
-    for (name, takes) in longopts {
-        m.insert(name.clone(), *takes);
-    }
-    m
-}
-
-pub(crate) fn get_opts(
-    gnu: bool,
-    arbitrary_long_opts: bool,
-    spec: &str,
-    longopts: &[(String, bool)],
-    args: &[Token],
-) -> Option<Vec<(String, (Token, Token))>> {
-    fn list_to_args(list: &[Token]) -> Vec<(String, (Token, Token))> {
-        list.iter()
-            .map(|x| (String::new(), (x.clone(), x.clone())))
-            .collect()
-    }
-
-    // `process` and `shortToOpts` call each other once per argument and per
-    // clustered flag, and each call prepends what it read. This loop reads the
-    // arguments in order and appends instead. It returns `Nothing` wherever
-    // either function would.
-    let flag_map = build_flag_map(spec, longopts);
-    let mut out = Vec::new();
-    let mut args = args;
-    loop {
-        // process
-        let Some((token, rest)) = args.split_first() else {
-            return Some(out);
-        };
-        let s = get_literal_string_def("\0", token);
-        if s == "--" {
-            out.extend(list_to_args(rest));
-            return Some(out);
-        }
-        if let Some(word) = s.strip_prefix("--") {
-            // span (/= '=')
-            let (name, arg) = word
-                .find('=')
-                .map_or((word, ""), |idx| (&word[..idx], &word[idx..]));
-            let needs_arg = if arbitrary_long_opts {
-                *flag_map.get(name).unwrap_or(&false)
-            } else {
-                *flag_map.get(name)?
-            };
-            if needs_arg && arg.is_empty() {
-                let (argtok, rest2) = rest.split_first()?;
-                out.push((name.to_string(), (token.clone(), argtok.clone())));
-                args = rest2;
-            } else {
-                out.push((name.to_string(), (token.clone(), token.clone())));
-                args = rest;
-            }
-        } else if let Some(opts) = s.strip_prefix('-') {
-            // `'-':opts -> shortToOpts opts token rest` (also covers bare "-").
-            let opts: Vec<char> = opts.chars().collect();
-            args = rest;
-            for (k, c) in opts.iter().enumerate() {
-                let needs_arg = *flag_map.get(&c.to_string())?;
-                if needs_arg && k + 1 == opts.len() {
-                    let (next, rest2) = args.split_first()?;
-                    out.push((c.to_string(), (token.clone(), next.clone())));
-                    args = rest2;
-                    break;
-                }
-                out.push((c.to_string(), (token.clone(), token.clone())));
-                if needs_arg {
-                    break;
-                }
-            }
-        } else if gnu {
-            out.push((String::new(), (token.clone(), token.clone())));
-            args = rest;
-        } else {
-            out.extend(list_to_args(args));
-            return Some(out);
-        }
-    }
-}
-
-/// `getGenericOpts`.
-///
-/// Upstream recurses once per argument, prepending what each one read; this
-/// loop appends the same pairs in the same order.
-pub(crate) fn get_generic_opts(args: &[Token]) -> Vec<(String, (Token, Token))> {
-    let flag = |c: &char, token: &Token| (c.to_string(), (token.clone(), token.clone()));
-    let mut out = Vec::new();
-    let mut args = args;
-    while let Some((token, rest)) = args.split_first() {
-        let s = get_literal_string_def("\0", token);
-        if s == "--" {
-            out.extend(rest.iter().map(|c| (String::new(), (c.clone(), c.clone()))));
-            break;
-        }
-        if let Some(word) = s.strip_prefix("--") {
-            let name: String = word
-                .chars()
-                .take_while(|c| *c != '\0' && *c != '=')
-                .collect();
-            out.push((name, (token.clone(), token.clone())));
-            args = rest;
-            continue;
-        }
-        let Some(optstring) = s.strip_prefix('-') else {
-            out.push((String::new(), (token.clone(), token.clone())));
-            args = rest;
-            continue;
-        };
-        // Only if not "--" (handled) — a bare "-" gives empty opts.
-        let opt_chars: Vec<char> = optstring.chars().take_while(|c| *c != '\0').collect();
-        match rest.first() {
-            Some(next) if get_literal_string_def("\0", next).starts_with('-') => {
-                out.extend(opt_chars.iter().map(|c| flag(c, token)));
-                args = rest;
-            }
-            Some(next) => {
-                if let Some((last, initial)) = opt_chars.split_last() {
-                    out.extend(initial.iter().map(|c| flag(c, token)));
-                    out.push((last.to_string(), (token.clone(), next.clone())));
-                }
-                args = &rest[1..];
-            }
-            None => {
-                out.extend(opt_chars.iter().map(|c| flag(c, token)));
-                break;
-            }
-        }
-    }
-    out
-}
-
-// Tests (ported from CFG.hs prop_*)
-
-pub(crate) fn may_become_multiple_args(t: &Token) -> bool {
-    will_become_multiple_args(t) || mbma_f(false, t)
-}
-
-pub(crate) fn mbma_f(quoted: bool, t: &Token) -> bool {
-    use InnerToken::T_DollarBraced;
-    use InnerToken::T_DoubleQuoted;
-    use InnerToken::T_NormalWord;
-    let mut pending = vec![(quoted, t)];
-    while let Some((quoted, t)) = pending.pop() {
-        match &*t.inner {
-            T_DollarBraced { op, .. } if !quoted || oversimplify_concat(op).starts_with('!') => {
-                return true;
-            }
-            T_DoubleQuoted(parts) => pending.extend(parts.iter().map(|x| (true, x))),
-            T_NormalWord(parts) => pending.extend(parts.iter().map(|x| (quoted, x))),
-            _ => {}
-        }
-    }
-    false
-}
-
 #[cfg(test)]
 #[allow(non_snake_case)]
 mod tests {
-    use super::*;
+    use super::Builder;
+    use super::CFEdge;
+    use super::CFGParameters;
+    use super::CFNode;
+    use super::CFW;
+    use super::InternalError;
+    use super::NodeAssociations;
+    use super::PostDominators;
+    use super::build_graph;
+    use super::remove_unnecessary_structural_nodes;
+    use super::renumber_graph;
+    use super::renumber_topologically;
+    use crate::facts::last_commands::LastCommands;
+    use crate::script::tree::Id;
+    use crate::shells::dialect::Dialect;
+    use std::collections::BTreeSet;
 
     fn s() -> CFNode {
         CFNode::CFStructuralNode

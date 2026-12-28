@@ -59,7 +59,7 @@ fn added() -> impl Iterator<Item = Dialect> {
 }
 
 pub fn collect(args: &Args) -> Result<Findings, String> {
-    let dropped = rshellcheck_core::shells::kept_codes::dropped()
+    let dropped = rshellcheck_core::shells::validity::dropped()
         .into_iter()
         .map(|(dialect, code)| (dialect.name().to_string(), code))
         .collect();

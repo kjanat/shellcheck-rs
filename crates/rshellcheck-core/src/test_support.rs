@@ -4,12 +4,12 @@
 //! checker applies.
 #![cfg(test)]
 
-use crate::analyzer_lib::Check;
-use crate::analyzer_lib::Out;
-use crate::analyzer_lib::Parameters;
-use crate::analyzer_lib::get_path;
-use crate::analyzer_lib::make_parameters;
 use crate::checker::check_script_as;
+use crate::checks::finding::Out;
+use crate::checks::registry::Check;
+use crate::facts::context::Parameters;
+use crate::facts::context::get_path;
+use crate::facts::context::make_parameters;
 use crate::interface::CheckSpec;
 use crate::interface::Code;
 use crate::interface::NoExternalSources;

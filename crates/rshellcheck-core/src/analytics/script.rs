@@ -1,41 +1,41 @@
 //! Script-structure checks (shebang, functions, aliases, reachability) from `ShellCheck.Analytics`.
-use crate::analyzer_lib::Out;
-use crate::analyzer_lib::Parameters;
-use crate::analyzer_lib::StackData;
-use crate::analyzer_lib::err;
-use crate::analyzer_lib::err_with_fix;
-use crate::analyzer_lib::fix_with;
-use crate::analyzer_lib::get_closest_command;
-use crate::analyzer_lib::get_command;
-use crate::analyzer_lib::get_command_basename;
-use crate::analyzer_lib::get_command_name;
-use crate::analyzer_lib::get_command_token_or_this;
-use crate::analyzer_lib::info;
-use crate::analyzer_lib::is_sourced;
-use crate::analyzer_lib::is_unqualified_command;
-use crate::analyzer_lib::path_iter;
-use crate::analyzer_lib::replace_start;
-use crate::analyzer_lib::should_ignore_code;
-use crate::analyzer_lib::token_variable_flow;
-use crate::analyzer_lib::warn;
-use crate::ast_lib::basename;
-use crate::ast_lib::e4m;
-use crate::ast_lib::executable_from_shebang;
-use crate::ast_lib::get_command_sequences;
-use crate::ast_lib::get_literal_string;
-use crate::ast_lib::get_literal_string_def;
-use crate::ast_lib::only_literal_string;
-use crate::ast_lib::oversimplify;
-use crate::data::FIND_ACTIONS_WITH_A_COMMAND;
-use crate::facts::control_flow::get_braced_modifier;
-use crate::facts::control_flow::get_unquoted_literal;
-use crate::facts::control_flow::is_variable_name;
+use crate::checks::finding::Out;
+use crate::checks::finding::err;
+use crate::checks::finding::err_with_fix;
+use crate::checks::finding::fix_with;
+use crate::checks::finding::info;
+use crate::checks::finding::replace_start;
+use crate::checks::finding::warn;
+use crate::facts::commands::get_closest_command;
+use crate::facts::commands::get_command;
+use crate::facts::commands::get_command_basename;
+use crate::facts::commands::get_command_name;
+use crate::facts::commands::get_command_sequences;
+use crate::facts::commands::get_command_token_or_this;
+use crate::facts::commands::is_unqualified_command;
+use crate::facts::context::Parameters;
+use crate::facts::context::is_sourced;
+use crate::facts::context::path_iter;
+use crate::facts::context::should_ignore_code;
+use crate::facts::expansions::get_braced_modifier;
+use crate::facts::variables::StackData;
+use crate::facts::variables::token_variable_flow;
+use crate::facts::words::oversimplify;
 use crate::regex_lib::mk_regex;
+use crate::script::literals::basename;
+use crate::script::literals::e4m;
+use crate::script::literals::get_literal_string;
+use crate::script::literals::get_literal_string_def;
+use crate::script::literals::get_unquoted_literal;
+use crate::script::literals::only_literal_string;
+use crate::script::names::is_variable_name;
 use crate::script::tree::Annotation;
 use crate::script::tree::Id;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
+use crate::script::which_shell::executable_from_shebang;
 use crate::shells::dialect::Dialect;
+use crate::shells::known_commands::FIND_ACTIONS_WITH_A_COMMAND;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -274,7 +274,7 @@ pub(super) fn check_use_before_definition(params: &Parameters, root: &Token, out
         {
             let id = t.id();
             (|| {
-                let name = crate::ast_lib::get_literal_string(cmd)?;
+                let name = crate::script::literals::get_literal_string(cmd)?;
                 let invocations = funcs.get(&name)?;
                 if in_bats_test && invocations.iter().any(|&(_, in_test)| !in_test) {
                     return None;
@@ -448,7 +448,7 @@ pub(super) fn check_command_is_unreachable(params: &Parameters, t: &Token, out: 
 
 pub(super) fn check_overwritten_exit_code(params: &Parameters, t: &Token, out: &mut Out) {
     if let InnerToken::T_DollarBraced { op, .. } = &*t.inner
-        && crate::ast_lib::get_literal_string(op).as_deref() == Some("?")
+        && crate::script::literals::get_literal_string(op).as_deref() == Some("?")
     {
         overwritten_check(params, t, out);
     }
@@ -911,7 +911,7 @@ fn condition_contains_dollar_question(token_id: Id, cond_tokens: &[Token]) -> bo
         cond.visit_preorder(&mut |tok| {
             if tok.id() != token_id
                 && let InnerToken::T_DollarBraced { op, .. } = &*tok.inner
-                && crate::ast_lib::get_literal_string(op).as_deref() == Some("?")
+                && crate::script::literals::get_literal_string(op).as_deref() == Some("?")
             {
                 found = true;
             }

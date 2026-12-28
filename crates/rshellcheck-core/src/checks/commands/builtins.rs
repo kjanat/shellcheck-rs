@@ -1,57 +1,182 @@
 //! Checks on shell builtins, from `ShellCheck.Checks.Commands`.
-use super::CommandCheck;
-use super::CommandName::Exactly;
-use super::common::word_args;
-use crate::analyzer_lib::Out;
-use crate::analyzer_lib::Parameters;
-use crate::analyzer_lib::StackData;
-use crate::analyzer_lib::arguments;
-use crate::analyzer_lib::err;
-use crate::analyzer_lib::get_command_name;
-use crate::analyzer_lib::get_command_token_or_this;
-use crate::analyzer_lib::get_path;
-use crate::analyzer_lib::get_printf_formats;
-use crate::analyzer_lib::get_variable_flow;
-use crate::analyzer_lib::has_flag;
-use crate::analyzer_lib::head_id;
-use crate::analyzer_lib::info;
-use crate::analyzer_lib::is_true_assignment_source;
-use crate::analyzer_lib::makes_local;
-use crate::analyzer_lib::simple_command_words;
-use crate::analyzer_lib::style;
-use crate::analyzer_lib::warn;
-use crate::ast_lib::e4m;
-use crate::ast_lib::get_leading_unquoted_string;
-use crate::ast_lib::get_literal_string;
-use crate::ast_lib::get_literal_string_def;
-use crate::ast_lib::get_literal_string_ext;
-use crate::ast_lib::get_trailing_unquoted_literal;
-use crate::ast_lib::get_word_parts;
-use crate::ast_lib::is_array_expansion;
-use crate::ast_lib::is_flag;
-use crate::ast_lib::is_glob;
-use crate::ast_lib::is_literal;
-use crate::ast_lib::oversimplify_concat;
+use crate::checks::commands::CommandCheck;
+use crate::checks::commands::CommandName::Exactly;
+use crate::checks::commands::common::word_args;
+use crate::checks::finding::Out;
+use crate::checks::finding::err;
+use crate::checks::finding::info;
+use crate::checks::finding::style;
+use crate::checks::finding::warn;
+use crate::facts::command_effects::makes_local;
+use crate::facts::commands::arguments;
+use crate::facts::commands::get_command_name;
+use crate::facts::commands::get_command_token_or_this;
+use crate::facts::commands::get_gnu_opts;
+use crate::facts::commands::has_flag;
+use crate::facts::commands::head_id;
+use crate::facts::commands::is_flag;
+use crate::facts::commands::simple_command_words;
+use crate::facts::context::Parameters;
+use crate::facts::context::get_path;
+use crate::facts::expansions::get_braced_modifier;
+use crate::facts::expansions::get_braced_reference;
+use crate::facts::variables::StackData;
+use crate::facts::variables::get_variable_flow;
+use crate::facts::variables::is_true_assignment_source;
+use crate::facts::words::is_glob;
+use crate::facts::words::may_become_multiple_args;
+use crate::facts::words::oversimplify_concat;
+use crate::script::literals::e4m;
+use crate::script::literals::get_leading_unquoted_string;
+use crate::script::literals::get_literal_string;
+use crate::script::literals::get_literal_string_def;
+use crate::script::literals::get_literal_string_ext;
+use crate::script::literals::get_trailing_unquoted_literal;
+use crate::script::literals::get_unquoted_literal;
+use crate::script::literals::get_word_parts;
+use crate::script::literals::is_array_expansion;
+use crate::script::literals::is_literal;
+use crate::script::names::is_variable_name;
 use crate::script::tree::CaseClause;
 use crate::script::tree::Id;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
-
-use crate::data::BASH_DYNAMIC_VARIABLES;
-use crate::data::DECLARATION_COMMANDS;
-use crate::data::FLAGS_FOR_READ;
-use crate::data::declaring_commands;
-use crate::facts::control_flow::get_braced_modifier;
-use crate::facts::control_flow::get_braced_reference;
-use crate::facts::control_flow::get_gnu_opts;
-use crate::facts::control_flow::get_unquoted_literal;
-use crate::facts::control_flow::is_variable_name;
-use crate::facts::control_flow::may_become_multiple_args;
 use crate::shells::dialect::Dialect;
+use crate::shells::known_commands::DECLARATION_COMMANDS;
+use crate::shells::known_commands::FLAGS_FOR_READ;
+use crate::shells::known_commands::declaring_commands;
+use crate::shells::known_variables::BASH_DYNAMIC_VARIABLES;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::collections::HashSet;
+
+/// `getPrintfFormats` from `ShellCheck.Checks.Commands`: the format string's
+/// conversions as a string of type characters, `*` for each argument-consuming
+/// width/precision — e.g. `"Hello %s"` -> `"s"`, `"%(%s)T %0*d\n"` -> `"T*d"`.
+pub fn get_printf_formats(s: &str) -> String {
+    let cs: Vec<char> = s.chars().collect();
+    get_formats(&cs)
+}
+
+/// `getFormats`, with `regexBasedGetFormats` folded in.
+///
+/// Both Haskell functions read a piece, recurse on the rest of the string
+/// and prepend the piece. This loop appends each piece as it reads it,
+/// which gives the same order.
+fn get_formats(mut cs: &[char]) -> String {
+    let mut out = String::new();
+    while let Some(&c) = cs.first() {
+        if c != '%' {
+            cs = &cs[1..];
+            continue;
+        }
+        if cs.get(1) == Some(&'%') {
+            cs = &cs[2..];
+            continue;
+        }
+        if cs.get(1) == Some(&'(') {
+            let rest = &cs[2..];
+            if let Some(pos) = rest.iter().position(|&c| c == ')')
+                && pos + 1 < rest.len()
+            {
+                out.push(rest[pos + 1]);
+                cs = &rest[pos + 2..];
+                continue;
+            }
+            break;
+        }
+        // regexBasedGetFormats
+        let rest = &cs[1..];
+        if let Some((width_star, prec_star, typ, remaining)) = match_format_re(rest) {
+            if width_star {
+                out.push('*');
+            }
+            if prec_star {
+                out.push('*');
+            }
+            out.push(typ);
+            cs = remaining;
+        } else {
+            out.extend(rest.iter().take(1));
+            cs = rest;
+        }
+    }
+    out
+}
+
+const PRINTF_TYPE_CHARS: &str = "diouxXfFeEgGaAcsbqQSC";
+
+/// Manual match of
+/// `^#?-?\+? ?0?(\*|\d*)\.?(\d*|\*)(hh|h|l|ll|q|L|j|z|Z|t)?([diouxXfFeEgGaAcsbqQSC])((\n|.)*)`
+/// Returns (`width_is_star`, `precision_is_star`, `type_char`, `remaining_after_type`).
+fn match_format_re(rest: &[char]) -> Option<(bool, bool, char, &[char])> {
+    let mut i = 0usize;
+    // flags: #? -? +? space? 0?  (each optional, fixed order)
+    if rest.get(i) == Some(&'#') {
+        i += 1;
+    }
+    if rest.get(i) == Some(&'-') {
+        i += 1;
+    }
+    if rest.get(i) == Some(&'+') {
+        i += 1;
+    }
+    if rest.get(i) == Some(&' ') {
+        i += 1;
+    }
+    if rest.get(i) == Some(&'0') {
+        i += 1;
+    }
+    // width: (\*|\d*)
+    let width_star;
+    if rest.get(i) == Some(&'*') {
+        width_star = true;
+        i += 1;
+    } else {
+        width_star = false;
+        while rest.get(i).is_some_and(char::is_ascii_digit) {
+            i += 1;
+        }
+    }
+    // \.?
+    if rest.get(i) == Some(&'.') {
+        i += 1;
+    }
+    // precision: (\d*|\*) — '*' only via backtracking; equivalently, '*' here is star.
+    let prec_star;
+    if rest.get(i) == Some(&'*') {
+        prec_star = true;
+        i += 1;
+    } else {
+        prec_star = false;
+        while rest.get(i).is_some_and(char::is_ascii_digit) {
+            i += 1;
+        }
+    }
+    // length modifier (hh|h|l|ll|q|L|j|z|Z|t)? — greedy, but only if a type char
+    // then follows (regex backtracking). Alternation preference order preserved.
+    let type_at = |j: usize| -> Option<char> {
+        rest.get(j)
+            .copied()
+            .filter(|c| PRINTF_TYPE_CHARS.contains(*c))
+    };
+    let mods = ["hh", "h", "l", "ll", "q", "L", "j", "z", "Z", "t"];
+    let mut chosen_len = 0usize;
+    for m in mods {
+        let mc: Vec<char> = m.chars().collect();
+        if i + mc.len() <= rest.len()
+            && rest[i..i + mc.len()] == mc[..]
+            && type_at(i + mc.len()).is_some()
+        {
+            chosen_len = mc.len();
+            break;
+        }
+    }
+    let type_pos = i + chosen_len;
+    let typ = type_at(type_pos)?;
+    Some((width_star, prec_star, typ, &rest[type_pos + 1..]))
+}
 
 // Suppress only plain variable expansions whose lifetime is visibly stable.
 // Unknown shell execution and scopes fail closed: this is not a general proof
@@ -259,7 +384,7 @@ fn trap_quote_expansions<'a>(params: &Parameters, t: &'a Token) -> Vec<(&'a Toke
             | InnerToken::T_DollarArithmetic(_) => true,
             InnerToken::T_DollarBraced { op, .. } => {
                 let name = oversimplify_concat(op);
-                !(crate::facts::control_flow::is_variable_name(params.dialect, &name)
+                !(crate::script::names::is_variable_name(params.dialect, &name)
                     && is_readonly(params, r.id(), &name))
             }
             _ => false,
@@ -1223,20 +1348,95 @@ fn read_is_unquoted_bracket(t: &Token) -> bool {
 #[cfg(test)]
 #[allow(non_snake_case)]
 mod tests {
-    use super::*;
+    use super::check_aliases_expand_early;
+    use super::check_aliases_uses_args;
+    use super::check_arg_comparison;
+    use super::check_backreferencing_declaration;
+    use super::check_eval_array;
+    use super::check_exit;
+    use super::check_exported_expansions;
+    use super::check_let_usage;
+    use super::check_local_scope;
+    use super::check_masked_returns;
+    use super::check_multiple_declaring;
+    use super::check_nonportable_signals;
+    use super::check_printf_var;
+    use super::check_read_expansions;
+    use super::check_return;
+    use super::check_set_assignment;
+    use super::check_source_args;
+    use super::check_trap_quotes;
+    use super::check_unset_globs;
+    use super::check_while_getopts_case;
+    use super::get_printf_formats;
     use crate::interface::Shell;
-    use crate::test_support::*;
+    use crate::test_support::codes;
+    use crate::test_support::emits;
+    use crate::test_support::emits_code_shell;
+
+    #[test]
+    fn prop_checkGetPrintfFormats1() {
+        assert_eq!(get_printf_formats("%s"), "s");
+    }
+
+    #[test]
+    fn prop_checkGetPrintfFormats2() {
+        assert_eq!(get_printf_formats("%0*s"), "*s");
+    }
+
+    #[test]
+    fn prop_checkGetPrintfFormats3() {
+        assert_eq!(get_printf_formats("%(%s)T"), "T");
+    }
+
+    #[test]
+    fn prop_checkGetPrintfFormats4() {
+        assert_eq!(get_printf_formats("%d%%%(%s)T"), "dT");
+    }
+
+    #[test]
+    fn prop_checkGetPrintfFormats5() {
+        assert_eq!(
+            get_printf_formats("%bPassed: %d, %bFailed: %d%b, Skipped: %d, %bErrored: %d%b\\n"),
+            "bdbdbdbdb"
+        );
+    }
+
+    #[test]
+    fn prop_checkGetPrintfFormats6() {
+        assert_eq!(get_printf_formats("%s%s"), "ss");
+    }
+
+    #[test]
+    fn prop_checkGetPrintfFormats7() {
+        assert_eq!(get_printf_formats("%s\n%s"), "ss");
+    }
+
+    #[test]
+    fn prop_checkGetPrintfFormats8() {
+        assert_eq!(get_printf_formats("%ld"), "d");
+    }
+
+    #[test]
+    fn prop_checkGetPrintfFormats9() {
+        assert_eq!(get_printf_formats("%lld"), "d");
+    }
+
+    #[test]
+    fn prop_checkGetPrintfFormats10() {
+        assert_eq!(get_printf_formats("%Q"), "Q");
+    }
 
     #[test]
     fn stable_trap_values_need_no_delayed_expansion_advice() {
         for script in [
             r#"value=old; trap "echo $value" EXIT"#,
             r#"if true; then ENGINE=docker; else ENGINE=podman; fi
-CONTAINER_ID="$($ENGINE run image)"
-trap "${ENGINE} stop \"$CONTAINER_ID\"; exit 1" INT
-read
-cargo run
-$ENGINE stop "$CONTAINER_ID""#,
+    CONTAINER_ID="$($ENGINE run image)"
+    trap "${ENGINE} stop \"$CONTAINER_ID\"; exit 1" INT
+    read
+    cargo run
+    $ENGINE stop "$CONTAINER_ID""#,
         ] {
             assert!(!emits(check_trap_quotes(), script), "{script}");
         }
@@ -2241,7 +2441,7 @@ $ENGINE stop "$CONTAINER_ID""#,
         assert!(emits(
             check_printf_var(),
             "printf '%s
-%s' foo"
+    %s' foo"
         ));
     }
 

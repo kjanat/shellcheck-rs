@@ -1,43 +1,42 @@
 //! Data-flow checks (CFG based) from `ShellCheck.Analytics`.
-use crate::analyzer_lib::Out;
-use crate::analyzer_lib::Parameters;
-use crate::analyzer_lib::Scope;
-use crate::analyzer_lib::StackData;
-use crate::analyzer_lib::dist;
-use crate::analyzer_lib::fix_with;
-use crate::analyzer_lib::get_all_flags;
-use crate::analyzer_lib::get_command;
-use crate::analyzer_lib::get_command_basename;
-use crate::analyzer_lib::get_path;
-use crate::analyzer_lib::info;
-use crate::analyzer_lib::info_with_fix;
-use crate::analyzer_lib::is_counting_reference;
-use crate::analyzer_lib::is_param_to;
-use crate::analyzer_lib::is_quote_free;
-use crate::analyzer_lib::is_quoted_alternative_reference;
-use crate::analyzer_lib::makes_local;
-use crate::analyzer_lib::replace_end;
-use crate::analyzer_lib::replace_start;
-use crate::analyzer_lib::style_with_fix;
-use crate::analyzer_lib::used_as_command_name;
-use crate::analyzer_lib::warn;
-use crate::ast_lib::is_array_expansion;
-use crate::ast_lib::oversimplify_concat;
-use crate::data::COMMON_COMMANDS;
-use crate::data::internal_variables;
-use crate::data::is_special_variable_without_spaces;
+use crate::checks::finding::Out;
+use crate::checks::finding::fix_with;
+use crate::checks::finding::info;
+use crate::checks::finding::info_with_fix;
+use crate::checks::finding::replace_end;
+use crate::checks::finding::replace_start;
+use crate::checks::finding::style_with_fix;
+use crate::checks::finding::warn;
+use crate::facts::command_effects::makes_local;
+use crate::facts::commands::get_all_flags;
+use crate::facts::commands::get_command;
+use crate::facts::commands::get_command_basename;
+use crate::facts::commands::is_param_to;
+use crate::facts::commands::used_as_command_name;
+use crate::facts::context::Parameters;
+use crate::facts::context::get_path;
 use crate::facts::control_flow::CFVariableProp;
-use crate::facts::control_flow::get_braced_modifier;
-use crate::facts::control_flow::get_braced_reference;
-use crate::facts::control_flow::is_variable_char;
 use crate::facts::data_flow::SpaceStatus;
+use crate::facts::expansions::get_braced_modifier;
+use crate::facts::expansions::get_braced_reference;
+use crate::facts::expansions::is_counting_reference;
+use crate::facts::expansions::is_quoted_alternative_reference;
+use crate::facts::variables::Scope;
+use crate::facts::variables::StackData;
 use crate::facts::variables_by_name::Access;
 use crate::facts::variables_by_name::reached_by_name;
 use crate::facts::variables_by_name::references_in_use;
+use crate::facts::words::is_quote_free;
+use crate::facts::words::oversimplify_concat;
+use crate::script::literals::is_array_expansion;
+use crate::script::names::is_variable_char;
 use crate::script::tree::Id;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
 use crate::shells::dialect::Dialect;
+use crate::shells::known_commands::COMMON_COMMANDS;
+use crate::shells::known_variables::internal_variables;
+use crate::shells::known_variables::is_special_variable_without_spaces;
 use std::collections::BTreeMap;
 
 /// The variables that `OpenWrt`'s `/etc/rc.common` and the `service.sh` it sources read. It sources the
@@ -154,10 +153,10 @@ fn unused_assignments_except(params: &Parameters, root: &Token, hidden: Hidden, 
             _ => {}
         }
         if let StackData::Assignment(base, token, name, _) = sd
-            && crate::facts::control_flow::is_variable_name(params.dialect, name)
+            && crate::script::names::is_variable_name(params.dialect, name)
             && !matches!(&*base.inner, InnerToken::T_BatsTest { .. })
             && !matches!(&*base.inner, InnerToken::T_SimpleCommand { words, .. }
-                if words.first().and_then(crate::ast_lib::get_literal_string).as_deref() == Some("run"))
+                if words.first().and_then(crate::script::literals::get_literal_string).as_deref() == Some("run"))
         {
             if makes_local(params, base)
                 && let Some((_, locals)) = scopes.last_mut()
@@ -203,7 +202,7 @@ fn unused_assignments_except(params: &Parameters, root: &Token, hidden: Hidden, 
     }
 }
 
-pub(super) fn check_unassigned_references(params: &Parameters, root: &Token, out: &mut Out) {
+pub fn check_unassigned_references(params: &Parameters, root: &Token, out: &mut Out) {
     check_unassigned_references_impl(params, root, out, false);
 }
 
@@ -343,7 +342,7 @@ fn is_checked_elsewhere(params: &Parameters, t: &Token) -> bool {
             // `local -r x=$(false)` is deliberately left to SC2155.
             return false;
         }
-        crate::data::declaring_commands().any(|command| command == basename)
+        crate::shells::known_commands::declaring_commands().any(|command| command == basename)
     })
 }
 
@@ -390,7 +389,7 @@ pub(super) fn check_set_e_suppressed(params: &Parameters, root: &Token, out: &mu
             return;
         };
         // `isFunction`: the command word names a function defined here.
-        let is_function = crate::facts::control_flow::get_unquoted_literal(cmd)
+        let is_function = crate::script::literals::get_unquoted_literal(cmd)
             .is_some_and(|literal| functions.contains(&literal));
         if !is_function {
             return;
@@ -418,7 +417,8 @@ pub(super) fn check_set_e_suppressed(params: &Parameters, root: &Token, out: &mu
         };
         // `errExitEnabled`: a substitution that re-enables it is fine.
         let err_exit_enabled = |t: &Token| {
-            params.has_inherit_errexit() || crate::analyzer_lib::contains_set_e(params.dialect, t)
+            params.has_inherit_errexit()
+                || crate::facts::set_and_shopt::contains_set_e(params.dialect, t)
         };
 
         // Walk child-then-parent up the path, as `go (child:parent:rest)` does.
@@ -512,7 +512,7 @@ fn unassigned_references_except(
 
     let written_vars: Vec<String> = write_map
         .iter()
-        .filter(|k| crate::facts::control_flow::is_variable_name(params.dialect, k))
+        .filter(|k| crate::script::names::is_variable_name(params.dialect, k))
         .cloned()
         .collect();
 
@@ -524,7 +524,7 @@ fn unassigned_references_except(
         !write_map.contains(*var)
             && !default_assigned.contains(var.as_str())
             && !set_elsewhere.contains(&var.as_str())
-            && crate::facts::control_flow::is_variable_name(params.dialect, var)
+            && crate::script::names::is_variable_name(params.dialect, var)
             && !can_be_empty(var, place)
     };
     let unassigned: Vec<_> = read_map.iter().filter(is_unassigned).collect();
@@ -750,7 +750,7 @@ fn add_double_quotes_around(params: &Parameters, token: &Token) -> crate::interf
 }
 
 /// `quotesMayConflictWithSC2281`.
-pub(super) fn quotes_may_conflict_with_sc2281(params: &Parameters, t: &Token) -> bool {
+pub fn quotes_may_conflict_with_sc2281(params: &Parameters, t: &Token) -> bool {
     let path = get_path(params, t);
     if path.len() < 3 {
         return false;
@@ -778,11 +778,47 @@ pub(super) fn quotes_may_conflict_with_sc2281(params: &Parameters, t: &Token) ->
     }
 }
 
+// Levenshtein distance (`dist`)
+
+pub fn dist(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let n = a.len();
+    let m = b.len();
+    if n == 0 {
+        return m;
+    }
+    if m == 0 {
+        return n;
+    }
+    let mut prev: Vec<usize> = (0..=m).collect();
+    let mut cur = vec![0usize; m + 1];
+    for i in 1..=n {
+        cur[0] = i;
+        for j in 1..=m {
+            let cost = usize::from(a[i - 1] != b[j - 1]);
+            cur[j] = (prev[j] + 1).min(cur[j - 1] + 1).min(prev[j - 1] + cost);
+        }
+        std::mem::swap(&mut prev, &mut cur);
+    }
+    prev[m]
+}
+
 #[cfg(test)]
 #[allow(non_snake_case)]
 mod tests {
-    use super::*;
-    use crate::test_support::*;
+    use super::check_extra_masked_returns;
+    use super::check_set_e_suppressed;
+    use super::check_spacefulness_cfg;
+    use super::check_spacefulness_cfg_impl;
+    use super::check_unassigned_references;
+    use super::check_unassigned_references_impl;
+    use super::check_unused_assignments;
+    use crate::checks::finding::Out;
+    use crate::facts::context::Parameters;
+    use crate::script::tree::Token;
+    use crate::test_support::emits;
+    use crate::test_support::tree_emits;
 
     fn unassigned_globals(p: &Parameters, root: &Token, out: &mut Out) {
         check_unassigned_references_impl(p, root, out, true);
@@ -2533,5 +2569,56 @@ mod tests {
             check_unassigned_references,
             "compgen -A function -V funcs; echo \"${funcs[@]}\""
         ));
+    }
+
+    #[test]
+    fn bats_run_unused_assignments() {
+        for (script, expected) in [
+            ("run --separate-stderr true", false),
+            ("#!/usr/bin/env bats\n@test 'foo' { true; }", false),
+            ("run=1", true),
+            ("run foo bar", false),
+            ("#!/usr/bin/env bats\n@test 'foo' { output=$(true); }", true),
+        ] {
+            let result = crate::check_script(&crate::interface::CheckSpec {
+                script: script.to_string(),
+                ..crate::interface::CheckSpec::default()
+            });
+            assert_eq!(
+                result.comments.iter().any(|c| c.comment.code == 2034),
+                expected,
+                "{script}"
+            );
+        }
+    }
+
+    #[test]
+    fn bats_run_unassigned_references() {
+        for (script, expected) in [
+            (
+                r#"f() { run true; echo "$status $output ${lines[0]}"; }"#,
+                false,
+            ),
+            (
+                "#!/usr/bin/env bats\n@test 'foo' { run_wrapper; echo \"$status $stderr\"; }",
+                false,
+            ),
+            ("f() { run true; echo $stderr; }", true),
+            (
+                r#"f() { run -1 --separate-stderr false; echo "$stderr ${stderr_lines[0]}"; }"#,
+                false,
+            ),
+            ("echo $stderr", true),
+        ] {
+            let result = crate::check_script(&crate::interface::CheckSpec {
+                script: script.to_string(),
+                ..crate::interface::CheckSpec::default()
+            });
+            assert_eq!(
+                result.comments.iter().any(|c| c.comment.code == 2154),
+                expected,
+                "{script}"
+            );
+        }
     }
 }

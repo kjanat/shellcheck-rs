@@ -3633,7 +3633,7 @@ The three inputs above give
 ```
 
 for zsh, nothing for mksh, and nothing for the mksh directive. Bash would add
-SC2086 on the same line; `crates/rshellcheck-core/src/dialect_rules.rs`, generated
+SC2086 on the same line; `crates/rshellcheck-core/src/shells/recorded_outcomes.rs`, generated
 from `validity/outcomes.toml` by `cargo validity rules`, records SC2086 absent
 in every tested zsh version, so the checker drops it for zsh. `tcsh` stays
 refused with SC1071: its grammar is unrelated.
@@ -3652,7 +3652,7 @@ know; SC1103 for a directive), the oracle gives that same finding again for the
 lines up to and including the shebang, or the SC1103 in the floor's run, and the
 port's findings equal the oracle's own output for the same script under
 `--shell=<floor>`, minus the SC1103 the directive still draws there and minus the
-codes `dialect_rules.rs` drops for the dialect. What the shell itself has or lacks needs `by-shell`. A suppressed SC1071 leaves the oracle silent and the
+codes `recorded_outcomes.rs` drops for the dialect. What the shell itself has or lacks needs `by-shell`. A suppressed SC1071 leaves the oracle silent and the
 sanction standing: upstream's `prop_readScript7` disables it on `#!/bin/zsh` and
 expects no diagnostics, where the port parses `for f (a b); echo $f` as bash and
 reports SC1073. No oracle to re-run means no sanction.
