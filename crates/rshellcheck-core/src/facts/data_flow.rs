@@ -375,6 +375,14 @@ impl ProgramState {
     pub(crate) fn may_be_a_reference(&self, name: &str) -> bool {
         self.may_have(name, CFVariableProp::CFVPReference)
     }
+    /// Whether every execution path makes the variable another name of one.
+    pub(crate) fn is_a_reference(&self, name: &str) -> bool {
+        let reference = CFVariableProp::CFVPReference;
+        self.variable_state(name).is_some_and(|state| {
+            let mut sets = state.variable_properties.iter();
+            sets.all(|properties| properties.contains(&reference))
+        })
+    }
     /// See if any execution path makes the variable an array with keys, as `declare -A` does.
     pub(crate) fn may_be_associative(&self, name: &str) -> bool {
         self.may_have(name, CFVariableProp::CFVPAssociative)

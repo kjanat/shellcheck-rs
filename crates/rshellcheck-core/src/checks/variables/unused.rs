@@ -146,6 +146,30 @@ mod tests {
         assert!(tree_emits(check_unused_assignments, "f() { declare a; }"));
     }
 
+    /// bash 5.2, bash 5.3, ksh and mksh print `x` for `${!r}` here, and not `1`. With an index, bash
+    /// reads the variable.
+    #[test]
+    fn the_name_that_a_reference_stands_for_is_no_use_of_the_variable() {
+        let with = |use_of_r| format!("x=1; declare -n r=x; echo {use_of_r}");
+        for only_the_name in ["\"${!r}\"", "\"${!r:-a}\"", "\"${!r#a}\""] {
+            let script = with(only_the_name);
+            assert!(tree_emits(check_unused_assignments, &script), "{script}");
+        }
+        for value in ["\"$r\"", "\"${!r[0]}\"", "\"${!r}\" \"$r\""] {
+            let script = with(value);
+            assert!(!tree_emits(check_unused_assignments, &script), "{script}");
+        }
+        // Without `-n`, `r` is a variable that has the name of another one in it.
+        assert!(!tree_emits(
+            check_unused_assignments,
+            "x=1; r=x; echo \"${!r}\""
+        ));
+        assert!(!tree_emits(
+            check_unused_assignments,
+            "x=1; r=x; if a; then declare -n r=x; fi; echo \"${!r}\""
+        ));
+    }
+
     #[test]
     fn allexport_suppresses_unused_assignments() {
         for script in [

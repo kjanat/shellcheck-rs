@@ -13,6 +13,7 @@ use crate::script::commands::arguments;
 use crate::script::commands::get_command_name;
 use crate::script::commands::has_flag;
 use crate::script::literals::get_literal_string;
+use crate::script::literals::oversimplify_concat;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
 use crate::shells::dialect::Dialect;
@@ -31,6 +32,21 @@ pub fn names_a_target(params: &Parameters, t: &Token) -> bool {
         get_command_name(command)
             .is_some_and(|name| declares_references(&name, has_flag(command, "n")))
     })
+}
+
+/// Whether `t` is `${!r}`, also with something behind the name. Where `r` stands for `x`, that gives the
+/// name `x`, and not the value of the variable. With an index, bash gives the value.
+pub fn gives_the_name_of_the_target(dialect: Dialect, t: &Token) -> bool {
+    let InnerToken::T_DollarBraced { op, .. } = &*t.inner else {
+        return false;
+    };
+    let text = oversimplify_concat(op);
+    let behind_the_name = text.strip_prefix('!').and_then(|rest| {
+        let name = get_braced_reference(dialect, &text);
+        rest.strip_prefix(name.as_str())
+            .filter(|_| !name.is_empty())
+    });
+    behind_the_name.is_some_and(|rest| !rest.starts_with('['))
 }
 
 /// The names that the script makes other names of variables.
@@ -92,6 +108,7 @@ pub fn references_in_use(params: &Parameters, access: Access) -> Vec<(String, &T
         match data {
             StackData::Reference(base, t, name)
                 if access == Access::Read
+                    && !gives_the_name_of_the_target(params.dialect, t)
                     && !declares_references(&command(base), has_flag(base, "n")) =>
             {
                 used.push((get_braced_reference(params.dialect, name), t));

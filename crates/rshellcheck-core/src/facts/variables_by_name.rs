@@ -13,6 +13,7 @@ use crate::facts::expansions::after_an_index;
 use crate::facts::expansions::get_braced_modifier;
 use crate::facts::expansions::get_braced_reference;
 use crate::facts::references::can_be_a_function;
+use crate::facts::references::gives_the_name_of_the_target;
 use crate::facts::references::references_in_use;
 use crate::facts::shown_texts::MOST_TEXTS;
 use crate::facts::shown_texts::Piece;
@@ -562,6 +563,45 @@ fn place_of(of: &Placed, access: Access) -> Place<'_> {
     (Scope::of(of), subshell.map(Token::id))
 }
 
+/// The names that `t` finds in the value of a variable, as `${!name}` does. `${!prefix*}` and
+/// `${!array[@]}` list names and keys.
+fn names_in_a_variable<'a>(
+    params: &Parameters,
+    t: &'a Token,
+    op: &Token,
+    access: Access,
+    place: Place<'a>,
+) -> Vec<Name<'a>> {
+    let dialect = params.dialect;
+    let text = oversimplify_concat(op);
+    // `${!name:=value}` sets the variable if it is empty.
+    let has_access = access == Access::Read
+        || get_braced_modifier(dialect, &text)
+            .trim_start_matches(':')
+            .starts_with('=');
+    let is_indirect =
+        text.len() > 1 && text.starts_with('!') && !text.ends_with(['*', '@', ']']) && has_access;
+    if !is_indirect {
+        return Vec::new();
+    }
+    let name = get_braced_reference(dialect, &text);
+    let is_a_reference = || {
+        let state = params.state_before(t);
+        state.is_some_and(|state| state.is_a_reference(&name))
+    };
+    if gives_the_name_of_the_target(dialect, t) && is_a_reference() {
+        return Vec::new();
+    }
+    let values = Value::all_of(params, &name, place.0, t).into_iter();
+    values
+        .map(|value| Name {
+            pieces: vec![Piece::Value(value)],
+            of: Use::Name,
+            place,
+        })
+        .collect()
+}
+
 /// The names of the variables that `of` can read, or can set, other than those it simply names itself.
 fn names_used<'a>(params: &Parameters, of: &'a Placed, access: Access) -> Vec<Name<'a>> {
     let dialect = params.dialect;
@@ -583,31 +623,7 @@ fn names_used<'a>(params: &Parameters, of: &'a Placed, access: Access) -> Vec<Na
     };
     let t = &of.token;
     match &*t.inner {
-        // `${!prefix*}` and `${!array[@]}` list names and keys.
-        InnerToken::T_DollarBraced { op, .. } => {
-            let text = oversimplify_concat(op);
-            // `${!name:=value}` sets the variable if it is empty.
-            let has_access = access == Access::Read
-                || get_braced_modifier(dialect, &text)
-                    .trim_start_matches(':')
-                    .starts_with('=');
-            let is_indirect = text.len() > 1
-                && text.starts_with('!')
-                && !text.ends_with(['*', '@', ']'])
-                && has_access;
-            if !is_indirect {
-                return Vec::new();
-            }
-            let name = get_braced_reference(dialect, &text);
-            let values = Value::all_of(params, &name, place.0, t).into_iter();
-            values
-                .map(|value| Name {
-                    pieces: vec![Piece::Value(value)],
-                    of: Use::Name,
-                    place,
-                })
-                .collect()
-        }
+        InnerToken::T_DollarBraced { op, .. } => names_in_a_variable(params, t, op, access, place),
         InnerToken::T_SimpleCommand { .. } => {
             let args = effective_arguments(t);
             let Some(name) = &of.command else {
