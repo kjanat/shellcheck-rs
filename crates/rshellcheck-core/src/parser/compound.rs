@@ -45,6 +45,10 @@ impl Parser {
         let cmd = match c {
             Some('(') if self.peek_at(1) == Some('(') => self.read_ambiguous_arithmetic(stk).await,
             Some('(') => self.read_subshell(stk).await,
+            Some('{') if self.has_braces_as_a_word() => {
+                self.fail_implicitly();
+                Err(())
+            }
             Some('{') => self.read_brace_group(stk).await,
             _ => {
                 // Each of these is a `tryWordToken`, whose missing-space
@@ -482,8 +486,10 @@ impl Parser {
         // `list <- readCompoundList`, which is `readTerm`: a non-empty term, so
         // `()` is not an empty subshell but a subshell with no command in it,
         // and the failure reported is the one from inside.
-        let Some(list) = self.read_term(stk).await else {
-            return Err(());
+        let list = if self.has_an_empty_body(stk, "(").await {
+            Vec::new()
+        } else {
+            self.read_term(stk).await.ok_or(())?
         };
         self.allspacing(stk).await;
         if self.char(')').is_err() {
@@ -519,7 +525,9 @@ impl Parser {
             }
             let _: PResult<()> = self.fail_recoverable("Expected whitespace");
             // `{(` is legal, so only an ordinary word needs the space.
-            if !matches!(self.peek(), None | Some('(')) {
+            if !matches!(self.peek(), None | Some('('))
+                && !self.parse_dialect.starts_a_group_without_a_space()
+            {
                 let pos = self.pos();
                 self.problem_at(
                     pos,
@@ -530,7 +538,9 @@ impl Parser {
                 );
             }
         }
-        if self.peek() == Some('}') {
+        if self.peek() == Some('}')
+            && !(self.parse_dialect.takes_an_empty_body("{") && self.at_the_end_of_an_empty_group())
+        {
             let pos = self.pos();
             self.problem_at(
                 pos,
@@ -656,7 +666,7 @@ impl Parser {
         );
         self.allspacing(stk).await;
         self.keyword_attempt_failure(stk, "done").await;
-        if self.keyword_ahead(stk, "done").await {
+        if !self.parse_dialect.takes_an_empty_body("do") && self.keyword_ahead(stk, "done").await {
             self.problem_at(
                 do_pos,
                 do_end,
@@ -800,7 +810,7 @@ impl Parser {
         let pos = self.pos();
         self.consume_keyword(stk, "if").await?;
         self.allspacing(stk).await;
-        let condition = self.read_condition_list(stk).await?;
+        let condition = self.read_condition_list(stk, "then").await?;
         if self.at_if_branch_keyword(stk).await {
             self.problem_at(
                 pos,
@@ -837,7 +847,7 @@ impl Parser {
             let pos = p.pos();
             p.consume_keyword(stk, "elif").await?;
             p.allspacing(stk).await;
-            let condition = p.read_condition_list(stk).await?;
+            let condition = p.read_condition_list(stk, "then").await?;
             if p.at_if_branch_keyword(stk).await {
                 p.problem_at(
                     pos,
@@ -895,6 +905,40 @@ impl Parser {
         .await
     }
 
+    /// Whether `{}` stands here as the name of a command, which is what it is to most shells.
+    fn has_braces_as_a_word(&self) -> bool {
+        self.string_peek("{}") && !self.parse_dialect.starts_a_group_without_a_space()
+    }
+
+    /// Whether a `}` stands here that closes the `{` before it. The `{}` of `f() {}` is a word to most
+    /// shells.
+    fn at_the_end_of_an_empty_group(&self) -> bool {
+        self.peek() == Some('}')
+            && (self.parse_dialect.starts_a_group_without_a_space()
+                || self.input[self.idx - 1] != '{')
+    }
+
+    /// Whether the body behind `opening` ends before its first command, in a shell that takes that.
+    /// Skips the `;` that zsh and ksh take there.
+    async fn has_an_empty_body(&mut self, stk: &mut Stk, opening: &str) -> bool {
+        let has_semicolon = self.parse_dialect.takes_a_semicolon_before_a_body()
+            && self.peek() == Some(';')
+            && self.peek_at(1) != Some(';');
+        if has_semicolon {
+            self.bump();
+            self.allspacing(stk).await;
+        }
+        if !has_semicolon && !self.parse_dialect.takes_an_empty_body(opening) {
+            return false;
+        }
+        match opening {
+            "{" => self.at_the_end_of_an_empty_group(),
+            "(" => self.peek() == Some(')'),
+            "do" => self.keyword_ahead(stk, "done").await,
+            _ => self.at_if_branch_keyword(stk).await,
+        }
+    }
+
     /// The commands after an opening that starts at `start`. Without a first command, the opening
     /// is to blame.
     async fn read_body(
@@ -903,6 +947,9 @@ impl Parser {
         start: Position,
         opening: &'static str,
     ) -> PResult<Vec<Token>> {
+        if self.has_an_empty_body(stk, opening).await {
+            return Ok(Vec::new());
+        }
         let before = self.idx;
         let commands = self.read_term(stk).await;
         if commands.is_none() && self.idx == before {
@@ -933,7 +980,7 @@ impl Parser {
 
     /// `verifyNotEmptyIf`: the clause runs straight into what closes it.
     async fn verify_not_empty_if(&mut self, stk: &mut Stk, clause: &str) {
-        if self.at_if_branch_keyword(stk).await {
+        if !self.parse_dialect.takes_an_empty_body(clause) && self.at_if_branch_keyword(stk).await {
             let pos = self.pos();
             self.problem_at(
                 pos,
@@ -953,6 +1000,9 @@ impl Parser {
     }
 
     fn accept_but_warn_semi_msg(&mut self, code: i64, message: &str) {
+        if self.parse_dialect.takes_a_semicolon_before_a_body() {
+            return;
+        }
         let m = self.mark();
         self.spacing();
         if self.peek() == Some(';') && self.peek_at(1) != Some(';') {
@@ -964,14 +1014,26 @@ impl Parser {
         }
     }
 
-    pub(super) async fn read_condition_list(&mut self, stk: &mut Stk) -> PResult<Vec<Token>> {
+    /// The commands of a condition, up to the keyword `end`.
+    async fn read_condition_list(
+        &mut self,
+        stk: &mut Stk,
+        end: &'static str,
+    ) -> PResult<Vec<Token>> {
         // A condition is a nested command list, and `stk.run` puts it on the
         // heap stack like the lists `read_term` reads.
-        stk.run(|stk| self.read_condition_list_body(stk)).await
+        stk.run(|stk| self.read_condition_list_body(stk, end)).await
     }
 
-    async fn read_condition_list_body(&mut self, stk: &mut Stk) -> PResult<Vec<Token>> {
+    async fn read_condition_list_body(
+        &mut self,
+        stk: &mut Stk,
+        end: &'static str,
+    ) -> PResult<Vec<Token>> {
         self.allspacing(stk).await;
+        if self.parse_dialect.takes_an_empty_condition(end) && self.keyword_ahead(stk, end).await {
+            return Ok(Vec::new());
+        }
         let first = self.read_and_or(stk).await?;
         self.read_term_more(stk, first).await
     }
@@ -989,7 +1051,7 @@ impl Parser {
         let kw_start = self.pos();
         self.consume_keyword(stk, "while").await?;
         let kw = (kw_start, self.pos());
-        let cond = self.read_condition_list(stk).await?;
+        let cond = self.read_condition_list(stk, "do").await?;
         let body = self.read_do_group(stk, &kw).await?;
         let id = self.next_id_between(start, self.pos());
         Ok(Token::new(
@@ -1013,7 +1075,7 @@ impl Parser {
         let kw_start = self.pos();
         self.consume_keyword(stk, "until").await?;
         let kw = (kw_start, self.pos());
-        let cond = self.read_condition_list(stk).await?;
+        let cond = self.read_condition_list(stk, "do").await?;
         let body = self.read_do_group(stk, &kw).await?;
         let id = self.next_id_between(start, self.pos());
         Ok(Token::new(
@@ -1559,14 +1621,14 @@ impl Parser {
             self.spacing();
             return Ok(body);
         }
-        if self.peek() == Some('{') {
+        let takes_any_command = !has_keyword
+            && !is_in_coproc
+            && self.parse_dialect.takes_a_plain_command_as_a_function();
+        if self.peek() == Some('{') && !(takes_any_command && self.has_braces_as_a_word()) {
             self.read_brace_group(stk).await
         } else if self.peek() == Some('(') {
             self.read_subshell(stk).await
         } else {
-            let takes_any_command = !has_keyword
-                && !is_in_coproc
-                && self.parse_dialect.takes_a_plain_command_as_a_function();
             if takes_any_command
                 && let Some(command) = self
                     .try_parse(stk, async |p, stk| p.read_simple_command(stk).await)

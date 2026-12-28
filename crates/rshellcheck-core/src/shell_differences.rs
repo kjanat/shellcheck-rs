@@ -347,6 +347,38 @@ impl Dialect {
         )
     }
 
+    /// Whether `opening` can have no command behind it: `{ }`, `( )`, `do done` or `then fi`.
+    #[must_use]
+    pub fn takes_an_empty_body(self, opening: &str) -> bool {
+        match opening {
+            "then" | "else" => matches!(self, Self::Zsh | Self::Osh | Self::Yash),
+            "do" if self == Self::Osh => true,
+            _ => matches!(
+                self,
+                Self::Zsh | Self::Mksh | Self::Oksh | Self::Loksh | Self::Yash | Self::Posh
+            ),
+        }
+    }
+
+    /// Whether a condition can have no command before `end`: `if then` or `while do`.
+    #[must_use]
+    pub fn takes_an_empty_condition(self, end: &str) -> bool {
+        self.takes_an_empty_body("{") && !(end == "do" && matches!(self, Self::Oksh | Self::Loksh))
+    }
+
+    /// Whether the shell takes `then ; echo a`, and an empty body with only a `;`.
+    #[must_use]
+    pub const fn takes_a_semicolon_before_a_body(self) -> bool {
+        matches!(self, Self::Zsh | Self::Ksh)
+    }
+
+    /// Whether `{}` is an empty group and `{echo a;}` a group. To the others the first word is the name
+    /// of a command.
+    #[must_use]
+    pub const fn starts_a_group_without_a_space(self) -> bool {
+        matches!(self, Self::Zsh)
+    }
+
     /// Whether the shell has only the loops of POSIX, without `for i in a; { ..; }`,
     /// `for ((;;))` and `select`.
     #[must_use]
@@ -484,6 +516,49 @@ mod tests {
                 "! ; echo $?",
                 "sh dash busybox yash posh mksh oksh loksh osh",
             ),
+        ]);
+    }
+
+    #[test]
+    fn each_shell_has_its_own_empty_bodies() {
+        let all = "sh dash busybox yash posh bosh ksh mksh oksh loksh zsh osh brush bash";
+        let group = "sh dash busybox bosh ksh osh brush bash";
+        let branch = "sh dash busybox posh bosh ksh mksh oksh loksh brush bash";
+        let semicolon = "sh dash busybox yash posh bosh mksh oksh loksh osh brush bash";
+        assert_rows(&[
+            (1055, "{ }", group),
+            (1072, "f() { }; f", group),
+            (1072, "f() ( ); f", group),
+            (1072, "( )", group),
+            (
+                1060,
+                "for i in 1; do done",
+                "sh dash busybox bosh ksh brush bash",
+            ),
+            (1048, "if true; then fi", branch),
+            (1048, "if true; then :; else fi", branch),
+            (1048, "if false; then :; elif true; then fi", branch),
+            (1051, "if true; then ; :; fi", semicolon),
+            (1051, "if true; then ; fi", semicolon),
+            (1053, "if true; then :; else ; :; fi", semicolon),
+            (1059, "for i in 1; do ; :; done", semicolon),
+            (1072, "( ; :)", semicolon),
+            (1072, "{ ; :; }", semicolon),
+            (1072, "{}", ""),
+            (1072, "{} >f | cat", ""),
+            (1072, "{}a", ""),
+            (
+                1072,
+                "if then :; fi",
+                "sh dash busybox bosh ksh osh brush bash",
+            ),
+            (
+                1072,
+                "while do break; done",
+                "sh dash busybox bosh ksh oksh loksh osh brush bash",
+            ),
+            (1054, "{echo a;}", &all.replace(" zsh", "")),
+            (1072, "f() {}; f", "sh yash posh osh brush bash"),
         ]);
     }
 

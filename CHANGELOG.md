@@ -320,6 +320,10 @@
   So SC2030 and SC2031 now report `echo a | read -r x; echo "$x"` in `mksh`, and no longer in `zsh`.
 - `f() echo hi` and `f() [[ $1 ]]` are valid in `dash`, `ksh`, `zsh`, `mksh`, `bosh` and busybox,
   where they run. So are `&;` in `zsh`, `ksh` and `bosh`, and a `!` alone in `zsh`, `ksh` and `bosh`.
+- `{}` as the name of a command, as in `{} 2>/dev/null`, no longer ends the parse. Each shell reads
+  it, and SC2288 reports it. Empty bodies such as `{ }`, `( )`, `do done` and `then fi`, empty
+  conditions such as `while do`, and a `;` right after `then` or `do` are errors only in the shells
+  that refuse them. `mksh` and `yash` take `f() { }`, and `zsh` and `ksh` take `then ;`.
 - SC2030 and SC2031 also report a pipeline above `shopt -s lastpipe`, and one with `set -m`, where
   bash runs the last command in a subshell.
 - SC9002 also reports a script whose EXIT trap calls a function that a later `finish() { :; }`
