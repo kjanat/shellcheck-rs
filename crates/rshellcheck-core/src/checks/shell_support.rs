@@ -2328,7 +2328,7 @@ mod tests {
                 "let x=1+1; echo \"$x\"",
                 "sh dash yash posh bosh osh".to_owned(),
             ),
-            (3040, "set -o pipefail", "dash posh bosh".to_owned()),
+            (3040, "set -o pipefail", "posh bosh".to_owned()),
             (
                 3044,
                 "typeset x=1; echo \"$x\"",

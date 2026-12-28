@@ -9,6 +9,7 @@ use crate::analyzer_lib::get_all_flags;
 use crate::analyzer_lib::get_command_name;
 use crate::analyzer_lib::get_set_params;
 use crate::analyzer_lib::lead_type;
+use crate::analyzer_lib::make_parameters_as;
 use crate::analyzer_lib::makes_local;
 use crate::analyzer_lib::path_iter;
 use crate::ast::Id;
@@ -23,9 +24,10 @@ use crate::cfg::get_gnu_opts;
 use crate::cfg::is_variable_char;
 use crate::cfg::is_variable_name;
 use crate::cfg::may_become_multiple_args;
-use crate::data::CLOSING_KEYWORDS;
-use crate::data::DECLARATION_COMMANDS;
 use crate::dialect::Dialect;
+use crate::interface::ExtendedAnalysisMode;
+use crate::parser::ParseSpec;
+use crate::parser::parse_script_as;
 use std::cell::LazyCell;
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -211,12 +213,13 @@ impl<'a> Names<'a> {
         let mut found = HashSet::new();
         let reads = LazyCell::new(|| self.reads(params));
         let mut done = HashSet::new();
+        let mut codes = HashMap::new();
         let mut tried = 0;
         // Each with the values that are filled in, which can't be filled in again.
         let mut pending: Vec<(Name, Vec<(String, Scope)>)> =
             names.into_iter().map(|name| (name, Vec::new())).collect();
         while let Some((name, seen)) = pending.pop() {
-            for name in name.tidied(self.dialect, self.access) {
+            for name in name.tidied(self, &mut codes) {
                 if !self
                     .variables
                     .iter()
@@ -411,8 +414,14 @@ impl<'a> Name<'a> {
     }
 
     /// The names in it that `access` is about, each without its index or value: `x` for `x[0]` and
-    /// for `x=1`. A text that can't be a name has none.
-    fn tidied(self, dialect: Dialect, access: Access) -> Vec<Self> {
+    /// for `x=1`. A text that can't be a name has none. `codes` has what each code sets that was asked for
+    /// before.
+    fn tidied(
+        self,
+        names_of: &Names,
+        codes: &mut HashMap<String, Option<HashSet<String>>>,
+    ) -> Vec<Self> {
+        let (dialect, access) = (names_of.dialect, names_of.access);
         let is_in_a_name = |c: char| is_variable_char(dialect, c);
         let mut code = String::new();
         // Each with its place in the code, where a value is one character.
@@ -447,7 +456,7 @@ impl<'a> Name<'a> {
         if !self.is_code {
             names.truncate(1);
         }
-        let is_one = |(place, pieces): &(Range<usize>, Vec<Piece>)| {
+        let mut is_one = |(place, pieces): &(Range<usize>, Vec<Piece>)| {
             let is_shown = pieces.iter().all(Piece::is_shown);
             let (before, after) = (&code[..place.start], &code[place.end..]);
             if !self.is_code {
@@ -457,11 +466,20 @@ impl<'a> Name<'a> {
                 !is_shown
                     || code.len() == place.len()
                     || before.trim_end_matches(['{', '#', '!']).ends_with('$')
+            } else if !is_shown || code.len() == place.len() {
+                // All of the code is a name where what is around it was looked at before.
+                can_set(before, after)
             } else {
-                can_set(before, after, is_shown)
+                let name = &code[place.clone()];
+                names_of.variables.contains(name)
+                    && codes
+                        .entry(code.clone())
+                        .or_insert_with(|| set_by_code(dialect, names_of.variables, &code))
+                        .as_ref()
+                        .is_some_and(|set| set.contains(name))
             }
         };
-        names.retain(is_one);
+        names.retain(|name| is_one(name));
         let with = |(_, pieces)| Self {
             pieces,
             is_code: self.is_code,
@@ -485,63 +503,11 @@ impl<'a> Name<'a> {
 /// What stands for a value in a text.
 const VALUE: char = '\0';
 
-/// The words of the last command in `code`, and the start of a word that isn't finished yet.
-fn last_command(code: &str) -> (Vec<String>, String) {
-    // Each command that a `(` interrupts goes on behind the `)`.
-    let mut interrupted = Vec::new();
-    let mut words = Vec::new();
-    let mut word = String::new();
-    let mut quote = None;
-    let mut characters = code.chars();
-    while let Some(c) = characters.next() {
-        if c == '\\' && quote != Some('\'') {
-            word.push(c);
-            word.extend(characters.next());
-            continue;
-        }
-        if quote.is_some() || matches!(c, '\'' | '"') {
-            if quote.is_none_or(|quote| quote == c) {
-                quote = quote.is_none().then_some(c);
-            }
-            word.push(c);
-            continue;
-        }
-        match c {
-            '(' => interrupted.push((std::mem::take(&mut words), std::mem::take(&mut word))),
-            ')' => {
-                let is_empty = words.is_empty() && word.is_empty();
-                // In `case`, a `)` has no `(`.
-                (words, word) = interrupted.pop().unwrap_or_default();
-                if is_empty && !word.ends_with(['=', '$']) {
-                    // `f()` has a command behind it.
-                    (words, word) = Default::default();
-                }
-            }
-            ';' | '&' | '|' | '\n' | '`' => (words, word) = Default::default(),
-            '{' | '}' if word.is_empty() => words.clear(),
-            c if c.is_whitespace() => {
-                if !word.is_empty() {
-                    words.push(std::mem::take(&mut word));
-                }
-            }
-            c => word.push(c),
-        }
-    }
-    (words, word)
-}
-
-/// Whether code can set the variable whose name stands between these texts. A name that is not
-/// `is_shown` holds a value, which can also be more than the name.
-fn can_set(before: &str, after: &str, is_shown: bool) -> bool {
-    let is_assigned = after.starts_with(['=', '[']) || after.starts_with("+=");
-    let is_in_arithmetic = before
-        .rsplit_once("((")
-        .is_some_and(|(_, inside)| !inside.contains("))"));
-    if is_shown && before.len() + after.len() == 0 {
+/// Whether code can set the variable whose name stands between these texts and holds a value. That
+/// can also be more than the name.
+fn can_set(before: &str, after: &str) -> bool {
+    if before.contains("((") {
         return true;
-    }
-    if is_in_arithmetic {
-        return !is_shown || is_assigned && !before.ends_with(['$', '{']);
     }
     if before.ends_with('$') {
         return false;
@@ -549,37 +515,53 @@ fn can_set(before: &str, after: &str, is_shown: bool) -> bool {
     if before.trim_end_matches(['#', '!']).ends_with("${") {
         return after.starts_with('=') || after.starts_with(":=");
     }
-    let (words, start) = last_command(before);
-    let is_assignment = |word: &str| {
-        let name = word.split_once('=').map(|(name, _)| name);
-        name.is_some_and(|name| !name.contains(['"', '\'', '$', '-', '/']))
-    };
-    let is_before_a_command = |word: &&String| {
-        let word = word.as_str();
-        let runs_the_next = matches!(
-            word,
-            "if" | "while" | "until" | "!" | "time" | "command" | "builtin"
-        );
-        runs_the_next || CLOSING_KEYWORDS.contains(&word) || is_assignment(word)
-    };
-    let mut words = words.iter().skip_while(is_before_a_command);
-    let inside = start.trim_start_matches(['"', '\'']);
-    let is_a_word = inside.is_empty();
-    match words.next().map(String::as_str) {
-        // `x=` only names the variable before it.
-        None if is_shown => start.is_empty() && is_assigned,
-        None => !start.contains('='),
+    let command = before.rsplit([';', '&', '|', '\n', '(', ')', '{', '}', '`']);
+    let command = command.map(str::trim_start).next().unwrap_or_default();
+    let mut words = command.split_whitespace();
+    match words.next() {
+        None => true,
         Some("echo" | "test" | "[" | "[[") => false,
-        Some("for" | "select") => is_a_word && words.next().is_none(),
-        Some("printf") => {
-            start.starts_with("-v") || is_a_word && words.last().is_some_and(|word| word == "-v")
-        }
-        Some("read" | "mapfile" | "readarray" | "getopts") => !is_shown || is_a_word,
-        Some("eval" | "trap") if start.len() > inside.len() => can_set(inside, after, is_shown),
-        Some("eval" | "trap" | "let") => !is_shown || is_assigned,
-        Some(name) if DECLARATION_COMMANDS.contains(&name) => !is_shown || is_assigned && is_a_word,
-        Some(_) => !is_shown,
+        Some("printf") => words.any(|word| word.starts_with("-v")),
+        // `x=` only names the variable before it.
+        Some(first) => first != command || !first.contains('='),
     }
+}
+
+/// The variables that `code` sets in the shell that runs it, and not in a subshell. Of what code in
+/// it sets, only `variables` are there. A value in it is
+/// [`VALUE`]. `None` where the shell can't read the code.
+fn set_by_code(dialect: Dialect, variables: &HashSet<&str>, code: &str) -> Option<HashSet<String>> {
+    let spec = ParseSpec {
+        script: code.replace(VALUE, "${_}"),
+        ..ParseSpec::default()
+    };
+    let parsed = parse_script_as(&spec, Some(dialect)).output;
+    let without_flow = Some(ExtendedAnalysisMode::None);
+    let params = make_parameters_as(
+        parsed.root?,
+        parsed.positions,
+        Some(dialect),
+        None,
+        without_flow,
+    );
+    let by_name = reached_by_name(&params, &params.root, Access::Write, variables);
+    let mut names: HashSet<_> = by_name.into_iter().map(str::to_string).collect();
+    let mut scopes = Vec::new();
+    for data in &params.variable_flow {
+        match data {
+            StackData::StackScope(scope) => {
+                scopes.push(matches!(scope, ShellScope::SubshellScope(_)));
+            }
+            StackData::StackScopeEnd => {
+                scopes.pop();
+            }
+            StackData::Assignment(_, _, name, _) if !scopes.contains(&true) => {
+                names.insert(name.clone());
+            }
+            StackData::Assignment(..) | StackData::Reference(..) => {}
+        }
+    }
+    Some(names)
 }
 
 /// Whether `pieces` can be `text`, where a value can be anything.
@@ -913,7 +895,8 @@ fn names_used<'a>(
 ) -> Vec<Name<'a>> {
     let in_word = |word: &Token, is_code: bool| names_in(dialect, word, is_code, (scope, shell));
     let in_words = |words: &mut dyn Iterator<Item = &Token>, is_code: bool| -> Vec<Name<'a>> {
-        let has_a_value = |name: &Name| !name.pieces.iter().all(Piece::is_shown);
+        // The script itself counts a name that it shows, but not what stands in code.
+        let has_a_value = |name: &Name| is_code || !name.pieces.iter().all(Piece::is_shown);
         words
             .flat_map(|word| in_word(word, is_code))
             .filter(has_a_value)

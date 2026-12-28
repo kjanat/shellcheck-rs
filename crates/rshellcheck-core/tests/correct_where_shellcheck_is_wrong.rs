@@ -3279,7 +3279,7 @@ fn a_number_in_the_local_of_a_caller_needs_no_quotes() {
     }
 }
 
-/// In code that `eval` gets through a variable, only some words set `m`.
+/// In code for `eval`, also through a variable, only some words set `m`.
 #[test]
 fn code_in_a_variable_sets_a_name_where_the_shell_does() {
     for (code, sets) in [
@@ -3289,14 +3289,19 @@ fn code_in_a_variable_sets_a_name_where_the_shell_does() {
         ("if true; then m=1; fi", true),
         ("f(){ m=1; }; f", true),
         ("case a in a) m=1;; esac", true),
-        ("command export m=1", true),
+        ("export m=1", true),
         ("echo \"$((m=1))\"", true),
         (": \"${m:=1}\"", true),
         ("read -r a m", true),
         ("printf -v m a", true),
         ("for m in 1; do :; done", true),
-        ("trap \"m=1\" EXIT", true),
+        ("eval \"m=1\"", true),
+        ("m=1 true; m=2", true),
         ("echo m=1", false),
+        ("m=1 true", false),
+        ("(m=1)", false),
+        ("true | read m", false),
+        ("trap \"m=1\" EXIT", false),
         ("true; echo m=1", false),
         ("echo $(true) m=1", false),
         ("((a)); echo m=1", false),
@@ -3312,5 +3317,8 @@ fn code_in_a_variable_sets_a_name_where_the_shell_does() {
         let script = format!("code='{code}'; eval \"$code\"; echo \"$m\"");
         let warns = codes_as(Some(Dialect::Bash), &script).contains(&2154);
         assert_eq!(warns, !sets, "{code}");
+        let script = format!("eval '{code}'; echo \"$m\"");
+        let warns = codes_as(Some(Dialect::Bash), &script).contains(&2154);
+        assert_eq!(warns, !sets, "eval '{code}'");
     }
 }

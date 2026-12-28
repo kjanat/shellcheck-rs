@@ -1,7 +1,7 @@
 //! What each shell has of the commands, flags, options and variables that differ between them.
 //!
 //! Each entry was run in that shell, in every version that `validity/matrix.toml` pins. What one of
-//! the versions lacks is not in the list.
+//! the versions lacks is not in the list, but for `pipefail` in dash.
 
 use crate::dialect::Dialect;
 
@@ -524,6 +524,8 @@ const DASH: Builtins = Builtins {
         "nolog",
         "notify",
         "nounset",
+        // From 0.5.13. POSIX has it since 2024.
+        "pipefail",
         "stdin",
         "verbose",
         "vi",

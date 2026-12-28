@@ -328,6 +328,7 @@
   where they run. So are `&;` in `zsh`, `ksh` and `bosh`, and a `!` alone in `zsh`, `ksh` and `bosh`.
 - SC3040 also reports the options of bash that `zsh` refuses, such as `set -o posix`.
 - SC3059 also reports `${a^}` in `ksh`, which refuses the whole script for it.
+- SC2154 and SC2034 read the code that `eval` gets, as in `eval 'm=1'; echo "$m"`.
 - zsh runs a function without a name right away, as in `() { echo "$1"; } a` and `function { a; }`. Both were
   syntax errors here.
 - `set --errexit`, `set --allexport` and their short forms, such as `set --err`, set the option in `ksh` and
