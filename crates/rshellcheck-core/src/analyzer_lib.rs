@@ -694,10 +694,7 @@ pub fn is_option_set(long_opt: &str, short_opt: Option<char>, root: &Token) -> b
 pub(crate) fn option_switch(t: &Token, long_opt: &str, short_opt: Option<char>) -> Option<bool> {
     match get_command_name(t).as_deref() {
         Some("set") => {
-            // `set` can stand behind `builtin` or `command`.
-            let is_set = |word: &Token| ast_lib::get_literal_string(word).as_deref() == Some("set");
-            let start = arguments(t).iter().position(is_set).map_or(0, |at| at + 1);
-            let (options, _) = read_set(&arguments(t)[start..]);
+            let (options, _) = read_set(effective_arguments(t));
             let is_this = |option: &&SetOption| {
                 let name = option.name.as_deref();
                 name.map_or_else(|| short_opt == Some(option.letter), |name| name == long_opt)
@@ -2500,6 +2497,14 @@ pub(crate) fn arguments(t: &Token) -> &[Token] {
     }
 }
 
+/// The words behind the name that `getCommandName` gives: `-e` for `builtin set -e`.
+pub(crate) fn effective_arguments(t: &Token) -> &[Token] {
+    let name = get_command_token_or_this(t).id();
+    let words = arguments(t);
+    let at = words.iter().position(|word| word.id() == name);
+    at.map_or(words, |at| &words[at + 1..])
+}
+
 /// `getClosestCommand`: nearest enclosing `T_Redirecting` on the path, stopping
 /// at the enclosing `T_Script`.
 pub(crate) fn get_closest_command<'a>(params: &'a Parameters, t: &'a Token) -> Option<&'a Token> {
@@ -2702,10 +2707,25 @@ mod set_option_tests {
 
     #[test]
     fn noglob_forms() {
-        for s in ["set -f", "set -xf", "set -o noglob", "#!/bin/sh -f\ntrue"] {
+        for s in [
+            "set -f",
+            "set -xf",
+            "set -o noglob",
+            "#!/bin/sh -f\ntrue",
+            "builtin set -f",
+            "command set -o noglob",
+        ] {
             assert!(contains_noglob(&root(s)), "{s}");
         }
-        for s in ["true", "set -- -f", "set -e", "echo set -f", "set noglob"] {
+        for s in [
+            "true",
+            "set -- -f",
+            "set -- set -f",
+            "builtin set -- set -f",
+            "set -e",
+            "echo set -f",
+            "set noglob",
+        ] {
             assert!(!contains_noglob(&root(s)), "{s}");
         }
     }

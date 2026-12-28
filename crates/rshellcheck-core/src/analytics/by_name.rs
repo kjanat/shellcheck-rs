@@ -4,6 +4,7 @@ use crate::analyzer_lib::Parameters;
 use crate::analyzer_lib::Scope as ShellScope;
 use crate::analyzer_lib::StackData;
 use crate::analyzer_lib::arguments;
+use crate::analyzer_lib::effective_arguments;
 use crate::analyzer_lib::get_all_flags;
 use crate::analyzer_lib::get_command_name;
 use crate::analyzer_lib::get_set_params;
@@ -108,7 +109,7 @@ impl<'a> Function<'a> {
                 let words = arguments(t).iter();
                 match name.as_str() {
                     "shift" => self.shifts = true,
-                    "set" => self.shifts |= get_set_params(arguments(t)).is_some(),
+                    "set" => self.shifts |= get_set_params(effective_arguments(t)).is_some(),
                     "read" | "mapfile" | "readarray" | "printf" | "getopts" => {
                         self.filled.extend(words.filter_map(get_literal_string));
                     }
@@ -783,7 +784,7 @@ fn is_reference(command: &Token, name: &str) -> bool {
 }
 
 /// Whether the shell runs `t` in a shell of its own, which keeps what it assigns.
-fn runs_in_a_subshell(params: &Parameters, t: &Token) -> bool {
+pub(super) fn runs_in_a_subshell(params: &Parameters, t: &Token) -> bool {
     let scope = lead_type(|| params.parent(t), &params.last_commands, t);
     matches!(scope, ShellScope::SubshellScope(_))
 }

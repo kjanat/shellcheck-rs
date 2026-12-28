@@ -3179,6 +3179,31 @@ fn an_array_ends_with_its_scope_without_the_data_flow() {
         ("a=(1 2); f() { (local a; echo \"$a\"); }; f", false),
         ("f() { local a=(1 2); local a; echo \"$a\"; }; f", true),
         ("a=(1 2); f() { local a; echo \"$a\"; }; f", false),
+        ("a=(1 2); f() { local -I a; echo \"$a\"; }; f", true),
+        (
+            "shopt -s localvar_inherit; a=(1 2); f() { local a; echo \"$a\"; }; f",
+            true,
+        ),
+        (
+            "(shopt -s localvar_inherit); a=(1 2); f() { local a; echo \"$a\"; }; f",
+            false,
+        ),
+        ("f() { local -a a; a+=(1 2); echo \"$a\"; }; f", true),
+        ("f() { local -a a; read -r a <<<x; echo \"$a\"; }; f", false),
+        ("f() { local -a a; a[1]=1; }; f; echo \"$a\"", false),
+        ("f() { local -a a; echo \"$a\"; }; f", true),
+        (
+            "f() { local a=x; declare -ga a=(1 2); echo \"$a\"; }; f",
+            false,
+        ),
+        (
+            "f() { local a; declare -ga a=(1 2); }; f; echo \"$a\"",
+            true,
+        ),
+        (
+            "f() { local a; (declare -ga a=(1 2); echo \"$a\"); }; f; echo \"$a\"",
+            false,
+        ),
     ] {
         let script = format!("# shellcheck extended-analysis=false\n{script}");
         let found = codes_as(Some(Dialect::Bash), &script).contains(&2128);
