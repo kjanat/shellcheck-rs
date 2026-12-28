@@ -1,12 +1,16 @@
 //! The variables that a script reads or sets through their names.
 use super::extensions::always_runs_in;
 use crate::analyzer_lib::Parameters;
+use crate::analyzer_lib::Scope as ShellScope;
 use crate::analyzer_lib::StackData;
 use crate::analyzer_lib::arguments;
 use crate::analyzer_lib::get_all_flags;
 use crate::analyzer_lib::get_command_name;
 use crate::analyzer_lib::get_set_params;
+use crate::analyzer_lib::lead_type;
 use crate::analyzer_lib::makes_local;
+use crate::analyzer_lib::path_iter;
+use crate::ast::Id;
 use crate::ast::InnerToken;
 use crate::ast::Token;
 use crate::ast_lib::get_literal_string;
@@ -19,6 +23,7 @@ use crate::cfg::is_variable_char;
 use crate::cfg::is_variable_name;
 use crate::cfg::may_become_multiple_args;
 use crate::dialect::Dialect;
+use std::cell::LazyCell;
 use std::collections::HashMap;
 use std::collections::HashSet;
 
@@ -33,6 +38,9 @@ pub(super) enum Access {
 
 /// The function that a token stands in, or none.
 type Scope<'a> = Option<&'a str>;
+
+/// The function that a token stands in, and the subshell.
+type Place<'a> = (Scope<'a>, Option<Id>);
 
 /// A part of a text that the script puts together.
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -57,6 +65,8 @@ impl Piece<'_> {
 struct Name<'a> {
     pieces: Vec<Piece<'a>>,
     is_code: bool,
+    /// The subshell that sets the variable, or none.
+    shell: Option<Id>,
 }
 
 /// A script can give a name more texts than there is time for. The rest then counts as any text.
@@ -76,7 +86,7 @@ struct Function<'a> {
     commands: Vec<String>,
     /// Each word that a reference can get while it stands for nothing yet: `r=x` after
     /// `declare -n r`. A later `r=y` sets `x`.
-    targets: Vec<(&'a str, &'a Token)>,
+    targets: Vec<(&'a str, &'a Token, Option<Id>)>,
     /// The references that stand for a variable, and other variables with such a name.
     settled: HashSet<String>,
     /// Whether `$1` can be another argument than the first one.
@@ -116,7 +126,7 @@ impl<'a> Function<'a> {
     }
 
     /// Finds the `targets`, if it gets the commands of the function `around` in their order.
-    fn follow(&mut self, params: &Parameters, t: &'a Token, around: &Token) {
+    fn follow(&mut self, params: &Parameters, t: &'a Token, around: &Token, shell: Option<Id>) {
         let settled: Vec<String> = match &*t.inner {
             InnerToken::T_ForIn { var, .. } => vec![var.clone()],
             InnerToken::T_SimpleCommand { assignments, words } if words.is_empty() => {
@@ -126,7 +136,8 @@ impl<'a> Function<'a> {
                 });
                 let is_open = |(var, _): &(&str, _)| !self.settled.contains(*var);
                 let targets: Vec<_> = targets.filter(is_open).collect();
-                self.targets.extend(&targets);
+                let with_shell = targets.iter().map(|(var, value)| (*var, *value, shell));
+                self.targets.extend(with_shell);
                 targets.iter().map(|(var, _)| (*var).to_string()).collect()
             }
             InnerToken::T_SimpleCommand { .. } => {
@@ -161,14 +172,36 @@ struct Names<'a> {
     /// The variables that it is about. No other names are followed.
     variables: &'a HashSet<&'a str>,
     functions: HashMap<Scope<'a>, Function<'a>>,
-    /// By the name of the command, with the function around it.
-    calls: HashMap<String, Vec<(Scope<'a>, &'a Token)>>,
+    /// By the name of the command, with the place that it stands in.
+    calls: HashMap<String, Vec<(Place<'a>, &'a Token)>>,
+    /// The subshells of the script.
+    shells: HashMap<Id, &'a Token>,
+}
+
+/// Where the script reads its variables.
+#[derive(Default)]
+struct Reads<'a> {
+    shells: HashSet<(Id, &'a str)>,
+    functions: HashMap<&'a str, HashSet<Id>>,
+}
+
+impl Reads<'_> {
+    /// Whether the subshell can read the variable: in itself, or in a function that it can call.
+    fn can_be_in(&self, params: &Parameters, shell: &Token, variable: &str) -> bool {
+        let is_around = |function: &Id| path_iter(params, shell).any(|t| t.id() == *function);
+        self.shells.contains(&(shell.id(), variable))
+            || self
+                .functions
+                .get(variable)
+                .is_some_and(|functions| !functions.iter().all(is_around))
+    }
 }
 
 impl<'a> Names<'a> {
     /// The variables that `names` can be, where the script shows their names.
-    fn reached(&self, names: Vec<Name<'a>>) -> HashSet<&'a str> {
+    fn reached(&self, params: &Parameters, names: Vec<Name<'a>>) -> HashSet<&'a str> {
         let mut found = HashSet::new();
+        let reads = LazyCell::new(|| self.reads(params));
         let mut done = HashSet::new();
         let mut tried = 0;
         // Each with the values that are filled in, which can't be filled in again.
@@ -197,7 +230,11 @@ impl<'a> Names<'a> {
                     .map(|(value, scope)| (value.clone(), scope))
                     .or_else(|| values().next().map(|(_, scope)| ("@".to_string(), scope)));
                 let Some((value, scope)) = next.filter(|_| tried < MOST_NAMES) else {
-                    let is_name = |variable: &&&str| fits(&name.pieces, variable);
+                    let shell = name.shell.and_then(|shell| self.shells.get(&shell));
+                    let is_name = |variable: &&&str| {
+                        fits(&name.pieces, variable)
+                            && shell.is_none_or(|shell| reads.can_be_in(params, shell, variable))
+                    };
                     found.extend(self.variables.iter().filter(is_name));
                     continue;
                 };
@@ -218,6 +255,36 @@ impl<'a> Names<'a> {
             }
         }
         found
+    }
+
+    /// The subshells and the functions that read each of the variables.
+    fn reads(&self, params: &Parameters) -> Reads<'a> {
+        let mut reads = Reads::default();
+        for data in &params.variable_flow {
+            let StackData::Reference(_, t, name) = data else {
+                continue;
+            };
+            let Some(variable) = self.variables.get(name.as_str()) else {
+                continue;
+            };
+            let mut function = None;
+            for parent in path_iter(params, t) {
+                if self.shells.contains_key(&parent.id()) {
+                    reads.shells.insert((parent.id(), variable));
+                }
+                if matches!(&*parent.inner, InnerToken::T_Function { .. }) {
+                    function = function.or_else(|| Some(parent.id()));
+                }
+            }
+            if let Some(function) = function {
+                reads
+                    .functions
+                    .entry(variable)
+                    .or_default()
+                    .insert(function);
+            }
+        }
+        reads
     }
 
     /// What `variable` can hold in the function `scope`.
@@ -293,7 +360,11 @@ impl<'a> Names<'a> {
     fn with_arguments(&self, name: &Name<'a>, scope: Scope<'a>) -> Vec<Name<'a>> {
         let shifts = self.functions.get(&scope).is_some_and(|of| of.shifts);
         let calls = scope.and_then(|function| self.calls.get(function));
-        let with_call = |(caller, call): &(Scope<'a>, &'a Token)| {
+        let with_call = |((caller, shell), call): &(Place<'a>, &'a Token)| {
+            let name = Name {
+                shell: name.shell.or(*shell),
+                ..name.clone()
+            };
             name.with(|piece| match piece {
                 Piece::Value(parameter, function) if *function == scope => {
                     let parameter = if shifts { "@" } else { parameter };
@@ -319,10 +390,14 @@ impl<'a> Name<'a> {
             .iter()
             .map(|piece| texts(piece).unwrap_or_else(|| vec![vec![piece.clone()]]));
         let joined = joined(parts);
-        let is_code = self.is_code;
+        let (is_code, shell) = (self.is_code, self.shell);
         joined
             .into_iter()
-            .map(|pieces| Self { pieces, is_code })
+            .map(|pieces| Self {
+                pieces,
+                is_code,
+                shell,
+            })
             .collect()
     }
 
@@ -330,7 +405,7 @@ impl<'a> Name<'a> {
     /// can't be a name has none.
     fn tidied(self, dialect: Dialect) -> Vec<Self> {
         let is_in_a_name = |c: char| is_variable_char(dialect, c);
-        let is_code = self.is_code;
+        let (is_code, shell) = (self.is_code, self.shell);
         let is_split = is_code && !self.pieces.iter().all(Piece::is_shown);
         let mut names = Vec::new();
         let mut last = Vec::new();
@@ -350,6 +425,7 @@ impl<'a> Name<'a> {
                     let name = is_a_name.then_some(Self {
                         pieces: last,
                         is_code,
+                        shell,
                     });
                     return name.into_iter().collect();
                 }
@@ -364,7 +440,11 @@ impl<'a> Name<'a> {
         names
             .into_iter()
             .filter(|pieces| !is_split || !pieces.iter().all(Piece::is_shown))
-            .map(|pieces| Self { pieces, is_code })
+            .map(|pieces| Self {
+                pieces,
+                is_code,
+                shell,
+            })
             .collect()
     }
 
@@ -548,31 +628,41 @@ pub(super) fn reached_by_name<'a>(
         variables,
         functions: HashMap::new(),
         calls: HashMap::new(),
+        shells: HashMap::new(),
     };
     let mut open = HashSet::new();
-    let mut pending = vec![(root, None, root)];
-    while let Some((t, mut scope, mut around)) = pending.pop() {
+    let mut pending = vec![(root, None, root, None)];
+    while let Some((t, mut scope, mut around, mut shell)) = pending.pop() {
         if let InnerToken::T_Function { name, .. } = &*t.inner {
             scope = Some(name.as_str());
             around = t;
         }
+        // What a subshell reads can come from the shell around it.
+        if access == Access::Write && runs_in_a_subshell(params, t) {
+            shell = Some(t.id());
+            found.shells.insert(t.id(), t);
+        }
         let function = found.functions.entry(scope).or_default();
         function.add(params, t);
         if !references.is_empty() {
-            function.follow(params, t, around);
+            function.follow(params, t, around, shell);
             open.extend(open_references(t));
         }
         function
             .names
-            .extend(names_used(dialect, t, access, &references, scope));
+            .extend(names_used(dialect, t, access, &references, (scope, shell)));
         if matches!(&*t.inner, InnerToken::T_SimpleCommand { .. })
             && let Some(name) = get_command_name(t)
         {
-            found.calls.entry(name).or_default().push((scope, t));
+            found
+                .calls
+                .entry(name)
+                .or_default()
+                .push(((scope, shell), t));
         }
         let next = pending.len();
         t.inner
-            .for_each_child(|child| pending.push((child, scope, around)));
+            .for_each_child(|child| pending.push((child, scope, around, shell)));
         pending[next..].reverse();
     }
     open.retain(|name| references.contains(name));
@@ -580,10 +670,12 @@ pub(super) fn reached_by_name<'a>(
     for (scope, function) in &mut found.functions {
         names.append(&mut function.names);
         let targets = function.targets.iter();
-        let targets = targets.filter(|(name, _)| open.contains(*name));
-        names.extend(targets.flat_map(|(_, word)| names_in(dialect, word, false, *scope)));
+        let targets = targets.filter(|(name, ..)| open.contains(*name));
+        names.extend(
+            targets.flat_map(|(_, word, shell)| names_in(dialect, word, false, (*scope, *shell))),
+        );
     }
-    found.reached(names)
+    found.reached(params, names)
 }
 
 /// The names that `declare -n` and its like make another name of a variable, and that the script
@@ -643,6 +735,12 @@ fn is_reference(command: &Token, name: &str) -> bool {
     }
 }
 
+/// Whether the shell runs `t` in a shell of its own, which keeps what it assigns.
+fn runs_in_a_subshell(params: &Parameters, t: &Token) -> bool {
+    let scope = lead_type(|| params.parent(t), &params.last_commands, t);
+    matches!(scope, ShellScope::SubshellScope(_))
+}
+
 /// The references that a command declares without a variable, as in `declare -n r`.
 fn open_references(command: &Token) -> Vec<String> {
     if !get_command_name(command).is_some_and(|name| is_reference(command, &name)) {
@@ -667,9 +765,19 @@ fn targets<'a>(
 }
 
 /// The names that a word can be, or can have in its code.
-fn names_in<'a>(dialect: Dialect, word: &Token, is_code: bool, scope: Scope<'a>) -> Vec<Name<'a>> {
+fn names_in<'a>(
+    dialect: Dialect,
+    word: &Token,
+    is_code: bool,
+    (scope, shell): Place<'a>,
+) -> Vec<Name<'a>> {
     let texts = texts(dialect, word, scope).into_iter();
-    texts.map(|pieces| Name { pieces, is_code }).collect()
+    let name = |pieces| Name {
+        pieces,
+        is_code,
+        shell,
+    };
+    texts.map(name).collect()
 }
 
 /// The names of the variables that `t` can read, or can set, other than those it simply names itself.
@@ -678,9 +786,9 @@ fn names_used<'a>(
     t: &Token,
     access: Access,
     references: &HashSet<String>,
-    scope: Scope<'a>,
+    (scope, shell): Place<'a>,
 ) -> Vec<Name<'a>> {
-    let in_word = |word: &Token, is_code: bool| names_in(dialect, word, is_code, scope);
+    let in_word = |word: &Token, is_code: bool| names_in(dialect, word, is_code, (scope, shell));
     let in_words = |words: &mut dyn Iterator<Item = &Token>, is_code: bool| -> Vec<Name<'a>> {
         let has_a_value = |name: &Name| !name.pieces.iter().all(Piece::is_shown);
         words
@@ -704,6 +812,7 @@ fn names_used<'a>(
             let name = is_indirect.then(|| Name {
                 pieces: vec![Piece::Value(get_braced_reference(dialect, &text), scope)],
                 is_code: false,
+                shell,
             });
             name.into_iter().collect()
         }

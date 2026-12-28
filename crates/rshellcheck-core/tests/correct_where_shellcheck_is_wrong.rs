@@ -2735,6 +2735,11 @@ fn a_name_can_have_text_around_it() {
         "f() { local n=; g; printf -v \"$n\" 5; }; g() { h; }; h() { n=y; }; f; echo \"$y\"",
         "f() { local n=x; g; }; g() { printf -v \"$n\" 5; }; f; echo \"$x\"",
         "f() { local n=${1:-x}; printf -v \"$n\" 5; }; f y; echo \"$y\"",
+        "n=x; (printf -v \"$n\" 5; echo \"$x\")",
+        "g() { echo \"$x\"; }; n=x; (printf -v \"$n\" 5; g)",
+        "f() { printf -v \"$1\" 5; }; (f x; echo \"$x\")",
+        "f() { printf -v \"$1\" 5; }; y=$(f x); f x; echo \"$x$y\"",
+        "f() (g x; echo \"$x\"); g() { printf -v \"$1\" 5; }; f",
         "f() { set -e \"$2\"; printf -v \"$1\" 5; }; f x y; echo \"$y\"",
         "f() { set - \"$2\"; printf -v \"$1\" 5; }; f x y; echo \"$y\"",
     ] {
@@ -2751,6 +2756,11 @@ fn a_name_can_have_text_around_it() {
         "f() { printf -v \"$1$2\" 5; }; f a b; f c d; echo \"$ab$cd$ad\"",
         "for n in {1..3}; do printf -v \"x$n\" 5; done; echo \"$x1$x_a\"",
         "f() { printf -v \"$1$#\" 5; }; f x; echo \"$x1$x_a\"",
+        // A subshell keeps the variable.
+        "n=x; y=$(printf -v \"$n\" 5); echo \"$x$y\"",
+        "n=x; true | printf -v \"$n\" 5; echo \"$x\"",
+        "f() { printf -v \"$1\" 5; }; y=$(f x); echo \"$x$y\"",
+        "(declare -n r; r=x; r=5); echo \"$x\"",
         "f() { set -e; printf -v \"$1\" 5; }; f x y; echo \"$x$y\"",
         "f() { set +eo pipefail; printf -v \"$1\" 5; }; f x y; echo \"$x$y\"",
     ] {
