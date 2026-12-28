@@ -1,4 +1,6 @@
 //! The variables that a script reads or sets through their names.
+use crate::analyzer_lib::Parameters;
+use crate::analyzer_lib::StackData;
 use crate::analyzer_lib::arguments;
 use crate::analyzer_lib::get_all_flags;
 use crate::analyzer_lib::get_command_name;
@@ -25,7 +27,7 @@ pub(super) enum Access {
     Write,
 }
 
-/// What a function does with its arguments. A parameter is `1`, or `@` for all of them.
+/// What a function, or the script outside its functions, does with names. A parameter is `1`, or `@` for all of them.
 #[derive(Default)]
 struct Function<'a> {
     /// The variables whose text is a name that the function uses.
@@ -39,8 +41,15 @@ struct Function<'a> {
 }
 
 impl<'a> Function<'a> {
-    fn add(&mut self, dialect: Dialect, t: &'a Token, access: Access) {
-        self.names.extend(names_used(dialect, t, access));
+    fn add(
+        &mut self,
+        dialect: Dialect,
+        t: &'a Token,
+        access: Access,
+        references: &HashSet<String>,
+    ) {
+        self.names
+            .extend(names_used(dialect, t, access, references));
         match &*t.inner {
             InnerToken::T_Assignment { var, value, .. } => {
                 self.assignments.push((var, std::slice::from_ref(value)));
@@ -57,29 +66,73 @@ impl<'a> Function<'a> {
             _ => {}
         }
     }
+}
 
-    /// The parameters that can give `variables` their text.
-    fn parameters_in(&self, dialect: Dialect, variables: HashSet<String>) -> HashSet<String> {
-        let mut parameters = HashSet::new();
-        let mut seen = HashSet::new();
-        let mut pending: Vec<_> = variables.into_iter().collect();
-        while let Some(variable) = pending.pop() {
-            if seen.contains(&variable) {
-                continue;
-            }
-            let assigned = self.assignments.iter().filter(|(var, _)| *var == variable);
-            let words = assigned.flat_map(|(_, words)| *words);
-            let sources: HashSet<_> = words.flat_map(|word| expansions(dialect, word)).collect();
-            if !sources.is_empty() && !self.filled.contains(&variable) {
-                pending.extend(sources);
-            } else if !self.shifts && variable.parse::<usize>().is_ok() {
-                parameters.insert(variable.clone());
-            } else {
-                parameters.insert("@".to_string());
-            }
-            seen.insert(variable);
+/// The parameters of `function` that can give `variables` their text. Each text that stands in the
+/// script goes into `found`.
+fn parameters_in(
+    dialect: Dialect,
+    functions: &HashMap<Option<&str>, Function>,
+    function: &Function,
+    variables: HashSet<String>,
+    found: &mut HashSet<String>,
+) -> HashSet<String> {
+    let mut parameters = HashSet::new();
+    let mut seen = HashSet::new();
+    let mut pending: Vec<_> = variables.into_iter().collect();
+    while let Some(variable) = pending.pop() {
+        if !seen.insert(variable.clone()) {
+            continue;
         }
-        parameters
+        if !is_variable_name(dialect, &variable) {
+            let is_numbered = !function.shifts && variable.parse::<usize>().is_ok();
+            parameters.insert(if is_numbered {
+                variable
+            } else {
+                "@".to_string()
+            });
+            continue;
+        }
+        let is_own = function.assignments.iter().any(|(var, _)| *var == variable);
+        let places: Vec<_> = if is_own {
+            vec![function]
+        } else {
+            functions.values().collect()
+        };
+        let assigned = places.iter().flat_map(|place| &place.assignments);
+        let words = assigned
+            .filter(|(var, _)| *var == variable)
+            .flat_map(|(_, words)| words.iter().flat_map(elements));
+        let mut is_known = false;
+        let mut is_unknown = places.iter().any(|place| place.filled.contains(&variable));
+        for word in words {
+            match get_literal_string(word) {
+                // `local n=` only makes the variable.
+                Some(text) if text.is_empty() => continue,
+                Some(text) => {
+                    found.insert(text);
+                }
+                None => {
+                    let sources = expansions(dialect, word);
+                    is_unknown |= !is_own || sources.is_empty();
+                    pending.extend(sources);
+                }
+            }
+            is_known = true;
+        }
+        if is_unknown || !is_known {
+            parameters.insert("@".to_string());
+        }
+    }
+    parameters
+}
+
+/// The words in an array, or the word itself.
+fn elements(word: &Token) -> Vec<&Token> {
+    match &*word.inner {
+        InnerToken::T_Array(words) => words.iter().flat_map(elements).collect(),
+        InnerToken::T_IndexedElement { value, .. } => elements(value),
+        _ => vec![word],
     }
 }
 
@@ -125,9 +178,16 @@ fn given<'a>(call: &'a Token, parameters: &HashSet<String>) -> impl Iterator<Ite
 /// The variables that something else than their own name can read, or can set: `x` in
 /// `declare -n r=x`, and in `f x` where `f` is `f() { local -n r=$1; }`. A name that isn't in the
 /// script itself is not in here.
-pub(super) fn reached_by_name(dialect: Dialect, root: &Token, access: Access) -> HashSet<String> {
+pub(super) fn reached_by_name(
+    params: &Parameters,
+    root: &Token,
+    access: Access,
+) -> HashSet<String> {
+    let dialect = params.dialect;
+    let references = references_in_use(params, root, access);
     let mut found = HashSet::new();
-    let mut functions: HashMap<&str, Function> = HashMap::new();
+    // Under no name stands what the script does outside its functions.
+    let mut functions: HashMap<Option<&str>, Function> = HashMap::new();
     // By the name of the command, with the function around it.
     let mut calls: HashMap<String, Vec<(Option<&str>, &Token)>> = HashMap::new();
     let mut pending = vec![(root, None)];
@@ -135,17 +195,15 @@ pub(super) fn reached_by_name(dialect: Dialect, root: &Token, access: Access) ->
         if let InnerToken::T_Function { name, .. } = &*t.inner {
             function = Some(name.as_str());
         }
-        if let Some(function) = function {
-            functions
-                .entry(function)
-                .or_default()
-                .add(dialect, t, access);
-        }
+        functions
+            .entry(function)
+            .or_default()
+            .add(dialect, t, access, &references);
         if matches!(&*t.inner, InnerToken::T_SimpleCommand { .. })
             && let Some(name) = get_command_name(t)
         {
             if is_reference(t, &name) {
-                found.extend(targets(t).filter_map(get_literal_string));
+                found.extend(targets(t, &references).filter_map(get_literal_string));
             }
             calls.entry(name).or_default().push((function, t));
         }
@@ -153,7 +211,7 @@ pub(super) fn reached_by_name(dialect: Dialect, root: &Token, access: Access) ->
             .for_each_child(|child| pending.push((child, function)));
     }
     // The parameters of each function that it uses as a name, or gives to a function that does.
-    let mut by_name: HashMap<&str, HashSet<String>> = HashMap::new();
+    let mut by_name: HashMap<Option<&str>, HashSet<String>> = HashMap::new();
     let with_names = functions.iter().filter(|(_, of)| !of.names.is_empty());
     let mut pending: Vec<_> = with_names
         .map(|(name, function)| (*name, function, function.names.clone()))
@@ -161,18 +219,19 @@ pub(super) fn reached_by_name(dialect: Dialect, root: &Token, access: Access) ->
     while let Some((name, function, variables)) = pending.pop() {
         let parameters = by_name.entry(name).or_default();
         let before = parameters.len();
-        parameters.extend(function.parameters_in(dialect, variables));
+        parameters.extend(parameters_in(
+            dialect, &functions, function, variables, &mut found,
+        ));
         if parameters.len() == before {
             continue;
         }
-        for (caller, call) in calls.get(name).into_iter().flatten() {
+        let its_calls = name.and_then(|name| calls.get(name));
+        for (caller, call) in its_calls.into_iter().flatten() {
             for word in given(call, parameters) {
                 if let Some(text) = get_literal_string(word) {
                     found.insert(text);
-                } else if let Some((caller, function)) =
-                    caller.and_then(|caller| functions.get_key_value(caller))
-                {
-                    pending.push((caller, function, expansions(dialect, word)));
+                } else if let Some(function) = functions.get(caller) {
+                    pending.push((*caller, function, expansions(dialect, word)));
                 }
             }
         }
@@ -181,18 +240,50 @@ pub(super) fn reached_by_name(dialect: Dialect, root: &Token, access: Access) ->
     found
 }
 
-/// The names that `declare -n` and its like make another name of a variable.
-pub(super) fn references(root: &Token) -> HashSet<String> {
-    let mut found = HashSet::new();
+/// The names that `declare -n` and its like make another name of a variable, and that the script
+/// then reads, or sets. The declaration itself does neither with the variable.
+pub(super) fn references_in_use(
+    params: &Parameters,
+    root: &Token,
+    access: Access,
+) -> HashSet<String> {
+    let is_declaration = |t: &Token| get_command_name(t).is_some_and(|name| is_reference(t, &name));
+    // Each with the name that it stands for, where the script shows that.
+    let mut declared: Vec<(String, Option<String>)> = Vec::new();
+    // A command can do anything with a variable whose name it gets.
+    let mut used = HashSet::new();
     root.visit_preorder(&mut |t| {
-        if get_command_name(t).is_some_and(|name| is_reference(t, &name)) {
-            found.extend(arguments(t).iter().filter_map(|word| match &*word.inner {
-                InnerToken::T_Assignment { var, .. } => Some(var.clone()),
-                _ => get_literal_string(word),
+        if is_declaration(t) {
+            declared.extend(arguments(t).iter().filter_map(|word| match &*word.inner {
+                InnerToken::T_Assignment { var, value, .. } => {
+                    Some((var.clone(), get_literal_string(value)))
+                }
+                _ => get_literal_string(word).map(|name| (name, None)),
             }));
+        } else {
+            used.extend(arguments(t).iter().filter_map(get_literal_string));
         }
     });
-    found
+    for data in &params.variable_flow {
+        if let (StackData::Reference(base, _, name), Access::Read)
+        | (StackData::Assignment(base, _, name, _), Access::Write) = (data, access)
+            && !is_declaration(base)
+        {
+            used.insert(get_braced_reference(params.dialect, name));
+        }
+    }
+    // What is done with a reference is done with the reference that it stands for.
+    let mut before = 0;
+    while used.len() > before {
+        before = used.len();
+        for (name, target) in &declared {
+            if used.contains(name) {
+                used.extend(target.clone());
+            }
+        }
+    }
+    used.retain(|name| declared.iter().any(|(reference, _)| reference == name));
+    used
 }
 
 /// Whether the command `name` makes its arguments other names of variables.
@@ -206,18 +297,26 @@ fn is_reference(command: &Token, name: &str) -> bool {
     }
 }
 
-/// The values of the assignments in a declaration.
-fn targets(command: &Token) -> impl Iterator<Item = &Token> {
+/// What those of `references` stand for that a command declares.
+fn targets<'a>(
+    command: &'a Token,
+    references: &HashSet<String>,
+) -> impl Iterator<Item = &'a Token> {
     arguments(command)
         .iter()
         .filter_map(|word| match &*word.inner {
-            InnerToken::T_Assignment { value, .. } => Some(value),
+            InnerToken::T_Assignment { var, value, .. } if references.contains(var) => Some(value),
             _ => None,
         })
 }
 
 /// The variables whose text is the name of a variable that `t` can read, or can set.
-fn names_used(dialect: Dialect, t: &Token, access: Access) -> HashSet<String> {
+fn names_used(
+    dialect: Dialect,
+    t: &Token,
+    access: Access,
+    references: &HashSet<String>,
+) -> HashSet<String> {
     let in_words = |words: &mut dyn Iterator<Item = &Token>| -> HashSet<String> {
         words.flat_map(|word| expansions(dialect, word)).collect()
     };
@@ -261,7 +360,7 @@ fn names_used(dialect: Dialect, t: &Token, access: Access) -> HashSet<String> {
                         |word: &&Token| matches!(&*word.inner, InnerToken::T_NormalWord(_));
                     let mut names = in_words(&mut args.iter().filter(is_a_word));
                     if is_reference(t, &name) {
-                        names.extend(in_words(&mut targets(t)));
+                        names.extend(in_words(&mut targets(t, references)));
                     }
                     names
                 }

@@ -2623,6 +2623,18 @@ fn a_variable_can_be_reached_by_its_name() {
         "f() { printf -v \"$3\" 5; }; f \"$@\" x; echo \"$x\"",
         "f() { g a \"$1\"; }; g() { printf -v \"$2\" 5; }; f x; echo \"$x\"",
         "f() { g \"$@\"; }; g() { printf -v \"$2\" 5; }; f a x; echo \"$x\"",
+        // The script itself shows the name.
+        "f() { local n=x; printf -v \"$n\" 5; }; f; echo \"$x\"",
+        "n=x; printf -v \"$n\" 5; echo \"$x\"",
+        "n=x; f() { printf -v \"$n\" 5; }; f; echo \"$x\"",
+        "f() { printf -v \"$1\" 5; }; n=x; f \"$n\"; echo \"$x\"",
+        "for n in x y; do printf -v \"$n\" 5; done; echo \"$x$y\"",
+        "names=(x y); for n in \"${names[@]}\"; do printf -v \"$n\" 5; done; echo \"$x$y\"",
+        "n=x; x=1; echo \"${!n}\"",
+        "f() { local n=; g \"$1\"; printf -v \"$n\" 5; }; g() { n=$1; }; f x; echo \"$x\"",
+        "declare -n r=x; declare -n s=r; s=1; echo \"$x\"",
+        "f() { local -n r=$1; read -r r; }; f x; echo \"$x\"",
+        "f() { local -n r=$1; g r; }; g() { printf -v \"$1\" 5; }; f x; echo \"$x\"",
     ] {
         let found = codes(Shell::Bash, script);
         assert!(
@@ -2632,6 +2644,20 @@ fn a_variable_can_be_reached_by_its_name() {
     }
     for (script, code) in [
         ("f() { local -n r=$1; }; f x", 2034),
+        // A declaration neither reads nor sets the variable.
+        ("declare -n r=x; echo \"$x\"", 2154),
+        (
+            "f() { local -n r=$1; echo \"$r\"; }; f x; echo \"$x\"",
+            2154,
+        ),
+        ("f() { local -n r=$1; r=5; }; x=1; f x", 2034),
+        ("declare -n r=x; declare -n r=y", 2034),
+        // The function always sets the same variable.
+        (
+            "f() { local n=x; printf -v \"$n\" 5; }; f y; echo \"$x$y\"",
+            2154,
+        ),
+        ("n=x; f() { printf -v \"$n\" 5; }; f y; echo \"$x$y\"", 2154),
         // Reading a variable sets nothing, and setting it reads nothing.
         ("f() { echo \"${!1}\"; }; f x; echo \"$x\"", 2154),
         ("f() { echo \"${!1:-a}\"; }; f x; echo \"$x\"", 2154),

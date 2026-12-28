@@ -1,7 +1,7 @@
 //! Data-flow checks (CFG based) from `ShellCheck.Analytics`.
 use super::by_name::Access;
 use super::by_name::reached_by_name;
-use super::by_name::references as names_of_references;
+use super::by_name::references_in_use;
 use crate::analyzer_lib::Out;
 use crate::analyzer_lib::Parameters;
 use crate::analyzer_lib::Scope;
@@ -40,7 +40,6 @@ use crate::data::is_special_variable_without_spaces;
 use crate::dialect::Dialect;
 use std::cell::LazyCell;
 use std::collections::BTreeMap;
-use std::collections::HashMap;
 
 /// The variables that `OpenWrt`'s `/etc/rc.common` and the `service.sh` it sources read. It sources the
 /// script that names it as `#!/bin/sh /etc/rc.common`.
@@ -133,7 +132,6 @@ fn unused_assignments_except(
     // Each with whether its value outlives the scope that it stands in.
     let mut assignments: BTreeMap<String, (Token, bool)> = BTreeMap::new();
     let mut scopes: Vec<(Scope, Vec<&str>)> = Vec::new();
-    let mut times: HashMap<&String, usize> = HashMap::new();
     for sd in flow {
         match sd {
             StackData::StackScope(scope) => scopes.push((scope.clone(), Vec::new())),
@@ -153,7 +151,6 @@ fn unused_assignments_except(
             {
                 locals.push(name);
             }
-            *times.entry(name).or_default() += 1;
             let outlives = !scopes.iter().any(|(scope, locals)| {
                 matches!(scope, Scope::SubshellScope(_)) || locals.contains(&name.as_str())
             });
@@ -164,8 +161,8 @@ fn unused_assignments_except(
     // unused = assignments not in references (Map.assocs -> sorted by name).
     let by_name = LazyCell::new(|| {
         (
-            reached_by_name(params.dialect, root, Access::Read),
-            names_of_references(root),
+            reached_by_name(params, root, Access::Read),
+            references_in_use(params, root, Access::Write),
         )
     });
     for (name, (token, outlives)) in &assignments {
@@ -176,9 +173,9 @@ fn unused_assignments_except(
         if name.starts_with('_') {
             continue;
         }
-        // An assignment to a reference sets the variable that it stands for. The first one declares it.
-        let (reached, references) = &*by_name;
-        if reached.contains(name) || (references.contains(name) && times[name] > 1) {
+        // An assignment to a reference sets the variable that it stands for.
+        let (reached, set_references) = &*by_name;
+        if reached.contains(name) || set_references.contains(name) {
             continue;
         }
         warn(
@@ -502,7 +499,7 @@ fn unassigned_references_except(
         .cloned()
         .collect();
 
-    let by_name = LazyCell::new(|| reached_by_name(params.dialect, root, Access::Write));
+    let by_name = LazyCell::new(|| reached_by_name(params, root, Access::Write));
     // unassigned = readMap - writeMap - defaultAssigned, sorted by name.
     for (var, place) in &read_map {
         if write_map.contains(var)
