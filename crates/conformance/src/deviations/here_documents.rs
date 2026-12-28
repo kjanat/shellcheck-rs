@@ -25,6 +25,7 @@ use rshellcheck_core::interface::Position;
 use rshellcheck_core::parser::DetailedParse;
 use rshellcheck_core::parser::ParseSpec;
 use rshellcheck_core::parser::parse_script_detailed;
+use rshellcheck_core::syntax_error::ErrorKind;
 use std::collections::BTreeMap;
 use std::ops::Range;
 
@@ -311,6 +312,13 @@ fn twin_for_the_oracle(
     place: EndToken,
     oracle: &[CommentKey],
 ) -> Option<(String, Vec<TwinLine>)> {
+    // Where the parse stopped in the text of a document. That one and those that wait behind it have
+    // no end that the shell reads either.
+    let stop = parsed.syntax_error.as_ref().and_then(|error| {
+        let is_it = matches!(error.kind, ErrorKind::UnterminatedHereDocument { .. });
+        let before = script.get(..error.byte_range.start).filter(|_| is_it)?;
+        Some(before.chars().count())
+    });
     let mut script: Vec<char> = script.chars().collect();
     let mut starts = vec![0];
     starts.extend((1..=script.len()).filter(|at| script[at - 1] == '\n'));
@@ -335,6 +343,10 @@ fn twin_for_the_oracle(
             text.end += 1;
         }
         let word = range(&document.word)?;
+        let is_unread = !document.has_end_token && text.start == script.len();
+        if is_unread && stop.is_some_and(|stop| stop <= word.start) {
+            continue;
+        }
         // The oracle keeps some quotes of the word, as in `O''`, and names what it looks for.
         let is_named =
             |key: &&CommentKey| key.code == NO_END_TOKEN && at_place(key) == Some(word.start);
@@ -595,6 +607,10 @@ mod tests {
                 &[class],
             ),
             ("#!/bin/sh\ncat <<A\n`cat <<B`\n$x\nA\n", &[class]),
+            // Both tools stop at the last document, which has no end anywhere.
+            ("#!/bin/bash\n`<<F\n`<<F\nF`", &[class]),
+            ("#!/bin/ksh\n`<<'E'\n`<<''\nN", &[class]),
+            ("#!/bin/bash\n`<<F\n`\ncat <<A <<B\nx", &[class]),
             // The one inside has the end token of the one around it.
             ("#!/bin/sh\ncat <<A\n`cat <<A\n`\nA\n", &[class]),
             // The oracle stops at the parenthesis and reads no end token after it.

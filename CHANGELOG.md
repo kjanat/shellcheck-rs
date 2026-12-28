@@ -61,6 +61,14 @@
 
 ### Fixed
 
+- SC3040 no longer reports `set -o emacs` and `set -o vi` in yash. Yash and ksh take the start of an
+  option for the whole name, as in `set -o errex`, and refuse `set -o er` in yash, which fits two.
+- SC3053 to SC3060 no longer report a line of its own in the text of `${a:-..}`. SC3054 also reports an
+  index with a line break in it.
+- A function without a name in zsh, such as `() { local x=(1 2); }`, has arguments and local variables
+  of its own.
+- SC9002 is silent where `((0))` or `[[ .. ]]` can end the script between two `trap` commands
+  with `set -e`.
 - A word in a test can end with a bracket, as in `[[ a[b[0]] -gt 1 ]]` and `[[ $x = *\] ]]`. These gave a
   syntax error.
 - The `#!` line of a sourced file no longer sets options, such as `-e`, for the script that sources it.
