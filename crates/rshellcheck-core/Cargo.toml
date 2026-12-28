@@ -24,7 +24,7 @@ im-rc.workspace      = true
 # nesting depth then costs memory.
 reblessive.workspace = true
 # Core stays IO-free so an LSP or other tool can embed it cheaply.
-# regex mirrors Haskell's regex-tdfa usage in the parser/analytics.
+# regex mirrors Haskell's regex-tdfa usage.
 regex.workspace      = true
 
 [lints]

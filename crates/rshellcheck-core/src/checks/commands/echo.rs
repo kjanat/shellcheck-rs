@@ -13,7 +13,6 @@ use crate::facts::places::get_closest_command;
 use crate::facts::words::token_is_just_command_output;
 use crate::regex_lib::mk_regex;
 use crate::script::commands::arguments;
-use crate::script::commands::simple_command_words;
 use crate::script::literals::get_literal_string;
 use crate::script::literals::only_literal_string;
 use crate::script::tree::InnerToken;
@@ -89,10 +88,7 @@ pub fn check_unused_echo_escapes() -> CommandCheck {
         if params.dialect.has(Feature::EscapesInEcho) {
             return;
         }
-        let Some(words) = simple_command_words(t) else {
-            return;
-        };
-        let args = &words[1..];
+        let args = arguments(t);
         if has_e_flag(args) {
             return;
         }
@@ -112,16 +108,12 @@ pub fn check_unused_echo_escapes() -> CommandCheck {
 
 pub fn check_uuoe_cmd() -> CommandCheck {
     CommandCheck::new(Exactly("echo"), |_params, t, out| {
-        let Some(words) = simple_command_words(t) else {
-            return;
-        };
-        if let Some(args) = echo_arguments(words)
-            && args.len() == 1
-            && token_is_just_command_output(&args[0])
+        if let [arg] = arguments(t)
+            && token_is_just_command_output(arg)
         {
             style(
                 out,
-                args[0].id(),
+                arg.id(),
                 2005,
                 "Useless echo? Instead of 'echo $(cmd)', just use 'cmd'.",
             );
@@ -180,28 +172,6 @@ pub fn check_unquoted_echo_spaces() -> CommandCheck {
             );
         }
     })
-}
-
-/// Effective argument list of an `echo` command per the `CommandCheck` dispatch:
-/// the first word literal must be exactly "echo" (no slash → `Basename`
-/// dispatch, which is a different check), with a `builtin echo` re-dispatch.
-fn echo_arguments(words: &[Token]) -> Option<&[Token]> {
-    let (cmd, rest) = words.split_first()?;
-    let name = get_literal_string(cmd)?;
-    if name.contains('/') {
-        return None; // dispatched via Basename, not Exactly "echo"
-    }
-    if name == "builtin" {
-        let (h, tail) = rest.split_first()?;
-        if only_literal_string(h) == "echo" {
-            return Some(tail);
-        }
-        return None;
-    }
-    if name == "echo" {
-        return Some(rest);
-    }
-    None
 }
 
 fn echo_escapes_re() -> &'static regex::Regex {
