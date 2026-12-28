@@ -22,6 +22,8 @@
 - SC9003 also reports `coproc f() { a; }`: in bash a coprocess can't define a function.
 - SC9004, an error for an assignment to something that is no variable, as in `$((n % 2 = 0))`.
 - SC9005, an error for text behind a name that no shell can expand, as in `${a b}` and `${a!}`.
+- SC9006, a warning for an index in an index next to a `$` expansion, as in `$((a[b[0]] + $i))`. Bash 5.2 to
+  5.3.2 stops there, and at `[[ a[b[0]] -gt 1 ]]`. Write `a[${b[0]}]`.
 - `DetailedParse::here_documents` has the place of the word and the text of each here document.
 - `rshellcheck_core::cfg::build_graph_as` and `cfg_analysis::analyze_control_flow_as` take the dialect
   of the script. The functions without `_as` always read the variable names of bash.
@@ -58,6 +60,9 @@
 
 ### Fixed
 
+- A word in a test can end with a bracket, as in `[[ a[b[0]] -gt 1 ]]` and `[[ $x = *\] ]]`. These gave a
+  syntax error.
+- The `#!` line of a sourced file no longer sets options, such as `-e`, for the script that sources it.
 - A wrong `[ .. ]` test, such as `[ $a eq 0 ]`, `[ -f x]` or `[ a ] b`, no longer hides
   everything below it. The test keeps its errors, and the rest of the file is checked.
 - SC1007 no longer reports the space in `a= b=1` or `a= 2>/dev/null`, where nothing behind it

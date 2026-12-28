@@ -9,6 +9,7 @@ use crate::ast::InnerToken;
 use crate::ast::Token;
 use crate::ast_lib::always_runs_what_it_holds;
 use crate::ast_lib::oversimplify;
+use crate::ast_lib::script_shebang;
 use crate::dialect::Dialect;
 use crate::idhash::IdSet;
 
@@ -89,6 +90,8 @@ struct Walk {
 
 impl Walk {
     fn run(mut self, root: &Token) -> IdSet<Id> {
+        self.has_job_control =
+            script_shebang(root).is_some_and(|line| shebang_has_short_flag(line, 'm'));
         let mut pending = vec![(
             root,
             Place {
@@ -114,11 +117,6 @@ impl Walk {
             ..place
         };
         match &*t.inner {
-            InnerToken::T_Script { shebang, .. } => {
-                if let InnerToken::T_Literal(line) = &*shebang.inner {
-                    self.has_job_control |= shebang_has_short_flag(line, 'm');
-                }
-            }
             // The command that reads the file, and then what is in there.
             InnerToken::T_SourceCommand { included, .. } => {
                 pending.push((included, place));

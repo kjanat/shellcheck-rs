@@ -482,7 +482,7 @@
   x
 ---
   if [[ $a == \[ && $b == *\] ]]; then c; fi
->    ^^ SC1072 UnreadableTest, the shell goes on
+> no error
 ---
   cat <<$(echo 'EOF')
   $(echo EOF)

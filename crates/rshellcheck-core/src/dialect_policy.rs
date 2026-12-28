@@ -5,6 +5,7 @@ use crate::ast::InnerToken;
 use crate::ast::Token;
 use crate::ast_lib::basename;
 use crate::ast_lib::oversimplify;
+use crate::ast_lib::script_shebang;
 use crate::dialect::Dialect;
 use crate::dialect_rules::RULES;
 
@@ -125,12 +126,9 @@ fn dropped_by(rules: &[Rule]) -> Vec<(Dialect, i64)> {
 }
 
 fn keeps_default_options(dialect: Dialect, root: &Token) -> bool {
-    let mut keeps = true;
+    let mut keeps = !script_shebang(root).is_some_and(shebang_sets_options);
     root.visit_preorder(&mut |t| {
         let changes = match &*t.inner {
-            InnerToken::T_Script { shebang, .. } => {
-                matches!(&*shebang.inner, InnerToken::T_Literal(s) if shebang_sets_options(s))
-            }
             InnerToken::T_SimpleCommand { .. } => sets_options(dialect, &oversimplify(t)),
             InnerToken::T_Assignment { var, .. } => {
                 dialect == Dialect::Zsh

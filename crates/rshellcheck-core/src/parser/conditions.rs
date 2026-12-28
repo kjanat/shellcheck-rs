@@ -1439,7 +1439,8 @@ impl Parser {
         }
         let pos = self.pos();
         // A word ending in the closing bracket swallowed it, unless it is an
-        // array index (`$x[1]`) — which starts with a literal `[`.
+        // array index (`$x[1]`) — which starts with a literal `[` — or the
+        // bracket still comes, as in `[[ a[b[0]] -gt 1 ]]`.
         let tail = match w.inner() {
             InnerToken::T_NormalWord(parts) => match parts.last().map(Token::inner) {
                 Some(InnerToken::T_Literal(s)) => s.clone(),
@@ -1459,7 +1460,11 @@ impl Parser {
                 .any(|p| matches!(p.inner(), InnerToken::T_Literal(s) if s.contains('['))),
             _ => false,
         };
-        if !is_array_index && tail.ends_with(']') && !contains_open_bracket {
+        if !is_array_index
+            && tail.ends_with(']')
+            && !contains_open_bracket
+            && !self.has_the_closing_bracket_later(single)
+        {
             let bracket = if single { "]" } else { "]]" };
             self.problem_at(
                 pos,
@@ -1483,6 +1488,44 @@ impl Parser {
         self.spacing();
         self.read_test_redirections(stk, single, false).await?;
         Ok(w)
+    }
+
+    /// Whether the `]` or `]]` that ends the test still comes on this line, as a word of its own.
+    fn has_the_closing_bracket_later(&self, single: bool) -> bool {
+        let is_the_word = |text: &[char], word: &str| {
+            end_of_the_word(text, word).is_some_and(|end| {
+                text.get(after_continuations(text, end))
+                    .is_none_or(|next| next.is_whitespace() || "|&;()<>".contains(*next))
+            })
+        };
+        let mut quote = None;
+        let mut at = self.idx;
+        while let Some(&character) = self.input.get(at) {
+            let starts_a_word = quote.is_none()
+                && at
+                    .checked_sub(1)
+                    .is_some_and(|before| [' ', '\t'].contains(&self.input[before]));
+            let text = &self.input[at..];
+            match character {
+                _ if quote == Some(character) => quote = None,
+                '\\' if quote != Some('\'') => at += 1,
+                _ if quote.is_some() => {}
+                '"' | '\'' => quote = Some(character),
+                '\n' | ';' => return false,
+                '&' | '|' if single => return false,
+                '#' if starts_a_word => return false,
+                // The next test, with a closing bracket of its own.
+                '[' if starts_a_word && is_the_word(text, if single { "[" } else { "[[" }) => {
+                    return false;
+                }
+                ']' if starts_a_word && is_the_word(text, if single { "]" } else { "]]" }) => {
+                    return true;
+                }
+                _ => {}
+            }
+            at += 1;
+        }
+        false
     }
 
     /// Whether a word is next that starts with `]` or `]]`, as in `[[ $a == ]]b ]]`. For the shell only

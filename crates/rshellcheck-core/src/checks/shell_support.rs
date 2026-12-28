@@ -893,13 +893,7 @@ fn check_simple_command(p: &Parameters, t: &Token, words: &[Token], out: &mut Ou
 fn is_own_function(p: &Parameters, command: &str) -> bool {
     let is_reported =
         UNSUPPORTED_COMMANDS.contains(&command) || matches!(command, "let" | "local" | "source");
-    let mut found = false;
-    if is_reported {
-        p.root.visit_preorder(&mut |t| {
-            found |= matches!(&*t.inner, T_Function { name, .. } if name == command);
-        });
-    }
-    found
+    is_reported && p.function_names().contains(command)
 }
 
 /// The letters of a flag as `-ne`.

@@ -1,14 +1,16 @@
-//! Diagnostics beyond the upstream rule set (SC9001, SC9002, SC9004 and SC9005).
+//! Diagnostics beyond the upstream rule set (SC9001, SC9002, SC9004, SC9005 and SC9006).
 use super::script::is_unreachable;
 use super::variables::bps_is_indirection;
 use crate::analyzer_lib::Out;
 use crate::analyzer_lib::Parameters;
 use crate::analyzer_lib::Scope as StackScope;
 use crate::analyzer_lib::err;
+use crate::analyzer_lib::get_associative_arrays;
 use crate::analyzer_lib::get_command_name;
 use crate::analyzer_lib::get_command_name_and_token;
 use crate::analyzer_lib::lead_type;
 use crate::analyzer_lib::warn;
+use crate::ast::ConditionType;
 use crate::ast::InnerToken;
 use crate::ast::Token;
 use crate::ast_lib::always_runs_what_it_holds;
@@ -18,6 +20,7 @@ use crate::ast_lib::get_literal_string_ext;
 use crate::ast_lib::only_literal_string;
 use crate::cfg::get_braced_modifier;
 use crate::cfg::get_braced_reference;
+use crate::data::ARITHMETIC_BINARY_TEST_OPS;
 use crate::dialect::Dialect;
 use crate::parser::ParseSpec;
 use crate::parser::parse_script_as;
@@ -190,6 +193,139 @@ pub(super) fn check_assigned_operand(params: &Parameters, t: &Token, out: &mut O
             "Only a variable can be assigned to. Use == to compare, or ( ) around the assignment.",
         );
     }
+}
+
+/// SC9006: `$((a[b[0]] + $i))`. Where the shell expands something in the expression, bash 5.2 to
+/// 5.3.2 puts backslashes before the brackets in an index, and then can't read `b\[0\]`.
+pub(super) fn check_index_in_an_index(params: &Parameters, root: &Token, out: &mut Out) {
+    if params.dialect != Dialect::Bash {
+        return;
+    }
+    let report = |place: &Token, out: &mut Out| {
+        warn(
+            out,
+            place.id(),
+            9006,
+            "Bash 5.2 to 5.3.2 can't read an index in an index here. Use ${..} around the inner array.",
+        );
+    };
+    // The key of an associative array is a text.
+    let associative = LazyCell::new(|| get_associative_arrays(root));
+    root.visit_preorder(&mut |t| {
+        let expressions = match &*t.inner {
+            InnerToken::T_DollarArithmetic(inner)
+            | InnerToken::T_Arithmetic(inner)
+            | InnerToken::T_DollarBracket(inner) => vec![inner],
+            InnerToken::T_ForArithmetic {
+                init, cond, step, ..
+            } => vec![init, cond, step],
+            // `[[ a[b[0]] -gt 1 ]]`, where bash always puts the backslashes.
+            InnerToken::TC_Binary {
+                typ: ConditionType::DoubleBracket,
+                op,
+                lhs,
+                rhs,
+            } if ARITHMETIC_BINARY_TEST_OPS.contains(&op.as_str()) => {
+                for operand in [lhs, rhs] {
+                    if has_an_index_in_an_index(operand, |name| associative.contains(name)) {
+                        report(operand, out);
+                    }
+                }
+                return;
+            }
+            _ => return,
+        };
+        for expression in expressions {
+            let (has_expansion, nested) =
+                expansions_and_nested_indices(expression, |name| associative.contains(name));
+            for index in nested.iter().filter(|_| has_expansion) {
+                report(index, out);
+            }
+        }
+    });
+}
+
+/// Whether the shell expands something in an arithmetic expression, and the arrays with an index that
+/// stand in the index of another one. What is in an expansion is an expression of its own.
+fn expansions_and_nested_indices(
+    expression: &Token,
+    is_associative: impl Fn(&str) -> bool,
+) -> (bool, Vec<&Token>) {
+    let mut has_expansion = false;
+    let mut nested = Vec::new();
+    let mut left = vec![(expression, false)];
+    while let Some((t, is_in_an_index)) = left.pop() {
+        let (has_an_index, is_a_key) = match &*t.inner {
+            InnerToken::T_DollarBraced { .. }
+            | InnerToken::T_DollarExpansion(_)
+            | InnerToken::T_DollarBraceCommandExpansion { .. }
+            | InnerToken::T_Backticked(_)
+            | InnerToken::T_DollarArithmetic(_)
+            | InnerToken::T_DollarBracket(_) => {
+                has_expansion = true;
+                continue;
+            }
+            InnerToken::TA_Variable { name, indices } => {
+                (!indices.is_empty(), is_associative(name))
+            }
+            // The index of `${name}[0]`.
+            InnerToken::TA_Expansion(pieces) => {
+                let is_index = |piece: &Token| matches!(&*piece.inner, InnerToken::TA_Sequence(_));
+                (pieces.iter().any(is_index), false)
+            }
+            _ => (false, false),
+        };
+        if has_an_index && is_in_an_index {
+            nested.push(t);
+        }
+        if !(has_an_index && is_a_key) {
+            t.inner
+                .for_each_child(|child| left.push((child, is_in_an_index || has_an_index)));
+        }
+    }
+    (has_expansion, nested)
+}
+
+/// Whether an operand of `[[ .. -gt .. ]]` has an array with an index in the index of another one.
+/// An expansion gives a value, and bash takes text in single quotes as it is.
+fn has_an_index_in_an_index(operand: &Token, is_associative: impl Fn(&str) -> bool) -> bool {
+    let mut text = String::new();
+    let mut pending = vec![operand];
+    while let Some(part) = pending.pop() {
+        match &*part.inner {
+            InnerToken::T_NormalWord(parts) | InnerToken::T_DoubleQuoted(parts) => {
+                pending.extend(parts.iter().rev());
+            }
+            InnerToken::T_Literal(literal) | InnerToken::T_Glob(literal) => text.push_str(literal),
+            // The value can be a name.
+            InnerToken::T_DollarBraced { .. } => text.push('_'),
+            _ => text.push(' '),
+        }
+    }
+    // For each open `[`, whether it is the index of an array with numbers.
+    let mut open = Vec::new();
+    let mut name = String::new();
+    for character in text.chars() {
+        match character {
+            '[' => {
+                let has_an_index = !name.is_empty();
+                if has_an_index && open.contains(&true) {
+                    return true;
+                }
+                open.push(has_an_index && !is_associative(&name));
+            }
+            ']' => {
+                open.pop();
+            }
+            _ if character.is_alphanumeric() || character == '_' => {
+                name.push(character);
+                continue;
+            }
+            _ => {}
+        }
+        name.clear();
+    }
+    false
 }
 
 /// What follows the index in `text`, where it starts with one. An index can hold brackets in pairs.
@@ -447,11 +583,12 @@ impl Functions {
             pending[from..].reverse();
         }
         // With those that call one of them, and so on.
-        let with_callers = |is_one: &dyn Fn(&Token) -> bool,
+        let with_callers = |definitions: &[(&str, &Token, &Token)],
+                            is_one: &dyn Fn(&Token) -> bool,
                             is_left_out: &dyn Fn(&Token) -> bool| {
             let mut others = Vec::new();
             let mut found = HashSet::new();
-            for (name, _, body) in &definitions {
+            for (name, _, body) in definitions {
                 if is_one(body) {
                     found.insert((*name).to_string());
                 } else {
@@ -472,7 +609,11 @@ impl Functions {
                 }
             }
         };
-        let cleaning = with_callers(&|body| cleans_up(body, &is_called_cleanup), &|_| false);
+        let cleaning = with_callers(
+            &definitions,
+            &|body| cleans_up(body, &is_called_cleanup),
+            &|_| false,
+        );
         let in_a_subshell = |t: &Token| runs_in_a_subshell(params, t);
         let sets_an_exit_trap = |body: &Token| {
             commands_below(body, in_a_subshell).iter().any(|command| {
@@ -486,7 +627,15 @@ impl Functions {
                 })
             })
         };
-        let covering = with_callers(&sets_an_exit_trap, &in_a_subshell);
+        // In `arm() { trap .. EXIT; }; arm() { :; }; arm` no call reaches the first `arm`.
+        let is_called = |body: &Token| !is_unreachable(params, body);
+        let called: HashSet<&str> = definitions
+            .iter()
+            .filter_map(|(name, _, body)| is_called(body).then_some(*name))
+            .collect();
+        let mut not_replaced = definitions.clone();
+        not_replaced.retain(|(name, _, body)| is_called(body) || !called.contains(name));
+        let covering = with_callers(&not_replaced, &sets_an_exit_trap, &in_a_subshell);
         let emptied = emptied_functions(params, root, &definitions);
         Self {
             cleaning,
@@ -729,6 +878,77 @@ mod tests {
         .map(|c| c.comment.code)
         .collect()
     }
+    #[test]
+    fn a_function_covers_the_exit_only_where_a_call_reaches_it() {
+        const ARM: &str = "arm() { trap 'rm -f \"$tmp\"' EXIT; }";
+        const EMPTY: &str = "arm() { :; }";
+        const INT: &str = "trap 'rm -f \"$tmp\"' INT";
+        for (script, expected) in [
+            (format!("{ARM}; {EMPTY}; {INT}; arm"), true),
+            (format!("{ARM}; {EMPTY}; f() {{ arm; }}; {INT}; f"), true),
+            (format!("{ARM}; {INT}; arm"), false),
+            (format!("{EMPTY}; {ARM}; {INT}; arm"), false),
+            (format!("{ARM}; {INT}; arm; {EMPTY}"), false),
+            (format!("{ARM}; {INT}; arm; {EMPTY}; arm"), false),
+            (format!("{ARM}; if a; then {EMPTY}; fi; {INT}; arm"), false),
+        ] {
+            assert_eq!(codes(&script, &[]).contains(&9002), expected, "{script}");
+        }
+    }
+
+    /// Each was run in bash 4.0 to 5.3. The first ones stop 5.2 and 5.3.0 and no other version.
+    #[test]
+    fn an_index_in_an_index_next_to_an_expansion_is_reported() {
+        for script in [
+            "echo $(( a[b[0]] + ${1:-0} ))",
+            "echo $(( a[b[0]] + \"$i\" ))",
+            "echo $(( a[b[0]] + ${#b[@]} ))",
+            "echo $(( a[b[0]] + $(echo 0) ))",
+            "echo $(( a[b[0]] + $((i)) ))",
+            "echo $(( a[b[$i]] ))",
+            "declare -A m; echo $(( a[m[k]] + $i ))",
+            "echo $(( a[$i ? b[0] : 1] ))",
+            "echo $(( ${n}[b[0]] ))",
+            "echo $[ a[b[0]] + $i ]",
+            "echo ${a[$(( b[b[0]] + $i ))]}",
+            "(( a[b[0]] = $i ))",
+            "for ((j=a[b[0]]+$i; j<44; j++)); do :; done",
+            "[[ a[b[0]] -gt 1 ]]",
+            "[[ 1 -lt a[b[0]] ]]",
+            "[[ a[b[$i]] -gt 1 ]]",
+            "[[ \"a[b[0]]\" -gt 1 ]]",
+            "[[ a[b[0]]+1 -gt 1 ]]",
+            "[[ $n[b[0]] -gt 1 ]]",
+            "declare -A m; [[ a[m[k]] -gt 1 ]]",
+        ] {
+            assert!(codes(script, &[]).contains(&9006), "{script}");
+        }
+        for script in [
+            "echo $(( a[b[0]] + 0 ))",
+            "echo $(( a[b[0]] + i ))",
+            "echo $(( a[b[0]] ))$i",
+            "echo $(( a[${b[0]}] + $i ))",
+            "echo $(( ${n}[${b[0]}] ))",
+            "echo $(( a[$((b[0]))] + $i ))",
+            "echo $(( $(( a[b[0]] )) + $i ))",
+            "echo $(( ${a[b[0]]} + $i ))",
+            "echo $(( b[0] + a[1] + $i ))",
+            "let \"x = a[b[0]] + $i\"",
+            "for ((j=a[b[0]]; j<43+$i; j++)); do :; done",
+            "declare -A m; echo $(( m[k[0]] + $i ))",
+            "[[ a[${b[0]}] -gt 1 ]]",
+            "[[ a[$((b[0]))] -gt 1 ]]",
+            "[[ a[b]+a[b] -gt 1 ]]",
+            "[[ ${a[b[0]]} -gt 1 ]]",
+            "[[ 'a[b[0]]' -gt 1 ]]",
+            "[[ a[b[0]] = x ]]",
+            "declare -A m; [[ m[k[0]] -eq 0 ]]",
+        ] {
+            assert!(!codes(script, &[]).contains(&9006), "{script}");
+        }
+        assert!(!codes("#!/bin/ksh\necho $(( a[b[0]] + $i ))", &[]).contains(&9006));
+    }
+
     #[test]
     fn directory_typos_use_spelling_distance() {
         for (bad, expected) in [

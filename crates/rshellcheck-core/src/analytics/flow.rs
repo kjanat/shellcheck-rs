@@ -1,4 +1,5 @@
 //! Data-flow checks (CFG based) from `ShellCheck.Analytics`.
+use super::by_name::Access;
 use super::by_name::reached_by_name;
 use super::by_name::references as names_of_references;
 use crate::analyzer_lib::Out;
@@ -163,7 +164,7 @@ fn unused_assignments_except(
     // unused = assignments not in references (Map.assocs -> sorted by name).
     let by_name = LazyCell::new(|| {
         (
-            reached_by_name(params.dialect, root),
+            reached_by_name(params.dialect, root, Access::Read),
             names_of_references(root),
         )
     });
@@ -366,12 +367,7 @@ pub(super) fn check_set_e_suppressed(params: &Parameters, root: &Token, out: &mu
         return;
     }
     // `functions t`: every function this script defines, by name.
-    let mut functions: std::collections::HashSet<String> = std::collections::HashSet::new();
-    root.visit_preorder(&mut |t| {
-        if let InnerToken::T_Function { name, .. } = &*t.inner {
-            functions.insert(name.clone());
-        }
-    });
+    let functions = params.function_names();
 
     root.visit_preorder(&mut |t| {
         let InnerToken::T_SimpleCommand { words, .. } = &*t.inner else {
@@ -506,7 +502,7 @@ fn unassigned_references_except(
         .cloned()
         .collect();
 
-    let by_name = LazyCell::new(|| reached_by_name(params.dialect, root));
+    let by_name = LazyCell::new(|| reached_by_name(params.dialect, root, Access::Write));
     // unassigned = readMap - writeMap - defaultAssigned, sorted by name.
     for (var, place) in &read_map {
         if write_map.contains(var)

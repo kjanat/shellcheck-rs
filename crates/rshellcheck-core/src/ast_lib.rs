@@ -631,6 +631,22 @@ pub(crate) fn is_assignment(mut t: &Token) -> bool {
     }
 }
 
+/// The `#!` line of the script. The shell doesn't read the one of a sourced file.
+pub(crate) fn script_shebang(mut root: &Token) -> Option<&str> {
+    loop {
+        root = match &*root.inner {
+            InnerToken::T_Annotation { token, .. } => token,
+            InnerToken::T_Script { shebang, .. } => {
+                return match &*shebang.inner {
+                    InnerToken::T_Literal(line) => Some(line),
+                    _ => None,
+                };
+            }
+            _ => return None,
+        };
+    }
+}
+
 /// `isFunction`.
 pub(crate) fn is_function(t: &Token) -> bool {
     matches!(&*t.inner, InnerToken::T_Function { .. })

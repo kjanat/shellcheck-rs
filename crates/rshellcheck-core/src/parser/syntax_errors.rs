@@ -67,7 +67,7 @@ pub(super) enum FailedSyntax {
 }
 
 impl PendingSyntaxError {
-    /// SC1020, which also meets a word like `*\\]` before the closing bracket.
+    /// SC1020.
     const fn asks_for_a_space_before_the_closing(&self) -> bool {
         matches!(self.explanation, Some((1020, ..)))
     }

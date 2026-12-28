@@ -7,6 +7,7 @@ use crate::ast::Token;
 use crate::ast_lib::get_literal_string;
 use crate::ast_lib::is_literal;
 use crate::ast_lib::oversimplify_concat;
+use crate::cfg::get_braced_modifier;
 use crate::cfg::get_bsd_opts;
 use crate::cfg::get_gnu_opts;
 use crate::cfg::is_variable_name;
@@ -14,10 +15,19 @@ use crate::dialect::Dialect;
 use std::collections::HashMap;
 use std::collections::HashSet;
 
-/// The variables that something else than their own name reads or sets: `x` in `declare -n r=x`,
-/// and in `f x` where `f` is `f() { local -n r=$1; }`. A name that isn't in the script itself is
-/// not in here.
-pub(super) fn reached_by_name(dialect: Dialect, root: &Token) -> HashSet<String> {
+/// What can happen to a variable through its name.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Access {
+    /// `${!name}` reads it.
+    Read,
+    /// `printf -v "$name"` sets it.
+    Write,
+}
+
+/// The variables that something else than their own name can read, or can set: `x` in
+/// `declare -n r=x`, and in `f x` where `f` is `f() { local -n r=$1; }`. A name that isn't in the
+/// script itself is not in here.
+pub(super) fn reached_by_name(dialect: Dialect, root: &Token, access: Access) -> HashSet<String> {
     let mut found = HashSet::new();
     // The functions that use a variable by name, and that each function gives its own arguments to.
     let mut functions: Vec<&str> = Vec::new();
@@ -29,7 +39,7 @@ pub(super) fn reached_by_name(dialect: Dialect, root: &Token) -> HashSet<String>
             function = Some(name.as_str());
         }
         if let Some(function) = function
-            && uses_a_name(t)
+            && uses_a_name(dialect, t, access)
         {
             functions.push(function);
         }
@@ -100,14 +110,22 @@ fn targets(command: &Token) -> impl Iterator<Item = &Token> {
         })
 }
 
-/// Whether `t` reads or sets a variable whose name an expansion gives.
-fn uses_a_name(t: &Token) -> bool {
+/// Whether `t` can read, or can set, a variable whose name an expansion gives.
+fn uses_a_name(dialect: Dialect, t: &Token, access: Access) -> bool {
     let is_expanded = |word: &Token| !is_literal(word);
     match &*t.inner {
         // `${!prefix*}` and `${!array[@]}` list names and keys.
         InnerToken::T_DollarBraced { op, .. } => {
             let text = oversimplify_concat(op);
-            text.len() > 1 && text.starts_with('!') && !text.ends_with(['*', '@', ']'])
+            // `${!name:=value}` sets the variable if it is empty.
+            let has_access = access == Access::Read
+                || get_braced_modifier(dialect, &text)
+                    .trim_start_matches(':')
+                    .starts_with('=');
+            text.len() > 1
+                && text.starts_with('!')
+                && !text.ends_with(['*', '@', ']'])
+                && has_access
         }
         InnerToken::T_SimpleCommand { .. } => {
             let args = arguments(t);
@@ -123,6 +141,7 @@ fn uses_a_name(t: &Token) -> bool {
             };
             match name.as_str() {
                 "eval" => args.iter().any(is_expanded),
+                "printf" | "read" | "mapfile" | "readarray" if access == Access::Read => false,
                 "printf" => operands(get_bsd_opts("v:", args), "v"),
                 "read" => {
                     let options = get_gnu_opts("sreu:n:N:i:p:a:t:d:", args);

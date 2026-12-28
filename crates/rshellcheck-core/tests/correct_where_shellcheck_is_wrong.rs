@@ -2610,6 +2610,7 @@ fn a_variable_can_be_reached_by_its_name() {
         "f() { echo \"${!1}\"; }; v=2; f v",
         "f() { printf -v \"$1\" %s 5; }; f x; echo \"$x\"",
         "f() { read -r \"$1\"; }; f x; echo \"$x\"",
+        "f() { : \"${!1:=5}\"; }; f x; echo \"$x\"",
         "f() { eval \"$1=5\"; }; f x; echo \"$x\"",
         "f() { g \"$1\"; }; g() { local -n r=$1; r=5; }; f x; echo \"$x\"",
         "f() { local -n r=$1; shift; local -n s=$1; r=$s; }; a=1; f b a; echo \"$b\"",
@@ -2622,6 +2623,11 @@ fn a_variable_can_be_reached_by_its_name() {
     }
     for (script, code) in [
         ("f() { local -n r=$1; }; f x", 2034),
+        // Reading a variable sets nothing, and setting it reads nothing.
+        ("f() { echo \"${!1}\"; }; f x; echo \"$x\"", 2154),
+        ("f() { echo \"${!1:-a}\"; }; f x; echo \"$x\"", 2154),
+        ("f() { printf -v \"$1\" %s 5; }; x=1; f x", 2034),
+        ("f() { read -r \"$1\"; }; x=1; f x", 2034),
         ("f() { echo \"$1\"; }; v=2; f v", 2034),
         (
             "f() { local -n r=$1; unused=1; r=1; }; f x; echo \"$x\"",
@@ -2635,6 +2641,84 @@ fn a_variable_can_be_reached_by_its_name() {
     ] {
         assert!(codes(Shell::Bash, script).contains(&code), "{script}");
     }
+}
+
+/// Bash runs each of the first, where a `]` or `]]` of its own still comes. It misses that one in the
+/// others.
+#[test]
+fn a_word_in_a_test_can_end_with_brackets() {
+    let is_refused = |test: &str| {
+        let found = codes(Shell::Bash, &format!("if {test}; then echo; fi"));
+        found.contains(&1072)
+    };
+    for test in [
+        "[[ a[b[0]] -gt 1 ]]",
+        "[[ 1 -lt a[b[0]] ]]",
+        "[[ -v a[b[0]] ]]",
+        "[[ a[b[$i]] -gt 1 ]]",
+        "[[ a[m[k]] -gt 1 ]]",
+        "[[ a[b[0]]+1 -gt 1 ]]",
+        "[[ a[b[c[0]]] -gt 1 ]]",
+        "[[ $x = [a]] ]]",
+        "[[ $x = a] ]]",
+        "[[ $x = a]] ]]",
+        "[[ a] = $x ]]",
+        "[[ a]] = $x ]]",
+        "[[ $x = [[:alpha:]] ]]",
+        "[[ $x = b[[:alpha:]] ]]",
+        "[[ $x = b[[:alpha:]]] ]]",
+        "[[ $x == *[[] ]]",
+        "[[ $x == *[]] ]]",
+        "[[ $x == *[]a] ]]",
+        "[[ $x = \"$y\"] ]]",
+        "[ a[b[0]] = x ]",
+        "[ $x = a] ]",
+        "[ a] = $x ]",
+        "[ $x = [a]] ]",
+        "[ $x = \"$y\"] ]",
+        "[[ $x = a] && $y = \"]]\" ]]",
+    ] {
+        assert!(!is_refused(test), "{test}");
+    }
+    for test in [
+        "[[ -n $x]]",
+        "[[ $x = b]]",
+        "[[ $x = a[0]]]",
+        "[[ $x = b]] && [[ $y = c ]]",
+        "[ \"$x\" = b]",
+        "[ \"$x\" = b] && [ $y = c ]",
+        "[ -n $x]",
+        "[[ $x = b]] || echo \" ]] \"",
+        "[ $x = b] # ]",
+    ] {
+        assert!(is_refused(test), "{test}");
+    }
+}
+
+/// Bash reads the `#!` line of a sourced file as a comment.
+#[test]
+fn the_shebang_of_a_sourced_file_sets_no_options() {
+    let codes = |script: &str, sourced: &str| -> Vec<i64> {
+        let spec = CheckSpec {
+            script: format!("#!/bin/bash\n{script}\n"),
+            ..CheckSpec::default()
+        };
+        let files = MockSystem::new(&[("./lib.sh", sourced)]);
+        check_script_as(Rc::new(files), &spec, None)
+            .comments
+            .iter()
+            .map(|comment| comment.comment.code)
+            .collect()
+    };
+    let monitor = "shopt -s lastpipe; . ./lib.sh; echo a | read -r x; echo \"$x\"";
+    assert!(!codes(monitor, "#!/bin/bash -m\n:\n").contains(&2031));
+    assert!(codes(monitor, "#!/bin/bash\nset -m\n").contains(&2031));
+    // Without `set -e` the script goes on in the wrong directory.
+    let errexit = ". ./lib.sh; cd /a; rm b";
+    assert!(codes(errexit, "#!/bin/bash -e\n:\n").contains(&2164));
+    assert!(!codes(errexit, "#!/bin/bash\nset -e\n").contains(&2164));
+    let noglob = ". ./lib.sh; a='*'; echo $a";
+    assert!(codes(noglob, "#!/bin/bash -f\n:\n").contains(&2086));
 }
 
 /// Dash and busybox stop at the `[` with a syntax error.

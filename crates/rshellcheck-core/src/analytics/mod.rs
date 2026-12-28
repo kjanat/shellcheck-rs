@@ -126,6 +126,7 @@ const TREE_CHECKS: &[CheckPtr] = &[
     script::check_shebang,
     extensions::check_interpreter_path,
     extensions::check_cleanup_traps,
+    extensions::check_index_in_an_index,
     flow::check_unassigned_references,
     variables::check_array_assignment_indices,
     script::check_use_before_definition,

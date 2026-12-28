@@ -81,6 +81,8 @@ pub struct Parameters {
     /// Maps the id of a command that has assignments only to the substitution whose status it
     /// returns. The check for SC2164 fills it.
     pub(crate) status_substitutions: std::cell::RefCell<IdMap<Id, Option<Id>>>,
+    /// [`Parameters::function_names`] fills it.
+    function_names: std::cell::OnceCell<std::collections::HashSet<String>>,
 }
 
 impl Parameters {
@@ -217,6 +219,19 @@ pub enum StackData {
 }
 
 impl Parameters {
+    /// The names of the functions that the script defines.
+    pub(crate) fn function_names(&self) -> &std::collections::HashSet<String> {
+        self.function_names.get_or_init(|| {
+            let mut names = std::collections::HashSet::new();
+            self.root.visit_preorder(&mut |t| {
+                if let InnerToken::T_Function { name, .. } = &*t.inner {
+                    names.insert(name.clone());
+                }
+            });
+            names
+        })
+    }
+
     /// The parent of `t` in `parentMap`.
     #[must_use]
     pub fn parent(&self, t: &Token) -> Option<&Token> {
@@ -663,21 +678,13 @@ pub fn build_maps(root: &Token) -> (IdMap<Id, Id>, IdMap<Id, Token>) {
 /// certain warnings.
 #[must_use]
 pub fn is_option_set(long_opt: &str, short_opt: Option<char>, root: &Token) -> bool {
-    let mut found = false;
+    let mut found = short_opt.is_some_and(|flag| {
+        ast_lib::script_shebang(root).is_some_and(|line| shebang_has_short_flag(line, flag))
+    });
     root.visit_preorder(&mut |t| {
-        if found {
-            return;
-        }
-        found = match &*t.inner {
-            InnerToken::T_Script { shebang, .. } => match (&*shebang.inner, short_opt) {
-                (InnerToken::T_Literal(s), Some(c)) => shebang_has_short_flag(s, c),
-                _ => false,
-            },
-            InnerToken::T_SimpleCommand { .. } => {
-                option_switch(t, long_opt, short_opt) == Some(true)
-            }
-            _ => false,
-        };
+        found = found
+            || matches!(&*t.inner, InnerToken::T_SimpleCommand { .. })
+                && option_switch(t, long_opt, short_opt) == Some(true);
     });
     found
 }
@@ -979,6 +986,7 @@ pub fn make_parameters_as(
         strict_quote_free_contexts: std::cell::RefCell::default(),
         list_heads: std::cell::RefCell::default(),
         status_substitutions: std::cell::RefCell::default(),
+        function_names: std::cell::OnceCell::default(),
     }
 }
 
