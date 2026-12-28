@@ -2553,8 +2553,8 @@ fn only_a_variable_can_be_assigned_to() {
 #[test]
 fn text_behind_a_name_is_no_expansion() {
     for bad in [
-        "a b", "a ", "a;b", "a!", "a&b", "a|b", "a$b", "a\"b\"", "1 b", "@ b", "!a b", "#a b",
-        "a[0] b", "a.b",
+        "a b", "a ", "a;b", "a!", "a&b", "a|b", "a\"b\"", "1 b", "@ b", "!a b", "#a b", "a[0] b",
+        "a.b",
     ] {
         let script = format!("a=1; b=2; echo \"${{{bad}}}\" \"$a$b\"\n");
         assert!(codes(Shell::Bash, &script).contains(&9005), "{script}");
@@ -2566,6 +2566,11 @@ fn text_behind_a_name_is_no_expansion() {
         let script = format!("a=1; echo \"${{{good}}}\" \"$a\"\n");
         assert!(!codes(Shell::Bash, &script).contains(&9005), "{script}");
     }
+    let indirection = codes(Shell::Bash, "a=1; n=1; echo \"${a_$n}\" \"$a\"");
+    assert!(
+        indirection.contains(&2082) && !indirection.contains(&9005),
+        "{indirection:?}"
+    );
     assert!(!codes(Shell::Ksh, "a=(b=1); echo \"${a.b}\"\n").contains(&9005));
 }
 

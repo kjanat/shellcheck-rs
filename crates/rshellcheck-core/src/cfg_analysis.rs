@@ -1148,6 +1148,10 @@ impl InputMerges {
         !matches!(inputs, [a, b, ..] if state_is_quick_equal(a, b))
     }
 
+    const fn can_go_on(inputs: &[&InternalState]) -> bool {
+        inputs.len() >= Self::MANY && Self::any_order(inputs)
+    }
+
     /// The last merge for the node and the `inputs` that are not in it, if all
     /// the states in it are among them.
     fn last<'a>(
@@ -1155,7 +1159,7 @@ impl InputMerges {
         node: Node,
         inputs: &[&'a InternalState],
     ) -> Option<(InternalState, Vec<&'a InternalState>)> {
-        let (merged, result) = self.0.get(&node).filter(|_| Self::any_order(inputs))?;
+        let (merged, result) = self.0.get(&node).filter(|_| Self::can_go_on(inputs))?;
         let mut merged = merged.iter().peekable();
         let mut new = Vec::new();
         for input in inputs {
@@ -1167,9 +1171,11 @@ impl InputMerges {
     }
 
     fn record(&mut self, node: Node, inputs: &[&InternalState], result: &InternalState) {
-        if inputs.len() >= Self::MANY && Self::any_order(inputs) {
+        if Self::can_go_on(inputs) {
             let inputs = inputs.iter().copied().cloned().collect();
             self.0.insert(node, (inputs, result.clone()));
+        } else {
+            self.0.remove(&node);
         }
     }
 }
@@ -2101,6 +2107,9 @@ impl Ctx {
         let (mut acc, new) = merges
             .last(node, inputs)
             .unwrap_or_else(|| (inputs[0].clone(), inputs[1..].to_vec()));
+        if new.is_empty() {
+            return acc;
+        }
         for x in new {
             acc = self.merge_state(&acc, x);
         }

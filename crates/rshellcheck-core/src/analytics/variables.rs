@@ -578,7 +578,7 @@ fn bps_is_indirection_part(dialect: Dialect, t: &Token) -> Option<bool> {
     }
 }
 
-fn bps_is_indirection(dialect: Dialect, vars: &[Token]) -> bool {
+pub(super) fn bps_is_indirection(dialect: Dialect, vars: &[Token]) -> bool {
     let list: Vec<bool> = vars
         .iter()
         .filter_map(|part| bps_is_indirection_part(dialect, part))

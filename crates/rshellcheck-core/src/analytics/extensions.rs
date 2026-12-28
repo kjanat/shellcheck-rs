@@ -1,4 +1,5 @@
 //! Diagnostics beyond the upstream rule set (SC9001, SC9002, SC9004 and SC9005).
+use super::variables::bps_is_indirection;
 use crate::analyzer_lib::Out;
 use crate::analyzer_lib::Parameters;
 use crate::analyzer_lib::Scope as StackScope;
@@ -222,6 +223,10 @@ pub(super) fn check_text_after_a_name(params: &Parameters, t: &Token, out: &mut 
     let InnerToken::T_NormalWord(parts) = &*op.inner else {
         return;
     };
+    // SC2082 says what to do instead.
+    if bps_is_indirection(params.dialect, parts) {
+        return;
+    }
     let mut content = String::new();
     for part in parts {
         match &*part.inner {
