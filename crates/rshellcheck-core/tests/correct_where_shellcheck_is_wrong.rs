@@ -3322,3 +3322,57 @@ fn code_in_a_variable_sets_a_name_where_the_shell_does() {
         assert_eq!(warns, !sets, "eval '{code}'");
     }
 }
+
+/// `eval` puts its arguments behind each other before it reads them.
+#[test]
+fn the_arguments_of_eval_are_one_command() {
+    for (script, sets) in [
+        ("n=m; eval \"$n=1\"", true),
+        ("n=m; eval -- \"$n=1\"", true),
+        ("n=m; eval export \"$n=1\"", true),
+        ("n=m; builtin eval -- \"$n=1\"", true),
+        ("f() { builtin eval -- \"$1=\\$2\"; }; f m 1", true),
+        ("n=m; eval a=1 \"$n=1\"", true),
+        ("n=m; eval m \"=1\"", false),
+        ("n=m; eval echo \"$n=1\"", false),
+        ("n=m; eval echo m=1", false),
+        ("n=m; eval \"$n=1\" true", false),
+        ("n=m; eval \"echo $n; $n=1\"", true),
+        ("n=m; eval \"echo $n; x=1\"", false),
+        ("n=m; eval \"eval $n=1\"", true),
+        ("n=m; eval \"$n=1 | cat\"", false),
+        ("n=m; eval \"echo '(('; echo $n\"", false),
+        ("f() { eval \"$1; y=2\"; }; f m=1", true),
+        ("f() { eval \"($1)\"; }; f m=1", false),
+        ("f() { eval \"eval '$1'\"; }; f m=1", true),
+        ("f() { eval \"export $1\"; }; f 'x=5 m=6'", true),
+        ("f() { eval \"read -r $1\" <<<5; }; f 'x m'", true),
+        ("n=m; eval \"env $n=1 true\"", false),
+        ("n=m; eval \"($n=1)\"", false),
+        ("n=m; eval \"if true; then $n=1; fi\"", true),
+    ] {
+        let script = format!("{script}; echo \"$m\"");
+        let warns = codes_as(Some(Dialect::Bash), &script).contains(&2154);
+        assert_eq!(warns, !sets, "{script}");
+    }
+}
+
+/// Code for `eval` reads a variable where it expands one, or calculates with its name.
+#[test]
+fn code_for_eval_reads_what_it_expands() {
+    for (script, reads) in [
+        ("m=1; eval 'echo $m'", true),
+        ("m=1; eval 'echo $((m + 1))'", true),
+        ("m=1; eval \"eval 'echo \\$m'\"", true),
+        ("m=1; n=m; eval \"echo \\$$n\"", true),
+        ("m=1; n=m; eval \"echo \\${$n}\"", true),
+        ("m=1; f() { eval \"echo $1\"; }; f '$m'", true),
+        ("m=1; f() { eval \"$1\"; }; f 'echo $m'", true),
+        ("m=1; eval 'echo m'", false),
+        ("m=1; eval \"echo '\\$m'\"", false),
+        ("m=1; eval 'echo \\$m'", false),
+    ] {
+        let warns = codes_as(Some(Dialect::Bash), script).contains(&2034);
+        assert_eq!(warns, !reads, "{script}");
+    }
+}
