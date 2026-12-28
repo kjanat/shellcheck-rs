@@ -2607,6 +2607,7 @@ fn a_variable_can_be_reached_by_its_name() {
         "f() { local -n r=$1; r=5; }; f x; echo \"$x\"",
         "f() { local -n r=$1; echo \"$r\"; }; y=3; f y",
         "x=1; declare -n r=x; echo \"$r\"",
+        "xv=1; n=v; eval \"$n=\\$x$n\"; echo \"$v\"",
         "declare -n r=x; r=1; echo \"$x\"",
         "f() { local -n r=$1; r=(1 2); }; f a; echo \"${a[@]}\"",
         "f() { echo \"${!1}\"; }; v=2; f v",
@@ -2735,6 +2736,15 @@ fn a_name_can_have_text_around_it() {
         "f() { local n=; g; printf -v \"$n\" 5; }; g() { h; }; h() { n=y; }; f; echo \"$y\"",
         "f() { local n=x; g; }; g() { printf -v \"$n\" 5; }; f; echo \"$x\"",
         "f() { local n=${1:-x}; printf -v \"$n\" 5; }; f y; echo \"$y\"",
+        "n=x; eval \"echo; $n=5\"; echo \"$x\"",
+        "n=x; eval \"$n=5 y$n=6\"; echo \"$x$yx\"",
+        "b=5; n=b; eval \"a=\\$$n\"; echo \"$a\"",
+        "n=x; eval \"read -r $n\" <<<5; echo \"$x\"",
+        "n=x; eval \"printf -v $n 5\"; echo \"$x\"",
+        "n=x; eval \": \\${$n:=5}\"; echo \"$x\"",
+        "n=x; eval \"(($n = 5))\"; echo \"$x\"",
+        "n=x; eval \"local=1 $n=5\"; echo \"$x\"",
+        "c='x=1; y=2'; eval \"$c\"; echo \"$x$y\"",
         "n=x; (printf -v \"$n\" 5; echo \"$x\")",
         "g() { echo \"$x\"; }; n=x; (printf -v \"$n\" 5; g)",
         "f() { printf -v \"$1\" 5; }; (f x; echo \"$x\")",
@@ -2756,6 +2766,12 @@ fn a_name_can_have_text_around_it() {
         "f() { printf -v \"$1$2\" 5; }; f a b; f c d; echo \"$ab$cd$ad\"",
         "for n in {1..3}; do printf -v \"x$n\" 5; done; echo \"$x1$x_a\"",
         "f() { printf -v \"$1$#\" 5; }; f x; echo \"$x1$x_a\"",
+        // The code only reads the variable, or has its name as a text.
+        "f() { local v; eval \"v=\\$$1\"; echo \"$v\"; }; f x; echo \"$x\"",
+        "n=x; eval \"echo \\${$n}\"; echo \"$x\"",
+        "n=x; eval \"echo $n\"; echo \"$x\"",
+        "n=x; eval \"printf %s $n\"; echo \"$x\"",
+        "n=x; eval \"y=$n\"; echo \"$x\"",
         // A subshell keeps the variable.
         "n=x; y=$(printf -v \"$n\" 5); echo \"$x$y\"",
         "n=x; true | printf -v \"$n\" 5; echo \"$x\"",
@@ -3161,6 +3177,8 @@ fn an_array_ends_with_its_scope_without_the_data_flow() {
         ("f() { (local a=x); a=(1 2); }; f; echo \"$a\"", true),
         ("f() { local a=(1 2); (local a=x); echo \"$a\"; }; f", true),
         ("a=(1 2); f() { (local a; echo \"$a\"); }; f", false),
+        ("f() { local a=(1 2); local a; echo \"$a\"; }; f", true),
+        ("a=(1 2); f() { local a; echo \"$a\"; }; f", false),
     ] {
         let script = format!("# shellcheck extended-analysis=false\n{script}");
         let found = codes_as(Some(Dialect::Bash), &script).contains(&2128);

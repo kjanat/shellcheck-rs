@@ -244,6 +244,8 @@ pub(super) fn arrays_by_order(
                     (DataType::DataString(_), _) if is_indexed(place) => {
                         arrays.insert(name);
                     }
+                    // `local a` leaves the array that the function has.
+                    (DataType::DataString(DataSource::SourceDeclaration), _) if has_scopes => {}
                     (DataType::DataString(_), _) => {
                         arrays.remove(name.as_str());
                     }

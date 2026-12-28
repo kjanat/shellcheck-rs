@@ -26,6 +26,7 @@ use crate::dialect::Dialect;
 use std::cell::LazyCell;
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::ops::Range;
 
 /// What can happen to a variable through its name.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -169,6 +170,7 @@ impl<'a> Function<'a> {
 /// What a script does with names, and the names that this comes down to.
 struct Names<'a> {
     dialect: Dialect,
+    access: Access,
     /// The variables that it is about. No other names are followed.
     variables: &'a HashSet<&'a str>,
     functions: HashMap<Scope<'a>, Function<'a>>,
@@ -207,8 +209,8 @@ impl<'a> Names<'a> {
         // Each with the values that are filled in, which can't be filled in again.
         let mut pending: Vec<(Name, Vec<(String, Scope)>)> =
             names.into_iter().map(|name| (name, Vec::new())).collect();
-        while let Some((name, mut seen)) = pending.pop() {
-            for name in name.tidied(self.dialect) {
+        while let Some((name, seen)) = pending.pop() {
+            for name in name.tidied(self.dialect, self.access) {
                 if !self
                     .variables
                     .iter()
@@ -250,6 +252,7 @@ impl<'a> Names<'a> {
                     self.with_arguments(&name, scope)
                 };
                 tried += filled_in.len();
+                let mut seen = seen.clone();
                 seen.push((value, scope));
                 pending.extend(filled_in.into_iter().map(|name| (name, seen.clone())));
             }
@@ -401,51 +404,64 @@ impl<'a> Name<'a> {
             .collect()
     }
 
-    /// The names in it, each without its index or value: `x` for `x[0]` and for `x=1`. A text that
-    /// can't be a name has none.
-    fn tidied(self, dialect: Dialect) -> Vec<Self> {
+    /// The names in it that `access` is about, each without its index or value: `x` for `x[0]` and
+    /// for `x=1`. A text that can't be a name has none.
+    fn tidied(self, dialect: Dialect, access: Access) -> Vec<Self> {
         let is_in_a_name = |c: char| is_variable_char(dialect, c);
-        let (is_code, shell) = (self.is_code, self.shell);
-        let is_split = is_code && !self.pieces.iter().all(Piece::is_shown);
+        let mut code = String::new();
+        // Each with its place in the code, where a value is one character.
         let mut names = Vec::new();
-        let mut last = Vec::new();
+        let mut name = Vec::new();
+        let mut start = 0;
         for piece in self.pieces {
             let Piece::Text(text) = piece else {
-                last.push(piece);
+                if name.is_empty() {
+                    start = code.len();
+                }
+                name.push(piece);
+                code.push(VALUE);
                 continue;
             };
-            let mut rest = text.as_str();
-            while let Some(end) = rest.find(|c| !is_in_a_name(c)) {
-                last.push(Piece::Text(rest[..end].to_string()));
-                rest = &rest[end..];
-                if !is_split {
-                    // The name can also end in the value before it.
-                    let is_a_name =
-                        rest.starts_with(['[', '=', '+']) || !last.iter().all(Piece::is_shown);
-                    let name = is_a_name.then_some(Self {
-                        pieces: last,
-                        is_code,
-                        shell,
-                    });
-                    return name.into_iter().collect();
+            for part in text.split_inclusive(|c| !is_in_a_name(c)) {
+                let shown = part.trim_end_matches(|c| !is_in_a_name(c));
+                if !shown.is_empty() {
+                    if name.is_empty() {
+                        start = code.len();
+                    }
+                    name.push(Piece::Text(shown.to_string()));
                 }
-                names.push(std::mem::take(&mut last));
-                rest = rest.trim_start_matches(|c| !is_in_a_name(c));
-            }
-            if !rest.is_empty() {
-                last.push(Piece::Text(rest.to_string()));
+                let end = code.len() + shown.len();
+                code.push_str(part);
+                if shown.len() < part.len() && !name.is_empty() {
+                    names.push((start..end, std::mem::take(&mut name)));
+                }
             }
         }
-        names.push(last);
-        names
-            .into_iter()
-            .filter(|pieces| !is_split || !pieces.iter().all(Piece::is_shown))
-            .map(|pieces| Self {
-                pieces,
-                is_code,
-                shell,
-            })
-            .collect()
+        names.push((start..code.len(), name));
+        if !self.is_code {
+            names.truncate(1);
+        }
+        let is_one = |(place, pieces): &(Range<usize>, Vec<Piece>)| {
+            let is_shown = pieces.iter().all(Piece::is_shown);
+            let (before, after) = (&code[..place.start], &code[place.end..]);
+            if !self.is_code {
+                // The name can also end in the value before it.
+                after.is_empty() || after.starts_with(['[', '=', '+']) || !is_shown
+            } else if access == Access::Read {
+                !is_shown
+                    || code.len() == place.len()
+                    || before.trim_end_matches(['{', '#', '!']).ends_with('$')
+            } else {
+                can_set(before, after, is_shown)
+            }
+        };
+        names.retain(is_one);
+        let with = |(_, pieces)| Self {
+            pieces,
+            is_code: self.is_code,
+            shell: self.shell,
+        };
+        names.into_iter().map(with).collect()
     }
 
     /// Whether the text up to the first value is the start of `variable`.
@@ -457,6 +473,36 @@ impl<'a> Name<'a> {
             || fits(&self.pieces, variable),
             |end| fits(&self.pieces[..=end], variable),
         )
+    }
+}
+
+/// What stands for a value in a text.
+const VALUE: char = '\0';
+
+/// Whether code can set the variable whose name stands between these texts.
+fn can_set(before: &str, after: &str, is_shown: bool) -> bool {
+    let is_assigned = after.starts_with(['=', '[']) || after.starts_with("+=");
+    if is_shown {
+        return is_assigned && !before.ends_with(['$', '{']) || before.len() + after.len() == 0;
+    }
+    if before.contains("((") {
+        return true;
+    }
+    if before.ends_with('$') {
+        return false;
+    }
+    if before.trim_end_matches(['#', '!']).ends_with("${") {
+        return after.starts_with('=') || after.starts_with(":=");
+    }
+    let command = before.rsplit([';', '&', '|', '\n', '(', ')', '{', '}', '`']);
+    let command = command.map(str::trim_start).next().unwrap_or_default();
+    let mut words = command.split_whitespace();
+    match words.next() {
+        None => true,
+        Some("echo" | "test" | "[" | "[[") => false,
+        Some("printf") => words.any(|word| word.starts_with("-v")),
+        // `x=` only names the variable before it.
+        Some(first) => first != command || !first.contains('='),
     }
 }
 
@@ -625,6 +671,7 @@ pub(super) fn reached_by_name<'a>(
     let references = references_in_use(params, root, access);
     let mut found = Names {
         dialect,
+        access,
         variables,
         functions: HashMap::new(),
         calls: HashMap::new(),
