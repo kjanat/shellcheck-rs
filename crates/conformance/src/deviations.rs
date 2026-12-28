@@ -9121,12 +9121,13 @@ mod tests {
             let shift = |keys: &[CommentKey], others: &[CommentKey]| {
                 change(keys, others, |key| key.column += 1)
             };
-            // Another end, another text and a second one of the same.
+            // Another end, text or level, a fix, and a second one of the same.
             if classes == when_it_runs {
-                let to: [fn(&mut CommentKey); 3] = [
+                let to: [fn(&mut CommentKey); 4] = [
                     |key| key.end_column += 1,
                     |key| key.message.push('.'),
                     |key| key.level = "info".to_string(),
+                    |key| key.fix = Some(Vec::new()),
                 ];
                 for to in to {
                     let changed = change(&port, &oracle, to).expect("a finding");
