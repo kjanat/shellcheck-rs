@@ -147,6 +147,7 @@ impl Shell for Zsh {
             | Feature::SeveralIndices
             | Feature::IndexExpandsBeforeTheValue
             | Feature::ArrayAssignmentReturnsZero
+            | Feature::ArrayIsItsFirstElement
             | Feature::ZeroIsTheFunction
             | Feature::SplitsAssignmentsOfACommand
             | Feature::LocalOnlyInAFunction

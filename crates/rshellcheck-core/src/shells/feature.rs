@@ -93,6 +93,9 @@ pub enum Feature {
     Arrays,
     /// `a=(1 2); a=5` leaves no array. In the others, only the first element becomes 5.
     StringReplacesAnArray,
+    /// `$a` is the first element of an array `a`, `${a[0]}`. In zsh and yash it is every element, and
+    /// the first one is `${a[1]}`.
+    ArrayIsItsFirstElement,
     /// `read -A` reads an array. bash, osh and brush have `read -a` and `mapfile`.
     ReadWithACapitalA,
     /// `${a[1][2]}` reads an array in an array.
@@ -288,7 +291,7 @@ pub enum Feature {
 
 impl Feature {
     /// Every feature.
-    pub const ALL: [Self; 121] = [
+    pub const ALL: [Self; 122] = [
         Self::LettersOutsideAsciiInNames,
         Self::LettersOutsideAsciiWithoutBraces,
         Self::MarksInNames,
@@ -327,6 +330,7 @@ impl Feature {
         Self::ErrorInAnArithmeticCommandEndsTheShell,
         Self::Arrays,
         Self::StringReplacesAnArray,
+        Self::ArrayIsItsFirstElement,
         Self::ReadWithACapitalA,
         Self::SeveralIndices,
         Self::IndexExpandsBeforeTheValue,

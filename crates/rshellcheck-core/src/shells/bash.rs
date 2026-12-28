@@ -29,6 +29,7 @@ impl Shell for Bash {
             | Feature::CommaInAChoice
             | Feature::IndexAfterAnExpansion
             | Feature::Arrays
+            | Feature::ArrayIsItsFirstElement
             | Feature::BashArgv0
             | Feature::LocalOnlyInAFunction
             | Feature::LocalvarInherit

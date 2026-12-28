@@ -29,6 +29,7 @@ use crate::facts::control_flow::CFNode;
 use crate::facts::control_flow::CFStringPart;
 use crate::facts::control_flow::CFValue;
 use crate::facts::control_flow::CFVariableProp;
+use crate::facts::control_flow::IdTagged;
 use crate::facts::control_flow::Inherits;
 use crate::facts::control_flow::InternalError;
 use crate::facts::control_flow::Node;
@@ -165,6 +166,36 @@ pub struct VariableValue {
     pub numerical_status: NumericalStatus,
 }
 
+/// The tokens that can have given a variable its value, as `n=x` or `for n in x`.
+///
+/// `None` stands for anything that the script doesn't show. Without any, the variable is unset, or
+/// declared without a value.
+///
+/// A variable that stands for another one (`declare -n n=x`) has the tokens that gave it the name of
+/// that one. What sets the other one through it isn't among them.
+pub type Sources = Rc<BTreeSet<Option<Id>>>;
+
+thread_local! {
+    static NO_SOURCES: Sources = Sources::default();
+    static UNKNOWN_SOURCES: Sources = Rc::new(BTreeSet::from([None]));
+}
+
+fn no_sources() -> Sources {
+    NO_SOURCES.with(Rc::clone)
+}
+fn unknown_sources() -> Sources {
+    UNKNOWN_SOURCES.with(Rc::clone)
+}
+fn merge_sources(a: &Sources, b: &Sources) -> Sources {
+    if Rc::ptr_eq(a, b) || b.is_subset(a) {
+        Rc::clone(a)
+    } else if a.is_subset(b) {
+        Rc::clone(b)
+    } else {
+        Rc::new(&**a | &**b)
+    }
+}
+
 /// A variable's value and properties (`data VariableState`).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct VariableState {
@@ -172,6 +203,8 @@ pub struct VariableState {
     pub variable_value: VariableValue,
     /// The variable's possible property sets.
     pub variable_properties: VariableProperties,
+    /// Where the value comes from.
+    pub sources: Sources,
 }
 
 /// The program state we expose externally.
@@ -321,6 +354,34 @@ impl ProgramState {
     #[must_use]
     pub fn variable_properties(&self, name: &str) -> Option<&VariableProperties> {
         self.variable_state(name).map(|s| &s.variable_properties)
+    }
+    /// Whether the state has the variable. That of a function lacks those that the function doesn't use.
+    pub(crate) fn knows(&self, name: &str) -> bool {
+        self.variable_state(name).is_some()
+    }
+    /// Where the value of a variable comes from.
+    pub(crate) fn sources(&self, name: &str) -> Sources {
+        self.variable_state(name)
+            .map_or_else(unknown_sources, |state| Rc::clone(&state.sources))
+    }
+    /// Whether any execution path gives the variable this property.
+    fn may_have(&self, name: &str, property: CFVariableProp) -> bool {
+        self.variable_state(name).is_some_and(|state| {
+            let mut sets = state.variable_properties.iter();
+            sets.any(|properties| properties.contains(&property))
+        })
+    }
+    /// See if any execution path makes the variable another name of one, as `declare -n` does.
+    pub(crate) fn may_be_a_reference(&self, name: &str) -> bool {
+        self.may_have(name, CFVariableProp::CFVPReference)
+    }
+    /// See if any execution path makes the variable an array with keys, as `declare -A` does.
+    pub(crate) fn may_be_associative(&self, name: &str) -> bool {
+        self.may_have(name, CFVariableProp::CFVPAssociative)
+    }
+    /// See if any execution path makes the variable an array.
+    pub(crate) fn may_be_an_array(&self, name: &str) -> bool {
+        self.may_have(name, CFVariableProp::CFVPArray)
     }
     /// `stateIsReachable`.
     #[must_use]
@@ -721,12 +782,14 @@ fn unknown_variable_state() -> VariableState {
     VariableState {
         variable_value: unknown_variable_value(),
         variable_properties: default_properties(),
+        sources: unknown_sources(),
     }
 }
 fn unset_variable_state() -> VariableState {
     VariableState {
         variable_value: empty_variable_value(),
         variable_properties: default_properties(),
+        sources: no_sources(),
     }
 }
 
@@ -743,10 +806,19 @@ fn option_state(value: Option<bool>) -> VariableState {
             ..unknown_variable_value()
         },
         variable_properties: default_properties(),
+        sources: no_sources(),
     }
 }
 
 fn add_properties(props: &BTreeSet<CFVariableProp>, state: &VariableState) -> VariableState {
+    // After `declare -n r`, `r` stands for no variable, unless it had a name in it.
+    let becomes_a_reference =
+        props.contains(&CFVariableProp::CFVPReference) && state.sources == unknown_sources();
+    let sources = if becomes_a_reference {
+        no_sources()
+    } else {
+        Rc::clone(&state.sources)
+    };
     let new_props = state
         .variable_properties
         .iter()
@@ -755,6 +827,7 @@ fn add_properties(props: &BTreeSet<CFVariableProp>, state: &VariableState) -> Va
     VariableState {
         variable_value: state.variable_value.clone(),
         variable_properties: new_props,
+        sources,
     }
 }
 fn remove_properties(props: &BTreeSet<CFVariableProp>, state: &VariableState) -> VariableState {
@@ -766,6 +839,7 @@ fn remove_properties(props: &BTreeSet<CFVariableProp>, state: &VariableState) ->
     VariableState {
         variable_value: state.variable_value.clone(),
         variable_properties: new_props,
+        sources: Rc::clone(&state.sources),
     }
 }
 
@@ -812,6 +886,7 @@ fn merge_variable_state(a: &VariableState, b: &VariableState) -> VariableState {
             .union(&b.variable_properties)
             .cloned()
             .collect(),
+        sources: merge_sources(&a.sources, &b.sources),
     }
 }
 
@@ -822,7 +897,9 @@ fn merge_shared_variable_state(a: &Rc<VariableState>, b: &Rc<VariableState>) -> 
     }
     let value = merge_variable_value(&a.variable_value, &b.variable_value);
     let holds = |x: &VariableState, y: &VariableState| {
-        x.variable_value == value && y.variable_properties.is_subset(&x.variable_properties)
+        x.variable_value == value
+            && y.variable_properties.is_subset(&x.variable_properties)
+            && y.sources.is_subset(&x.sources)
     };
     if holds(a, b) {
         Rc::clone(a)
@@ -1004,10 +1081,12 @@ fn create_environment_state(dialect: Dialect) -> InternalState {
             numerical_status: NumericalStatus::NumericalStatusUnknown,
         },
         variable_properties: default_properties(),
+        sources: unknown_sources(),
     };
     let integer = VariableState {
         variable_value: unknown_integer_value(),
         variable_properties: default_properties(),
+        sources: unknown_sources(),
     };
 
     // One pass instead of an insert (and a copy of the map) per variable.
@@ -1509,16 +1588,18 @@ impl Ctx {
             Scope::LocalScope | Scope::PrefixScope => self.write_nearest_local(name, val),
         }
     }
-    /// The state of a variable with these properties after a write.
+    /// The state of a variable with these properties after `writer` wrote it.
     fn written_state(
         &mut self,
         name: &str,
         value: &CFValue,
         props: &VariableProperties,
+        writer: Id,
     ) -> VariableState {
         let state = VariableState {
             variable_value: self.cf_value_to_variable_value(value),
             variable_properties: props.clone(),
+            sources: self.sources_after(name, props, writer),
         };
         let array = BTreeSet::from([CFVariableProp::CFVPArray]);
         let first_element = BTreeSet::from([CFVariableProp::CFVPFirstElement]);
@@ -1550,31 +1631,64 @@ impl Ctx {
             CFValue::CFValueComputed(..) => state,
         }
     }
-    fn update_variable_value(&mut self, name: &str, value: &CFValue) {
+    /// Where the value of a variable with these properties comes from after `writer` wrote it. For
+    /// one that stands for another variable, that is the variable that gets the value.
+    fn sources_after(&mut self, name: &str, props: &VariableProperties, writer: Id) -> Sources {
+        let written = Rc::new(BTreeSet::from([Some(writer)]));
+        let is_reference = |props: &BTreeSet<_>| props.contains(&CFVariableProp::CFVPReference);
+        if !props.iter().any(is_reference) {
+            return written;
+        }
+        let sources = self.read_variable(name).sources;
+        if sources.is_empty() {
+            written
+        } else if props.iter().all(is_reference) {
+            sources
+        } else {
+            merge_sources(&sources, &written)
+        }
+    }
+    fn update_variable_value(&mut self, name: &str, value: &CFValue, writer: Id) {
         let (props, scope) = self.read_variable_properties_with_scope(name);
-        let vs = self.written_state(name, value, &props);
+        let vs = self.written_state(name, value, &props, writer);
         match scope {
             Scope::GlobalScope => self.write_global(name, vs),
             Scope::LocalScope | Scope::PrefixScope => self.write_nearest_local(name, vs),
         }
     }
-    fn update_global_value(&mut self, name: &str, value: &CFValue) {
+    /// Writes a variable that has no text yet. Where that isn't known, it can have either value.
+    fn write_default(&mut self, name: &str, value: &CFValue, writer: Id) {
+        let before = self.read_variable(name);
+        let VariableValue {
+            literal_value,
+            numerical_status,
+            ..
+        } = before.variable_value;
+        let has_a_text = literal_value.is_some_and(|text| text != LiteralText::EMPTY)
+            || numerical_status == NumericalStatus::NumericalStatusDefinitely;
+        if !has_a_text {
+            let after = self.written_state(name, value, &before.variable_properties, writer);
+            self.write_variable(name, merge_variable_state(&before, &after));
+        }
+    }
+    fn update_global_value(&mut self, name: &str, value: &CFValue, writer: Id) {
         let props = self.read_global_properties(name);
-        let state = self.written_state(name, value, &props);
+        let state = self.written_state(name, value, &props, writer);
         self.write_global(name, state);
     }
-    fn update_local_value(&mut self, name: &str, value: &CFValue) {
+    fn update_local_value(&mut self, name: &str, value: &CFValue, writer: Id) {
         let props = self.read_local_properties(name);
-        let state = self.written_state(name, value, &props);
+        let state = self.written_state(name, value, &props, writer);
         self.write_local(name, state);
     }
-    fn update_prefix_value(&mut self, name: &str, value: &CFValue) {
+    fn update_prefix_value(&mut self, name: &str, value: &CFValue, writer: Id) {
         let variable_value = self.cf_value_to_variable_value(value);
         self.write_prefix(
             name,
             VariableState {
                 variable_value,
                 variable_properties: default_properties(),
+                sources: Rc::new(BTreeSet::from([Some(writer)])),
             },
         );
     }
@@ -1610,8 +1724,41 @@ impl Ctx {
             self.write_local(name, start);
         }
     }
+    /// `unset` of a variable that stands for another one is about that other one.
     fn undefine_variable(&mut self, name: &str) {
-        self.write_variable(name, unset_variable_state());
+        let reference = BTreeSet::from([CFVariableProp::CFVPReference]);
+        let props = self.read_variable_properties_with_scope(name).0;
+        let unset = if props.iter().any(|props| props.is_superset(&reference)) {
+            VariableState {
+                variable_properties: BTreeSet::from([reference]),
+                sources: self.read_variable(name).sources,
+                ..unset_variable_state()
+            }
+        } else {
+            unset_variable_state()
+        };
+        self.write_variable(name, unset);
+    }
+    /// Lets a variable that stands for another one stand for none until it gets a name.
+    fn forget_target(&mut self, scope: Option<Scope>, name: &str) {
+        let props = match scope {
+            None => self.read_variable_properties_with_scope(name).0,
+            Some(Scope::GlobalScope) => self.read_global_properties(name),
+            Some(Scope::LocalScope | Scope::PrefixScope) => self.read_local_properties(name),
+        };
+        let reference = CFVariableProp::CFVPReference;
+        if !props.iter().any(|props| props.contains(&reference)) {
+            return;
+        }
+        let state = VariableState {
+            variable_properties: props,
+            ..unset_variable_state()
+        };
+        match scope {
+            None => self.write_variable(name, state),
+            Some(Scope::GlobalScope) => self.write_global(name, state),
+            Some(Scope::LocalScope | Scope::PrefixScope) => self.write_local(name, state),
+        }
     }
     fn undefine_function(&mut self, name: &str) {
         self.write_function(name, FunctionDefinition::FunctionUnknown);
@@ -1659,7 +1806,7 @@ impl Ctx {
 
     // effect transfer
 
-    fn transfer_effect(&mut self, effect: &CFEffect) {
+    fn transfer_effect(&mut self, IdTagged { id, value: effect }: &IdTagged<CFEffect>) {
         match effect {
             CFEffect::CFReadVariable(name) => {
                 if name == "?" {
@@ -1668,14 +1815,15 @@ impl Ctx {
                     let _ = self.read_variable(name);
                 }
             }
-            CFEffect::CFWriteVariable(name, value) => self.update_variable_value(name, value),
-            CFEffect::CFWriteGlobal(name, value) => self.update_global_value(name, value),
-            CFEffect::CFWriteLocal(name, value) => self.update_local_value(name, value),
+            CFEffect::CFWriteVariable(name, value) => self.update_variable_value(name, value, *id),
+            CFEffect::CFWriteDefault(name, value) => self.write_default(name, value, *id),
+            CFEffect::CFWriteGlobal(name, value) => self.update_global_value(name, value, *id),
+            CFEffect::CFWriteLocal(name, value) => self.update_local_value(name, value, *id),
             CFEffect::CFInheritLocal(name, inherits) => self.inherit_local(name, *inherits),
             CFEffect::CFInheritLocals(value) => {
                 self.write_global(LOCALVAR_INHERIT, option_state(*value));
             }
-            CFEffect::CFWritePrefix(name, value) => self.update_prefix_value(name, value),
+            CFEffect::CFWritePrefix(name, value) => self.update_prefix_value(name, value, *id),
             CFEffect::CFSetProps(scope, name, props) => match scope {
                 None => {
                     let state = self.read_variable(name);
@@ -1704,9 +1852,11 @@ impl Ctx {
                     self.write_local(name, remove_properties(props, &state));
                 }
             },
-            CFEffect::CFUndefineVariable(name) | CFEffect::CFUndefineNameref(name) => {
-                self.undefine_variable(name);
+            CFEffect::CFUndefineVariable(name) => self.undefine_variable(name),
+            CFEffect::CFUndefineNameref(name) => {
+                self.write_variable(name, unset_variable_state());
             }
+            CFEffect::CFForgetTarget(scope, name) => self.forget_target(*scope, name),
             CFEffect::CFUndefineFunction(name) => self.undefine_function(name),
             CFEffect::CFUndefine(name) => {
                 self.undefine_variable(name);
@@ -2058,7 +2208,7 @@ impl Ctx {
             }
             CFNode::CFApplyEffects(effects) => {
                 for e in effects {
-                    self.transfer_effect(&e.value);
+                    self.transfer_effect(e);
                 }
             }
             CFNode::CFSetExitCode(id) => {
@@ -2352,6 +2502,7 @@ fn deps_to_state(deps: &Dependencies) -> InternalState {
                 let vs = VariableState {
                     variable_value: unknown_variable_value(),
                     variable_properties: props.clone(),
+                    sources: unknown_sources(),
                 };
                 insert_in(false, *scope, name, vs, &state)
             }
@@ -2719,7 +2870,16 @@ pub fn analyze_control_flow_as(
     let straggler_input = {
         let mut s = patch_state(&env, &exit_state);
         s.s_exit_codes = None;
-        s
+        // The script doesn't show what else ran before a function that it never calls.
+        let globals = s.s_global_values.iter().map(|(name, state)| {
+            let state = VariableState {
+                sources: merge_sources(&state.sources, &unknown_sources()),
+                ..(**state).clone()
+            };
+            (Rc::clone(name), Rc::new(state))
+        });
+        s.s_global_values = VMap::from_entries(globals);
+        modified(s)
     };
     stack
         .enter(|stk| ctx.analyze_stragglers(stk, &straggler_input, &uninvoked))
@@ -2974,6 +3134,13 @@ mod tests {
                 let mut variable = VariableState {
                     variable_value: value,
                     variable_properties: default_properties(),
+                    sources: [
+                        no_sources(),
+                        unknown_sources(),
+                        Rc::new(BTreeSet::from([Some(Id(1))])),
+                        Rc::new(BTreeSet::from([None, Some(Id(2))])),
+                    ][next(4)]
+                    .clone(),
                 };
                 if next(2) == 0 {
                     let props = [CFVariableProp::CFVPExport, CFVariableProp::CFVPInteger];
@@ -3351,7 +3518,7 @@ mod tests {
         let names = ["a", "b", "c", "d", "e", "missing"];
         let val = |s: &str| VariableState {
             variable_value: literal_to_variable_value(s),
-            variable_properties: default_properties(),
+            ..unset_variable_state()
         };
         let int_props = {
             let mut p = BTreeSet::new();

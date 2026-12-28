@@ -181,6 +181,36 @@ pub(crate) fn get_offset_references(dialect: Dialect, mods: &str) -> Vec<String>
         .map_or_else(Vec::new, |m| variable_names_in(dialect, m.as_str()))
 }
 
+/// The text behind the sign of `${name-text}`, `${name=text}` or `${name+text}`, also with a `:`.
+pub(crate) struct OtherText<'a> {
+    pub(crate) sign: char,
+    /// The literal text that it starts with, and what stands behind that.
+    pub(crate) start: &'a str,
+    pub(crate) parts: &'a [Token],
+}
+
+impl<'a> OtherText<'a> {
+    /// The one in the `${..}` of the variable `name` that holds `op`.
+    pub(crate) fn of(op: &'a Token, name: &str) -> Option<Self> {
+        let parts = match &*op.inner {
+            InnerToken::T_NormalWord(parts) => &parts[..],
+            _ => std::slice::from_ref(op),
+        };
+        let (first, parts) = parts.split_first()?;
+        let InnerToken::T_Literal(text) = &*first.inner else {
+            return None;
+        };
+        let modifier = text.strip_prefix(name)?;
+        let modifier = modifier.strip_prefix(':').unwrap_or(modifier);
+        let sign = modifier.chars().next().filter(|c| "-=+".contains(*c))?;
+        Some(Self {
+            sign,
+            start: &modifier[1..],
+            parts,
+        })
+    }
+}
+
 /// `isUnmodifiedParameterExpansion`.
 pub(crate) fn is_unmodified_parameter_expansion(dialect: Dialect, t: &Token) -> bool {
     match &*t.inner {

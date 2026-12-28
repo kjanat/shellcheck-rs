@@ -107,6 +107,7 @@ impl Shell for Busybox {
             | Feature::AssignmentAfterAnOperator
             | Feature::ErrorInAnArithmeticCommandEndsTheShell
             | Feature::Arrays
+            | Feature::ArrayIsItsFirstElement
             | Feature::StringReplacesAnArray
             | Feature::ReadWithACapitalA
             | Feature::SeveralIndices

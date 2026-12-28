@@ -76,6 +76,7 @@ impl Shell for Ksh {
             | Feature::AssignmentAfterAChoice
             | Feature::ErrorInAnArithmeticCommandEndsTheShell
             | Feature::Arrays
+            | Feature::ArrayIsItsFirstElement
             | Feature::ReadWithACapitalA
             | Feature::SeveralIndices
             | Feature::IndexExpandsBeforeTheValue

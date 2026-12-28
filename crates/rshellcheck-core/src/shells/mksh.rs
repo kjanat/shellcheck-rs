@@ -93,6 +93,7 @@ impl Shell for Mksh {
             | Feature::IndexAfterAnExpansion
             | Feature::AssignmentToParentheses
             | Feature::Arrays
+            | Feature::ArrayIsItsFirstElement
             | Feature::ReadWithACapitalA
             | Feature::ArrayAssignmentReturnsZero
             | Feature::ZeroIsTheFunction

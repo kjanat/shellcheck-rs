@@ -161,6 +161,7 @@ impl Shell for Yash {
             | Feature::SeveralIndices
             | Feature::IndexExpandsBeforeTheValue
             | Feature::ArrayAssignmentReturnsZero
+            | Feature::ArrayIsItsFirstElement
             | Feature::AssignmentToANumber
             | Feature::ZeroIsTheFunction
             | Feature::SplitsAssignmentsOfACommand

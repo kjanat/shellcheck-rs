@@ -6,6 +6,7 @@ use crate::facts::command_effects::get_modified_variable_command;
 use crate::facts::command_effects::get_referenced_variable_command;
 use crate::facts::command_effects::get_variables_from_literal_token;
 use crate::facts::context::parent_of;
+use crate::facts::expansions::OtherText;
 use crate::facts::expansions::get_braced_modifier;
 use crate::facts::expansions::get_braced_reference;
 use crate::facts::expansions::get_index_references;
@@ -340,13 +341,9 @@ fn get_modified_variables(dialect: Dialect, t: &Token) -> Vec<(Token, Token, Str
         TC_Nullary { token, .. } => mark_as_checked(dialect, t, token),
 
         T_DollarBraced { op, .. } => {
-            let string = oversimplify_concat(op);
-            let modifier = get_braced_modifier(dialect, &string);
-            if modifier.starts_with('=') || modifier.starts_with(":=") {
-                vec![own(
-                    get_braced_reference(dialect, &string),
-                    DataString(SourceFrom(vec![op.clone()])),
-                )]
+            let name = get_braced_reference(dialect, &oversimplify_concat(op));
+            if OtherText::of(op, &name).is_some_and(|text| text.sign == '=') {
+                vec![own(name, DataString(SourceFrom(vec![op.clone()])))]
             } else {
                 vec![]
             }

@@ -3,6 +3,7 @@
 use crate::facts::control_flow::CFGParameters;
 use crate::facts::control_flow::InternalError;
 use crate::facts::data_flow::CFGAnalysis;
+use crate::facts::data_flow::ProgramState;
 use crate::facts::data_flow::analyze_control_flow_as;
 use crate::facts::last_commands::LastCommands;
 use crate::facts::places::lead_type;
@@ -213,6 +214,17 @@ impl Parameters {
                 lead_type(|| self.parent(t), &self.last_commands, t),
                 Scope::SubshellScope(_)
             )
+    }
+
+    /// What the variables hold where the shell comes to `t`. `None` without data flow, or where the
+    /// shell never comes.
+    pub(crate) fn state_before(&self, t: &Token) -> Option<&ProgramState> {
+        let flow = self.cfg_analysis.as_ref()?;
+        let node = path_iter(self, t)
+            .find_map(|t| flow.token_to_range.get(&t.id()))?
+            .0;
+        let (before, _) = flow.node_to_data.get(&node)?;
+        before.state_is_reachable.then_some(before)
     }
 
     /// The parent of `t` in `parentMap`.

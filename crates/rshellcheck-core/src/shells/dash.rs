@@ -111,6 +111,7 @@ impl Shell for Dash {
             | Feature::AssignmentAfterAnOperator
             | Feature::ErrorInAnArithmeticCommandEndsTheShell
             | Feature::Arrays
+            | Feature::ArrayIsItsFirstElement
             | Feature::StringReplacesAnArray
             | Feature::ReadWithACapitalA
             | Feature::SeveralIndices

@@ -106,6 +106,7 @@ impl Shell for AnySh {
             | Feature::AssignmentAfterAnOperator
             | Feature::ErrorInAnArithmeticCommandEndsTheShell
             | Feature::Arrays
+            | Feature::ArrayIsItsFirstElement
             | Feature::StringReplacesAnArray
             | Feature::ReadWithACapitalA
             | Feature::SeveralIndices

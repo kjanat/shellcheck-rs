@@ -175,7 +175,8 @@ impl Shell for Brush {
             | Feature::ControlCharactersInQuotes
             | Feature::RedirectionTakesTheStatus
             | Feature::ReadSubstitutionTakesTheStatus
-            | Feature::WriteSubstitutionTakesTheStatus => Support::Unknown,
+            | Feature::WriteSubstitutionTakesTheStatus
+            | Feature::ArrayIsItsFirstElement => Support::Unknown,
             Feature::LettersOutsideAsciiInNames
             | Feature::LettersOutsideAsciiWithoutBraces
             | Feature::MarksInNames

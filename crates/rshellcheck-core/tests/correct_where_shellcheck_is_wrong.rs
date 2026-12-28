@@ -3728,3 +3728,238 @@ fn a_command_that_fills_an_array_makes_one() {
         assert_eq!(warns, is_an_array, "{script}");
     }
 }
+
+/// Checks that the script sets `m` as bash 5.2 and 5.3 do, where `echo "$m"` comes behind it.
+fn assert_sets_m(scripts: &[(&str, bool)]) {
+    for (script, sets) in scripts {
+        let warns = codes(Shell::Bash, &format!("{script}; echo \"$m\"")).contains(&2154);
+        assert_eq!(warns, !sets, "{script}");
+    }
+}
+
+/// The text of `n` is the one that the shell gave it last, in bash 5.2 and 5.3.
+#[test]
+fn a_name_has_the_text_that_the_variable_holds_there() {
+    assert_sets_m(&[
+        (r#"n=m; n=out; printf -v "$n" 5"#, false),
+        (r#"n=out; n=m; printf -v "$n" 5"#, true),
+        (
+            r#"n=out; if [ "$#" = 0 ]; then n=m; fi; printf -v "$n" 5"#,
+            true,
+        ),
+        (r#"n=out; n=m true; printf -v "$n" 5"#, false),
+        (r#"n=o; n+=ut; printf -v "$n" 5"#, false),
+        (r#"n=; n+=m; printf -v "$n" 5"#, true),
+        (r#"a=out; n=$a; a=m; printf -v "$n" 5"#, false),
+        (r#"a=m; n=$a; a=out; printf -v "$n" 5"#, true),
+        (r#"f() { printf -v "$n" 5; }; n=out; f; n=m"#, false),
+        (r#"f() { printf -v "$n" 5; }; n=out; f; n=m; f"#, true),
+        (r#"f() { local n=m; }; n=out; f; printf -v "$n" 5"#, false),
+        (r#"f() { n=m; }; n=out; f; printf -v "$n" 5"#, true),
+        (r#"for n in out; do printf -v "$n" 5; done; n=m"#, false),
+        (
+            r#"n=out; while [ "$n" != m ]; do n=m; done; printf -v "$n" 5"#,
+            true,
+        ),
+        (
+            r#"n=; for i in 1; do n=${n}m; done; printf -v "$n" 5"#,
+            true,
+        ),
+        (
+            r#"f() { if [ "$1" ]; then n=m; f; else printf -v "$n" 5; fi; }; n=out; f 1"#,
+            true,
+        ),
+        (r#"export "n=m"; printf -v "$n" 5"#, true),
+        (r#": "${n:=m}"; printf -v "$n" 5"#, true),
+    ]);
+}
+
+/// What a subshell does with a name or a variable ends with it.
+#[test]
+fn a_name_from_a_subshell_stays_in_the_subshell() {
+    assert_sets_m(&[
+        (r#"n=out; (n=m); printf -v "$n" 5"#, false),
+        (r#"n=out; echo x | { n=m; }; printf -v "$n" 5"#, false),
+        (r#"n=out; f() { (n=m); }; f; printf -v "$n" 5"#, false),
+        (r#"f() { printf -v "$n" 5; }; n=m; (f)"#, false),
+        (r#"f() { g; }; g() { printf -v "$n" 5; }; n=m; (f)"#, false),
+        (
+            r#"f() { g; }; g() { printf -v "$n" 5; }; n=m; (f); f"#,
+            true,
+        ),
+    ]);
+}
+
+/// Only the element with that number or key names the variable.
+#[test]
+fn an_element_of_an_array_can_be_a_name() {
+    assert_sets_m(&[
+        (r#"names=(out m); printf -v "${names[0]}" 5"#, false),
+        (r#"names=(out m); printf -v "${names[1]}" 5"#, true),
+        (r#"names=(out m); printf -v "$names" 5"#, false),
+        (r#"names=(m out); printf -v "$names" 5"#, true),
+        (r#"names=(out m); i=1; printf -v "${names[$i]}" 5"#, true),
+        (r#"i=1; names=(m out); printf -v "${names[i-1]}" 5"#, true),
+        (r#"names=(out m); printf -v "${names[-1]}" 5"#, true),
+        (
+            r#"names=(out); names[1]=m; printf -v "${names[0]}" 5"#,
+            false,
+        ),
+        (
+            r#"names=(out); names+=(m); printf -v "${names[1]}" 5"#,
+            true,
+        ),
+        (r#"names=(out m); names=x; printf -v "${names[1]}" 5"#, true),
+        (r#"names=([3]=m [0]=out); printf -v "${names[3]}" 5"#, true),
+        (r#"names=([3]=m [0]=out); printf -v "${names[0]}" 5"#, false),
+        (r#"names=([3]=out m); printf -v "${names[4]}" 5"#, true),
+        (
+            r#"declare -A names=([a]=out [b]=m); printf -v "${names[a]}" 5"#,
+            false,
+        ),
+        (
+            r#"declare -A names=([a]=out [b]=m); printf -v "${names[b]}" 5"#,
+            true,
+        ),
+        (
+            r#"names=(out m); for n in "${names[@]}"; do printf -v "$n" 5; done"#,
+            true,
+        ),
+    ]);
+}
+
+/// A write through `ref` sets `m` only while `ref` stands for it.
+#[test]
+fn a_reference_stands_for_a_variable_until_the_script_ends_that() {
+    assert_sets_m(&[
+        ("declare -n ref=m; ref=5", true),
+        ("declare -n ref=m; declare +n ref; ref=5", false),
+        ("declare -n ref=m; typeset +n ref; read -r ref <<<5", false),
+        ("declare -n ref=m; unset -n ref; ref=5", false),
+        (
+            r#"declare -n ref=m; if [ "$#" = 1 ]; then declare +n ref; fi; ref=5"#,
+            true,
+        ),
+        ("declare -n ref=m; (declare +n ref); ref=5", true),
+        ("f() { declare +n ref; }; declare -n ref=m; f; ref=5", true),
+        (
+            "declare -n ref=m; declare +n ref; declare -n ref=m; ref=5",
+            true,
+        ),
+        ("declare -n ref=other; declare -n ref=m; ref=5", true),
+        ("declare -n ref=other; declare -n other=m; ref=5", true),
+        ("declare -n ref=m; (ref=5)", false),
+        ("declare -n ref=m; (ref=5); ref=6", true),
+        ("declare -n ref=m; f() { ref=5; }; (f)", false),
+        ("declare -n ref=m; f() { ref=5; }; f", true),
+        ("f() { local -n r=$1; (r=5); }; f m", false),
+    ]);
+}
+
+/// A name can have an index behind it, and a value only for `declare`.
+#[test]
+fn the_shell_refuses_a_name_with_more_behind_it() {
+    assert_sets_m(&[
+        (r#"n=m; printf -v "$n bad" 5"#, false),
+        (r#"n=m; printf -v "$n[1" 5"#, false),
+        (r#"n=m; printf -v "$n[0]" 5"#, true),
+        (r#"n=m; read -r "$n=x" <<<5"#, false),
+        (r#"n=m; declare "$n=5""#, true),
+        (r#"n=m; declare "$n bad=5""#, false),
+        (r#"n=m; builtin mapfile -d "$n" out </dev/null"#, false),
+        (r#"n=m; builtin mapfile "$n" <<<5"#, true),
+    ]);
+}
+
+/// `$'..'` has a character for each escape, and a function in the code its own variables.
+#[test]
+fn code_for_eval_can_have_escapes_and_functions() {
+    assert_sets_m(&[
+        (r#"code=$'m=5\x20true'; eval "$code""#, false),
+        (r#"code='m=5 true'; eval "$code""#, false),
+        (r#"code=$'m=5\x3btrue'; eval "$code""#, true),
+        (r#"n=$'\x6d'; printf -v "$n" 5"#, true),
+        (r#"code='f() { local m=5; }; f'; eval "$code""#, false),
+        (r#"code='f() { m=5; }; f'; eval "$code""#, true),
+        ("eval 'f() { local m; m=5; }; f'", false),
+        ("eval 'f() { local m; }; f; m=5'", true),
+        ("eval 'f() { declare -g m=5; }; f'", true),
+    ]);
+}
+
+/// bash 5.2 and 5.3 find a value in `m` only where the shell that sets `n` to it can come.
+#[test]
+fn a_subshell_sets_the_variable_for_itself() {
+    for (script, sets) in [
+        ("n=out; (n=m); printf -v \"$n\" 5; echo \"$m\"", false),
+        (
+            "n=out; echo x | { n=m; }; printf -v \"$n\" 5; echo \"$m\"",
+            false,
+        ),
+        (
+            "n=out; f() { (n=m); }; f; printf -v \"$n\" 5; echo \"$m\"",
+            false,
+        ),
+        ("n=out; (n=m; printf -v \"$n\" 5; echo \"$m\")", true),
+        ("n=out; (n=m; (printf -v \"$n\" 5; echo \"$m\"))", true),
+        (
+            "g() { printf -v \"$n\" 5; echo \"$m\"; }; (n=m; g); g",
+            true,
+        ),
+        (
+            "f() { if [ \"$1\" ]; then (n=m; f); else printf -v \"$n\" 5; echo \"$m\"; fi; }; f 1",
+            true,
+        ),
+        ("n=m; printf -v \"$n\" 5; echo \"$m\"", true),
+    ] {
+        let warns = codes_as(Some(Dialect::Bash), script).contains(&2154);
+        assert_eq!(warns, !sets, "{script}");
+    }
+}
+
+/// bash 5.2.21 says `b\[0\]: syntax error` where `a` is no associative array at that place.
+#[test]
+fn an_array_is_associative_where_its_declaration_counts() {
+    let test = "[[ a[b[0]] -gt 0 ]]";
+    for (script, stops) in [
+        (
+            format!("declare -A a; f() {{ local -a a=(1 2) b=(0); {test}; }}; f"),
+            true,
+        ),
+        (
+            format!("f() {{ local -A a; a[x]=1; }}; f; a=(1 2) b=(0); {test}"),
+            true,
+        ),
+        (
+            format!("declare -A a=([x]=1); f() {{ local -a b=(0); {test}; }}; f"),
+            false,
+        ),
+        (format!("declare -A a=([x]=1); b=(0); {test}"), false),
+        (
+            format!("g() {{ {test}; }}; f() {{ local -A a=([q]=1); g; }}; b=(0); f"),
+            false,
+        ),
+    ] {
+        let warns = codes_as(Some(Dialect::Bash), &script).contains(&9006);
+        assert_eq!(warns, stops, "{script}");
+    }
+}
+
+/// bash, dash, ksh, zsh and busybox give `x` the text of `:=` only where it is empty or unset.
+#[test]
+fn a_default_changes_a_variable_without_a_value() {
+    for (script, is_split) in [
+        ("x=; : \"${x:=a b}\"; echo $x", true),
+        ("unset x; : \"${x:=a b}\"; echo $x", true),
+        ("unset x; : \"${x=a b}\"; echo $x", true),
+        ("x=5; : \"${x:=a b}\"; echo $x", false),
+        ("x=$#; : \"${x:=a b}\"; echo $x", false),
+        ("x=5; [ \"$1\" ] && x=; : \"${x:=a b}\"; echo $x", true),
+        ("x=5; [ \"$1\" ] && x=; : \"${x:=6}\"; echo $x", false),
+        ("x=; y='a b'; : \"${x:=$y}\"; echo $x", true),
+        ("x=; y=5; : \"${x:=$y}\"; echo $x", false),
+    ] {
+        let warns = codes(Shell::Bash, script).contains(&2086);
+        assert_eq!(warns, is_split, "{script}");
+    }
+}

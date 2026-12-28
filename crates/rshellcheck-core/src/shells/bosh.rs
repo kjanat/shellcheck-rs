@@ -135,6 +135,7 @@ impl Shell for Bosh {
             | Feature::ReadsOnInArithmetic
             | Feature::ErrorInAnArithmeticCommandEndsTheShell
             | Feature::Arrays
+            | Feature::ArrayIsItsFirstElement
             | Feature::StringReplacesAnArray
             | Feature::ReadWithACapitalA
             | Feature::SeveralIndices

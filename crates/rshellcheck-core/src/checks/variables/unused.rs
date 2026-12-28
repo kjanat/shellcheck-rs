@@ -6,13 +6,13 @@ use crate::checks::finding::Out;
 use crate::checks::finding::warn;
 use crate::facts::command_effects::makes_local;
 use crate::facts::context::Parameters;
+use crate::facts::references::references_in_use;
 use crate::facts::variables::ALL_HIDDEN;
 use crate::facts::variables::Hidden;
 use crate::facts::variables::Scope;
 use crate::facts::variables::StackData;
 use crate::facts::variables_by_name::Access;
 use crate::facts::variables_by_name::reached_by_name;
-use crate::facts::variables_by_name::references_in_use;
 use crate::script::names::is_variable_char;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
@@ -115,7 +115,10 @@ pub fn unused_assignments_except(params: &Parameters, root: &Token, hidden: Hidd
         Default::default()
     };
     for (name, (token, _)) in unread {
-        if reached.contains_key(name.as_str()) || set_references.contains(name) {
+        let is_a_reference = set_references
+            .iter()
+            .any(|(reference, _)| reference == name);
+        if reached.contains_key(name.as_str()) || is_a_reference {
             continue;
         }
         warn(

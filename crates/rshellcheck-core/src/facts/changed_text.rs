@@ -9,7 +9,7 @@ use crate::shells::feature::Feature;
 use regex::Regex;
 
 /// What an expansion does to the text of a variable.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Change {
     /// `${name/pattern/text}`, and `${name#pattern}` and its like, which put no text in its place.
     Replace {

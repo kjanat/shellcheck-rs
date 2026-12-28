@@ -116,7 +116,8 @@ impl Shell for Oksh {
             | Feature::BashArgv0
             | Feature::ControlCharactersInQuotes
             | Feature::ReadSubstitutionTakesTheStatus
-            | Feature::WriteSubstitutionTakesTheStatus => Support::Unknown,
+            | Feature::WriteSubstitutionTakesTheStatus
+            | Feature::ArrayIsItsFirstElement => Support::Unknown,
             Feature::LettersOutsideAsciiInNames
             | Feature::LettersOutsideAsciiWithoutBraces
             | Feature::MarksInNames

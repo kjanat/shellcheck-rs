@@ -18,8 +18,9 @@
 //! Public entry point: [`build_graph`] (Haskell `buildGraph`).
 use crate::facts::command_effects::commands_for_locals;
 use crate::facts::command_effects::declared_name;
+use crate::facts::command_effects::declares_references;
 use crate::facts::command_effects::filled_variables;
-use crate::facts::expansions::get_braced_modifier;
+use crate::facts::expansions::OtherText;
 use crate::facts::expansions::get_braced_reference;
 use crate::facts::expansions::get_index_references;
 use crate::facts::expansions::get_offset_references;
@@ -176,6 +177,8 @@ pub enum CFEffect {
     CFReadVariable(String),
     /// Write a variable in the current scope.
     CFWriteVariable(String, CFValue),
+    /// Write a variable if it is empty or unset, as `${x:=1}` does.
+    CFWriteDefault(String, CFValue),
     /// Write a global variable, as `declare -g` does.
     CFWriteGlobal(String, CFValue),
     /// Write a function-local variable.
@@ -197,6 +200,9 @@ pub enum CFEffect {
     CFUndefineFunction(String),
     /// Unset a nameref with `unset -n`.
     CFUndefineNameref(String),
+    /// Let a variable that stands for another one stand for none until it gets a name, in an optional
+    /// scope.
+    CFForgetTarget(Option<Scope>, String),
     /// Usage implies that this is an array (e.g. it's expanded with index).
     CFHintArray(String),
     /// Operation implies that the variable will be defined (e.g. `[ -z "$var" ]`).
@@ -271,6 +277,8 @@ pub enum CFVariableProp {
     CFVPInteger,
     /// Declared readonly with `readonly` or `declare -r`.
     CFVPReadonly,
+    /// Another name of a variable, declared with `declare -n`.
+    CFVPReference,
 }
 
 /// `data Scope`.
@@ -1446,7 +1454,6 @@ impl Builder {
 
     async fn build_dollar_braced(&mut self, stk: &mut Stk, id: Id, op: &Token) -> Range {
         let str = oversimplify_concat(op);
-        let modifier = get_braced_modifier(self.dialect, &str);
         let reference = get_braced_reference(self.dialect, &str);
         let indices = get_index_references(self.dialect, &str);
         let offsets = get_offset_references(self.dialect, &str);
@@ -1463,17 +1470,16 @@ impl Builder {
             CFEffect::CFReadVariable(reference.clone()),
         )));
         let total_read = self.link_range(deps, read);
-        if modifier.starts_with('=') || modifier.starts_with(":=") {
-            let optional_assign = self.new_node_range(apply_single(
-                id,
-                CFEffect::CFWriteVariable(reference, CFValue::CFValueString),
-            ));
-            let result = self.new_structural_node();
-            self.link_range(optional_assign, result);
-            self.link_range(total_read, result)
-        } else {
-            total_read
-        }
+        let Some(text) = OtherText::of(op, &reference).filter(|text| text.sign == '=') else {
+            return total_read;
+        };
+        let start = CFStringPart::CFStringLiteral(text.start.to_string());
+        let parts = text.parts.iter();
+        let parts = parts.flat_map(|part| token_to_parts(self.dialect, part));
+        let value = CFValue::CFValueComputed(id, std::iter::once(start).chain(parts).collect());
+        let write = apply_single(id, CFEffect::CFWriteDefault(reference, value));
+        let write = self.new_node_range(write);
+        self.link_range(total_read, write)
     }
 
     async fn build_if(
@@ -1650,7 +1656,8 @@ impl Builder {
     ) -> Range {
         let entry = self.new_structural_node();
         let expansion = self.sequentially(stk, words).await;
-        let assignment_choice = self.new_structural_node();
+        let forget = CFEffect::CFForgetTarget(None, name.to_string());
+        let assignment_choice = self.new_node_range(apply_single(id, forget));
         let assignments: Vec<Range> = if words.is_empty() || words.iter().any(will_split) {
             vec![self.new_node_range(apply_single(
                 id,
@@ -1763,7 +1770,7 @@ impl Builder {
                 })
                 .await
             }
-            Some(name) if DECLARATION_COMMANDS.contains(&name) => {
+            Some(name) if name == "nameref" || DECLARATION_COMMANDS.contains(&name) => {
                 self.handle_declare(stk, cmd_id, name, words).await
             }
             Some("shopt") if names_word(words, "localvar_inherit") => {
@@ -1969,6 +1976,9 @@ impl Builder {
         if unset_options.contains('x') {
             removed_props.insert(CFVariableProp::CFVPExport);
         }
+        if unset_options.contains('n') {
+            removed_props.insert(CFVariableProp::CFVPReference);
+        }
 
         let (writer, scope): (fn(String, CFValue) -> CFEffect, _) = if global {
             (CFEffect::CFWriteGlobal, Some(Scope::GlobalScope))
@@ -2094,6 +2104,9 @@ fn declared_properties(command: &str, opts: &[String]) -> BTreeSet<CFVariablePro
     if (has("r") || command == "readonly") && !has("f") && !has("F") {
         properties.insert(CFVariableProp::CFVPReadonly);
     }
+    if declares_references(command, has("n")) {
+        properties.insert(CFVariableProp::CFVPReference);
+    }
     properties
 }
 
@@ -2116,6 +2129,10 @@ fn to_effects(
     {
         out.evaluated.extend(indices.iter().cloned());
         out.evaluated.push(value.clone());
+        if added_props.contains(&CFVariableProp::CFVPReference) {
+            let forget = CFEffect::CFForgetTarget(sc, var.clone());
+            out.assignments.push(IdTagged::new(a.id, forget));
+        }
         let written = assignment_value(dialect, a.id, *mode, var, indices, value);
         out.assignments
             .push(IdTagged::new(a.id, w(var.clone(), written)));

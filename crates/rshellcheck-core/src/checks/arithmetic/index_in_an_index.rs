@@ -29,7 +29,14 @@ pub fn check_index_in_an_index(params: &Parameters, t: &Token, out: &mut Out) {
         );
     };
     // The key of an associative array is a text.
-    let is_associative = |name: &str| params.associative_arrays().contains(name);
+    let state = params.state_before(t);
+    let is_associative = |name: &str| {
+        let state = state.filter(|state| state.knows(name));
+        state.map_or_else(
+            || params.associative_arrays().contains(name),
+            |state| state.may_be_associative(name),
+        )
+    };
     let expressions = match &*t.inner {
         InnerToken::T_DollarArithmetic(inner)
         | InnerToken::T_Arithmetic(inner)

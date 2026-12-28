@@ -149,6 +149,12 @@ fn get_bats_run_variables(args: &[Token]) -> Vec<(&'static str, DataType)> {
     variables
 }
 
+/// Whether the command `name` makes its arguments other names of variables. `has_n` says whether it has
+/// the option `-n`.
+pub(crate) fn declares_references(name: &str, has_n: bool) -> bool {
+    name == "nameref" || has_n && matches!(name, "declare" | "typeset" | "local")
+}
+
 /// The variable that a word of `declare` and its like names: `x` in `x`, `x=1` and `"x=$y"`.
 pub(crate) fn declared_name(dialect: Dialect, word: &Token) -> Option<String> {
     if let InnerToken::T_Assignment { var, .. } = &*word.inner {
@@ -438,7 +444,7 @@ pub(crate) fn commands_for_locals(dialect: Dialect, t: &Token) -> &'static [&'st
         }
         InnerToken::T_Function { .. }
         | InnerToken::T_AnonymousFunction { .. }
-        | InnerToken::T_BatsTest { .. } => &["local", "declare", "typeset"],
+        | InnerToken::T_BatsTest { .. } => &["local", "declare", "typeset", "nameref"],
         _ => &[],
     }
 }
