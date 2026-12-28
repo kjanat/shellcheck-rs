@@ -2637,6 +2637,10 @@ fn a_variable_can_be_reached_by_its_name() {
         "f() { local -n r; r=$1; echo \"$r\"; }; x=1; f x",
         "x=1; y=1; declare -n r; for r in x y; do echo \"$r\"; done",
         "declare -n r=a; for r in x y; do r=1; done; echo \"$x$y\"",
+        "declare -n r; if [ $# = 0 ]; then r=x; else r=y; fi; r=5; echo \"$x$y\"",
+        "declare -n r; r=x; r=5; unset -n r; declare -n r; r=y; r=5; echo \"$x$y\"",
+        "f() { local -n r; g; r=5; }; g() { r=x; }; f; echo \"$x\"",
+        "declare -n r=x; r=y; printf -v \"$r\" 5; echo \"$y\"",
         "f() { echo \"${!1}\"; }; a=(1 2); f \"a[@]\"",
         "f() { local -n r=$1; read -r r; }; f x; echo \"$x\"",
         "f() { local -n r=$1; g r; }; g() { printf -v \"$1\" 5; }; f x; echo \"$x\"",
@@ -2651,6 +2655,12 @@ fn a_variable_can_be_reached_by_its_name() {
         ("f() { local -n r=$1; }; f x", 2034),
         // A declaration neither reads nor sets the variable.
         ("declare -n r=x; echo \"$x\"", 2154),
+        // Only the first word is a name.
+        ("declare -n r; r=x; r=y; echo \"$y\"", 2154),
+        (
+            "f() { local -n r=$1; r=y; }; g() { local -n r; r=$1; }; f x; echo \"$y\"",
+            2154,
+        ),
         (
             "f() { local -n r=$1; echo \"$r\"; }; f x; echo \"$x\"",
             2154,

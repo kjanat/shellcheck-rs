@@ -1,4 +1,5 @@
 //! The variables that a script reads or sets through their names.
+use super::extensions::always_runs_in;
 use crate::analyzer_lib::Parameters;
 use crate::analyzer_lib::StackData;
 use crate::analyzer_lib::arguments;
@@ -72,6 +73,11 @@ struct Function<'a> {
     own: HashSet<String>,
     /// The commands that it runs, some of which are functions.
     commands: Vec<String>,
+    /// Each word that a reference can get while it stands for nothing yet: `r=x` after
+    /// `declare -n r`. A later `r=y` sets `x`.
+    targets: Vec<(&'a str, &'a Token)>,
+    /// The references that stand for a variable, and other variables with such a name.
+    settled: HashSet<String>,
     /// Whether `$1` can be another argument than the first one.
     shifts: bool,
 }
@@ -104,6 +110,40 @@ impl<'a> Function<'a> {
                 self.commands.push(name);
             }
             _ => {}
+        }
+    }
+
+    /// Finds the `targets`, if it gets the commands of the function `around` in their order.
+    fn follow(&mut self, params: &Parameters, t: &'a Token, around: &Token) {
+        let settled: Vec<String> = match &*t.inner {
+            InnerToken::T_ForIn { var, .. } => vec![var.clone()],
+            InnerToken::T_SimpleCommand { assignments, words } if words.is_empty() => {
+                let targets = assignments.iter().filter_map(|word| match &*word.inner {
+                    InnerToken::T_Assignment { var, value, .. } => Some((var.as_str(), value)),
+                    _ => None,
+                });
+                let is_open = |(var, _): &(&str, _)| !self.settled.contains(*var);
+                let targets: Vec<_> = targets.filter(is_open).collect();
+                self.targets.extend(&targets);
+                targets.iter().map(|(var, _)| (*var).to_string()).collect()
+            }
+            InnerToken::T_SimpleCommand { .. } => {
+                for name in open_references(t) {
+                    self.settled.remove(&name);
+                }
+                let is_reference = get_command_name(t).is_some_and(|name| is_reference(t, &name));
+                let words = arguments(t).iter();
+                let names = words.filter_map(|word| match &*word.inner {
+                    InnerToken::T_Assignment { var, .. } => Some(var.clone()),
+                    _ if !is_reference && makes_local(params, t) => get_literal_string(word),
+                    _ => None,
+                });
+                names.collect()
+            }
+            _ => return,
+        };
+        if !settled.is_empty() && always_runs_in(params, around, t) {
+            self.settled.extend(settled);
         }
     }
 
@@ -507,13 +547,19 @@ pub(super) fn reached_by_name<'a>(
         functions: HashMap::new(),
         calls: HashMap::new(),
     };
-    let mut pending = vec![(root, None)];
-    while let Some((t, mut scope)) = pending.pop() {
+    let mut open = HashSet::new();
+    let mut pending = vec![(root, None, root)];
+    while let Some((t, mut scope, mut around)) = pending.pop() {
         if let InnerToken::T_Function { name, .. } = &*t.inner {
             scope = Some(name.as_str());
+            around = t;
         }
         let function = found.functions.entry(scope).or_default();
         function.add(params, t);
+        if !references.is_empty() {
+            function.follow(params, t, around);
+            open.extend(open_references(t));
+        }
         function
             .names
             .extend(names_used(dialect, t, access, &references, scope));
@@ -522,10 +568,19 @@ pub(super) fn reached_by_name<'a>(
         {
             found.calls.entry(name).or_default().push((scope, t));
         }
-        t.inner.for_each_child(|child| pending.push((child, scope)));
+        let next = pending.len();
+        t.inner
+            .for_each_child(|child| pending.push((child, scope, around)));
+        pending[next..].reverse();
     }
-    let names = found.functions.values_mut();
-    let names = names.flat_map(|of| std::mem::take(&mut of.names)).collect();
+    open.retain(|name| references.contains(name));
+    let mut names = Vec::new();
+    for (scope, function) in &mut found.functions {
+        names.append(&mut function.names);
+        let targets = function.targets.iter();
+        let targets = targets.filter(|(name, _)| open.contains(*name));
+        names.extend(targets.flat_map(|(_, word)| names_in(dialect, word, false, *scope)));
+    }
     found.reached(names)
 }
 
@@ -586,6 +641,16 @@ fn is_reference(command: &Token, name: &str) -> bool {
     }
 }
 
+/// The references that a command declares without a variable, as in `declare -n r`.
+fn open_references(command: &Token) -> Vec<String> {
+    if !get_command_name(command).is_some_and(|name| is_reference(command, &name)) {
+        return Vec::new();
+    }
+    let words = arguments(command).iter();
+    let words = words.filter(|word| matches!(&*word.inner, InnerToken::T_NormalWord(_)));
+    words.filter_map(get_literal_string).collect()
+}
+
 /// What those of `references` stand for that a command declares.
 fn targets<'a>(
     command: &'a Token,
@@ -599,6 +664,12 @@ fn targets<'a>(
         })
 }
 
+/// The names that a word can be, or can have in its code.
+fn names_in<'a>(dialect: Dialect, word: &Token, is_code: bool, scope: Scope<'a>) -> Vec<Name<'a>> {
+    let texts = texts(dialect, word, scope).into_iter();
+    texts.map(|pieces| Name { pieces, is_code }).collect()
+}
+
 /// The names of the variables that `t` can read, or can set, other than those it simply names itself.
 fn names_used<'a>(
     dialect: Dialect,
@@ -607,12 +678,7 @@ fn names_used<'a>(
     references: &HashSet<String>,
     scope: Scope<'a>,
 ) -> Vec<Name<'a>> {
-    let in_word = |word: &Token, is_code: bool| {
-        let texts = texts(dialect, word, scope).into_iter();
-        texts
-            .map(|pieces| Name { pieces, is_code })
-            .collect::<Vec<_>>()
-    };
+    let in_word = |word: &Token, is_code: bool| names_in(dialect, word, is_code, scope);
     let in_words = |words: &mut dyn Iterator<Item = &Token>, is_code: bool| -> Vec<Name<'a>> {
         let has_a_value = |name: &Name| !name.pieces.iter().all(Piece::is_shown);
         words
@@ -667,13 +733,6 @@ fn names_used<'a>(
                     if is_reference(t, &name) {
                         // The script can show this name itself.
                         names.extend(targets(t, references).flat_map(|word| in_word(word, false)));
-                        // `r=x` can follow a `declare -n r`.
-                        let declared = args.iter().filter(is_a_word).filter_map(get_literal_string);
-                        let used = declared.filter(|name| references.contains(name));
-                        names.extend(used.map(|name| Name {
-                            pieces: vec![Piece::Value(name, scope)],
-                            is_code: false,
-                        }));
                     }
                     names
                 }

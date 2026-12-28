@@ -23,7 +23,8 @@
 - SC9004, an error for an assignment to something that is no variable, as in `$((n % 2 = 0))`.
 - SC9005, an error for text behind a name that no shell can expand, as in `${a b}` and `${a!}`.
 - SC9006, a warning for an index in an index next to a `$` expansion, as in `$((a[b[0]] + $i))`. Bash 5.2 to
-  5.3.2 stops there, and at `[[ a[b[0]] -gt 1 ]]`. Write `a[$((b[0]))]`.
+  5.3.2 stops there, and at `[[ a[b[0]] -gt 1 ]]`. Write `a[$((b[0]))]`, which the
+  shell reads before the rest.
 - `DetailedParse::here_documents` has the place of the word and the text of each here document.
 - `rshellcheck_core::cfg::build_graph_as` and `cfg_analysis::analyze_control_flow_as` take the dialect
   of the script. The functions without `_as` always read the variable names of bash.

@@ -746,7 +746,7 @@ impl Cleanups {
 }
 
 /// Whether the shell runs `command` each time that it runs `scope`, as far as it comes.
-fn always_runs_in(params: &Parameters, scope: &Token, command: &Token) -> bool {
+pub(super) fn always_runs_in(params: &Parameters, scope: &Token, command: &Token) -> bool {
     path_iter(params, command)
         .skip(1)
         .take_while(|parent| parent.id() != scope.id())
