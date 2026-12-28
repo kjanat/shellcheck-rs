@@ -754,11 +754,9 @@ const WITHHELD: &[(&Deviation, &[i64], OwnWarnings)] = &[
         &[2034, 2153, 2154],
         rshellcheck_core::analytics::withheld_rc_common_warnings,
     ),
-    (
-        &VARIABLES_BY_NAME,
-        &[2034, 2153, 2154],
-        rshellcheck_core::analytics::withheld_warnings_by_name,
-    ),
+    (&VARIABLES_BY_NAME, &[2034, 2153, 2154], |params| {
+        rshellcheck_core::analytics::variables_by_name(params).withheld
+    }),
     (
         &EQUAL_CONSTANTS,
         &[2055, 2056, 2252, 2333, 2334],
@@ -784,6 +782,9 @@ const ADDED: &[(&Deviation, &[i64], OwnWarnings)] = &[
         &[9002],
         rshellcheck_core::analytics::cleanup_trap_warnings,
     ),
+    (&VARIABLES_BY_NAME, &[2153, 2154], |params| {
+        rshellcheck_core::analytics::variables_by_name(params).added
+    }),
     (&ARRAYS_BY_FLOW, &ARRAY_CODES, |params| {
         rshellcheck_core::analytics::arrays_by_flow(params).added
     }),
@@ -9019,6 +9020,7 @@ mod tests {
             ),
             // The function leaves the text of the script as it is.
             ("b='a b'\nf() { local b=1; }\nf\necho $b\n", false),
+            ("f() { b='a b'; local b=1; }\nf\necho $b\n", false),
         ] {
             let (port, oracle) = both(script, shell, &runner);
             let quotes = |keys: &[CommentKey]| codes(keys).contains(&2086);
@@ -9052,6 +9054,7 @@ mod tests {
         let of_mksh = ["added-dialect", "by-shell"].as_slice();
         let when_it_runs = ["refused-when-it-runs"].as_slice();
         let by_name = ["variables-by-name"].as_slice();
+        let twice_by_name = ["variables-by-name"; 2].as_slice();
         for (shell, script, classes) in [
             (Some("busybox"), "read -d x a; echo \"$a\"\n", by_shell),
             (Some("busybox"), "[ -o errexit ]\n", by_shell),
@@ -9080,6 +9083,12 @@ mod tests {
                 Some("bash"),
                 "f() { local -n r=$1; r=1; }; f x; echo \"$x\"\n",
                 by_name,
+            ),
+            // The oracle warns inside the subshell, and the port behind it.
+            (
+                Some("bash"),
+                "n=a; (printf -v \"$n\" b; echo \"$a\"); echo \"$a\"\n",
+                twice_by_name,
             ),
         ] {
             let port = crate::port_keys(script, "-", shell).expect("port");
@@ -9135,6 +9144,8 @@ mod tests {
         let keyed = "declare -A a=([x]=1); b=(0); echo \"$((a[b[0]] + $#))\"\n";
         let tested =
             "declare -A a=([x]=1); b=(0); [[ \"a[b[0]]\" -gt 1 ]]; echo \"${a[x]}${b[0]}\"\n";
+        let as_text = "a=(1) b=(0); [[ \"a[b[0]]\" = 1 ]]; echo \"${a[0]}${b[0]}\"\n";
+        let as_a_number = "a=(1) b=(0); [[ \"a[b[0]]\" -eq 1 ]]; echo \"${a[0]}${b[0]}\"\n";
         for (script, finding, is_explained) in [
             (right, at(right, "b[0]"), true),
             (right, at(right, "a[b[0]]"), false),
@@ -9160,6 +9171,9 @@ mod tests {
             ),
             (keyed, at(keyed, "b[0]"), false),
             (tested, at(tested, "\"a[b[0]]\""), false),
+            // Bash compares the text.
+            (as_text, at(as_text, "\"a[b[0]]\""), false),
+            (as_a_number, at(as_a_number, "\"a[b[0]]\""), true),
         ] {
             let (port, oracle) = both(script, Some("bash"), &runner);
             let mut port = port;

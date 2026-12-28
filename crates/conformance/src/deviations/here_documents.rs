@@ -156,10 +156,18 @@ pub(super) fn text_at_another_place(
     })
 }
 
+/// The message of an SC1044 in three parts. The second one is the end token as the message shows it.
+fn around_the_end_token(key: &CommentKey) -> Option<[&str; 3]> {
+    const BEFORE: &str = "end token `";
+    let start = key.message.find(BEFORE)? + BEFORE.len();
+    let end = key.message.rfind("' in the here document")?;
+    let token = key.message.get(start..end)?;
+    Some([&key.message[..start], token, &key.message[end..]])
+}
+
 /// The end token that an SC1044 names.
 fn end_token_in(key: &CommentKey) -> Option<String> {
-    let (_, token) = key.message.split_once("end token `")?;
-    let (token, _) = token.rsplit_once("' in the here document")?;
+    let [_, token, _] = around_the_end_token(key)?;
     // The message shows a carriage return as text.
     Some(token.replace("\\r", "\r"))
 }
@@ -189,10 +197,16 @@ pub(super) fn end_token_of_bash(
     {
         return None;
     }
+    let [_, token, _] = around_the_end_token(ours)?;
+    let [before, _, behind] = around_the_end_token(theirs)?;
+    let message = format!("{before}{token}{behind}");
+    if message != ours.message {
+        return None;
+    }
     let renamed = |key: &CommentKey| {
         if key == theirs {
             CommentKey {
-                message: ours.message.clone(),
+                message: message.clone(),
                 ..key.clone()
             }
         } else {
@@ -685,6 +699,33 @@ mod tests {
                     };
                     assert_eq!(sanctions(port, oracle, Some(&runner)), [""; 0], "{script}");
                 }
+            }
+        }
+    }
+
+    /// Only the end token in the message is that of bash. The rest is as the oracle writes it.
+    #[test]
+    fn another_end_token_explains_no_other_message() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        for script in [
+            "#!/bin/bash\ncat <<E'\r'\nx\n",
+            "#!/bin/bash\ncat <<'\r'E\nx\nE\n",
+        ] {
+            let port = crate::port_keys(script, "-", None).expect("port");
+            let (comments, _) = runner.check_one(script, None).expect("oracle runs");
+            let oracle = crate::oracle_keys(&comments);
+            let sanctions = |port: &[CommentKey]| {
+                ids(&sanctioned(script, "-", None, port, &oracle, Some(&runner)))
+            };
+            assert_eq!(sanctions(&port), ["here-document-text"], "{script:?}");
+            for (from, to) in [("Couldn't", "Could"), ("in the", "in no"), ("E", "F")] {
+                let mut changed = port.clone();
+                let named = changed.iter_mut().find(|key| key.code == NO_END_TOKEN);
+                let named = named.expect("the finding");
+                named.message = named.message.replace(from, to);
+                assert_eq!(sanctions(&changed), [""; 0], "{script:?} {from}");
             }
         }
     }

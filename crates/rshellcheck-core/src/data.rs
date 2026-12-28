@@ -391,7 +391,7 @@ pub(crate) const BINARY_OPERATORS: [&str; 15] = [
 ];
 
 /// `arithmeticBinaryTestOps`.
-pub(crate) const ARITHMETIC_BINARY_TEST_OPS: &[&str] = BINARY_OPERATORS.split_at(6).0;
+pub const ARITHMETIC_BINARY_TEST_OPS: &[&str] = BINARY_OPERATORS.split_at(6).0;
 
 /// `ShellCheck.Data.binaryTestOps`: also the operators that no shell has, and those of `[ .. ]`
 /// behind a backslash.

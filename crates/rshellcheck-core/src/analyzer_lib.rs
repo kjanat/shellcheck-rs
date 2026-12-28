@@ -2089,15 +2089,24 @@ fn read_set(dialect: Dialect, mut words: &[Token]) -> (Vec<SetOption>, Option<&[
             continue;
         }
         for letter in letters.chars() {
-            let name = words.split_first().filter(|_| letter == 'o');
-            if let Some((_, rest)) = name {
+            let behind = words.split_first().filter(|_| letter == 'o');
+            let mut name = behind.map(|(name, _)| ast_lib::oversimplify_concat(name));
+            let is_an_option = |name: &String| name.starts_with(['-', '+']);
+            if dialect.reads_an_option_behind_set_o() {
+                name = name.filter(|name| !is_an_option(name));
+            }
+            if let Some((_, rest)) = behind.filter(|_| name.is_some()) {
                 words = rest;
             }
-            let name = name.map(|(name, _)| ast_lib::oversimplify_concat(name));
+            let of_a_name = name.as_ref().and_then(|name| {
+                let mut letters = name.strip_prefix(['-', '+'])?.chars();
+                letters.next().filter(|_| letters.next().is_none())
+            });
+            let of_a_name = of_a_name.filter(|_| dialect.has_letters_for_names_of_options());
             options.push(SetOption {
                 is_on: text.starts_with('-'),
-                letter,
-                name,
+                letter: of_a_name.unwrap_or(letter),
+                name: name.filter(|_| of_a_name.is_none()),
             });
         }
         // `set -A a x` fills the array `a` in ksh and zsh.
@@ -2786,7 +2795,7 @@ mod set_option_tests {
 
     #[test]
     fn set_with_the_name_of_an_option() {
-        use Dialect::{Bash, Ksh, Yash, Zsh};
+        use Dialect::{Bash, Dash, Ksh, Mksh, Yash, Zsh};
         for (dialect, script, is_on) in [
             (Ksh, "set --errexit", true),
             (Yash, "set --errexit a", true),
@@ -2799,6 +2808,19 @@ mod set_option_tests {
             (Bash, "set -o errex", false),
             (Zsh, "set --errexit", false),
             (Zsh, "set -o errex", false),
+            // The option behind `-o` is no name in the first two.
+            (Bash, "set -o -e", true),
+            (Bash, "set +o -e", true),
+            (Bash, "set -eo +e", false),
+            (Bash, "set -o -o errexit", true),
+            (Bash, "set -oo errexit nounset", true),
+            (Bash, "set -o -- -e", false),
+            (Ksh, "set -o -e", true),
+            (Mksh, "set -o +e", true),
+            (Mksh, "set +o -e", false),
+            (Dash, "set -o -e", false),
+            (Yash, "set -o -e", false),
+            (Zsh, "set -o -e", false),
         ] {
             assert_eq!(
                 contains_set_e(dialect, &root(script)),

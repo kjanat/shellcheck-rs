@@ -2318,8 +2318,10 @@ sets `v_a` and `v_b`.
 
 **Port: diverges.** Deviation `variables-by-name`. The port follows a name through the arguments of a
 function, a nameref, `eval`, `printf -v`, `read`, `${!name}` and an array of names. It gives none of
-these warnings. The harness removes one of them from the oracle's findings when
-`withheld_warnings_by_name` in `crates/rshellcheck-core/src/analytics/by_name.rs` reports the same one.
+these warnings. Where only a subshell sets the variable, as in `(printf -v "$n" 5; echo "$x"); echo "$x"`,
+it warns at the first place that the subshell does not come to: the last `$x` here, which bash leaves
+empty. The harness accepts such a difference when `variables_by_name` in
+`crates/rshellcheck-core/src/analytics/mod.rs` reports the same one.
 
 ---
 

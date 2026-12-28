@@ -18,9 +18,9 @@ use crate::oracle::Oracle;
 /// The oracle's findings without each SC2086 that the port lacks and that the oracle gives for a
 /// `local` alone. The evidence is a twin where each `local b=$1` of that variable is `b=$1`. The
 /// value goes the same ways there, so a text that can reach the expansion does so in the twin. That
-/// needs a number from every other assignment: the twin loses the text of `b='a b'` where
-/// `f() { local b=1; }` has ended. `None`
-/// where neither tool drops one, or without an oracle to ask.
+/// needs a number from every assignment to another variable `b`: the twin loses the text of `b='a b'`
+/// where `f() { local b=1; }` has ended. `None` where neither tool drops one, or without an oracle to
+/// ask.
 pub(super) fn without_words_that_are_numbers(
     script: &str,
     filename: &str,
@@ -58,8 +58,8 @@ pub(super) fn without_words_that_are_numbers(
     (rest.len() < oracle.len()).then_some(rest)
 }
 
-/// Whether the variable `name` gets nothing but numbers outside the functions that have one of their
-/// own.
+/// Whether the variable `name` gets nothing but numbers where it is not that of a `local` before it in
+/// the same function.
 fn has_only_numbers_elsewhere(
     script: &str,
     filename: &str,
@@ -79,14 +79,11 @@ fn has_only_numbers_elsewhere(
         }
         _ => false,
     };
-    let assignments = || {
-        params.variable_flow.iter().filter_map(|data| match data {
-            StackData::Assignment(base, place, var, _) if var == name => Some((base, place)),
-            _ => None,
-        })
-    };
-    let locals = assignments().filter(|(base, _)| is_local(base));
-    let have_their_own: Vec<_> = locals.map(|(base, _)| function_of(base)).collect();
+    let mut assignments = params.variable_flow.iter().filter_map(|data| match data {
+        StackData::Assignment(base, place, var, _) if var == name => Some((base, place)),
+        _ => None,
+    });
+    let mut have_their_own = Vec::new();
     let is_a_number = |place: &Token| match &*place.inner {
         InnerToken::T_Assignment { value, .. } => {
             let is_calculated = matches!(&*value.inner, InnerToken::T_NormalWord(parts)
@@ -96,9 +93,14 @@ fn has_only_numbers_elsewhere(
         }
         _ => false,
     };
-    let mut elsewhere =
-        assignments().filter(|(base, _)| !have_their_own.contains(&function_of(base)));
-    Some(elsewhere.all(|(_, place)| is_a_number(place)))
+    Some(assignments.all(|(base, place)| {
+        let function = function_of(base);
+        if is_local(base) {
+            have_their_own.push(function);
+            return true;
+        }
+        have_their_own.contains(&function) || is_a_number(place)
+    }))
 }
 
 /// The script with an assignment in place of each `local` for the variable `name`. All else stands

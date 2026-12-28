@@ -83,7 +83,7 @@ fn is_run_by_rc_common(root: &Token) -> bool {
 
 /// What sets or reads a variable without its name in the script.
 #[derive(Clone, Copy)]
-struct Hidden {
+pub(super) struct Hidden {
     /// Whether `/etc/rc.common` counts.
     by_rc_common: bool,
     /// Whether `eval`, a nameref, and what else gets the name as a text, count.
@@ -101,48 +101,25 @@ impl Hidden {
     }
 }
 
-const ALL_HIDDEN: Hidden = Hidden {
+pub(super) const ALL_HIDDEN: Hidden = Hidden {
     by_rc_common: true,
     by_name: true,
 };
 
-/// The SC2034, SC2153 and SC2154 that the port withholds in a script that `/etc/rc.common` runs.
-pub(super) fn withheld_in_rc_common(params: &Parameters, out: &mut Out) {
-    if is_run_by_rc_common(&params.root) {
-        let hidden = Hidden {
-            by_rc_common: false,
-            ..ALL_HIDDEN
-        };
-        withheld_for(params, hidden, out);
-    }
-}
+pub(super) const HIDDEN_BY_RC_COMMON: Hidden = Hidden {
+    by_rc_common: true,
+    by_name: false,
+};
 
-/// The SC2034, SC2153 and SC2154 that the port withholds because the script gets at the variable
-/// through its name.
-pub(super) fn withheld_by_name(params: &Parameters, out: &mut Out) {
-    let hidden = Hidden {
-        by_name: false,
-        ..ALL_HIDDEN
-    };
-    withheld_for(params, hidden, out);
-}
+pub(super) const HIDDEN_BY_NAME: Hidden = Hidden {
+    by_rc_common: false,
+    by_name: true,
+};
 
-/// The findings that `hidden` gives and the port does not.
-fn withheld_for(params: &Parameters, hidden: Hidden, out: &mut Out) {
-    let root = &params.root;
-    let findings = |hidden| {
-        let mut found = Out::new();
-        unused_assignments_except(params, root, hidden, &mut found);
-        unassigned_references_except(params, root, hidden, &mut found, false);
-        found
-    };
-    let given = findings(ALL_HIDDEN);
-    let others = findings(hidden);
-    out.extend(
-        others
-            .into_iter()
-            .filter(|finding| !given.contains(finding)),
-    );
+/// The SC2034, SC2153 and SC2154 of a script, where the port knows of `hidden`.
+pub(super) fn check_variables_with(params: &Parameters, hidden: Hidden, out: &mut Out) {
+    unused_assignments_except(params, &params.root, hidden, out);
+    unassigned_references_except(params, &params.root, hidden, out, false);
 }
 
 pub(super) fn check_unused_assignments(params: &Parameters, root: &Token, out: &mut Out) {
@@ -214,7 +191,7 @@ fn unused_assignments_except(params: &Parameters, root: &Token, hidden: Hidden, 
         Default::default()
     };
     for (name, (token, _)) in unread {
-        if reached.contains(name.as_str()) || set_references.contains(name) {
+        if reached.contains_key(name.as_str()) || set_references.contains(name) {
             continue;
         }
         warn(
@@ -540,25 +517,37 @@ fn unassigned_references_except(
         .collect();
 
     // unassigned = readMap - writeMap - defaultAssigned, sorted by name.
+    let can_be_empty = |var: &str, place: &Token| {
+        is_exception(params, var, place) || is_guarded(params.dialect, place)
+    };
     let is_unassigned = |(var, place): &(&String, &Token)| {
         !write_map.contains(*var)
             && !default_assigned.contains(var.as_str())
             && !set_elsewhere.contains(&var.as_str())
             && crate::cfg::is_variable_name(params.dialect, var)
-            && !is_exception(params, var, place)
-            && !is_guarded(params.dialect, place)
+            && !can_be_empty(var, place)
     };
     let unassigned: Vec<_> = read_map.iter().filter(is_unassigned).collect();
     let names = unassigned.iter().map(|(var, _)| var.as_str()).collect();
     let reached = if hidden.by_name {
         reached_by_name(params, Access::Write, &names)
     } else {
-        std::collections::HashSet::new()
+        std::collections::HashMap::new()
     };
-    for (var, place) in unassigned {
-        if reached.contains(var.as_str()) {
+    for (var, first) in unassigned {
+        // Where a subshell sets the variable, the first place that this doesn't come to.
+        let place = reached.get(var.as_str()).map_or(Some(first), |shells| {
+            let places = flow.iter().filter_map(|sd| match sd {
+                StackData::Reference(_, place, name) if name == var => Some(place),
+                _ => None,
+            });
+            places
+                .filter(|place| !can_be_empty(var, place))
+                .find(|place| !shells.can_come_to(params, place))
+        });
+        let Some(place) = place else {
             continue;
-        }
+        };
         if include_globals || is_local(var) {
             // SC2154
             let optional_tip = if COMMON_COMMANDS.contains(&var.as_str()) {

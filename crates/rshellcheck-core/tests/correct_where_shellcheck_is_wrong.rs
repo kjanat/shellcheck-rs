@@ -2780,6 +2780,8 @@ fn a_name_can_have_text_around_it() {
         "(declare -n r; r=x; r=5); echo \"$x\"",
         "f() { set -e; printf -v \"$1\" 5; }; f x y; echo \"$x$y\"",
         "f() { set +eo pipefail; printf -v \"$1\" 5; }; f x y; echo \"$x$y\"",
+        "n=x; echo \"$x\"; (printf -v \"$n\" 5; echo \"$x\")",
+        "n=x; (printf -v \"$n\" 5; echo \"$x\"); echo \"$x\"",
     ] {
         assert!(codes(Shell::Bash, script).contains(&2154), "{script}");
     }
@@ -3115,6 +3117,8 @@ fn a_here_document_in_a_trap_has_its_place_in_the_script() {
     // The parser reads an index twice.
     assert_eq!(documents("a[$(cat <<E\n1\nE\n)]=x\n").len(), 1);
     assert_eq!(documents("let $(cat <<E\n1\nE\n)\n").len(), 1);
+    // The comment makes it read the word again.
+    assert_eq!(documents("let $(cat <<E\n1\nE\n) # c\n").len(), 1);
     // The parser stops in the text of the first one.
     let both = documents("cat <<A <<'B'\n$(( \nA\n");
     let ends: Vec<_> = both.iter().map(|document| &document.end_token).collect();
@@ -3383,7 +3387,16 @@ fn code_for_eval_reads_what_it_expands() {
         ("m=1; f() { eval \"echo $1\"; }; f '$m'", true),
         ("m=1; f() { eval \"$1\"; }; f 'echo $m'", true),
         ("m=1; f() { echo \"${!1}\"; }; eval 'f m'", true),
+        (
+            "m=1; f() { c='echo \"$NAME\"'; eval \"${c//NAME/$1}\"; }; f m",
+            true,
+        ),
+        (
+            "m=1; f() { c='echo \"$m$NAME\"'; eval \"${c//NAME/${1:-x}}\"; }; f",
+            true,
+        ),
         ("m=1; eval 'echo m'", false),
+        ("m=1; n=m; eval \"echo $n\"", false),
         ("m=1; eval \"echo '\\$m'\"", false),
         ("m=1; eval 'echo \\$m'", false),
     ] {
@@ -3401,6 +3414,15 @@ fn a_changed_name_is_the_name_of_another_variable() {
         ("f() { printf -v \"${1#m}\" 5; }; f m", false),
         ("f() { printf -v \"${1%%x}\" 5; }; f mx", true),
         ("f() { printf -v \"${1,,}\" 5; }; f M", true),
+        ("f() { printf -v \"${1/m/n}\" 5; }; f m", false),
+        ("f() { printf -v \"${1/n/m}\" 5; }; f n", true),
+        ("f() { printf -v \"${1/n/$2}\" 5; }; f n m", true),
+        ("f() { printf -v \"${1/m/$2}\" 5; }; f m n", false),
+        ("f() { printf -v \"${1//[^a-z]/_}\" 5; }; f m", true),
+        ("f() { printf -v \"${1##*/}\" 5; }; f a/b/m", true),
+        ("f() { n=$1-x; printf -v \"${n%-*}\" 5; }; f m", true),
+        ("f() { printf -v \"${1:0:1}\" 5; }; f mist", true),
+        ("f() { printf -v \"${1#$2}\" 5; }; f m", false),
         ("f() { printf -v \"${1^^}\" 5; }; f m", false),
         ("f() { n=pre_$1; printf -v \"${n#pre_}\" 5; }; f m", true),
         ("f() { n=${1#a_}; printf -v \"${n%_b}\" 5; }; f a_m_b", true),
@@ -3450,6 +3472,35 @@ fn a_reference_keeps_its_variable() {
         let warns = codes(Shell::Bash, &script).contains(&2154);
         assert_eq!(warns, !sets, "{script}");
     }
+}
+
+/// A `local` of the same name hides a reference from the commands behind it.
+#[test]
+fn a_local_variable_can_hide_a_reference() {
+    for (function, sets) in [
+        ("local r=v", false),
+        ("local r; r=v", false),
+        ("local r; (r=v)", false),
+        ("local r; read -r r", false),
+        ("local r; g r", false),
+        ("declare r=v", false),
+        ("r=v", true),
+        ("g r", true),
+        ("r=v; local r=w", true),
+        ("if [ \"$1\" ]; then local r; fi; r=v", true),
+        ("(local r); r=v", true),
+        ("local r; declare -n r=m; r=v", true),
+        ("declare -g r=v", true),
+    ] {
+        let script = format!(
+            "declare -n r=m; g() {{ local -n q=$1; q=v; }}; f() {{ {function}; }}; f; echo \"$m\""
+        );
+        let warns = codes(Shell::Bash, &script).contains(&2154);
+        assert_eq!(warns, !sets, "{script}");
+    }
+    // The value is still that of the reference.
+    let reads = "m=1; declare -n r=m; f() { local r=$r; echo \"$r\"; }; f";
+    assert!(!codes(Shell::Bash, reads).contains(&2034));
 }
 
 /// Zsh runs `() { ..; } a b` with arguments and local variables of its own.

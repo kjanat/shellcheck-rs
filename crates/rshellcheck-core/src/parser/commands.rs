@@ -1663,6 +1663,8 @@ impl Parser {
             }
             let m = self.mark();
             if kind == CmdSuffix::Let {
+                let pending = self.pending_heredocs.clone();
+                let bodies = self.heredoc_bodies.len();
                 // The future of every other command stays small.
                 let read = stk.run(|stk| self.read_let_expression(stk)).await;
                 if let Some(expression) = read {
@@ -1671,6 +1673,8 @@ impl Parser {
                 }
                 // `try readLetExpression` rewinds, and `readCmdWord` reads the word for what it is.
                 self.reset(m);
+                self.pending_heredocs = pending;
+                self.heredoc_bodies.truncate(bodies);
             }
             self.skip_annotation_and_warn();
             if let Ok(w) = self.read_normal_word(stk).await {

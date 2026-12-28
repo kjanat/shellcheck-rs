@@ -13,6 +13,7 @@ use crate::interface::PositionedComment;
 
 pub(crate) mod arithmetic;
 mod by_name;
+mod changed_text;
 pub(crate) mod commands;
 pub(crate) mod common;
 pub(crate) mod conditions;
@@ -65,14 +66,23 @@ pub fn cleanup_trap_warnings(params: &Parameters) -> Vec<PositionedComment> {
 /// sets the variable.
 #[must_use]
 pub fn withheld_rc_common_warnings(params: &Parameters) -> Vec<PositionedComment> {
-    findings_of(params, |out| flow::withheld_in_rc_common(params, out))
+    variables_without(params, flow::HIDDEN_BY_NAME).withheld
 }
 
-/// The SC2034, SC2153 and SC2154 that the port withholds because the script reads or sets the variable
-/// through its name, as `eval "$1=x"` does.
+/// SC2034, SC2153 and SC2154 where the script reads or sets the variable through its name, as
+/// `eval "$1=x"` does. Where only a subshell does, the port gives them for the first other place.
 #[must_use]
-pub fn withheld_warnings_by_name(params: &Parameters) -> Vec<PositionedComment> {
-    findings_of(params, |out| flow::withheld_by_name(params, out))
+pub fn variables_by_name(params: &Parameters) -> Difference {
+    variables_without(params, flow::HIDDEN_BY_RC_COMMON)
+}
+
+/// Where SC2034, SC2153 and SC2154 differ from those of a port that only knows of `hidden`.
+fn variables_without(params: &Parameters, hidden: flow::Hidden) -> Difference {
+    Difference::between(
+        params,
+        |out| flow::check_variables_with(params, flow::ALL_HIDDEN, out),
+        |out| flow::check_variables_with(params, hidden, out),
+    )
 }
 
 /// The warnings "always true" and "always false" that the port withholds because both constants are

@@ -1,9 +1,11 @@
 //! Expansions and arithmetic that the shell reads and then refuses when the command runs, as in
 //! `${a;b}` and `$((2 = a))`. Upstream has no code for them. The port has SC9004, SC9005 and SC9006.
 
+use rshellcheck_core::ast::ConditionType;
 use rshellcheck_core::ast::InnerToken;
 use rshellcheck_core::ast::Token;
 use rshellcheck_core::ast_lib::get_literal_string;
+use rshellcheck_core::data::ARITHMETIC_BINARY_TEST_OPS;
 
 use super::Lines;
 use super::interpreter;
@@ -179,7 +181,13 @@ fn indices_in_an_index(
                     }
                 }
             }
-            InnerToken::TC_Binary { lhs, rhs, .. } => {
+            // Bash compares the text with the other operators, and in `[ .. ]`.
+            InnerToken::TC_Binary {
+                typ: ConditionType::DoubleBracket,
+                op,
+                lhs,
+                rhs,
+            } if ARITHMETIC_BINARY_TEST_OPS.contains(&op.as_str()) => {
                 for operand in [lhs, rhs] {
                     let text = place(operand, true);
                     let text = text.and_then(|place| lines.text_of((place.start, place.end)));

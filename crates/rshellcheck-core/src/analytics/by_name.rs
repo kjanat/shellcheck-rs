@@ -1,4 +1,6 @@
 //! The variables that a script reads or sets through their names.
+use super::changed_text::Change;
+use super::changed_text::before_the_new_text;
 use super::extensions::always_runs_in;
 use crate::analyzer_lib::Parameters;
 use crate::analyzer_lib::Placed;
@@ -27,7 +29,6 @@ use crate::dialect::Dialect;
 use crate::interface::ExtendedAnalysisMode;
 use crate::parser::ParseSpec;
 use crate::parser::parse_script_as;
-use std::cell::LazyCell;
 use std::collections::HashMap;
 use std::collections::HashSet;
 
@@ -57,9 +58,14 @@ type Place<'a> = (Scope<'a>, Option<Id>);
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum Piece<'a> {
     Text(String),
-    /// What a variable or a parameter holds in a function, with what the expansion does to that. `@`
-    /// is any of the parameters.
-    Value(String, Scope<'a>, Vec<Change>),
+    /// What a variable or a parameter holds in a function. `@` is any of the parameters.
+    Value(String, Scope<'a>),
+    /// What an expansion does to a text, where that has a value in it, or the new text in it has one.
+    Changed {
+        text: Vec<Self>,
+        change: Change,
+        new: Vec<Self>,
+    },
     /// A number, as `$#` gives.
     Number,
     /// Any text at all.
@@ -68,105 +74,68 @@ enum Piece<'a> {
     Hidden,
 }
 
-impl Piece<'_> {
+impl<'a> Piece<'a> {
     const fn is_shown(&self) -> bool {
         matches!(self, Self::Text(_))
     }
-}
 
-/// What an expansion does to the text of a variable.
-#[derive(Clone, PartialEq, Eq, Hash)]
-enum Change {
-    /// `${name#text}`.
-    WithoutStart(String),
-    /// `${name%text}`.
-    WithoutEnd(String),
-    /// `${name^^}`.
-    Upper,
-    /// `${name,,}`.
-    Lower,
-}
-
-impl Change {
-    /// What the modifier of a `${..}` does, or `None` where the text stays as it is. An error where
-    /// that depends on more, as in `${name#$x}` and `${name/a*/b}`.
-    fn of(modifier: &str, is_literal: bool) -> Result<Option<Self>, ()> {
-        // `${a[0]#b}`.
-        let modifier = modifier.strip_prefix('[').map_or(modifier, |index| {
-            index.split_once(']').map_or("", |(_, behind)| behind)
-        });
-        if modifier.is_empty()
-            || modifier
-                .trim_start_matches(':')
-                .starts_with(['-', '=', '+', '?'])
-        {
-            return Ok(None);
-        }
-        let without = |sign: char, change: fn(String) -> Self| {
-            let text = modifier.strip_prefix(sign)?;
-            let text = text.strip_prefix(sign).unwrap_or(text);
-            let is_a_pattern = text.contains(['*', '?', '[', '(', '\\']);
-            (is_literal && !is_a_pattern).then(|| change(text.to_string()))
-        };
-        let change = match modifier {
-            "^^" => Some(Self::Upper),
-            ",," => Some(Self::Lower),
-            _ => without('#', Self::WithoutStart).or_else(|| without('%', Self::WithoutEnd)),
-        };
-        change.map(Some).ok_or(())
-    }
-
-    /// What it makes of a text.
-    fn make<'a>(&self, pieces: Vec<Piece<'a>>) -> Vec<Piece<'a>> {
-        let mut pieces = in_one_text(pieces);
-        let (at, text) = match self {
-            Self::Upper | Self::Lower => {
-                for piece in &mut pieces {
-                    match piece {
-                        Piece::Text(text) if *self == Self::Upper => *text = text.to_uppercase(),
-                        Piece::Text(text) => *text = text.to_lowercase(),
-                        Piece::Value(.., changes) => changes.push(self.clone()),
-                        Piece::Number | Piece::Unknown | Piece::Hidden => {}
-                    }
-                }
-                return pieces;
+    /// The first value in it that `is_it` holds for.
+    fn value(&self, is_it: &impl Fn(&str) -> bool) -> Option<(&String, &Scope<'a>)> {
+        match self {
+            Self::Value(value, scope) => is_it(value).then_some((value, scope)),
+            Self::Changed { text, new, .. } => {
+                let mut pieces = text.iter().chain(new);
+                pieces.find_map(|piece| piece.value(is_it))
             }
-            Self::WithoutStart(text) => (0, text),
-            Self::WithoutEnd(text) => (pieces.len().saturating_sub(1), text),
-        };
-        let is_all = pieces.len() == 1;
-        let is_at_the_start = matches!(self, Self::WithoutStart(_));
-        match pieces.get_mut(at) {
-            None => {}
-            Some(Piece::Text(shown)) => {
-                let (rest, can_go_on) = if is_at_the_start {
-                    (shown.strip_prefix(&**text), text.starts_with(&**shown))
-                } else {
-                    (shown.strip_suffix(&**text), text.ends_with(&**shown))
-                };
-                if let Some(rest) = rest {
-                    *shown = rest.to_string();
-                } else if can_go_on && !is_all {
-                    pieces[at] = Piece::Hidden;
+            Self::Text(_) | Self::Number | Self::Unknown | Self::Hidden => None,
+        }
+    }
+}
+
+/// What `change` makes of the text, with `new` in the place of what it takes out. A value in them has to
+/// be filled in first.
+fn changed<'a>(text: Vec<Piece<'a>>, change: &Change, new: Vec<Piece<'a>>) -> Vec<Piece<'a>> {
+    let is_a_value = |piece: &Piece| matches!(piece, Piece::Value(..) | Piece::Changed { .. });
+    if text.iter().chain(&new).any(is_a_value) {
+        let change = change.clone();
+        return vec![Piece::Changed { text, change, new }];
+    }
+    if change.counts() && !text.iter().all(Piece::is_shown) {
+        return vec![Piece::Hidden];
+    }
+    // Each piece that is no text gets a character that no name has.
+    let mut others = HashMap::new();
+    let mut signs = '\u{F0000}'..='\u{FFFFD}';
+    let mut with_signs = |pieces: Vec<Piece<'a>>| {
+        let mut text = String::new();
+        for piece in pieces {
+            match piece {
+                Piece::Text(shown) => text.push_str(&shown),
+                piece => {
+                    let sign = signs.next()?;
+                    others.insert(sign, piece);
+                    text.push(sign);
                 }
             }
-            Some(Piece::Value(.., changes)) if is_all => changes.push(self.clone()),
-            Some(piece) => *piece = Piece::Hidden,
         }
-        pieces
-    }
-}
-
-/// The same text, where no two shown parts stand behind each other.
-fn in_one_text(pieces: Vec<Piece>) -> Vec<Piece> {
-    let mut joined: Vec<Piece> = Vec::with_capacity(pieces.len());
-    for piece in pieces {
-        match (joined.last_mut(), piece) {
-            (Some(Piece::Text(before)), Piece::Text(text)) => before.push_str(&text),
-            (_, piece) => joined.push(piece),
+        Some(text)
+    };
+    let made = with_signs(text)
+        .zip(with_signs(new))
+        .and_then(|(text, new)| change.make(&text, &new));
+    let Some(made) = made else {
+        return vec![Piece::Hidden];
+    };
+    let mut pieces = Vec::new();
+    for part in made.split_inclusive(|c| others.contains_key(&c)) {
+        let sign = part.chars().next_back().filter(|c| others.contains_key(c));
+        let shown = sign.map_or(part, |sign| &part[..part.len() - sign.len_utf8()]);
+        if !shown.is_empty() {
+            pieces.push(Piece::Text(shown.to_string()));
         }
+        pieces.extend(sign.and_then(|sign| others.get(&sign)).cloned());
     }
-    joined
+    pieces
 }
 
 /// A text that names a variable, or that is code for the shell.
@@ -226,10 +195,7 @@ impl<'a> Function<'a> {
                         self.filled.extend(words.filter_map(get_literal_string));
                     }
                     _ if makes_local(params, t) => {
-                        self.own.extend(words.filter_map(|word| match &*word.inner {
-                            InnerToken::T_Assignment { var, .. } => Some(var.clone()),
-                            _ => get_literal_string(word),
-                        }));
+                        self.own.extend(words.filter_map(declared_name));
                     }
                     _ => {}
                 }
@@ -304,35 +270,42 @@ struct Names<'a> {
     functions: HashMap<Scope<'a>, Function<'a>>,
     /// The calls of each function, with the place that they stand in.
     calls: HashMap<Scope<'a>, Vec<(Place<'a>, &'a Token)>>,
-    /// The subshells of the script.
-    shells: HashMap<Id, &'a Token>,
 }
 
-/// Where the script reads its variables.
+/// The shells that do something with a variable through its name.
 #[derive(Default)]
-struct Reads<'a> {
-    shells: HashSet<(Id, &'a str)>,
-    functions: HashMap<&'a str, HashSet<Id>>,
+pub(super) struct Shells {
+    /// The shell that runs the script.
+    has_the_outer_one: bool,
+    subshells: HashSet<Id>,
 }
 
-impl Reads<'_> {
-    /// Whether the subshell can read the variable: in itself, or in a function that it can call.
-    fn can_be_in(&self, params: &Parameters, shell: &Token, variable: &str) -> bool {
-        let is_around = |function: &Id| path_iter(params, shell).any(|t| t.id() == *function);
-        self.shells.contains(&(shell.id(), variable))
-            || self
-                .functions
-                .get(variable)
-                .is_some_and(|functions| !functions.iter().all(is_around))
+impl Shells {
+    /// Whether one of them can come to `t`: it stands in there, or in a function that the shell can
+    /// call.
+    pub(super) fn can_come_to(&self, params: &Parameters, t: &Token) -> bool {
+        if self.has_the_outer_one {
+            return true;
+        }
+        let around: Vec<_> = path_iter(params, t).collect();
+        let is_function = |t: &&&Token| matches!(&*t.inner, InnerToken::T_Function { .. });
+        let function = around.iter().find(is_function);
+        self.subshells.iter().any(|subshell| {
+            around.iter().any(|t| t.id() == *subshell)
+                || function.is_some_and(|function| {
+                    let subshell = params.id_map.get(subshell);
+                    let mut around = subshell.into_iter().flat_map(|t| path_iter(params, t));
+                    !around.any(|t| t.id() == function.id())
+                })
+        })
     }
 }
 
 impl<'a> Names<'a> {
     /// The variables that `names` can be, where the script shows their names.
-    fn reached(&self, names: Vec<Name<'a>>) -> HashSet<&'a str> {
+    fn reached(&self, names: Vec<Name<'a>>) -> HashMap<&'a str, Shells> {
         let params = self.params;
-        let mut found = HashSet::new();
-        let reads = LazyCell::new(|| self.reads());
+        let mut found: HashMap<&str, Shells> = HashMap::new();
         let mut done = HashSet::new();
         let mut codes = HashMap::new();
         let mut tried = 0;
@@ -350,24 +323,23 @@ impl<'a> Names<'a> {
                     continue;
                 }
                 let is_variable = |name: &str| is_variable_name(params.dialect, name);
-                let values = || {
-                    name.pieces.iter().filter_map(|piece| match piece {
-                        Piece::Value(value, scope, _) => Some((value, *scope)),
-                        Piece::Text(_) | Piece::Number | Piece::Unknown | Piece::Hidden => None,
-                    })
-                };
+                let mut pieces = name.pieces.iter();
                 // A call gives all its arguments at once, so the variables come first.
-                let next = values()
-                    .find(|(value, _)| is_variable(value))
-                    .map(|(value, scope)| (value.clone(), scope))
-                    .or_else(|| values().next().map(|(_, scope)| ("@".to_string(), scope)));
+                let next = pieces
+                    .clone()
+                    .find_map(|piece| piece.value(&is_variable))
+                    .map(|(value, scope)| (value.clone(), *scope))
+                    .or_else(|| {
+                        let (_, scope) = pieces.find_map(|piece| piece.value(&|_| true))?;
+                        Some(("@".to_string(), *scope))
+                    });
                 let Some((value, scope)) = next.filter(|_| tried < MOST_NAMES) else {
-                    let shell = name.shell.and_then(|shell| self.shells.get(&shell));
-                    let is_name = |variable: &&&str| {
-                        fits(&name.pieces, variable)
-                            && shell.is_none_or(|shell| reads.can_be_in(params, shell, variable))
-                    };
-                    found.extend(self.variables.iter().filter(is_name));
+                    let is_name = |variable: &&&str| fits(&name.pieces, variable);
+                    for variable in self.variables.iter().filter(is_name) {
+                        let shells = found.entry(variable).or_default();
+                        shells.has_the_outer_one |= name.shell.is_none();
+                        shells.subshells.extend(name.shell);
+                    }
                     continue;
                 };
                 if seen.contains(&(value.clone(), scope)) {
@@ -388,37 +360,6 @@ impl<'a> Names<'a> {
             }
         }
         found
-    }
-
-    /// The subshells and the functions that read each of the variables.
-    fn reads(&self) -> Reads<'a> {
-        let params = self.params;
-        let mut reads = Reads::default();
-        for data in &params.variable_flow {
-            let StackData::Reference(_, t, name) = data else {
-                continue;
-            };
-            let Some(variable) = self.variables.get(name.as_str()) else {
-                continue;
-            };
-            let mut function = None;
-            for parent in path_iter(params, t) {
-                if self.shells.contains_key(&parent.id()) {
-                    reads.shells.insert((parent.id(), variable));
-                }
-                if matches!(&*parent.inner, InnerToken::T_Function { .. }) {
-                    function = function.or_else(|| Some(parent.id()));
-                }
-            }
-            if let Some(function) = function {
-                reads
-                    .functions
-                    .entry(variable)
-                    .or_default()
-                    .insert(function);
-            }
-        }
-        reads
     }
 
     /// What `variable` can hold in the function `scope`.
@@ -516,19 +457,7 @@ impl<'a> Names<'a> {
 impl<'a> Name<'a> {
     /// The name with each text that `texts` gives in the place of a value.
     fn with(&self, texts: impl Fn(&str, Scope<'a>) -> Option<Vec<Vec<Piece<'a>>>>) -> Vec<Self> {
-        let filled_in = |piece: &Piece<'a>| {
-            let Piece::Value(value, scope, changes) = piece else {
-                return None;
-            };
-            let apply = |text| changes.iter().fold(text, |text, change| change.make(text));
-            Some(texts(value, *scope)?.into_iter().map(apply).collect())
-        };
-        let parts = self
-            .pieces
-            .iter()
-            .map(|piece| filled_in(piece).unwrap_or_else(|| vec![vec![piece.clone()]]));
-        let joined = joined(parts);
-        joined
+        filled_in(&self.pieces, &texts)
             .into_iter()
             .map(|pieces| Self {
                 pieces,
@@ -684,8 +613,9 @@ impl Code {
             without_flow,
         );
         let is_kept = |t: &Token| path_iter(&params, t).any(|t| params.runs_in_a_subshell(t));
-        let by_name = reached_by_name(&params, access, variables);
-        let mut names: HashSet<_> = by_name.into_iter().map(str::to_string).collect();
+        let by_name = reached_by_name(&params, access, variables).into_iter();
+        let by_name = by_name.filter(|(_, shells)| shells.has_the_outer_one);
+        let mut names: HashSet<_> = by_name.map(|(name, _)| name.to_string()).collect();
         for data in &params.variable_flow {
             match data {
                 StackData::Assignment(_, t, name, _) if access == Access::Write && !is_kept(t) => {
@@ -748,13 +678,49 @@ fn fits(pieces: &[Piece], text: &str) -> bool {
                 }
                 after
             }
-            Piece::Value(..) | Piece::Unknown | Piece::Hidden => {
+            Piece::Value(..) | Piece::Changed { .. } | Piece::Unknown | Piece::Hidden => {
                 let is_end = |at: &usize| text.is_char_boundary(*at);
                 (first..=text.len()).filter(is_end).collect()
             }
         };
     }
     ends.last() == Some(&text.len())
+}
+
+/// `pieces` with each text that `texts` gives in the place of a value.
+fn filled_in<'a>(
+    pieces: &[Piece<'a>],
+    texts: &impl Fn(&str, Scope<'a>) -> Option<Vec<Vec<Piece<'a>>>>,
+) -> Vec<Vec<Piece<'a>>> {
+    joined(pieces.iter().map(|piece| match piece {
+        Piece::Value(value, scope) => {
+            texts(value, *scope).unwrap_or_else(|| vec![vec![piece.clone()]])
+        }
+        Piece::Changed { text, change, new } => {
+            all_changed(&filled_in(text, texts), change, &filled_in(new, texts))
+        }
+        Piece::Text(_) | Piece::Number | Piece::Unknown | Piece::Hidden => {
+            vec![vec![piece.clone()]]
+        }
+    }))
+}
+
+/// What `change` makes of each of the texts, with each of the new ones.
+fn all_changed<'a>(
+    texts: &[Vec<Piece<'a>>],
+    change: &Change,
+    new: &[Vec<Piece<'a>>],
+) -> Vec<Vec<Piece<'a>>> {
+    if texts.len() * new.len() > MOST_NAMES {
+        return vec![vec![Piece::Unknown]];
+    }
+    let with_each = |text: &Vec<Piece<'a>>| {
+        let text = text.clone();
+        new.iter()
+            .map(move |new| changed(text.clone(), change, new.clone()))
+            .collect::<Vec<_>>()
+    };
+    texts.iter().flat_map(with_each).collect()
 }
 
 /// Each way to put one of the texts of every part behind each other.
@@ -813,16 +779,15 @@ fn texts<'a>(dialect: Dialect, word: &Token, scope: Scope<'a>) -> Vec<Vec<Piece<
                 return vec![vec![Piece::Hidden]];
             }
             let modifier = get_braced_modifier(dialect, &text);
-            let is_literal = get_literal_string(op).is_some();
-            let change = Change::of(&modifier, is_literal);
             let mut texts = other_texts(dialect, op, &name, scope);
-            if change.is_err() {
-                texts.push(vec![Piece::Hidden]);
-            }
-            let changes = change.ok().flatten().into_iter().collect();
             // `${n:+text}` never gives what the variable holds.
             if !modifier.trim_start_matches(':').starts_with('+') {
-                texts.push(vec![Piece::Value(name, scope, changes)]);
+                texts.extend(changed_value(
+                    dialect,
+                    op,
+                    &modifier,
+                    Piece::Value(name, scope),
+                ));
             }
             texts
         }
@@ -832,9 +797,35 @@ fn texts<'a>(dialect: Dialect, word: &Token, scope: Scope<'a>) -> Vec<Vec<Piece<
             if inside.is_empty() {
                 return vec![vec![any_parameter(scope)]];
             }
-            let value = |name| vec![Piece::Value(name, scope, Vec::new())];
+            let value = |name| vec![Piece::Value(name, scope)];
             inside.into_iter().map(value).collect()
         }
+    }
+}
+
+/// What the expansion `op` with this modifier makes of `value`.
+fn changed_value<'a>(
+    dialect: Dialect,
+    op: &Token,
+    modifier: &str,
+    value: Piece<'a>,
+) -> Vec<Vec<Piece<'a>>> {
+    let Piece::Value(_, scope) = value else {
+        return vec![vec![value]];
+    };
+    let (change, new) = match before_the_new_text(dialect, op) {
+        Some((modifier, start, parts)) => {
+            let start = vec![vec![Piece::Text(start)]];
+            let parts = parts.iter().map(|part| texts(dialect, part, scope));
+            let new = joined(std::iter::once(start).chain(parts));
+            (Change::of(dialect, &modifier, true), new)
+        }
+        None => (Change::of(dialect, modifier, false), Vec::new()),
+    };
+    match change {
+        Ok(None) => vec![vec![value]],
+        Ok(Some(change)) => all_changed(&[vec![value]], &change, &new),
+        Err(()) => vec![vec![Piece::Hidden]],
     }
 }
 
@@ -869,7 +860,7 @@ fn other_texts<'a>(
 
 /// Any of the arguments of a function.
 fn any_parameter(scope: Scope) -> Piece {
-    Piece::Value("@".to_string(), scope, Vec::new())
+    Piece::Value("@".to_string(), scope)
 }
 
 /// Whether `name` is one of the arguments, or all of them.
@@ -927,16 +918,16 @@ fn given<'a>(call: &'a Token, parameter: &str) -> impl Iterator<Item = &'a Token
         .map(|(_, word)| word)
 }
 
-/// Those of `variables` that something else than their own name can read, or can set: `x` in
-/// `declare -n r=x`, and in `f x` where `f` is `f() { local -n r=$1; }`. A name that isn't in the
-/// script itself is not in here.
+/// Those of `variables` that something else than their own name can read, or can set, with the shells
+/// that do it: `x` in `declare -n r=x`, and in `f x` where `f` is `f() { local -n r=$1; }`. A name that
+/// isn't in the script itself is not in here.
 pub(super) fn reached_by_name<'a>(
     params: &'a Parameters,
     access: Access,
     variables: &'a HashSet<&'a str>,
-) -> HashSet<&'a str> {
+) -> HashMap<&'a str, Shells> {
     if variables.is_empty() {
-        return HashSet::new();
+        return HashMap::new();
     }
     let dialect = params.dialect;
     let references = references_in_use(params, access);
@@ -952,7 +943,7 @@ pub(super) fn reached_by_name<'a>(
         .collect();
     // Most scripts have no such name.
     if names.is_empty() && references.is_empty() {
-        return HashSet::new();
+        return HashMap::new();
     }
     let mut found = Names {
         params,
@@ -960,14 +951,10 @@ pub(super) fn reached_by_name<'a>(
         variables,
         functions: HashMap::new(),
         calls: HashMap::new(),
-        shells: HashMap::new(),
     };
     let mut open = HashSet::new();
     for of in params.placed() {
         let (scope, shell) = place(of);
-        if let Some(subshell) = of.subshell.as_ref().filter(|_| shell.is_some()) {
-            found.shells.insert(subshell.id(), subshell);
-        }
         if matches!(&*of.token.inner, InnerToken::T_DollarBraced { .. }) {
             continue;
         }
@@ -1005,6 +992,86 @@ fn scope_of(of: &Placed) -> Scope<'_> {
         })
 }
 
+/// The functions with a variable of their own that has the name of a reference and is none:
+/// `f() { local r=x; }` after `declare -n r=y`.
+#[derive(Default)]
+struct Hiding<'a> {
+    /// The commands that make such a variable, by its name.
+    commands: HashMap<String, Vec<&'a Placed>>,
+    /// The names that a function declares as a reference, with the function.
+    references: HashSet<(String, Id)>,
+    /// The place of each token in the order of the script, where there is such a command.
+    order: HashMap<Id, usize>,
+}
+
+impl<'a> Hiding<'a> {
+    fn of(params: &'a Parameters, declared: &[(String, Option<String>)]) -> Self {
+        let mut hiding = Self::default();
+        for of in params.placed() {
+            let Some(function) = of.function.as_ref().filter(|_| of.command.is_some()) else {
+                continue;
+            };
+            let is_reference = is_declaration(of);
+            if !is_reference && !makes_local(params, &of.token) {
+                continue;
+            }
+            let names = arguments(&of.token).iter().filter_map(declared_name);
+            for name in names.filter(|name| declared.iter().any(|(other, _)| other == name)) {
+                if is_reference {
+                    hiding.references.insert((name, function.id()));
+                } else {
+                    hiding.commands.entry(name).or_default().push(of);
+                }
+            }
+        }
+        if !hiding.commands.is_empty() {
+            params.root.visit_preorder(&mut |t| {
+                let place = hiding.order.len();
+                hiding.order.insert(t.id(), place);
+            });
+        }
+        hiding
+    }
+
+    /// Whether `name` is such a variable where `t` uses it. A command that makes the variable sets
+    /// it, and what the command expands is still about the one outside.
+    fn hides(&self, params: &Parameters, name: &str, t: &Token, access: Access) -> bool {
+        let Some(commands) = self.commands.get(name) else {
+            return false;
+        };
+        let around: Vec<_> = path_iter(params, t).collect();
+        let is_function = |t: &&&Token| {
+            matches!(
+                &*t.inner,
+                InnerToken::T_Function { .. } | InnerToken::T_AnonymousFunction { .. }
+            )
+        };
+        let Some(function) = around.iter().find(is_function) else {
+            return false;
+        };
+        let is_around = |other: &Token| around.iter().any(|t| t.id() == other.id());
+        let is_a_reference = self.references.contains(&(name.to_string(), function.id()));
+        commands.iter().any(|of| {
+            if is_around(&of.token) {
+                return of.token.id() == t.id() && access == Access::Write;
+            }
+            !is_a_reference
+                && (of.function.as_ref()).is_some_and(|other| other.id() == function.id())
+                && of.subshell.as_ref().is_none_or(is_around)
+                && self.order.get(&of.token.id()) < self.order.get(&t.id())
+                && always_runs_in(params, function, &of.token)
+        })
+    }
+}
+
+/// The variable that a word of `local` and its like is about.
+fn declared_name(word: &Token) -> Option<String> {
+    match &*word.inner {
+        InnerToken::T_Assignment { var, .. } => Some(var.clone()),
+        _ => get_literal_string(word),
+    }
+}
+
 /// The names that `declare -n` and its like make another name of a variable, and that the script
 /// then reads, or sets. The declaration itself does neither with the variable.
 pub(super) fn references_in_use(params: &Parameters, access: Access) -> HashSet<String> {
@@ -1028,6 +1095,7 @@ pub(super) fn references_in_use(params: &Parameters, access: Access) -> HashSet<
     if declared.is_empty() {
         return used;
     }
+    let hiding = Hiding::of(params, &declared);
     let gets_names = |of: &&Placed| {
         let name = of.command.as_deref();
         name.is_some_and(|name| {
@@ -1036,14 +1104,18 @@ pub(super) fn references_in_use(params: &Parameters, access: Access) -> HashSet<
         })
     };
     for of in params.placed().iter().filter(gets_names) {
-        used.extend(arguments(&of.token).iter().filter_map(get_literal_string));
+        let names = arguments(&of.token).iter().filter_map(get_literal_string);
+        used.extend(names.filter(|name| !hiding.hides(params, name, &of.token, access)));
     }
     for data in &params.variable_flow {
         if let (StackData::Reference(base, _, name), Access::Read)
         | (StackData::Assignment(base, _, name, _), Access::Write) = (data, access)
             && !get_command_name(base).is_some_and(|name| is_reference(base, &name))
         {
-            used.insert(get_braced_reference(params.dialect, name));
+            let name = get_braced_reference(params.dialect, name);
+            if !hiding.hides(params, &name, base, access) {
+                used.insert(name);
+            }
         }
     }
     // What is done with a reference is done with the reference that it stands for.
@@ -1140,11 +1212,7 @@ fn names_used<'a>(
                 && !text.ends_with(['*', '@', ']'])
                 && has_access;
             let name = is_indirect.then(|| Name {
-                pieces: vec![Piece::Value(
-                    get_braced_reference(dialect, &text),
-                    scope,
-                    Vec::new(),
-                )],
+                pieces: vec![Piece::Value(get_braced_reference(dialect, &text), scope)],
                 code: None,
                 shell,
             });

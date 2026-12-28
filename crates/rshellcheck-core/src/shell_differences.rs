@@ -435,6 +435,26 @@ impl Dialect {
         matches!(self, Self::Ksh | Self::Yash)
     }
 
+    /// Whether `${name/#x/y}` and `${name/%x/y}` replace an `x` at the start and at the end, also where
+    /// that is no text at all. For busybox, `#x` is what it looks for.
+    #[must_use]
+    pub const fn replaces_at_the_ends_of_a_text(self) -> bool {
+        !matches!(self, Self::BusyboxSh | Self::Yash)
+    }
+
+    /// Whether `set -o -e` lists the options and then switches on `e`. The others take `-e` for the
+    /// name of an option.
+    #[must_use]
+    pub const fn reads_an_option_behind_set_o(self) -> bool {
+        matches!(self, Self::Bash | Self::Ksh)
+    }
+
+    /// Whether `set -o -e` and `set -o +e` are `set -e`, and `set +o -e` is `set +e`.
+    #[must_use]
+    pub const fn has_letters_for_names_of_options(self) -> bool {
+        matches!(self, Self::Mksh)
+    }
+
     /// Whether `name` in `set -o name` stands for `option`, or with `Some(false)` for its opposite, as
     /// `noerrexit` does.
     pub(crate) fn names_an_option(self, name: &str, option: &str) -> Option<bool> {
