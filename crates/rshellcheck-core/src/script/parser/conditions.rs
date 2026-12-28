@@ -9,7 +9,6 @@ use super::Position;
 use super::Severity;
 use super::Token;
 use super::arithmetic::UNICODE_MINUSES;
-use super::ast_lib;
 use super::bash_refusals::after_continuations;
 use super::bash_refusals::end_of_the_word;
 use super::bash_refusals::goes_on_behind_an_operand;
@@ -17,12 +16,13 @@ use super::bash_refusals::is_a_unary_operator;
 use super::columns;
 use super::directives::BEHIND_THE_COMMANDS;
 use super::syntax_errors::FailedSyntax;
+use crate::ast_lib::get_trailing_unquoted_literal;
 use crate::data::BINARY_OPERATORS;
 use crate::data::COMMON_COMMANDS;
 use crate::data::binary_test_ops;
 use crate::data::is_binary_test_op;
-use crate::dialect::Dialect;
-use crate::syntax_error::Construct;
+use crate::script::syntax_error::Construct;
+use crate::shells::dialect::Dialect;
 use reblessive::Stk;
 
 /// Whether a character is a dash, also one that a word processor makes of a `-`.
@@ -1222,7 +1222,7 @@ impl Parser {
         }
         self.reset(m);
         // `checkTrailingOp`: a word ending in a test operator ran into it.
-        if let Some(lit) = ast_lib::get_trailing_unquoted_literal(&x)
+        if let Some(lit) = get_trailing_unquoted_literal(&x)
             && let InnerToken::T_Literal(s) = lit.inner()
             && let Some(op) = binary_test_ops().find(|op| s.ends_with(op))
         {

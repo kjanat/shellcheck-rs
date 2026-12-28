@@ -20,12 +20,12 @@ use super::shell_hint;
 use super::times;
 use crate::CommentKey;
 use crate::oracle::Oracle;
-use rshellcheck_core::ast::InnerToken;
 use rshellcheck_core::interface::Position;
-use rshellcheck_core::parser::DetailedParse;
-use rshellcheck_core::parser::ParseSpec;
-use rshellcheck_core::parser::parse_script_detailed;
-use rshellcheck_core::syntax_error::ErrorKind;
+use rshellcheck_core::script::parser::DetailedParse;
+use rshellcheck_core::script::parser::ParseSpec;
+use rshellcheck_core::script::parser::parse_script_detailed;
+use rshellcheck_core::script::syntax_error::ErrorKind;
+use rshellcheck_core::script::tree::InnerToken;
 use std::collections::BTreeMap;
 use std::ops::Range;
 

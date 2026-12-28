@@ -18,26 +18,26 @@ use crate::analyzer_lib::lead_type;
 use crate::analyzer_lib::replace_end;
 use crate::analyzer_lib::warn;
 use crate::analyzer_lib::warn_with_fix;
-use crate::ast::Id;
-use crate::ast::InnerToken;
-use crate::ast::Token;
+use crate::script::tree::Id;
+use crate::script::tree::InnerToken;
+use crate::script::tree::Token;
 
-use crate::ast_lib;
 use crate::ast_lib::get_command_sequences;
 use crate::ast_lib::get_literal_string;
+use crate::ast_lib::get_word_parts;
 use crate::ast_lib::is_function;
 use crate::ast_lib::is_glob;
 use crate::ast_lib::is_quoteable_expansion;
 use crate::ast_lib::oversimplify;
 use crate::ast_lib::will_split;
-use crate::cfg::get_gnu_opts;
-use crate::cfg::get_unquoted_literal;
-use crate::cfg::may_become_multiple_args;
 use crate::data::FLAGS_FOR_READ;
+use crate::facts::control_flow::get_gnu_opts;
+use crate::facts::control_flow::get_unquoted_literal;
+use crate::facts::control_flow::may_become_multiple_args;
+use crate::facts::pseudo_glob::PseudoGlob;
+use crate::facts::pseudo_glob::pseudo_glob_is_superset_of;
+use crate::facts::pseudo_glob::word_to_exact_pseudo_glob;
 use crate::interface::Fix;
-use crate::pseudo_glob::PseudoGlob;
-use crate::pseudo_glob::pseudo_glob_is_superset_of;
-use crate::pseudo_glob::word_to_exact_pseudo_glob;
 
 pub(super) fn check_for_in_quoted(params: &Parameters, t: &Token, out: &mut Out) {
     let InnerToken::T_ForIn { items, .. } = &*t.inner else {
@@ -52,7 +52,7 @@ pub(super) fn check_for_in_quoted(params: &Parameters, t: &Token, out: &mut Out)
     {
         let word = &nw[0];
         let guard1 = (list.iter().any(will_split) && !may_become_multiple_args(word))
-            || ast_lib::get_literal_string(word).is_some_and(|s| would_have_been_glob(&s));
+            || get_literal_string(word).is_some_and(|s| would_have_been_glob(&s));
         if guard1 {
             err(
                 out,
@@ -106,7 +106,7 @@ pub(super) fn check_for_in_quoted(params: &Parameters, t: &Token, out: &mut Out)
     // Equation 4: multiple (or a single item that fell through) -> SC2258
     for arg in items {
         if let Some(suffix) = crate::ast_lib::get_trailing_unquoted_literal(arg)
-            && let Some(string) = ast_lib::get_literal_string(suffix)
+            && let Some(string) = get_literal_string(suffix)
             && string.ends_with(',')
         {
             warn_with_fix(
@@ -479,7 +479,7 @@ fn run_munch_check(kind: MunchCheck, flag: &str, cmd: &Token) -> bool {
         // hasArgument arg = elem arg . mapMaybe getLiteralString . fromJust . getCommandArgv
         MunchCheck::HasArgument => get_command_argv(cmd).is_some_and(|argv| {
             argv.iter()
-                .filter_map(ast_lib::get_literal_string)
+                .filter_map(get_literal_string)
                 .any(|s| s == flag)
         }),
         MunchCheck::Never => false,
@@ -503,8 +503,8 @@ fn build_munch_fix(params: &Parameters, fixkind: MunchFix, flag: &str, cmd: &Tok
 /// `getWords`: for a `T_Assignment`, its value's word parts; else its own.
 fn get_words(t: &Token) -> Vec<&Token> {
     match &*t.inner {
-        InnerToken::T_Assignment { value, .. } => ast_lib::get_word_parts(value),
-        _ => ast_lib::get_word_parts(t),
+        InnerToken::T_Assignment { value, .. } => get_word_parts(value),
+        _ => get_word_parts(t),
     }
 }
 

@@ -8,8 +8,8 @@
 //! [`ParsedScript`](crate::ParsedScript) also checks the script.
 //!
 //! ```
-//! use rshellcheck_core::syntax_error::ErrorKind;
-//! use rshellcheck_core::parser::{ParseSpec, parse_script_detailed};
+//! use rshellcheck_core::script::syntax_error::ErrorKind;
+//! use rshellcheck_core::script::parser::{ParseSpec, parse_script_detailed};
 //!
 //! let script = "if true; then\n  echo hi\n";
 //! let error = parse_script_detailed(&ParseSpec {
@@ -26,7 +26,7 @@
 //! assert_eq!(&script[error.byte_range], "if");
 //! ```
 //!
-//! [`parse_script_detailed`]: crate::parser::parse_script_detailed
+//! [`parse_script_detailed`]: crate::script::parser::parse_script_detailed
 
 use std::fmt;
 use std::ops::Range;

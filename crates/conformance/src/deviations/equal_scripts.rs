@@ -15,11 +15,11 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 
 use rshellcheck_core::Severity;
-use rshellcheck_core::ast::Id;
-use rshellcheck_core::ast::InnerToken;
-use rshellcheck_core::ast::Token;
 use rshellcheck_core::ast_lib::get_literal_string;
-use rshellcheck_core::parser::ParseOutput;
+use rshellcheck_core::script::parser::ParseOutput;
+use rshellcheck_core::script::tree::Id;
+use rshellcheck_core::script::tree::InnerToken;
+use rshellcheck_core::script::tree::Token;
 
 use super::Deviation;
 use super::FATAL_PARSE_CODES;
@@ -86,7 +86,7 @@ impl Difference<'_> {
     }
 
     fn parsed(&self) -> ParseOutput {
-        rshellcheck_core::parser::parse_script_with(
+        rshellcheck_core::script::parser::parse_script_with(
             self.filename,
             self.script,
             self.shell.is_some(),
@@ -1330,7 +1330,8 @@ mod tests {
             ("a 'b\tc'\td\n", ((1, 1), "0"), "a0 'b\tc'\td\n"),
             ("a 'b\n'\tc\n\td\n", ((4, 5), " "), "a 'b '       c\n\td\n"),
         ] {
-            let parsed = rshellcheck_core::parser::parse_script_with("-", script, true, None);
+            let parsed =
+                rshellcheck_core::script::parser::parse_script_with("-", script, true, None);
             let edits = Edits([edit].into());
             let edited = edits.with_the_same_tabs(script, &parsed).applied_to(script);
             assert_eq!(edited.as_deref(), Some(expected), "{script}");
@@ -1419,7 +1420,8 @@ mod tests {
             (r"\x1\n\c\x1\n", None),
         ] {
             let script = format!("a=$'{text}'\n");
-            let parsed = rshellcheck_core::parser::parse_script_with("-", &script, true, None);
+            let parsed =
+                rshellcheck_core::script::parser::parse_script_with("-", &script, true, None);
             let edited = with_full_escapes(&script, &parsed).0.applied_to(&script);
             assert_eq!(edited, full.map(|full| format!("a=$'{full}'\n")), "{text}");
         }

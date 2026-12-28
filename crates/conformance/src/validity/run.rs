@@ -15,7 +15,7 @@ use super::spec::Spec;
 use crate::port_keys;
 use crate::workers::in_parallel;
 use rshellcheck_core::Dialect;
-use rshellcheck_core::dialect_policy::Policy;
+use rshellcheck_core::shells::kept_codes::Policy;
 
 pub fn run(args: &ValidityArgs) -> Result<bool, String> {
     let matrix = matrix::load()?;
@@ -505,7 +505,7 @@ fn keeps_floor_by_design(dialect: &str, script: &str) -> bool {
     let Some(dialect) = Dialect::from_name(dialect) else {
         return false;
     };
-    rshellcheck_core::parser::parse_script("-", script)
+    rshellcheck_core::script::parser::parse_script("-", script)
         .root
         .is_some_and(|root| dialect.is_added() && Policy::of(dialect, &root) == Policy::Floor)
 }

@@ -3,9 +3,9 @@
 //! leaves `set`, and asks for quotes around `$b`.
 
 use rshellcheck_core::analyzer_lib::StackData;
-use rshellcheck_core::ast::InnerToken;
-use rshellcheck_core::ast::Token;
 use rshellcheck_core::ast_lib::get_literal_string;
+use rshellcheck_core::script::tree::InnerToken;
+use rshellcheck_core::script::tree::Token;
 
 use super::Lines;
 use super::by_shell::is_a_name;

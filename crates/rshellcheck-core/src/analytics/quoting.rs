@@ -26,26 +26,30 @@ use crate::analyzer_lib::style_with_fix;
 use crate::analyzer_lib::used_as_command_name;
 use crate::analyzer_lib::warn;
 use crate::analyzer_lib::warn_with_fix;
-use crate::ast::AssignmentMode;
-use crate::ast::ConditionType;
-use crate::ast::Id;
-use crate::ast::InnerToken;
-use crate::ast::Token;
-use crate::ast_lib;
+use crate::ast_lib::basename;
+use crate::ast_lib::get_literal_string;
 use crate::ast_lib::get_word_parts;
 use crate::ast_lib::is_array_expansion;
+use crate::ast_lib::only_literal_string;
 use crate::ast_lib::oversimplify;
+use crate::ast_lib::oversimplify_concat;
 use crate::ast_lib::will_split;
-use crate::cfg;
-use crate::cfg::get_braced_modifier;
-use crate::cfg::is_variable_char;
-use crate::cfg::will_become_multiple_args;
-use crate::cfg::will_concat_in_assignment;
 use crate::data::FIND_ACTIONS_WITH_A_COMMAND;
 use crate::data::PROMPT_VARIABLES;
 use crate::data::variables_without_spaces;
-use crate::dialect::Dialect;
+use crate::facts::control_flow::get_braced_modifier;
+use crate::facts::control_flow::is_variable_char;
+use crate::facts::control_flow::is_variable_name;
+use crate::facts::control_flow::is_variable_start_char;
+use crate::facts::control_flow::will_become_multiple_args;
+use crate::facts::control_flow::will_concat_in_assignment;
 use crate::regex_lib::mk_regex;
+use crate::script::tree::AssignmentMode;
+use crate::script::tree::ConditionType;
+use crate::script::tree::Id;
+use crate::script::tree::InnerToken;
+use crate::script::tree::Token;
+use crate::shells::dialect::Dialect;
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
@@ -341,10 +345,10 @@ fn is_shell_script_argument(params: &Parameters, t: &Token) -> bool {
     let before: Vec<String> = words
         .iter()
         .take_while(|word| !path.iter().any(|node| node.id() == word.id()))
-        .map(|word| ast_lib::get_literal_string(word).unwrap_or_default())
+        .map(|word| get_literal_string(word).unwrap_or_default())
         .collect();
     before.iter().enumerate().any(|(index, word)| {
-        Dialect::from_name(&ast_lib::basename(word)).is_some()
+        Dialect::from_name(&basename(word)).is_some()
             && shell_options_end_with_dash_c(&before[index + 1..])
     })
 }
@@ -435,7 +439,7 @@ pub(super) fn check_tilde_in_path(_params: &Parameters, t: &Token, out: &mut Out
             InnerToken::T_DoubleQuoted(_) | InnerToken::T_SingleQuoted(_)
         )
     };
-    let has_tilde = |x: &Token| ast_lib::only_literal_string(x).contains('~');
+    let has_tilde = |x: &Token| only_literal_string(x).contains('~');
     if parts.iter().any(|x| is_quoted(x) && has_tilde(x)) {
         warn(
             out,
@@ -480,7 +484,7 @@ pub(super) fn check_translated_string_variable(params: &Parameters, t: &Token, o
     if let InnerToken::T_DollarDoubleQuoted(list) = &*t.inner
         && list.len() == 1
         && let InnerToken::T_Literal(s) = &*list[0].inner
-        && s.chars().all(|c| cfg::is_variable_char(params.dialect, c))
+        && s.chars().all(|c| is_variable_char(params.dialect, c))
         && translated_assignments(params).contains(s)
     {
         let fix = fix_with(vec![replace_start(params, t.id(), 2, "\"$")]);
@@ -504,8 +508,7 @@ pub(super) fn check_unquoted_parameter_expansion_pattern(
     {
         // T_NormalWord _ (T_Literal _ s : rest@(_:_))
         if word_parts.len() >= 2 && matches!(&*word_parts[0].inner, InnerToken::T_Literal(_)) {
-            let modifier =
-                cfg::get_braced_modifier(params.dialect, &ast_lib::oversimplify_concat(op));
+            let modifier = get_braced_modifier(params.dialect, &oversimplify_concat(op));
             if modifier.starts_with('%') || modifier.starts_with('#') {
                 for r in &word_parts[1..] {
                     upep_check(params, r, out);
@@ -560,7 +563,7 @@ fn matches_expansion_re(dialect: Dialect, s: &str) -> bool {
         dialect.takes_letters_outside_ascii_without_braces()
             && s.split('$')
                 .skip(1)
-                .any(|rest| rest.starts_with(|c| cfg::is_variable_start_char(dialect, c)))
+                .any(|rest| rest.starts_with(|c| is_variable_start_char(dialect, c)))
     };
     RE.is_match(s) || has_another_letter() || has_backticked_command_on_several_lines(s)
 }
@@ -623,7 +626,7 @@ fn matches_sed_contra(dialect: Dialect, s: &str) -> bool {
     RE.find_iter(s).any(|exception| {
         let is_a_name = exception
             .as_str()
-            .ends_with(|c: char| !c.is_ascii() && cfg::is_variable_start_char(dialect, c));
+            .ends_with(|c: char| !c.is_ascii() && is_variable_start_char(dialect, c));
         !is_a_name || !(without_braces || exception.as_str().starts_with("${"))
     })
 }
@@ -632,7 +635,7 @@ fn get_find_command(cmd: &Token) -> String {
     let Some(words) = simple_command_words(cmd) else {
         return "find".to_string();
     };
-    let lits: Vec<Option<String>> = words.iter().map(ast_lib::get_literal_string).collect();
+    let lits: Vec<Option<String>> = words.iter().map(get_literal_string).collect();
     // dropWhile (not in execFlags)
     let start = lits.iter().position(|x| {
         x.as_deref()
@@ -652,7 +655,7 @@ fn get_find_command(cmd: &Token) -> String {
 
 fn get_git_command(cmd: &Token) -> String {
     if let Some(words) = simple_command_words(cmd) {
-        let lits: Vec<Option<String>> = words.iter().map(ast_lib::get_literal_string).collect();
+        let lits: Vec<Option<String>> = words.iter().map(get_literal_string).collect();
         if lits.first().and_then(|x| x.as_deref()) == Some("git")
             && lits.get(1).and_then(|x| x.as_deref()) == Some("filter-branch")
         {
@@ -664,7 +667,7 @@ fn get_git_command(cmd: &Token) -> String {
 
 fn get_mumps_command(cmd: &Token) -> String {
     if let Some(words) = simple_command_words(cmd) {
-        let lits: Vec<Option<String>> = words.iter().map(ast_lib::get_literal_string).collect();
+        let lits: Vec<Option<String>> = words.iter().map(get_literal_string).collect();
         if lits.first().and_then(|x| x.as_deref()) == Some("mumps")
             && lits.get(1).and_then(|x| x.as_deref()) == Some("-run")
         {
@@ -782,7 +785,7 @@ fn check_splitting_part(params: &Parameters, part: &Token, out: &mut Out) {
             warn(out, part.id(), 2207, msg);
         }
         InnerToken::T_DollarBraced { op, .. } => {
-            let reference = crate::cfg::get_braced_reference(
+            let reference = crate::facts::control_flow::get_braced_reference(
                 params.dialect,
                 &crate::ast_lib::oversimplify(op).concat(),
             );
@@ -917,7 +920,7 @@ fn translated_assignments(params: &Parameters) -> std::collections::HashSet<Stri
     let mut set = std::collections::HashSet::new();
     for sd in &params.variable_flow {
         if let StackData::Assignment(_, _, name, _) = sd
-            && cfg::is_variable_name(params.dialect, name)
+            && is_variable_name(params.dialect, name)
         {
             set.insert(name.clone());
         }
@@ -957,7 +960,7 @@ pub(super) fn check_variable_braces(params: &Parameters, t: &Token, out: &mut Ou
     let InnerToken::T_DollarBraced { braced: false, op } = &*t.inner else {
         return;
     };
-    let name = crate::cfg::get_braced_reference(
+    let name = crate::facts::control_flow::get_braced_reference(
         params.dialect,
         &crate::ast_lib::oversimplify(op).concat(),
     );

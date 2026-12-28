@@ -7,8 +7,8 @@ use rshellcheck_core::interface::ExtendedAnalysisMode;
 use rshellcheck_core::interface::InsertionPoint;
 use rshellcheck_core::interface::System;
 #[cfg(feature = "schema")]
-use rshellcheck_core::parser::EXTENDED_ANALYSIS_VALUES;
-use rshellcheck_core::parser::read_extended_analysis_value;
+use rshellcheck_core::script::parser::EXTENDED_ANALYSIS_VALUES;
+use rshellcheck_core::script::parser::read_extended_analysis_value;
 use serde::Deserialize;
 use serde::Deserializer;
 use serde_json::Value;

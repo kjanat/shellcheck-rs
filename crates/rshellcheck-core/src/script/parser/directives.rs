@@ -15,7 +15,7 @@ use super::looks_blank;
 use crate::Dialect;
 use crate::interface::ExtendedAnalysisMode;
 use crate::interface::RcDirectives;
-use crate::syntax_error::Construct;
+use crate::script::syntax_error::Construct;
 use reblessive::Stk;
 use std::ops::Range;
 
@@ -643,7 +643,7 @@ impl Parser {
             "shell" => {
                 let pos = self.pos();
                 let v = self.read_directive_word()?;
-                if crate::dialect::Dialect::from_name(&v).is_none() {
+                if crate::shells::dialect::Dialect::from_name(&v).is_none() {
                     self.note_at(
                         pos,
                         pos,
@@ -983,7 +983,7 @@ mod tests {
     // #3425: an invalid disable value should blame the value, not a missing '='
     #[test]
     fn prop_readAnnotationBadDisableMessage() {
-        let notes = crate::parser::parse_script("-", "# shellcheck disable=foo\n").notes;
+        let notes = crate::script::parser::parse_script("-", "# shellcheck disable=foo\n").notes;
         let rendered: Vec<&str> = notes
             .iter()
             .filter(|n| n.code == 1072)

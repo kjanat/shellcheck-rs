@@ -22,18 +22,18 @@ use super::Position;
 use super::located_syntax_error::Offsets;
 use super::looks_blank;
 use super::syntax_errors::openings_of;
-use crate::ast::ConditionType;
-use crate::ast::Id;
-use crate::ast::InnerToken;
-use crate::ast::Token;
 use crate::ast_lib::get_literal_string;
 use crate::ast_lib::is_annotation_ignoring_code;
 use crate::data::BINARY_OPERATORS;
 use crate::data::UNARY_TEST_OPS;
 use crate::interface::Position as FilePosition;
 use crate::interface::Severity;
-use crate::syntax_error::ErrorKind;
-use crate::syntax_error::SyntaxError;
+use crate::script::syntax_error::ErrorKind;
+use crate::script::syntax_error::SyntaxError;
+use crate::script::tree::ConditionType;
+use crate::script::tree::Id;
+use crate::script::tree::InnerToken;
+use crate::script::tree::Token;
 
 const REFUSED_BY_BASH: i64 = 9003;
 

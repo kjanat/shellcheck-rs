@@ -362,7 +362,7 @@ mod tests {
         let mut the_shell_has = BTreeSet::new();
         for script in frozen_corpus() {
             let Some(root) =
-                rshellcheck_core::parser::parse_script_with("-", &script, false, None).root
+                rshellcheck_core::script::parser::parse_script_with("-", &script, false, None).root
             else {
                 continue;
             };
@@ -374,7 +374,7 @@ mod tests {
             let checked = port_keys(&script, "-", None).unwrap();
             let floor =
                 port_keys(&script, "-", Some(Dialect::from(dialect.floor()).name())).unwrap();
-            let policy = rshellcheck_core::dialect_policy::Policy::of(dialect, &root);
+            let policy = rshellcheck_core::shells::kept_codes::Policy::of(dialect, &root);
             let kept: Vec<_> = floor
                 .iter()
                 // SC9003 is about bash itself, and the dialect is another shell.

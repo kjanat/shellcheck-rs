@@ -8,7 +8,7 @@
 //! | -------------- | ------------------------------------------------------ |
 //! | `parse`        | `parser::parse_script_spec` — source to AST             |
 //! | `maps`         | `analyzer_lib::build_maps` — the id/parent maps         |
-//! | `cfg`          | `cfg_analysis::analyze_control_flow` — graph + dataflow |
+//! | `cfg`          | `analyze_control_flow` — graph + dataflow |
 //! | `params-other` | the rest of `make_parameters` (mostly `variableFlow`)   |
 //! | `checks`       | `analytics::analyze_with` — the tree and node walks     |
 //! | `resolve`      | `checkScript`'s positioning, filter, nub and sort       |
@@ -31,10 +31,10 @@ use std::time::Instant;
 
 use rshellcheck_core::analytics;
 use rshellcheck_core::analyzer_lib;
-use rshellcheck_core::cfg::CFGParameters;
-use rshellcheck_core::cfg_analysis;
+use rshellcheck_core::facts::control_flow::CFGParameters;
+use rshellcheck_core::facts::data_flow::analyze_control_flow;
 use rshellcheck_core::interface::CheckSpec;
-use rshellcheck_core::parser;
+use rshellcheck_core::script::parser;
 
 use crate::Args;
 use crate::corpus;
@@ -143,7 +143,7 @@ fn time_port(script: &str, filename: &str) -> Result<Split, String> {
     let d_maps = t1.elapsed();
 
     let t2 = Instant::now();
-    let _cfg = cfg_analysis::analyze_control_flow(&CFGParameters::default(), &root);
+    let _cfg = analyze_control_flow(&CFGParameters::default(), &root);
     let d_cfg = t2.elapsed();
 
     // Phase 4: the real `make_parameters`, which redoes both of the above.

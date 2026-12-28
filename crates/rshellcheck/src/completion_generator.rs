@@ -14,7 +14,7 @@ use fujo_core::schema::value;
 use rshellcheck_core::Dialect;
 use rshellcheck_core::Severity;
 use rshellcheck_core::optional_checks;
-use rshellcheck_core::parser::EXTENDED_ANALYSIS_VALUES;
+use rshellcheck_core::script::parser::EXTENDED_ANALYSIS_VALUES;
 
 use crate::option_table::ArgKind;
 use crate::option_table::COLORS;

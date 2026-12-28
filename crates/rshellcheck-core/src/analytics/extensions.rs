@@ -8,21 +8,21 @@ use crate::analyzer_lib::get_command_name;
 use crate::analyzer_lib::get_command_name_and_token;
 use crate::analyzer_lib::path_iter;
 use crate::analyzer_lib::warn;
-use crate::ast::ConditionType;
-use crate::ast::InnerToken;
-use crate::ast::Token;
 use crate::ast_lib::always_runs_what_it_holds;
 use crate::ast_lib::e4m;
 use crate::ast_lib::get_literal_string;
 use crate::ast_lib::get_literal_string_ext;
 use crate::ast_lib::only_literal_string;
-use crate::cfg::after_an_index;
-use crate::cfg::get_braced_modifier;
-use crate::cfg::get_braced_reference;
 use crate::data::ARITHMETIC_BINARY_TEST_OPS;
-use crate::dialect::Dialect;
-use crate::parser::ParseSpec;
-use crate::parser::parse_script_as;
+use crate::facts::control_flow::after_an_index;
+use crate::facts::control_flow::get_braced_modifier;
+use crate::facts::control_flow::get_braced_reference;
+use crate::script::parser::ParseSpec;
+use crate::script::parser::parse_script_as;
+use crate::script::tree::ConditionType;
+use crate::script::tree::InnerToken;
+use crate::script::tree::Token;
+use crate::shells::dialect::Dialect;
 use std::cell::LazyCell;
 use std::collections::HashSet;
 
@@ -154,7 +154,9 @@ fn starts_a_name(dialect: Dialect, pieces: &[Token], is_quoted: bool) -> Option<
             // Bash skips white space in quotes, as in `" a"`, and refuses `\ a`.
             let is_skipped = |c| is_quoted && [' ', '\t', '\n'].contains(&c);
             let first = text.trim_start_matches(is_skipped).chars().next()?;
-            Some(crate::cfg::is_variable_start_char(dialect, first))
+            Some(crate::facts::control_flow::is_variable_start_char(
+                dialect, first,
+            ))
         }
         InnerToken::T_DollarBraced { op, .. } => match only_literal_string(op).as_str() {
             // Empty until the shell starts a background command.
@@ -416,7 +418,7 @@ fn trap_action(dialect: Dialect, token: &Token) -> Option<String> {
             return None;
         };
         let name = get_literal_string(op)?;
-        crate::cfg::is_variable_name(dialect, &name).then(|| format!("${{{name}}}"))
+        crate::facts::control_flow::is_variable_name(dialect, &name).then(|| format!("${{{name}}}"))
     })
 }
 
@@ -743,7 +745,7 @@ impl Cleanups {
 }
 
 /// Whether the shell runs `command` each time that it runs `scope`, as far as it comes.
-pub(super) fn always_runs_in(params: &Parameters, scope: &Token, command: &Token) -> bool {
+pub fn always_runs_in(params: &Parameters, scope: &Token, command: &Token) -> bool {
     path_iter(params, command)
         .skip(1)
         .take_while(|parent| parent.id() != scope.id())

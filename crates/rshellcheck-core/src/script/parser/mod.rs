@@ -24,20 +24,7 @@ use self::located_syntax_error::NestedText;
 use self::open_here_documents::LeftOpen;
 use self::sources::AskedOnce;
 use self::syntax_errors::Blame;
-use crate::ast::Annotation;
-use crate::ast::AssignmentMode;
-use crate::ast::CaseClause;
-use crate::ast::CaseType;
-use crate::ast::ConditionType;
-use crate::ast::Dashed;
-use crate::ast::Id;
-use crate::ast::IfClause;
-use crate::ast::InnerToken;
-use crate::ast::Piped;
-use crate::ast::Quoted;
-use crate::ast::Token;
-use crate::ast_lib;
-use crate::dialect::Dialect;
+use crate::ast_lib::is_annotation_ignoring_code;
 use crate::interface::NoExternalSources;
 use crate::interface::Position as FilePosition;
 use crate::interface::RcDirectives;
@@ -45,10 +32,23 @@ use crate::interface::Severity;
 use crate::interface::Shell;
 use crate::interface::System;
 use crate::interface::columns;
-use crate::parser::directives::DirectivePlace;
-use crate::parser::directives::MisplacedDirective;
-use crate::syntax_error::Construct;
-use crate::syntax_error::SyntaxError;
+use crate::script::parser::directives::DirectivePlace;
+use crate::script::parser::directives::MisplacedDirective;
+use crate::script::syntax_error::Construct;
+use crate::script::syntax_error::SyntaxError;
+use crate::script::tree::Annotation;
+use crate::script::tree::AssignmentMode;
+use crate::script::tree::CaseClause;
+use crate::script::tree::CaseType;
+use crate::script::tree::ConditionType;
+use crate::script::tree::Dashed;
+use crate::script::tree::Id;
+use crate::script::tree::IfClause;
+use crate::script::tree::InnerToken;
+use crate::script::tree::Piped;
+use crate::script::tree::Quoted;
+use crate::script::tree::Token;
+use crate::shells::dialect::Dialect;
 use reblessive::Stk;
 use std::collections::BTreeMap;
 use std::hash::DefaultHasher;
@@ -2203,9 +2203,9 @@ async fn parse_to_output_on(p: &mut Parser, stk: &mut Stk) -> DetailedParse {
     // `isScriptLevelDisabled`: a script-level directive also covers what was
     // reported before it was read, such as a problem with the shebang.
     if let Some(r) = root.as_ref().filter(|_| p.disables == Disables::Applied) {
-        notes.retain(|n| !ast_lib::is_annotation_ignoring_code(n.code, r));
+        notes.retain(|n| !is_annotation_ignoring_code(n.code, r));
         // An error in unread text asked this directive when it was found.
-        let hides_failures = ast_lib::is_annotation_ignoring_code(1072, r);
+        let hides_failures = is_annotation_ignoring_code(1072, r);
         p.syntax_errors
             .retain(|error| error.unread_rest.is_some() || !hides_failures);
     }

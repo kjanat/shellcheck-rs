@@ -4,15 +4,15 @@ use crate::analyzer_lib::get_command_name;
 use crate::analyzer_lib::is_option_set;
 use crate::analyzer_lib::option_switch;
 use crate::analyzer_lib::shebang_has_short_flag;
-use crate::ast::Id;
-use crate::ast::InnerToken;
-use crate::ast::Token;
 use crate::ast_lib::always_runs_what_it_holds;
 use crate::ast_lib::get_literal_string;
 use crate::ast_lib::oversimplify;
 use crate::ast_lib::script_shebang;
-use crate::dialect::Dialect;
 use crate::idhash::IdSet;
+use crate::script::tree::Id;
+use crate::script::tree::InnerToken;
+use crate::script::tree::Token;
+use crate::shells::dialect::Dialect;
 use std::collections::HashMap;
 
 /// Which pipelines run their last command in the shell itself.

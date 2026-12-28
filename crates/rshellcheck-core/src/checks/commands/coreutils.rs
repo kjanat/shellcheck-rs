@@ -20,9 +20,6 @@ use crate::analyzer_lib::simple_command_words;
 use crate::analyzer_lib::style;
 use crate::analyzer_lib::token_is_just_command_output;
 use crate::analyzer_lib::warn;
-use crate::ast::Id;
-use crate::ast::InnerToken;
-use crate::ast::Token;
 use crate::ast_lib::get_literal_string;
 use crate::ast_lib::get_literal_string_ext;
 use crate::ast_lib::get_word_parts;
@@ -31,13 +28,16 @@ use crate::ast_lib::is_glob;
 use crate::ast_lib::only_literal_string;
 use crate::ast_lib::oversimplify_concat;
 use crate::ast_lib::will_split;
+use crate::script::tree::Id;
+use crate::script::tree::InnerToken;
+use crate::script::tree::Token;
 
-use crate::ast_lib;
+use crate::ast_lib::brace_expand;
 
-use crate::cfg::get_bsd_opts;
-use crate::cfg::get_opts;
-use crate::cfg::may_become_multiple_args;
 use crate::data::SAMPLE_WORDS;
+use crate::facts::control_flow::get_bsd_opts;
+use crate::facts::control_flow::get_opts;
+use crate::facts::control_flow::may_become_multiple_args;
 use crate::regex_lib::mk_regex;
 use std::sync::LazyLock;
 use std::sync::OnceLock;
@@ -57,10 +57,7 @@ pub(super) fn check_expr() -> CommandCheck {
     CommandCheck::new(Basename("expr"), |_params, te, out| {
         let args = arguments(te);
 
-        let literal_args: Vec<String> = args
-            .iter()
-            .filter_map(ast_lib::get_literal_string)
-            .collect();
+        let literal_args: Vec<String> = args.iter().filter_map(get_literal_string).collect();
         if literal_args
             .iter()
             .all(|x| !EXPR_EXCEPTIONS.contains(&x.as_str()))
@@ -106,7 +103,7 @@ pub(super) fn check_expr() -> CommandCheck {
                 );
             }
             [first, second]
-                if ast_lib::only_literal_string(first) != "length"
+                if only_literal_string(first) != "length"
                     && !(will_split(first) || will_split(second)) =>
             {
                 expr_check_op(first, out);
@@ -477,8 +474,8 @@ pub(super) fn check_catastrophic_rm() -> CommandCheck {
         let important = important_paths();
         // `mapM_ (mapM_ (checkWord recursive) . braceExpand) $ arguments t`
         for arg in arguments(t) {
-            for word in ast_lib::brace_expand(arg) {
-                if recursive || ast_lib::is_glob(&word) {
+            for word in brace_expand(arg) {
+                if recursive || is_glob(&word) {
                     check_rm_word(&word, &important, out);
                 }
             }
@@ -619,7 +616,7 @@ pub(super) fn check_unquoted_echo_spaces() -> CommandCheck {
 /// dispatch, which is a different check), with a `builtin echo` re-dispatch.
 fn echo_arguments(words: &[Token]) -> Option<&[Token]> {
     let (cmd, rest) = words.split_first()?;
-    let name = ast_lib::get_literal_string(cmd)?;
+    let name = get_literal_string(cmd)?;
     if name.contains('/') {
         return None; // dispatched via Basename, not Exactly "echo"
     }
@@ -977,7 +974,7 @@ const EXPR_EXCEPTIONS: [&str; 9] = [
 ];
 
 fn expr_check_op(side: &Token, out: &mut Out) {
-    if let Some(s) = ast_lib::get_literal_string(side) {
+    if let Some(s) = get_literal_string(side) {
         let msg = match s.as_str() {
             "match" => "'expr match' has unspecified results. Prefer 'expr str : regex'.",
             "length" => "'expr length' has unspecified results. Prefer ${#var}.",

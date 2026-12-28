@@ -6,14 +6,14 @@ use crate::analyzer_lib::Check;
 use crate::analyzer_lib::Checker;
 use crate::analyzer_lib::Out;
 use crate::analyzer_lib::Parameters;
-use crate::ast::InnerToken;
-use crate::ast::Token;
 use crate::ast_lib::basename;
 use crate::ast_lib::get_literal_string;
 use crate::ast_lib::only_literal_string;
 use crate::data::PRIVILEGE_ELEVATION_COMMANDS;
 use crate::data::declaring_commands;
 use crate::interface::PositionedComment;
+use crate::script::tree::InnerToken;
+use crate::script::tree::Token;
 
 pub(crate) mod builtins;
 pub(crate) mod common;
@@ -262,9 +262,9 @@ mod tests {
     use super::*;
     use crate::analyzer_lib::Out;
     use crate::analyzer_lib::style;
-    use crate::ast::Id;
-    use crate::cfg::get_generic_opts;
-    use crate::cfg::get_opts;
+    use crate::facts::control_flow::get_generic_opts;
+    use crate::facts::control_flow::get_opts;
+    use crate::script::tree::Id;
     use crate::test_support::collect;
 
     type Opts = Vec<(String, (Token, Token))>;

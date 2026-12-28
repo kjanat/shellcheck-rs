@@ -633,7 +633,7 @@ fn audit(args: &Args) -> Result<bool, String> {
             fuzz::sample_scripts(&scripts.clone(), args.fuzzing.seed, args.fuzzing.iterations);
         scripts.extend(generated);
         for script in &scripts {
-            for site in rshellcheck_core::parser::audit_commitment_backtracks("-", script) {
+            for site in rshellcheck_core::script::parser::audit_commitment_backtracks("-", script) {
                 let e = sites.entry(site).or_insert_with(|| (0, script.clone()));
                 e.0 += 1;
                 if script.len() < e.1.len() {

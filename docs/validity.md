@@ -218,7 +218,7 @@ and version, so a second run writes the same bytes, and a test compares the
 committed table with what the committed outcomes render. `cargo validity
 --record` writes the table from the outcomes it records.
 
-`crates/rshellcheck-core/src/dialect_policy.rs` reads the table. A dialect keeps
+`crates/rshellcheck-core/src/shells/kept_codes.rs` reads the table. A dialect keeps
 a code when it has no row for the code or any version records `reproduces`,
 and drops it when every weighted row records `absent`. `differs`,
 `unparsable`, `timeout` and `port-miss` rows carry no weight. Every cell runs

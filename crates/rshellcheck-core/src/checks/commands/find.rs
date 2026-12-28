@@ -8,16 +8,16 @@ use crate::analyzer_lib::get_closest_command;
 use crate::analyzer_lib::info;
 use crate::analyzer_lib::simple_command_words;
 use crate::analyzer_lib::warn;
-use crate::ast::Id;
-use crate::ast::InnerToken;
-use crate::ast::Token;
 use crate::ast_lib::basename;
 use crate::ast_lib::get_literal_string;
 use crate::ast_lib::get_literal_string_def;
 use crate::ast_lib::is_glob;
 use crate::ast_lib::only_literal_string;
 use crate::data::FIND_ACTIONS_WITH_A_COMMAND;
-use crate::dialect::Dialect;
+use crate::script::tree::Id;
+use crate::script::tree::InnerToken;
+use crate::script::tree::Token;
+use crate::shells::dialect::Dialect;
 
 pub(super) fn check_find_name_glob() -> CommandCheck {
     CommandCheck::new(Basename("find"), |_p, t, out| {

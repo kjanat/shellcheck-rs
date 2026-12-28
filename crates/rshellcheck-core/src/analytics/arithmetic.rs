@@ -11,19 +11,20 @@ use crate::analyzer_lib::replace_start;
 use crate::analyzer_lib::style;
 use crate::analyzer_lib::style_with_fix;
 use crate::analyzer_lib::warn;
-use crate::ast::AssignmentMode;
-use crate::ast::Id;
-use crate::ast::InnerToken;
-use crate::ast::Token;
-use crate::ast_lib;
+use crate::ast_lib::get_literal_string;
+use crate::ast_lib::get_literal_string_ext;
 use crate::ast_lib::get_word_parts;
 use crate::ast_lib::oversimplify_concat;
-use crate::cfg::get_braced_reference;
-use crate::cfg::get_unquoted_literal;
-use crate::cfg::is_variable_char;
-use crate::cfg::is_variable_start_char;
-use crate::dialect::Dialect;
+use crate::facts::control_flow::get_braced_reference;
+use crate::facts::control_flow::get_unquoted_literal;
+use crate::facts::control_flow::is_variable_char;
+use crate::facts::control_flow::is_variable_start_char;
 use crate::regex_lib::mk_regex;
+use crate::script::tree::AssignmentMode;
+use crate::script::tree::Id;
+use crate::script::tree::InnerToken;
+use crate::script::tree::Token;
+use crate::shells::dialect::Dialect;
 
 /// Whether the value cannot be a fraction, also where the shell has them. `n` can be `1.5`.
 fn is_a_whole_number(params: &Parameters, t: &Token) -> bool {
@@ -51,7 +52,7 @@ fn is_a_whole_number(params: &Parameters, t: &Token) -> bool {
             [part] if is_counting_reference(part) => true,
             [part] => {
                 let is_number = |literal: String| literal.chars().all(|c| c.is_ascii_digit());
-                ast_lib::get_literal_string(part).is_some_and(is_number)
+                get_literal_string(part).is_some_and(is_number)
                     || get_unmodified_parameter_expansion(params.dialect, part)
                         .is_some_and(|name| is_declared_integer(&name))
             }
@@ -130,7 +131,7 @@ pub(super) fn check_arithmetic_deref(params: &Parameters, t: &Token, out: &mut O
 
 pub(super) fn check_arithmetic_bad_octal(_params: &Parameters, t: &Token, out: &mut Out) {
     if let InnerToken::TA_Expansion(_) = &*t.inner
-        && let Some(str) = ast_lib::get_literal_string(t)
+        && let Some(str) = get_literal_string(t)
         && octal_re_match(&str)
     {
         err(
@@ -326,7 +327,7 @@ fn arith_deref_is_exception(s: &str) -> bool {
 
 /// `getGlobOrLiteralString`.
 fn get_glob_or_literal_string(t: &Token) -> Option<String> {
-    ast_lib::get_literal_string_ext(t, &|inner| match inner {
+    get_literal_string_ext(t, &|inner| match inner {
         InnerToken::T_Glob(s) => Some(s.clone()),
         _ => None,
     })
@@ -475,7 +476,11 @@ fn paren_fix(params: &Parameters, id: Id) -> crate::interface::Fix {
     ])
 }
 
-fn is_number(dialect: Dialect, state: &crate::cfg_analysis::ProgramState, word: &Token) -> bool {
+fn is_number(
+    dialect: Dialect,
+    state: &crate::facts::data_flow::ProgramState,
+    word: &Token,
+) -> bool {
     let unquoted_literal = get_unquoted_literal(word);
     let is_empty = unquoted_literal.as_deref() == Some("");
     let is_unquoted_number = !is_empty

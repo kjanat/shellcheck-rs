@@ -3,7 +3,7 @@
 //! Each entry was run in that shell, in every version that `validity/matrix.toml` pins. What one of
 //! the versions lacks is not in the list, but for `pipefail` in dash.
 
-use crate::dialect::Dialect;
+use crate::shells::dialect::Dialect;
 
 /// What one shell has.
 pub struct Builtins {

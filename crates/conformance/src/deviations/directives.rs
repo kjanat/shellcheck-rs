@@ -5,9 +5,9 @@ use std::ops::Range;
 
 use rshellcheck_core::Dialect;
 use rshellcheck_core::Shell;
-use rshellcheck_core::ast::InnerToken;
-use rshellcheck_core::parser::ParseSpec;
-use rshellcheck_core::parser::parse_script_ignoring_disables;
+use rshellcheck_core::script::parser::ParseSpec;
+use rshellcheck_core::script::parser::parse_script_ignoring_disables;
+use rshellcheck_core::script::tree::InnerToken;
 
 use super::CARRIAGE_RETURN;
 use super::Deviation;
@@ -95,8 +95,12 @@ impl Misplaced {
 fn quoted_texts(script: &str, filename: &str, shell: Option<&str>) -> Vec<Range<usize>> {
     let lines = Lines::of(script);
     let hint = shell_hint(filename, shell);
-    let parsed =
-        rshellcheck_core::parser::parse_script_with(filename, script, shell.is_some(), hint);
+    let parsed = rshellcheck_core::script::parser::parse_script_with(
+        filename,
+        script,
+        shell.is_some(),
+        hint,
+    );
     let mut found = Vec::new();
     let Some(root) = &parsed.root else {
         return found;
@@ -266,8 +270,12 @@ fn substitution_around(
 ) -> Option<Range<usize>> {
     let lines = Lines::of(script);
     let hint = shell_hint(filename, shell);
-    let parsed =
-        rshellcheck_core::parser::parse_script_with(filename, script, shell.is_some(), hint);
+    let parsed = rshellcheck_core::script::parser::parse_script_with(
+        filename,
+        script,
+        shell.is_some(),
+        hint,
+    );
     let mut found: Option<Range<usize>> = None;
     parsed.root.as_ref()?.visit_preorder(&mut |token| {
         if matches!(&*token.inner, InnerToken::T_DollarExpansion(_))

@@ -170,10 +170,10 @@ impl Dialect {
             | Self::Mksh
             | Self::Oksh
             | Self::Loksh => {
-                !c.is_ascii() && !c.is_whitespace() && !crate::parser::is_unicode_quote(c)
+                !c.is_ascii() && !c.is_whitespace() && !crate::script::parser::is_unicode_quote(c)
             }
             Self::Ksh | Self::Yash => self.is_letter_outside_ascii(c),
-            _ => crate::parser::is_cased_letter_outside_ascii(c),
+            _ => crate::script::parser::is_cased_letter_outside_ascii(c),
         }
     }
 

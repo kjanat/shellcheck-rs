@@ -4,11 +4,11 @@
 //! newest one where they differ. `sh` can be any of these shells, and gets the answer that is safe
 //! for all.
 
-use crate::ast::ConditionType;
-use crate::builtins_by_shell::KSH_OPTIONS;
-use crate::builtins_by_shell::Options;
 use crate::data::COMMON_COMMANDS;
-use crate::dialect::Dialect;
+use crate::script::tree::ConditionType;
+use crate::shells::builtins::KSH_OPTIONS;
+use crate::shells::builtins::Options;
+use crate::shells::dialect::Dialect;
 
 impl Dialect {
     /// Whether this is `sh`, and not the name of one shell. FreeBSD and NetBSD `sh` were not run.

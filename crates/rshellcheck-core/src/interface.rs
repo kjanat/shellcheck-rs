@@ -8,7 +8,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::parser::ParseNote;
+use crate::script::parser::ParseNote;
 
 /// `ErrorMessage`.
 pub type ErrorMessage = String;
@@ -386,7 +386,7 @@ pub struct PositionedComment {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TokenComment {
     /// `tcId`.
-    pub id: crate::ast::Id,
+    pub id: crate::script::tree::Id,
     /// `tcComment`.
     pub comment: Comment,
     /// `tcFix`.
@@ -428,7 +428,7 @@ pub enum ColorOption {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RcDirectives {
     /// `rcAnnotations`, in file order.
-    pub annotations: Vec<crate::ast::Annotation>,
+    pub annotations: Vec<crate::script::tree::Annotation>,
     /// The parse notes of an rc file that parsed (`readConfig`'s
     /// `mapM_ addParseNote`). Like the script's own parse notes, they are
     /// dropped when the script does not parse.
@@ -495,7 +495,7 @@ pub struct CheckResult {
     pub comments: Vec<PositionedComment>,
     /// The internal error that stopped the dataflow analysis, where upstream
     /// dies. The checks that need it did not run, so `comments` is incomplete.
-    pub dataflow_error: Option<crate::cfg::InternalError>,
+    pub dataflow_error: Option<crate::facts::control_flow::InternalError>,
     /// The sourced files that were read, by resolved name, each once, in the
     /// order they were first read. A file that was refused, missing or
     /// recursively sourced is not in it.
@@ -503,7 +503,7 @@ pub struct CheckResult {
 }
 
 /// Position span map: token id -> (start, end).
-pub type PositionMap = BTreeMap<crate::ast::Id, (Position, Position)>;
+pub type PositionMap = BTreeMap<crate::script::tree::Id, (Position, Position)>;
 
 #[cfg(test)]
 mod decode_tests {

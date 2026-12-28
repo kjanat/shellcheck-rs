@@ -26,38 +26,41 @@ use crate::analyzer_lib::style_with_fix;
 use crate::analyzer_lib::warn;
 use crate::analyzer_lib::warn_with_fix;
 use crate::analyzer_lib::word_parts;
-use crate::ast::CaseType;
-use crate::ast::ConditionType;
-use crate::ast::Id;
-use crate::ast::InnerToken;
-use crate::ast::Token;
-use crate::ast_lib;
+use crate::ast_lib::comparable_literal_string;
 use crate::ast_lib::get_leading_unquoted_string;
 use crate::ast_lib::get_literal_string;
 use crate::ast_lib::get_literal_string_def;
 use crate::ast_lib::get_word_parts;
 use crate::ast_lib::is_array_expansion;
 use crate::ast_lib::is_assignment;
+use crate::ast_lib::is_command_substitution;
 use crate::ast_lib::is_constant;
 use crate::ast_lib::is_glob;
 use crate::ast_lib::is_literal;
 use crate::ast_lib::is_quoteable_expansion;
 use crate::ast_lib::is_quotes;
+use crate::ast_lib::only_literal_string;
 use crate::ast_lib::oversimplify;
-use crate::cfg::get_braced_reference;
-use crate::cfg::is_variable_name;
-use crate::cfg_analysis::NumericalStatus;
+use crate::ast_lib::oversimplify_concat;
 use crate::data::ARITHMETIC_BINARY_TEST_OPS;
 use crate::data::UNARY_TEST_OPS;
 use crate::data::is_binary_test_op;
+use crate::facts::control_flow::get_braced_reference;
+use crate::facts::control_flow::is_variable_name;
+use crate::facts::data_flow::NumericalStatus;
+use crate::facts::pseudo_glob::PseudoGlob;
+use crate::facts::pseudo_glob::pseudo_glob_is_superset_of;
+use crate::facts::pseudo_glob::pseudo_globs_can_overlap;
+use crate::facts::pseudo_glob::word_to_exact_pseudo_glob;
+use crate::facts::pseudo_glob::word_to_pseudo_glob;
 use crate::interface::Replacement;
 use crate::interface::Severity;
 use crate::interface::TokenComment;
-use crate::pseudo_glob::PseudoGlob;
-use crate::pseudo_glob::pseudo_glob_is_superset_of;
-use crate::pseudo_glob::pseudo_globs_can_overlap;
-use crate::pseudo_glob::word_to_exact_pseudo_glob;
-use crate::pseudo_glob::word_to_pseudo_glob;
+use crate::script::tree::CaseType;
+use crate::script::tree::ConditionType;
+use crate::script::tree::Id;
+use crate::script::tree::InnerToken;
+use crate::script::tree::Token;
 
 pub(super) fn check_shorthand_if(params: &Parameters, x: &Token, out: &mut Out) {
     // x@(T_OrIf _ (T_AndIf id _ b) (T_Pipeline _ _ t))
@@ -224,8 +227,8 @@ pub(super) fn check_double_bracket_operators(_params: &Parameters, t: &Token, ou
 
 /// SC2077 / SC2157 — `checkLiteralBreakingTest`.
 pub(super) fn check_literal_breaking_test(_params: &Parameters, t: &Token, out: &mut Out) {
-    let has_equals = |x: &Token| ast_lib::get_literal_string(x).is_some_and(|s| s.contains('='));
-    let is_nonempty = |x: &Token| ast_lib::get_literal_string(x).is_some_and(|s| !s.is_empty());
+    let has_equals = |x: &Token| get_literal_string(x).is_some_and(|s| s.contains('='));
+    let is_nonempty = |x: &Token| get_literal_string(x).is_some_and(|s| !s.is_empty());
 
     match &*t.inner {
         InnerToken::TC_Nullary { token: w, .. } => {
@@ -275,7 +278,7 @@ pub(super) fn check_constant_nullary(_params: &Parameters, t: &Token, out: &mut 
     if let InnerToken::TC_Nullary { token, .. } = &*t.inner
         && is_constant(token)
     {
-        match ast_lib::only_literal_string(token).as_str() {
+        match only_literal_string(token).as_str() {
             "false" => err(
                 out,
                 token.id(),
@@ -580,7 +583,7 @@ fn second_value(value: &Token) -> SecondValue {
 
 /// Whether the text in `${..}` has an index such as `i++`. The parser leaves it as text.
 fn counts_in_an_index(braced: &Token) -> bool {
-    let text = ast_lib::oversimplify_concat(braced);
+    let text = oversimplify_concat(braced);
     text.split_once('[')
         .and_then(|(_, rest)| rest.split_once(']'))
         .is_some_and(|(index, _)| index.contains("++") || index.contains("--"))
@@ -604,8 +607,8 @@ fn can_equal_both(
         // Bash reads `$'\cA'` as the byte 1. The other shells were not asked.
         let control_characters = params.dialect == Dialect::Bash;
         return match (
-            ast_lib::comparable_literal_string(constant1, control_characters),
-            ast_lib::comparable_literal_string(constant2, control_characters),
+            comparable_literal_string(constant1, control_characters),
+            comparable_literal_string(constant2, control_characters),
         ) {
             (Some(first), Some(second)) => first == second,
             _ => true,
@@ -651,7 +654,7 @@ fn written_number(constant: &Token) -> Option<(bool, String)> {
         }
         _ => (None, constant),
     };
-    let text = ast_lib::comparable_literal_string(number, false)?;
+    let text = comparable_literal_string(number, false)?;
     let (sign, digits) = match (sign, text.strip_prefix(['-', '+'])) {
         (None, Some(digits)) => (Some(&text[..1]), digits),
         _ => (sign, text.as_str()),
@@ -1291,11 +1294,8 @@ pub(super) fn check_comparison_with_leading_x(params: &Parameters, t: &Token, ou
         InnerToken::T_SimpleCommand { words, .. } if words.len() == 4 => {
             let cmd = &words[0];
             let op = &words[2];
-            if ast_lib::get_literal_string(cmd).as_deref() == Some("test")
-                && matches!(
-                    ast_lib::get_literal_string(op).as_deref(),
-                    Some("=" | "==" | "!=")
-                )
+            if get_literal_string(cmd).as_deref() == Some("test")
+                && matches!(get_literal_string(op).as_deref(), Some("=" | "==" | "!="))
             {
                 leading_x_check(params, &words[1], &words[3], out);
             }
@@ -1634,7 +1634,7 @@ const fn num_char(c: char) -> bool {
 
 /// `isNonNum t = not . all numChar $ onlyLiteralString t`.
 fn is_non_num(t: &Token) -> bool {
-    !ast_lib::only_literal_string(t).chars().all(num_char)
+    !only_literal_string(t).chars().all(num_char)
 }
 
 /// The set of variable names assigned anywhere per the linear `variableFlow`.
@@ -1922,7 +1922,7 @@ fn sst_is_assignment_node(dialect: Dialect, t: &Token) -> bool {
         InnerToken::TA_Unary { op, .. } => op.contains("++") || op.contains("--"),
         InnerToken::T_DollarBraced { op, .. } => {
             let str = crate::ast_lib::oversimplify(op).concat();
-            let modifier = crate::cfg::get_braced_modifier(dialect, &str);
+            let modifier = crate::facts::control_flow::get_braced_modifier(dialect, &str);
             modifier.starts_with('=') || modifier.starts_with(":=")
         }
         _ => false,
@@ -1931,7 +1931,7 @@ fn sst_is_assignment_node(dialect: Dialect, t: &Token) -> bool {
 
 /// `isLiteralNumber`.
 fn is_literal_number(t: &Token) -> bool {
-    ast_lib::get_literal_string(t).is_some_and(|s| s.chars().all(|c| c.is_ascii_digit()))
+    get_literal_string(t).is_some_and(|s| s.chars().all(|c| c.is_ascii_digit()))
 }
 
 /// `wordsCanBeEqual`.
@@ -2040,7 +2040,7 @@ fn subshell_check(id: Id, mut t: &Token, out: &mut Out) {
 }
 
 fn subshell_check_params(id: Id, first: &Token, second: &Token, out: &mut Out) {
-    if ast_lib::get_literal_string(first).is_some_and(|s| UNARY_TEST_OPS.contains(&s.as_str())) {
+    if get_literal_string(first).is_some_and(|s| UNARY_TEST_OPS.contains(&s.as_str())) {
         err(
             out,
             id,
@@ -2048,7 +2048,7 @@ fn subshell_check_params(id: Id, first: &Token, second: &Token, out: &mut Out) {
             "(..) is a subshell. Did you mean [ .. ], a test expression?",
         );
     }
-    if ast_lib::get_literal_string(second).is_some_and(|s| is_binary_test_op(&s)) {
+    if get_literal_string(second).is_some_and(|s| is_binary_test_op(&s)) {
         warn(
             out,
             id,
@@ -2262,9 +2262,9 @@ pub(super) fn check_nullary_expansion_test(params: &Parameters, t: &Token, out: 
     };
     let id = word.id();
     let fix = fix_with(vec![replace_start(params, id, 0, "-n ")]);
-    let parts = ast_lib::get_word_parts(word);
+    let parts = get_word_parts(word);
     if let [only] = parts.as_slice()
-        && ast_lib::is_command_substitution(only)
+        && is_command_substitution(only)
     {
         style_with_fix(
             out,
@@ -2276,7 +2276,7 @@ pub(super) fn check_nullary_expansion_test(params: &Parameters, t: &Token, out: 
         return;
     }
     // Constant operands are SC2157's business, not this one's.
-    if !parts.is_empty() && !parts.iter().any(|p| ast_lib::is_constant(p)) {
+    if !parts.is_empty() && !parts.iter().any(|p| is_constant(p)) {
         style_with_fix(
             out,
             id,

@@ -51,7 +51,8 @@ facts/               What is true about this script?
   words.rs             fixed text, quotes and wildcards
   variables.rs         where each variable is set and used
   places.rs            in a function, loop or subshell, and whether it always runs
-  flow/                the order in which the code runs
+  control_flow.rs      which code runs after which
+  data_flow.rs         what is in each variable when that code runs
 
 checks/              What is wrong with it?
   quoting/  variables/  conditions/  commands/  loops/

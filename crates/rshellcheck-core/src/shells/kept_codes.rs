@@ -1,13 +1,13 @@
 //! Which codes an added dialect keeps, decided by what the validity matrix
 //! recorded for it in `dialect_rules.rs`.
 
-use crate::ast::InnerToken;
-use crate::ast::Token;
 use crate::ast_lib::basename;
 use crate::ast_lib::oversimplify;
 use crate::ast_lib::script_shebang;
-use crate::dialect::Dialect;
-use crate::dialect_rules::RULES;
+use crate::script::tree::InnerToken;
+use crate::script::tree::Token;
+use crate::shells::dialect::Dialect;
+use crate::shells::recorded_outcomes::RULES;
 
 /// What the validity matrix recorded for one diagnostic in one cell.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -176,7 +176,7 @@ fn env_shebang_sets_options(mut rest: &str) -> bool {
             .or_else(|| rest.strip_prefix("--split-string="))
             .or_else(|| (word == "--split-string").then_some(tail));
         if let Some(payload) = split {
-            return crate::env_split::split(payload)
+            return crate::script::env_split::split(payload)
                 .is_none_or(|words| env_words_set_options(&words));
         }
         if !env_prefix_word(word) {
@@ -415,7 +415,7 @@ mod tests {
     }
 
     fn policy(dialect: Dialect, script: &str) -> Policy {
-        let root = crate::parser::parse_script("-", script)
+        let root = crate::script::parser::parse_script("-", script)
             .root
             .expect("script parses");
         Policy::of(dialect, &root)

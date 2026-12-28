@@ -14,7 +14,7 @@ use rshellcheck_core::editor_config::is_rejection;
 use rshellcheck_core::editor_config::rejected_root;
 use rshellcheck_core::interface::RcDirectives;
 use rshellcheck_core::interface::decode_bytes;
-use rshellcheck_core::parser::parse_config;
+use rshellcheck_core::script::parser::parse_config;
 
 use crate::paths::app_user_data_directory;
 use crate::paths::does_file_exist;
@@ -287,8 +287,8 @@ fn default_paths() -> Vec<String> {
 #[allow(non_snake_case)]
 mod tests {
     use super::*;
-    use rshellcheck_core::ast::Annotation;
     use rshellcheck_core::interface::ExtendedAnalysisMode;
+    use rshellcheck_core::script::tree::Annotation;
 
     /// The code and the place of each parse problem.
     fn failures(rc: &RcDirectives) -> Vec<(i64, i64, i64)> {

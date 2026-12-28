@@ -17,14 +17,6 @@
 //!
 //! Public entry point: [`build_graph`] (Haskell `buildGraph`).
 
-use crate::ast::AssignmentMode;
-use crate::ast::CaseClause;
-use crate::ast::CaseType;
-use crate::ast::ConditionType;
-use crate::ast::Id;
-use crate::ast::IfClause;
-use crate::ast::InnerToken;
-use crate::ast::Token;
 use crate::ast_lib::commands_for_locals;
 use crate::ast_lib::get_literal_string;
 use crate::ast_lib::get_literal_string_def;
@@ -35,75 +27,83 @@ use crate::ast_lib::will_split;
 use crate::data::FLAG_DEFINITIONS;
 use crate::data::FLAGS_FOR_MAPFILE;
 use crate::data::FLAGS_FOR_READ;
-use crate::dialect::Dialect;
+use crate::facts::last_commands::LastCommands;
+use crate::facts::pseudo_glob::PseudoGlob;
+use crate::facts::pseudo_glob::pseudo_glob_is_superset_of;
+use crate::facts::pseudo_glob::word_to_exact_pseudo_glob;
 use crate::idhash::IdMap;
 use crate::idhash::IdSet;
-use crate::last_commands::LastCommands;
-use crate::pseudo_glob::PseudoGlob;
-use crate::pseudo_glob::pseudo_glob_is_superset_of;
-use crate::pseudo_glob::word_to_exact_pseudo_glob;
 use crate::regex_lib::mk_regex;
+use crate::script::tree::AssignmentMode;
+use crate::script::tree::CaseClause;
+use crate::script::tree::CaseType;
+use crate::script::tree::ConditionType;
+use crate::script::tree::Id;
+use crate::script::tree::IfClause;
+use crate::script::tree::InnerToken;
+use crate::script::tree::Token;
+use crate::shells::dialect::Dialect;
 use std::cell::OnceCell;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
 
-use crate::ast::InnerToken::T_Always;
-use crate::ast::InnerToken::T_AndIf;
-use crate::ast::InnerToken::T_Annotation;
-use crate::ast::InnerToken::T_AnonymousFunction;
-use crate::ast::InnerToken::T_Arithmetic;
-use crate::ast::InnerToken::T_Array;
-use crate::ast::InnerToken::T_Assignment;
-use crate::ast::InnerToken::T_Backgrounded;
-use crate::ast::InnerToken::T_Backticked;
-use crate::ast::InnerToken::T_Banged;
-use crate::ast::InnerToken::T_BatsTest;
-use crate::ast::InnerToken::T_BraceExpansion;
-use crate::ast::InnerToken::T_BraceGroup;
-use crate::ast::InnerToken::T_CaseExpression;
-use crate::ast::InnerToken::T_CoProc;
-use crate::ast::InnerToken::T_CoProcBody;
-use crate::ast::InnerToken::T_Condition;
-use crate::ast::InnerToken::T_DollarArithmetic;
-use crate::ast::InnerToken::T_DollarBraceCommandExpansion;
-use crate::ast::InnerToken::T_DollarBraced;
-use crate::ast::InnerToken::T_DollarBracket;
-use crate::ast::InnerToken::T_DollarDoubleQuoted;
-use crate::ast::InnerToken::T_DollarExpansion;
-use crate::ast::InnerToken::T_DoubleQuoted;
-use crate::ast::InnerToken::T_Extglob;
-use crate::ast::InnerToken::T_FdRedirect;
-use crate::ast::InnerToken::T_ForArithmetic;
-use crate::ast::InnerToken::T_ForIn;
-use crate::ast::InnerToken::T_Function;
-use crate::ast::InnerToken::T_HereDoc;
-use crate::ast::InnerToken::T_HereString;
-use crate::ast::InnerToken::T_IfExpression;
-use crate::ast::InnerToken::T_Include;
-use crate::ast::InnerToken::T_IndexedElement;
-use crate::ast::InnerToken::T_IoDuplicate;
-use crate::ast::InnerToken::T_IoFile;
-use crate::ast::InnerToken::T_KshCoprocess;
-use crate::ast::InnerToken::T_NormalWord;
-use crate::ast::InnerToken::T_OrIf;
-use crate::ast::InnerToken::T_Pipeline;
-use crate::ast::InnerToken::T_ProcSub;
-use crate::ast::InnerToken::T_Redirecting;
-use crate::ast::InnerToken::T_Script;
-use crate::ast::InnerToken::T_SelectIn;
-use crate::ast::InnerToken::T_SimpleCommand;
-use crate::ast::InnerToken::T_SourceCommand;
-use crate::ast::InnerToken::T_Subshell;
-use crate::ast::InnerToken::T_UntilExpression;
-use crate::ast::InnerToken::T_WhileExpression;
-use crate::ast::InnerToken::TC_And;
-use crate::ast::InnerToken::TC_Binary;
-use crate::ast::InnerToken::TC_Empty;
-use crate::ast::InnerToken::TC_Group;
-use crate::ast::InnerToken::TC_Nullary;
-use crate::ast::InnerToken::TC_Or;
-use crate::ast::InnerToken::TC_Unary;
+use crate::script::tree::InnerToken::T_Always;
+use crate::script::tree::InnerToken::T_AndIf;
+use crate::script::tree::InnerToken::T_Annotation;
+use crate::script::tree::InnerToken::T_AnonymousFunction;
+use crate::script::tree::InnerToken::T_Arithmetic;
+use crate::script::tree::InnerToken::T_Array;
+use crate::script::tree::InnerToken::T_Assignment;
+use crate::script::tree::InnerToken::T_Backgrounded;
+use crate::script::tree::InnerToken::T_Backticked;
+use crate::script::tree::InnerToken::T_Banged;
+use crate::script::tree::InnerToken::T_BatsTest;
+use crate::script::tree::InnerToken::T_BraceExpansion;
+use crate::script::tree::InnerToken::T_BraceGroup;
+use crate::script::tree::InnerToken::T_CaseExpression;
+use crate::script::tree::InnerToken::T_CoProc;
+use crate::script::tree::InnerToken::T_CoProcBody;
+use crate::script::tree::InnerToken::T_Condition;
+use crate::script::tree::InnerToken::T_DollarArithmetic;
+use crate::script::tree::InnerToken::T_DollarBraceCommandExpansion;
+use crate::script::tree::InnerToken::T_DollarBraced;
+use crate::script::tree::InnerToken::T_DollarBracket;
+use crate::script::tree::InnerToken::T_DollarDoubleQuoted;
+use crate::script::tree::InnerToken::T_DollarExpansion;
+use crate::script::tree::InnerToken::T_DoubleQuoted;
+use crate::script::tree::InnerToken::T_Extglob;
+use crate::script::tree::InnerToken::T_FdRedirect;
+use crate::script::tree::InnerToken::T_ForArithmetic;
+use crate::script::tree::InnerToken::T_ForIn;
+use crate::script::tree::InnerToken::T_Function;
+use crate::script::tree::InnerToken::T_HereDoc;
+use crate::script::tree::InnerToken::T_HereString;
+use crate::script::tree::InnerToken::T_IfExpression;
+use crate::script::tree::InnerToken::T_Include;
+use crate::script::tree::InnerToken::T_IndexedElement;
+use crate::script::tree::InnerToken::T_IoDuplicate;
+use crate::script::tree::InnerToken::T_IoFile;
+use crate::script::tree::InnerToken::T_KshCoprocess;
+use crate::script::tree::InnerToken::T_NormalWord;
+use crate::script::tree::InnerToken::T_OrIf;
+use crate::script::tree::InnerToken::T_Pipeline;
+use crate::script::tree::InnerToken::T_ProcSub;
+use crate::script::tree::InnerToken::T_Redirecting;
+use crate::script::tree::InnerToken::T_Script;
+use crate::script::tree::InnerToken::T_SelectIn;
+use crate::script::tree::InnerToken::T_SimpleCommand;
+use crate::script::tree::InnerToken::T_SourceCommand;
+use crate::script::tree::InnerToken::T_Subshell;
+use crate::script::tree::InnerToken::T_UntilExpression;
+use crate::script::tree::InnerToken::T_WhileExpression;
+use crate::script::tree::InnerToken::TC_And;
+use crate::script::tree::InnerToken::TC_Binary;
+use crate::script::tree::InnerToken::TC_Empty;
+use crate::script::tree::InnerToken::TC_Group;
+use crate::script::tree::InnerToken::TC_Nullary;
+use crate::script::tree::InnerToken::TC_Or;
+use crate::script::tree::InnerToken::TC_Unary;
 use reblessive::Stk;
 use regex::Regex;
 
@@ -3403,7 +3403,7 @@ mod tests {
     #[test]
     fn post_dominators_span_a_long_command_sequence() {
         let src = "echo a\n".repeat(200);
-        let root = crate::parser::parse_script("test.sh", &src)
+        let root = crate::script::parser::parse_script("test.sh", &src)
             .root
             .expect("parses");
         let result = build_graph(CFGParameters::default(), &root).expect("the graph builds");
@@ -3443,7 +3443,7 @@ mod tests {
                 "if true; then\n".repeat(depth),
                 "fi\n".repeat(depth)
             );
-            let root = crate::parser::parse_script("nested.sh", &script)
+            let root = crate::script::parser::parse_script("nested.sh", &script)
                 .root
                 .unwrap();
             // build_graph's test-only reference compares every lazy set with
@@ -3536,7 +3536,7 @@ mod tests {
     #[test]
     fn cfg_smoke_build_graph() {
         // A small end-to-end build to ensure construction + post-dominators run.
-        let out = crate::parser::parse_script("test.sh", "x=1\necho \"$x\"\n");
+        let out = crate::script::parser::parse_script("test.sh", "x=1\necho \"$x\"\n");
         let root = out.root.expect("parse produced a root");
         let params = CFGParameters::default();
         let result = build_graph(params, &root).expect("the graph builds");
@@ -3566,7 +3566,7 @@ mod tests {
             ..CFGParameters::default()
         };
         for src in scripts {
-            let out = crate::parser::parse_script("test.sh", src);
+            let out = crate::script::parser::parse_script("test.sh", src);
             if let Some(root) = out.root {
                 let result = build_graph(params.clone(), &root).expect("the graph builds");
                 // Post-dominator array is well-formed and covers the exit node.

@@ -6,7 +6,7 @@ use rshellcheck_core::PositionedComment;
 use rshellcheck_core::Shell;
 use rshellcheck_core::SyntaxError;
 use rshellcheck_core::check_script;
-use rshellcheck_core::syntax_error::ErrorKind;
+use rshellcheck_core::script::syntax_error::ErrorKind;
 
 fn spec(script: &str) -> CheckSpec {
     CheckSpec {

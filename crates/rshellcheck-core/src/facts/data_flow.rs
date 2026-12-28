@@ -20,25 +20,25 @@ use im_rc::OrdSet;
 use im_rc::ordmap::DiffItem;
 use reblessive::Stk;
 
-use crate::ast::Id;
-use crate::ast::Token;
-use crate::cfg::CFEdge;
-use crate::cfg::CFEffect;
-use crate::cfg::CFGParameters;
-use crate::cfg::CFGraph;
-use crate::cfg::CFNode;
-use crate::cfg::CFStringPart;
-use crate::cfg::CFValue;
-use crate::cfg::CFVariableProp;
-use crate::cfg::Inherits;
-use crate::cfg::InternalError;
-use crate::cfg::Node;
-use crate::cfg::Scope;
-use crate::cfg::build_graph_as;
 use crate::data::SPECIAL_INTEGER_VARIABLES;
 use crate::data::internal_variables;
 use crate::data::variables_without_spaces;
-use crate::dialect::Dialect;
+use crate::facts::control_flow::CFEdge;
+use crate::facts::control_flow::CFEffect;
+use crate::facts::control_flow::CFGParameters;
+use crate::facts::control_flow::CFGraph;
+use crate::facts::control_flow::CFNode;
+use crate::facts::control_flow::CFStringPart;
+use crate::facts::control_flow::CFValue;
+use crate::facts::control_flow::CFVariableProp;
+use crate::facts::control_flow::Inherits;
+use crate::facts::control_flow::InternalError;
+use crate::facts::control_flow::Node;
+use crate::facts::control_flow::Scope;
+use crate::facts::control_flow::build_graph_as;
+use crate::script::tree::Id;
+use crate::script::tree::Token;
+use crate::shells::dialect::Dialect;
 
 // The number of iterations for DFA to stabilize
 const ITERATION_COUNT: i64 = 1_000_000;
@@ -400,9 +400,9 @@ pub struct CFGAnalysis {
     /// Each token's nominal start and end node.
     pub token_to_range: IdMap<Id, (Node, Node)>,
     /// All nodes belonging to each token, recursively.
-    pub token_to_nodes: crate::cfg::NodeAssociations,
+    pub token_to_nodes: crate::facts::control_flow::NodeAssociations,
     /// The post-dominator relation.
-    pub post_dominators: crate::cfg::PostDominators,
+    pub post_dominators: crate::facts::control_flow::PostDominators,
     /// The incoming and outgoing state of each node.
     pub node_to_data: IdMap<Node, (ProgramState, ProgramState)>,
     /// The arrays that an assignment at a node writes text to.
@@ -2805,8 +2805,8 @@ pub fn analyze_control_flow_as(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ast::InnerToken;
-    use crate::parser::parse_script;
+    use crate::script::parser::parse_script;
+    use crate::script::tree::InnerToken;
 
     #[test]
     fn call_sites_order_as_the_list_they_stand_for() {

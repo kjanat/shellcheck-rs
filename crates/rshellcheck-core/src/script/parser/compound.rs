@@ -17,8 +17,8 @@ use super::directives::BEHIND_THE_COMMANDS;
 use super::looks_blank;
 use super::syntax_errors::after;
 use crate::data::COMPOUND_KEYWORDS;
-use crate::syntax_error::Construct;
-use crate::syntax_error::ErrorKind;
+use crate::script::syntax_error::Construct;
+use crate::script::syntax_error::ErrorKind;
 use reblessive::Stk;
 
 impl Parser {
@@ -2263,7 +2263,7 @@ mod tests {
             "#!/bin/sh\nfoo\\\n() { echo hi; }\nfoo\n",
             "#!/bin/sh\nfoo \\\n  () { echo hi; }\nfoo\n",
         ] {
-            let parsed = crate::parser::parse_script_with("-", script, false, None);
+            let parsed = crate::script::parser::parse_script_with("-", script, false, None);
             assert!(parsed.root.is_some(), "{script}");
             assert!(parsed.notes.is_empty(), "{script}");
         }

@@ -19,13 +19,13 @@ use super::located_syntax_error::LocatedSyntaxError;
 use super::located_syntax_error::NestedText;
 use super::located_syntax_error::is_before;
 use super::located_syntax_error::past;
-use crate::ast_lib;
+use crate::ast_lib::get_literal_string;
 use crate::data::LOOP_KEYWORDS;
-use crate::dialect::Dialect;
 use crate::interface::NoExternalSources;
-use crate::syntax_error::Construct;
-use crate::syntax_error::ErrorKind;
-use crate::syntax_error::SyntaxError;
+use crate::script::syntax_error::Construct;
+use crate::script::syntax_error::ErrorKind;
+use crate::script::syntax_error::SyntaxError;
+use crate::shells::dialect::Dialect;
 use reblessive::Stk;
 use std::collections::HashSet;
 use std::ops::Range;
@@ -766,8 +766,7 @@ impl Parser {
             let word: PResult<_> = words.read_normal_word(stk).await;
             let is_cut_off = words.committed || word.is_err() && words.eof();
             if wanted == "]"
-                && word
-                    .is_ok_and(|word| ast_lib::get_literal_string(&word).as_deref() == Some(wanted))
+                && word.is_ok_and(|word| get_literal_string(&word).as_deref() == Some(wanted))
             {
                 return WordsAhead::ReachTheWord;
             }

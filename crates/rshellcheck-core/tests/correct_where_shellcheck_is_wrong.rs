@@ -2447,7 +2447,7 @@ fn a_comparison_behind_a_quoted_bracket_is_still_reported() {
 fn a_comment_on_a_word_of_a_wrong_test_comes_once() {
     for test in ["[ $10 ] b", "[ a b $10 ]", "[ $10 = a b ]"] {
         let script = format!("#!/bin/bash\n{test}\n");
-        let parsed = rshellcheck_core::parser::parse_script_with("-", &script, false, None);
+        let parsed = rshellcheck_core::script::parser::parse_script_with("-", &script, false, None);
         let is_the_comment = |code: &i64| *code == 1037;
         let found = parsed.notes.iter().map(|note| note.code);
         assert_eq!(found.filter(is_the_comment).count(), 1, "{test}");
@@ -3064,8 +3064,8 @@ fn an_always_group_runs_before_the_function_ends() {
 #[test]
 fn a_here_document_in_a_trap_has_its_place_in_the_script() {
     use rshellcheck_core::interface::Position as FilePosition;
-    use rshellcheck_core::parser::ParseSpec;
-    use rshellcheck_core::parser::parse_script_detailed;
+    use rshellcheck_core::script::parser::ParseSpec;
+    use rshellcheck_core::script::parser::parse_script_detailed;
     for (script, word, text) in [
         ("trap 'cat <<E\nx\nE\n' EXIT\n", "E", "x\nE"),
         ("trap \"cat <<\\$E\nx\n\\$E\n\" EXIT\n", "\\$E", "x\n\\$E"),
@@ -3627,8 +3627,8 @@ fn a_global_array_is_one_in_a_subshell_of_a_function() {
 /// ksh refuses the command, and the parse stops with both documents still without a text.
 #[test]
 fn a_refused_here_document_is_still_in_the_list() {
-    use rshellcheck_core::parser::ParseSpec;
-    use rshellcheck_core::parser::parse_script_detailed;
+    use rshellcheck_core::script::parser::ParseSpec;
+    use rshellcheck_core::script::parser::parse_script_detailed;
     let spec = ParseSpec {
         script: "#!/bin/ksh\necho $(cat <<E <<F)\n1\nE\n2\nF\n".into(),
         ..ParseSpec::default()

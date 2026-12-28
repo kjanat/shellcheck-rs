@@ -9,16 +9,16 @@ use crate::analyzer_lib::Out;
 use crate::analyzer_lib::Parameters;
 use crate::analyzer_lib::get_path;
 use crate::analyzer_lib::make_parameters;
-use crate::ast::Annotation;
-use crate::ast::InnerToken;
-use crate::ast::Token;
 use crate::checker::check_script_as;
-use crate::dialect::Dialect;
 use crate::interface::CheckSpec;
 use crate::interface::Code;
 use crate::interface::NoExternalSources;
 use crate::interface::Shell;
-use crate::parser::parse_script;
+use crate::script::parser::parse_script;
+use crate::script::tree::Annotation;
+use crate::script::tree::InnerToken;
+use crate::script::tree::Token;
+use crate::shells::dialect::Dialect;
 use std::rc::Rc;
 
 /// The message of the first `code` that the whole pipeline reports on `script`.
@@ -57,7 +57,7 @@ pub fn params_for_shell(script: &str, shell: Shell) -> Parameters {
 }
 
 /// `filterByAnnotation`: drop comments a `# shellcheck disable=` covers.
-fn is_ignored(params: &Parameters, code: Code, id: crate::ast::Id) -> bool {
+fn is_ignored(params: &Parameters, code: Code, id: crate::script::tree::Id) -> bool {
     let Some(token) = params.id_map.get(&id).cloned() else {
         return false;
     };

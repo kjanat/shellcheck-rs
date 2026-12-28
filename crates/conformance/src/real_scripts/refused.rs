@@ -20,8 +20,8 @@ use actions_rs::Annotation;
 use rshellcheck_core::ast_lib::executable_from_shebang;
 use rshellcheck_core::interface::NoExternalSources;
 use rshellcheck_core::interface::decode_bytes;
-use rshellcheck_core::parser::ParseSpec;
-use rshellcheck_core::parser::parse_script_ignoring_disables;
+use rshellcheck_core::script::parser::ParseSpec;
+use rshellcheck_core::script::parser::parse_script_ignoring_disables;
 
 use super::on_one_line;
 use super::path_on_one_line;

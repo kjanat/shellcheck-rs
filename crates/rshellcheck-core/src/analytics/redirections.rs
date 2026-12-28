@@ -14,17 +14,18 @@ use crate::analyzer_lib::is_command;
 use crate::analyzer_lib::simple_command_words;
 use crate::analyzer_lib::style;
 use crate::analyzer_lib::warn;
-use crate::ast::Id;
-use crate::ast::InnerToken;
-use crate::ast::Quoted;
-use crate::ast::Token;
-use crate::ast_lib;
+use crate::ast_lib::e4m;
 use crate::ast_lib::get_command_sequences;
+use crate::ast_lib::get_literal_string;
 use crate::ast_lib::is_assignment;
 use crate::ast_lib::is_constant;
 use crate::ast_lib::oversimplify;
-use crate::cfg::get_unquoted_literal;
 use crate::data::COMMON_COMMANDS;
+use crate::facts::control_flow::get_unquoted_literal;
+use crate::script::tree::Id;
+use crate::script::tree::InnerToken;
+use crate::script::tree::Quoted;
+use crate::script::tree::Token;
 
 pub(super) fn check_pipe_pitfalls(_params: &Parameters, t: &Token, out: &mut Out) {
     let InnerToken::T_Pipeline { commands, .. } = &*t.inner else {
@@ -596,7 +597,7 @@ fn sshd_check_here_doc(r: &Token, out: &mut Out) {
             2087,
             &format!(
                 "Quote '{}' to make here document expansions happen on the server side rather than on the client.",
-                ast_lib::e4m(delim)
+                e4m(delim)
             ),
         );
     }
@@ -936,7 +937,7 @@ fn ewr_walk(t: &Token) -> EwrStep {
             && let InnerToken::T_IoFile { op, file } = &*target.inner
             && matches!(&*op.inner, InnerToken::T_DGREAT | InnerToken::T_Greater)
         {
-            let suggest = ast_lib::get_literal_string(file).as_deref() != Some("/dev/null");
+            let suggest = get_literal_string(file).as_deref() != Some("/dev/null");
             return EwrStep::Emit(t.id(), suggest);
         }
     }
@@ -1045,7 +1046,7 @@ pub(super) fn check_uuoc(_params: &Parameters, t: &Token, out: &mut Out) {
         return;
     };
     let is_option = crate::ast_lib::only_literal_string(word).starts_with('-');
-    if !crate::cfg::may_become_multiple_args(word) && !is_option {
+    if !crate::facts::control_flow::may_become_multiple_args(word) && !is_option {
         style(
             out,
             word.id(),

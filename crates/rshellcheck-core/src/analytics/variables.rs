@@ -19,22 +19,30 @@ use crate::analyzer_lib::style;
 use crate::analyzer_lib::warn;
 use crate::analyzer_lib::warn_with_fix;
 use crate::analyzer_lib::word_parts;
-use crate::ast::AssignmentMode;
-use crate::ast::Id;
-use crate::ast::InnerToken;
-use crate::ast::Token;
-use crate::ast_lib;
+use crate::ast_lib::e4m;
+use crate::ast_lib::get_literal_string;
 use crate::ast_lib::get_word_parts;
 use crate::ast_lib::is_command_substitution;
 use crate::ast_lib::is_literal;
 use crate::ast_lib::oversimplify;
-use crate::cfg;
-use crate::cfg::CFEffect;
-use crate::cfg::CFNode;
-use crate::cfg::CFValue;
-use crate::dialect::Dialect;
+use crate::ast_lib::oversimplify_concat;
+use crate::facts::control_flow::CFEffect;
+use crate::facts::control_flow::CFNode;
+use crate::facts::control_flow::CFValue;
+use crate::facts::control_flow::get_braced_modifier;
+use crate::facts::control_flow::get_braced_reference;
+use crate::facts::control_flow::is_special_variable_char;
+use crate::facts::control_flow::is_unmodified_parameter_expansion;
+use crate::facts::control_flow::is_variable_char;
+use crate::facts::control_flow::is_variable_name;
+use crate::facts::control_flow::is_variable_start_char;
 use crate::interface::Fix;
 use crate::regex_lib::mk_regex;
+use crate::script::tree::AssignmentMode;
+use crate::script::tree::Id;
+use crate::script::tree::InnerToken;
+use crate::script::tree::Token;
+use crate::shells::dialect::Dialect;
 use std::cell::LazyCell;
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -137,7 +145,7 @@ pub(super) fn check_array_without_index(params: &Parameters, _root: &Token, out:
         match (&*t.inner, &effect.value) {
             (InnerToken::T_DollarBraced { op, .. }, CFEffect::CFReadVariable(name))
                 if analysis.may_need_an_index(node, name)
-                    && ast_lib::get_literal_string(op).as_ref() == Some(name)
+                    && get_literal_string(op).as_ref() == Some(name)
                     && found.insert(t.id()) =>
             {
                 warn_about_expanded_array(t, out);
@@ -245,7 +253,7 @@ pub(super) fn arrays_by_order(
             StackData::Reference(_base, place, _name) => {
                 // readF _ (T_DollarBraced id _ token) _
                 if let InnerToken::T_DollarBraced { op, .. } = &*place.inner
-                    && let Some(name) = ast_lib::get_literal_string(op)
+                    && let Some(name) = get_literal_string(op)
                     && arrays.contains(name.as_str())
                 {
                     warn_about_expanded_array(place, out);
@@ -397,7 +405,7 @@ pub(super) fn check_array_value_used_as_index(params: &Parameters, _root: &Token
                             2303,
                             &format!(
                                 "{} is an array value, not a key. Use directly or loop over keys instead.",
-                                ast_lib::e4m(name)
+                                e4m(name)
                             ),
                         );
                     }
@@ -463,8 +471,7 @@ pub(super) fn check_prefix_assignment_reference(params: &Parameters, root: &Toke
                 && let InnerToken::T_SimpleCommand { assignments, .. } = &*path[at].inner
                 && !assignments.is_empty()
             {
-                let name =
-                    cfg::get_braced_reference(params.dialect, &ast_lib::oversimplify_concat(op));
+                let name = get_braced_reference(params.dialect, &oversimplify_concat(op));
                 // Upstream asks whether an assignment lies on the path from the
                 // expansion to the root. Only the child of the command that the
                 // walk came down through can lie on that path.
@@ -548,7 +555,7 @@ pub(super) fn check_suspicious_ifs(params: &Parameters, t: &Token, out: &mut Out
     if var != "IFS" || !indices.is_empty() {
         return;
     }
-    let Some(v) = ast_lib::get_literal_string(value) else {
+    let Some(v) = get_literal_string(value) else {
         return;
     };
     let has_dollar_single = params.dialect.has_ansi_c_quotes();
@@ -595,7 +602,7 @@ pub(super) fn check_assign_to_self(_params: &Parameters, t: &Token, out: &mut Ou
         let parts = get_word_parts(value);
         if parts.len() == 1
             && let InnerToken::T_DollarBraced { op, .. } = &*parts[0].inner
-            && ast_lib::get_literal_string(op).as_deref() == Some(name)
+            && get_literal_string(op).as_deref() == Some(name)
         {
             info(
                 out,
@@ -679,7 +686,7 @@ fn bps_is_indirection_part(dialect: Dialect, t: &Token) -> Option<bool> {
         | InnerToken::T_DollarBraced { .. }
         | InnerToken::T_DollarArithmetic(_) => Some(true),
         InnerToken::T_Literal(s) => {
-            if s.chars().all(|c| cfg::is_variable_char(dialect, c)) {
+            if s.chars().all(|c| is_variable_char(dialect, c)) {
                 None
             } else {
                 Some(false)
@@ -701,11 +708,9 @@ fn bps_is_variable(dialect: Dialect, str: &str) -> bool {
     let chars: Vec<char> = str.chars().collect();
     if chars.len() == 1 {
         let c = chars[0];
-        cfg::is_variable_start_char(dialect, c)
-            || cfg::is_special_variable_char(c)
-            || c.is_ascii_digit()
+        is_variable_start_char(dialect, c) || is_special_variable_char(c) || c.is_ascii_digit()
     } else {
-        cfg::is_variable_name(dialect, str)
+        is_variable_name(dialect, str)
     }
 }
 
@@ -721,7 +726,7 @@ fn bps_check_first(dialect: Dialect, first: &Token, out: &mut Out) {
         // One without text comes from a line continuation.
         InnerToken::T_Literal(s) if !s.is_empty() => {
             if let Some(c) = s.chars().next()
-                && !(cfg::is_variable_char(dialect, c) || cfg::is_special_variable_char(c))
+                && !(is_variable_char(dialect, c) || is_special_variable_char(c))
             {
                 err(
                     out,
@@ -729,7 +734,7 @@ fn bps_check_first(dialect: Dialect, first: &Token, out: &mut Out) {
                     2296,
                     &format!(
                         "Parameter expansions can't start with {}. Double check syntax.",
-                        ast_lib::e4m(&c.to_string())
+                        e4m(&c.to_string())
                     ),
                 );
             }
@@ -747,7 +752,7 @@ fn bps_check_first(dialect: Dialect, first: &Token, out: &mut Out) {
             );
         }
         InnerToken::T_DollarBraced { braced, .. }
-            if cfg::is_unmodified_parameter_expansion(dialect, first) =>
+            if is_unmodified_parameter_expansion(dialect, first) =>
         {
             let msg = if *braced {
                 "${${x}} is invalid. For expansion, use ${x}. For indirection, use arrays, ${!x} or (for sh) eval."
@@ -873,9 +878,9 @@ fn avi_get_array_name(dialect: Dialect, t: &Token) -> Option<String> {
     if parts.len() == 1
         && let InnerToken::T_DollarBraced { op, .. } = &*parts[0].inner
     {
-        let str = ast_lib::oversimplify_concat(op);
-        if cfg::get_braced_modifier(dialect, &str) == "[@]" && !str.starts_with('!') {
-            return Some(cfg::get_braced_reference(dialect, &str));
+        let str = oversimplify_concat(op);
+        if get_braced_modifier(dialect, &str) == "[@]" && !str.starts_with('!') {
+            return Some(get_braced_reference(dialect, &str));
         }
     }
     None
@@ -889,8 +894,7 @@ fn avi_get_array_if_used_as_index<'a>(
 ) -> Option<(Token, String)> {
     match &*t.inner {
         InnerToken::T_DollarBraced { op, .. } => {
-            let reference =
-                cfg::get_braced_reference(params.dialect, &ast_lib::oversimplify_concat(op));
+            let reference = get_braced_reference(params.dialect, &oversimplify_concat(op));
             if reference != name {
                 return None;
             }
@@ -918,15 +922,15 @@ fn avi_get_array_if_used_as_index<'a>(
             if !matches!(&*gp_parts[2].inner, InnerToken::T_Literal(_)) {
                 return None;
             }
-            let str = ast_lib::oversimplify_concat(parent_word);
-            let modifier = cfg::get_braced_modifier(params.dialect, &str);
+            let str = oversimplify_concat(parent_word);
+            let modifier = get_braced_modifier(params.dialect, &str);
             if index.id() != t.id() {
                 return None;
             }
             if !modifier.starts_with("[${VAR}]") {
                 return None;
             }
-            Some((t.clone(), cfg::get_braced_reference(params.dialect, &str)))
+            Some((t.clone(), get_braced_reference(params.dialect, &str)))
         }
         InnerToken::T_NormalWord(_) => {
             let parent = params.parent(t)?;
@@ -936,20 +940,17 @@ fn avi_get_array_if_used_as_index<'a>(
             else {
                 return None;
             };
-            let str = ast_lib::oversimplify_concat(t);
-            let modifier = cfg::get_braced_modifier(params.dialect, &str);
+            let str = oversimplify_concat(t);
+            let modifier = get_braced_modifier(params.dialect, &str);
             let _ = parent_list;
             if !modifier.starts_with(&format!("[{name}]")) {
                 return None;
             }
-            let pstr = ast_lib::oversimplify_concat(match &*parent.inner {
+            let pstr = oversimplify_concat(match &*parent.inner {
                 InnerToken::T_DollarBraced { op, .. } => op,
                 _ => return None,
             });
-            Some((
-                parent.clone(),
-                cfg::get_braced_reference(params.dialect, &pstr),
-            ))
+            Some((parent.clone(), get_braced_reference(params.dialect, &pstr)))
         }
         InnerToken::TA_Variable {
             name: reference,

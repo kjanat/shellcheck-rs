@@ -24,30 +24,20 @@
 // point, and computing their layout goes deeper than the default 128 queries.
 #![recursion_limit = "256"]
 
-pub mod ast;
+pub mod facts;
 pub mod interface;
+pub mod script;
+pub mod shells;
 
 pub mod analytics;
 pub mod analyzer_lib;
 pub mod ast_lib;
-mod builtins_by_shell;
-pub mod cfg;
-pub mod cfg_analysis;
 pub mod checker;
 pub mod checks;
 pub mod data;
-pub mod dialect;
-pub mod dialect_policy;
-mod dialect_rules;
 pub mod editor_config;
-mod env_split;
 pub mod idhash;
-pub mod last_commands;
-pub mod parser;
-mod pseudo_glob;
 pub mod regex_lib;
-mod shell_differences;
-pub mod syntax_error;
 pub mod tdfa;
 #[cfg(test)]
 mod test_support;
@@ -61,8 +51,18 @@ pub use analytics::optional_checks::OptionalCheck;
 pub use analytics::optional_checks::optional_checks;
 pub use checker::ParsedScript;
 pub use checker::check_script;
-pub use dialect::Dialect;
-pub use syntax_error::SyntaxError;
+pub use script::syntax_error::SyntaxError;
+pub use shells::dialect::Dialect;
+
+// The paths that these modules had before.
+pub use facts::control_flow as cfg;
+pub use facts::data_flow as cfg_analysis;
+pub use facts::last_commands;
+pub use script::parser;
+pub use script::syntax_error;
+pub use script::tree as ast;
+pub use shells::dialect;
+pub use shells::kept_codes as dialect_policy;
 
 pub use interface::CheckResult;
 pub use interface::CheckSpec;

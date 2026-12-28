@@ -110,7 +110,7 @@ run = [
 ]
 
 # Whether the tests would catch a behaviour change at all. Scope it to the file
-# being worked on: `mise run mutants -- --file crates/rshellcheck-core/src/cfg.rs`.
+# being worked on: `mise run mutants -- --file crates/rshellcheck-core/src/facts/control_flow.rs`.
 [tasks.mutants]
 run = "cargo mutants"
 

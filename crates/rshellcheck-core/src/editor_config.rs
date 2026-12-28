@@ -5,7 +5,7 @@
 //! Only the `shellcheck.*` keys of sections whose glob matches the file being checked are extracted,
 //! and turned into the same "key=value" directive syntax that is used in .shellcheckrc files.
 
-use crate::dialect::Dialect;
+use crate::shells::dialect::Dialect;
 use crate::tdfa::make_regex;
 use regex::Regex;
 use std::fmt::Write;

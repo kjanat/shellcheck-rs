@@ -1,10 +1,10 @@
 //! Port of selected `ShellCheck.ASTLib` helpers (grown as checks need them).
 
-use crate::ast::Annotation;
-use crate::ast::InnerToken;
-use crate::ast::Token;
-use crate::dialect::Dialect;
 use crate::regex_lib::mk_regex;
+use crate::script::tree::Annotation;
+use crate::script::tree::InnerToken;
+use crate::script::tree::Token;
+use crate::shells::dialect::Dialect;
 
 /// `getLiteralString`: the literal string of a word, or None if any part is
 /// non-literal (an expansion, glob, etc.).
@@ -81,7 +81,7 @@ fn literal_string(t: &Token, readers: &PartReaders<'_>) -> Option<String> {
         Some(())
     }
     let mut out = String::new();
-    go(t, readers, &mut out, crate::ast::RECURSION_BUDGET)?;
+    go(t, readers, &mut out, crate::script::tree::RECURSION_BUDGET)?;
     Some(out)
 }
 
@@ -446,13 +446,13 @@ fn from_split_env(mut rest: &str) -> Option<String> {
             .or_else(|| rest.strip_prefix("--split-string="))
             .or_else(|| (word == "--split-string").then_some(tail));
         if let Some(payload) = payload {
-            let words = crate::env_split::split_prefix(payload);
+            let words = crate::script::env_split::split_prefix(payload);
             if let Some(program) = program_of_env(&words) {
                 return Some(basename(program)).filter(|name| !name.is_empty());
             }
             // The program comes from a variable, so its name is unknown. Otherwise `env` starts no
             // shell: the text is as upstream reads it, and no name of an interpreter.
-            return crate::env_split::stops_at_an_expansion(payload).then(String::new);
+            return crate::script::env_split::stops_at_an_expansion(payload).then(String::new);
         }
         if !ENV_FLAGS.contains(&word) {
             return None;
@@ -776,7 +776,10 @@ pub(crate) fn will_split(t: &Token) -> bool {
             | T_BraceExpansion(_)
             | T_Glob(_)
             | T_Extglob { .. } => return true,
-            T_DoubleQuoted(l) if l.iter().any(crate::cfg::will_become_multiple_args) => {
+            T_DoubleQuoted(l)
+                if l.iter()
+                    .any(crate::facts::control_flow::will_become_multiple_args) =>
+            {
                 return true;
             }
             T_NormalWord(l) => pending.extend(l),
@@ -794,7 +797,7 @@ pub(crate) fn is_quoteable_expansion(t: &Token) -> bool {
 /// `concat $ oversimplify t`, the form nearly every caller wants.
 pub(crate) fn oversimplify_concat(t: &Token) -> String {
     let mut out = String::new();
-    oversimplify_into(t, &mut out, crate::ast::RECURSION_BUDGET);
+    oversimplify_into(t, &mut out, crate::script::tree::RECURSION_BUDGET);
     out
 }
 
@@ -912,15 +915,15 @@ pub(crate) fn is_closing_file_op(op: &Token) -> bool {
 #[allow(non_snake_case)]
 mod tests {
     use super::*;
-    use crate::ast::Id;
-    use crate::ast::InnerToken;
-    use crate::ast::Token;
-    use crate::cfg::get_braced_modifier;
-    use crate::cfg::get_braced_reference;
-    use crate::cfg::get_index_references;
-    use crate::cfg::get_offset_references;
-    use crate::cfg::is_variable_name;
-    use crate::dialect::Dialect;
+    use crate::facts::control_flow::get_braced_modifier;
+    use crate::facts::control_flow::get_braced_reference;
+    use crate::facts::control_flow::get_index_references;
+    use crate::facts::control_flow::get_offset_references;
+    use crate::facts::control_flow::is_variable_name;
+    use crate::script::tree::Id;
+    use crate::script::tree::InnerToken;
+    use crate::script::tree::Token;
+    use crate::shells::dialect::Dialect;
 
     fn lit(s: &str) -> Token {
         Token::new(Id(0), InnerToken::T_Literal(s.to_string()))

@@ -6,24 +6,25 @@
 //! node-checks (run on every node pre-order); each is a boxed closure that
 //! pushes diagnostics into an output vector.
 
-use crate::ast::Annotation;
-use crate::ast::AssignmentMode;
-use crate::ast::ConditionType;
-use crate::ast::Id;
-use crate::ast::InnerToken;
-use crate::ast::Token;
-use crate::ast_lib;
 use crate::ast_lib::commands_for_locals;
+use crate::ast_lib::executable_from_shebang;
+use crate::ast_lib::get_literal_string;
 use crate::ast_lib::get_literal_string_def;
+use crate::ast_lib::get_literal_string_ext;
+use crate::ast_lib::get_word_parts;
 use crate::ast_lib::is_annotation_ignoring_code;
 use crate::ast_lib::is_closing_file_op;
+use crate::ast_lib::is_flag;
+use crate::ast_lib::is_only_redirection;
+use crate::ast_lib::oversimplify;
 use crate::ast_lib::oversimplify_concat;
-use crate::cfg::CFGParameters;
-use crate::cfg::InternalError;
-use crate::cfg_analysis;
-use crate::cfg_analysis::CFGAnalysis;
+use crate::ast_lib::script_shebang;
 use crate::data::FLAG_DEFINITIONS;
-use crate::dialect::Dialect;
+use crate::facts::control_flow::CFGParameters;
+use crate::facts::control_flow::InternalError;
+use crate::facts::data_flow::CFGAnalysis;
+use crate::facts::data_flow::analyze_control_flow_as;
+use crate::facts::last_commands::LastCommands;
 use crate::idhash::IdMap;
 use crate::interface::Code;
 use crate::interface::Comment;
@@ -33,7 +34,13 @@ use crate::interface::PositionMap;
 use crate::interface::Severity;
 use crate::interface::Shell;
 use crate::interface::TokenComment;
-use crate::last_commands::LastCommands;
+use crate::script::tree::Annotation;
+use crate::script::tree::AssignmentMode;
+use crate::script::tree::ConditionType;
+use crate::script::tree::Id;
+use crate::script::tree::InnerToken;
+use crate::script::tree::Token;
+use crate::shells::dialect::Dialect;
 
 /// Precomputed analysis context (`ShellCheck.AnalyzerLib.Parameters`).
 ///
@@ -722,7 +729,7 @@ pub fn get_candidate(mut t: &Token) -> String {
 
 fn from_shebang(shebang: &Token) -> String {
     if let InnerToken::T_Literal(s) = &*shebang.inner {
-        ast_lib::executable_from_shebang(s)
+        executable_from_shebang(s)
     } else {
         String::new()
     }
@@ -762,7 +769,7 @@ pub fn is_option_set(
     root: &Token,
 ) -> bool {
     let mut found = short_opt.is_some_and(|flag| {
-        ast_lib::script_shebang(root).is_some_and(|line| shebang_has_short_flag(line, flag))
+        script_shebang(root).is_some_and(|line| shebang_has_short_flag(line, flag))
     });
     root.visit_preorder(&mut |t| {
         found = found
@@ -792,7 +799,7 @@ pub(crate) fn option_switch(
             };
             options.iter().rev().find_map(switched)
         }
-        Some("shopt") if ast_lib::oversimplify(t).iter().any(|word| word == long_opt) => {
+        Some("shopt") if oversimplify(t).iter().any(|word| word == long_opt) => {
             let flags = get_all_flags(t);
             let has = |flag: &str| flags.iter().any(|(_, f)| f == flag);
             if has("s") {
@@ -872,10 +879,7 @@ pub(crate) fn get_flags_until_args<'a>(
     stop: &dyn Fn(&str) -> bool,
     args: &'a [Token],
 ) -> Vec<(&'a Token, String)> {
-    let texts: Vec<(&Token, String)> = args
-        .iter()
-        .map(|x| (x, ast_lib::oversimplify(x).concat()))
-        .collect();
+    let texts: Vec<(&Token, String)> = args.iter().map(|x| (x, oversimplify(x).concat())).collect();
     let split = texts
         .iter()
         .position(|(_, s)| stop(s))
@@ -930,7 +934,7 @@ pub(crate) fn get_associative_arrays(root: &Token) -> std::collections::HashSet<
         }
         names.extend(flags.iter().filter(|(_, flag)| flag.is_empty()).filter_map(
             |(argument, _)| {
-                ast_lib::get_literal_string_ext(argument, &|part| match part {
+                get_literal_string_ext(argument, &|part| match part {
                     InnerToken::T_Assignment { var, .. } => Some(var.clone()),
                     _ => None,
                 })
@@ -1100,7 +1104,7 @@ fn analyze_control_flow(
     if let Some(error) = INJECTED_DATAFLOW_ERROR.with(std::cell::Cell::take) {
         return Err(error);
     }
-    cfg_analysis::analyze_control_flow_as(params, dialect, root)
+    analyze_control_flow_as(params, dialect, root)
 }
 
 /// `getExtendedAnalysisDirective`: the first `extended-analysis=` annotation, if any.
@@ -1118,15 +1122,15 @@ fn get_extended_analysis_directive(root: &Token) -> Option<ExtendedAnalysisMode>
 // Shared AST helpers for the dataflow checks (SC2154/SC2034/SC2086)
 // Ported from ShellCheck.ASTLib / ShellCheck.AnalyzerLib / ShellCheck.Data.
 
-use crate::cfg::get_braced_modifier;
-use crate::cfg::get_braced_reference;
-use crate::cfg::get_bsd_opts as cfg_get_bsd_opts;
-use crate::cfg::get_generic_opts as cfg_get_generic_opts;
-use crate::cfg::get_gnu_opts as cfg_get_gnu_opts;
-use crate::cfg::get_index_references;
-use crate::cfg::get_offset_references;
-use crate::cfg::is_variable_char;
-use crate::cfg::is_variable_name;
+use crate::facts::control_flow::get_braced_modifier;
+use crate::facts::control_flow::get_braced_reference;
+use crate::facts::control_flow::get_bsd_opts as cfg_get_bsd_opts;
+use crate::facts::control_flow::get_generic_opts as cfg_get_generic_opts;
+use crate::facts::control_flow::get_gnu_opts as cfg_get_gnu_opts;
+use crate::facts::control_flow::get_index_references;
+use crate::facts::control_flow::get_offset_references;
+use crate::facts::control_flow::is_variable_char;
+use crate::facts::control_flow::is_variable_name;
 
 /// `getPrintfFormats` from `ShellCheck.Checks.Commands`: the format string's
 /// conversions as a string of type characters, `*` for each argument-consuming
@@ -1257,7 +1261,7 @@ fn match_format_re(rest: &[char]) -> Option<(bool, bool, char, &[char])> {
 
 /// `getWordParts`.
 pub(crate) fn word_parts(t: &Token) -> Vec<&Token> {
-    ast_lib::get_word_parts(t)
+    get_word_parts(t)
 }
 
 /// The token and its ancestors, stopping without allocating when a caller
@@ -1291,11 +1295,7 @@ pub(crate) fn get_command(mut t: &Token) -> Option<&Token> {
 pub(crate) fn get_effective_command_token<'a>(s: &str, args: &'a [Token]) -> Option<&'a Token> {
     let first_arg = || -> Option<&'a Token> {
         let arg = args.first()?;
-        if ast_lib::is_flag(arg) {
-            None
-        } else {
-            Some(arg)
-        }
+        if is_flag(arg) { None } else { Some(arg) }
     };
     match s {
         "busybox" | "builtin" | "command" | "run" => first_arg(),
@@ -1341,7 +1341,7 @@ fn literal_text(w: &Token) -> Option<std::borrow::Cow<'_, str>> {
     {
         return Some(std::borrow::Cow::Borrowed(s));
     }
-    ast_lib::get_literal_string(w).map(std::borrow::Cow::Owned)
+    get_literal_string(w).map(std::borrow::Cow::Owned)
 }
 
 /// `getCommandName`.
@@ -1806,7 +1806,7 @@ fn causes_subshell(parent: Option<&Token>, last_commands: &LastCommands, t: &Tok
 
 /// `getVariableForTestDashV`.
 fn get_variable_for_test_dash_v(dialect: Dialect, t: &Token) -> Option<String> {
-    let full = ast_lib::get_literal_string_ext(t, &|inner| match inner {
+    let full = get_literal_string_ext(t, &|inner| match inner {
         InnerToken::T_Glob(s) => Some(s.clone()),
         _ => Some("\0".to_string()),
     })?;
@@ -1919,7 +1919,7 @@ fn get_modified_variables(dialect: Dialect, t: &Token) -> Vec<(Token, Token, Str
         T_CoProc { name: None, .. } => vec![own("COPROC".into(), DataArray(SourceInteger))],
         T_CoProc {
             name: Some(token), ..
-        } => ast_lib::get_literal_string(token)
+        } => get_literal_string(token)
             .map(|name| own(name, DataArray(SourceInteger)))
             .into_iter()
             .collect(),
@@ -1989,7 +1989,7 @@ fn get_modifier_param(
             // to be a variable name. `declare foo=bar` is a T_Assignment by the
             // time it gets here, and a word that merely looks like one
             // (`declare a\=b`, `declare 'f=1'`) declares nothing.
-            match ast_lib::get_literal_string(t) {
+            match get_literal_string(t) {
                 Some(name) if is_variable_name(dialect, &name) => vec![(
                     base.clone(),
                     t.clone(),
@@ -2017,7 +2017,7 @@ fn get_literal_of_data_type(
     t: &Token,
     d: DataType,
 ) -> Option<(Token, Token, String, DataType)> {
-    let s = ast_lib::get_literal_string(t)?;
+    let s = get_literal_string(t)?;
     if s.starts_with('-') {
         return None;
     }
@@ -2066,7 +2066,7 @@ struct SetOption {
 fn read_set(dialect: Dialect, mut words: &[Token]) -> (Vec<SetOption>, Option<&[Token]>) {
     let mut options = Vec::new();
     while let Some((word, rest)) = words.split_first() {
-        let text = ast_lib::oversimplify_concat(word);
+        let text = oversimplify_concat(word);
         let Some(letters) = text.strip_prefix(['-', '+']) else {
             return (options, Some(words));
         };
@@ -2090,7 +2090,7 @@ fn read_set(dialect: Dialect, mut words: &[Token]) -> (Vec<SetOption>, Option<&[
         }
         for letter in letters.chars() {
             let behind = words.split_first().filter(|_| letter == 'o');
-            let mut name = behind.map(|(name, _)| ast_lib::oversimplify_concat(name));
+            let mut name = behind.map(|(name, _)| oversimplify_concat(name));
             let is_an_option = |name: &String| name.starts_with(['-', '+']);
             if dialect.reads_an_option_behind_set_o() {
                 name = name.filter(|name| !is_an_option(name));
@@ -2130,7 +2130,7 @@ fn get_flag_assigned_variable(
 ) -> Option<(Token, Token, String, DataType)> {
     let flags = maybe_flags?;
     let (_, (_flag, value)) = flags.iter().find(|(f, _)| f == flag_name)?;
-    let variable_name = ast_lib::get_literal_string_ext(value, &|_| Some("!".to_string()))?;
+    let variable_name = get_literal_string_ext(value, &|_| Some("!".to_string()))?;
     let base_name: String = variable_name.chars().take_while(|c| *c != '[').collect();
     let has_index = base_name.chars().count() != variable_name.chars().count();
     let dt = if has_index {
@@ -2158,7 +2158,7 @@ fn get_mapfile_array(
                 DataType::DataArray(DataSource::SourceExternal),
             )),
             Some((_, (_, y))) => {
-                let name = ast_lib::get_literal_string(y)?;
+                let name = get_literal_string(y)?;
                 if !is_variable_name(dialect, &name) {
                     return None;
                 }
@@ -2173,7 +2173,7 @@ fn get_mapfile_array(
     };
     let fallback = || -> Option<(Token, Token, String, DataType)> {
         for tok in rest.iter().rev() {
-            if let Some(name) = ast_lib::get_literal_string(tok)
+            if let Some(name) = get_literal_string(tok)
                 && is_variable_name(dialect, &name)
             {
                 return Some((
@@ -2191,7 +2191,7 @@ fn get_mapfile_array(
 
 fn get_flag_variable(base: &Token, rest: &[Token]) -> Option<(Token, Token, String, DataType)> {
     if rest.len() >= 2 {
-        let name = ast_lib::get_literal_string(&rest[0])?;
+        let name = get_literal_string(&rest[0])?;
         Some((
             base.clone(),
             rest[0].clone(),
@@ -2233,8 +2233,8 @@ fn get_compgen_array(
 ) -> Option<(Token, Token, String, DataType)> {
     let flags = cfg_get_generic_opts(rest);
     let (_, (_, value)) = flags.iter().find(|(f, _)| f == "V")?;
-    let name = ast_lib::get_literal_string(value)?;
-    if !crate::cfg::is_variable_name(dialect, &name) {
+    let name = get_literal_string(value)?;
+    if !crate::facts::control_flow::is_variable_name(dialect, &name) {
         return None;
     }
     Some((
@@ -2318,7 +2318,7 @@ fn get_bats_run_variables(args: &[Token]) -> Vec<(&'static str, DataType)> {
     ];
     let separate_stderr = args
         .iter()
-        .map(|arg| ast_lib::get_literal_string(arg).unwrap_or_default())
+        .map(|arg| get_literal_string(arg).unwrap_or_default())
         .take_while(|arg| arg == "!" || (arg != "--" && arg.starts_with('-')))
         .any(|arg| arg == "--separate-stderr");
     if separate_stderr {
@@ -2742,7 +2742,7 @@ pub(crate) fn find_grep_regex(args: &[Token]) -> Option<&Token> {
     let mut rest = args;
     loop {
         let (x, tail) = rest.split_first()?;
-        let s = ast_lib::get_literal_string_def("_", x);
+        let s = get_literal_string_def("_", x);
         if s == "--" || s == "-e" || s == "--regex" {
             return tail.first(); // Regex is *after* this
         }
@@ -2773,7 +2773,7 @@ mod set_option_tests {
     use super::*;
 
     fn root(script: &str) -> Token {
-        crate::parser::parse_script("test", script)
+        crate::script::parser::parse_script("test", script)
             .root
             .expect("test script parses")
     }
@@ -3028,8 +3028,8 @@ mod tests {
     use super::is_quote_free;
     use super::is_quote_free_context;
     use super::is_quote_free_element;
-    use crate::dialect::Dialect;
     use crate::interface::Shell;
+    use crate::shells::dialect::Dialect;
 
     #[test]
     fn is_quote_free_equals_the_plain_climb() {
@@ -3067,13 +3067,13 @@ mod tests {
         let params = crate::test_support::params_for(
             "a && b && c || d || e && f && g\n{ x || y; } && z\nh || i\nj",
         );
-        let walk = |t: &crate::ast::Token| {
+        let walk = |t: &crate::script::tree::Token| {
             let kind = std::mem::discriminant(&*t.inner);
             let mut cur = t.clone();
             loop {
                 let lhs = match &*cur.inner {
-                    crate::ast::InnerToken::T_AndIf { lhs, .. }
-                    | crate::ast::InnerToken::T_OrIf { lhs, .. } => lhs.clone(),
+                    crate::script::tree::InnerToken::T_AndIf { lhs, .. }
+                    | crate::script::tree::InnerToken::T_OrIf { lhs, .. } => lhs.clone(),
                     _ => return cur,
                 };
                 if std::mem::discriminant(&*lhs.inner) != kind {
@@ -3088,7 +3088,8 @@ mod tests {
                 assert_eq!(params.list_head(t).id(), walk(t).id(), "{t:?}");
                 if matches!(
                     &*t.inner,
-                    crate::ast::InnerToken::T_AndIf { .. } | crate::ast::InnerToken::T_OrIf { .. }
+                    crate::script::tree::InnerToken::T_AndIf { .. }
+                        | crate::script::tree::InnerToken::T_OrIf { .. }
                 ) {
                     lists += 1;
                 }
@@ -3115,7 +3116,7 @@ mod tests {
         for &id in params.id_map.keys() {
             assert_eq!(fix_depth(&params, id), climb(id));
         }
-        assert_eq!(fix_depth(&params, crate::ast::Id(i32::MAX)), 1);
+        assert_eq!(fix_depth(&params, crate::script::tree::Id(i32::MAX)), 1);
     }
 
     #[test]
@@ -3230,8 +3231,8 @@ mod tests {
         use super::Parameters;
         use super::info;
         use super::run_checker;
-        use crate::ast::InnerToken;
-        use crate::ast::Token;
+        use crate::script::tree::InnerToken;
+        use crate::script::tree::Token;
         let params = crate::test_support::params_for("echo first second\n");
         let check = |code| {
             move |_: &Parameters, t: &Token, out: &mut Out| {
@@ -3267,7 +3268,7 @@ mod tests {
     }
 
     fn determine_shell_test_with(fallback: Option<Shell>, script: &str) -> Shell {
-        let root = crate::parser::parse_script("script", script)
+        let root = crate::script::parser::parse_script("script", script)
             .root
             .expect("test script parses");
         determine_shell(fallback, &root)
@@ -3362,7 +3363,7 @@ mod tests {
     }
 
     fn determine_dialect_test_with(fallback: Option<Shell>, script: &str) -> Dialect {
-        let root = crate::parser::parse_script("script", script)
+        let root = crate::script::parser::parse_script("script", script)
             .root
             .expect("test script parses");
         super::determine_dialect(fallback, &root)
@@ -3403,7 +3404,7 @@ mod tests {
     fn a_quoted_env_interpreter_sets_the_parser_and_analyzer_dialect() {
         for (interpreter, dialect) in [("'zsh'", Dialect::Zsh), ("\"dash\"", Dialect::Dash)] {
             let script = format!("#!/usr/bin/env -S {interpreter}\necho hi\n");
-            let parsed = crate::parser::parse_script("script", &script);
+            let parsed = crate::script::parser::parse_script("script", &script);
             assert!(
                 parsed.notes.iter().all(|note| note.code != 1008),
                 "{script}"
@@ -3416,13 +3417,13 @@ mod tests {
 
     #[test]
     fn parameters_name_the_dialect() {
-        let parsed = crate::parser::parse_script("script", "#!/bin/yash\necho hi\n");
+        let parsed = crate::script::parser::parse_script("script", "#!/bin/yash\necho hi\n");
         let params =
             super::make_parameters(parsed.root.expect("parses"), parsed.positions, None, None);
         assert!(!params.shell_type_specified);
         assert_eq!(params.dialect, Dialect::Yash);
         assert_eq!(params.shell, Shell::Sh);
-        let parsed = crate::parser::parse_script("script", "echo hi\n");
+        let parsed = crate::script::parser::parse_script("script", "echo hi\n");
         let params = super::make_parameters_as(
             parsed.root.expect("parses"),
             parsed.positions,
@@ -3433,7 +3434,7 @@ mod tests {
         assert!(params.shell_type_specified);
         assert_eq!(params.dialect, Dialect::Zsh);
         assert_eq!(params.shell, Shell::Bash);
-        let parsed = crate::parser::parse_script("script", "echo hi\n");
+        let parsed = crate::script::parser::parse_script("script", "echo hi\n");
         let params = super::make_parameters(
             parsed.root.expect("parses"),
             parsed.positions,
@@ -3469,7 +3470,7 @@ pub(crate) fn has_flag(t: &Token, flag: &str) -> bool {
 pub(crate) fn token_is_just_command_output(t: &Token) -> bool {
     // check: exactly one command, and it isn't only a redirection.
     fn check(cmds: &[Token]) -> bool {
-        cmds.len() == 1 && !ast_lib::is_only_redirection(&cmds[0])
+        cmds.len() == 1 && !is_only_redirection(&cmds[0])
     }
     if let InnerToken::T_NormalWord(parts) = &*t.inner
         && parts.len() == 1

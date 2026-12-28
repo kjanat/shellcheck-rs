@@ -1,15 +1,15 @@
 //! What an expansion such as `${name#text}` makes of the text of a variable.
-use crate::ast::InnerToken;
-use crate::ast::Token;
 use crate::ast_lib::oversimplify_concat;
-use crate::cfg::after_an_index;
-use crate::cfg::get_braced_modifier;
-use crate::dialect::Dialect;
+use crate::facts::control_flow::after_an_index;
+use crate::facts::control_flow::get_braced_modifier;
+use crate::script::tree::InnerToken;
+use crate::script::tree::Token;
+use crate::shells::dialect::Dialect;
 use regex::Regex;
 
 /// What an expansion does to the text of a variable.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(super) enum Change {
+pub enum Change {
     /// `${name/pattern/text}`, and `${name#pattern}` and its like, which put no text in its place.
     Replace {
         /// A regular expression.
@@ -84,10 +84,7 @@ fn end_of_the_pattern(modifier: &str) -> Option<usize> {
 
 /// The modifier of the `${..}` with the parts `op` up to the new text of `${name/pattern/text}`, and the
 /// parts of that text. `None` where a value stands in the pattern.
-pub(super) fn before_the_new_text(
-    dialect: Dialect,
-    op: &Token,
-) -> Option<(String, String, &[Token])> {
+pub fn before_the_new_text(dialect: Dialect, op: &Token) -> Option<(String, String, &[Token])> {
     let parts = match &*op.inner {
         InnerToken::T_NormalWord(parts) => &parts[..],
         _ => std::slice::from_ref(op),
@@ -110,7 +107,7 @@ pub(super) fn before_the_new_text(
 
 /// Whether the text of a `${..}` is all that the shell reads there. It expands nothing in it, and has
 /// no quotes around a sign of a pattern.
-pub(super) fn is_as_written(op: &Token) -> bool {
+pub fn is_as_written(op: &Token) -> bool {
     let mut is_it = true;
     op.visit_preorder(&mut |t| {
         is_it &= match &*t.inner {
@@ -143,7 +140,7 @@ const AT_THE_ENDS: [(&str, &str, &str, bool); 4] = [
 impl Change {
     /// What the modifier of a `${..}` does, or `None` where the text stays as it is. An error where
     /// the script doesn't show that, as in `${name#$x}`.
-    pub(super) fn of(dialect: Dialect, modifier: &str, is_shown: bool) -> Result<Option<Self>, ()> {
+    pub fn of(dialect: Dialect, modifier: &str, is_shown: bool) -> Result<Option<Self>, ()> {
         let modifier = after_an_index(modifier);
         let keeps_the_text = modifier
             .trim_start_matches(':')
@@ -217,13 +214,13 @@ impl Change {
     }
 
     /// Whether it counts the characters of the text.
-    pub(super) const fn counts(&self) -> bool {
+    pub const fn counts(&self) -> bool {
         matches!(self, Self::Part { .. })
     }
 
     /// What it makes of a text, with `new` where it takes something out. `None` where that depends on
     /// more: bash 5.2 puts what it finds in the place of an `&`.
-    pub(super) fn make(&self, text: &str, new: &str) -> Option<String> {
+    pub fn make(&self, text: &str, new: &str) -> Option<String> {
         Some(match self {
             Self::Replace { pattern, all } => {
                 if new.contains(['&', '\\']) {

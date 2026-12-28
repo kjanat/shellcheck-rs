@@ -18,7 +18,6 @@ use super::QUOTABLE_CHARS;
 use super::Quoted;
 use super::Severity;
 use super::Token;
-use super::ast_lib;
 use super::directives::BEFORE_HALF_A_COMMAND;
 use super::directives::BEHIND_THE_COMMANDS;
 use super::is_cased_letter_outside_ascii;
@@ -27,11 +26,16 @@ use super::located_syntax_error::NestedText;
 use super::located_syntax_error::past;
 use super::located_syntax_error::without_quotes;
 use super::open_here_documents::LeftOpen;
+use crate::ast_lib::e4m;
+use crate::ast_lib::executable_from_shebang;
+use crate::ast_lib::get_literal_string;
+use crate::ast_lib::get_word_parts;
+use crate::ast_lib::is_command_substitution;
 use crate::data::CLOSING_KEYWORDS;
 use crate::data::DECLARATION_COMMANDS;
 use crate::interface::ErrorMessage;
-use crate::syntax_error::Construct;
-use crate::syntax_error::ErrorKind;
+use crate::script::syntax_error::Construct;
+use crate::script::syntax_error::ErrorKind;
 use reblessive::Stk;
 use std::collections::VecDeque;
 
@@ -1223,12 +1227,10 @@ impl Parser {
         // whose leading expansion can be stripped; a literal `~/` is not a path
         // the parser can resolve, so it counts as non-constant.
         let literal_file = override_file
-            .or_else(|| file.as_ref().and_then(ast_lib::get_literal_string))
+            .or_else(|| file.as_ref().and_then(get_literal_string))
             .or_else(|| file.as_ref().and_then(strip_dynamic_prefix))
             .filter(|name| !name.starts_with("~/"));
-        let file_id = file
-            .as_ref()
-            .map_or_else(|| cmd.id(), super::super::ast::Token::id);
+        let file_id = file.as_ref().map_or_else(|| cmd.id(), Token::id);
 
         let Some(filename) = literal_file else {
             let (start, end) = self.span_for(file_id);
@@ -1480,7 +1482,7 @@ impl Parser {
                 None => return,
             }
         };
-        let Some(str) = ast_lib::get_literal_string(&arg) else {
+        let Some(str) = get_literal_string(&arg) else {
             return;
         };
         // A flag is not a command.
@@ -3001,7 +3003,7 @@ impl Parser {
         };
         // The containment tests use the raw text; only the messages are escaped.
         let token = &hd.end.token;
-        let tok = ast_lib::e4m(token);
+        let tok = e4m(token);
         let doc = if hd.end.can_be_a_line { doc } else { "" };
         if doc.contains(token.as_str()) {
             at_token(
@@ -3014,10 +3016,7 @@ impl Parser {
                 if line.contains(token.as_str()) {
                     at_token(
                         1042,
-                        format!(
-                            "Close matches include '{}' (!= '{tok}').",
-                            ast_lib::e4m(line)
-                        ),
+                        format!("Close matches include '{}' (!= '{tok}').", e4m(line)),
                     );
                 }
             }
@@ -3209,9 +3208,9 @@ impl Parser {
         let InnerToken::T_Literal(sb) = &*shebang.inner else {
             return false;
         };
-        let exe = ast_lib::executable_from_shebang(sb);
-        let verdict = if crate::dialect::Dialect::from_name(&exe)
-            .is_some_and(crate::dialect::Dialect::is_added)
+        let exe = executable_from_shebang(sb);
+        let verdict = if crate::shells::dialect::Dialect::from_name(&exe)
+            .is_some_and(crate::shells::dialect::Dialect::is_added)
         {
             Some(true)
         } else {
@@ -3291,7 +3290,7 @@ impl Parser {
                 (None, self.shell_hint)
             };
             let executable = match &*shebang.inner {
-                InnerToken::T_Literal(sb) => ast_lib::executable_from_shebang(sb),
+                InnerToken::T_Literal(sb) => executable_from_shebang(sb),
                 _ => String::new(),
             };
             self.parse_dialect = shell_override
@@ -3347,7 +3346,7 @@ impl Parser {
 /// `--` and `source -p PATH file`.
 fn source_file_arg(args: &[Token]) -> Option<&Token> {
     let (first, rest) = args.split_first()?;
-    match ast_lib::get_literal_string(first).as_deref() {
+    match get_literal_string(first).as_deref() {
         Some("--") => rest.first(),
         Some("-p") => rest.get(1),
         _ => Some(first),
@@ -3357,7 +3356,7 @@ fn source_file_arg(args: &[Token]) -> Option<&Token> {
 /// `ASTLib.isStringExpansion`: an expansion that yields a string, as opposed to
 /// an array or a glob.
 fn is_string_expansion(t: &Token) -> bool {
-    ast_lib::is_command_substitution(t)
+    is_command_substitution(t)
         || match &*t.inner {
             InnerToken::T_DollarArithmetic(_) => true,
             InnerToken::T_DollarBraced { .. } => !crate::ast_lib::is_array_expansion(t),
@@ -3369,7 +3368,7 @@ fn is_string_expansion(t: &Token) -> bool {
 /// the directory part, as in `$foo/bar` (but not `${foo}-dir/bar` or
 /// `/foo/$file`), is looked for relative to the working directory instead.
 fn strip_dynamic_prefix(word: &Token) -> Option<String> {
-    let parts = ast_lib::get_word_parts(word);
+    let parts = get_word_parts(word);
     let (first, rest) = parts.split_first()?;
     if !is_string_expansion(first) {
         return None;
@@ -3378,7 +3377,7 @@ fn strip_dynamic_prefix(word: &Token) -> Option<String> {
         Id(0),
         InnerToken::T_NormalWord(rest.iter().map(|t| (*t).clone()).collect()),
     );
-    let str = ast_lib::get_literal_string(&rest_word)?;
+    let str = get_literal_string(&rest_word)?;
     if !str.starts_with('/') {
         return None;
     }
@@ -4143,7 +4142,7 @@ mod tests {
         // PARITY-NOTES "Dialects beyond upstream": the port parses the zsh body as bash.
         let script = "#!/bin/zsh\n# shellcheck disable=SC1071\nfor f (a b); echo $f\n";
         assert!(is_not_ok(script, read_script));
-        let notes = crate::parser::parse_script("-", script).notes;
+        let notes = crate::script::parser::parse_script("-", script).notes;
         assert!(notes.iter().any(|n| n.code == 1073), "{notes:?}");
     }
 }

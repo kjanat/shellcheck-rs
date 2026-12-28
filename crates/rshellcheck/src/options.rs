@@ -37,7 +37,7 @@ use rshellcheck_core::interface::CheckSpec;
 use rshellcheck_core::interface::ColorOption;
 use rshellcheck_core::interface::Severity;
 use rshellcheck_core::optional_checks;
-use rshellcheck_core::parser::read_extended_analysis_value;
+use rshellcheck_core::script::parser::read_extended_analysis_value;
 
 #[cfg(feature = "completions")]
 use crate::completions;

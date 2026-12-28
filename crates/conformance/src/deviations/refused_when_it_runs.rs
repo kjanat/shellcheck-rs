@@ -1,14 +1,14 @@
 //! Expansions and arithmetic that the shell reads and then refuses when the command runs, as in
 //! `${a;b}` and `$((2 = a))`. Upstream has no code for them. The port has SC9004, SC9005 and SC9006.
 
-use rshellcheck_core::ast::ConditionType;
-use rshellcheck_core::ast::InnerToken;
-use rshellcheck_core::ast::Token;
-use rshellcheck_core::cfg::after_an_index;
-use rshellcheck_core::cfg::get_braced_modifier;
-use rshellcheck_core::cfg::get_braced_reference;
 use rshellcheck_core::data::ARITHMETIC_BINARY_TEST_OPS;
-use rshellcheck_core::dialect::Dialect;
+use rshellcheck_core::facts::control_flow::after_an_index;
+use rshellcheck_core::facts::control_flow::get_braced_modifier;
+use rshellcheck_core::facts::control_flow::get_braced_reference;
+use rshellcheck_core::script::tree::ConditionType;
+use rshellcheck_core::script::tree::InnerToken;
+use rshellcheck_core::script::tree::Token;
+use rshellcheck_core::shells::dialect::Dialect;
 
 use super::Lines;
 use super::Span;

@@ -20,32 +20,34 @@ use crate::analyzer_lib::makes_local;
 use crate::analyzer_lib::simple_command_words;
 use crate::analyzer_lib::style;
 use crate::analyzer_lib::warn;
-use crate::ast::CaseClause;
-use crate::ast::Id;
-use crate::ast::InnerToken;
-use crate::ast::Token;
-use crate::ast_lib;
 use crate::ast_lib::e4m;
+use crate::ast_lib::get_leading_unquoted_string;
 use crate::ast_lib::get_literal_string;
 use crate::ast_lib::get_literal_string_def;
+use crate::ast_lib::get_literal_string_ext;
+use crate::ast_lib::get_trailing_unquoted_literal;
 use crate::ast_lib::get_word_parts;
 use crate::ast_lib::is_array_expansion;
 use crate::ast_lib::is_flag;
 use crate::ast_lib::is_glob;
 use crate::ast_lib::is_literal;
 use crate::ast_lib::oversimplify_concat;
+use crate::script::tree::CaseClause;
+use crate::script::tree::Id;
+use crate::script::tree::InnerToken;
+use crate::script::tree::Token;
 
-use crate::cfg::get_braced_modifier;
-use crate::cfg::get_braced_reference;
-use crate::cfg::get_gnu_opts;
-use crate::cfg::get_unquoted_literal;
-use crate::cfg::is_variable_name;
-use crate::cfg::may_become_multiple_args;
 use crate::data::BASH_DYNAMIC_VARIABLES;
 use crate::data::DECLARATION_COMMANDS;
 use crate::data::FLAGS_FOR_READ;
 use crate::data::declaring_commands;
-use crate::dialect::Dialect;
+use crate::facts::control_flow::get_braced_modifier;
+use crate::facts::control_flow::get_braced_reference;
+use crate::facts::control_flow::get_gnu_opts;
+use crate::facts::control_flow::get_unquoted_literal;
+use crate::facts::control_flow::is_variable_name;
+use crate::facts::control_flow::may_become_multiple_args;
+use crate::shells::dialect::Dialect;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
@@ -142,7 +144,7 @@ fn trap_execution_is_visible(
     assigned: &HashSet<String>,
     commands: &HashMap<String, Vec<String>>,
 ) -> bool {
-    let action = ast_lib::get_literal_string_ext(action, &|t| {
+    let action = get_literal_string_ext(action, &|t| {
         let InnerToken::T_DollarBraced { op, .. } = t else {
             return None;
         };
@@ -152,11 +154,11 @@ fn trap_execution_is_visible(
     let Some(action) = action else {
         return false;
     };
-    let parsed = crate::parser::parse_script_as(
-        &crate::parser::ParseSpec {
+    let parsed = crate::script::parser::parse_script_as(
+        &crate::script::parser::ParseSpec {
             filename: "-".to_string(),
             script: action,
-            ..crate::parser::ParseSpec::default()
+            ..crate::script::parser::ParseSpec::default()
         },
         Some(params.dialect),
     );
@@ -199,7 +201,7 @@ fn trap_execution_is_visible(
                     } else {
                         // An engine selected from literal alternatives is still
                         // resolvable; an arbitrary variable command may be eval.
-                        let name = ast_lib::get_literal_string_ext(&words[0], &|part| {
+                        let name = get_literal_string_ext(&words[0], &|part| {
                             let InnerToken::T_DollarBraced { op, .. } = part else {
                                 return None;
                             };
@@ -257,7 +259,7 @@ fn trap_quote_expansions<'a>(params: &Parameters, t: &'a Token) -> Vec<(&'a Toke
             | InnerToken::T_DollarArithmetic(_) => true,
             InnerToken::T_DollarBraced { op, .. } => {
                 let name = oversimplify_concat(op);
-                !(crate::cfg::is_variable_name(params.dialect, &name)
+                !(crate::facts::control_flow::is_variable_name(params.dialect, &name)
                     && is_readonly(params, r.id(), &name))
             }
             _ => false,
@@ -341,7 +343,7 @@ pub(super) fn check_printf_var() -> CommandCheck {
             let Some(first) = rest.first() else {
                 return;
             };
-            let s = ast_lib::get_literal_string(first);
+            let s = get_literal_string(first);
             if s.as_deref() == Some("--") {
                 rest = &rest[1..];
                 continue;
@@ -472,10 +474,10 @@ pub(super) fn check_while_getopts_case() -> CommandCheck {
         let arg1 = &words[1];
         let name = &words[2];
 
-        let Some(options) = ast_lib::get_literal_string(arg1) else {
+        let Some(options) = get_literal_string(arg1) else {
             return;
         };
-        let Some(getopts_var) = ast_lib::get_literal_string(name) else {
+        let Some(getopts_var) = get_literal_string(name) else {
             return;
         };
 
@@ -651,7 +653,7 @@ pub(super) fn check_eval_array() -> CommandCheck {
 pub(super) fn check_arg_comparison(cmd: &'static str) -> CommandCheck {
     CommandCheck::new(Exactly(cmd), move |_params, te, out| {
         for arg in arguments(te) {
-            if let Some(s) = ast_lib::get_leading_unquoted_string(arg) {
+            if let Some(s) = get_leading_unquoted_string(arg) {
                 if s.starts_with('=') {
                     err(out, head_id(arg), 2290, "Remove spaces around = to assign.");
                 } else if s.starts_with("+=") {
@@ -665,8 +667,8 @@ pub(super) fn check_arg_comparison(cmd: &'static str) -> CommandCheck {
             }
             // 'let' is parsed as a sequence of arithmetic expansions, so we want the additional warning for "x=".
             if cmd == "let"
-                && let Some(token) = ast_lib::get_trailing_unquoted_literal(arg)
-                && ast_lib::get_literal_string(token).is_some_and(|s| s.ends_with('='))
+                && let Some(token) = get_trailing_unquoted_literal(arg)
+                && get_literal_string(token).is_some_and(|s| s.ends_with('='))
             {
                 err(out, token.id(), 2290, "Remove spaces around = to assign.");
             }
@@ -791,7 +793,7 @@ fn is_function_like(t: &Token) -> bool {
 }
 
 fn return_lit(value: &Token) -> String {
-    ast_lib::get_literal_string_ext(value, &|inner| {
+    get_literal_string_ext(value, &|inner| {
         Some(
             match inner {
                 InnerToken::T_DollarBraced { .. }
@@ -985,7 +987,7 @@ fn masked_has_return(t: &Token) -> bool {
 
 /// `check format more`.
 fn printf_check(format: &Token, more: &[Token], out: &mut Out) {
-    if let Some(string) = ast_lib::get_literal_string(format) {
+    if let Some(string) = get_literal_string(format) {
         let formats = get_printf_formats(&string);
         let format_count = formats.chars().count();
         let arg_count = more.len();
@@ -1051,7 +1053,7 @@ fn eval_is_escaped(dialect: Dialect, q: &Token) -> bool {
 
 /// `warnIfBackreferencing cfga backrefs l`.
 fn backref_warn(
-    cfga: &crate::cfg_analysis::CFGAnalysis,
+    cfga: &crate::facts::data_flow::CFGAnalysis,
     backrefs: &BTreeMap<String, Id>,
     list: &[&Token],
     cmd: &str,
@@ -1063,7 +1065,7 @@ fn backref_warn(
         return;
     }
     // findReferences: every CFReadVariable effect on the CFG nodes of `list`.
-    let mut nodes: BTreeSet<crate::cfg::Node> = BTreeSet::new();
+    let mut nodes: BTreeSet<crate::facts::control_flow::Node> = BTreeSet::new();
     for t in list {
         if let Some(ns) = cfga.token_to_nodes.get(&t.id()) {
             nodes.extend(ns.iter().copied());
@@ -1071,9 +1073,10 @@ fn backref_warn(
     }
     let mut references: BTreeMap<String, Id> = BTreeMap::new();
     for n in nodes {
-        if let Some(crate::cfg::CFNode::CFApplyEffects(effects)) = cfga.graph.lab(n) {
+        if let Some(crate::facts::control_flow::CFNode::CFApplyEffects(effects)) = cfga.graph.lab(n)
+        {
             for e in effects {
-                if let crate::cfg::CFEffect::CFReadVariable(name) = &e.value {
+                if let crate::facts::control_flow::CFEffect::CFReadVariable(name) = &e.value {
                     references.insert(name.clone(), e.id);
                 }
             }
@@ -1131,7 +1134,7 @@ fn getopts_find_case(mut t: &Token) -> Option<&Token> {
 
 /// `literal` for a case glob: `getLiteralString t <> fromGlob t`.
 fn getopts_case_literal(t: &Token) -> Option<String> {
-    ast_lib::get_literal_string(t).or_else(|| getopts_from_glob(t))
+    get_literal_string(t).or_else(|| getopts_from_glob(t))
 }
 
 fn getopts_from_glob(t: &Token) -> Option<String> {

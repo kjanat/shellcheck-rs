@@ -6,11 +6,11 @@
 
 use super::Parser;
 use super::Position;
-use crate::dialect::Dialect;
-use crate::syntax_error::Construct;
-use crate::syntax_error::ErrorKind;
-use crate::syntax_error::OpenConstruct;
-use crate::syntax_error::SyntaxError;
+use crate::script::syntax_error::Construct;
+use crate::script::syntax_error::ErrorKind;
+use crate::script::syntax_error::OpenConstruct;
+use crate::script::syntax_error::SyntaxError;
+use crate::shells::dialect::Dialect;
 use std::ops::Range;
 
 /// A syntax error that is ready to publish, except for its byte offsets.

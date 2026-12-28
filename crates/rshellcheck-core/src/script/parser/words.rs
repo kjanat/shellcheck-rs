@@ -12,18 +12,18 @@ use super::Severity;
 use super::Token;
 use super::UNICODE_DOUBLE_QUOTES;
 use super::UNICODE_SINGLE_QUOTES;
-use super::ast_lib;
 use super::is_glob_class_terminator;
 use super::is_letter;
 use super::is_unicode_quote;
 use super::is_upstream_variable_char;
 use super::looks_blank;
 use super::unescape_backtick;
-use crate::cfg::is_variable_char;
-use crate::cfg::is_variable_start_char;
+use crate::ast_lib::only_literal_string;
 use crate::data::CLOSING_KEYWORDS;
-use crate::dialect::Dialect;
-use crate::syntax_error::Construct;
+use crate::facts::control_flow::is_variable_char;
+use crate::facts::control_flow::is_variable_start_char;
+use crate::script::syntax_error::Construct;
+use crate::shells::dialect::Dialect;
 use reblessive::Stk;
 
 use super::located_syntax_error::NestedText;
@@ -835,7 +835,7 @@ impl Parser {
         }
         let guard_ok = match elements.len() {
             0 => false,
-            1 => ast_lib::only_literal_string(&elements[0]).contains(".."),
+            1 => only_literal_string(&elements[0]).contains(".."),
             _ => true,
         };
         if !guard_ok {

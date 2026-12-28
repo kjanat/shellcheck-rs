@@ -6,12 +6,12 @@ use crate::analyzer_lib::arguments;
 use crate::analyzer_lib::get_closest_command;
 use crate::analyzer_lib::info;
 use crate::analyzer_lib::warn;
-use crate::ast::InnerToken;
-use crate::ast::Token;
-use crate::ast_lib;
+use crate::ast_lib::get_literal_string;
 use crate::ast_lib::oversimplify_concat;
-use crate::cfg::get_bsd_opts;
 use crate::data::DECLARATION_COMMANDS;
+use crate::facts::control_flow::get_bsd_opts;
+use crate::script::tree::InnerToken;
+use crate::script::tree::Token;
 
 pub(super) fn check_sudo_args(cmd: &'static str) -> CommandCheck {
     CommandCheck::new(Basename(cmd), move |_params, te, out| {
@@ -20,7 +20,7 @@ pub(super) fn check_sudo_args(cmd: &'static str) -> CommandCheck {
         };
         // find (null . fst) opts  -> first operand
         if let Some((_, (command_arg, _))) = opts.iter().find(|(name, _)| name.is_empty())
-            && let Some(command) = ast_lib::get_literal_string(command_arg)
+            && let Some(command) = get_literal_string(command_arg)
             && (SUDO_BUILTINS.contains(&command.as_str())
                 || DECLARATION_COMMANDS.contains(&command.as_str()))
         {

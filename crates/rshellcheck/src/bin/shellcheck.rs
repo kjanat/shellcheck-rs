@@ -35,7 +35,7 @@ use rshellcheck::paths::read_file;
 use rshellcheck::paths::read_stdin;
 use rshellcheck::rc::ConfigLookup;
 use rshellcheck_core::Dialect;
-use rshellcheck_core::cfg::InternalError;
+use rshellcheck_core::facts::control_flow::InternalError;
 use rshellcheck_core::interface::CheckSpec;
 use rshellcheck_core::interface::ErrorMessage;
 use rshellcheck_core::interface::PositionedComment;

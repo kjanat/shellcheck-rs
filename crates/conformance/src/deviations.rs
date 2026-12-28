@@ -32,13 +32,13 @@ use rshellcheck_core::Dialect;
 use rshellcheck_core::Shell;
 use rshellcheck_core::analyzer_lib::Parameters;
 use rshellcheck_core::analyzer_lib::StackData;
-use rshellcheck_core::ast::Token;
 use rshellcheck_core::data::shell_from_filename;
 use rshellcheck_core::interface::Position;
-use rshellcheck_core::parser::ParseSpec;
-use rshellcheck_core::parser::parse_script_detailed;
-use rshellcheck_core::syntax_error::ErrorKind;
-use rshellcheck_core::syntax_error::SyntaxError;
+use rshellcheck_core::script::parser::ParseSpec;
+use rshellcheck_core::script::parser::parse_script_detailed;
+use rshellcheck_core::script::syntax_error::ErrorKind;
+use rshellcheck_core::script::syntax_error::SyntaxError;
+use rshellcheck_core::script::tree::Token;
 
 use crate::CommentKey;
 use crate::ReplacementKey;
@@ -291,13 +291,13 @@ pub fn shell_hint(filename: &str, shell: Option<&str>) -> Option<Shell> {
         .or_else(|| shell_from_filename(filename))
 }
 
-fn parsed_root(script: &str, filename: &str) -> Option<rshellcheck_core::ast::Token> {
+fn parsed_root(script: &str, filename: &str) -> Option<rshellcheck_core::script::tree::Token> {
     let hint = shell_from_filename(filename);
-    rshellcheck_core::parser::parse_script_with(filename, script, false, hint)
+    rshellcheck_core::script::parser::parse_script_with(filename, script, false, hint)
         .root
         .or_else(|| {
             let first = script.lines().next()?;
-            rshellcheck_core::parser::parse_script_with(
+            rshellcheck_core::script::parser::parse_script_with(
                 filename,
                 &format!("{first}\n"),
                 false,
@@ -310,10 +310,11 @@ fn parsed_root(script: &str, filename: &str) -> Option<rshellcheck_core::ast::To
 /// The lines of a script up to its shebang, which can stand below comments and blank lines. The
 /// first line where the script has no shebang.
 fn up_to_the_shebang(script: &str, filename: &str) -> Option<String> {
-    use rshellcheck_core::ast::InnerToken;
+    use rshellcheck_core::script::tree::InnerToken;
     let hint = shell_from_filename(filename);
     let end_of_shebang = |text: &str| {
-        let parsed = rshellcheck_core::parser::parse_script_with(filename, text, false, hint);
+        let parsed =
+            rshellcheck_core::script::parser::parse_script_with(filename, text, false, hint);
         let mut shebang_id = None;
         parsed.root?.visit_preorder(&mut |token| {
             if let InnerToken::T_Script { shebang, .. } = &*token.inner {
@@ -330,9 +331,9 @@ fn up_to_the_shebang(script: &str, filename: &str) -> Option<String> {
     Some(format!("{}\n", lines.join("\n")))
 }
 
-fn upstream_refuses_body(root: &rshellcheck_core::ast::Token) -> bool {
-    use rshellcheck_core::ast::Annotation;
-    use rshellcheck_core::ast::InnerToken;
+fn upstream_refuses_body(root: &rshellcheck_core::script::tree::Token) -> bool {
+    use rshellcheck_core::script::tree::Annotation;
+    use rshellcheck_core::script::tree::InnerToken;
     let InnerToken::T_Annotation { annotations, token } = &*root.inner else {
         return false;
     };
@@ -348,9 +349,9 @@ fn upstream_refuses_body(root: &rshellcheck_core::ast::Token) -> bool {
     let InnerToken::T_Literal(sb) = &*shebang.inner else {
         return false;
     };
-    rshellcheck_core::parser::is_valid_shell(&rshellcheck_core::ast_lib::executable_from_shebang(
-        sb,
-    )) == Some(false)
+    rshellcheck_core::script::parser::is_valid_shell(
+        &rshellcheck_core::ast_lib::executable_from_shebang(sb),
+    ) == Some(false)
 }
 
 fn added_dialect(
@@ -418,7 +419,7 @@ fn added_dialect(
     if refused && !given.eq(expected) {
         return None;
     }
-    let policy = rshellcheck_core::dialect_policy::Policy::of(dialect, &root);
+    let policy = rshellcheck_core::shells::kept_codes::Policy::of(dialect, &root);
     Some(
         floor
             .into_iter()
@@ -447,7 +448,7 @@ fn env_split_shebang(
     let shebang = header.lines().last()?.trim_start().strip_prefix("#!")?;
     let (program, _) = shebang.trim_start().split_once(char::is_whitespace)?;
     let name = rshellcheck_core::ast_lib::executable_from_shebang(shebang);
-    let is_a_shell = rshellcheck_core::parser::is_valid_shell(&name) == Some(true);
+    let is_a_shell = rshellcheck_core::script::parser::is_valid_shell(&name) == Some(true);
     if program.rsplit('/').next() != Some("env") || !(is_a_shell || name.is_empty()) {
         return None;
     }
@@ -459,7 +460,7 @@ fn env_split_shebang(
 }
 
 /// Whether a directive for the whole script disables this code, also in the oracle's parse error.
-fn is_disabled(code: i64, root: &rshellcheck_core::ast::Token) -> bool {
+fn is_disabled(code: i64, root: &rshellcheck_core::script::tree::Token) -> bool {
     rshellcheck_core::ast_lib::is_annotation_ignoring_code(code, root)
 }
 
@@ -467,7 +468,7 @@ fn is_disabled(code: i64, root: &rshellcheck_core::ast::Token) -> bool {
 /// gives those above the directive unless the whole script parses.
 fn is_a_silenced_carriage_return(
     script: &str,
-    root: &rshellcheck_core::ast::Token,
+    root: &rshellcheck_core::script::tree::Token,
     k: &CommentKey,
 ) -> bool {
     let lines = Lines::of(script);
@@ -552,7 +553,7 @@ fn completed_statement_letters(
     oracle: &[CommentKey],
     runner: Option<&Oracle>,
 ) -> bool {
-    if !script.contains(rshellcheck_core::parser::is_cased_letter_outside_ascii) {
+    if !script.contains(rshellcheck_core::script::parser::is_cased_letter_outside_ascii) {
         return false;
     }
     let explained = || {
@@ -593,8 +594,12 @@ fn completed_prefix<'a>(
     let hint = shell_hint(filename, shell);
     let gives_each_note = |end: &usize| {
         let stopped = format!("{}\nif\n", &script[..*end]);
-        let parsed =
-            rshellcheck_core::parser::parse_script_with(filename, &stopped, shell.is_some(), hint);
+        let parsed = rshellcheck_core::script::parser::parse_script_with(
+            filename,
+            &stopped,
+            shell.is_some(),
+            hint,
+        );
         notes.iter().all(|k| {
             parsed.notes.iter().any(|note| {
                 note.code == k.code
@@ -697,13 +702,13 @@ fn with_the_stop_of(port: &[CommentKey], oracle: &[CommentKey]) -> Vec<CommentKe
 
 /// The dialect that the port reads a script as, also where it stops in it.
 fn port_dialect(script: &str, filename: &str, shell: Option<&str>) -> Dialect {
-    let spec = rshellcheck_core::parser::ParseSpec {
+    let spec = rshellcheck_core::script::parser::ParseSpec {
         filename: filename.to_string(),
         script: script.to_string(),
         shell_hint: shell_from_filename(filename),
-        ..rshellcheck_core::parser::ParseSpec::default()
+        ..rshellcheck_core::script::parser::ParseSpec::default()
     };
-    rshellcheck_core::parser::parse_script_as(
+    rshellcheck_core::script::parser::parse_script_as(
         &spec,
         shell.and_then(rshellcheck_core::Dialect::from_name),
     )
@@ -717,7 +722,7 @@ fn port_parameters(script: &str, filename: &str, shell: Option<&str>) -> Option<
     }
     let read = || {
         let dialect = shell.and_then(rshellcheck_core::Dialect::from_name);
-        let parsed = rshellcheck_core::parser::parse_script_with(
+        let parsed = rshellcheck_core::script::parser::parse_script_with(
             filename,
             script,
             shell.is_some(),
@@ -842,15 +847,19 @@ fn without_empty_before_another(
     oracle: &[CommentKey],
     _: Option<&Oracle>,
 ) -> Option<Vec<CommentKey>> {
-    use rshellcheck_core::ast::InnerToken;
+    use rshellcheck_core::script::tree::InnerToken;
     let lines = Lines::of(script);
     let is_missing = |k: &CommentKey| k.code == 1007 && !port.contains(k);
     if !oracle.iter().any(is_missing) {
         return None;
     }
     let hint = shell_hint(filename, shell);
-    let parsed =
-        rshellcheck_core::parser::parse_script_with(filename, script, shell.is_some(), hint);
+    let parsed = rshellcheck_core::script::parser::parse_script_with(
+        filename,
+        script,
+        shell.is_some(),
+        hint,
+    );
     let mut starts = Vec::new();
     parsed.root.as_ref()?.visit_preorder(&mut |token: &Token| {
         if matches!(
@@ -1192,15 +1201,15 @@ struct Places {
 }
 
 fn places_of(script: &str, filename: &str, shell: Option<&str>) -> Places {
-    use rshellcheck_core::ast::InnerToken;
-    let parsed = rshellcheck_core::parser::parse_script_with(
+    use rshellcheck_core::script::tree::InnerToken;
+    let parsed = rshellcheck_core::script::parser::parse_script_with(
         filename,
         script,
         shell.is_some(),
         shell_hint(filename, shell),
     );
     let lines = Lines::of(script);
-    let place = |token: &rshellcheck_core::ast::Token| {
+    let place = |token: &rshellcheck_core::script::tree::Token| {
         let (from, to) = parsed.positions.get(&token.id())?;
         Some(lines.byte_of(from)?..lines.byte_of(to)?)
     };
@@ -1216,13 +1225,13 @@ fn places_of(script: &str, filename: &str, shell: Option<&str>) -> Places {
         &mut |token| {
             open.borrow_mut().push(place(token));
             if let InnerToken::T_SimpleCommand { words: of_it, .. } = &*token.inner {
-                let is_assigned = |w: &&rshellcheck_core::ast::Token| {
+                let is_assigned = |w: &&rshellcheck_core::script::tree::Token| {
                     matches!(&*w.inner, InnerToken::T_Assignment { .. })
                 };
                 let assigned = of_it.iter().filter(is_assigned);
                 words
                     .borrow_mut()
-                    .extend(assigned.map(rshellcheck_core::ast::Token::id));
+                    .extend(assigned.map(rshellcheck_core::script::tree::Token::id));
             }
         },
         &mut |token| {
@@ -1448,7 +1457,7 @@ fn without_words_of_find(
     oracle: &[CommentKey],
     runner: Option<&Oracle>,
 ) -> Option<Vec<CommentKey>> {
-    use rshellcheck_core::ast::InnerToken;
+    use rshellcheck_core::script::tree::InnerToken;
     let lines = Lines::of(script);
     let is_added = |k: &CommentKey| matches!(k.code, 2146 | 2156) && !oracle.contains(k);
     if !port.iter().any(is_added) {
@@ -1594,7 +1603,7 @@ fn without_late_here_documents(
 /// The parts of the body of each here document that upstream leaves without one: those in an index
 /// that the parser reads again, and those in the body of another here document.
 fn late_here_document_bodies(root: &Token) -> Vec<Token> {
-    use rshellcheck_core::ast::InnerToken;
+    use rshellcheck_core::script::tree::InnerToken;
     let mut bodies = Vec::new();
     root.visit_preorder(&mut |token| {
         let read_late = match &*token.inner {
@@ -1855,7 +1864,7 @@ fn is_in_a_function_name(dialect: Dialect, character: char) -> bool {
 /// Whether one of the tools takes this character outside ASCII in a name: a letter with a case for
 /// upstream, and for the port in a shell such as ksh each letter.
 fn is_a_letter(dialect: Dialect, character: char) -> bool {
-    rshellcheck_core::parser::is_cased_letter_outside_ascii(character)
+    rshellcheck_core::script::parser::is_cased_letter_outside_ascii(character)
         || dialect.takes_letters_outside_ascii_in_names()
             && dialect.is_letter_outside_ascii(character)
 }
@@ -2145,7 +2154,7 @@ fn neighbour_with_the_same_case(dialect: Dialect, letter: char) -> char {
 fn named_dialect_keeps(script: &str, filename: &str, code: i64) -> bool {
     parsed_root(script, filename).is_none_or(|root| {
         rshellcheck_core::analyzer_lib::named_dialect(&root).is_none_or(|dialect| {
-            rshellcheck_core::dialect_policy::Policy::of(dialect, &root).keeps(code)
+            rshellcheck_core::shells::kept_codes::Policy::of(dialect, &root).keeps(code)
         })
     })
 }
@@ -2159,15 +2168,15 @@ fn is_a_signal_with_a_case(script: &str, k: &CommentKey) -> bool {
             .zip(lines.byte_at(k.end_line, k.end_column))
             .and_then(|(start, end)| script.get(start..end))
             .is_some_and(|text| {
-                text.contains(rshellcheck_core::parser::is_cased_letter_outside_ascii)
+                text.contains(rshellcheck_core::script::parser::is_cased_letter_outside_ascii)
             })
 }
 
 /// The places of each `$` that starts an expansion for the oracle alone, in the words of the
 /// commands that can be a `trap`. The port reads the letter outside ASCII after it as text.
 fn dollars_in_traps(script: &str, filename: &str, shell: Option<&str>) -> BTreeSet<usize> {
-    use rshellcheck_core::ast::InnerToken;
-    let parsed = rshellcheck_core::parser::parse_script_with(
+    use rshellcheck_core::script::tree::InnerToken;
+    let parsed = rshellcheck_core::script::parser::parse_script_with(
         filename,
         script,
         shell.is_some(),
@@ -2199,8 +2208,9 @@ fn dollars_in_traps(script: &str, filename: &str, shell: Option<&str>) -> BTreeS
             let starts_an_expansion = |at: usize| {
                 let backslashes = text[..at].bytes().rev().take_while(|b| *b == b'\\').count();
                 backslashes % 2 == 0
-                    && text[at + 1..]
-                        .starts_with(rshellcheck_core::parser::is_cased_letter_outside_ascii)
+                    && text[at + 1..].starts_with(
+                        rshellcheck_core::script::parser::is_cased_letter_outside_ascii,
+                    )
             };
             dollars.extend(
                 text.match_indices('$')
@@ -2504,10 +2514,10 @@ fn misread_words(
     shell: Option<&str>,
     lines: &[Vec<char>],
 ) -> Option<Vec<MisreadWord>> {
-    use rshellcheck_core::ast::Dashed;
-    use rshellcheck_core::ast::InnerToken;
-    use rshellcheck_core::ast::Quoted;
-    let parsed = rshellcheck_core::parser::parse_script_with(
+    use rshellcheck_core::script::tree::Dashed;
+    use rshellcheck_core::script::tree::InnerToken;
+    use rshellcheck_core::script::tree::Quoted;
+    let parsed = rshellcheck_core::script::parser::parse_script_with(
         filename,
         script,
         shell.is_some(),
@@ -3038,8 +3048,8 @@ fn words_like_an_operator(
     token: &Token,
     span: &impl Fn(&Token) -> Option<Span>,
 ) -> Vec<Option<Spelling>> {
-    use rshellcheck_core::ast::InnerToken;
-    use rshellcheck_core::parser::is_a_dash;
+    use rshellcheck_core::script::parser::is_a_dash;
+    use rshellcheck_core::script::tree::InnerToken;
     let script = lines.script;
     let text = |token: &Token| lines.text_of(span(token)?);
     let place_of = |first: &Token, last: &Token| {
@@ -3112,8 +3122,8 @@ fn bracket_at_the_end(
     token: &Token,
     span: &impl Fn(&Token) -> Option<Span>,
 ) -> Option<Spelling> {
-    use rshellcheck_core::ast::ConditionType::DoubleBracket;
-    use rshellcheck_core::ast::InnerToken;
+    use rshellcheck_core::script::tree::ConditionType::DoubleBracket;
+    use rshellcheck_core::script::tree::InnerToken;
     let (typ, last) = match &*token.inner {
         InnerToken::TC_Binary { typ, rhs, .. } => (typ, rhs),
         InnerToken::TC_Unary { typ, op, token } if op != "!" => (typ, token),
@@ -3156,8 +3166,8 @@ fn words_with_a_bracket(
     token: &Token,
     span: &impl Fn(&Token) -> Option<Span>,
 ) -> Vec<Option<Spelling>> {
-    use rshellcheck_core::ast::ConditionType::DoubleBracket;
-    use rshellcheck_core::ast::InnerToken;
+    use rshellcheck_core::script::tree::ConditionType::DoubleBracket;
+    use rshellcheck_core::script::tree::InnerToken;
     let script = lines.script;
     let starts_with = |word: &Token, text: &str| {
         let start = span(word).and_then(|(start, _)| lines.byte_at(start.0, start.1));
@@ -3885,7 +3895,7 @@ fn answer_for_a_twin(
     let (Some(root), Some(dialect)) = (root, added) else {
         return answer(shell);
     };
-    let policy = rshellcheck_core::dialect_policy::Policy::of(dialect, &root);
+    let policy = rshellcheck_core::shells::kept_codes::Policy::of(dialect, &root);
     let mut floor = answer(Some(Dialect::from(dialect.floor()).name()))?;
     floor.retain(|key| key.code != 1103 && policy.keeps(key.code));
     Some(floor)
@@ -4095,9 +4105,9 @@ fn columns_in_the_twin(
 
 /// The line and column of each `!` that the port reads with nothing to negate.
 fn empty_negations(script: &str, filename: &str, shell: Option<&str>) -> Vec<(i64, i64)> {
-    use rshellcheck_core::ast::InnerToken;
+    use rshellcheck_core::script::tree::InnerToken;
     let lines = Lines::of(script);
-    let parsed = rshellcheck_core::parser::parse_script_with(
+    let parsed = rshellcheck_core::script::parser::parse_script_with(
         filename,
         script,
         shell.is_some(),
@@ -4465,8 +4475,8 @@ fn words_from(name: &str, words: &[Token]) -> Vec<Option<String>> {
 /// there to read. Two of them can name `extglob` where one writes it with an escape. No other text
 /// may name `shopt`: it can become a command.
 fn may_undo_extglob(script: &str, filename: &str, shell: Option<&str>) -> bool {
-    use rshellcheck_core::ast::InnerToken;
-    let parsed = rshellcheck_core::parser::parse_script_with(
+    use rshellcheck_core::script::tree::InnerToken;
+    let parsed = rshellcheck_core::script::parser::parse_script_with(
         filename,
         script,
         shell.is_some(),
@@ -4491,8 +4501,9 @@ fn may_undo_extglob(script: &str, filename: &str, shell: Option<&str>) -> bool {
 
 /// Whether a text is one assignment and nothing else.
 fn is_one_assignment(text: &str) -> bool {
-    use rshellcheck_core::ast::InnerToken;
-    let parsed = rshellcheck_core::parser::parse_script_with("-", text, false, Some(Shell::Bash));
+    use rshellcheck_core::script::tree::InnerToken;
+    let parsed =
+        rshellcheck_core::script::parser::parse_script_with("-", text, false, Some(Shell::Bash));
     let Some(root) = &parsed.root else {
         return false;
     };
@@ -4614,10 +4625,10 @@ pub fn with_false_for_return(
     filename: &str,
     shell: Option<&str>,
 ) -> Option<(String, Vec<Span>)> {
-    use rshellcheck_core::ast::InnerToken;
     use rshellcheck_core::ast_lib::get_literal_string;
+    use rshellcheck_core::script::tree::InnerToken;
     let lines = Lines::of(script);
-    let parsed = rshellcheck_core::parser::parse_script_with(
+    let parsed = rshellcheck_core::script::parser::parse_script_with(
         filename,
         script,
         shell.is_some(),
@@ -4678,8 +4689,8 @@ pub fn with_false_for_return(
 
 /// The word `return` of a command that is, or ends with, a `return`.
 fn failing_return(token: &Token) -> Option<&Token> {
-    use rshellcheck_core::ast::InnerToken;
     use rshellcheck_core::ast_lib::get_literal_string;
+    use rshellcheck_core::script::tree::InnerToken;
     let mut token = token;
     loop {
         token = match &*token.inner {
@@ -4840,7 +4851,7 @@ fn word_behind(probe: &str, start: Place, front: &'static str, advice: &'static 
 /// upstream reads as the port reads the form. `None` where the port can't parse the script.
 fn spellings(script: &str, filename: &str, shell: Option<&str>) -> Option<Vec<Spelling>> {
     let lines = Lines::of(script);
-    let parsed = rshellcheck_core::parser::parse_script_detailed(&ParseSpec {
+    let parsed = rshellcheck_core::script::parser::parse_script_detailed(&ParseSpec {
         filename: filename.to_string(),
         script: script.to_string(),
         shell_flag_specified: shell.is_some(),
@@ -4885,7 +4896,7 @@ fn name_like_a_compound_command(
     token: &Token,
     span: &impl Fn(&Token) -> Option<Span>,
 ) -> Option<Spelling> {
-    use rshellcheck_core::ast::InnerToken;
+    use rshellcheck_core::script::tree::InnerToken;
     let InnerToken::T_SimpleCommand { words, .. } = &*token.inner else {
         return None;
     };
@@ -4964,7 +4975,7 @@ fn empty_group(
     span: &impl Fn(&Token) -> Option<Span>,
 ) -> Option<Spelling> {
     let script = lines.script;
-    if !matches!(&*token.inner, rshellcheck_core::ast::InnerToken::T_BraceGroup(body) if body.is_empty())
+    if !matches!(&*token.inner, rshellcheck_core::script::tree::InnerToken::T_BraceGroup(body) if body.is_empty())
     {
         return None;
     }
@@ -4988,7 +4999,7 @@ fn group_without_spaces(
     span: &impl Fn(&Token) -> Option<Span>,
 ) -> Option<Spelling> {
     let script = lines.script;
-    if !matches!(&*token.inner, rshellcheck_core::ast::InnerToken::T_BraceGroup(body) if !body.is_empty())
+    if !matches!(&*token.inner, rshellcheck_core::script::tree::InnerToken::T_BraceGroup(body) if !body.is_empty())
     {
         return None;
     }
@@ -5019,7 +5030,7 @@ fn semicolon_before_a_body(
     token: &Token,
     span: &impl Fn(&Token) -> Option<Span>,
 ) -> Option<Spelling> {
-    use rshellcheck_core::ast::InnerToken;
+    use rshellcheck_core::script::tree::InnerToken;
     let script = lines.script;
     let (probe, command) = match &*token.inner {
         InnerToken::T_BraceGroup(_) => ("{;:;}", " :"),
@@ -5050,7 +5061,7 @@ fn assignment_at_a_redirection(
     let script = lines.script;
     if !matches!(
         &*token.inner,
-        rshellcheck_core::ast::InnerToken::T_Assignment { .. }
+        rshellcheck_core::script::tree::InnerToken::T_Assignment { .. }
     ) {
         return None;
     }
@@ -5076,7 +5087,8 @@ fn option_behind_an_operand(
     span: &impl Fn(&Token) -> Option<Span>,
 ) -> Option<Spelling> {
     use rshellcheck_core::ast_lib::get_literal_string;
-    let rshellcheck_core::ast::InnerToken::T_SimpleCommand { words, .. } = &*token.inner else {
+    let rshellcheck_core::script::tree::InnerToken::T_SimpleCommand { words, .. } = &*token.inner
+    else {
         return None;
     };
     let (name, arguments) = words.split_first()?;
@@ -5125,7 +5137,8 @@ fn allexport_that_goes_off(
     span: &impl Fn(&Token) -> Option<Span>,
 ) -> Option<Spelling> {
     use rshellcheck_core::ast_lib::get_literal_string;
-    let rshellcheck_core::ast::InnerToken::T_SimpleCommand { words, .. } = &*token.inner else {
+    let rshellcheck_core::script::tree::InnerToken::T_SimpleCommand { words, .. } = &*token.inner
+    else {
         return None;
     };
     let texts: Vec<_> = words
@@ -5156,7 +5169,7 @@ fn function_without_braces(
     token: &Token,
     span: &impl Fn(&Token) -> Option<Span>,
 ) -> Vec<Option<Spelling>> {
-    use rshellcheck_core::ast::InnerToken;
+    use rshellcheck_core::script::tree::InnerToken;
     let InnerToken::T_Function { keyword, body, .. } = &*token.inner else {
         return Vec::new();
     };
@@ -5208,7 +5221,7 @@ fn coprocess_in_parentheses(
     token: &Token,
     span: &impl Fn(&Token) -> Option<Span>,
 ) -> Vec<Option<Spelling>> {
-    use rshellcheck_core::ast::InnerToken;
+    use rshellcheck_core::script::tree::InnerToken;
     let InnerToken::T_CoProc { name, body } = &*token.inner else {
         return Vec::new();
     };
@@ -5263,7 +5276,7 @@ fn test_as_a_command(
     token: &Token,
     span: &impl Fn(&Token) -> Option<Span>,
 ) -> Vec<Option<Spelling>> {
-    use rshellcheck_core::ast::InnerToken;
+    use rshellcheck_core::script::tree::InnerToken;
     let InnerToken::T_SimpleCommand { assignments, words } = &*token.inner else {
         return Vec::new();
     };
@@ -5297,7 +5310,7 @@ fn redirection_in_a_test(
     token: &Token,
     span: &impl Fn(&Token) -> Option<Span>,
 ) -> Vec<Option<Spelling>> {
-    use rshellcheck_core::ast::InnerToken;
+    use rshellcheck_core::script::tree::InnerToken;
     let InnerToken::T_Redirecting { redirs, cmd } = &*token.inner else {
         return Vec::new();
     };
@@ -5337,7 +5350,7 @@ fn lone_exclamation_mark(
     token: &Token,
     span: &impl Fn(&Token) -> Option<Span>,
 ) -> Vec<Option<Spelling>> {
-    use rshellcheck_core::ast::InnerToken;
+    use rshellcheck_core::script::tree::InnerToken;
     let InnerToken::TC_Nullary { token: word, .. } = &*token.inner else {
         return Vec::new();
     };
@@ -5364,7 +5377,7 @@ fn arithmetic_for_upstream(
     token: &Token,
     span: &impl Fn(&Token) -> Option<Span>,
 ) -> Vec<Option<Spelling>> {
-    use rshellcheck_core::ast::InnerToken;
+    use rshellcheck_core::script::tree::InnerToken;
     let spelling = |token: &Token, probe: &str, edits: fn(Place, Place) -> Vec<Edit>| {
         span(token).map(|(start, end)| Spelling {
             probe: probe.to_string(),
@@ -5435,7 +5448,7 @@ fn arithmetic_for_upstream(
 /// middle of a `?:` of its own. The shell takes only a variable there. `None` for an operand that
 /// the port should not read there.
 fn probe_of_the_middle(list: &[Token]) -> Option<String> {
-    use rshellcheck_core::ast::InnerToken;
+    use rshellcheck_core::script::tree::InnerToken;
     let comma = if list.len() == 1 { "" } else { "3, " };
     let mut tests = vec![format!("[ \"$((1 ? {comma}2 : 4))\" = 2 ]")];
     for mut item in list {
@@ -5458,7 +5471,7 @@ fn probe_of_the_middle(list: &[Token]) -> Option<String> {
 
 /// Whether the left side of an assignment has nothing but digits.
 fn is_a_number(operand: &Token) -> bool {
-    let rshellcheck_core::ast::InnerToken::TA_Expansion(pieces) = &*operand.inner else {
+    let rshellcheck_core::script::tree::InnerToken::TA_Expansion(pieces) = &*operand.inner else {
         return false;
     };
     let is_of_digits = |piece: &Token| {
@@ -5470,7 +5483,7 @@ fn is_a_number(operand: &Token) -> bool {
 
 /// The left side of an assignment, with `${n}` for each expansion in it and 1 for each index.
 fn operand_for_a_probe(operand: &Token) -> Option<String> {
-    use rshellcheck_core::ast::InnerToken;
+    use rshellcheck_core::script::tree::InnerToken;
     match &*operand.inner {
         InnerToken::TA_Variable { name, indices } => {
             Some(name_for_a_probe(name).to_string() + &"[1]".repeat(indices.len()))
@@ -5500,7 +5513,7 @@ fn name_for_a_probe(name: &str) -> &str {
 }
 
 fn text_for_a_probe(pieces: &[Token]) -> Option<String> {
-    use rshellcheck_core::ast::InnerToken;
+    use rshellcheck_core::script::tree::InnerToken;
     let texts = pieces.iter().map(|piece| match &*piece.inner {
         InnerToken::T_Literal(text) => Some(name_for_a_probe(text).to_string()),
         InnerToken::TA_Sequence(_) => Some("[1]".to_string()),
@@ -5578,7 +5591,7 @@ fn end_before(
 /// it. The command ends with 0 at once. Bash also takes braces around the commands of a `for` or
 /// `select` loop.
 fn compound_command_like(body: &Token) -> Option<(&'static str, &'static [&'static str])> {
-    use rshellcheck_core::ast::InnerToken;
+    use rshellcheck_core::script::tree::InnerToken;
     Some(match &*body.inner {
         InnerToken::T_IfExpression { .. } => ("if :; then :; fi", &["fi"]),
         InnerToken::T_WhileExpression { .. } => ("while ! :; do :; done", &["done"]),
@@ -6278,8 +6291,12 @@ mod tests {
             let port = crate::port_keys(&script, "-", Some("bash")).expect("port");
             let notes: Vec<_> = port.iter().filter(|k| k.code == 1037).collect();
             let start = std::time::Instant::now();
-            let parsed =
-                rshellcheck_core::parser::parse_script_with("-", &script, true, Some(Shell::Bash));
+            let parsed = rshellcheck_core::script::parser::parse_script_with(
+                "-",
+                &script,
+                true,
+                Some(Shell::Bash),
+            );
             let limit = start.elapsed() * 100;
             assert!(parsed.root.is_none());
             let start = std::time::Instant::now();
@@ -7283,7 +7300,7 @@ mod tests {
     fn stable_trap_variables_fail_closed_when_the_script_does_not_parse() {
         let script = "ENGINE=podman; trap \"$ENGINE rm -f x\" EXIT\nif\n";
         assert!(
-            rshellcheck_core::parser::parse_script_with("-", script, false, None)
+            rshellcheck_core::script::parser::parse_script_with("-", script, false, None)
                 .root
                 .is_none()
         );
@@ -8669,10 +8686,11 @@ mod tests {
             ("$!", true),
         ] {
             let script = format!(": \"$(({operand} = 4))\"\n");
-            let parsed = rshellcheck_core::parser::parse_script_with("-", &script, true, None);
+            let parsed =
+                rshellcheck_core::script::parser::parse_script_with("-", &script, true, None);
             let mut probe = None;
             parsed.root.expect("a tree").visit_preorder(&mut |token| {
-                use rshellcheck_core::ast::InnerToken;
+                use rshellcheck_core::script::tree::InnerToken;
                 if matches!(&*token.inner, InnerToken::TA_Assignment { .. }) {
                     probe = probe_of_the_middle(std::slice::from_ref(token));
                 }

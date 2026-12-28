@@ -1,9 +1,9 @@
 //! Port of `ShellCheck.Data`: the shared word lists and small tables the
 //! parser, the analyzer library and the checks all consult.
 
-use crate::ast::Annotation;
-use crate::dialect::Dialect;
 use crate::interface::Shell;
+use crate::script::tree::Annotation;
+use crate::shells::dialect::Dialect;
 
 /// `internalVariables`: the variables that a shell or a tool sets or reads.
 pub(crate) fn internal_variables() -> impl Iterator<Item = &'static str> {

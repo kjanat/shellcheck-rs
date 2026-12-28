@@ -1,7 +1,4 @@
 //! Data-flow checks (CFG based) from `ShellCheck.Analytics`.
-use super::by_name::Access;
-use super::by_name::reached_by_name;
-use super::by_name::references_in_use;
 use crate::analyzer_lib::Out;
 use crate::analyzer_lib::Parameters;
 use crate::analyzer_lib::Scope;
@@ -24,20 +21,23 @@ use crate::analyzer_lib::replace_start;
 use crate::analyzer_lib::style_with_fix;
 use crate::analyzer_lib::used_as_command_name;
 use crate::analyzer_lib::warn;
-use crate::ast::Id;
-use crate::ast::InnerToken;
-use crate::ast::Token;
 use crate::ast_lib::is_array_expansion;
 use crate::ast_lib::oversimplify_concat;
-use crate::cfg::CFVariableProp;
-use crate::cfg::get_braced_modifier;
-use crate::cfg::get_braced_reference;
-use crate::cfg::is_variable_char;
-use crate::cfg_analysis::SpaceStatus;
 use crate::data::COMMON_COMMANDS;
 use crate::data::internal_variables;
 use crate::data::is_special_variable_without_spaces;
-use crate::dialect::Dialect;
+use crate::facts::control_flow::CFVariableProp;
+use crate::facts::control_flow::get_braced_modifier;
+use crate::facts::control_flow::get_braced_reference;
+use crate::facts::control_flow::is_variable_char;
+use crate::facts::data_flow::SpaceStatus;
+use crate::facts::variables_by_name::Access;
+use crate::facts::variables_by_name::reached_by_name;
+use crate::facts::variables_by_name::references_in_use;
+use crate::script::tree::Id;
+use crate::script::tree::InnerToken;
+use crate::script::tree::Token;
+use crate::shells::dialect::Dialect;
 use std::collections::BTreeMap;
 
 /// The variables that `OpenWrt`'s `/etc/rc.common` and the `service.sh` it sources read. It sources the
@@ -154,7 +154,7 @@ fn unused_assignments_except(params: &Parameters, root: &Token, hidden: Hidden, 
             _ => {}
         }
         if let StackData::Assignment(base, token, name, _) = sd
-            && crate::cfg::is_variable_name(params.dialect, name)
+            && crate::facts::control_flow::is_variable_name(params.dialect, name)
             && !matches!(&*base.inner, InnerToken::T_BatsTest { .. })
             && !matches!(&*base.inner, InnerToken::T_SimpleCommand { words, .. }
                 if words.first().and_then(crate::ast_lib::get_literal_string).as_deref() == Some("run"))
@@ -390,7 +390,7 @@ pub(super) fn check_set_e_suppressed(params: &Parameters, root: &Token, out: &mu
             return;
         };
         // `isFunction`: the command word names a function defined here.
-        let is_function = crate::cfg::get_unquoted_literal(cmd)
+        let is_function = crate::facts::control_flow::get_unquoted_literal(cmd)
             .is_some_and(|literal| functions.contains(&literal));
         if !is_function {
             return;
@@ -512,7 +512,7 @@ fn unassigned_references_except(
 
     let written_vars: Vec<String> = write_map
         .iter()
-        .filter(|k| crate::cfg::is_variable_name(params.dialect, k))
+        .filter(|k| crate::facts::control_flow::is_variable_name(params.dialect, k))
         .cloned()
         .collect();
 
@@ -524,7 +524,7 @@ fn unassigned_references_except(
         !write_map.contains(*var)
             && !default_assigned.contains(var.as_str())
             && !set_elsewhere.contains(&var.as_str())
-            && crate::cfg::is_variable_name(params.dialect, var)
+            && crate::facts::control_flow::is_variable_name(params.dialect, var)
             && !can_be_empty(var, place)
     };
     let unassigned: Vec<_> = read_map.iter().filter(is_unassigned).collect();
@@ -772,7 +772,7 @@ pub(super) fn quotes_may_conflict_with_sc2281(params: &Parameters, t: &Token) ->
     // path[2] is T_SimpleCommand whose first word == normalword.
     match &*path[2].inner {
         InnerToken::T_SimpleCommand { words, .. } => {
-            words.first().map(super::super::ast::Token::id) == Some(parent_id)
+            words.first().map(crate::script::tree::Token::id) == Some(parent_id)
         }
         _ => false,
     }

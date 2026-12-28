@@ -1,7 +1,7 @@
 //! `PseudoGlob` of `ShellCheck.ASTLib`: which strings a word can match.
-use crate::ast::InnerToken;
-use crate::ast::Token;
 use crate::ast_lib::get_word_parts;
+use crate::script::tree::InnerToken;
+use crate::script::tree::Token;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PseudoGlob {

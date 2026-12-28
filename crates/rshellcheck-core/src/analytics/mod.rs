@@ -12,12 +12,10 @@ use crate::checker::findings_of;
 use crate::interface::PositionedComment;
 
 pub(crate) mod arithmetic;
-mod by_name;
-mod changed_text;
 pub(crate) mod commands;
 pub(crate) mod common;
 pub(crate) mod conditions;
-mod extensions;
+pub(crate) mod extensions;
 pub(crate) mod flow;
 pub(crate) mod loops;
 pub(crate) mod optional_checks;
@@ -126,7 +124,7 @@ pub fn arrays_by_flow(params: &Parameters) -> Difference {
 }
 
 /// A check function, as the `treeChecks` and `nodeChecks` lists hold them.
-type CheckPtr = fn(&Parameters, &crate::ast::Token, &mut Out);
+type CheckPtr = fn(&Parameters, &crate::script::tree::Token, &mut Out);
 
 /// `treeChecks`, less `checkUncheckedCdPushdPopd`, which `checker` runs as a
 /// node check. The list also holds the node checks
@@ -156,7 +154,7 @@ const TREE_CHECKS: &[CheckPtr] = &[
 macro_rules! node_checks {
     ($($check:path => $kind:pat),* $(,)?) => {
         fn register_node_checks(c: &mut Checker) {
-            use crate::ast::InnerToken::*;
+            use crate::script::tree::InnerToken::*;
             $(c.node_for(|kind| matches!(kind, $kind), $check);)*
         }
 

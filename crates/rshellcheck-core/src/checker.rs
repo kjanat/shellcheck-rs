@@ -2,11 +2,11 @@
 //! sort pipeline that turns a [`CheckSpec`] into a [`CheckResult`].
 
 use crate::analytics;
-use crate::analyzer_lib;
-use crate::ast::Id;
+use crate::analyzer_lib::Parameters;
+use crate::analyzer_lib::determine_dialect;
+use crate::analyzer_lib::get_enable_directives;
+use crate::analyzer_lib::make_parameters_as;
 use crate::data::shell_from_filename;
-use crate::dialect::Dialect;
-use crate::dialect_policy;
 use crate::interface::CheckResult;
 use crate::interface::CheckSpec;
 use crate::interface::Code;
@@ -17,11 +17,16 @@ use crate::interface::PositionedComment;
 use crate::interface::Severity;
 use crate::interface::System;
 use crate::interface::TokenComment;
-use crate::parser;
-use crate::parser::DetailedParse;
-use crate::parser::ParseNote;
-use crate::parser::ParseOutput;
-use crate::syntax_error::SyntaxError;
+use crate::script::parser::DetailedParse;
+use crate::script::parser::ParseNote;
+use crate::script::parser::ParseOutput;
+use crate::script::parser::ParseSpec;
+use crate::script::parser::parse_script_as;
+use crate::script::parser::refusals_of_bash;
+use crate::script::syntax_error::SyntaxError;
+use crate::script::tree::Id;
+use crate::shells::dialect::Dialect;
+use crate::shells::kept_codes;
 use std::rc::Rc;
 
 /// `checkScript` with the default interface: no sourced file is ever read, and
@@ -71,8 +76,8 @@ impl<'spec> ParsedScript<'spec> {
 
     /// Parse as [`check_script_as`] does.
     pub fn parse_as(sys: Rc<dyn System>, spec: &'spec CheckSpec, dialect: Option<Dialect>) -> Self {
-        let mut parsed = parser::parse_script_as(
-            &parser::ParseSpec {
+        let mut parsed = parse_script_as(
+            &ParseSpec {
                 filename: spec.filename.clone(),
                 script: spec.script.clone(),
                 check_sourced: spec.check_sourced,
@@ -85,12 +90,11 @@ impl<'spec> ParsedScript<'spec> {
         );
         let is_for_bash = parsed.output.root.as_ref().is_some_and(|root| {
             let fallback = shell_from_filename(&spec.filename);
-            dialect.unwrap_or_else(|| analyzer_lib::determine_dialect(fallback, root))
-                == Dialect::Bash
+            dialect.unwrap_or_else(|| determine_dialect(fallback, root)) == Dialect::Bash
         });
         if is_for_bash {
             let mut errors = Vec::from_iter(parsed.syntax_error.take());
-            for refusal in parser::refusals_of_bash(&spec.script, &parsed) {
+            for refusal in refusals_of_bash(&spec.script, &parsed) {
                 parsed.output.notes.push(refusal.note);
                 errors.push(refusal.error);
             }
@@ -136,7 +140,7 @@ impl<'spec> ParsedScript<'spec> {
         let clarify_enabled = spec.optional_checks.iter().any(|name| clarify(name))
             || spec.rc.as_ref().is_some_and(|rc| {
                 rc.annotations.iter().any(
-                    |a| matches!(a, crate::ast::Annotation::EnableComment(name) if clarify(name)),
+                    |a| matches!(a, crate::script::tree::Annotation::EnableComment(name) if clarify(name)),
                 )
             });
         if clarify_enabled {
@@ -150,12 +154,11 @@ impl<'spec> ParsedScript<'spec> {
         // Analysis comments (SC2xxx/SC3xxx): resolved from ids via the position map.
         let dataflow_error = if let Some(root) = parse.root {
             // `asOptionalChecks = getEnableDirectives root ++ csOptionalChecks spec`
-            let mut optional = analyzer_lib::get_enable_directives(&root);
+            let mut optional = get_enable_directives(&root);
             optional.extend(spec.optional_checks.iter().cloned());
             let fallback = shell_from_filename(&spec.filename);
-            let checked_as =
-                dialect.unwrap_or_else(|| analyzer_lib::determine_dialect(fallback, &root));
-            let params = analyzer_lib::make_parameters_as(
+            let checked_as = dialect.unwrap_or_else(|| determine_dialect(fallback, &root));
+            let params = make_parameters_as(
                 root,
                 parse.positions,
                 dialect,
@@ -163,7 +166,7 @@ impl<'spec> ParsedScript<'spec> {
                 spec.extended_analysis,
             );
             let analysis = analytics::analyze_with(&params, &optional);
-            let policy = dialect_policy::Policy::of(checked_as, &params.root);
+            let policy = kept_codes::Policy::of(checked_as, &params.root);
             let mut silencers = Silencers::default();
             for tc in analysis {
                 if annotation_ignores(
@@ -266,14 +269,14 @@ fn clarify_parse_errors(notes: &mut Vec<ParseNote>) {
 /// from inside a sourced file (`T_Include`) and `--check-sourced` was not given
 /// (`shouldIgnoreFor _ T_Include {} = not $ asCheckSourced asSpec`).
 fn annotation_ignores(
-    params: &analyzer_lib::Parameters,
+    params: &Parameters,
     silencers: &mut Silencers,
     id: Id,
     code: Code,
     check_sourced: bool,
 ) -> bool {
-    use crate::ast::Annotation;
-    use crate::ast::InnerToken;
+    use crate::script::tree::Annotation;
+    use crate::script::tree::InnerToken;
     // Walk from the comment's token up to the root via the parent map, checking
     // each ancestor token (getPath semantics). Only annotations and includes
     // can decide, and the walk visits only those.
@@ -307,8 +310,8 @@ fn annotation_ignores(
 struct Silencers(crate::idhash::IdMap<Id, Option<Id>>);
 
 impl Silencers {
-    fn nearest(&mut self, params: &analyzer_lib::Parameters, id: Id) -> Option<Id> {
-        use crate::ast::InnerToken;
+    fn nearest(&mut self, params: &Parameters, id: Id) -> Option<Id> {
+        use crate::script::tree::InnerToken;
         let silences = |pid: &Id| {
             params.id_map.get(pid).is_some_and(|t| {
                 matches!(
@@ -430,7 +433,7 @@ mod source_tests {
     use crate::interface::ExtendedAnalysisMode;
     use crate::interface::MockSystem;
     use crate::interface::Shell;
-    use crate::parser::parse_config;
+    use crate::script::parser::parse_config;
     use std::cell::RefCell;
 
     /// `getErrors`: the codes, sorted.
@@ -1439,13 +1442,13 @@ mod source_tests {
         // The AST shape the checks match on: `T_SourceCommand includer
         // (T_Include script)`, with the sourced file's positions under its own
         // resolved name.
-        use crate::ast::InnerToken;
-        let parse = crate::parser::parse_script_spec(&crate::parser::ParseSpec {
+        use crate::script::tree::InnerToken;
+        let parse = crate::script::parser::parse_script_spec(&crate::script::parser::ParseSpec {
             filename: "main.sh".to_string(),
             script: "source lib\n".to_string(),
             check_sourced: true,
             sys: Rc::new(MockSystem::new(&[("lib", "echo $x\n")])),
-            ..crate::parser::ParseSpec::default()
+            ..crate::script::parser::ParseSpec::default()
         });
         let root = parse.root.expect("parses");
         let mut found = None;
@@ -2597,13 +2600,13 @@ mod tests {
     }
 
     use crate::analyzer_lib::INJECTED_DATAFLOW_ERROR;
-    use crate::cfg::InternalError;
+    use crate::facts::control_flow::InternalError;
     use crate::interface::ExtendedAnalysisMode;
 
     #[test]
     fn annotation_ignores_equals_the_plain_climb() {
-        use crate::ast::Annotation;
-        use crate::ast::InnerToken;
+        use crate::script::tree::Annotation;
+        use crate::script::tree::InnerToken;
         let params = crate::test_support::params_for(
             "# shellcheck disable=SC2034\n\
              f() {\n\
@@ -2766,9 +2769,9 @@ mod tests {
         assert_eq!(check_script(&spec).dataflow_error, None);
     }
 
-    use crate::ast::Annotation;
     use crate::interface::RcDirectives;
-    use crate::parser::parse_config;
+    use crate::script::parser::parse_config;
+    use crate::script::tree::Annotation;
 
     fn spec(script: &str) -> CheckSpec {
         CheckSpec {

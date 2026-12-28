@@ -9,8 +9,8 @@ use super::NestedText;
 use super::Parser;
 use super::PendingHereDoc;
 use super::Position;
-use crate::dialect::Dialect;
-use crate::syntax_error::Construct;
+use crate::script::syntax_error::Construct;
+use crate::shells::dialect::Dialect;
 
 /// What a here document is whose construct closes before its text starts, as in `x=$(cat <<E)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

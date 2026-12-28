@@ -18,10 +18,6 @@ use crate::analyzer_lib::style_with_fix;
 use crate::analyzer_lib::token_is_just_command_output;
 use crate::analyzer_lib::warn;
 use crate::analyzer_lib::warn_with_fix;
-use crate::ast::CaseType;
-use crate::ast::Id;
-use crate::ast::InnerToken;
-use crate::ast::Token;
 use crate::ast_lib::get_command_sequences;
 use crate::ast_lib::get_literal_string_def;
 use crate::ast_lib::is_assignment;
@@ -30,14 +26,19 @@ use crate::ast_lib::is_quotes;
 use crate::ast_lib::is_unquoted_flag;
 use crate::ast_lib::only_literal_string;
 use crate::ast_lib::oversimplify;
+use crate::script::tree::CaseType;
+use crate::script::tree::Id;
+use crate::script::tree::InnerToken;
+use crate::script::tree::Token;
 
-use crate::ast_lib;
-use crate::cfg::get_unquoted_literal;
-use crate::cfg::will_become_multiple_args;
+use crate::ast_lib::get_literal_string;
+use crate::ast_lib::get_literal_string_ext;
 use crate::data::COMMON_COMMANDS;
 use crate::data::FIND_ACTIONS_WITH_A_COMMAND;
-use crate::dialect::Dialect;
+use crate::facts::control_flow::get_unquoted_literal;
+use crate::facts::control_flow::will_become_multiple_args;
 use crate::interface::Fix;
+use crate::shells::dialect::Dialect;
 
 pub(super) fn check_unchecked_cd_pushd_popd(params: &Parameters, t: &Token, out: &mut Out) {
     directory_changes_unless(is_last_command_in_function, params, t, out);
@@ -140,7 +141,7 @@ pub(super) fn check_uuoe_var(_params: &Parameters, t: &Token, out: &mut Out) {
         InnerToken::T_SimpleCommand { words, .. } if !words.is_empty() => words,
         _ => return,
     };
-    let Some(cmd_name) = ast_lib::get_literal_string(&words[0]) else {
+    let Some(cmd_name) = get_literal_string(&words[0]) else {
         return;
     };
     if cmd_name != "echo" {
@@ -204,7 +205,7 @@ pub(super) fn check_find_exec(_params: &Parameters, t: &Token, out: &mut Out) {
                 }
             }
         }
-        v = match ast_lib::get_literal_string(w).as_deref() {
+        v = match get_literal_string(w).as_deref() {
             Some(action) if FIND_ACTIONS_WITH_A_COMMAND.contains(&action) => true,
             Some("+" | ";") => false,
             _ => v,
@@ -267,7 +268,7 @@ pub(super) fn check_globs_as_options(params: &Parameters, t: &Token, out: &mut O
         }
         for w in words.iter().skip(1) {
             // stop at end-of-args markers
-            if let Some(lit) = ast_lib::get_literal_string(w)
+            if let Some(lit) = get_literal_string(w)
                 && (lit == "--" || lit == ":::" || lit == "::::")
             {
                 break;
@@ -440,9 +441,11 @@ fn equals_in_command_msg(
     {
         let db_id = leading[0].id();
         let variable_str = crate::ast_lib::oversimplify(op).concat();
-        let variable_reference = crate::cfg::get_braced_reference(params.dialect, &variable_str);
-        let variable_modifier = crate::cfg::get_braced_modifier(params.dialect, &variable_str);
-        let is_plain = crate::cfg::is_variable_name(params.dialect, &variable_str);
+        let variable_reference =
+            crate::facts::control_flow::get_braced_reference(params.dialect, &variable_str);
+        let variable_modifier =
+            crate::facts::control_flow::get_braced_modifier(params.dialect, &variable_str);
+        let is_plain = crate::facts::control_flow::is_variable_name(params.dialect, &variable_str);
         let is_positional =
             !variable_str.is_empty() && variable_str.chars().all(|c| c.is_ascii_digit());
         let is_array = !variable_reference.is_empty()
@@ -498,7 +501,7 @@ fn equals_in_command_msg(
         if may_be_variable_name(params.dialect, leading)
             && before_eq
                 .chars()
-                .all(|c| crate::cfg::is_variable_char(params.dialect, c))
+                .all(|c| crate::facts::control_flow::is_variable_char(params.dialect, c))
         {
             indirection_msg(out, cmd_id);
             return;
@@ -911,7 +914,7 @@ fn is_last_command_in_function(params: &Parameters, t: &Token) -> bool {
                 clauses.iter().any(|(_, body)| ends_with(body, cur)) || ends_with(elses, cur)
             }
             InnerToken::T_CaseExpression { cases, .. } => cases.iter().any(|(kind, _, body)| {
-                *kind == crate::ast::CaseType::CaseBreak && ends_with(body, cur)
+                *kind == crate::script::tree::CaseType::CaseBreak && ends_with(body, cur)
             }),
             InnerToken::T_AndIf { rhs, .. } | InnerToken::T_OrIf { rhs, .. } => {
                 rhs.id() == cur.id()
@@ -1077,10 +1080,7 @@ fn is_followed_by_status_passthrough(commands: &[Token], child: &Token) -> bool 
     let Some((name, args)) = words.split_first() else {
         return false;
     };
-    if !matches!(
-        ast_lib::get_literal_string(name).as_deref(),
-        Some("return" | "exit")
-    ) {
+    if !matches!(get_literal_string(name).as_deref(), Some("return" | "exit")) {
         return false;
     }
     match args {
@@ -1090,7 +1090,7 @@ fn is_followed_by_status_passthrough(commands: &[Token], child: &Token) -> bool 
                 && let [part] = parts.as_slice()
                 && let InnerToken::T_DollarBraced { braced: false, op } = &*part.inner
             {
-                ast_lib::get_literal_string(op).as_deref() == Some("?")
+                get_literal_string(op).as_deref() == Some("?")
             } else {
                 false
             }
@@ -1155,7 +1155,7 @@ fn comment_if_exec(mut t: &Token, out: &mut Out) {
     if let InnerToken::T_Redirecting { cmd, .. } = &*t.inner
         && let InnerToken::T_SimpleCommand { words, .. } = &*cmd.inner
         && words.len() >= 2
-        && ast_lib::get_literal_string(&words[0]).as_deref() == Some("exec")
+        && get_literal_string(&words[0]).as_deref() == Some("exec")
     {
         warn(
             out,
@@ -1187,7 +1187,7 @@ fn is_leading_number_var(dialect: Dialect, s: &str) -> bool {
         x.is_ascii_digit()
             && lead
                 .chars()
-                .all(|c| crate::cfg::is_variable_char(dialect, c))
+                .all(|c| crate::facts::control_flow::is_variable_char(dialect, c))
             && !lead.chars().all(|c| c.is_ascii_digit())
     })
 }
@@ -1209,9 +1209,9 @@ fn may_be_variable_name(dialect: Dialect, leading: &[&Token]) -> bool {
     let fb = |_: &InnerToken| Some("x".to_string());
     let mut s = String::new();
     for p in leading {
-        s.push_str(&ast_lib::get_literal_string_ext(p, &fb).unwrap_or_default());
+        s.push_str(&get_literal_string_ext(p, &fb).unwrap_or_default());
     }
-    crate::cfg::is_variable_name(dialect, &s)
+    crate::facts::control_flow::is_variable_name(dialect, &s)
 }
 
 /// A construct by its name, and whether a shell has it.
@@ -1250,7 +1250,7 @@ fn trailing_symbol_format(x: char) -> String {
 /// Basename of a simple command's command word (first word), if literal.
 fn command_basename(words: &[Token]) -> Option<String> {
     let first = words.first()?;
-    let s = ast_lib::get_literal_string(first)?;
+    let s = get_literal_string(first)?;
     Some(s.rsplit('/').next().unwrap_or(&s).to_string())
 }
 

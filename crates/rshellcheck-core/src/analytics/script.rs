@@ -18,22 +18,24 @@ use crate::analyzer_lib::replace_start;
 use crate::analyzer_lib::should_ignore_code;
 use crate::analyzer_lib::token_variable_flow;
 use crate::analyzer_lib::warn;
-use crate::ast::Annotation;
-use crate::ast::Id;
-use crate::ast::InnerToken;
-use crate::ast::Token;
-use crate::ast_lib;
 use crate::ast_lib::basename;
 use crate::ast_lib::e4m;
+use crate::ast_lib::executable_from_shebang;
 use crate::ast_lib::get_command_sequences;
+use crate::ast_lib::get_literal_string;
 use crate::ast_lib::get_literal_string_def;
+use crate::ast_lib::only_literal_string;
 use crate::ast_lib::oversimplify;
-use crate::cfg::get_braced_modifier;
-use crate::cfg::get_unquoted_literal;
-use crate::cfg::is_variable_name;
 use crate::data::FIND_ACTIONS_WITH_A_COMMAND;
-use crate::dialect::Dialect;
+use crate::facts::control_flow::get_braced_modifier;
+use crate::facts::control_flow::get_unquoted_literal;
+use crate::facts::control_flow::is_variable_name;
 use crate::regex_lib::mk_regex;
+use crate::script::tree::Annotation;
+use crate::script::tree::Id;
+use crate::script::tree::InnerToken;
+use crate::script::tree::Token;
+use crate::shells::dialect::Dialect;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -82,7 +84,7 @@ pub(super) fn check_functions_used_externally(params: &Parameters, root: &Token,
         let name = basename(&name_str);
         let args = skip_over(cmd_token, words);
         let arg_strings: Vec<(String, Token)> =
-            args.iter().map(|x| (ast_lib::only_literal_string(x), x.clone())).collect();
+            args.iter().map(|x| (only_literal_string(x), x.clone())).collect();
         let candidates = get_potential_commands(&name, &arg_strings);
         let cmd_id = cmd_token.id();
         for (_, arg) in candidates {
@@ -122,7 +124,7 @@ pub(super) fn check_unpassed_in_functions(params: &Parameters, root: &Token, out
     root.visit_preorder(&mut |t| {
         if let InnerToken::T_SimpleCommand { words, .. } = &*t.inner
             && let Some((cmd, args)) = words.split_first()
-            && let Some(str) = ast_lib::get_literal_string(cmd)
+            && let Some(str) = get_literal_string(cmd)
             && function_map.contains_key(&str)
         {
             reference_list.push((str, args.is_empty(), t.clone()));
@@ -193,7 +195,7 @@ pub(super) fn check_shebang(params: &Parameters, t: &Token, out: &mut Out) {
                     "Tips depend on target shell and yours is unknown. Add a shebang or a 'shell' directive.",
                 );
             }
-            if ast_lib::executable_from_shebang(sb) == "ash" {
+            if executable_from_shebang(sb) == "ash" {
                 warn(
                     out,
                     id,
@@ -467,7 +469,7 @@ fn functions_and_aliases(root: &Token) -> HashMap<String, Id> {
             if !words.is_empty() && is_unqualified_command(t, "alias") =>
         {
             for arg in &words[1..] {
-                let string = ast_lib::only_literal_string(arg);
+                let string = only_literal_string(arg);
                 if string.contains('=') {
                     let key: String = string.chars().take_while(|c| *c != '=').collect();
                     aliases.entry(key).or_insert_with(|| arg.id());
@@ -759,7 +761,7 @@ fn direct_command_name_and_token(cmd: &Token) -> (Option<String>, &Token) {
     if let Some(c) = get_command(cmd)
         && let InnerToken::T_SimpleCommand { words, .. } = &*c.inner
         && let Some(w) = words.first()
-        && let Some(s) = ast_lib::get_literal_string(w)
+        && let Some(s) = get_literal_string(w)
     {
         return (Some(s), w);
     }

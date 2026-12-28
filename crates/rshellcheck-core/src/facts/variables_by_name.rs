@@ -1,7 +1,7 @@
 //! The variables that a script reads or sets through their names.
 use super::changed_text::Change;
 use super::changed_text::before_the_new_text;
-use super::extensions::always_runs_in;
+use crate::analytics::extensions::always_runs_in;
 use crate::analyzer_lib::Parameters;
 use crate::analyzer_lib::Placed;
 use crate::analyzer_lib::StackData;
@@ -13,28 +13,28 @@ use crate::analyzer_lib::get_set_params;
 use crate::analyzer_lib::make_parameters_as;
 use crate::analyzer_lib::makes_local;
 use crate::analyzer_lib::path_iter;
-use crate::ast::Id;
-use crate::ast::InnerToken;
-use crate::ast::Token;
 use crate::ast_lib::get_literal_string;
 use crate::ast_lib::oversimplify_concat;
-use crate::cfg::get_braced_modifier;
-use crate::cfg::get_braced_reference;
-use crate::cfg::get_bsd_opts;
-use crate::cfg::get_gnu_opts;
-use crate::cfg::is_variable_char;
-use crate::cfg::is_variable_name;
-use crate::cfg::may_become_multiple_args;
-use crate::dialect::Dialect;
+use crate::facts::control_flow::get_braced_modifier;
+use crate::facts::control_flow::get_braced_reference;
+use crate::facts::control_flow::get_bsd_opts;
+use crate::facts::control_flow::get_gnu_opts;
+use crate::facts::control_flow::is_variable_char;
+use crate::facts::control_flow::is_variable_name;
+use crate::facts::control_flow::may_become_multiple_args;
 use crate::interface::ExtendedAnalysisMode;
-use crate::parser::ParseSpec;
-use crate::parser::parse_script_as;
+use crate::script::parser::ParseSpec;
+use crate::script::parser::parse_script_as;
+use crate::script::tree::Id;
+use crate::script::tree::InnerToken;
+use crate::script::tree::Token;
+use crate::shells::dialect::Dialect;
 use std::collections::HashMap;
 use std::collections::HashSet;
 
 /// What can happen to a variable through its name.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Access {
+pub enum Access {
     /// `${!name}` reads it.
     Read,
     /// `printf -v "$name"` sets it.
@@ -274,7 +274,7 @@ struct Names<'a> {
 
 /// The shells that do something with a variable through its name.
 #[derive(Default)]
-pub(super) struct Shells {
+pub struct Shells {
     /// The shell that runs the script.
     has_the_outer_one: bool,
     subshells: HashSet<Id>,
@@ -283,7 +283,7 @@ pub(super) struct Shells {
 impl Shells {
     /// Whether one of them can come to `t`: it stands in there, or in a function that the shell can
     /// call.
-    pub(super) fn can_come_to(&self, params: &Parameters, t: &Token) -> bool {
+    pub fn can_come_to(&self, params: &Parameters, t: &Token) -> bool {
         if self.has_the_outer_one {
             return true;
         }
@@ -921,7 +921,7 @@ fn given<'a>(call: &'a Token, parameter: &str) -> impl Iterator<Item = &'a Token
 /// Those of `variables` that something else than their own name can read, or can set, with the shells
 /// that do it: `x` in `declare -n r=x`, and in `f x` where `f` is `f() { local -n r=$1; }`. A name that
 /// isn't in the script itself is not in here.
-pub(super) fn reached_by_name<'a>(
+pub fn reached_by_name<'a>(
     params: &'a Parameters,
     access: Access,
     variables: &'a HashSet<&'a str>,
@@ -1074,7 +1074,7 @@ fn declared_name(word: &Token) -> Option<String> {
 
 /// The names that `declare -n` and its like make another name of a variable, and that the script
 /// then reads, or sets. The declaration itself does neither with the variable.
-pub(super) fn references_in_use(params: &Parameters, access: Access) -> HashSet<String> {
+pub fn references_in_use(params: &Parameters, access: Access) -> HashSet<String> {
     // Each with the name that it stands for, where the script shows that.
     let mut declared: Vec<(String, Option<String>)> = Vec::new();
     for of in params.placed() {

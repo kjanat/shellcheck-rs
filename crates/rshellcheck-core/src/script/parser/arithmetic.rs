@@ -7,7 +7,7 @@ use super::Parser;
 use super::Position;
 use super::Severity;
 use super::Token;
-use crate::syntax_error::Construct;
+use crate::script::syntax_error::Construct;
 use reblessive::Stk;
 
 /// The dashes that look like a `-`.

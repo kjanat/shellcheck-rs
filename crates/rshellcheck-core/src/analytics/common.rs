@@ -3,8 +3,8 @@ use crate::analyzer_lib::Parameters;
 use crate::analyzer_lib::fix_with;
 use crate::analyzer_lib::replace_end;
 use crate::analyzer_lib::replace_start;
-use crate::ast::Id;
 use crate::interface::Fix;
+use crate::script::tree::Id;
 
 /// `surroundWith`.
 pub(super) fn surround_with(params: &Parameters, id: Id, s: &str) -> Fix {

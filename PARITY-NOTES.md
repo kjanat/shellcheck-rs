@@ -3622,10 +3622,10 @@ exit 0
 
 **Port: diverges.** Deviation `added-dialect`. `zsh`, `mksh`, `oksh`, `loksh`,
 `yash`, `posh`, `bosh`, `osh`, `brush`, `freebsd-sh` and `netbsd-sh` are
-dialects (`crates/rshellcheck-core/src/dialect.rs`), accepted by `--shell`, rc
+dialects (`crates/rshellcheck-core/src/shells/dialect.rs`), accepted by `--shell`, rc
 `shell=`, `# shellcheck shell=`, EditorConfig `shellcheck.shell` and the
 shebang. Every check and the parser ask what the shell itself does
-(`crates/rshellcheck-core/src/shell_differences.rs` and `builtins_by_shell.rs`).
+(`crates/rshellcheck-core/src/shells/differences.rs` and `builtins.rs`).
 The three inputs above give
 
 ```
