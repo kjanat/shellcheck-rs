@@ -207,6 +207,10 @@ jobs:
       - name: Package core and CLI
         run: cargo package --locked --package rshellcheck-core --package rshellcheck
 
+      - name: Build public library docs
+        env: { RUSTDOCFLAGS: "-D warnings" }
+        run: cargo doc --locked --no-deps --lib -p rshellcheck-core -p rshellcheck
+
       - name: Test core docs
         run: |
           tar -xzf target/package/rshellcheck-core-*.crate -C "${RUNNER_TEMP}"

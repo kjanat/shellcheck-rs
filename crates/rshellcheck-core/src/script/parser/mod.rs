@@ -2056,7 +2056,7 @@ fn is_letter(c: char) -> bool {
 ///
 /// `variableStart` and `variableChars` take one. The port reads it as the start of a word after a
 /// quote, a `&` or a `\`, and in the name of a function. The name of a variable depends on
-/// [`Feature::LettersOutsideAsciiInNames`].
+/// `Feature::LettersOutsideAsciiInNames`.
 #[must_use]
 pub fn is_cased_letter_outside_ascii(c: char) -> bool {
     static CASED: std::sync::LazyLock<Option<regex::Regex>> =

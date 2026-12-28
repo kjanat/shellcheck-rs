@@ -20,12 +20,6 @@
 			"versioning": "semver"
 		},
 		{
-			"matchDatasources": ["crate"],
-			"matchPackageNames": ["fujo", "fujo-*"],
-			"groupName": "fujo crates",
-			"separateMajorMinor": false
-		},
-		{
 			"matchDepNames": ["ghcup"],
 			"allowedVersions": "!/^0\\.21$/"
 		},

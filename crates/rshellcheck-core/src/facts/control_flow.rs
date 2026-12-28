@@ -4,15 +4,15 @@
 //! Haskell original uses `fgl` (`Data.Graph.Inductive`) for the graph and its
 //! `Query.Dominators` for post-dominators. Here we hand-roll:
 //!
-//!   * a labeled directed graph ([`CFGraph`] / [`MutGraph`]) with adjacency,
-//!   * a post-dominator algorithm ([`find_post_dominators`]) built from an
+//!   * a labeled directed graph ([`CFGraph`] / `MutGraph`) with adjacency,
+//!   * a post-dominator algorithm (`find_post_dominators`) built from an
 //!     iterative (Cooper-Harvey-Kennedy) dominator computation over the
 //!     reversed graph — matching fgl's `dom`,
 //!   * a topological sort ([`topsort`]) used by `renumber_topologically`.
 //!
 //! The graph-building monad (`RWS CFContext CFW Int`) is reproduced as the
-//! [`Builder`] struct: `next` is the state (next node id), the four `CFW`
-//! accumulators are the writer, and [`Ctx`] is the reader, saved/restored
+//! `Builder` struct: `next` is the state (next node id), the four `CFW`
+//! accumulators are the writer, and `Ctx` is the reader, saved/restored
 //! around `local`-style scoping.
 //!
 //! Public entry point: [`build_graph`] (Haskell `buildGraph`).

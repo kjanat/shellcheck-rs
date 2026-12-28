@@ -13,8 +13,8 @@
 //! 3. [`checker`] : resolve ids to positions, filter, dedup, sort
 //!
 //! The three check shapes are [`checks::registry::Check`] (a plain function or closure),
-//! [`checks::commands::CommandCheck`] (Haskell's `CommandCheck name f`)
-//! and [`checks::registry::ForShell`] (`ForShell shells f`).
+//! `checks::commands::CommandCheck` (Haskell's `CommandCheck name f`)
+//! and `checks::registry::ForShell` (`ForShell shells f`).
 
 #![doc(
     html_logo_url = "https://cdn.jsdelivr.net/gh/kjanat/shellcheck-rs@f666e756494d37a132ae6a37c44dc6b3fe01a57e/doc/shellcheck_logo.svg",
