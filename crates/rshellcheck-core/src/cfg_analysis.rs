@@ -2313,7 +2313,7 @@ fn internal_to_external(s: &InternalState) -> ProgramState {
         global_values: ScopeValues::flat(&s.s_global_values),
         local_values: ScopeValues::flat(&s.s_local_values),
         prefix_values: ScopeValues::flat(&s.s_prefix_values),
-        seen_in_different_scopes: OrdMap::new(),
+        seen_in_different_scopes: VariableState::empty_storage(),
         exit_codes: s.s_exit_codes.clone().unwrap_or_default(),
         state_is_reachable: s.s_is_reachable.unwrap_or(true),
     }
@@ -2334,7 +2334,7 @@ fn patched_to_external(base: &InternalState, diff: &InternalState) -> ProgramSta
         global_values: ScopeValues::patched(&base.s_global_values, &diff.s_global_values),
         local_values: ScopeValues::patched(&base.s_local_values, &diff.s_local_values),
         prefix_values: ScopeValues::patched(&base.s_prefix_values, &diff.s_prefix_values),
-        seen_in_different_scopes: OrdMap::new(),
+        seen_in_different_scopes: VariableState::empty_storage(),
         exit_codes: diff
             .s_exit_codes
             .as_ref()
@@ -2482,9 +2482,15 @@ impl<'a> MergedInvocations<'a> {
         let prefix_values = self.prefix_values.of(&self.bases, states, &mut changed);
         for name in changed {
             match Self::seen_in_different_scopes(&self.bases, states, &name) {
-                Some(value) => self.seen_in_different_scopes.insert(name, value),
-                None => self.seen_in_different_scopes.remove(&name),
-            };
+                Some(value) => {
+                    self.seen_in_different_scopes.insert(name, value);
+                }
+                // Taking a name out of the shared empty map would copy it.
+                None if self.seen_in_different_scopes.contains_key(&name) => {
+                    self.seen_in_different_scopes.remove(&name);
+                }
+                None => {}
+            }
         }
         ProgramState {
             global_values,
@@ -2508,13 +2514,13 @@ impl<'a> MergedInvocations<'a> {
             .flat_map(|scope| bases.iter().chain(states).map(|state| scope(state)))
             .flat_map(|variables| variables.storage.keys())
             .collect();
-        names
-            .into_iter()
-            .filter_map(|name| {
-                let value = Self::seen_in_different_scopes(bases, states, name)?;
-                Some((Rc::clone(name), value))
-            })
-            .collect()
+        let mut all = VariableState::empty_storage();
+        for name in names {
+            if let Some(value) = Self::seen_in_different_scopes(bases, states, name) {
+                all.insert(Rc::clone(name), value);
+            }
+        }
+        all
     }
 
     /// The merge of what the invocations see for `name`, or `None` where they all find it in the same
