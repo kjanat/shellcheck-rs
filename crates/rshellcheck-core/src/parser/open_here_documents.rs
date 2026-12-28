@@ -104,6 +104,7 @@ impl Parser {
             delim: document.delim.clone(),
             tokens: Vec::new(),
             text: (close, close),
+            word: self.span_for(document.id),
             has_end_token: false,
         });
     }

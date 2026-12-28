@@ -221,6 +221,13 @@ impl Dialect {
         !self.has_shopt() && !matches!(self, Self::BusyboxSh)
     }
 
+    /// The variables that need an index from the start. Without one, `$BASH_SOURCE` and `$FUNCNAME`
+    /// are the file and the function that run now.
+    pub(crate) fn arrays_that_need_an_index(self) -> impl Iterator<Item = &'static str> {
+        self.array_variables()
+            .filter(|name| !["BASH_SOURCE", "FUNCNAME"].contains(name))
+    }
+
     /// The variables that are an array from the start.
     pub(crate) fn array_variables(self) -> impl Iterator<Item = &'static str> {
         crate::data::ARRAY_VARIABLES

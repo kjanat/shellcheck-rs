@@ -236,7 +236,7 @@ fn clarify_parse_errors(notes: &mut Vec<ParseNote>) {
     // showing the actual failing construct there.
     notes.retain(|n| n.code != 1009 || !failed_at.contains(&n.start));
     let arithmetic = notes.iter().any(|n| {
-        n.code == 1073 && n.message.contains("arithmetic") || n.message.contains("((..))")
+        n.code == 1073 && (n.message.contains("arithmetic") || n.message.contains("((..))"))
     });
     for note in notes {
         if note.code == 1073 {
@@ -2570,6 +2570,31 @@ mod source_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Text about `((..))` in another comment says nothing about what failed.
+    #[test]
+    fn only_the_construct_that_failed_makes_an_error_arithmetic() {
+        let note = |code, message: &str| ParseNote {
+            start: Position::default(),
+            end: Position::default(),
+            severity: Severity::ErrorC,
+            code,
+            message: message.into(),
+        };
+        for (code, construct, expected) in [
+            (
+                1073,
+                "Couldn't parse this $((..)) expression.",
+                "Incomplete arithmetic",
+            ),
+            (1134, "Bad value `((..))'.", "Unexpected token"),
+        ] {
+            let failure = note(1072, "Fix any mentioned problems and try again.");
+            let mut notes = vec![note(code, construct), failure];
+            clarify_parse_errors(&mut notes);
+            assert!(notes[1].message.starts_with(expected), "{code}: {notes:?}");
+        }
+    }
 
     use crate::analyzer_lib::INJECTED_DATAFLOW_ERROR;
     use crate::cfg::InternalError;

@@ -1013,9 +1013,7 @@ fn create_environment_state(dialect: Dialect) -> InternalState {
         entries.insert(name, &integer);
     }
     let arrays: Vec<(&str, Rc<VariableState>)> = dialect
-        .array_variables()
-        // The first element of these is the function and the file that run now.
-        .filter(|name| !["BASH_SOURCE", "FUNCNAME"].contains(name))
+        .arrays_that_need_an_index()
         .map(|name| {
             let state = entries.get(name).copied().unwrap_or(&unknown);
             let array = BTreeSet::from([CFVariableProp::CFVPArray]);

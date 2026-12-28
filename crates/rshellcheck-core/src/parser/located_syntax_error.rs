@@ -81,44 +81,67 @@ impl LocatedSyntaxError {
     }
 }
 
-impl Parser {
-    /// An error of this sub-parser in the positions of the script that `text` was read from.
-    pub(super) fn located_in_the_script(
-        &self,
-        error: LocatedSyntaxError,
-        text: &TextInTheScript,
-    ) -> LocatedSyntaxError {
-        let offsets = self.offsets();
-        let start_of = |position: Position| {
-            if is_before(position, self.start) {
-                return position;
-            }
-            match text {
-                TextInTheScript::Characters(characters, end) => characters
-                    .get(offsets.index_of(position))
-                    .map_or(*end, |(start, _)| *start),
-                TextInTheScript::Word(start, _) => *start,
-            }
-        };
-        let end_of = |position: Position| match text {
-            TextInTheScript::Characters(characters, _) => offsets
+/// Leads the positions of a sub-parser back to the script that its text was read from.
+pub(super) struct PlacesInTheScript<'a> {
+    offsets: Offsets,
+    start: Position,
+    text: &'a TextInTheScript,
+}
+
+impl PlacesInTheScript<'_> {
+    fn of_a_start(&self, position: Position) -> Position {
+        if is_before(position, self.start) {
+            return position;
+        }
+        match self.text {
+            TextInTheScript::Characters(characters, end) => characters
+                .get(self.offsets.index_of(position))
+                .map_or(*end, |(start, _)| *start),
+            TextInTheScript::Word(start, _) => *start,
+        }
+    }
+
+    fn of_an_end(&self, position: Position) -> Position {
+        match self.text {
+            TextInTheScript::Characters(characters, _) => self
+                .offsets
                 .index_of(position)
                 .checked_sub(1)
                 .and_then(|last| characters.get(last))
-                .map_or_else(|| start_of(position), |(_, end)| *end),
+                .map_or_else(|| self.of_a_start(position), |(_, end)| *end),
             TextInTheScript::Word(_, end) => *end,
-        };
-        let range_of = |(start, end): (Position, Position)| (start_of(start), end_of(end));
+        }
+    }
+
+    pub(super) fn of_a_range(&self, (start, end): (Position, Position)) -> (Position, Position) {
+        (self.of_a_start(start), self.of_an_end(end))
+    }
+
+    pub(super) fn of_an_error(&self, error: LocatedSyntaxError) -> LocatedSyntaxError {
         LocatedSyntaxError {
-            blamed: range_of(error.blamed),
-            near_miss: error.near_miss.map(range_of),
-            stop: start_of(error.stop),
+            blamed: self.of_a_range(error.blamed),
+            near_miss: error.near_miss.map(|range| self.of_a_range(range)),
+            stop: self.of_a_start(error.stop),
             open: error
                 .open
                 .into_iter()
-                .map(|(construct, start)| (construct, start_of(start)))
+                .map(|(construct, start)| (construct, self.of_a_start(start)))
                 .collect(),
             ..error
+        }
+    }
+}
+
+impl Parser {
+    /// Where the script has what this sub-parser read, whose text is `text`.
+    pub(super) fn places_in_the_script<'a>(
+        &self,
+        text: &'a TextInTheScript,
+    ) -> PlacesInTheScript<'a> {
+        PlacesInTheScript {
+            offsets: self.offsets(),
+            start: self.start,
+            text,
         }
     }
 

@@ -564,6 +564,8 @@ struct Ctx {
     token_stack: Vec<Id>,
     exit_target: Option<Node>,
     return_target: Option<Node>,
+    /// Where the `always` group of a function starts that an `exit` still runs.
+    before_exit: Option<Node>,
 }
 
 impl Ctx {
@@ -576,6 +578,7 @@ impl Ctx {
             token_stack: Vec::new(),
             exit_target: None,
             return_target: None,
+            before_exit: None,
         }
     }
 }
@@ -650,6 +653,11 @@ impl Builder {
         node_to_range(self.new_node(label))
     }
 
+    fn is_unreachable(&self, node: Node) -> bool {
+        let place = self.nodes.binary_search_by_key(&node, |(node, _)| *node);
+        place.is_ok_and(|place| matches!(self.nodes[place].1, CFNode::CFUnreachable))
+    }
+
     fn new_structural_node(&mut self) -> Range {
         self.new_node_range(CFNode::CFStructuralNode)
     }
@@ -711,7 +719,9 @@ impl Builder {
         let saved_ret = self.ctx.return_target;
         self.ctx.exit_target = Some(end);
         self.ctx.return_target = Some(end);
+        let saved_always = self.ctx.before_exit.take();
         let middle = f(self, stk).await;
+        self.ctx.before_exit = saved_always;
         self.ctx.exit_target = saved_exit;
         self.ctx.return_target = saved_ret;
         let sr = node_to_range(start);
@@ -731,7 +741,9 @@ impl Builder {
         let saved_commands = self.ctx.commands_for_locals;
         self.ctx.return_target = Some(end);
         self.ctx.commands_for_locals = commands_for_locals;
+        let saved_always = self.ctx.before_exit.take();
         let body = self.with_return(stk, f).await;
+        self.ctx.before_exit = saved_always;
         self.ctx.return_target = saved_ret;
         self.ctx.commands_for_locals = saved_commands;
         let er = node_to_range(end);
@@ -1167,14 +1179,43 @@ impl Builder {
         self.link_range(left, end)
     }
 
-    /// `{ ..; } always { ..; }`: a `return` in the first group doesn't skip the second one.
+    /// `{ ..; } always { ..; }`: in a function, a `return` or `exit` in the first group runs the
+    /// second one before it leaves. Outside of one, neither does.
     async fn build_always(&mut self, stk: &mut Stk, attempt: &Token, always: &Token) -> Range {
-        let start = self.new_structural_node();
+        let first_edge = self.edges.len();
+        let leaving = self.ctx.has_return.then(|| {
+            let [returned, exited] = [(); 2].map(|()| self.new_structural_node());
+            let target = self.ctx.return_target.replace(returned.0);
+            let outer = self.ctx.before_exit.replace(exited.0);
+            (returned, exited, target, outer)
+        });
         let attempt = self.build(stk, attempt).await;
-        self.link_range(start, attempt);
+        if let Some((.., target, outer)) = leaving {
+            self.ctx.return_target = target;
+            self.ctx.before_exit = outer;
+        }
         let always = self.build(stk, always).await;
-        self.link_range(start, always);
-        self.link_range(attempt, always)
+        let both = self.link_range(attempt, always);
+        if let Some((returned, exited, target, _)) = leaving {
+            let edges = self.edges[first_edge..].iter();
+            let [has_return, has_exit] =
+                [returned, exited].map(|node| edges.clone().any(|(_, to, _)| *to == node.0));
+            if has_return {
+                self.link_range(returned, always);
+                if let Some(target) = target {
+                    self.link(always.1, target, CFEdge::CFEFlow);
+                }
+            }
+            if has_exit {
+                self.link_range(exited, always);
+            }
+        }
+        let goes_on = !self.is_unreachable(attempt.1);
+        if goes_on {
+            both
+        } else {
+            Range(both.0, self.new_node(CFNode::CFUnreachable))
+        }
     }
 
     /// `buildBackground`, for `T_Backgrounded` and `T_KshCoprocess`.
@@ -1782,16 +1823,19 @@ impl Builder {
     }
 
     fn handle_exit(&mut self) -> Range {
-        if let Some(target) = self.ctx.exit_target {
+        let exit = if let Some(target) = self.ctx.exit_target {
             let exit = self.new_node(CFNode::CFResolvedExit);
             self.link(exit, target, CFEdge::CFEExit);
-            let unreachable = self.new_node(CFNode::CFUnreachable);
-            Range(exit, unreachable)
+            exit
         } else {
-            let exit = self.new_node(CFNode::CFUnresolvedExit);
-            let unreachable = self.new_node(CFNode::CFUnreachable);
-            Range(exit, unreachable)
-        }
+            self.new_node(CFNode::CFUnresolvedExit)
+        };
+        let end = Range(exit, self.new_node(CFNode::CFUnreachable));
+        self.ctx.before_exit.map_or(end, |always| {
+            let start = self.new_structural_node();
+            self.link(start.0, always, CFEdge::CFEFlow);
+            self.link_range(start, end)
+        })
     }
 
     fn handle_return(&mut self, cmd_id: Id) -> Range {

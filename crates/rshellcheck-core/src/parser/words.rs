@@ -1812,12 +1812,19 @@ impl Parser {
             errors.splice(0..0, failure);
         }
         errors.retain(|error| self.needs_error(error.unread_rest));
-        if !errors.is_empty() {
+        if !errors.is_empty() || !sub.heredoc_bodies.is_empty() {
             let text = in_the_script(self);
+            let mut documents = std::mem::take(&mut sub.heredoc_bodies);
+            let places = sub.places_in_the_script(&text);
             sub.syntax_errors = errors
                 .into_iter()
-                .map(|error| sub.located_in_the_script(error, &text))
+                .map(|error| places.of_an_error(error))
                 .collect();
+            for document in &mut documents {
+                document.word = places.of_a_range(document.word);
+                document.text = places.of_a_range(document.text);
+            }
+            sub.heredoc_bodies = documents;
         }
         if failed {
             // `tryWithErrors` puts back Parsec's state, and the notes are in that.

@@ -112,7 +112,7 @@ pub(super) fn check_subshell_assignment(params: &Parameters, _root: &Token, out:
 /// Goes by the data flow. Without it, an array is one from its assignment to the end of the script.
 pub(super) fn check_array_without_index(params: &Parameters, root: &Token, out: &mut Out) {
     let Some(analysis) = &params.cfg_analysis else {
-        return arrays_by_order(params, out);
+        return arrays_by_order(params, params.dialect.arrays_that_need_an_index(), out);
     };
     let effects = analysis.graph.effects();
     let effects_of = |id| effects.get(&id).into_iter().flatten();
@@ -177,9 +177,13 @@ fn warn_about_assigned_array(place: &Token, mode: AssignmentMode, out: &mut Out)
 }
 
 /// `checkArrayWithoutIndex`.
-pub(super) fn arrays_by_order(params: &Parameters, out: &mut Out) {
+pub(super) fn arrays_by_order(
+    params: &Parameters,
+    from_the_start: impl Iterator<Item = &'static str>,
+    out: &mut Out,
+) {
     // doVariableFlowAnalysis readF writeF defaultSet (variableFlow params)
-    let mut arrays: HashSet<&str> = params.dialect.array_variables().collect();
+    let mut arrays: HashSet<&str> = from_the_start.collect();
     for sd in &params.variable_flow {
         match sd {
             StackData::Reference(_base, place, _name) => {

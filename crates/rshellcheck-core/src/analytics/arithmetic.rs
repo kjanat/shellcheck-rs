@@ -5,6 +5,7 @@ use crate::analyzer_lib::StackData;
 use crate::analyzer_lib::err;
 use crate::analyzer_lib::fix_with;
 use crate::analyzer_lib::info;
+use crate::analyzer_lib::is_counting_reference;
 use crate::analyzer_lib::replace_end;
 use crate::analyzer_lib::replace_start;
 use crate::analyzer_lib::style;
@@ -24,19 +25,58 @@ use crate::cfg::is_variable_start_char;
 use crate::dialect::Dialect;
 use crate::regex_lib::mk_regex;
 
+/// Whether the value cannot be a fraction, also where the shell has them. `n` can be `1.5`.
+fn is_a_whole_number(params: &Parameters, t: &Token) -> bool {
+    let is_declared_integer = |name: &str| {
+        params
+            .cfg_analysis
+            .as_ref()
+            .and_then(|cfga| cfga.get_incoming_state(t.id()))
+            .and_then(|state| state.variable_may_be_declared_integer(name))
+            .unwrap_or(false)
+    };
+    match &*t.inner {
+        InnerToken::TA_Parenthesis(inner) => is_a_whole_number(params, inner),
+        InnerToken::TA_Sequence(parts) => {
+            parts.last().is_some_and(|t| is_a_whole_number(params, t))
+        }
+        InnerToken::TA_Unary { operand, .. } => is_a_whole_number(params, operand),
+        InnerToken::TA_Binary { lhs, rhs, .. } => {
+            is_a_whole_number(params, lhs) && is_a_whole_number(params, rhs)
+        }
+        InnerToken::TA_Variable { name, indices } => {
+            indices.is_empty() && is_declared_integer(name)
+        }
+        InnerToken::TA_Expansion(parts) => match &parts[..] {
+            [part] if is_counting_reference(part) => true,
+            [part] => {
+                let is_number = |literal: String| literal.chars().all(|c| c.is_ascii_digit());
+                ast_lib::get_literal_string(part).is_some_and(is_number)
+                    || get_unmodified_parameter_expansion(params.dialect, part)
+                        .is_some_and(|name| is_declared_integer(&name))
+            }
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
 pub(super) fn check_div_before_mult(params: &Parameters, t: &Token, out: &mut Out) {
     // TA_Binary _ "*" (TA_Binary id "/" _ x) y
     if let InnerToken::TA_Binary { op, lhs, rhs } = &*t.inner
         && op == "*"
         && let InnerToken::TA_Binary {
             op: inner_op,
-            lhs: _,
+            lhs: divided,
             rhs: x,
         } = &*lhs.inner
         && inner_op == "/"
     {
         let y = rhs;
-        if !params.dialect.calculates_with_fractions() && x != y {
+        let is_whole = |t| is_a_whole_number(params, t);
+        let loses_the_rest =
+            !params.dialect.calculates_with_fractions() || is_whole(divided) && is_whole(x);
+        if loses_the_rest && x != y {
             info(
                 out,
                 lhs.id(),

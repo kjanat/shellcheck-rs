@@ -235,6 +235,8 @@ or `typeset`, `declare` and `readonly` with `-f` and `-u`/`-U`) also keep every
 code. Plain `functions`/`typeset` listings and ordinary variable attributes do not trigger this guard.
 GNU `env -S` quoting, escapes and comments are decoded when identifying the
 interpreter and checking its flags. Dynamic expansions or unsupported `env` arguments keep every code.
+Keeping every code has one exception. Such a zsh script gets none of SC3001 to SC3099 but SC3040,
+because options of zsh change what these are about.
 `Policy::of(dialect, root)` returns `Measured` for an added dialect whose
 script keeps the default options, else `Floor`. The checker drops the analysis
 findings whose code `Policy::keeps` rejects, after analysis and alongside the

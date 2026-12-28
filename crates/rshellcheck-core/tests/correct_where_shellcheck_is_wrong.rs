@@ -8,6 +8,7 @@ use rshellcheck_core::CheckSpec;
 use rshellcheck_core::Dialect;
 use rshellcheck_core::Shell;
 use rshellcheck_core::checker::check_script_as;
+use rshellcheck_core::interface::ExtendedAnalysisMode;
 use rshellcheck_core::interface::MockSystem;
 use rshellcheck_core::interface::NoExternalSources;
 use rshellcheck_core::interface::PositionedComment;
@@ -2470,8 +2471,9 @@ fn a_test_that_no_command_can_be_still_ends_the_parse() {
         "if[ a b ]",
     ] {
         let codes = codes(Shell::Bash, &format!("{test}\necho $1"));
-        assert!(!codes.contains(&2154), "{test}: {codes:?}");
+        assert!(!codes.contains(&2086), "{test}: {codes:?}");
     }
+    assert_eq!(codes(Shell::Bash, "[ a = b ]\necho $1"), [2050, 2086]);
 }
 
 /// Each level was read twice at the level around it.
@@ -2801,4 +2803,120 @@ fn an_open_brace_list_stops_the_parser_behind_its_last_element() {
         let stop = comments.iter().find(|found| found.comment.code == 1072);
         assert_eq!(stop.map(|found| found.start.column), Some(column), "{list}");
     }
+}
+
+/// zsh, ksh and yash print 0 for the first and 3 for the second.
+#[test]
+fn a_division_of_whole_numbers_loses_the_rest_also_in_zsh() {
+    for (script, is_reported) in [
+        ("echo $((6 / 8 * 4))", true),
+        ("echo $((6.0 / 8 * 4))", false),
+        ("echo $((6 / 8. * 4))", false),
+        ("echo $((${#PWD} / (2 + 1) * 4))", true),
+        ("typeset -i n=6; echo $((n / 8 * 4))", true),
+        ("n=6.0; echo $((n / 8 * 4))", false),
+        ("echo $(($1 / 8 * 4))", false),
+    ] {
+        for dialect in [Dialect::Zsh, Dialect::Ksh] {
+            let codes = codes_as(Some(dialect), script);
+            assert_eq!(codes.contains(&2017), is_reported, "{dialect:?}: {script}");
+        }
+    }
+}
+
+/// Also without the flow of the values, which has its own list.
+#[test]
+fn the_file_that_runs_now_is_the_first_element() {
+    for extended_analysis in [None, Some(ExtendedAnalysisMode::None)] {
+        let spec = CheckSpec {
+            script: "#!/bin/bash\necho \"$BASH_SOURCE $FUNCNAME\"\necho \"$BASH_VERSINFO\"\n"
+                .into(),
+            extended_analysis,
+            ..CheckSpec::default()
+        };
+        let result = check_script_as(Rc::new(NoExternalSources), &spec, None);
+        let places = result.comments.iter().map(|comment| {
+            let place = &comment.start;
+            (comment.comment.code, place.line)
+        });
+        assert_eq!(places.collect::<Vec<_>>(), [(2128, 3)]);
+    }
+}
+
+#[test]
+fn a_shell_without_a_command_does_not_get_it_from_a_function_that_cannot_run() {
+    for (script, code, is_reported) in [
+        ("shopt() { :; }; shopt -s x", 3044, false),
+        ("shopt() { :; }; command shopt -s x", 3044, true),
+        ("exec -c echo hi", 3038, true),
+        ("exec -c ls", 3038, true),
+        ("exec echo hi", 3038, false),
+        ("jobs --lp", 3045, true),
+        ("jobs -lp", 3045, false),
+    ] {
+        let codes = codes(Shell::Dash, script);
+        assert_eq!(codes.contains(&code), is_reported, "{script}: {codes:?}");
+    }
+}
+
+/// zsh runs the second group of a function before a `return` or an `exit` in the first one leaves
+/// it. Outside of a function, `exit` leaves at once.
+#[test]
+fn an_always_group_runs_before_the_function_ends() {
+    for (script, unreachable) in [
+        ("f() { { return; } always { echo a; }; }; f; echo b", 0),
+        ("f() { { exit; } always { echo a; }; }; f", 0),
+        ("f() { { return; } always { echo a; }; echo b; }; f", 1),
+        (
+            "f() { { [ -e x ] && return; } always { echo a; }; echo b; }; f",
+            0,
+        ),
+        ("{ exit; } always { echo a; }; echo b", 1),
+        ("{ (exit); } always { echo a; }; echo b", 0),
+    ] {
+        let codes = codes_as(Some(Dialect::Zsh), script);
+        let found = codes.iter().filter(|code| **code == 2317).count();
+        assert_eq!(found, unreachable, "{script}: {codes:?}");
+    }
+    let value_after = |script: &str| codes_as(Some(Dialect::Zsh), script).contains(&2170);
+    assert!(value_after(
+        "f() { { x=1; return; } always { x=a; }; }; f; [ $x -eq x ]"
+    ));
+}
+
+#[test]
+fn a_here_document_in_a_trap_has_its_place_in_the_script() {
+    use rshellcheck_core::interface::Position as FilePosition;
+    use rshellcheck_core::parser::ParseSpec;
+    use rshellcheck_core::parser::parse_script_detailed;
+    for (script, word, text) in [
+        ("trap 'cat <<E\nx\nE\n' EXIT\n", "E", "x\nE"),
+        ("trap \"cat <<\\$E\nx\n\\$E\n\" EXIT\n", "\\$E", "x\n\\$E"),
+        ("echo \"`cat <<\\\\E\nx\nE\n`\"\n", "\\\\E", "x\nE"),
+        ("cat <<E\nx\nE\n", "E", "x\nE"),
+        ("cat <<''\nx\n\n", "''", "x\n"),
+    ] {
+        let spec = ParseSpec {
+            script: script.into(),
+            ..ParseSpec::default()
+        };
+        let parsed = parse_script_detailed(&spec);
+        let [document] = &parsed.here_documents[..] else {
+            panic!("{script}: {:?}", parsed.here_documents);
+        };
+        let at = |place: &FilePosition| {
+            let number = |one_based: i64| usize::try_from(one_based - 1).unwrap();
+            let lines_before = script.split_inclusive('\n').take(number(place.line));
+            lines_before.map(str::len).sum::<usize>() + number(place.column)
+        };
+        for ((start, end), expected) in [(&document.word, word), (&document.text, text)] {
+            assert_eq!(&script[at(start)..at(end)], expected, "{script}");
+        }
+        assert!(document.has_end_token, "{script}");
+    }
+    let spec = ParseSpec {
+        script: "cat <<''\n".into(),
+        ..ParseSpec::default()
+    };
+    assert!(!parse_script_detailed(&spec).here_documents[0].has_end_token);
 }

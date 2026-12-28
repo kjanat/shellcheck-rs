@@ -855,12 +855,16 @@ fn has_a_fallback(modifier: &str) -> bool {
 fn check_simple_command(p: &Parameters, t: &Token, words: &[Token], out: &mut Out) {
     let id = t.id();
     let name = crate::analyzer_lib::get_command_name(t).unwrap_or_default();
-    if words.is_empty() || is_own_function(p, &name) {
+    let Some(first) = words.first().map(get_literal_string) else {
+        return;
+    };
+    // `command shopt` and `exec shopt` never run a function.
+    if first.as_deref() == Some(&*name) && is_own_function(p, &name) {
         return;
     }
 
     // test-command forms: `test x == y`, `test -v var`.
-    if get_literal_string(&words[0]).as_deref() == Some("test") {
+    if first.as_deref() == Some("test") {
         let mut operator = |at: usize, table| {
             if let Some(op) = get_literal_string(&words[at]) {
                 check_test_op(out, p, id, ConditionType::SingleBracket, &op, table);
@@ -877,10 +881,14 @@ fn check_simple_command(p: &Parameters, t: &Token, words: &[Token], out: &mut Ou
         }
     }
 
+    // The name of `exec cmd` is `cmd`.
+    let is_exec = first.as_deref() == Some("exec");
+    if is_exec {
+        check_exec(p, words, out);
+    }
     match name.as_str() {
         "echo" => check_echo(p, words, out),
-        // The name of `exec cmd` is `cmd`.
-        _ if get_literal_string(&words[0]).as_deref() == Some("exec") => check_exec(p, words, out),
+        _ if is_exec => {}
         "let" => warn_unlisted(out, p, id, 3039, "'let' is", |b| {
             b.commands.contains(&"let")
         }),
@@ -993,7 +1001,8 @@ fn check_general_command(p: &Parameters, t: &Token, name: &str, words: &[Token],
             if flag.is_empty() || rest_of == Some(word.id()) {
                 continue;
             }
-            if !taken.contains(&flag) {
+            // `--lp` is one flag of two letters.
+            if flag.len() > 1 || !taken.contains(&flag) {
                 warn_unlisted(
                     out,
                     p,

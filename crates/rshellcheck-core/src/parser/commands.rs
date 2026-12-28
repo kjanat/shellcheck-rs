@@ -2761,6 +2761,8 @@ impl Parser {
         let problems = self.problems.len();
         let doc_start = self.pos();
         let ends_at_a_parenthesis = is_last && self.can_end_at_a_parenthesis(hd);
+        // The end token of `<<''` is an empty line, not the end of the script.
+        let has_a_line = !self.eof();
         let DocLines {
             end,
             was_warned,
@@ -2806,7 +2808,8 @@ impl Parser {
             delim: hd.delim.clone(),
             tokens,
             text: (doc_start, doc_end),
-            has_end_token: end.is_some(),
+            word: self.span_for(hd.id),
+            has_end_token: end.is_some() && has_a_line,
         });
         Ok(())
     }

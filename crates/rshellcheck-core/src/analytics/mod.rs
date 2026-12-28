@@ -104,7 +104,7 @@ pub fn arrays_by_flow(params: &Parameters) -> Difference {
     Difference::between(
         params,
         |out| variables::check_array_without_index(params, &params.root, out),
-        |out| variables::arrays_by_order(params, out),
+        |out| variables::arrays_by_order(params, params.dialect.array_variables(), out),
     )
 }
 

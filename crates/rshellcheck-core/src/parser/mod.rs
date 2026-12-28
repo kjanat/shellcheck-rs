@@ -213,6 +213,8 @@ struct HereDocBody {
     quoted: Quoted,
     delim: String,
     tokens: Vec<Token>,
+    /// As [`HereDocumentPlace::word`].
+    word: (Position, Position),
     /// As [`HereDocumentPlace::text`].
     text: (Position, Position),
     has_end_token: bool,
@@ -2106,7 +2108,7 @@ fn here_documents_of(p: &Parser) -> Vec<HereDocumentPlace> {
     let documents = p.heredoc_bodies.iter();
     documents
         .map(|body| HereDocumentPlace {
-            word: in_the_file(p.span_for(body.id)),
+            word: in_the_file(body.word),
             end_token: body.delim.clone(),
             text: in_the_file(body.text),
             has_end_token: body.has_end_token,
