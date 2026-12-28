@@ -190,6 +190,8 @@ pub struct VariableState {
 pub struct ProgramState {
     global_values: ScopeValues,
     local_values: ScopeValues,
+    /// `None` where there are none, as at most nodes.
+    caller_values: Option<Rc<ScopeValues>>,
     prefix_values: ScopeValues,
     /// The variables that the calls of a function see in different scopes, as one that is local in
     /// one caller and global for another. Each has the merge of what the calls see.
@@ -237,6 +239,13 @@ impl ScopeValues {
         }
     }
 
+    /// `None` without variables.
+    fn shared(self) -> Option<Rc<Self>> {
+        let is_empty = |map: &VMap<VariableState>| map.storage.is_empty();
+        let has_none = is_empty(&self.top) && self.base.as_ref().is_none_or(is_empty);
+        (!has_none).then(|| Rc::new(self))
+    }
+
     fn lookup(&self, name: &str) -> Option<&VariableState> {
         self.top
             .lookup(name)
@@ -260,6 +269,7 @@ impl ProgramState {
             .map(Rc::as_ref)
             .or_else(|| self.prefix_values.lookup(name))
             .or_else(|| self.local_values.lookup(name))
+            .or_else(|| self.caller_values.as_ref()?.lookup(name))
             .or_else(|| self.global_values.lookup(name))
     }
 
@@ -268,7 +278,10 @@ impl ProgramState {
     #[must_use]
     pub fn variables_in_scope(&self) -> BTreeMap<String, VariableState> {
         let mut flat: BTreeMap<String, VariableState> = BTreeMap::new();
-        for scope in [&self.global_values, &self.local_values, &self.prefix_values] {
+        let scopes = [Some(&self.global_values), self.caller_values.as_deref()]
+            .into_iter()
+            .chain([Some(&self.local_values), Some(&self.prefix_values)]);
+        for scope in scopes.flatten() {
             for (k, v) in scope.entries() {
                 flat.insert(k.to_string(), (**v).clone());
             }
@@ -319,36 +332,15 @@ impl ProgramState {
         &self.exit_codes
     }
 
-    /// See if any execution path makes the variable an array. For a local variable that a
-    /// declaration makes, `scope` says where to look.
-    #[must_use]
-    pub fn variable_may_be_array(&self, var: &str, scope: Option<Scope>) -> bool {
-        self.variable_may_have(var, scope, |props| {
-            props.contains(&CFVariableProp::CFVPArray)
-        })
-    }
-
     /// Whether `$var` may leave out elements of an array that the script did not mean to.
     #[must_use]
     pub fn variable_may_need_an_index(&self, var: &str) -> bool {
-        self.variable_may_have(var, None, |props| {
-            props.contains(&CFVariableProp::CFVPArray)
-                && !props.contains(&CFVariableProp::CFVPFirstElement)
+        self.variable_state(var).is_some_and(|state| {
+            state.variable_properties.iter().any(|props| {
+                props.contains(&CFVariableProp::CFVPArray)
+                    && !props.contains(&CFVariableProp::CFVPFirstElement)
+            })
         })
-    }
-
-    fn variable_may_have(
-        &self,
-        var: &str,
-        scope: Option<Scope>,
-        has: impl Fn(&BTreeSet<CFVariableProp>) -> bool,
-    ) -> bool {
-        let state = match scope {
-            Some(Scope::GlobalScope) => self.global_values.lookup(var),
-            Some(Scope::LocalScope) => self.local_values.lookup(var),
-            Some(Scope::PrefixScope) | None => self.variable_state(var),
-        };
-        state.is_some_and(|state| state.variable_properties.iter().any(has))
     }
 
     /// See if any execution path declares the variable an integer (`declare -i`).
@@ -413,6 +405,8 @@ pub struct CFGAnalysis {
     pub post_dominators: crate::cfg::PostDominators,
     /// The incoming and outgoing state of each node.
     pub node_to_data: IdMap<Node, (ProgramState, ProgramState)>,
+    /// The arrays that an assignment at a node writes text to.
+    text_in_arrays: IdMap<Node, BTreeSet<String>>,
 }
 
 impl CFGAnalysis {
@@ -430,13 +424,12 @@ impl CFGAnalysis {
         self.node_to_data.get(end).map(|x| x.1.clone())
     }
 
-    /// Whether the variable may be an array where `node` starts. See
-    /// [`ProgramState::variable_may_be_array`].
+    /// Whether the assignment of text at `node` writes to an array.
     #[must_use]
-    pub fn may_be_array(&self, node: Node, name: &str, scope: Option<Scope>) -> bool {
-        self.node_to_data
+    pub fn writes_text_to_an_array(&self, node: Node, name: &str) -> bool {
+        self.text_in_arrays
             .get(&node)
-            .is_some_and(|(before, _)| before.variable_may_be_array(name, scope))
+            .is_some_and(|names| names.contains(name))
     }
 
     /// Whether `$name` at `node` may need an index. See
@@ -625,7 +618,10 @@ fn union_left<K: Ord + Clone, V: Clone + PartialEq>(
 struct InternalState {
     version: i64,
     s_global_values: VMap<VariableState>,
+    /// The variables that this function made local itself.
     s_local_values: VMap<VariableState>,
+    /// The local variables of the functions that called this one, where it wrote to them.
+    s_caller_values: VMap<VariableState>,
     s_prefix_values: VMap<VariableState>,
     s_function_targets: VMap<FunctionValue>,
     s_exit_codes: Option<OrdSet<Id>>,
@@ -637,6 +633,7 @@ fn new_internal_state() -> InternalState {
         version: 0,
         s_global_values: VMap::empty(),
         s_local_values: VMap::empty(),
+        s_caller_values: VMap::empty(),
         s_prefix_values: VMap::empty(),
         s_function_targets: VMap::empty(),
         s_exit_codes: None,
@@ -662,6 +659,7 @@ const fn state_is_quick_equal(a: &InternalState, b: &InternalState) -> bool {
 fn state_is_slow_equal(a: &InternalState, b: &InternalState) -> bool {
     vm_eq(&a.s_global_values, &b.s_global_values)
         && vm_eq(&a.s_local_values, &b.s_local_values)
+        && vm_eq(&a.s_caller_values, &b.s_caller_values)
         && vm_eq(&a.s_prefix_values, &b.s_prefix_values)
         && vm_eq(&a.s_function_targets, &b.s_function_targets)
         && a.s_is_reachable == b.s_is_reachable
@@ -681,6 +679,7 @@ fn state_is_shared(a: &InternalState, b: &InternalState) -> bool {
         && a.s_is_reachable == b.s_is_reachable
         && shared(&a.s_global_values, &b.s_global_values)
         && shared(&a.s_local_values, &b.s_local_values)
+        && shared(&a.s_caller_values, &b.s_caller_values)
         && shared(&a.s_prefix_values, &b.s_prefix_values)
         && shared(&a.s_function_targets, &b.s_function_targets)
 }
@@ -896,6 +895,11 @@ fn insert_local(name: &str, val: VariableState, state: &InternalState) -> Intern
     s.s_local_values = s.s_local_values.insert(name, val);
     modified(s)
 }
+fn insert_caller(name: &str, val: VariableState, state: &InternalState) -> InternalState {
+    let mut s = state.clone();
+    s.s_caller_values = s.s_caller_values.insert(name, val);
+    modified(s)
+}
 fn insert_prefix(name: &str, val: VariableState, state: &InternalState) -> InternalState {
     let mut s = state.clone();
     s.s_prefix_values = s.s_prefix_values.insert(name, val);
@@ -933,7 +937,8 @@ fn get_variable_with_scope(s: &InternalState, name: &str) -> Option<(VariableSta
     if let Some(v) = s.s_prefix_values.lookup(name) {
         return Some((v.clone(), Scope::PrefixScope));
     }
-    if let Some(v) = s.s_local_values.lookup(name) {
+    let local = s.s_local_values.lookup(name);
+    if let Some(v) = local.or_else(|| s.s_caller_values.lookup(name)) {
         return Some((v.clone(), Scope::LocalScope));
     }
     if let Some(v) = s.s_global_values.lookup(name) {
@@ -975,6 +980,7 @@ fn patch_state(base: &InternalState, diff: &InternalState) -> InternalState {
         version: -1,
         s_global_values: vm_patch(&base.s_global_values, &diff.s_global_values),
         s_local_values: vm_patch(&base.s_local_values, &diff.s_local_values),
+        s_caller_values: vm_patch(&base.s_caller_values, &diff.s_caller_values),
         s_prefix_values: vm_patch(&base.s_prefix_values, &diff.s_prefix_values),
         s_function_targets: vm_patch(&base.s_function_targets, &diff.s_function_targets),
         s_exit_codes: diff
@@ -1212,6 +1218,8 @@ struct Ctx {
     succ_all: IdMap<Node, Vec<Node>>,
     /// Whether `a=5` leaves no array of `a`.
     replaces_arrays: bool,
+    /// The arrays that an assignment at a node writes text to.
+    text_in_arrays: IdMap<Node, BTreeSet<String>>,
     /// The first internal error, after which the analysis is discarded.
     internal_error: Option<InternalError>,
 }
@@ -1243,6 +1251,7 @@ impl Ctx {
             pred_flow,
             succ_all,
             replaces_arrays: dialect.replaces_an_array_by_a_string(),
+            text_in_arrays: IdMap::default(),
             internal_error: None,
         }
     }
@@ -1272,6 +1281,7 @@ impl Ctx {
         state.version = self_v;
         state.s_global_values = self.version_map(state.s_global_values);
         state.s_local_values = self.version_map(state.s_local_values);
+        state.s_caller_values = self.version_map(state.s_caller_values);
         state.s_function_targets = self.version_map(state.s_function_targets);
         state
     }
@@ -1460,6 +1470,29 @@ impl Ctx {
     fn write_local(&mut self, name: &str, val: VariableState) {
         self.output = insert_local(name, val, &self.output);
     }
+    /// Writes the local variable that a function finds: its own, or that of one that called it.
+    fn write_nearest_local(&mut self, name: &str, val: VariableState) {
+        if self.is_local_of_a_caller(name) {
+            self.output = insert_caller(name, val, &self.output);
+        } else {
+            self.write_local(name, val);
+        }
+    }
+    fn is_local_of_a_caller(&self, name: &str) -> bool {
+        let is_own = |state: &InternalState| state.s_local_values.lookup(name).is_some();
+        if is_own(&self.output) {
+            return false;
+        }
+        for frame in self.stack.iter().rev() {
+            if frame.is_function_call {
+                return true;
+            }
+            if is_own(&frame.stack_state) {
+                return false;
+            }
+        }
+        false
+    }
     fn write_prefix(&mut self, name: &str, val: VariableState) {
         self.output = insert_prefix(name, val, &self.output);
     }
@@ -1472,17 +1505,28 @@ impl Ctx {
         match self.read_variable_scope(name) {
             Scope::GlobalScope => self.write_global(name, val),
             // Prefixed variables actually become local variables.
-            Scope::LocalScope | Scope::PrefixScope => self.write_local(name, val),
+            Scope::LocalScope | Scope::PrefixScope => self.write_nearest_local(name, val),
         }
     }
     /// The state of a variable with these properties after a write.
-    fn written_state(&mut self, value: &CFValue, props: &VariableProperties) -> VariableState {
+    fn written_state(
+        &mut self,
+        name: &str,
+        value: &CFValue,
+        props: &VariableProperties,
+    ) -> VariableState {
         let state = VariableState {
             variable_value: self.cf_value_to_variable_value(value),
             variable_properties: props.clone(),
         };
         let array = BTreeSet::from([CFVariableProp::CFVPArray]);
         let first_element = BTreeSet::from([CFVariableProp::CFVPFirstElement]);
+        if matches!(value, CFValue::CFValueComputed(..))
+            && props.iter().any(|props| props.is_superset(&array))
+        {
+            let names = self.text_in_arrays.entry(self.node).or_default();
+            names.insert(name.to_string());
+        }
         match value {
             CFValue::CFValueUninitialized => state,
             CFValue::CFValueArray => {
@@ -1507,20 +1551,20 @@ impl Ctx {
     }
     fn update_variable_value(&mut self, name: &str, value: &CFValue) {
         let (props, scope) = self.read_variable_properties_with_scope(name);
-        let vs = self.written_state(value, &props);
+        let vs = self.written_state(name, value, &props);
         match scope {
             Scope::GlobalScope => self.write_global(name, vs),
-            Scope::LocalScope | Scope::PrefixScope => self.write_local(name, vs),
+            Scope::LocalScope | Scope::PrefixScope => self.write_nearest_local(name, vs),
         }
     }
     fn update_global_value(&mut self, name: &str, value: &CFValue) {
         let props = self.read_global_properties(name);
-        let state = self.written_state(value, &props);
+        let state = self.written_state(name, value, &props);
         self.write_global(name, state);
     }
     fn update_local_value(&mut self, name: &str, value: &CFValue) {
         let props = self.read_local_properties(name);
-        let state = self.written_state(value, &props);
+        let state = self.written_state(name, value, &props);
         self.write_local(name, state);
     }
     fn update_prefix_value(&mut self, name: &str, value: &CFValue) {
@@ -1792,6 +1836,8 @@ impl Ctx {
         }
         let globals = self.merge_maps_var(VReader::Global, &a.s_global_values, &b.s_global_values);
         let locals = self.merge_maps_var(VReader::Variable, &a.s_local_values, &b.s_local_values);
+        let callers =
+            self.merge_maps_var(VReader::Variable, &a.s_caller_values, &b.s_caller_values);
         let prefix = self.merge_maps_var(VReader::Variable, &a.s_prefix_values, &b.s_prefix_values);
         let funcs = self.merge_maps_func(&a.s_function_targets, &b.s_function_targets);
         let exit = self.merge_maybes_exit(a.s_exit_codes.as_ref(), b.s_exit_codes.as_ref());
@@ -1803,6 +1849,7 @@ impl Ctx {
             version: -1,
             s_global_values: globals,
             s_local_values: locals,
+            s_caller_values: callers,
             s_prefix_values: prefix,
             s_function_targets: funcs,
             s_exit_codes: exit,
@@ -1836,6 +1883,21 @@ impl Ctx {
 
     fn patch_output(&mut self, diff: &InternalState) {
         self.output = patch_state(&self.output, diff);
+    }
+
+    /// Patches in what a function did. What it wrote to the local variables of its callers goes to
+    /// the variable that this caller finds. The assignments in front of the call end with it.
+    /// Upstream drops all of that.
+    fn patch_call(&mut self, result: InternalState) {
+        let written = result.s_caller_values.clone();
+        let mut rest = result;
+        rest.s_caller_values = VMap::empty();
+        self.patch_output(&rest);
+        for (name, state) in written.iter() {
+            if self.output.s_prefix_values.lookup(name).is_none() {
+                self.write_nearest_local(name, (**state).clone());
+            }
+        }
     }
 
     /// `withNewStackFrame node isCall (dataflow node)`. Runs the dataflow from
@@ -1963,7 +2025,7 @@ impl Ctx {
         let Some(v) = self.get_cache(node) else {
             return false;
         };
-        self.patch_output(&v);
+        self.patch_call(v);
         true
     }
 
@@ -1974,7 +2036,7 @@ impl Ctx {
         let mut newlist = vec![(deps, diff.clone())];
         newlist.extend(old.into_iter().take(CACHE_ENTRIES));
         self.cache.insert(node, newlist);
-        self.patch_output(&diff);
+        self.patch_call(diff);
     }
 
     // transfer
@@ -2091,47 +2153,15 @@ impl Ctx {
         let (states, deps) = self.dataflow_in_new_frame(stk, entry, true).await;
         let res = match states.get(&exit) {
             Some((_input, output)) => {
-                // The function's own locals end here, and the assignments in front of the call too.
-                // What it wrote to a local variable of a function that called it stays. Upstream
-                // drops that as well.
+                // The function's own locals end here.
                 let mut o = output.clone();
-                let own = self.locals_declared_at(states.keys());
-                let ends_here = |name: &str| {
-                    own.contains(name) || self.output.s_prefix_values.lookup(name).is_some()
-                };
-                let locals = o.s_local_values.iter();
-                let kept: Vec<_> = locals
-                    .filter(|(name, _)| !ends_here(name))
-                    .map(|(name, state)| (Rc::clone(name), Rc::clone(state)))
-                    .collect();
-                o.s_local_values = if kept.is_empty() {
-                    VMap::empty()
-                } else {
-                    VMap::from_entries(kept)
-                };
+                o.s_local_values = VMap::empty();
                 modified(o)
             }
             None => unreachable_state(),
         };
         self.register_flow_result(entry, states, &deps);
         (deps, res)
-    }
-
-    /// The names that become local variables at these nodes.
-    fn locals_declared_at<'a>(&self, nodes: impl Iterator<Item = &'a Node>) -> BTreeSet<String> {
-        let mut names = BTreeSet::new();
-        for node in nodes {
-            let Some(CFNode::CFApplyEffects(effects)) = self.labels.get(node) else {
-                continue;
-            };
-            names.extend(effects.iter().filter_map(|effect| match &effect.value {
-                CFEffect::CFWriteLocal(name, _)
-                | CFEffect::CFInheritLocal(name, Inherits::Always)
-                | CFEffect::CFSetProps(Some(Scope::LocalScope), name, _) => Some(name.clone()),
-                _ => None,
-            }));
-        }
-        names
     }
 
     // the iterative DFA
@@ -2290,13 +2320,14 @@ fn insert_in(
 ) -> InternalState {
     let exists = match scope {
         Scope::PrefixScope => state.s_prefix_values.lookup(name).is_some(),
-        Scope::LocalScope => state.s_local_values.lookup(name).is_some(),
+        Scope::LocalScope => state.s_caller_values.lookup(name).is_some(),
         Scope::GlobalScope => state.s_global_values.lookup(name).is_some(),
     };
     if overwrite || !exists {
         match scope {
             Scope::PrefixScope => insert_prefix(name, val, state),
-            Scope::LocalScope => insert_local(name, val, state),
+            // What a frame read there, it had not written itself.
+            Scope::LocalScope => insert_caller(name, val, state),
             Scope::GlobalScope => insert_global(name, val, state),
         }
     } else {
@@ -2348,6 +2379,7 @@ fn internal_to_external(s: &InternalState) -> ProgramState {
     ProgramState {
         global_values: ScopeValues::flat(&s.s_global_values),
         local_values: ScopeValues::flat(&s.s_local_values),
+        caller_values: ScopeValues::flat(&s.s_caller_values).shared(),
         prefix_values: ScopeValues::flat(&s.s_prefix_values),
         seen_in_different_scopes: VariableState::empty_storage(),
         exit_codes: s.s_exit_codes.clone().unwrap_or_default(),
@@ -2369,6 +2401,7 @@ fn patched_to_external(base: &InternalState, diff: &InternalState) -> ProgramSta
     ProgramState {
         global_values: ScopeValues::patched(&base.s_global_values, &diff.s_global_values),
         local_values: ScopeValues::patched(&base.s_local_values, &diff.s_local_values),
+        caller_values: ScopeValues::patched(&base.s_caller_values, &diff.s_caller_values).shared(),
         prefix_values: ScopeValues::patched(&base.s_prefix_values, &diff.s_prefix_values),
         seen_in_different_scopes: VariableState::empty_storage(),
         exit_codes: diff
@@ -2473,15 +2506,17 @@ struct MergedInvocations<'a> {
     bases: Vec<&'a InternalState>,
     global_values: MergedScope,
     local_values: MergedScope,
+    caller_values: MergedScope,
     prefix_values: MergedScope,
     /// As in [`ProgramState`], for the last node.
     seen_in_different_scopes: OrdMap<Rc<str>, Rc<VariableState>>,
 }
 
 /// The scopes in the order in which the shell looks for a variable.
-const SCOPES: [ScopeOf; 3] = [
+const SCOPES: [ScopeOf; 4] = [
     |state| &state.s_prefix_values,
     |state| &state.s_local_values,
+    |state| &state.s_caller_values,
     |state| &state.s_global_values,
 ];
 
@@ -2492,6 +2527,7 @@ impl<'a> MergedInvocations<'a> {
             seen_in_different_scopes,
             global_values: MergedScope::new(&bases, |s| &s.s_global_values),
             local_values: MergedScope::new(&bases, |s| &s.s_local_values),
+            caller_values: MergedScope::new(&bases, |s| &s.s_caller_values),
             prefix_values: MergedScope::new(&bases, |s| &s.s_prefix_values),
             bases,
         }
@@ -2515,6 +2551,7 @@ impl<'a> MergedInvocations<'a> {
         let mut changed = BTreeSet::new();
         let global_values = self.global_values.of(&self.bases, states, &mut changed);
         let local_values = self.local_values.of(&self.bases, states, &mut changed);
+        let caller_values = self.caller_values.of(&self.bases, states, &mut changed);
         let prefix_values = self.prefix_values.of(&self.bases, states, &mut changed);
         for name in changed {
             match Self::seen_in_different_scopes(&self.bases, states, &name) {
@@ -2531,6 +2568,7 @@ impl<'a> MergedInvocations<'a> {
         ProgramState {
             global_values,
             local_values,
+            caller_values: caller_values.shared(),
             prefix_values,
             seen_in_different_scopes: self.seen_in_different_scopes.clone(),
             exit_codes: merged.s_exit_codes.unwrap_or_default(),
@@ -2544,8 +2582,8 @@ impl<'a> MergedInvocations<'a> {
         bases: &[&InternalState],
         states: &[&InternalState],
     ) -> OrdMap<Rc<str>, Rc<VariableState>> {
-        let [prefix, local, _] = SCOPES;
-        let names: BTreeSet<&Rc<str>> = [prefix, local]
+        let [prefix, local, caller, _] = SCOPES;
+        let names: BTreeSet<&Rc<str>> = [prefix, local, caller]
             .iter()
             .flat_map(|scope| bases.iter().chain(states).map(|state| scope(state)))
             .flat_map(|variables| variables.storage.keys())
@@ -2752,6 +2790,7 @@ pub fn analyze_control_flow_as(
         token_to_nodes: cfg.cf_id_to_nodes,
         post_dominators: cfg.cf_post_dominators,
         node_to_data,
+        text_in_arrays: ctx.text_in_arrays,
     })
 }
 

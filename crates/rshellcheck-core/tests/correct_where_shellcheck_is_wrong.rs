@@ -2963,3 +2963,27 @@ fn an_array_stays_one_when_a_command_writes_its_first_element() {
         }
     }
 }
+
+/// Before `local a`, a function writes to the `a` of the function that called it. After it, to its
+/// own.
+#[test]
+fn a_function_writes_to_the_variable_of_its_caller_until_it_has_its_own() {
+    let outer = "outer() { local a=old; inner; echo \"$a\"; }";
+    for (inner, expected) in [
+        ("a=(1 2); local a", &[2128][..]),
+        ("a=(1 2); local a=3; a=4", &[2128]),
+        ("local a=3; a=4", &[]),
+        ("local a=(1 2)", &[]),
+        ("local a; a=(1 2)", &[]),
+        ("a=(1 2)", &[2128]),
+        ("(a=(1 2))", &[]),
+        ("deeper; local a=3", &[2128]),
+        ("local a; deeper", &[]),
+    ] {
+        let script = format!("{outer}; inner() {{ {inner}; }}; deeper() {{ a=(1 2); }}; outer");
+        let mut found = codes_as(Some(Dialect::Bash), &script);
+        found.retain(|code| [2128, 2178, 2179].contains(code));
+        // The assignment of an array to a variable that holds text is no mistake.
+        assert_eq!(found, expected, "{script}");
+    }
+}

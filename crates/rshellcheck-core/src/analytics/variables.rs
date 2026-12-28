@@ -131,14 +131,10 @@ pub(super) fn check_array_without_index(params: &Parameters, root: &Token, out: 
         }
         InnerToken::T_Assignment { mode, .. } => {
             let is_array = effects_of(t.id()).any(|(node, effect)| match effect {
-                CFEffect::CFWriteVariable(name, CFValue::CFValueComputed(..)) => {
-                    analysis.may_be_array(*node, name, None)
-                }
-                CFEffect::CFWriteLocal(name, CFValue::CFValueComputed(..)) => {
-                    analysis.may_be_array(*node, name, Some(cfg::Scope::LocalScope))
-                }
-                CFEffect::CFWriteGlobal(name, CFValue::CFValueComputed(..)) => {
-                    analysis.may_be_array(*node, name, Some(cfg::Scope::GlobalScope))
+                CFEffect::CFWriteVariable(name, CFValue::CFValueComputed(..))
+                | CFEffect::CFWriteLocal(name, CFValue::CFValueComputed(..))
+                | CFEffect::CFWriteGlobal(name, CFValue::CFValueComputed(..)) => {
+                    analysis.writes_text_to_an_array(*node, name)
                 }
                 _ => false,
             });
