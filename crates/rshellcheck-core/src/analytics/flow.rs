@@ -38,7 +38,6 @@ use crate::data::COMMON_COMMANDS;
 use crate::data::internal_variables;
 use crate::data::is_special_variable_without_spaces;
 use crate::dialect::Dialect;
-use std::cell::LazyCell;
 use std::collections::BTreeMap;
 
 /// The variables that `OpenWrt`'s `/etc/rc.common` and the `service.sh` it sources read. It sources the
@@ -159,23 +158,20 @@ fn unused_assignments_except(
     }
 
     // unused = assignments not in references (Map.assocs -> sorted by name).
-    let by_name = LazyCell::new(|| {
-        (
-            reached_by_name(params, root, Access::Read),
-            references_in_use(params, root, Access::Write),
-        )
-    });
-    for (name, (token, outlives)) in &assignments {
+    let is_unread = |(name, (_, outlives)): &(&String, &(Token, bool))| {
         let is_read_elsewhere = *outlives && read_elsewhere.contains(&name.as_str());
-        if references.contains(name) || is_read_elsewhere {
-            continue;
-        }
-        if name.starts_with('_') {
-            continue;
-        }
-        // An assignment to a reference sets the variable that it stands for.
-        let (reached, set_references) = &*by_name;
-        if reached.contains(name) || set_references.contains(name) {
+        !references.contains(*name) && !is_read_elsewhere && !name.starts_with('_')
+    };
+    let unread: Vec<_> = assignments.iter().filter(is_unread).collect();
+    if unread.is_empty() {
+        return;
+    }
+    let names = unread.iter().map(|(name, _)| name.as_str()).collect();
+    let reached = reached_by_name(params, root, Access::Read, &names);
+    // An assignment to a reference sets the variable that it stands for.
+    let set_references = references_in_use(params, root, Access::Write);
+    for (name, (token, _)) in unread {
+        if reached.contains(name.as_str()) || set_references.contains(name) {
             continue;
         }
         warn(
@@ -499,22 +495,20 @@ fn unassigned_references_except(
         .cloned()
         .collect();
 
-    let by_name = LazyCell::new(|| reached_by_name(params, root, Access::Write));
     // unassigned = readMap - writeMap - defaultAssigned, sorted by name.
-    for (var, place) in &read_map {
-        if write_map.contains(var)
-            || default_assigned.contains(var.as_str())
-            || set_elsewhere.contains(&var.as_str())
-        {
-            continue;
-        }
-        if !crate::cfg::is_variable_name(params.dialect, var) {
-            continue;
-        }
-        if is_exception(params, var, place) || is_guarded(params.dialect, place) {
-            continue;
-        }
-        if by_name.contains(var) {
+    let is_unassigned = |(var, place): &(&String, &Token)| {
+        !write_map.contains(*var)
+            && !default_assigned.contains(var.as_str())
+            && !set_elsewhere.contains(&var.as_str())
+            && crate::cfg::is_variable_name(params.dialect, var)
+            && !is_exception(params, var, place)
+            && !is_guarded(params.dialect, place)
+    };
+    let unassigned: Vec<_> = read_map.iter().filter(is_unassigned).collect();
+    let names = unassigned.iter().map(|(var, _)| var.as_str()).collect();
+    let reached = reached_by_name(params, root, Access::Write, &names);
+    for (var, place) in unassigned {
+        if reached.contains(var.as_str()) {
             continue;
         }
         if include_globals || is_local(var) {

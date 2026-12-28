@@ -2695,6 +2695,42 @@ fn a_variable_can_be_reached_by_its_name() {
     }
 }
 
+/// Bash sets the variable that the whole text names.
+#[test]
+fn a_name_can_have_text_around_it() {
+    for script in [
+        "f() { printf -v \"${1}_a\" 5; }; f x; echo \"$x_a\"",
+        "f() { local n=a_$1; printf -v \"${n}_b\" 5; }; f x; echo \"$a_x_b\"",
+        "f() { eval \"$1_a=5\"; }; f x; echo \"$x_a\"",
+        "f() { eval \"${1}_a=\\$$2\"; }; y=1; f x y; echo \"$x_a$y\"",
+        "f() { local c=\"export $1=5\"; eval \"$c\"; }; f x; echo \"$x\"",
+        "f() { printf -v \"$1_$2\" 5; }; f a b; echo \"$a_b\"",
+        "f() { declare -g \"$1=5\"; }; f x; echo \"$x\"",
+        "f() { declare -g \"$1=$#\"; }; f x; echo \"$x\"",
+        "f() { declare -g \"$1=$((1 + 1))\"; }; f x; echo \"$x\"",
+        "f() { printf -v \"$1$#\" 5; }; f x; echo \"$x1\"",
+        "f() { declare -g \"$1 5\"; }; f x=5; echo \"$x\"",
+        "f() { declare -g \"$1\"; }; f x=5; echo \"$x\"",
+        "f() { printf -v \"$1[0]\" 5; }; f x; echo \"${x[0]}\"",
+        "for n in {x,y}_a; do printf -v \"$n\" 5; done; echo \"$x_a$y_a\"",
+        "for n in {1..3}; do printf -v \"x$n\" 5; done; echo \"$x1$x2\"",
+        "for n in {a..c}; do printf -v \"x$n\" 5; done; echo \"$xa$xb\"",
+        "f() { local n=${1:-x}; printf -v \"$n\" 5; }; f y; echo \"$y\"",
+    ] {
+        let found = codes(Shell::Bash, script);
+        assert!(!found.contains(&2154), "{script}: {found:?}");
+    }
+    for script in [
+        "f() { printf -v \"${1}_a\" 5; }; f x; echo \"$x_a$x\"",
+        "f() { eval \"$1_a=5\"; }; f x; echo \"$x_a$x\"",
+        "f() { printf -v \"$1$2\" 5; }; f a b; f c d; echo \"$ab$cd$ad\"",
+        "for n in {1..3}; do printf -v \"x$n\" 5; done; echo \"$x1$x_a\"",
+        "f() { printf -v \"$1$#\" 5; }; f x; echo \"$x1$x_a\"",
+    ] {
+        assert!(codes(Shell::Bash, script).contains(&2154), "{script}");
+    }
+}
+
 /// Bash runs each of the first, where a `]` or `]]` of its own still comes. It misses that one in the
 /// others.
 #[test]
