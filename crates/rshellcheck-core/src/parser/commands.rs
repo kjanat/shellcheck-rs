@@ -2809,6 +2809,7 @@ impl Parser {
             tokens,
             text: (doc_start, doc_end),
             word: self.span_for(hd.id),
+            read_at: self.span_for(hd.id).0,
             has_end_token: end.is_some() && has_a_line,
         });
         Ok(())

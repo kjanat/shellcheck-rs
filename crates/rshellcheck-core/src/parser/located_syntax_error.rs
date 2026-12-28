@@ -114,6 +114,10 @@ impl PlacesInTheScript<'_> {
     }
 
     pub(super) fn of_a_range(&self, (start, end): (Position, Position)) -> (Position, Position) {
+        if start == end {
+            let place = self.of_a_start(start);
+            return (place, place);
+        }
         (self.of_a_start(start), self.of_an_end(end))
     }
 

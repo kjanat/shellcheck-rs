@@ -44,6 +44,7 @@ use crate::pseudo_glob::pseudo_glob_is_superset_of;
 use crate::pseudo_glob::word_to_exact_pseudo_glob;
 use crate::regex_lib::mk_regex;
 use std::cell::OnceCell;
+use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
 
@@ -660,6 +661,26 @@ impl Builder {
         place.is_ok_and(|place| matches!(self.nodes[place].1, CFNode::CFUnreachable))
     }
 
+    /// Whether the shell comes from the start to the end of `range`, whose edges are those from
+    /// `first_edge` on.
+    fn comes_to(&self, Range(start, end): Range, first_edge: usize) -> bool {
+        let mut next: BTreeMap<Node, Vec<Node>> = BTreeMap::new();
+        for (from, to, label) in &self.edges[first_edge..] {
+            if *label == CFEdge::CFEFlow {
+                next.entry(*from).or_default().push(*to);
+            }
+        }
+        let mut seen = BTreeSet::new();
+        let mut pending = vec![start];
+        while let Some(node) = pending.pop() {
+            if self.is_unreachable(node) || !seen.insert(node) {
+                continue;
+            }
+            pending.extend(next.get(&node).into_iter().flatten());
+        }
+        seen.contains(&end)
+    }
+
     fn new_structural_node(&mut self) -> Range {
         self.new_node_range(CFNode::CFStructuralNode)
     }
@@ -1212,8 +1233,7 @@ impl Builder {
                 self.link_range(exited, always);
             }
         }
-        let goes_on = !self.is_unreachable(attempt.1);
-        if goes_on {
+        if self.comes_to(attempt, first_edge) {
             both
         } else {
             Range(both.0, self.new_node(CFNode::CFUnreachable))

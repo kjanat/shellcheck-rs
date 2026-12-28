@@ -9,6 +9,7 @@ use crate::analyzer_lib::get_associative_arrays;
 use crate::analyzer_lib::get_command_name;
 use crate::analyzer_lib::get_command_name_and_token;
 use crate::analyzer_lib::lead_type;
+use crate::analyzer_lib::path_iter;
 use crate::analyzer_lib::warn;
 use crate::ast::ConditionType;
 use crate::ast::InnerToken;
@@ -206,7 +207,7 @@ pub(super) fn check_index_in_an_index(params: &Parameters, root: &Token, out: &m
             out,
             place.id(),
             9006,
-            "Bash 5.2 to 5.3.2 can't read an index in an index here. Use ${..} around the inner array.",
+            "Bash 5.2 to 5.3.2 can't read an index in an index here. Use $((..)) around the inner array.",
         );
     };
     // The key of an associative array is a text.
@@ -251,10 +252,16 @@ fn expansions_and_nested_indices(
     expression: &Token,
     is_associative: impl Fn(&str) -> bool,
 ) -> (bool, Vec<&Token>) {
+    #[derive(Clone, Copy, PartialEq)]
+    enum In {
+        TheExpression,
+        AnIndex,
+        AKey,
+    }
     let mut has_expansion = false;
     let mut nested = Vec::new();
-    let mut left = vec![(expression, false)];
-    while let Some((t, is_in_an_index)) = left.pop() {
+    let mut left = vec![(expression, In::TheExpression)];
+    while let Some((t, place)) = left.pop() {
         let (has_an_index, is_a_key) = match &*t.inner {
             InnerToken::T_DollarBraced { .. }
             | InnerToken::T_DollarExpansion(_)
@@ -275,44 +282,64 @@ fn expansions_and_nested_indices(
             }
             _ => (false, false),
         };
-        if has_an_index && is_in_an_index {
+        if has_an_index && place == In::AnIndex {
             nested.push(t);
         }
-        if !(has_an_index && is_a_key) {
-            t.inner
-                .for_each_child(|child| left.push((child, is_in_an_index || has_an_index)));
-        }
+        let inside = match place {
+            In::AKey => In::AKey,
+            _ if has_an_index && is_a_key => In::AKey,
+            _ if has_an_index => In::AnIndex,
+            _ => place,
+        };
+        t.inner.for_each_child(|child| left.push((child, inside)));
     }
     (has_expansion, nested)
 }
 
 /// Whether an operand of `[[ .. -gt .. ]]` has an array with an index in the index of another one.
-/// An expansion gives a value, and bash takes text in single quotes as it is.
+/// An expansion gives a value. Bash finds no index where the `[` stands in single quotes.
 fn has_an_index_in_an_index(operand: &Token, is_associative: impl Fn(&str) -> bool) -> bool {
-    let mut text = String::new();
+    enum Bracket {
+        Index,
+        Key,
+        Other,
+    }
+    // The characters, and whether each stands in single quotes.
+    let mut text = Vec::new();
     let mut pending = vec![operand];
     while let Some(part) = pending.pop() {
+        let mut add = |part: &str, is_quoted| text.extend(part.chars().map(|c| (c, is_quoted)));
         match &*part.inner {
             InnerToken::T_NormalWord(parts) | InnerToken::T_DoubleQuoted(parts) => {
                 pending.extend(parts.iter().rev());
             }
-            InnerToken::T_Literal(literal) | InnerToken::T_Glob(literal) => text.push_str(literal),
+            InnerToken::T_Literal(literal) | InnerToken::T_Glob(literal) => add(literal, false),
+            InnerToken::T_SingleQuoted(literal) | InnerToken::T_DollarSingleQuoted(literal) => {
+                add(literal, true);
+            }
             // The value can be a name.
-            InnerToken::T_DollarBraced { .. } => text.push('_'),
-            _ => text.push(' '),
+            InnerToken::T_DollarBraced { .. } => add("_", false),
+            _ => add(" ", false),
         }
     }
-    // For each open `[`, whether it is the index of an array with numbers.
     let mut open = Vec::new();
     let mut name = String::new();
-    for character in text.chars() {
+    for (character, is_quoted) in text {
         match character {
             '[' => {
                 let has_an_index = !name.is_empty();
-                if has_an_index && open.contains(&true) {
+                let is_in_a_key = open.iter().any(|bracket| matches!(bracket, Bracket::Key));
+                let is_in_an_index = open.iter().any(|bracket| matches!(bracket, Bracket::Index));
+                if has_an_index && is_in_an_index && !is_in_a_key {
                     return true;
                 }
-                open.push(has_an_index && !is_associative(&name));
+                open.push(if !has_an_index || is_quoted {
+                    Bracket::Other
+                } else if is_associative(&name) {
+                    Bracket::Key
+                } else {
+                    Bracket::Index
+                });
             }
             ']' => {
                 open.pop();
@@ -406,7 +433,8 @@ fn trap_action(dialect: Dialect, token: &Token) -> Option<String> {
     })
 }
 
-fn trap(dialect: Dialect, token: &Token) -> Option<(String, Vec<String>)> {
+/// What a `trap` sets for which signals. The action is `None` where it takes the trap away.
+fn trap_or_reset(dialect: Dialect, token: &Token) -> Option<(Option<String>, Vec<String>)> {
     let InnerToken::T_SimpleCommand { words, .. } = &*token.inner else {
         return None;
     };
@@ -418,11 +446,19 @@ fn trap(dialect: Dialect, token: &Token) -> Option<(String, Vec<String>)> {
     if action == "--" {
         action = trap_action(dialect, args.next()?)?;
     }
-    if action.is_empty() || action == "-" {
-        return None;
-    }
     let signals: Option<Vec<_>> = args.map(get_literal_string).collect();
-    Some((action, signals?))
+    let signals = signals?;
+    // `trap EXIT`
+    if signals.is_empty() {
+        return Some((None, vec![action]));
+    }
+    let has_an_action = !action.is_empty() && action != "-";
+    Some((has_an_action.then_some(action), signals))
+}
+
+fn trap(dialect: Dialect, token: &Token) -> Option<(String, Vec<String>)> {
+    let (action, signals) = trap_or_reset(dialect, token)?;
+    Some((action?, signals))
 }
 
 /// Whether a `kill` only passes the signal on to a shell of the script, as `kill -INT $$` does. A
@@ -503,7 +539,7 @@ fn parse_action(dialect: Dialect, action: &str) -> Option<Token> {
     })
 }
 
-/// The commands below `root`, without those of a function that is only defined there and of what
+/// The commands below `root` in order, without those of a function that is only defined there and of what
 /// `is_left_out` says.
 fn commands_below(root: &Token, is_left_out: impl Fn(&Token) -> bool) -> Vec<&Token> {
     let mut commands = Vec::new();
@@ -515,7 +551,9 @@ fn commands_below(root: &Token, is_left_out: impl Fn(&Token) -> bool) -> Vec<&To
         if matches!(&*t.inner, InnerToken::T_SimpleCommand { .. }) {
             commands.push(t);
         }
+        let from = pending.len();
         t.inner.for_each_child(|child| pending.push(child));
+        pending[from..].reverse();
     }
     commands
 }
@@ -560,14 +598,21 @@ fn is_exit(signal: &str) -> bool {
     matches!(signal, "EXIT" | "0")
 }
 
-/// What the functions of the script do about cleanup, by name.
-struct Functions {
+/// The functions that clean up, by name.
+struct Cleanups {
     /// Those that clean up, in a command of their own or in a function that they call.
     cleaning: HashSet<String>,
     /// Those that set an EXIT trap that cleans up, for the shell that calls them.
     covering: HashSet<String>,
-    /// Those that do nothing any more when the script ends.
+    /// Those that count as empty.
     emptied: HashSet<String>,
+}
+
+/// What the functions of the script do about cleanup.
+struct Functions {
+    as_written: Cleanups,
+    /// The same without those that do nothing any more when the script ends, where there are some.
+    at_the_end: Option<Cleanups>,
 }
 
 impl Functions {
@@ -582,55 +627,57 @@ impl Functions {
             t.inner.for_each_child(|child| pending.push(child));
             pending[from..].reverse();
         }
+        let emptied = emptied_functions(params, root, &definitions);
+        let as_written = Cleanups::of(params, &definitions, &HashSet::new());
+        let at_the_end =
+            (!emptied.is_empty()).then(|| Cleanups::of(params, &definitions, &emptied));
+        Self {
+            as_written,
+            at_the_end,
+        }
+    }
+}
+
+impl Cleanups {
+    fn of(
+        params: &Parameters,
+        definitions: &[(&str, &Token, &Token)],
+        emptied: &HashSet<String>,
+    ) -> Self {
+        let mut definitions = definitions.to_vec();
+        definitions.retain(|(name, ..)| !emptied.contains(*name));
+        let in_a_subshell = |t: &Token| runs_in_a_subshell(params, t);
         // With those that call one of them, and so on.
-        let with_callers = |definitions: &[(&str, &Token, &Token)],
-                            is_one: &dyn Fn(&Token) -> bool,
-                            is_left_out: &dyn Fn(&Token) -> bool| {
-            let mut others = Vec::new();
-            let mut found = HashSet::new();
-            for (name, _, body) in definitions {
-                if is_one(body) {
-                    found.insert((*name).to_string());
-                } else {
-                    let commands = commands_below(body, is_left_out);
-                    let with_name = |command| Some((get_command_name(command)?, command));
-                    let calls: Vec<_> = commands.into_iter().filter_map(with_name).collect();
-                    others.push((*name, *body, calls));
-                }
-            }
-            loop {
-                let before = found.len();
-                for (name, body, calls) in &others {
-                    let is_one = |(call, command): &(String, &Token)| {
-                        found.contains(call) && can_run(params, body, command)
-                    };
-                    if calls.iter().any(is_one) {
-                        found.insert((*name).to_string());
+        let with_callers =
+            |definitions: &[(&str, &Token, &Token)],
+             is_one: &dyn Fn(&Token, &HashSet<String>) -> bool| {
+                let mut found = HashSet::new();
+                loop {
+                    let before = found.len();
+                    for (name, _, body) in definitions {
+                        if !found.contains(*name) && is_one(body, &found) {
+                            found.insert((*name).to_string());
+                        }
+                    }
+                    if found.len() == before {
+                        return found;
                     }
                 }
-                if found.len() == before {
-                    return found;
-                }
-            }
-        };
-        let cleaning = with_callers(
-            &definitions,
-            &|body| cleans_up(body, &is_called_cleanup),
-            &|_| false,
-        );
-        let in_a_subshell = |t: &Token| runs_in_a_subshell(params, t);
-        let sets_an_exit_trap = |body: &Token| {
-            commands_below(body, in_a_subshell).iter().any(|command| {
-                trap(params.dialect, command).is_some_and(|(action, signals)| {
-                    signals.iter().any(|signal| is_exit(signal))
+            };
+        let mut found = Self {
+            cleaning: with_callers(&definitions, &|body, cleaning| {
+                let calls_one = |command: &Token| {
+                    get_command_name(command).is_some_and(|name| cleaning.contains(&name))
                         && can_run(params, body, command)
-                        && parse_action(params.dialect, &action).is_some_and(|root| {
-                            cleans_up(&root, &|name| {
-                                is_called_cleanup(name) || cleaning.contains(name)
-                            })
-                        })
-                })
-            })
+                };
+                let is_called_cleanup =
+                    |name: &str| is_called_cleanup(name) && !emptied.contains(name);
+                cleans_up(body, &is_called_cleanup)
+                    || !cleaning.is_empty()
+                        && commands_below(body, |_| false).into_iter().any(calls_one)
+            }),
+            covering: HashSet::new(),
+            emptied: emptied.clone(),
         };
         // In `arm() { trap .. EXIT; }; arm() { :; }; arm` no call reaches the first `arm`.
         let is_called = |body: &Token| !is_unreachable(params, body);
@@ -638,16 +685,69 @@ impl Functions {
             .iter()
             .filter_map(|(name, _, body)| is_called(body).then_some(*name))
             .collect();
-        let mut not_replaced = definitions.clone();
-        not_replaced.retain(|(name, _, body)| is_called(body) || !called.contains(name));
-        let covering = with_callers(&not_replaced, &sets_an_exit_trap, &in_a_subshell);
-        let emptied = emptied_functions(params, root, &definitions);
-        Self {
-            cleaning,
-            covering,
-            emptied,
-        }
+        definitions.retain(|(name, _, body)| is_called(body) || !called.contains(name));
+        found.covering = with_callers(&definitions, &|body, covering| {
+            let commands = commands_below(body, in_a_subshell);
+            let commands = commands.into_iter().map(Some);
+            found.leave_an_exit_trap(params, body, commands, covering)
+        });
+        found
     }
+
+    /// Whether the commands of `scope` leave an EXIT trap that cleans up, their own or that of a
+    /// function in `covering`. `None` stands for what a subshell runs.
+    ///
+    /// `trap - EXIT` right behind it takes it away. With work in between, the trap was there for
+    /// that work, as in `trap .. EXIT; make x; trap - EXIT`.
+    fn leave_an_exit_trap<'a>(
+        &self,
+        params: &Parameters,
+        scope: &Token,
+        commands: impl Iterator<Item = Option<&'a Token>>,
+        covering: &HashSet<String>,
+    ) -> bool {
+        let is_a_cleanup = |name: &str| {
+            !self.emptied.contains(name)
+                && (is_called_cleanup(name) || self.cleaning.contains(name))
+        };
+        let mut has_one = false;
+        for command in commands {
+            let Some(command) = command else {
+                if has_one {
+                    return true;
+                }
+                continue;
+            };
+            let at_exit = trap_or_reset(params.dialect, command)
+                .filter(|(_, signals)| signals.iter().any(|signal| is_exit(signal)));
+            if let Some((action, _)) = at_exit {
+                let action = action.and_then(|action| parse_action(params.dialect, &action));
+                if action.is_some_and(|root| cleans_up(&root, &is_a_cleanup)) {
+                    has_one |= can_run(params, scope, command);
+                } else if always_runs_in(params, scope, command) {
+                    has_one = false;
+                }
+                continue;
+            }
+            let name = get_command_name(command);
+            if name.as_ref().is_some_and(|name| covering.contains(name))
+                && can_run(params, scope, command)
+            {
+                has_one = true;
+            } else if has_one && name.as_deref() != Some("trap") {
+                return true;
+            }
+        }
+        has_one
+    }
+}
+
+/// Whether the shell runs `command` each time that it runs `scope`, as far as it comes.
+fn always_runs_in(params: &Parameters, scope: &Token, command: &Token) -> bool {
+    path_iter(params, command)
+        .skip(1)
+        .take_while(|parent| parent.id() != scope.id())
+        .all(always_runs_what_it_holds)
 }
 
 /// Whether the shell comes to a command of the function or subshell `scope`, unlike in
@@ -700,14 +800,25 @@ fn emptied_functions(
             emptied.remove(*name);
         }
     }
-    if !emptied.is_empty() {
-        root.visit_preorder(&mut |t| {
-            if matches!(&*t.inner, InnerToken::T_SimpleCommand { .. })
-                && let Some(name) = get_command_name(t)
-            {
-                emptied.remove(&name);
+    // What the script runs, and the functions that it calls.
+    let mut pending = vec![root];
+    let mut called = HashSet::new();
+    while !emptied.is_empty()
+        && let Some(t) = pending.pop()
+    {
+        for name in commands_below(t, |_| false)
+            .into_iter()
+            .filter_map(get_command_name)
+        {
+            emptied.remove(&name);
+            let bodies = definitions
+                .iter()
+                .filter(|(function, ..)| *function == name);
+            let bodies: Vec<_> = bodies.map(|(_, _, body)| *body).collect();
+            if called.insert(name) {
+                pending.extend(bodies);
             }
-        });
+        }
     }
     emptied
 }
@@ -742,8 +853,8 @@ struct Trap<'a> {
 struct Scope<'a> {
     root: &'a Token,
     traps: Vec<Trap<'a>>,
-    /// The simple commands so far.
-    commands: Vec<&'a Token>,
+    /// The simple commands so far, and `None` for what a subshell runs.
+    commands: Vec<Option<&'a Token>>,
     pending: Vec<&'a Token>,
     /// The signal traps of the scopes in here that found no cleanup at exit there.
     from_inside: Vec<&'a Token>,
@@ -764,31 +875,19 @@ impl<'a> Scope<'a> {
 }
 
 impl Functions {
-    /// Whether one of the `traps` of a scope cleans up at exit, or a function that is called there
-    /// sets one that does.
+    /// Whether the commands of a scope leave an EXIT trap that cleans up.
     fn clean_up_at_exit(
         &self,
         params: &Parameters,
         scope: &Token,
-        traps: &[Trap],
-        commands: &[&Token],
+        commands: &[Option<&Token>],
     ) -> bool {
-        let is_the_script = scope.id() == params.root.id();
-        let is_a_cleanup = |name: &str| {
-            (is_called_cleanup(name) || self.cleaning.contains(name))
-                && !(is_the_script && self.emptied.contains(name))
+        let cleanups = if scope.id() == params.root.id() {
+            self.at_the_end.as_ref().unwrap_or(&self.as_written)
+        } else {
+            &self.as_written
         };
-        let has_a_trap = traps.iter().any(|trap| {
-            trap.signals.iter().any(|signal| is_exit(signal))
-                && can_run(params, scope, trap.token)
-                && parse_action(params.dialect, &trap.action)
-                    .is_some_and(|root| cleans_up(&root, &is_a_cleanup))
-        });
-        let is_covering = |command: &&Token| {
-            get_command_name(command).is_some_and(|name| self.covering.contains(&name))
-                && can_run(params, scope, command)
-        };
-        has_a_trap || !self.covering.is_empty() && commands.iter().any(is_covering)
+        cleanups.leave_an_exit_trap(params, scope, commands.iter().copied(), &cleanups.covering)
     }
 }
 
@@ -804,11 +903,14 @@ pub(super) fn check_cleanup_traps(params: &Parameters, root: &Token, out: &mut O
             if matches!(&*token.inner, InnerToken::T_Function { .. })
                 || runs_in_a_subshell(params, token)
             {
+                if !matches!(&*token.inner, InnerToken::T_Function { .. }) {
+                    scope.commands.push(None);
+                }
                 scopes.push(Scope::new(token));
                 continue;
             }
             if matches!(&*token.inner, InnerToken::T_SimpleCommand { .. }) {
-                scope.commands.push(token);
+                scope.commands.push(Some(token));
             }
             if let Some((action, signals)) = trap(params.dialect, token) {
                 scope.traps.push(Trap {
@@ -835,7 +937,7 @@ pub(super) fn check_cleanup_traps(params: &Parameters, root: &Token, out: &mut O
         let is_function = matches!(&*root.inner, InnerToken::T_Function { .. });
         // Parsed once, and only when asked.
         let cleans_up_at_exit =
-            LazyCell::new(|| functions.clean_up_at_exit(params, root, &traps, &commands));
+            LazyCell::new(|| functions.clean_up_at_exit(params, root, &commands));
         let mut uncovered = from_inside;
         for trap in &traps {
             // RETURN and ERR are no signals: the trap also runs when a function returns or a
@@ -919,6 +1021,29 @@ mod tests {
             (format!("{ARM}; {INT}; exit; arm"), true),
             (format!("{INT}; f() {{ {EXIT}; }}; \"$1\""), true),
             (format!("f() {{ {INT}; {EXIT}; }}; \"$1\""), false),
+            // The trap is gone before there is any work.
+            (format!("{ARM}; {INT}; arm; trap - EXIT"), true),
+            (format!("{INT}; {EXIT}; trap - EXIT"), true),
+            (format!("{INT}; {EXIT}; trap 0"), true),
+            (format!("{INT}; {EXIT}; trap 'echo a' EXIT"), true),
+            (
+                format!("arm() {{ {EXIT}; trap '' EXIT; }}; {INT}; arm"),
+                true,
+            ),
+            (format!("{INT}; {EXIT}; trap - INT"), false),
+            (format!("{INT}; {EXIT}; make; trap - EXIT"), false),
+            (format!("{INT}; {EXIT}; (make); trap - EXIT"), false),
+            (format!("{INT}; {EXIT}; a && trap - EXIT"), false),
+            (format!("{INT}; {EXIT}; trap - EXIT; {EXIT}"), false),
+            // What the EXIT trap calls does nothing any more.
+            (
+                format!("a() {{ rm \"$tmp\"; }}; b() {{ a; }}; a() {{ :; }}; trap b EXIT; {INT}"),
+                true,
+            ),
+            (
+                format!("a() {{ rm \"$tmp\"; }}; b() {{ a; }}; trap b EXIT; {INT}"),
+                false,
+            ),
         ] {
             assert_eq!(codes(&script, &[]).contains(&9002), expected, "{script}");
         }
@@ -948,6 +1073,10 @@ mod tests {
             "[[ a[b[0]]+1 -gt 1 ]]",
             "[[ $n[b[0]] -gt 1 ]]",
             "declare -A m; [[ a[m[k]] -gt 1 ]]",
+            "declare -A m; echo $(( a[b[0]] + m[$i] ))",
+            "[[ a['b[0]'] -gt 1 ]]",
+            "[[ a[$'b[0]'] -gt 1 ]]",
+            "[[ 'a'[b[0]] -gt 1 ]]",
         ] {
             assert!(codes(script, &[]).contains(&9006), "{script}");
         }
@@ -971,6 +1100,10 @@ mod tests {
             "[[ 'a[b[0]]' -gt 1 ]]",
             "[[ a[b[0]] = x ]]",
             "declare -A m; [[ m[k[0]] -eq 0 ]]",
+            "declare -A m; [[ m[a[b[0]]] -eq 0 ]]",
+            "declare -A m; echo $(( m[a[b[0]]] + $i ))",
+            "[[ 0+'a[b[0]]' -gt 1 ]]",
+            "[[ 'a[b'[0]] -gt 1 ]]",
         ] {
             assert!(!codes(script, &[]).contains(&9006), "{script}");
         }

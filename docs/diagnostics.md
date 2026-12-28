@@ -171,14 +171,15 @@ these as an expansion of `a`.
 A warning for an index in an index, in an arithmetic expression where the shell also expands something:
 
 ```sh
-echo "$((a[b[0]] + ${1:-0}))"    # SC9006 at `b[0]`: write a[${b[0]}]
+echo "$((a[b[0]] + ${1:-0}))"    # SC9006 at `b[0]`: write a[$((b[0]))]
 echo "$((a[b[0]] + 1))"          # nothing is expanded here
 [[ a[b[0]] -gt 1 ]]              # SC9006, with or without an expansion
 ```
 
 The script is valid. Bash 5.2 to 5.3.2 stops at it with "invalid arithmetic operator", because it puts
 backslashes before the brackets of `b[0]` and doesn't take them out again. Patch 3 of bash 5.3 fixes that.
-Bash 4.0 to 5.1 has no such error. `a[${b[0]}]` works in all of them.
+Bash 4.0 to 5.1 has no such error. `a[$((b[0]))]` works in all of them, also where `b[0]` is not set.
+Then `a[${b[0]}]` stops at the empty index.
 
 The check is for bash scripts. It leaves `let`, `${a[b[0]]}` and associative arrays alone, which work.
 

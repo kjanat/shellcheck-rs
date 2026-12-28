@@ -2320,7 +2320,7 @@ fn an_array_is_one_on_the_paths_that_make_it_one() {
     for (script, expected) in [
         ("a=x; echo \"$a\"; a=(1 2)", vec![]),
         ("a=(1 2); echo \"$a\"", vec![2128]),
-        ("a=(1 2); f() { local a=x; echo \"$a\"; }", vec![2178, 2128]),
+        ("a=(1 2); f() { local a=x; echo \"$a\"; }", vec![]),
     ] {
         assert_eq!(
             array_warnings(&format!("{without}{script}")),
@@ -2943,6 +2943,26 @@ fn a_here_document_in_a_trap_has_its_place_in_the_script() {
         ..ParseSpec::default()
     };
     assert!(!parse_script_detailed(&spec).here_documents[0].has_end_token);
+
+    let documents = |script: &str| {
+        let spec = ParseSpec {
+            script: script.into(),
+            ..ParseSpec::default()
+        };
+        parse_script_detailed(&spec).here_documents
+    };
+    // The text of the trap has no places of its own, and both documents are there.
+    let both = documents("trap $'cat <<A\\nx\\nA\\ncat <<B\\ny\\nB\\n' EXIT\n");
+    let ends: Vec<_> = both.iter().map(|document| &document.end_token).collect();
+    assert_eq!(ends, ["A", "B"]);
+    // The parser reads an index twice.
+    assert_eq!(documents("a[$(cat <<E\n1\nE\n)]=x\n").len(), 1);
+    // A document without text starts where it ends.
+    let empty = &documents("echo `cat <<E\\\n`\n")[0].text;
+    assert_eq!(
+        (empty.0.line, empty.0.column),
+        (empty.1.line, empty.1.column)
+    );
 }
 
 /// bash, ksh and mksh leave the other elements of `a` as they are. zsh, osh and yash replace it.
@@ -2985,5 +3005,47 @@ fn a_function_writes_to_the_variable_of_its_caller_until_it_has_its_own() {
         found.retain(|code| [2128, 2178, 2179].contains(code));
         // The assignment of an array to a variable that holds text is no mistake.
         assert_eq!(found, expected, "{script}");
+    }
+}
+
+/// Without the data flow, an array of a subshell or a function ends with it all the same.
+#[test]
+fn an_array_ends_with_its_scope_without_the_data_flow() {
+    for (script, expected) in [
+        ("a=text; (a=(1 2)); echo \"$a\"", false),
+        ("a=text; f() { local a=(1 2); }; f; echo \"$a\"", false),
+        ("a=(1 2); f() { local a=text; echo \"$a\"; }; f", false),
+        ("a=(1 2); f() { local a=text; }; f; echo \"$a\"", true),
+        ("a=(1 2); (a=(3)); echo \"$a\"", true),
+        ("f() { a=(1 2); }; f; echo \"$a\"", true),
+    ] {
+        let script = format!("# shellcheck extended-analysis=false\n{script}");
+        let found = codes_as(Some(Dialect::Bash), &script).contains(&2128);
+        assert_eq!(found, expected, "{script}");
+    }
+}
+
+/// `exit` leaves the function after the `always` group, also with a command behind it.
+#[test]
+fn a_dead_command_after_exit_does_not_go_on_after_always() {
+    for (first, is_dead) in [
+        ("exit", true),
+        ("exit; :", true),
+        ("return; :", true),
+        ("a && exit; :", false),
+        ("if a; then exit; else return; fi; :", true),
+    ] {
+        let script = format!("f() {{ {{ {first}; }} always {{ b; }}; echo after; }}; f");
+        let spec = CheckSpec {
+            script: script.clone(),
+            ..CheckSpec::default()
+        };
+        let result = check_script_as(Rc::new(NoExternalSources), &spec, Some(Dialect::Zsh));
+        let at = i64::try_from(script.find("echo after").unwrap()).unwrap() + 1;
+        let found = result
+            .comments
+            .iter()
+            .any(|found| found.comment.code == 2317 && found.start.column == at);
+        assert_eq!(found, is_dead, "{script}");
     }
 }

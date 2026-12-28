@@ -5,12 +5,14 @@ use crate::analyzer_lib::DataType;
 use crate::analyzer_lib::Out;
 use crate::analyzer_lib::Parameters;
 use crate::analyzer_lib::Scope;
+use crate::analyzer_lib::Scope as StackScope;
 use crate::analyzer_lib::StackData;
 use crate::analyzer_lib::err;
 use crate::analyzer_lib::get_associative_arrays;
 use crate::analyzer_lib::get_path;
 use crate::analyzer_lib::info;
 use crate::analyzer_lib::is_true_assignment_source;
+use crate::analyzer_lib::makes_local;
 use crate::analyzer_lib::style;
 use crate::analyzer_lib::warn;
 use crate::analyzer_lib::warn_with_fix;
@@ -112,7 +114,8 @@ pub(super) fn check_subshell_assignment(params: &Parameters, _root: &Token, out:
 /// Goes by the data flow. Without it, an array is one from its assignment to the end of the script.
 pub(super) fn check_array_without_index(params: &Parameters, root: &Token, out: &mut Out) {
     let Some(analysis) = &params.cfg_analysis else {
-        return arrays_by_order(params, params.dialect.arrays_that_need_an_index(), out);
+        let from_the_start = params.dialect.arrays_that_need_an_index();
+        return arrays_by_order(params, from_the_start, true, out);
     };
     let effects = analysis.graph.effects();
     let effects_of = |id| effects.get(&id).into_iter().flatten();
@@ -172,14 +175,26 @@ fn warn_about_assigned_array(place: &Token, mode: AssignmentMode, out: &mut Out)
     }
 }
 
-/// `checkArrayWithoutIndex`.
+/// What the end of a scope brings back.
+enum Before<'a> {
+    /// The arrays before a subshell.
+    Subshell(HashSet<&'a str>),
+    /// The variables of a function itself, and whether one of that name was an array before.
+    Function(HashMap<&'a str, bool>),
+    Other,
+}
+
+/// `checkArrayWithoutIndex`. For upstream, an array of a function or a subshell is one in the rest
+/// of the script too. With `has_scopes` it ends there.
 pub(super) fn arrays_by_order(
     params: &Parameters,
     from_the_start: impl Iterator<Item = &'static str>,
+    has_scopes: bool,
     out: &mut Out,
 ) {
     // doVariableFlowAnalysis readF writeF defaultSet (variableFlow params)
     let mut arrays: HashSet<&str> = from_the_start.collect();
+    let mut scopes = Vec::new();
     for sd in &params.variable_flow {
         match sd {
             StackData::Reference(_base, place, _name) => {
@@ -191,26 +206,56 @@ pub(super) fn arrays_by_order(
                     warn_about_expanded_array(place, out);
                 }
             }
-            StackData::Assignment(_base, place, name, dt) => match (dt, &*place.inner) {
-                // writeF _ (T_Assignment id mode name [] _) _ (DataString _)
-                (DataType::DataString(_), InnerToken::T_Assignment { mode, indices, .. })
-                    if indices.is_empty() =>
+            StackData::Assignment(base, place, name, dt) => {
+                let function = scopes.iter_mut().rev().find_map(|scope| match scope {
+                    Before::Function(own) => Some(own),
+                    _ => None,
+                });
+                if let Some(own) = function
+                    && !own.contains_key(name.as_str())
+                    && makes_local(params, base)
                 {
-                    if arrays.contains(name.as_str()) {
-                        warn_about_assigned_array(place, *mode, out);
+                    own.insert(name, arrays.remove(name.as_str()));
+                }
+                match (dt, &*place.inner) {
+                    // writeF _ (T_Assignment id mode name [] _) _ (DataString _)
+                    (DataType::DataString(_), InnerToken::T_Assignment { mode, indices, .. })
+                        if indices.is_empty() =>
+                    {
+                        if arrays.contains(name.as_str()) {
+                            warn_about_assigned_array(place, *mode, out);
+                        }
+                    }
+                    // writeF _ t name (DataArray _)
+                    (DataType::DataArray(_), _) => {
+                        arrays.insert(name);
+                    }
+                    // writeF _ expr name _
+                    (DataType::DataString(_), _) if is_indexed(place) => {
+                        arrays.insert(name);
+                    }
+                    (DataType::DataString(_), _) => {
+                        arrays.remove(name.as_str());
                     }
                 }
-                // writeF _ t name (DataArray _)
-                (DataType::DataArray(_), _) => {
-                    arrays.insert(name);
+            }
+            StackData::StackScope(scope) if has_scopes => scopes.push(match scope {
+                StackScope::SubshellScope(_) => Before::Subshell(arrays.clone()),
+                StackScope::FunctionScope => Before::Function(HashMap::new()),
+                StackScope::NoneScope => Before::Other,
+            }),
+            StackData::StackScopeEnd if has_scopes => match scopes.pop() {
+                Some(Before::Subshell(before)) => arrays = before,
+                Some(Before::Function(own)) => {
+                    for (name, was_an_array) in own {
+                        if was_an_array {
+                            arrays.insert(name);
+                        } else {
+                            arrays.remove(name);
+                        }
+                    }
                 }
-                // writeF _ expr name _
-                (DataType::DataString(_), _) if is_indexed(place) => {
-                    arrays.insert(name);
-                }
-                (DataType::DataString(_), _) => {
-                    arrays.remove(name.as_str());
-                }
+                _ => {}
             },
             StackData::StackScope(_) | StackData::StackScopeEnd => {}
         }

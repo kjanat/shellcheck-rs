@@ -217,6 +217,8 @@ struct HereDocBody {
     word: (Position, Position),
     /// As [`HereDocumentPlace::text`].
     text: (Position, Position),
+    /// Where the parser that read it had its word. In a trap that can be another place than `word`.
+    read_at: Position,
     has_end_token: bool,
 }
 
@@ -2107,14 +2109,14 @@ fn here_documents_of(p: &Parser) -> Vec<HereDocumentPlace> {
     let mut words = std::collections::BTreeSet::new();
     let documents = p.heredoc_bodies.iter();
     documents
+        // An index is read twice.
+        .filter(|body| words.insert([body.word.0, body.read_at].map(|at| (at.line, at.column))))
         .map(|body| HereDocumentPlace {
             word: in_the_file(body.word),
             end_token: body.delim.clone(),
             text: in_the_file(body.text),
             has_end_token: body.has_end_token,
         })
-        // An index is read twice.
-        .filter(|document| words.insert((document.word.0.line, document.word.0.column)))
         .collect()
 }
 
