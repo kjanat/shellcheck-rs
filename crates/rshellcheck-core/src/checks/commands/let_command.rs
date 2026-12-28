@@ -5,10 +5,11 @@
 use crate::checks::commands::CommandCheck;
 use crate::checks::commands::CommandName::Exactly;
 use crate::checks::finding::style;
+use crate::shells::feature::Feature;
 
 pub fn check_let_usage() -> CommandCheck {
     CommandCheck::new(Exactly("let"), |params, t, out| {
-        if params.dialect.has_arithmetic_commands() && params.dialect.has_command("let") {
+        if params.dialect.has(Feature::ArithmeticCommands) && params.dialect.has_command("let") {
             style(
                 out,
                 t.id(),

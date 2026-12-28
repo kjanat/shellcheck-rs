@@ -17,6 +17,7 @@ use crate::script::literals::is_literal;
 use crate::script::tree::ConditionType;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
+use crate::shells::feature::Feature;
 
 /// Two tests of one value against two constants.
 struct TwoConstants {
@@ -136,25 +137,22 @@ enum Reader {
 
 impl Reader {
     /// Whether `010` is 8 here, as each shell answered.
-    const fn reads_octal(self, dialect: Dialect) -> bool {
-        match self {
-            Self::Test(ConditionType::SingleBracket) => matches!(dialect, Dialect::Posh),
-            Self::Test(ConditionType::DoubleBracket) => {
-                matches!(dialect, Dialect::Bash | Dialect::Osh | Dialect::Brush)
-            }
-            Self::Arithmetic => !matches!(dialect, Dialect::Ksh | Dialect::Mksh | Dialect::Zsh),
-        }
+    fn reads_octal(self, dialect: Dialect) -> bool {
+        dialect.has(match self {
+            Self::Test(ConditionType::SingleBracket) => Feature::OctalInSingleBrackets,
+            Self::Test(ConditionType::DoubleBracket) => Feature::OctalInDoubleBrackets,
+            Self::Arithmetic => Feature::OctalInArithmetic,
+        })
     }
 
     /// Whether an empty text is 0 here, as each shell answered. The others refuse it.
-    const fn reads_empty_as_zero(self, dialect: Dialect) -> bool {
+    fn reads_empty_as_zero(self, dialect: Dialect) -> bool {
         match self {
-            Self::Test(ConditionType::SingleBracket) => matches!(
-                dialect,
-                Dialect::Ksh | Dialect::Mksh | Dialect::Oksh | Dialect::Loksh | Dialect::Zsh
-            ),
+            Self::Test(ConditionType::SingleBracket) => {
+                dialect.has(Feature::EmptyIsZeroInSingleBrackets)
+            }
             Self::Test(ConditionType::DoubleBracket) => {
-                !matches!(dialect, Dialect::BusyboxSh | Dialect::Yash)
+                dialect.has(Feature::EmptyIsZeroInDoubleBrackets)
             }
             Self::Arithmetic => true,
         }
@@ -176,11 +174,8 @@ impl Reader {
     /// The value of a written number, which is a sign and digits. `None` where the shell refuses it.
     fn read(self, dialect: Dialect, (negative, digits): (bool, String)) -> Option<Value> {
         let is_test_command = matches!(self, Self::Test(ConditionType::SingleBracket));
-        // `[ ]` refuses a number outside -2^63 to 2^63 - 1 in bash and dash. `[[ ]]` and `(( ))`
-        // wrap around in bash, so two such numbers can be the same one. The other shells were not
-        // asked.
-        let refuses_a_large_one =
-            is_test_command && matches!(dialect, Dialect::Bash | Dialect::Dash);
+        // `[[ ]]` and `(( ))` wrap around in bash, so two such numbers can be the same one.
+        let refuses_a_large_one = is_test_command && dialect.has(Feature::TestRefusesLargeNumbers);
         let large = (!refuses_a_large_one).then_some(Value::Unknown);
         // 2^63 has 22 digits in octal.
         if digits.trim_start_matches('0').len() > 22 {
@@ -189,8 +184,7 @@ impl Reader {
         let digits = self.number(dialect, &digits)?;
         let sign = if negative { "-" } else { "" };
         match format!("{sign}0{digits}").parse() {
-            // Dash reads -2^63 as -2^63 + 1 in `$(( ))`, and mksh has fewer bits.
-            Ok(i64::MIN) if dialect != Dialect::Bash && !refuses_a_large_one => large,
+            Ok(i64::MIN) if !dialect.has(Feature::SmallestNumber) && !refuses_a_large_one => large,
             Ok(value) => Some(Value::Known(value)),
             Err(_) => large,
         }
@@ -251,8 +245,7 @@ fn can_equal_both(
         return true;
     };
     if !are_numbers {
-        // Bash reads `$'\cA'` as the byte 1. The other shells were not asked.
-        let control_characters = params.dialect == Dialect::Bash;
+        let control_characters = params.dialect.has(Feature::ControlCharactersInQuotes);
         return match (
             comparable_literal_string(constant1, control_characters),
             comparable_literal_string(constant2, control_characters),

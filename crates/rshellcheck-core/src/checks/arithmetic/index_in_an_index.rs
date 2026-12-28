@@ -9,12 +9,15 @@ use crate::script::keywords::ARITHMETIC_BINARY_TEST_OPS;
 use crate::script::tree::ConditionType;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
-use crate::shells::dialect::Dialect;
+use crate::shells::feature::Feature;
 
 /// SC9006: `$((a[b[0]] + $i))`. Where the shell expands something in the expression, bash 5.2 to
 /// 5.3.2 puts backslashes before the brackets in an index, and then can't read `b\[0\]`.
 pub fn check_index_in_an_index(params: &Parameters, t: &Token, out: &mut Out) {
-    if params.dialect != Dialect::Bash {
+    if !(params.dialect)
+        .support(Feature::BreaksOnAnIndexInAnIndex)
+        .was_ever_there()
+    {
         return;
     }
     let report = |place: &Token, out: &mut Out| {

@@ -9,11 +9,10 @@ use crate::facts::context::Parameters;
 use crate::script::tree::Id;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
-use crate::shells::dialect::Dialect;
 
 /// The shells with `${variable//search/replace}`. For `sh` there is nothing to suggest.
 pub fn check_echo_sed() -> ForShell {
-    ForShell::new(|shell| shell != Dialect::Sh && !shell.lacks(3060), echo_sed)
+    ForShell::new(|shell| !shell.lacks(3060), echo_sed)
 }
 
 fn echo_sed(_params: &Parameters, t: &Token, out: &mut Out) {

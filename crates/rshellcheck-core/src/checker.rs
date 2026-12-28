@@ -28,6 +28,7 @@ use crate::script::tree::Id;
 use crate::script::which_shell::determine_dialect;
 use crate::script::which_shell::shell_from_filename;
 use crate::shells::dialect::Dialect;
+use crate::shells::feature::Feature;
 use std::rc::Rc;
 
 /// `checkScript` with the default interface: no sourced file is ever read, and
@@ -89,11 +90,13 @@ impl<'spec> ParsedScript<'spec> {
             },
             dialect,
         );
-        let is_for_bash = parsed.output.root.as_ref().is_some_and(|root| {
+        let refusals_are_known = parsed.output.root.as_ref().is_some_and(|root| {
             let fallback = shell_from_filename(&spec.filename);
-            dialect.unwrap_or_else(|| determine_dialect(fallback, root)) == Dialect::Bash
+            dialect
+                .unwrap_or_else(|| determine_dialect(fallback, root))
+                .has(Feature::RefusalsAreKnown)
         });
-        if is_for_bash {
+        if refusals_are_known {
             let mut errors = Vec::from_iter(parsed.syntax_error.take());
             for refusal in refusals_of_bash(&spec.script, &parsed) {
                 parsed.output.notes.push(refusal.note);

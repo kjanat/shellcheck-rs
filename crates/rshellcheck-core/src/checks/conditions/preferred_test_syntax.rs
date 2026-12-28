@@ -2,7 +2,6 @@
 //!
 //! SC2243, SC2244, SC2292, SC2338
 
-use crate::Dialect;
 use crate::checks::finding::Out;
 use crate::checks::finding::fix_with;
 use crate::checks::finding::replace_end;
@@ -16,6 +15,7 @@ use crate::script::literals::is_command_substitution;
 use crate::script::tree::ConditionType;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
+use crate::shells::feature::Feature;
 
 /// `checkRequireDoubleBracket` (optional: `require-double-brackets`): a tree
 /// check, since it does nothing at all outside the shells that have `[[ ]]`.
@@ -32,7 +32,7 @@ pub fn check_require_double_bracket(params: &Parameters, root: &Token, out: &mut
             _ => false,
         }
     }
-    if !params.dialect.has_double_brackets() {
+    if !params.dialect.has(Feature::DoubleBrackets) {
         return;
     }
     root.visit_preorder(&mut |t: &Token| {
@@ -66,10 +66,7 @@ pub fn check_require_double_bracket(params: &Parameters, root: &Token, out: &mut
 /// `checkRequireDoubleEquals` (optional: `require-double-equals`): a tree
 /// check, since it does nothing at all outside Bash.
 pub fn check_require_double_equals(params: &Parameters, root: &Token, out: &mut Out) {
-    if !matches!(
-        params.dialect,
-        Dialect::Bash | Dialect::Osh | Dialect::Brush
-    ) {
+    if !params.dialect.has(Feature::MadeForBashScripts) {
         return;
     }
     root.visit_preorder(&mut |t: &Token| {

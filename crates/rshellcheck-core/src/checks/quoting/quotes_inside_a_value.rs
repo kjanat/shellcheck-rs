@@ -15,11 +15,12 @@ use crate::regex_lib::mk_regex;
 use crate::script::tree::Id;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
+use crate::shells::feature::Feature;
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
 pub fn check_quotes_in_literals(params: &Parameters, _root: &Token, out: &mut Out) {
-    let suggestion = if params.dialect.has_arrays() {
+    let suggestion = if params.dialect.has(Feature::Arrays) {
         "Use an array."
     } else {
         "Rewrite using set/\"$@\" or functions."

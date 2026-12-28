@@ -11,11 +11,12 @@ use crate::facts::words::oversimplify_concat;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
 use crate::shells::dialect::Dialect;
+use crate::shells::feature::Feature;
 
 /// Every shell with arrays but ksh93.
 pub fn check_multi_dimensional_arrays() -> ForShell {
     ForShell::new(
-        |shell| shell != Dialect::Ksh && !shell.lacks(3030),
+        |shell| !shell.has(Feature::SeveralIndices) && !shell.lacks(3030),
         multi_dimensional_arrays,
     )
 }

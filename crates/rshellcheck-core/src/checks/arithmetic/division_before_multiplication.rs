@@ -10,6 +10,7 @@ use crate::facts::expansions::is_counting_reference;
 use crate::script::literals::get_literal_string;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
+use crate::shells::feature::Feature;
 
 /// Whether the value cannot be a fraction, also where the shell has them. `n` can be `1.5`.
 fn is_a_whole_number(params: &Parameters, t: &Token) -> bool {
@@ -61,7 +62,7 @@ pub fn check_div_before_mult(params: &Parameters, t: &Token, out: &mut Out) {
         let y = rhs;
         let is_whole = |t| is_a_whole_number(params, t);
         let loses_the_rest =
-            !params.dialect.calculates_with_fractions() || is_whole(divided) && is_whole(x);
+            !params.dialect.has(Feature::Fractions) || is_whole(divided) && is_whole(x);
         if loses_the_rest && x != y {
             info(
                 out,

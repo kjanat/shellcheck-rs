@@ -8,6 +8,7 @@ use crate::facts::context::Parameters;
 use crate::script::literals::get_literal_string;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
+use crate::shells::feature::Feature;
 
 pub fn check_suspicious_ifs(params: &Parameters, t: &Token, out: &mut Out) {
     let InnerToken::T_Assignment {
@@ -25,7 +26,7 @@ pub fn check_suspicious_ifs(params: &Parameters, t: &Token, out: &mut Out) {
     let Some(v) = get_literal_string(value) else {
         return;
     };
-    let has_dollar_single = params.dialect.has_ansi_c_quotes();
+    let has_dollar_single = params.dialect.has(Feature::AnsiCQuotes);
     let n = if has_dollar_single {
         "$'\\n'"
     } else {

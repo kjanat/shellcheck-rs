@@ -20,6 +20,7 @@ use crate::script::names::is_variable_name;
 use crate::script::tree::ConditionType;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
+use crate::shells::feature::Feature;
 
 pub fn check_number_comparisons(params: &Parameters, t: &Token, out: &mut Out) {
     let InnerToken::TC_Binary { typ, op, lhs, rhs } = &*t.inner else {
@@ -28,12 +29,12 @@ pub fn check_number_comparisons(params: &Parameters, t: &Token, out: &mut Out) {
     let typ = *typ;
     let op = op.as_str();
     let id = t.id();
-    // yash has `<=` and `>=`. SC3012 is about them in the others that this leaves out.
-    let lacks_or_equal = !params.dialect.is_any_sh()
-        && !matches!(
-            params.dialect,
-            Dialect::Yash | Dialect::Posh | Dialect::Bosh
-        );
+    let shell = params.dialect;
+    let escaped_works = shell.has(Feature::TextOrderInSingleBrackets);
+    let double_brackets_work = shell.has(Feature::TextOrderInDoubleBrackets);
+    // SC3012 is about the shells that have neither.
+    let lacks_or_equal =
+        (escaped_works || double_brackets_work) && !shell.has(Feature::OrEqualInATest);
 
     if is_num(params, lhs) || is_num(params, rhs) {
         if is_lt_gt(op) {
@@ -73,22 +74,25 @@ pub fn check_number_comparisons(params: &Parameters, t: &Token, out: &mut Out) {
         }
 
         if typ == ConditionType::SingleBracket && (op == "<" || op == ">") {
-            match params.dialect {
+            match (escaped_works, double_brackets_work) {
                 // Unsupported; caught by bashism checks.
-                shell if shell.is_any_sh() || matches!(shell, Dialect::Posh | Dialect::Bosh) => {}
-                Dialect::Zsh => err(
+                (false, false) => {}
+                (false, true) => err(
                     out,
                     id,
                     2073,
-                    &format!("This {op} redirects, and [ .. ] has no \\{op} in zsh. Use [[ .. ]]."),
+                    &format!(
+                        "This {op} redirects, and [ .. ] has no \\{op} in {}. Use [[ .. ]].",
+                        shell.name()
+                    ),
                 ),
-                Dialect::Dash | Dialect::BusyboxSh => err(
+                (true, false) => err(
                     out,
                     id,
                     2073,
                     &format!("Escape \\{op} to prevent it redirecting."),
                 ),
-                _ => err(
+                (true, true) => err(
                     out,
                     id,
                     2073,
@@ -241,8 +245,16 @@ fn assigned_variables(params: &Parameters) -> Vec<String> {
         .collect()
 }
 
+/// Whether `[ 1.5 -lt 2 ]`, or `[[ 1.5 -lt 2 ]]`, compares the numbers.
+fn compares_fractions(dialect: Dialect, brackets: ConditionType) -> bool {
+    dialect.has(match brackets {
+        ConditionType::SingleBracket => Feature::FractionsInSingleBrackets,
+        ConditionType::DoubleBracket => Feature::FractionsInDoubleBrackets,
+    })
+}
+
 fn check_decimals(params: &Parameters, typ: ConditionType, hs: &Token, out: &mut Out) {
-    if is_fraction(hs) && !params.dialect.compares_fractions(typ) {
+    if is_fraction(hs) && !compares_fractions(params.dialect, typ) {
         err(
             out,
             hs.id(),

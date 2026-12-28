@@ -18,7 +18,7 @@ use crate::script::literals::get_literal_string;
 use crate::script::tree::Id;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
-use crate::shells::dialect::Dialect;
+use crate::shells::feature::Feature;
 
 pub fn check_unchecked_cd_pushd_popd(params: &Parameters, t: &Token, out: &mut Out) {
     directory_changes_unless(is_last_command_in_function, params, t, out);
@@ -303,8 +303,7 @@ fn last_substitution_of_the_assignments(
     while let Some(t) = pending.pop() {
         match &*t.inner {
             InnerToken::T_Assignment { indices, value, .. } => {
-                // Ksh93 runs `a[$(first)]=$(second)`, and the others start with the value.
-                if params.dialect == Dialect::Ksh {
+                if params.dialect.has(Feature::IndexExpandsBeforeTheValue) {
                     pending.push(value);
                     pending.extend(indices.iter().rev());
                 } else {
@@ -312,13 +311,7 @@ fn last_substitution_of_the_assignments(
                     pending.push(value);
                 }
             }
-            // `a=($(cd dir))` returns 0 there.
-            InnerToken::T_Array(_)
-                if matches!(
-                    params.dialect,
-                    Dialect::Mksh | Dialect::Oksh | Dialect::Loksh
-                ) =>
-            {
+            InnerToken::T_Array(_) if params.dialect.has(Feature::ArrayAssignmentReturnsZero) => {
                 return None;
             }
             InnerToken::T_DollarBraceCommandExpansion { .. } => return None,
@@ -346,20 +339,22 @@ fn a_redirection_takes_the_status(params: &Parameters, command: &Token) -> Optio
     let mut taken = Some(false);
     let mut pending: Vec<&Token> = redirs.iter().collect();
     while let Some(t) = pending.pop() {
-        let answer = match &*t.inner {
+        let feature = match &*t.inner {
             InnerToken::T_DollarExpansion(_)
             | InnerToken::T_Backticked(_)
             | InnerToken::T_DollarBraceCommandExpansion { .. } => {
-                params.dialect.redirection_takes_the_status()
+                Feature::RedirectionTakesTheStatus
             }
-            InnerToken::T_ProcSub { op, .. } => {
-                params.dialect.process_substitution_takes_the_status(op)
+            InnerToken::T_ProcSub { op, .. } if op == ">" => {
+                Feature::WriteSubstitutionTakesTheStatus
             }
+            InnerToken::T_ProcSub { .. } => Feature::ReadSubstitutionTakesTheStatus,
             _ => {
                 t.inner.for_each_child(|c| pending.push(c));
                 continue;
             }
         };
+        let answer = params.dialect.support(feature).in_every_version();
         match answer {
             Some(true) => return answer,
             Some(false) => {}

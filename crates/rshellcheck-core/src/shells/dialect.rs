@@ -1,9 +1,26 @@
-//! The shells a script is checked as: upstream's five and the ones the validity matrix runs. What
-//! they have is in `builtins_by_shell`, and what they do in `shell_differences`.
+//! The names of the shells a script is checked as: upstream's five and the ones the validity matrix
+//! runs. Each has its answers in a file of its own.
 
 use crate::interface::Shell;
-use regex::Regex;
-use std::sync::LazyLock;
+use crate::shells::any_sh::AnySh;
+use crate::shells::bash::Bash;
+use crate::shells::bosh::Bosh;
+use crate::shells::brush::Brush;
+use crate::shells::builtins::Builtins;
+use crate::shells::busybox::Busybox;
+use crate::shells::dash::Dash;
+use crate::shells::feature::Feature;
+use crate::shells::feature::Support;
+use crate::shells::known_commands::COMMON_COMMANDS;
+use crate::shells::known_variables::ARRAY_VARIABLES;
+use crate::shells::ksh::Ksh;
+use crate::shells::mksh::Mksh;
+use crate::shells::oksh::Oksh;
+use crate::shells::osh::Osh;
+use crate::shells::posh::Posh;
+use crate::shells::shell;
+use crate::shells::yash::Yash;
+use crate::shells::zsh::Zsh;
 
 /// A shell the port can check a script as.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -63,6 +80,19 @@ impl Dialect {
         Self::NetbsdSh,
     ];
 
+    /// What a script is read as that names no shell.
+    pub const DEFAULT: Self = Self::Bash;
+
+    /// Of the names of files. `.sh` says too little: such a script is read as the default, with SC2148 if
+    /// it has no shebang either.
+    const EXTENSIONS: [(&str, Self); 5] = [
+        (".ksh", Self::Ksh),
+        (".bash", Self::Bash),
+        (".bats", Self::Bash),
+        (".dash", Self::Dash),
+        (".envrc", Self::Bash),
+    ];
+
     /// The names of upstream's `shellForExecutable` that are no [`Dialect::name`].
     const ALIASES: [(&'static str, Self); 6] = [
         ("bats", Self::Bash),
@@ -88,6 +118,109 @@ impl Dialect {
         }
         names
     };
+
+    /// The answers of this shell.
+    pub(crate) fn shell(self) -> &'static dyn shell::Shell {
+        match self {
+            Self::Sh | Self::FreebsdSh | Self::NetbsdSh => &AnySh,
+            Self::Bash => &Bash,
+            Self::Dash => &Dash,
+            Self::Ksh => &Ksh,
+            Self::BusyboxSh => &Busybox,
+            Self::Zsh => &Zsh,
+            Self::Mksh => &Mksh,
+            Self::Oksh | Self::Loksh => &Oksh,
+            Self::Yash => &Yash,
+            Self::Posh => &Posh,
+            Self::Bosh => &Bosh,
+            Self::Osh => &Osh,
+            Self::Brush => &Brush,
+        }
+    }
+
+    /// Which versions of the shell have `feature`.
+    #[must_use]
+    pub fn support(self, feature: Feature) -> Support {
+        self.shell().support(feature)
+    }
+
+    /// Whether the newest version of the shell has `feature`.
+    #[must_use]
+    pub fn has(self, feature: Feature) -> bool {
+        self.support(feature).is_there_now()
+    }
+
+    /// Whether this is `sh`, and not the name of one shell. FreeBSD and NetBSD `sh` were not run.
+    #[must_use]
+    pub const fn is_any_sh(self) -> bool {
+        matches!(self, Self::Sh | Self::FreebsdSh | Self::NetbsdSh)
+    }
+
+    /// Its commands, flags, options and variables. `None` for bash and ksh93.
+    pub(crate) fn builtins(self) -> Option<&'static Builtins> {
+        self.shell().builtins()
+    }
+
+    /// Whether the shell has a command that is not in POSIX.
+    #[must_use]
+    pub(crate) fn has_command(self, name: &str) -> bool {
+        self.builtins()
+            .is_none_or(|builtins| builtins.commands.contains(&name))
+    }
+
+    /// Whether some shell has the command itself, or POSIX does.
+    pub(crate) fn is_a_known_command(name: &str) -> bool {
+        let mut builtins = Self::ALL.into_iter().filter_map(Self::builtins);
+        COMMON_COMMANDS.contains(&name)
+            || builtins.any(|builtins| builtins.commands.contains(&name))
+    }
+
+    /// The variables that need an index from the start. Without one, `$BASH_SOURCE` and `$FUNCNAME`
+    /// are the file and the function that run now.
+    pub(crate) fn arrays_that_need_an_index(self) -> impl Iterator<Item = &'static str> {
+        self.array_variables()
+            .filter(|name| !["BASH_SOURCE", "FUNCNAME"].contains(name))
+    }
+
+    /// The variables that are an array from the start.
+    pub(crate) fn array_variables(self) -> impl Iterator<Item = &'static str> {
+        let shell = self.shell();
+        let names = ARRAY_VARIABLES.iter().copied();
+        names.filter(move |name| shell.sets_the_array(name))
+    }
+
+    /// Whether `name` in `set -o name` stands for `option`, or with `Some(false)` for its opposite, as
+    /// `noerrexit` does.
+    pub(crate) fn names_an_option(self, name: &str, option: &str) -> Option<bool> {
+        if self.has(Feature::SetWithLongOptions) {
+            // `noglob` is `glob` switched off.
+            let (named, is_on) = self.option_with_the_start(name)?;
+            let (wanted, is_on_there) = self.option_with_the_start(option)?;
+            return (named == wanted).then_some(is_on == is_on_there);
+        }
+        if name == option {
+            return Some(true);
+        }
+        let opposite = name
+            .strip_prefix("no")
+            .filter(|_| self.has(Feature::OptionsWithNo))?;
+        (opposite == option).then_some(false)
+    }
+
+    /// The option that `name` in `set -o name` stands for, and whether it switches that on. Ksh and
+    /// yash take the start of a name, and refuse one that fits two options.
+    pub(crate) fn option_with_the_start(self, name: &str) -> Option<(&'static str, bool)> {
+        let options = self.shell().options_by_their_start()?;
+        let candidates: Vec<_> = [(Some(name), true), (name.strip_prefix("no"), false)]
+            .into_iter()
+            .filter_map(|(name, is_on)| Some((name?, is_on)))
+            .flat_map(|(name, is_on)| options.iter().map(move |option| (name, *option, is_on)))
+            .filter(|(name, option, _)| option.starts_with(name))
+            .collect();
+        let exact = candidates.iter().find(|(name, option, _)| name == option);
+        let only = (candidates.len() == 1).then(|| &candidates[0]);
+        exact.or(only).map(|(_, option, is_on)| (*option, *is_on))
+    }
 
     /// The nearest of upstream's five shells, for a caller that knows no others. No check asks for it.
     #[must_use]
@@ -136,92 +269,6 @@ impl Dialect {
         )
     }
 
-    /// Whether the shell takes a letter outside ASCII in the name of a variable, in a UTF-8 locale
-    /// and with its default options. ksh93, zsh and yash do.
-    #[must_use]
-    pub const fn takes_letters_outside_ascii_in_names(self) -> bool {
-        matches!(self, Self::Ksh | Self::Zsh | Self::Yash)
-    }
-
-    /// Whether this character outside ASCII is a letter of a name to the shells that take one
-    /// there: a letter or a digit of any script. zsh and yash also take the marks that have a width.
-    #[must_use]
-    pub fn is_letter_outside_ascii(self, c: char) -> bool {
-        static LETTER: LazyLock<Option<Regex>> =
-            LazyLock::new(|| Regex::new(r"^[\p{L}\p{Nd}\p{Nl}]$").ok());
-        static MARK: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"^\p{Mc}$").ok());
-        let is_a = |class: &LazyLock<Option<Regex>>| {
-            let class = class.as_ref();
-            class.is_some_and(|class| class.is_match(c.encode_utf8(&mut [0; 4])))
-        };
-        !c.is_ascii() && (is_a(&LETTER) || matches!(self, Self::Zsh | Self::Yash) && is_a(&MARK))
-    }
-
-    /// Whether this character outside ASCII can be in the name of a function. ksh93 and yash take
-    /// letters. bash, zsh, mksh, oksh and loksh take any character, and the port leaves blanks and
-    /// quotes to the checks that say so. dash, busybox and posh take none, but `sh` can be a shell
-    /// that does, so that a letter with a case stays one for all of them.
-    pub(crate) fn takes_in_a_function_name(self, c: char) -> bool {
-        match self {
-            Self::Bash
-            | Self::Osh
-            | Self::Brush
-            | Self::Zsh
-            | Self::Mksh
-            | Self::Oksh
-            | Self::Loksh => {
-                !c.is_ascii() && !c.is_whitespace() && !crate::script::parser::is_unicode_quote(c)
-            }
-            Self::Ksh | Self::Yash => self.is_letter_outside_ascii(c),
-            _ => crate::script::parser::is_cased_letter_outside_ascii(c),
-        }
-    }
-
-    /// Whether the shell takes such a letter in `$é` too. yash takes it in `${é}`, and prints `$é` as
-    /// it stands.
-    #[must_use]
-    pub const fn takes_letters_outside_ascii_without_braces(self) -> bool {
-        self.takes_letters_outside_ascii_in_names() && !matches!(self, Self::Yash)
-    }
-
-    /// Whether `x=$(a) >$(b)`, a command without a name, returns the status of `b` and not the
-    /// one of `a`. Each shell with an answer was run. Bash, ksh93 and yash return the one of `b`;
-    /// dash, busybox, mksh, oksh, loksh, zsh and posh the one of `a`. PARITY-NOTES has the versions.
-    ///
-    /// `None` where no run settles it. `sh` is one of these: bash and dash both go by that name.
-    #[must_use]
-    pub const fn redirection_takes_the_status(self) -> Option<bool> {
-        match self {
-            Self::Bash | Self::Ksh | Self::Yash => Some(true),
-            Self::Dash
-            | Self::BusyboxSh
-            | Self::Mksh
-            | Self::Oksh
-            | Self::Loksh
-            | Self::Zsh
-            | Self::Posh => Some(false),
-            Self::Sh | Self::Bosh | Self::Osh | Self::Brush | Self::FreebsdSh | Self::NetbsdSh => {
-                None
-            }
-        }
-    }
-
-    /// Whether `x=$(a) < <(b)`, or `x=$(a) > >(b)` with `op` as `>`, returns something else than
-    /// the status of `a`. Ksh93 returns 0 for both, whatever `b` does. Busybox and zsh return the
-    /// status of `a`, and so does bash for `>`.
-    ///
-    /// `None` where no run settles it. For `<`, bash returns the status of `a` up to 4.4 and 0
-    /// from 5.0 on. The other shells that were run have no process substitution there.
-    #[must_use]
-    pub fn process_substitution_takes_the_status(self, op: &str) -> Option<bool> {
-        match self {
-            Self::Ksh => Some(true),
-            Self::BusyboxSh | Self::Zsh => Some(false),
-            Self::Bash if op == ">" => Some(false),
-            _ => None,
-        }
-    }
-
     /// The name at the start of a sentence.
     #[must_use]
     pub const fn title(self) -> &'static str {
@@ -234,6 +281,15 @@ impl Dialect {
         }
     }
 
+    /// The title with the family of the shell, where upstream says that too.
+    #[must_use]
+    pub const fn long_title(self) -> &'static str {
+        match self {
+            Self::BusyboxSh => "Busybox Ash",
+            _ => self.title(),
+        }
+    }
+
     /// Resolves the name in a `shell=` directive or a shebang. Accepts every
     /// [`Dialect::name`] and upstream's `shellForExecutable` aliases.
     #[must_use]
@@ -243,6 +299,15 @@ impl Dialect {
             let alias = Self::ALIASES.into_iter().find(|(alias, _)| *alias == name);
             alias.map(|(_, dialect)| dialect)
         })
+    }
+
+    /// `shellFromFilename`: the shell that the name of a file ends in.
+    #[must_use]
+    pub fn from_file_name(name: &str) -> Option<Self> {
+        let mut extensions = Self::EXTENSIONS.into_iter();
+        extensions
+            .find(|(extension, _)| name.ends_with(extension))
+            .map(|(_, dialect)| dialect)
     }
 }
 

@@ -8,6 +8,7 @@ use super::Position;
 use super::Severity;
 use super::Token;
 use crate::script::syntax_error::Construct;
+use crate::shells::feature::Feature;
 use reblessive::Stk;
 
 /// The dashes that look like a `-`.
@@ -282,7 +283,7 @@ impl Parser {
         start: Position,
         first: Token,
     ) -> PResult<Token> {
-        let takes_a_comma = self.parse_dialect.takes_a_comma_in_the_middle_of_a_choice();
+        let takes_a_comma = self.parse_dialect.has(Feature::CommaInAChoice);
         let m = self.mark();
         let failure = self.failure.clone();
         let mut list = vec![self.read_arith_assignment_to(stk, first).await?];
@@ -657,7 +658,7 @@ impl Parser {
     /// Whether an index can follow what was read of an operand: `${name}` or
     /// `${name}_list`, and not `list`, which `readVariable` reads.
     fn can_have_an_index(&self, operand: &[Token]) -> bool {
-        self.parse_dialect.takes_an_index_after_an_expansion()
+        self.parse_dialect.has(Feature::IndexAfterAnExpansion)
             // Bash refuses `${name}[1][2]`.
             && !operand
                 .iter()

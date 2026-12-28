@@ -12,10 +12,10 @@ use super::Severity;
 use super::Token;
 use super::bash_refusals::after_continuations;
 use super::looks_blank;
-use crate::Dialect;
 use crate::interface::ExtendedAnalysisMode;
 use crate::interface::RcDirectives;
 use crate::script::syntax_error::Construct;
+use crate::shells::feature::Feature;
 use reblessive::Stk;
 use std::ops::Range;
 
@@ -279,7 +279,7 @@ impl Parser {
             .filter(is_in_there)
             .peekable();
         let is_arithmetic_in_the_shell =
-            self.input[start] == '$' || self.parse_dialect.has_arithmetic_commands();
+            self.input[start] == '$' || self.parse_dialect.has(Feature::ArithmeticCommands);
         if directives.peek().is_none() || !is_arithmetic_in_the_shell {
             return None;
         }
@@ -323,11 +323,8 @@ impl Parser {
     /// reads on to the next `))`, and refuses the script without one. A line continuation can split
     /// the `))`. bash refuses that for a `((`, whatever is in there.
     fn end_of_the_expression(&self, start: usize, apart: &[Range<usize>]) -> Option<usize> {
-        // The caller gives no `((` for these. Of the shells checked as sh, only dash was run.
-        let is_always_an_expression = matches!(
-            self.parse_dialect,
-            Dialect::Sh | Dialect::Dash | Dialect::BusyboxSh
-        );
+        // The caller gives no `((` for these.
+        let is_always_an_expression = self.parse_dialect.has(Feature::ReadsOnInArithmetic);
         let mut at = start;
         let mut depth = 1;
         while let Some(character) = self.input.get(at) {
@@ -1009,6 +1006,7 @@ mod tests {
 #[allow(non_snake_case)]
 mod config_tests {
     use super::*;
+    use crate::shells::dialect::Dialect;
 
     impl RcDirectives {
         fn disabled(&self) -> Vec<(i64, i64)> {

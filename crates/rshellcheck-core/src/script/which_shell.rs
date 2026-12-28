@@ -22,7 +22,7 @@ pub fn determine_shell(fallback: Option<Shell>, root: &Token) -> Shell {
 pub fn determine_dialect(fallback: Option<Shell>, root: &Token) -> Dialect {
     named_dialect(root)
         .or_else(|| fallback.map(Dialect::from))
-        .unwrap_or(Dialect::Bash)
+        .unwrap_or(Dialect::DEFAULT)
 }
 
 /// The dialect the script's first `shell=` directive, else its shebang, names.
@@ -198,19 +198,7 @@ pub(crate) fn dialect_from_annotations(
 /// `shellFromFilename`: infer a fallback shell from the file extension.
 #[must_use]
 pub fn shell_from_filename(filename: &str) -> Option<Shell> {
-    let shell_extensions = [
-        (".ksh", Shell::Ksh),
-        (".bash", Shell::Bash),
-        (".bats", Shell::Bash),
-        (".dash", Shell::Dash),
-        (".envrc", Shell::Bash),
-        // The `.sh` is too generic to determine the shell:
-        // We fallback to Bash in this case and emit SC2148 if there is no shebang
-    ];
-    shell_extensions
-        .into_iter()
-        .find(|(ext, _)| filename.ends_with(ext))
-        .map(|(_, sh)| sh)
+    Dialect::from_file_name(filename).map(Dialect::floor)
 }
 
 #[cfg(test)]

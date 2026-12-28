@@ -31,6 +31,7 @@ use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
 use crate::script::which_shell::determine_dialect;
 use crate::shells::dialect::Dialect;
+use crate::shells::feature::Feature;
 
 /// Precomputed analysis context (`ShellCheck.AnalyzerLib.Parameters`).
 ///
@@ -118,7 +119,7 @@ impl Parameters {
     }
 
     /// `hasInheritErrexit`: whether a command substitution inherits `set -e`.
-    /// See [`Dialect::keeps_errexit_in_a_substitution`].
+    /// See [`Feature::ErrexitInASubstitution`].
     #[must_use]
     pub const fn has_inherit_errexit(&self) -> bool {
         self.options.has(ShellOption::InheritErrexit)
@@ -376,15 +377,15 @@ pub fn make_parameters_as(
     let has_allexport = contains_allexport(dialect, &root);
     let has_noglob = contains_noglob(dialect, &root);
     let has_pipefail = contains_pipefail(dialect, &root);
-    let has_inherit_errexit = dialect.keeps_errexit_in_a_substitution()
-        || dialect.has_shopt() && contains_inherit_errexit(dialect, &root)
-        // POSIX mode enables inherit_errexit by default in Bash.
-        || dialect == Dialect::Bash && contains_posix(dialect, &root);
+    let has_inherit_errexit = dialect.has(Feature::ErrexitInASubstitution)
+        || dialect.has(Feature::Shopt) && contains_inherit_errexit(dialect, &root)
+        || dialect.has(Feature::ErrexitInASubstitutionInPosixMode)
+            && contains_posix(dialect, &root);
     let last_commands = LastCommands::of(dialect, &root);
     // `hasExecfail`, computed here once as upstream does. `checkSpuriousExec`
     // consults it on every node, and `isOptionSet` walks the whole tree.
-    let has_execfail =
-        dialect == Dialect::Brush || dialect == Dialect::Bash && contains_execfail(dialect, &root);
+    let has_execfail = dialect.has(Feature::GoesOnAfterAFailedExec)
+        || dialect.has(Feature::Execfail) && contains_execfail(dialect, &root);
 
     // Linear variable-flow analysis (does not depend on itself or the CFG).
     let variable_flow = get_variable_flow(&parent_map, &id_map, &last_commands, dialect, &root);

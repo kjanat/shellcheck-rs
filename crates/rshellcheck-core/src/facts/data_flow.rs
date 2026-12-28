@@ -11,6 +11,7 @@
 #![allow(dead_code)]
 
 use crate::idhash::IdMap;
+use crate::shells::feature::Feature;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::rc::Rc;
@@ -1250,7 +1251,7 @@ impl Ctx {
             labels,
             pred_flow,
             succ_all,
-            replaces_arrays: dialect.replaces_an_array_by_a_string(),
+            replaces_arrays: dialect.has(Feature::StringReplacesAnArray),
             text_in_arrays: IdMap::default(),
             internal_error: None,
         }
@@ -2669,7 +2670,7 @@ pub fn analyze_control_flow(
     params: &CFGParameters,
     t: &Token,
 ) -> Result<CFGAnalysis, InternalError> {
-    analyze_control_flow_as(params.clone(), Dialect::Bash, t)
+    analyze_control_flow_as(params.clone(), Dialect::DEFAULT, t)
 }
 
 /// [`analyze_control_flow`] with the dialect that says which names are those of a variable.

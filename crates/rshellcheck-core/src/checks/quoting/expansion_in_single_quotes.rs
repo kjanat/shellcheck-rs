@@ -16,6 +16,7 @@ use crate::script::names::is_variable_start_char;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
 use crate::shells::dialect::Dialect;
+use crate::shells::feature::Feature;
 use crate::shells::known_commands::FIND_ACTIONS_WITH_A_COMMAND;
 use crate::shells::known_variables::PROMPT_VARIABLES;
 use std::sync::LazyLock;
@@ -145,7 +146,7 @@ fn shell_options_end_with_dash_c(mut options: &[String]) -> bool {
 fn matches_expansion_re(dialect: Dialect, s: &str) -> bool {
     static RE: LazyLock<regex::Regex> = LazyLock::new(|| mk_regex(r"\$[{(0-9a-zA-Z_]|`[^`]+`"));
     let has_another_letter = || {
-        dialect.takes_letters_outside_ascii_without_braces()
+        dialect.has(Feature::LettersOutsideAsciiWithoutBraces)
             && s.split('$')
                 .skip(1)
                 .any(|rest| rest.starts_with(|c| is_variable_start_char(dialect, c)))
@@ -204,10 +205,10 @@ fn matches_sed_contra(dialect: Dialect, s: &str) -> bool {
     static RE: LazyLock<regex::Regex> = LazyLock::new(|| {
         mk_regex(r"\$[acdgGilpPsxy]($|[^a-zA-Z])|\$\{[[:space:]]*($|/|[acdgGilpPsxy]($|[^a-zA-Z]))")
     });
-    if !dialect.takes_letters_outside_ascii_in_names() || s.is_ascii() {
+    if !dialect.has(Feature::LettersOutsideAsciiInNames) || s.is_ascii() {
         return RE.is_match(s);
     }
-    let without_braces = dialect.takes_letters_outside_ascii_without_braces();
+    let without_braces = dialect.has(Feature::LettersOutsideAsciiWithoutBraces);
     RE.find_iter(s).any(|exception| {
         let is_a_name = exception
             .as_str()

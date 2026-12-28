@@ -5,6 +5,7 @@ use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
 use crate::script::which_shell::script_shebang;
 use crate::shells::dialect::Dialect;
+use crate::shells::feature::Feature;
 use crate::shells::recorded_outcomes::RULES;
 use crate::shells::validity::applies_by;
 
@@ -34,7 +35,7 @@ impl Policy {
     pub(crate) fn shows(self, dialect: Dialect, code: i64) -> bool {
         match code {
             3040 => true,
-            3001..=3099 => dialect != Dialect::Zsh || self != Self::Floor,
+            3001..=3099 => !dialect.has(Feature::OptionsChangeTheSyntax) || self != Self::Floor,
             _ => self.includes(code),
         }
     }
@@ -55,7 +56,7 @@ fn has_default_options(dialect: Dialect, root: &Token) -> bool {
         let changes = match &*t.inner {
             InnerToken::T_SimpleCommand { .. } => sets_options(dialect, &oversimplify(t)),
             InnerToken::T_Assignment { var, .. } => {
-                dialect == Dialect::Zsh
+                dialect.has(Feature::OptionsChangeTheSyntax)
                     && matches!(
                         var.as_str(),
                         "options"
@@ -146,7 +147,7 @@ fn sets_options(dialect: Dialect, words: &[String]) -> bool {
             true
         }
         Some((name, args)) if name == "set" => has_option_flag(args),
-        Some((name, args)) if dialect == Dialect::Zsh => autoloads(name, args),
+        Some((name, args)) if dialect.has(Feature::OptionsChangeTheSyntax) => autoloads(name, args),
         _ => false,
     }
 }

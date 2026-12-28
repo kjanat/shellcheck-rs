@@ -19,8 +19,8 @@ use crate::facts::words::is_only_redirection;
 use crate::facts::words::oversimplify_concat;
 use crate::script::literals::get_literal_string;
 use crate::script::literals::only_literal_string;
+use crate::script::names::is_posix_name;
 use crate::script::names::is_variable_char;
-use crate::script::names::is_variable_name;
 use crate::script::tree::AssignmentMode;
 use crate::script::tree::ConditionType;
 use crate::script::tree::Id;
@@ -58,13 +58,14 @@ use crate::script::tree::InnerToken::TC_Binary;
 use crate::script::tree::InnerToken::TC_Unary;
 use crate::script::tree::Token;
 use crate::shells::builtins::Builtins;
-use crate::shells::dialect::Dialect;
+use crate::shells::feature::Feature;
 use crate::shells::known_variables::BASH_DYNAMIC_VARIABLES;
 use crate::shells::known_variables::BASH_VARIABLES;
 
 pub fn check_bashisms() -> ForShell {
     ForShell::new(
-        |shell| !matches!(shell, Dialect::Bash | Dialect::Ksh),
+        // bash and ksh93 have what these are about.
+        |shell| shell.builtins().is_some(),
         bashism,
     )
 }
@@ -72,7 +73,7 @@ pub fn check_bashisms() -> ForShell {
 /// ksh93 has what the other bashisms are about. It refuses the whole script for `${a^}`.
 pub fn check_case_modification_in_ksh() -> ForShell {
     ForShell::new(
-        |shell| shell == Dialect::Ksh,
+        |shell| shell.builtins().is_none() && shell.lacks(3059),
         |p, t, out| {
             if let T_DollarBraced { op, .. } = &*t.inner {
                 case_modification(p, t.id(), &with_ascii_names(p, op), out);
@@ -83,14 +84,11 @@ pub fn check_case_modification_in_ksh() -> ForShell {
 
 /// `warnMsg`: names the shell when a run in it has shown what it lacks.
 fn warn_msg(out: &mut Out, p: &Parameters, id: Id, code: i64, s: &str) {
-    match p.dialect {
-        Dialect::Sh | Dialect::FreebsdSh | Dialect::NetbsdSh => {
-            warn(out, id, code, &format!("In POSIX sh, {s} undefined."));
-        }
-        shell => {
-            let shell = shell.name();
-            err(out, id, code, &format!("In {shell}, {s} not supported."));
-        }
+    if p.dialect.is_any_sh() {
+        warn(out, id, code, &format!("In POSIX sh, {s} undefined."));
+    } else {
+        let shell = p.dialect.name();
+        err(out, id, code, &format!("In {shell}, {s} not supported."));
     }
 }
 
@@ -110,9 +108,9 @@ fn warn_unlisted(
     s: &str,
     is_listed: impl Fn(&Builtins) -> bool,
 ) {
-    let has_no_lists = matches!(p.dialect, Dialect::FreebsdSh | Dialect::NetbsdSh);
+    // The lists of `sh` are those of POSIX, and the runs in FreeBSD and NetBSD know more than these.
     if p.dialect.builtins().is_some_and(|b| !is_listed(b))
-        && (!has_no_lists || p.dialect.lacks(code))
+        && (!p.dialect.is_any_sh() || p.dialect.lacks(code))
     {
         warn_msg(out, p, id, code, s);
     }
@@ -281,7 +279,10 @@ fn bashism(p: &Parameters, t: &Token, out: &mut Out) {
         }
         T_Extglob { .. } => warn_lacking(out, p, id, 3002, "extglob is"),
         T_DollarSingleQuoted(_) => {
-            warn_unlisted(out, p, id, 3003, "$'..' is", |b| b.ansi_c_quotes);
+            // POSIX has it since 2024, so `sh` gets no answer here.
+            if p.dialect.support(Feature::AnsiCQuotes).in_every_version() == Some(false) {
+                warn_msg(out, p, id, 3003, "$'..' is");
+            }
         }
         T_DollarDoubleQuoted(_) => warn_lacking(out, p, id, 3004, "$\"..\" is"),
         T_ForArithmetic { .. } => warn_lacking(out, p, id, 3005, "arithmetic for loops are"),
@@ -339,7 +340,7 @@ fn bashism(p: &Parameters, t: &Token, out: &mut Out) {
         T_Array(_) => warn_lacking(out, p, id, 3030, "arrays are"),
         T_CoProc { .. } => warn_lacking(out, p, id, 3032, "coproc is"),
 
-        T_Function { name, .. } if !is_variable_name(Dialect::Sh, name) => {
+        T_Function { name, .. } if !is_posix_name(name) => {
             warn_lacking(
                 out,
                 p,

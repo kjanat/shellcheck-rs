@@ -11,12 +11,12 @@ use crate::facts::context::Parameters;
 use crate::interface::PositionedComment;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
-use crate::shells::dialect::Dialect;
+use crate::shells::feature::Feature;
 
 /// The shells with `{1..3}` that take no variable in it: ksh93 and zsh do.
 pub fn check_brace_expansion_vars() -> ForShell {
     ForShell::new(
-        |shell| matches!(shell, Dialect::Bash | Dialect::Osh | Dialect::Brush),
+        |shell| shell.has(Feature::BraceRanges) && !shell.has(Feature::VariablesInABraceRange),
         brace_expansion_vars,
     )
 }

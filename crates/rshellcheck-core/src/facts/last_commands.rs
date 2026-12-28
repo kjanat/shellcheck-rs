@@ -13,6 +13,7 @@ use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
 use crate::script::which_shell::script_shebang;
 use crate::shells::dialect::Dialect;
+use crate::shells::feature::Feature;
 use std::collections::HashMap;
 
 /// Which pipelines run their last command in the shell itself.
@@ -28,10 +29,10 @@ impl LastCommands {
     /// Reads the options of the script.
     #[must_use]
     pub fn of(dialect: Dialect, root: &Token) -> Self {
-        if dialect.runs_the_last_command_of_a_pipeline_itself() {
+        if dialect.has(Feature::LastCommandOfAPipelineInTheShell) {
             return Self::all();
         }
-        if !dialect.has_shopt() || !is_option_set(dialect, "lastpipe", None, root) {
+        if !dialect.has(Feature::Shopt) || !is_option_set(dialect, "lastpipe", None, root) {
             return Self::default();
         }
         Self {

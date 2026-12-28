@@ -54,6 +54,9 @@
   `analyzer_lib::Parameters` is `facts::context::Parameters`, `ast_lib::get_literal_string` is
   `script::literals::get_literal_string` and `dialect_policy::Policy` is
   `report::codes_per_shell::Policy`, whose `keeps` is now `includes`.
+- `Dialect::has(Feature::DoubleBrackets)` takes the place of `Dialect::has_double_brackets()` and the
+  other functions like it. `Feature` in `shells::feature` names everything that shells
+  differ in, and `Dialect::support` says since or until which version a shell has it.
 - `CFGParameters::cf_pipefail` is gone, since nothing read it.
 - `CFGParameters::cf_last_commands` takes the place of `cf_lastpipe`, and
   `Parameters::last_commands` that of `Parameters::has_lastpipe`. They know for each pipeline

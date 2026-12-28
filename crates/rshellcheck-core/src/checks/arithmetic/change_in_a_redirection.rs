@@ -9,9 +9,10 @@ use crate::script::literals::get_word_parts;
 use crate::script::tree::Id;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
+use crate::shells::feature::Feature;
 
 pub fn check_modified_arithmetic_in_redirection(params: &Parameters, t: &Token, out: &mut Out) {
-    if !params.dialect.expands_redirections_in_the_child() {
+    if !params.dialect.has(Feature::RedirectionsExpandInTheChild) {
         return;
     }
     if let InnerToken::T_Redirecting { redirs, cmd } = &*t.inner {

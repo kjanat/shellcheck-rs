@@ -9,17 +9,18 @@ use crate::script::tree::CaseType;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
 use crate::shells::dialect::Dialect;
+use crate::shells::feature::Feature;
 
 pub fn check_unsupported(params: &Parameters, t: &Token, out: &mut Out) {
-    let Some((name, has_it)) = shell_support(t) else {
+    let Some((name, feature)) = shell_support(t) else {
         return;
     };
-    if has_it(params.dialect) {
+    if params.dialect.has(feature) {
         return;
     }
-    let shells: Vec<&str> = [Dialect::Bash, Dialect::Ksh]
+    let shells: Vec<&str> = Dialect::ALL
         .into_iter()
-        .filter(|shell| has_it(*shell))
+        .filter(|shell| !shell.is_added() && shell.has(feature))
         .map(Dialect::name)
         .collect();
     let shells = shells.join(" or ");
@@ -31,25 +32,22 @@ pub fn check_unsupported(params: &Parameters, t: &Token, out: &mut Out) {
     );
 }
 
-/// A construct by its name, and whether a shell has it.
-type Construct = (&'static str, fn(Dialect) -> bool);
-
-/// `shellSupport t`.
-fn shell_support(t: &Token) -> Option<Construct> {
+/// `shellSupport t`: the name of a construct, and the feature that a shell needs for it.
+fn shell_support(t: &Token) -> Option<(&'static str, Feature)> {
     match &*t.inner {
         InnerToken::T_CaseExpression { cases, .. } => {
             let seps: Vec<CaseType> = cases.iter().map(|(a, _, _)| *a).collect();
             if seps.contains(&CaseType::CaseContinue) {
-                Some(("cases with ;;&", Dialect::goes_on_matching_in_a_case))
+                Some(("cases with ;;&", Feature::CaseGoesOnMatching))
             } else if seps.contains(&CaseType::CaseFallThrough) {
-                Some(("cases with ;&", Dialect::falls_through_in_a_case))
+                Some(("cases with ;&", Feature::CaseFallsThrough))
             } else {
                 None
             }
         }
         InnerToken::T_DollarBraceCommandExpansion { .. } => Some((
             "${ ..; } command expansion",
-            Dialect::has_command_substitution_in_braces,
+            Feature::CommandSubstitutionInBraces,
         )),
         _ => None,
     }

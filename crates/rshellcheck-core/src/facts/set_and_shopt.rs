@@ -8,6 +8,7 @@ use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
 use crate::script::which_shell::script_shebang;
 use crate::shells::dialect::Dialect;
+use crate::shells::feature::Feature;
 
 /// A shell option that `Parameters` records for the whole script.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -191,7 +192,7 @@ fn read_set(dialect: Dialect, mut words: &[Token]) -> (Vec<SetOption>, Option<&[
             return (options, Some(words).filter(|words| !words.is_empty()));
         }
         if let Some(name) = letters.strip_prefix('-') {
-            if !dialect.has_set_with_long_options() {
+            if !dialect.has(Feature::SetWithLongOptions) {
                 break;
             }
             options.push(SetOption {
@@ -205,7 +206,7 @@ fn read_set(dialect: Dialect, mut words: &[Token]) -> (Vec<SetOption>, Option<&[
             let behind = words.split_first().filter(|_| letter == 'o');
             let mut name = behind.map(|(name, _)| oversimplify_concat(name));
             let is_an_option = |name: &String| name.starts_with(['-', '+']);
-            if dialect.reads_an_option_behind_set_o() {
+            if dialect.has(Feature::OptionBehindSetO) {
                 name = name.filter(|name| !is_an_option(name));
             }
             if let Some((_, rest)) = behind.filter(|_| name.is_some()) {
@@ -215,7 +216,7 @@ fn read_set(dialect: Dialect, mut words: &[Token]) -> (Vec<SetOption>, Option<&[
                 let mut letters = name.strip_prefix(['-', '+'])?.chars();
                 letters.next().filter(|_| letters.next().is_none())
             });
-            let of_a_name = of_a_name.filter(|_| dialect.has_letters_for_names_of_options());
+            let of_a_name = of_a_name.filter(|_| dialect.has(Feature::LettersForNamesOfOptions));
             options.push(SetOption {
                 is_on: text.starts_with('-'),
                 letter: of_a_name.unwrap_or(letter),

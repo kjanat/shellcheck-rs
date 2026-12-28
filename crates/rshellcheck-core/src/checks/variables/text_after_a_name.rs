@@ -12,7 +12,7 @@ use crate::facts::expansions::get_braced_reference;
 use crate::script::literals::e4m;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
-use crate::shells::dialect::Dialect;
+use crate::shells::feature::Feature;
 
 /// SC9005: `${a b}`, `${a;b}` and `${a"b"}`, which no shell expands.
 pub fn check_text_after_a_name(params: &Parameters, t: &Token, out: &mut Out) {
@@ -42,12 +42,11 @@ pub fn check_text_after_a_name(params: &Parameters, t: &Token, out: &mut Out) {
         return;
     }
     // `${##$x}` and `${#-$x}` are `$#` with an operator.
-    let takes_the_operator = match params.dialect {
-        Dialect::Posh => false,
-        Dialect::Ksh | Dialect::Zsh => content.starts_with("##"),
-        _ => ["##", "#-", "#?"]
-            .iter()
-            .any(|start| content.starts_with(start)),
+    let takes_the_operator = if content.starts_with("##") {
+        params.dialect.has(Feature::CountWithARemoval)
+    } else {
+        (content.starts_with("#-") || content.starts_with("#?"))
+            && params.dialect.has(Feature::CountWithADefault)
     };
     if takes_the_operator && content.len() > 2 {
         return;
@@ -55,7 +54,7 @@ pub fn check_text_after_a_name(params: &Parameters, t: &Token, out: &mut Out) {
     let modifier = get_braced_modifier(params.dialect, &content);
     let rest = after_an_index(&modifier);
     let is_no_operator = |c: char| match c {
-        '.' => params.dialect != Dialect::Ksh,
+        '.' => !params.dialect.has(Feature::DotsInNames),
         _ => c == OTHER || " \t\n!;&|<>()*\\{]`$\"'".contains(c),
     };
     if rest.starts_with(is_no_operator) {

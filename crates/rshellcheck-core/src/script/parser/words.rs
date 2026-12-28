@@ -23,7 +23,7 @@ use crate::script::literals::only_literal_string;
 use crate::script::names::is_variable_char;
 use crate::script::names::is_variable_start_char;
 use crate::script::syntax_error::Construct;
-use crate::shells::dialect::Dialect;
+use crate::shells::feature::Feature;
 use reblessive::Stk;
 
 use super::located_syntax_error::NestedText;
@@ -68,7 +68,7 @@ impl Parser {
 
     /// `readNormalWord` = many1 word parts -> `T_NormalWord`
     pub(super) async fn read_normal_word(&mut self, stk: &mut Stk) -> PResult<Token> {
-        let ends_at_a_brace = self.parse_dialect.ends_a_group_without_a_semicolon();
+        let ends_at_a_brace = self.parse_dialect.has(Feature::GroupEndsWithoutASemicolon);
         self.read_normalish_word(stk, is_a_misplaced_keyword, ends_at_a_brace)
             .await
     }
@@ -1511,13 +1511,9 @@ impl Parser {
                     },
                 ));
             }
-            let mut dialect = self.parse_dialect;
-            if !dialect.takes_letters_outside_ascii_without_braces() {
-                // yash reads the names in `${é}` in its own way, and this one as `sh` does.
-                dialect = Dialect::Sh;
-            }
-            if is_variable_start_char(dialect, c) {
-                let name = self.read_name(dialect)?;
+            let only_ascii = !(self.parse_dialect).has(Feature::LettersOutsideAsciiWithoutBraces);
+            if is_variable_start_char(self.parse_dialect, c) && (c.is_ascii() || !only_ascii) {
+                let name = self.read_name(only_ascii)?;
                 let word = self.make_literal_word(&name, word_pos);
                 let id = self.next_id_between(start, self.pos());
                 if self.peek() == Some('[') {
@@ -1544,10 +1540,11 @@ impl Parser {
     }
 
     pub(super) fn read_variable_name(&mut self) -> PResult<String> {
-        self.read_name(self.parse_dialect)
+        self.read_name(false)
     }
 
-    fn read_name(&mut self, dialect: Dialect) -> PResult<String> {
+    fn read_name(&mut self, only_ascii: bool) -> PResult<String> {
+        let dialect = self.parse_dialect;
         let mut s = String::new();
         match self.peek() {
             Some(c) if is_variable_start_char(dialect, c) => {
@@ -1563,7 +1560,7 @@ impl Parser {
             }
         }
         while let Some(c) = self.peek() {
-            if is_variable_char(dialect, c) {
+            if is_variable_char(dialect, c) && (c.is_ascii() || !only_ascii) {
                 self.bump();
                 s.push(c);
             } else {

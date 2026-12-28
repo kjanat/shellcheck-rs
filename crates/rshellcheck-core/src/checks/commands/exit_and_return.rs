@@ -12,6 +12,8 @@ use crate::facts::context::Parameters;
 use crate::script::literals::get_literal_string_ext;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
+use crate::shells::dialect::Dialect;
+use crate::shells::feature::Feature;
 
 pub fn check_return() -> CommandCheck {
     CommandCheck::new(Exactly("return"), |params, te, out| {
@@ -62,6 +64,14 @@ fn return_properties(t: &Token) -> (bool, Option<bool>, bool) {
     }
 }
 
+fn takes_a_negative_status(dialect: Dialect, is_exit: bool) -> bool {
+    dialect.has(if is_exit {
+        Feature::NegativeExit
+    } else {
+        Feature::NegativeReturn
+    })
+}
+
 fn return_or_exit(params: &Parameters, is_exit: bool, args: &[Token], out: &mut Out) {
     match args {
         [first, _second, ..] => {
@@ -85,7 +95,7 @@ fn return_or_exit(params: &Parameters, is_exit: bool, args: &[Token], out: &mut 
         [arg] => {
             let shell = params.dialect;
             let id = arg.id();
-            let wraps = shell.wraps_a_returned_status();
+            let wraps = shell.has(Feature::ReturnedStatusWraps);
             let return_range = if wraps || shell.is_any_sh() {
                 "0-255"
             } else {
@@ -129,7 +139,7 @@ fn return_or_exit(params: &Parameters, is_exit: bool, args: &[Token], out: &mut 
                     3426,
                     "Return/exit values outside 0-255 are undefined in POSIX sh.",
                 ),
-                _ if is_negative && !shell.takes_a_negative_status(is_exit) => err(
+                _ if is_negative && !takes_a_negative_status(shell, is_exit) => err(
                     out,
                     id,
                     2339,

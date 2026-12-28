@@ -1987,10 +1987,10 @@ Backticks, `"${n:-$(echo /dev/null)}"` as the target and `$(true)` in a here
 document give the same status in each shell. `sh` is bash on one system and dash
 on the next, and bosh, osh, brush, FreeBSD sh and NetBSD sh were not run. For
 these the port gives what upstream gives. The table is
-`Dialect::redirection_takes_the_status`, which the check and the class both read.
+`Feature::RedirectionTakesTheStatus`, which the check and the class both read.
 
 A process substitution in the redirection is another case, with a table of its
-own, `Dialect::process_substitution_takes_the_status`. Bash returns the status of
+own, `Feature::ReadSubstitutionTakesTheStatus`. Bash returns the status of
 the `cd` for `>( )` at every version. For `<( )` it does so up to 4.4.18, and
 returns 0 from 5.0 on:
 
@@ -3625,7 +3625,7 @@ exit 0
 dialects (`crates/rshellcheck-core/src/shells/dialect.rs`), accepted by `--shell`, rc
 `shell=`, `# shellcheck shell=`, EditorConfig `shellcheck.shell` and the
 shebang. Every check and the parser ask what the shell itself does
-(`crates/rshellcheck-core/src/shells/differences.rs` and `builtins.rs`).
+(`crates/rshellcheck-core/src/shells/feature.rs`). Each shell answers in a file of its own there.
 The three inputs above give
 
 ```

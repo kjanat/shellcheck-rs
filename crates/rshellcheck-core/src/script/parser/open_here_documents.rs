@@ -11,22 +11,8 @@ use super::PendingHereDoc;
 use super::Position;
 use crate::script::syntax_error::Construct;
 use crate::shells::dialect::Dialect;
-
-/// What a here document is whose construct closes before its text starts, as in `x=$(cat <<E)`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum LeftOpen {
-    /// Its text is on the lines below. It comes before that of a document that waits outside.
-    TextBelow,
-    /// Shells that go by the same name disagree. It has the lines below if one of them can be its
-    /// end, and is empty otherwise.
-    TextBelowIfItEnds,
-    /// It is empty, and the lines below are commands.
-    Empty,
-    /// It is empty, and the shell reports an error.
-    EmptyWithAnError,
-    /// The shell refuses the script.
-    Refused,
-}
+use crate::shells::feature::Feature;
+use crate::shells::shell::LeftOpen;
 
 /// Whether the shell reads all of the construct before the text of a here document that waits
 /// outside. Otherwise the text starts at the first line feed inside, as in `(..)` and `{ ..; }`.
@@ -35,44 +21,31 @@ pub(super) enum LeftOpen {
 /// mksh, oksh, loksh, posh, yash, zsh, bosh, osh and brush. dash and busybox sh had `$(..)` the
 /// other way until 0.5.10 and 1.31. FreeBSD sh and NetBSD sh were not run, and get the answer of
 /// `sh`.
-const fn is_read_first(construct: Construct, dialect: Dialect) -> bool {
+fn is_read_first(construct: Construct, dialect: Dialect) -> bool {
     match construct {
         Construct::ArithmeticExpansion
         | Construct::CommandSubstitution
         | Construct::CommandSubstitutionInBraces
         | Construct::ExtendedGlob => true,
-        Construct::ProcessSubstitution => !matches!(dialect, Dialect::Ksh),
+        Construct::ProcessSubstitution => {
+            dialect.has(Feature::ReadsProcessSubstitutionBeforeAHereDocument)
+        }
         // Also that of a `for` loop.
-        Construct::ArithmeticCommand => dialect.has_arithmetic_commands(),
+        Construct::ArithmeticCommand => dialect.has(Feature::ArithmeticCommands),
         // The others read a word.
-        Construct::LegacyArithmeticExpansion => dialect.has_the_old_arithmetic_expansion(),
+        Construct::LegacyArithmeticExpansion => dialect.has(Feature::OldArithmeticExpansion),
         _ => false,
     }
 }
 
 /// What the shell makes of a here document that is still open where the construct closes.
-///
-/// Run in the shells of [`is_read_first`]. bash is 5.2 and later here: until 5.1 the document was
-/// empty.
-const fn left_open(construct: Construct, dialect: Dialect) -> LeftOpen {
-    match dialect {
-        Dialect::Mksh | Dialect::Oksh | Dialect::Loksh | Dialect::Posh => {
-            LeftOpen::EmptyWithAnError
-        }
-        Dialect::Yash if matches!(construct, Construct::BacktickExpansion) => {
-            LeftOpen::EmptyWithAnError
-        }
-        _ if matches!(construct, Construct::BacktickExpansion) => LeftOpen::Empty,
-        Dialect::Bash | Dialect::Osh | Dialect::Brush => LeftOpen::TextBelow,
-        Dialect::Dash | Dialect::BusyboxSh | Dialect::Yash | Dialect::Zsh => LeftOpen::Empty,
-        Dialect::Ksh | Dialect::Bosh => LeftOpen::Refused,
-        Dialect::Sh | Dialect::FreebsdSh | Dialect::NetbsdSh => LeftOpen::TextBelowIfItEnds,
-    }
+fn left_open(construct: Construct, dialect: Dialect) -> LeftOpen {
+    let in_backticks = matches!(construct, Construct::BacktickExpansion);
+    dialect.shell().left_open(in_backticks)
 }
 
 /// Whether a here document can end at the `)` right behind its end token, as in `$(cat <<E` with
-/// the line `E)`. The `)` closes the innermost of the `constructs` around the document. bash does so
-/// from 4.2 on, and warns. dash, busybox sh, yash, zsh and bosh refuse the script.
+/// the line `E)`. The `)` closes the innermost of the `constructs` around the document.
 fn ends_at_a_parenthesis(
     dialect: Dialect,
     mut constructs: impl Iterator<Item = Construct>,
@@ -81,17 +54,14 @@ fn ends_at_a_parenthesis(
     use Construct::ProcessSubstitution;
     use Construct::Subshell;
     let is_substitution = |c: &Construct| matches!(c, CommandSubstitution | ProcessSubstitution);
-    let innermost = constructs.find(|c| is_substitution(c) || matches!(c, Subshell));
-    match dialect {
-        Dialect::Ksh | Dialect::Mksh => innermost.is_some(),
-        Dialect::Bash => {
-            innermost.is_some_and(|c| is_substitution(&c))
-                || constructs.any(|c| is_substitution(&c))
+    match constructs.find(|c| is_substitution(c) || matches!(c, Subshell)) {
+        Some(Subshell) => {
+            dialect.has(Feature::HereDocumentEndsAtASubshell)
+                || dialect.has(Feature::HereDocumentEndsAtAnOuterSubstitution)
+                    && constructs.any(|c| is_substitution(&c))
         }
-        Dialect::Oksh | Dialect::Loksh | Dialect::Posh => {
-            innermost.is_some_and(|c| is_substitution(&c))
-        }
-        _ => false,
+        Some(_) => dialect.has(Feature::HereDocumentEndsAtASubstitution),
+        None => false,
     }
 }
 

@@ -21,6 +21,7 @@ use crate::script::tree::AssignmentMode;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
 use crate::shells::dialect::Dialect;
+use crate::shells::feature::Feature;
 use crate::shells::known_commands::FLAG_DEFINITIONS;
 
 /// The assignments `a=x` of a command without a name, each with the variable and its value.
@@ -58,7 +59,7 @@ fn get_variables_from_literal(dialect: Dialect, s: &str) -> Vec<String> {
         .skip(1)
         .map(|rest| {
             let name = rest.strip_prefix('{').unwrap_or(rest);
-            let takes_all = name != rest || dialect.takes_letters_outside_ascii_without_braces();
+            let takes_all = name != rest || dialect.has(Feature::LettersOutsideAsciiWithoutBraces);
             name.chars()
                 .take_while(|c| (takes_all || c.is_ascii()) && is_variable_char(dialect, *c))
                 .collect()
@@ -552,9 +553,12 @@ pub(crate) fn get_referenced_variable_command(
 /// The commands that make the variables that they name local to `t`.
 pub(crate) fn commands_for_locals(dialect: Dialect, t: &Token) -> &'static [&'static str] {
     match &*t.inner {
-        // In ksh93, `typeset` does so only in a function with the keyword. It has no `local`, and a
-        // script that uses it means one.
-        InnerToken::T_Function { keyword: false, .. } if dialect == Dialect::Ksh => &["local"],
+        // ksh93 has no `local`, and a script that uses it means one.
+        InnerToken::T_Function { keyword: false, .. }
+            if dialect.has(Feature::TypesetIsGlobalInAPlainFunction) =>
+        {
+            &["local"]
+        }
         InnerToken::T_Function { .. }
         | InnerToken::T_AnonymousFunction { .. }
         | InnerToken::T_BatsTest { .. } => &["local", "declare", "typeset"],

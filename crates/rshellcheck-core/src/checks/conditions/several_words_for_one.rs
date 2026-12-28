@@ -13,6 +13,7 @@ use crate::script::literals::is_array_expansion;
 use crate::script::tree::ConditionType;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
+use crate::shells::feature::Feature;
 
 pub fn check_test_argument_splitting(params: &Parameters, t: &Token, out: &mut Out) {
     match &*t.inner {
@@ -27,7 +28,7 @@ pub fn check_test_argument_splitting(params: &Parameters, t: &Token, out: &mut O
                     );
                 }
             } else if *typ == ConditionType::SingleBracket
-                && params.dialect.tests_the_first_word_only()
+                && params.dialect.has(Feature::TestOfOnlyTheFirstWord)
             {
                 // Ksh appears to stop processing after unrecognized tokens.
                 let ksh_ops: Vec<String> = "bcdfgkprsuwxLhNOGRS"
@@ -164,7 +165,7 @@ fn tas_check_all(params: &Parameters, typ: ConditionType, token: &Token, out: &m
 
 fn tas_check_numerical_glob(params: &Parameters, token: &Token, out: &mut Out) {
     // Only the SingleBracket clause exists in Haskell; callers only pass SingleBracket.
-    if !params.dialect.calculates_in_single_brackets() && is_glob(token) {
+    if !params.dialect.has(Feature::ArithmeticInSingleBrackets) && is_glob(token) {
         err(
             out,
             token.id(),

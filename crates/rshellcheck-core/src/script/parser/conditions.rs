@@ -21,7 +21,7 @@ use crate::script::keywords::binary_test_ops;
 use crate::script::keywords::is_binary_test_op;
 use crate::script::literals::get_trailing_unquoted_literal;
 use crate::script::syntax_error::Construct;
-use crate::shells::dialect::Dialect;
+use crate::shells::feature::Feature;
 use crate::shells::known_commands::COMMON_COMMANDS;
 use reblessive::Stk;
 
@@ -1034,13 +1034,12 @@ impl Parser {
 
     /// Reads the `-a` or `-o` of `[ -f -a "$x" ]`. Some shells want an operand for the `-f`.
     fn reads_a_text_before_a_joining_op(&mut self, single: bool) -> bool {
-        let is_a_word = (self.parse_dialect).takes_an_operator_for_a_word_before_a_joining_one();
+        let is_a_word = (self.parse_dialect).has(Feature::OperatorAsAWordInATest);
         single && is_a_word && self.read_cond_joining_op("ao").is_some()
     }
 
-    /// Of the shells, only ksh93 and yash take the `=~` in `[ .. ]`.
     fn is_an_operator_of_the_shell(&self, op: &str, single: bool) -> bool {
-        let knows_it = matches!(self.parse_dialect, Dialect::Ksh | Dialect::Yash);
+        let knows_it = self.parse_dialect.has(Feature::RegexInSingleBrackets);
         BINARY_OPERATORS.contains(&op.trim_start_matches('\\'))
             && (op != "=~" || !single || knows_it)
     }
@@ -1536,7 +1535,7 @@ impl Parser {
         let Some(end) = ends.into_iter().flatten().next_back() else {
             return false;
         };
-        self.parse_dialect.has_double_brackets()
+        self.parse_dialect.has(Feature::DoubleBrackets)
             && text
                 .get(after_continuations(text, end))
                 .is_some_and(|next| !next.is_whitespace() && !"|&;()<>".contains(*next))

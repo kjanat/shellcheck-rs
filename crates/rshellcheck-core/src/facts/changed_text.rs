@@ -5,6 +5,7 @@ use crate::facts::words::oversimplify_concat;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
 use crate::shells::dialect::Dialect;
+use crate::shells::feature::Feature;
 use regex::Regex;
 
 /// What an expansion does to the text of a variable.
@@ -200,7 +201,7 @@ impl Change {
             .strip_prefix('/')
             .map_or((false, pattern), |rest| (true, rest));
         let is_at_an_end = !all && pattern.starts_with(['#', '%']);
-        if is_at_an_end && !dialect.replaces_at_the_ends_of_a_text() {
+        if is_at_an_end && !dialect.has(Feature::ReplacementAtTheEnds) {
             return Err(());
         }
         let (before, pattern, behind) = match pattern.chars().next().filter(|_| is_at_an_end) {

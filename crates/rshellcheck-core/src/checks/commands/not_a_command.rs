@@ -23,6 +23,7 @@ use crate::script::tree::Id;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
 use crate::shells::dialect::Dialect;
+use crate::shells::feature::Feature;
 
 pub fn check_lonely_dot_dash(_params: &Parameters, t: &Token, out: &mut Out) {
     if let InnerToken::T_Redirecting { .. } = &*t.inner
@@ -191,8 +192,7 @@ fn equals_in_command_msg(
 
 /// `positionalMsg` from `checkEqualsInCommand`.
 fn positional_msg(params: &Parameters, out: &mut Out, id: Id) {
-    // `1=foo` works there.
-    if params.dialect == Dialect::Zsh {
+    if params.dialect.has(Feature::AssignmentToANumber) {
         return;
     }
     err(
@@ -260,17 +260,20 @@ fn generic_msg(out: &mut Out, id: Id) {
 
 /// `assign0Msg` from `checkEqualsInCommand`.
 fn assign0_msg(params: &Parameters, out: &mut Out, id: Id, bashfix: Fix) {
-    match params.dialect {
-        // It works there.
-        Dialect::Zsh => {}
-        Dialect::Bash => err_with_fix(
+    let shell = params.dialect;
+    if shell.has(Feature::AssignmentToANumber) {
+        return;
+    }
+    if shell.has(Feature::BashArgv0) {
+        err_with_fix(
             out,
             id,
             2277,
             "Use BASH_ARGV0 to assign to $0 in bash (or use [ ] to compare).",
             bashfix,
-        ),
-        shell @ (Dialect::Ksh | Dialect::Mksh | Dialect::Oksh | Dialect::Loksh) => err(
+        );
+    } else if shell.has(Feature::ZeroIsTheFunction) {
+        err(
             out,
             id,
             2278,
@@ -278,28 +281,24 @@ fn assign0_msg(params: &Parameters, out: &mut Out, id: Id, bashfix: Fix) {
                 "$0 can't be assigned in {} (but it does reflect the current function).",
                 shell.title()
             ),
-        ),
-        Dialect::BusyboxSh => err(
+        );
+    } else if shell.is_any_sh() {
+        err(
             out,
             id,
-            2279,
-            "$0 can't be assigned in Busybox Ash. This becomes a command name.",
-        ),
-        shell if !shell.is_any_sh() => err(
+            2280,
+            "$0 can't be assigned this way, and there is no portable alternative.",
+        );
+    } else {
+        err(
             out,
             id,
             2279,
             &format!(
                 "$0 can't be assigned in {}. This becomes a command name.",
-                shell.title()
+                shell.long_title()
             ),
-        ),
-        _ => err(
-            out,
-            id,
-            2280,
-            "$0 can't be assigned this way, and there is no portable alternative.",
-        ),
+        );
     }
 }
 

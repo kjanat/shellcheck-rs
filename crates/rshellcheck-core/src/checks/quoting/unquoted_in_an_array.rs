@@ -9,6 +9,7 @@ use crate::facts::expansions::is_counting_reference;
 use crate::facts::expansions::is_quoted_alternative_reference;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
+use crate::shells::feature::Feature;
 use crate::shells::known_variables::variables_without_spaces;
 
 pub fn check_splitting_in_arrays(params: &Parameters, t: &Token, out: &mut Out) {
@@ -28,7 +29,7 @@ fn check_splitting_part(params: &Parameters, part: &Token, out: &mut Out) {
         InnerToken::T_DollarExpansion(_)
         | InnerToken::T_DollarBraceCommandExpansion { .. }
         | InnerToken::T_Backticked(_) => {
-            let msg = if params.dialect.reads_arrays_with_a_capital_a() {
+            let msg = if params.dialect.has(Feature::ReadWithACapitalA) {
                 "Prefer read -A or while read to split command output (or quote to avoid splitting)."
             } else {
                 "Prefer mapfile or read -a to split command output (or quote to avoid splitting)."
@@ -44,7 +45,7 @@ fn check_splitting_part(params: &Parameters, part: &Token, out: &mut Out) {
                 && !is_quoted_alternative_reference(params.dialect, part)
                 && !variables_without_spaces().any(|name| name == reference)
             {
-                let msg = if params.dialect.reads_arrays_with_a_capital_a() {
+                let msg = if params.dialect.has(Feature::ReadWithACapitalA) {
                     "Quote to prevent word splitting/globbing, or split robustly with read -A or while read."
                 } else {
                     "Quote to prevent word splitting/globbing, or split robustly with mapfile or read -a."

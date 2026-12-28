@@ -9,29 +9,22 @@ use crate::script::literals::only_literal_string;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
 use crate::shells::dialect::Dialect;
+use crate::shells::feature::Feature;
 
 /// Whether the shell can assign to an operand of an arithmetic expression: to a name, or to a text
 /// that can expand to one. It takes `$n = 2`, and neither `2 = 3`, `$# = 2` nor `a + b = 2`.
 fn can_be_assigned_to(dialect: Dialect, operand: &Token) -> bool {
     match &*operand.inner {
-        InnerToken::TA_Variable { indices, .. } => indices.len() < 2 || dialect == Dialect::Ksh,
+        InnerToken::TA_Variable { indices, .. } => {
+            indices.len() < 2 || dialect.has(Feature::SeveralIndices)
+        }
         InnerToken::TA_Expansion(pieces) => starts_a_name(dialect, pieces, false) == Some(true),
-        // Busybox stopped taking `(a) = 2` with 1.35.
         InnerToken::TA_Parenthesis(inner) => {
-            let is_taken = matches!(
-                dialect,
-                Dialect::Zsh
-                    | Dialect::Mksh
-                    | Dialect::Oksh
-                    | Dialect::Loksh
-                    | Dialect::Yash
-                    | Dialect::Posh
-            );
             let is_a_name = |t: &Token| {
                 let is_an_operation = matches!(&*t.inner, InnerToken::TA_Trinary { .. });
                 !is_an_operation && can_be_assigned_to(dialect, t)
             };
-            is_taken
+            dialect.has(Feature::AssignmentToParentheses)
                 && match &*inner.inner {
                     InnerToken::TA_Sequence(list) => matches!(&list[..], [one] if is_a_name(one)),
                     _ => is_a_name(inner),
@@ -39,13 +32,15 @@ fn can_be_assigned_to(dialect: Dialect, operand: &Token) -> bool {
         }
         // `a ? 1 : c = 2` is `a ? 1 : (c = 2)` in some.
         InnerToken::TA_Trinary { els, .. } => {
-            matches!(dialect, Dialect::Ksh | Dialect::Bosh) && can_be_assigned_to(dialect, els)
+            dialect.has(Feature::AssignmentAfterAChoice) && can_be_assigned_to(dialect, els)
         }
         InnerToken::TA_Binary { rhs, .. } => {
-            dialect == Dialect::Bosh && can_be_assigned_to(dialect, rhs)
+            dialect.has(Feature::AssignmentAfterAnOperator) && can_be_assigned_to(dialect, rhs)
         }
         InnerToken::TA_Unary { op, operand } => {
-            dialect == Dialect::Bosh && !op.contains('|') && can_be_assigned_to(dialect, operand)
+            dialect.has(Feature::AssignmentAfterAnOperator)
+                && !op.contains('|')
+                && can_be_assigned_to(dialect, operand)
         }
         _ => false,
     }
@@ -74,10 +69,10 @@ fn starts_a_name(dialect: Dialect, pieces: &[Token], is_quoted: bool) -> Option<
         },
         InnerToken::T_DollarExpansion(_) | InnerToken::T_Backticked(_) => Some(true),
         InnerToken::T_DollarBraceCommandExpansion { .. } => {
-            Some(dialect.has_command_substitution_in_braces())
+            Some(dialect.has(Feature::CommandSubstitutionInBraces))
         }
         InnerToken::T_DoubleQuoted(text) | InnerToken::T_DollarDoubleQuoted(text)
-            if dialect.takes_quotes_in_arithmetic() =>
+            if dialect.has(Feature::QuotesInArithmetic) =>
         {
             starts_a_name(dialect, text, true)
         }

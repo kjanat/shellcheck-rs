@@ -28,6 +28,7 @@ use crate::script::tree::Id;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
 use crate::shells::dialect::Dialect;
+use crate::shells::feature::Feature;
 use crate::shells::known_commands::DECLARATION_COMMANDS;
 use crate::shells::known_variables::BASH_DYNAMIC_VARIABLES;
 use std::cell::LazyCell;
@@ -58,8 +59,7 @@ fn trap_or_reset(dialect: Dialect, token: &Token) -> Option<(Option<String>, Vec
     let mut action = trap_action(dialect, args.next()?)?;
     if action == "--" {
         action = trap_action(dialect, args.next()?)?;
-    } else if dialect != Dialect::Zsh && action.len() > 1 && action.starts_with('-') {
-        // `trap -p EXIT` shows the trap. Zsh would run `-p`.
+    } else if dialect.has(Feature::TrapOptions) && action.len() > 1 && action.starts_with('-') {
         return None;
     }
     let signals: Option<Vec<_>> = args.map(get_literal_string).collect();
@@ -139,20 +139,14 @@ fn arguments<'a>(command: &Token, words: &'a [Token]) -> &'a [Token] {
     words.get(at.unwrap_or(0) + 1..).unwrap_or_default()
 }
 
-/// The text of a trap, which the shell of the script reads when the trap runs. ksh93 takes a `!`
-/// with nothing to negate, as bash does, and the parser accepts one for bash alone.
+/// The text of a trap, which the shell of the script reads when the trap runs.
 fn parse_action(dialect: Dialect, action: &str) -> Option<Token> {
     let spec = ParseSpec {
         filename: "-".to_string(),
         script: action.to_string(),
         ..ParseSpec::default()
     };
-    let parse = |dialect| parse_script_as(&spec, Some(dialect)).output.root;
-    parse(dialect).or_else(|| {
-        (dialect == Dialect::Ksh)
-            .then(|| parse(Dialect::Bash))
-            .flatten()
-    })
+    parse_script_as(&spec, Some(dialect)).output.root
 }
 
 /// Whether the shell runs it as one command. With `set -e` each of them can end the script.

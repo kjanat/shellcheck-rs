@@ -11,6 +11,7 @@ use crate::facts::commands::word_args;
 use crate::facts::words::oversimplify_concat;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
+use crate::shells::feature::Feature;
 
 pub fn check_time_parameters() -> CommandCheck {
     CommandCheck::new(Exactly("time"), |p, t, out| {
@@ -21,7 +22,7 @@ pub fn check_time_parameters() -> CommandCheck {
         if words.len() < 2 {
             return;
         }
-        if p.dialect.leaves_options_to_the_time_program() {
+        if p.dialect.has(Feature::TimeProgramForOptions) {
             return;
         }
         let cmd = &words[0];
@@ -47,7 +48,7 @@ pub fn check_timed_command() -> CommandCheck {
         let Some(cmd) = word_args(words).last() else {
             return;
         };
-        if p.dialect.has_the_time_keyword() {
+        if p.dialect.has(Feature::TimeKeyword) {
             return;
         }
         let c = &words[0];

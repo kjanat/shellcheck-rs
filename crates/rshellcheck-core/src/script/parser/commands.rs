@@ -25,7 +25,6 @@ use super::is_upstream_variable_char;
 use super::located_syntax_error::NestedText;
 use super::located_syntax_error::past;
 use super::located_syntax_error::without_quotes;
-use super::open_here_documents::LeftOpen;
 use crate::interface::ErrorMessage;
 use crate::script::keywords::CLOSING_KEYWORDS;
 use crate::script::literals::e4m;
@@ -35,7 +34,9 @@ use crate::script::literals::is_command_substitution;
 use crate::script::syntax_error::Construct;
 use crate::script::syntax_error::ErrorKind;
 use crate::script::which_shell::executable_from_shebang;
+use crate::shells::feature::Feature;
 use crate::shells::known_commands::DECLARATION_COMMANDS;
+use crate::shells::shell::LeftOpen;
 use reblessive::Stk;
 use std::collections::VecDeque;
 
@@ -277,7 +278,7 @@ impl Parser {
     /// `readKshCoprocessOp`, as a lookahead: in Ksh, `|&` terminates the
     /// preceding and-or list, like `&`.
     fn ksh_coprocess_op_ahead(&self) -> bool {
-        self.parse_dialect.starts_a_coprocess_with_a_pipe()
+        self.parse_dialect.has(Feature::CoprocessWithAPipe)
             && self.peek() == Some('|')
             && self.peek_at(1) == Some('&')
     }
@@ -346,7 +347,7 @@ impl Parser {
                 self.spacing();
                 let semi = self.pos();
                 if self.char(';').is_ok() && self.peek() != Some(';') {
-                    if self.parse_dialect.takes_a_semicolon_after_an_ampersand() {
+                    if self.parse_dialect.has(Feature::SemicolonAfterAnAmpersand) {
                         return Some(Separator::Ampersand);
                     }
                     self.problem_at(
@@ -814,7 +815,7 @@ impl Parser {
     /// word, so `!#` is one word and every shell treats it as a command name.
     /// That keeps upstream's reading, and its error.
     fn empty_negation_ok(&self) -> bool {
-        if !self.parse_dialect.takes_a_negation_of_nothing() {
+        if !self.parse_dialect.has(Feature::NegationOfNothing) {
             return false;
         }
         match self.peek() {
@@ -967,7 +968,7 @@ impl Parser {
         }
         let end = self.pos();
         let is_before_a_subshell =
-            self.peek() == Some('(') && self.parse_dialect.has_the_coproc_keyword();
+            self.peek() == Some('(') && self.parse_dialect.has(Feature::CoprocKeyword);
         if !is_before_a_subshell && self.spacing1().is_err() {
             self.reset(m);
             return Err(());
@@ -1013,7 +1014,7 @@ impl Parser {
             let var = p.read_normal_word(stk).await?;
             // `coproc NAME(ls)`: the word reader has just blamed the parenthesis.
             if p.peek() == Some('(')
-                && p.parse_dialect.has_the_coproc_keyword()
+                && p.parse_dialect.has(Feature::CoprocKeyword)
                 && p.problems
                     .last()
                     .is_some_and(|problem| problem.code == 1036)
@@ -3298,7 +3299,7 @@ impl Parser {
                     crate::script::which_shell::dialect_from_annotations(&annotations, &executable)
                 })
                 .or(filename_shell)
-                .unwrap_or(Dialect::Bash);
+                .unwrap_or(Dialect::DEFAULT);
         }
         let unsupported_shell = !ignore_shebang && self.verify_shebang(&start, &shebang);
 

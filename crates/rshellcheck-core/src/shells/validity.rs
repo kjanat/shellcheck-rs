@@ -38,28 +38,15 @@ impl Dialect {
     /// POSIX does not have.
     #[must_use]
     pub fn lacks(self, code: i64) -> bool {
-        match self {
-            Self::Bash => false,
-            // ksh93 refuses the whole script for `${a^}`.
-            Self::Ksh => code == 3059,
-            // Process substitution came with 1.34.
-            Self::BusyboxSh => !matches!(
-                code,
-                3001 | 3010 | 3018..=3021 | 3023 | 3026 | 3057 | 3058 | 3060 | 3061
-            ),
-            // Its `${a[0]}` works on an array, and not on the plain variable of the recorded run.
-            Self::Zsh if code == 3054 => false,
-            Self::Osh if matches!(code, 3054 | 3055) => false,
-            // `select` there fails at the end of its input, which was all that the recorded run gave it.
-            Self::Bosh if code == 3008 => false,
+        self.shell().lacks(code).unwrap_or_else(|| match code {
             // It only quotes in another way than bash does.
-            _ if code == 3050 => !RULES.iter().any(|rule| {
+            3050 => !RULES.iter().any(|rule| {
                 rule.code == code
                     && rule.dialect == self
                     && matches!(rule.outcome, Outcome::Absent | Outcome::Differs)
             }),
             _ => applies_by(RULES, code, self),
-        }
+        })
     }
 }
 

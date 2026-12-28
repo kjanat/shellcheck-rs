@@ -6,19 +6,21 @@ use crate::checks::commands::CommandCheck;
 use crate::checks::commands::CommandName::Exactly;
 use crate::checks::finding::warn;
 use crate::facts::commands::arguments;
-use crate::shells::dialect::Dialect;
+use crate::shells::feature::Feature;
 
 pub fn check_source_args() -> CommandCheck {
     CommandCheck::new(Exactly("."), |params, te, out| {
-        if params.dialect.passes_arguments_to_a_sourced_file() {
+        if params.dialect.has(Feature::ArgumentsForASourcedFile) {
             return;
         }
         let args = arguments(te);
         if args.len() >= 2 {
             // (file:arg1:_)
-            let shell = match params.dialect {
-                Dialect::Bosh => "bosh",
-                _ => "sh/dash",
+            let dialect = params.dialect;
+            let shell = if dialect.is_added() && !dialect.is_any_sh() {
+                dialect.name()
+            } else {
+                "sh/dash"
             };
             warn(
                 out,

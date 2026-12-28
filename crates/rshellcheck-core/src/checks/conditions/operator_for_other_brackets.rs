@@ -2,7 +2,6 @@
 //!
 //! SC2074, SC2075, SC2107, SC2108, SC2109, SC2110, SC2166
 
-use crate::Dialect;
 use crate::checks::finding::Out;
 use crate::checks::finding::err;
 use crate::checks::finding::warn;
@@ -10,6 +9,7 @@ use crate::facts::context::Parameters;
 use crate::script::tree::ConditionType;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
+use crate::shells::feature::Feature;
 
 /// SC2074 — `checkSingleBracketOperators`.
 pub fn check_single_bracket_operators(params: &Parameters, t: &Token, out: &mut Out) {
@@ -19,9 +19,9 @@ pub fn check_single_bracket_operators(params: &Parameters, t: &Token, out: &mut 
         ..
     } = &*t.inner
         && op == "=~"
-        // ksh93 and yash have it there. SC3015 is about the shells without `[[ .. ]]`.
-        && params.dialect.matches_patterns_in_double_brackets()
-        && !matches!(params.dialect, Dialect::Ksh | Dialect::Yash)
+        // SC3015 is about the shells without `[[ .. ]]`.
+        && params.dialect.has(Feature::PatternsInDoubleBrackets)
+        && !params.dialect.has(Feature::RegexInSingleBrackets)
     {
         err(
             out,

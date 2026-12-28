@@ -18,6 +18,7 @@
 //! explaining what upstream does and why the port refuses to, and a test in the
 //! port pinning the better behaviour.
 
+use rshellcheck_core::shells::feature::Feature;
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
@@ -1868,8 +1869,8 @@ fn is_in_a_function_name(dialect: Dialect, character: char) -> bool {
 /// upstream, and for the port in a shell such as ksh each letter.
 fn is_a_letter(dialect: Dialect, character: char) -> bool {
     rshellcheck_core::script::parser::is_cased_letter_outside_ascii(character)
-        || dialect.takes_letters_outside_ascii_in_names()
-            && dialect.is_letter_outside_ascii(character)
+        || dialect.has(Feature::LettersOutsideAsciiInNames)
+            && rshellcheck_core::script::names::is_letter_outside_ascii(dialect, character)
 }
 
 /// The text without the blanks and the line continuations at its start, which `spacing` skips.
@@ -1994,8 +1995,8 @@ impl<'script> ChangedLetters<'script> {
     /// name in ASCII, also for a function, except in yash: SC3033 is about that name. `None` where
     /// the script leaves no ASCII letter for one of them.
     fn all(script: &'script str, dialect: Dialect) -> Option<Self> {
-        let takes_names = dialect.takes_letters_outside_ascii_in_names();
-        let needs_braces = takes_names && !dialect.takes_letters_outside_ascii_without_braces();
+        let takes_names = dialect.has(Feature::LettersOutsideAsciiInNames);
+        let needs_braces = takes_names && !dialect.has(Feature::LettersOutsideAsciiWithoutBraces);
         Some(Self {
             dialect,
             script,
@@ -2238,7 +2239,7 @@ fn signals_with_a_case(
     ask: impl Fn(&str) -> Option<Vec<CommentKey>>,
 ) -> Option<Vec<CommentKey>> {
     let takes_the_letter =
-        port_dialect(script, filename, shell).takes_letters_outside_ascii_without_braces();
+        port_dialect(script, filename, shell).has(Feature::LettersOutsideAsciiWithoutBraces);
     let dollars = if takes_the_letter {
         BTreeSet::new()
     } else {
@@ -2387,7 +2388,7 @@ fn letters_with_a_case(
         explain_letters(classes, letters, filename, shell, port, oracle, runner)
     };
     let all = ChangedLetters::all(script, dialect)?;
-    if dialect.takes_letters_outside_ascii_in_names() {
+    if dialect.has(Feature::LettersOutsideAsciiInNames) {
         // An ASCII letter has a case too, so the twin needs no letter that stays.
         return explain(&all);
     }

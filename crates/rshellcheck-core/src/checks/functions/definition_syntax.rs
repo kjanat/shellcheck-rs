@@ -8,6 +8,7 @@ use crate::checks::finding::warn;
 use crate::facts::context::Parameters;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
+use crate::shells::feature::Feature;
 
 pub fn check_function_declarations(params: &Parameters, t: &Token, out: &mut Out) {
     let InnerToken::T_Function {
@@ -20,10 +21,10 @@ pub fn check_function_declarations(params: &Parameters, t: &Token, out: &mut Out
     let has_parens = *parens;
     let id = t.id();
     let dialect = params.dialect;
-    if !has_keyword || has_parens && dialect.takes_parentheses_with_the_function_keyword() {
+    if !has_keyword || has_parens && dialect.has(Feature::FunctionKeywordWithParentheses) {
         return;
     }
-    match (dialect.has_the_function_keyword(), has_parens) {
+    match (dialect.has(Feature::FunctionKeyword), has_parens) {
         (true, false) => {}
         (true, true) => err(
             out,

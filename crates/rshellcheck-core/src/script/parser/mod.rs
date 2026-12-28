@@ -21,7 +21,6 @@ use self::bash_refusals::READ_AS_MEANT;
 pub(crate) use self::bash_refusals::refusals_of_bash;
 use self::located_syntax_error::LocatedSyntaxError;
 use self::located_syntax_error::NestedText;
-use self::open_here_documents::LeftOpen;
 use self::sources::AskedOnce;
 use self::syntax_errors::Blame;
 use crate::interface::NoExternalSources;
@@ -49,6 +48,7 @@ use crate::script::tree::Piped;
 use crate::script::tree::Quoted;
 use crate::script::tree::Token;
 use crate::shells::dialect::Dialect;
+use crate::shells::shell::LeftOpen;
 use reblessive::Stk;
 use std::collections::BTreeMap;
 use std::hash::DefaultHasher;
@@ -2056,7 +2056,7 @@ fn is_letter(c: char) -> bool {
 ///
 /// `variableStart` and `variableChars` take one. The port reads it as the start of a word after a
 /// quote, a `&` or a `\`, and in the name of a function. The name of a variable depends on
-/// [`Dialect::takes_letters_outside_ascii_in_names`].
+/// [`Feature::LettersOutsideAsciiInNames`].
 #[must_use]
 pub fn is_cased_letter_outside_ascii(c: char) -> bool {
     static CASED: std::sync::LazyLock<Option<regex::Regex>> =

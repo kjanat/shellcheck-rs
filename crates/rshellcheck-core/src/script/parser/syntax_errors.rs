@@ -25,7 +25,7 @@ use crate::script::literals::get_literal_string;
 use crate::script::syntax_error::Construct;
 use crate::script::syntax_error::ErrorKind;
 use crate::script::syntax_error::SyntaxError;
-use crate::shells::dialect::Dialect;
+use crate::shells::feature::Feature;
 use reblessive::Stk;
 use std::collections::HashSet;
 use std::ops::Range;
@@ -850,13 +850,9 @@ impl Parser {
         pending: &PendingSyntaxError,
     ) -> bool {
         let stop = self.index_of(pending.stop);
-        // These skip what no command starts with between backticks.
-        let skips_the_rest = |dialect: Dialect| {
-            dialect.is_any_sh() || matches!(dialect, Dialect::Dash | Dialect::BusyboxSh)
-        };
         if pending.unread_rest.is_some()
             && self.nested_text == Some(NestedText::Backticks)
-            && skips_the_rest(self.parse_dialect)
+            && self.parse_dialect.has(Feature::SkipsTheRestOfBackticks)
         {
             return false;
         }
@@ -957,7 +953,7 @@ impl Parser {
             return false;
         }
         let dialect = self.parse_dialect;
-        if dialect.goes_on_after_a_failed_expansion() {
+        if dialect.has(Feature::GoesOnAfterAFailedExpansion) {
             return !nothing_left;
         }
         // The error ends the process around it.
@@ -965,14 +961,14 @@ impl Parser {
         match construct {
             ArithmeticExpansion => is_apart && !nothing_left,
             ArithmeticCommand => {
-                let ends_the_shell = dialect == Dialect::Ksh;
+                let ends_the_shell = dialect.has(Feature::ErrorInAnArithmeticCommandEndsTheShell);
                 let goes_on = is_apart || !ends_the_shell;
-                dialect.has_arithmetic_commands() && goes_on && !nothing_left
+                dialect.has(Feature::ArithmeticCommands) && goes_on && !nothing_left
             }
-            LegacyArithmeticExpansion if dialect.has_the_old_arithmetic_expansion() => {
+            LegacyArithmeticExpansion if dialect.has(Feature::OldArithmeticExpansion) => {
                 is_apart && !nothing_left
             }
-            ArithmeticArrayIndex if dialect.takes_an_index_after_an_expansion() && !is_apart => {
+            ArithmeticArrayIndex if dialect.has(Feature::IndexAfterAnExpansion) && !is_apart => {
                 false
             }
             _ => !self.has_a_bare_parenthesis(self.index_of(start)),
@@ -1015,7 +1011,7 @@ impl Parser {
             _ => return false,
         };
         let end = self.end_of_keyword(self.position_at(start), keyword);
-        self.parse_dialect.goes_on_after_a_failed_expansion()
+        self.parse_dialect.has(Feature::GoesOnAfterAFailedExpansion)
             && matches!(kind, ErrorKind::Unexpected { text } if !text.starts_with(['(', ')']))
             && after_blanks(&self.input, self.index_of(end), char::is_whitespace) == blamed.start
     }
@@ -1060,12 +1056,12 @@ impl Parser {
 
     /// Whether `$'..'` and `$".."` are quotes. The dollar is text elsewhere.
     pub(super) fn has_dollar_quotes(&self) -> bool {
-        self.parse_dialect.has_ansi_c_quotes()
+        self.parse_dialect.has(Feature::AnsiCQuotes)
     }
 
     /// Whether `[[` is part of the grammar. It is an ordinary command elsewhere, also in busybox.
-    const fn knows_double_brackets(&self) -> bool {
-        self.parse_dialect.matches_patterns_in_double_brackets()
+    fn knows_double_brackets(&self) -> bool {
+        self.parse_dialect.has(Feature::PatternsInDoubleBrackets)
     }
 
     /// `[[` opens a test only as a word of its own.

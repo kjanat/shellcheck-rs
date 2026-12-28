@@ -9,41 +9,18 @@ use crate::facts::context::Parameters;
 use crate::script::tree::ConditionType;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
-use crate::shells::dialect::Dialect;
+use crate::shells::feature::Feature;
 
 pub fn check_multiple_bangs() -> ForShell {
     ForShell::new(
-        |shell| {
-            !matches!(
-                shell,
-                Dialect::Bash
-                    | Dialect::Ksh
-                    | Dialect::Mksh
-                    | Dialect::Oksh
-                    | Dialect::Loksh
-                    | Dialect::Posh
-                    | Dialect::Bosh
-                    | Dialect::Osh
-                    | Dialect::Brush
-            )
-        },
+        |shell| !shell.has(Feature::SeveralNegations),
         multiple_bangs,
     )
 }
 
 pub fn check_bang_after_pipe() -> ForShell {
     ForShell::new(
-        |shell| {
-            !matches!(
-                shell,
-                Dialect::Ksh
-                    | Dialect::Mksh
-                    | Dialect::Oksh
-                    | Dialect::Loksh
-                    | Dialect::Posh
-                    | Dialect::Bosh
-            )
-        },
+        |shell| !shell.has(Feature::NegationAfterAPipe),
         bang_after_pipe,
     )
 }
@@ -51,18 +28,7 @@ pub fn check_bang_after_pipe() -> ForShell {
 /// ksh93, oksh and loksh read `[ ! -o x ]` as it looks. dash, busybox and posh have no `-o`.
 pub fn check_negated_unary_ops() -> ForShell {
     ForShell::new(
-        |shell| {
-            matches!(
-                shell,
-                Dialect::Bash
-                    | Dialect::Zsh
-                    | Dialect::Osh
-                    | Dialect::Brush
-                    | Dialect::Mksh
-                    | Dialect::Yash
-                    | Dialect::Bosh
-            )
-        },
+        |shell| shell.has(Feature::NegatedOptionIsAnOr),
         negated_unary_ops,
     )
 }

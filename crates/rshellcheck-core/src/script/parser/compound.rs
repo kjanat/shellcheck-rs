@@ -17,9 +17,51 @@ use super::directives::BEHIND_THE_COMMANDS;
 use super::looks_blank;
 use super::syntax_errors::after;
 use crate::script::keywords::COMPOUND_KEYWORDS;
+use crate::script::names::is_in_a_function_name_outside_ascii;
 use crate::script::syntax_error::Construct;
 use crate::script::syntax_error::ErrorKind;
+use crate::shells::dialect::Dialect;
+use crate::shells::feature::Feature;
 use reblessive::Stk;
+
+/// Whether `opening` can have no command behind it: `{ }`, `( )`, `do done` or `then fi`.
+fn takes_an_empty_body(dialect: Dialect, opening: &str) -> bool {
+    dialect.has(match opening {
+        "then" | "else" => Feature::EmptyBranch,
+        "do" => Feature::EmptyLoop,
+        _ => Feature::EmptyGroup,
+    })
+}
+
+/// Whether a condition can have no command before `end`: `if then` or `while do`.
+fn takes_an_empty_condition(dialect: Dialect, end: &str) -> bool {
+    dialect.has(match end {
+        "do" => Feature::EmptyLoopCondition,
+        _ => Feature::EmptyIfCondition,
+    })
+}
+
+/// Whether the shell takes this command as the body of a function: a `keyword` such as `if`, `[[` or
+/// `((`. `after_function` is for `function f` with or without parentheses. See PARITY-NOTES.md,
+/// `upstream-false-parse-error`.
+fn takes_as_the_body_of_a_function(dialect: Dialect, keyword: &str, after_function: bool) -> bool {
+    let takes_any = dialect.has(if after_function {
+        Feature::KeywordAfterTheFunctionKeyword
+    } else {
+        Feature::KeywordAsAFunction
+    });
+    takes_any
+        && match keyword {
+            "((" => dialect.has(Feature::ArithmeticCommands),
+            // Without `[[ ]]` it is a plain command, and SC3010 is about that.
+            "[[" if !dialect.has(Feature::DoubleBrackets) => {
+                !after_function && dialect.has(Feature::PlainCommandAsAFunction)
+            }
+            "[[" => dialect.has(Feature::DoubleBracketsAsAFunction),
+            "select" => dialect.has(Feature::SelectKeyword),
+            _ => true,
+        }
+}
 
 impl Parser {
     /// `readAmbiguous "((" readArithmeticExpression readSubshell`: `((` opens
@@ -277,9 +319,9 @@ impl Parser {
     fn letters_of_a_keyword(&self, kw: &str) -> Option<(usize, usize)> {
         let shell = self.parse_dialect;
         let has_the_keyword = match kw {
-            "coproc" => shell.has_the_coproc_keyword(),
-            "select" => shell.has_the_select_keyword(),
-            "function" => shell.has_the_function_keyword(),
+            "coproc" => shell.has(Feature::CoprocKeyword),
+            "select" => shell.has(Feature::SelectKeyword),
+            "function" => shell.has(Feature::FunctionKeyword),
             _ => true,
         };
         if !has_the_keyword {
@@ -513,7 +555,9 @@ impl Parser {
     async fn read_brace_group_and_always(&mut self, stk: &mut Stk) -> PResult<Token> {
         let start = self.pos();
         let attempt = self.read_brace_group(stk).await?;
-        if !self.parse_dialect.has_always_blocks() || !self.keyword_ahead(stk, "always").await {
+        if !self.parse_dialect.has(Feature::AlwaysBlocks)
+            || !self.keyword_ahead(stk, "always").await
+        {
             return Ok(attempt);
         }
         for _ in "always".chars() {
@@ -547,10 +591,10 @@ impl Parser {
             let _: PResult<()> = self.fail_recoverable("Expected whitespace");
             // `{(` is legal, so only an ordinary word needs the space.
             let is_an_empty_command =
-                self.peek() == Some(';') && self.parse_dialect.takes_a_semicolon_before_a_body();
+                self.peek() == Some(';') && self.parse_dialect.has(Feature::SemicolonBeforeABody);
             if !matches!(self.peek(), None | Some('('))
                 && !is_an_empty_command
-                && !self.parse_dialect.starts_a_group_without_a_space()
+                && !self.parse_dialect.has(Feature::GroupStartsWithoutASpace)
             {
                 let pos = self.pos();
                 self.problem_at(
@@ -563,7 +607,7 @@ impl Parser {
             }
         }
         if self.peek() == Some('}')
-            && !(self.parse_dialect.takes_an_empty_body("{") && self.at_the_end_of_an_empty_group())
+            && !(self.parse_dialect.has(Feature::EmptyGroup) && self.at_the_end_of_an_empty_group())
         {
             let pos = self.pos();
             self.problem_at(
@@ -690,7 +734,7 @@ impl Parser {
         );
         self.allspacing(stk).await;
         self.keyword_attempt_failure(stk, "done").await;
-        if !self.parse_dialect.takes_an_empty_body("do") && self.keyword_ahead(stk, "done").await {
+        if !self.parse_dialect.has(Feature::EmptyLoop) && self.keyword_ahead(stk, "done").await {
             self.problem_at(
                 do_pos,
                 do_end,
@@ -933,7 +977,7 @@ impl Parser {
     async fn has_braces_as_a_word(&mut self, stk: &mut Stk) -> bool {
         let is_glued = self.peek_at(1).is_some_and(|next| !next.is_whitespace());
         is_glued
-            && !self.parse_dialect.starts_a_group_without_a_space()
+            && !self.parse_dialect.has(Feature::GroupStartsWithoutASpace)
             && (self.string_peek("{}") || self.is_at_a_word_in_braces(stk).await)
     }
 
@@ -941,21 +985,21 @@ impl Parser {
     /// shells.
     fn at_the_end_of_an_empty_group(&self) -> bool {
         self.peek() == Some('}')
-            && (self.parse_dialect.starts_a_group_without_a_space()
+            && (self.parse_dialect.has(Feature::GroupStartsWithoutASpace)
                 || self.input[self.idx - 1] != '{')
     }
 
     /// Whether the body behind `opening` ends before its first command, in a shell that takes that.
     /// Skips the `;` that zsh and ksh take there.
     async fn has_an_empty_body(&mut self, stk: &mut Stk, opening: &str) -> bool {
-        let has_semicolon = self.parse_dialect.takes_a_semicolon_before_a_body()
+        let has_semicolon = self.parse_dialect.has(Feature::SemicolonBeforeABody)
             && self.peek() == Some(';')
             && self.peek_at(1) != Some(';');
         if has_semicolon {
             self.bump();
             self.allspacing(stk).await;
         }
-        if !has_semicolon && !self.parse_dialect.takes_an_empty_body(opening) {
+        if !has_semicolon && !takes_an_empty_body(self.parse_dialect, opening) {
             return false;
         }
         match opening {
@@ -1007,7 +1051,8 @@ impl Parser {
 
     /// `verifyNotEmptyIf`: the clause runs straight into what closes it.
     async fn verify_not_empty_if(&mut self, stk: &mut Stk, clause: &str) {
-        if !self.parse_dialect.takes_an_empty_body(clause) && self.at_if_branch_keyword(stk).await {
+        if !takes_an_empty_body(self.parse_dialect, clause) && self.at_if_branch_keyword(stk).await
+        {
             let pos = self.pos();
             self.problem_at(
                 pos,
@@ -1027,7 +1072,7 @@ impl Parser {
     }
 
     fn accept_but_warn_semi_msg(&mut self, code: i64, message: &str) {
-        if self.parse_dialect.takes_a_semicolon_before_a_body() {
+        if self.parse_dialect.has(Feature::SemicolonBeforeABody) {
             return;
         }
         let m = self.mark();
@@ -1058,7 +1103,7 @@ impl Parser {
         end: &'static str,
     ) -> PResult<Vec<Token>> {
         self.allspacing(stk).await;
-        if self.parse_dialect.takes_an_empty_condition(end) && self.keyword_ahead(stk, end).await {
+        if takes_an_empty_condition(self.parse_dialect, end) && self.keyword_ahead(stk, end).await {
             return Ok(Vec::new());
         }
         let first = self.read_and_or(stk).await?;
@@ -1580,7 +1625,7 @@ impl Parser {
         // `upstream-false-parse-error`.
         let is_in_coproc = name == "coproc" || self.coproc_body == Some(self.pos());
         if is_in_coproc
-            && self.parse_dialect.has_the_coproc_keyword()
+            && self.parse_dialect.has(Feature::CoprocKeyword)
             && self.input.get(i).is_some_and(|c| *c != ')')
         {
             return false;
@@ -1612,7 +1657,8 @@ impl Parser {
                 // `guard $ name /= "time"` -- it would take `time ( foo )`.
                 return Err(());
             }
-            if p.parse_dialect.always_has_extended_patterns()
+            if p.parse_dialect
+                .has(Feature::ExtendedPatternsWithoutAnOption)
                 && name.ends_with(['?', '@', '+'])
                 && p.peek() == Some('(')
             {
@@ -1648,7 +1694,7 @@ impl Parser {
         while matches!(self.peek_at(behind), Some(' ' | '\t')) {
             behind += 1;
         }
-        self.parse_dialect.has_functions_without_a_name()
+        self.parse_dialect.has(Feature::FunctionsWithoutAName)
             && is_at(offset, '(')
             && is_at(offset + 1, ')')
             && !is_at(behind, ';')
@@ -1661,7 +1707,7 @@ impl Parser {
             behind += 1;
         }
         self.string_peek("function")
-            && self.parse_dialect.has_functions_without_a_name()
+            && self.parse_dialect.has(Feature::FunctionsWithoutAName)
             && behind > "function".len()
             && (self.peek_at(behind) == Some('{') || self.a_function_without_a_name_starts(behind))
     }
@@ -1718,7 +1764,7 @@ impl Parser {
         }
         let takes_any_command = !has_keyword
             && !is_in_coproc
-            && self.parse_dialect.takes_a_plain_command_as_a_function();
+            && self.parse_dialect.has(Feature::PlainCommandAsAFunction);
         if self.peek() == Some('{') && !(takes_any_command && self.has_braces_as_a_word(stk).await)
         {
             self.read_brace_group(stk).await
@@ -1729,7 +1775,7 @@ impl Parser {
                 let before = self.checkpoint();
                 let command = self.try_parse(stk, async |p, stk| {
                     // In `f() done`, the word ends a loop.
-                    let is_negation = !p.parse_dialect.takes_a_negation_as_a_function()
+                    let is_negation = !p.parse_dialect.has(Feature::NegationAsAFunction)
                         && p.peek() == Some('!')
                         && p.peek_at(1).is_none_or(char::is_whitespace);
                     if is_negation || p.keyword_len(stk).await.is_some() {
@@ -1737,7 +1783,7 @@ impl Parser {
                     }
                     let command = p.read_simple_command(stk).await?;
                     let is_redirected = matches!(&*command.inner, InnerToken::T_Redirecting { redirs, .. } if !redirs.is_empty());
-                    let takes_it = p.parse_dialect.takes_a_redirected_command_as_a_function();
+                    let takes_it = p.parse_dialect.has(Feature::RedirectedCommandAsAFunction);
                     if is_redirected && !takes_it {
                         return Err(());
                     }
@@ -1790,7 +1836,7 @@ impl Parser {
         has_keyword: bool,
     ) -> PResult<Option<Token>> {
         let dialect = self.parse_dialect;
-        let takes = |keyword| dialect.takes_as_the_body_of_a_function(keyword, has_keyword);
+        let takes = |keyword| takes_as_the_body_of_a_function(dialect, keyword, has_keyword);
         if self.peek() == Some('(') {
             return Ok(if takes("((") {
                 self.read_arithmetic_body(stk).await
@@ -1809,7 +1855,7 @@ impl Parser {
             return Ok(None);
         };
         // The loops that the shell refuses are errors in there, at any depth.
-        let own_body = dialect.has_only_posix_loops().then(|| self.pos());
+        let own_body = dialect.has(Feature::OnlyPosixLoops).then(|| self.pos());
         let outer_body = std::mem::replace(&mut self.body_for_dash, own_body);
         let body = match keyword {
             "if" => self.read_if_clause(stk).await,
@@ -1887,7 +1933,7 @@ impl Parser {
                 let had_spaces = !p.spacing().is_empty();
                 // optional ()
                 let takes_none = p.coproc_body == Some(start)
-                    || !(p.parse_dialect).takes_as_the_body_of_a_function("((", true);
+                    || !takes_as_the_body_of_a_function(p.parse_dialect, "((", true);
                 let arithmetic = if takes_none {
                     None
                 } else {
@@ -1957,7 +2003,7 @@ impl Parser {
         c.is_ascii_alphanumeric()
             || "_#:+?-./^@,".contains(c)
             || extra.contains(c)
-            || self.parse_dialect.takes_in_a_function_name(c)
+            || is_in_a_function_name_outside_ascii(self.parse_dialect, c)
     }
 
     pub(super) fn read_function_name_ext(&mut self, extended: bool) -> PResult<String> {

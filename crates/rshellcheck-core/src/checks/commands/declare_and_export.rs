@@ -23,6 +23,7 @@ use crate::script::literals::get_word_parts;
 use crate::script::tree::Id;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
+use crate::shells::feature::Feature;
 use crate::shells::known_commands::declaring_commands;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -46,7 +47,7 @@ pub fn check_exported_expansions() -> CommandCheck {
 
 pub fn check_local_scope() -> CommandCheck {
     CommandCheck::new(Exactly("local"), |params, te, out| {
-        if !params.dialect.wants_local_in_a_function() {
+        if !params.dialect.has(Feature::LocalOnlyInAFunction) {
             return;
         }
         let path = get_path(params, te);

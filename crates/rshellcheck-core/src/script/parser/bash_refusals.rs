@@ -8,6 +8,7 @@
 //! another script. The walk skips all three.
 
 use crate::script::keywords::COMPOUND_KEYWORDS;
+use crate::shells::dialect::Dialect;
 use std::cell::Cell;
 use std::cell::OnceCell;
 use std::cell::RefCell;
@@ -1406,7 +1407,7 @@ impl<'a> Text<'a> {
     fn end_of_a_hidden_substitution(&self, start: usize) -> Option<usize> {
         let mut cached = self.parser.borrow_mut();
         let mut parser = cached.take().unwrap_or_else(|| {
-            Parser::with_shell_flag("", self.script, true, Some(crate::Shell::Bash))
+            Parser::with_shell_flag("", self.script, true, Some(Dialect::DEFAULT.floor()))
         });
         parser.idx = start;
         let read = reblessive::Stack::new()

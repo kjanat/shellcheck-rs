@@ -18,6 +18,7 @@ use crate::script::literals::get_literal_string;
 use crate::script::literals::only_literal_string;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
+use crate::shells::feature::Feature;
 use std::sync::OnceLock;
 
 pub fn check_uuoe_var(_params: &Parameters, t: &Token, out: &mut Out) {
@@ -85,7 +86,7 @@ fn could_be_optimized(t: &Token) -> bool {
 
 pub fn check_unused_echo_escapes() -> CommandCheck {
     CommandCheck::new(Basename("echo"), |params, t, out| {
-        if params.dialect.reads_escapes_in_echo() {
+        if params.dialect.has(Feature::EscapesInEcho) {
             return;
         }
         let Some(words) = simple_command_words(t) else {

@@ -8,10 +8,11 @@ use crate::checks::registry::ForShell;
 use crate::facts::context::Parameters;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
+use crate::shells::feature::Feature;
 
 /// ksh93, zsh and yash calculate with decimals.
 pub fn check_for_decimals() -> ForShell {
-    ForShell::new(|shell| !shell.calculates_with_fractions(), for_decimals)
+    ForShell::new(|shell| !shell.has(Feature::Fractions), for_decimals)
 }
 
 fn for_decimals(_p: &Parameters, t: &Token, out: &mut Out) {

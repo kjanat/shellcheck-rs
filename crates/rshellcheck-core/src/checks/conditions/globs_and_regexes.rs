@@ -2,7 +2,6 @@
 //!
 //! SC2049, SC2053, SC2076, SC2081, SC2101, SC2102, SC2254, SC2330
 
-use crate::Dialect;
 use crate::checks::finding::Out;
 use crate::checks::finding::err;
 use crate::checks::finding::info;
@@ -20,6 +19,7 @@ use crate::script::literals::get_literal_string;
 use crate::script::tree::ConditionType;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
+use crate::shells::feature::Feature;
 
 /// SC2053 / SC2081 / SC2330 — `checkComparisonAgainstGlob`.
 pub fn check_comparison_against_glob(params: &Parameters, t: &Token, out: &mut Out) {
@@ -47,7 +47,7 @@ pub fn check_comparison_against_glob(params: &Parameters, t: &Token, out: &mut O
         }
         // Clause 2: [ x = glob ]
         if *typ == SingleBracket && op_is_eq && is_glob(rhs) {
-            let msg = if params.dialect.matches_patterns_in_double_brackets() {
+            let msg = if params.dialect.has(Feature::PatternsInDoubleBrackets) {
                 "[ .. ] can't match globs. Use [[ .. ]] or case statement."
             } else {
                 "[ .. ] can't match globs. Use a case statement."
@@ -56,7 +56,11 @@ pub fn check_comparison_against_glob(params: &Parameters, t: &Token, out: &mut O
             return;
         }
         // Clause 3: BusyBox [[ x == glob ]]
-        if *typ == DoubleBracket && params.dialect == Dialect::BusyboxSh && op_is_eq && is_glob(rhs)
+        if *typ == DoubleBracket
+            && params.dialect.has(Feature::DoubleBrackets)
+            && !params.dialect.has(Feature::PatternsInDoubleBrackets)
+            && op_is_eq
+            && is_glob(rhs)
         {
             err(
                 out,

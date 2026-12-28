@@ -9,6 +9,7 @@ use crate::script::tree::ConditionType;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
 use crate::shells::dialect::Dialect;
+use crate::shells::feature::Feature;
 
 pub(crate) fn is_number(
     dialect: Dialect,
@@ -142,7 +143,7 @@ pub(crate) fn is_quote_free_context(params: &Parameters, t: &Token) -> Option<bo
 }
 
 pub(crate) fn assignment_is_quoting(params: &Parameters, assign: &Token) -> bool {
-    !params.dialect.splits_the_assignments_of_a_command()
+    !params.dialect.has(Feature::SplitsAssignmentsOfACommand)
         || !is_assignment_param_to_command(params, assign)
 }
 

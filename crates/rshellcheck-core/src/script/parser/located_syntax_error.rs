@@ -11,6 +11,7 @@ use crate::script::syntax_error::ErrorKind;
 use crate::script::syntax_error::OpenConstruct;
 use crate::script::syntax_error::SyntaxError;
 use crate::shells::dialect::Dialect;
+use crate::shells::feature::Feature;
 use std::ops::Range;
 
 /// A syntax error that is ready to publish, except for its byte offsets.
@@ -49,17 +50,13 @@ pub(super) enum NestedText {
 
 impl NestedText {
     /// Whether an error in the text fails that one command. The others end there.
-    const fn is_parsed_later(self, dialect: Dialect) -> bool {
+    fn is_parsed_later(self, dialect: Dialect) -> bool {
         match self {
-            Self::AssignedIndex | Self::ArrayIndex => dialect.goes_on_after_a_failed_expansion(),
-            Self::Backticks => matches!(dialect, Dialect::Bash | Dialect::Brush | Dialect::Yash),
-            Self::HereDocument => {
-                !dialect.is_any_sh()
-                    && !matches!(
-                        dialect,
-                        Dialect::Dash | Dialect::BusyboxSh | Dialect::Yash | Dialect::Osh
-                    )
+            Self::AssignedIndex | Self::ArrayIndex => {
+                dialect.has(Feature::GoesOnAfterAFailedExpansion)
             }
+            Self::Backticks => dialect.has(Feature::GoesOnAfterAnErrorInBackticks),
+            Self::HereDocument => dialect.has(Feature::GoesOnAfterAnErrorInAHereDocument),
             Self::TrapArgument => true,
         }
     }

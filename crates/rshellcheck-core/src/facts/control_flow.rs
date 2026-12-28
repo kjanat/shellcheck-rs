@@ -104,6 +104,7 @@ use crate::script::tree::InnerToken::TC_Or;
 use crate::script::tree::InnerToken::TC_Unary;
 use crate::script::tree::Token;
 use crate::shells::dialect::Dialect;
+use crate::shells::feature::Feature;
 use crate::shells::known_commands::FLAG_DEFINITIONS;
 use crate::shells::known_commands::FLAGS_FOR_MAPFILE;
 use crate::shells::known_commands::FLAGS_FOR_READ;
@@ -1898,10 +1899,9 @@ impl Builder {
         };
         let ret = self.new_node(CFNode::CFStructuralNode);
         self.link(ret, target, CFEdge::CFEFlow);
-        // With nothing to return from, bash gives an error and goes on. The other shells
-        // end the script. The same file can also be sourced, so `return || exit` ends it
+        // The same file can also be sourced, so `return || exit` ends it
         // either way. Without a shebang and a second command, sourcing is all it is for.
-        let can_fail = self.dialect == Dialect::Bash
+        let can_fail = self.dialect.has(Feature::GoesOnAfterAFailedReturn)
             && !self.ctx.has_return
             && (self.has_shebang || self.ctx.is_condition);
         let next = self.new_node(if can_fail {
@@ -2027,11 +2027,14 @@ impl Builder {
             (CFEffect::CFWriteVariable, None)
         };
 
-        let inherits = if opts.iter().any(|s| s == "I") || self.dialect.keeps_the_value_of_a_local()
+        let inherits = if opts.iter().any(|s| s == "I")
+            || self.dialect.has(Feature::LocalStartsWithTheOuterValue)
         {
             Some(Inherits::Always)
         } else {
-            (self.dialect == Dialect::Bash).then_some(Inherits::ByOption)
+            self.dialect
+                .has(Feature::LocalvarInherit)
+                .then_some(Inherits::ByOption)
         };
         // mconcat of per-arg (evaluated, assignments, added, removed)
         let mut effects = DeclareEffects::default();
@@ -2353,7 +2356,7 @@ fn to_effects(
 ///
 /// When an invariant of the graph does not hold, where upstream dies.
 pub fn build_graph(params: CFGParameters, root: &Token) -> Result<CFGResult, InternalError> {
-    build_graph_as(params, Dialect::Bash, root)
+    build_graph_as(params, Dialect::DEFAULT, root)
 }
 
 /// [`build_graph`] with the dialect that says which names are those of a variable.
