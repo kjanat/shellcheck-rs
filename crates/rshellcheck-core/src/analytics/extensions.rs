@@ -402,6 +402,17 @@ pub(super) fn check_text_after_a_name(params: &Parameters, t: &Token, out: &mut 
     if name.is_empty() || name == content || content.starts_with(OTHER) {
         return;
     }
+    // `${##$x}` and `${#-$x}` are `$#` with an operator.
+    let takes_the_operator = match params.dialect {
+        Dialect::Posh => false,
+        Dialect::Ksh | Dialect::Zsh => content.starts_with("##"),
+        _ => ["##", "#-", "#?"]
+            .iter()
+            .any(|start| content.starts_with(start)),
+    };
+    if takes_the_operator && content.len() > 2 {
+        return;
+    }
     let modifier = get_braced_modifier(params.dialect, &content);
     let rest = after_an_index(&modifier);
     let is_no_operator = |c: char| match c {

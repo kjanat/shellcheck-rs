@@ -39,6 +39,25 @@ fn ends_with_a_dollar(text: &[char]) -> bool {
     dollars > 0 && (dollars - backslashes % 2) % 2 == 1
 }
 
+/// Whether what a brace expansion holds is one word to the shell: no operator stands in it, save in
+/// quotes, behind a backslash or in an expansion.
+fn is_one_word(braced: &Token) -> bool {
+    match &*braced.inner {
+        InnerToken::T_BraceExpansion(parts) | InnerToken::T_NormalWord(parts) => {
+            parts.iter().all(is_one_word)
+        }
+        InnerToken::T_Literal(text) => {
+            let mut is_escaped = false;
+            !text.contains(|c| {
+                let is_plain = !std::mem::take(&mut is_escaped);
+                is_escaped = is_plain && c == '\\';
+                is_plain && ";|&<>()".contains(c)
+            })
+        }
+        _ => true,
+    }
+}
+
 /// Whether the word was probably meant to close a block. `echo or else` is English.
 fn is_a_misplaced_keyword(word: &str) -> bool {
     CLOSING_KEYWORDS.contains(&word) && !matches!(word, "else" | "elif")
@@ -773,31 +792,34 @@ impl Parser {
             self.fail_implicitly();
             return Err(());
         }
-        if let Some(Err(failure)) = self.brace_expansions.get(&index) {
+        if let Some(Err((failure, frames))) = self.brace_expansions.get(&index) {
             // Reading the `{` drops the failure from before it.
             self.failure.clone_from(failure);
+            self.contexts.append(frames.clone());
             return Err(());
         }
         let was_committed = self.committed;
+        let depth = self.contexts.len();
         let braced = self.read_new_braced(stk).await;
         if self.committed == was_committed {
             let answer = match braced {
-                Ok(_) => Ok(()),
-                Err(()) => Err(self.failure.clone()),
+                Ok(ref braced) => Ok(is_one_word(braced)),
+                Err(()) => Err((self.failure.clone(), self.contexts.skip(depth))),
             };
             self.brace_expansions.insert(index, answer);
         }
         braced
     }
 
-    /// Whether the `{` here starts a brace expansion, as in `{echo,a}`.
-    pub(super) async fn is_at_a_brace_expansion(&mut self, stk: &mut Stk) -> bool {
+    /// Whether the `{` here starts a brace expansion that is one word, as in `{echo,a}`. A shell finds
+    /// its words before it expands braces, so in `{(,a}` the `{` is a word of its own.
+    pub(super) async fn is_at_a_word_in_braces(&mut self, stk: &mut Stk) -> bool {
         if let Some(answer) = self.brace_expansions.get(&self.idx) {
-            return answer.is_ok();
+            return matches!(answer, Ok(true));
         }
         self.peek_ahead(stk, async |p, stk| stk.run(|stk| p.read_braced(stk)).await)
             .await
-            .is_some()
+            .is_some_and(|braced| is_one_word(&braced))
     }
 
     async fn read_new_braced(&mut self, stk: &mut Stk) -> PResult<Token> {
@@ -1812,6 +1834,11 @@ impl Parser {
             errors.splice(0..0, failure);
         }
         errors.retain(|error| self.needs_error(error.unread_rest));
+        if failed {
+            let waiting = std::mem::take(&mut sub.pending_heredocs);
+            let waiting = sub.without_a_text(&waiting);
+            sub.heredoc_bodies.extend(waiting);
+        }
         if !errors.is_empty() || !sub.heredoc_bodies.is_empty() {
             let text = in_the_script(self);
             let mut documents = std::mem::take(&mut sub.heredoc_bodies);

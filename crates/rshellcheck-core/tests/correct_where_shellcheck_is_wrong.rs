@@ -3113,12 +3113,33 @@ fn a_here_document_in_a_trap_has_its_place_in_the_script() {
     assert_eq!(ends, ["A", "B"]);
     // The parser reads an index twice.
     assert_eq!(documents("a[$(cat <<E\n1\nE\n)]=x\n").len(), 1);
+    // It also reads the text of backticks on its own, here one that it refuses.
+    assert_eq!(documents("`<<F $((l\n`\n").len(), 1);
     // A document without text starts where it ends.
     let empty = &documents("echo `cat <<E\\\n`\n")[0].text;
     assert_eq!(
         (empty.0.line, empty.0.column),
         (empty.1.line, empty.1.column)
     );
+}
+
+/// ksh93 refuses a script with one of the first four, also where it never runs them.
+#[test]
+fn ksh_has_no_case_modification() {
+    for (expansion, expected) in [
+        ("${a^}", 1),
+        ("${a,,}", 1),
+        ("${a[1]^^b}", 1),
+        ("${@^}", 1),
+        ("${a#^}", 0),
+        ("${a/b/c}", 0),
+        ("${!a}", 0),
+    ] {
+        let mut found = codes(Shell::Ksh, &format!("echo \"{expansion}\""));
+        found.retain(|code| (3001..=3099).contains(code));
+        assert_eq!(found.len(), expected, "{expansion}: {found:?}");
+        assert!(found.iter().all(|code| *code == 3059), "{expansion}");
+    }
 }
 
 /// bash, ksh and mksh leave the other elements of `a` as they are. zsh, osh and yash replace it.
@@ -3233,5 +3254,27 @@ fn a_dead_command_after_exit_does_not_go_on_after_always() {
             .iter()
             .any(|found| found.comment.code == 2317 && found.start.column == at);
         assert_eq!(found, is_dead, "{script}");
+    }
+}
+
+/// ShellCheck loses the number when it leaves the function with the `local`.
+#[test]
+fn a_number_in_the_local_of_a_caller_needs_no_quotes() {
+    for (script, expected) in [
+        (
+            "get() { b=$((1)); echo $b; }\nset_it() { local b=$1; get; echo \"$b\"; }",
+            false,
+        ),
+        (
+            "get() { b=$((1)); echo $b; }\nset_it() { b=$1; get; echo \"$b\"; }",
+            false,
+        ),
+        (
+            "get() { echo $b; }\nset_it() { local b=$1; get; echo \"$b\"; }",
+            true,
+        ),
+    ] {
+        let found = codes_as(Some(Dialect::Bash), script).contains(&2086);
+        assert_eq!(found, expected, "{script}");
     }
 }

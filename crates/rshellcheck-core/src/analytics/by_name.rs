@@ -109,7 +109,10 @@ impl<'a> Function<'a> {
                 let words = arguments(t).iter();
                 match name.as_str() {
                     "shift" => self.shifts = true,
-                    "set" => self.shifts |= get_set_params(effective_arguments(t)).is_some(),
+                    "set" => {
+                        self.shifts |=
+                            get_set_params(params.dialect, effective_arguments(t)).is_some();
+                    }
                     "read" | "mapfile" | "readarray" | "printf" | "getopts" => {
                         self.filled.extend(words.filter_map(get_literal_string));
                     }

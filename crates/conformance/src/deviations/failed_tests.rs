@@ -3,10 +3,10 @@
 
 use super::Deviation;
 use super::Edit;
+use super::Lines;
 use super::Place;
 use super::agree_or_explain;
 use super::answer_in_the_dialect;
-use super::byte_at;
 use super::columns_after_edits;
 use super::moved_to;
 use super::times;
@@ -122,12 +122,22 @@ const fn is_a_parse_error(k: &CommentKey) -> bool {
 
 /// `command [ -f x]` for `[-f x]`.
 fn as_a_command(script: &str, at: Place) -> Vec<Edit> {
+    let lines = Lines::of(script);
     let behind = (at.0, at.1 + 1);
-    let is_a_word = byte_at(script, behind.0, behind.1).is_none_or(|end| {
+    let is_a_word = lines.byte_at(behind.0, behind.1).is_none_or(|end| {
         script[end..].is_empty() || script[end..].starts_with([' ', '\t', '\r', '\n', '#'])
     });
     let space = (!is_a_word).then(|| Edit::new(behind, "", " "));
-    std::iter::once(Edit::before(at, "command "))
+    // Both tools advise a space behind an `&` that stands right before a word.
+    let is_behind_an_and = lines
+        .byte_at(at.0, at.1)
+        .is_some_and(|start| script[..start].ends_with('&'));
+    let command = if is_behind_an_and {
+        " command "
+    } else {
+        "command "
+    };
+    std::iter::once(Edit::before(at, command))
         .chain(space)
         .collect()
 }

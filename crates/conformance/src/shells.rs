@@ -41,11 +41,13 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::io::Read;
 use std::io::Write;
 use std::process::Command;
 use std::process::Output;
 use std::process::Stdio;
 use std::time::Duration;
+use std::time::Instant;
 
 use rshellcheck_core::Dialect;
 
@@ -112,24 +114,72 @@ pub fn shell_parses(program: &str, args: &[&str], script: &str) -> Option<bool> 
     verdict(output.status.code()?)
 }
 
-/// Whether a shell ends with the same verdict and the same messages for two scripts.
+/// Whether a shell ends with the same verdict and the same message for two scripts. Its number of a
+/// line does not count, nor the line of the script that bash gives below its message.
 pub fn answers_alike(program: &str, args: &[&str], scripts: [&str; 2]) -> Option<bool> {
     let answer = |script| {
         let mut shell = Command::new(program);
-        let output = answer_on(shell.args(args).stderr(Stdio::piped()), script).ok()?;
-        Some((verdict(output.status.code()?)?, output.stderr))
+        let shell = shell.args(args).stderr(Stdio::piped());
+        let output = answer_on(shell, script).ok()?;
+        let messages = String::from_utf8_lossy(&output.stderr);
+        let message = messages.lines().find(|line| !line.contains("warning: "));
+        let words = message.map(|message| message.replace(|c: char| c.is_ascii_digit(), ""));
+        Some((verdict(output.status.code()?)?, words))
     };
     Some(answer(scripts[0])? == answer(scripts[1])?)
 }
 
+/// The time for a shell to read one script. Ksh93 reads some broken scripts for ever.
+const LONGEST_ANSWER: Duration = Duration::from_secs(10);
+
+const MOST_CRASHES: usize = 8;
+
 /// What a shell answers on a script that it reads from its standard input. It closes the pipe where it
-/// gives up on a long script, and that is no error.
+/// gives up on a long script, and that is no error. A shell without an answer in time is one. A shell
+/// that crashed is asked again: zsh does that now and then behind its message about `${!a}`.
+///
+/// Each answer is that for UTF-8, whatever the caller has: ksh93 refuses `${é}` in the locale `C`.
 pub fn answer_on(shell: &mut Command, script: &str) -> std::io::Result<Output> {
+    let shell = shell.env("LC_ALL", "C.UTF-8");
+    let mut answer = answer_within(LONGEST_ANSWER, shell, script)?;
+    for _ in 1..MOST_CRASHES {
+        if answer.status.code().is_some() {
+            break;
+        }
+        answer = answer_within(LONGEST_ANSWER, shell, script)?;
+    }
+    Ok(answer)
+}
+
+fn answer_within(limit: Duration, shell: &mut Command, script: &str) -> std::io::Result<Output> {
     let mut child = shell.stdin(Stdio::piped()).stdout(Stdio::null()).spawn()?;
     let input = child.stdin.take();
+    let messages = child.stderr.take();
     std::thread::scope(|scope| {
         scope.spawn(move || input.map(|mut input| input.write_all(script.as_bytes())));
-        child.wait_with_output()
+        let messages = scope.spawn(move || -> std::io::Result<Vec<u8>> {
+            let mut text = Vec::new();
+            messages.map_or(Ok(0), |mut messages| messages.read_to_end(&mut text))?;
+            Ok(text)
+        });
+        let until = Instant::now() + limit;
+        let status = loop {
+            if let Some(status) = child.try_wait()? {
+                break status;
+            }
+            if Instant::now() > until {
+                child.kill()?;
+                child.wait()?;
+                return Err(std::io::ErrorKind::TimedOut.into());
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        let stderr = messages.join().map_err(|_| std::io::ErrorKind::Other)??;
+        Ok(Output {
+            status,
+            stdout: Vec::new(),
+            stderr,
+        })
     })
 }
 
@@ -535,6 +585,33 @@ mod tests {
             assert_eq!(shell_parses("sh", &["-c", &shell], ":\n"), answer, "{end}");
         }
         assert_eq!(shell_parses("/no/such/shell", &["-n"], ":\n"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_shell_that_crashed_is_asked_again() {
+        let count = std::env::temp_dir().join(format!("crashes-{}", std::process::id()));
+        let _ = std::fs::remove_file(&count);
+        let file = count.to_str().expect("a name");
+        let script = "echo >>\"$1\"; [ \"$(wc -l <\"$1\")\" -gt 2 ] || kill -SEGV $$";
+        assert_eq!(
+            shell_parses("sh", &["-c", script, "sh", file], ":\n"),
+            Some(true)
+        );
+        std::fs::remove_file(&count).expect("the count");
+    }
+
+    /// `ksh -n` reads some broken scripts for ever.
+    #[cfg(unix)]
+    #[test]
+    fn a_shell_that_does_not_end_gives_no_answer() {
+        let mut shell = Command::new("sh");
+        shell.args(["-c", "while :; do :; done"]);
+        let answer = answer_within(Duration::from_millis(50), &mut shell, ":\n");
+        assert_eq!(
+            answer.expect_err("no answer").kind(),
+            std::io::ErrorKind::TimedOut
+        );
     }
 
     /// A pipe holds less than this script, and the shell stops at its first line.

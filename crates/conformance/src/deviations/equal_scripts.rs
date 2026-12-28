@@ -1178,6 +1178,16 @@ mod tests {
             "#!/bin/bash\necho \"$1\" | sed '\ns/a/b/'\n",
             "#!/bin/bash\necho \"$1\" | sed '# c\ns/a/b/'\n",
             "#!/bin/bash\necho \"$1\" | sed 's/a/b/ # c\n# d'\n",
+        ] {
+            let (mut port, oracle) = answers(&runner, script, "-");
+            assert_eq!(port, oracle, "{script}");
+            // Nothing explains a port that misses it.
+            port.retain(|k| k.code != 2001);
+            assert!(port.len() < oracle.len(), "{script}");
+            let found = sanctioned(script, "-", None, &port, &oracle, Some(&runner));
+            assert_eq!(ids(&found), [""; 0], "{script}");
+        }
+        for script in [
             "#!/bin/bash\necho \"$1\" | sed '{\ns/a/b/\n}'\n",
             "#!/bin/bash\necho \"$1\" | sed 's/a/b/\\\nw'\n",
             "#!/bin/bash\necho \"$1\" | sed \"s/\\//\\\\\n/g\"\n",
@@ -1594,7 +1604,7 @@ mod tests {
             return;
         };
         for script in [
-            "#!/bin/bash\ndeclare -A m; nl=1\nput() {\n  local -n map=$1\n  map[en–nl]=$2\n}\n\
+            "#!/bin/bash\ndeclare -A m; nl=1\nput() {\n  local -n map=$1\n  map[en–nl]=$2\n  echo \"${map[*]}\"\n}\n\
              put m 3; echo \"${m[@]}\"\n",
             "#!/bin/bash\neval \"declare -A a\"; a[x – 1]=2\n",
             "#!/bin/bash\nx=-A; declare $x a; a=([x – 1]=2)\n",

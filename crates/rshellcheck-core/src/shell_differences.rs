@@ -344,6 +344,21 @@ impl Dialect {
             }
     }
 
+    /// Whether `@(a|b)` is a pattern without an option. In bash it takes `shopt -s extglob`.
+    pub(crate) const fn always_has_extended_patterns(self) -> bool {
+        matches!(self, Self::Ksh | Self::Mksh | Self::Oksh | Self::Loksh)
+    }
+
+    /// Whether the shell takes `f() ! a`. Mksh does, and nobody ran it in oksh and loksh.
+    pub(crate) const fn takes_a_negation_as_a_function(self) -> bool {
+        matches!(self, Self::Mksh | Self::Oksh | Self::Loksh)
+    }
+
+    /// Whether the shell takes `f() echo a >b`.
+    pub(crate) const fn takes_a_redirected_command_as_a_function(self) -> bool {
+        self.takes_a_plain_command_as_a_function() && !matches!(self, Self::Ksh | Self::Bosh)
+    }
+
     /// Whether the shell takes `f() echo a`.
     #[must_use]
     pub const fn takes_a_plain_command_as_a_function(self) -> bool {
@@ -396,6 +411,33 @@ impl Dialect {
     #[must_use]
     pub const fn ends_a_group_without_a_semicolon(self) -> bool {
         matches!(self, Self::Zsh)
+    }
+
+    /// Whether `() { ..; } a b` and `function { ..; } a b` run a function without a name.
+    #[must_use]
+    pub const fn has_functions_without_a_name(self) -> bool {
+        matches!(self, Self::Zsh)
+    }
+
+    /// Whether `set --errexit` is `set -o errexit`. The others refuse it, or take it for `set --`.
+    #[must_use]
+    pub const fn has_set_with_long_options(self) -> bool {
+        matches!(self, Self::Ksh | Self::Yash)
+    }
+
+    /// Whether `name` in `set -o name` stands for `option`, or with `Some(false)` for its opposite, as
+    /// `noerrexit` does. Two shells take the start of a name, and refuse one that fits two options.
+    pub(crate) fn names_an_option(self, name: &str, option: &str) -> Option<bool> {
+        let is_the_option = |name: &str| {
+            name == option
+                || self.has_set_with_long_options() && name.len() > 1 && option.starts_with(name)
+        };
+        if is_the_option(name) {
+            return Some(true);
+        }
+        let has_opposites = self.has_set_with_long_options() || self == Self::Zsh;
+        let opposite = name.strip_prefix("no").filter(|_| has_opposites)?;
+        is_the_option(opposite).then_some(false)
     }
 
     /// Whether the shell has `{ ..; } always { ..; }`.
@@ -452,6 +494,7 @@ mod tests {
     #[test]
     fn each_shell_has_its_own_functions() {
         const REFUSED: &str = "function f case a in a) :;; esac";
+        const EVERY: &str = SHELLS;
         assert_rows(&[
             (2111, "function f() { :; }", "ksh oksh loksh"),
             (2112, "function f() { :; }", "sh dash posh bosh"),
@@ -462,6 +505,15 @@ mod tests {
             (1064, "f() [[ a = a ]]", "sh posh brush"),
             (1064, "f() if true; then :; fi", "posh"),
             (3010, "f() [[ a = a ]]", "dash bosh"),
+            (1064, "f() done", EVERY),
+            (2211, "@(a) b", "ksh mksh oksh loksh"),
+            (1089, "f+() { :; }", "ksh mksh oksh loksh"),
+            (1089, "f+ () { :; }", ""),
+            (
+                1064,
+                "f() ! a",
+                "sh dash busybox yash posh bosh ksh zsh osh brush bash",
+            ),
             (1064, REFUSED, "sh dash posh bosh ksh mksh oksh loksh zsh"),
         ]);
     }
@@ -482,6 +534,22 @@ mod tests {
             (1089, "echo a}", "zsh"),
             (1070, "{ echo a; } always { echo b; }", EVERY),
             (1141, "{ echo a; } always { echo b; }", EVERY),
+            (1070, "() { echo a; }", "yash posh mksh oksh loksh"),
+            (
+                1064,
+                "f() >a echo b",
+                "sh yash posh bosh ksh osh brush bash",
+            ),
+            (
+                1064,
+                "f() echo b >a",
+                "sh yash posh bosh ksh osh brush bash",
+            ),
+            (1064, "f() echo b", "sh yash posh osh brush bash"),
+            (1064, "()", "zsh"),
+            (1064, "() | a", "zsh"),
+            (1070, "function { echo $1; } b", ""),
+            (2168, "() { local a=1; echo $a; }", ""),
             (2317, "f() { { return; } always { echo b; } }; f", ""),
         ]);
     }
@@ -595,6 +663,14 @@ mod tests {
             (1070, "{echo,a} b", "zsh"),
             (1072, "{e,}cho a", "zsh"),
             (1072, "{echo,{a,b}} | cat", ""),
+            (1072, "{echo,'(',\\;}", ""),
+            (1072, "{(,a}", all),
+            (1072, "{echo,{b;}}", ""),
+            (
+                1072,
+                "{>f,b}",
+                "sh dash busybox yash posh bosh ksh mksh oksh loksh osh brush bash",
+            ),
             (
                 1072,
                 "if then :; fi",
@@ -606,6 +682,7 @@ mod tests {
                 "sh dash busybox bosh ksh oksh loksh osh brush bash",
             ),
             (1054, "{echo a;}", &all.replace(" zsh", "")),
+            (1072, "{;a;}", &all.replace(" ksh", "").replace(" zsh", "")),
             (1072, "f() {}; f", "sh yash posh osh brush bash"),
         ]);
     }
@@ -613,7 +690,15 @@ mod tests {
     #[test]
     fn each_shell_has_its_own_expansions() {
         assert_rows(&[
+            (9005, "echo \"${##$x}\"", "posh"),
+            (9005, "echo \"${#-$x}\"", "posh ksh zsh"),
+            (9005, "echo \"${#a$x}\"", SHELLS),
             (2028, "echo 'a\\tb'", "sh busybox ksh osh brush bash"),
+            (
+                2034,
+                "set --allexport; a=1",
+                "sh dash busybox posh bosh mksh oksh loksh zsh osh brush bash",
+            ),
             (2086, "v=$1; export v=$v", "sh posh bosh"),
             (2257, "ls > $((i++))", "sh zsh bash"),
             (

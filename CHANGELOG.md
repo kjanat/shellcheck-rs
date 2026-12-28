@@ -327,6 +327,11 @@
 - `f() echo hi` and `f() [[ $1 ]]` are valid in `dash`, `ksh`, `zsh`, `mksh`, `bosh` and busybox,
   where they run. So are `&;` in `zsh`, `ksh` and `bosh`, and a `!` alone in `zsh`, `ksh` and `bosh`.
 - SC3040 also reports the options of bash that `zsh` refuses, such as `set -o posix`.
+- SC3059 also reports `${a^}` in `ksh`, which refuses the whole script for it.
+- zsh runs a function without a name right away, as in `() { echo "$1"; } a` and `function { a; }`. Both were
+  syntax errors here.
+- `set --errexit`, `set --allexport` and their short forms, such as `set --err`, set the option in `ksh` and
+  `yash`.
 - A brace expansion as a command, as in `{echo,hi} there`, is valid where the shell has them. ShellCheck and
   the parser refused the script. Braces in braces, as in `{$({$(..)})}`, no longer take seconds to read.
 - zsh closes a group without a `;`, as in `f() { echo hi }`, and has `{ ..; } always { ..; }`. Both were syntax

@@ -24,6 +24,8 @@ struct Case {
     /// `(line, code)` of each comment the port adds to the oracle's json1
     /// document. The documents are compared as JSON without them.
     port_only: &'static [(i64, i64)],
+    /// What the oracle's one message calls the shell, and its own name in the port's.
+    shell_names: Option<(&'static str, &'static str)>,
 }
 
 const fn script(stdin: &'static [u8]) -> Case {
@@ -37,6 +39,7 @@ const fn script(stdin: &'static [u8]) -> Case {
         full_stdout: false,
         sources: &[],
         port_only: &[],
+        shell_names: None,
     }
 }
 
@@ -64,6 +67,7 @@ const fn piped(
         full_stdout: false,
         sources: &[],
         port_only: &[],
+        shell_names: None,
     }
 }
 
@@ -134,6 +138,19 @@ fn run(binary: &Path, dir: &Path, case: &Case) -> io::Result<Run> {
     })
 }
 
+/// The run with the port's name for the shell in the one message that the oracle gives another.
+fn with_the_name_of_the_shell(run: Run, names: Option<(&str, &str)>) -> Run {
+    let Some((theirs, ours)) = names else {
+        return run;
+    };
+    let message = |name| format!("\"message\":\"In {name}, ");
+    assert_eq!(run.stdout.matches(&message(theirs)).count(), 1, "{theirs}");
+    Run {
+        stdout: run.stdout.replace(&message(theirs), &message(ours)),
+        ..run
+    }
+}
+
 fn assert_parity(name: &str, case: &Case) -> io::Result<()> {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
         .join(format!("parity-{name}-{}", std::process::id()));
@@ -153,7 +170,9 @@ fn assert_parity(name: &str, case: &Case) -> io::Result<()> {
     for path in case.unreadable {
         std::fs::set_permissions(dir.join(path), std::fs::Permissions::from_mode(0o000))?;
     }
-    let oracle = run(&oracle()?, &dir, case).map(|run| with_sources(run, case.sources));
+    let oracle = run(&oracle()?, &dir, case)
+        .map(|run| with_sources(run, case.sources))
+        .map(|run| with_the_name_of_the_shell(run, case.shell_names));
     let port = run(Path::new(env!("CARGO_BIN_EXE_rshellcheck")), &dir, case);
     #[cfg(unix)]
     for path in case.unreadable {
@@ -789,7 +808,9 @@ parity! {
         ..script(b"${\\v}")
     };
     heredoc_delimiter_with_a_middle_dot = script("#!/bin/sh\ncat <<E\u{b7}F\nx\nE\u{b7}F\ncat <<\"E\u{b7}F\nx\n".as_bytes());
+    // ShellCheck calls busybox dash here.
     fuzz_seed_6_heredoc_on_a_coproc = Case {
+        shell_names: Some(("dash", "busybox")),
         args: &["-s", "busybox", "-f", "json1", "-"],
         ..script(b"coproc <<EOF\n$r\nEOF")
     };

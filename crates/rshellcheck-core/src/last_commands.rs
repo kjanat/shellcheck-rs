@@ -31,12 +31,12 @@ impl LastCommands {
         if dialect.runs_the_last_command_of_a_pipeline_itself() {
             return Self::all();
         }
-        if !dialect.has_shopt() || !is_option_set("lastpipe", None, root) {
+        if !dialect.has_shopt() || !is_option_set(dialect, "lastpipe", None, root) {
             return Self::default();
         }
         Self {
             in_the_shell: true,
-            in_a_child: Walk::new(root).run(root),
+            in_a_child: Walk::new(dialect, root).run(root),
         }
     }
 
@@ -114,6 +114,7 @@ enum Step<'a> {
 /// The last command runs in a child as long as no `shopt -s lastpipe` stands above it, and with
 /// `set -m`. Both count only where they are certain.
 struct Walk<'a> {
+    dialect: Dialect,
     options: Options,
     /// The bodies of each function.
     functions: HashMap<&'a str, Vec<&'a Token>>,
@@ -125,7 +126,7 @@ struct Walk<'a> {
 }
 
 impl<'a> Walk<'a> {
-    fn new(root: &'a Token) -> Self {
+    fn new(dialect: Dialect, root: &'a Token) -> Self {
         let has_job_control =
             script_shebang(root).is_some_and(|line| shebang_has_short_flag(line, 'm'));
         let mut functions: HashMap<_, Vec<_>> = HashMap::new();
@@ -137,6 +138,7 @@ impl<'a> Walk<'a> {
             t.inner.for_each_child(|child| pending.push(child));
         }
         Self {
+            dialect,
             options: Options {
                 has_job_control: Some(has_job_control),
                 ..Options::default()
@@ -317,9 +319,15 @@ impl<'a> Walk<'a> {
             || matches!(name.as_deref(), Some("set" | "shopt"))
                 && oversimplify(command).iter().any(|word| word.contains('$'));
         let or_both = |switched: Option<bool>, to| switched.or_else(|| can_do_both.then_some(to));
-        let has_job_control = or_both(option_switch(command, "monitor", Some('m')), false);
+        let has_job_control = or_both(
+            option_switch(self.dialect, command, "monitor", Some('m')),
+            false,
+        );
         let switched = Options {
-            can_have_lastpipe: or_both(option_switch(command, "lastpipe", None), true),
+            can_have_lastpipe: or_both(
+                option_switch(self.dialect, command, "lastpipe", None),
+                true,
+            ),
             has_job_control,
             ever_ends_job_control: has_job_control == Some(false),
         };

@@ -86,6 +86,7 @@ impl Check for ForShell {
 pub fn register(c: &mut Checker) {
     c.node(check_for_decimals());
     c.node(check_bashisms());
+    c.node(check_case_modification_in_ksh());
     c.node(check_echo_sed());
     c.node(check_brace_expansion_vars());
     c.node(check_multi_dimensional_arrays());
@@ -104,6 +105,18 @@ pub(super) fn check_bashisms() -> ForShell {
     ForShell::new(
         |shell| !matches!(shell, Dialect::Bash | Dialect::Ksh),
         bashism,
+    )
+}
+
+/// ksh93 has what the other bashisms are about. It refuses the whole script for `${a^}`.
+fn check_case_modification_in_ksh() -> ForShell {
+    ForShell::new(
+        |shell| shell == Dialect::Ksh,
+        |p, t, out| {
+            if let T_DollarBraced { op, .. } = &*t.inner {
+                case_modification(p, t.id(), &with_ascii_names(p, op), out);
+            }
+        },
     )
 }
 
@@ -807,14 +820,24 @@ fn on_some_line(s: &[char], re: fn(&[char]) -> bool) -> bool {
     s.split(|&c| c == '\n').any(re)
 }
 
-fn bashism_dollar_braced(p: &Parameters, id: Id, op: &Token, out: &mut Out) {
-    let s = oversimplify_concat(op);
-    // The expressions below know the ASCII letters of a name.
+/// The text of an expansion for the expressions here, which know the ASCII letters of a name.
+fn with_ascii_names(p: &Parameters, op: &Token) -> Vec<char> {
     let is_another_letter = |c: char| !c.is_ascii() && is_variable_char(p.dialect, c);
-    let cs: Vec<char> = s
+    oversimplify_concat(op)
         .chars()
         .map(|c| if is_another_letter(c) { 'a' } else { c })
-        .collect();
+        .collect()
+}
+
+fn case_modification(p: &Parameters, id: Id, text: &[char], out: &mut Out) {
+    if on_some_line(text, re_3059) {
+        warn_lacking(out, p, id, 3059, "case modification is");
+    }
+}
+
+fn bashism_dollar_braced(p: &Parameters, id: Id, op: &Token, out: &mut Out) {
+    let s = oversimplify_concat(op);
+    let cs = with_ascii_names(p, op);
     if on_some_line(&cs, re_3057) {
         warn_lacking(out, p, id, 3057, "string indexing is");
     }
@@ -836,9 +859,7 @@ fn bashism_dollar_braced(p: &Parameters, id: Id, op: &Token, out: &mut Out) {
     if on_some_line(&cs, re_3056) {
         warn_lacking(out, p, id, 3056, "name matching prefixes are");
     }
-    if on_some_line(&cs, re_3059) {
-        warn_lacking(out, p, id, 3059, "case modification is");
-    }
+    case_modification(p, id, &cs, out);
     let var = get_braced_reference(p.dialect, &s);
     if !has_a_fallback(&get_braced_modifier(p.dialect, &s)) {
         check_bash_variable(out, p, id, &var);

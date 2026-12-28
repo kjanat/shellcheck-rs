@@ -877,9 +877,9 @@ pub(crate) fn commands_for_locals(dialect: Dialect, t: &Token) -> &'static [&'st
         // In ksh93, `typeset` does so only in a function with the keyword. It has no `local`, and a
         // script that uses it means one.
         InnerToken::T_Function { keyword: false, .. } if dialect == Dialect::Ksh => &["local"],
-        InnerToken::T_Function { .. } | InnerToken::T_BatsTest { .. } => {
-            &["local", "declare", "typeset"]
-        }
+        InnerToken::T_Function { .. }
+        | InnerToken::T_AnonymousFunction { .. }
+        | InnerToken::T_BatsTest { .. } => &["local", "declare", "typeset"],
         _ => &[],
     }
 }

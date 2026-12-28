@@ -6,8 +6,10 @@
 
 use super::Deviation;
 use super::HERE_DOCUMENT_TEXT;
+use super::Lines;
 use super::agree_or_explain;
 use super::answer_in_the_dialect;
+use super::arguments_to_parse;
 use super::codes;
 use super::equal_scripts::order;
 use super::except;
@@ -29,6 +31,7 @@ use std::ops::Range;
 /// The notes on a line that is almost an end token.
 const ALMOST_AN_END: std::ops::RangeInclusive<i64> = 1118..=1122;
 const PARSE_STOPPED: i64 = 1072;
+const NO_END_TOKEN: i64 = 1044;
 
 /// Where a twin gives an end token to a here document that has no text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,29 +58,49 @@ pub(super) fn text_at_another_place(
     let runner = runner?;
     let parsed = parsed(script, filename, shell);
     let places = [EndToken::InTheSubstitution, EndToken::BelowTheLine];
-    let twins = places.map(|place| twin_for_the_oracle(script, &parsed, place));
+    let twins = places.map(|place| twin_for_the_oracle(script, &parsed, place, oracle));
     let is_refused = |keys: &[CommentKey]| codes(keys).contains(&PARSE_STOPPED);
-    if twins.iter().all(Option::is_none)
-        || !is_refused(port)
-            && shell_accepts(script, interpreter(script, filename, shell)?) != Some(true)
-    {
+    if twins.iter().all(Option::is_none) {
         return None;
     }
+    let shell_reads = |twin: &str| -> Option<bool> {
+        let interpreter = interpreter(script, filename, shell)?;
+        if shell_accepts(script, interpreter) == Some(true) {
+            return Some(true);
+        }
+        if interpreter == "ksh" && shell_accepts(script, interpreter).is_none() {
+            // Ksh93 crashes on some of these. The others must all read it.
+            let others = ["bash", "dash", "busybox"];
+            return Some(
+                others
+                    .iter()
+                    .all(|other| shell_accepts(script, other) == Some(true)),
+            );
+        }
+        // The shell can refuse the script for something that is no part of the difference.
+        let options: &[&str] = &["-O", "extglob", "-n"];
+        let arguments = if interpreter == "bash" {
+            options
+        } else {
+            arguments_to_parse(interpreter)
+        };
+        Some(
+            crate::shells::shell_parses(interpreter, arguments, script) == Some(true)
+                || crate::shells::answers_alike(interpreter, arguments, [script, twin])
+                    == Some(true),
+        )
+    };
     // Both must be the findings for this script, since the twin is one for this script.
     let answer_for = |twin: &str| answer_in_the_dialect(classes, twin, filename, shell, runner);
     let own = crate::port_keys(script, filename, shell).ok()?;
     if answer_for(script)? != oracle || port.iter().any(|key| times(port, key) > times(&own, key)) {
         return None;
     }
-    // In the twin the end token has a line of its own.
-    let is_on_the_end = |key: &CommentKey| ALMOST_AN_END.contains(&key.code);
-    let port: Vec<_> = port
-        .iter()
-        .filter(|key| !(is_on_the_end(key) && oracle.contains(key)))
-        .cloned()
-        .collect();
     let others = except(classes, &HERE_DOCUMENT_TEXT);
     twins.into_iter().flatten().find_map(|(twin, lines)| {
+        if !is_refused(port) && shell_reads(&twin) != Some(true) {
+            return None;
+        }
         let in_the_script = |keys: &[CommentKey]| {
             let keys = keys.iter().cloned();
             let moved = keys.map(|key| out_of_the_twin(key, &lines));
@@ -87,6 +110,19 @@ pub(super) fn text_at_another_place(
         };
         let answer = answer_for(&twin)?;
         let moved = in_the_script(&answer)?;
+        if moved == oracle {
+            // The oracle finds the same wherever the text is.
+            return None;
+        }
+        // In the twin the end token has a line of its own.
+        let is_on_the_end = |key: &CommentKey| {
+            ALMOST_AN_END.contains(&key.code) && oracle.contains(key) && !moved.contains(key)
+        };
+        let port: Vec<_> = port
+            .iter()
+            .filter(|key| !is_on_the_end(key))
+            .cloned()
+            .collect();
         if moved == port {
             return Some(Vec::new());
         }
@@ -117,6 +153,98 @@ pub(super) fn text_at_another_place(
             )
         })
     })
+}
+
+/// The end token that an SC1044 names.
+fn end_token_in(key: &CommentKey) -> Option<String> {
+    let (_, token) = key.message.split_once("end token `")?;
+    let (token, _) = token.rsplit_once("' in the here document")?;
+    // The message shows a carriage return as text.
+    Some(token.replace("\\r", "\r"))
+}
+
+/// The classes of what else differs, where the oracle names another end token than bash looks for, as
+/// for `<<E'\r'`. The evidence is the token in the warning of bash.
+pub(super) fn end_token_of_bash(
+    classes: &[&'static Deviation],
+    script: &str,
+    filename: &str,
+    shell: Option<&str>,
+    port: &[CommentKey],
+    oracle: &[CommentKey],
+    runner: Option<&Oracle>,
+) -> Option<Vec<&'static Deviation>> {
+    let lines = Lines::of(script);
+    let is_named = |key: &&CommentKey| key.code == NO_END_TOKEN && !port.contains(key);
+    let theirs = oracle.iter().find(is_named)?;
+    let ours = port.iter().find(|key| {
+        key.code == NO_END_TOKEN && (key.line, key.column) == (theirs.line, theirs.column)
+    })?;
+    let place = ((ours.line, ours.column), (ours.end_line, ours.end_column));
+    let word = lines.text_of(place)?;
+    let token = end_token_in(ours)?;
+    if super::port_dialect(script, filename, shell) != rshellcheck_core::Dialect::Bash
+        || !crate::syntax_errors::bash_wants(&format!(": <<{word}\n"), &token)?
+    {
+        return None;
+    }
+    let renamed = |key: &CommentKey| {
+        if key == theirs {
+            ours.clone()
+        } else {
+            key.clone()
+        }
+    };
+    let oracle: Vec<_> = oracle.iter().map(renamed).collect();
+    agree_or_explain(classes, script, filename, shell, port, &oracle, runner)
+}
+
+/// The classes of what else differs, where `disable=all` hides a parse error in the port and not in
+/// the oracle. The oracle loses the directive where it stops at a here document. The evidence is that
+/// it hides another error under the same directive, and that both tools have the same answer for the
+/// script without it.
+pub(super) fn under_a_directive(
+    classes: &[&'static Deviation],
+    script: &str,
+    filename: &str,
+    shell: Option<&str>,
+    port: &[CommentKey],
+    oracle: &[CommentKey],
+    runner: Option<&Oracle>,
+) -> Option<Vec<&'static Deviation>> {
+    let runner = runner?;
+    let is_a_comment = |line: &&str| line.starts_with('#');
+    let header: String = script
+        .split_inclusive('\n')
+        .take_while(is_a_comment)
+        .collect();
+    let directive = header.find("disable=all")?;
+    if !port.is_empty() || !codes(oracle).contains(&PARSE_STOPPED) || !script.contains("<<") {
+        return None;
+    }
+    let answer_for = |script: &str| answer_in_the_dialect(classes, script, filename, shell, runner);
+    if !answer_for(&format!("{header}`\n"))?.is_empty() {
+        return None;
+    }
+    // The same script with a comment of the same length.
+    let mut without = script.to_string();
+    let word = without[..directive].rfind("shellcheck")?;
+    without.replace_range(word..word + "shellcheck".len(), "----------");
+    let keys = crate::port_keys(&without, filename, shell).ok()?;
+    let answer = answer_for(&without)?;
+    // The oracle can still hide a part.
+    if keys.is_empty() || !oracle.iter().all(|key| answer.contains(key)) {
+        return None;
+    }
+    agree_or_explain(
+        classes,
+        &without,
+        filename,
+        shell,
+        &keys,
+        &answer,
+        Some(runner),
+    )
 }
 
 /// Where a line of a twin comes from: a line of the script and the number of its characters that
@@ -163,12 +291,12 @@ fn parsed(script: &str, filename: &str, shell: Option<&str>) -> DetailedParse {
 }
 
 /// A here document of the script, in characters from its start.
-struct Document<'parse> {
+struct Document {
     word: Range<usize>,
     /// With the line feed after its end token.
     text: Range<usize>,
     /// The end token that it lacks.
-    missing: Option<&'parse str>,
+    missing: Option<String>,
 }
 
 /// The script with the text of each here document where the oracle looks for it, in the order of
@@ -178,8 +306,9 @@ fn twin_for_the_oracle(
     script: &str,
     parsed: &DetailedParse,
     place: EndToken,
+    oracle: &[CommentKey],
 ) -> Option<(String, Vec<TwinLine>)> {
-    let script: Vec<char> = script.chars().collect();
+    let mut script: Vec<char> = script.chars().collect();
     let mut starts = vec![0];
     starts.extend((1..=script.len()).filter(|at| script[at - 1] == '\n'));
     let at = |position: &Position| {
@@ -190,35 +319,58 @@ fn twin_for_the_oracle(
         Some(start + index_at_column(line, position.column))
     };
     let range = |(start, end): &(Position, Position)| Some(at(start)?..at(end)?);
+    let at_place = |key: &CommentKey| {
+        let start = *starts.get(usize::try_from(key.line).ok()?.checked_sub(1)?)?;
+        Some(start + usize::try_from(key.column).ok()?.checked_sub(1)?)
+    };
     let mut line_feeds = line_feeds(&script, parsed, range);
+    let substitutions = substitutions(parsed, range);
     let mut documents = Vec::new();
     for document in &parsed.here_documents {
         let mut text = range(&document.text)?;
         if document.has_end_token && script.get(text.end) == Some(&'\n') {
             text.end += 1;
         }
-        let missing = (!document.has_end_token).then_some(&*document.end_token);
-        if missing.is_some_and(|end| end.is_empty() || end.contains('\n')) {
+        let word = range(&document.word)?;
+        // The oracle keeps some quotes of the word, as in `O''`, and names what it looks for.
+        let is_named =
+            |key: &&CommentKey| key.code == NO_END_TOKEN && at_place(key) == Some(word.start);
+        let named = oracle.iter().find(is_named).and_then(end_token_in);
+        let end = named.unwrap_or_else(|| document.end_token.clone());
+        let missing = (!document.has_end_token).then_some(end);
+        if missing
+            .as_ref()
+            .is_some_and(|end| end.is_empty() || end.contains('\n'))
+        {
             return None;
         }
         if text.is_empty() && missing.is_some() && place == EndToken::InTheSubstitution {
             line_feeds.push(text.start);
         }
         documents.push(Document {
-            word: range(&document.word)?,
+            word,
             text,
             missing,
         });
     }
+    without_ends_of_another(&mut script, parsed, &mut documents)?;
     // The oracle reads all that wait at one line feed, in the order of the `<<`.
     documents.sort_by_key(|document| document.word.start);
     line_feeds.sort_unstable();
-    let mut texts = BTreeMap::<usize, Vec<&Document<'_>>>::new();
+    let mut texts = BTreeMap::<usize, Vec<&Document>>::new();
     for document in &documents {
         let is_inside = |at: usize, text: &Range<usize>| text.start < at && at < text.end;
+        // Where the oracle stops before the close, it looks below the whole substitution.
+        let around = substitutions.iter().filter(|around| {
+            place == EndToken::BelowTheLine
+                && document.missing.is_some()
+                && document.text.is_empty()
+                && around.contains(&document.word.start)
+        });
+        let close = around.map(|around| around.end).min().unwrap_or(0);
         let is_passed = |at: usize| {
             let mut others = documents.iter().map(|other| &other.text);
-            at >= document.word.end
+            at >= document.word.end.max(close)
                 && others.all(|text| !is_inside(at, text) || is_inside(document.word.start, text))
         };
         let start = line_feeds.iter().copied().find(|at| is_passed(*at));
@@ -242,6 +394,60 @@ fn twin_for_the_oracle(
     }
     let is_changed = !twin.text.chars().eq(script.iter().copied());
     is_changed.then_some((twin.text, twin.lines))
+}
+
+/// Gives a document in the text of another one with the same end token a token of its own. The one
+/// that a twin writes would end the text around it too.
+fn without_ends_of_another(
+    script: &mut [char],
+    parsed: &DetailedParse,
+    documents: &mut [Document],
+) -> Option<()> {
+    let texts: Vec<_> = documents.iter().map(|other| other.text.clone()).collect();
+    for document in documents {
+        let ends_another = parsed
+            .here_documents
+            .iter()
+            .zip(&texts)
+            .any(|(other, text)| {
+                text.contains(&document.word.start)
+                    && document.missing.as_ref() == Some(&other.end_token)
+            });
+        if ends_another {
+            with_another_letter(script[document.word.clone()].iter_mut())?;
+            let mut end: Vec<char> = document.missing.take()?.chars().collect();
+            with_another_letter(end.iter_mut())?;
+            document.missing = Some(end.into_iter().collect());
+        }
+    }
+    Some(())
+}
+
+/// Changes the last letter of the end token of a here document, or of the word that names it.
+fn with_another_letter<'a>(
+    characters: impl DoubleEndedIterator<Item = &'a mut char>,
+) -> Option<()> {
+    let letter = characters
+        .rev()
+        .find(|character| character.is_ascii_alphanumeric())?;
+    *letter = if *letter == 'Z' { 'Y' } else { 'Z' };
+    Some(())
+}
+
+/// Where the command substitutions stand.
+fn substitutions(
+    parsed: &DetailedParse,
+    range: impl Fn(&(Position, Position)) -> Option<Range<usize>>,
+) -> Vec<Range<usize>> {
+    let mut found = Vec::new();
+    if let Some(root) = &parsed.output.root {
+        root.visit_preorder(&mut |token| {
+            if let InnerToken::T_Backticked(_) | InnerToken::T_DollarExpansion(_) = &*token.inner {
+                found.extend(parsed.output.positions.get(&token.id()).and_then(&range));
+            }
+        });
+    }
+    found
 }
 
 /// Behind each line feed that ends a line of commands: no backslash continues it, and it is not in
@@ -290,9 +496,9 @@ struct TwinWriter<'script> {
     script: &'script [char],
     /// Where each line of the script starts.
     starts: &'script [usize],
-    documents: &'script [Document<'script>],
+    documents: &'script [Document],
     /// The documents with their text at a place of the script, by that place.
-    texts: BTreeMap<usize, Vec<&'script Document<'script>>>,
+    texts: BTreeMap<usize, Vec<&'script Document>>,
     text: String,
     lines: Vec<TwinLine>,
     is_at_a_start: bool,
@@ -323,7 +529,7 @@ impl TwinWriter<'_> {
                 self.end_line();
                 self.write(document.text.clone(), Some(document.text.start));
                 self.end_line();
-                if let Some(end) = document.missing {
+                if let Some(end) = &document.missing {
                     self.lines.push(TwinLine::Added);
                     self.text.push_str(end);
                     self.text.push('\n');
@@ -359,7 +565,7 @@ mod tests {
 
     fn twin(script: &str, shell: Option<&str>, place: EndToken) -> Option<(String, Vec<TwinLine>)> {
         let parsed = parsed(script, "-", shell);
-        twin_for_the_oracle(script, &parsed, place)
+        twin_for_the_oracle(script, &parsed, place, &[])
     }
 
     /// The shell of each script reads the lines below as commands, or the lines in the `((..))` as
@@ -371,7 +577,7 @@ mod tests {
         };
         let class = "here-document-text";
         let function = "f() ( case x in (x) cd /a ;; esac )\nf\n";
-        let document = "x=`cat <<E`\ncat <<F $(( 1 +\n 2 ))\nhi\nF\nE\necho \"$x\"\n";
+        let document = "x=`cat <<E`\ncat <<F $(( 1 +\n 2 ))\nhi\nF\nvar=1\nE\necho \"$x$var\"\n";
         let after_a_function = format!("#!/bin/sh\n{function}{document}");
         for (script, classes) in [
             // The oracle takes the line below for the text, or finds no end of the text.
@@ -386,6 +592,8 @@ mod tests {
                 &[class],
             ),
             ("#!/bin/sh\ncat <<A\n`cat <<B`\n$x\nA\n", &[class]),
+            // The one inside has the end token of the one around it.
+            ("#!/bin/sh\ncat <<A\n`cat <<A\n`\nA\n", &[class]),
             // The oracle stops at the parenthesis and reads no end token after it.
             (
                 "#!/bin/sh\nx=`cat <<E)`\nvar=1\nE\necho \"$var\" \"$x\"\n",
@@ -447,8 +655,10 @@ mod tests {
                 let mut unrelated = keys.clone();
                 unrelated.push(key(9999));
                 let mut shifted = keys.clone();
-                shifted[0].column += 1;
-                for other in [unrelated, shifted] {
+                let has_a_finding = !shifted.is_empty();
+                shifted.iter_mut().take(1).for_each(|k| k.column += 1);
+                let shifted = has_a_finding.then_some(shifted);
+                for other in std::iter::once(unrelated).chain(shifted) {
                     let (port, oracle) = if is_port {
                         (&other, &oracle)
                     } else {

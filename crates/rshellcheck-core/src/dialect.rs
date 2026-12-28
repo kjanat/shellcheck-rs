@@ -145,7 +145,8 @@ impl Dialect {
 
     /// Whether this character outside ASCII is a letter of a name to the shells that take one
     /// there: a letter or a digit of any script. zsh and yash also take the marks that have a width.
-    pub(crate) fn is_letter_outside_ascii(self, c: char) -> bool {
+    #[must_use]
+    pub fn is_letter_outside_ascii(self, c: char) -> bool {
         static LETTER: LazyLock<Option<Regex>> =
             LazyLock::new(|| Regex::new(r"^[\p{L}\p{Nd}\p{Nl}]$").ok());
         static MARK: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"^\p{Mc}$").ok());

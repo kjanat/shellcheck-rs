@@ -252,6 +252,7 @@ pub fn run(args: &Args) -> Result<bool, String> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
     use std::path::Path;
 
     use clap::Parser as _;
@@ -259,6 +260,8 @@ mod tests {
 
     use crate::Args;
     use crate::CommentKey;
+    use crate::deviations::depends_on_the_shell;
+    use crate::deviations::worded_for;
     use crate::oracle::testing::Scratch;
     use crate::port_keys;
 
@@ -354,6 +357,9 @@ mod tests {
             |script: &str| crate::deviations::with_false_for_return(script, "-", None).is_some();
         let mut scripts_losing = 0;
         let mut scripts_that_go_on = 0;
+        let mut scripts_naming_the_shell = 0;
+        // What the shell takes and its floor does not.
+        let mut the_shell_has = BTreeSet::new();
         for script in frozen_corpus() {
             let Some(root) =
                 rshellcheck_core::parser::parse_script_with("-", &script, false, None).root
@@ -380,12 +386,30 @@ mod tests {
                 |k: &&CommentKey| k.code == 2317 && !floor.contains(k) && fails_to_return(&script);
             let (reached, checked): (Vec<_>, Vec<_>) = checked.iter().partition(is_reached_in_bash);
             scripts_that_go_on += usize::from(!reached.is_empty());
-            assert_eq!(checked, kept.iter().collect::<Vec<_>>(), "{script:?}");
+            // What a shell has not, each shell answers for itself. The finding is the one for `sh`,
+            // which has the least, with the name of the shell.
+            let is_by_shell = |k: &&CommentKey| depends_on_the_shell(k.code);
+            let (by_shell, checked): (Vec<_>, Vec<_>) = checked.into_iter().partition(is_by_shell);
+            let for_sh = port_keys(&script, "-", Some("sh")).unwrap();
+            let for_sh: Vec<_> = for_sh.iter().map(|k| worded_for(dialect, k)).collect();
+            for k in &by_shell {
+                assert!(for_sh.contains(k), "{script:?}: {k:?}");
+            }
+            scripts_naming_the_shell += usize::from(!by_shell.is_empty());
+            let (of_the_floor, kept_apart): (Vec<_>, Vec<_>) = kept.iter().partition(is_by_shell);
+            assert_eq!(checked, kept_apart, "{script:?}");
+            for k in of_the_floor {
+                if !by_shell.contains(&&worded_for(dialect, k)) {
+                    the_shell_has.insert((dialect.name(), k.code));
+                }
+            }
             if floor.len() > kept.len() {
                 scripts_losing += 1;
             }
         }
         assert!(scripts_losing > 0);
         assert!(scripts_that_go_on > 0);
+        assert!(scripts_naming_the_shell > 0);
+        assert_eq!(the_shell_has, BTreeSet::from([("zsh", 2168)]));
     }
 }

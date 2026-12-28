@@ -44,6 +44,9 @@ impl Parser {
         let m = self.mark();
         let cmd = match c {
             Some('(') if self.peek_at(1) == Some('(') => self.read_ambiguous_arithmetic(stk).await,
+            Some('(') if self.a_function_without_a_name_starts(0) => {
+                stk.run(|stk| self.read_function_without_a_name(stk)).await
+            }
             Some('(') => self.read_subshell(stk).await,
             Some('{') if self.has_braces_as_a_word(stk).await => {
                 self.fail_implicitly();
@@ -73,6 +76,8 @@ impl Parser {
                     self.read_case_clause(stk).await
                 } else if self.keyword_ahead(stk, "select").await {
                     self.read_select_clause(stk).await
+                } else if self.a_function_without_a_name_follows() {
+                    stk.run(|stk| self.read_function_without_a_name(stk)).await
                 } else if self.function_over_lines().is_some()
                     || self.whole_keyword_ahead(stk, "function").await
                     || self.string_peek("function\r")
@@ -541,7 +546,10 @@ impl Parser {
             }
             let _: PResult<()> = self.fail_recoverable("Expected whitespace");
             // `{(` is legal, so only an ordinary word needs the space.
+            let is_an_empty_command =
+                self.peek() == Some(';') && self.parse_dialect.takes_a_semicolon_before_a_body();
             if !matches!(self.peek(), None | Some('('))
+                && !is_an_empty_command
                 && !self.parse_dialect.starts_a_group_without_a_space()
             {
                 let pos = self.pos();
@@ -926,7 +934,7 @@ impl Parser {
         let is_glued = self.peek_at(1).is_some_and(|next| !next.is_whitespace());
         is_glued
             && !self.parse_dialect.starts_a_group_without_a_space()
-            && (self.string_peek("{}") || self.is_at_a_brace_expansion(stk).await)
+            && (self.string_peek("{}") || self.is_at_a_word_in_braces(stk).await)
     }
 
     /// Whether a `}` stands here that closes the `{` before it. The `{}` of `f() {}` is a word to most
@@ -1604,6 +1612,13 @@ impl Parser {
                 // `guard $ name /= "time"` -- it would take `time ( foo )`.
                 return Err(());
             }
+            if p.parse_dialect.always_has_extended_patterns()
+                && name.ends_with(['?', '@', '+'])
+                && p.peek() == Some('(')
+            {
+                // `@(a) b` runs the command that the pattern matches.
+                return Err(());
+            }
             p.spacing();
             p.read_function_parens()?;
             Ok(name)
@@ -1624,6 +1639,67 @@ impl Parser {
                 body,
             },
         ))
+    }
+
+    /// Whether the `()` at `offset` is no empty subshell. An empty command can follow: `(); a`.
+    fn a_function_without_a_name_starts(&self, offset: usize) -> bool {
+        let is_at = |place, character| self.peek_at(place) == Some(character);
+        let mut behind = offset + 2;
+        while matches!(self.peek_at(behind), Some(' ' | '\t')) {
+            behind += 1;
+        }
+        self.parse_dialect.has_functions_without_a_name()
+            && is_at(offset, '(')
+            && is_at(offset + 1, ')')
+            && !is_at(behind, ';')
+    }
+
+    /// Whether the word `function` has no name behind it, but a body.
+    fn a_function_without_a_name_follows(&self) -> bool {
+        let mut behind = "function".len();
+        while matches!(self.peek_at(behind), Some(' ' | '\t')) {
+            behind += 1;
+        }
+        self.string_peek("function")
+            && self.parse_dialect.has_functions_without_a_name()
+            && behind > "function".len()
+            && (self.peek_at(behind) == Some('{') || self.a_function_without_a_name_starts(behind))
+    }
+
+    /// `() { ..; } a b` and `function { ..; } a b`.
+    async fn read_function_without_a_name(&mut self, stk: &mut Stk) -> PResult<Token> {
+        self.called(stk, Construct::Function, async |p, stk| {
+            let start = p.pos();
+            let has_keyword = p.string("function").is_ok();
+            p.spacing();
+            if p.peek() == Some('(') {
+                p.read_function_parens()?;
+            }
+            p.allspacing_and_directives(stk).await;
+            let body = p.read_function_body(stk, start, has_keyword).await?;
+            let mut arguments = Vec::new();
+            loop {
+                let before = p.checkpoint();
+                // The redirections behind the last word belong to the whole command.
+                let redirections = p.read_redirect_list(stk).await?;
+                if !matches!(p.peek(), None | Some('}' | '#'))
+                    && let Ok(word) = p.read_normal_word(stk).await
+                {
+                    arguments.extend(redirections);
+                    arguments.push(word);
+                    p.spacing();
+                } else {
+                    p.go_back_to(before);
+                    break;
+                }
+            }
+            let id = p.next_id_between(start, p.pos());
+            Ok(Token::new(
+                id,
+                InnerToken::T_AnonymousFunction { body, arguments },
+            ))
+        })
+        .await
     }
 
     /// `readBraceGroup <|> readSubshell`, after a lookahead that says which it
@@ -1649,13 +1725,29 @@ impl Parser {
         } else if self.peek() == Some('(') {
             self.read_subshell(stk).await
         } else {
-            if takes_any_command
-                && let Some(command) = self
-                    .try_parse(stk, async |p, stk| p.read_simple_command(stk).await)
-                    .await
-                    .ok()
-            {
-                return Ok(command);
+            if takes_any_command {
+                let before = self.checkpoint();
+                let command = self.try_parse(stk, async |p, stk| {
+                    // In `f() done`, the word ends a loop.
+                    let is_negation = !p.parse_dialect.takes_a_negation_as_a_function()
+                        && p.peek() == Some('!')
+                        && p.peek_at(1).is_none_or(char::is_whitespace);
+                    if is_negation || p.keyword_len(stk).await.is_some() {
+                        return Err(());
+                    }
+                    let command = p.read_simple_command(stk).await?;
+                    let is_redirected = matches!(&*command.inner, InnerToken::T_Redirecting { redirs, .. } if !redirs.is_empty());
+                    let takes_it = p.parse_dialect.takes_a_redirected_command_as_a_function();
+                    if is_redirected && !takes_it {
+                        return Err(());
+                    }
+                    Ok(command)
+                });
+                if let Ok(command) = command.await {
+                    return Ok(command);
+                }
+                // The missing `{` is the error, and not what kept this from being a command.
+                self.go_back_to(before);
             }
             let pos = self.pos();
             self.problem_at(

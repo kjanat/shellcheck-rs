@@ -136,7 +136,8 @@ pub struct DetailedParse {
     /// The bytes of each keyword of a compound command that the parser read. A line continuation can
     /// split one.
     pub keywords: Vec<Range<usize>>,
-    /// The here documents of the script, in the order in which they end.
+    /// The here documents of the script, in the order in which they end. One with its text still to
+    /// come where the parse stopped has it at the end of the script, without an end token.
     pub here_documents: Vec<HereDocumentPlace>,
     /// Where the parser read what the author meant and bash reads something else, also where a
     /// directive disables the comment on it.
@@ -393,9 +394,11 @@ pub struct Parser {
     tests_by_word: BTreeMap<usize, conditions::TestError>,
     /// The index of each `[` that starts neither a test nor another command.
     tests_without_end: std::collections::BTreeSet<usize>,
-    /// Whether the `{` at an index starts a brace expansion, or else how the attempt failed. A brace that starts none is read again
-    /// as text, and so is each brace in it.
-    brace_expansions: std::collections::BTreeMap<usize, Result<(), Option<Failure>>>,
+    /// Whether the brace expansion that the `{` at an index starts is one word, or else how the attempt
+    /// to read one failed and the frames that it left. A brace that starts none is read again as text,
+    /// and so is each brace in it.
+    brace_expansions:
+        std::collections::BTreeMap<usize, Result<bool, (Option<Failure>, ContextStack)>>,
     /// The index of each `((` after a function name that opens no arithmetic. A command around it can
     /// be read twice.
     subshells_by_word: std::collections::BTreeSet<usize>,
@@ -2106,8 +2109,10 @@ fn keywords_of(p: &Parser) -> Vec<Range<usize>> {
 /// `DetailedParse::here_documents`.
 fn here_documents_of(p: &Parser) -> Vec<HereDocumentPlace> {
     let in_the_file = |(start, end): (Position, Position)| (p.file_pos(start), p.file_pos(end));
+    let waiting = p.without_a_text(&p.pending_heredocs);
     let documents = p.heredoc_bodies.iter();
     documents
+        .chain(&waiting)
         .filter(|body| !body.is_read_again)
         .map(|body| HereDocumentPlace {
             word: in_the_file(body.word),

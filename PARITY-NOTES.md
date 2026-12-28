@@ -10,12 +10,12 @@ harness proves from evidence it gathers while comparing. These are the
 classes: `upstream-false-parse-error` (the oracle rejects or misreads the file,
 the port does not, the shell agrees with the port, and the oracle gives the
 port's findings for a twin of the script that it does parse),
-`first-of-the-call-stack`, `arrays-by-flow`, `interpreter-path-typo`, `upstream-function-tail-cd`,
+`arrays-by-flow`, `interpreter-path-typo`, `upstream-function-tail-cd`,
 `completed-statement-notes`, `unclosed-test-quote`, `env-split-shebang`,
 `variables-of-rc-common`, `added-dialect`, `stable-trap-variables`, `equal-constants`,
-`backticks-over-lines`, `backticks-end-here-document`, `brace-list-with-a-dollar`,
-`signal-only-cleanup-trap`, `refused-by-bash`, `split-keyword`,
-`braces-of-a-revision`, `guard-after-line-feed`, `bats-test-without-name`, `letters-outside-ascii`,
+`variables-by-name`, `by-shell`, `backticks-over-lines`, `brace-list-with-a-dollar`,
+`signal-only-cleanup-trap`, `refused-by-bash`, `refused-when-it-runs`, `split-keyword`,
+`braces-of-a-revision`, `locals-of-a-caller`, `guard-after-line-feed`, `bats-test-without-name`, `letters-outside-ascii`,
 `text-over-lines`, `short-escape`, `unicode-minus`, `late-here-document`,
 `here-document-text`, `words-of-find`,
 `return-outside-a-function`, `empty-assignment-before-another`,
@@ -683,7 +683,7 @@ the backticks is still to read when they close, and `linefeed` reads it at the
 next line feed of the script. So the lines below are its body: `var=1` assigns
 nothing in the first script, and the second has no line `E`.
 
-**Port: fixed, not reproduced.** Deviation `backticks-end-here-document`. The port
+**Port: fixed, not reproduced.** Deviation `here-document-text`. The port
 ends the document where the backticks close:
 
 ```
@@ -2295,6 +2295,97 @@ the oracle's findings when `withheld_rc_common_warnings` in
 
 ---
 
+## SC2034, SC2153 and SC2154: a variable that is used through its name
+
+```sh
+printf '%s\n' 'f() { local -n r=$1; r=2; }; f x; echo "$x"' | shellcheck -f gcc -s bash -
+printf '%s\n' 'for i in a b; do eval "v_$i=1"; done; echo "$v_a"' | shellcheck -f gcc -s bash -
+```
+
+```
+-:1:22: warning: r appears unused. Verify use (or export if used externally). [SC2034]
+-:1:41: warning: x is referenced but not assigned. [SC2154]
+```
+
+```
+-:1:45: warning: v_a is referenced but not assigned. [SC2154]
+```
+
+**What the shell does**
+
+bash 5.2.21 prints `2` for the first and `1` for the second. The nameref `r` sets `x`, and `eval`
+sets `v_a` and `v_b`.
+
+**Port: diverges.** Deviation `variables-by-name`. The port follows a name through the arguments of a
+function, a nameref, `eval`, `printf -v`, `read`, `${!name}` and an array of names. It gives none of
+these warnings. The harness removes one of them from the oracle's findings when
+`withheld_warnings_by_name` in `crates/rshellcheck-core/src/analytics/by_name.rs` reports the same one.
+
+---
+
+## SC9004, SC9005 and SC9006: refused when the command runs
+
+```sh
+printf '%s\n' 'echo $((1 = 2))' | shellcheck -f gcc -s bash -
+printf '%s\n' 'x=1; echo ${x;y}' | shellcheck -f gcc -s bash -
+```
+
+ShellCheck gives nothing for either.
+
+**What the shell does**
+
+```
+$ bash -c 'echo $((1 = 2)); echo on'
+bash: line 1: 1 = 2: attempted assignment to non-variable (error token is "= 2")
+$ dash -c 'x=1; echo ${x;y}; echo on'
+dash: 1: Bad substitution
+```
+
+`-n` takes both, and neither shell gets to the `echo on`.
+
+**Port: diverges.** Deviation `refused-when-it-runs`:
+
+```
+-:1:11: error: Only a variable can be assigned to. Use == to compare, or ( ) around the assignment. [SC9004]
+```
+
+```
+-:1:11: error: Shells can't expand this. Remove what is after `x`, or use an operator such as `:-`. [SC9005]
+```
+
+The harness runs a small script of its own in the shell of the checked one, once with the same
+assignment, expansion or index and once without. It holds nothing of the checked script but names,
+numbers and operators. The shell must stop at the first and run the second.
+
+---
+
+## SC30xx and others: what one shell has and another lacks
+
+```sh
+printf '%s\n' 'echo {1..3}' | shellcheck -f gcc -s busybox -
+```
+
+```
+-:1:6: error: In dash, brace expansion is not supported. [SC3009]
+```
+
+**What the shell does**
+
+The script is for busybox, and ShellCheck names dash. It knows a few differences between the two and
+takes busybox for dash in the rest.
+
+**Port: diverges.** Deviation `by-shell`. The port asks a table with what each shell did when it was
+run, and names the shell itself: `In busybox, brace expansion is not supported.` It also gives or
+withholds other codes by that table, such as SC2168 for `local` outside a function.
+
+A difference counts only for a code that depends on the shell. The other tool must give that very
+finding, at the same place, for one of `sh`, `bash`, `dash`, `ksh` and `busybox`. For its own shell the
+port must not give it. Where neither tool has it for any of these, the shell itself must run or refuse
+a small script with the thing that the finding is about. The name of the shell in ShellCheck's finding
+is replaced, and all other findings must be equal.
+
+---
+
 ## SC2001, SC2164 and others: one line of a text taken for the whole text
 
 ```sh
@@ -2383,9 +2474,10 @@ that would get another width behind the text gets as many spaces as it had colum
 for `short-escape`. Four spaces right after a text over lines, as in `echo '`, `-e'    x`,
 still count as a divergence: both tools give SC2291 only for the text on one line.
 
-A `sed` script with one command has no class, also where blank lines, comments or the
-braces of a group stand on lines of their own, such as `# c` and `s/a/b/`. ShellCheck is
-right to give SC2001 for it, and the port misses it.
+A `sed` script with one command gets SC2001 from both tools, also where blank lines or
+comments stand on lines of their own, such as `# c` and `s/a/b/`. The port misses it where
+the braces of a group stand around the command, or a line feed behind a backslash is in it.
+ShellCheck is right there, so that has no class.
 
 ## SC1007: an empty assignment before another
 
@@ -2435,6 +2527,63 @@ oracle's findings when the port has it with `_` in the place of the `^` or `@`.
 
 ---
 
+## SC2086: a number in the `local` of the function that called this one
+
+```sh
+printf '%s\n' 'get() { b=$((1)); echo $b; }' 'set_it() { local b=$1; get; echo "$b"; }' |
+  shellcheck -f gcc -s bash -
+```
+
+```
+-:1:24: note: Double quote to prevent globbing and word splitting. [SC2086]
+```
+
+**What the shell does**
+
+`get` always writes a number in `b` before it reads it. With `set_it 'a b'` behind these lines:
+
+```
+$ bash script
+1
+1
+```
+
+**Port: diverges.** Deviation `locals-of-a-caller`. ShellCheck loses the number when it leaves
+`set_it`, because `b` is a `local` there. It is silent for `b=$1` in the place of `local b=$1`. The
+port keeps the number. Both tools warn where `get` does not write to `b`.
+
+The harness removes this finding from the oracle's when the oracle does not give it with `b=$1` in
+the place of each `local b=$1`. The value goes the same ways there, so a text that can reach `$b` does
+so in that script too.
+
+---
+
+## SC1020: a word of a test that ends with `]`
+
+```sh
+printf '%s\n' '[[ $1 == a] ]] && echo "$x"' | shellcheck -f gcc -s bash -
+```
+
+```
+-:1:1: error: Couldn't parse this test expression. Fix to allow more checks. [SC1073]
+-:1:12: error: You need a space before the ]]. [SC1020]
+-:1:12: error: Missing space before ]. Fix any mentioned problems and try again. [SC1072]
+```
+
+**What the shell does**
+
+```
+$ bash -c '[[ "a]" == a] ]]; echo $?; [ "a]" = a] ]; echo $?'; dash -c '[ "a]" = a] ]; echo $?'
+0
+0
+0
+```
+
+**Port: diverges.** Deviation `upstream-false-parse-error`. The port reads the word and checks the rest
+of the script. The harness asks the oracle for `a"]"` in the place of `a]`, which is the same word.
+
+---
+
 ## SC2051 and SC2175: a `$` that is text in a list in braces
 
 ```sh
@@ -2479,7 +2628,7 @@ f
 g f
 ```
 
-**Port: diverges.** Deviation `first-of-the-call-stack`. The first element of `FUNCNAME` is
+**Port: diverges.** Deviation `arrays-by-flow`. The first element of `FUNCNAME` is
 the function that runs now, and that of `BASH_SOURCE` its file. That is what a script asks
 for with `$FUNCNAME`, and the rest of the call stack is not lost by mistake. The warning stays
 for the other arrays of bash, such as `PIPESTATUS`, and for an array of the script itself,
@@ -2568,7 +2717,8 @@ and ends it only at a line with the end token. The port reads both scripts as th
 no SC2154 for the first and nothing for the second.
 
 The harness writes the text of each here document where ShellCheck looks for it, and asks ShellCheck
-again. What else differs must satisfy another class.
+again. What else differs must satisfy another class. Where that changes nothing in ShellCheck's
+answer, the text is no reason for a difference.
 
 ## SC2146 and SC2156: words of `find`
 
@@ -2995,7 +3145,9 @@ argument. The port stops where bash does.
 that of the shell. It does not read a script that it refuses a second time to give the
 errors of ShellCheck.
 
-The harness asks the shell of the script, bash or dash. The shell must refuse the script.
+The harness asks the shell of the script: bash, dash, busybox, ksh or zsh. The shell must refuse the script.
+Dash and busybox also refuse a function for its name alone, and neither tool stops there. So each name
+in front of a `(` is `f`, `ff` and so on in the script that the shell gets.
 It must also read all of the script in front of the port's stop: for that text alone, it
 may only miss the rest, as in `unexpected end of file`. The findings before the construct
 that ShellCheck can't read must be the same in both tools. A script that the shell accepts
@@ -3498,7 +3650,7 @@ know; SC1103 for a directive), the oracle gives that same finding again for the
 lines up to and including the shebang, or the SC1103 in the floor's run, and the
 port's findings equal the oracle's own output for the same script under
 `--shell=<floor>`, minus the SC1103 the directive still draws there and minus the
-codes `dialect_rules.rs` drops for the dialect. A suppressed SC1071 leaves the oracle silent and the
+codes `dialect_rules.rs` drops for the dialect. What the shell itself has or lacks needs `by-shell`. A suppressed SC1071 leaves the oracle silent and the
 sanction standing: upstream's `prop_readScript7` disables it on `#!/bin/zsh` and
 expects no diagnostics, where the port parses `for f (a b); echo $f` as bash and
 reports SC1073. No oracle to re-run means no sanction.

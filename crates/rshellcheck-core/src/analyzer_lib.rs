@@ -677,29 +677,42 @@ pub fn build_maps(root: &Token) -> (IdMap<Id, Id>, IdMap<Id, Token>) {
 /// This is a hack that does not account for flow control, but helps disable
 /// certain warnings.
 #[must_use]
-pub fn is_option_set(long_opt: &str, short_opt: Option<char>, root: &Token) -> bool {
+pub fn is_option_set(
+    dialect: Dialect,
+    long_opt: &str,
+    short_opt: Option<char>,
+    root: &Token,
+) -> bool {
     let mut found = short_opt.is_some_and(|flag| {
         ast_lib::script_shebang(root).is_some_and(|line| shebang_has_short_flag(line, flag))
     });
     root.visit_preorder(&mut |t| {
         found = found
             || matches!(&*t.inner, InnerToken::T_SimpleCommand { .. })
-                && option_switch(t, long_opt, short_opt) == Some(true);
+                && option_switch(dialect, t, long_opt, short_opt) == Some(true);
     });
     found
 }
 
 /// Whether a command turns a shell option on (`set -o errexit`, `set -e`, `shopt -s lastpipe`) or off
 /// (`set +o errexit`, `set +e`, `shopt -u lastpipe`).
-pub(crate) fn option_switch(t: &Token, long_opt: &str, short_opt: Option<char>) -> Option<bool> {
+pub(crate) fn option_switch(
+    dialect: Dialect,
+    t: &Token,
+    long_opt: &str,
+    short_opt: Option<char>,
+) -> Option<bool> {
     match get_command_name(t).as_deref() {
         Some("set") => {
-            let (options, _) = read_set(effective_arguments(t));
-            let is_this = |option: &&SetOption| {
-                let name = option.name.as_deref();
-                name.map_or_else(|| short_opt == Some(option.letter), |name| name == long_opt)
+            let (options, _) = read_set(dialect, effective_arguments(t));
+            let switched = |option: &SetOption| {
+                let is_it = match &option.name {
+                    Some(name) => dialect.names_an_option(name, long_opt)?,
+                    None => (short_opt == Some(option.letter)).then_some(true)?,
+                };
+                Some(is_it == option.is_on)
             };
-            options.iter().rfind(is_this).map(|option| option.is_on)
+            options.iter().rev().find_map(switched)
         }
         Some("shopt") if ast_lib::oversimplify(t).iter().any(|word| word == long_opt) => {
             let flags = get_all_flags(t);
@@ -733,32 +746,32 @@ pub(crate) fn shebang_has_short_flag(shebang: &str, flag: char) -> bool {
 
 /// `containsNoglob`.
 #[must_use]
-pub fn contains_noglob(root: &Token) -> bool {
-    is_option_set("noglob", Some('f'), root)
+pub fn contains_noglob(dialect: Dialect, root: &Token) -> bool {
+    is_option_set(dialect, "noglob", Some('f'), root)
 }
 
 /// `containsPipefail`.
 #[must_use]
-pub fn contains_pipefail(root: &Token) -> bool {
-    is_option_set("pipefail", None, root)
+pub fn contains_pipefail(dialect: Dialect, root: &Token) -> bool {
+    is_option_set(dialect, "pipefail", None, root)
 }
 
 /// `containsExecfail`.
 #[must_use]
-pub fn contains_execfail(root: &Token) -> bool {
-    is_option_set("execfail", None, root)
+pub fn contains_execfail(dialect: Dialect, root: &Token) -> bool {
+    is_option_set(dialect, "execfail", None, root)
 }
 
 /// `containsInheritErrexit`.
 #[must_use]
-pub fn contains_inherit_errexit(root: &Token) -> bool {
-    is_option_set("inherit_errexit", None, root)
+pub fn contains_inherit_errexit(dialect: Dialect, root: &Token) -> bool {
+    is_option_set(dialect, "inherit_errexit", None, root)
 }
 
 /// `containsPosix`.
 #[must_use]
-pub fn contains_posix(root: &Token) -> bool {
-    is_option_set("posix", None, root)
+pub fn contains_posix(dialect: Dialect, root: &Token) -> bool {
+    is_option_set(dialect, "posix", None, root)
 }
 
 /// `getFlagsUntil stopCondition`: turn a simple command's arguments into
@@ -851,14 +864,14 @@ pub(crate) fn get_associative_arrays(root: &Token) -> std::collections::HashSet<
 
 /// `containsErrexit`: does the script enable errexit anywhere?
 #[must_use]
-pub fn contains_set_e(root: &Token) -> bool {
-    is_option_set("errexit", Some('e'), root)
+pub fn contains_set_e(dialect: Dialect, root: &Token) -> bool {
+    is_option_set(dialect, "errexit", Some('e'), root)
 }
 
 /// `containsAllexport`.
 #[must_use]
-pub fn contains_allexport(root: &Token) -> bool {
-    is_option_set("allexport", Some('a'), root)
+pub fn contains_allexport(dialect: Dialect, root: &Token) -> bool {
+    is_option_set(dialect, "allexport", Some('a'), root)
 }
 
 /// Build the full `Parameters` for a parsed script.
@@ -906,19 +919,19 @@ pub fn make_parameters_as(
     let dialect = dialect_override.unwrap_or_else(|| determine_dialect(fallback_shell, &root));
     let shell_type_specified = dialect_override.is_some() || fallback_shell.is_some();
     let (parent_map, id_map) = build_maps(&root);
-    let has_set_e = contains_set_e(&root);
-    let has_allexport = contains_allexport(&root);
-    let has_noglob = contains_noglob(&root);
-    let has_pipefail = contains_pipefail(&root);
+    let has_set_e = contains_set_e(dialect, &root);
+    let has_allexport = contains_allexport(dialect, &root);
+    let has_noglob = contains_noglob(dialect, &root);
+    let has_pipefail = contains_pipefail(dialect, &root);
     let has_inherit_errexit = dialect.keeps_errexit_in_a_substitution()
-        || dialect.has_shopt() && contains_inherit_errexit(&root)
+        || dialect.has_shopt() && contains_inherit_errexit(dialect, &root)
         // POSIX mode enables inherit_errexit by default in Bash.
-        || dialect == Dialect::Bash && contains_posix(&root);
+        || dialect == Dialect::Bash && contains_posix(dialect, &root);
     let last_commands = LastCommands::of(dialect, &root);
     // `hasExecfail`, computed here once as upstream does. `checkSpuriousExec`
     // consults it on every node, and `isOptionSet` walks the whole tree.
     let has_execfail =
-        dialect == Dialect::Brush || dialect == Dialect::Bash && contains_execfail(&root);
+        dialect == Dialect::Brush || dialect == Dialect::Bash && contains_execfail(dialect, &root);
 
     // Linear variable-flow analysis (does not depend on itself or the CFG).
     let variable_flow = get_variable_flow(&parent_map, &id_map, &last_commands, dialect, &root);
@@ -1683,7 +1696,9 @@ pub(crate) fn lead_type<'a>(
         T_KshCoprocess(_) => s("backgrounding |&"),
         T_Subshell(_) => s("(..) group"),
         T_BatsTest { .. } => s("@bats test"),
-        InnerToken::T_Function { .. } => Scope::FunctionScope,
+        InnerToken::T_Function { .. } | InnerToken::T_AnonymousFunction { .. } => {
+            Scope::FunctionScope
+        }
         T_CoProcBody(_) => s("coproc"),
         T_Redirecting { .. } => {
             if causes_subshell(parent(), last_commands, t) {
@@ -1968,7 +1983,7 @@ struct SetOption {
 
 /// The options in the arguments of `set`, and then the words that become `$1`, `$2` and so on. Those
 /// stay as they are for none.
-fn read_set(mut words: &[Token]) -> (Vec<SetOption>, Option<&[Token]>) {
+fn read_set(dialect: Dialect, mut words: &[Token]) -> (Vec<SetOption>, Option<&[Token]>) {
     let mut options = Vec::new();
     while let Some((word, rest)) = words.split_first() {
         let text = ast_lib::oversimplify_concat(word);
@@ -1982,9 +1997,16 @@ fn read_set(mut words: &[Token]) -> (Vec<SetOption>, Option<&[Token]>) {
         if letters.is_empty() {
             return (options, Some(words).filter(|words| !words.is_empty()));
         }
-        // `set --errexit` is an error.
-        if letters.starts_with('-') {
-            break;
+        if let Some(name) = letters.strip_prefix('-') {
+            if !dialect.has_set_with_long_options() {
+                break;
+            }
+            options.push(SetOption {
+                is_on: text.starts_with('-'),
+                letter: 'o',
+                name: Some(name.to_string()),
+            });
+            continue;
         }
         for letter in letters.chars() {
             let name = words.split_first().filter(|_| letter == 'o');
@@ -2007,8 +2029,8 @@ fn read_set(mut words: &[Token]) -> (Vec<SetOption>, Option<&[Token]>) {
 }
 
 /// The words that a `set` with these arguments makes the positional parameters, if it does.
-pub(crate) fn get_set_params(arguments: &[Token]) -> Option<&[Token]> {
-    read_set(arguments).1
+pub(crate) fn get_set_params(dialect: Dialect, arguments: &[Token]) -> Option<&[Token]> {
+    read_set(dialect, arguments).1
 }
 
 fn get_flag_assigned_variable(
@@ -2280,7 +2302,7 @@ fn get_modified_variable_command(
                     .collect()
             }
         }
-        "set" => get_set_params(rest)
+        "set" => get_set_params(dialect, rest)
             .map(|params| {
                 (
                     base.clone(),
@@ -2677,16 +2699,49 @@ mod set_option_tests {
             "shopt -s errexit",
             "builtin set -e",
         ] {
-            assert!(contains_set_e(&root(s)), "{s}");
+            assert!(contains_set_e(Dialect::Bash, &root(s)), "{s}");
+        }
+    }
+
+    #[test]
+    fn set_with_the_name_of_an_option() {
+        use Dialect::{Bash, Ksh, Yash, Zsh};
+        for (dialect, script, is_on) in [
+            (Ksh, "set --errexit", true),
+            (Yash, "set --errexit a", true),
+            (Ksh, "set --errex -u", true),
+            (Yash, "set -o errex", true),
+            (Ksh, "set -o noerrexit", false),
+            (Ksh, "set --noerrexit", false),
+            (Ksh, "set +o noerrexit", true),
+            (Zsh, "set +o noerrexit", true),
+            (Bash, "set -o errex", false),
+            (Zsh, "set --errexit", false),
+            (Zsh, "set -o errex", false),
+        ] {
+            assert_eq!(
+                contains_set_e(dialect, &root(script)),
+                is_on,
+                "{dialect:?} {script}"
+            );
         }
     }
 
     #[test]
     fn set_e_shebang() {
-        assert!(contains_set_e(&root("#!/bin/bash -e\ntrue")));
-        assert!(contains_set_e(&root("#!/bin/bash -xe\ntrue")));
-        assert!(!contains_set_e(&root("#!/bin/bash --posix\ntrue")));
-        assert!(!contains_set_e(&root("#!/usr/bin/env bash\ntrue")));
+        assert!(contains_set_e(Dialect::Bash, &root("#!/bin/bash -e\ntrue")));
+        assert!(contains_set_e(
+            Dialect::Bash,
+            &root("#!/bin/bash -xe\ntrue")
+        ));
+        assert!(!contains_set_e(
+            Dialect::Bash,
+            &root("#!/bin/bash --posix\ntrue")
+        ));
+        assert!(!contains_set_e(
+            Dialect::Bash,
+            &root("#!/usr/bin/env bash\ntrue")
+        ));
     }
 
     #[test]
@@ -2701,7 +2756,7 @@ mod set_option_tests {
             "set +o errexit",
             "shopt -u errexit",
         ] {
-            assert!(!contains_set_e(&root(s)), "{s}");
+            assert!(!contains_set_e(Dialect::Bash, &root(s)), "{s}");
         }
     }
 
@@ -2715,7 +2770,7 @@ mod set_option_tests {
             "builtin set -f",
             "command set -o noglob",
         ] {
-            assert!(contains_noglob(&root(s)), "{s}");
+            assert!(contains_noglob(Dialect::Bash, &root(s)), "{s}");
         }
         for s in [
             "true",
@@ -2726,33 +2781,58 @@ mod set_option_tests {
             "echo set -f",
             "set noglob",
         ] {
-            assert!(!contains_noglob(&root(s)), "{s}");
+            assert!(!contains_noglob(Dialect::Bash, &root(s)), "{s}");
         }
     }
 
     #[test]
     fn option_set_shopt_and_set_o() {
-        assert!(is_option_set("lastpipe", None, &root("shopt -s lastpipe")));
-        assert!(contains_pipefail(&root("set -o pipefail")));
-        assert!(contains_pipefail(&root("set -euo pipefail")));
-        assert!(contains_pipefail(&root("shopt -s pipefail")));
+        assert!(is_option_set(
+            Dialect::Bash,
+            "lastpipe",
+            None,
+            &root("shopt -s lastpipe")
+        ));
+        assert!(contains_pipefail(Dialect::Bash, &root("set -o pipefail")));
+        assert!(contains_pipefail(Dialect::Bash, &root("set -euo pipefail")));
+        assert!(contains_pipefail(Dialect::Bash, &root("shopt -s pipefail")));
         assert!(!is_option_set(
+            Dialect::Bash,
             "lastpipe",
             None,
             &root("shopt -- -s lastpipe")
         ));
-        assert!(!is_option_set("lastpipe", None, &root("shopt -u lastpipe")));
-        assert!(!contains_pipefail(&root("set -- -o pipefail")));
-        assert!(!contains_pipefail(&root("set +o pipefail")));
-        assert!(!contains_pipefail(&root("true")));
-        assert!(!is_option_set("lastpipe", None, &root("set -e")));
-        assert!(!contains_pipefail(&root("echo set -o pipefail")));
+        assert!(!is_option_set(
+            Dialect::Bash,
+            "lastpipe",
+            None,
+            &root("shopt -u lastpipe")
+        ));
+        assert!(!contains_pipefail(
+            Dialect::Bash,
+            &root("set -- -o pipefail")
+        ));
+        assert!(!contains_pipefail(Dialect::Bash, &root("set +o pipefail")));
+        assert!(!contains_pipefail(Dialect::Bash, &root("true")));
+        assert!(!is_option_set(
+            Dialect::Bash,
+            "lastpipe",
+            None,
+            &root("set -e")
+        ));
+        assert!(!contains_pipefail(
+            Dialect::Bash,
+            &root("echo set -o pipefail")
+        ));
     }
 
     #[test]
     fn option_set_names_the_option() {
-        assert!(!contains_pipefail(&root("set -o vi")));
-        assert!(!contains_pipefail(&root("#!/bin/bash -e\ntrue")));
+        assert!(!contains_pipefail(Dialect::Bash, &root("set -o vi")));
+        assert!(!contains_pipefail(
+            Dialect::Bash,
+            &root("#!/bin/bash -e\ntrue")
+        ));
     }
 
     #[test]
@@ -2782,7 +2862,7 @@ mod set_option_tests {
         assert!(!params("#!/bin/dash\nshopt -s execfail; exec foo; bar").has_execfail());
         // And the value the check reads is the field, not a fresh tree walk.
         let p = params("#!/bin/bash\nshopt -s execfail; exec foo; bar");
-        assert_eq!(p.has_execfail(), contains_execfail(&p.root));
+        assert_eq!(p.has_execfail(), contains_execfail(Dialect::Bash, &p.root));
     }
 }
 

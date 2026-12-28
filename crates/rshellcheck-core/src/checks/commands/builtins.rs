@@ -784,7 +784,9 @@ fn trap_check(param: &Token, out: &mut Out) {
 fn is_function_like(t: &Token) -> bool {
     matches!(
         &*t.inner,
-        InnerToken::T_Function { .. } | InnerToken::T_BatsTest { .. }
+        InnerToken::T_Function { .. }
+            | InnerToken::T_AnonymousFunction { .. }
+            | InnerToken::T_BatsTest { .. }
     )
 }
 

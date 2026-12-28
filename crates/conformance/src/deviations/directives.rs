@@ -11,11 +11,11 @@ use rshellcheck_core::parser::parse_script_ignoring_disables;
 
 use super::CARRIAGE_RETURN;
 use super::Deviation;
+use super::Lines;
 use super::agree_or_explain;
 use super::answer_for_a_twin;
 use super::answer_in_the_dialect;
 use super::blanks_for;
-use super::byte_at;
 use super::carriage_return_at;
 use super::carriage_returns_behind_backslashes;
 use super::carriage_returns_in_directives;
@@ -24,7 +24,6 @@ use super::is_disabled;
 use super::oracle_on_a_twin;
 use super::parsed_root;
 use super::port_dialect;
-use super::reported_place;
 use super::shell_accepts;
 use super::shell_hint;
 use super::with_blanks_from;
@@ -94,6 +93,7 @@ impl Misplaced {
 
 /// The bytes between the backticks or the quotes of each text in them. A comment ends there.
 fn quoted_texts(script: &str, filename: &str, shell: Option<&str>) -> Vec<Range<usize>> {
+    let lines = Lines::of(script);
     let hint = shell_hint(filename, shell);
     let parsed =
         rshellcheck_core::parser::parse_script_with(filename, script, shell.is_some(), hint);
@@ -110,10 +110,10 @@ fn quoted_texts(script: &str, filename: &str, shell: Option<&str>) -> Vec<Range<
         );
         if is_quoted
             && let Some((start, end)) = parsed.positions.get(&token.id())
-            && let Some((first, from)) = reported_place(script, start)
-            && let Some((last, to)) = reported_place(script, end)
-            && let Some(start) = byte_at(script, first, from + 1)
-            && let Some(end) = byte_at(script, last, to - 1)
+            && let Some((first, from)) = lines.reported_place(start)
+            && let Some((last, to)) = lines.reported_place(end)
+            && let Some(start) = lines.byte_at(first, from + 1)
+            && let Some(end) = lines.byte_at(last, to - 1)
         {
             found.push(start..end);
         }
@@ -144,6 +144,7 @@ fn directive_from(script: &str, reported: usize) -> Option<usize> {
 /// The directives that the port reads as comments. It says so of each, also where a `disable=`
 /// hides that.
 fn misplaced(script: &str, filename: &str, shell: Option<&str>) -> Option<Vec<Misplaced>> {
+    let lines = Lines::of(script);
     let spec = ParseSpec {
         filename: filename.to_string(),
         script: script.to_string(),
@@ -157,7 +158,7 @@ fn misplaced(script: &str, filename: &str, shell: Option<&str>) -> Option<Vec<Mi
     let mut places: Vec<_> = notes
         .iter()
         .filter(|note| says_so(note.code))
-        .map(|note| reported_place(script, &note.start))
+        .map(|note| lines.reported_place(&note.start))
         .collect::<Option<_>>()?;
     places.sort_unstable();
     places.dedup();
@@ -166,7 +167,7 @@ fn misplaced(script: &str, filename: &str, shell: Option<&str>) -> Option<Vec<Mi
     }
     let quoted = quoted_texts(script, filename, shell);
     let directive = |(line, column): (i64, i64)| {
-        let reported = byte_at(script, line, column)?;
+        let reported = lines.byte_at(line, column)?;
         let start = directive_from(script, reported)?;
         let line_end = script[start..].find('\n').map(|at| start + at);
         let end_of_line = line_end.unwrap_or(script.len());
@@ -263,6 +264,7 @@ fn substitution_around(
     at: usize,
     (script, filename, shell): (&str, &str, Option<&str>),
 ) -> Option<Range<usize>> {
+    let lines = Lines::of(script);
     let hint = shell_hint(filename, shell);
     let parsed =
         rshellcheck_core::parser::parse_script_with(filename, script, shell.is_some(), hint);
@@ -270,10 +272,10 @@ fn substitution_around(
     parsed.root.as_ref()?.visit_preorder(&mut |token| {
         if matches!(&*token.inner, InnerToken::T_DollarExpansion(_))
             && let Some((start, end)) = parsed.positions.get(&token.id())
-            && let Some((first, from)) = reported_place(script, start)
-            && let Some((last, to)) = reported_place(script, end)
-            && let Some(start) = byte_at(script, first, from)
-            && let Some(end) = byte_at(script, last, to)
+            && let Some((first, from)) = lines.reported_place(start)
+            && let Some((last, to)) = lines.reported_place(end)
+            && let Some(start) = lines.byte_at(first, from)
+            && let Some(end) = lines.byte_at(last, to)
             && (start..end).contains(&at)
             && script[start..end].starts_with("$(")
             && found.as_ref().is_none_or(|around| around.start < start)
@@ -595,10 +597,15 @@ mod tests {
             "{ a; # shellcheck disable=2\rz\n}\n# shellcheck disable=2\ry\necho $y # shellcheck x\r\n",
             "cat <<E; # shellcheck disable=2086\nhi (ok)\nE\n",
             "cat <<E # shellcheck disable=2086\n$y\nE\necho $y\n",
+        ] {
+            assert_a_false_parse_error(&runner, script, "");
+        }
+        // The text of a here document stands where only the shell looks for it.
+        for script in [
             "cat <<E $((1+\n1))\nhi\nE\n{ a\n# shellcheck disable=2\rx\n# shellcheck disable=2\ry\n}\n",
             "{ a\n# shellcheck disable=2\rx\n# shellcheck disable=2\ry\n}\ncat <<E $((1+\n1))\nhi\nE\n",
         ] {
-            assert_a_false_parse_error(&runner, script, "");
+            assert_a_false_parse_error(&runner, script, "here-document-text");
         }
         let zsh = "#!/bin/zsh\necho $y # shellcheck disable=2086\n";
         assert_a_false_parse_error(&runner, zsh, "added-dialect");

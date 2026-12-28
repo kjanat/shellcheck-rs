@@ -42,6 +42,7 @@ mod oracle;
 mod oracle_script;
 mod port;
 mod real_scripts;
+mod recent;
 mod schemas;
 mod script_files;
 mod shells;
@@ -208,7 +209,14 @@ pub fn port_keys(
     filename: &str,
     shell: Option<&str>,
 ) -> Result<Vec<CommentKey>, String> {
-    port_keys_with(script, filename, shell, &[])
+    thread_local! {
+        static LATEST: recent::Recent<Result<Vec<CommentKey>, String>> =
+            const { recent::Recent::new() };
+    }
+    let ask = || Some(port_keys_with(script, filename, shell, &[]));
+    LATEST
+        .with(|latest| latest.answer(script, filename, shell, ask))
+        .unwrap_or_else(|| Err("no answer".to_string()))
 }
 
 /// As [`port_keys`], with optional checks enabled — what `--enable` passes.

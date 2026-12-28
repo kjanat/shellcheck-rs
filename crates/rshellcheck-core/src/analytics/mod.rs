@@ -68,6 +68,13 @@ pub fn withheld_rc_common_warnings(params: &Parameters) -> Vec<PositionedComment
     findings_of(params, |out| flow::withheld_in_rc_common(params, out))
 }
 
+/// The SC2034, SC2153 and SC2154 that the port withholds because the script reads or sets the variable
+/// through its name, as `eval "$1=x"` does.
+#[must_use]
+pub fn withheld_warnings_by_name(params: &Parameters) -> Vec<PositionedComment> {
+    findings_of(params, |out| flow::withheld_by_name(params, out))
+}
+
 /// The warnings "always true" and "always false" that the port withholds because both constants are
 /// the same value.
 #[must_use]

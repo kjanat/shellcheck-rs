@@ -98,16 +98,8 @@ fn ends_at_a_parenthesis(
 impl Parser {
     /// Gives a here document no text, where the construct around it closes at `close`.
     pub(super) fn push_empty_here_document(&mut self, document: &PendingHereDoc, close: Position) {
-        self.heredoc_bodies.push(HereDocBody {
-            id: document.id,
-            quoted: document.quoted,
-            delim: document.delim.clone(),
-            tokens: Vec::new(),
-            text: (close, close),
-            word: self.span_for(document.id),
-            is_read_again: false,
-            has_end_token: false,
-        });
+        let document = self.without_a_text_at(document, close);
+        self.heredoc_bodies.push(document);
     }
 
     /// Whether the shell takes the `)` right behind the end token for the close of a construct
@@ -125,6 +117,29 @@ impl Parser {
     pub(super) fn ends_here_documents(&self) -> bool {
         matches!(self.nested_text, Some(NestedText::Backticks))
             && left_open(Construct::BacktickExpansion, self.parse_dialect) == LeftOpen::Empty
+    }
+
+    /// Here documents whose text was still to come where the parse failed. The end of the parser's
+    /// text stands for their place.
+    pub(super) fn without_a_text(&self, documents: &[PendingHereDoc]) -> Vec<HereDocBody> {
+        let end = self.offsets().last();
+        let documents = documents.iter();
+        documents
+            .map(|document| self.without_a_text_at(document, end))
+            .collect()
+    }
+
+    fn without_a_text_at(&self, document: &PendingHereDoc, place: Position) -> HereDocBody {
+        HereDocBody {
+            id: document.id,
+            quoted: document.quoted,
+            delim: document.delim.clone(),
+            tokens: Vec::new(),
+            word: self.span_for(document.id),
+            text: (place, place),
+            is_read_again: false,
+            has_end_token: false,
+        }
     }
 
     /// The here documents that wait outside of the construct. `None` where their text can start

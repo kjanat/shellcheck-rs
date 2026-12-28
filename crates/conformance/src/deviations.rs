@@ -26,9 +26,11 @@ use std::collections::hash_map::Entry;
 use std::io::Write;
 use std::process::Command;
 use std::process::Stdio;
+use std::rc::Rc;
 
 use rshellcheck_core::Dialect;
 use rshellcheck_core::Shell;
+use rshellcheck_core::analyzer_lib::Parameters;
 use rshellcheck_core::analyzer_lib::StackData;
 use rshellcheck_core::ast::Token;
 use rshellcheck_core::data::shell_from_filename;
@@ -41,11 +43,20 @@ use rshellcheck_core::syntax_error::SyntaxError;
 use crate::CommentKey;
 use crate::ReplacementKey;
 use crate::oracle::Oracle;
+use crate::recent::Recent;
 
+mod by_shell;
 mod directives;
 mod equal_scripts;
 mod failed_tests;
 mod here_documents;
+mod locals_of_a_caller;
+mod refused_when_it_runs;
+
+#[cfg(test)]
+pub use by_shell::depends_on_the_shell;
+#[cfg(test)]
+pub use by_shell::worded_for;
 
 /// The codes ShellCheck emits when a script does not parse: SC1073 names the
 /// construct, SC1009 the enclosing one, SC1072 ends the run. Nothing else is
@@ -123,6 +134,12 @@ const VARIABLES_OF_RC_COMMON: Deviation = Deviation {
     id: "variables-of-rc-common",
     what: "with the shebang `#!/bin/sh /etc/rc.common`, the port withholds SC2034, SC2153 and SC2154 \
            for the variables that this file of OpenWrt reads or sets",
+};
+
+const VARIABLES_BY_NAME: Deviation = Deviation {
+    id: "variables-by-name",
+    what: "the script reads or sets the variable through its name, as `eval`, a nameref and `${!name}` do, \
+           and upstream only sees the names that stand in the script as variables",
 };
 
 const EQUAL_CONSTANTS: Deviation = Deviation {
@@ -240,6 +257,23 @@ const LATE_HERE_DOCUMENT: Deviation = Deviation {
     id: "late-here-document",
     what: "the port reads the body of a here document in an array index or in another here \
            document, and upstream drops it",
+};
+
+const LOCALS_OF_A_CALLER: Deviation = Deviation {
+    id: "locals-of-a-caller",
+    what: "a function writes a number to the `local` of the function that called it, and upstream then \
+           asks for quotes around it",
+};
+const REFUSED_WHEN_IT_RUNS: Deviation = Deviation {
+    id: "refused-when-it-runs",
+    what: "the shell reads this expansion or arithmetic and stops when the command runs, and the port \
+           says so",
+};
+
+const BY_SHELL: Deviation = Deviation {
+    id: "by-shell",
+    what: "the port asks the shell itself what it has, and upstream takes busybox for dash and has \
+           some of its differences wrong",
 };
 
 /// The codes upstream emits for an unknown interpreter: SC1071 for a shell on
@@ -436,9 +470,12 @@ fn is_a_silenced_carriage_return(
     root: &rshellcheck_core::ast::Token,
     k: &CommentKey,
 ) -> bool {
+    let lines = Lines::of(script);
     *k == carriage_return_at((k.line, k.column))
         && is_disabled(CARRIAGE_RETURN, root)
-        && byte_at(script, k.line, k.column).is_some_and(|at| script[at..].starts_with('\r'))
+        && lines
+            .byte_at(k.line, k.column)
+            .is_some_and(|at| script[at..].starts_with('\r'))
 }
 
 /// The findings that only the port has, and the script up to where the last of their statements is
@@ -552,6 +589,7 @@ fn completed_prefix<'a>(
     shell: Option<&str>,
     notes: &[&CommentKey],
 ) -> Option<&'a str> {
+    let lines = Lines::of(script);
     let hint = shell_hint(filename, shell);
     let gives_each_note = |end: &usize| {
         let stopped = format!("{}\nif\n", &script[..*end]);
@@ -561,7 +599,7 @@ fn completed_prefix<'a>(
             parsed.notes.iter().any(|note| {
                 note.code == k.code
                     && note.start.line == k.line
-                    && reported_place(script, &note.start) == Some((k.line, k.column))
+                    && lines.reported_place(&note.start) == Some((k.line, k.column))
             })
         })
     };
@@ -672,25 +710,28 @@ fn port_dialect(script: &str, filename: &str, shell: Option<&str>) -> Dialect {
     .dialect
 }
 
-fn port_parameters(
-    script: &str,
-    filename: &str,
-    shell: Option<&str>,
-) -> Option<rshellcheck_core::analyzer_lib::Parameters> {
-    let dialect = shell.and_then(rshellcheck_core::Dialect::from_name);
-    let parsed = rshellcheck_core::parser::parse_script_with(
-        filename,
-        script,
-        shell.is_some(),
-        shell_hint(filename, shell),
-    );
-    Some(rshellcheck_core::analyzer_lib::make_parameters_as(
-        parsed.root?,
-        parsed.positions,
-        dialect,
-        shell_from_filename(filename),
-        None,
-    ))
+fn port_parameters(script: &str, filename: &str, shell: Option<&str>) -> Option<Rc<Parameters>> {
+    // One can take megabytes.
+    thread_local! {
+        static LATEST: Recent<Rc<Parameters>, 4> = const { Recent::new() };
+    }
+    let read = || {
+        let dialect = shell.and_then(rshellcheck_core::Dialect::from_name);
+        let parsed = rshellcheck_core::parser::parse_script_with(
+            filename,
+            script,
+            shell.is_some(),
+            shell_hint(filename, shell),
+        );
+        Some(Rc::new(rshellcheck_core::analyzer_lib::make_parameters_as(
+            parsed.root?,
+            parsed.positions,
+            dialect,
+            shell_from_filename(filename),
+            None,
+        )))
+    };
+    LATEST.with(|latest| latest.answer(script, filename, shell, read))
 }
 
 /// The codes on a variable that is an array.
@@ -712,6 +753,11 @@ const WITHHELD: &[(&Deviation, &[i64], OwnWarnings)] = &[
         &VARIABLES_OF_RC_COMMON,
         &[2034, 2153, 2154],
         rshellcheck_core::analytics::withheld_rc_common_warnings,
+    ),
+    (
+        &VARIABLES_BY_NAME,
+        &[2034, 2153, 2154],
+        rshellcheck_core::analytics::withheld_warnings_by_name,
     ),
     (
         &EQUAL_CONSTANTS,
@@ -793,8 +839,10 @@ fn without_empty_before_another(
     shell: Option<&str>,
     port: &[CommentKey],
     oracle: &[CommentKey],
+    _: Option<&Oracle>,
 ) -> Option<Vec<CommentKey>> {
     use rshellcheck_core::ast::InnerToken;
+    let lines = Lines::of(script);
     let is_missing = |k: &CommentKey| k.code == 1007 && !port.contains(k);
     if !oracle.iter().any(is_missing) {
         return None;
@@ -809,11 +857,12 @@ fn without_empty_before_another(
             InnerToken::T_Assignment { .. } | InnerToken::T_FdRedirect { .. }
         ) && let Some((start, _)) = parsed.positions.get(&token.id())
         {
-            starts.extend(reported_place(script, start));
+            starts.extend(lines.reported_place(start));
         }
     });
     let is_false = |k: &CommentKey| {
-        let behind_the_operator = byte_at(script, k.line, k.column)
+        let behind_the_operator = lines
+            .byte_at(k.line, k.column)
             .is_some_and(|at| script.get(..at).is_some_and(|before| before.ends_with('=')));
         is_missing(k)
             && k.level == "warning"
@@ -837,6 +886,7 @@ fn without_braces_of_a_revision(
     shell: Option<&str>,
     port: &[CommentKey],
     oracle: &[CommentKey],
+    _: Option<&Oracle>,
 ) -> Option<Vec<CommentKey>> {
     let is_missing = |k: &CommentKey| k.code == 1083 && !port.contains(k);
     if !oracle.iter().any(is_missing) {
@@ -1252,6 +1302,29 @@ impl<'script> Lines<'script> {
         Some(start + in_the_line)
     }
 
+    /// The text of a place on one line.
+    fn text_of(&self, (start, end): Span) -> Option<String> {
+        let from = self.byte_at(start.0, start.1)?;
+        let to = self.byte_at(end.0, end.1)?;
+        (start.0 == end.0).then(|| self.script[from..to].to_string())
+    }
+
+    /// The line and column that a report gives for a position of the parser. A tab is one column
+    /// there.
+    fn reported_place(&self, position: &Position) -> Option<Place> {
+        let (_, text, is_plain) = self.line(position.line)?;
+        let index = if is_plain {
+            usize::try_from(position.column.max(1))
+                .ok()?
+                .min(text.len() + 1)
+                - 1
+        } else {
+            let characters: Vec<char> = text.chars().collect();
+            index_at_column(&characters, position.column)
+        };
+        Some((position.line, i64::try_from(index).ok()? + 1))
+    }
+
     /// The line and the column of a report for a byte of the script.
     fn place_at(&self, byte: usize) -> Option<(i64, i64)> {
         let line = self.starts.partition_point(|&(start, _)| start <= byte);
@@ -1276,12 +1349,6 @@ impl<'script> Lines<'script> {
         let column = i64::try_from(index_at_column(&characters, position.column)).ok()? + 1;
         self.byte_at(position.line, column)
     }
-}
-
-/// The byte of the script at a line and a column of a report. A column past the end of its line
-/// is the end of that line.
-fn byte_at(script: &str, line: i64, column: i64) -> Option<usize> {
-    Lines::of(script).byte_at(line, column)
 }
 
 /// The port's findings without each SC2016 on a text of several lines that the oracle lacks, and
@@ -1314,9 +1381,10 @@ fn without_backticks_over_lines(
 /// The script with a space for each line break in the single-quoted text of a finding, and the
 /// finding there. `None` where that text has no backticks.
 fn on_one_line(script: &str, finding: &CommentKey) -> Option<(String, CommentKey)> {
-    let start = byte_at(script, finding.line, finding.column)?;
+    let lines = Lines::of(script);
+    let start = lines.byte_at(finding.line, finding.column)?;
     // The closing quote can be the last character of the script.
-    let end = byte_at(script, finding.end_line, finding.end_column - 1)? + 1;
+    let end = lines.byte_at(finding.end_line, finding.end_column - 1)? + 1;
     let text = script.get(start..end)?;
     if !(text.starts_with('\'') && text.ends_with('\'') && text.contains('`')) {
         return None;
@@ -1380,6 +1448,7 @@ fn without_words_of_find(
     runner: Option<&Oracle>,
 ) -> Option<Vec<CommentKey>> {
     use rshellcheck_core::ast::InnerToken;
+    let lines = Lines::of(script);
     let is_added = |k: &CommentKey| matches!(k.code, 2146 | 2156) && !oracle.contains(k);
     if !port.iter().any(is_added) {
         return None;
@@ -1405,8 +1474,14 @@ fn without_words_of_find(
                 other if Dialect::from_name(&name_of(other)).is_some() => "sh",
                 _ => continue,
             };
-            if let Some((start, _)) = params.token_positions.get(&word.id()) {
-                edits.push(Edit::new((start.line, start.column), text, known));
+            // The word can stand in quotes.
+            let place = params.token_positions.get(&word.id());
+            let place = place.and_then(|(start, end)| {
+                Some((lines.reported_place(start)?, lines.reported_place(end)?))
+            });
+            if let Some((place, old)) = place.and_then(|place| Some((place, lines.text_of(place)?)))
+            {
+                edits.push(Edit::new(place.0, old, known));
             }
         }
     });
@@ -1434,12 +1509,13 @@ fn without_late_here_documents(
     _: &[CommentKey],
     _: Option<&Oracle>,
 ) -> Option<Vec<CommentKey>> {
+    let lines = Lines::of(script);
     let params = port_parameters(script, filename, shell)?;
     let mut bodies = Vec::new();
     let mut tokens = HashSet::new();
     for part in late_here_document_bodies(&params.root) {
         let (start, end) = params.token_positions.get(&part.id())?;
-        bodies.push((reported_place(script, start)?, reported_place(script, end)?));
+        bodies.push((lines.reported_place(start)?, lines.reported_place(end)?));
         part.visit_preorder(&mut |token| {
             tokens.insert(token.id());
         });
@@ -1541,8 +1617,9 @@ fn late_here_document_bodies(root: &Token) -> Vec<Token> {
 /// The script with `_` for each `-` or `?` that `^(\[.*\])?:?[-?]` finds at the start of a later
 /// line in the expansion of a finding. `None` where it finds none.
 fn without_guards(script: &str, finding: &CommentKey) -> Option<String> {
-    let start = byte_at(script, finding.line, finding.column)?;
-    let end = byte_at(script, finding.end_line, finding.end_column - 1)? + 1;
+    let lines = Lines::of(script);
+    let start = lines.byte_at(finding.line, finding.column)?;
+    let end = lines.byte_at(finding.end_line, finding.end_column - 1)? + 1;
     let text = script.get(start..end)?;
     if !(text.starts_with("${") && text.ends_with('}')) {
         return None;
@@ -1602,11 +1679,12 @@ impl NamelessTest {
     /// The test at which the port rejects the script. Bats reads a test only where a name stands
     /// before the `{`: `@test[[:blank:]]+(.*[^[:blank:]])[[:blank:]]+\{(.*)$`.
     fn of(script: &str, port: &[CommentKey]) -> Option<Self> {
+        let lines = Lines::of(script);
         let message = "Couldn't parse this bats @test. Fix to allow more checks.";
         let refusal = port
             .iter()
             .find(|k| k.code == 1073 && k.message == message)?;
-        let start = byte_at(script, refusal.line, refusal.column)?;
+        let start = lines.byte_at(refusal.line, refusal.column)?;
         let line = script[start..].lines().next()?;
         let after = line.strip_prefix("@test")?;
         let body = after.trim_start_matches([' ', '\t']);
@@ -1767,10 +1845,18 @@ fn bats_test_without_name(
 }
 
 /// Whether a character can stand in the name of a function, for the port and for upstream.
-fn is_in_a_function_name(character: char) -> bool {
+fn is_in_a_function_name(dialect: Dialect, character: char) -> bool {
     character.is_ascii_alphanumeric()
         || "_#:+?-./^@,".contains(character)
-        || rshellcheck_core::parser::is_cased_letter_outside_ascii(character)
+        || is_a_letter(dialect, character)
+}
+
+/// Whether one of the tools takes this character outside ASCII in a name: a letter with a case for
+/// upstream, and for the port in a shell such as ksh each letter.
+fn is_a_letter(dialect: Dialect, character: char) -> bool {
+    rshellcheck_core::parser::is_cased_letter_outside_ascii(character)
+        || dialect.takes_letters_outside_ascii_in_names()
+            && dialect.is_letter_outside_ascii(character)
 }
 
 /// The text without the blanks and the line continuations at its start, which `spacing` skips.
@@ -1788,19 +1874,17 @@ fn after_spacing(text: &str) -> &str {
 /// The words that name a function and hold a letter outside ASCII that has a case: each one
 /// before a `(` or after `function`. Both tools take the letter there, as bash does, and look
 /// for parameters after any `(` (SC1065).
-fn function_names_with_a_case(script: &str) -> HashSet<&str> {
+fn function_names_with_a_case(dialect: Dialect, script: &str) -> HashSet<&str> {
     let mut names = HashSet::new();
     let mut follows_function = false;
     let mut rest = script;
     loop {
         let end = rest
-            .find(|c| !is_in_a_function_name(c))
+            .find(|c| !is_in_a_function_name(dialect, c))
             .unwrap_or(rest.len());
         let (word, tail) = rest.split_at(end);
         // Only after such a word, so that no spacing is read more than once.
-        if word
-            .chars()
-            .any(rshellcheck_core::parser::is_cased_letter_outside_ascii)
+        if word.chars().any(|c| is_a_letter(dialect, c))
             && (follows_function || after_spacing(tail).starts_with('('))
         {
             names.insert(word);
@@ -1822,6 +1906,7 @@ fn function_names_with_a_case(script: &str) -> HashSet<&str> {
 /// `select`, and before `=` or `[`. A letter right after one of `kept_after` stays too. With
 /// `only_after`, only a word right after that character changes.
 fn with_other_letters(
+    dialect: Dialect,
     text: &str,
     names: &HashSet<&str>,
     kept_after: &[char],
@@ -1833,7 +1918,7 @@ fn with_other_letters(
     let mut follows_loop = false;
     loop {
         let end = rest
-            .find(|c| !is_in_a_function_name(c))
+            .find(|c| !is_in_a_function_name(dialect, c))
             .unwrap_or(rest.len());
         let (word, tail) = rest.split_at(end);
         let names_a_variable =
@@ -1844,8 +1929,7 @@ fn with_other_letters(
         } else {
             let mut is_kept = changed.ends_with(kept_after);
             changed.extend(word.chars().map(|c| {
-                let stays = std::mem::take(&mut is_kept)
-                    || !rshellcheck_core::parser::is_cased_letter_outside_ascii(c);
+                let stays = std::mem::take(&mut is_kept) || !is_a_letter(dialect, c);
                 if stays { c } else { other(c) }
             }));
         }
@@ -1871,6 +1955,7 @@ const CODES_WITH_THE_NAME_OF_A_FUNCTION: [i64; 2] = [2119, 2120];
 
 /// The letters outside ASCII with a case that a twin of a script changes.
 struct ChangedLetters<'script> {
+    dialect: Dialect,
     script: &'script str,
     /// The words that name a function.
     names: HashSet<&'script str>,
@@ -1899,11 +1984,12 @@ impl<'script> ChangedLetters<'script> {
         let takes_names = dialect.takes_letters_outside_ascii_in_names();
         let needs_braces = takes_names && !dialect.takes_letters_outside_ascii_without_braces();
         Some(Self {
+            dialect,
             script,
             names: if takes_names && !needs_braces {
                 HashSet::new()
             } else {
-                function_names_with_a_case(script)
+                function_names_with_a_case(dialect, script)
             },
             kept_after: Self::AFTER_A_BACKSLASH,
             apart: if takes_names {
@@ -1912,7 +1998,7 @@ impl<'script> ChangedLetters<'script> {
                 &CODES_BEFORE_A_LETTER
             },
             ascii: if takes_names {
-                unused_ascii_letters(script)?
+                unused_ascii_letters(dialect, script)?
             } else {
                 HashMap::new()
             },
@@ -1933,7 +2019,7 @@ impl<'script> ChangedLetters<'script> {
     /// The text with the letters of the twin, except in the names.
     fn with_twins(&self, text: &str, names: &HashSet<&str>, kept_after: &[char]) -> String {
         let change = |text: &str, only_after, other: &dyn Fn(char) -> char| {
-            with_other_letters(text, names, kept_after, only_after, other)
+            with_other_letters(self.dialect, text, names, kept_after, only_after, other)
         };
         let twin_of = |letter: char| {
             let ascii = self.ascii.get(&letter).copied();
@@ -1951,11 +2037,12 @@ impl<'script> ChangedLetters<'script> {
     /// The text with the neighbour of each of the letters.
     fn with_neighbours(&self, text: &str, kept_after: &[char]) -> String {
         with_other_letters(
+            self.dialect,
             text,
             &self.names,
             kept_after,
             None,
-            neighbour_with_the_same_case,
+            |letter| neighbour_with_the_same_case(self.dialect, letter),
         )
     }
 
@@ -2011,16 +2098,14 @@ impl<'script> ChangedLetters<'script> {
 /// An ASCII letter that a script does not have, for each letter outside ASCII with a case in it.
 /// The pairs of a small and a capital letter stay pairs. `None` where too few are left, or where
 /// two letters would get the same one.
-fn unused_ascii_letters(script: &str) -> Option<HashMap<char, char>> {
+fn unused_ascii_letters(dialect: Dialect, script: &str) -> Option<HashMap<char, char>> {
     let mut unused = ('a'..='z')
         .rev()
         .filter(|c| !script.contains([*c, c.to_ascii_uppercase()]));
     let mut pairs: HashMap<String, char> = HashMap::new();
     let mut letters = HashMap::new();
     for letter in script.chars() {
-        if letters.contains_key(&letter)
-            || !rshellcheck_core::parser::is_cased_letter_outside_ascii(letter)
-        {
+        if letters.contains_key(&letter) || !is_a_letter(dialect, letter) {
             continue;
         }
         let small = match pairs.entry(letter.to_lowercase().collect()) {
@@ -2046,15 +2131,12 @@ const fn without_case(_: char) -> char {
 }
 
 /// The letter next to this one that has the same case, or the letter itself where none is.
-fn neighbour_with_the_same_case(letter: char) -> char {
+fn neighbour_with_the_same_case(dialect: Dialect, letter: char) -> char {
     let code = u32::from(letter);
     [code + 1, code.saturating_sub(1)]
         .into_iter()
         .filter_map(char::from_u32)
-        .find(|other| {
-            rshellcheck_core::parser::is_cased_letter_outside_ascii(*other)
-                && other.is_lowercase() == letter.is_lowercase()
-        })
+        .find(|other| is_a_letter(dialect, *other) && other.is_lowercase() == letter.is_lowercase())
         .unwrap_or(letter)
 }
 
@@ -2069,9 +2151,11 @@ fn named_dialect_keeps(script: &str, filename: &str, code: i64) -> bool {
 
 /// Whether a finding is an SC3049 on a text with a letter outside ASCII that has a case.
 fn is_a_signal_with_a_case(script: &str, k: &CommentKey) -> bool {
+    let lines = Lines::of(script);
     k.code == 3049
-        && byte_at(script, k.line, k.column)
-            .zip(byte_at(script, k.end_line, k.end_column))
+        && lines
+            .byte_at(k.line, k.column)
+            .zip(lines.byte_at(k.end_line, k.end_column))
             .and_then(|(start, end)| script.get(start..end))
             .is_some_and(|text| {
                 text.contains(rshellcheck_core::parser::is_cased_letter_outside_ascii)
@@ -2280,13 +2364,13 @@ fn letters_with_a_case(
     oracle: &[CommentKey],
     runner: Option<&Oracle>,
 ) -> Option<Vec<&'static Deviation>> {
-    if !script.contains(rshellcheck_core::parser::is_cased_letter_outside_ascii) {
+    let dialect = port_dialect(script, filename, shell);
+    if !script.contains(|character| is_a_letter(dialect, character)) {
         return None;
     }
     let explain = |letters: &ChangedLetters| {
         explain_letters(classes, letters, filename, shell, port, oracle, runner)
     };
-    let dialect = port_dialect(script, filename, shell);
     let all = ChangedLetters::all(script, dialect)?;
     if dialect.takes_letters_outside_ascii_in_names() {
         // An ASCII letter has a case too, so the twin needs no letter that stays.
@@ -2314,6 +2398,14 @@ pub fn interpreter(script: &str, filename: &str, shell: Option<&str>) -> Option<
         Shell::Ksh => "ksh",
         Shell::BusyboxSh => "busybox",
     })
+}
+
+/// The shell that reads a script as its own. For zsh the oracle's answer is that for bash.
+fn reader_of(script: &str, filename: &str, shell: Option<&str>) -> Option<&'static str> {
+    if port_dialect(script, filename, shell) == Dialect::Zsh {
+        return Some("zsh");
+    }
+    interpreter(script, filename, shell)
 }
 
 /// Whether the script names a shell that the port does not know. Both tools read it as bash then,
@@ -2635,13 +2727,14 @@ fn open_here_document_word(
     blamed: &std::ops::Range<usize>,
     end_token: &str,
 ) -> Option<std::ops::Range<usize>> {
+    let lines = Lines::of(script);
     let keys = crate::port_keys(script, filename, shell).ok()?;
     let missing = keys.iter().find(|key| {
         UNTERMINATED_HERE_DOCUMENT.contains(&key.code) || key.code == END_TOKEN_IN_ANOTHER_CASE
     });
     if let Some(key) = missing {
-        let start = byte_at(script, key.line, key.column)?;
-        return Some(start..byte_at(script, key.end_line, key.end_column)?);
+        let start = lines.byte_at(key.line, key.column)?;
+        return Some(start..lines.byte_at(key.end_line, key.end_column)?);
     }
     let text = script.get(blamed.start..)?.strip_prefix("<<")?;
     let text = text.strip_prefix('-').unwrap_or(text);
@@ -2789,9 +2882,10 @@ const TEXT_FOR_A_CARRIAGE_RETURN: &str = "\u{b}";
 
 /// The script with that text in each of those places.
 fn with_text_at(script: &str, places: &[(i64, i64)]) -> Option<String> {
+    let lines = Lines::of(script);
     let mut twin = script.to_string();
     for (line, column) in places {
-        let at = byte_at(script, *line, *column)?;
+        let at = lines.byte_at(*line, *column)?;
         twin.replace_range(at..=at, TEXT_FOR_A_CARRIAGE_RETURN);
     }
     Some(twin)
@@ -2805,9 +2899,10 @@ fn blanks_for(text: &str) -> String {
 
 /// The script with blanks from each of those places to the end of its line.
 fn with_blanks_from(script: &str, places: &[(i64, i64)]) -> Option<String> {
+    let lines = Lines::of(script);
     let mut twin = script.to_string();
     for (line, column) in places.iter().rev() {
-        let start = byte_at(script, *line, *column)?;
+        let start = lines.byte_at(*line, *column)?;
         let end = script[start..]
             .find('\n')
             .map_or(script.len(), |at| start + at);
@@ -2899,17 +2994,6 @@ fn names_with_a_hash(script: &str) -> Vec<std::ops::Range<usize>> {
     names
 }
 
-/// The line and column that a report gives for a position of the parser. A tab is one column there.
-fn reported_place(script: &str, position: &Position) -> Option<(i64, i64)> {
-    let line: Vec<char> = script
-        .split('\n')
-        .nth(usize::try_from(position.line).ok()?.checked_sub(1)?)?
-        .chars()
-        .collect();
-    let index = index_at_column(&line, position.column);
-    Some((position.line, i64::try_from(index).ok()? + 1))
-}
-
 /// The index of the character at a 1-based column, where a tab reaches to the next multiple of 8.
 fn index_at_column(line: &[char], column: i64) -> usize {
     let mut here = 1;
@@ -2941,23 +3025,25 @@ fn text_with_a_dash(place: Span) -> Spelling {
         // Upstream wants an operand, and stops behind the `]` or the `\)`.
         advice: &[1019, 1021, 1027, 1100],
         place,
-        loses: None,
+        loses: Vec::new(),
+        follow: &[],
     }
 }
 
 /// `[ ""-f = $a ]` for `[ -f = $a ]`, `[ $a = \)"" ]` for `[ $a = \) ]` and `[ $a -a $b ]` for
 /// `[ $a –a $b ]`, whose dash is no `-`.
 fn words_like_an_operator(
-    script: &str,
+    lines: &Lines,
     token: &Token,
     span: &impl Fn(&Token) -> Option<Span>,
 ) -> Vec<Option<Spelling>> {
     use rshellcheck_core::ast::InnerToken;
     use rshellcheck_core::parser::is_a_dash;
-    let text = |token: &Token| text_of(script, span(token)?);
+    let script = lines.script;
+    let text = |token: &Token| lines.text_of(span(token)?);
     let place_of = |first: &Token, last: &Token| {
         let ((start, _), (_, end)) = (span(first)?, span(last)?);
-        let behind = &script[byte_at(script, end.0, end.1)?..];
+        let behind = &script[lines.byte_at(end.0, end.1)?..];
         let blanks = behind.chars().take_while(|c| *c == ' ').count();
         Some((start, (end.0, end.1 + i64::try_from(blanks).ok()? + 2)))
     };
@@ -2974,7 +3060,8 @@ fn words_like_an_operator(
                         edits: vec![Edit::new(start, dash, "-")],
                         advice: &[],
                         place,
-                        loses: Some((1100, start)),
+                        loses: vec![(1100, start)],
+                        follow: &[],
                     })]
                 }
                 _ => Vec::new(),
@@ -2998,22 +3085,69 @@ fn words_like_an_operator(
             edits: vec![Edit::new(end, "", "\"\"").closing(start, 0)],
             advice: &[1021],
             place,
-            loses: None,
+            loses: Vec::new(),
+            follow: &[],
         }));
     }
     found
 }
 
+/// `[ $a = b"]" ]` for `[ $a = b] ]`, where upstream misses a space before the first `]`. It does so
+/// in a word without a `[`.
+fn bracket_at_the_end(
+    lines: &Lines,
+    token: &Token,
+    span: &impl Fn(&Token) -> Option<Span>,
+) -> Option<Spelling> {
+    use rshellcheck_core::ast::ConditionType::DoubleBracket;
+    use rshellcheck_core::ast::InnerToken;
+    let (typ, last) = match &*token.inner {
+        InnerToken::TC_Binary { typ, rhs, .. } => (typ, rhs),
+        InnerToken::TC_Unary { typ, op, token } if op != "!" => (typ, token),
+        InnerToken::TC_Nullary { typ, token } => (typ, token),
+        _ => return None,
+    };
+    let (start, end) = span(last)?;
+    let text = lines.text_of((start, end))?;
+    let InnerToken::T_NormalWord(parts) = &*last.inner else {
+        return None;
+    };
+    let is_plain = |part: &Token| {
+        matches!(&*part.inner, InnerToken::T_Literal(text)
+            if text.ends_with(']') && !text.ends_with("\\]"))
+    };
+    let ends_with_one = parts.last().is_some_and(is_plain)
+        && !text.trim_end_matches(']').is_empty()
+        && !rshellcheck_core::ast_lib::only_literal_string(last).contains('[');
+    let probe = if *typ == DoubleBracket {
+        "[[ a] = a] ]]\n"
+    } else {
+        "[ a] = a] ]\n"
+    };
+    // What ends with the word ends with the quotes.
+    let mut edit = Edit::new((end.0, end.1 - 1), "]", "\"]\"").closing(end, 0);
+    edit.moves_from = end.1;
+    ends_with_one.then(|| Spelling {
+        probe: probe.to_string(),
+        edits: vec![edit],
+        advice: &[1020],
+        place: (start, (end.0, end.1 + 1)),
+        loses: Vec::new(),
+        follow: &[],
+    })
+}
+
 /// `[[ $a == \]]b ]]` for `[[ $a == ]]b ]]`.
 fn words_with_a_bracket(
-    script: &str,
+    lines: &Lines,
     token: &Token,
     span: &impl Fn(&Token) -> Option<Span>,
 ) -> Vec<Option<Spelling>> {
     use rshellcheck_core::ast::ConditionType::DoubleBracket;
     use rshellcheck_core::ast::InnerToken;
+    let script = lines.script;
     let starts_with = |word: &Token, text: &str| {
-        let start = span(word).and_then(|(start, _)| byte_at(script, start.0, start.1));
+        let start = span(word).and_then(|(start, _)| lines.byte_at(start.0, start.1));
         start.is_some_and(|start| script[start..].starts_with(text))
     };
     let (first, last, words) = match &*token.inner {
@@ -3060,7 +3194,8 @@ fn words_with_a_bracket(
                 &[1019, 1027, 1033, 1050, 1140]
             },
             place: (span(first)?.0, end),
-            loses: None,
+            loses: Vec::new(),
+            follow: &[],
         })
     };
     let words = words.into_iter().filter(|word| starts_with(word, "]"));
@@ -3081,14 +3216,18 @@ const CLASSES: &[&Deviation] = &[
     &RETURN_OUTSIDE_A_FUNCTION,
     &EMPTY_BEFORE_ANOTHER,
     &BRACES_OF_A_REVISION,
+    &LOCALS_OF_A_CALLER,
     &INTERPRETER_PATH_TYPO,
     &SIGNAL_ONLY_CLEANUP_TRAP,
     &REFUSED_BY_BASH,
+    &REFUSED_WHEN_IT_RUNS,
     &BACKTICKS_OVER_LINES,
     &GUARD_AFTER_LINE_FEED,
     &WORDS_OF_FIND,
     &LATE_HERE_DOCUMENT,
+    &BY_SHELL,
     &VARIABLES_OF_RC_COMMON,
+    &VARIABLES_BY_NAME,
     &STABLE_TRAP_VARIABLES,
     &BRACE_LIST_WITH_A_DOLLAR,
     &ARRAYS_BY_FLOW,
@@ -3214,7 +3353,7 @@ type OnATwin = fn(
     Option<&Oracle>,
 ) -> Option<Vec<&'static Deviation>>;
 
-const ON_A_TWIN: [(&Deviation, OnATwin); 15] = [
+const ON_A_TWIN: [(&Deviation, OnATwin); 17] = [
     (&SPLIT_KEYWORD, keywords_over_lines),
     (&READ_ON_AFTER_A_TEST, failed_tests::read_on_after),
     (&FALSE_PARSE_ERROR, hash_in_a_function_name),
@@ -3224,6 +3363,8 @@ const ON_A_TWIN: [(&Deviation, OnATwin); 15] = [
     (&FALSE_PARSE_ERROR, directives::without_a_command),
     (&FALSE_PARSE_ERROR, refused_carriage_returns),
     (&FALSE_PARSE_ERROR, spelled_for_upstream),
+    (&HERE_DOCUMENT_TEXT, here_documents::end_token_of_bash),
+    (&HERE_DOCUMENT_TEXT, here_documents::under_a_directive),
     (&HERE_DOCUMENT_TEXT, here_documents::text_at_another_place),
     (&TEXT_OVER_LINES, equal_scripts::text_over_lines),
     (&SHORT_ESCAPE, equal_scripts::short_escapes),
@@ -3231,6 +3372,25 @@ const ON_A_TWIN: [(&Deviation, OnATwin); 15] = [
     (&LETTERS_OUTSIDE_ASCII, letters_with_a_case),
     (&RETURN_OUTSIDE_A_FUNCTION, return_outside_a_function),
 ];
+
+/// The port's findings without SC9001, a documented extension. The port must give the same ones for
+/// the shebang alone.
+fn without_misspelled_paths(
+    script: &str,
+    filename: &str,
+    shell: Option<&str>,
+    port: &[CommentKey],
+    oracle: &[CommentKey],
+    _: Option<&Oracle>,
+) -> Option<Vec<CommentKey>> {
+    let is_added = |k: &&CommentKey| k.code == 9001 && !oracle.contains(k);
+    let (added, rest): (Vec<_>, Vec<_>) = port.iter().partition(is_added);
+    let header_lines = usize::try_from(added.iter().map(|k| k.end_line).max()?).ok()?;
+    let header: Vec<_> = script.lines().take(header_lines).collect();
+    let expected = crate::port_keys(&(header.join("\n") + "\n"), filename, shell).ok()?;
+    let is_expected = added.iter().all(|k| expected.contains(k));
+    is_expected.then(|| rest.into_iter().cloned().collect())
+}
 
 fn explain(
     classes: &[&'static Deviation],
@@ -3252,39 +3412,10 @@ fn explain(
             return with(class, Some(rest));
         }
     }
-    // SC9001 is a documented extension. Require the exact finding to be
-    // reproducible from the shebang alone; unrelated body diagnostics must
-    // still agree, or independently satisfy an existing structural sanction.
-    let added_paths: Vec<_> = port
-        .iter()
-        .filter(|k| k.code == 9001 && !oracle.contains(k))
-        .collect();
-    if enabled(&INTERPRETER_PATH_TYPO) && !added_paths.is_empty() {
-        let header_lines = usize::try_from(added_paths.iter().map(|k| k.end_line).max()?).ok()?;
-        let header = format!(
-            "{}\n",
-            script
-                .lines()
-                .take(header_lines)
-                .collect::<Vec<_>>()
-                .join("\n")
-        );
-        let expected = crate::port_keys(&header, filename, shell).ok()?;
-        if !added_paths.iter().all(|k| expected.contains(k)) {
-            return None;
-        }
-        let remaining: Vec<_> = port
-            .iter()
-            .filter(|k| !added_paths.contains(k))
-            .cloned()
-            .collect();
-        return with(
-            &INTERPRETER_PATH_TYPO,
-            agree_or_explain(classes, script, filename, shell, &remaining, oracle, runner),
-        );
-    }
     let additions = [
-        (&REFUSED_BY_BASH, without_refusals as Without),
+        (&INTERPRETER_PATH_TYPO, without_misspelled_paths as Without),
+        (&REFUSED_BY_BASH, without_refusals),
+        (&REFUSED_WHEN_IT_RUNS, refused_when_it_runs::without_errors),
         (&BACKTICKS_OVER_LINES, without_backticks_over_lines),
         (&GUARD_AFTER_LINE_FEED, without_guards_after_a_line_feed),
         (&WORDS_OF_FIND, without_words_of_find),
@@ -3301,6 +3432,28 @@ fn explain(
                 agree_or_explain(&others, script, filename, shell, &rest, oracle, runner),
             );
         }
+    }
+    // The oracle's answer is still to come where it did not know the shell: that for an added
+    // dialect's floor, or for the shell behind `env -S`.
+    let has_an_answer = || {
+        let is_added =
+            || enabled(&ADDED_DIALECT) && port_dialect(script, filename, shell).is_added();
+        let is_split = || {
+            enabled(&ENV_SPLIT_SHEBANG)
+                && env_split_shebang(script, filename, shell, port, oracle, runner).is_some()
+        };
+        !is_added() && !is_split()
+    };
+    if enabled(&BY_SHELL)
+        && has_an_answer()
+        && let Some((port, oracle)) =
+            by_shell::without_what_the_shell_decides(script, filename, shell, port, oracle, runner)
+    {
+        let others = except(classes, &BY_SHELL);
+        return with(
+            &BY_SHELL,
+            agree_or_explain(&others, script, filename, shell, &port, &oracle, runner),
+        );
     }
     for &(class, codes, warnings) in ADDED {
         if enabled(class)
@@ -3324,21 +3477,26 @@ fn explain(
             );
         }
     }
-    if enabled(&EMPTY_BEFORE_ANOTHER)
-        && let Some(rest) = without_empty_before_another(script, filename, shell, port, oracle)
-    {
-        return with(
+    let lacking = [
+        (
             &EMPTY_BEFORE_ANOTHER,
-            agree_or_explain(classes, script, filename, shell, port, &rest, runner),
-        );
-    }
-    if enabled(&BRACES_OF_A_REVISION)
-        && let Some(rest) = without_braces_of_a_revision(script, filename, shell, port, oracle)
-    {
-        return with(
-            &BRACES_OF_A_REVISION,
-            agree_or_explain(classes, script, filename, shell, port, &rest, runner),
-        );
+            without_empty_before_another as Without,
+        ),
+        (&BRACES_OF_A_REVISION, without_braces_of_a_revision),
+        (
+            &LOCALS_OF_A_CALLER,
+            locals_of_a_caller::without_words_that_are_numbers,
+        ),
+    ];
+    for (class, without) in lacking {
+        if enabled(class)
+            && let Some(rest) = without(script, filename, shell, port, oracle, runner)
+        {
+            return with(
+                class,
+                agree_or_explain(classes, script, filename, shell, port, &rest, runner),
+            );
+        }
     }
     explain_as_a_whole(classes, script, filename, shell, port, oracle, runner)
 }
@@ -3401,8 +3559,28 @@ fn explain_as_a_whole(
     {
         return with(&BATS_TEST_WITHOUT_NAME, Some(rest));
     }
-    let is_later = || stops_later(script, filename, shell, port, oracle).unwrap_or(false);
+    let is_later = || {
+        stops_later(classes, script, filename, shell, port, oracle, runner)
+            .or_else(|| stops_in_zsh(script, filename, shell, port, oracle))
+            .unwrap_or(false)
+    };
     (enabled(&LATER_STOP) && is_later()).then(|| vec![&LATER_STOP])
+}
+
+/// The script with each name in front of a `(` as `f`, `ff` and so on, as long as the name. `!(a)` is
+/// a pattern.
+fn with_function_names(script: &str) -> String {
+    let is_in_a_name = |c: &char| !c.is_whitespace() && !"$`'\"\\<>(){}[];&|=#!?*+@".contains(*c);
+    let mut renamed: Vec<char> = script.chars().collect();
+    for bracket in 0..renamed.len() {
+        if renamed[bracket] == '(' {
+            let before = renamed[..bracket].iter_mut().rev();
+            before
+                .take_while(|c| is_in_a_name(c))
+                .for_each(|c| *c = 'f');
+        }
+    }
+    renamed.into_iter().collect()
 }
 
 /// Whether both tools refuse a script, and only the port stops where the shell does. The evidence is
@@ -3410,12 +3588,20 @@ fn explain_as_a_whole(
 /// misses nothing but the rest. The two must find the same before the construct that the oracle
 /// can't read. A script that the shell accepts has no such stop, so there the difference stands.
 fn stops_later(
+    classes: &[&'static Deviation],
     script: &str,
     filename: &str,
     shell: Option<&str>,
     port: &[CommentKey],
     oracle: &[CommentKey],
+    runner: Option<&Oracle>,
 ) -> Option<bool> {
+    let lines = Lines::of(script);
+    // A refused script has no tree, so its shebang or the option names the shell.
+    let dialect = port_dialect(script, filename, shell);
+    if dialect.is_added() {
+        return None;
+    }
     let place_of = |keys: &[CommentKey], code: i64| {
         let mut found = keys.iter().filter(|k| k.code == code);
         found.next().map(|k| (k.line, k.column))
@@ -3433,28 +3619,84 @@ fn stops_later(
         keys.iter().filter(is_before).cloned().collect()
     };
     let is_the_answer = crate::port_keys(script, filename, shell).ok()? == port;
-    if ours <= theirs || before(port) != before(oracle) || !is_the_answer {
+    // Behind the last command, the port still has a tree and checks it. Its answer for the lines
+    // above the construct must be explained on its own.
+    let explains_the_lines_above = || -> Option<bool> {
+        let above = script.get(..lines.byte_at(construct.0, 1)?)?;
+        let keys = crate::port_keys(above, filename, shell).ok()?;
+        let answer = answer_in_the_dialect(classes, above, filename, shell, runner?)?;
+        let is_kept = before(oracle).iter().all(|k| answer.contains(k));
+        let is_equal = keys == before(port) && is_kept;
+        agree_or_explain(classes, above, filename, shell, &keys, &answer, runner)?;
+        Some(is_equal)
+    };
+    let is_equal_before = before(port) == before(oracle)
+        || place_of(port, 1072).is_none() && explains_the_lines_above() == Some(true);
+    if ours <= theirs || !is_equal_before || !is_the_answer {
         return Some(false);
     }
-    // A refused script has no tree, so its shebang or the option names the shell.
-    let dialect = port_dialect(script, filename, shell);
-    if dialect.is_added() {
-        return Some(false);
-    }
-    let read = script.get(..byte_at(script, ours.0, ours.1)?)?;
+    // Dash and busybox refuse a function for its name alone, and neither tool stops there.
+    let script = &*with_function_names(script);
+    let read = script.get(..Lines::of(script).byte_at(ours.0, ours.1)?)?;
     // Both answers must come from the same options: `extglob` changes what bash reads.
+    let in_the_shell = |interpreter| {
+        let is_refused = shell_accepts(script, interpreter) == Some(false);
+        let reads_on = crate::syntax_errors::reads_to_the_end(interpreter, read)?;
+        Some((is_refused, reads_on))
+    };
     let (is_refused, reads_on) = match dialect.floor() {
         Shell::Bash => (
             crate::syntax_errors::bash_refusal(script).ok()?.is_some(),
             crate::syntax_errors::bash_reads_to_the_end(read)?,
         ),
-        Shell::Sh | Shell::Dash => (
-            shell_accepts(script, "dash") == Some(false),
-            crate::syntax_errors::dash_reads_to_the_end(read)?,
-        ),
-        Shell::Ksh | Shell::BusyboxSh => return Some(false),
+        Shell::Sh | Shell::Dash => in_the_shell("dash")?,
+        Shell::Ksh => in_the_shell("ksh")?,
+        Shell::BusyboxSh => in_the_shell("busybox")?,
     };
     Some(is_refused && reads_on)
+}
+
+/// Whether zsh refuses a script where the port does. The oracle's answer is that for the floor, and
+/// that shell can read the script or stop somewhere else, as at the `}` of `a}`. The two must find the
+/// same before the construct that one of them can't read.
+fn stops_in_zsh(
+    script: &str,
+    filename: &str,
+    shell: Option<&str>,
+    port: &[CommentKey],
+    oracle: &[CommentKey],
+) -> Option<bool> {
+    let lines = Lines::of(script);
+    if port_dialect(script, filename, shell) != Dialect::Zsh
+        || crate::port_keys(script, filename, shell).ok()? != port
+    {
+        return None;
+    }
+    // Behind the last command that the tool can read.
+    let is_a_rest = |k: &CommentKey| matches!(k.code, 1070 | 1088 | 1089);
+    let is_fatal = |k: &&CommentKey| FATAL_PARSE_CODES.contains(&k.code) || is_a_rest(k);
+    let place = |k: &CommentKey| (k.line, k.column);
+    let construct = port
+        .iter()
+        .chain(oracle)
+        .filter(is_fatal)
+        .map(place)
+        .min()?;
+    let ends_before =
+        |k: &CommentKey| (k.end_line, k.end_column) <= construct && place(k) < construct;
+    let before = |keys: &[CommentKey]| -> Vec<CommentKey> {
+        let keys = keys.iter().filter(|k| ends_before(k));
+        keys.cloned().collect()
+    };
+    let stop = port.iter().filter(is_fatal).map(place).max()?;
+    let read = script.get(..lines.byte_at(stop.0, stop.1)?)?;
+    let is_a_note = |k: &CommentKey| ends_before(k) || (1000..2000).contains(&k.code);
+    Some(
+        before(port) == before(oracle)
+            && port.iter().all(is_a_note)
+            && shell_accepts(script, "zsh") == Some(false)
+            && crate::syntax_errors::zsh_reads_to_the_end(read)?,
+    )
 }
 
 /// The classes of what else differs, where the oracle misses a keyword that a line continuation
@@ -3664,8 +3906,7 @@ fn oracle_on_a_twin(
     shell: Option<&str>,
 ) -> Option<Vec<CommentKey>> {
     let base = std::path::Path::new(filename).file_name()?.to_str()?;
-    let name = format!("{}/{base}", runner.name());
-    let (comments, status) = runner.probe(&name, twin, shell)?;
+    let (comments, status) = runner.probe(base, twin, shell)?;
     // ShellCheck ends with 1 after a report with findings, and with 0 after one without.
     (status == i32::from(!comments.is_empty())).then(|| crate::oracle_keys(&comments))
 }
@@ -3686,6 +3927,7 @@ fn twin_with_commands(
     oracle: &[CommentKey],
     runner: Option<&Oracle>,
 ) -> Option<(String, Vec<CommentKey>)> {
+    let lines = Lines::of(script);
     let bangs = empty_negations(script, filename, shell);
     if bangs.is_empty() {
         return None;
@@ -3717,7 +3959,8 @@ fn twin_with_commands(
         keys.iter().any(is_the_note)
     };
     let has_a_space = |(line, column): (i64, i64)| {
-        byte_at(script, line, column + 1)
+        lines
+            .byte_at(line, column + 1)
             .is_some_and(|after| script[after..].starts_with([' ', '\t']))
     };
     let oracle_gives_none = |bang: (i64, i64)| {
@@ -3750,8 +3993,9 @@ fn twin_with_commands(
 
 /// The script with ` :` after each `!` of `bangs`. `None` where one of them is not at a `!`.
 fn with_commands_after(script: &str, bangs: &[(i64, i64)]) -> Option<String> {
+    let lines = Lines::of(script);
     let end_of = |&(line, column): &(i64, i64)| {
-        let start = byte_at(script, line, column)?;
+        let start = lines.byte_at(line, column)?;
         script[start..].starts_with('!').then_some(start + 1)
     };
     let mut ends: Vec<usize> = bangs.iter().map(end_of).collect::<Option<_>>()?;
@@ -3777,10 +4021,18 @@ fn moved_to(
     deeper: impl Fn((i64, i64), (i64, i64)) -> i64,
 ) -> CommentKey {
     let (column, end_column) = columns((k.line, k.column), (k.end_line, k.end_column));
+    let moved_end = end_column;
     let fix = k.fix.as_ref().map(|replacements| {
         let moved = |r: &crate::ReplacementKey| {
             let (start, end) = ((r.line, r.column), (r.end_line, r.end_column));
-            let (column, end_column) = columns(start, end);
+            // A text that goes in at the end of the finding. That of SC2251 goes behind the command,
+            // and the finding is on the `!`.
+            let is_at_the_end = k.code != 2251 && start == end && end == (k.end_line, k.end_column);
+            let (column, end_column) = if is_at_the_end {
+                (moved_end, moved_end)
+            } else {
+                columns(start, end)
+            };
             crate::ReplacementKey {
                 column,
                 end_column,
@@ -3821,6 +4073,7 @@ fn columns_in_the_twin(
 /// The line and column of each `!` that the port reads with nothing to negate.
 fn empty_negations(script: &str, filename: &str, shell: Option<&str>) -> Vec<(i64, i64)> {
     use rshellcheck_core::ast::InnerToken;
+    let lines = Lines::of(script);
     let parsed = rshellcheck_core::parser::parse_script_with(
         filename,
         script,
@@ -3837,7 +4090,7 @@ fn empty_negations(script: &str, filename: &str, shell: Option<&str>) -> Vec<(i6
             && commands.is_empty()
             && let Some((start, _)) = parsed.positions.get(&token.id())
         {
-            bangs.extend(reported_place(script, start));
+            bangs.extend(lines.reported_place(start));
         }
     });
     bangs
@@ -3852,8 +4105,10 @@ struct Spelling {
     advice: &'static [i64],
     /// Where the form starts and ends.
     place: Span,
-    /// A code and a place of both tools' findings that the twin does not have.
-    loses: Option<(i64, Place)>,
+    /// The code and the place of each finding that the twin does not have.
+    loses: Vec<(i64, Place)>,
+    /// The codes of findings that move with the form, where others start in front of the edit.
+    follow: &'static [i64],
 }
 
 /// A line and a column of a report.
@@ -3932,7 +4187,15 @@ fn spelled_for_upstream(
     let is_fatal = |k: &CommentKey| FATAL_PARSE_CODES.contains(&k.code);
     let is_refused = port.iter().any(is_fatal);
     let spellings = if is_refused {
-        vec![word_before_the_stop(script, oracle)?]
+        // A stop of the port itself says nothing of a word that only upstream refuses.
+        let is_theirs = |k: &CommentKey| k.code == 1072 && !port.contains(k);
+        let stops_elsewhere = oracle.iter().any(is_theirs);
+        let word = word_before_the_stop(script, oracle).filter(|_| stops_elsewhere);
+        let is_zsh = port_dialect(script, filename, shell) == Dialect::Zsh;
+        word.map_or_else(
+            || braces_before_the_stop(port, oracle, is_zsh),
+            |word| vec![word],
+        )
     } else {
         spellings(script, filename, shell)?
     };
@@ -3949,32 +4212,49 @@ fn spelled_for_upstream(
     let is_lost = |k: &CommentKey| {
         spellings
             .iter()
-            .any(|s| s.loses == Some((k.code, (k.line, k.column))))
-    };
-    // Where the oracle refuses the script, the port must have the rest of its findings. Where it
-    // reads something else there, they must be the ones that it gives for this script.
-    let times = |keys: &[CommentKey], k: &CommentKey| keys.iter().filter(|o| *o == k).count();
-    let is_explained = if codes(oracle).contains(&1072) {
-        oracle
-            .iter()
-            .all(|k| is_the_refusal(k) || times(oracle, k) <= times(port, k))
-    } else {
-        oracle_on_a_twin(runner?, script, filename, shell)? == oracle
+            .any(|s| s.loses.contains(&(k.code, (k.line, k.column))))
     };
     let twin = with_edits(script, &edits)?;
     let keys = crate::port_keys(&twin, filename, shell).ok()?;
     let moved = |k: &CommentKey| {
         let columns = |start, end| columns_after_edits(&edits, start, end);
-        moved_to(k, columns, |start, end| {
+        let mut key = moved_to(k, columns, |start, end| {
             depth_after_edits(&edits, start, end)
-        })
+        });
+        let follows = |s: &&Spelling| {
+            s.follow.contains(&k.code) && s.edits.iter().any(|e| e.at == (k.line, k.column))
+        };
+        if let Some(edit) = spellings.iter().find(follows).and_then(|s| s.edits.first()) {
+            key.column += width(&edit.by);
+        }
+        key
     };
+    let answer = answer_in_the_dialect(classes, &twin, filename, shell, runner?)?;
+    // Where the oracle refuses the script, the port must have the rest of its findings, or the oracle
+    // gives them for the twin too. Where it reads something else there, they must be the ones that
+    // it gives for this script.
+    let times = |keys: &[CommentKey], k: &CommentKey| keys.iter().filter(|o| *o == k).count();
+    let is_explained = if codes(oracle).contains(&1072) {
+        oracle.iter().all(|k| {
+            is_the_refusal(k) || times(oracle, k) <= times(port, k) || answer.contains(&moved(k))
+        })
+    } else {
+        answer_in_the_dialect(classes, script, filename, shell, runner?)? == oracle
+    };
+    // Another class can have explained some of the findings already.
+    let own = crate::port_keys(script, filename, shell).ok()?;
+    if port.iter().any(|k| times(port, k) > times(&own, k)) {
+        return None;
+    }
+    // The class of SC9006 has the evidence for it.
+    if port.iter().any(|k| k.code == 9006 && is_lost(k)) {
+        return None;
+    }
+    let mut expected: Vec<_> = own.iter().filter(|k| !is_lost(k)).map(&moved).collect();
+    // Two findings at one place in the script can stand apart in the twin.
+    expected.sort_by(equal_scripts::order);
     if !is_explained
-        || !port
-            .iter()
-            .filter(|k| !is_lost(k))
-            .map(moved)
-            .eq(keys.iter().cloned())
+        || expected != keys
         || !is_refused && !self::spellings(&twin, filename, shell)?.is_empty()
     {
         return None;
@@ -3983,15 +4263,20 @@ fn spelled_for_upstream(
         // Only the comments above the first command have a tree, and they name the shell.
         let header = script
             .split_inclusive('\n')
-            .take_while(|line| line.starts_with('#'));
-        interpreter(&header.collect::<String>(), filename, shell)?
+            .take_while(|line| line.starts_with(['#', '!']));
+        reader_of(&header.collect::<String>(), filename, shell)?
     } else {
-        interpreter(script, filename, shell)?
+        reader_of(script, filename, shell)?
     };
     let runs = |s: &Spelling| runs_in(interpreter, &s.probe) == Some(true);
     // The shell can refuse the script for something else that the port names, as dash does for a
     // `select`.
-    let names_a_reason = is_refused || port.iter().any(|k| (3000..4000).contains(&k.code));
+    let is_read_by_upstream = !codes(oracle).contains(&1072);
+    let names_a_reason = is_refused
+        || is_read_by_upstream
+        || port
+            .iter()
+            .any(|k| (3000..4000).contains(&k.code) || matches!(k.code, 1065 | 1069 | 1095));
     let refuses_both = || {
         let arguments = arguments_to_parse(interpreter);
         crate::shells::answers_alike(interpreter, arguments, [script, &twin]) == Some(true)
@@ -4001,7 +4286,9 @@ fn spelled_for_upstream(
     if !is_accepted || !spellings.iter().all(runs) {
         return None;
     }
-    let answer = oracle_on_a_twin(runner?, &twin, filename, shell)?;
+    let is_open = |k: &&CommentKey| times(port, k) == times(&own, k) && !is_lost(k);
+    let mut keys: Vec<_> = own.iter().filter(is_open).map(&moved).collect();
+    keys.sort_by(equal_scripts::order);
     agree_or_explain(classes, &twin, filename, shell, &keys, &answer, runner)
 }
 
@@ -4245,8 +4532,12 @@ fn return_outside_a_function(
     oracle: &[CommentKey],
     runner: Option<&Oracle>,
 ) -> Option<Vec<&'static Deviation>> {
-    let lost: Vec<_> = oracle.iter().filter(|key| !port.contains(key)).collect();
-    if lost.is_empty() || lost.iter().any(|key| key.code != 2317) {
+    // The twin still has what else the oracle finds alone, for another class.
+    let (lost, others): (Vec<_>, Vec<_>) = oracle
+        .iter()
+        .filter(|key| !port.contains(key))
+        .partition(|key| key.code == 2317);
+    if lost.is_empty() {
         return None;
     }
     let (twin, lists) = with_false_for_return(script, filename, shell)?;
@@ -4276,7 +4567,9 @@ fn return_outside_a_function(
         return None;
     }
     let answer = oracle_on_a_twin(runner?, &twin, filename, shell)?;
-    if lost.iter().any(|key| answer.contains(key)) {
+    if lost.iter().any(|key| answer.contains(key))
+        || !others.iter().all(|key| answer.contains(&moved(key)))
+    {
         return None;
     }
     let others = except(classes, &RETURN_OUTSIDE_A_FUNCTION);
@@ -4300,6 +4593,7 @@ pub fn with_false_for_return(
 ) -> Option<(String, Vec<Span>)> {
     use rshellcheck_core::ast::InnerToken;
     use rshellcheck_core::ast_lib::get_literal_string;
+    let lines = Lines::of(script);
     let parsed = rshellcheck_core::parser::parse_script_with(
         filename,
         script,
@@ -4308,11 +4602,11 @@ pub fn with_false_for_return(
     );
     let places = |token: &Token| {
         let (start, end) = parsed.positions.get(&token.id())?;
-        Some((reported_place(script, start)?, reported_place(script, end)?))
+        Some((lines.reported_place(start)?, lines.reported_place(end)?))
     };
     let span = |token: &Token| {
         let (start, end) = places(token)?;
-        let byte = |place: Place| byte_at(script, place.0, place.1);
+        let byte = |place: Place| lines.byte_at(place.0, place.1);
         Some((byte(start)?, byte(end)?))
     };
     let has_return = |token: &Token| {
@@ -4385,9 +4679,10 @@ fn failing_return(token: &Token) -> Option<&Token> {
 
 /// The script with each edit. `None` where the text that an edit replaces is not there.
 fn with_edits(script: &str, edits: &[&Edit]) -> Option<String> {
+    let lines = Lines::of(script);
     let mut places = Vec::new();
     for edit in edits {
-        let start = byte_at(script, edit.at.0, edit.at.1)?;
+        let start = lines.byte_at(edit.at.0, edit.at.1)?;
         script[start..].starts_with(&*edit.replaced).then_some(())?;
         places.push((start, *edit));
     }
@@ -4454,8 +4749,9 @@ fn depth_after_edits(edits: &[&Edit], start: Place, end: Place) -> i64 {
 /// refuses as well, further on. Such a script has no tree. That the port reads the word as a text
 /// shows in its findings on the twin: they are the same.
 fn word_before_the_stop(script: &str, oracle: &[CommentKey]) -> Option<Spelling> {
+    let lines = Lines::of(script);
     let stop = oracle.iter().find(|k| k.code == 1072)?;
-    let end = byte_at(script, stop.line, stop.column)?;
+    let end = lines.byte_at(stop.line, stop.column)?;
     let line = script[..end].rfind('\n').map_or(0, |at| at + 1);
     // Behind the word stands an operator.
     let is_a_word = |start: &usize| {
@@ -4472,37 +4768,365 @@ fn word_before_the_stop(script: &str, oracle: &[CommentKey]) -> Option<Spelling>
     Some(text_with_a_dash((place, (stop.line, stop.column))))
 }
 
+/// [`name_like_a_compound_command`] for a script without a tree. Only upstream says that a `{` for a
+/// group lacks a space. Zsh does take it for a group.
+fn braces_before_the_stop(
+    port: &[CommentKey],
+    oracle: &[CommentKey],
+    is_zsh: bool,
+) -> Vec<Spelling> {
+    let is_theirs = |k: &&CommentKey| k.code == 1054 && !port.iter().any(|ours| ours.code == 1054);
+    let mut braces = oracle
+        .iter()
+        .filter(is_theirs)
+        .map(|k| (k.line, k.column - 1));
+    if is_zsh {
+        let group = |(line, column)| Spelling {
+            probe: "{: }\n".to_string(),
+            edits: vec![Edit::new((line, column + 1), "", " ")],
+            advice: &[1054],
+            place: ((line, column), (line, column + 1)),
+            loses: Vec::new(),
+            follow: &[],
+        };
+        return braces.map(group).collect();
+    }
+    let word = braces
+        .next()
+        .map(|start| word_behind("{a}", start, "\"\"", AS_A_GROUP));
+    word.into_iter().collect()
+}
+
+/// What upstream says about a word with braces that it takes for a group.
+const AS_A_GROUP: &[i64] = &[1054, 1055, 1056, 1083];
+
+/// The word that starts at `start` with `front` in front of it.
+fn word_behind(probe: &str, start: Place, front: &'static str, advice: &'static [i64]) -> Spelling {
+    Spelling {
+        // No shell has this command. Reading it is enough.
+        probe: format!("{probe} b\n:\n"),
+        edits: vec![Edit::before(start, front)],
+        advice,
+        place: (start, (i64::MAX, 0)),
+        loses: Vec::new(),
+        follow: &[3002, 3009],
+    }
+}
+
 /// The forms in a script that the port reads and upstream does not, each with a spelling that
 /// upstream reads as the port reads the form. `None` where the port can't parse the script.
 fn spellings(script: &str, filename: &str, shell: Option<&str>) -> Option<Vec<Spelling>> {
-    let parsed = rshellcheck_core::parser::parse_script_with(
-        filename,
-        script,
-        shell.is_some(),
-        shell_hint(filename, shell),
-    );
+    let lines = Lines::of(script);
+    let parsed = rshellcheck_core::parser::parse_script_detailed(&ParseSpec {
+        filename: filename.to_string(),
+        script: script.to_string(),
+        shell_flag_specified: shell.is_some(),
+        shell_hint: shell_hint(filename, shell),
+        ..ParseSpec::default()
+    });
+    let (keywords, parsed) = (parsed.keywords, parsed.output);
     let span = |token: &Token| {
         let (start, end) = parsed.positions.get(&token.id())?;
-        Some((reported_place(script, start)?, reported_place(script, end)?))
+        Some((lines.reported_place(start)?, lines.reported_place(end)?))
     };
+    let is_zsh = port_dialect(script, filename, shell) == Dialect::Zsh;
+    let without_a_command = keywords_without_a_command(script, &keywords, is_zsh);
+    let mut known = without_a_command;
     let mut found = Vec::new();
     parsed.root?.visit_preorder(&mut |token| {
-        found.extend(function_without_braces(script, token, &span));
+        found.extend(function_without_braces(&lines, token, &span));
         found.extend(coprocess_in_parentheses(token, &span));
         found.extend(test_as_a_command(token, &span));
-        found.extend(redirection_in_a_test(script, token, &span));
-        found.extend(lone_exclamation_mark(script, token, &span));
+        found.extend(redirection_in_a_test(&lines, token, &span));
+        found.extend(lone_exclamation_mark(&lines, token, &span));
         found.extend(arithmetic_for_upstream(token, &span));
-        found.extend(words_with_a_bracket(script, token, &span));
-        found.extend(words_like_an_operator(script, token, &span));
+        found.extend(words_with_a_bracket(&lines, token, &span));
+        known.extend(bracket_at_the_end(&lines, token, &span));
+        found.extend(words_like_an_operator(&lines, token, &span));
+        known.extend(name_like_a_compound_command(token, &span));
+        known.extend(option_behind_an_operand(token, &span));
+        known.extend(allexport_that_goes_off(&lines, token, &span));
+        known.extend(assignment_at_a_redirection(&lines, token, &span));
+        known.extend(semicolon_before_a_body(&lines, token, &span));
+        if is_zsh {
+            known.extend(empty_group(&lines, token, &span));
+            known.extend(group_without_spaces(&lines, token, &span));
+        }
     });
-    found.into_iter().collect()
+    known.into_iter().map(Some).chain(found).collect()
+}
+
+/// `""{echo,a}` for the command `{echo,a}`, which upstream reads as a group, and `""?()a` for `?()a`,
+/// which it reads as a function. Upstream goes on in there up to where it stops.
+fn name_like_a_compound_command(
+    token: &Token,
+    span: &impl Fn(&Token) -> Option<Span>,
+) -> Option<Spelling> {
+    use rshellcheck_core::ast::InnerToken;
+    let InnerToken::T_SimpleCommand { words, .. } = &*token.inner else {
+        return None;
+    };
+    let text_of_word = |word: &Token| rshellcheck_core::ast_lib::get_literal_string(word);
+    let starts_a_group = |word: &&Token| {
+        matches!(&*word.inner, InnerToken::T_NormalWord(parts)
+            if matches!(parts.first().map(|part| &*part.inner),
+                Some(InnerToken::T_Literal(text)) if text.starts_with('{')))
+    };
+    let is_time = |word: &&Token| text_of_word(word).as_deref() == Some("time");
+    let mut names = words.iter().skip_while(is_time);
+    let mut name = names.next()?;
+    if text_of_word(name).as_deref() == Some("coproc") {
+        // A command to a shell without that keyword. Upstream takes a name behind it, or a group.
+        name = names.take(2).find(starts_a_group)?;
+    }
+    let InnerToken::T_NormalWord(parts) = &*name.inner else {
+        return None;
+    };
+    let (probe, front, advice): (_, _, &[i64]) = match &*parts.first()?.inner {
+        InnerToken::T_BraceExpansion(_) => ("{a,b}", "\"\"", AS_A_GROUP),
+        InnerToken::T_Literal(text) if text.starts_with('{') => ("{a}", "a", AS_A_GROUP),
+        InnerToken::T_Extglob { .. } => ("?()a", "\"\"", &[1064, 1065]),
+        _ => return None,
+    };
+    span(name).map(|(start, _)| word_behind(probe, start, front, advice))
+}
+
+/// `then :;a` for `then;a`, and `do :;done` for `do done`, where upstream wants a command.
+fn keywords_without_a_command(
+    script: &str,
+    keywords: &[std::ops::Range<usize>],
+    is_zsh: bool,
+) -> Vec<Spelling> {
+    let form = |(index, keyword): (usize, &std::ops::Range<usize>)| {
+        let (semicolon, empty) = match script.get(keyword.clone())? {
+            "do" => ("for i in 1; do;:;done", "for i in 1; do done"),
+            "then" => ("if :; then;:;fi", "if :; then fi"),
+            "else" => ("if :; then :;else;:;fi", "if :; then :;else fi"),
+            _ => return None,
+        };
+        let behind = &script[keyword.end..];
+        let next = keyword.end + (behind.len() - behind.trim_start().len());
+        let has_a_semicolon = behind.trim_start_matches([' ', '\t']).starts_with(';');
+        let ends_there = keywords
+            .get(index + 1)
+            .is_some_and(|word| word.start == next);
+        let (probe, at, by) = if has_a_semicolon {
+            (semicolon, keyword.end, " :")
+        } else if is_zsh && ends_there {
+            (empty, next, ":;")
+        } else {
+            return None;
+        };
+        let start = script[..at].rfind('\n').map_or(0, |feed| feed + 1);
+        // A tab takes more than one column.
+        let before = Some(&script[start..at]).filter(|before| !before.contains('\t'))?;
+        let line = i64::try_from(script[..at].matches('\n').count()).ok()? + 1;
+        let at = (line, width(before) + 1);
+        Some(Spelling {
+            probe: format!("{probe}\n"),
+            edits: vec![Edit::new(at, "", by)],
+            advice: &[1048, 1051, 1053, 1059, 1060],
+            place: ((line, 0), (i64::MAX, 0)),
+            loses: Vec::new(),
+            follow: &[],
+        })
+    };
+    keywords.iter().enumerate().filter_map(form).collect()
+}
+
+/// `{ :;}` for `{ }`, where upstream wants a command.
+fn empty_group(
+    lines: &Lines,
+    token: &Token,
+    span: &impl Fn(&Token) -> Option<Span>,
+) -> Option<Spelling> {
+    let script = lines.script;
+    if !matches!(&*token.inner, rshellcheck_core::ast::InnerToken::T_BraceGroup(body) if body.is_empty())
+    {
+        return None;
+    }
+    let place = span(token)?;
+    let from = lines.byte_at(place.0.0, place.0.1)?;
+    let is_empty = script[from + 1..].trim_start().starts_with('}');
+    is_empty.then(|| Spelling {
+        probe: "{ }\n".to_string(),
+        edits: vec![Edit::new((place.1.0, place.1.1 - 1), "", ":;")],
+        advice: &[1055],
+        place,
+        loses: Vec::new(),
+        follow: &[],
+    })
+}
+
+/// `{ a ;}` for `{a }`.
+fn group_without_spaces(
+    lines: &Lines,
+    token: &Token,
+    span: &impl Fn(&Token) -> Option<Span>,
+) -> Option<Spelling> {
+    let script = lines.script;
+    if !matches!(&*token.inner, rshellcheck_core::ast::InnerToken::T_BraceGroup(body) if !body.is_empty())
+    {
+        return None;
+    }
+    let place = span(token)?;
+    let (start, (line, behind)) = place;
+    let from = lines.byte_at(start.0, start.1)?;
+    let text = script.get(from..lines.byte_at(line, behind)?)?;
+    let inside = text.strip_prefix('{')?.strip_suffix('}')?;
+    let is_joined = !inside.starts_with([' ', '\t', '\n', '\r', '(', ';']);
+    let has_no_end = !inside
+        .trim_end_matches([' ', '\t'])
+        .ends_with([';', '\n', '&']);
+    let space = is_joined.then(|| Edit::new((start.0, start.1 + 1), "", " ").closing(start, 0));
+    let semicolon = has_no_end.then(|| Edit::new((line, behind - 1), "", ";"));
+    (is_joined || has_no_end).then(|| Spelling {
+        probe: "{: }\n".to_string(),
+        edits: space.into_iter().chain(semicolon).collect(),
+        advice: &[1054, 1056, 1083],
+        place,
+        loses: Vec::new(),
+        follow: &[],
+    })
+}
+
+/// `{ :;a;}` for `{;a;}`, where upstream wants a command.
+fn semicolon_before_a_body(
+    lines: &Lines,
+    token: &Token,
+    span: &impl Fn(&Token) -> Option<Span>,
+) -> Option<Spelling> {
+    use rshellcheck_core::ast::InnerToken;
+    let script = lines.script;
+    let (probe, command) = match &*token.inner {
+        InnerToken::T_BraceGroup(_) => ("{;:;}", " :"),
+        InnerToken::T_Subshell(_) => ("(;:)", ":"),
+        _ => return None,
+    };
+    let (start, end) = span(token)?;
+    let inside = script.get(lines.byte_at(start.0, start.1)? + 1..)?;
+    inside
+        .trim_start_matches([' ', '\t'])
+        .starts_with(';')
+        .then(|| Spelling {
+            probe: format!("{probe}\n"),
+            edits: vec![Edit::new((start.0, start.1 + 1), "", command).closing(start, 0)],
+            advice: &[1054],
+            place: (start, end),
+            loses: Vec::new(),
+            follow: &[],
+        })
+}
+
+/// `a=''<f` for `a=<f`, where upstream wants a value.
+fn assignment_at_a_redirection(
+    lines: &Lines,
+    token: &Token,
+    span: &impl Fn(&Token) -> Option<Span>,
+) -> Option<Spelling> {
+    let script = lines.script;
+    if !matches!(
+        &*token.inner,
+        rshellcheck_core::ast::InnerToken::T_Assignment { .. }
+    ) {
+        return None;
+    }
+    // The place of an assignment is that of its name.
+    let (start, name_end) = span(token)?;
+    let behind = script.get(lines.byte_at(name_end.0, name_end.1)?..)?;
+    let operator = if behind.starts_with('+') { "+=" } else { "=" };
+    let value = behind.strip_prefix(operator)?;
+    let end = (name_end.0, name_end.1 + width(operator));
+    value.starts_with(['<', '>']).then(|| Spelling {
+        probe: "a=</dev/null\n[ -z \"$a\" ]\n".to_string(),
+        edits: vec![Edit::new(end, "", "''").closing(start, 0)],
+        advice: &[],
+        place: (start, end),
+        loses: Vec::new(),
+        follow: &[],
+    })
+}
+
+/// `set -- a -f` for `set a -f`, which sets `$1` and `$2`. Upstream takes the `-f` for an option.
+fn option_behind_an_operand(
+    token: &Token,
+    span: &impl Fn(&Token) -> Option<Span>,
+) -> Option<Spelling> {
+    use rshellcheck_core::ast_lib::get_literal_string;
+    let rshellcheck_core::ast::InnerToken::T_SimpleCommand { words, .. } = &*token.inner else {
+        return None;
+    };
+    let (name, arguments) = words.split_first()?;
+    if get_literal_string(name)? != "set" {
+        return None;
+    }
+    let texts: Vec<_> = arguments
+        .iter()
+        .map(|word| get_literal_string(word).unwrap_or_default())
+        .collect();
+    let is_an_option =
+        |text: &String| text.starts_with(['-', '+']) && text.len() > 1 && !text.starts_with("--");
+    let mut at = 0;
+    while texts.get(at).is_some_and(is_an_option) {
+        at += if texts[at].ends_with('o') { 2 } else { 1 };
+    }
+    let operand = texts.get(at).filter(|text| *text != "--")?;
+    if !texts[at..].iter().any(is_an_option) {
+        return None;
+    }
+    let example = if operand.starts_with("--") {
+        operand
+    } else {
+        "a"
+    };
+    let (start, end) = span(arguments.get(at)?)?;
+    Some(Spelling {
+        probe: format!("set {example} -f\ncase $- in *f*) exit 1;; esac\n"),
+        edits: vec![Edit::new(start, "", "-- ")],
+        advice: &[],
+        place: (start, end),
+        // A lone word there looks like a variable to both tools.
+        loses: vec![(2121, start)],
+        follow: &[],
+    })
+}
+
+/// `set +a -o b` for `set +o allexport -o b`. Upstream takes the name of the option and any `-o` in the
+/// command together.
+fn allexport_that_goes_off(
+    lines: &Lines,
+    token: &Token,
+    span: &impl Fn(&Token) -> Option<Span>,
+) -> Option<Spelling> {
+    use rshellcheck_core::ast_lib::get_literal_string;
+    let rshellcheck_core::ast::InnerToken::T_SimpleCommand { words, .. } = &*token.inner else {
+        return None;
+    };
+    let texts: Vec<_> = words
+        .iter()
+        .map(|word| get_literal_string(word).unwrap_or_default())
+        .collect();
+    let at = texts
+        .windows(2)
+        .position(|pair| pair == ["+o", "allexport"])?;
+    if texts.first()? != "set" || !texts.iter().any(|text| text == "-o") {
+        return None;
+    }
+    let place = (span(&words[at])?.0, span(&words[at + 1])?.1);
+    lines.text_of(place).map(|old| Spelling {
+        probe: "set -a; set +o allexport -o errexit\ncase $- in *a*) exit 1;; esac\n".to_string(),
+        edits: vec![Edit::new(place.0, old, "+a")],
+        advice: &[],
+        place,
+        loses: Vec::new(),
+        follow: &[],
+    })
 }
 
 /// A function whose body is another compound command than a group: `f() { if ..; fi; }` for
 /// `f() if ..; fi`.
 fn function_without_braces(
-    script: &str,
+    lines: &Lines,
     token: &Token,
     span: &impl Fn(&Token) -> Option<Span>,
 ) -> Vec<Option<Spelling>> {
@@ -4514,15 +5138,30 @@ fn function_without_braces(
         return Vec::new();
     };
     let place = span(token).zip(span(body));
-    let place = place.and_then(|((_, after), (start, _))| {
-        Some((start, end_before(script, body, after, closing, span)?))
+    let place = place.and_then(|((_, after), (start, end))| {
+        let end = if closing.is_empty() {
+            // The place of an assignment is that of its name.
+            let mut last = end;
+            body.visit_preorder(&mut |token| {
+                let end = span(token).map(|(_, end)| end);
+                last = end
+                    .filter(|end| *end <= after)
+                    .map_or(last, |end| last.max(end));
+            });
+            last
+        } else {
+            end_before(lines, body, after, closing, span)?
+        };
+        Some((start, end))
     });
+    // The body of upstream's group is a pipeline of a command. That of a function is a command.
+    let deeper = if closing.is_empty() { 2 } else { 3 };
     let header = if *keyword { "function f" } else { "f()" };
     let spelling = place.map(|(start, end)| Spelling {
         probe: format!("{header} {example}\nf\n"),
         edits: vec![
             Edit::new(start, "", " { "),
-            Edit::new(end, "", "; } ").closing(start, 3),
+            Edit::new(end, "", "; } ").closing(start, deeper),
         ],
         advice: if matches!(&*body.inner, InnerToken::T_Arithmetic(_)) {
             // Upstream reads the `((` as subshells, and after `function name` as parameters.
@@ -4531,7 +5170,8 @@ fn function_without_braces(
             &[1064]
         },
         place: (start, end),
-        loses: None,
+        loses: Vec::new(),
+        follow: &[],
     });
     vec![spelling]
 }
@@ -4584,7 +5224,8 @@ fn coprocess_in_parentheses(
             // Upstream reads what stands in the parentheses as parameters.
             advice: &[1036, 1064, 1065],
             place: (span(token)?.0, end),
-            loses: None,
+            loses: Vec::new(),
+            follow: &[],
         })
     });
     vec![spelling]
@@ -4617,22 +5258,16 @@ fn test_as_a_command(
         // SC1076 takes the `/` of `[ $op /bin ]` for arithmetic.
         advice: &[1076],
         place: (start, end),
-        loses: None,
+        loses: Vec::new(),
+        follow: &[],
     });
     vec![spelling]
-}
-
-/// The text of a token that stands on one line.
-fn text_of(script: &str, (start, end): Span) -> Option<String> {
-    let from = byte_at(script, start.0, start.1)?;
-    let to = byte_at(script, end.0, end.1)?;
-    (start.0 == end.0).then(|| script[from..to].to_string())
 }
 
 /// `[ $a -gt 0 ] 2>/dev/null` for `[ $a -gt 0 2>/dev/null ]`, with blanks where the redirection
 /// stood.
 fn redirection_in_a_test(
-    script: &str,
+    lines: &Lines,
     token: &Token,
     span: &impl Fn(&Token) -> Option<Span>,
 ) -> Vec<Option<Spelling>> {
@@ -4650,7 +5285,9 @@ fn redirection_in_a_test(
     let places = redirs.iter().map(span).filter(is_inside);
     let spelling = |place: Option<Span>| {
         let (start, end) = place?;
-        let moved = text_of(script, (start, end)).filter(|_| start.0 == test.1.0)?;
+        let moved = lines
+            .text_of((start, end))
+            .filter(|_| start.0 == test.1.0)?;
         let blanks = " ".repeat(moved.chars().count());
         let mut behind = Edit::new(test.1, "", format!(" {moved}"));
         behind.carries = Some(start);
@@ -4661,7 +5298,8 @@ fn redirection_in_a_test(
             // a test inside it stands in.
             advice: &[1019, 1027, 1035],
             place: test,
-            loses: None,
+            loses: Vec::new(),
+            follow: &[],
         })
     };
     places.map(spelling).collect()
@@ -4669,7 +5307,7 @@ fn redirection_in_a_test(
 
 /// `[ x ]` for `[ ! ]`: a test of one word.
 fn lone_exclamation_mark(
-    script: &str,
+    lines: &Lines,
     token: &Token,
     span: &impl Fn(&Token) -> Option<Span>,
 ) -> Vec<Option<Spelling>> {
@@ -4681,14 +5319,15 @@ fn lone_exclamation_mark(
         return Vec::new();
     }
     let spelling = span(word).and_then(|place| {
-        let text = text_of(script, place)?;
+        let text = lines.text_of(place)?;
         let other = text.replace("\\!", "xx").replace('!', "x");
         Some(Spelling {
             probe: "[ ! ]\n".to_string(),
             edits: vec![Edit::new(place.0, text, other)],
             advice: &[],
             place,
-            loses: None,
+            loses: Vec::new(),
+            follow: &[],
         })
     });
     vec![spelling]
@@ -4706,7 +5345,8 @@ fn arithmetic_for_upstream(
             edits: edits(start, end),
             advice: &[],
             place: (start, end),
-            loses: None,
+            loses: Vec::new(),
+            follow: &[],
         })
     };
     match &*token.inner {
@@ -4742,10 +5382,24 @@ fn arithmetic_for_upstream(
                     Edit::new((end.0, end.1 - 1), "]", "))").closing(start, 1),
                 ]
             };
-            let indices = pieces.iter().filter(is_index);
-            name.into_iter()
-                .chain(indices.map(|index| spelling(index, probe, expanded)))
-                .collect()
+            let before = std::iter::once(None).chain(pieces.iter().map(Some));
+            let indices = before.zip(pieces).filter(|(_, piece)| is_index(piece));
+            let index = |(before, index): (Option<&Token>, &Token)| {
+                let mut spelling = spelling(index, probe, expanded)?;
+                // Both tools give SC1087 for `$n[i]`, and none for `$n$((i))`.
+                let start_of = |token: &Token| span(token).map(|(start, _)| start);
+                let written = before.and_then(start_of).map(|start| (1087, start));
+                spelling.loses.extend(written);
+                // An index in an index is alone in `$((i))`.
+                index.visit_preorder(&mut |inner| {
+                    if matches!(&*inner.inner, InnerToken::TA_Variable { indices, .. } if !indices.is_empty())
+                    {
+                        spelling.loses.extend(start_of(inner).map(|start| (9006, start)));
+                    }
+                });
+                Some(spelling)
+            };
+            name.into_iter().chain(indices.map(index)).collect()
         }
         _ => Vec::new(),
     }
@@ -4760,6 +5414,11 @@ fn probe_of_the_middle(list: &[Token]) -> Option<String> {
     let mut tests = vec![format!("[ \"$((1 ? {comma}2 : 4))\" = 2 ]")];
     for mut item in list {
         while let InnerToken::TA_Assignment { lhs, rhs, .. } = &*item.inner {
+            if is_a_number(lhs) {
+                // The shell takes no assignment to that anywhere, and SC9004 says so.
+                item = rhs;
+                continue;
+            }
             let operand = operand_for_a_probe(lhs)?;
             tests.push(format!(
                 "n=a && [ \"$((1 ? {comma}{operand} = 2 : 4))\" = 2 ]"
@@ -4769,6 +5428,18 @@ fn probe_of_the_middle(list: &[Token]) -> Option<String> {
     }
     // An error ends the shell, or the line and with it the script.
     Some(tests.join(" && ") + "\n")
+}
+
+/// Whether the left side of an assignment has nothing but digits.
+fn is_a_number(operand: &Token) -> bool {
+    let rshellcheck_core::ast::InnerToken::TA_Expansion(pieces) = &*operand.inner else {
+        return false;
+    };
+    let is_of_digits = |piece: &Token| {
+        rshellcheck_core::ast_lib::get_literal_string(piece)
+            .is_some_and(|text| text.chars().all(|c| c.is_ascii_digit()))
+    };
+    pieces.iter().all(is_of_digits)
 }
 
 /// The left side of an assignment, with `${n}` for each expansion in it and 1 for each index.
@@ -4837,12 +5508,13 @@ fn text_for_a_probe(pieces: &[Token]) -> Option<String> {
 /// the function around it ends at `after`, which is behind any spacing and comment. A finding on the
 /// whole command spans the spacing too, so the end is there where no comment stands before it.
 fn end_before(
-    script: &str,
+    lines: &Lines,
     command: &Token,
     after: Place,
     closing: &[&str],
     span: &impl Fn(&Token) -> Option<Span>,
 ) -> Option<Place> {
+    let script = lines.script;
     let mut inside = span(command)?.0;
     command.visit_preorder(&mut |token| {
         // A here document can stand behind the function.
@@ -4853,8 +5525,8 @@ fn end_before(
             inside = inside.max(end);
         }
     });
-    let from = byte_at(script, inside.0, inside.1)?;
-    let text = script.get(from..byte_at(script, after.0, after.1)?)?;
+    let from = lines.byte_at(inside.0, inside.1)?;
+    let text = script.get(from..lines.byte_at(after.0, after.1)?)?;
     let is_spacing = |text: &str| {
         let text = text.replace("\\\n", "");
         let text = text.trim_start_matches([' ', '\t']);
@@ -4891,6 +5563,7 @@ fn compound_command_like(body: &Token) -> Option<(&'static str, &'static [&'stat
         InnerToken::T_CaseExpression { .. } => ("case a in a) ;; esac", &["esac"]),
         InnerToken::T_Condition { .. } => ("[[ a ]]", &["]]"]),
         InnerToken::T_Arithmetic(_) => ("(( 2 > 1 ))", &["))"]),
+        InnerToken::T_SimpleCommand { .. } | InnerToken::T_Redirecting { .. } => (":", &[]),
         _ => return None,
     })
 }
@@ -5077,8 +5750,9 @@ fn reports_each_alone(
         elsewhere.retain(|first| !(is_in_a_directive && is_in_its_directive(first)));
         let mut alone = with_blanks_from(&with_text_at(script, &others)?, &elsewhere)?;
         if is_in_a_directive && let Some(first) = blanks.iter().copied().find(is_in_its_directive) {
-            let start = byte_at(&alone, first.0, first.1)?;
-            let end = byte_at(&alone, place.0, place.1)?;
+            let lines = Lines::of(&alone);
+            let start = lines.byte_at(first.0, first.1)?;
+            let end = lines.byte_at(place.0, place.1)?;
             let before = blanks_for(&alone[start..end]);
             alone.replace_range(start..end, &before);
         }
@@ -7318,10 +7992,15 @@ mod tests {
             let (comments, _) = runner.check_one(&script, None).expect("oracle runs");
             let oracle = crate::oracle_keys(&comments);
             assert_ne!(port, oracle, "{name}");
-            assert!(
-                sanctioned(&script, "-", None, &port, &oracle, Some(runner)).is_empty(),
-                "{name}"
-            );
+            // Neither tool reads it for osh, which refuses it. They differ over the shebang alone.
+            let classes: &[&str] = if name == "osh" {
+                assert_eq!(codes(&port), [1072]);
+                &["added-dialect"]
+            } else {
+                &[]
+            };
+            let found = sanctioned(&script, "-", None, &port, &oracle, Some(runner));
+            assert_eq!(ids(&found), classes, "{name}");
         }
     }
 
@@ -7948,6 +8627,12 @@ mod tests {
                 assert_ne!(runs(shell, probe), Some(false), "{shell}: {probe}");
             }
         }
+        // The port gives SC9004 for `5 = 4`, which the shell refuses. The probe says nothing of it.
+        assert_eq!(probes("bash", "5"), ["[ \"$((1 ? 2 : 4))\" = 2 ]\n"]);
+        for shell in ["bash", "dash"] {
+            let refused = ": \"$((1 ? 5 = 2 : 4))\"\n";
+            assert_ne!(runs(shell, refused), Some(true), "{shell}");
+        }
         // The port has an error for these in a `?:`. Outside of one it reads them as ShellCheck does.
         for (operand, is_tried) in [
             ("(2 + 3)", false),
@@ -7956,7 +8641,6 @@ mod tests {
             ("${#a}", false),
             ("${#?}", false),
             ("$!", true),
-            ("5", true),
         ] {
             let script = format!(": \"$(({operand} = 4))\"\n");
             let parsed = rshellcheck_core::parser::parse_script_with("-", &script, true, None);
@@ -8023,7 +8707,10 @@ mod tests {
             for shell in ["bash", "dash"] {
                 let script = format!("n=a; [ \"$((1 ? {operand} = 4 : 5))\" = 4 ]\n");
                 let keys = crate::port_keys(&script, "-", Some(shell)).expect("port");
-                let is_read = !keys.iter().any(|key| [1072, 1102].contains(&key.code));
+                // SC9004 is for what the shell reads and refuses when it runs.
+                let is_read = !keys
+                    .iter()
+                    .any(|key| [1072, 1102, 9004].contains(&key.code));
                 if let Some(runs) = crate::shells::shell_parses(shell, &[], &script) {
                     assert_eq!(is_read, runs, "{shell}: {operand:?}");
                 }
@@ -8092,7 +8779,7 @@ mod tests {
             "#!/bin/bash\nfunction a#b {\n  ((x=1))\n}\necho $x\n",
             // SC2120 names the function.
             "#!/bin/bash\nfunction a#b { echo \"$1\"; }\na#b\n",
-            // Both tools stop at the assignment to `$n[i]`.
+            // ShellCheck stops at the assignment to `$n[i]` too.
             "#!/bin/bash\nfunction a#b {\n  echo\n}\n(($n[i]=(1>2?1:2)+1))\n",
             // The `cd` is a difference of its own.
             "#!/bin/bash\nfunction a#b {\n  (cd /missing; echo)\n}\na#b\n",
@@ -8255,6 +8942,8 @@ mod tests {
         };
         for script in [
             "find . -exec /bin/sh -c 'rm {}' \\;\n",
+            "find . -exec \"/bin/sh\" -c 'rm {}' \\;\n",
+            "\tfind . -exec /bin/s\\h -c 'rm {}' \\;\n",
             "find . -exec env zsh -c 'rm {}' \\; -exec busybox ash -c 'ls {}' \\;\n",
             "find . -path ./a -o -path ./b -delete\n",
             "find . -lname a -o -name b -print; echo $1\n",
@@ -8280,6 +8969,107 @@ mod tests {
             assert_eq!(classes(&shifted, Some(&runner)), [""; 0], "{script}");
             let unrelated = [&port[..], &[key(9999)]].concat();
             assert_eq!(classes(&unrelated, Some(&runner)), [""; 0], "{script}");
+        }
+    }
+
+    /// The value of a `local` that a function only reads can be any text.
+    #[test]
+    fn a_number_in_the_local_of_a_caller_needs_a_twin_without_the_local() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        let shell = Some("bash");
+        for (script, expected) in [
+            (
+                "get() { b=$((1)); echo $b; }\nset_it() { local b=$1; get; echo \"$b\"; }\n",
+                true,
+            ),
+            (
+                "get() { b=$((1)); echo ${b}; }\nset_it() { local b; get; echo \"$b\"; }\n",
+                true,
+            ),
+            (
+                "get() { echo $b; }\nset_it() { local b=$1; get; echo \"$b\"; }\n",
+                false,
+            ),
+        ] {
+            let (port, oracle) = both(script, shell, &runner);
+            let quotes = |keys: &[CommentKey]| codes(keys).contains(&2086);
+            assert!(quotes(&oracle), "{script}");
+            assert_eq!(quotes(&port), !expected, "{script}");
+            let mut silent = port;
+            silent.retain(|key| key.code != 2086);
+            let classes = |port: &[CommentKey], runner| {
+                ids(&sanctioned(script, "-", shell, port, &oracle, runner))
+            };
+            let expected = expected.then_some("locals-of-a-caller");
+            let expected: Vec<_> = expected.into_iter().collect();
+            assert_eq!(classes(&silent, Some(&runner)), expected, "{script}");
+            assert_eq!(classes(&silent, None), [""; 0], "{script}");
+            let unrelated = [&silent[..], &[key(9999)]].concat();
+            assert_eq!(classes(&unrelated, Some(&runner)), [""; 0], "{script}");
+            let mut shifted = oracle.clone();
+            let is_it = |key: &&mut CommentKey| key.code == 2086;
+            shifted.iter_mut().find(is_it).expect("a finding").column += 1;
+            assert_eq!(classes(&shifted, Some(&runner)), [""; 0], "{script}");
+        }
+    }
+
+    /// Each class explains what the port adds or leaves out, and nothing beside it.
+    #[test]
+    fn a_finding_about_the_shell_itself_needs_evidence() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        let by_shell = ["by-shell"].as_slice();
+        let of_mksh = ["added-dialect", "by-shell"].as_slice();
+        let when_it_runs = ["refused-when-it-runs"].as_slice();
+        let by_name = ["variables-by-name"].as_slice();
+        for (shell, script, classes) in [
+            (Some("busybox"), "read -d x a; echo \"$a\"\n", by_shell),
+            (Some("busybox"), "[ -o errexit ]\n", by_shell),
+            (Some("busybox"), "echo \"${a^^}\"\n", by_shell),
+            (Some("ksh"), "echo \"${a^^}\"\n", by_shell),
+            (None, "#!/bin/mksh\nmapfile -t a <b\n", of_mksh),
+            (Some("bash"), "echo \"${#a$x}\"\n", when_it_runs),
+            (Some("bash"), "echo \"$((2 = 3))\"\n", when_it_runs),
+            (Some("bash"), "a=1; n=a; echo \"${!n}\"\n", by_name),
+            (
+                Some("bash"),
+                "n=a; read -r \"$n\" <b; echo \"$a\"\n",
+                by_name,
+            ),
+            (
+                Some("bash"),
+                "f() { local -n r=$1; r=1; }; f x; echo \"$x\"\n",
+                by_name,
+            ),
+        ] {
+            let port = crate::port_keys(script, "-", shell).expect("port");
+            let (comments, _) = runner.check_one(script, shell).expect("oracle");
+            let oracle = crate::oracle_keys(&comments);
+            let explained = |port: &[CommentKey], oracle: &[CommentKey]| {
+                ids(&sanctioned(script, "-", shell, port, oracle, Some(&runner)))
+            };
+            assert_eq!(explained(&port, &oracle), classes, "{script}");
+            // A finding that stands elsewhere.
+            let shift = |keys: &[CommentKey], others: &[CommentKey]| {
+                let mut shifted = keys.to_vec();
+                let own = shifted.iter_mut().find(|key| !others.contains(key));
+                own.map(|key| key.column += 1).map(|()| shifted)
+            };
+            if let Some(shifted) = shift(&port, &oracle) {
+                assert_eq!(explained(&shifted, &oracle), [""; 0], "{script}");
+            }
+            if let Some(shifted) = shift(&oracle, &port).filter(|_| shell.is_some()) {
+                assert_eq!(explained(&port, &shifted), [""; 0], "{script}");
+            }
+            let unrelated = [&port[..], &[key(9999)]].concat();
+            assert_eq!(explained(&unrelated, &oracle), [""; 0], "{script}");
+            let missing = [&oracle[..], &[key(2154)]].concat();
+            if shell.is_some() {
+                assert_eq!(explained(&port, &missing), [""; 0], "{script}");
+            }
         }
     }
 
@@ -8718,6 +9508,14 @@ mod tests {
             assert_eq!(ids_of(script, &unrelated(&port), &oracle), [""; 0]);
             assert_eq!(ids_of(script, &port, &unrelated(&oracle)), [""; 0]);
         }
+        // Another class explains the rest.
+        let script = "#!/bin/bash\nreturn 1 2>/dev/null || exit 1\na= b=$1; echo \"$a$b\"\n";
+        let (port, oracle) = both(script, None, &runner);
+        let expected = [
+            "return-outside-a-function",
+            "empty-assignment-before-another",
+        ];
+        assert_eq!(ids_of(script, &port, &oracle), expected);
         // In a function, in another shell and after `exit`, the oracle is right.
         for script in [
             "#!/bin/bash\nf() { return 1 || exit 1; }; f\n",
@@ -8847,6 +9645,24 @@ mod tests {
                 assert_only_the_exact_findings_are_sanctioned(&runner, shell, script);
             }
         }
+        // Bash refuses the index in an index when it runs this, and the spelling for the oracle has none.
+        let script = "a_b=(1 2) c=(0) d=a; echo \"$((${d}_b[c[0]]))\"\n";
+        let (port, oracle) = both(script, Some("bash"), &runner);
+        let found = sanctioned(script, "-", Some("bash"), &port, &oracle, Some(&runner));
+        let mut found = ids(&found);
+        found.sort_unstable();
+        let expected = ["refused-when-it-runs", "upstream-false-parse-error"];
+        assert_eq!(found, expected);
+        let unrelated = [&port[..], &[key(9999)]].concat();
+        let found = sanctioned(
+            script,
+            "-",
+            Some("bash"),
+            &unrelated,
+            &oracle,
+            Some(&runner),
+        );
+        assert_eq!(ids(&found), [""; 0]);
     }
 
     /// The oracle answers for `[[ $a == \]]b ]]` and `[[ ""-foo == $a ]]`.
@@ -8868,6 +9684,11 @@ mod tests {
             "while [[ -y == ]#b ]]; do echo $x; done\n",
             "f() { [[ ]]#b -ef $1 ]]; }; f $x\n",
             "a=$1; [[ ( -y == ]]b || $a ) ]]; echo $x\n",
+            "a=$1; [[ $a ]] && [[ foo] ]]; echo $x\n",
+            "a=$1; [[ foo = \"$a\"] ]]; echo $x\n",
+            "a=$1; [ $a = foo] ]; echo $x\n",
+            // The oracle reads the pattern, and trips over `i$1`.
+            "a=$1; ((i$1 >= 0)); [[ $a == [\"$x\"] ]]\n",
         ] {
             assert_only_the_exact_findings_are_sanctioned(&runner, "bash", script);
         }
@@ -9499,6 +10320,9 @@ mod tests {
         assert_a_later_stop(&runner, "bash", "!;done", (1, 3));
         let script = "#!/bin/bash\n! # comment\necho $x\nfi\n";
         assert_a_later_stop(&runner, "bash", script, (4, 1));
+        // Busybox refuses the name too, and neither tool stops there.
+        let script = "Σ(){<<E\n`<<E<''\n``\nE";
+        assert_a_later_stop(&runner, "busybox", script, (4, 1));
         for (script, class) in [
             // Bash accepts this one, and only refuses the command in it when it runs that.
             ("`!;done`", "upstream-false-parse-error"),
@@ -9613,14 +10437,18 @@ mod tests {
             ("(#shellcheck disable=SC2\r0\n)", ""),
             // Behind a backslash in `${..}`.
             ("#!/bin/bash\necho \"${x#\\\r}\"\necho $y\n", ""),
-            ("#!/bin/sh\necho ${x#a\\\rb\\\r} ${x\\\r\"a\"}\n", ""),
+            // dash reads the second one, and refuses it when it runs.
+            (
+                "#!/bin/sh\necho ${x#a\\\rb\\\r} ${x\\\r\"a\"}\n",
+                "refused-when-it-runs",
+            ),
             ("cat <<E\n${x%\\\r}\nE\necho `echo ${x%\\\r}`\n", ""),
             ("#!/bin/zsh\necho ${x#\\\r}\n", "added-dialect"),
             ("i=0\necho ${x:\\\ri} ${x[\\\ri]}\necho $y\n", ""),
             // SC2004 looks for an operator in the expansion.
             (
                 "echo $(( ${v\\\r} + 1 ))\n(( ${v[\\\ri]} ))\n(( ${v~\\\r} ))\n",
-                "",
+                "refused-when-it-runs",
             ),
             // The oracle gives SC1019 for the argument of `-n`.
             ("[ -n \"${x#\\\r}\" ]\necho $y\n", ""),
@@ -10456,11 +11284,14 @@ mod tests {
             };
             let classes = sanctions(&port, &oracle, Some(&runner));
             let is_added = |name| script.starts_with(&format!("#!/bin/{name}"));
-            let expected: &[&str] = if ["osh", "yash", "zsh"].into_iter().any(is_added) {
-                &["letters-outside-ascii", "added-dialect"]
-            } else {
-                &["letters-outside-ascii"]
-            };
+            let mut expected = vec!["letters-outside-ascii"];
+            if ["osh", "yash", "zsh"].into_iter().any(is_added) {
+                expected.push("added-dialect");
+            }
+            // The name of the function is a finding of its own for yash.
+            if codes(&port).contains(&3033) {
+                expected.push("by-shell");
+            }
             assert_eq!(classes, expected, "{script}");
             assert_eq!(sanctions(&port, &oracle, None), [""; 0]);
             let any: Vec<i64> = port.iter().chain(&oracle).map(|k| k.code).collect();
@@ -10668,7 +11499,7 @@ mod tests {
     }
 
     /// Both tools read a function before any `(`, and give SC1065 for what is inside. A port that
-    /// takes no such letter gives the findings that it gives for `日`.
+    /// gives none has no letter to thank for it.
     #[test]
     fn a_letter_explains_no_refusal_of_a_function_with_parameters() {
         let Some(runner) = crate::oracle::test_oracle() else {
@@ -10683,7 +11514,8 @@ mod tests {
         ] {
             let (port, oracle) = both(script, None, &runner);
             assert_eq!(port, oracle, "{script}");
-            let (without_the_letter, _) = both(&script.replace(['é', 'É'], "日"), None, &runner);
+            let mut without_the_letter = port.clone();
+            without_the_letter.retain(|k| k.code != 1065);
             assert_ne!(without_the_letter, port, "{script}");
             let classes = sanctioned(
                 script,
@@ -10719,31 +11551,34 @@ mod tests {
     fn a_letter_changes_everywhere_but_in_the_name_of_a_function() {
         let script = "É() { ß=1; }; function  ǆ { É \"$É\" aÉ; }\nfunction\nǅ (\n)\n日=é";
         assert_eq!(
-            function_names_with_a_case(script),
+            function_names_with_a_case(Dialect::Bash, script),
             HashSet::from(["É", "ǆ", "ǅ"])
         );
         // A line can continue wherever a blank can stand.
         assert_eq!(
             function_names_with_a_case(
+                Dialect::Bash,
                 "a\\\né \\\n\t\\\n(\\\n ) { :; }\nfunction \\\n É { :; }\nß \\ \n()\nfunction\\\nǅ {"
             ),
             HashSet::from(["é", "É"])
         );
         // Both tools look for parameters after any `(`.
         assert_eq!(
-            function_names_with_a_case("é(a) { :; }; É \\\n(; ß=(a)"),
+            function_names_with_a_case(Dialect::Bash, "é(a) { :; }; É \\\n(; ß=(a)"),
             HashSet::from(["é", "É"])
         );
-        let names = function_names_with_a_case(script);
+        let names = function_names_with_a_case(Dialect::Bash, script);
         assert_eq!(
-            with_other_letters(script, &names, &[], None, |_| '日'),
+            with_other_letters(Dialect::Bash, script, &names, &[], None, |_| '日'),
             "É() { 日=1; }; function  ǆ { É \"$日\" a日; }\nfunction\nǅ (\n)\n日=日"
         );
         assert_eq!(
-            with_other_letters(script, &names, &[], None, neighbour_with_the_same_case),
+            with_other_letters(Dialect::Bash, script, &names, &[], None, |letter| {
+                neighbour_with_the_same_case(Dialect::Bash, letter)
+            }),
             "É() { à=1; }; function  ǆ { É \"$Ê\" aÊ; }\nfunction\nǅ (\n)\n日=ê"
         );
-        assert_eq!(neighbour_with_the_same_case('ÿ'), 'þ');
+        assert_eq!(neighbour_with_the_same_case(Dialect::Bash, 'ÿ'), 'þ');
         let script = "\\été \"\\$é\" \\é=é 'é'été a&é";
         let all = |dialect| ChangedLetters::all(script, dialect).expect("letters to change");
         assert_eq!(
@@ -10773,11 +11608,18 @@ mod tests {
             Some("é() { x=1 Y=$z日; }; é ${Y}")
         );
         // Two capital letters of one small letter, and a script with every ASCII letter.
-        assert!(unused_ascii_letters("Ǆ ǅ ǆ").is_none());
-        assert!(unused_ascii_letters("the quick brown fox jumps over the lazy dog é").is_none());
+        assert!(unused_ascii_letters(Dialect::Bash, "Ǆ ǅ ǆ").is_none());
+        assert!(
+            unused_ascii_letters(
+                Dialect::Bash,
+                "the quick brown fox jumps over the lazy dog é"
+            )
+            .is_none()
+        );
         // The name of a function is the name of a variable in these places.
         assert_eq!(
             with_other_letters(
+                Dialect::Bash,
                 "É=1 É+=2 É[1]=3; for  É in ${É} ${!É}; do É; done",
                 &HashSet::from(["É"]),
                 &[],

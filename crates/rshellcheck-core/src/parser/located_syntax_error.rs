@@ -287,6 +287,11 @@ impl Offsets {
         self.positions[index]
     }
 
+    /// The end of the text.
+    pub(super) fn last(&self) -> Position {
+        self.positions[self.positions.len() - 1]
+    }
+
     pub(super) fn byte_at(&self, index: usize) -> usize {
         self.bytes[index]
     }

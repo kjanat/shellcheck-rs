@@ -577,8 +577,10 @@ mod tests {
 
     #[test]
     fn added_dialect_scripts_that_change_options_keep_the_floor() {
-        assert!(keeps_floor_by_design("yash", "set -e; [ -o errexit ]\n"));
+        assert!(keeps_floor_by_design("yash", "set -f; [ -o errexit ]\n"));
         assert!(keeps_floor_by_design("yash", "set -o errtrace\n"));
+        // With these, the shell reads and runs each construct as it does without them.
+        assert!(!keeps_floor_by_design("yash", "set -e; [ -o errexit ]\n"));
         assert!(!keeps_floor_by_design("yash", "[ -o errexit ]\n"));
         assert!(!keeps_floor_by_design("sh", "set -e; [ -o errexit ]\n"));
     }

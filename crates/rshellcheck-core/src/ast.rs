@@ -426,6 +426,13 @@ pub enum InnerToken {
     T_Banged(Token),
     /// `T_BraceExpansion`: a `{a,b}` brace expansion.
     T_BraceExpansion(Vec<Token>),
+    /// The `() { ..; } a b` of zsh: a function without a name, which runs at once with those arguments.
+    T_AnonymousFunction {
+        /// The function body.
+        body: Token,
+        /// The words behind it, and the redirections before the last of them.
+        arguments: Vec<Token>,
+    },
     /// The `{ ..; } always { ..; }` of zsh. The second group runs also where the first one returns.
     T_Always {
         /// The group before `always`.
@@ -739,6 +746,7 @@ macro_rules! children_of {
         use InnerToken::T_Always;
         use InnerToken::T_AndIf;
         use InnerToken::T_Annotation;
+        use InnerToken::T_AnonymousFunction;
         use InnerToken::T_Arithmetic;
         use InnerToken::T_Array;
         use InnerToken::T_Assignment;
@@ -948,6 +956,12 @@ macro_rules! children_of {
             // therefore see nothing inside `coproc $(cmd) { ..; }`'s name.
             T_Function { body, .. } | T_CoProc { body, .. } | T_BatsTest { body, .. } => {
                 $visit(body)?;
+            }
+            T_AnonymousFunction { body, arguments } => {
+                $visit(body)?;
+                for child in arguments {
+                    $visit(child)?;
+                }
             }
             T_HereDoc { body, .. } => {
                 for child in body {

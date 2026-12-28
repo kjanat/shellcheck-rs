@@ -216,7 +216,7 @@ fn locals_inherit(params: &Parameters) -> bool {
     params.root.visit_preorder(&mut |t| {
         found = found
             || matches!(&*t.inner, InnerToken::T_SimpleCommand { .. })
-                && option_switch(t, "localvar_inherit", None) == Some(true)
+                && option_switch(params.dialect, t, "localvar_inherit", None) == Some(true)
                 && !path_iter(params, t).any(|t| runs_in_a_subshell(params, t));
     });
     found

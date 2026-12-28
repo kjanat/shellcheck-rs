@@ -586,7 +586,9 @@ fn positional_use(params: &Parameters, root: &Token) -> Vec<(String, Token, bool
     let is_scope = |t: &Token| {
         matches!(
             &*t.inner,
-            InnerToken::T_Function { .. } | InnerToken::T_Script { .. }
+            InnerToken::T_Function { .. }
+                | InnerToken::T_AnonymousFunction { .. }
+                | InnerToken::T_Script { .. }
         )
     };
     let open: std::cell::RefCell<Open> = std::cell::RefCell::default();

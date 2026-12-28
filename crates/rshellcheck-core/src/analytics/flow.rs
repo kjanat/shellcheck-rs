@@ -81,42 +81,79 @@ fn is_run_by_rc_common(root: &Token) -> bool {
         if line.split_whitespace().nth(1).is_some_and(|file| file == "/etc/rc.common"))
 }
 
-/// The names of `list` in a script that `/etc/rc.common` runs, and none in another.
-fn with_rc_common(root: &Token, list: &'static [&'static str]) -> &'static [&'static str] {
-    if is_run_by_rc_common(root) { list } else { &[] }
+/// What sets or reads a variable without its name in the script.
+#[derive(Clone, Copy)]
+struct Hidden {
+    /// Whether `/etc/rc.common` counts.
+    by_rc_common: bool,
+    /// Whether `eval`, a nameref, and what else gets the name as a text, count.
+    by_name: bool,
 }
+
+impl Hidden {
+    /// The names of `list` in a script that `/etc/rc.common` runs, and none in another.
+    fn in_rc_common(self, root: &Token, list: &'static [&'static str]) -> &'static [&'static str] {
+        if self.by_rc_common && is_run_by_rc_common(root) {
+            list
+        } else {
+            &[]
+        }
+    }
+}
+
+const ALL_HIDDEN: Hidden = Hidden {
+    by_rc_common: true,
+    by_name: true,
+};
 
 /// The SC2034, SC2153 and SC2154 that the port withholds in a script that `/etc/rc.common` runs.
 pub(super) fn withheld_in_rc_common(params: &Parameters, out: &mut Out) {
-    let root = &params.root;
-    if !is_run_by_rc_common(root) {
-        return;
+    if is_run_by_rc_common(&params.root) {
+        let hidden = Hidden {
+            by_rc_common: false,
+            ..ALL_HIDDEN
+        };
+        withheld_for(params, hidden, out);
     }
-    let (mut given, mut upstream) = (Out::new(), Out::new());
-    check_unused_assignments(params, root, &mut given);
-    check_unassigned_references(params, root, &mut given);
-    unused_assignments_except(params, root, &[], &mut upstream);
-    unassigned_references_except(params, root, &[], &mut upstream, false);
+}
+
+/// The SC2034, SC2153 and SC2154 that the port withholds because the script gets at the variable
+/// through its name.
+pub(super) fn withheld_by_name(params: &Parameters, out: &mut Out) {
+    let hidden = Hidden {
+        by_name: false,
+        ..ALL_HIDDEN
+    };
+    withheld_for(params, hidden, out);
+}
+
+/// The findings that `hidden` gives and the port does not.
+fn withheld_for(params: &Parameters, hidden: Hidden, out: &mut Out) {
+    let root = &params.root;
+    let findings = |hidden| {
+        let mut found = Out::new();
+        unused_assignments_except(params, root, hidden, &mut found);
+        unassigned_references_except(params, root, hidden, &mut found, false);
+        found
+    };
+    let given = findings(ALL_HIDDEN);
+    let others = findings(hidden);
     out.extend(
-        upstream
+        others
             .into_iter()
-            .filter(|warning| !given.contains(warning)),
+            .filter(|finding| !given.contains(finding)),
     );
 }
 
 pub(super) fn check_unused_assignments(params: &Parameters, root: &Token, out: &mut Out) {
-    unused_assignments_except(params, root, with_rc_common(root, READ_BY_RC_COMMON), out);
+    unused_assignments_except(params, root, ALL_HIDDEN, out);
 }
 
-fn unused_assignments_except(
-    params: &Parameters,
-    root: &Token,
-    read_elsewhere: &[&str],
-    out: &mut Out,
-) {
+fn unused_assignments_except(params: &Parameters, root: &Token, hidden: Hidden, out: &mut Out) {
     if params.has_allexport() {
         return;
     }
+    let read_elsewhere = hidden.in_rc_common(root, READ_BY_RC_COMMON);
     let flow = &params.variable_flow;
 
     // references: stripSuffix of every Reference name, plus internalVariables.
@@ -167,9 +204,15 @@ fn unused_assignments_except(
         return;
     }
     let names = unread.iter().map(|(name, _)| name.as_str()).collect();
-    let reached = reached_by_name(params, root, Access::Read, &names);
-    // An assignment to a reference sets the variable that it stands for.
-    let set_references = references_in_use(params, root, Access::Write);
+    let (reached, set_references) = if hidden.by_name {
+        (
+            reached_by_name(params, root, Access::Read, &names),
+            // An assignment to a reference sets the variable that it stands for.
+            references_in_use(params, root, Access::Write),
+        )
+    } else {
+        Default::default()
+    };
     for (name, (token, _)) in unread {
         if reached.contains(name.as_str()) || set_references.contains(name) {
             continue;
@@ -397,8 +440,9 @@ pub(super) fn check_set_e_suppressed(params: &Parameters, root: &Token, out: &mu
             );
         };
         // `errExitEnabled`: a substitution that re-enables it is fine.
-        let err_exit_enabled =
-            |t: &Token| params.has_inherit_errexit() || crate::analyzer_lib::contains_set_e(t);
+        let err_exit_enabled = |t: &Token| {
+            params.has_inherit_errexit() || crate::analyzer_lib::contains_set_e(params.dialect, t)
+        };
 
         // Walk child-then-parent up the path, as `go (child:parent:rest)` does.
         let path = get_path(params, cmd);
@@ -456,17 +500,17 @@ fn check_unassigned_references_impl(
     out: &mut Out,
     include_globals: bool,
 ) {
-    let set_elsewhere = with_rc_common(root, SET_BY_RC_COMMON);
-    unassigned_references_except(params, root, set_elsewhere, out, include_globals);
+    unassigned_references_except(params, root, ALL_HIDDEN, out, include_globals);
 }
 
 fn unassigned_references_except(
     params: &Parameters,
     root: &Token,
-    set_elsewhere: &[&str],
+    hidden: Hidden,
     out: &mut Out,
     include_globals: bool,
 ) {
+    let set_elsewhere = hidden.in_rc_common(root, SET_BY_RC_COMMON);
     let flow = &params.variable_flow;
 
     // read map (first occurrence wins), write set.
@@ -506,7 +550,11 @@ fn unassigned_references_except(
     };
     let unassigned: Vec<_> = read_map.iter().filter(is_unassigned).collect();
     let names = unassigned.iter().map(|(var, _)| var.as_str()).collect();
-    let reached = reached_by_name(params, root, Access::Write, &names);
+    let reached = if hidden.by_name {
+        reached_by_name(params, root, Access::Write, &names)
+    } else {
+        std::collections::HashSet::new()
+    };
     for (var, place) in unassigned {
         if reached.contains(var.as_str()) {
             continue;

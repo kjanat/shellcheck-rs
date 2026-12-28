@@ -51,6 +51,7 @@ use std::collections::HashMap;
 use crate::ast::InnerToken::T_Always;
 use crate::ast::InnerToken::T_AndIf;
 use crate::ast::InnerToken::T_Annotation;
+use crate::ast::InnerToken::T_AnonymousFunction;
 use crate::ast::InnerToken::T_Arithmetic;
 use crate::ast::InnerToken::T_Array;
 use crate::ast::InnerToken::T_Assignment;
@@ -888,14 +889,13 @@ impl Builder {
             T_AndIf { lhs, rhs } => self.build_and_if(stk, lhs, rhs).await,
             T_OrIf { lhs, rhs } => self.build_or_if(stk, lhs, rhs).await,
             T_Assignment { .. } => self.build_assignment(stk, None, t).await,
+            T_AnonymousFunction { body, arguments } => {
+                self.build_function_without_a_name(stk, t, body, arguments)
+                    .await
+            }
             T_Always { attempt, always } => self.build_always(stk, attempt, always).await,
             T_Backgrounded(b) | T_KshCoprocess(b) => self.build_background(stk, t, b).await,
-            T_Backticked(body) => {
-                self.subshell(stk, id, "`..` expansion", async |b, stk| {
-                    b.sequentially(stk, body).await
-                })
-                .await
-            }
+            T_Backticked(body) => self.build_expansion(stk, id, "`..` expansion", body).await,
             T_BatsTest { body, .. } => {
                 let commands = commands_for_locals(self.dialect, t);
                 self.build_bats_test(stk, id, commands, body).await
@@ -909,7 +909,7 @@ impl Builder {
 
             T_DollarArithmetic(arith) => self.build(stk, arith).await,
             T_DollarBraced { op, .. } => self.build_dollar_braced(stk, id, op).await,
-            T_DollarExpansion(body) => self.build_dollar_expansion(stk, id, body).await,
+            T_DollarExpansion(body) => self.build_expansion(stk, id, "$(..) expansion", body).await,
 
             T_FdRedirect { fd, target } if fd.starts_with('{') => {
                 self.build_fd_redirect(stk, id, fd, target).await
@@ -1155,8 +1155,15 @@ impl Builder {
             .await
     }
 
-    async fn build_dollar_expansion(&mut self, stk: &mut Stk, id: Id, body: &[Token]) -> Range {
-        self.subshell(stk, id, "$(..) expansion", async |b, stk| {
+    /// The commands of `$(..)` or backticks, which `reason` names.
+    async fn build_expansion(
+        &mut self,
+        stk: &mut Stk,
+        id: Id,
+        reason: &str,
+        body: &[Token],
+    ) -> Range {
+        self.subshell(stk, id, reason, async |b, stk| {
             b.sequentially(stk, body).await
         })
         .await
@@ -1200,6 +1207,22 @@ impl Builder {
         self.link_range(left, right);
         self.link_range(right, end);
         self.link_range(left, end)
+    }
+
+    /// `() { ..; } a b` of zsh: the function runs right away with these arguments.
+    async fn build_function_without_a_name(
+        &mut self,
+        stk: &mut Stk,
+        t: &Token,
+        body: &Token,
+        arguments: &[Token],
+    ) -> Range {
+        let arguments = self.sequentially(stk, arguments).await;
+        let commands = commands_for_locals(self.dialect, t);
+        let body = self
+            .with_function_scope(stk, commands, async |b, stk| b.build(stk, body).await)
+            .await;
+        self.link_range(arguments, body)
     }
 
     /// `{ ..; } always { ..; }`: in a function, a `return` or `exit` in the first group runs the

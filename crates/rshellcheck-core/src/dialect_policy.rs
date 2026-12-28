@@ -86,7 +86,9 @@ impl Dialect {
     #[must_use]
     pub fn lacks(self, code: i64) -> bool {
         match self {
-            Self::Bash | Self::Ksh => false,
+            Self::Bash => false,
+            // ksh93 refuses the whole script for `${a^}`.
+            Self::Ksh => code == 3059,
             // Process substitution came with 1.34.
             Self::BusyboxSh => !matches!(
                 code,

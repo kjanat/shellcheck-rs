@@ -40,6 +40,8 @@ pub struct Oracle {
     extended_analysis: std::cell::Cell<bool>,
     /// Why an [`Oracle::probe`] got no answer, until [`Oracle::take_unanswered_probe`].
     unanswered_probe: std::cell::RefCell<Option<String>>,
+    /// What [`Oracle::probe`] found.
+    probed: crate::recent::Recent<(Vec<Value>, i32)>,
     allowance: Allowance,
 }
 
@@ -351,6 +353,7 @@ impl Oracle {
             crashes: std::cell::RefCell::new(Vec::new()),
             extended_analysis: std::cell::Cell::new(true),
             unanswered_probe: std::cell::RefCell::new(None),
+            probed: crate::recent::Recent::new(),
             allowance: Allowance::DEFAULT,
         })
     }
@@ -677,22 +680,31 @@ impl Oracle {
     /// [`Oracle::take_unanswered_probe`]. Until that takes it, the oracle is
     /// not asked again: the script that the classes decide on stays undecided
     /// whatever it says, and an oracle that hangs takes a minute to say nothing.
+    /// It is asked once for an answer that it gave a moment ago.
     pub fn probe(
         &self,
-        name: &str,
+        base: &str,
         script: &str,
         shell: Option<&str>,
     ) -> Option<(Vec<Value>, i32)> {
         if self.unanswered_probe.borrow().is_some() {
             return None;
         }
-        let why = match self.run_named(name, script, shell, None) {
-            Ok((Some(comments), run)) if run.checked() => return Some((comments, run.code())),
-            Ok((_, run)) => run.failure(),
-            Err(why) => why,
+        let ask = || {
+            let name = format!("{}/{base}", self.name());
+            let why = match self.run_named(&name, script, shell, None) {
+                Ok((Some(comments), run)) if run.checked() => return Some((comments, run.code())),
+                Ok((_, run)) => run.failure(),
+                Err(why) => why,
+            };
+            *self.unanswered_probe.borrow_mut() = Some(why);
+            None
         };
-        *self.unanswered_probe.borrow_mut() = Some(why);
-        None
+        if self.extended_analysis.get() {
+            self.probed.answer(script, base, shell, ask)
+        } else {
+            ask()
+        }
     }
 
     /// Why a probe since the last call got no answer, if one did. The next probe
@@ -1413,7 +1425,7 @@ echo '{"comments":[]}'"#;
         ] {
             let dir = Scratch::new("probe");
             let o = fake_oracle(dir.path(), &format!("{report}; {then}")).with_allowance(allowance);
-            let answer = o.probe(&o.name(), "true\n", None);
+            let answer = o.probe("-", "true\n", None);
             assert_eq!(answer.is_some(), why.is_none(), "{then}");
             let recorded = o.take_unanswered_probe();
             assert_eq!(
