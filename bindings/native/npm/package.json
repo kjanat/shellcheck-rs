@@ -18,15 +18,13 @@
 	"type": "module",
 	"exports": {
 		".": "./index.mjs",
-		"./bin": "./bin.mjs",
+		"./bin": "./rshellcheck.mjs",
 		"./package.json": "./package.json",
 		"./platforms.json": "./platforms.json"
 	},
-	"bin": {
-		"rshellcheck": "bin.mjs"
-	},
+	"bin": "rshellcheck.mjs",
 	"files": [
-		"bin.mjs",
+		"rshellcheck.mjs",
 		"index.mjs",
 		"platforms.json",
 		"LICENSE",
