@@ -15,8 +15,8 @@ pub struct Builtins {
     pub echo_flags: &'static str,
     /// The letters of `set -x`.
     pub set_flags: &'static str,
-    /// The names of `set -o name`. zsh has some two hundred, in several spellings, and an empty list.
-    pub set_options: &'static [&'static str],
+    /// The names of `set -o name`.
+    pub set_options: Options,
     /// Whether `$'\t'` is a tab.
     pub ansi_c_quotes: bool,
     /// Of the variables that bash sets and POSIX does not have.
@@ -28,6 +28,23 @@ pub struct Builtins {
     pub single_brackets: &'static [&'static str],
     /// Those of `[[ .. ]]`.
     pub double_brackets: &'static [&'static str],
+}
+
+/// Names of `set -o name`.
+pub enum Options {
+    /// The shell has these.
+    Only(&'static [&'static str]),
+    /// The shell has some two hundred, in several spellings, and refuses these of bash.
+    AllBut(&'static [&'static str]),
+}
+
+impl Options {
+    pub fn contains(&self, name: &str) -> bool {
+        match self {
+            Self::Only(names) => names.contains(&name),
+            Self::AllBut(names) => !names.contains(&name),
+        }
+    }
 }
 
 impl Builtins {
@@ -81,7 +98,7 @@ const POSIX: Builtins = Builtins {
     ],
     echo_flags: "",
     set_flags: "abCefhmnuvxo",
-    set_options: &[
+    set_options: Options::Only(&[
         "allexport",
         "errexit",
         "ignoreeof",
@@ -96,7 +113,7 @@ const POSIX: Builtins = Builtins {
         "verbose",
         "vi",
         "xtrace",
-    ],
+    ]),
     ansi_c_quotes: true,
     variables: &[],
     traps: &[],
@@ -127,7 +144,15 @@ const ZSH: Builtins = Builtins {
     ],
     echo_flags: "neE",
     set_flags: "ABCDEFGHIJKLMNOPQRSTUVWXYadefghklnoprsuvwxy",
-    set_options: &[],
+    set_options: Options::AllBut(&[
+        "errtrace",
+        "functrace",
+        "history",
+        "interactive-comments",
+        "keyword",
+        "onecmd",
+        "posix",
+    ]),
     ansi_c_quotes: true,
     variables: &[
         "SHLVL",
@@ -183,7 +208,7 @@ const OSH: Builtins = Builtins {
     ],
     echo_flags: "ne",
     set_flags: "CEOaefhnouvx",
-    set_options: &[
+    set_options: Options::Only(&[
         "allexport",
         "emacs",
         "errexit",
@@ -198,7 +223,7 @@ const OSH: Builtins = Builtins {
         "verbose",
         "vi",
         "xtrace",
-    ],
+    ]),
     ansi_c_quotes: true,
     variables: &[
         "BASHPID",
@@ -267,7 +292,7 @@ const BRUSH: Builtins = Builtins {
     ],
     echo_flags: "neE",
     set_flags: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz",
-    set_options: &[
+    set_options: Options::Only(&[
         "allexport",
         "braceexpand",
         "emacs",
@@ -295,7 +320,7 @@ const BRUSH: Builtins = Builtins {
         "verbose",
         "vi",
         "xtrace",
-    ],
+    ]),
     ansi_c_quotes: true,
     variables: &[
         "SHLVL",
@@ -360,7 +385,7 @@ const MKSH: Builtins = Builtins {
     ],
     echo_flags: "neE",
     set_flags: "CUXabefhkmnopsuvx",
-    set_options: &[
+    set_options: Options::Only(&[
         "allexport",
         "bgnice",
         "braceexpand",
@@ -396,7 +421,7 @@ const MKSH: Builtins = Builtins {
         "vi-tabcomplete",
         "viraw",
         "xtrace",
-    ],
+    ]),
     ansi_c_quotes: true,
     variables: &[
         "BASHPID",
@@ -426,7 +451,7 @@ const OKSH: Builtins = Builtins {
     ],
     echo_flags: "neE",
     set_flags: "CXabefhkmnopsuvx",
-    set_options: &[
+    set_options: Options::Only(&[
         "allexport",
         "bgnice",
         "braceexpand",
@@ -462,7 +487,7 @@ const OKSH: Builtins = Builtins {
         "vi-tabcomplete",
         "viraw",
         "xtrace",
-    ],
+    ]),
     ansi_c_quotes: false,
     variables: &["RANDOM", "SECONDS"],
     traps: &["ERR", "SIG", "lowercase"],
@@ -485,7 +510,7 @@ const DASH: Builtins = Builtins {
     ],
     echo_flags: "n",
     set_flags: "CEIVabefimnosuvx",
-    set_options: &[
+    set_options: Options::Only(&[
         "allexport",
         "debug",
         "emacs",
@@ -503,7 +528,7 @@ const DASH: Builtins = Builtins {
         "verbose",
         "vi",
         "xtrace",
-    ],
+    ]),
     ansi_c_quotes: false,
     variables: &["_"],
     traps: &["lowercase"],
@@ -528,7 +553,7 @@ const BUSYBOX: Builtins = Builtins {
     ],
     echo_flags: "neE",
     set_flags: "CIabefmnouvx",
-    set_options: &[
+    set_options: Options::Only(&[
         "allexport",
         "errexit",
         "ignoreeof",
@@ -542,7 +567,7 @@ const BUSYBOX: Builtins = Builtins {
         "verbose",
         "vi",
         "xtrace",
-    ],
+    ]),
     ansi_c_quotes: true,
     variables: &["SHLVL", "HOSTNAME", "RANDOM", "_"],
     traps: &["SIG", "lowercase"],
@@ -570,7 +595,7 @@ const YASH: Builtins = Builtins {
     ],
     echo_flags: "",
     set_flags: "Cabcefhilmnosuvx",
-    set_options: &[
+    set_options: Options::Only(&[
         "allexport",
         "braceexpand",
         "caseglob",
@@ -610,7 +635,7 @@ const YASH: Builtins = Builtins {
         "unset",
         "verbose",
         "xtrace",
-    ],
+    ]),
     ansi_c_quotes: true,
     variables: &["RANDOM"],
     traps: &["SIG", "lowercase"],
@@ -632,7 +657,7 @@ const POSH: Builtins = Builtins {
     ],
     echo_flags: "n",
     set_flags: "Caefnouvx",
-    set_options: &[
+    set_options: Options::Only(&[
         "allexport",
         "errexit",
         "ignoreeof",
@@ -644,7 +669,7 @@ const POSH: Builtins = Builtins {
         "nounset",
         "verbose",
         "xtrace",
-    ],
+    ]),
     ansi_c_quotes: false,
     variables: &[],
     traps: &[],
@@ -669,7 +694,7 @@ const BOSH: Builtins = Builtins {
     ],
     echo_flags: "",
     set_flags: "CPVabefhkmnotuvx",
-    set_options: &[
+    set_options: Options::Only(&[
         "allexport",
         "bgnice",
         "errexit",
@@ -702,7 +727,7 @@ const BOSH: Builtins = Builtins {
         "verbose",
         "vi",
         "xtrace",
-    ],
+    ]),
     ansi_c_quotes: false,
     variables: &[],
     traps: &["ERR"],

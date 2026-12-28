@@ -1117,9 +1117,7 @@ fn check_set_options_rec(p: &Parameters, shell: &Builtins, args: &[(Id, String)]
             Next::Options => {
                 if let [.., (oid, opt), (_fid, flag)] = &args[..] {
                     if set_o_flag(flag, shell.set_flags) {
-                        if !shell.set_options.is_empty()
-                            && !shell.set_options.contains(&opt.as_str())
-                        {
+                        if !shell.set_options.contains(opt) {
                             warn_unlisted(
                                 out,
                                 p,
@@ -2354,6 +2352,24 @@ mod tests {
             ),
         ] {
             assert_eq!(shells_with(code, script), without, "SC{code}: {script}");
+        }
+    }
+
+    #[test]
+    fn zsh_refuses_some_options_of_bash() {
+        let without_zsh = |script: String| shells_with(3040, &script).contains("zsh");
+        for option in [
+            "errtrace",
+            "functrace",
+            "history",
+            "keyword",
+            "onecmd",
+            "posix",
+        ] {
+            assert!(without_zsh(format!("set -o {option}")), "{option}");
+        }
+        for option in ["pipefail", "extendedglob", "NO_CASE_GLOB", "physical"] {
+            assert!(!without_zsh(format!("set -o {option}")), "{option}");
         }
     }
 

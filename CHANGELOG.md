@@ -320,6 +320,7 @@
   So SC2030 and SC2031 now report `echo a | read -r x; echo "$x"` in `mksh`, and no longer in `zsh`.
 - `f() echo hi` and `f() [[ $1 ]]` are valid in `dash`, `ksh`, `zsh`, `mksh`, `bosh` and busybox,
   where they run. So are `&;` in `zsh`, `ksh` and `bosh`, and a `!` alone in `zsh`, `ksh` and `bosh`.
+- SC3040 also reports the options of bash that `zsh` refuses, such as `set -o posix`.
 - `{}` as the name of a command, as in `{} 2>/dev/null`, no longer ends the parse. Each shell reads
   it, and SC2288 reports it. Empty bodies such as `{ }`, `( )`, `do done` and `then fi`, empty
   conditions such as `while do`, and a `;` right after `then` or `do` are errors only in the shells

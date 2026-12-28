@@ -60,9 +60,10 @@ impl Policy {
 
     /// Whether to show a finding with `code`. The checks of the `SC30xx` codes ask the shell
     /// themselves. The options of zsh change what they are about, so with other options than the
-    /// default ones nothing is known.
+    /// default ones nothing is known. SC3040 is about the name of an option, and no option adds one.
     pub(crate) fn shows(self, dialect: Dialect, code: i64) -> bool {
         match code {
+            3040 => true,
             3001..=3099 => dialect != Dialect::Zsh || self != Self::Floor,
             _ => self.keeps(code),
         }
