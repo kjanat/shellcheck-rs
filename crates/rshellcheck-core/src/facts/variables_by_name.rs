@@ -163,8 +163,17 @@ impl<'a> Names<'a> {
                     Some(Value::any_parameter(value.scope))
                 });
                 let Some(value) = next.filter(|_| tried < MOST_TEXTS) else {
-                    if name.of != Use::Addition {
-                        self.add_reached(&name, &mut found);
+                    // What the script makes of a text that it doesn't show can still show something.
+                    let is_made = |piece: &Piece| matches!(piece, Piece::Made { .. });
+                    let names = if name.pieces.iter().any(is_made) {
+                        let names = name.with(|_| Some(vec![vec![Piece::Unknown]])).into_iter();
+                        let names = names.flat_map(|name| name.tidied(self, &mut codes));
+                        names.collect()
+                    } else {
+                        vec![name]
+                    };
+                    for name in names.iter().filter(|name| name.of != Use::Addition) {
+                        self.add_reached(name, &mut found);
                     }
                     continue;
                 };

@@ -8,6 +8,7 @@ pub mod expansions;
 pub mod last_commands;
 pub(crate) mod nested_indices;
 pub mod places;
+mod printed;
 pub(crate) mod pseudo_glob;
 pub(crate) mod references;
 pub mod set_and_shopt;

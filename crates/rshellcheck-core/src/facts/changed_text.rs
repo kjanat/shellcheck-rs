@@ -21,14 +21,7 @@ pub enum Change {
     Case { is_upper: bool, all: bool },
     /// `${name:1:2}`.
     Part { from: usize, length: Option<usize> },
-    /// `$(..)`, for what its commands print.
-    NoLineFeedsAtTheEnd,
-    /// What `echo` prints for a word such as `-n`: nothing. Any other word becomes [`NO_OPTION`].
-    NothingForAnOption,
 }
-
-/// A character that no text of a shell can have.
-pub const NO_OPTION: &str = "\0";
 
 /// `pattern` as a regular expression between two parts of one. Its stars take as much as they can, or
 /// as little. `None` for a pattern that needs more than this to read.
@@ -86,7 +79,8 @@ fn escaped(c: char) -> String {
 fn end_of_the_pattern(modifier: &str) -> Option<usize> {
     let pattern = after_an_index(modifier).strip_prefix('/')?;
     // The first one is the second `/` of `${name//pattern/text}`.
-    let end = pattern.get(1..)?.find('/')? + 1;
+    let first = pattern.chars().next()?.len_utf8();
+    let end = pattern[first..].find('/')? + first;
     Some(modifier.len() - pattern.len() + end)
 }
 
@@ -223,7 +217,7 @@ impl Change {
 
     /// Whether what it gives depends on every character of the text.
     pub const fn needs_all_of_the_text(&self) -> bool {
-        matches!(self, Self::Part { .. } | Self::NothingForAnOption)
+        matches!(self, Self::Part { .. })
     }
 
     /// What it makes of a text, with `new` where it takes something out. `None` where that depends on
@@ -253,14 +247,6 @@ impl Change {
                 let length = length.unwrap_or(usize::MAX);
                 text.chars().skip(*from).take(length).collect()
             }
-            Self::NothingForAnOption => {
-                let letters = text.strip_prefix('-').unwrap_or_default();
-                let is_an_option =
-                    !letters.is_empty() && letters.chars().all(|c| matches!(c, 'n' | 'e' | 'E'));
-                let printed = if is_an_option { "" } else { NO_OPTION };
-                printed.to_string()
-            }
-            Self::NoLineFeedsAtTheEnd => text.trim_end_matches('\n').to_string(),
         })
     }
 }
@@ -305,6 +291,9 @@ mod tests {
             ("a.b.c", "#*.", "b.c"),
             ("a.b.c", "%.*", "a.b"),
             ("a.b.c", "%%.*", "a"),
+            ("née", "/é/e", "nee"),
+            ("née", "//é/e", "nee"),
+            ("éé", "/é/", "é"),
         ] {
             let (modifier, new) = end_of_the_pattern(modifier).map_or((modifier, ""), |end| {
                 (&modifier[..end], &modifier[end + 1..])

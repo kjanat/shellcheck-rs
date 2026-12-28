@@ -1,6 +1,5 @@
 //! The texts that a word can give, as far as the script shows them.
 use crate::facts::changed_text::Change;
-use crate::facts::changed_text::NO_OPTION;
 use crate::facts::changed_text::before_the_new_text;
 use crate::facts::context::Parameters;
 use crate::facts::context::Placed;
@@ -10,12 +9,9 @@ use crate::facts::expansions::after_an_index;
 use crate::facts::expansions::get_braced_modifier;
 use crate::facts::expansions::get_braced_reference;
 use crate::facts::expansions::is_positional;
+use crate::facts::printed::Printers;
 use crate::facts::references::stands_for;
 use crate::facts::words::may_become_multiple_args;
-use crate::facts::words::will_become_multiple_args;
-use crate::script::commands::effective_arguments;
-use crate::script::commands::get_command;
-use crate::script::commands::get_command_name;
 use crate::script::literals::decode_escapes;
 use crate::script::literals::get_literal_string;
 use crate::script::literals::oversimplify_concat;
@@ -178,16 +174,43 @@ impl<'a> Value<'a> {
     }
 }
 
+/// What makes one text of others.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum By {
+    /// The text that it changes, and the new text in it.
+    Change(Change),
+    /// The words of the commands.
+    Printers(Printers),
+}
+
+impl By {
+    /// Whether what it gives depends on every character.
+    const fn needs_all_of_the_text(&self) -> bool {
+        match self {
+            Self::Change(change) => change.needs_all_of_the_text(),
+            Self::Printers(_) => false,
+        }
+    }
+
+    /// `None` where this doesn't know what it gives.
+    fn make(&self, from: &[String]) -> Option<String> {
+        match (self, from) {
+            (Self::Change(change), [text, new]) => change.make(text, new),
+            (Self::Change(_), _) => None,
+            (Self::Printers(printers), words) => printers.output(words),
+        }
+    }
+}
+
 /// A part of a text that the script puts together.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Piece<'a> {
     Text(String),
     Value(Value<'a>),
-    /// What an expansion does to a text, where that has a value in it, or the new text in it has one.
-    Changed {
-        text: Vec<Self>,
-        change: Change,
-        new: Vec<Self>,
+    /// What is made of other texts, where a value in them isn't filled in yet.
+    Made {
+        from: Vec<Vec<Self>>,
+        by: By,
     },
     /// A number, as `$#` gives.
     Number,
@@ -205,8 +228,8 @@ impl<'a> Piece<'a> {
     pub fn for_each_value(&self, f: &mut impl FnMut(&Value<'a>)) {
         match self {
             Self::Value(value) => f(value),
-            Self::Changed { text, new, .. } => {
-                for piece in text.iter().chain(new) {
+            Self::Made { from, .. } => {
+                for piece in from.iter().flatten() {
                     piece.for_each_value(f);
                 }
             }
@@ -218,8 +241,8 @@ impl<'a> Piece<'a> {
     pub fn value(&self, is_it: &impl Fn(&Value<'a>) -> bool) -> Option<&Value<'a>> {
         match self {
             Self::Value(value) => is_it(value).then_some(value),
-            Self::Changed { text, new, .. } => {
-                let mut pieces = text.iter().chain(new);
+            Self::Made { from, .. } => {
+                let mut pieces = from.iter().flatten();
                 pieces.find_map(|piece| piece.value(is_it))
             }
             Self::Text(_) | Self::Number | Self::Unknown | Self::Hidden => None,
@@ -233,21 +256,20 @@ pub type Text<'a> = Vec<Piece<'a>>;
 /// A script can give a word more texts than there is time for. The rest then counts as any text.
 pub const MOST_TEXTS: usize = 10_000;
 
-/// What `change` makes of the text, with `new` in the place of what it takes out. A value in them has to
-/// be filled in first.
-fn changed<'a>(text: Text<'a>, change: &Change, new: Text<'a>) -> Text<'a> {
-    let is_a_value = |piece: &Piece| matches!(piece, Piece::Value(_) | Piece::Changed { .. });
-    if text.iter().chain(&new).any(is_a_value) {
-        let change = change.clone();
-        return vec![Piece::Changed { text, change, new }];
+/// What `by` makes of the texts. A value in them has to be filled in first.
+fn made<'a>(from: Vec<Text<'a>>, by: &By) -> Text<'a> {
+    let is_a_value = |piece: &Piece| matches!(piece, Piece::Value(_) | Piece::Made { .. });
+    if from.iter().flatten().any(is_a_value) {
+        let by = by.clone();
+        return vec![Piece::Made { from, by }];
     }
-    if change.needs_all_of_the_text() && !text.iter().all(Piece::is_shown) {
+    if by.needs_all_of_the_text() && !from.iter().flatten().all(Piece::is_shown) {
         return vec![Piece::Hidden];
     }
     // Each piece that is no text gets a character that no name has.
     let mut others = HashMap::new();
     let mut signs = '\u{F0000}'..='\u{FFFFD}';
-    let mut with_signs = |pieces: Text<'a>| {
+    let with_signs = |pieces: Text<'a>| {
         let mut text = String::new();
         for piece in pieces {
             match piece {
@@ -261,10 +283,8 @@ fn changed<'a>(text: Text<'a>, change: &Change, new: Text<'a>) -> Text<'a> {
         }
         Some(text)
     };
-    let made = with_signs(text)
-        .zip(with_signs(new))
-        .and_then(|(text, new)| change.make(&text, &new));
-    let Some(made) = made else {
+    let from: Option<Vec<_>> = from.into_iter().map(with_signs).collect();
+    let Some(made) = from.and_then(|from| by.make(&from)) else {
         return vec![Piece::Hidden];
     };
     let mut pieces = Vec::new();
@@ -305,7 +325,7 @@ pub fn fits(pieces: &[Piece], text: &str) -> bool {
                 }
                 after
             }
-            Piece::Value(_) | Piece::Changed { .. } | Piece::Unknown | Piece::Hidden => {
+            Piece::Value(_) | Piece::Made { .. } | Piece::Unknown | Piece::Hidden => {
                 let is_end = |at: &usize| text.is_char_boundary(*at);
                 (first..=text.len()).filter(is_end).collect()
             }
@@ -321,8 +341,9 @@ pub fn filled_in<'a>(
 ) -> Vec<Text<'a>> {
     joined(pieces.iter().map(|piece| match piece {
         Piece::Value(value) => texts(value).unwrap_or_else(|| vec![vec![piece.clone()]]),
-        Piece::Changed { text, change, new } => {
-            all_changed(&filled_in(text, texts), change, &filled_in(new, texts))
+        Piece::Made { from, by } => {
+            let from = from.iter().map(|text| filled_in(text, texts));
+            all_made(from.collect(), by)
         }
         Piece::Text(_) | Piece::Number | Piece::Unknown | Piece::Hidden => {
             vec![vec![piece.clone()]]
@@ -330,18 +351,25 @@ pub fn filled_in<'a>(
     }))
 }
 
-/// What `change` makes of each of the texts, with each of the new ones.
-fn all_changed<'a>(texts: &[Text<'a>], change: &Change, new: &[Text<'a>]) -> Vec<Text<'a>> {
-    if texts.len() * new.len() > MOST_TEXTS {
+/// What `by` makes of the texts, for each way to take one of every part.
+fn all_made<'a>(from: Vec<Vec<Text<'a>>>, by: &By) -> Vec<Text<'a>> {
+    let ways = from.iter().map(Vec::len).try_fold(1, usize::checked_mul);
+    if ways.is_none_or(|ways| ways > MOST_TEXTS) {
         return vec![vec![Piece::Unknown]];
     }
-    let with_each = |text: &Text<'a>| {
-        let text = text.clone();
-        new.iter()
-            .map(move |new| changed(text.clone(), change, new.clone()))
-            .collect::<Vec<_>>()
-    };
-    texts.iter().flat_map(with_each).collect()
+    let mut taken = vec![Vec::new()];
+    for texts in from {
+        let with_each = |before: Vec<Text<'a>>| {
+            let with = |text: &Text<'a>| {
+                let mut taken = before.clone();
+                taken.push(text.clone());
+                taken
+            };
+            texts.iter().map(with).collect::<Vec<_>>()
+        };
+        taken = taken.into_iter().flat_map(with_each).collect();
+    }
+    taken.into_iter().map(|from| made(from, by)).collect()
 }
 
 /// A longer text counts as any text.
@@ -410,11 +438,10 @@ pub fn texts<'a>(params: &Parameters, word: &Token, scope: Scope<'a>) -> Vec<Tex
         InnerToken::T_DollarArithmetic(_) => vec![vec![Piece::Number]],
         InnerToken::T_DollarExpansion(body) | InnerToken::T_Backticked(body) => {
             let printed = printed_by(params, body, scope);
-            let printed = printed.unwrap_or_else(|| values_inside(params, word, scope));
-            printed
-                .into_iter()
-                .map(without_line_feeds_at_the_end)
-                .collect()
+            printed.unwrap_or_else(|| {
+                let inside = values_inside(params, word, scope);
+                all_made(vec![inside], &By::Printers(Printers::of_a_word()))
+            })
         }
         _ => values_inside(params, word, scope),
     }
@@ -436,150 +463,15 @@ fn values_inside<'a>(params: &Parameters, word: &Token, scope: Scope<'a>) -> Vec
     inside.into_iter().map(text).collect()
 }
 
-/// What `$(..)` makes of a text that its commands print.
-fn without_line_feeds_at_the_end(mut text: Text) -> Text {
-    let can_be_line_feeds = |piece: &Piece| match piece {
-        Piece::Text(shown) => shown.chars().all(|c| c == '\n'),
-        Piece::Number => false,
-        Piece::Value(_) | Piece::Changed { .. } | Piece::Unknown | Piece::Hidden => true,
-    };
-    let last = text.iter().rposition(|piece| !can_be_line_feeds(piece));
-    let mut end = text.split_off(last.map_or(0, |last| last + 1));
-    if let Some(Piece::Text(shown)) = text.last_mut() {
-        let line_feeds = shown.split_off(shown.trim_end_matches('\n').len());
-        end.insert(0, Piece::Text(line_feeds));
-    }
-    text.extend(changed(end, &Change::NoLineFeedsAtTheEnd, Vec::new()));
-    text
-}
-
-/// What these commands print, if each is an `echo` or `printf` without flags whose output follows from
-/// its words, or a `:`.
+/// What `$(..)` with these commands can give, if that follows from their words.
 fn printed_by<'a>(
     params: &Parameters,
     commands: &[Token],
     scope: Scope<'a>,
 ) -> Option<Vec<Text<'a>>> {
-    let parts: Option<Vec<_>> = commands
-        .iter()
-        .map(|command| printed_by_one(params, command, scope))
-        .collect();
-    Some(joined(parts?.into_iter().flatten()))
-}
-
-/// The parts of what the command prints.
-fn printed_by_one<'a>(
-    params: &Parameters,
-    command: &Token,
-    scope: Scope<'a>,
-) -> Option<Vec<Vec<Text<'a>>>> {
-    let command = match &*command.inner {
-        InnerToken::T_Pipeline { commands, .. } if commands.len() == 1 => &commands[0],
-        _ => command,
-    };
-    if matches!(&*command.inner, InnerToken::T_Redirecting { redirs, .. } if !redirs.is_empty()) {
-        return None;
-    }
-    let command = get_command(command)?;
-    let name = get_command_name(command)?;
-    let words = effective_arguments(command);
-    // The other shells read an escape in the words of `echo`, and an array gives any number of words.
-    let is_plain = |word: &Token| {
-        !will_become_multiple_args(word) && !oversimplify_concat(word).contains('\\')
-    };
-    if params.function_names().contains(&name) {
-        return None;
-    }
-    let mut parts = Vec::new();
-    match (name.as_str(), words) {
-        (":", _) => {}
-        ("echo", words) if words.iter().all(is_plain) => {
-            let words = words.iter().map(|word| texts(params, word, scope));
-            parts.push(echoed(&words.collect::<Vec<_>>()));
-        }
-        ("printf", [format, words @ ..]) if words.iter().all(is_plain) => {
-            let format = get_literal_string(format)?;
-            if format.starts_with('-') {
-                return None;
-            }
-            let mut words = words.iter();
-            loop {
-                let left = words.len();
-                parts.extend(formatted(params, &format, &mut words, scope)?);
-                // The format starts again for the words that are left.
-                if words.len() == 0 || words.len() == left {
-                    break;
-                }
-            }
-        }
-        _ => return None,
-    }
-    Some(parts)
-}
-
-/// What `echo` prints for words with these texts. A word at the start can be an option such as `-n`, also
-/// one from a variable, and is then not printed.
-fn echoed<'a>(words: &[Vec<Text<'a>>]) -> Vec<Text<'a>> {
-    let shown = |text: &str| vec![vec![Piece::Text(text.to_string())]];
-    let mut printed = Vec::new();
-    let mut options = vec![Vec::new()];
-    for start in 0..=words.len() {
-        let mut parts = vec![options.clone()];
-        for (index, word) in words[start..].iter().enumerate() {
-            if index > 0 {
-                parts.push(shown(" "));
-            }
-            parts.push(word.clone());
-        }
-        // `-n` also takes the line feed at the end.
-        if start > 0 {
-            printed.extend(joined(parts.iter().cloned()));
-        }
-        parts.push(shown("\n"));
-        printed.extend(joined(parts.into_iter()));
-        let Some(word) = words.get(start) else {
-            break;
-        };
-        let word = all_changed(word, &Change::NothingForAnOption, &[Vec::new()]);
-        options = joined([options, word].into_iter());
-        options.retain(|text| !text.contains(&Piece::Text(NO_OPTION.to_string())));
-        if options.is_empty() {
-            break;
-        }
-    }
-    printed
-}
-
-/// The parts of what `printf` prints for `format`, which takes its values from `words`. `None` if it has
-/// something else than `%s`, `%d`, `%i` and `%%`.
-fn formatted<'a>(
-    params: &Parameters,
-    format: &str,
-    words: &mut std::slice::Iter<Token>,
-    scope: Scope<'a>,
-) -> Option<Vec<Vec<Text<'a>>>> {
-    // `\x25` prints a `%`, and takes no value.
-    let shown = |text: &str| vec![vec![Piece::Text(decode_escapes(text))]];
-    let mut parts = Vec::new();
-    let mut left = format;
-    while let Some((before, behind)) = left.split_once('%') {
-        parts.push(shown(before));
-        let sign = behind.chars().next()?;
-        parts.push(match sign {
-            '%' => shown("%"),
-            's' => words
-                .next()
-                .map_or_else(|| shown(""), |word| texts(params, word, scope)),
-            'd' | 'i' => {
-                words.next();
-                vec![vec![Piece::Number]]
-            }
-            _ => return None,
-        });
-        left = &behind[1..];
-    }
-    parts.push(shown(left));
-    Some(parts)
+    let (printers, words) = Printers::of(params, commands)?;
+    let words = words.into_iter().map(|word| texts(params, word, scope));
+    Some(all_made(words.collect(), &By::Printers(printers)))
 }
 
 /// The texts that `t`, a `${..}` with the parts `op`, can give.
@@ -660,7 +552,7 @@ fn changed_values<'a>(
     };
     match change {
         Ok(None) => values.collect(),
-        Ok(Some(change)) => all_changed(&values.collect::<Vec<_>>(), &change, &new),
+        Ok(Some(change)) => all_made(vec![values.collect(), new], &By::Change(change)),
         Err(()) => vec![vec![Piece::Hidden]],
     }
 }

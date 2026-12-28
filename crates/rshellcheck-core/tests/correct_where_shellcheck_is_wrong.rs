@@ -4074,6 +4074,28 @@ fn a_name_can_come_from_the_output_of_echo_and_printf() {
             "n=m; printf -v \"$(printf '%s' \"$n\" | tr a-z a-z)\" 5",
             true,
         ),
+        // The escapes and options count for the text that a variable holds.
+        ("printf -v \"$(printf '\\0m')\" 5", true),
+        ("n='m=5\\x20true'; eval \"$(echo -e \"$n\")\"", false),
+        ("n='m=5\\x20true'; eval \"$(echo -n \"$n\")\"", true),
+        (
+            "n='m=5\\x20true' f=-e; eval \"$(echo \"$f\" \"$n\")\"",
+            false,
+        ),
+        ("n='x\\nm=5'; eval \"$(echo -e \"$n\")\"", true),
+        ("n='x\\nm=5'; eval \"$(echo \"$n\")\"", false),
+        ("n='x\\nm=5'; eval \"$(echo -e -E \"$n\")\"", false),
+        ("n='%s'; printf -v \"$(printf \"$n\" m)\" 5", true),
+        ("n='\\x6d'; printf -v \"$(printf '%b' \"$n\")\" 5", true),
+        ("n='\\x6d'; printf -v \"$(printf '%s' \"$n\")\" 5", false),
+        ("n=m; eval \"$(printf '%s=%q' \"$n\" 'a b')\"", true),
+        ("n='x;m=5'; eval \"$(printf 'y=%s' \"$n\")\"", true),
+        ("n='x;m=5'; eval \"$(printf 'y=%q' \"$n\")\"", false),
+        // The arguments of a function.
+        ("f() { eval \"$(echo \"$1=5\")\"; }; f m", true),
+        ("f() { eval \"$(echo \"$1=5\")\"; }; f x", false),
+        ("f() { eval \"$(echo \"x$1=5\")\"; }; f \"$@\"", false),
+        ("n=é; printf -v \"${n/é/m}\" 5", true),
     ]);
 }
 
