@@ -23,6 +23,8 @@ use crate::cfg::get_gnu_opts;
 use crate::cfg::is_variable_char;
 use crate::cfg::is_variable_name;
 use crate::cfg::may_become_multiple_args;
+use crate::data::CLOSING_KEYWORDS;
+use crate::data::DECLARATION_COMMANDS;
 use crate::dialect::Dialect;
 use std::cell::LazyCell;
 use std::collections::HashMap;
@@ -483,14 +485,63 @@ impl<'a> Name<'a> {
 /// What stands for a value in a text.
 const VALUE: char = '\0';
 
-/// Whether code can set the variable whose name stands between these texts.
+/// The words of the last command in `code`, and the start of a word that isn't finished yet.
+fn last_command(code: &str) -> (Vec<String>, String) {
+    // Each command that a `(` interrupts goes on behind the `)`.
+    let mut interrupted = Vec::new();
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut quote = None;
+    let mut characters = code.chars();
+    while let Some(c) = characters.next() {
+        if c == '\\' && quote != Some('\'') {
+            word.push(c);
+            word.extend(characters.next());
+            continue;
+        }
+        if quote.is_some() || matches!(c, '\'' | '"') {
+            if quote.is_none_or(|quote| quote == c) {
+                quote = quote.is_none().then_some(c);
+            }
+            word.push(c);
+            continue;
+        }
+        match c {
+            '(' => interrupted.push((std::mem::take(&mut words), std::mem::take(&mut word))),
+            ')' => {
+                let is_empty = words.is_empty() && word.is_empty();
+                // In `case`, a `)` has no `(`.
+                (words, word) = interrupted.pop().unwrap_or_default();
+                if is_empty && !word.ends_with(['=', '$']) {
+                    // `f()` has a command behind it.
+                    (words, word) = Default::default();
+                }
+            }
+            ';' | '&' | '|' | '\n' | '`' => (words, word) = Default::default(),
+            '{' | '}' if word.is_empty() => words.clear(),
+            c if c.is_whitespace() => {
+                if !word.is_empty() {
+                    words.push(std::mem::take(&mut word));
+                }
+            }
+            c => word.push(c),
+        }
+    }
+    (words, word)
+}
+
+/// Whether code can set the variable whose name stands between these texts. A name that is not
+/// `is_shown` holds a value, which can also be more than the name.
 fn can_set(before: &str, after: &str, is_shown: bool) -> bool {
     let is_assigned = after.starts_with(['=', '[']) || after.starts_with("+=");
-    if is_shown {
-        return is_assigned && !before.ends_with(['$', '{']) || before.len() + after.len() == 0;
-    }
-    if before.contains("((") {
+    let is_in_arithmetic = before
+        .rsplit_once("((")
+        .is_some_and(|(_, inside)| !inside.contains("))"));
+    if is_shown && before.len() + after.len() == 0 {
         return true;
+    }
+    if is_in_arithmetic {
+        return !is_shown || is_assigned && !before.ends_with(['$', '{']);
     }
     if before.ends_with('$') {
         return false;
@@ -498,15 +549,36 @@ fn can_set(before: &str, after: &str, is_shown: bool) -> bool {
     if before.trim_end_matches(['#', '!']).ends_with("${") {
         return after.starts_with('=') || after.starts_with(":=");
     }
-    let command = before.rsplit([';', '&', '|', '\n', '(', ')', '{', '}', '`']);
-    let command = command.map(str::trim_start).next().unwrap_or_default();
-    let mut words = command.split_whitespace();
-    match words.next() {
-        None => true,
-        Some("echo" | "test" | "[" | "[[") => false,
-        Some("printf") => words.any(|word| word.starts_with("-v")),
+    let (words, start) = last_command(before);
+    let is_assignment = |word: &str| {
+        let name = word.split_once('=').map(|(name, _)| name);
+        name.is_some_and(|name| !name.contains(['"', '\'', '$', '-', '/']))
+    };
+    let is_before_a_command = |word: &&String| {
+        let word = word.as_str();
+        let runs_the_next = matches!(
+            word,
+            "if" | "while" | "until" | "!" | "time" | "command" | "builtin"
+        );
+        runs_the_next || CLOSING_KEYWORDS.contains(&word) || is_assignment(word)
+    };
+    let mut words = words.iter().skip_while(is_before_a_command);
+    let inside = start.trim_start_matches(['"', '\'']);
+    let is_a_word = inside.is_empty();
+    match words.next().map(String::as_str) {
         // `x=` only names the variable before it.
-        Some(first) => first != command || !first.contains('='),
+        None if is_shown => start.is_empty() && is_assigned,
+        None => !start.contains('='),
+        Some("echo" | "test" | "[" | "[[") => false,
+        Some("for" | "select") => is_a_word && words.next().is_none(),
+        Some("printf") => {
+            start.starts_with("-v") || is_a_word && words.last().is_some_and(|word| word == "-v")
+        }
+        Some("read" | "mapfile" | "readarray" | "getopts") => !is_shown || is_a_word,
+        Some("eval" | "trap") if start.len() > inside.len() => can_set(inside, after, is_shown),
+        Some("eval" | "trap" | "let") => !is_shown || is_assigned,
+        Some(name) if DECLARATION_COMMANDS.contains(&name) => !is_shown || is_assigned && is_a_word,
+        Some(_) => !is_shown,
     }
 }
 
