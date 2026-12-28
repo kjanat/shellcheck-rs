@@ -81,7 +81,7 @@ pub fn fix_append(f1: &Fix, f2: &Fix) -> Fix {
 /// right side on overlap).
 ///
 /// The result equals a fold of [`fix_append`]. The accumulated fix is never
-/// copied, and [`Reach`] answers each overlap test in logarithmic time.
+/// copied, and each overlap test takes logarithmic time.
 #[must_use]
 pub fn fix_mconcat(fixes: &[Fix]) -> Fix {
     let mut reach = Reach::default();
