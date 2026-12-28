@@ -17,10 +17,30 @@ use crate::script::literals::get_literal_string_def;
 use crate::script::literals::get_literal_string_ext;
 use crate::script::names::is_variable_char;
 use crate::script::names::is_variable_name;
+use crate::script::tree::AssignmentMode;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
 use crate::shells::dialect::Dialect;
 use crate::shells::known_commands::FLAG_DEFINITIONS;
+
+/// The assignments `a=x` of a command without a name, each with the variable and its value.
+pub(crate) fn values_of_variables(t: &Token) -> impl Iterator<Item = (&Token, &str, &Token)> {
+    let assignments = match &*t.inner {
+        InnerToken::T_SimpleCommand { assignments, words } if words.is_empty() => &assignments[..],
+        _ => &[],
+    };
+    assignments
+        .iter()
+        .filter_map(|assignment| match &*assignment.inner {
+            InnerToken::T_Assignment {
+                mode: AssignmentMode::Assign,
+                var,
+                indices,
+                value,
+            } if indices.is_empty() => Some((assignment, var.as_str(), value)),
+            _ => None,
+        })
+}
 
 /// Whether a command makes the variables that it names local to a function.
 pub(crate) fn makes_local(params: &Parameters, command: &Token) -> bool {

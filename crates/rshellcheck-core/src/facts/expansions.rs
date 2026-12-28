@@ -1,6 +1,7 @@
 //! What is inside `${..}`: the name, the index and what follows them.
 use crate::facts::words::oversimplify_concat;
 use crate::regex_lib::mk_regex;
+use crate::script::literals::get_word_parts;
 use crate::script::names::is_special_variable_char;
 use crate::script::names::is_variable_char;
 use crate::script::names::is_variable_start_char;
@@ -8,6 +9,38 @@ use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
 use crate::shells::dialect::Dialect;
 use regex::Regex;
+
+/// `getUnmodifiedParameterExpansion`.
+pub(crate) fn get_unmodified_parameter_expansion(dialect: Dialect, t: &Token) -> Option<String> {
+    if let InnerToken::T_DollarBraced { op, .. } = &*t.inner {
+        let str = oversimplify_concat(op);
+        if get_braced_reference(dialect, &str) == str {
+            Some(str)
+        } else {
+            None
+        }
+    } else {
+        None
+    }
+}
+
+/// `getSingleUnmodifiedBracedString`.
+pub(crate) fn get_single_unmodified_braced_string(
+    dialect: Dialect,
+    word: &Token,
+) -> Option<String> {
+    let parts = get_word_parts(word);
+    if parts.len() == 1
+        && let InnerToken::T_DollarBraced { op, .. } = &*parts[0].inner
+    {
+        let contents = oversimplify_concat(op);
+        let name = get_braced_reference(dialect, &contents);
+        if contents == name {
+            return Some(contents);
+        }
+    }
+    None
+}
 
 // predicates for SC2086
 

@@ -63,7 +63,8 @@ checks/              What is wrong with it?
   quoting/  variables/  conditions/  commands/  loops/
   pipes/  functions/  arithmetic/  portability/
   finding.rs           a finding and its fix
-  registry.rs          the checks to run
+  registry.rs          all checks, in the order in which they run
+  optional.rs          the checks that a user can turn on
 
 report/              How do we tell the user?
                        positions, ignored codes, order

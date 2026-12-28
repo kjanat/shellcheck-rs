@@ -10,6 +10,15 @@ use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
 use std::collections::HashMap;
 
+/// `arguments`: the words after the command name.
+pub(crate) fn word_args(words: &[Token]) -> &[Token] {
+    &words[1..]
+}
+
+pub(crate) fn word_flags(words: &[Token]) -> Vec<(&Token, String)> {
+    get_flags_until_args(&|x| x == "--", word_args(words))
+}
+
 /// `getFlagsUntil stopCondition`: turn a simple command's arguments into
 /// `(token, flag)` pairs the way `ASTLib` does — `-avz` yields `a`, `v`, `z`;
 /// `--bar=baz` yields `bar`; a non-flag argument yields `""`. From the first

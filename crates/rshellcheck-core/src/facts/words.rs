@@ -1,11 +1,78 @@
 //! What a word can become: its text, its wildcards, and whether it splits (`ShellCheck.ASTLib`).
 use crate::facts::context::Parameters;
+use crate::facts::expansions::get_unmodified_parameter_expansion;
+use crate::script::literals::get_unquoted_literal;
 use crate::script::literals::get_word_parts;
 use crate::script::literals::is_array_expansion;
 use crate::script::literals::is_command_substitution;
 use crate::script::tree::ConditionType;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
+use crate::shells::dialect::Dialect;
+
+pub(crate) fn is_number(
+    dialect: Dialect,
+    state: &crate::facts::data_flow::ProgramState,
+    word: &Token,
+) -> bool {
+    let unquoted_literal = get_unquoted_literal(word);
+    let is_empty = unquoted_literal.as_deref() == Some("");
+    let is_unquoted_number = !is_empty
+        && unquoted_literal
+            .as_ref()
+            .is_some_and(|s| s.chars().all(|c| c.is_ascii_digit()));
+    let is_numerical_variable_name = unquoted_literal
+        .as_ref()
+        .and_then(|str| state.variable_may_be_assigned_integer(str))
+        .unwrap_or(false);
+    let is_numerical_variable_expansion = match &*word.inner {
+        InnerToken::T_NormalWord(parts) if parts.len() == 1 => {
+            get_unmodified_parameter_expansion(dialect, &parts[0])
+                .and_then(|str| state.variable_may_be_assigned_integer(&str))
+                .unwrap_or(false)
+        }
+        _ => false,
+    };
+    is_unquoted_number || is_numerical_variable_name || is_numerical_variable_expansion
+}
+
+/// `isQuoteFreeContext` with `strict = True` (so for/select contexts are NOT
+/// treated as quoting).
+fn is_quote_free_context_strict(params: &Parameters, t: &Token) -> Option<bool> {
+    use ConditionType::DoubleBracket;
+    match &*t.inner {
+        InnerToken::TC_Nullary {
+            typ: DoubleBracket, ..
+        }
+        | InnerToken::TC_Unary {
+            typ: DoubleBracket, ..
+        }
+        | InnerToken::TC_Binary {
+            typ: DoubleBracket, ..
+        }
+        | InnerToken::TA_Sequence(_)
+        | InnerToken::T_Arithmetic(_)
+        | InnerToken::T_DoubleQuoted(_)
+        | InnerToken::T_DollarDoubleQuoted(_)
+        | InnerToken::T_CaseExpression { .. }
+        | InnerToken::T_HereDoc { .. }
+        | InnerToken::T_DollarBraced { .. } => Some(true),
+        InnerToken::T_Assignment { .. } => Some(assignment_is_quoting(params, t)),
+        InnerToken::T_Redirecting { .. }
+        // strict = True.
+        | InnerToken::T_ForIn { .. }
+        | InnerToken::T_SelectIn { .. } => Some(false),
+        _ => None,
+    }
+}
+
+pub(crate) fn is_strictly_quote_free(params: &Parameters, t: &Token) -> bool {
+    // msum over the ancestors (NE.tail of getPath): first `Just` wins.
+    is_quote_free_element(params, t)
+        || params.first_decision(&params.strict_quote_free_contexts, params.parent(t), |a| {
+            is_quote_free_context_strict(params, a)
+        })
+}
 
 /// `getWordParts`.
 pub(crate) fn word_parts(t: &Token) -> Vec<&Token> {
@@ -565,7 +632,41 @@ pub(crate) fn mbma_f(quoted: bool, t: &Token) -> bool {
 mod tests {
     use super::is_quote_free;
     use super::is_quote_free_context;
+    use super::is_quote_free_context_strict;
     use super::is_quote_free_element;
+    use super::is_strictly_quote_free;
+    use crate::interface::Shell;
+    use crate::test_support::QUOTE_CONTEXTS;
+    use crate::test_support::params_for_shell;
+
+    #[test]
+    fn is_strictly_quote_free_equals_the_plain_climb() {
+        for shell in [Shell::Bash, Shell::Sh] {
+            let params = params_for_shell(QUOTE_CONTEXTS, shell);
+            let climb = |t| {
+                if is_quote_free_element(&params, t) {
+                    return true;
+                }
+                let mut cur = t;
+                while let Some(p) = params.parent(cur) {
+                    if let Some(v) = is_quote_free_context_strict(&params, p) {
+                        return v;
+                    }
+                    cur = p;
+                }
+                false
+            };
+            let (mut free, mut bound) = (0, 0);
+            for _ in 0..2 {
+                for t in params.id_map.values() {
+                    let expected = climb(t);
+                    assert_eq!(is_strictly_quote_free(&params, t), expected, "{t:?}");
+                    if expected { free += 1 } else { bound += 1 }
+                }
+            }
+            assert!(free > 20 && bound > 20);
+        }
+    }
 
     #[test]
     fn is_quote_free_equals_the_plain_climb() {

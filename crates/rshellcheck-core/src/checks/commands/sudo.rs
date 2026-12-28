@@ -1,4 +1,7 @@
-//! Privilege-elevation checks (sudo/doas/run0) from `ShellCheck.Checks.Commands`.
+//! `sudo`, `doas` and `run0`: redirections and builtins that stay outside.
+//!
+//! SC2024, SC2232
+
 use super::CommandCheck;
 use super::CommandName::Basename;
 use crate::checks::finding::Out;
@@ -13,7 +16,7 @@ use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
 use crate::shells::known_commands::DECLARATION_COMMANDS;
 
-pub(super) fn check_sudo_args(cmd: &'static str) -> CommandCheck {
+pub fn check_sudo_args(cmd: &'static str) -> CommandCheck {
     CommandCheck::new(Basename(cmd), move |_params, te, out| {
         let Some(opts) = get_bsd_opts("vAknSbEHPa:g:h:p:u:c:T:r:", arguments(te)) else {
             return;
@@ -39,7 +42,7 @@ pub(super) fn check_sudo_args(cmd: &'static str) -> CommandCheck {
 /// `checkSudoRedirect cmd` for each of `privilegeElevationCommands`: a
 /// redirect on the enclosing `T_Redirecting` applies to the shell, not the
 /// elevated command.
-pub(super) fn check_sudo_redirect(cmd: &'static str) -> CommandCheck {
+pub fn check_sudo_redirect(cmd: &'static str) -> CommandCheck {
     CommandCheck::new(Basename(cmd), move |params, t, out| {
         let Some(t_redir) = get_closest_command(params, t) else {
             return;
@@ -143,8 +146,6 @@ mod tests {
             "run0 cmd > /dev/null 2>&1"
         ));
     }
-
-    // checkSudoArgs
 
     #[test]
     fn prop_checkSudoArgs1() {

@@ -28,6 +28,58 @@ use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
 use crate::shells::dialect::Dialect;
 
+/// Whether the shebang is `#!/bin/sh /etc/rc.common`.
+fn is_run_by_rc_common(root: &Token) -> bool {
+    let script = match &*root.inner {
+        InnerToken::T_Annotation { token, .. } => token,
+        _ => root,
+    };
+    let InnerToken::T_Script { shebang, .. } = &*script.inner else {
+        return false;
+    };
+    matches!(&*shebang.inner, InnerToken::T_Literal(line)
+        if line.split_whitespace().nth(1).is_some_and(|file| file == "/etc/rc.common"))
+}
+
+/// What sets or reads a variable without its name in the script.
+#[derive(Clone, Copy)]
+pub(crate) struct Hidden {
+    /// Whether `/etc/rc.common` counts.
+    by_rc_common: bool,
+    /// Whether `eval`, a nameref, and what else gets the name as a text, count.
+    pub(crate) by_name: bool,
+}
+
+impl Hidden {
+    /// The names of `list` in a script that `/etc/rc.common` runs, and none in another.
+    pub(crate) fn in_rc_common(
+        self,
+        root: &Token,
+        list: &'static [&'static str],
+    ) -> &'static [&'static str] {
+        if self.by_rc_common && is_run_by_rc_common(root) {
+            list
+        } else {
+            &[]
+        }
+    }
+}
+
+pub(crate) const ALL_HIDDEN: Hidden = Hidden {
+    by_rc_common: true,
+    by_name: true,
+};
+
+pub(crate) const HIDDEN_BY_RC_COMMON: Hidden = Hidden {
+    by_rc_common: true,
+    by_name: false,
+};
+
+pub(crate) const HIDDEN_BY_NAME: Hidden = Hidden {
+    by_rc_common: false,
+    by_name: true,
+};
+
 // Linear variable-flow model (`ShellCheck.AnalyzerLib`)
 
 /// `data Scope = SubshellScope String | NoneScope`.

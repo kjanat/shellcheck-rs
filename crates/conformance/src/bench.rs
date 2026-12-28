@@ -10,7 +10,7 @@
 //! | `maps`         | `context::build_maps`      — the id/parent maps         |
 //! | `cfg`          | `analyze_control_flow` — graph + dataflow |
 //! | `params-other` | the rest of `make_parameters` (mostly `variableFlow`)   |
-//! | `checks`       | `analytics::analyze_with` — the tree and node walks     |
+//! | `checks`       | `registry::analyze_with` — the tree and node walks     |
 //! | `resolve`      | `checkScript`'s positioning, filter, nub and sort       |
 //!
 //! `maps` and `cfg` are timed by running the same pure functions the real
@@ -29,7 +29,7 @@ use std::path::Path;
 use std::time::Duration;
 use std::time::Instant;
 
-use rshellcheck_core::analytics;
+use rshellcheck_core::checks::registry;
 use rshellcheck_core::facts::context;
 use rshellcheck_core::facts::control_flow::CFGParameters;
 use rshellcheck_core::facts::data_flow::analyze_control_flow;
@@ -154,7 +154,7 @@ fn time_port(script: &str, filename: &str) -> Result<Split, String> {
 
     // Phase 5: the check walks.
     let t4 = Instant::now();
-    let analysis = analytics::analyze_with(&params, &[]);
+    let analysis = registry::analyze_with(&params, &[]);
     let d_checks = t4.elapsed();
     let n = analysis.len();
     drop(params);

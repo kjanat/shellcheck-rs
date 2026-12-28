@@ -1,7 +1,8 @@
 //! Port of `ShellCheck.Checker`: the parse -> analyze -> resolve -> filter ->
 //! sort pipeline that turns a [`CheckSpec`] into a [`CheckResult`].
 
-use crate::analytics;
+use crate::checks::optional;
+use crate::checks::registry;
 use crate::facts::context::Parameters;
 use crate::facts::context::get_enable_directives;
 use crate::facts::context::make_parameters_as;
@@ -136,7 +137,7 @@ impl<'spec> ParsedScript<'spec> {
 
         // Keep upstream-compatible wording by default; callers can opt into more
         // useful fatal-error context without changing diagnostic codes or spans.
-        let clarify = analytics::optional_checks::clarify_parse_errors_enabled;
+        let clarify = optional::clarify_parse_errors_enabled;
         let clarify_enabled = spec.optional_checks.iter().any(|name| clarify(name))
             || spec.rc.as_ref().is_some_and(|rc| {
                 rc.annotations.iter().any(
@@ -165,7 +166,7 @@ impl<'spec> ParsedScript<'spec> {
                 fallback,
                 spec.extended_analysis,
             );
-            let analysis = analytics::analyze_with(&params, &optional);
+            let analysis = registry::analyze_with(&params, &optional);
             let policy = codes_per_shell::Policy::of(checked_as, &params.root);
             let mut silencers = Silencers::default();
             for tc in analysis {

@@ -1,13 +1,19 @@
-//! `find` checks from `ShellCheck.Checks.Commands`.
-use super::CommandCheck;
-use super::CommandName::Basename;
-use super::common::word_args;
-use super::common::word_flags;
+//! `find`: patterns, `-exec`, `-o` and the order of its arguments.
+//!
+//! SC2014, SC2061, SC2067, SC2146, SC2150, SC2156, SC2185, SC2227
+
+use crate::checks::commands::CommandCheck;
+use crate::checks::commands::CommandName::Basename;
 use crate::checks::finding::Out;
+use crate::checks::finding::err;
 use crate::checks::finding::info;
 use crate::checks::finding::warn;
 use crate::facts::commands::get_closest_command;
+use crate::facts::commands::is_command;
 use crate::facts::commands::simple_command_words;
+use crate::facts::commands::word_args;
+use crate::facts::commands::word_flags;
+use crate::facts::context::Parameters;
 use crate::facts::words::is_glob;
 use crate::script::literals::basename;
 use crate::script::literals::get_literal_string;
@@ -19,7 +25,65 @@ use crate::script::tree::Token;
 use crate::shells::dialect::Dialect;
 use crate::shells::known_commands::FIND_ACTIONS_WITH_A_COMMAND;
 
-pub(super) fn check_find_name_glob() -> CommandCheck {
+pub fn check_find_exec(_params: &Parameters, t: &Token, out: &mut Out) {
+    fn should_warn(x: &Token) -> bool {
+        matches!(
+            &*x.inner,
+            InnerToken::T_DollarExpansion(_)
+                | InnerToken::T_Backticked(_)
+                | InnerToken::T_Glob(_)
+                | InnerToken::T_Extglob { .. }
+        )
+    }
+    fn from_word(x: &Token) -> &[Token] {
+        match &*x.inner {
+            InnerToken::T_NormalWord(l) => l,
+            _ => &[],
+        }
+    }
+
+    let InnerToken::T_SimpleCommand { words, .. } = &*t.inner else {
+        return;
+    };
+    if words.is_empty() || !is_command(t, "find") {
+        return;
+    }
+
+    // broken over words[1..]
+    let r = &words[1..];
+    let mut v = false;
+    for w in r {
+        if v {
+            for part in from_word(w) {
+                if should_warn(part) {
+                    info(
+                        out,
+                        part.id(),
+                        2014,
+                        "This will expand once before find runs, not per file found.",
+                    );
+                }
+            }
+        }
+        v = match get_literal_string(w).as_deref() {
+            Some(action) if FIND_ACTIONS_WITH_A_COMMAND.contains(&action) => true,
+            Some("+" | ";") => false,
+            _ => v,
+        };
+    }
+    // last of t (== words, since assignments precede words but Haskell `t`
+    // here is the words list `(h:r)`).
+    if v && let Some(last) = words.last() {
+        err(
+            out,
+            last.id(),
+            2067,
+            "Missing ';' or + terminating -exec. You can't use |/||/&&, and ';' has to be a separate, quoted argument.",
+        );
+    }
+}
+
+pub fn check_find_name_glob() -> CommandCheck {
     CommandCheck::new(Basename("find"), |_p, t, out| {
         let Some(words) = simple_command_words(t) else {
             return;
@@ -44,7 +108,7 @@ pub(super) fn check_find_name_glob() -> CommandCheck {
     })
 }
 
-pub(super) fn check_find_exec_with_single_argument() -> CommandCheck {
+pub fn check_find_exec_with_single_argument() -> CommandCheck {
     CommandCheck::new(Basename("find"), |_p, t, out| {
         let Some(words) = simple_command_words(t) else {
             return;
@@ -85,7 +149,7 @@ pub(super) fn check_find_exec_with_single_argument() -> CommandCheck {
     })
 }
 
-pub(super) fn check_injectable_find_sh() -> CommandCheck {
+pub fn check_injectable_find_sh() -> CommandCheck {
     CommandCheck::new(Basename("find"), |_p, t, out| {
         let Some(words) = simple_command_words(t) else {
             return;
@@ -98,7 +162,7 @@ pub(super) fn check_injectable_find_sh() -> CommandCheck {
     })
 }
 
-pub(super) fn check_find_action_precedence() -> CommandCheck {
+pub fn check_find_action_precedence() -> CommandCheck {
     CommandCheck::new(Basename("find"), |_p, t, out| {
         // pattern = [isMatch, const True, isParam ["-o","-or"], isMatch, const True, isAction]
         const PLEN: usize = 6;
@@ -127,7 +191,7 @@ pub(super) fn check_find_action_precedence() -> CommandCheck {
     })
 }
 
-pub(super) fn check_find_without_path() -> CommandCheck {
+pub fn check_find_without_path() -> CommandCheck {
     CommandCheck::new(Basename("find"), |_p, t, out| {
         let Some(words) = simple_command_words(t) else {
             return;
@@ -145,7 +209,7 @@ pub(super) fn check_find_without_path() -> CommandCheck {
     })
 }
 
-pub(super) fn check_find_redirections() -> CommandCheck {
+pub fn check_find_redirections() -> CommandCheck {
     CommandCheck::new(Basename("find"), |params, t, out| {
         let Some(redirecting) = get_closest_command(params, t) else {
             return;
@@ -167,7 +231,7 @@ pub(super) fn check_find_redirections() -> CommandCheck {
     })
 }
 
-pub(super) fn word_has_flag(words: &[Token], flag: &str) -> bool {
+pub fn word_has_flag(words: &[Token], flag: &str) -> bool {
     word_flags(words).iter().any(|(_, f)| f == flag)
 }
 
@@ -274,8 +338,56 @@ fn fap_is_action(t: &Token) -> bool {
 #[cfg(test)]
 #[allow(non_snake_case)]
 mod tests {
-    use super::*;
-    use crate::test_support::*;
+    use super::check_find_action_precedence;
+    use super::check_find_exec;
+    use super::check_find_exec_with_single_argument;
+    use super::check_find_name_glob;
+    use super::check_find_redirections;
+    use super::check_find_without_path;
+    use super::check_injectable_find_sh;
+    use crate::test_support::emits;
+
+    #[test]
+    fn prop_checkFindExec1() {
+        assert!(emits(check_find_exec, "find / -name '*.php' -exec rm {};"));
+    }
+
+    #[test]
+    fn prop_checkFindExec2() {
+        assert!(emits(check_find_exec, "find / -exec touch {} && ls {} \\;"));
+    }
+
+    #[test]
+    fn prop_checkFindExec3() {
+        assert!(emits(
+            check_find_exec,
+            "find / -execdir cat {} | grep lol +"
+        ));
+    }
+
+    #[test]
+    fn prop_checkFindExec4() {
+        assert!(!emits(
+            check_find_exec,
+            "find / -name '*.php' -exec foo {} +"
+        ));
+    }
+
+    #[test]
+    fn prop_checkFindExec5() {
+        assert!(!emits(
+            check_find_exec,
+            "find / -execdir bash -c 'a && b' \\;"
+        ));
+    }
+
+    #[test]
+    fn prop_checkFindExec6() {
+        assert!(emits(
+            check_find_exec,
+            "find / -type d -execdir rm *.jpg \\;"
+        ));
+    }
 
     #[test]
     fn prop_checkFindNameGlob1() {
@@ -294,8 +406,6 @@ mod tests {
     fn prop_checkFindNameGlob3() {
         assert!(!emits(check_find_name_glob(), "find * -name '*.php'"));
     }
-
-    // SC2062/2063/2022 checkGrepRe
 
     #[test]
     fn prop_checkFindWithoutPath1() {
@@ -390,8 +500,6 @@ mod tests {
         ));
     }
 
-    // SC2253 checkChmodDashr
-
     #[test]
     fn prop_checkFindExecWithSingleArgument1() {
         assert!(emits(
@@ -415,8 +523,6 @@ mod tests {
             "find . -exec wc -l {} \\;"
         ));
     }
-
-    // SC2156 checkInjectableFindSh
 
     #[test]
     fn prop_checkInjectableFindSh1() {
@@ -442,8 +548,6 @@ mod tests {
         ));
     }
 
-    // SC2146 checkFindActionPrecedence
-
     #[test]
     fn prop_checkFindActionPrecedence1() {
         assert!(emits(
@@ -467,8 +571,6 @@ mod tests {
             "find . -name '*.wav' -o -name '*.au'"
         ));
     }
-
-    // SC2227 checkFindRedirections
 
     #[test]
     fn prop_checkFindRedirections1() {

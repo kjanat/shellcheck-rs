@@ -8,13 +8,13 @@
 //!
 //! Pipeline (see [`checker`]):
 //! 1. [`parser`] : source -> AST + id/position map + SC1xxx parse comments
-//! 2. [`analytics`] / [`checks`] : AST -> `TokenComment`s
+//! 2. [`checks`] : AST -> `TokenComment`s
 //!    (SC2xxx from `Analytics`, per-command checks from `Checks.Commands`, dialect checks from `Checks.ShellSupport`)
 //! 3. [`checker`] : resolve ids to positions, filter, dedup, sort
 //!
 //! The three check shapes are [`checks::registry::Check`] (a plain function or closure),
 //! [`checks::commands::CommandCheck`] (Haskell's `CommandCheck name f`)
-//! and [`checks::shell_support::ForShell`] (`ForShell shells f`).
+//! and [`checks::registry::ForShell`] (`ForShell shells f`).
 
 #![doc(
     html_logo_url = "https://cdn.jsdelivr.net/gh/kjanat/shellcheck-rs@f666e756494d37a132ae6a37c44dc6b3fe01a57e/doc/shellcheck_logo.svg",
@@ -45,10 +45,10 @@ mod test_support;
 #[doc = include_str!("../README.md")]
 struct ReadmeDoctests;
 
-pub use analytics::optional_checks::OptionalCheck;
-pub use analytics::optional_checks::optional_checks;
 pub use checker::ParsedScript;
 pub use checker::check_script;
+pub use checks::optional::OptionalCheck;
+pub use checks::optional::optional_checks;
 pub use script::syntax_error::SyntaxError;
 pub use shells::dialect::Dialect;
 

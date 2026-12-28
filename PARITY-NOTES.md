@@ -2609,7 +2609,7 @@ keeps the two apart where the braces hold more than one element. Bash makes no r
 of those, and there is no variable. `{1..'$n'}` is a range that does not work, and both tools
 warn. So they do for `{a,1..$n}`. The harness removes one of these from the oracle's
 findings when `withheld_brace_expansion_warnings` in
-`crates/rshellcheck-core/src/checks/shell_support.rs` reports the same one.
+`crates/rshellcheck-core/src/analytics/mod.rs` reports the same one.
 
 ## SC2128: the function and the file that run now
 

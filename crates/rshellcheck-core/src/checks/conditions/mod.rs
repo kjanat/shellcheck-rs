@@ -1,0 +1,23 @@
+//! Tests, `if`, `case`, `&&` and `||`.
+pub mod always_the_same;
+pub mod and_or_as_if_else;
+pub mod contradiction;
+pub mod empty_test;
+pub mod exit_status_compared;
+pub mod globs_and_regexes;
+pub mod leading_x;
+pub mod missing_brackets;
+pub mod missing_default_case;
+pub mod negated_operator;
+pub mod negation_in_a_bats_test;
+pub mod negation_that_does_nothing;
+pub mod operator_for_other_brackets;
+pub mod preferred_test_syntax;
+pub mod redirect_instead_of_comparison;
+pub mod several_words_for_one;
+pub mod test_in_a_subshell;
+pub mod test_joined_as_a_command;
+pub mod unary_a;
+pub mod unknown_operator;
+pub mod unreachable_case;
+pub mod wrong_kind_of_comparison;

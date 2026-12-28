@@ -47,7 +47,8 @@
   its notes are of the type `ParseNote`.
 - `read_disable_list`, `unknown_disable_value_message`, `shell_for_executable` and
   `SUPPORTED_SHELL_DIALECTS` of `rshellcheck-core` are no longer public.
-- The modules `analyzer_lib`, `ast_lib`, `data` and `dialect_policy` of `rshellcheck-core` are gone.
+- The modules `analyzer_lib`, `ast_lib`, `data`, `dialect_policy` and `checks::shell_support` of
+  `rshellcheck-core` are gone, and `analytics::analyze` is `checks::registry::analyze`.
   What they held is now in `shells` (what each shell can do), `script` (the text and its tree),
   `facts` (what is true about a script), `checks` and `report`. For example,
   `analyzer_lib::Parameters` is `facts::context::Parameters`, `ast_lib::get_literal_string` is

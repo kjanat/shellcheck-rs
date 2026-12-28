@@ -77,7 +77,7 @@ fn is_ignored(params: &Parameters, code: Code, id: crate::script::tree::Id) -> b
 fn run_and_get_comments(params: &Parameters, f: impl FnOnce(&Parameters, &Token) -> Out) -> Out {
     // Exercise the optimized dispatcher and its exhaustive reference on every
     // check fixture, including all optional checks, before testing one rule.
-    let _ = crate::analytics::analyze_with(params, &["all".to_string()]);
+    let _ = crate::checks::registry::analyze_with(params, &["all".to_string()]);
     let mut out = f(params, &params.root);
     out.retain(|c| !is_ignored(params, c.comment.code, c.id));
     out
@@ -149,4 +149,26 @@ pub fn shells_with(shells: &str, code: i64, script: &str) -> String {
     };
     let found: Vec<&str> = shells.split(' ').filter(has_finding).collect();
     found.join(" ")
+}
+
+/// The codes of a bash script, with everything that belongs to a run.
+pub fn codes_in_bash(script: &str) -> Vec<i64> {
+    crate::check_script(&CheckSpec {
+        filename: "test.bash".into(),
+        script: script.into(),
+        ..CheckSpec::default()
+    })
+    .comments
+    .into_iter()
+    .map(|c| c.comment.code)
+    .collect()
+}
+
+/// Upstream runs its dialect checks without a look at the shell. Here a script that names none is for `sh`.
+pub fn emits_for_sh(f: impl Check, s: &str) -> bool {
+    if s.starts_with("#!") {
+        emits(f, s)
+    } else {
+        emits_shell(f, s, Shell::Sh)
+    }
 }

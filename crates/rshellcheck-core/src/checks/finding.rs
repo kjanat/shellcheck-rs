@@ -10,6 +10,14 @@ use crate::interface::Severity;
 use crate::interface::TokenComment;
 use crate::script::tree::Id;
 
+/// `surroundWith`.
+pub(crate) fn surround_with(params: &Parameters, id: Id, s: &str) -> Fix {
+    fix_with(vec![
+        replace_start(params, id, 0, s),
+        replace_end(params, id, 0, s),
+    ])
+}
+
 /// A check pushes `TokenComment`s into this sink via the emit helpers.
 pub type Out = Vec<TokenComment>;
 
@@ -183,7 +191,175 @@ pub const fn fix_with(replacements: Vec<Replacement>) -> Fix {
 #[cfg(test)]
 #[allow(non_snake_case)]
 mod tests {
+    use super::Out;
     use super::fix_depth;
+    use crate::Dialect;
+    use crate::checks::conditions::test_in_a_subshell::check_subshelled_tests;
+    use crate::checks::conditions::test_in_a_subshell::is_function_tok;
+    use crate::checks::conditions::test_in_a_subshell::sst_is_assignment_node;
+    use crate::checks::conditions::test_in_a_subshell::sst_is_single_test;
+    use crate::checks::conditions::test_in_a_subshell::sst_is_test_command;
+    use crate::checks::conditions::test_in_a_subshell::sst_skippable;
+    use crate::checks::quoting::unquoted_variable::check_spacefulness_cfg_impl;
+    use crate::checks::variables::assigned_before_the_command::check_prefix_assignment_reference;
+    use crate::checks::variables::assigned_in_a_subshell::check_subshell_assignment;
+    use crate::checks::variables::unassigned::check_unassigned_references_impl;
+    use crate::facts::context::Parameters;
+    use crate::facts::context::get_path;
+    use crate::script::tree::Id;
+    use crate::script::tree::InnerToken;
+    use crate::script::tree::Token;
+    use crate::test_support::emits;
+    use crate::test_support::params_for;
+    use crate::test_support::tree_emits;
+
+    // SC2216/2217/2259/2260/2261 checkPipeToNowhere
+
+    // SC2233/2234/2235 checkSubshelledTests
+
+    /// The per-subshell form of `checkSubshelledTests`, as upstream asks it.
+    fn subshelled_tests_per_node(params: &Parameters) -> Vec<(Id, i64)> {
+        fn is_test_structure(t: &Token) -> bool {
+            match &*t.inner {
+                InnerToken::T_Banged(w) => is_test_structure(w),
+                InnerToken::T_AndIf { lhs, rhs } | InnerToken::T_OrIf { lhs, rhs } => {
+                    is_test_structure(lhs) && is_test_structure(rhs)
+                }
+                InnerToken::T_Pipeline {
+                    separators,
+                    commands,
+                } if separators.is_empty() && commands.len() == 1 => match &*commands[0].inner {
+                    InnerToken::T_Redirecting { cmd, .. } => match &*cmd.inner {
+                        InnerToken::T_BraceGroup(ts) | InnerToken::T_Subshell(ts) => {
+                            ts.iter().all(is_test_structure)
+                        }
+                        _ => sst_is_test_command(t),
+                    },
+                    _ => sst_is_test_command(t),
+                },
+                _ => sst_is_test_command(t),
+            }
+        }
+        let mut found = Vec::new();
+        params.root.visit_preorder(&mut |t| {
+            let InnerToken::T_Subshell(list) = &*t.inner else {
+                return;
+            };
+            let mut assigns = false;
+            t.visit_preorder(&mut |n| assigns |= sst_is_assignment_node(Dialect::Bash, n));
+            if !list.iter().all(is_test_structure) || assigns {
+                return;
+            }
+            let path = get_path(params, t);
+            let decider = path[1..].iter().find(|a| !sst_skippable(a));
+            let compound = decider.is_some_and(|a| {
+                matches!(
+                    &*a.inner,
+                    InnerToken::T_IfExpression { .. }
+                        | InnerToken::T_WhileExpression { .. }
+                        | InnerToken::T_UntilExpression { .. }
+                )
+            });
+            let code = if compound {
+                2233
+            } else if sst_is_single_test(list) && !path.get(1).is_some_and(is_function_tok) {
+                2234
+            } else {
+                2235
+            };
+            found.push((t.id(), code));
+        });
+        found
+    }
+
+    #[test]
+    fn subshelled_tests_walk_equals_the_per_subshell_check() {
+        let scripts = [
+            "( [ a ] )",
+            "a && ( [ b ] || ! [ c ] )",
+            "( [ a ] && { [ b ] && ( [ c ] ); } )",
+            "( ( ( [ a ] ) ) )",
+            "( ( ( true ) ) )",
+            "if ( [ a ] ); then ( ( [ b ] ) ); fi",
+            "while ( ( [ a ] ) ); do :; done",
+            "until ( [ a ] ) > /dev/null; do :; done",
+            "f() ( [[ x ]] )\ng() ( ( [ y ] ) )",
+            "( [[ ${v:=x} = y ]] && ( [ a ] ) )",
+            "( ( [ a ] ) && [[ $((i++)) = 1 ]] )",
+            "( [ a ] ) | ( [ b ] )",
+            "# shellcheck disable=SC2234\n( ( [ a ] ) )",
+        ];
+        let mut codes = std::collections::HashSet::new();
+        for script in scripts {
+            let params = params_for(script);
+            let mut out = Out::new();
+            check_subshelled_tests(&params, &params.root, &mut out);
+            let walked: Vec<(Id, i64)> = out.iter().map(|c| (c.id, c.comment.code)).collect();
+            assert_eq!(walked, subshelled_tests_per_node(&params), "{script}");
+            codes.extend(walked.iter().map(|w| w.1));
+        }
+        assert_eq!(codes.len(), 3);
+    }
+
+    fn unassigned_globals(p: &Parameters, root: &Token, out: &mut Out) {
+        check_unassigned_references_impl(p, root, out, true);
+    }
+
+    fn spaceful_verbose(p: &Parameters, t: &Token, out: &mut Out) {
+        check_spacefulness_cfg_impl(false, p, t, out);
+    }
+
+    #[test]
+    fn prop_checkSpacefulnessCfg37v() {
+        assert!(emits(
+            spaceful_verbose,
+            "@test 'status' {\n [ $status -eq 0 ]\n}"
+        ));
+    }
+
+    #[test]
+    fn prop_checkUnassignedReferences38() {
+        assert!(tree_emits(unassigned_globals, "echo $VAR"));
+    }
+
+    #[test]
+    fn subshell_assignment_names_the_first_assignment_in_the_scope() {
+        // `for((i=0;;i++))` assigns twice; the scope is built by prepending
+        // and folded from its head, so SC2030 points at the `i=0`.
+        let params = crate::test_support::params_for("(for((i=0;;i++)); do :; done); echo $i");
+        let mut out = Out::new();
+        check_subshell_assignment(&params, &params.root, &mut out);
+        let sc2030 = out
+            .iter()
+            .find(|c| c.comment.code == 2030)
+            .expect("SC2030 fires");
+        let (start, end) = &params.token_positions[&sc2030.id];
+        assert_eq!((start.column, end.column), (8, 9));
+    }
+
+    #[test]
+    fn prefix_assignment_reference_finds_the_nearest_command_with_words() {
+        let codes = |s: &str| {
+            let params = params_for(s);
+            let mut out = Out::new();
+            check_prefix_assignment_reference(&params, &params.root, &mut out);
+            let mut codes: Vec<i64> = out.iter().map(|c| c.comment.code).collect();
+            codes.sort_unstable();
+            codes
+        };
+        // The expansion inside its own assignment sees the old value on purpose.
+        assert_eq!(codes("var=${var}x cmd"), Vec::<i64>::new());
+        // An assignment elsewhere in the same command still reaches only the
+        // forked process.
+        assert_eq!(codes("a=1 b=${a} cmd"), vec![2097, 2098]);
+        // An inner command with words stops the search.
+        assert_eq!(codes("var=x echo $(echo ${var})"), Vec::<i64>::new());
+        // An inner command without words does not.
+        assert_eq!(codes("var=x echo $(y=${var})"), vec![2097, 2098]);
+        // Leaving a command closes it for later siblings.
+        assert_eq!(codes("var=x echo 1; echo ${var}"), Vec::<i64>::new());
+        assert_eq!(codes("var=x echo ${a:-${b:-${var}}}"), vec![2097, 2098]);
+    }
 
     #[test]
     fn fix_depth_is_the_parent_path_length() {

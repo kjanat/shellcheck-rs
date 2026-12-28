@@ -773,7 +773,7 @@ const WITHHELD: &[(&Deviation, &[i64], OwnWarnings)] = &[
     (
         &BRACE_LIST_WITH_A_DOLLAR,
         &[2051, 2175],
-        rshellcheck_core::checks::shell_support::withheld_brace_expansion_warnings,
+        rshellcheck_core::analytics::withheld_brace_expansion_warnings,
     ),
     (&ARRAYS_BY_FLOW, &ARRAY_CODES, |params| {
         rshellcheck_core::analytics::arrays_by_flow(params).withheld
