@@ -845,10 +845,11 @@ fn bashism_dollar_braced(p: &Parameters, id: Id, op: &Token, out: &mut Out) {
     }
 }
 
-/// Whether `${VAR-..}` or `${VAR:-..}` says what to use where the shell does not set `VAR`.
+/// Whether `${VAR-..}` or `${VAR:=..}` says what to use where the shell does not set `VAR`. With
+/// `${VAR:+..}` such a shell always gets an empty text.
 fn has_a_fallback(modifier: &str) -> bool {
     let modifier = modifier.strip_prefix(':').unwrap_or(modifier);
-    modifier.starts_with(['-', '+', '='])
+    modifier.starts_with(['-', '='])
 }
 
 fn check_simple_command(p: &Parameters, t: &Token, words: &[Token], out: &mut Out) {
@@ -2357,10 +2358,20 @@ mod tests {
     }
 
     #[test]
+    fn a_text_for_a_variable_that_the_shell_never_sets_is_reported() {
+        // ksh93 does not set it either, but gets none of these checks.
+        let without = "sh dash busybox yash posh bosh mksh oksh loksh";
+        for script in ["echo \"${EUID:+set}\"", "echo \"${EUID+set}\""] {
+            assert_eq!(shells_with(3028, script), without, "{script}");
+        }
+    }
+
+    #[test]
     fn a_feature_that_the_script_can_do_without_is_no_problem() {
         for script in [
             "shopt() { :; }; shopt -s x",
             "echo \"${HOSTNAME:-$(uname -n)}\"",
+            "echo \"${HOSTNAME=x}\"",
             "HOSTNAME=x; echo \"$HOSTNAME\"",
             "exec 3<&-",
         ] {
