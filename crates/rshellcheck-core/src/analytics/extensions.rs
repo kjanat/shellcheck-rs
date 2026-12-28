@@ -593,14 +593,18 @@ impl Functions {
                     found.insert((*name).to_string());
                 } else {
                     let commands = commands_below(body, is_left_out);
-                    let calls: Vec<_> = commands.into_iter().filter_map(get_command_name).collect();
-                    others.push((*name, calls));
+                    let with_name = |command| Some((get_command_name(command)?, command));
+                    let calls: Vec<_> = commands.into_iter().filter_map(with_name).collect();
+                    others.push((*name, *body, calls));
                 }
             }
             loop {
                 let before = found.len();
-                for (name, calls) in &others {
-                    if calls.iter().any(|call| found.contains(call)) {
+                for (name, body, calls) in &others {
+                    let is_one = |(call, command): &(String, &Token)| {
+                        found.contains(call) && can_run(params, body, command)
+                    };
+                    if calls.iter().any(is_one) {
                         found.insert((*name).to_string());
                     }
                 }
@@ -619,6 +623,7 @@ impl Functions {
             commands_below(body, in_a_subshell).iter().any(|command| {
                 trap(params.dialect, command).is_some_and(|(action, signals)| {
                     signals.iter().any(|signal| is_exit(signal))
+                        && can_run(params, body, command)
                         && parse_action(params.dialect, &action).is_some_and(|root| {
                             cleans_up(&root, &|name| {
                                 is_called_cleanup(name) || cleaning.contains(name)
@@ -643,6 +648,16 @@ impl Functions {
             emptied,
         }
     }
+}
+
+/// Whether the shell comes to a command of the function or subshell `scope`, unlike in
+/// `return; trap ..`. Nothing is known about a function that no call in the script reaches.
+fn can_run(params: &Parameters, scope: &Token, command: &Token) -> bool {
+    let start = match &*scope.inner {
+        InnerToken::T_Function { body, .. } => body,
+        _ => scope,
+    };
+    !is_unreachable(params, command) || is_unreachable(params, start)
 }
 
 /// The functions that the script replaces for good by one that does nothing, as in
@@ -753,29 +768,31 @@ impl Functions {
     /// sets one that does.
     fn clean_up_at_exit(
         &self,
-        dialect: Dialect,
+        params: &Parameters,
+        scope: &Token,
         traps: &[Trap],
         commands: &[&Token],
-        is_the_script: bool,
     ) -> bool {
+        let is_the_script = scope.id() == params.root.id();
         let is_a_cleanup = |name: &str| {
             (is_called_cleanup(name) || self.cleaning.contains(name))
                 && !(is_the_script && self.emptied.contains(name))
         };
         let has_a_trap = traps.iter().any(|trap| {
             trap.signals.iter().any(|signal| is_exit(signal))
-                && parse_action(dialect, &trap.action)
+                && can_run(params, scope, trap.token)
+                && parse_action(params.dialect, &trap.action)
                     .is_some_and(|root| cleans_up(&root, &is_a_cleanup))
         });
         let is_covering = |command: &&Token| {
             get_command_name(command).is_some_and(|name| self.covering.contains(&name))
+                && can_run(params, scope, command)
         };
         has_a_trap || !self.covering.is_empty() && commands.iter().any(is_covering)
     }
 }
 
 pub(super) fn check_cleanup_traps(params: &Parameters, root: &Token, out: &mut Out) {
-    let script = root.id();
     let functions = LazyCell::new(|| Functions::of(params, root));
     // The walk reports a nested scope as soon as it finishes collecting it,
     // before the scope around it.
@@ -817,9 +834,8 @@ pub(super) fn check_cleanup_traps(params: &Parameters, root: &Token, out: &mut O
         };
         let is_function = matches!(&*root.inner, InnerToken::T_Function { .. });
         // Parsed once, and only when asked.
-        let cleans_up_at_exit = LazyCell::new(|| {
-            functions.clean_up_at_exit(params.dialect, &traps, &commands, root.id() == script)
-        });
+        let cleans_up_at_exit =
+            LazyCell::new(|| functions.clean_up_at_exit(params, root, &traps, &commands));
         let mut uncovered = from_inside;
         for trap in &traps {
             // RETURN and ERR are no signals: the trap also runs when a function returns or a
@@ -883,6 +899,7 @@ mod tests {
         const ARM: &str = "arm() { trap 'rm -f \"$tmp\"' EXIT; }";
         const EMPTY: &str = "arm() { :; }";
         const INT: &str = "trap 'rm -f \"$tmp\"' INT";
+        const EXIT: &str = "trap 'rm -f \"$tmp\"' EXIT";
         for (script, expected) in [
             (format!("{ARM}; {EMPTY}; {INT}; arm"), true),
             (format!("{ARM}; {EMPTY}; f() {{ arm; }}; {INT}; f"), true),
@@ -891,6 +908,17 @@ mod tests {
             (format!("{ARM}; {INT}; arm; {EMPTY}"), false),
             (format!("{ARM}; {INT}; arm; {EMPTY}; arm"), false),
             (format!("{ARM}; if a; then {EMPTY}; fi; {INT}; arm"), false),
+            // A command behind a `return` or an `exit` does not run.
+            (format!("arm() {{ return; {EXIT}; }}; {INT}; arm"), true),
+            (
+                format!("arm() {{ a && return; {EXIT}; }}; {INT}; arm"),
+                false,
+            ),
+            (format!("{ARM}; f() {{ return; arm; }}; {INT}; f"), true),
+            (format!("{INT}; exit; {EXIT}"), true),
+            (format!("{ARM}; {INT}; exit; arm"), true),
+            (format!("{INT}; f() {{ {EXIT}; }}; \"$1\""), true),
+            (format!("f() {{ {INT}; {EXIT}; }}; \"$1\""), false),
         ] {
             assert_eq!(codes(&script, &[]).contains(&9002), expected, "{script}");
         }

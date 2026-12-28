@@ -2616,6 +2616,13 @@ fn a_variable_can_be_reached_by_its_name() {
         "f() { eval \"$1=5\"; }; f x; echo \"$x\"",
         "f() { g \"$1\"; }; g() { local -n r=$1; r=5; }; f x; echo \"$x\"",
         "f() { local -n r=$1; shift; local -n s=$1; r=$s; }; a=1; f b a; echo \"$b\"",
+        "f() { printf -v \"$2\" %s \"$1\"; }; f a x; echo \"$x\"",
+        "f() { local n=$2; local m=$n; printf -v \"$m\" 5; }; f a x; echo \"$x\"",
+        "f() { local n; for n in \"$@\"; do printf -v \"$n\" 5; done; }; f a x; echo \"$x$a\"",
+        "f() { local n=a; read -r n <<<\"$1\"; printf -v \"$n\" 5; }; f x; echo \"$x\"",
+        "f() { printf -v \"$3\" 5; }; f \"$@\" x; echo \"$x\"",
+        "f() { g a \"$1\"; }; g() { printf -v \"$2\" 5; }; f x; echo \"$x\"",
+        "f() { g \"$@\"; }; g() { printf -v \"$2\" 5; }; f a x; echo \"$x\"",
     ] {
         let found = codes(Shell::Bash, script);
         assert!(
@@ -2636,6 +2643,23 @@ fn a_variable_can_be_reached_by_its_name() {
             2034,
         ),
         ("f() { local -n r=$1; r=1; }; f x; echo \"$y\"", 2154),
+        // The other arguments are no names.
+        (
+            "f() { printf -v \"$1\" %s \"$2\"; }; f x y; echo \"$x$y\"",
+            2154,
+        ),
+        (
+            "f() { local n=$1; printf -v \"$n\" %s \"$2\"; }; f x y; echo \"$x$y\"",
+            2154,
+        ),
+        (
+            "f() { g \"$2\" \"$1\"; }; g() { printf -v \"$2\" 5; }; f x y; echo \"$x$y\"",
+            2154,
+        ),
+        (
+            "f() { local -n r=$1; echo \"$r$2\"; }; x=1; y=1; f x y",
+            2034,
+        ),
         (
             "f() { read -rp \"$1\" answer; echo \"$answer\"; }; f x; echo \"$x\"",
             2154,
