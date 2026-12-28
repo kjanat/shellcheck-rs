@@ -3080,13 +3080,25 @@ fn words_like_an_operator(
     let operands = [Some(word), (word.id() != last.id()).then_some(last)];
     for paren in operands.into_iter().flatten().filter(|word| is_paren(word)) {
         let place = span(paren).zip(place_of(word, last));
-        found.push(place.map(|((start, end), place)| Spelling {
-            probe: "[ \\) = \\) ] && [ \\( a != \\) \\) ]\n".to_string(),
-            edits: vec![Edit::new(end, "", "\"\"").closing(start, 0)],
-            advice: &[1021],
-            place,
-            loses: Vec::new(),
-            follow: &[],
+        found.push(place.map(|((start, end), place)| {
+            let behind = lines.byte_at(end.0, end.1).map_or("", |end| &script[end..]);
+            let closes_a_group = [r"\)", "\")\"", "')'"]
+                .iter()
+                .any(|paren| behind.trim_start().starts_with(paren));
+            // Bash 5.3 does not run the second one.
+            let probe = if closes_a_group {
+                "[ \\( a != \\) \\) ]\n"
+            } else {
+                "[ \\) = \\) ]\n"
+            };
+            Spelling {
+                probe: probe.to_string(),
+                edits: vec![Edit::new(end, "", "\"\"").closing(start, 0)],
+                advice: &[1021],
+                place,
+                loses: Vec::new(),
+                follow: &[],
+            }
         }));
     }
     found
@@ -9722,12 +9734,14 @@ mod tests {
             "[ ! -f = \"$1\" ]; echo $x\n",
             "[ -foo == \"$1\" ]; echo $x\n",
             "[ \"$1\" = \\) ]; echo $x\n",
-            "[ \\( \"$1\" = \\) \\) ]; echo $x\n",
             "[ \"$1\" –a \"$2\" ]; echo $x\n",
             "[ \"$1\" —o \"$2\" ]; echo $x\n",
         ] {
             assert_only_the_exact_findings_are_sanctioned(&runner, "bash", script);
         }
+        // Bash runs this one up to 5.2.
+        let script = "[ \\( \"$1\" = \\) \\) ]; echo $x\n";
+        assert_only_the_exact_findings_are_sanctioned(&runner, "dash", script);
         // Both refuse the script, and the oracle stops at the word.
         for shell in ["bash", "busybox"] {
             let script = "until [[ -e f && -bc = \"\" ]]; case {} in #\n|\n";

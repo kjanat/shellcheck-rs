@@ -44,10 +44,17 @@ pub(super) fn without_errors(
             9005 => between(script, start, (key.end_line, key.end_column))
                 .and_then(with_the_same_start)
                 .is_some_and(|wrong| stops_at("a=1; : ${a}\n", &wrong)),
-            _ => stops_at(
-                "a=(1) b=(0) c=1; : $((a[b[0]] + 1))\n",
-                "a=(1) b=(0) c=1; : $((a[b[0]] + $c))\n",
-            ),
+            // The finding names the versions that stop there, so another one must run it.
+            _ => {
+                let fine = "a=(1) b=(0) c=1; : $((a[b[0]] + 1))\n";
+                let wrong = "a=(1) b=(0) c=1; : $((a[b[0]] + $c))\n";
+                let stops = "case $BASH_VERSION in 5.2.*|5.3.[0-2]\\(*) ;; *) exit 1 ;; esac\n";
+                let runs = runs_in(interpreter, stops).map(|stops| !stops);
+                interpreter == "bash"
+                    && runs_in(interpreter, fine) == Some(true)
+                    && runs.is_some()
+                    && runs_in(interpreter, wrong) == runs
+            }
         }
     };
     let rest: Vec<_> = port
