@@ -127,6 +127,9 @@ pub struct DetailedParse {
     /// can be the first one. SC1133 is a second comment on some errors past the
     /// last command, and those are there with either. A directive on a command
     /// does not hide SC1072 inside its backticks.
+    ///
+    /// Only the comment with [`SyntaxError::code`] is about this error. The others can be about
+    /// another fault, because the parser keeps comments of a reading that it gave up.
     pub syntax_error: Option<SyntaxError>,
     /// The dialect the script was read as.
     pub dialect: Dialect,

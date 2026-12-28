@@ -2646,3 +2646,74 @@ fn an_array_in_an_expression_is_reported_where_the_shell_has_none() {
         assert!(!codes(Shell::Bash, script).contains(&3054), "{script}");
     }
 }
+
+/// Each caller has another variable `a`.
+#[test]
+fn a_function_sees_the_variable_of_each_caller() {
+    let counts = |script: &str, code| {
+        let found = codes(Shell::Bash, script);
+        found.into_iter().filter(|found| *found == code).count()
+    };
+    for (script, code, count) in [
+        (
+            "f() { a=${b[0]}; }\ng() { a=(); f; }\nh() { local a; f; }\ng; h; echo \"${a[@]}\"\n",
+            2178,
+            1,
+        ),
+        (
+            "f() { echo \"$a\"; }\nh() { local a=1; f; }\na=(1 2); f; h\n",
+            2128,
+            1,
+        ),
+        (
+            "f() { echo \"$a\"; }\nh() { local a=(1); f; echo \"${a[@]}\"; }\na=1; f; h\n",
+            2128,
+            1,
+        ),
+        (
+            "f() { echo \"$a\"; }\nh() { local a=(1); echo \"${a[@]}\"; }\na=1; f; h\n",
+            2128,
+            0,
+        ),
+        // With an `exit` in a function.
+        (
+            "f() { [ -n \"$1\" ] || exit; echo \"$a\"; }\nh() { local a=1; f 1; }\na=(1 2); f 1; h\n",
+            2128,
+            1,
+        ),
+        // The `local a` of `f` is another variable again.
+        (
+            "f() { local a=1; echo \"$a\"; }\nh() { local a=2; f; echo \"$a\"; }\na=(1 2); f; h; echo \"${a[@]}\"\n",
+            2178,
+            0,
+        ),
+        // Both are numbers.
+        (
+            "f() { echo $a; }\nh() { local a=1; f; }\na=2; f; h\n",
+            2086,
+            0,
+        ),
+        (
+            "f() { echo $a; }\nh() { local a=1; f; }\na='x y'; f; h\n",
+            2086,
+            1,
+        ),
+    ] {
+        assert_eq!(counts(script, code), count, "{script}");
+    }
+}
+
+/// Bash names the `{1,`, and the `;` behind it is not wrong.
+#[test]
+fn an_open_brace_list_stops_the_parser_behind_its_last_element() {
+    for (list, column) in [("{1,", 18), ("{,", 17), ("{a,b", 19), ("{n}", 17)] {
+        let spec = CheckSpec {
+            script: format!("for ((i=0; i<{list}; i++)); do echo; done\n"),
+            ..CheckSpec::default()
+        };
+        let bash = Some(Dialect::from(Shell::Bash));
+        let comments = check_script_as(Rc::new(NoExternalSources), &spec, bash).comments;
+        let stop = comments.iter().find(|found| found.comment.code == 1072);
+        assert_eq!(stop.map(|found| found.start.column), Some(column), "{list}");
+    }
+}

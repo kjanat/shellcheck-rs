@@ -2531,6 +2531,75 @@ place of the expansion. That knows subshells, the variables of a caller and
 The harness adds and removes the findings that `arrays_by_flow` in
 `crates/rshellcheck-core/src/analytics/mod.rs` names, and compares the rest.
 
+## The text of a here document
+
+```sh
+printf '%s\n' 'x=`cat <<E`' 'var=1' 'E' 'echo "$var" "$x"' | shellcheck -f gcc -s bash -
+printf '%s\n' 'cat <<E $(( 1 +' ' 2 ))' 'hi' 'E' | shellcheck -f gcc -s bash -
+```
+
+```
+-:1:3: note: Use $(...) notation instead of legacy backticks `...`. [SC2006]
+-:4:7: warning: var is referenced but not assigned. [SC2154]
+```
+
+```
+-:1:9: error: Couldn't parse this $((..)) expression. Fix to allow more checks. [SC1073]
+-:1:9: note: The mentioned syntax error was in this $((..)) expression. [SC1009]
+-:5:1: error:  Fix any mentioned problems and try again. [SC1072]
+```
+
+**What the shell does**
+
+```
+$ bash t1
+t1: line 1: warning: here-document at line 1 delimited by end-of-file (wanted `E')
+t1: line 3: E: command not found
+1 
+$ bash t2
+hi
+```
+
+The text ends where the backticks do, so `var=1` is a command. The text of the second script starts
+below the `))`. dash, busybox, ksh93 and mksh read the first one so too.
+
+**Port: diverges.** Deviation `here-document-text`. ShellCheck starts the text at the next line feed
+and ends it only at a line with the end token. The port reads both scripts as the shell does. It has
+no SC2154 for the first and nothing for the second.
+
+The harness writes the text of each here document where ShellCheck looks for it, and asks ShellCheck
+again. What else differs must satisfy another class.
+
+## SC2146 and SC2156: words of `find`
+
+```sh
+printf '%s\n' "find . -exec zsh -c 'rm {}' \\;" 'find . -path ./a -o -path ./b -delete' |
+  shellcheck -f gcc -s bash -
+```
+
+ShellCheck gives nothing. The port:
+
+```
+-:1:21: warning: Injecting filenames is fragile and insecure. Use parameters. [SC2156]
+-:2:31: warning: This action ignores everything before the -o. Use \( \) to group. [SC2146]
+```
+
+**What the shell does**
+
+```
+$ touch a b; find . -path ./a -o -path ./b -delete; ls
+a
+```
+
+`-delete` works for `./b` only. zsh runs a file name with `$(..)` in it as any other shell does.
+
+**Port: diverges.** Deviation `words-of-find`. ShellCheck knows four shells behind `-exec` and six
+tests of a name. The port knows every shell that it can check a script for, also as `/bin/sh`,
+`env zsh` and `busybox ash`, and `-path`, `-lname` and the like.
+
+The harness writes a word that ShellCheck knows in the place of each that it doesn't, and asks again.
+The answer must have the finding at the same place.
+
 ## SC2141: an escape after a short one
 
 ```sh

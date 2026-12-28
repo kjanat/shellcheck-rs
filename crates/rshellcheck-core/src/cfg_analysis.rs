@@ -193,6 +193,9 @@ pub struct ProgramState {
     global_values: ScopeValues,
     local_values: ScopeValues,
     prefix_values: ScopeValues,
+    /// The variables that the calls of a function see in different scopes, as one that is local in
+    /// one caller and global for another. Each has the merge of what the calls see.
+    seen_in_different_scopes: OrdMap<Rc<str>, Rc<VariableState>>,
     /// The tokens whose exit code `$?` may hold. The set is persistent.
     /// Snapshots share structure, and a change to one snapshot leaves the
     /// others unchanged.
@@ -254,8 +257,10 @@ impl ProgramState {
     /// the literal value left in; use [`variable_value`](Self::variable_value)
     /// to read the censored value.
     fn variable_state(&self, name: &str) -> Option<&VariableState> {
-        self.prefix_values
-            .lookup(name)
+        self.seen_in_different_scopes
+            .get(name)
+            .map(Rc::as_ref)
+            .or_else(|| self.prefix_values.lookup(name))
             .or_else(|| self.local_values.lookup(name))
             .or_else(|| self.global_values.lookup(name))
     }
@@ -269,6 +274,9 @@ impl ProgramState {
             for (k, v) in scope.entries() {
                 flat.insert(k.to_string(), (**v).clone());
             }
+        }
+        for (k, v) in &self.seen_in_different_scopes {
+            flat.insert(k.to_string(), (**v).clone());
         }
         for v in flat.values_mut() {
             v.variable_value.literal_value = None;
@@ -2309,6 +2317,7 @@ fn internal_to_external(s: &InternalState) -> ProgramState {
         global_values: ScopeValues::flat(&s.s_global_values),
         local_values: ScopeValues::flat(&s.s_local_values),
         prefix_values: ScopeValues::flat(&s.s_prefix_values),
+        seen_in_different_scopes: OrdMap::new(),
         exit_codes: s.s_exit_codes.clone().unwrap_or_default(),
         state_is_reachable: s.s_is_reachable.unwrap_or(true),
     }
@@ -2329,6 +2338,7 @@ fn patched_to_external(base: &InternalState, diff: &InternalState) -> ProgramSta
         global_values: ScopeValues::patched(&base.s_global_values, &diff.s_global_values),
         local_values: ScopeValues::patched(&base.s_local_values, &diff.s_local_values),
         prefix_values: ScopeValues::patched(&base.s_prefix_values, &diff.s_prefix_values),
+        seen_in_different_scopes: OrdMap::new(),
         exit_codes: diff
             .s_exit_codes
             .as_ref()
@@ -2363,8 +2373,13 @@ impl MergedScope {
 
     /// The merge where the invocations in order have `states` over their bases. Only the names that
     /// changed since the last node are merged. That is one where a command writes one variable, out
-    /// of all that the function wrote.
-    fn of(&mut self, bases: &[&InternalState], states: &[&InternalState]) -> ScopeValues {
+    /// of all that the function wrote. Their names go to `all_changed` too.
+    fn of(
+        &mut self,
+        bases: &[&InternalState],
+        states: &[&InternalState],
+        all_changed: &mut BTreeSet<Rc<str>>,
+    ) -> ScopeValues {
         let mut changed = BTreeSet::new();
         for (last, state) in self.states.iter_mut().zip(states) {
             let new = &(self.scope)(state).storage;
@@ -2377,6 +2392,7 @@ impl MergedScope {
             }));
             *last = new.clone();
         }
+        all_changed.extend(changed.iter().cloned());
         self.merge(bases, changed);
         ScopeValues::flat(&VMap {
             version: -1,
@@ -2426,11 +2442,22 @@ struct MergedInvocations<'a> {
     global_values: MergedScope,
     local_values: MergedScope,
     prefix_values: MergedScope,
+    /// As in [`ProgramState`], for the last node.
+    seen_in_different_scopes: OrdMap<Rc<str>, Rc<VariableState>>,
 }
+
+/// The scopes in the order in which the shell looks for a variable.
+const SCOPES: [ScopeOf; 3] = [
+    |state| &state.s_prefix_values,
+    |state| &state.s_local_values,
+    |state| &state.s_global_values,
+];
 
 impl<'a> MergedInvocations<'a> {
     fn new(bases: Vec<&'a InternalState>) -> Self {
+        let seen_in_different_scopes = Self::all_seen_in_different_scopes(&bases, &bases);
         Self {
+            seen_in_different_scopes,
             global_values: MergedScope::new(&bases, |s| &s.s_global_values),
             local_values: MergedScope::new(&bases, |s| &s.s_local_values),
             prefix_values: MergedScope::new(&bases, |s| &s.s_prefix_values),
@@ -2443,20 +2470,86 @@ impl<'a> MergedInvocations<'a> {
         if states.iter().any(|state| state.s_is_reachable.is_some()) {
             // Two unreachable states merge to one without variables, so here
             // the order matters.
-            return internal_to_external(&self.merge_in_order(ctx, states, InternalState::clone));
+            return ProgramState {
+                seen_in_different_scopes: Self::all_seen_in_different_scopes(&self.bases, states),
+                ..internal_to_external(&self.merge_in_order(ctx, states, InternalState::clone))
+            };
         }
         let merged = self.merge_in_order(ctx, states, |state| InternalState {
             version: state.version,
             s_exit_codes: state.s_exit_codes.clone(),
             ..new_internal_state()
         });
+        let mut changed = BTreeSet::new();
+        let global_values = self.global_values.of(&self.bases, states, &mut changed);
+        let local_values = self.local_values.of(&self.bases, states, &mut changed);
+        let prefix_values = self.prefix_values.of(&self.bases, states, &mut changed);
+        for name in changed {
+            match Self::seen_in_different_scopes(&self.bases, states, &name) {
+                Some(value) => self.seen_in_different_scopes.insert(name, value),
+                None => self.seen_in_different_scopes.remove(&name),
+            };
+        }
         ProgramState {
-            global_values: self.global_values.of(&self.bases, states),
-            local_values: self.local_values.of(&self.bases, states),
-            prefix_values: self.prefix_values.of(&self.bases, states),
+            global_values,
+            local_values,
+            prefix_values,
+            seen_in_different_scopes: self.seen_in_different_scopes.clone(),
             exit_codes: merged.s_exit_codes.unwrap_or_default(),
             state_is_reachable: true,
         }
+    }
+
+    /// [`Self::seen_in_different_scopes`] for each variable. One of them is in another scope than the
+    /// global one.
+    fn all_seen_in_different_scopes(
+        bases: &[&InternalState],
+        states: &[&InternalState],
+    ) -> OrdMap<Rc<str>, Rc<VariableState>> {
+        let [prefix, local, _] = SCOPES;
+        let names: BTreeSet<&Rc<str>> = [prefix, local]
+            .iter()
+            .flat_map(|scope| bases.iter().chain(states).map(|state| scope(state)))
+            .flat_map(|variables| variables.storage.keys())
+            .collect();
+        names
+            .into_iter()
+            .filter_map(|name| {
+                let value = Self::seen_in_different_scopes(bases, states, name)?;
+                Some((Rc::clone(name), value))
+            })
+            .collect()
+    }
+
+    /// The merge of what the invocations see for `name`, or `None` where they all find it in the same
+    /// scope. An unknown variable is a global one.
+    fn seen_in_different_scopes(
+        bases: &[&InternalState],
+        states: &[&InternalState],
+        name: &str,
+    ) -> Option<Rc<VariableState>> {
+        let unknown = Rc::new(unknown_variable_state());
+        let mut seen = bases
+            .iter()
+            .zip(states)
+            .filter(|(_, state)| state.s_is_reachable != Some(false))
+            .map(|(base, state)| {
+                SCOPES
+                    .iter()
+                    .enumerate()
+                    .find_map(|(index, scope)| {
+                        let value = scope(state).storage.get(name);
+                        Some((index, value.or_else(|| scope(base).storage.get(name))?))
+                    })
+                    .unwrap_or((SCOPES.len() - 1, &unknown))
+            });
+        let (first, value) = seen.next()?;
+        let mut differ = false;
+        let merged = seen.fold(Rc::clone(value), |merged, (index, value)| {
+            differ |= index != first;
+            merge_shared_variable_state(&merged, value)
+        });
+        differ.then_some(merged)
     }
 
     /// Patches and merges what `part` takes from the bases and the states.
@@ -2854,6 +2947,11 @@ mod tests {
                 ] {
                     assert_eq!(scope(&merged).top.storage, scope(&expected).top.storage);
                 }
+                let all = MergedInvocations::all_seen_in_different_scopes(
+                    &bases.iter().collect::<Vec<_>>(),
+                    &states.iter().collect::<Vec<_>>(),
+                );
+                assert_eq!(merged.seen_in_different_scopes, all);
                 assert_eq!(merged.exit_codes, expected.exit_codes);
                 assert_eq!(merged.state_is_reachable, expected.state_is_reachable);
             }

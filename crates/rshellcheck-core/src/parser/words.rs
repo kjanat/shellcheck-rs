@@ -762,6 +762,10 @@ impl Parser {
             self.reset(m);
             return Err(());
         }
+        if elements.len() > 1 && !self.committed {
+            // The elements are read. What stopped the last one doesn't matter, but where it ends.
+            self.failure = None;
+        }
         if self.char('}').is_err() {
             self.reset(m);
             return Err(());

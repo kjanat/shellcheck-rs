@@ -300,6 +300,9 @@
   `$( )`, backticks or an expression on the line of the `<<`.
 - A name can hold any letter where the shell takes it: `日=1` and `for 日 in a` in ksh, yash and zsh.
 - `A=>file cmd` is an empty assignment with a redirection. The parser refused it.
+- The checks that ask what a variable holds see it for each caller of a function. Where one caller
+  has it as a `local`, SC2128 and SC2178 no longer lose the array of another, and SC2086 is gone if
+  each caller has a number.
 - SC3054 also reports an array in an expression, as in `$((a[1] + 1))`, in a script for `sh`, `dash`
   or busybox.
 - SC2119 and SC2120 count `$1` in the redirections of a function, as in `f() { a; } >"$1"`.
