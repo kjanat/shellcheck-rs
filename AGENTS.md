@@ -37,8 +37,8 @@ the code around it has not moved yet.
 
 ```text
 shells/              What can each shell do?
-  mod.rs               the struct `Facts`, the trait `Shell`, and the choice by name
-  bash.rs, zsh.rs, …   one file per shell, with its facts and its behavior
+  mod.rs               the enum `Feature`, the trait `Shell`, and the choice by name
+  bash.rs, zsh.rs, …   one file per shell, with its features and its behavior
 
 script/              What does the script say?
   tree.rs              the parsed script
@@ -85,12 +85,17 @@ know nothing about shell scripts, such as the hasher.
 
 - Only `shells/` names a shell. Other code never asks `shell == Ksh`. Message
   texts and tests may name one.
-- What a shell **has** is a field of the struct `Facts`, such as `has_arrays`.
+- What a shell **has** is data: the enum `Feature` names each feature, and the
+  shell says for each one whether it has it, and since or until which version.
+  Anything that someone could want to compare between shells is a feature, so that
+  one loop can compare them all.
 - What a shell **does** in its own way is a method of the trait `Shell`. zsh reads
   `${(U)name}` in other steps than bash, so each has its own `read_expansion`.
   Shells that take the same steps call the same function.
+- A method hides what it does. If it reads something that only some shells have,
+  that is a feature too.
 - No function has a branch per shell. If one grows them, make it a method.
-- Every shell gives every field and every method. Neither has a default, so that a
+- Every shell answers for every feature and every method. Neither has a default, so that a
   new one doesn't compile until each shell has an answer.
 - A shell has one implementation for all its versions. What differs between them
   is in a struct of its own in the file of that shell, which says since or until
