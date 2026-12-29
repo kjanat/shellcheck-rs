@@ -1,7 +1,10 @@
 //! Commands whose status nobody reads.
 
 use crate::facts::context::Parameters;
+use crate::facts::context::get_path;
 use crate::facts::places::is_function_body;
+use crate::script::commands::get_all_flags;
+use crate::script::commands::get_command;
 use crate::script::commands::get_command_basename;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
@@ -128,4 +131,45 @@ pub fn non_returning_commands<'a>(params: &Parameters, mut t: &'a Token) -> Vec<
 
 fn drop_last<T>(v: &[T]) -> &[T] {
     if v.is_empty() { v } else { &v[..v.len() - 1] }
+}
+
+/// Whether `t` is in a command such as `declare x=$(false)`. A `local -r` does not count.
+pub fn is_part_of_a_declaration(params: &Parameters, t: &Token) -> bool {
+    let path = get_path(params, t);
+    path.iter().skip(1).any(|anc| {
+        let Some(cmd) = get_command(anc) else {
+            return false;
+        };
+        let Some(basename) = get_command_basename(cmd) else {
+            return false;
+        };
+        if basename == "local" && get_all_flags(cmd).iter().any(|(_, f)| f == "r") {
+            return false;
+        }
+        crate::shells::known_commands::declaring_commands().any(|command| command == basename)
+    })
+}
+
+/// Whether a `|| true`, `|| :` or `|| echo` follows `t`, or what `t` is in.
+pub fn has_a_fallback(params: &Parameters, t: &Token) -> bool {
+    let mut path = get_path(params, t);
+    path.pop(); // `NE.init`: the root is not one of its own ancestors here.
+    path.iter().any(|anc| {
+        let InnerToken::T_OrIf { rhs, .. } = &*anc.inner else {
+            return false;
+        };
+        let InnerToken::T_Pipeline { commands, .. } = &*rhs.inner else {
+            return false;
+        };
+        let [only] = commands.as_slice() else {
+            return false;
+        };
+        let InnerToken::T_Redirecting { cmd, .. } = &*only.inner else {
+            return false;
+        };
+        matches!(
+            get_command_basename(cmd).as_deref(),
+            Some("true" | ":" | "echo")
+        )
+    })
 }

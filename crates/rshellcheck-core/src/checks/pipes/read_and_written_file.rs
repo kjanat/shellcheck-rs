@@ -6,6 +6,7 @@ use crate::checks::finding::Out;
 use crate::checks::finding::info;
 use crate::facts::context::Parameters;
 use crate::facts::places::get_closest_command;
+use crate::facts::places::redirection_to;
 use crate::facts::words::is_assignment;
 use crate::script::commands::get_command_basename;
 use crate::script::literals::oversimplify;
@@ -102,21 +103,12 @@ fn check_occurrences(params: &Parameters, x: &Token, u: &Token, out: &mut Out) {
     );
 }
 
-fn parent_io_op<'a>(params: &'a Parameters, t: &'a Token) -> Option<&'a Token> {
-    let parent = params.parent(t)?;
-    if let InnerToken::T_IoFile { op, .. } = &*parent.inner {
-        Some(op)
-    } else {
-        None
-    }
-}
-
 fn is_input(params: &Parameters, t: &Token) -> bool {
-    parent_io_op(params, t).is_some_and(|op| matches!(&*op.inner, InnerToken::T_Less))
+    redirection_to(params, t).is_some_and(|op| matches!(&*op.inner, InnerToken::T_Less))
 }
 
 fn is_output(params: &Parameters, t: &Token) -> bool {
-    parent_io_op(params, t)
+    redirection_to(params, t)
         .is_some_and(|op| matches!(&*op.inner, InnerToken::T_Greater | InnerToken::T_DGREAT))
 }
 

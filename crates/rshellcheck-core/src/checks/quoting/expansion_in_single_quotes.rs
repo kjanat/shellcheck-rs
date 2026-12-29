@@ -5,12 +5,12 @@
 use crate::checks::finding::Out;
 use crate::checks::finding::info;
 use crate::facts::context::Parameters;
-use crate::facts::context::get_path;
 use crate::facts::places::get_closest_command;
+use crate::facts::places::is_a_script_for_a_shell;
+use crate::facts::places::is_expanded_later;
 use crate::regex_lib::mk_regex;
 use crate::script::commands::get_command_basename;
 use crate::script::commands::simple_command_words;
-use crate::script::literals::basename;
 use crate::script::literals::get_literal_string;
 use crate::script::names::is_variable_start_char;
 use crate::script::tree::InnerToken;
@@ -18,7 +18,6 @@ use crate::script::tree::Token;
 use crate::shells::dialect::Dialect;
 use crate::shells::feature::Feature;
 use crate::shells::known_commands::FIND_ACTIONS_WITH_A_COMMAND;
-use crate::shells::known_variables::PROMPT_VARIABLES;
 use std::sync::LazyLock;
 
 pub fn check_single_quoted_variables(params: &Parameters, t: &Token, out: &mut Out) {
@@ -61,85 +60,15 @@ pub fn check_single_quoted_variables(params: &Parameters, t: &Token, out: &mut O
         return;
     }
 
-    // isProbablyOk
-    let ok_assignment = {
-        // any isOkAssignment (NE.take 3 $ getPath parents t)
-        let mut ok = false;
-        let mut cur = Some(t);
-        for _ in 0..3 {
-            match cur {
-                Some(node) => {
-                    match &*node.inner {
-                        InnerToken::T_Assignment { var, .. }
-                            if PROMPT_VARIABLES.contains(&var.as_str()) =>
-                        {
-                            ok = true;
-                            break;
-                        }
-                        InnerToken::TC_Unary { op, .. } if op == "-v" => {
-                            ok = true;
-                            break;
-                        }
-                        _ => {}
-                    }
-                    cur = params.parent(node);
-                }
-                None => break,
-            }
-        }
-        ok
-    };
-
-    let is_probably_ok = ok_assignment
+    let is_probably_ok = is_expanded_later(params, t)
         || SC2016_OK_COMMANDS.contains(&command_name.as_str())
         || command_name.ends_with("awk")
         || command_name.starts_with("perl")
-        || is_shell_script_argument(params, t);
+        || is_a_script_for_a_shell(params, t);
 
     if !is_probably_ok {
         show(out);
     }
-}
-
-/// Recognize shell scripts passed through wrappers, e.g. `runc exec ctr sh -c 'echo $HOME'`.
-fn is_shell_script_argument(params: &Parameters, t: &Token) -> bool {
-    let Some(command) = get_closest_command(params, t) else {
-        return false;
-    };
-    let InnerToken::T_Redirecting { cmd, .. } = &*command.inner else {
-        return false;
-    };
-    let InnerToken::T_SimpleCommand { words, .. } = &*cmd.inner else {
-        return false;
-    };
-    let path = get_path(params, t);
-    let before: Vec<String> = words
-        .iter()
-        .take_while(|word| !path.iter().any(|node| node.id() == word.id()))
-        .map(|word| get_literal_string(word).unwrap_or_default())
-        .collect();
-    before.iter().enumerate().any(|(index, word)| {
-        Dialect::from_name(&basename(word)).is_some()
-            && shell_options_end_with_dash_c(&before[index + 1..])
-    })
-}
-
-fn shell_options_end_with_dash_c(mut options: &[String]) -> bool {
-    while let Some((flag, rest)) = options.split_first() {
-        if rest.is_empty() {
-            return flag.strip_prefix('-').is_some_and(|letters| {
-                letters.contains('c') && letters.bytes().all(|byte| byte.is_ascii_alphabetic())
-            });
-        }
-        if matches!(flag.as_str(), "-o" | "+o" | "-O" | "+O") {
-            options = &rest[1..];
-        } else if flag.starts_with(['-', '+']) {
-            options = rest;
-        } else {
-            return false;
-        }
-    }
-    false
 }
 
 /// Text that expands in double quotes.

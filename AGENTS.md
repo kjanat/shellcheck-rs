@@ -60,7 +60,7 @@ facts/               What is true about this script?
   prefix_assignments.rs  what `x=1` in front of a command comes too late for
   quotes_in_values.rs  the variables with quotes in their value
   scopes.rs            what is left of a variable after a subshell or function
-  places.rs            in a function, loop or subshell, and whether it always runs
+  places.rs            what a command or word is in, and whether it always runs
   numbers.rs           what is a number, and which kind
   positional_parameters.rs  which functions use `$1`, `$2`, ..
   functions_and_aliases.rs  which ones there are, and what uses them too early
@@ -72,6 +72,7 @@ facts/               What is true about this script?
   arrays.rs            which variables are arrays, and where one is used as text
   assignment_targets.rs  what an assignment in an arithmetic expression can set
   set_and_shopt.rs     the options that the script sets
+  errexit.rs           where `set -e` does nothing
   traps.rs             what a `trap` sets, and what changes before it runs
   cleanup_traps.rs     which traps clean up, and when
   context.rs           all of the above for one script, for the checks

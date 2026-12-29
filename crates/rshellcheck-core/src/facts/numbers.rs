@@ -8,12 +8,13 @@ use crate::script::literals::get_literal_string;
 use crate::script::literals::get_unquoted_literal;
 use crate::script::literals::get_word_parts;
 use crate::script::literals::oversimplify;
+use crate::script::tree::Id;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
 use crate::shells::dialect::Dialect;
 
 /// Whether a value in `x+=value` is a number, or the name of a variable that can hold one, with or without `$`.
-pub fn is_number(
+fn is_number(
     dialect: Dialect,
     state: &crate::facts::data_flow::ProgramState,
     word: &Token,
@@ -133,4 +134,16 @@ pub fn is_a_whole_number(params: &Parameters, t: &Token) -> bool {
         },
         _ => false,
     }
+}
+
+/// Whether the assignment `id`, which is `var+=value`, adds the digits of a number to a text.
+pub fn appends_a_number_to_text(params: &Parameters, id: Id, var: &str, value: &Token) -> bool {
+    params
+        .cfg_analysis
+        .as_ref()
+        .and_then(|analysis| analysis.get_incoming_state(id))
+        .is_some_and(|state| {
+            is_number(params.dialect, &state, value)
+                && !state.variable_may_be_declared_integer(var).unwrap_or(false)
+        })
 }

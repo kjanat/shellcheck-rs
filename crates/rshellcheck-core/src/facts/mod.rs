@@ -8,6 +8,7 @@ pub mod compared_values;
 pub mod context;
 pub mod control_flow;
 pub mod data_flow;
+pub(crate) mod errexit;
 pub mod expansions;
 pub(crate) mod functions_and_aliases;
 pub mod last_commands;

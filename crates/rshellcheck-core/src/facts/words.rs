@@ -1,10 +1,13 @@
 //! What a word can become: its text, its wildcards, and whether it splits (`ShellCheck.ASTLib`).
 use crate::facts::context::Parameters;
+use crate::facts::control_flow::CFVariableProp;
+use crate::facts::data_flow::SpaceStatus;
 use crate::script::literals::get_word_parts;
 use crate::script::literals::is_array_expansion;
 use crate::script::literals::is_command_substitution;
 use crate::script::literals::oversimplify_concat;
 use crate::script::tree::ConditionType;
+use crate::script::tree::Id;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
 use crate::shells::feature::Feature;
@@ -455,6 +458,22 @@ pub(crate) fn mbma_f(quoted: bool, t: &Token) -> bool {
         }
     }
     false
+}
+
+/// Whether the value of a variable surely has no spaces and no wildcards when the shell comes to `id`.
+pub(crate) fn has_nothing_to_split(params: &Parameters, id: Id, name: &str) -> bool {
+    (|| {
+        let cfga = params.cfg_analysis.as_ref()?;
+        let state = cfga.get_incoming_state(id)?;
+        // isCleanState
+        let all_integer = state
+            .variable_properties(name)?
+            .iter()
+            .all(|s| s.contains(&CFVariableProp::CFVPInteger));
+        let clean = state.space_status(name)? == SpaceStatus::SpaceStatusClean;
+        Some(all_integer || clean)
+    })()
+    .unwrap_or(false)
 }
 
 #[cfg(test)]

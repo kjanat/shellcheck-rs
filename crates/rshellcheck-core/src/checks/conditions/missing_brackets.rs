@@ -6,6 +6,7 @@ use crate::checks::finding::Out;
 use crate::checks::finding::err;
 use crate::checks::finding::warn;
 use crate::facts::context::Parameters;
+use crate::facts::places::is_a_test_with_an_error;
 use crate::script::commands::head_id;
 use crate::script::keywords::UNARY_TEST_OPS;
 use crate::script::keywords::is_binary_test_op;
@@ -34,41 +35,11 @@ pub fn check_subshell_as_test(_params: &Parameters, t: &Token, out: &mut Out) {
     }
 }
 
-/// Whether a command is `[ = b ]`, where the parser has said what is wrong with the test.
-fn is_failed_test(params: &Parameters, command: &Token) -> bool {
-    let InnerToken::T_SimpleCommand { assignments, words } = &*command.inner else {
-        return false;
-    };
-    let start = |t: &Token| {
-        let (start, _) = params.token_positions.get(&t.id())?;
-        Some((start.line, start.column))
-    };
-    // The parser reads no test behind `x=1` or `>file`.
-    let is_after_a_redirection = || {
-        params.parent(command).is_some_and(|parent| {
-            matches!(&*parent.inner, InnerToken::T_Redirecting { redirs, .. }
-                if redirs.first().is_some_and(|first| start(first) < start(&words[0])))
-        })
-    };
-    // The parser reads no test at `"["` or `\[` either.
-    let is_plain = |t: &Token| {
-        params
-            .token_positions
-            .get(&t.id())
-            .is_some_and(|(start, end)| (start.line, start.column + 1) == (end.line, end.column))
-    };
-    words
-        .first()
-        .is_some_and(|name| get_literal_string(name).as_deref() == Some("[") && is_plain(name))
-        && assignments.is_empty()
-        && !is_after_a_redirection()
-}
-
 /// SC2283 / SC2284 / SC2285 — `checkSecondArgIsComparison`.
 pub fn check_second_arg_is_comparison(params: &Parameters, t: &Token, out: &mut Out) {
     if let InnerToken::T_SimpleCommand { words, .. } = &*t.inner
         && words.len() >= 2
-        && !is_failed_test(params, t)
+        && !is_a_test_with_an_error(params, t)
     {
         let arg = &words[1];
         if let Some(arg_string) = get_leading_unquoted_string(arg) {

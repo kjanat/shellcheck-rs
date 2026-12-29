@@ -5,6 +5,7 @@
 use crate::checks::finding::Out;
 use crate::checks::finding::style;
 use crate::facts::context::Parameters;
+use crate::facts::places::is_in_an_expression;
 use crate::script::literals::oversimplify_concat;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
@@ -23,30 +24,13 @@ pub fn check_arithmetic_deref(params: &Parameters, t: &Token, out: &mut Out) {
     if arith_deref_is_exception(&oversimplify_concat(op)) {
         return;
     }
-    // fromMaybe noWarning . msum . map warningFor $ parents params t
-    // parents = the token itself followed by its ancestors up to the root.
-    let mut cur = t.clone();
-    loop {
-        match &*cur.inner {
-            InnerToken::T_Arithmetic(_)
-            | InnerToken::T_DollarArithmetic(_)
-            | InnerToken::T_ForArithmetic { .. }
-            | InnerToken::T_Assignment { .. } => {
-                style(
-                    out,
-                    id,
-                    2004,
-                    "$/${} is unnecessary on arithmetic variables.",
-                );
-                return;
-            }
-            InnerToken::T_SimpleCommand { .. } => return,
-            _ => {}
-        }
-        match params.parent(&cur) {
-            Some(p) => cur = p.clone(),
-            None => return,
-        }
+    if is_in_an_expression(params, t) {
+        style(
+            out,
+            id,
+            2004,
+            "$/${} is unnecessary on arithmetic variables.",
+        );
     }
 }
 

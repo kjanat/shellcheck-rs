@@ -29,9 +29,7 @@ pub fn check_variable_braces(params: &Parameters, t: &Token, out: &mut Out) {
         params.dialect,
         &crate::script::literals::oversimplify(op).concat(),
     );
-    if is_unbraced_variable(&name)
-        || crate::checks::quoting::unquoted_variable::quotes_may_conflict_with_sc2281(params, t)
-    {
+    if is_unbraced_variable(&name) || crate::facts::places::is_an_assigned_name(params, t) {
         return;
     }
     let fix = fix_with(vec![

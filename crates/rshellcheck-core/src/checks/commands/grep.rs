@@ -8,8 +8,8 @@ use crate::checks::finding::Out;
 use crate::checks::finding::info;
 use crate::checks::finding::warn;
 use crate::facts::context::Parameters;
-use crate::facts::context::path_iter;
 use crate::facts::places::in_condition;
+use crate::facts::places::stage_behind_a_pipe;
 use crate::facts::words::is_confused_glob_regex;
 use crate::facts::words::is_glob;
 use crate::regex_lib::mk_regex;
@@ -20,7 +20,6 @@ use crate::script::commands::word_args;
 use crate::script::commands::word_flags;
 use crate::script::literals::get_literal_string_def;
 use crate::script::literals::oversimplify_concat;
-use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
 use std::sync::LazyLock;
 
@@ -172,15 +171,8 @@ fn check_grep_sends_pipefail_impl(params: &Parameters, cmd: &Token, out: &mut Ou
     if !is_early_exit {
         return;
     }
-    let mut ancestors = path_iter(params, cmd).skip(1);
-    let (Some(redirecting), Some(parent)) = (ancestors.next(), ancestors.next()) else {
-        return;
-    };
-    let InnerToken::T_Pipeline { commands, .. } = &*parent.inner else {
-        return;
-    };
-    if commands.iter().skip(1).any(|c| c.id() == redirecting.id())
-        && (is_quiet || params.has_set_e() || in_condition(params, redirecting))
+    if let Some(stage) = stage_behind_a_pipe(params, cmd)
+        && (is_quiet || params.has_set_e() || in_condition(params, stage))
     {
         warn(
             out,

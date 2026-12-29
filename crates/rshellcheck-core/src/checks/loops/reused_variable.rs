@@ -5,30 +5,11 @@
 use crate::checks::finding::Out;
 use crate::checks::finding::warn;
 use crate::facts::context::Parameters;
-use crate::facts::context::get_path;
-use crate::script::tree::InnerToken;
+use crate::facts::places::outer_loop_with_the_same_variable;
 use crate::script::tree::Token;
 
 pub fn check_loop_variable_reassignment(params: &Parameters, token: &Token, out: &mut Out) {
-    if !matches!(
-        &*token.inner,
-        InnerToken::T_ForIn { .. } | InnerToken::T_ForArithmetic { .. }
-    ) {
-        return;
-    }
-    let Some(str) = loop_variable(token) else {
-        return;
-    };
-    if str == "_" {
-        return;
-    }
-    let full = get_path(params, token);
-    // NE.tail: ancestors
-    let path = &full[1..];
-    if let Some(next) = path
-        .iter()
-        .find(|x| loop_variable(x).as_deref() == Some(str.as_str()))
-    {
+    if let Some(next) = outer_loop_with_the_same_variable(params, token) {
         warn(
             out,
             token.id(),
@@ -41,25 +22,6 @@ pub fn check_loop_variable_reassignment(params: &Parameters, token: &Token, out:
             2167,
             "This parent loop has its index variable overridden.",
         );
-    }
-}
-
-fn loop_variable(t: &Token) -> Option<String> {
-    match &*t.inner {
-        InnerToken::T_ForIn { var, .. } => Some(var.clone()),
-        InnerToken::T_ForArithmetic { init, .. } => {
-            // TA_Sequence [TA_Assignment "=" (TA_Variable var _) _]
-            if let InnerToken::TA_Sequence(seq) = &*init.inner
-                && seq.len() == 1
-                && let InnerToken::TA_Assignment { op, lhs, .. } = &*seq[0].inner
-                && op == "="
-                && let InnerToken::TA_Variable { name, .. } = &*lhs.inner
-            {
-                return Some(name.clone());
-            }
-            None
-        }
-        _ => None,
     }
 }
 

@@ -7,13 +7,12 @@ use crate::checks::finding::err;
 use crate::checks::finding::info;
 use crate::checks::finding::warn;
 use crate::facts::context::Parameters;
-use crate::facts::context::get_path;
 use crate::facts::places::get_closest_command;
+use crate::facts::places::is_read_as_a_variable;
 use crate::facts::words::is_confused_glob_regex;
 use crate::facts::words::is_glob;
 use crate::facts::words::is_quoteable_expansion;
 use crate::script::commands::is_command_match;
-use crate::script::keywords::ARITHMETIC_BINARY_TEST_OPS;
 use crate::script::literals::get_literal_string;
 use crate::script::literals::oversimplify;
 use crate::script::tree::ConditionType;
@@ -143,7 +142,7 @@ pub fn check_char_range_glob(params: &Parameters, t: &Token, out: &mut Out) {
         if !(str.starts_with('[') && str.ends_with(']')) {
             return;
         }
-        if is_ignored_command(params, t) || is_dereferenced(params, t) {
+        if is_ignored_command(params, t) || is_read_as_a_variable(params, t) {
             return;
         }
         // contents = dropNegation . drop 1 . take (len-1)
@@ -197,27 +196,6 @@ fn has_dupes(contents: &str) -> bool {
 fn is_ignored_command(params: &Parameters, t: &Token) -> bool {
     get_closest_command(params, t)
         .is_some_and(|cmd| is_command_match(cmd, |s| s == "tr" || s == "read"))
-}
-
-fn is_dereferenced(params: &Parameters, t: &Token) -> bool {
-    use InnerToken::T_SimpleCommand;
-    use InnerToken::TC_Binary;
-    use InnerToken::TC_Unary;
-    for node in get_path(params, t) {
-        match &*node.inner {
-            TC_Binary {
-                typ: ConditionType::DoubleBracket,
-                op,
-                ..
-            } => {
-                return ARITHMETIC_BINARY_TEST_OPS.contains(&op.as_str());
-            }
-            TC_Unary { op, .. } => return op == "-v",
-            T_SimpleCommand { .. } => return false,
-            _ => {}
-        }
-    }
-    false
 }
 
 #[cfg(test)]

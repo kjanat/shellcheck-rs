@@ -7,6 +7,7 @@ use crate::checks::finding::surround_with;
 use crate::checks::finding::warn;
 use crate::checks::finding::warn_with_fix;
 use crate::facts::context::Parameters;
+use crate::facts::places::command_with_the_assignment;
 use crate::interface::Fix;
 use crate::script::tree::Id;
 use crate::script::tree::InnerToken;
@@ -35,9 +36,7 @@ pub fn indices_in_arrays_where(
         && let InnerToken::T_Array(list) = &*value.inner
     {
         // `declare -A a=(..)` makes the array.
-        let command = params.parent(t);
-        let command = command.filter(|t| matches!(&*t.inner, InnerToken::T_SimpleCommand { .. }));
-        let is_assoc = is_associative(var, command.unwrap_or(t));
+        let is_assoc = is_associative(var, command_with_the_assignment(params, t));
         for el in list {
             caai_check_element(params, is_assoc, el, out);
         }

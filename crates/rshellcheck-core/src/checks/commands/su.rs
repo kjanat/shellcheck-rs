@@ -5,18 +5,16 @@
 use crate::checks::commands::CommandCheck;
 use crate::checks::commands::CommandName::Basename;
 use crate::checks::finding::info;
-use crate::facts::context::path_iter;
+use crate::facts::places::has_the_streams_of_the_script;
 use crate::script::commands::simple_command_words;
 use crate::script::commands::word_args;
-use crate::script::tree::InnerToken;
-use crate::script::tree::Token;
 
 pub fn check_interactive_su() -> CommandCheck {
     CommandCheck::new(Basename("su"), |params, t, out| {
         let Some(words) = simple_command_words(t) else {
             return;
         };
-        if word_args(words).len() <= 1 && path_iter(params, t).all(su_undirected) {
+        if word_args(words).len() <= 1 && has_the_streams_of_the_script(params, t) {
             info(
                 out,
                 t.id(),
@@ -25,14 +23,6 @@ pub fn check_interactive_su() -> CommandCheck {
             );
         }
     })
-}
-
-fn su_undirected(t: &Token) -> bool {
-    match &*t.inner {
-        InnerToken::T_Pipeline { commands, .. } if commands.len() >= 2 => false,
-        InnerToken::T_Redirecting { redirs, .. } if !redirs.is_empty() => false,
-        _ => true,
-    }
 }
 
 #[cfg(test)]

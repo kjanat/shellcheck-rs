@@ -6,7 +6,7 @@ use crate::checks::finding::Out;
 use crate::checks::finding::info;
 use crate::checks::finding::warn;
 use crate::facts::context::Parameters;
-use crate::facts::context::get_path;
+use crate::facts::places::is_in_an_expansion_or_regex;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
 
@@ -27,27 +27,6 @@ fn iu_quotes_single_thing(parts: &[Token]) -> bool {
                 | InnerToken::T_DollarBraced { .. }
                 | InnerToken::T_Backticked(_)
         )
-}
-
-/// `isSpecial` over a getPath-list (path[0] is the trapped token).
-fn iu_is_special(mut path: &[Token]) -> bool {
-    while let Some(first) = path.first() {
-        match &*first.inner {
-            InnerToken::T_Redirecting { .. } => return false,
-            InnerToken::T_DollarBraced { .. } => return true,
-            _ => {
-                // (a:(TC_Binary _ _ "=~" lhs rhs):rest) -> getId a == getId rhs
-                if path.len() >= 2
-                    && let InnerToken::TC_Binary { op, rhs, .. } = &*path[1].inner
-                    && op == "=~"
-                {
-                    return first.id() == rhs.id();
-                }
-                path = &path[1..];
-            }
-        }
-    }
-    false
 }
 
 fn iu_check(params: &Parameters, window: &[Token], out: &mut Out) {
@@ -84,8 +63,7 @@ fn iu_check(params: &Parameters, window: &[Token], out: &mut Out) {
                 InnerToken::T_Literal(s) => {
                     let single = iu_quotes_single_thing(a_parts) && iu_quotes_single_thing(b_parts);
                     let is_sep = s == "=" || s == ":" || s == "/";
-                    let path = get_path(params, trapped);
-                    if !(single || is_sep || iu_is_special(&path)) {
+                    if !(single || is_sep || is_in_an_expansion_or_regex(params, trapped)) {
                         warn(
                             out,
                             trapped.id(),

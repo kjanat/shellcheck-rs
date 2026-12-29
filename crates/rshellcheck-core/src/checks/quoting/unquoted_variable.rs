@@ -10,19 +10,17 @@ use crate::checks::finding::replace_end;
 use crate::checks::finding::replace_start;
 use crate::checks::finding::style_with_fix;
 use crate::facts::context::Parameters;
-use crate::facts::context::get_path;
-use crate::facts::control_flow::CFVariableProp;
-use crate::facts::data_flow::SpaceStatus;
 use crate::facts::expansions::get_braced_modifier;
 use crate::facts::expansions::get_braced_reference;
 use crate::facts::expansions::is_counting_reference;
 use crate::facts::expansions::is_quoted_alternative_reference;
+use crate::facts::places::is_an_assigned_name;
 use crate::facts::places::is_param_to;
 use crate::facts::places::used_as_command_name;
+use crate::facts::words::has_nothing_to_split;
 use crate::facts::words::is_quote_free;
 use crate::script::literals::is_array_expansion;
 use crate::script::literals::oversimplify_concat;
-use crate::script::tree::Id;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
 use crate::shells::known_variables::is_special_variable_without_spaces;
@@ -63,13 +61,13 @@ pub fn check_spacefulness_cfg_impl(
         return;
     }
 
-    let is_clean = compute_is_clean(params, id, &name);
+    let is_clean = has_nothing_to_split(params, id, &name);
     // dirtyPass == not isClean  (dirtyPass is always true here)
     if dirty_pass == is_clean {
         return;
     }
 
-    if is_special_variable_without_spaces(&name) || quotes_may_conflict_with_sc2281(params, token) {
+    if is_special_variable_without_spaces(&name) || is_an_assigned_name(params, token) {
         return;
     }
 
@@ -104,21 +102,6 @@ pub fn check_spacefulness_cfg_impl(
     }
 }
 
-fn compute_is_clean(params: &Parameters, id: Id, name: &str) -> bool {
-    (|| {
-        let cfga = params.cfg_analysis.as_ref()?;
-        let state = cfga.get_incoming_state(id)?;
-        // isCleanState
-        let all_integer = state
-            .variable_properties(name)?
-            .iter()
-            .all(|s| s.contains(&CFVariableProp::CFVPInteger));
-        let clean = state.space_status(name)? == SpaceStatus::SpaceStatusClean;
-        Some(all_integer || clean)
-    })()
-    .unwrap_or(false)
-}
-
 fn is_default_assignment(params: &Parameters, braced_string: &str, token: &Token) -> bool {
     let modifier = get_braced_modifier(params.dialect, braced_string);
     (modifier.starts_with('=') || modifier.starts_with(":=")) && is_param_to(params, ":", token)
@@ -129,35 +112,6 @@ fn add_double_quotes_around(params: &Parameters, token: &Token) -> crate::interf
         replace_start(params, token.id(), 0, "\""),
         replace_end(params, token.id(), 0, "\""),
     ])
-}
-
-/// `quotesMayConflictWithSC2281`.
-pub fn quotes_may_conflict_with_sc2281(params: &Parameters, t: &Token) -> bool {
-    let path = get_path(params, t);
-    if path.len() < 3 {
-        return false;
-    }
-    // path[1] must be a T_NormalWord (me : T_Literal "=..." : _) with me == t.
-    let normalword = &path[1];
-    let (parts, parent_id) = match &*normalword.inner {
-        InnerToken::T_NormalWord(parts) => (parts, normalword.id()),
-        _ => return false,
-    };
-    if parts.len() < 2 {
-        return false;
-    }
-    let me_ok = parts[0].id() == t.id();
-    let lit_ok = matches!(&*parts[1].inner, InnerToken::T_Literal(s) if s.starts_with('='));
-    if !(me_ok && lit_ok) {
-        return false;
-    }
-    // path[2] is T_SimpleCommand whose first word == normalword.
-    match &*path[2].inner {
-        InnerToken::T_SimpleCommand { words, .. } => {
-            words.first().map(crate::script::tree::Token::id) == Some(parent_id)
-        }
-        _ => false,
-    }
 }
 
 #[cfg(test)]

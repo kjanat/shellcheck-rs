@@ -8,9 +8,10 @@ use crate::checks::finding::Out;
 use crate::checks::finding::err;
 use crate::checks::finding::warn;
 use crate::facts::command_effects::makes_local;
-use crate::facts::context::get_path;
+use crate::facts::context::Parameters;
+use crate::facts::data_flow::variables_read_by;
 use crate::facts::expansions::get_single_unmodified_braced_string;
-use crate::facts::places::is_function_like;
+use crate::facts::places::is_in_a_function;
 use crate::script::commands::arguments;
 use crate::script::commands::get_command_name;
 use crate::script::commands::get_command_token_or_this;
@@ -50,8 +51,7 @@ pub fn check_local_scope() -> CommandCheck {
         if !params.dialect.has(Feature::LocalOnlyInAFunction) {
             return;
         }
-        let path = get_path(params, te);
-        if !path.iter().any(is_function_like) {
+        if !is_in_a_function(params, te) {
             err(
                 out,
                 get_command_token_or_this(te).id(),
@@ -140,9 +140,6 @@ pub fn check_multiple_declaring(cmd: &'static str) -> CommandCheck {
 /// where that assignment has not taken effect yet.
 pub fn check_backreferencing_declaration(cmd: &'static str) -> CommandCheck {
     CommandCheck::new(Exactly(cmd), move |params, te, out| {
-        let Some(cfga) = params.cfg_analysis.as_ref() else {
-            return;
-        };
         let Some(cmd) = get_command_name(te) else {
             return;
         };
@@ -158,10 +155,10 @@ pub fn check_backreferencing_declaration(cmd: &'static str) -> CommandCheck {
                 } => {
                     let mut l: Vec<&Token> = vec![value];
                     l.extend(indices.iter());
-                    backref_warn(cfga, &left_args, &l, &cmd, out);
+                    backref_warn(params, &left_args, &l, &cmd, out);
                     left_args.insert(var.clone(), arg.id());
                 }
-                _ => backref_warn(cfga, &left_args, &[arg], &cmd, out),
+                _ => backref_warn(params, &left_args, &[arg], &cmd, out),
             }
         }
     })
@@ -178,7 +175,7 @@ fn masked_has_return(t: &Token) -> bool {
 
 /// `warnIfBackreferencing cfga backrefs l`.
 fn backref_warn(
-    cfga: &crate::facts::data_flow::CFGAnalysis,
+    params: &Parameters,
     backrefs: &BTreeMap<String, Id>,
     list: &[&Token],
     cmd: &str,
@@ -189,7 +186,7 @@ fn backref_warn(
     if backrefs.is_empty() {
         return;
     }
-    let references = cfga.variables_read_by(list);
+    let references = variables_read_by(params, list);
     // M.intersection backrefs references: keys of both, values from backrefs.
     for (name, id) in backrefs {
         if references.contains(name.as_str()) {

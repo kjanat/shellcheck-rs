@@ -5,11 +5,13 @@
 use crate::checks::finding::Out;
 use crate::checks::finding::warn;
 use crate::facts::context::Parameters;
+use crate::facts::places::always_runs_after;
+use crate::facts::places::commands_with_the_status;
+use crate::facts::places::contain_another_status;
 use crate::facts::places::get_closest_command;
 use crate::facts::places::is_in_assignment;
 use crate::script::commands::get_command_basename;
 use crate::script::commands::get_command_name;
-use crate::script::tree::Id;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
 
@@ -24,24 +26,12 @@ pub fn check_overwritten_exit_code(params: &Parameters, t: &Token, out: &mut Out
 fn overwritten_check(params: &Parameters, t: &Token, out: &mut Out) {
     let id = t.id();
     (|| {
-        let cfga = params.cfg_analysis.as_ref()?;
-        let state = cfga.get_incoming_state(id)?;
-        let exit_code_ids = state.exit_codes();
-        if exit_code_ids.is_empty() {
-            return None;
-        }
-        // traverse (Map.lookup) — all must be present.
-        let mut exit_code_tokens: Vec<Token> = Vec::new();
-        for k in exit_code_ids {
-            let tok = params.id_map.get(k)?;
-            exit_code_tokens.push(tok.clone());
-        }
-
+        let exit_code_tokens = commands_with_the_status(params, t)?;
         let in_assignment = is_in_assignment(params, t);
-        let cond_has_dollar_q = condition_contains_dollar_question(id, &exit_code_tokens);
+        let cond_has_dollar_q = contain_another_status(id, &exit_code_tokens);
         let suppress = in_assignment && !cond_has_dollar_q;
         if exit_code_tokens.iter().all(is_condition)
-            && !used_unconditionally(params, t, exit_code_ids)
+            && !always_runs_after(params, t, &exit_code_tokens)
             && !suppress
         {
             warn(
@@ -71,13 +61,6 @@ fn is_condition(t: &Token) -> bool {
     }
 }
 
-fn used_unconditionally(params: &Parameters, t: &Token, test_ids: &im_rc::OrdSet<Id>) -> bool {
-    let Some(cfga) = params.cfg_analysis.as_ref() else {
-        return false;
-    };
-    test_ids.iter().all(|&c| cfga.does_post_dominate(t.id(), c))
-}
-
 fn is_printing(params: &Parameters, t: &Token) -> bool {
     if has_redirection(params, t) == Some(true) {
         // If the command writes somewhere, that's probably what the user wanted to check
@@ -94,23 +77,6 @@ fn has_redirection(params: &Parameters, simple_cmd: &Token) -> Option<bool> {
         return None;
     };
     Some(!redirs.is_empty())
-}
-
-/// `conditionContainsDollarQuestion`: another `$?` sits inside one of the
-/// commands whose exit code this `$?` reads.
-fn condition_contains_dollar_question(token_id: Id, cond_tokens: &[Token]) -> bool {
-    cond_tokens.iter().any(|cond| {
-        let mut found = false;
-        cond.visit_preorder(&mut |tok| {
-            if tok.id() != token_id
-                && let InnerToken::T_DollarBraced { op, .. } = &*tok.inner
-                && crate::script::literals::get_literal_string(op).as_deref() == Some("?")
-            {
-                found = true;
-            }
-        });
-        found
-    })
 }
 
 #[cfg(test)]

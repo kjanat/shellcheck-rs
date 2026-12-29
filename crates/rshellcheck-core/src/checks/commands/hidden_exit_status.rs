@@ -5,12 +5,12 @@
 use crate::checks::finding::Out;
 use crate::checks::finding::info;
 use crate::facts::context::Parameters;
-use crate::facts::context::get_path;
+use crate::facts::errexit::WithoutErrexit;
+use crate::facts::errexit::calls_without_errexit;
 use crate::facts::unread_status::commands_with_a_hidden_status;
-use crate::script::commands::get_all_flags;
-use crate::script::commands::get_command;
+use crate::facts::unread_status::has_a_fallback;
+use crate::facts::unread_status::is_part_of_a_declaration;
 use crate::script::commands::get_command_basename;
-use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
 
 /// `checkExtraMaskedReturns` (optional: `check-extra-masked-returns`): a
@@ -23,8 +23,8 @@ pub fn check_extra_masked_returns(params: &Parameters, root: &Token, out: &mut O
             continue;
         };
         if hardly_ever_fails(&t)
-            || is_checked_elsewhere(params, original)
-            || is_mask_deliberate(params, original)
+            || is_part_of_a_declaration(params, original)
+            || has_a_fallback(params, original)
         {
             continue;
         }
@@ -42,49 +42,6 @@ fn hardly_ever_fails(t: &Token) -> bool {
     get_command_basename(t).is_some_and(|b| HARMLESS.contains(&b.as_str()))
 }
 
-/// `isCheckedElsewhere`: `local x=$(false)` &co are SC2155's business.
-fn is_checked_elsewhere(params: &Parameters, t: &Token) -> bool {
-    let path = get_path(params, t);
-    path.iter().skip(1).any(|anc| {
-        let Some(cmd) = get_command(anc) else {
-            return false;
-        };
-        let Some(basename) = get_command_basename(cmd) else {
-            return false;
-        };
-        if basename == "local" && get_all_flags(cmd).iter().any(|(_, f)| f == "r") {
-            // `local -r x=$(false)` is deliberately left to SC2155.
-            return false;
-        }
-        crate::shells::known_commands::declaring_commands().any(|command| command == basename)
-    })
-}
-
-/// `isMaskDeliberate`: a trailing `|| true`, `|| :`, or `|| echo` deliberately
-/// handles the return value.
-fn is_mask_deliberate(params: &Parameters, t: &Token) -> bool {
-    let mut path = get_path(params, t);
-    path.pop(); // `NE.init`: the root is not one of its own ancestors here.
-    path.iter().any(|anc| {
-        let InnerToken::T_OrIf { rhs, .. } = &*anc.inner else {
-            return false;
-        };
-        let InnerToken::T_Pipeline { commands, .. } = &*rhs.inner else {
-            return false;
-        };
-        let [only] = commands.as_slice() else {
-            return false;
-        };
-        let InnerToken::T_Redirecting { cmd, .. } = &*only.inner else {
-            return false;
-        };
-        matches!(
-            get_command_basename(cmd).as_deref(),
-            Some("true" | ":" | "echo")
-        )
-    })
-}
-
 /// `checkSetESuppressed` (optional: `check-set-e-suppressed`): calling a
 /// function where `set -e` does not apply — in a condition, or inside a command
 /// substitution that does not inherit errexit.
@@ -92,84 +49,26 @@ pub fn check_set_e_suppressed(params: &Parameters, root: &Token, out: &mut Out) 
     if !params.has_set_e() {
         return;
     }
-    // `functions t`: every function this script defines, by name.
-    let functions = params.functions();
-
-    root.visit_preorder(&mut |t| {
-        let InnerToken::T_SimpleCommand { words, .. } = &*t.inner else {
-            return;
-        };
-        let Some(cmd) = words.first() else {
-            return;
-        };
-        // `isFunction`: the command word names a function defined here.
-        let is_function = crate::script::literals::get_unquoted_literal(cmd)
-            .is_some_and(|literal| functions.contains_key(&literal));
-        if !is_function {
-            return;
-        }
-
-        let inform_conditional = |cond_type: &str, out: &mut Out| {
-            info(
+    for (call, place) in calls_without_errexit(params, root) {
+        match place {
+            WithoutErrexit::Condition(kind) => info(
                 out,
-                cmd.id(),
+                call,
                 2310,
                 &format!(
-                    "This function is invoked in {cond_type} so set -e will be disabled. \
+                    "This function is invoked in {kind} so set -e will be disabled. \
                      Invoke separately if failures should cause the script to exit."
                 ),
-            );
-        };
-        let inform_uninherited = |out: &mut Out| {
-            info(
+            ),
+            WithoutErrexit::Substitution => info(
                 out,
-                cmd.id(),
+                call,
                 2311,
                 "Bash implicitly disabled set -e for this function invocation because it's \
                  inside a command substitution. Add set -e; before it or enable inherit_errexit.",
-            );
-        };
-        // `errExitEnabled`: a substitution that re-enables it is fine.
-        let err_exit_enabled = |t: &Token| {
-            params.has_inherit_errexit()
-                || crate::facts::set_and_shopt::contains_set_e(params.dialect, t)
-        };
-
-        // Walk child-then-parent up the path, as `go (child:parent:rest)` does.
-        let path = get_path(params, cmd);
-        let is_in = |child: &Token, cmds: &[Token]| cmds.iter().any(|c| c.id() == child.id());
-        for pair in path.windows(2) {
-            let (child, parent) = (&pair[0], &pair[1]);
-            match &*parent.inner {
-                InnerToken::T_Banged(condition) if child.id() == condition.id() => {
-                    inform_conditional("a ! condition", out);
-                }
-                InnerToken::T_AndIf { lhs, .. } if child.id() == lhs.id() => {
-                    inform_conditional("an && condition", out);
-                }
-                InnerToken::T_OrIf { lhs, .. } if child.id() == lhs.id() => {
-                    inform_conditional("an || condition", out);
-                }
-                InnerToken::T_IfExpression { clauses, .. }
-                    if clauses.iter().any(|(conds, _)| is_in(child, conds)) =>
-                {
-                    inform_conditional("an 'if' condition", out);
-                }
-                InnerToken::T_UntilExpression { condition, .. } if is_in(child, condition) => {
-                    inform_conditional("an 'until' condition", out);
-                }
-                InnerToken::T_WhileExpression { condition, .. } if is_in(child, condition) => {
-                    inform_conditional("a 'while' condition", out);
-                }
-                InnerToken::T_DollarExpansion(_) | InnerToken::T_Backticked(_)
-                    if !err_exit_enabled(parent) =>
-                {
-                    inform_uninherited(out);
-                }
-                _ => {}
-            }
+            ),
         }
-    });
+    }
 }
 
 #[cfg(test)]

@@ -555,9 +555,18 @@ pub struct CFGAnalysis {
     text_in_arrays: IdMap<Node, BTreeSet<String>>,
 }
 
+/// The names of the variables that the shell reads while it runs `tokens`.
+pub(crate) fn variables_read_by<'a>(
+    params: &'a crate::facts::context::Parameters,
+    tokens: &[&Token],
+) -> std::collections::HashSet<&'a str> {
+    let analysis = params.cfg_analysis.as_ref();
+    analysis.map_or_default(|analysis| analysis.variables_read_by(tokens))
+}
+
 impl CFGAnalysis {
     /// The names of the variables that the shell reads while it runs `tokens`.
-    pub(crate) fn variables_read_by(&self, tokens: &[&Token]) -> std::collections::HashSet<&str> {
+    fn variables_read_by(&self, tokens: &[&Token]) -> std::collections::HashSet<&str> {
         let nodes = tokens
             .iter()
             .filter_map(|t| self.token_to_nodes.get(&t.id()))

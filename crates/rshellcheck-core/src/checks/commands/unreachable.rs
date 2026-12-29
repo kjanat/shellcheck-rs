@@ -5,50 +5,25 @@
 use crate::checks::finding::Out;
 use crate::checks::finding::info;
 use crate::facts::context::Parameters;
-use crate::facts::context::is_sourced;
-use crate::facts::context::path_iter;
-use crate::facts::places::is_unreachable;
-use crate::facts::places::is_unreachable_function;
+use crate::facts::places::begins_an_unreachable_function;
+use crate::facts::places::begins_unreachable_code;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
 
 pub fn check_command_is_unreachable(params: &Parameters, t: &Token, out: &mut Out) {
     match &*t.inner {
-        InnerToken::T_Pipeline { .. } => {
-            if is_unreachable(params, t) {
-                // All guards are upstream's. The ancestor walk runs first. It usually
-                // stops at the nearest ancestor, and `isSourced` always walks to the root.
-                if path_iter(params, t)
-                    .skip(1)
-                    .any(|a| is_unreachable(params, a) || is_unreachable_function(params, a))
-                    || is_sourced(params, t)
-                {
-                    return;
-                }
-                info(
-                    out,
-                    t.id(),
-                    2317,
-                    "Command appears to be unreachable. Check usage (or ignore if invoked indirectly).",
-                );
-            }
-        }
-        // As in Haskell, the path is walked lazily. Only an unreachable function
-        // walks it, and only up to the first unreachable function around it.
-        InnerToken::T_Function { .. }
-            if is_unreachable_function(params, t)
-                && !path_iter(params, t)
-                    .skip(1)
-                    .any(|a| is_unreachable_function(params, a))
-                && !is_sourced(params, t) =>
-        {
-            info(
-                out,
-                t.id(),
-                2329,
-                "This function is never invoked. Check usage (or ignored if invoked indirectly).",
-            );
-        }
+        InnerToken::T_Pipeline { .. } if begins_unreachable_code(params, t) => info(
+            out,
+            t.id(),
+            2317,
+            "Command appears to be unreachable. Check usage (or ignore if invoked indirectly).",
+        ),
+        InnerToken::T_Function { .. } if begins_an_unreachable_function(params, t) => info(
+            out,
+            t.id(),
+            2329,
+            "This function is never invoked. Check usage (or ignored if invoked indirectly).",
+        ),
         _ => {}
     }
 }

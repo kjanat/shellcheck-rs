@@ -5,7 +5,7 @@
 use crate::checks::finding::Out;
 use crate::checks::finding::warn;
 use crate::facts::context::Parameters;
-use crate::facts::numbers::is_number;
+use crate::facts::numbers::appends_a_number_to_text;
 use crate::script::tree::AssignmentMode;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
@@ -20,23 +20,14 @@ pub fn check_plus_equals_number(params: &Parameters, t: &Token, out: &mut Out) {
     } = &*t.inner
     {
         let id = t.id();
-        (|| {
-            let cfga = params.cfg_analysis.as_ref()?;
-            let state = cfga.get_incoming_state(id)?;
-            if !is_number(params.dialect, &state, value) {
-                return None;
-            }
-            if state.variable_may_be_declared_integer(var).unwrap_or(false) {
-                return None;
-            }
+        if appends_a_number_to_text(params, id, var, value) {
             warn(
                 out,
                 id,
                 2324,
                 "var+=1 will append, not increment. Use (( var += 1 )), typeset -i var, or quote number to silence.",
             );
-            Some(())
-        })();
+        }
     }
 }
 

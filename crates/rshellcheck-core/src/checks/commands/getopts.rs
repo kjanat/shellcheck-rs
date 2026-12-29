@@ -6,7 +6,7 @@ use crate::checks::commands::CommandCheck;
 use crate::checks::commands::CommandName::Exactly;
 use crate::checks::finding::Out;
 use crate::checks::finding::warn;
-use crate::facts::context::get_path;
+use crate::facts::places::body_of_the_while_loop;
 use crate::facts::variables::sets_variable;
 use crate::script::literals::e4m;
 use crate::script::literals::get_literal_string;
@@ -35,20 +35,7 @@ pub fn check_while_getopts_case() -> CommandCheck {
             return;
         };
 
-        let path = get_path(params, te);
-        // findFirst whileLoop path
-        let mut while_body: Option<&Vec<Token>> = None;
-        for node in &path {
-            match &*node.inner {
-                InnerToken::T_WhileExpression { body, .. } => {
-                    while_body = Some(body);
-                    break;
-                }
-                InnerToken::T_Script { .. } => break,
-                _ => {}
-            }
-        }
-        let Some(body) = while_body else {
+        let Some(body) = body_of_the_while_loop(params, te) else {
             return;
         };
 

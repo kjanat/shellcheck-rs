@@ -6,10 +6,8 @@ use crate::checks::finding::Out;
 use crate::checks::finding::err;
 use crate::checks::finding::warn;
 use crate::facts::context::Parameters;
-use crate::facts::context::get_path;
-use crate::facts::places::is_function;
-use crate::facts::places::is_loop;
-use crate::facts::places::subshell_type;
+use crate::facts::places::Left;
+use crate::facts::places::what_a_break_leaves;
 use crate::script::commands::get_command_name;
 use crate::script::tree::Token;
 
@@ -20,45 +18,26 @@ pub fn check_loop_keyword_scope(params: &Parameters, t: &Token, out: &mut Out) {
     if name != "continue" && name != "break" {
         return;
     }
-    let full_path = get_path(params, t);
-    // relevant = isLoop || isFunction || subshellType isJust
-    let path: Vec<&Token> = full_path
-        .iter()
-        .filter(|x| is_loop(x) || is_function(x) || subshell_type(params, x).is_some())
-        .collect();
-
-    if path.iter().any(|x| is_loop(x)) {
-        // map subshellType (filter (not . isFunction) path); if head is Just -> 2106
-        let filtered: Vec<&&Token> = path.iter().filter(|x| !is_function(x)).collect();
-        if let Some(first) = filtered.first()
-            && let Some(str) = subshell_type(params, first)
-        {
-            warn(
-                out,
-                t.id(),
-                2106,
-                &format!("This only exits the subshell caused by the {str}."),
-            );
-        }
-    } else {
-        match path.first() {
-            Some(h) if is_function(h) => {
-                err(
-                    out,
-                    t.id(),
-                    2104,
-                    &format!("In functions, use return instead of {name}."),
-                );
-            }
-            _ => {
-                err(
-                    out,
-                    t.id(),
-                    2105,
-                    &format!("{name} is only valid in loops."),
-                );
-            }
-        }
+    match what_a_break_leaves(params, t) {
+        Left::Loop => {}
+        Left::Subshell(kind) => warn(
+            out,
+            t.id(),
+            2106,
+            &format!("This only exits the subshell caused by the {kind}."),
+        ),
+        Left::Function => err(
+            out,
+            t.id(),
+            2104,
+            &format!("In functions, use return instead of {name}."),
+        ),
+        Left::Nothing => err(
+            out,
+            t.id(),
+            2105,
+            &format!("{name} is only valid in loops."),
+        ),
     }
 }
 
