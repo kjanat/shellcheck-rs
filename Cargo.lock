@@ -131,7 +131,7 @@ checksum = "8f7f11958434c85b6efac08f8299dc08bd263184ce080232e2168940cda4368e"
 
 [[package]]
 name = "conformance"
-version = "0.0.0"
+version = "2.1.0"
 dependencies = [
  "actions-rs",
  "clap",
@@ -396,7 +396,7 @@ dependencies = [
 
 [[package]]
 name = "rshellcheck-wasm"
-version = "1.0.0"
+version = "2.1.0"
 dependencies = [
  "rshellcheck-core",
  "schemars",
