@@ -494,9 +494,9 @@ Claim: dash's echo takes only -n: another flag is printed.
 
 Claim: sh's echo takes no flags: a flag is printed.
 
-- reproduces: bosh 2024-03-21, tcsh 6.24.16, yash 2.59
+- reproduces: bosh 2024-03-21, yash 2.59
 - absent: bash 3.2.57, bash 4.0, bash 4.2.53, bash 4.4.18, bash 5.0, bash 5.1.16, bash 5.2.37, bash 5.3, brush 0.4.0, busybox 1.30.1, busybox 1.31.1, busybox 1.32.1, busybox 1.33.2, busybox 1.34.1, busybox 1.35.0, busybox 1.36.1, busybox 1.37.0, freebsd-sh 14.5, freebsd-sh 15.1, ksh 1.0.0, ksh 1.0.4, ksh 1.0.8, ksh 1.0.10, loksh 7.9, mksh R59c, netbsd-sh 10.2, netbsd-sh 11.0, oksh 7.9, osh 0.38.0, zsh 5.8.1, zsh 5.9, zsh-sh 5.8.1, zsh-sh 5.9
-- differs: dash 0.5.8, dash 0.5.9.1, dash 0.5.10.2, dash 0.5.11.5, dash 0.5.12, dash 0.5.13, posh 0.14.1
+- differs: dash 0.5.8, dash 0.5.9.1, dash 0.5.10.2, dash 0.5.11.5, dash 0.5.12, dash 0.5.13, posh 0.14.1, tcsh 6.24.16
   - dash 0.5.8: `reproduces for the first script, absent for "echo -n a; echo"`
   - dash 0.5.9.1: `reproduces for the first script, absent for "echo -n a; echo"`
   - dash 0.5.10.2: `reproduces for the first script, absent for "echo -n a; echo"`
@@ -504,6 +504,7 @@ Claim: sh's echo takes no flags: a flag is printed.
   - dash 0.5.12: `reproduces for the first script, absent for "echo -n a; echo"`
   - dash 0.5.13: `reproduces for the first script, absent for "echo -n a; echo"`
   - posh 0.14.1: `reproduces for the first script, absent for "echo -n a; echo"`
+  - tcsh 6.24.16: `reproduces for the first script, absent for "echo -n a; echo"`
 
 ## SC3038
 
@@ -544,7 +545,7 @@ Claim: sh rejects set -B: the error is fatal.
 - reproduces: bosh 2024-03-21, busybox 1.30.1, busybox 1.31.1, busybox 1.32.1, busybox 1.33.2, busybox 1.34.1, busybox 1.35.0, busybox 1.36.1, busybox 1.37.0, dash 0.5.8, dash 0.5.9.1, dash 0.5.10.2, dash 0.5.11.5, dash 0.5.12, dash 0.5.13, freebsd-sh 14.5, freebsd-sh 15.1, loksh 7.9, mksh R59c, netbsd-sh 10.2, netbsd-sh 11.0, oksh 7.9, posh 0.14.1, zsh-sh 5.8.1, zsh-sh 5.9
 - absent: bash 3.2.57, bash 4.0, bash 4.2.53, bash 4.4.18, bash 5.0, bash 5.1.16, bash 5.2.37, bash 5.3, brush 0.4.0, ksh 1.0.0, ksh 1.0.4, ksh 1.0.8, ksh 1.0.10, osh 0.38.0, yash 2.59, zsh 5.8.1, zsh 5.9
 - differs: tcsh 6.24.16
-  - tcsh 6.24.16: `snippet [status 0 stdout "ok\n" stderr "set: Variable name must begin with a letter."] fixed [status 0 stdout "addsuffix\t\nanyerror\t\nargv\t()\ncdtohome\t\ncsubstnonl\t\ncwd\t/tmp/run47b\ndirstack\t/tmp/run47b\necho_style\tboth\neuid\t65534\neuser\tnobody\ngid\t65534\ngroup\tnogroup\nhistory\t100\nhome\t/tmp\nkillring\t30\nnokanji\t\nowd\t\npath\t(/usr/local/sbin /usr/local/bin /usr/sbin /usr/bin /sbin /bin)\nprompt\t%# \nprompt2\t%R? \nprompt3\tCORRECT>%R (y|n|e|a)? \nshell\t/usr/local/bin/tcsh\nshlvl\t1\nstatus\t0\ntcsh\t6.24.16\ntty\t\nuid\t65534\nuser\tnobody\nversion\ttcsh 6.24.16 (Astron) 2025-07-09 (x86_64-unknown-linux) options wide,nls,dl,al,kan,sm,rh,color,filec\nok\n" stderr ""]`
+  - tcsh 6.24.16: `snippet [status 0 stdout "ok\n" stderr "set: Variable name must begin with a letter."] fixed [status 0 stdout "addsuffix\t\nanyerror\t\nargv\t()\ncdtohome\t\ncsubstnonl\t\ncwd\t/tmp/run48b\ndirstack\t/tmp/run48b\necho_style\tboth\neuid\t65534\neuser\tnobody\ngid\t65534\ngroup\tnogroup\nhistory\t100\nhome\t/tmp\nkillring\t30\nnokanji\t\nowd\t\npath\t(/usr/local/sbin /usr/local/bin /usr/sbin /usr/bin /sbin /bin)\nprompt\t%# \nprompt2\t%R? \nprompt3\tCORRECT>%R (y|n|e|a)? \nshell\t/usr/local/bin/tcsh\nshlvl\t1\nstatus\t0\ntcsh\t6.24.16\ntty\t\nuid\t65534\nuser\tnobody\nversion\ttcsh 6.24.16 (Astron) 2025-07-09 (x86_64-unknown-linux) options wide,nls,dl,al,kan,sm,rh,color,filec\nok\n" stderr ""]`
 
 ## SC3042
 
@@ -562,7 +563,7 @@ Claim: sh rejects set --option: the error is fatal.
   - bash 5.2.37: `snippet [status 0 stdout "2\n" stderr ""] fixed [status 0 stdout "0\n" stderr ""]`
   - bash 5.3: `snippet [status 0 stdout "2\n" stderr ""] fixed [status 0 stdout "0\n" stderr ""]`
   - osh 0.38.0: `snippet [status 0 stdout "2\n" stderr ""] fixed [status 0 stdout "0\n" stderr ""]`
-  - tcsh 6.24.16: `snippet [status 0 stdout "1\n" stderr "set: Variable name must begin with a letter."] fixed [status 0 stdout "addsuffix\t\nanyerror\t\nargv\t()\ncdtohome\t\ncsubstnonl\t\ncwd\t/tmp/run48b\ndirstack\t/tmp/run48b\necho_style\tboth\neuid\t65534\neuser\tnobody\ngid\t65534\ngroup\tnogroup\nhistory\t100\nhome\t/tmp\nkillring\t30\nnokanji\t\nowd\t\npath\t(/usr/local/sbin /usr/local/bin /usr/sbin /usr/bin /sbin /bin)\nprompt\t%# \nprompt2\t%R? \nprompt3\tCORRECT>%R (y|n|e|a)? \nshell\t/usr/local/bin/tcsh\nshlvl\t1\nstatus\t0\ntcsh\t6.24.16\ntty\t\nuid\t65534\nuser\tnobody\nversion\ttcsh 6.24.16 (Astron) 2025-07-09 (x86_64-unknown-linux) options wide,nls,dl,al,kan,sm,rh,color,filec\n0\n" stderr ""]`
+  - tcsh 6.24.16: `snippet [status 0 stdout "1\n" stderr "set: Variable name must begin with a letter."] fixed [status 0 stdout "addsuffix\t\nanyerror\t\nargv\t()\ncdtohome\t\ncsubstnonl\t\ncwd\t/tmp/run49b\ndirstack\t/tmp/run49b\necho_style\tboth\neuid\t65534\neuser\tnobody\ngid\t65534\ngroup\tnogroup\nhistory\t100\nhome\t/tmp\nkillring\t30\nnokanji\t\nowd\t\npath\t(/usr/local/sbin /usr/local/bin /usr/sbin /usr/bin /sbin /bin)\nprompt\t%# \nprompt2\t%R? \nprompt3\tCORRECT>%R (y|n|e|a)? \nshell\t/usr/local/bin/tcsh\nshlvl\t1\nstatus\t0\ntcsh\t6.24.16\ntty\t\nuid\t65534\nuser\tnobody\nversion\ttcsh 6.24.16 (Astron) 2025-07-09 (x86_64-unknown-linux) options wide,nls,dl,al,kan,sm,rh,color,filec\n0\n" stderr ""]`
 
 ## SC3043
 
