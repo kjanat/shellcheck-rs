@@ -17,10 +17,13 @@ excludes = [
 ]
 
 [exec]
-cwd          = "${configDir}"
-cacheKey     = "1"
-timeout      = 30
-playWithFire = ["rustfmt"]
+cwd      = "${configDir}"
+cacheKey = "1"
+timeout  = 30
+
+[[exec.commands]]
+command = { executable = "rustfmt", args = ["+nightly", "--emit", "stdout"] }
+exts    = ["rs"]
 
 [[markdown.overrides]]
 files    = ["**/*.md"]
