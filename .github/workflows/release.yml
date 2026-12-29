@@ -236,22 +236,22 @@ jobs:
     permissions: { contents: read, actions: read, packages: write, id-token: write, attestations: write }
     env:
       ${{ insert }}: ${{ needs.plan.outputs }}
-      PUBLISH: ${{ needs.plan.outputs.publish == 'true' && github.repository == 'kjanat/shellcheck-rs' }}
+      PUSH_IMAGES: ${{ needs.plan.outputs.publish == 'true' && github.repository == 'kjanat/shellcheck-rs' }}
     steps:
       - *checkout
       - *payload
       - &buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - &login
-        if: env.PUBLISH == 'true'
+        if: env.PUSH_IMAGES == 'true'
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
       - id: images
-        run: .github/release/release.sh images "${PUBLISH}"
-      - if: env.PUBLISH == 'true'
+        run: .github/release/release.sh images "${PUSH_IMAGES}"
+      - if: env.PUSH_IMAGES == 'true'
         uses: *attest
         with:
           subject-name: ghcr.io/${{ github.repository }}
@@ -319,7 +319,7 @@ jobs:
     env:
       ${{ insert }}: ${{ needs.plan.outputs }}
       MISE_ENABLE_TOOLS: node,npm
-      PUBLISH: true
+      PUSH_IMAGES: true
       REGISTRY: ${{ inputs.registry || 'all' }}
     steps:
       - *checkout

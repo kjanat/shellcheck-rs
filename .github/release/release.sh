@@ -264,7 +264,7 @@ github_release() {
 	gh release view "${tag}" --json isDraft,url --jq 'if .isDraft then error("still a draft") else .url end'
 }
 
-# images PUBLISH: the CLI image and one copy-only image per target, smoke-tested, and pushed when PUBLISH is true.
+# images PUSH: the CLI image and one copy-only image per target, smoke-tested, and pushed when PUSH is true.
 images() {
 	local pair target bin cli context tag file container newest args=() push=()
 	cli=$(mktemp -d)
