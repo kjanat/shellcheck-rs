@@ -42,6 +42,7 @@ jobs:
     outputs:
       version: ${{ steps.plan.outputs.version }}
       label: ${{ steps.plan.outputs.label }}
+      commit: ${{ steps.plan.outputs.commit }}
       publish: ${{ steps.plan.outputs.publish }}
       registry_only: ${{ steps.plan.outputs.registry_only }}
       matrix: ${{ steps.plan.outputs.matrix }}
@@ -50,7 +51,10 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with: { persist-credentials: false, fetch-depth: 0 }
       - id: plan
-        env: { PUBLISH_EXISTING: "${{ inputs.publish_existing }}" }
+        env:
+          PUBLISH_EXISTING: ${{ inputs.publish_existing }}
+          ARTIFACT_RUN_ID: ${{ inputs.artifact_run_id }}
+          REGISTRY: ${{ inputs.registry }}
         run: .github/release/release.sh plan
 
   check:

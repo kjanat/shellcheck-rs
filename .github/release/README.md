@@ -251,7 +251,7 @@ git ls-remote --tags origin "rshellcheck-v$version*" "go/v$version*"
 ## Resume registry publication
 
 When a registry or alias job fails after the GitHub release is published,
-dispatch the workflow from a ref whose package version matches the release.
+dispatch the workflow on the tag of the release.
 Set `release_tag` to the published tag (`rshellcheck-vVERSION`) and
 `original_run_id` to the release workflow run that built its payload. The workflow reuses that payload and checks its integrity:
 
@@ -262,6 +262,12 @@ gh workflow run release.yml --repo kjanat/shellcheck-rs --ref "$release_tag" \
 
 The release must be published and immutable, and its commit signature
 verified. `registry` limits the dispatch to `npm` or `pypi`.
+
+A job that fails because of a mistake in `release.sh` fails again on the tag, which
+holds the same script. Merge the fix, then dispatch on `master` with `registry=npm`
+or `registry=pypi`: the packages still come from the release run, and only the
+script is new. Afterwards re-run the failed jobs of the release run. They find the
+packages in the registry and move the aliases.
 
 GitHub deletes the payload of a run after 14 days. After that, leave out
 `artifact_run_id`: the workflow then downloads the published release, verifies its

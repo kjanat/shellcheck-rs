@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # release.sh COMMAND [ARGUMENT...]: one step of .github/workflows/release.yml. README.md in this directory explains them.
-# The steps after `plan` read its outputs $version and $label from the environment.
+# The steps after `plan` read its outputs $version, $label and $commit from the environment.
 set -euo pipefail
 shopt -s inherit_errexit
 cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/../.."
 repository=${GITHUB_REPOSITORY:-kjanat/shellcheck-rs}
 image=ghcr.io/${repository}
-VERSION=${version:-} LABEL=${label:-}
+VERSION=${version:-} LABEL=${label:-} COMMIT=${commit:-}
 TMPDIR=$(mktemp -d)
 export TMPDIR
 trap 'rm -rf "${TMPDIR}"' EXIT
@@ -22,10 +22,10 @@ member() {
 	local stem=rshellcheck-${LABEL}-$1
 	if [[ $1 == *windows* ]]; then unzip -p "dist/${stem}.zip" "${stem}/$2"; else tar -xOzf "dist/${stem}.tar.gz" "${stem}/$2"; fi
 }
-# The payload in dist belongs to the checked-out commit, and SHA256SUMS lists it.
+# The payload in dist belongs to the commit of the release, and SHA256SUMS lists it.
 identity() {
 	(cd dist && sha256sum --check --quiet SHA256SUMS)
-	[[ $(gzip -dc "dist/rshellcheck-${LABEL}-source.tar.gz" | git get-tar-commit-id) == "$(git rev-parse HEAD)" ]] || fail "dist belongs to another commit"
+	[[ $(gzip -dc "dist/rshellcheck-${LABEL}-source.tar.gz" | git get-tar-commit-id) == "${COMMIT:?}" ]] || fail "dist belongs to another commit"
 }
 checksums() { (cd dist && find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%P\0' | LC_ALL=C sort -z | xargs -0 sha256sum >../SHA256SUMS && mv ../SHA256SUMS .); }
 # The oldest macOS that the executables run on.
@@ -58,7 +58,10 @@ plan() {
 		(($(sed -n 's|^module .*/v||p' "${module}/go.mod") >= ${version%%.*})) || fail "the module path in ${module}/go.mod must end in /v${version%%.*}"
 	done
 	if [[ -n ${PUBLISH_EXISTING:-} ]]; then
-		[[ ${PUBLISH_EXISTING} == "${tag}" && ${GITHUB_REF:?} == "refs/tags/${tag}" ]] || fail "dispatch publish_existing=${tag} on the ref ${tag}"
+		tag=${PUBLISH_EXISTING} version=${PUBLISH_EXISTING#rshellcheck-v}
+		[[ ${GITHUB_REF:?} == "refs/tags/${tag}" || (-n ${ARTIFACT_RUN_ID:-} && ${REGISTRY:?} != all) ]] \
+			|| fail "dispatch on the ref ${tag}, or with artifact_run_id and registry npm or pypi"
+		commit=$(git rev-parse --verify "refs/tags/${tag}^{commit}")
 		[[ $(gh release view "${tag}" --json isDraft,isImmutable --jq '.isDraft == false and .isImmutable') == true ]] || fail "${tag} is no immutable published release"
 		publish=true
 	elif [[ ${GITHUB_EVENT_NAME:-} == push && ${GITHUB_REF:-} == refs/tags/* ]]; then
@@ -245,7 +248,7 @@ resume() {
 	release=$(mktemp -d)
 	gh release download "${tag}" --repo "${repository}" --dir "${release}"
 	gh attestation verify "${release}/SHA256SUMS" --bundle "${release}/provenance.sigstore.json" --repo "${repository}" \
-		--signer-workflow "${repository}/.github/workflows/release.yml" --source-ref "refs/tags/${tag}" --source-digest "$(git rev-parse HEAD)"
+		--signer-workflow "${repository}/.github/workflows/release.yml" --source-ref "refs/tags/${tag}" --source-digest "${COMMIT:?}"
 	(cd "${release}" && sha256sum --check SHA256SUMS)
 	mkdir -p dist && cp "${release}/rshellcheck-${LABEL}"-*.tar.gz "${release}/rshellcheck-${LABEL}"-*.zip dist/
 	tar -xOzf "${release}"/kjanat-rshellcheck-wasm-*.tgz --wildcards 'package/*.wasm' >"${release}/core.wasm"
@@ -292,7 +295,7 @@ images() {
 		if stable_after "${LABEL}" "${newest}"; then push+=(--tag "${image}:latest"); fi
 	fi
 	docker buildx build --platform linux/amd64,linux/arm64,linux/386,linux/arm/v7 --label "org.opencontainers.image.version=${LABEL}" \
-		--label "org.opencontainers.image.revision=$(git rev-parse HEAD)" --provenance=mode=max --sbom=true --metadata-file "${cli}.json" "${push[@]}" "${cli}"
+		--label "org.opencontainers.image.revision=${COMMIT:?}" --provenance=mode=max --sbom=true --metadata-file "${cli}.json" "${push[@]}" "${cli}"
 	echo "digest=$(jq -er '."containerimage.digest"' "${cli}.json")" | tee -a "${GITHUB_OUTPUT:-/dev/null}"
 	for target in $(targets); do
 		bin=$(binary "${target}") context=$(mktemp -d) tag=${image}/binaries:${LABEL}-${target}
@@ -300,7 +303,7 @@ images() {
 		for file in "${bin}" LICENSE.txt BUILD.json; do member "${target}" "${file}" >"${context}/payload/${file}"; done
 		chmod 755 "${context}/payload/${bin}"
 		args=(--platform linux/amd64 --tag "${tag}" --label "org.opencontainers.image.version=${LABEL}"
-			--label "org.opencontainers.image.revision=$(git rev-parse HEAD)" --label "io.rshellcheck.target=${target}")
+			--label "org.opencontainers.image.revision=${COMMIT:?}" --label "io.rshellcheck.target=${target}")
 		docker buildx build "${args[@]}" --load "${context}"
 		container=$(docker create "${tag}")
 		for file in "${bin}" LICENSE.txt BUILD.json; do docker cp "${container}:/${file}" - | tar -xO | cmp - "${context}/payload/${file}"; done
@@ -328,8 +331,8 @@ npm_publish() {
 
 # aliases REGISTRIES: moves the upstream-VERSION tags on npm, and unless REGISTRIES is npm on GHCR and Git, to this stable release.
 aliases() {
-	local version=${VERSION:?} commit alias previous name current target names=()
-	commit=$(git rev-parse HEAD) alias=upstream-$(jq -r .version tools/oracle.json)
+	local version=${VERSION:?} commit=${COMMIT:?} alias previous name current target names=()
+	alias=upstream-$(git show "${commit}:tools/oracle.json" | jq -r .version)
 	if ! stable_after "${version}" ""; then echo "${version} is a prerelease" && return; fi
 	previous=$(git rev-parse -q --verify "refs/tags/${alias}^{commit}") || previous=
 	verified "${commit}"
