@@ -48,9 +48,9 @@ jobs:
           publications: |
             [
               {
-                "id": "pkg:golang/github.com/kjanat/shellcheck-rs/bindings/wasm/go/v2",
+                "id": "pkg:golang/github.com/kjanat/shellcheck-rs/bindings/wasm/go/v3",
                 "manager": "go",
-                "name": "github.com/kjanat/shellcheck-rs/bindings/wasm/go/v2",
+                "name": "github.com/kjanat/shellcheck-rs/bindings/wasm/go/v3",
                 "version": "${{ fromJSON(steps.beepboop.outputs.context).version }}",
                 "required": true,
                 "outcome": "${{ steps.beepboop_refs.outcome == 'success' && 'succeeded' || 'failed' }}"

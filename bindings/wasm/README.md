@@ -48,13 +48,13 @@ the same `createChecker` function.
 
 ## Go (wazero, no CGO)
 
-Install the v2 module:
+Install the v3 module:
 
 ```sh
-go get github.com/kjanat/shellcheck-rs/bindings/wasm/go/v2@latest
+go get github.com/kjanat/shellcheck-rs/bindings/wasm/go/v3@latest
 ```
 
-Import `github.com/kjanat/shellcheck-rs/bindings/wasm/go/v2/rshellcheck` and pass the
+Import `github.com/kjanat/shellcheck-rs/bindings/wasm/go/v3/rshellcheck` and pass the
 module bytes to the checker:
 
 ```go

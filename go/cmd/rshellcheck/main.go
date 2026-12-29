@@ -4,7 +4,7 @@ package main
 import (
 	"os"
 
-	"github.com/kjanat/shellcheck-rs/go/v2/internal/nativebinary"
+	"github.com/kjanat/shellcheck-rs/go/v3/internal/nativebinary"
 )
 
 func main() {

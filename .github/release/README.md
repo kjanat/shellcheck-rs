@@ -48,7 +48,7 @@ selects the compatibility version and the moving aliases described below.
    with the port version:
 
    ```sh
-   gh workflow run start-release.yml --repo kjanat/shellcheck-rs --ref master -f stream=rshellcheck -f version=2.0.0
+   gh workflow run start-release.yml --repo kjanat/shellcheck-rs --ref master -f stream=rshellcheck -f version=3.0.0
    ```
 
 2. Beepboop selects the source commit and dispatches [prepare-release.yml](../workflows/prepare-release.yml).
@@ -58,8 +58,8 @@ selects the compatibility version and the moving aliases described below.
    pins, lockfiles and packaging checks in that PR before merging it.
 3. Merging the version PR starts [release-rshellcheck.yml](../workflows/release-rshellcheck.yml).
    Beepboop creates the release refs from the approved version commit. For
-   2.0.0 the release tag is `rshellcheck-v2.0.0`, the installer module tag is
-   `go/v2.0.0` and the WASM binding tag is `bindings/wasm/go/v2.0.0`.
+   3.0.0 the release tag is `rshellcheck-v3.0.0`, the installer module tag is
+   `go/v3.0.0` and the WASM binding tag is `bindings/wasm/go/v3.0.0`.
 4. The port tag triggers [release.yml](../workflows/release.yml).
    The planner checks the port tag against the manifest versions and verifies
    that both Go module tags point to the release commit and that GitHub shows the
