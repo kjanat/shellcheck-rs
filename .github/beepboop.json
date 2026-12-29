@@ -14,6 +14,8 @@
       "versionScope": "one-for-stream",
       "versionFiles": [
         { "path": "package.json", "format": "json", "key": ["version"] },
+        { "path": "crates/rshellcheck-wasm/Cargo.toml", "format": "toml", "key": ["package", "version"] },
+        { "path": "crates/conformance/Cargo.toml", "format": "toml", "key": ["package", "version"] },
         { "path": "CHANGELOG.md", "format": "keep-a-changelog" },
         { "path": "bindings/native/npm/package.json", "format": "text", "pattern": "\"@rshellcheck/rshellcheck-[a-z0-9-]+\": \"(?<version>[^\"\\n]+)\"" },
         { "path": "README.md", "format": "text", "pattern": "version: \"(?<version>[0-9]+\\.[0-9]+\\.[0-9]+(?:-(?:alpha|beta|rc)[0-9.]*)?)\" # Omit" },
