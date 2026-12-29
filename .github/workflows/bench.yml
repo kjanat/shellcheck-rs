@@ -34,6 +34,8 @@ concurrency:
 env:
   MISE_ENV: bench
   MISE_YES: "1"
+  # `mise run` would install all other tools, GHC included.
+  MISE_TASK_RUN_AUTO_INSTALL: "false"
   # Python 3.15 `tomllib` reads the TOML 1.1 in `mise.toml`.
   UV_PYTHON: "3.15"
   MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
@@ -60,6 +62,7 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: bash .github/scripts/bench-comment.sh pending
       - uses: kjanat/mise-action@v6
+        with: { install_args: uv shellcheck }
       - name: Test the benchmark suite
         run: mise run bench:selftest
       - name: Compare with the base branch
@@ -115,7 +118,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with: { persist-credentials: false }
+      # `bench prepare` installs what a candidate is built with.
       - uses: kjanat/mise-action@v6
+        with: { install_args: uv shellcheck }
       - uses: actions/download-artifact@v8
         with: { name: candidate-plan, path: .bench }
       - name: Restore binary
