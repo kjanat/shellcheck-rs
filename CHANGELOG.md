@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [3.0.0] - 2026-12-29
+
 ### Added
 
 - `rshellcheck_core::parser::parse_script_as` takes the dialect that `--shell`
@@ -630,7 +632,8 @@ the upstream 0.11.0 release:
 
 - SC3003: removed since ANSI C string is specified in POSIX.1-2024
 
-[Unreleased]: https://github.com/kjanat/shellcheck-rs/compare/rshellcheck-v2.1.0...HEAD
+[Unreleased]: https://github.com/kjanat/shellcheck-rs/compare/rshellcheck-v3.0.0...HEAD
+[3.0.0]: https://github.com/kjanat/shellcheck-rs/compare/rshellcheck-v2.1.0...rshellcheck-v3.0.0
 [2.1.0]: https://github.com/kjanat/shellcheck-rs/compare/rshellcheck-v2.0.0...rshellcheck-v2.1.0
 [2.0.0]: https://github.com/kjanat/shellcheck-rs/compare/rshellcheck-v1.2.0...rshellcheck-v2.0.0
 [1.2.0]: https://github.com/kjanat/shellcheck-rs/compare/rshellcheck-v1.1.0...rshellcheck-v1.2.0
