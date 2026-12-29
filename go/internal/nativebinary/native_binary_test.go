@@ -563,7 +563,7 @@ func TestMessagesStartWithTheNameOfTheCommand(t *testing.T) {
 			t.Fatalf("exit %d", code)
 		}
 		message := stderr.String()
-		if !strings.HasPrefix(message, command+": built from ") || !strings.Contains(message, "/go/v2/cmd/"+command+"@latest") {
+		if !strings.HasPrefix(message, command+": built from ") || !strings.Contains(message, "/go/v3/cmd/"+command+"@latest") {
 			t.Errorf("%s: %q", command, message)
 		}
 	}

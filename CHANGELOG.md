@@ -29,10 +29,10 @@
 - `rshellcheck_core::cfg::build_graph_as` and `cfg_analysis::analyze_control_flow_as` take the dialect
   of the script. The functions without `_as` always read the variable names of bash.
 - The Go installer has the command `rshellcheck`:
-  `go install github.com/kjanat/shellcheck-rs/go/v2/cmd/rshellcheck@latest`.
+  `go install github.com/kjanat/shellcheck-rs/go/v3/cmd/rshellcheck@latest`.
   `cmd/shellcheck` still installs it as `shellcheck`.
 - The Go WASM binding has the package `rshellcheck`:
-  `github.com/kjanat/shellcheck-rs/bindings/wasm/go/v2/rshellcheck`.
+  `github.com/kjanat/shellcheck-rs/bindings/wasm/go/v3/rshellcheck`.
 - Each `@rshellcheck/rshellcheck-<os>-<cpu>` package exports its executable, so
   `import.meta.resolve('@rshellcheck/rshellcheck-linux-x64')` finds it.
 
@@ -65,6 +65,9 @@
   where its last command runs.
 - The Go installer says to try again later when the binaries of a new version are
   not there yet. `go install` can find a version before its release is built.
+- The Go modules are `github.com/kjanat/shellcheck-rs/go/v3` and
+  `github.com/kjanat/shellcheck-rs/bindings/wasm/go/v3`. Change `/v2` to `/v3` in each
+  import and `go install`. The old paths stay at 2.1.0.
 - `binaryPath()` of `@kjanat/rshellcheck` returns a `URL` in place of a file path. Pass it
   to `fileURLToPath` for `spawnSync`. It resolves the platform package like an import:
   through `node_modules`, or in a browser through an import map. Outside Node.js it needs

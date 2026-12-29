@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/kjanat/shellcheck-rs/bindings/wasm/go/v2/rshellcheck"
+	"github.com/kjanat/shellcheck-rs/bindings/wasm/go/v3/rshellcheck"
 )
 
 func TestTheOldNameChecksAScript(t *testing.T) {

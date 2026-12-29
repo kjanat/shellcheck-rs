@@ -1,12 +1,12 @@
 // Package shellcheck is the old name of package rshellcheck.
 //
-// Deprecated: import github.com/kjanat/shellcheck-rs/bindings/wasm/go/v2/rshellcheck.
+// Deprecated: import github.com/kjanat/shellcheck-rs/bindings/wasm/go/v3/rshellcheck.
 package shellcheck
 
 import (
 	"context"
 
-	"github.com/kjanat/shellcheck-rs/bindings/wasm/go/v2/rshellcheck"
+	"github.com/kjanat/shellcheck-rs/bindings/wasm/go/v3/rshellcheck"
 )
 
 // Checker is [rshellcheck.Checker].

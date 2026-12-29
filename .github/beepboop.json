@@ -9,7 +9,7 @@
         "pkg:pypi/rshellcheck",
         "pkg:cargo/rshellcheck-core",
         "pkg:cargo/rshellcheck",
-        "pkg:golang/github.com/kjanat/shellcheck-rs/bindings/wasm/go/v2"
+        "pkg:golang/github.com/kjanat/shellcheck-rs/bindings/wasm/go/v3"
       ],
       "versionScope": "one-for-stream",
       "versionFiles": [
@@ -22,33 +22,33 @@
         "pkg:pypi/rshellcheck",
         "pkg:cargo/rshellcheck-core",
         "pkg:cargo/rshellcheck",
-        "pkg:golang/github.com/kjanat/shellcheck-rs/bindings/wasm/go/v2"
+        "pkg:golang/github.com/kjanat/shellcheck-rs/bindings/wasm/go/v3"
       ],
       "publicationNeeds": {
         "pkg:npm/%40kjanat/rshellcheck": [
-          "pkg:golang/github.com/kjanat/shellcheck-rs/bindings/wasm/go/v2",
+          "pkg:golang/github.com/kjanat/shellcheck-rs/bindings/wasm/go/v3",
           "pkg:github/kjanat/shellcheck-rs"
         ],
         "pkg:npm/%40kjanat/rshellcheck-wasm": [
-          "pkg:golang/github.com/kjanat/shellcheck-rs/bindings/wasm/go/v2",
+          "pkg:golang/github.com/kjanat/shellcheck-rs/bindings/wasm/go/v3",
           "pkg:github/kjanat/shellcheck-rs"
         ],
         "pkg:pypi/rshellcheck-wasm": [
-          "pkg:golang/github.com/kjanat/shellcheck-rs/bindings/wasm/go/v2",
+          "pkg:golang/github.com/kjanat/shellcheck-rs/bindings/wasm/go/v3",
           "pkg:github/kjanat/shellcheck-rs"
         ],
         "pkg:pypi/rshellcheck": [
-          "pkg:golang/github.com/kjanat/shellcheck-rs/bindings/wasm/go/v2",
+          "pkg:golang/github.com/kjanat/shellcheck-rs/bindings/wasm/go/v3",
           "pkg:github/kjanat/shellcheck-rs"
         ],
         "pkg:github/kjanat/shellcheck-rs": [
-          "pkg:golang/github.com/kjanat/shellcheck-rs/bindings/wasm/go/v2"
+          "pkg:golang/github.com/kjanat/shellcheck-rs/bindings/wasm/go/v3"
         ],
         "pkg:cargo/rshellcheck-core": [
-          "pkg:golang/github.com/kjanat/shellcheck-rs/bindings/wasm/go/v2"
+          "pkg:golang/github.com/kjanat/shellcheck-rs/bindings/wasm/go/v3"
         ],
         "pkg:cargo/rshellcheck": [
-          "pkg:golang/github.com/kjanat/shellcheck-rs/bindings/wasm/go/v2",
+          "pkg:golang/github.com/kjanat/shellcheck-rs/bindings/wasm/go/v3",
           "pkg:cargo/rshellcheck-core"
         ]
       },
@@ -111,7 +111,7 @@
           "file": "release-rshellcheck.yml",
           "ref": "master",
           "publications": [
-            "pkg:golang/github.com/kjanat/shellcheck-rs/bindings/wasm/go/v2"
+            "pkg:golang/github.com/kjanat/shellcheck-rs/bindings/wasm/go/v3"
           ],
           "refs": {
             "phase": "version",
@@ -129,12 +129,12 @@
           "workflow": "start-release.yml"
         }
       ],
-      "companionModules": ["pkg:golang/github.com/kjanat/shellcheck-rs/go/v2"]
+      "companionModules": ["pkg:golang/github.com/kjanat/shellcheck-rs/go/v3"]
     },
     "go": {
-      "packages": ["pkg:golang/github.com/kjanat/shellcheck-rs/go/v2"],
+      "packages": ["pkg:golang/github.com/kjanat/shellcheck-rs/go/v3"],
       "versionScope": "one-for-stream",
-      "mustPublish": ["pkg:golang/github.com/kjanat/shellcheck-rs/go/v2"],
+      "mustPublish": ["pkg:golang/github.com/kjanat/shellcheck-rs/go/v3"],
       "versionSource": {
         "kind": "tags",
         "prefix": "go/v"
@@ -155,7 +155,7 @@
         "workflow": {
           "file": "release-go.yml",
           "ref": "master",
-          "publications": ["pkg:golang/github.com/kjanat/shellcheck-rs/go/v2"],
+          "publications": ["pkg:golang/github.com/kjanat/shellcheck-rs/go/v3"],
           "refs": {
             "phase": "version",
             "prefix": "go/v"

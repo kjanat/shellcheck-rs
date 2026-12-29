@@ -64,7 +64,7 @@ finds, and its [wiki](https://github.com/koalaman/shellcheck/wiki/Checks) explai
 | uv                 | `uv tool install rshellcheck`                                             |
 | pip                | `pip install rshellcheck`                                                 |
 | Docker             | `docker run --rm -v "$PWD:/w:ro" ghcr.io/kjanat/shellcheck-rs script.sh`  |
-| [Go](go/README.md) | `go install github.com/kjanat/shellcheck-rs/go/v2/cmd/rshellcheck@latest` |
+| [Go](go/README.md) | `go install github.com/kjanat/shellcheck-rs/go/v3/cmd/rshellcheck@latest` |
 
 The [releases](https://github.com/kjanat/shellcheck-rs/releases) have binaries for
 Linux, macOS, Windows, FreeBSD and Android.
@@ -183,7 +183,7 @@ changes. [The report](validity/REPORT.md) shows per check in which versions the 
 | Rust                 | [`rshellcheck-core`][crates-rshellcheck-core]                                                               |
 | JavaScript, browsers | [`@kjanat/rshellcheck-wasm`][npm-rshellcheck-wasm]                                                          |
 | Python               | [`rshellcheck-wasm`][pypi-rshellcheck-wasm]                                                                 |
-| Go                   | [`bindings/wasm/go/v2/rshellcheck`](https://pkg.go.dev/github.com/kjanat/shellcheck-rs/bindings/wasm/go/v2) |
+| Go                   | [`bindings/wasm/go/v3/rshellcheck`](https://pkg.go.dev/github.com/kjanat/shellcheck-rs/bindings/wasm/go/v3) |
 
 The last three run the same WebAssembly module. [bindings/wasm](bindings/wasm/README.md) has an example for each.
 
