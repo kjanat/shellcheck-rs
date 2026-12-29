@@ -27,3 +27,7 @@ validity             = "run -q -p conformance -- validity"
 
 [build]
 rustflags = ["-Dwarnings"]
+
+# The oldest macOS that the executables run on. The release names it in the wheel tags.
+[env]
+MACOSX_DEPLOYMENT_TARGET = "11.0"

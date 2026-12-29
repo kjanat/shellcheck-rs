@@ -3,8 +3,7 @@
 	"version": "2.1.0",
 	"private": true,
 	"workspaces": [
-		"bindings/wasm/js",
-		"bindings/native/npm"
+		"bindings/wasm/js"
 	],
 	"scripts": {
 		"test:browser": "npm run test:browser --workspace=@kjanat/rshellcheck-wasm",

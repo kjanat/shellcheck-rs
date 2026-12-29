@@ -45,3 +45,5 @@ node_modules/
 .venv/
 __pycache__/
 /_*
+test-results/
+/build

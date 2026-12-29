@@ -15,7 +15,7 @@ builds, and copies that build's asset bundle next to the binary as
 The binary is GPL-3.0-or-later; see `LICENSE.txt`. `BUILD.json` records the source
 commit, Cargo version, Rust toolchain and binary SHA-256. The release builder
 stops when `Cargo.toml`, `Cargo.lock`, `.cargo` or `crates` have changes that are
-not committed, or when `rustc` is not the version the workspace declares.
+not committed.
 Each GitHub release also includes the corresponding source archive,
 `source.spdx.json`, `DEPENDENCY-LICENSES.md`, `SHA256SUMS`, and Sigstore
 attestation bundles.
@@ -64,10 +64,10 @@ selects the compatibility version and the moving aliases described below.
    The planner checks the port tag against the manifest versions and verifies
    that both Go module tags point to the release commit and that GitHub shows the
    signature of that commit as verified. The workflow runs Rust tests and the
-   behavior snapshot, builds and smoke-tests the 15 [native targets](release-binary-build-and-packaging-pipeline.ts),
-   and tests the installable bindings. The builds use `Cargo.lock`, the
-   workspace minimum Rust version, pinned cross and Android toolchains, and at
-   most six concurrent target jobs.
+   behavior snapshot, builds and smoke-tests the 15 [native targets](release.sh),
+   and tests the installable bindings. The builds use `Cargo.lock`, the Rust
+   toolchain of `mise.toml`, pinned cross and Android toolchains, and at most
+   six concurrent target jobs.
 5. The workflow assembles the archives and distribution packages, scans the
    source with Syft for its SPDX SBOM and license inventory, and generates
    SHA-256 checksums. The publication job signs the payload with GitHub
@@ -94,27 +94,13 @@ compatibility libraries. The Rust release gate
 runs local behavior snapshots; the separate conformance workflow compares
 against the Haskell oracle.
 
-The release tooling is TypeScript that Node 24.2 or newer runs directly. Each
-command is one file in this directory, run from this checkout with
-`node .github/release/<file>.ts`, and prints its commands and flags with
-`--help`. `package.json` pins the three runtime dependencies, `@kjanat/dreamcli`,
-`github-up` and `smol-toml`, and the type checker. A call to GitHub that fails
-is checked with `github-up`: it is repeated while GitHub has trouble, and its
-third failure with GitHub up is final. Building and installing the Python
-packages needs `uv`.
-
-For local release-tooling checks:
-
-```sh
-npm ci --prefix .github/release
-rustup toolchain install "$(node .github/release/release-binary-build-and-packaging-pipeline.ts plan | jq -r .rust)"
-npm run --prefix .github/release typecheck
-npm test --prefix .github/release
-```
-
-The tests run the archive, wheel, checksum and target-check code on real files.
-They need `rustup` with that toolchain, `tar`, `zip`, `unzip` and `sha256sum`,
-and the toolchain line above needs `jq`.
+The release steps are the commands of `release.sh`, each run from this checkout
+as `.github/release/release.sh COMMAND`; the comment above each function says
+what it does. `smoke.sh` is the smoke test of every binary, also in the FreeBSD
+VM. The release targets are the `target` values of
+`bindings/native/npm/platforms.json`. The steps need `jq`, `file`, `zip`, `uv`,
+`node`, `gh` and `openssl`. A step that fails from a GitHub outage runs again
+when its job is rerun.
 
 The platform choices follow [Rust's supported targets](https://doc.rust-lang.org/rustc/platform-support.html),
 [GitHub's hosted runner labels](https://docs.github.com/en/actions/reference/runners/github-hosted-runners),
@@ -192,40 +178,22 @@ which is also exported as `@kjanat/rshellcheck-wasm/wasm`.
 CI builds the WASM with the release Rust toolchain, builds the npm tarball and both
 Python formats, then installs each into a separate temporary environment and
 checks clean and diagnostic-producing scripts.
-`binding-packages.json` records their source identity and hashes. Packages and the
-manifest are covered by release checksums and tagged-release provenance attestations.
-The manual/PR workflow exposes separate npm, wheel and sdist artifacts as well.
+Release checksums and tagged-release provenance attestations cover the packages.
 Tagged releases publish `@kjanat/rshellcheck-wasm` and the native CLI package
 `@kjanat/rshellcheck` to npm after GitHub release publication succeeds. The WASM wheel and source distribution publish to PyPI as
 `rshellcheck-wasm` and require Python 3.12 or newer.
 
 The native Python CLI publishes separately as `rshellcheck` for Python 3.9
 or newer. Its wheels bundle the verified release binaries for Windows, macOS
-and Linux. The workflow smoke-tests an offline wheel install on each OS.
-`native-wheels.json` records the wheel filenames, targets and SHA-256 hashes.
+and Linux; one wheel carries both the `manylinux` and the `musllinux` tag. The
+workflow smoke-tests an offline wheel install on each OS.
 
-The native CLI has 15 optional platform packages containing the same verified
-binaries as the native release archives. Installation requires no scripts or
-compiler. `native-packages.json` records their checksums and source identity;
-all npm archives are included in the signed GitHub release payload.
-
-For the first publication, each npm package needs to be created by an authorized
-npm account. For this bootstrap run, store a short-lived granular token as
-`NPM_TOKEN` in the GitHub `npm` environment, with publish access to both
-`@kjanat` and `@rshellcheck`. Remove the token after configuring trusted publishing.
-Then configure its trusted publisher for repository
-`kjanat/shellcheck-rs`, workflow `release.yml`, environment `npm`, with direct publishing enabled:
-
-```sh
-npm trust github @kjanat/rshellcheck --repo kjanat/shellcheck-rs --file release.yml --environment npm --allow-publish
-```
-
-Repeat for `@kjanat/rshellcheck-wasm` and each `@rshellcheck/rshellcheck-<os>-<arch>`
-package listed in `bindings/native/npm/platforms.json`. The workflow uses OIDC
-and npm provenance; it does not need a permanent npm token. Existing versions
-are skipped only when their registry integrity matches the release archive.
-A partial npm publication can be resumed by rerunning its failed job.
-Prerelease versions use the `next` dist-tag; stable versions use `latest`.
+The native CLI has one optional platform package per entry of
+`bindings/native/npm/platforms.json`, holding the same verified binary as the
+release archive of that target. Installation requires no scripts or compiler.
+`release.sh packages` packs them and the launcher, and runs the CLI from an
+offline install. All npm archives are part of the signed GitHub release payload;
+`release.sh npm_publish` publishes those that npm lacks, the launcher last.
 
 ## Follow an upstream version
 
@@ -242,8 +210,8 @@ derived from `tools/oracle.json`:
 These aliases track our latest stable release based on that upstream version,
 including the upstream changes identified by the exact revision in
 `tools/oracle.json`. Prereleases do not advance them. Promotion checks the
-previous Git alias version, requires a verified release commit, and moves an
-alias only forward.
+version that each npm alias names, requires a verified release commit, and
+moves an alias only forward.
 
 PyPI consumers pin the port version, for example
 `pip install rshellcheck==2.0.0` for the native CLI or

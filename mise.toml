@@ -11,18 +11,26 @@
 min_version.soft = "2026.11.3"
 min_version.hard = "2026.11.2"
 
+[settings]  # tombi: format.rules.table-keys-order = "ascending"
+cargo.binstall_native               = true
+experimental                        = true
+idiomatic_version_file_enable_tools = ["python", "go", "rust"]
+minimum_release_age                 = "0s"
+python.uv_venv_auto                 = "source"
+
+[env]  # tombi: format.rules.table-keys-order = "ascending"
+UV_PUBLISH_CHECK_URL = "https://pypi.org/simple/"
+
 [tools]  # tombi: format.rules.table-keys-order = "ascending"
 cargo-mutants = "27"
 droast        = "latest"
 go            = "latest"
+golangci-lint = "latest"
 kprint        = "latest"
 node          = "26"
 npm           = "12"
-python        = "3.15"                             # PyPI packages under bindings/
-rust          = {
-  version    = "latest",
-  components = ["rustfmt", "clippy", "rust-src"],
-}
+python        = "latest"  # PyPI packages under bindings/
+rust          = "latest"
 tombi         = "latest"
 uv            = "latest"
 
@@ -58,14 +66,6 @@ shellcheck-dev  = { command = "cargo", args = ["rshellcheck"] }
 
 [deps.uv]  # tombi: format.rules.table-keys-order = "ascending"
 auto = true
-
-[settings]  # tombi: format.rules.table-keys-order = "ascending"
-cargo.binstall_native               = true
-# Backend plugins are experimental, so they must be enabled explicitly.
-experimental                        = true
-idiomatic_version_file_enable_tools = ["python", "go", "rust"]
-minimum_release_age                 = "0s"
-python.uv_venv_auto                 = "source"
 
 [tasks]  # tombi: format.rules.table-keys-order = "ascending"
 check-py.run = [

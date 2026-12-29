@@ -15,9 +15,15 @@
 	"file_scan_exclusions": ["**/ports", "**/.bench"],
 	"file_scan_inclusions": [".git/info/*"],
 	"file_types": {
-		"GitHub Actions": [".github/workflows/*.yml", ".github/workflows/*.yaml"]
+		"GitHub Actions": ["**/.github/workflows/*.y*ml"]
 	},
 	"lsp": {
+		"gopls": {
+			"binary": {
+				"path": "mise",
+				"arguments": ["exec", "go:golang.org/x/tools/gopls@latest", "--", "gopls", "serve"]
+			}
+		},
 		"dprint": {
 			"binary": {
 				"path": "mise",

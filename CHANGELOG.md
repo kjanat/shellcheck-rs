@@ -33,6 +33,8 @@
   `cmd/shellcheck` still installs it as `shellcheck`.
 - The Go WASM binding has the package `rshellcheck`:
   `github.com/kjanat/shellcheck-rs/bindings/wasm/go/v2/rshellcheck`.
+- Each `@rshellcheck/rshellcheck-<os>-<cpu>` package exports its executable, so
+  `import.meta.resolve('@rshellcheck/rshellcheck-linux-x64')` finds it.
 
 ### Changed
 
@@ -63,6 +65,11 @@
   where its last command runs.
 - The Go installer says to try again later when the binaries of a new version are
   not there yet. `go install` can find a version before its release is built.
+- `binaryPath()` of `@kjanat/rshellcheck` returns a `URL` in place of a file path. Pass it
+  to `fileURLToPath` for `spawnSync`. It resolves the platform package like an import:
+  through `node_modules`, or in a browser through an import map. Outside Node.js it needs
+  the `platform` and `arch` arguments.
+- `@kjanat/rshellcheck` needs Node.js 22.18 or later in the 22 line, or 24.2 and later.
 
 ### Deprecated
 

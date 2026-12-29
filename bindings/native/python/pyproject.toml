@@ -28,4 +28,5 @@ build-backend = "setuptools.build_meta"
 extend = "../../../pyproject.toml"
 
 [tool.setuptools]
-packages = ["rshellcheck"]
+package-data = { "rshellcheck.bin" = ["*"] }
+packages     = ["rshellcheck", "rshellcheck.bin"]
