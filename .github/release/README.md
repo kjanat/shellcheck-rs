@@ -72,8 +72,8 @@ aliases described below.
    signature of that commit as verified. The workflow runs Rust tests and the
    behavior snapshot, builds and smoke-tests the 15 [native targets](release.sh),
    and tests the installable bindings. The builds use `Cargo.lock`, the Rust
-   toolchain of `rust-toolchain.toml`, pinned cross and Android toolchains, and at most
-   six concurrent target jobs.
+   toolchain of `rust-toolchain.toml`, pinned cross, Zig and Android toolchains, and at
+   most six concurrent target jobs.
 5. The workflow assembles the archives and distribution packages, scans the
    source with Syft for its SPDX SBOM and license inventory, and generates
    SHA-256 checksums. The publication job signs the payload with GitHub
@@ -91,14 +91,15 @@ build downloadable artifacts with the commit SHA in the archive names. Use
 `start-release.yml` to initiate a new release. For an existing immutable
 release, see [Resume registry publication](#resume-registry-publication).
 
-Every binary receives clean-script and diagnostic smoke tests, including version
-and exit status. Windows, macOS and x86 Linux binaries run natively. ARM Linux
-binaries run under QEMU from their cross image. Each Android binary runs under
-QEMU user mode with the Android 9 system libraries from its own cross image.
-FreeBSD binaries run in a FreeBSD 15.1 VM, the x86 one through its 32-bit
-compatibility libraries. The Rust release gate
-runs local behavior snapshots; the separate conformance workflow compares
-against the Haskell oracle.
+Every binary receives clean-script and diagnostic smoke tests, including
+version and exit status. Windows and x86 Linux binaries run natively.
+`cargo-zigbuild` builds the macOS binaries on Linux, and one Apple Silicon
+runner runs both, the Intel one through Rosetta 2. ARM Linux binaries run under
+QEMU from their cross image. Each Android binary runs under QEMU user mode with
+the Android 9 system libraries from its own cross image. FreeBSD binaries run
+in a FreeBSD 15.1 VM, the x86 one through its 32-bit compatibility libraries.
+The Rust release gate runs local behavior snapshots; the separate conformance
+workflow compares against the Haskell oracle.
 
 The release steps are the commands of `release.sh`, each run from this checkout
 as `.github/release/release.sh COMMAND`; the comment above each function says
@@ -250,7 +251,7 @@ git ls-remote --tags origin "rshellcheck-v$version*" "go/v$version*"
 ## Resume registry publication
 
 When a registry or alias job fails after the GitHub release is published,
-dispatch the workflow from a ref whose package version matches the release.
+dispatch the workflow on the tag of the release.
 Set `release_tag` to the published tag (`rshellcheck-vVERSION`) and
 `original_run_id` to the release workflow run that built its payload. The workflow reuses that payload and checks its integrity:
 
@@ -261,6 +262,12 @@ gh workflow run release.yml --repo kjanat/shellcheck-rs --ref "$release_tag" \
 
 The release must be published and immutable, and its commit signature
 verified. `registry` limits the dispatch to `npm` or `pypi`.
+
+A job that fails because of a mistake in `release.sh` fails again on the tag, which
+holds the same script. Merge the fix, then dispatch on `master` with `registry=npm`
+or `registry=pypi`: the packages still come from the release run, and only the
+script is new. Afterwards re-run the failed jobs of the release run. They find the
+packages in the registry and move the aliases.
 
 GitHub deletes the payload of a run after 14 days. After that, leave out
 `artifact_run_id`: the workflow then downloads the published release, verifies its

@@ -1,12 +1,14 @@
 #:schema https://mise.jdx.dev/schema/mise.json
 #:tombi toml-version = "v1.1.0"
 #
-# The cross and Android toolchains of the release builds: `MISE_ENV=release mise install`.
+# The cross, Android and macOS toolchains of the release builds: `MISE_ENV=release mise install`.
 # Installing the NDK accepts Google's licenses: set ANDROID_SDK_ACCEPT_LICENSES=1.
 
 [tools]  # tombi: format.rules.table-keys-order = "ascending"
-android-sdk = { version = "latest", packages = ["ndk;30.0.16248370"], os = ["linux/x64"] }
-cross       = { version = "0.2.5", os = ["linux/x64"] }
+android-sdk    = { version = "latest", packages = ["ndk;30.0.16248370"], os = ["linux/x64"] }
+cargo-zigbuild = { version = "0.25.1", os = ["linux/x64"] }
+cross          = { version = "0.2.5", os = ["linux/x64"] }
+zig            = { version = "0.17.1", os = ["linux/x64"] }
 
 [tool_alias]  # tombi: format.rules.table-keys-order = "ascending"
 cross = "github:cross-rs/cross"

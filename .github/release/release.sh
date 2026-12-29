@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # release.sh COMMAND [ARGUMENT...]: one step of .github/workflows/release.yml. README.md in this directory explains them.
-# The steps after `plan` read its outputs $version and $label from the environment.
+# The steps after `plan` read its outputs $version, $label and $commit from the environment.
 set -euo pipefail
 shopt -s inherit_errexit
 cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/../.."
 repository=${GITHUB_REPOSITORY:-kjanat/shellcheck-rs}
 image=ghcr.io/${repository}
-VERSION=${version:-} LABEL=${label:-}
+VERSION=${version:-} LABEL=${label:-} COMMIT=${commit:-}
 TMPDIR=$(mktemp -d)
 export TMPDIR
 trap 'rm -rf "${TMPDIR}"' EXIT
@@ -22,12 +22,14 @@ member() {
 	local stem=rshellcheck-${LABEL}-$1
 	if [[ $1 == *windows* ]]; then unzip -p "dist/${stem}.zip" "${stem}/$2"; else tar -xOzf "dist/${stem}.tar.gz" "${stem}/$2"; fi
 }
-# The payload in dist belongs to the checked-out commit, and SHA256SUMS lists it.
+# The payload in dist belongs to the commit of the release, and SHA256SUMS lists it.
 identity() {
 	(cd dist && sha256sum --check --quiet SHA256SUMS)
-	[[ $(gzip -dc "dist/rshellcheck-${LABEL}-source.tar.gz" | git get-tar-commit-id) == "$(git rev-parse HEAD)" ]] || fail "dist belongs to another commit"
+	[[ $(gzip -dc "dist/rshellcheck-${LABEL}-source.tar.gz" | git get-tar-commit-id) == "${COMMIT:?}" ]] || fail "dist belongs to another commit"
 }
 checksums() { (cd dist && find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%P\0' | LC_ALL=C sort -z | xargs -0 sha256sum >../SHA256SUMS && mv ../SHA256SUMS .); }
+# The oldest macOS that the executables run on.
+oldest_macos() { yq -p toml -oy '.env.MACOSX_DEPLOYMENT_TARGET' .cargo/config.toml; }
 smoke() { .github/release/smoke.sh "${VERSION:?}" "$@"; }
 
 # check FILE TARGET: FILE is an executable of TARGET, static where the target allows it.
@@ -56,7 +58,10 @@ plan() {
 		(($(sed -n 's|^module .*/v||p' "${module}/go.mod") >= ${version%%.*})) || fail "the module path in ${module}/go.mod must end in /v${version%%.*}"
 	done
 	if [[ -n ${PUBLISH_EXISTING:-} ]]; then
-		[[ ${PUBLISH_EXISTING} == "${tag}" && ${GITHUB_REF:?} == "refs/tags/${tag}" ]] || fail "dispatch publish_existing=${tag} on the ref ${tag}"
+		tag=${PUBLISH_EXISTING} version=${PUBLISH_EXISTING#rshellcheck-v}
+		[[ ${GITHUB_REF:?} == "refs/tags/${tag}" || (-n ${ARTIFACT_RUN_ID:-} && ${REGISTRY:?} != all) ]] \
+			|| fail "dispatch on the ref ${tag}, or with artifact_run_id and registry npm or pypi"
+		commit=$(git rev-parse --verify "refs/tags/${tag}^{commit}")
 		[[ $(gh release view "${tag}" --json isDraft,isImmutable --jq '.isDraft == false and .isImmutable') == true ]] || fail "${tag} is no immutable published release"
 		publish=true
 	elif [[ ${GITHUB_EVENT_NAME:-} == push && ${GITHUB_REF:-} == refs/tags/* ]]; then
@@ -70,13 +75,13 @@ plan() {
 	if [[ ${publish} == true ]]; then verified "${commit}"; else label+=-dev.${commit::12}; fi
 	printf '%s\n' "version=${version}" "label=${label}" "commit=${commit}" "publish=${publish}" "registry_only=$([[ -n ${PUBLISH_EXISTING:-} ]] && echo true || echo false)" \
 		"matrix=$(jq -c '{include: [.[].target | {target: ., runner: (if test("windows") then (if startswith("aarch64") then "windows-11-vs2026-arm" else "windows-2025-vs2026" end)
-			elif test("darwin") then (if startswith("x86_64") then "macos-26-intel" else "macos-26" end) else "ubuntu-26.04" end)}]}' bindings/native/npm/platforms.json)" \
+			else "ubuntu-26.04" end)}]}' bindings/native/npm/platforms.json)" \
 		| tee -a "${GITHUB_OUTPUT:-/dev/null}"
 }
 
 # build TARGET: the binary and the completions it embeds in build/TARGET, smoke-tested where this runner can run it.
 build() {
-	local target=$1 tool=cargo key out bin ndk
+	local target=$1 tool=(cargo build) key out bin ndk
 	key=${target//-/_} bin=$(binary "${target}")
 	[[ -z $(git status --porcelain -- Cargo.toml Cargo.lock .cargo crates) ]] || fail "commit the source before a release build"
 	case ${target} in
@@ -86,10 +91,16 @@ build() {
 			[[ ${#ndk[@]} == 1 && -d ${ndk[0]} ]] || fail "${ANDROID_HOME}/ndk must hold one NDK: MISE_ENV=release mise install"
 			export "CARGO_TARGET_${key^^}_LINKER=${ndk[0]}/toolchains/llvm/prebuilt/linux-x86_64/bin/${target/armv7/armv7a}23-clang"
 			;;
-		*musl* | *freebsd*) tool=cross ;;
+		*darwin*)
+			# cargo-zigbuild reads it before Cargo sets it from .cargo/config.toml.
+			MACOSX_DEPLOYMENT_TARGET=$(oldest_macos)
+			export MACOSX_DEPLOYMENT_TARGET
+			tool=(cargo zigbuild)
+			;;
+		*musl* | *freebsd*) tool=(cross build) ;;
 		*) ;;
 	esac
-	"${tool}" build --release --locked -p rshellcheck --bin rshellcheck --target "${target}" --message-format=json-render-diagnostics >cargo.json
+	"${tool[@]}" --release --locked -p rshellcheck --bin rshellcheck --target "${target}" --message-format=json-render-diagnostics >cargo.json
 	# cross lets rustup print to this file too, so only its JSON lines count.
 	out=$(jq -Rr 'fromjson? | select(.reason? == "build-script-executed" and (.package_id | test("/crates/rshellcheck#"))).out_dir' cargo.json)
 	out=${out//\\//}
@@ -101,7 +112,7 @@ build() {
 	local arch=${target%%-*} emulator=(docker run --rm -i --security-opt seccomp=unconfined -v "${PWD}/build/${target}:/work:ro" --entrypoint)
 	arch=${arch/armv7/arm}
 	case ${target} in
-		*windows* | *darwin* | x86_64*musl | i686*musl) smoke "build/${target}/${bin}" ;;
+		*windows* | x86_64*musl | i686*musl) smoke "build/${target}/${bin}" ;;
 		*musl*) smoke "${emulator[@]}" "/usr/local/bin/qemu-${arch}" "ghcr.io/cross-rs/${target}:$(mise current cross)" /work/rshellcheck ;;
 		*android*) smoke "${emulator[@]}" /android-runner "ghcr.io/cross-rs/${target}:$(mise current cross)" "${arch}" /work/rshellcheck ;;
 		*) ;;
@@ -141,7 +152,7 @@ assemble() {
 # packages: from the archives in dist, one npm package and one Python wheel per platform and the npm launcher, each run once.
 packages() {
 	local work name target native os cpu tags arch packed macos install=()
-	work=$(mktemp -d) macos=$(yq -p toml -oy '.env.MACOSX_DEPLOYMENT_TARGET' .cargo/config.toml)
+	work=$(mktemp -d) macos=$(oldest_macos)
 	read -r os cpu < <(node -p 'process.platform + " " + process.arch')
 	while read -r name target native; do
 		mkdir -p "${work}/${name}/bin" && cp LICENSE "${work}/${name}/"
@@ -237,7 +248,7 @@ resume() {
 	release=$(mktemp -d)
 	gh release download "${tag}" --repo "${repository}" --dir "${release}"
 	gh attestation verify "${release}/SHA256SUMS" --bundle "${release}/provenance.sigstore.json" --repo "${repository}" \
-		--signer-workflow "${repository}/.github/workflows/release.yml" --source-ref "refs/tags/${tag}" --source-digest "$(git rev-parse HEAD)"
+		--signer-workflow "${repository}/.github/workflows/release.yml" --source-ref "refs/tags/${tag}" --source-digest "${COMMIT:?}"
 	(cd "${release}" && sha256sum --check SHA256SUMS)
 	mkdir -p dist && cp "${release}/rshellcheck-${LABEL}"-*.tar.gz "${release}/rshellcheck-${LABEL}"-*.zip dist/
 	tar -xOzf "${release}"/kjanat-rshellcheck-wasm-*.tgz --wildcards 'package/*.wasm' >"${release}/core.wasm"
@@ -284,7 +295,7 @@ images() {
 		if stable_after "${LABEL}" "${newest}"; then push+=(--tag "${image}:latest"); fi
 	fi
 	docker buildx build --platform linux/amd64,linux/arm64,linux/386,linux/arm/v7 --label "org.opencontainers.image.version=${LABEL}" \
-		--label "org.opencontainers.image.revision=$(git rev-parse HEAD)" --provenance=mode=max --sbom=true --metadata-file "${cli}.json" "${push[@]}" "${cli}"
+		--label "org.opencontainers.image.revision=${COMMIT:?}" --provenance=mode=max --sbom=true --metadata-file "${cli}.json" "${push[@]}" "${cli}"
 	echo "digest=$(jq -er '."containerimage.digest"' "${cli}.json")" | tee -a "${GITHUB_OUTPUT:-/dev/null}"
 	for target in $(targets); do
 		bin=$(binary "${target}") context=$(mktemp -d) tag=${image}/binaries:${LABEL}-${target}
@@ -292,7 +303,7 @@ images() {
 		for file in "${bin}" LICENSE.txt BUILD.json; do member "${target}" "${file}" >"${context}/payload/${file}"; done
 		chmod 755 "${context}/payload/${bin}"
 		args=(--platform linux/amd64 --tag "${tag}" --label "org.opencontainers.image.version=${LABEL}"
-			--label "org.opencontainers.image.revision=$(git rev-parse HEAD)" --label "io.rshellcheck.target=${target}")
+			--label "org.opencontainers.image.revision=${COMMIT:?}" --label "io.rshellcheck.target=${target}")
 		docker buildx build "${args[@]}" --load "${context}"
 		container=$(docker create "${tag}")
 		for file in "${bin}" LICENSE.txt BUILD.json; do docker cp "${container}:/${file}" - | tar -xO | cmp - "${context}/payload/${file}"; done
@@ -305,7 +316,8 @@ images() {
 npm_publish() {
 	local archive spec integrity published tag
 	identity
-	for archive in dist/*.tgz; do
+	# npm takes dist/NAME.tgz for a GitHub repository, so the path starts with a dot.
+	for archive in ./dist/*.tgz; do
 		tar -xOzf "${archive}" package/package.json | jq -r --arg file "${archive}" '"\(has("optionalDependencies")) \(.name)@\(.version) \($file)"'
 	done | sort | while read -r _ spec archive; do
 		integrity=sha512-$(openssl dgst -sha512 -binary "${archive}" | base64 -w0)
@@ -319,8 +331,8 @@ npm_publish() {
 
 # aliases REGISTRIES: moves the upstream-VERSION tags on npm, and unless REGISTRIES is npm on GHCR and Git, to this stable release.
 aliases() {
-	local version=${VERSION:?} commit alias previous name current target names=()
-	commit=$(git rev-parse HEAD) alias=upstream-$(jq -r .version tools/oracle.json)
+	local version=${VERSION:?} commit=${COMMIT:?} alias previous name current target names=()
+	alias=upstream-$(git show "${commit}:tools/oracle.json" | jq -r .version)
 	if ! stable_after "${version}" ""; then echo "${version} is a prerelease" && return; fi
 	previous=$(git rev-parse -q --verify "refs/tags/${alias}^{commit}") || previous=
 	verified "${commit}"
