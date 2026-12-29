@@ -85,9 +85,9 @@ jobs:
     env:
       ${{ insert }}: ${{ matrix }} # yes this is valid, stfu.
       ${{ insert }}: ${{ needs.plan.outputs }}
-      MISE_ENV: release
-      MISE_ENABLE_TOOLS: "${{ contains(matrix.target, 'android') && 'cross,android-sdk' || contains(matrix.target, 'darwin') && 'cargo-zigbuild,zig' || 'cross' }}"
       ANDROID_SDK_ACCEPT_LICENSES: "1"
+      MISE_ENV: release
+      MISE_ENABLE_TOOLS: "${{ case(contains(matrix.target, 'android'), 'cross,android-sdk', contains(matrix.target, 'darwin'), 'cargo-zigbuild,zig', 'cross') }}"
     steps:
       - *checkout
       - &mise
