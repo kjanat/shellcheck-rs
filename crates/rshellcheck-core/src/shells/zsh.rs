@@ -1,5 +1,6 @@
 //! What zsh has and does.
 use crate::shells::builtins::Builtins;
+use crate::shells::builtins::EchoFlags;
 use crate::shells::builtins::Options;
 use crate::shells::feature::Feature;
 use crate::shells::feature::Support;
@@ -30,7 +31,7 @@ const BUILTINS: Builtins = Builtins {
         ("umask", "S"),
         ("unset", "fmv"),
     ],
-    echo_flags: "neE",
+    echo_flags: EchoFlags::AnyOf("neE"),
     set_flags: "ABCDEFGHIJKLMNOPQRSTUVWXYadefghklnoprsuvwxy",
     set_options: Options::AllBut(&[
         "errtrace",

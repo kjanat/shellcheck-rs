@@ -1249,7 +1249,7 @@ impl Parser {
     }
 
     /// The words of a `for` or `select`, or none where it has no `in`.
-    async fn read_items(&mut self, stk: &mut Stk, needs_separator: bool) -> PResult<Vec<Token>> {
+    async fn read_items(&mut self, stk: &mut Stk, is_a_select: bool) -> PResult<Vec<Token>> {
         let start = self.idx;
         let read = self.read_in_clause(stk).await;
         // `readInClause <|> ...`: `g_In` is a `tryWordToken`, so a missing
@@ -1267,15 +1267,23 @@ impl Parser {
             return Ok(Vec::new());
         }
         self.reset(m);
-        if !needs_separator {
-            self.allspacing(stk).await;
-        } else if matches!(self.peek(), Some('\n' | '\r')) {
+        if matches!(self.peek(), Some('\n' | '\r')) {
             self.newline_list(stk).await;
+        } else if !is_a_select || self.body_of_a_select_ahead(stk).await {
+            self.allspacing(stk).await;
         } else {
             self.failure_is_in_the_word_here();
             return Err(());
         }
         Ok(Vec::new())
+    }
+
+    /// Whether the body of a `select` starts right after the name. Upstream wants a separator
+    /// before it. Each shell with a `select` takes `select x do`. For the others it is a command,
+    /// and they stop at the `done`.
+    async fn body_of_a_select_ahead(&mut self, stk: &mut Stk) -> bool {
+        self.parse_dialect.has(Feature::SelectKeyword)
+            && (self.peek() == Some('{') || self.whole_keyword_ahead(stk, "do").await)
     }
 
     /// `readInClause`: `in`, the words up to the first `;`, linefeed or `do`,
@@ -1398,7 +1406,7 @@ impl Parser {
         if self.body_for_dash.is_some() {
             return self.fail_with("");
         }
-        let body = self.read_do_group(stk, &kw).await?;
+        let body = self.read_braced_or_do_group(stk, &kw).await?;
         let id = self.next_id_between(start, sel_end);
         Ok(Token::new(id, InnerToken::T_SelectIn { var, items, body }))
     }

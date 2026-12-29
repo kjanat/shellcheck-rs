@@ -1615,6 +1615,8 @@ impl Parser {
             Some('(') => return self.read_regex_group(stk).await,
             Some('\'') => return self.read_single_quoted(stk).await,
             Some('"') => return self.read_double_quoted(stk).await,
+            // Upstream has no backticks here. The shells run them, as they run a `$(..)`.
+            Some('`') => return self.read_backticked(stk, false).await,
             Some('$') => {
                 // `readDollarExpression`, not `readNormalDollar`: there is no
                 // `$'..'`, `$".."` or lone `$` among its alternatives, so in a

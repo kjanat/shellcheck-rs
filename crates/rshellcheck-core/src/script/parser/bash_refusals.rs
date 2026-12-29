@@ -445,6 +445,11 @@ impl<'a> Text<'a> {
             InnerToken::T_CoProcBody(body) => {
                 self.function_of_a_coprocess(body).into_iter().collect()
             }
+            InnerToken::T_ForIn { items, .. } | InnerToken::T_SelectIn { items, .. }
+                if items.is_empty() =>
+            {
+                self.brace_after_the_name(token).into_iter().collect()
+            }
             InnerToken::T_Array(elements) => self
                 .elements_of(elements)
                 .into_iter()
@@ -1215,6 +1220,31 @@ impl<'a> Text<'a> {
         };
         let message = format!("Bash can't read this script: {reason}");
         Some(self.refusal(kind, (start, end), start, &message))
+    }
+
+    /// `for x { a; }` and `select x { a; }`, where bash reads the `{` as a word. ksh, mksh and zsh
+    /// read the body.
+    fn brace_after_the_name(&self, keyword: &Token) -> Option<Refusal> {
+        let (_, end) = self.span_of(keyword)?;
+        let characters = &self.read().0;
+        let is_a_blank = |c| " \t".contains(c);
+        let mut brace = after_blanks(characters, end, is_a_blank);
+        while characters
+            .get(brace)
+            .is_some_and(|&c| c == '_' || c.is_ascii_alphanumeric())
+        {
+            brace = after_continuations(characters, brace + 1);
+        }
+        brace = after_blanks(characters, brace, is_a_blank);
+        if characters.get(brace) != Some(&'{') {
+            return None;
+        }
+        let kind = ErrorKind::Unexpected {
+            text: "{".to_string(),
+        };
+        let message = "Bash can't read this script: a `{` after the name in a loop needs a `;` or a \
+                       line feed before it.";
+        Some(self.refusal(kind, (brace, brace + 1), brace, message))
     }
 
     fn place_of_a_child(&self, token: &Token, place: CommandPlace, child: &Token) -> CommandPlace {

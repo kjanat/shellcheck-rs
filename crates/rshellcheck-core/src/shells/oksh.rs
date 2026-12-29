@@ -1,5 +1,6 @@
 //! What oksh has and does.
 use crate::shells::builtins::Builtins;
+use crate::shells::builtins::EchoFlags;
 use crate::shells::builtins::Options;
 use crate::shells::feature::Feature;
 use crate::shells::feature::Support;
@@ -23,7 +24,7 @@ const BUILTINS: Builtins = Builtins {
         ("umask", "S"),
         ("unset", "fv"),
     ],
-    echo_flags: "neE",
+    echo_flags: EchoFlags::AnyOf("neE"),
     set_flags: "CXabefhkmnopsuvx",
     set_options: Options::Only(&[
         "allexport",

@@ -63,6 +63,16 @@ const REFUSED: &[(&str, i64, &str)] = &[
         "Bash refuses this assignment: an array can't hold another array.",
     ),
     (
+        "for x { a; }",
+        7,
+        "Bash can't read this script: a `{` after the name in a loop needs a `;` or a line feed before it.",
+    ),
+    (
+        "select x  { a; }",
+        11,
+        "Bash can't read this script: a `{` after the name in a loop needs a `;` or a line feed before it.",
+    ),
+    (
         "a |then b",
         4,
         "Bash can't read this script: `then` can't start a command.",

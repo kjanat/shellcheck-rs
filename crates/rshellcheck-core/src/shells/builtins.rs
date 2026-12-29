@@ -9,8 +9,7 @@ pub struct Builtins {
     pub commands: &'static [&'static str],
     /// The letters that a command takes. A command that is not here takes none.
     pub flags: &'static [(&'static str, &'static str)],
-    /// The letters that `echo` takes for a flag and does not print.
-    pub echo_flags: &'static str,
+    pub echo_flags: EchoFlags,
     /// The letters of `set -x`.
     pub set_flags: &'static str,
     /// The names of `set -o name`.
@@ -24,6 +23,28 @@ pub struct Builtins {
     pub single_brackets: &'static [&'static str],
     /// Those of `[[ .. ]]`.
     pub double_brackets: &'static [&'static str],
+}
+
+/// What `echo` takes for a flag and does not print.
+#[derive(Clone, Copy)]
+pub enum EchoFlags {
+    /// It prints them all.
+    None,
+    /// One of these letters. It prints `-ne`.
+    OneOf(&'static str),
+    /// These letters, also in one word as `-ne`.
+    AnyOf(&'static str),
+}
+
+impl EchoFlags {
+    /// Whether `echo` takes `-letters`.
+    pub fn take(self, letters: &str) -> bool {
+        match self {
+            Self::None => false,
+            Self::OneOf(taken) => letters.len() == 1 && taken.contains(letters),
+            Self::AnyOf(taken) => letters.chars().all(|letter| taken.contains(letter)),
+        }
+    }
 }
 
 /// Names of `set -o name`.

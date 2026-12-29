@@ -3700,6 +3700,11 @@ fn stops_later(
     };
     let script = renamed.as_deref().unwrap_or(script);
     let read = script.get(..Lines::of(script).byte_at(ours.0, ours.1)?)?;
+    // The port stops behind the letters of a word where it wants a keyword, as in `case a i`, or behind
+    // the blanks there, and behind a `&>` where it wants a command. The shell stops in front of them.
+    let read = read.trim_end_matches([' ', '\t']);
+    let read = read.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+    let read = read.strip_suffix("&>").unwrap_or(read);
     // Both answers must come from the same options: `extglob` changes what bash reads.
     let in_the_shell = |interpreter| {
         let is_refused = shell_accepts(script, interpreter) == Some(false);
@@ -4322,6 +4327,7 @@ fn spelled_for_upstream(
     {
         return None;
     }
+    let has_only_separators = edits.iter().all(|e| e.replaced.is_empty() && e.by == ";");
     let interpreter = if is_refused {
         // Only the comments above the first command have a tree, and they name the shell.
         let header = script
@@ -4329,23 +4335,19 @@ fn spelled_for_upstream(
             .take_while(|line| line.starts_with(['#', '!']));
         reader_of(&header.collect::<String>(), filename, shell)?
     } else {
-        reader_of(script, filename, shell)?
+        // Each shell with a `select` takes one without a separator.
+        let is_unknown = || has_only_separators && names_an_unknown_shell(script, filename, shell);
+        reader_of(script, filename, shell).or_else(|| is_unknown().then_some("bash"))?
     };
     let runs = |s: &Spelling| runs_in(interpreter, &s.probe) == Some(true);
-    // The shell can refuse the script for something else that the port names, as dash does for a
-    // `select`.
-    let is_read_by_upstream = !codes(oracle).contains(&1072);
-    let names_a_reason = is_refused
-        || is_read_by_upstream
-        || port
-            .iter()
-            .any(|k| (3000..4000).contains(&k.code) || matches!(k.code, 1065 | 1069 | 1095));
-    let refuses_both = || {
-        let arguments = arguments_to_parse(interpreter);
-        crate::shells::answers_alike(interpreter, arguments, [script, &twin]) == Some(true)
-    };
     let is_accepted = accepts_where_it_runs(script, filename, shell, interpreter)
-        || names_a_reason && refuses_both();
+        || is_refused_for_something_else(
+            [script, &twin],
+            port,
+            oracle,
+            has_only_separators,
+            interpreter,
+        );
     if !is_accepted || !spellings.iter().all(runs) {
         return None;
     }
@@ -4353,6 +4355,33 @@ fn spelled_for_upstream(
     let mut keys: Vec<_> = own.iter().filter(is_open).map(&moved).collect();
     keys.sort_by(equal_scripts::order);
     agree_or_explain(classes, &twin, filename, shell, &keys, &answer, runner)
+}
+
+/// Whether the shell refuses a script and its twin for something that the two have in common, and that
+/// the port names, as dash does for a `select`. The end of a form is where the port sees it. A `;` more
+/// says nothing of that, so with only those the shell's own answer is enough.
+fn is_refused_for_something_else(
+    texts: [&str; 2],
+    port: &[CommentKey],
+    oracle: &[CommentKey],
+    has_only_separators: bool,
+    interpreter: &str,
+) -> bool {
+    let names_a_reason = |k: &CommentKey| {
+        FATAL_PARSE_CODES.contains(&k.code)
+            || (3000..4000).contains(&k.code)
+            || matches!(k.code, 1065 | 1069 | 1095 | 1118)
+    };
+    let is_read_by_upstream = !codes(oracle).contains(&1072);
+    if (has_only_separators || is_read_by_upstream || port.iter().any(names_a_reason))
+        && crate::shells::answers_alike(interpreter, arguments_to_parse(interpreter), texts)
+            == Some(true)
+    {
+        return true;
+    }
+    // For the shell `{select` is a command, so it stops at another word of the twin.
+    let refuses = |text: &&str| shell_accepts(text, interpreter) == Some(false);
+    has_only_separators && port.iter().any(|k| k.code == 1054) && texts.iter().all(refuses)
 }
 
 /// Whether the shell accepts a script. `-n` runs no `shopt -s extglob`, so bash gets that option with
@@ -4893,12 +4922,21 @@ fn spellings(script: &str, filename: &str, shell: Option<&str>) -> Option<Vec<Sp
         let (start, end) = parsed.positions.get(&token.id())?;
         Some((lines.reported_place(start)?, lines.reported_place(end)?))
     };
+    let group_from = |byte: usize| {
+        let place = lines.place_at(byte)?;
+        let places = parsed.positions.values().filter_map(|(start, end)| {
+            Some((lines.reported_place(start)?, lines.reported_place(end)?))
+        });
+        places.filter(|(start, _)| *start == place).max()
+    };
     let is_zsh = port_dialect(script, filename, shell) == Dialect::Zsh;
     let without_a_command = keywords_without_a_command(script, &keywords, is_zsh);
     let mut known = without_a_command;
     let mut found = Vec::new();
     parsed.root?.visit_preorder(&mut |token| {
         found.extend(function_without_braces(&lines, token, &span));
+        found.extend(backticks_in_a_regex(&lines, token, &span));
+        known.extend(select_loop(&lines, token, &group_from, &span));
         found.extend(coprocess_in_parentheses(token, &span));
         found.extend(test_as_a_command(token, &span));
         found.extend(redirection_in_a_test(&lines, token, &span));
@@ -4918,6 +4956,137 @@ fn spellings(script: &str, filename: &str, shell: Option<&str>) -> Option<Vec<Sp
         }
     });
     known.into_iter().map(Some).chain(found).collect()
+}
+
+/// `$(a)` for `` `a` `` in a regular expression, which upstream does not read. A backslash means
+/// something else in the two, so that has no such spelling.
+fn backticks_in_a_regex(
+    lines: &Lines,
+    token: &Token,
+    span: &impl Fn(&Token) -> Option<Span>,
+) -> Vec<Option<Spelling>> {
+    use rshellcheck_core::script::tree::InnerToken;
+    let InnerToken::TC_Binary { op, rhs, .. } = &*token.inner else {
+        return Vec::new();
+    };
+    if op != "=~" {
+        return Vec::new();
+    }
+    let spelling = |token: &Token| {
+        let (start, end) = span(token)?;
+        let text = lines
+            .script
+            .get(lines.byte_at(start.0, start.1)?..lines.byte_at(end.0, end.1)?)?;
+        let last = (end.0, end.1 - 1);
+        (!text.contains('\\')).then(|| Spelling {
+            // Dash has no such command. Reading it is enough.
+            probe: "[[ a =~ `echo a` ]]\n:\n".to_string(),
+            edits: vec![
+                Edit::new(start, "`", "$("),
+                Edit::new(last, "`", ")").closing(start, 0),
+            ],
+            advice: &[],
+            place: (start, end),
+            loses: vec![(2006, start)],
+            follow: &[],
+        })
+    };
+    let mut found = Vec::new();
+    let mut pending = vec![rhs];
+    while let Some(part) = pending.pop() {
+        match &*part.inner {
+            // A group is a word in the word.
+            InnerToken::T_NormalWord(parts) => pending.extend(parts),
+            InnerToken::T_Backticked(_) => found.push(spelling(part)),
+            _ => {}
+        }
+    }
+    found
+}
+
+/// `select x; do a; done` for `select x do a; done` and `select x { a; }`, where upstream wants a
+/// separator, and `do a; done` for the braces of any `select`. `group_from` has the place of the group
+/// that starts at a byte.
+fn select_loop(
+    lines: &Lines,
+    token: &Token,
+    group_from: &impl Fn(usize) -> Option<Span>,
+    span: &impl Fn(&Token) -> Option<Span>,
+) -> Option<Spelling> {
+    use rshellcheck_core::script::tree::InnerToken;
+    let InnerToken::T_SelectIn { var, items, .. } = &*token.inner else {
+        return None;
+    };
+    let script = lines.script;
+    let behind_blanks = |at: usize| {
+        let rest = &script[at..];
+        script.len() - rest.trim_start_matches([' ', '\t']).len()
+    };
+    // The place of a loop is that of its keyword.
+    let (start, end) = span(token)?;
+    let name = behind_blanks(lines.byte_at(end.0, end.1)?);
+    let name_end = name
+        + script
+            .get(name..)?
+            .strip_prefix(var.as_str())
+            .map(|_| var.len())?;
+    let next = behind_blanks(name_end);
+    // The port read a loop here, so this is the keyword, also in `do(a)`.
+    let is_do = script[next..].starts_with("do");
+    let separator = (is_do || script[next..].starts_with('{'))
+        .then(|| Some(Edit::new(lines.place_at(name_end)?, "", ";")));
+
+    // Past blanks, line feeds, semicolons and comments.
+    let skip = |mut at: usize| {
+        loop {
+            let rest = &script[at..];
+            at = script.len() - rest.trim_start_matches([' ', '\t', '\n', ';']).len();
+            if !script[at..].starts_with('#') {
+                return Some(at);
+            }
+            at += script[at..].find('\n')?;
+        }
+    };
+    let header_end = if let Some(item) = items.last() {
+        let (_, end) = span(item)?;
+        lines.byte_at(end.0, end.1)?
+    } else {
+        let next = skip(name_end)?;
+        let word = if script[next..].starts_with("in") {
+            "in"
+        } else {
+            ""
+        };
+        next + word.len()
+    };
+    let body = skip(header_end)?;
+    let braces = script[body..].starts_with('{').then(|| {
+        let (open, (line, column)) = group_from(body)?;
+        let closing = Edit::new((line, column - 1), "}", "done").closing(open, 0);
+        Some([Edit::new(open, "{", "do"), closing])
+    });
+    let probe = match (&separator, &braces) {
+        (None, None) => return None,
+        (Some(_), None) => "select x do :; done",
+        (None, Some(_)) => "select x; { :; }",
+        (Some(_), Some(_)) => "select x { :; }",
+    };
+    let mut edits = Vec::new();
+    if let Some(separator) = separator {
+        edits.push(separator?);
+    }
+    if let Some(braces) = braces {
+        edits.extend(braces?);
+    }
+    Some(Spelling {
+        probe: format!("{probe} </dev/null\n:\n"),
+        edits,
+        // Upstream takes a `{` in front of it for a word, and the loop for its arguments.
+        advice: &[1010, 1058, 1083],
+        place: ((start.0, 0), (i64::MAX, 0)),
+        loses: Vec::new(),
+        follow: &[],
+    })
 }
 
 /// `""{echo,a}` for the command `{echo,a}`, which upstream reads as a group, and `""?()a` for `?()a`,
@@ -9257,6 +9426,16 @@ mod tests {
         }
     }
 
+    /// zsh and ksh93 end at this `exit`. bash, mksh and yash go on.
+    #[test]
+    fn a_command_behind_an_exit_at_the_end_of_a_pipeline_is_explained() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        let script = "#!/bin/zsh\na | exit\nb\n";
+        check_explained(&runner, None, script, &["added-dialect", "by-shell"]);
+    }
+
     /// zsh 5.9 and ksh 93u+ have these variables, and bash lacks them.
     #[test]
     fn a_variable_that_a_shell_has_of_its_own_is_explained() {
@@ -10001,6 +10180,61 @@ mod tests {
         assert_eq!(ids(&found), [""; 0]);
     }
 
+    /// The oracle answers for `[[ $a =~ $(echo b) ]]` and `select a; do echo; done`.
+    #[test]
+    fn backticks_in_a_regex_and_a_select_loop_need_the_oracles_answer_for_another_spelling() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        for script in [
+            "a=$1; [[ $a =~ `echo $a` ]]; echo $x\n",
+            "a=$1; [[ $a =~ b`echo $a`c && $x ]]; echo $x\n",
+            "a=$1; [[ $a =~ (`echo $a` b)c`echo $x` ]]; echo $x\n",
+            "select a do echo $a; done; echo $x\n",
+            "\tselect  a  do echo $a; done; echo $x\n",
+            // Bash misses the end of the here document, as the port says.
+            "select a do echo $a; done\nf() { cat <<E\n$x\nE \n}\nE\nf\n",
+            "select a do\n\techo $a\ndone\necho $x\n",
+            "select a do(echo $a); done; echo $x\n",
+            "select a; { echo $a; }; echo $x\n",
+            "select a in $x b; { echo $a; { echo $a; }; }; echo $x\n",
+            "select a in b\n# comment\n{\n\techo $a # }\n}; echo $x\n",
+            "f() { select a in; { echo $a; }; }; f; echo $x\n",
+        ] {
+            assert_only_the_exact_findings_are_sanctioned(&runner, "bash", script);
+        }
+        // Neither tool names what bash refuses in the first two. `{select` is a command for bash, and
+        // the shell of the last one is unknown.
+        for (shell, script) in [
+            (Some("bash"), "select a do { echo $a; }done\n"),
+            (Some("bash"), "echo !(a)\nselect a do echo $a; done\n"),
+            (Some("bash"), "(coproc {select a do echo $a; done } )\n"),
+            (Some("bash"), "(coproc { select a do echo $a; done } )\n"),
+            (Some("sh"), "[ $a =~ `echo b` ]\n"),
+            (None, "!/h\nselect a do echo $a; done\n"),
+        ] {
+            let (port, oracle) = both(script, shell, &runner);
+            let sanctions = |port: &[CommentKey]| {
+                ids(&sanctioned(
+                    script,
+                    "-",
+                    shell,
+                    port,
+                    &oracle,
+                    Some(&runner),
+                ))
+            };
+            assert_eq!(sanctions(&port), ["upstream-false-parse-error"], "{script}");
+            assert_eq!(
+                sanctions(&[port.as_slice(), &[key(9999)]].concat()),
+                [""; 0],
+                "{script}"
+            );
+        }
+        let without_a_separator = "select a { echo $a; }; echo $x\n";
+        assert_only_the_exact_findings_are_sanctioned(&runner, "ksh", without_a_separator);
+    }
+
     /// The oracle answers for `[[ $a == \]]b ]]` and `[[ ""-foo == $a ]]`.
     #[test]
     fn a_word_of_a_test_that_the_oracle_misreads_needs_its_answer_for_another_spelling() {
@@ -10656,6 +10890,16 @@ mod tests {
         };
         assert_a_later_stop(&runner, "bash", "echo $x\n((o$", (2, 5));
         assert_a_later_stop(&runner, "bash", "!;done", (1, 3));
+        // Bash stops in front of the word, and the port behind it.
+        let script = "select a do b; done\ncase a in b) c; do ";
+        assert_a_later_stop(&runner, "bash", script, (2, 20));
+        assert_a_later_stop(&runner, "bash", "select a do b; done\ncase a i", (2, 9));
+        assert_a_later_stop(
+            &runner,
+            "bash",
+            "select a do b; done\ncase a in\n&>",
+            (3, 3),
+        );
         let script = "#!/bin/bash\n! # comment\necho $x\nfi\n";
         assert_a_later_stop(&runner, "bash", script, (4, 1));
         // Busybox refuses the name too, and neither tool stops there.

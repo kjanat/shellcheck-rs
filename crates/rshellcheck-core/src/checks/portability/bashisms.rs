@@ -57,6 +57,7 @@ use crate::script::tree::InnerToken::TC_Binary;
 use crate::script::tree::InnerToken::TC_Unary;
 use crate::script::tree::Token;
 use crate::shells::builtins::Builtins;
+use crate::shells::builtins::EchoFlags;
 use crate::shells::feature::Feature;
 use crate::shells::known_variables::BASH_DYNAMIC_VARIABLES;
 use crate::shells::known_variables::BASH_VARIABLES;
@@ -531,12 +532,13 @@ fn check_echo(p: &Parameters, words: &[Token], out: &mut Out) {
     let Some(letters) = flag_letters(arg).filter(|l| l.chars().all(|c| "eEsn".contains(c))) else {
         return;
     };
-    let Some(taken) = p.dialect.builtins().map(|b| b.echo_flags) else {
+    let Some(flags) = p.dialect.builtins().map(|b| b.echo_flags) else {
         return;
     };
-    if taken.is_empty() {
-        warn_unlisted(out, p, arg.id(), 3037, "echo flags are", |_| false);
-    } else if !letters.chars().all(|c| taken.contains(c)) {
+    if flags.take(&letters) {
+        return;
+    }
+    if let EchoFlags::AnyOf(taken) = flags {
         let taken: Vec<String> = taken.chars().map(|c| format!("-{c}")).collect();
         let taken = taken.join(" and ");
         warn_msg(
@@ -546,6 +548,8 @@ fn check_echo(p: &Parameters, words: &[Token], out: &mut Out) {
             3036,
             &format!("echo flags besides {taken}"),
         );
+    } else {
+        warn_msg(out, p, arg.id(), 3037, "echo flags are");
     }
 }
 
@@ -1750,6 +1754,25 @@ mod tests {
             let name = dialect.name();
             let reported = crate::test_support::shells_with(name, 3037, "echo -e a");
             assert_eq!(!reported.is_empty(), is_reported, "{name}");
+        }
+    }
+
+    /// What `bin/sh/bltin/echo.c` of FreeBSD and NetBSD prints: `a` for the first two, and the
+    /// flag and `a` for the others.
+    #[test]
+    fn echo_prints_the_other_flags_in_the_sh_of_freebsd_and_netbsd() {
+        for (script, is_reported) in [
+            ("echo -n a", false),
+            ("echo -e a", false),
+            ("echo -E a", true),
+            ("echo -ne a", true),
+            ("echo -en a", true),
+        ] {
+            for dialect in [Dialect::FreebsdSh, Dialect::NetbsdSh] {
+                let name = dialect.name();
+                let reported = crate::test_support::shells_with(name, 3037, script);
+                assert_eq!(!reported.is_empty(), is_reported, "{name}: {script}");
+            }
         }
     }
 

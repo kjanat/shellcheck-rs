@@ -7,6 +7,7 @@ mod any_sh;
 mod bash;
 mod bosh;
 mod brush;
+mod bsd_sh;
 pub(crate) mod builtins;
 mod busybox;
 mod dash;

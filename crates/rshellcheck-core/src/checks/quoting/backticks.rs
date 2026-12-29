@@ -50,4 +50,11 @@ mod tests {
     fn prop_checkBackticks3() {
         assert!(!emits(check_backticks, "echo `#inlined comment` foo"));
     }
+
+    #[test]
+    fn backticks_in_a_regular_expression_count() {
+        assert!(emits(check_backticks, "[[ $1 =~ `a` ]]"));
+        assert!(emits(check_backticks, "[[ $1 =~ (`a`)b ]]"));
+        assert!(!emits(check_backticks, "[[ $1 =~ $(a) ]]"));
+    }
 }

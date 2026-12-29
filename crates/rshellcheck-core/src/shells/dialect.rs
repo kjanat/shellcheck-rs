@@ -6,6 +6,7 @@ use crate::shells::any_sh::AnySh;
 use crate::shells::bash::Bash;
 use crate::shells::bosh::Bosh;
 use crate::shells::brush::Brush;
+use crate::shells::bsd_sh::BsdSh;
 use crate::shells::builtins::Builtins;
 use crate::shells::busybox::Busybox;
 use crate::shells::dash::Dash;
@@ -122,7 +123,8 @@ impl Dialect {
     /// The answers of this shell.
     pub(crate) fn shell(self) -> &'static dyn shell::Shell {
         match self {
-            Self::Sh | Self::FreebsdSh | Self::NetbsdSh => &AnySh,
+            Self::Sh => &AnySh,
+            Self::FreebsdSh | Self::NetbsdSh => &BsdSh,
             Self::Bash => &Bash,
             Self::Dash => &Dash,
             Self::Ksh => &Ksh,
