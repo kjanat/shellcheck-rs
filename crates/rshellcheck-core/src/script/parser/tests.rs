@@ -1576,6 +1576,48 @@ mod coproc_glob_dollar_tests {
         }
     }
 
+    /// Each shell with a `select` runs these. bash refuses only the last one, and says so in SC9003.
+    #[test]
+    fn a_select_loop_has_the_forms_of_a_for_loop() {
+        for script in [
+            "select x do b; done\n",
+            "select x do\nb; done\n",
+            "select x; { b; }\n",
+            "select x\n{ b; }\n",
+            "select x in a b; { c; }\n",
+            "select x { b; }\n",
+        ] {
+            for keyword in ["select", "for"] {
+                let script = script.replace("select", keyword);
+                assert_eq!(fatal_notes(&script), [], "{script:?}");
+            }
+        }
+        // dash and busybox have no `select`, and stop at the `do`.
+        for shell in ["dash", "busybox"] {
+            let script = format!("# shellcheck shell={shell}\nselect x do b; done\n");
+            assert_ne!(fatal_notes(&script), [], "{script:?}");
+        }
+        for script in ["select x b; done\n", "select x; b\n", "select x"] {
+            assert_ne!(fatal_notes(script), [], "{script:?}");
+        }
+    }
+
+    /// bash 3.2 to 5.3, ksh93, yash, osh and brush run the backticks, as they run a `$(..)`.
+    #[test]
+    fn backticks_in_a_regular_expression_are_commands() {
+        for script in [
+            "[[ $v =~ `a` ]]",
+            "[[ $v =~ a`b c`d && -n $v ]]",
+            "[[ $v =~ (`a b` c)d ]]",
+            "[[ $v =~ `a \\`b\\`` ]]",
+        ] {
+            assert_eq!(fatal_notes(script), [], "{script:?}");
+        }
+        for script in ["[[ $v =~ `a ]]", "[[ $v =~ (`a) ]]"] {
+            assert_ne!(fatal_notes(script), [], "{script:?}");
+        }
+    }
+
     /// `notFollowedBy2 (string "&>")` leaves the furthest error behind the `&>`.
     #[test]
     fn a_redirection_at_the_start_of_a_line_moves_the_parse_error_past_it() {
@@ -1977,27 +2019,12 @@ mod coproc_glob_dollar_tests {
         )));
     }
 
+    /// bash also misses the closing backtick here.
     #[test]
-    fn a_regex_literal_that_starts_on_a_terminator_fails_past_it() {
-        // `readRegexLiteral = readGenericLiteral1 (singleQuote <|>
-        // doubleQuotable <|> oneOf "()")`: `notFollowedBy2 end` reads the
-        // backtick and fails after it, having consumed, so the group and the
-        // regex fail with "Unexpected " one past it.
+    fn a_backtick_without_its_end_in_a_group_of_a_regular_expression_is_named() {
         let notes = fatal_notes("[c =~(`");
-        assert!(
-            notes.contains(&(
-                1072,
-                8,
-                "Unexpected . Fix any mentioned problems and try again.".into()
-            )),
-            "{notes:?}"
-        );
-        assert!(
-            notes
-                .iter()
-                .any(|(c, _, m)| *c == 1073 && m.contains("regex grouping")),
-            "{notes:?}"
-        );
+        let named = "Couldn't parse this backtick expansion. Fix to allow more checks.";
+        assert!(notes.contains(&(1073, 7, named.into())), "{notes:?}");
     }
 
     #[test]

@@ -4339,7 +4339,7 @@ fn spelled_for_upstream(
         || is_read_by_upstream
         || port
             .iter()
-            .any(|k| (3000..4000).contains(&k.code) || matches!(k.code, 1065 | 1069 | 1095));
+            .any(|k| (3000..4000).contains(&k.code) || matches!(k.code, 1065 | 1069 | 1095 | 1118));
     let refuses_both = || {
         let arguments = arguments_to_parse(interpreter);
         crate::shells::answers_alike(interpreter, arguments, [script, &twin]) == Some(true)
@@ -4899,6 +4899,8 @@ fn spellings(script: &str, filename: &str, shell: Option<&str>) -> Option<Vec<Sp
     let mut found = Vec::new();
     parsed.root?.visit_preorder(&mut |token| {
         found.extend(function_without_braces(&lines, token, &span));
+        found.extend(backticks_in_a_regex(&lines, token, &span));
+        known.extend(select_without_a_separator(&lines, token, &span));
         found.extend(coprocess_in_parentheses(token, &span));
         found.extend(test_as_a_command(token, &span));
         found.extend(redirection_in_a_test(&lines, token, &span));
@@ -4918,6 +4920,82 @@ fn spellings(script: &str, filename: &str, shell: Option<&str>) -> Option<Vec<Sp
         }
     });
     known.into_iter().map(Some).chain(found).collect()
+}
+
+/// `$(a)` for `` `a` `` in a regular expression, which upstream does not read. A backslash means
+/// something else in the two, so that has no such spelling.
+fn backticks_in_a_regex(
+    lines: &Lines,
+    token: &Token,
+    span: &impl Fn(&Token) -> Option<Span>,
+) -> Vec<Option<Spelling>> {
+    use rshellcheck_core::script::tree::InnerToken;
+    let InnerToken::TC_Binary { op, rhs, .. } = &*token.inner else {
+        return Vec::new();
+    };
+    if op != "=~" {
+        return Vec::new();
+    }
+    let spelling = |token: &Token| {
+        let (start, end) = span(token)?;
+        let text = lines
+            .script
+            .get(lines.byte_at(start.0, start.1)?..lines.byte_at(end.0, end.1)?)?;
+        let last = (end.0, end.1 - 1);
+        (!text.contains('\\')).then(|| Spelling {
+            probe: "[[ a =~ `echo a` ]]\n".to_string(),
+            edits: vec![
+                Edit::new(start, "`", "$("),
+                Edit::new(last, "`", ")").closing(start, 0),
+            ],
+            advice: &[],
+            place: (start, end),
+            loses: vec![(2006, start)],
+            follow: &[],
+        })
+    };
+    let mut found = Vec::new();
+    let mut pending = vec![rhs];
+    while let Some(part) = pending.pop() {
+        match &*part.inner {
+            // A group is a word in the word.
+            InnerToken::T_NormalWord(parts) => pending.extend(parts),
+            InnerToken::T_Backticked(_) => found.push(spelling(part)),
+            _ => {}
+        }
+    }
+    found
+}
+
+/// `select x; do` for `select x do`, where upstream wants a separator.
+fn select_without_a_separator(
+    lines: &Lines,
+    token: &Token,
+    span: &impl Fn(&Token) -> Option<Span>,
+) -> Option<Spelling> {
+    use rshellcheck_core::script::tree::InnerToken;
+    let InnerToken::T_SelectIn { var, .. } = &*token.inner else {
+        return None;
+    };
+    // The place of a loop is that of its keyword.
+    let (start, end) = span(token)?;
+    let behind = lines.script.get(lines.byte_at(end.0, end.1)?..)?;
+    let blanks = behind.len() - behind.trim_start_matches([' ', '\t']).len();
+    let body = behind[blanks..].strip_prefix(var.as_str())?;
+    let is_a_body = body.starts_with([' ', '\t'])
+        && body
+            .trim_start()
+            .strip_prefix("do")
+            .is_some_and(|rest| rest.starts_with([' ', '\t', '\n']));
+    let name_end = (end.0, end.1 + width(&behind[..blanks]) + width(var));
+    is_a_body.then(|| Spelling {
+        probe: "select x do :; done </dev/null\n:\n".to_string(),
+        edits: vec![Edit::new(name_end, "", ";")],
+        advice: &[],
+        place: (start, (i64::MAX, 0)),
+        loses: Vec::new(),
+        follow: &[],
+    })
 }
 
 /// `""{echo,a}` for the command `{echo,a}`, which upstream reads as a group, and `""?()a` for `?()a`,
@@ -9999,6 +10077,26 @@ mod tests {
             Some(&runner),
         );
         assert_eq!(ids(&found), [""; 0]);
+    }
+
+    /// The oracle answers for `[[ $a =~ $(echo b) ]]` and `select a; do`.
+    #[test]
+    fn backticks_in_a_regex_and_a_select_loop_need_the_oracles_answer_for_another_spelling() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        for script in [
+            "a=$1; [[ $a =~ `echo $a` ]]; echo $x\n",
+            "a=$1; [[ $a =~ b`echo $a`c && $x ]]; echo $x\n",
+            "a=$1; [[ $a =~ (`echo $a` b)c`echo $x` ]]; echo $x\n",
+            "select a do echo $a; done; echo $x\n",
+            "\tselect  a  do echo $a; done; echo $x\n",
+            // Bash misses the end of the here document, as the port says.
+            "select a do echo $a; done\nf() { cat <<E\n$x\nE \n}\nE\nf\n",
+            "select a do\n\techo $a\ndone\necho $x\n",
+        ] {
+            assert_only_the_exact_findings_are_sanctioned(&runner, "bash", script);
+        }
     }
 
     /// The oracle answers for `[[ $a == \]]b ]]` and `[[ ""-foo == $a ]]`.

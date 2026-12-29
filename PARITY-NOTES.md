@@ -2997,6 +2997,24 @@ It warns, although an EXIT trap does the work:
 - for an EXIT trap with `sudo rm`, `xargs rm` or `find -delete`, for one in double
   quotes with `$(...)` or `${tmp%/}`, and for the signal name `exit` in lower case.
 
+## Backticks in a regular expression, and the forms of `select`
+
+```sh
+printf 'v=$1; [[ $v =~ `cmd` ]]\n' | shellcheck -s bash -f gcc -
+printf 'select x do echo "$x"; done\n' | shellcheck -s bash -f gcc -
+printf 'select x in a b; { echo "$x"; }\n' | shellcheck -s bash -f gcc -
+```
+
+Upstream ends each of these with SC1072, and checks nothing in the file. Bash 3.2 to 5.3 runs all
+three. `readRegex` has no `readBackTicked` among its parts, though it has `$(..)`. `readForClause`
+takes `optional readSequentialSep` and a body in braces, and `readSelectClause` takes neither.
+
+**Port: fixed, not reproduced.** Deviation `upstream-false-parse-error`. The harness asks the oracle
+about `$(cmd)` for the backticks, and about `select x; do` for `select x do`.
+
+In both tools `for` also reads `for x { a; }`, as ksh, mksh and zsh do. Bash wants a `;` or a line feed before
+the `{`. The port gives SC9003 there, for `for` and for `select`.
+
 ## SC9003: scripts that bash refuses
 
 SC9003 is an additive diagnostic ([SC9003](docs/diagnostics.md)). Upstream's
