@@ -5031,9 +5031,8 @@ fn select_loop(
             .strip_prefix(var.as_str())
             .map(|_| var.len())?;
     let next = behind_blanks(name_end);
-    let is_do = script[next..]
-        .strip_prefix("do")
-        .is_some_and(|rest| rest.starts_with([' ', '\t', '\n']));
+    // The port read a loop here, so this is the keyword, also in `do(a)`.
+    let is_do = script[next..].starts_with("do");
     let separator = (is_do || script[next..].starts_with('{'))
         .then(|| Some(Edit::new(lines.place_at(name_end)?, "", ";")));
 
@@ -10196,6 +10195,7 @@ mod tests {
             // Bash misses the end of the here document, as the port says.
             "select a do echo $a; done\nf() { cat <<E\n$x\nE \n}\nE\nf\n",
             "select a do\n\techo $a\ndone\necho $x\n",
+            "select a do(echo $a); done; echo $x\n",
             "select a; { echo $a; }; echo $x\n",
             "select a in $x b; { echo $a; { echo $a; }; }; echo $x\n",
             "select a in b\n# comment\n{\n\techo $a # }\n}; echo $x\n",
