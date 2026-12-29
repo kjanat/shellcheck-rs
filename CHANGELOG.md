@@ -4,7 +4,7 @@
 
 ### Fixed
 
-- The npm packages are published again. npm has no version 3.0.0 of them.
+- Publishing to npm failed for 3.0.0, so npm skips that version.
 
 ## [3.0.0] - 2026-12-29
 
