@@ -25,9 +25,6 @@ permissions: { contents: read }
 concurrency:
   group: wasm-${{ github.ref }}
   cancel-in-progress: true
-env:
-  # Goes before the nightly of `rust-toolchain.toml`.
-  RUSTUP_TOOLCHAIN: "1.99.0"
 jobs:
   test:
     name: Test bindings
