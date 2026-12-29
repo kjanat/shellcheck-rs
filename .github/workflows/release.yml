@@ -230,7 +230,7 @@ jobs:
   images:
     name: Package container images
     needs: [plan, assemble, publish, registry-payload]
-    if: ${{ (inputs.registry == '' || inputs.registry == 'all') && !cancelled() && ((needs.assemble.result == 'success' && (needs.publish.result == 'success' || needs.publish.result == 'skipped')) || needs.registry-payload.result == 'success') }}
+    if: ${{ (inputs.registry == '' || inputs.registry == 'all') && !cancelled() && ((needs.assemble.result == 'success' && (needs.publish.result == 'success' || needs.publish.result == 'skipped')) || needs.registry-payload.result == 'success' || (needs.plan.outputs.registry_only == 'true' && inputs.artifact_run_id != '')) }}
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     permissions: { contents: read, actions: read, packages: write, id-token: write, attestations: write }
@@ -292,7 +292,7 @@ jobs:
   pypi:
     name: Publish to PyPI
     needs: [plan, publish, registry-payload, wheel]
-    if: ${{ needs.wheel.result == 'success' && inputs.registry != 'npm' && !cancelled() && needs.plan.outputs.publish == 'true' && github.repository == 'kjanat/shellcheck-rs' }}
+    if: ${{ needs.wheel.result == 'success' && inputs.registry != 'npm' && !cancelled() && (needs.publish.result == 'success' || needs.registry-payload.result == 'success' || (needs.plan.outputs.registry_only == 'true' && inputs.artifact_run_id != '')) && needs.plan.outputs.publish == 'true' && github.repository == 'kjanat/shellcheck-rs' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     permissions: { contents: read, actions: read, id-token: write }

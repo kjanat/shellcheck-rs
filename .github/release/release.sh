@@ -87,7 +87,8 @@ build() {
 		*) ;;
 	esac
 	"${tool}" build --release --locked -p rshellcheck --bin rshellcheck --target "${target}" --message-format=json-render-diagnostics >cargo.json
-	out=$(jq -r 'select(.reason == "build-script-executed" and (.package_id | test("/crates/rshellcheck#"))).out_dir' cargo.json)
+	# cross lets rustup print to this file too, so only its JSON lines count.
+	out=$(jq -Rr 'fromjson? | select(.reason? == "build-script-executed" and (.package_id | test("/crates/rshellcheck#"))).out_dir' cargo.json)
 	out=${out//\\//}
 	if [[ ! -d ${out} ]]; then out=target/${target}/release/${out#*/release/}; fi
 	mkdir -p "build/${target}"
