@@ -7,57 +7,21 @@ use crate::checks::finding::info;
 use crate::checks::finding::warn;
 use crate::facts::context::Parameters;
 use crate::facts::context::should_ignore_code;
-use crate::facts::positional_parameters::functions_of;
+use crate::facts::positional_parameters::WithoutArguments;
+use crate::facts::positional_parameters::functions_without_arguments;
 use crate::script::literals::e4m;
-use crate::script::literals::get_literal_string;
-use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
-use std::collections::HashMap;
 
 pub fn check_unpassed_in_functions(params: &Parameters, root: &Token, out: &mut Out) {
-    // functionMap: name -> function token, for functions that reference a
-    // positional parameter directly and never assign one.
-    let mut function_map: HashMap<String, Token> = HashMap::new();
-    for function in functions_of(params, root) {
-        if function.reads_one && !function.sets_one {
-            // Map.fromList keeps the last entry for a key in preorder.
-            function_map.insert(function.name, function.token);
-        }
-    }
-
-    // referenceList: (name, argumentless, callsite) for every call of a
-    // tracked function.
-    let mut reference_list: Vec<(String, bool, Token)> = Vec::new();
-    root.visit_preorder(&mut |t| {
-        if let InnerToken::T_SimpleCommand { words, .. } = &*t.inner
-            && let Some((cmd, args)) = words.split_first()
-            && let Some(str) = get_literal_string(cmd)
-            && function_map.contains_key(&str)
-        {
-            reference_list.push((str, args.is_empty(), t.clone()));
-        }
-    });
-
-    // Group by name (order within/among groups is irrelevant: output is sorted).
-    let mut groups: HashMap<String, Vec<(String, bool, Token)>> = HashMap::new();
-    for entry in reference_list {
-        groups.entry(entry.0.clone()).or_default().push(entry);
-    }
-
-    for (name, group) in &groups {
-        let all_argumentless = group.iter().all(|(_, b, _)| *b);
-        if !all_argumentless {
+    for WithoutArguments { function, calls } in functions_without_arguments(params, root) {
+        if should_ignore_code(params, 2120, &function.token) {
             continue;
         }
-        let func = &function_map[name];
-        let ignoring = should_ignore_code(params, 2120, func);
-        if ignoring {
-            continue;
-        }
-        for (_, _, thing) in group {
+        let name = &function.name;
+        for call in calls {
             info(
                 out,
-                thing.id(),
+                call.id(),
                 2119,
                 &format!(
                     "Use {} \"$@\" if function's $1 should mean script's $1.",
@@ -67,7 +31,7 @@ pub fn check_unpassed_in_functions(params: &Parameters, root: &Token, out: &mut 
         }
         warn(
             out,
-            func.id(),
+            function.token.id(),
             2120,
             &format!("{name} references arguments, but none are ever passed."),
         );

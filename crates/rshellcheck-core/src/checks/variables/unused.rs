@@ -5,47 +5,10 @@
 use crate::checks::finding::Out;
 use crate::checks::finding::warn;
 use crate::facts::context::Parameters;
-use crate::facts::references::references_in_use;
-use crate::facts::scopes;
-use crate::facts::scopes::Assigned;
+use crate::facts::one_sided_variables::variables_only_set;
 use crate::facts::variables::ALL_HIDDEN;
 use crate::facts::variables::Hidden;
-use crate::facts::variables::StackData;
-use crate::facts::variables_by_name::Access;
-use crate::facts::variables_by_name::reached_by_name;
-use crate::script::literals::get_literal_string;
-use crate::script::names::is_variable_char;
-use crate::script::names::is_variable_name;
-use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
-use crate::shells::dialect::Dialect;
-use std::collections::BTreeMap;
-use std::collections::HashSet;
-
-/// The variables that `OpenWrt`'s `/etc/rc.common` and the `service.sh` it sources read. It sources the
-/// script that names it as `#!/bin/sh /etc/rc.common`.
-const READ_BY_RC_COMMON: &[&str] = &[
-    "EXTRA_COMMANDS",
-    "EXTRA_HELP",
-    "SERVICE_DAEMONIZE",
-    "SERVICE_DEBUG",
-    "SERVICE_GID",
-    "SERVICE_MATCH_EXEC",
-    "SERVICE_MATCH_NAME",
-    "SERVICE_NAME",
-    "SERVICE_PID_FILE",
-    "SERVICE_QUIET",
-    "SERVICE_SIG",
-    "SERVICE_SIG_RELOAD",
-    "SERVICE_SIG_STOP",
-    "SERVICE_STOP_TIME",
-    "SERVICE_UID",
-    "SERVICE_USE_PID",
-    "SERVICE_WRITE_PID",
-    "START",
-    "STOP",
-    "USE_PROCD",
-];
 
 pub fn check_unused_assignments(params: &Parameters, root: &Token, out: &mut Out) {
     unused_assignments_except(params, root, ALL_HIDDEN, out);
@@ -56,72 +19,14 @@ pub fn unused_assignments_except(params: &Parameters, root: &Token, hidden: Hidd
     if params.has_allexport() {
         return;
     }
-    let read_elsewhere = hidden.in_rc_common(root, READ_BY_RC_COMMON);
-    let flow = &params.variable_flow;
-
-    // references: stripSuffix of every Reference name, plus internalVariables.
-    let mut references: HashSet<&str> = HashSet::new();
-    for sd in flow {
-        if let StackData::Reference(_, _, name) = sd {
-            references.insert(strip_suffix(params.dialect, name));
-        }
-    }
-    for name in hidden.variables_of(params.dialect) {
-        references.insert(name);
-    }
-    // assignments: Map.fromList (last write per name), only real variable names.
-    let mut assignments: BTreeMap<&str, Assigned> = BTreeMap::new();
-    for assigned in scopes::assignments(params) {
-        let is_for_bats = match &*assigned.base.inner {
-            InnerToken::T_BatsTest { .. } => true,
-            InnerToken::T_SimpleCommand { words, .. } => {
-                words.first().and_then(get_literal_string).as_deref() == Some("run")
-            }
-            _ => false,
-        };
-        if is_variable_name(params.dialect, assigned.name) && !is_for_bats {
-            assignments.insert(assigned.name, assigned);
-        }
-    }
-
-    // unused = assignments not in references (Map.assocs -> sorted by name).
-    let is_unread = |(name, assigned): &(&&str, &Assigned)| {
-        let is_read_elsewhere = assigned.outlives_its_scope && read_elsewhere.contains(name);
-        !references.contains(**name) && !is_read_elsewhere && !name.starts_with('_')
-    };
-    let unread: Vec<_> = assignments.iter().filter(is_unread).collect();
-    if unread.is_empty() {
-        return;
-    }
-    let names = unread.iter().map(|(name, _)| **name).collect();
-    let (reached, set_references) = if hidden.by_name {
-        (
-            reached_by_name(params, Access::Read, &names),
-            // An assignment to a reference sets the variable that it stands for.
-            references_in_use(params, Access::Write),
-        )
-    } else {
-        Default::default()
-    };
-    for (name, assigned) in unread {
-        let is_a_reference = set_references
-            .iter()
-            .any(|(reference, _)| reference == *name);
-        if reached.contains_key(*name) || is_a_reference {
-            continue;
-        }
+    for (name, place) in variables_only_set(params, root, hidden) {
         warn(
             out,
-            assigned.place.id(),
+            place.id(),
             2034,
             &format!("{name} appears unused. Verify use (or export if used externally)."),
         );
     }
-}
-
-fn strip_suffix(dialect: Dialect, name: &str) -> &str {
-    let end = name.find(|c| !is_variable_char(dialect, c));
-    &name[..end.unwrap_or(name.len())]
 }
 
 #[cfg(test)]

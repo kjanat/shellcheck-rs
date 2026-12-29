@@ -308,3 +308,54 @@ pub(crate) fn is_a_whole_substitution(params: &Parameters, t: &Token) -> bool {
             _ => false,
         })
 }
+
+/// Whether the shell never comes to the body of the function `f`.
+pub(crate) fn is_unreachable_function(params: &Parameters, f: &Token) -> bool {
+    if let InnerToken::T_Function { body, .. } = &*f.inner {
+        is_unreachable(params, body)
+    } else {
+        false
+    }
+}
+
+pub(crate) fn is_loop(t: &Token) -> bool {
+    matches!(
+        &*t.inner,
+        InnerToken::T_WhileExpression { .. }
+            | InnerToken::T_UntilExpression { .. }
+            | InnerToken::T_ForIn { .. }
+            | InnerToken::T_ForArithmetic { .. }
+            | InnerToken::T_SelectIn { .. }
+    )
+}
+
+/// The kind of subshell that `t` runs in.
+pub(crate) fn subshell_type(params: &Parameters, t: &Token) -> Option<String> {
+    match lead_type(|| params.parent(t), &params.last_commands, t) {
+        Scope::SubshellScope(kind) => Some(kind),
+        _ => None,
+    }
+}
+
+/// `isFunctionLike`.
+pub(crate) fn is_function_like(t: &Token) -> bool {
+    matches!(
+        &*t.inner,
+        InnerToken::T_Function { .. }
+            | InnerToken::T_AnonymousFunction { .. }
+            | InnerToken::T_BatsTest { .. }
+    )
+}
+
+pub(crate) fn is_in_assignment(params: &Parameters, token: &Token) -> bool {
+    let mut cur = token;
+    loop {
+        if matches!(&*cur.inner, InnerToken::T_Assignment { .. }) {
+            return true;
+        }
+        match params.parent(cur) {
+            Some(parent) => cur = parent,
+            None => return false,
+        }
+    }
+}

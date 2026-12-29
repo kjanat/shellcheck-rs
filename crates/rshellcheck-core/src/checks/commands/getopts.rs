@@ -6,11 +6,8 @@ use crate::checks::commands::CommandCheck;
 use crate::checks::commands::CommandName::Exactly;
 use crate::checks::finding::Out;
 use crate::checks::finding::warn;
-use crate::facts::context::Parameters;
 use crate::facts::context::get_path;
-use crate::facts::variables::StackData;
-use crate::facts::variables::get_variable_flow;
-use crate::facts::variables::is_true_assignment_source;
+use crate::facts::variables::sets_variable;
 use crate::script::literals::e4m;
 use crate::script::literals::get_literal_string;
 use crate::script::literals::get_word_parts;
@@ -90,7 +87,7 @@ pub fn check_while_getopts_case() -> CommandCheck {
 
         // guard . not $ modifiesVariable params (T_BraceGroup (Id 0) body) getoptsVar
         let brace_group = Token::new(Id(0), InnerToken::T_BraceGroup(body.clone()));
-        if modifies_variable(params, &brace_group, &getopts_var) {
+        if sets_variable(params, &brace_group, &getopts_var) {
             return;
         }
 
@@ -100,20 +97,6 @@ pub fn check_while_getopts_case() -> CommandCheck {
             .map(|c| c.to_string())
             .collect();
         getopts_check(&opts, case_id, cases, out);
-    })
-}
-
-fn modifies_variable(params: &Parameters, token: &Token, name: &str) -> bool {
-    let flow = get_variable_flow(
-        &params.parent_map,
-        &params.id_map,
-        &params.last_commands,
-        params.dialect,
-        token,
-    );
-    flow.iter().any(|sd| match sd {
-        StackData::Assignment(_, _, n, source) => is_true_assignment_source(source) && n == name,
-        _ => false,
     })
 }
 

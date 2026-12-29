@@ -56,10 +56,15 @@ facts/               What is true about this script?
   words.rs             what a word can become: wildcards, quotes and splitting
   variables.rs         where each variable is set and used
   compared_values.rs   whether a value can equal two constants, one after the other
+  one_sided_variables.rs  the variables that are only set, or only read
+  prefix_assignments.rs  what `x=1` in front of a command comes too late for
+  quotes_in_values.rs  the variables with quotes in their value
   scopes.rs            what is left of a variable after a subshell or function
   places.rs            in a function, loop or subshell, and whether it always runs
   numbers.rs           what is a number, and which kind
   positional_parameters.rs  which functions use `$1`, `$2`, ..
+  functions_and_aliases.rs  which ones there are, and what uses them too early
+  subshells_with_tests.rs  the subshells that hold only tests
   returned_status.rs   whether a function returns the status of a command
   unread_status.rs     the commands whose status nobody reads
   control_flow.rs      which code runs after which

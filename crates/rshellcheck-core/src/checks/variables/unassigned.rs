@@ -6,25 +6,13 @@ use crate::checks::finding::Out;
 use crate::checks::finding::info;
 use crate::checks::finding::warn;
 use crate::facts::context::Parameters;
-use crate::facts::context::get_path;
-use crate::facts::expansions::after_an_index;
-use crate::facts::expansions::get_braced_modifier;
-use crate::facts::expansions::get_braced_reference;
+use crate::facts::one_sided_variables::names_that_are_set;
+use crate::facts::one_sided_variables::variables_only_read;
 use crate::facts::variables::ALL_HIDDEN;
 use crate::facts::variables::Hidden;
-use crate::facts::variables::StackData;
-use crate::facts::variables_by_name::Access;
-use crate::facts::variables_by_name::reached_by_name;
-use crate::script::literals::oversimplify_concat;
-use crate::script::names::is_variable_char;
-use crate::script::tree::InnerToken;
+use crate::script::names::is_variable_name;
 use crate::script::tree::Token;
-use crate::shells::dialect::Dialect;
 use crate::shells::known_commands::COMMON_COMMANDS;
-use std::collections::BTreeMap;
-
-/// The variables that `/etc/rc.common` gives a value before it sources the script.
-const SET_BY_RC_COMMON: &[&str] = &["action", "initscript"];
 
 pub fn check_unassigned_references(params: &Parameters, root: &Token, out: &mut Out) {
     check_unassigned_references_impl(params, root, out, false);
@@ -54,69 +42,16 @@ pub fn unassigned_references_except(
     out: &mut Out,
     include_globals: bool,
 ) {
-    let set_elsewhere = hidden.in_rc_common(root, SET_BY_RC_COMMON);
-    let flow = &params.variable_flow;
-
-    // read map (first occurrence wins), write set.
-    let mut read_map: BTreeMap<String, Token> = BTreeMap::new();
-    let mut write_map: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-    for sd in flow {
-        match sd {
-            StackData::Assignment(_, _, name, _) => {
-                write_map.insert(name.clone());
-            }
-            StackData::Reference(_, place, name) => {
-                read_map
-                    .entry(name.clone())
-                    .or_insert_with(|| place.clone());
-            }
-            _ => {}
-        }
+    let found = variables_only_read(params, root, hidden);
+    if found.is_empty() {
+        return;
     }
-
-    let default_assigned: std::collections::BTreeSet<&str> = hidden
-        .variables_of(params.dialect)
-        .filter(|s| !s.is_empty())
+    let written_vars: Vec<String> = names_that_are_set(params)
+        .into_iter()
+        .filter(|name| is_variable_name(params.dialect, name))
+        .map(str::to_string)
         .collect();
-
-    let written_vars: Vec<String> = write_map
-        .iter()
-        .filter(|k| crate::script::names::is_variable_name(params.dialect, k))
-        .cloned()
-        .collect();
-
-    // unassigned = readMap - writeMap - defaultAssigned, sorted by name.
-    let can_be_empty = |var: &str, place: &Token| {
-        is_exception(params, var, place) || is_guarded(params.dialect, place)
-    };
-    let is_unassigned = |(var, place): &(&String, &Token)| {
-        !write_map.contains(*var)
-            && !default_assigned.contains(var.as_str())
-            && !set_elsewhere.contains(&var.as_str())
-            && crate::script::names::is_variable_name(params.dialect, var)
-            && !can_be_empty(var, place)
-    };
-    let unassigned: Vec<_> = read_map.iter().filter(is_unassigned).collect();
-    let names = unassigned.iter().map(|(var, _)| var.as_str()).collect();
-    let reached = if hidden.by_name {
-        reached_by_name(params, Access::Write, &names)
-    } else {
-        std::collections::HashMap::new()
-    };
-    for (var, first) in unassigned {
-        // Where a subshell sets the variable, the first place that this doesn't come to.
-        let place = reached.get(var.as_str()).map_or(Some(first), |shells| {
-            let places = flow.iter().filter_map(|sd| match sd {
-                StackData::Reference(_, place, name) if name == var => Some(place),
-                _ => None,
-            });
-            places
-                .filter(|place| !can_be_empty(var, place))
-                .find(|place| !shells.can_come_to(params, place))
-        });
-        let Some(place) = place else {
-            continue;
-        };
+    for (var, place) in &found {
         if include_globals || is_local(var) {
             // SC2154
             let optional_tip = if COMMON_COMMANDS.contains(&var.as_str()) {
@@ -171,44 +106,6 @@ fn get_best_match(var: &str, written_vars: &[String]) -> Option<String> {
     let l = m.chars().count();
     let good = (l > 3 && score <= 1) || (l > 7 && score <= 2);
     if good { Some(m.clone()) } else { None }
-}
-
-/// `isException var t`: any ancestor `${...}` uses `var` as an index or guards it.
-fn is_exception(params: &Parameters, var: &str, t: &Token) -> bool {
-    for anc in get_path(params, t) {
-        if let InnerToken::T_DollarBraced { op, .. } = &*anc.inner {
-            let str = oversimplify_concat(op);
-            let reference = get_braced_reference(params.dialect, &str);
-            let modifier = get_braced_modifier(params.dialect, &str);
-            if reference != var || modifier.starts_with('+') || modifier.starts_with(":+") {
-                return true;
-            }
-        }
-    }
-    false
-}
-
-/// `isGuarded (T_DollarBraced ...)`: `:?`/`:-` (with optional index) modifier.
-fn is_guarded(dialect: Dialect, t: &Token) -> bool {
-    if let InnerToken::T_DollarBraced { op, .. } = &*t.inner {
-        let name = oversimplify_concat(op);
-        // dropWhile (`elem` "#!") then dropWhile isVariableChar
-        let rest: String = name
-            .chars()
-            .skip_while(|c| *c == '#' || *c == '!')
-            .collect();
-        let rest: String = rest
-            .chars()
-            .skip_while(|c| is_variable_char(dialect, *c))
-            .collect();
-        let modifier = after_an_index(&rest);
-        modifier
-            .strip_prefix(':')
-            .unwrap_or(modifier)
-            .starts_with(['-', '?'])
-    } else {
-        false
-    }
 }
 
 // Levenshtein distance (`dist`)

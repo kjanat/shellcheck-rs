@@ -6,10 +6,9 @@ use crate::checks::finding::Out;
 use crate::checks::finding::info;
 use crate::checks::finding::warn;
 use crate::facts::context::Parameters;
+use crate::facts::functions_and_aliases::aliases;
 use crate::script::commands::get_command_name;
 use crate::script::commands::get_command_token_or_this;
-use crate::script::commands::is_unqualified_command;
-use crate::script::commands::names_of_aliases;
 use crate::script::literals::basename;
 use crate::script::literals::get_unquoted_literal;
 use crate::script::literals::only_literal_string;
@@ -17,7 +16,6 @@ use crate::script::tree::Id;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
 use crate::shells::known_commands::FIND_ACTIONS_WITH_A_COMMAND;
-use std::collections::HashMap;
 
 pub fn check_functions_used_externally(params: &Parameters, root: &Token, out: &mut Out) {
     let functions = params.functions();
@@ -69,22 +67,6 @@ fn skip_over(tok: &Token, list: &[Token]) -> Vec<Token> {
     list.iter()
         .position(|c| c.id() == tok.id())
         .map_or_else(Vec::new, |i| list[i + 1..].to_vec())
-}
-
-/// The aliases that the script defines, each with its first definition.
-fn aliases(root: &Token) -> HashMap<String, Id> {
-    let mut aliases = HashMap::new();
-    root.visit_preorder(&mut |t| {
-        if let InnerToken::T_SimpleCommand { words, .. } = &*t.inner
-            && !words.is_empty()
-            && is_unqualified_command(t, "alias")
-        {
-            for (name, arg) in names_of_aliases(&words[1..]) {
-                aliases.entry(name).or_insert_with(|| arg.id());
-            }
-        }
-    });
-    aliases
 }
 
 /// `getPotentialCommands name argAndString`.

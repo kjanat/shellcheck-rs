@@ -5,6 +5,7 @@ use crate::facts::expansions::get_braced_modifier;
 use crate::facts::expansions::is_positional;
 use crate::facts::variables::StackData;
 use crate::facts::variables::token_variable_flow;
+use crate::script::literals::get_literal_string;
 use crate::script::literals::oversimplify;
 use crate::script::tree::Id;
 use crate::script::tree::InnerToken;
@@ -169,4 +170,39 @@ pub fn functions_of(params: &Parameters, root: &Token) -> Vec<Function> {
         function.reads_one = referenced.contains(&function.token.id());
     }
     found
+}
+
+/// A function that reads an argument, while no call gives it one.
+pub struct WithoutArguments {
+    /// The function.
+    pub function: Function,
+    /// The commands that call it.
+    pub calls: Vec<Token>,
+}
+
+/// The functions that read an argument and never get one. One that nothing calls is not among them.
+pub fn functions_without_arguments(params: &Parameters, root: &Token) -> Vec<WithoutArguments> {
+    // Map.fromList keeps the last entry for a key in preorder.
+    let mut functions: HashMap<String, (Function, Vec<(bool, Token)>)> = functions_of(params, root)
+        .into_iter()
+        .filter(|function| function.reads_one && !function.sets_one)
+        .map(|function| (function.name.clone(), (function, Vec::new())))
+        .collect();
+    root.visit_preorder(&mut |t| {
+        if let InnerToken::T_SimpleCommand { words, .. } = &*t.inner
+            && let Some((name, args)) = words.split_first()
+            && let Some(name) = get_literal_string(name)
+            && let Some((_, calls)) = functions.get_mut(&name)
+        {
+            calls.push((args.is_empty(), t.clone()));
+        }
+    });
+    functions
+        .into_values()
+        .filter(|(_, calls)| !calls.is_empty() && calls.iter().all(|(is_bare, _)| *is_bare))
+        .map(|(function, calls)| WithoutArguments {
+            function,
+            calls: calls.into_iter().map(|(_, call)| call).collect(),
+        })
+        .collect()
 }

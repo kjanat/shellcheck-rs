@@ -20,6 +20,7 @@ use crate::script::literals::oversimplify_concat;
 use crate::script::tree::AssignmentMode;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
+use crate::shells::dialect::Dialect;
 use std::cell::LazyCell;
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -240,7 +241,7 @@ fn is_indexed(expr: &Token) -> bool {
 
 /// Where the reference `t` to the variable `name` is an index, as `i` in `${a[$i]}`: the reference
 /// to the array, and the name of the array.
-pub(crate) fn array_with_the_index<'a>(
+fn array_with_the_index<'a>(
     params: &'a Parameters,
     name: &str,
     t: &'a Token,
@@ -338,4 +339,70 @@ pub(crate) fn array_with_the_index<'a>(
         }
         _ => None,
     }
+}
+
+/// A value of an array that is used as an index of that array.
+pub struct ValueAsIndex {
+    /// The word of the loop that gives the values, as `"${a[@]}"`.
+    pub values: Token,
+    /// The variable that holds the value.
+    pub name: String,
+    /// The place that uses it as an index, as `${a[$i]}`.
+    pub used_in: Token,
+}
+
+/// The values in a `for i in "${a[@]}"` that the loop uses as an index of `a`.
+pub fn values_used_as_indices(params: &Parameters) -> Vec<ValueAsIndex> {
+    /// A loop, and each word that gives the values of an array, with the name of that array.
+    type Loop<'a> = (&'a Token, Vec<(&'a Token, String)>);
+    // By the variable of the loop.
+    let mut loops: HashMap<&str, Loop> = HashMap::new();
+    let mut found = Vec::new();
+    for entry in &params.variable_flow {
+        match entry {
+            StackData::Assignment(
+                base,
+                _,
+                name,
+                DataType::DataString(DataSource::SourceFrom(words)),
+            ) if matches!(&*base.inner, InnerToken::T_ForIn { .. }) => {
+                let arrays = words
+                    .iter()
+                    .filter_map(|word| Some((word, array_of_the_values(params.dialect, word)?)));
+                loops.insert(name, (base, arrays.collect()));
+            }
+            StackData::Assignment(_, _, name, _) => {
+                loops.remove(name.as_str());
+            }
+            StackData::Reference(_, token, name) => {
+                if let Some((around, arrays)) = loops.get(name.as_str())
+                    && let Some((used_in, array)) = array_with_the_index(params, name, token)
+                    && let Some((values, _)) = arrays.iter().find(|(_, name)| *name == array)
+                    && path_iter(params, token).any(|t| t.id() == around.id())
+                {
+                    found.push(ValueAsIndex {
+                        values: (*values).clone(),
+                        name: name.clone(),
+                        used_in,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
+/// The array of which the word gives all values, as `a` in `"${a[@]}"`.
+fn array_of_the_values(dialect: Dialect, t: &Token) -> Option<String> {
+    let parts = word_parts(t);
+    if parts.len() == 1
+        && let InnerToken::T_DollarBraced { op, .. } = &*parts[0].inner
+    {
+        let str = oversimplify_concat(op);
+        if get_braced_modifier(dialect, &str) == "[@]" && !str.starts_with('!') {
+            return Some(get_braced_reference(dialect, &str));
+        }
+    }
+    None
 }

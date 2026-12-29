@@ -556,6 +556,25 @@ pub struct CFGAnalysis {
 }
 
 impl CFGAnalysis {
+    /// The names of the variables that the shell reads while it runs `tokens`.
+    pub(crate) fn variables_read_by(&self, tokens: &[&Token]) -> std::collections::HashSet<&str> {
+        let nodes = tokens
+            .iter()
+            .filter_map(|t| self.token_to_nodes.get(&t.id()))
+            .flatten();
+        let effects = nodes.filter_map(|&node| match self.graph.lab(node) {
+            Some(CFNode::CFApplyEffects(effects)) => Some(effects),
+            _ => None,
+        });
+        effects
+            .flatten()
+            .filter_map(|effect| match &effect.value {
+                CFEffect::CFReadVariable(name) => Some(name.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// Conveniently get the state before a token id.
     #[must_use]
     pub fn get_incoming_state(&self, id: Id) -> Option<ProgramState> {

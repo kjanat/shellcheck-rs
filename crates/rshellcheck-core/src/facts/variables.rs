@@ -6,6 +6,7 @@ use crate::facts::command_effects::get_modified_variable_command;
 use crate::facts::command_effects::get_referenced_variable_command;
 use crate::facts::command_effects::get_variable_for_test_dash_v;
 use crate::facts::command_effects::get_variables_from_literal_token;
+use crate::facts::context::Parameters;
 use crate::facts::context::parent_of;
 use crate::facts::expansions::OtherText;
 use crate::facts::expansions::get_braced_modifier;
@@ -528,6 +529,21 @@ pub(crate) const fn is_true_assignment_source(dt: &DataType) -> bool {
         DataType::DataString(DataSource::SourceChecked | DataSource::SourceDeclaration)
             | DataType::DataArray(DataSource::SourceChecked | DataSource::SourceDeclaration)
     )
+}
+
+/// Whether something in `token` sets the variable.
+pub(crate) fn sets_variable(params: &Parameters, token: &Token, name: &str) -> bool {
+    let flow = get_variable_flow(
+        &params.parent_map,
+        &params.id_map,
+        &params.last_commands,
+        params.dialect,
+        token,
+    );
+    flow.iter().any(|sd| match sd {
+        StackData::Assignment(_, _, n, source) => is_true_assignment_source(source) && n == name,
+        _ => false,
+    })
 }
 
 #[cfg(test)]

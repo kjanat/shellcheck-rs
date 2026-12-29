@@ -8,10 +8,9 @@ use crate::checks::finding::warn;
 use crate::facts::context::Parameters;
 use crate::facts::context::get_path;
 use crate::facts::places::is_function;
-use crate::facts::places::lead_type;
-use crate::facts::variables::Scope;
+use crate::facts::places::is_loop;
+use crate::facts::places::subshell_type;
 use crate::script::commands::get_command_name;
-use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
 
 pub fn check_loop_keyword_scope(params: &Parameters, t: &Token, out: &mut Out) {
@@ -60,25 +59,6 @@ pub fn check_loop_keyword_scope(params: &Parameters, t: &Token, out: &mut Out) {
                 );
             }
         }
-    }
-}
-
-fn is_loop(t: &Token) -> bool {
-    matches!(
-        &*t.inner,
-        InnerToken::T_WhileExpression { .. }
-            | InnerToken::T_UntilExpression { .. }
-            | InnerToken::T_ForIn { .. }
-            | InnerToken::T_ForArithmetic { .. }
-            | InnerToken::T_SelectIn { .. }
-    )
-}
-
-/// The kind of subshell that `t` runs in.
-fn subshell_type(params: &Parameters, t: &Token) -> Option<String> {
-    match lead_type(|| params.parent(t), &params.last_commands, t) {
-        Scope::SubshellScope(kind) => Some(kind),
-        _ => None,
     }
 }
 

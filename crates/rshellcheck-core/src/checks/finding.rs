@@ -195,17 +195,17 @@ mod tests {
     use super::fix_depth;
     use crate::Dialect;
     use crate::checks::conditions::test_in_a_subshell::check_subshelled_tests;
-    use crate::checks::conditions::test_in_a_subshell::is_function_tok;
-    use crate::checks::conditions::test_in_a_subshell::sst_is_assignment_node;
-    use crate::checks::conditions::test_in_a_subshell::sst_is_single_test;
-    use crate::checks::conditions::test_in_a_subshell::sst_is_test_command;
-    use crate::checks::conditions::test_in_a_subshell::sst_skippable;
     use crate::checks::quoting::unquoted_variable::check_spacefulness_cfg_impl;
     use crate::checks::variables::assigned_before_the_command::check_prefix_assignment_reference;
     use crate::checks::variables::assigned_in_a_subshell::check_subshell_assignment;
     use crate::checks::variables::unassigned::check_unassigned_references_impl;
     use crate::facts::context::Parameters;
     use crate::facts::context::get_path;
+    use crate::facts::places::is_function;
+    use crate::facts::subshells_with_tests::adds_nothing;
+    use crate::facts::subshells_with_tests::holds_one_test;
+    use crate::facts::subshells_with_tests::is_one_test;
+    use crate::facts::subshells_with_tests::sets_something;
     use crate::script::tree::Id;
     use crate::script::tree::InnerToken;
     use crate::script::tree::Token;
@@ -233,11 +233,11 @@ mod tests {
                         InnerToken::T_BraceGroup(ts) | InnerToken::T_Subshell(ts) => {
                             ts.iter().all(is_test_structure)
                         }
-                        _ => sst_is_test_command(t),
+                        _ => is_one_test(t),
                     },
-                    _ => sst_is_test_command(t),
+                    _ => is_one_test(t),
                 },
-                _ => sst_is_test_command(t),
+                _ => is_one_test(t),
             }
         }
         let mut found = Vec::new();
@@ -246,12 +246,12 @@ mod tests {
                 return;
             };
             let mut assigns = false;
-            t.visit_preorder(&mut |n| assigns |= sst_is_assignment_node(Dialect::Bash, n));
+            t.visit_preorder(&mut |n| assigns |= sets_something(Dialect::Bash, n));
             if !list.iter().all(is_test_structure) || assigns {
                 return;
             }
             let path = get_path(params, t);
-            let decider = path[1..].iter().find(|a| !sst_skippable(a));
+            let decider = path[1..].iter().find(|a| !adds_nothing(a));
             let compound = decider.is_some_and(|a| {
                 matches!(
                     &*a.inner,
@@ -262,7 +262,7 @@ mod tests {
             });
             let code = if compound {
                 2233
-            } else if sst_is_single_test(list) && !path.get(1).is_some_and(is_function_tok) {
+            } else if holds_one_test(list) && !path.get(1).is_some_and(is_function) {
                 2234
             } else {
                 2235

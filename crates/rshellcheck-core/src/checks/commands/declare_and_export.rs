@@ -10,6 +10,7 @@ use crate::checks::finding::warn;
 use crate::facts::command_effects::makes_local;
 use crate::facts::context::get_path;
 use crate::facts::expansions::get_single_unmodified_braced_string;
+use crate::facts::places::is_function_like;
 use crate::script::commands::arguments;
 use crate::script::commands::get_command_name;
 use crate::script::commands::get_command_token_or_this;
@@ -26,7 +27,6 @@ use crate::script::tree::Token;
 use crate::shells::feature::Feature;
 use crate::shells::known_commands::declaring_commands;
 use std::collections::BTreeMap;
-use std::collections::BTreeSet;
 
 pub fn check_exported_expansions() -> CommandCheck {
     CommandCheck::new(Exactly("export"), |params, te, out| {
@@ -167,16 +167,6 @@ pub fn check_backreferencing_declaration(cmd: &'static str) -> CommandCheck {
     })
 }
 
-/// `isFunctionLike`.
-fn is_function_like(t: &Token) -> bool {
-    matches!(
-        &*t.inner,
-        InnerToken::T_Function { .. }
-            | InnerToken::T_AnonymousFunction { .. }
-            | InnerToken::T_BatsTest { .. }
-    )
-}
-
 fn masked_has_return(t: &Token) -> bool {
     matches!(
         &*t.inner,
@@ -199,27 +189,10 @@ fn backref_warn(
     if backrefs.is_empty() {
         return;
     }
-    // findReferences: every CFReadVariable effect on the CFG nodes of `list`.
-    let mut nodes: BTreeSet<crate::facts::control_flow::Node> = BTreeSet::new();
-    for t in list {
-        if let Some(ns) = cfga.token_to_nodes.get(&t.id()) {
-            nodes.extend(ns.iter().copied());
-        }
-    }
-    let mut references: BTreeMap<String, Id> = BTreeMap::new();
-    for n in nodes {
-        if let Some(crate::facts::control_flow::CFNode::CFApplyEffects(effects)) = cfga.graph.lab(n)
-        {
-            for e in effects {
-                if let crate::facts::control_flow::CFEffect::CFReadVariable(name) = &e.value {
-                    references.insert(name.clone(), e.id);
-                }
-            }
-        }
-    }
+    let references = cfga.variables_read_by(list);
     // M.intersection backrefs references: keys of both, values from backrefs.
     for (name, id) in backrefs {
-        if references.contains_key(name) {
+        if references.contains(name.as_str()) {
             warn(
                 out,
                 *id,

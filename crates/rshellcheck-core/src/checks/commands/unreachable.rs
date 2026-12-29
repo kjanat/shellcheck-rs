@@ -8,6 +8,7 @@ use crate::facts::context::Parameters;
 use crate::facts::context::is_sourced;
 use crate::facts::context::path_iter;
 use crate::facts::places::is_unreachable;
+use crate::facts::places::is_unreachable_function;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
 
@@ -49,14 +50,6 @@ pub fn check_command_is_unreachable(params: &Parameters, t: &Token, out: &mut Ou
             );
         }
         _ => {}
-    }
-}
-
-fn is_unreachable_function(params: &Parameters, f: &Token) -> bool {
-    if let InnerToken::T_Function { body, .. } = &*f.inner {
-        is_unreachable(params, body)
-    } else {
-        false
     }
 }
 

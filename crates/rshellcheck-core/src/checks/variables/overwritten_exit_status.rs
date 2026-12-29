@@ -6,6 +6,7 @@ use crate::checks::finding::Out;
 use crate::checks::finding::warn;
 use crate::facts::context::Parameters;
 use crate::facts::places::get_closest_command;
+use crate::facts::places::is_in_assignment;
 use crate::script::commands::get_command_basename;
 use crate::script::commands::get_command_name;
 use crate::script::tree::Id;
@@ -93,19 +94,6 @@ fn has_redirection(params: &Parameters, simple_cmd: &Token) -> Option<bool> {
         return None;
     };
     Some(!redirs.is_empty())
-}
-
-fn is_in_assignment(params: &Parameters, token: &Token) -> bool {
-    let mut cur = token;
-    loop {
-        if matches!(&*cur.inner, InnerToken::T_Assignment { .. }) {
-            return true;
-        }
-        match params.parent(cur) {
-            Some(parent) => cur = parent,
-            None => return false,
-        }
-    }
 }
 
 /// `conditionContainsDollarQuestion`: another `$?` sits inside one of the
