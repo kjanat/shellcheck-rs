@@ -1353,7 +1353,7 @@ pub const RULES: &[Rule] = &[
         code: 3008,
         dialect: Dialect::Bosh,
         version: "2024-03-21",
-        outcome: Outcome::Reproduces,
+        outcome: Outcome::Absent,
     },
     Rule {
         code: 3008,
@@ -3681,7 +3681,7 @@ pub const RULES: &[Rule] = &[
         code: 3037,
         dialect: Dialect::Posh,
         version: "0.14.1",
-        outcome: Outcome::Reproduces,
+        outcome: Outcome::Differs,
     },
     Rule {
         code: 3037,
@@ -5721,7 +5721,7 @@ pub const RULES: &[Rule] = &[
         code: 3062,
         dialect: Dialect::Bosh,
         version: "2024-03-21",
-        outcome: Outcome::Reproduces,
+        outcome: Outcome::Absent,
     },
     Rule {
         code: 3062,
@@ -5889,7 +5889,7 @@ pub const RULES: &[Rule] = &[
         code: 3064,
         dialect: Dialect::Bosh,
         version: "2024-03-21",
-        outcome: Outcome::Reproduces,
+        outcome: Outcome::Absent,
     },
     Rule {
         code: 3064,

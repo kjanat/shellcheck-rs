@@ -5,10 +5,11 @@ claim = "sh's test has no -o: the test errors and the else branch runs"
 shell = "sh"
 
 [snippet]
-script = "set -e; if [ -o errexit ] 2>/dev/null; then echo on; else echo off; fi"
+# bosh turns errexit off inside a condition, so this asks for another option.
+script = "set -u; if [ -o nounset ] 2>/dev/null; then echo on; else echo off; fi"
 
 [fixed]
-script = "set -e; case $- in *e*) echo on ;; *) echo off ;; esac"
+script = "set -u; case $- in *u*) echo on ;; *) echo off ;; esac"
 
 [[observe]]
 kind    = "stdout"

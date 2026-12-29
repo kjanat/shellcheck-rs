@@ -5,10 +5,11 @@ claim = "sh's test has no -N: the test errors and the else branch runs"
 shell = "sh"
 
 [snippet]
-script = 'echo x >"$TMPDIR/f"; if [ -N "$TMPDIR/f" ] 2>/dev/null; then echo new; else echo old; fi'
+# bosh says no to -N while the file has equal read and write times.
+script = 'echo x >"$TMPDIR/f"; touch -a -t 200001010000 "$TMPDIR/f"; if [ -N "$TMPDIR/f" ] 2>/dev/null; then echo new; else echo old; fi'
 
 [fixed]
-script = 'echo x >"$TMPDIR/f"; if [ -f "$TMPDIR/f" ]; then echo new; else echo old; fi'
+script = 'echo x >"$TMPDIR/f"; touch -a -t 200001010000 "$TMPDIR/f"; if [ -f "$TMPDIR/f" ]; then echo new; else echo old; fi'
 
 [[observe]]
 kind    = "stdout"
