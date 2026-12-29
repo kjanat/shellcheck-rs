@@ -204,7 +204,9 @@ offline install. All npm archives are part of the signed GitHub release payload;
 
 ## Follow an upstream version
 
-After the npm, PyPI and GHCR jobs succeed, a stable release advances aliases
+The Git alias moves right after the GitHub release: once the workflow files on
+`master` change, GitHub no longer lets a workflow move a tag to the release commit.
+After the npm, PyPI and GHCR jobs succeed, a stable release advances the other aliases
 derived from `tools/oracle.json`:
 
 - npm: `@kjanat/rshellcheck@upstream-0.12.0`, with the same dist-tag on WASM

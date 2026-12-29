@@ -236,6 +236,20 @@ jobs:
           SBOM: ${{ steps.sbom.outputs.bundle-path }}
         run: .github/release/release.sh github_release "${PROVENANCE}" "${SBOM}"
 
+  # Before the registries: a later change to the workflows on `master` makes GitHub refuse it.
+  git-alias:
+    name: Move the upstream Git tag
+    needs: [plan, publish, registry-payload]
+    if: ${{ !cancelled() && (needs.publish.result == 'success' || needs.registry-payload.result == 'success') && needs.plan.outputs.publish == 'true' && github.repository == 'kjanat/shellcheck-rs' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    concurrency: { group: release-git-alias, cancel-in-progress: false }
+    permissions: { contents: write }
+    env: { "${{ insert }}": "${{ needs.plan.outputs }}" }
+    steps:
+      - *checkout
+      - run: .github/release/release.sh git_alias
+
   # Without a release to publish, `publish` is skipped and the images are only built.
   images:
     name: Package container images
@@ -328,7 +342,7 @@ jobs:
     timeout-minutes: 15
     environment: npm
     concurrency: { group: release-upstream-aliases, cancel-in-progress: false }
-    permissions: { contents: write, actions: read, packages: write, id-token: write }
+    permissions: { contents: read, actions: read, packages: write, id-token: write }
     env:
       ${{ insert }}: ${{ needs.plan.outputs }}
       MISE_ENABLE_TOOLS: node,npm

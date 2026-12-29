@@ -342,13 +342,32 @@ npm_publish() {
 	done
 }
 
-# aliases: moves the upstream-VERSION tags on npm, GHCR and Git to this stable release.
-aliases() {
-	local version=${VERSION:?} commit=${COMMIT:?} alias previous name current target names=()
-	alias=upstream-$(git show "${commit}:tools/oracle.json" | jq -r .version)
+# The tag of the upstream version that this release tracks.
+upstream_alias() { echo "upstream-$(git show "${COMMIT:?}:tools/oracle.json" | jq -r .version)"; }
+
+# git_alias: moves the Git tag upstream-VERSION to this stable release. GitHub refuses this to a workflow
+# once the workflow files of the default branch differ from those of the release, so it runs before the registries.
+git_alias() {
+	local version=${VERSION:?} commit=${COMMIT:?} alias previous current
 	if ! stable_after "${version}" ""; then echo "${version} is a prerelease" && return; fi
+	alias=$(upstream_alias)
 	previous=$(git rev-parse -q --verify "refs/tags/${alias}^{commit}") || previous=
+	if [[ ${previous} == "${commit}" ]]; then echo "${alias} already tags ${commit}" && return; fi
 	verified "${commit}"
+	if [[ -n ${previous} ]]; then
+		current=$(git tag --points-at "${previous}" | sed -n 's/^rshellcheck-v//p' | sort -V | tail -n 1)
+		if ! stable_after "${version}" "${current}"; then echo "${alias} tags the newer release ${current}" && return; fi
+		gh api --method PATCH "repos/${repository}/git/refs/tags/${alias}" -f "sha=${commit}" -F force=true
+	else
+		gh api --method POST "repos/${repository}/git/refs" -f "ref=refs/tags/${alias}" -f "sha=${commit}"
+	fi
+}
+
+# aliases: moves the upstream-VERSION tags on npm and GHCR to this stable release.
+aliases() {
+	local version=${VERSION:?} alias name current target names=()
+	if ! stable_after "${version}" ""; then echo "${version} is a prerelease" && return; fi
+	alias=$(upstream_alias)
 	identity
 	for archive in dist/*.tgz; do names+=("$(tar -xOzf "${archive}" package/package.json | jq -r .name)"); done
 	for name in "${names[@]}"; do
@@ -363,16 +382,9 @@ aliases() {
 		if [[ -n ${target} ]]; then from=${image}/binaries:${version}-${target} to=${image}/binaries:${alias}-${target}; fi
 		docker buildx imagetools create --tag "${to}" "${from%:*}@$(docker buildx imagetools inspect "${from}" --format '{{.Manifest.Digest}}')"
 	done
-	if [[ ${previous} == "${commit}" ]]; then
-		echo "${alias} already tags ${commit}"
-	elif [[ -n ${previous} ]]; then
-		gh api --method PATCH "repos/${repository}/git/refs/tags/${alias}" -f "sha=${commit}" -F force=true
-	else
-		gh api --method POST "repos/${repository}/git/refs" -f "ref=refs/tags/${alias}" -f "sha=${commit}"
-	fi
 }
 
 case ${1:-} in
-	plan | build | assemble | packages | wheel_test | bindings | sums | resume | github_release | images | npm_publish | aliases | identity) "$@" ;;
-	*) fail "usage: release.sh plan|build|assemble|packages|wheel_test|bindings|sums|resume|github_release|images|npm_publish|aliases|identity" ;;
+	plan | build | assemble | packages | wheel_test | bindings | sums | resume | github_release | images | npm_publish | git_alias | aliases | identity) "$@" ;;
+	*) fail "usage: release.sh plan|build|assemble|packages|wheel_test|bindings|sums|resume|github_release|images|npm_publish|git_alias|aliases|identity" ;;
 esac
