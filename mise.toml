@@ -29,8 +29,8 @@ golangci-lint = "latest"
 kprint        = "latest"
 node          = "26"
 npm           = "12"
-python        = "latest"  # PyPI packages under bindings/
-rust          = "latest"
+python        = "latest"                                                                # PyPI packages under bindings/
+rust          = { version = "latest", components = ["rustfmt", "clippy", "rust-src"] }
 tombi         = "latest"
 uv            = "latest"
 
