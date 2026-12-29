@@ -55,6 +55,7 @@ facts/               What is true about this script?
   expansions.rs        what is inside `${..}`
   words.rs             what a word can become: wildcards, quotes and splitting
   variables.rs         where each variable is set and used
+  compared_values.rs   whether a value can equal two constants, one after the other
   scopes.rs            what is left of a variable after a subshell or function
   places.rs            in a function, loop or subshell, and whether it always runs
   positional_parameters.rs  which functions use `$1`, `$2`, ..

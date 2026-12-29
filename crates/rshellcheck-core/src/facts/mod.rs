@@ -4,6 +4,7 @@ pub(crate) mod assignment_targets;
 mod changed_text;
 pub mod cleanup_traps;
 pub mod command_effects;
+pub mod compared_values;
 pub mod context;
 pub mod control_flow;
 pub mod data_flow;
