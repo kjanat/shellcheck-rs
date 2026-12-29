@@ -94,7 +94,7 @@ steps:
   - uses: actions/checkout@v6
   - uses: kjanat/shellcheck-rs@master
     with:
-      version: "2.1.0" # Omit to install the latest stable release.
+      version: "3.0.0" # Omit to install the latest stable release.
   - run: rshellcheck scripts/*.sh
 ```
 

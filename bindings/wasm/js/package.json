@@ -1,6 +1,6 @@
 {
 	"name": "@kjanat/rshellcheck-wasm",
-	"version": "2.1.0",
+	"version": "3.0.0",
 	"description": "ShellCheck Rust core for JavaScript and browsers, powered by WebAssembly",
 	"bugs": {
 		"url": "https://github.com/kjanat/shellcheck-rs/issues"
