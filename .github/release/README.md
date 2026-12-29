@@ -39,27 +39,33 @@ Windows and macOS assets are not Authenticode-signed or Apple-notarized.
 
 ## Release flow
 
-rshellcheck follows its own semantic version. The 2.0.0 release changes CLI
-and Rust APIs and targets **ShellCheck 0.12.0**. `rshellcheck --version`
-reports both versions. The upstream pin in [tools/oracle.json](../../tools/oracle.json)
-selects the compatibility version and the moving aliases described below.
+rshellcheck follows its own semantic version. `rshellcheck --version` reports it
+and the version of ShellCheck that it is compatible with. The upstream pin in
+[tools/oracle.json](../../tools/oracle.json) selects that version and the moving
+aliases described below.
 
 1. After the readiness changes land on `master`, start the `rshellcheck` stream
    with the port version:
 
    ```sh
-   gh workflow run start-release.yml --repo kjanat/shellcheck-rs --ref master -f stream=rshellcheck -f version=3.0.0
+   gh workflow run start-release.yml --repo kjanat/shellcheck-rs --ref master -f stream=rshellcheck -f version=VERSION
    ```
 
+   Before a new major version, move both Go modules to the new `/vN` in a pull request
+   of its own. Beepboop reads their paths before it changes a file, and the first release
+   of a path needs the version itself, not `major`. `Plan release` fails without the move.
+
 2. Beepboop selects the source commit and dispatches [prepare-release.yml](../workflows/prepare-release.yml).
-   Its preparation action applies the stream version to the managed manifests.
+   Its preparation action applies the stream version to the managed manifests and to
+   the `versionFiles` of [beepboop.json](../beepboop.json): the changelog, the platform
+   packages of npm and the versions in the documentation.
    The workflow refreshes the Cargo, npm and uv locks, runs the locked Rust
    workspace tests and submits a version PR. Review the versions, dependency
    pins, lockfiles and packaging checks in that PR before merging it.
 3. Merging the version PR starts [release-rshellcheck.yml](../workflows/release-rshellcheck.yml).
-   Beepboop creates the release refs from the approved version commit. For
-   3.0.0 the release tag is `rshellcheck-v3.0.0`, the installer module tag is
-   `go/v3.0.0` and the WASM binding tag is `bindings/wasm/go/v3.0.0`.
+   Beepboop creates the release refs from the approved version commit:
+   the release tag `rshellcheck-vVERSION`, the installer module tag `go/vVERSION` and
+   the WASM binding tag `bindings/wasm/go/vVERSION`.
 4. The port tag triggers [release.yml](../workflows/release.yml).
    The planner checks the port tag against the manifest versions and verifies
    that both Go module tags point to the release commit and that GitHub shows the
@@ -214,8 +220,8 @@ version that each npm alias names, requires a verified release commit, and
 moves an alias only forward.
 
 PyPI consumers pin the port version, for example
-`pip install rshellcheck==2.0.0` for the native CLI or
-`pip install rshellcheck-wasm==2.0.0` for the binding.
+`pip install rshellcheck==2.1.0` for the native CLI or
+`pip install rshellcheck-wasm==2.1.0` for the binding.
 
 ## Repair the release tags
 
@@ -245,9 +251,8 @@ git ls-remote --tags origin "rshellcheck-v$version*" "go/v$version*"
 
 When a registry or alias job fails after the GitHub release is published,
 dispatch the workflow from a ref whose package version matches the release.
-Set `release_tag` to the published tag (for example
-`rshellcheck-v2.0.0`) and `original_run_id` to the release workflow run that
-built its payload. The workflow reuses that payload and checks its integrity:
+Set `release_tag` to the published tag (`rshellcheck-vVERSION`) and
+`original_run_id` to the release workflow run that built its payload. The workflow reuses that payload and checks its integrity:
 
 ```sh
 gh workflow run release.yml --repo kjanat/shellcheck-rs --ref "$release_tag" \
@@ -291,7 +296,7 @@ The image runs `rshellcheck` directly and defaults to `/w`, so mounted files
 can be passed by relative path:
 
 ```sh
-docker run --rm -v "${PWD}:/w:ro" ghcr.io/kjanat/shellcheck-rs:1.0.0 script.sh
+docker run --rm -v "${PWD}:/w:ro" ghcr.io/kjanat/shellcheck-rs:2.1.0 script.sh
 ```
 
 The minimal image contains the static CLI and license, with no shell or package
@@ -305,7 +310,7 @@ Every release target also has a copy-only image tagged
 release binary, `/LICENSE.txt` and `/BUILD.json`.
 
 ```sh
-id=$(docker create ghcr.io/kjanat/shellcheck-rs/binaries:1.0.0-x86_64-apple-darwin)
+id=$(docker create ghcr.io/kjanat/shellcheck-rs/binaries:2.1.0-x86_64-apple-darwin)
 docker cp "$id:/rshellcheck" ./rshellcheck
 docker rm "$id"
 chmod +x ./rshellcheck
@@ -319,7 +324,7 @@ architectures, pass `--platform linux/amd64` to `docker create`.
 Linux applications can copy the matching binary directly:
 
 ```dockerfile
-COPY --from=ghcr.io/kjanat/shellcheck-rs/binaries:1.0.0-x86_64-unknown-linux-musl /rshellcheck /usr/local/bin/rshellcheck
+COPY --from=ghcr.io/kjanat/shellcheck-rs/binaries:2.1.0-x86_64-unknown-linux-musl /rshellcheck /usr/local/bin/rshellcheck
 ```
 
 ## PyPI setup

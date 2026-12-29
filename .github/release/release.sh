@@ -52,6 +52,9 @@ plan() {
 	version=$(cargo metadata --no-deps --format-version 1 --locked | jq -r '[.packages[] | select(.name | test("^rshellcheck(-core)?$")).version] | unique
 		| if length == 1 then .[0] else error("rshellcheck and rshellcheck-core have other versions") end')
 	commit=$(git rev-parse HEAD) tag=rshellcheck-v${version}
+	for module in go bindings/wasm/go; do
+		(($(sed -n 's|^module .*/v||p' "${module}/go.mod") >= ${version%%.*})) || fail "the module path in ${module}/go.mod must end in /v${version%%.*}"
+	done
 	if [[ -n ${PUBLISH_EXISTING:-} ]]; then
 		[[ ${PUBLISH_EXISTING} == "${tag}" && ${GITHUB_REF:?} == "refs/tags/${tag}" ]] || fail "dispatch publish_existing=${tag} on the ref ${tag}"
 		[[ $(gh release view "${tag}" --json isDraft,isImmutable --jq '.isDraft == false and .isImmutable') == true ]] || fail "${tag} is no immutable published release"
