@@ -1,5 +1,6 @@
 //! What is true about a script. The checks ask here.
 pub mod arrays;
+pub(crate) mod assignment_targets;
 mod changed_text;
 pub mod cleanup_traps;
 pub mod command_effects;

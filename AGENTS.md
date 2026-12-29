@@ -62,6 +62,7 @@ facts/               What is true about this script?
   control_flow.rs      which code runs after which
   data_flow.rs         what is in each variable when that code runs
   arrays.rs            which variables are arrays, and where one is used as text
+  assignment_targets.rs  what an assignment in an arithmetic expression can set
   set_and_shopt.rs     the options that the script sets
   traps.rs             what a `trap` sets, and what changes before it runs
   cleanup_traps.rs     which traps clean up, and when
