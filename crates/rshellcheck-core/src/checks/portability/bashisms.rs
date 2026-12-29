@@ -535,7 +535,9 @@ fn check_echo(p: &Parameters, words: &[Token], out: &mut Out) {
         return;
     };
     if taken.is_empty() {
-        warn_unlisted(out, p, arg.id(), 3037, "echo flags are", |_| false);
+        if !p.dialect.takes_echo_flag(&letters) {
+            warn_msg(out, p, arg.id(), 3037, "echo flags are");
+        }
     } else if !letters.chars().all(|c| taken.contains(c)) {
         let taken: Vec<String> = taken.chars().map(|c| format!("-{c}")).collect();
         let taken = taken.join(" and ");
@@ -1750,6 +1752,25 @@ mod tests {
             let name = dialect.name();
             let reported = crate::test_support::shells_with(name, 3037, "echo -e a");
             assert_eq!(!reported.is_empty(), is_reported, "{name}");
+        }
+    }
+
+    /// What `bin/sh/bltin/echo.c` of FreeBSD and NetBSD prints: `a` for the first two, and the
+    /// flag and `a` for the others.
+    #[test]
+    fn echo_prints_the_other_flags_in_the_sh_of_freebsd_and_netbsd() {
+        for (script, is_reported) in [
+            ("echo -n a", false),
+            ("echo -e a", false),
+            ("echo -E a", true),
+            ("echo -ne a", true),
+            ("echo -en a", true),
+        ] {
+            for dialect in [Dialect::FreebsdSh, Dialect::NetbsdSh] {
+                let name = dialect.name();
+                let reported = crate::test_support::shells_with(name, 3037, script);
+                assert_eq!(!reported.is_empty(), is_reported, "{name}: {script}");
+            }
         }
     }
 

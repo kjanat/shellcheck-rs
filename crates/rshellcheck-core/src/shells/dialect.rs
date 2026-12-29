@@ -161,6 +161,12 @@ impl Dialect {
         self.shell().builtins()
     }
 
+    /// Whether `echo` takes `-letters` where POSIX has no flags. FreeBSD and NetBSD `sh` take one
+    /// `-n` or `-e`, and print `-E` and `-ne`.
+    pub(crate) fn takes_echo_flag(self, letters: &str) -> bool {
+        matches!(self, Self::FreebsdSh | Self::NetbsdSh) && matches!(letters, "n" | "e")
+    }
+
     /// Whether the shell has a command that is not in POSIX.
     #[must_use]
     pub(crate) fn has_command(self, name: &str) -> bool {

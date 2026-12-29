@@ -357,6 +357,7 @@
 - SC9002 also reports a script whose EXIT trap calls a function that a later `finish() { :; }`
   replaces. It is silent when a function that the script calls sets the EXIT trap, and when the
   function in the trap cleans up through another one.
+- SC3037 reports `echo -E`, `echo -ne` and `echo -en` in FreeBSD and NetBSD sh, which print the flag.
 
 ## [2.1.0] - 2026-12-24
 
