@@ -69,8 +69,8 @@ pub fn stands_for(params: &Parameters, name: &str, t: &Token) -> Vec<String> {
         if !state.may_be_a_reference(&name) {
             continue;
         }
-        for source in state.sources(&name).iter().flatten() {
-            let target = params.id_map.get(source).and_then(|t| match &*t.inner {
+        for source in state.sources(&name).into_iter().flatten() {
+            let target = params.id_map.get(&source).and_then(|t| match &*t.inner {
                 InnerToken::T_Assignment { value, .. } => get_literal_string(value),
                 _ => None,
             });
@@ -155,5 +155,5 @@ fn sets_a_target(params: &Parameters, base: &Token, value: &DataType) -> bool {
 /// Whether `name` can be a function of the script, or of a file that it reads. That can do anything
 /// with a variable whose name it gets.
 pub fn can_be_a_function(params: &Parameters, name: &str) -> bool {
-    params.function_names().contains(name) || !Dialect::is_a_known_command(name)
+    params.functions().contains_key(name) || !Dialect::is_a_known_command(name)
 }

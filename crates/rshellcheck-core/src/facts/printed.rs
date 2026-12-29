@@ -89,7 +89,7 @@ fn printer<'t>(params: &Parameters, command: &'t Token) -> Option<(Prints, &'t [
     let name = get_command_name(command)?;
     let words = effective_arguments(command);
     // An array gives any number of words.
-    if params.function_names().contains(&name) || words.iter().any(will_become_multiple_args) {
+    if params.functions().contains_key(&name) || words.iter().any(will_become_multiple_args) {
         return None;
     }
     match name.as_str() {

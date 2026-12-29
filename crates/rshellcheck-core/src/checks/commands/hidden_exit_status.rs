@@ -170,7 +170,7 @@ pub fn check_set_e_suppressed(params: &Parameters, root: &Token, out: &mut Out) 
         return;
     }
     // `functions t`: every function this script defines, by name.
-    let functions = params.function_names();
+    let functions = params.functions();
 
     root.visit_preorder(&mut |t| {
         let InnerToken::T_SimpleCommand { words, .. } = &*t.inner else {
@@ -181,7 +181,7 @@ pub fn check_set_e_suppressed(params: &Parameters, root: &Token, out: &mut Out) 
         };
         // `isFunction`: the command word names a function defined here.
         let is_function = crate::script::literals::get_unquoted_literal(cmd)
-            .is_some_and(|literal| functions.contains(&literal));
+            .is_some_and(|literal| functions.contains_key(&literal));
         if !is_function {
             return;
         }

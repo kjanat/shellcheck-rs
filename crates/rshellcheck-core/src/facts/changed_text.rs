@@ -7,16 +7,46 @@ use crate::script::tree::Token;
 use crate::shells::dialect::Dialect;
 use crate::shells::feature::Feature;
 use regex::Regex;
+use std::cmp::Ordering;
+use std::hash::Hash;
+use std::hash::Hasher;
+use std::rc::Rc;
+
+/// A regular expression. Two with the same text are equal. A copy shares the memory that it works in.
+#[derive(Clone, Debug)]
+pub struct Pattern(Rc<Regex>);
+
+impl Ord for Pattern {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.0.as_str().cmp(other.0.as_str())
+    }
+}
+
+impl PartialOrd for Pattern {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for Pattern {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == Ordering::Equal
+    }
+}
+
+impl Eq for Pattern {}
+
+impl Hash for Pattern {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.0.as_str().hash(state);
+    }
+}
 
 /// What an expansion does to the text of a variable.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Change {
     /// `${name/pattern/text}`, and `${name#pattern}` and its like, which put no text in its place.
-    Replace {
-        /// A regular expression.
-        pattern: String,
-        all: bool,
-    },
+    Replace { pattern: Pattern, all: bool },
     /// `${name^}` and `${name,,}`.
     Case { is_upper: bool, all: bool },
     /// `${name:1:2}`.
@@ -30,7 +60,7 @@ fn regular_expression(
     pattern: &str,
     behind: &str,
     is_greedy: bool,
-) -> Option<String> {
+) -> Option<Pattern> {
     let mut regex = format!("(?s){before}");
     let mut chars = pattern.chars().peekable();
     while let Some(c) = chars.next() {
@@ -63,7 +93,7 @@ fn regular_expression(
         }
     }
     regex.push_str(behind);
-    Regex::new(&regex).is_ok().then_some(regex)
+    Regex::new(&regex).ok().map(Rc::new).map(Pattern)
 }
 
 /// `c` as itself in a regular expression, also between brackets.
@@ -229,9 +259,8 @@ impl Change {
                     return None;
                 }
                 let new = format!("${{kept}}{}", new.replace('$', "$$"));
-                let pattern = Regex::new(pattern).ok()?;
                 let most = usize::from(!all);
-                pattern.replacen(text, most, new).into_owned()
+                pattern.0.replacen(text, most, new).into_owned()
             }
             Self::Case { is_upper, all } => {
                 let first = text.chars().next().map_or(0, char::len_utf8);

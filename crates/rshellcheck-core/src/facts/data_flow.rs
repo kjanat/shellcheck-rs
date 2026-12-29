@@ -14,6 +14,7 @@ use crate::idhash::IdMap;
 use crate::shells::feature::Feature;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use im_rc::OrdMap;
@@ -173,20 +174,49 @@ pub struct VariableValue {
 ///
 /// A variable that stands for another one (`declare -n n=x`) has the tokens that gave it the name of
 /// that one. What sets the other one through it isn't among them.
-pub type Sources = Rc<BTreeSet<Option<Id>>>;
+pub type Sources = BTreeSet<Option<Id>>;
+
+/// Where the value of a variable can come from, for the function or the subshell that has it. That
+/// doesn't say what the callers gave the variable, so that they can all use one analysis.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Origin {
+    /// One of the [`Sources`].
+    Source(Option<Id>),
+    /// Those that the variable had in this scope where the function or the subshell started.
+    AtEntry(Scope),
+}
+
+type Origins = Rc<BTreeSet<Origin>>;
 
 thread_local! {
-    static NO_SOURCES: Sources = Sources::default();
-    static UNKNOWN_SOURCES: Sources = Rc::new(BTreeSet::from([None]));
+    static NO_ORIGINS: Origins = Origins::default();
+    static UNKNOWN_ORIGINS: Origins = Rc::new(BTreeSet::from([Origin::Source(None)]));
+    static AT_ENTRY: [Origins; 3] = [Scope::GlobalScope, Scope::LocalScope, Scope::PrefixScope]
+        .map(|scope| Rc::new(BTreeSet::from([Origin::AtEntry(scope)])));
 }
 
-fn no_sources() -> Sources {
-    NO_SOURCES.with(Rc::clone)
+fn no_origins() -> Origins {
+    NO_ORIGINS.with(Rc::clone)
 }
-fn unknown_sources() -> Sources {
-    UNKNOWN_SOURCES.with(Rc::clone)
+fn unknown_origins() -> Origins {
+    UNKNOWN_ORIGINS.with(Rc::clone)
 }
-fn merge_sources(a: &Sources, b: &Sources) -> Sources {
+fn at_entry(scope: Scope) -> Origins {
+    let [global, local, prefix] = AT_ENTRY.with(Clone::clone);
+    match scope {
+        Scope::GlobalScope => global,
+        Scope::LocalScope => local,
+        Scope::PrefixScope => prefix,
+    }
+}
+/// The scopes whose variable at the start they are about.
+fn scopes_at_entry(origins: &Origins) -> impl Iterator<Item = Scope> {
+    origins.iter().filter_map(|origin| match origin {
+        Origin::AtEntry(scope) => Some(*scope),
+        Origin::Source(_) => None,
+    })
+}
+fn merge_origins(a: &Origins, b: &Origins) -> Origins {
     if Rc::ptr_eq(a, b) || b.is_subset(a) {
         Rc::clone(a)
     } else if a.is_subset(b) {
@@ -204,7 +234,66 @@ pub struct VariableState {
     /// The variable's possible property sets.
     pub variable_properties: VariableProperties,
     /// Where the value comes from.
-    pub sources: Sources,
+    pub(crate) origins: Origins,
+}
+
+/// One analysis of a function or a subshell.
+type Frame = usize;
+
+/// The states in which the frames start: for each one, the frame that calls it and the node that does.
+/// Without a frame, that is the shell that runs the script.
+type Callers = BTreeMap<(Frame, Option<Frame>, Node), InternalState>;
+
+/// The frames that a state is from.
+#[derive(Debug, Default)]
+struct Frames {
+    frames: Vec<Frame>,
+    callers: Rc<Callers>,
+}
+
+impl Frames {
+    /// The sources of a variable with these origins in these frames.
+    fn sources(&self, name: &str, origins: &Origins) -> Sources {
+        let mut sources = Sources::new();
+        let mut done = BTreeSet::new();
+        let mut pending = Vec::new();
+        let mut add = |origins: &Origins, frames: &[Frame], pending: &mut Vec<_>| {
+            for origin in origins.iter() {
+                match origin {
+                    Origin::Source(source) => {
+                        sources.insert(*source);
+                    }
+                    Origin::AtEntry(_) if frames.is_empty() => {
+                        sources.insert(None);
+                    }
+                    Origin::AtEntry(scope) => {
+                        let starts = frames.iter().map(|frame| (*frame, *scope));
+                        pending.extend(starts.filter(|start| done.insert(*start)));
+                    }
+                }
+            }
+        };
+        add(origins, &self.frames, &mut pending);
+        while let Some((frame, scope)) = pending.pop() {
+            let calls = self
+                .callers
+                .range((frame, None, 0)..=(frame, Some(Frame::MAX), Node::MAX));
+            for ((_, caller, _), state) in calls {
+                let origins = variable_in(state, scope, name)
+                    .map_or_else(|| at_entry(scope), |state| Rc::clone(&state.origins));
+                add(&origins, caller.as_slice(), &mut pending);
+            }
+        }
+        sources
+    }
+}
+
+impl VariableState {
+    /// The state for a frame that finds it where another one has it.
+    fn at_entry(mut self, scope: Scope) -> Self {
+        self.origins = at_entry(scope);
+        self
+    }
 }
 
 /// The program state we expose externally.
@@ -230,6 +319,7 @@ pub struct ProgramState {
     /// The variables that the calls of a function see in different scopes, as one that is local in
     /// one caller and global for another. Each has the merge of what the calls see.
     seen_in_different_scopes: OrdMap<Rc<str>, Rc<VariableState>>,
+    frames: Rc<Frames>,
     /// The tokens whose exit code `$?` may hold. The set is persistent.
     /// Snapshots share structure, and a change to one snapshot leaves the
     /// others unchanged.
@@ -361,8 +451,10 @@ impl ProgramState {
     }
     /// Where the value of a variable comes from.
     pub(crate) fn sources(&self, name: &str) -> Sources {
-        self.variable_state(name)
-            .map_or_else(unknown_sources, |state| Rc::clone(&state.sources))
+        self.variable_state(name).map_or_else(
+            || Sources::from([None]),
+            |state| self.frames.sources(name, &state.origins),
+        )
     }
     /// Whether any execution path gives the variable this property.
     fn may_have(&self, name: &str, property: CFVariableProp) -> bool {
@@ -800,14 +892,14 @@ fn unknown_variable_state() -> VariableState {
     VariableState {
         variable_value: unknown_variable_value(),
         variable_properties: default_properties(),
-        sources: unknown_sources(),
+        origins: unknown_origins(),
     }
 }
 fn unset_variable_state() -> VariableState {
     VariableState {
         variable_value: empty_variable_value(),
         variable_properties: default_properties(),
-        sources: no_sources(),
+        origins: no_origins(),
     }
 }
 
@@ -824,18 +916,18 @@ fn option_state(value: Option<bool>) -> VariableState {
             ..unknown_variable_value()
         },
         variable_properties: default_properties(),
-        sources: no_sources(),
+        origins: no_origins(),
     }
 }
 
 fn add_properties(props: &BTreeSet<CFVariableProp>, state: &VariableState) -> VariableState {
     // After `declare -n r`, `r` stands for no variable, unless it had a name in it.
     let becomes_a_reference =
-        props.contains(&CFVariableProp::CFVPReference) && state.sources == unknown_sources();
-    let sources = if becomes_a_reference {
-        no_sources()
+        props.contains(&CFVariableProp::CFVPReference) && state.origins == unknown_origins();
+    let origins = if becomes_a_reference {
+        no_origins()
     } else {
-        Rc::clone(&state.sources)
+        Rc::clone(&state.origins)
     };
     let new_props = state
         .variable_properties
@@ -845,7 +937,7 @@ fn add_properties(props: &BTreeSet<CFVariableProp>, state: &VariableState) -> Va
     VariableState {
         variable_value: state.variable_value.clone(),
         variable_properties: new_props,
-        sources,
+        origins,
     }
 }
 fn remove_properties(props: &BTreeSet<CFVariableProp>, state: &VariableState) -> VariableState {
@@ -857,7 +949,7 @@ fn remove_properties(props: &BTreeSet<CFVariableProp>, state: &VariableState) ->
     VariableState {
         variable_value: state.variable_value.clone(),
         variable_properties: new_props,
-        sources: Rc::clone(&state.sources),
+        origins: Rc::clone(&state.origins),
     }
 }
 
@@ -926,7 +1018,7 @@ fn merge_variable_state(a: &VariableState, b: &VariableState) -> VariableState {
             .union(&b.variable_properties)
             .cloned()
             .collect(),
-        sources: merge_sources(&a.sources, &b.sources),
+        origins: merge_origins(&a.origins, &b.origins),
     }
 }
 
@@ -939,7 +1031,7 @@ fn merge_shared_variable_state(a: &Rc<VariableState>, b: &Rc<VariableState>) -> 
     let holds = |x: &VariableState, y: &VariableState| {
         x.variable_value == value
             && y.variable_properties.is_subset(&x.variable_properties)
-            && y.sources.is_subset(&x.sources)
+            && y.origins.is_subset(&x.origins)
     };
     if holds(a, b) {
         Rc::clone(a)
@@ -1051,18 +1143,36 @@ fn set_exit_code(id: Id, state: &InternalState) -> InternalState {
     set_exit_codes(OrdSet::unit(id), state)
 }
 
-fn get_variable_with_scope(s: &InternalState, name: &str) -> Option<(VariableState, Scope)> {
+/// The variable with this name in this scope. What a function finds in the scope of a caller is a
+/// local variable too.
+fn variable_in<'s>(
+    state: &'s InternalState,
+    scope: Scope,
+    name: &str,
+) -> Option<&'s VariableState> {
+    match scope {
+        Scope::GlobalScope => state.s_global_values.lookup(name),
+        Scope::LocalScope => {
+            let own = state.s_local_values.lookup(name);
+            own.or_else(|| state.s_caller_values.lookup(name))
+        }
+        Scope::PrefixScope => state.s_prefix_values.lookup(name),
+    }
+}
+
+fn get_variable_with_scope<'s>(
+    s: &'s InternalState,
+    name: &str,
+) -> Option<(&'s VariableState, Scope)> {
     if let Some(v) = s.s_prefix_values.lookup(name) {
-        return Some((v.clone(), Scope::PrefixScope));
+        return Some((v, Scope::PrefixScope));
     }
     let local = s.s_local_values.lookup(name);
     if let Some(v) = local.or_else(|| s.s_caller_values.lookup(name)) {
-        return Some((v.clone(), Scope::LocalScope));
+        return Some((v, Scope::LocalScope));
     }
-    if let Some(v) = s.s_global_values.lookup(name) {
-        return Some((v.clone(), Scope::GlobalScope));
-    }
-    None
+    let v = s.s_global_values.lookup(name)?;
+    Some((v, Scope::GlobalScope))
 }
 
 // patch / vmPatch
@@ -1121,12 +1231,12 @@ fn create_environment_state(dialect: Dialect) -> InternalState {
             numerical_status: NumericalStatus::NumericalStatusUnknown,
         },
         variable_properties: default_properties(),
-        sources: unknown_sources(),
+        origins: unknown_origins(),
     };
     let integer = VariableState {
         variable_value: unknown_integer_value(),
         variable_properties: default_properties(),
-        sources: unknown_sources(),
+        origins: unknown_origins(),
     };
 
     // One pass instead of an insert (and a copy of the map) per variable.
@@ -1168,6 +1278,7 @@ fn create_environment_state(dialect: Dialect) -> InternalState {
 /// Whenever a function (or subshell) is invoked, an entry is pushed.
 #[derive(Debug, Clone)]
 struct StackEntry {
+    frame: Frame,
     entry_point: Node,
     is_function_call: bool,
     /// `callSite` of this frame, then those of every frame below it.
@@ -1251,9 +1362,147 @@ impl Drop for CallSite {
     }
 }
 
+/// A call of a function, or the start of a subshell, with what the analysis found.
+struct Invocation {
+    frame: Frame,
+    dependencies: Rc<Dependencies>,
+    states: StateMap,
+}
+
+/// The nodes in the order in which the analysis visits them: each one after those that lead to it, apart
+/// from the way back in a loop, and what comes after a loop after the loop. In another order, what is
+/// behind a branch or a loop is visited again and again.
+#[derive(Default)]
+struct VisitOrder {
+    nodes: Vec<Node>,
+    places: IdMap<Node, usize>,
+}
+
+impl VisitOrder {
+    fn of(
+        graph: &CFGraph,
+        incoming: &IdMap<Node, Vec<Node>>,
+        outgoing: &IdMap<Node, Vec<Node>>,
+    ) -> Self {
+        let is_a_start = |node: &Node| !incoming.contains_key(node);
+        let all = || graph.nodes.iter().map(|(node, _)| *node);
+        let starts = all().filter(is_a_start).chain(all());
+        let mut order = Self::default();
+        let mut seen = HashSet::new();
+        for start in starts {
+            if !seen.insert(start) {
+                continue;
+            }
+            // Each node with those behind it that are still to come. A node gets its place, from the
+            // end, once all of those have one. The way out of a loop has a higher number than the way in.
+            let behind = |node: Node| {
+                let mut behind = outgoing.get(&node).cloned().unwrap_or_default();
+                behind.sort_unstable();
+                behind
+            };
+            let mut open = vec![(start, behind(start))];
+            while let Some((node, to_come)) = open.last_mut() {
+                match to_come.pop() {
+                    Some(next) if seen.insert(next) => open.push((next, behind(next))),
+                    Some(_) => {}
+                    None => {
+                        order.nodes.push(*node);
+                        open.pop();
+                    }
+                }
+            }
+        }
+        order.nodes.reverse();
+        let places = order.nodes.iter().enumerate();
+        order.places = places.map(|(place, node)| (*node, place)).collect();
+        order
+    }
+}
+
 /// The state before a node and the state after it.
 type NodeStates = (InternalState, InternalState);
 type StateMap = BTreeMap<Node, NodeStates>;
+
+/// What a function or a subshell does to the state of the one that calls it.
+struct FrameResult {
+    frame: Frame,
+    /// What it depends on. Any caller with the same can use the result.
+    dependencies: Rc<Dependencies>,
+    state: InternalState,
+    /// The variables in the state, each with the scope that it is written to, that can still have what
+    /// they had at the start.
+    at_entry: Vec<(Scope, Rc<str>)>,
+}
+
+impl FrameResult {
+    fn of_a_function(frame: Frame, dependencies: Rc<Dependencies>, state: InternalState) -> Self {
+        let written = [
+            (Scope::GlobalScope, &state.s_global_values),
+            (Scope::LocalScope, &state.s_caller_values),
+        ];
+        let at_entry = written.iter().flat_map(|(scope, variables)| {
+            let variables = variables.iter();
+            let unchanged =
+                variables.filter(|(_, state)| scopes_at_entry(&state.origins).next().is_some());
+            unchanged.map(|(name, _)| (*scope, Rc::clone(name)))
+        });
+        Self {
+            at_entry: at_entry.collect(),
+            frame,
+            dependencies,
+            state,
+        }
+    }
+
+    /// Nothing that a subshell does to a variable is there after it.
+    const fn of_a_subshell(
+        frame: Frame,
+        dependencies: Rc<Dependencies>,
+        state: InternalState,
+    ) -> Self {
+        Self {
+            frame,
+            dependencies,
+            state,
+            at_entry: Vec::new(),
+        }
+    }
+
+    /// The state for a caller with the state `before`.
+    fn for_caller(&self, before: &InternalState) -> InternalState {
+        let mut after = self.state.clone();
+        for (scope, name) in &self.at_entry {
+            let Some(written) = variable_in(&self.state, *scope, name) else {
+                continue;
+            };
+            let mut origins = BTreeSet::new();
+            for origin in written.origins.iter() {
+                let of_the_caller = match origin {
+                    Origin::AtEntry(scope) => variable_in(before, *scope, name),
+                    Origin::Source(_) => None,
+                };
+                match of_the_caller {
+                    Some(state) => origins.extend(state.origins.iter()),
+                    None => {
+                        origins.insert(*origin);
+                    }
+                }
+            }
+            if origins == *written.origins {
+                continue;
+            }
+            let state = VariableState {
+                origins: Rc::new(origins),
+                ..written.clone()
+            };
+            after = match scope {
+                Scope::GlobalScope => insert_global(name, state, &after),
+                Scope::LocalScope | Scope::PrefixScope => insert_caller(name, state, &after),
+            };
+        }
+        after
+    }
+}
 
 /// The last merge of the states that flow into a node, for the nodes where many
 /// meet.
@@ -1327,15 +1576,19 @@ struct Ctx<'g> {
     output: InternalState,
     stack: Vec<StackEntry>,
     counter: i64,
-    cache: IdMap<Node, Vec<(Rc<Dependencies>, InternalState)>>,
+    cache: IdMap<Node, Vec<Rc<FrameResult>>>,
     enable_cache: bool,
     // Invocation paths determine the order of state merges, as in Haskell's
     // Data.Map. Randomized iteration must not decide state/version ordering.
-    invocations: BTreeMap<(Node, Node, CallSites), (Rc<Dependencies>, StateMap)>,
+    invocations: BTreeMap<(Node, Node, CallSites), Invocation>,
+    callers: Callers,
+    /// The number of frames so far.
+    frames: Frame,
     // Graph adjacency, derived from CFGraph.
     labels: IdMap<Node, &'g CFNode>,
     pred_flow: IdMap<Node, Vec<Node>>,
     succ_all: IdMap<Node, Vec<Node>>,
+    order: VisitOrder,
     /// Whether `a=5` leaves no array of `a`.
     replaces_arrays: bool,
     /// The arrays that an assignment at a node writes text to.
@@ -1359,6 +1612,7 @@ impl<'g> Ctx<'g> {
             }
         }
         Self {
+            order: VisitOrder::of(graph, &pred_flow, &succ_all),
             node: 0,
             input: new_internal_state(),
             output: new_internal_state(),
@@ -1367,6 +1621,8 @@ impl<'g> Ctx<'g> {
             cache: IdMap::default(),
             enable_cache: true,
             invocations: BTreeMap::new(),
+            callers: Callers::new(),
+            frames: 0,
             labels,
             pred_flow,
             succ_all,
@@ -1414,6 +1670,23 @@ impl<'g> Ctx<'g> {
         G: Fn(&InternalState) -> Option<V>,
         D: Fn(&V) -> StateDependency,
     {
+        self.lookup_variable(function_only, get, std::convert::identity, make_dep, def)
+    }
+
+    /// [`Self::lookup_stack`], where `at_entry` makes what a frame sees of what another one has.
+    fn lookup_variable<V, G, D>(
+        &mut self,
+        function_only: bool,
+        get: G,
+        at_entry: impl Fn(V) -> V,
+        make_dep: D,
+        def: V,
+    ) -> V
+    where
+        V: Clone,
+        G: Fn(&InternalState) -> Option<V>,
+        D: Fn(&V) -> StateDependency,
+    {
         if let Some(v) = get(&self.input) {
             return v;
         }
@@ -1427,7 +1700,7 @@ impl<'g> Ctx<'g> {
             }
             idxs.push(i);
             if let Some(v) = get(&self.stack[i].stack_state) {
-                result = v;
+                result = at_entry(v);
                 break;
             }
         }
@@ -1442,18 +1715,23 @@ impl<'g> Ctx<'g> {
 
     fn read_variable_with_scope(&mut self, name: &str) -> (VariableState, Scope) {
         let key = name.to_string();
-        self.lookup_stack(
+        let global = Scope::GlobalScope;
+        self.lookup_variable(
             false,
-            |s| get_variable_with_scope(s, &key),
+            |s| get_variable_with_scope(s, &key).map(|(val, sc)| (val.clone(), sc)),
+            |(state, scope)| (state.at_entry(scope), scope),
             |v: &(VariableState, Scope)| StateDependency::DepState(v.1, key.clone(), v.0.clone()),
-            (unknown_variable_state(), Scope::GlobalScope),
+            (unknown_variable_state().at_entry(global), global),
         )
     }
     fn read_variable_properties_with_scope(&mut self, name: &str) -> (VariableProperties, Scope) {
         let key = name.to_string();
         self.lookup_stack(
             false,
-            |s| get_variable_with_scope(s, &key).map(|(val, sc)| (val.variable_properties, sc)),
+            |s| {
+                get_variable_with_scope(s, &key)
+                    .map(|(val, sc)| (val.variable_properties.clone(), sc))
+            },
             |v: &(VariableProperties, Scope)| {
                 StateDependency::DepProperties(v.1, key.clone(), v.0.clone())
             },
@@ -1468,13 +1746,14 @@ impl<'g> Ctx<'g> {
     }
     fn read_global(&mut self, name: &str) -> VariableState {
         let key = name.to_string();
-        self.lookup_stack(
+        self.lookup_variable(
             false,
             |s| s.s_global_values.lookup(&key).cloned(),
+            |state| state.at_entry(Scope::GlobalScope),
             |v: &VariableState| {
                 StateDependency::DepState(Scope::GlobalScope, key.clone(), v.clone())
             },
-            unknown_variable_state(),
+            unknown_variable_state().at_entry(Scope::GlobalScope),
         )
     }
     fn read_global_properties(&mut self, name: &str) -> VariableProperties {
@@ -1494,9 +1773,10 @@ impl<'g> Ctx<'g> {
     }
     fn read_local(&mut self, name: &str) -> VariableState {
         let key = name.to_string();
-        self.lookup_stack(
+        self.lookup_variable(
             true,
             |s| s.s_local_values.lookup(&key).cloned(),
+            |state| state.at_entry(Scope::LocalScope),
             |v: &VariableState| {
                 StateDependency::DepState(Scope::LocalScope, key.clone(), v.clone())
             },
@@ -1544,20 +1824,90 @@ impl<'g> Ctx<'g> {
 
     // peek (no dependency)
 
-    fn peek_var_with_scope(
+    fn peek_var_with_scope(&self, name: &str) -> Option<(&VariableState, Scope)> {
+        let frames = self.stack.iter().rev().map(|frame| &frame.stack_state);
+        let mut states = std::iter::once(&self.input).chain(frames);
+        states.find_map(|state| get_variable_with_scope(state, name))
+    }
+    /// Whether `is_it` holds for the state of a variable in this scope.
+    fn holds_for_variable(
         &self,
         name: &str,
-        def: (VariableState, Scope),
-    ) -> (VariableState, Scope) {
-        if let Some(v) = get_variable_with_scope(&self.input, name) {
-            return v;
+        scope: Scope,
+        is_it: impl Fn(&VariableState) -> bool,
+    ) -> bool {
+        match (self.peek_var_with_scope(name), scope) {
+            (Some((state, found)), _) => found == scope && is_it(state),
+            (None, Scope::GlobalScope) => is_it(&unknown_variable_state()),
+            (None, Scope::LocalScope) => is_it(&unset_variable_state()),
+            (None, Scope::PrefixScope) => false,
         }
-        for s in self.stack.iter().rev() {
-            if let Some(v) = get_variable_with_scope(&s.stack_state, name) {
-                return v;
+    }
+    /// The state that a frame finds with `below` frames under it, or this one with all of them. The
+    /// origins are sources only.
+    fn state_with_sources(&self, below: usize, scope: Scope, name: &str) -> VariableState {
+        let mut found = None;
+        let mut origins = BTreeSet::new();
+        let mut pending = vec![(below, scope)];
+        while let Some((below, scope)) = pending.pop() {
+            let states = self.stack.iter().map(|frame| &frame.stack_state);
+            let states = states.chain([&self.input]).enumerate().take(below + 1);
+            let mut states = states.collect::<Vec<_>>().into_iter().rev();
+            let at = states.find_map(|(at, state)| Some((at, variable_in(state, scope, name)?)));
+            let Some((at, state)) = at else {
+                let is_open = scope == Scope::GlobalScope;
+                origins.extend(is_open.then_some(Origin::Source(None)));
+                continue;
+            };
+            found.get_or_insert(state);
+            origins.extend(
+                state
+                    .origins
+                    .iter()
+                    .filter(|of| matches!(of, Origin::Source(_))),
+            );
+            if let Some(below) = at.checked_sub(1) {
+                pending.extend(scopes_at_entry(&state.origins).map(|scope| (below, scope)));
+            } else if scopes_at_entry(&state.origins).next().is_some() {
+                origins.insert(Origin::Source(None));
             }
         }
-        def
+        let state = found.cloned().unwrap_or_else(|| match scope {
+            Scope::GlobalScope => unknown_variable_state(),
+            Scope::LocalScope | Scope::PrefixScope => unset_variable_state(),
+        });
+        VariableState {
+            origins: Rc::new(origins),
+            ..state
+        }
+    }
+    /// The sources that are all of `origins` for a variable of this frame. What the frame does then
+    /// depends on them.
+    fn read_sources(&mut self, name: &str, origins: &Origins) -> Origins {
+        let mut sources: BTreeSet<_> = origins.iter().copied().collect();
+        sources.retain(|origin| matches!(origin, Origin::Source(_)));
+        let mut pending: Vec<_> = scopes_at_entry(origins)
+            .map(|scope| (self.stack.len(), scope))
+            .collect();
+        for (frames, scope) in pending.clone() {
+            let below = frames.checked_sub(1);
+            let state = below.map(|below| self.state_with_sources(below, scope, name));
+            let of_the_state = state.map_or_else(unknown_origins, |state| state.origins);
+            sources.extend(of_the_state.iter());
+        }
+        while let Some((frames, scope)) = pending.pop() {
+            let Some(at) = frames.checked_sub(1) else {
+                continue;
+            };
+            let state = self.state_with_sources(at, scope, name);
+            let dependency = StateDependency::DepState(scope, name.to_string(), state);
+            let frame = &mut self.stack[at];
+            frame.dependencies.insert(Rc::new(dependency));
+            let origins = variable_in(&frame.stack_state, scope, name)
+                .map_or_else(|| at_entry(scope), |state| Rc::clone(&state.origins));
+            pending.extend(scopes_at_entry(&origins).map(|scope| (at, scope)));
+        }
+        Rc::new(sources)
     }
     fn peek_func(&self, name: &str) -> FunctionValue {
         if let Some(v) = self.input.s_function_targets.lookup(name) {
@@ -1639,7 +1989,7 @@ impl<'g> Ctx<'g> {
         let state = VariableState {
             variable_value: self.cf_value_to_variable_value(value),
             variable_properties: props.clone(),
-            sources: self.sources_after(name, props, writer),
+            origins: self.origins_after(name, props, writer),
         };
         let array = CFVariableProp::CFVPArray;
         let first_element = CFVariableProp::CFVPFirstElement;
@@ -1678,19 +2028,20 @@ impl<'g> Ctx<'g> {
     }
     /// Where the value of a variable with these properties comes from after `writer` wrote it. For
     /// one that stands for another variable, that is the variable that gets the value.
-    fn sources_after(&mut self, name: &str, props: &VariableProperties, writer: Id) -> Sources {
-        let written = Rc::new(BTreeSet::from([Some(writer)]));
+    fn origins_after(&mut self, name: &str, props: &VariableProperties, writer: Id) -> Origins {
+        let written = Rc::new(BTreeSet::from([Origin::Source(Some(writer))]));
         let is_reference = |props: &BTreeSet<_>| props.contains(&CFVariableProp::CFVPReference);
         if !props.iter().any(is_reference) {
             return written;
         }
-        let sources = self.read_variable(name).sources;
+        let origins = self.read_variable(name).origins;
+        let sources = self.read_sources(name, &origins);
         if sources.is_empty() {
             written
         } else if props.iter().all(is_reference) {
             sources
         } else {
-            merge_sources(&sources, &written)
+            merge_origins(&sources, &written)
         }
     }
     fn update_variable_value(&mut self, name: &str, value: &CFValue, writer: Id) {
@@ -1733,7 +2084,7 @@ impl<'g> Ctx<'g> {
             VariableState {
                 variable_value,
                 variable_properties: default_properties(),
-                sources: Rc::new(BTreeSet::from([Some(writer)])),
+                origins: Rc::new(BTreeSet::from([Origin::Source(Some(writer))])),
             },
         );
     }
@@ -1750,9 +2101,10 @@ impl<'g> Ctx<'g> {
         if inherits == Some(false) {
             return;
         }
-        let own = self.lookup_stack(
+        let own = self.lookup_variable(
             true,
             |s| s.s_local_values.lookup(name).cloned().map(Some),
+            |state| state.map(|state| state.at_entry(Scope::LocalScope)),
             |v| {
                 let state = v.clone().unwrap_or_else(unset_variable_state);
                 StateDependency::DepState(Scope::LocalScope, name.to_string(), state)
@@ -1776,7 +2128,7 @@ impl<'g> Ctx<'g> {
         let unset = if props.iter().any(|props| props.is_superset(&reference)) {
             VariableState {
                 variable_properties: BTreeSet::from([reference]),
-                sources: self.read_variable(name).sources,
+                origins: self.read_variable(name).origins,
                 ..unset_variable_state()
             }
         } else {
@@ -1804,6 +2156,17 @@ impl<'g> Ctx<'g> {
             Some(Scope::GlobalScope) => self.write_global(name, state),
             Some(Scope::LocalScope | Scope::PrefixScope) => self.write_local(name, state),
         }
+    }
+    fn with_properties(
+        &mut self,
+        name: &str,
+        mut state: VariableState,
+        props: &BTreeSet<CFVariableProp>,
+    ) -> VariableState {
+        if props.contains(&CFVariableProp::CFVPReference) {
+            state.origins = self.read_sources(name, &state.origins);
+        }
+        add_properties(props, &state)
     }
     fn undefine_function(&mut self, name: &str) {
         self.write_function(name, FunctionDefinition::FunctionUnknown);
@@ -1872,15 +2235,18 @@ impl<'g> Ctx<'g> {
             CFEffect::CFSetProps(scope, name, props) => match scope {
                 None => {
                     let state = self.read_variable(name);
-                    self.write_variable(name, add_properties(props, &state));
+                    let state = self.with_properties(name, state, props);
+                    self.write_variable(name, state);
                 }
                 Some(Scope::GlobalScope) => {
                     let state = self.read_global(name);
-                    self.write_global(name, add_properties(props, &state));
+                    let state = self.with_properties(name, state, props);
+                    self.write_global(name, state);
                 }
                 Some(Scope::LocalScope | Scope::PrefixScope) => {
                     let state = self.read_local(name);
-                    self.write_local(name, add_properties(props, &state));
+                    let state = self.with_properties(name, state, props);
+                    self.write_local(name, state);
                 }
             },
             CFEffect::CFUnsetProps(scope, name, props) => match scope {
@@ -1951,9 +2317,16 @@ impl<'g> Ctx<'g> {
                     out.insert(k.clone(), Rc::new(merge_variable_state(x, &other)));
                 }
                 DiffItem::Update { old, new } => {
-                    out.insert(old.0.clone(), Rc::new(merge_variable_state(old.1, new.1)));
+                    let merged = merge_shared_variable_state(old.1, new.1);
+                    if !Rc::ptr_eq(&merged, old.1) {
+                        out.insert(old.0.clone(), merged);
+                    }
                 }
             }
+        }
+        // The merge of a state with one that adds nothing is that state.
+        if out.ptr_eq(&a.storage) {
+            return a.clone();
         }
         VMap {
             version: -1,
@@ -2107,15 +2480,19 @@ impl<'g> Ctx<'g> {
         stk: &mut Stk,
         node: Node,
         is_call: bool,
-    ) -> (StateMap, Rc<Dependencies>) {
+    ) -> (Frame, StateMap, Rc<Dependencies>) {
         let call_site = self.node;
         let state = self.output.clone();
+        let frame = self.frames;
+        self.frames += 1;
+        self.add_caller(frame);
         let calls = self
             .stack
             .last()
             .map_or_default(|s| s.calls.clone())
             .push(call_site);
         let entry = StackEntry {
+            frame,
             entry_point: node,
             is_function_call: is_call,
             calls,
@@ -2138,7 +2515,14 @@ impl<'g> Ctx<'g> {
         self.input = saved_input;
         self.output = saved_output;
         self.node = saved_node;
-        (x, Rc::new(deps))
+        (frame, x, Rc::new(deps))
+    }
+
+    /// Remembers the state in which the current node starts `frame`.
+    fn add_caller(&mut self, frame: Frame) {
+        let caller = self.stack.last().map(|entry| entry.frame);
+        let call = (frame, caller, self.node);
+        self.callers.insert(call, self.output.clone());
     }
 
     fn would_be_recursive(&mut self, node: Node) -> bool {
@@ -2158,11 +2542,23 @@ impl<'g> Ctx<'g> {
         res
     }
 
-    fn register_flow_result(&mut self, entry: Node, states: StateMap, deps: &Rc<Dependencies>) {
+    fn register_flow_result(
+        &mut self,
+        entry: Node,
+        frame: Frame,
+        states: StateMap,
+        deps: &Rc<Dependencies>,
+    ) {
         let current = self.node;
         let calls = self.stack.last().map_or_default(|s| s.calls.clone());
-        self.invocations
-            .insert((entry, current, calls), (Rc::clone(deps), states));
+        self.invocations.insert(
+            (entry, current, calls),
+            Invocation {
+                frame,
+                dependencies: Rc::clone(deps),
+                states,
+            },
+        );
     }
 
     // cache
@@ -2170,21 +2566,17 @@ impl<'g> Ctx<'g> {
     fn fulfills_dependency(&self, entry: Node, dep: &StateDependency) -> bool {
         match dep {
             StateDependency::DepState(scope, name, val) => {
-                let def = if *scope == Scope::GlobalScope {
-                    (unknown_variable_state(), Scope::GlobalScope)
-                } else {
-                    (unset_variable_state(), Scope::LocalScope)
+                let is_the_same = |state: &VariableState| {
+                    state.variable_value == val.variable_value
+                        && state.variable_properties == val.variable_properties
                 };
-                self.peek_var_with_scope(name, def) == (val.clone(), *scope)
+                let all = self.stack.len();
+                self.holds_for_variable(name, *scope, is_the_same)
+                    && (val.origins == at_entry(*scope)
+                        || self.state_with_sources(all, *scope, name).origins == val.origins)
             }
             StateDependency::DepProperties(scope, name, props) => {
-                let def = if *scope == Scope::GlobalScope {
-                    (unknown_variable_state(), Scope::GlobalScope)
-                } else {
-                    (unset_variable_state(), Scope::LocalScope)
-                };
-                let (state, s) = self.peek_var_with_scope(name, def);
-                *scope == s && state.variable_properties == *props
+                self.holds_for_variable(name, *scope, |state| state.variable_properties == *props)
             }
             StateDependency::DepFunction(name, val) => self.peek_func(name) == *val,
             StateDependency::DepIsRecursive(node, val) => {
@@ -2202,15 +2594,15 @@ impl<'g> Ctx<'g> {
         deps.iter().all(|d| self.fulfills_dependency(entry, d))
     }
 
-    fn get_cache(&self, node: Node) -> Option<InternalState> {
+    fn get_cache(&self, node: Node) -> Option<Rc<FrameResult>> {
         if !self.enable_cache {
             return None;
         }
         self.cache
             .get(&node)?
             .iter()
-            .find(|(deps, _)| self.fulfills_dependencies(node, deps))
-            .map(|(_, value)| value.clone())
+            .find(|result| self.fulfills_dependencies(node, &result.dependencies))
+            .cloned()
     }
 
     /// The first half of `runCached`. With a cached result for `node`, it
@@ -2218,21 +2610,23 @@ impl<'g> Ctx<'g> {
     /// and the caller computes the result and passes it to
     /// [`Self::cache_result`].
     fn use_cached(&mut self, node: Node) -> bool {
-        let Some(v) = self.get_cache(node) else {
+        let Some(result) = self.get_cache(node) else {
             return false;
         };
-        self.patch_call(v);
+        self.add_caller(result.frame);
+        self.patch_call(result.for_caller(&self.output));
         true
     }
 
     /// The second half of `runCached`. It stores a computed result and patches
     /// it in.
-    fn cache_result(&mut self, node: Node, (deps, diff): (Rc<Dependencies>, InternalState)) {
+    fn cache_result(&mut self, node: Node, result: FrameResult) {
         let old = self.cache.remove(&node).unwrap_or_default();
-        let mut newlist = vec![(deps, diff.clone())];
+        let state = result.for_caller(&self.output);
+        let mut newlist = vec![Rc::new(result)];
         newlist.extend(old.into_iter().take(CACHE_ENTRIES));
         self.cache.insert(node, newlist);
-        self.patch_call(diff);
+        self.patch_call(state);
     }
 
     // transfer
@@ -2287,13 +2681,8 @@ impl<'g> Ctx<'g> {
         self.output = newout;
     }
 
-    async fn subshell_recompute(
-        &mut self,
-        stk: &mut Stk,
-        entry: Node,
-        exit: Node,
-    ) -> (Rc<Dependencies>, InternalState) {
-        let (states, deps) = self.dataflow_in_new_frame(stk, entry, false).await;
+    async fn subshell_recompute(&mut self, stk: &mut Stk, entry: Node, exit: Node) -> FrameResult {
+        let (frame, states, deps) = self.dataflow_in_new_frame(stk, entry, false).await;
         let res = states.get(&exit).map_or_else(
             || {
                 self.fail("Subshell has no exit");
@@ -2301,8 +2690,8 @@ impl<'g> Ctx<'g> {
             },
             |(_, res)| res.clone(),
         );
-        self.register_flow_result(entry, states, &deps);
-        (deps, res)
+        self.register_flow_result(entry, frame, states, &deps);
+        FrameResult::of_a_subshell(frame, deps, res)
     }
 
     async fn transfer_command(&mut self, stk: &mut Stk, name: Option<String>) {
@@ -2340,13 +2729,8 @@ impl<'g> Ctx<'g> {
         }
     }
 
-    async fn tfv_recompute(
-        &mut self,
-        stk: &mut Stk,
-        entry: Node,
-        exit: Node,
-    ) -> (Rc<Dependencies>, InternalState) {
-        let (states, deps) = self.dataflow_in_new_frame(stk, entry, true).await;
+    async fn tfv_recompute(&mut self, stk: &mut Stk, entry: Node, exit: Node) -> FrameResult {
+        let (frame, states, deps) = self.dataflow_in_new_frame(stk, entry, true).await;
         let res = match states.get(&exit) {
             Some((_input, output)) => {
                 // The function's own locals end here.
@@ -2356,8 +2740,8 @@ impl<'g> Ctx<'g> {
             }
             None => unreachable_state(),
         };
-        self.register_flow_result(entry, states, &deps);
-        (deps, res)
+        self.register_flow_result(entry, frame, states, &deps);
+        FrameResult::of_a_function(frame, deps, res)
     }
 
     // the iterative DFA
@@ -2424,8 +2808,9 @@ impl<'g> Ctx<'g> {
     }
 
     async fn dataflow(&mut self, stk: &mut Stk, entry: Node) -> StateMap {
-        let mut pending: BTreeSet<Node> = BTreeSet::new();
-        pending.insert(entry);
+        // The places of the nodes in the order.
+        let mut pending: BTreeSet<usize> = BTreeSet::new();
+        pending.extend(self.order.places.get(&entry));
         let mut states: StateMap = BTreeMap::new();
         let mut merges = InputMerges::default();
         let saved_in = self.input.clone();
@@ -2441,11 +2826,12 @@ impl<'g> Ctx<'g> {
             if n == FALLBACK_THRESHOLD {
                 self.enable_cache = false;
             }
-            let Some(next) = pending.pop_first() else {
+            let Some(next) = pending.pop_first().map(|place| self.order.nodes[place]) else {
                 break;
             };
             if self.process(stk, &mut states, &mut merges, next).await {
-                pending.extend(self.succ_all.get(&next).into_iter().flatten());
+                let behind = self.succ_all.get(&next).into_iter().flatten();
+                pending.extend(behind.filter_map(|node| self.order.places.get(node)));
             }
             n -= 1;
         }
@@ -2464,7 +2850,7 @@ impl<'g> Ctx<'g> {
         self.input = env.clone();
         self.output = env;
         self.node = entry;
-        let (states, deps) = self.dataflow_in_new_frame(stk, entry, false).await;
+        let (frame, states, deps) = self.dataflow_in_new_frame(stk, entry, false).await;
         let res = states.get(&exit).map_or_else(
             || {
                 self.fail("Missing exit state");
@@ -2472,7 +2858,7 @@ impl<'g> Ctx<'g> {
             },
             |(_, res)| res.clone(),
         );
-        self.register_flow_result(entry, states, &deps);
+        self.register_flow_result(entry, frame, states, &deps);
         res
     }
 
@@ -2535,7 +2921,7 @@ fn deps_to_state(deps: &Dependencies) -> InternalState {
                 let vs = VariableState {
                     variable_value: unknown_variable_value(),
                     variable_properties: props.clone(),
-                    sources: unknown_sources(),
+                    origins: at_entry(*scope),
                 };
                 insert_in(false, *scope, name, vs, &state)
             }
@@ -2558,7 +2944,7 @@ fn get_function_targets(state: &InternalState) -> BTreeMap<Node, FunctionDefinit
     out
 }
 
-fn internal_to_external(s: &InternalState) -> ProgramState {
+fn internal_to_external(frames: &Rc<Frames>, s: &InternalState) -> ProgramState {
     // O(1): the maps are shared, and `ProgramState` resolves them by scope
     // precedence and censors the literal value when a variable is read.
     ProgramState {
@@ -2567,6 +2953,7 @@ fn internal_to_external(s: &InternalState) -> ProgramState {
         caller_values: ScopeValues::flat(&s.s_caller_values).shared(),
         prefix_values: ScopeValues::flat(&s.s_prefix_values).shared(),
         seen_in_different_scopes: VariableState::empty_storage(),
+        frames: Rc::clone(frames),
         exit_codes: s.s_exit_codes.clone().unwrap_or_default(),
         state_is_reachable: s.s_is_reachable.unwrap_or(true),
     }
@@ -2576,12 +2963,16 @@ fn internal_to_external(s: &InternalState) -> ProgramState {
 /// [`patch_state`], with its last one (a per-map left-biased union) left as
 /// two layers that a lookup resolves. The function targets are not part of
 /// the external state, so they are not patched at all.
-fn patched_to_external(base: &InternalState, diff: &InternalState) -> ProgramState {
+fn patched_to_external(
+    frames: &Rc<Frames>,
+    base: &InternalState,
+    diff: &InternalState,
+) -> ProgramState {
     if diff.version == 0 {
-        return internal_to_external(base);
+        return internal_to_external(frames, base);
     }
     if base.version == 0 || state_is_quick_equal(base, diff) {
-        return internal_to_external(diff);
+        return internal_to_external(frames, diff);
     }
     ProgramState {
         global_values: ScopeValues::patched(&base.s_global_values, &diff.s_global_values),
@@ -2589,6 +2980,7 @@ fn patched_to_external(base: &InternalState, diff: &InternalState) -> ProgramSta
         caller_values: ScopeValues::patched(&base.s_caller_values, &diff.s_caller_values).shared(),
         prefix_values: ScopeValues::patched(&base.s_prefix_values, &diff.s_prefix_values).shared(),
         seen_in_different_scopes: VariableState::empty_storage(),
+        frames: Rc::clone(frames),
         exit_codes: diff
             .s_exit_codes
             .as_ref()
@@ -2666,7 +3058,7 @@ impl MergedScope {
                 continue;
             }
             // No frame is open any more, so there is no other state to read a value from.
-            let unknown = Rc::new(unknown_variable_state());
+            let unknown = Rc::new(unknown_variable_state().at_entry(Scope::GlobalScope));
             let merged = values
                 .into_iter()
                 .map(|value| Rc::clone(value.unwrap_or(&unknown)))
@@ -2688,6 +3080,7 @@ impl MergedScope {
 /// codes than the state before it, and the same version, as upstream has it. So
 /// `patch_state` and `merge_state` can take the two for one state.
 struct MergedInvocations<'a> {
+    frames: Rc<Frames>,
     bases: Vec<&'a InternalState>,
     global_values: MergedScope,
     local_values: MergedScope,
@@ -2706,9 +3099,10 @@ const SCOPES: [ScopeOf; 4] = [
 ];
 
 impl<'a> MergedInvocations<'a> {
-    fn new(bases: Vec<&'a InternalState>) -> Self {
+    fn new(frames: Rc<Frames>, bases: Vec<&'a InternalState>) -> Self {
         let seen_in_different_scopes = Self::all_seen_in_different_scopes(&bases, &bases);
         Self {
+            frames,
             seen_in_different_scopes,
             global_values: MergedScope::new(&bases, |s| &s.s_global_values),
             local_values: MergedScope::new(&bases, |s| &s.s_local_values),
@@ -2725,7 +3119,10 @@ impl<'a> MergedInvocations<'a> {
             // the order matters.
             return ProgramState {
                 seen_in_different_scopes: Self::all_seen_in_different_scopes(&self.bases, states),
-                ..internal_to_external(&self.merge_in_order(ctx, states, InternalState::clone))
+                ..internal_to_external(
+                    &self.frames,
+                    &self.merge_in_order(ctx, states, InternalState::clone),
+                )
             };
         }
         let merged = self.merge_in_order(ctx, states, |state| InternalState {
@@ -2756,6 +3153,7 @@ impl<'a> MergedInvocations<'a> {
             caller_values: caller_values.shared(),
             prefix_values: prefix_values.shared(),
             seen_in_different_scopes: self.seen_in_different_scopes.clone(),
+            frames: Rc::clone(&self.frames),
             exit_codes: merged.s_exit_codes.unwrap_or_default(),
             state_is_reachable: true,
         }
@@ -2789,7 +3187,7 @@ impl<'a> MergedInvocations<'a> {
         states: &[&InternalState],
         name: &str,
     ) -> Option<Rc<VariableState>> {
-        let unknown = Rc::new(unknown_variable_state());
+        let unknown = Rc::new(unknown_variable_state().at_entry(Scope::GlobalScope));
         let mut seen = bases
             .iter()
             .zip(states)
@@ -2844,6 +3242,66 @@ fn node_range(g: &CFGraph) -> (Node, Node) {
     (mn, mx)
 }
 
+/// The states before and after each node in all the frames: `flattenByNode ∘ groupByNode ∘ addDeps`, then
+/// `internalToExternal`.
+///
+/// `addDeps` patches every state of an invocation onto that invocation's
+/// dependency base, and `flattenByNode` merges what a node has in each. A
+/// node that occurs in one invocation only needs no merge, so its patched
+/// state goes straight to `internalToExternal`, and `patched_to_external`
+/// leaves the patch as two layers instead of building the union.
+fn states_of_the_nodes(ctx: &mut Ctx<'_>) -> IdMap<Node, (ProgramState, ProgramState)> {
+    let invocations = std::mem::take(&mut ctx.invocations);
+    let bases: Vec<InternalState> = invocations
+        .values()
+        .map(|of| deps_to_state(&of.dependencies))
+        .collect();
+    let callers = Rc::new(std::mem::take(&mut ctx.callers));
+    let frames: Vec<Frame> = invocations.values().map(|of| of.frame).collect();
+    let frames_of = |of: &[usize]| {
+        Rc::new(Frames {
+            frames: of.iter().map(|i| frames[*i]).collect(),
+            callers: Rc::clone(&callers),
+        })
+    };
+    let mut occurrences: BTreeMap<Node, Vec<(usize, &NodeStates)>> = BTreeMap::new();
+    for (i, of) in invocations.values().enumerate() {
+        for (node, states) in &of.states {
+            occurrences.entry(*node).or_default().push((i, states));
+        }
+    }
+
+    // The nodes of a function occur in the same invocations of it, nearly all
+    // of them, and share the merged bases.
+    let mut together: BTreeMap<Vec<usize>, Vec<Node>> = BTreeMap::new();
+    let mut node_to_data: IdMap<Node, (ProgramState, ProgramState)> = IdMap::default();
+    let alone: Vec<_> = (0..bases.len()).map(|i| frames_of(&[i])).collect();
+    for (node, list) in &occurrences {
+        if let [(i, (pre, post))] = list[..] {
+            let data = (
+                patched_to_external(&alone[i], &bases[i], pre),
+                patched_to_external(&alone[i], &bases[i], post),
+            );
+            node_to_data.insert(*node, data);
+        } else {
+            let of = list.iter().map(|(i, _)| *i).collect();
+            together.entry(of).or_default().push(*node);
+        }
+    }
+    for (of, nodes) in together {
+        let mut merged =
+            MergedInvocations::new(frames_of(&of), of.iter().map(|i| &bases[*i]).collect());
+        for node in nodes {
+            let states = occurrences[&node].iter().map(|(_, states)| states);
+            let pre: Vec<_> = states.clone().map(|(pre, _)| pre).collect();
+            let post: Vec<_> = states.map(|(_, post)| post).collect();
+            let data = (merged.merge(ctx, &pre), merged.merge(ctx, &post));
+            node_to_data.insert(node, data);
+        }
+    }
+    node_to_data
+}
+
 /// The abstract-interpretation entry point (Haskell `analyzeControlFlow`). The dialect says which names
 /// are those of a variable.
 ///
@@ -2875,8 +3333,8 @@ pub fn analyze_control_flow(
 
     // All nodes we've touched.
     let mut invoked_nodes: BTreeSet<Node> = BTreeSet::new();
-    for (_, m) in ctx.invocations.values() {
-        for k in m.keys() {
+    for of in ctx.invocations.values() {
+        for k in of.states.keys() {
             invoked_nodes.insert(*k);
         }
     }
@@ -2895,9 +3353,9 @@ pub fn analyze_control_flow(
         // The script doesn't show what else ran before a function that it never calls.
         let globals = s.s_global_values.storage.clone();
         for (name, state) in &globals {
-            if !state.sources.contains(&None) {
+            if !state.origins.contains(&Origin::Source(None)) {
                 let state = VariableState {
-                    sources: merge_sources(&state.sources, &unknown_sources()),
+                    origins: merge_origins(&state.origins, &unknown_origins()),
                     ..(**state).clone()
                 };
                 s.s_global_values = s.s_global_values.insert(name, state);
@@ -2909,60 +3367,14 @@ pub fn analyze_control_flow(
             .finish();
     }
 
-    // Round up all the states from all data flows:
-    // flattenByNode ∘ groupByNode ∘ addDeps, then internalToExternal.
-    //
-    // `addDeps` patches every state of an invocation onto that invocation's
-    // dependency base, and `flattenByNode` merges what a node has in each. A
-    // node that occurs in one invocation only needs no merge, so its patched
-    // state goes straight to `internalToExternal`, and `patched_to_external`
-    // leaves the patch as two layers instead of building the union.
-    let invocations = std::mem::take(&mut ctx.invocations);
-    let bases: Vec<InternalState> = invocations
-        .values()
-        .map(|(deps, _)| deps_to_state(deps))
-        .collect();
-    let mut occurrences: BTreeMap<Node, Vec<(usize, &NodeStates)>> = BTreeMap::new();
-    for (i, (_, m)) in invocations.values().enumerate() {
-        for (node, states) in m {
-            occurrences.entry(*node).or_default().push((i, states));
-        }
-    }
-
-    // The nodes of a function occur in the same invocations of it, nearly all
-    // of them, and share the merged bases.
-    let mut together: BTreeMap<Vec<usize>, Vec<Node>> = BTreeMap::new();
-    let mut node_to_data: IdMap<Node, (ProgramState, ProgramState)> = IdMap::default();
-    for (node, list) in &occurrences {
-        if let [(i, (pre, post))] = list[..] {
-            let data = (
-                patched_to_external(&bases[i], pre),
-                patched_to_external(&bases[i], post),
-            );
-            node_to_data.insert(*node, data);
-        } else {
-            let of = list.iter().map(|(i, _)| *i).collect();
-            together.entry(of).or_default().push(*node);
-        }
-    }
-    for (of, nodes) in together {
-        let mut merged = MergedInvocations::new(of.iter().map(|i| &bases[*i]).collect());
-        for node in nodes {
-            let states = occurrences[&node].iter().map(|(_, states)| states);
-            let pre: Vec<_> = states.clone().map(|(pre, _)| pre).collect();
-            let post: Vec<_> = states.map(|(_, post)| post).collect();
-            let data = (merged.merge(&mut ctx, &pre), merged.merge(&mut ctx, &post));
-            node_to_data.insert(node, data);
-        }
-    }
-
+    let mut node_to_data = states_of_the_nodes(&mut ctx);
     if let Some(e) = ctx.internal_error {
         return Err(e);
     }
 
     // Fill in unreachable states for anything we didn't get to.
     let (mn, mx) = node_range(&cfg.cf_graph);
-    let unreachable = internal_to_external(&unreachable_state());
+    let unreachable = internal_to_external(&Rc::default(), &unreachable_state());
     for n in mn..=mx {
         node_to_data
             .entry(n)
@@ -3071,7 +3483,7 @@ mod tests {
                 .unwrap()
                 .ptr_eq(snapshot.s_exit_codes.as_ref().unwrap())
         );
-        let mut external = internal_to_external(&snapshot);
+        let mut external = internal_to_external(&Rc::default(), &snapshot);
         assert!(
             external
                 .exit_codes
@@ -3081,11 +3493,11 @@ mod tests {
         assert_eq!(external.exit_codes(), &OrdSet::from(vec![Id(1), Id(3)]));
         let changed = set_exit_code(Id(2), &snapshot);
         assert_eq!(
-            internal_to_external(&original).exit_codes(),
+            internal_to_external(&Rc::default(), &original).exit_codes(),
             &OrdSet::unit(Id(1))
         );
         assert_eq!(
-            internal_to_external(&changed).exit_codes(),
+            internal_to_external(&Rc::default(), &changed).exit_codes(),
             &OrdSet::unit(Id(2))
         );
     }
@@ -3104,6 +3516,28 @@ mod tests {
         );
         assert_eq!(large, OrdSet::from(vec![Id(1), Id(2)]));
         assert_eq!(other, OrdSet::from(vec![Id(2), Id(3)]));
+    }
+
+    #[test]
+    fn a_node_is_visited_once_all_that_lead_to_it_are() {
+        let places = |edges: &[(Node, Node)]| {
+            let nodes: BTreeSet<Node> = edges.iter().flat_map(|(from, to)| [*from, *to]).collect();
+            let nodes = nodes
+                .into_iter()
+                .map(|node| (node, CFNode::CFStructuralNode));
+            let edges = edges.iter().map(|(from, to)| (*from, *to, CFEdge::CFEFlow));
+            let graph = CFGraph::mk_graph(nodes.collect(), edges.collect());
+            Ctx::new(&graph, Dialect::Bash).order.nodes
+        };
+        // The end of a `case`, 2, has a lower number than its branches.
+        let of_a_case = places(&[(1, 4), (1, 5), (1, 6), (4, 2), (5, 2), (6, 2), (2, 3)]);
+        assert_eq!(of_a_case[..1], [1]);
+        assert_eq!(of_a_case[4..], [2, 3]);
+        // A loop with the body 3 and 4, and what comes after it.
+        assert_eq!(
+            places(&[(1, 2), (2, 3), (3, 4), (4, 2), (2, 5), (5, 6)]),
+            [1, 2, 3, 4, 5, 6]
+        );
     }
 
     #[test]
@@ -3159,11 +3593,11 @@ mod tests {
                 let mut variable = VariableState {
                     variable_value: value,
                     variable_properties: default_properties(),
-                    sources: [
-                        no_sources(),
-                        unknown_sources(),
-                        Rc::new(BTreeSet::from([Some(Id(1))])),
-                        Rc::new(BTreeSet::from([None, Some(Id(2))])),
+                    origins: [
+                        no_origins(),
+                        unknown_origins(),
+                        Rc::new(BTreeSet::from([Origin::Source(Some(Id(1)))])),
+                        at_entry(Scope::GlobalScope),
                     ][next(4)]
                     .clone(),
                 };
@@ -3198,7 +3632,7 @@ mod tests {
         for round in 0..2000 {
             let count = 2 + round % 4;
             let bases: Vec<_> = (0..count).map(|_| state(true)).collect();
-            let mut invocations = MergedInvocations::new(bases.iter().collect());
+            let mut invocations = MergedInvocations::new(Rc::default(), bases.iter().collect());
             // Each node goes on from the one before it.
             for _ in 0..4 {
                 let states: Vec<_> = (0..count).map(|_| state(false)).collect();
@@ -3208,7 +3642,8 @@ mod tests {
                     .map(|(base, state)| patch_state(base, state))
                     .collect();
                 let mut ctx = Ctx::new(&cfg, Dialect::Bash);
-                let expected = internal_to_external(&ctx.merge_states_nonempty(&patched));
+                let expected =
+                    internal_to_external(&Rc::default(), &ctx.merge_states_nonempty(&patched));
                 let merged = invocations.merge(&mut ctx, &states.iter().collect::<Vec<_>>());
                 let scopes = |state: &ProgramState| {
                     let or_none = |values: &Option<Rc<ScopeValues>>| {
@@ -3593,8 +4028,11 @@ mod tests {
             (&diff, &base),
         ] {
             assert_eq!(
-                answers(&patched_to_external(b, d), &names),
-                answers(&internal_to_external(&patch_state(b, d)), &names),
+                answers(&patched_to_external(&Rc::default(), b, d), &names),
+                answers(
+                    &internal_to_external(&Rc::default(), &patch_state(b, d)),
+                    &names
+                ),
             );
         }
     }

@@ -16,6 +16,8 @@ use crate::facts::set_and_shopt::contains_noglob;
 use crate::facts::set_and_shopt::contains_pipefail;
 use crate::facts::set_and_shopt::contains_posix;
 use crate::facts::set_and_shopt::contains_set_e;
+use crate::facts::shown_texts::Text;
+use crate::facts::shown_texts::Value;
 use crate::facts::variables::Scope;
 use crate::facts::variables::StackData;
 use crate::facts::variables::get_variable_flow;
@@ -80,15 +82,19 @@ pub struct Parameters {
     /// Maps the id of a command that has assignments only to the substitution whose status it
     /// returns. [`crate::facts::returned_status`] fills it.
     pub(crate) status_substitutions: std::cell::RefCell<IdMap<Id, Option<Id>>>,
-    /// [`Parameters::function_names`] fills it.
-    function_names: std::cell::OnceCell<std::collections::HashSet<String>>,
+    /// [`Parameters::functions`] fills it.
+    functions: std::cell::OnceCell<std::collections::HashMap<String, Id>>,
     /// [`Parameters::assigns`] fills it.
     assigned_names: std::cell::OnceCell<std::collections::HashSet<String>>,
     /// [`Parameters::placed`] fills it.
     placed: std::cell::OnceCell<Vec<Placed>>,
     /// [`Parameters::associative_arrays`] fills it.
     associative_arrays: std::cell::OnceCell<std::collections::HashSet<String>>,
+    /// What each variable can hold. [`crate::facts::variable_texts`] fills it.
+    pub(crate) variable_texts: std::cell::RefCell<KnownTexts>,
 }
+
+type KnownTexts = std::collections::HashMap<Value, std::rc::Rc<[Text]>>;
 
 /// A command, an assignment, a `for` loop, a `${..}` or a function without a name, with the place
 /// that it stands in.
@@ -143,13 +149,13 @@ impl Parameters {
 }
 
 impl Parameters {
-    /// The names of the functions that the script defines.
-    pub(crate) fn function_names(&self) -> &std::collections::HashSet<String> {
-        self.function_names.get_or_init(|| {
-            let mut names = std::collections::HashSet::new();
+    /// The names of the functions that the script defines, each with its first definition.
+    pub(crate) fn functions(&self) -> &std::collections::HashMap<String, Id> {
+        self.functions.get_or_init(|| {
+            let mut names = std::collections::HashMap::new();
             self.root.visit_preorder(&mut |t| {
                 if let InnerToken::T_Function { name, .. } = &*t.inner {
-                    names.insert(name.clone());
+                    names.entry(name.clone()).or_insert_with(|| t.id());
                 }
             });
             names
@@ -489,10 +495,11 @@ pub fn make_parameters_as(
         strict_quote_free_contexts: std::cell::RefCell::default(),
         list_heads: std::cell::RefCell::default(),
         status_substitutions: std::cell::RefCell::default(),
-        function_names: std::cell::OnceCell::default(),
+        functions: std::cell::OnceCell::default(),
         assigned_names: std::cell::OnceCell::default(),
         placed: std::cell::OnceCell::default(),
         associative_arrays: std::cell::OnceCell::default(),
+        variable_texts: std::cell::RefCell::default(),
     }
 }
 
