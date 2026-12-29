@@ -86,17 +86,12 @@ jobs:
       ${{ insert }}: ${{ matrix }} # yes this is valid, stfu.
       ${{ insert }}: ${{ needs.plan.outputs }}
       MISE_ENV: release
-      MISE_ENABLE_TOOLS: "${{ contains(matrix.target, 'android') && 'cross,android-sdk' || 'cross' }}"
+      MISE_ENABLE_TOOLS: "${{ contains(matrix.target, 'android') && 'cross,android-sdk' || contains(matrix.target, 'darwin') && 'cargo-zigbuild,zig' || 'cross' }}"
       ANDROID_SDK_ACCEPT_LICENSES: "1"
     steps:
       - *checkout
       - &mise
         uses: kjanat/mise-action@f60f3913dadcd73bd6bc07982ece93d705bf74bc # v6
-      - &bash
-        name: Install Bash
-        # macOS has Bash 3.2, and release.sh needs 4.4.
-        if: runner.os == 'macOS'
-        run: brew install bash
       - &target
         run: rustup toolchain install && rustup target add "${target:-wasm32-unknown-unknown}"
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -119,6 +114,25 @@ jobs:
           path: build/
           if-no-files-found: error
           retention-days: 7
+
+  # Linux builds the macOS binaries but can't run them. Rosetta runs the Intel one.
+  macos:
+    name: Smoke-test on macOS
+    needs: [plan, build]
+    runs-on: macos-26
+    timeout-minutes: 10
+    env: { "${{ insert }}": "${{ needs.plan.outputs }}" }
+    steps:
+      - *checkout
+      - uses: &download actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { pattern: "binary-*-apple-darwin", path: build, merge-multiple: true }
+      - run: |
+          oldest=$(sed -n 's/^MACOSX_DEPLOYMENT_TARGET = "\(.*\)"$/\1/p' .cargo/config.toml)
+          for target in aarch64-apple-darwin x86_64-apple-darwin; do
+            vtool -show-build "build/${target}/rshellcheck" | grep -E "^ *minos ${oldest:?}$"
+            chmod +x "build/${target}/rshellcheck"
+            .github/release/smoke.sh "${version}" "build/${target}/rshellcheck"
+          done
 
   bindings:
     name: Package bindings
@@ -143,7 +157,7 @@ jobs:
 
   assemble:
     name: Verify release files
-    needs: [plan, check, build, bindings]
+    needs: [plan, check, build, macos, bindings]
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     env:
@@ -152,7 +166,7 @@ jobs:
     steps:
       - *checkout
       - *mise
-      - uses: &download actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - uses: *download
         with: { pattern: "binary-*", path: build, merge-multiple: true }
       - uses: *download
         with: { name: bindings, path: dist }
@@ -285,7 +299,10 @@ jobs:
     steps:
       - *checkout
       - *mise
-      - *bash
+      - name: Install Bash
+        # macOS has Bash 3.2, and release.sh needs 4.4.
+        if: runner.os == 'macOS'
+        run: brew install bash
       - *payload
       - run: .github/release/release.sh wheel_test
 

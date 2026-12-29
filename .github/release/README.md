@@ -72,8 +72,8 @@ aliases described below.
    signature of that commit as verified. The workflow runs Rust tests and the
    behavior snapshot, builds and smoke-tests the 15 [native targets](release.sh),
    and tests the installable bindings. The builds use `Cargo.lock`, the Rust
-   toolchain of `rust-toolchain.toml`, pinned cross and Android toolchains, and at most
-   six concurrent target jobs.
+   toolchain of `rust-toolchain.toml`, pinned cross, Zig and Android toolchains, and at
+   most six concurrent target jobs.
 5. The workflow assembles the archives and distribution packages, scans the
    source with Syft for its SPDX SBOM and license inventory, and generates
    SHA-256 checksums. The publication job signs the payload with GitHub
@@ -91,14 +91,15 @@ build downloadable artifacts with the commit SHA in the archive names. Use
 `start-release.yml` to initiate a new release. For an existing immutable
 release, see [Resume registry publication](#resume-registry-publication).
 
-Every binary receives clean-script and diagnostic smoke tests, including version
-and exit status. Windows, macOS and x86 Linux binaries run natively. ARM Linux
-binaries run under QEMU from their cross image. Each Android binary runs under
-QEMU user mode with the Android 9 system libraries from its own cross image.
-FreeBSD binaries run in a FreeBSD 15.1 VM, the x86 one through its 32-bit
-compatibility libraries. The Rust release gate
-runs local behavior snapshots; the separate conformance workflow compares
-against the Haskell oracle.
+Every binary receives clean-script and diagnostic smoke tests, including
+version and exit status. Windows and x86 Linux binaries run natively.
+`cargo-zigbuild` builds the macOS binaries on Linux, and one Apple Silicon
+runner runs both, the Intel one through Rosetta 2. ARM Linux binaries run under
+QEMU from their cross image. Each Android binary runs under QEMU user mode with
+the Android 9 system libraries from its own cross image. FreeBSD binaries run
+in a FreeBSD 15.1 VM, the x86 one through its 32-bit compatibility libraries.
+The Rust release gate runs local behavior snapshots; the separate conformance
+workflow compares against the Haskell oracle.
 
 The release steps are the commands of `release.sh`, each run from this checkout
 as `.github/release/release.sh COMMAND`; the comment above each function says

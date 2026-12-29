@@ -75,6 +75,7 @@
               "plan",
               "check",
               "build",
+              "macos",
               "bindings",
               "assemble",
               "registry-payload"

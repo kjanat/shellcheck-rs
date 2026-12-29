@@ -28,6 +28,8 @@ identity() {
 	[[ $(gzip -dc "dist/rshellcheck-${LABEL}-source.tar.gz" | git get-tar-commit-id) == "$(git rev-parse HEAD)" ]] || fail "dist belongs to another commit"
 }
 checksums() { (cd dist && find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%P\0' | LC_ALL=C sort -z | xargs -0 sha256sum >../SHA256SUMS && mv ../SHA256SUMS .); }
+# The oldest macOS that the executables run on.
+oldest_macos() { yq -p toml -oy '.env.MACOSX_DEPLOYMENT_TARGET' .cargo/config.toml; }
 smoke() { .github/release/smoke.sh "${VERSION:?}" "$@"; }
 
 # check FILE TARGET: FILE is an executable of TARGET, static where the target allows it.
@@ -70,13 +72,13 @@ plan() {
 	if [[ ${publish} == true ]]; then verified "${commit}"; else label+=-dev.${commit::12}; fi
 	printf '%s\n' "version=${version}" "label=${label}" "commit=${commit}" "publish=${publish}" "registry_only=$([[ -n ${PUBLISH_EXISTING:-} ]] && echo true || echo false)" \
 		"matrix=$(jq -c '{include: [.[].target | {target: ., runner: (if test("windows") then (if startswith("aarch64") then "windows-11-vs2026-arm" else "windows-2025-vs2026" end)
-			elif test("darwin") then (if startswith("x86_64") then "macos-26-intel" else "macos-26" end) else "ubuntu-26.04" end)}]}' bindings/native/npm/platforms.json)" \
+			else "ubuntu-26.04" end)}]}' bindings/native/npm/platforms.json)" \
 		| tee -a "${GITHUB_OUTPUT:-/dev/null}"
 }
 
 # build TARGET: the binary and the completions it embeds in build/TARGET, smoke-tested where this runner can run it.
 build() {
-	local target=$1 tool=cargo key out bin ndk
+	local target=$1 tool=(cargo build) key out bin ndk
 	key=${target//-/_} bin=$(binary "${target}")
 	[[ -z $(git status --porcelain -- Cargo.toml Cargo.lock .cargo crates) ]] || fail "commit the source before a release build"
 	case ${target} in
@@ -86,10 +88,16 @@ build() {
 			[[ ${#ndk[@]} == 1 && -d ${ndk[0]} ]] || fail "${ANDROID_HOME}/ndk must hold one NDK: MISE_ENV=release mise install"
 			export "CARGO_TARGET_${key^^}_LINKER=${ndk[0]}/toolchains/llvm/prebuilt/linux-x86_64/bin/${target/armv7/armv7a}23-clang"
 			;;
-		*musl* | *freebsd*) tool=cross ;;
+		*darwin*)
+			# cargo-zigbuild reads it before Cargo sets it from .cargo/config.toml.
+			MACOSX_DEPLOYMENT_TARGET=$(oldest_macos)
+			export MACOSX_DEPLOYMENT_TARGET
+			tool=(cargo zigbuild)
+			;;
+		*musl* | *freebsd*) tool=(cross build) ;;
 		*) ;;
 	esac
-	"${tool}" build --release --locked -p rshellcheck --bin rshellcheck --target "${target}" --message-format=json-render-diagnostics >cargo.json
+	"${tool[@]}" --release --locked -p rshellcheck --bin rshellcheck --target "${target}" --message-format=json-render-diagnostics >cargo.json
 	# cross lets rustup print to this file too, so only its JSON lines count.
 	out=$(jq -Rr 'fromjson? | select(.reason? == "build-script-executed" and (.package_id | test("/crates/rshellcheck#"))).out_dir' cargo.json)
 	out=${out//\\//}
@@ -101,7 +109,7 @@ build() {
 	local arch=${target%%-*} emulator=(docker run --rm -i --security-opt seccomp=unconfined -v "${PWD}/build/${target}:/work:ro" --entrypoint)
 	arch=${arch/armv7/arm}
 	case ${target} in
-		*windows* | *darwin* | x86_64*musl | i686*musl) smoke "build/${target}/${bin}" ;;
+		*windows* | x86_64*musl | i686*musl) smoke "build/${target}/${bin}" ;;
 		*musl*) smoke "${emulator[@]}" "/usr/local/bin/qemu-${arch}" "ghcr.io/cross-rs/${target}:$(mise current cross)" /work/rshellcheck ;;
 		*android*) smoke "${emulator[@]}" /android-runner "ghcr.io/cross-rs/${target}:$(mise current cross)" "${arch}" /work/rshellcheck ;;
 		*) ;;
@@ -141,7 +149,7 @@ assemble() {
 # packages: from the archives in dist, one npm package and one Python wheel per platform and the npm launcher, each run once.
 packages() {
 	local work name target native os cpu tags arch packed macos install=()
-	work=$(mktemp -d) macos=$(yq -p toml -oy '.env.MACOSX_DEPLOYMENT_TARGET' .cargo/config.toml)
+	work=$(mktemp -d) macos=$(oldest_macos)
 	read -r os cpu < <(node -p 'process.platform + " " + process.arch')
 	while read -r name target native; do
 		mkdir -p "${work}/${name}/bin" && cp LICENSE "${work}/${name}/"
