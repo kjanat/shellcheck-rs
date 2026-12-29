@@ -10,6 +10,16 @@ script = "echo -e a"
 [fixed]
 script = "printf '%s\\n' a"
 
+# posh takes -n and prints -e.
+[[variant]]
+snippet = "echo -n a; echo"
+fixed   = "printf '%s\\n' a"
+
+[[variant.observe]]
+kind    = "stdout"
+snippet = "-n a\n\n"
+fixed   = "a\n"
+
 [[observe]]
 kind    = "stdout"
 snippet = "-e a\n"
