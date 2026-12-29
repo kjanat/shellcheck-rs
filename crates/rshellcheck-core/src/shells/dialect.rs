@@ -6,6 +6,7 @@ use crate::shells::any_sh::AnySh;
 use crate::shells::bash::Bash;
 use crate::shells::bosh::Bosh;
 use crate::shells::brush::Brush;
+use crate::shells::bsd_sh::BsdSh;
 use crate::shells::builtins::Builtins;
 use crate::shells::busybox::Busybox;
 use crate::shells::dash::Dash;
@@ -122,7 +123,8 @@ impl Dialect {
     /// The answers of this shell.
     pub(crate) fn shell(self) -> &'static dyn shell::Shell {
         match self {
-            Self::Sh | Self::FreebsdSh | Self::NetbsdSh => &AnySh,
+            Self::Sh => &AnySh,
+            Self::FreebsdSh | Self::NetbsdSh => &BsdSh,
             Self::Bash => &Bash,
             Self::Dash => &Dash,
             Self::Ksh => &Ksh,
@@ -159,12 +161,6 @@ impl Dialect {
     /// Its commands, flags, options and variables. `None` for bash and ksh93.
     pub(crate) fn builtins(self) -> Option<&'static Builtins> {
         self.shell().builtins()
-    }
-
-    /// Whether `echo` takes `-letters` where POSIX has no flags. FreeBSD and NetBSD `sh` take one
-    /// `-n` or `-e`, and print `-E` and `-ne`.
-    pub(crate) fn takes_echo_flag(self, letters: &str) -> bool {
-        matches!(self, Self::FreebsdSh | Self::NetbsdSh) && matches!(letters, "n" | "e")
     }
 
     /// Whether the shell has a command that is not in POSIX.

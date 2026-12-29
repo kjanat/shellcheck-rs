@@ -1,5 +1,6 @@
 //! What dash has and does.
 use crate::shells::builtins::Builtins;
+use crate::shells::builtins::EchoFlags;
 use crate::shells::builtins::Options;
 use crate::shells::feature::Feature;
 use crate::shells::feature::Support;
@@ -22,7 +23,7 @@ const BUILTINS: Builtins = Builtins {
         ("umask", "S"),
         ("unset", "fv"),
     ],
-    echo_flags: "n",
+    echo_flags: EchoFlags::AnyOf("n"),
     set_flags: "CEIVabefimnosuvx",
     set_options: Options::Only(&[
         "allexport",

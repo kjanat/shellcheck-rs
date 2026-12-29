@@ -1,5 +1,6 @@
 //! What osh has and does.
 use crate::shells::builtins::Builtins;
+use crate::shells::builtins::EchoFlags;
 use crate::shells::builtins::Options;
 use crate::shells::feature::Feature;
 use crate::shells::feature::Support;
@@ -41,7 +42,7 @@ const BUILTINS: Builtins = Builtins {
         ("umask", "Sp"),
         ("unset", "fv"),
     ],
-    echo_flags: "ne",
+    echo_flags: EchoFlags::AnyOf("ne"),
     set_flags: "CEOaefhnouvx",
     set_options: Options::Only(&[
         "allexport",

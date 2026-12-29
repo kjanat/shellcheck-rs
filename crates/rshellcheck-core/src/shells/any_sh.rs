@@ -1,5 +1,6 @@
 //! What a script for `sh` can rely on.
 use crate::shells::builtins::Builtins;
+use crate::shells::builtins::EchoFlags;
 use crate::shells::builtins::Options;
 use crate::shells::feature::Feature;
 use crate::shells::feature::Support;
@@ -8,11 +9,9 @@ use crate::shells::shell::Shell;
 
 /// `sh`, which can be any of these shells: dash, bash, ksh93, busybox and others go by that name. It gets
 /// the answer that is safe for all.
-///
-/// FreeBSD and NetBSD `sh` get the same, as no run has these details of them.
 pub struct AnySh;
 
-const BUILTINS: Builtins = Builtins {
+pub const BUILTINS: Builtins = Builtins {
     commands: &[],
     flags: &[
         ("cd", "LP"),
@@ -25,7 +24,7 @@ const BUILTINS: Builtins = Builtins {
         ("umask", "S"),
         ("unset", "fv"),
     ],
-    echo_flags: "",
+    echo_flags: EchoFlags::None,
     set_flags: "abCefhmnuvxo",
     set_options: Options::Only(&[
         "allexport",

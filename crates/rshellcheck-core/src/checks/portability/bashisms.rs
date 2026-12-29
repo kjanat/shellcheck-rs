@@ -57,6 +57,7 @@ use crate::script::tree::InnerToken::TC_Binary;
 use crate::script::tree::InnerToken::TC_Unary;
 use crate::script::tree::Token;
 use crate::shells::builtins::Builtins;
+use crate::shells::builtins::EchoFlags;
 use crate::shells::feature::Feature;
 use crate::shells::known_variables::BASH_DYNAMIC_VARIABLES;
 use crate::shells::known_variables::BASH_VARIABLES;
@@ -531,14 +532,13 @@ fn check_echo(p: &Parameters, words: &[Token], out: &mut Out) {
     let Some(letters) = flag_letters(arg).filter(|l| l.chars().all(|c| "eEsn".contains(c))) else {
         return;
     };
-    let Some(taken) = p.dialect.builtins().map(|b| b.echo_flags) else {
+    let Some(flags) = p.dialect.builtins().map(|b| b.echo_flags) else {
         return;
     };
-    if taken.is_empty() {
-        if !p.dialect.takes_echo_flag(&letters) {
-            warn_msg(out, p, arg.id(), 3037, "echo flags are");
-        }
-    } else if !letters.chars().all(|c| taken.contains(c)) {
+    if flags.take(&letters) {
+        return;
+    }
+    if let EchoFlags::AnyOf(taken) = flags {
         let taken: Vec<String> = taken.chars().map(|c| format!("-{c}")).collect();
         let taken = taken.join(" and ");
         warn_msg(
@@ -548,6 +548,8 @@ fn check_echo(p: &Parameters, words: &[Token], out: &mut Out) {
             3036,
             &format!("echo flags besides {taken}"),
         );
+    } else {
+        warn_msg(out, p, arg.id(), 3037, "echo flags are");
     }
 }
 
