@@ -26,7 +26,119 @@ rg --max-count 1 '^//! .*ShellCheck\.' crates
 ```
 
 Ported functions mostly have the Haskell name in snake_case, so you can search
-for it. Put code where it fits best: the map only shows where it is today.
+for it. The map only shows where code is today. [Layout](#layout) says where it
+belongs.
+
+## Layout
+
+The checker is `crates/rshellcheck-core/src`. Each folder answers one question.
+Put new code where it belongs here.
+
+```text
+shells/              What can each shell do?
+  feature.rs           everything that shells differ in, as the enum `Feature`
+  shell.rs             the trait `Shell`: what each shell answers
+  bash.rs, zsh.rs, …   one file per shell, with its features and its behavior
+  dialect.rs           the names of the shells, and the choice by name
+  validity.rs          what the recorded runs of each shell showed
+
+script/              What does the script say?
+  tree.rs              the parsed script
+  parser/              text to tree
+  literals.rs          the text of a word
+  commands.rs          a command's name, options and arguments
+  which_shell.rs       the shell that the script is for
+  editor_config.rs     the directives in an EditorConfig file
+
+facts/               What is true about this script?
+  command_effects.rs   the variables that a command sets or reads
+  expansions.rs        what is inside `${..}`
+  words.rs             what a word can become: wildcards, quotes and splitting
+  variables.rs         where each variable is set and used
+  compared_values.rs   whether a value can equal two constants, one after the other
+  one_sided_variables.rs  the variables that are only set, or only read
+  prefix_assignments.rs  what `x=1` in front of a command comes too late for
+  quotes_in_values.rs  the variables with quotes in their value
+  scopes.rs            what is left of a variable after a subshell or function
+  places.rs            what a command or word is in, and whether it always runs
+  redirections.rs      where a command reads its input and writes its output
+  numbers.rs           what is a number, and which kind
+  positional_parameters.rs  which functions use `$1`, `$2`, ..
+  functions_and_aliases.rs  which ones there are, and what uses them too early
+  subshells_with_tests.rs  the subshells that hold only tests
+  returned_status.rs   whether a function returns the status of a command
+  unread_status.rs     the commands whose status nobody reads
+  control_flow.rs      which code runs after which
+  data_flow.rs         what is in each variable when that code runs
+  arrays.rs            which variables are arrays, and where one is used as text
+  assignment_targets.rs  what an assignment in an arithmetic expression can set
+  set_and_shopt.rs     the options that the script sets
+  errexit.rs           where `set -e` does nothing
+  traps.rs             what a `trap` sets, and what changes before it runs
+  cleanup_traps.rs     which traps clean up, and when
+  context.rs           all of the above for one script, for the checks
+
+checks/              What is wrong with it?
+  quoting/  variables/  conditions/  commands/  loops/
+  pipes/  functions/  arithmetic/  portability/
+  finding.rs           a finding and its fix
+  registry.rs          all checks, in the order in which they run
+  optional.rs          the checks that a user can turn on
+
+report/              How do we tell the user?
+  places.rs            where a finding is in the script
+  turned_off.rs        the findings that a directive or an option turns off
+  codes_per_shell.rs   the findings that say nothing about this shell
+  syntax_errors.rs     how a syntax error reads
+  order.rs             the order of the findings
+```
+
+Three kinds of files stay next to the folders: the public types that all folders
+use (`interface.rs`), the function that runs the steps in order (`checker.rs`), and tools that
+know nothing about shell scripts, such as the hasher.
+
+### Rules
+
+1. A folder uses only itself, the folders above it in this list and the files
+   next to the folders.
+2. A check decides and reports. It never works out a fact itself: it asks
+   `facts/`. If the fact is missing, add it there.
+3. Each fact has one place. Search for it before you write a function. If two
+   places answer the same question, remove one.
+4. A file in `checks/` holds one problem and is named after it, such as
+   `quoting/unquoted_variable.rs`. Checks on one command share a file, such as
+   `commands/find.rs`. The codes stand at the top and the tests at the bottom.
+5. No file is named `common`, `lib`, `utils`, `data` or `extensions`. The crate's
+   own `lib.rs` is the only exception.
+6. Code that only serves the comparison with ShellCheck is in
+   `crates/conformance`.
+
+### Shells
+
+- Only `shells/` names a shell. Other code never asks `shell == Ksh`. Message
+  texts and tests may name one.
+- What a shell **has** is data: the enum `Feature` names each feature, and the
+  shell says for each one whether it has it, and since or until which version.
+  Anything that someone could want to compare between shells is a feature, so that
+  one loop can compare them all.
+- What a shell **does** in its own way is a method of the trait `Shell`. zsh reads
+  `${(U)name}` in other steps than bash, so each has its own `read_expansion`.
+  Shells that take the same steps call the same function.
+- A method hides what it does. If it reads something that only some shells have,
+  that is a feature too.
+- No function has a branch per shell. If one grows them, make it a method.
+- Every shell answers for every feature and every method. Neither has a default, so that a
+  new one doesn't compile until each shell has an answer.
+- A shell has one implementation for all its versions. What differs between them
+  is in a struct of its own in the file of that shell, which says since or until
+  which version something holds. There is no `Bash52` next to a `Bash53`.
+- One `match` turns the name of a shell into its implementation. There is no
+  second one.
+- A shell can start from the answers of a related one and list what differs. Do
+  that only if both were run.
+- Handle a difference once, as early as possible. `facts/places.rs` knows that
+  bash runs the `read` of `echo a | read x` in a subshell and ksh doesn't. A check
+  only asks whether a command runs in a subshell.
 
 ## Tests
 

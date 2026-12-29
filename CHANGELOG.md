@@ -19,11 +19,22 @@
 - SC9003, an error for a bash script that ShellCheck accepts and bash refuses,
   such as `git[ "$a"`, `a | then b`, `a=(1 (2 3))` and `[[ $a -xz $b ]]`.
   `ParsedScript::syntax_error` returns it too.
+- SC9003 also reports `coproc f() { a; }`: in bash a coprocess can't define a function.
+- SC9004, an error for an assignment to something that is no variable, as in `$((n % 2 = 0))`.
+- SC9005, an error for text behind a name that no shell can expand, as in `${a b}` and `${a!}`.
+- SC9006, a warning for an index in an index next to a `$` expansion, as in `$((a[b[0]] + $i))`. Bash 5.2 to
+  5.3.2 stops there, and at `[[ a[b[0]] -gt 1 ]]`. Write `a[$((b[0]))]`, which the
+  shell reads before the rest.
+- `DetailedParse::here_documents` has the place of the word and the text of each here document.
+- `rshellcheck_core::cfg::build_graph_as` and `cfg_analysis::analyze_control_flow_as` take the dialect
+  of the script. The functions without `_as` always read the variable names of bash.
 - The Go installer has the command `rshellcheck`:
   `go install github.com/kjanat/shellcheck-rs/go/v2/cmd/rshellcheck@latest`.
   `cmd/shellcheck` still installs it as `shellcheck`.
 - The Go WASM binding has the package `rshellcheck`:
   `github.com/kjanat/shellcheck-rs/bindings/wasm/go/v2/rshellcheck`.
+- Each `@rshellcheck/rshellcheck-<os>-<cpu>` package exports its executable, so
+  `import.meta.resolve('@rshellcheck/rshellcheck-linux-x64')` finds it.
 
 ### Changed
 
@@ -31,8 +42,34 @@
   `Option<LiteralText>`, a length and a hash, and no longer an `Option<String>`.
   Code that names the old type must change. The value is still `None` in every
   state that a caller gets.
+- `rshellcheck_core::parser::parse_config` reads an rc file, with the same code as the directives in
+  a script. In the crate `rshellcheck`, `rc::Config`, `rc::merge_into` and `rc::parse_contents` are
+  gone. `RcDirectives` is in `ParseSpec::rc`, `CheckSpec::rc` takes the place of
+  `rc_annotations`, `rc_notes` and `rc_problems`, and `RcParseNote` and `RcParseProblem` are gone:
+  its notes are of the type `ParseNote`.
+- `read_disable_list`, `unknown_disable_value_message`, `shell_for_executable` and
+  `SUPPORTED_SHELL_DIALECTS` of `rshellcheck-core` are no longer public.
+- The modules `analytics`, `analyzer_lib`, `ast_lib`, `data`, `dialect_policy` and `checks::shell_support`
+  of `rshellcheck-core` are gone, and `analytics::analyze` is `checks::registry::analyze`.
+  What they held is now in `shells` (what each shell can do), `script` (the text and its tree),
+  `facts` (what is true about a script), `checks` and `report`. For example,
+  `analyzer_lib::Parameters` is `facts::context::Parameters`, `ast_lib::get_literal_string` is
+  `script::literals::get_literal_string` and `dialect_policy::Policy` is
+  `report::codes_per_shell::Policy`, whose `keeps` is now `includes`.
+- `Dialect::has(Feature::DoubleBrackets)` takes the place of `Dialect::has_double_brackets()` and the
+  other functions like it. `Feature` in `shells::feature` names everything that shells
+  differ in, and `Dialect::support` says since or until which version a shell has it.
+- `CFGParameters::cf_pipefail` is gone, since nothing read it.
+- `CFGParameters::cf_last_commands` takes the place of `cf_lastpipe`, and
+  `Parameters::last_commands` that of `Parameters::has_lastpipe`. They know for each pipeline
+  where its last command runs.
 - The Go installer says to try again later when the binaries of a new version are
   not there yet. `go install` can find a version before its release is built.
+- `binaryPath()` of `@kjanat/rshellcheck` returns a `URL` in place of a file path. Pass it
+  to `fileURLToPath` for `spawnSync`. It resolves the platform package like an import:
+  through `node_modules`, or in a browser through an import map. Outside Node.js it needs
+  the `platform` and `arch` arguments.
+- `@kjanat/rshellcheck` needs Node.js 22.18 or later in the 22 line, or 24.2 and later.
 
 ### Deprecated
 
@@ -41,6 +78,21 @@
 
 ### Fixed
 
+- A variable has a value behind `command read x`, `command export x=5`, `export "x=$y"`, `read "x[1]"` and
+  their like, so SC2154 no longer reports it and SC2086 knows that it changed. In
+  `read -r -d x y`, only `y` gets one. `export 'x'` uses `x`, so SC2034 no longer reports it.
+- SC2324 also reports `x+=1` behind `declare`, `local` and `typeset`.
+- SC3040 no longer reports `set -o emacs` and `set -o vi` in yash. Yash and ksh take the start of an
+  option for the whole name, as in `set -o errex`, and refuse `set -o er` in yash, which fits two.
+- SC3053 to SC3060 no longer report a line of its own in the text of `${a:-..}`. SC3054 also reports an
+  index with a line break in it.
+- A function without a name in zsh, such as `() { local x=(1 2); }`, has arguments and local variables
+  of its own.
+- SC9002 is silent where `((0))` or `[[ .. ]]` can end the script between two `trap` commands
+  with `set -e`.
+- A word in a test can end with a bracket, as in `[[ a[b[0]] -gt 1 ]]` and `[[ $x = *\] ]]`. These gave a
+  syntax error.
+- The `#!` line of a sourced file no longer sets options, such as `-e`, for the script that sources it.
 - The `rshellcheck` API documentation builds on docs.rs again. Rustdoc read
   `<file>` in an example of terminal output as an unclosed HTML tag.
 - A wrong `[ .. ]` test, such as `[ $a eq 0 ]`, `[ -f x]` or `[ a ] b`, no longer hides
@@ -84,8 +136,8 @@
   a script a second time, as ShellCheck does, and gave the errors of that. So
   `if true; th\` and `en echo ok` gave "Expected 'then'" instead of "Couldn't find 'fi'",
   and `[[ $1 == ]]b` blamed the `==` instead of the end, where the `]]` is missing.
-- `$((1 ? (2 + 3) = 4 : 5))` gets the errors of ShellCheck again. Bash and dash refuse an
-  assignment to anything but a variable.
+- `$((1 ? (2 + 3) = 4 : 5))` gets SC9004, and no errors about a subshell. `$((x$n = 2))` in every
+  shell, `$(($n[0] = 2))` and `$((c ? a = 1 : 2))` in ksh are read as expressions.
 - A test with a dash of a word processor, as in `[ "$1" –eq 1 ]`, gets SC1100 at the dash. It got
   "Expected test to end here". `[ – = "$x" ]` compares a text, and has no error.
 - `[ -é "$x" ]` and `[ "$x" -éq 1 ]` get SC2058 and SC2057 for an unknown operator, and no longer a
@@ -277,6 +329,69 @@
   memory. The file `src/history.sh` of ble.sh takes 0.6 s and 139 MiB, down from
   6 s and 477 MiB. So does a long chain of functions that call each other. A `case`
   with thousands of branches takes less time.
+- A script with a function that sets many variables and is called many times is checked much faster.
+  With 800 variables and 20 calls it takes 0.6 seconds instead of 40.
+- SC2034 and SC2154 know a variable that the script reaches through its name: with `declare -n`, or
+  in a function that uses `local -n r=$1`, `${!1}`, `printf -v "$1"`, `read "$1"` or `eval`. For
+  `f() { printf -v "$1" %s 5; }; f x; echo "$x"`, SC2154 said that `x` is not assigned.
+- SC2128, SC2178 and SC2179 follow the script as it runs. A function can write an array of its
+  caller, a subshell has its own copy, and `shopt -s localvar_inherit` gives `local a` the array.
+- The text of a here document starts and ends where the shell has it, also with a line feed in
+  `$( )`, backticks or an expression on the line of the `<<`.
+- A name can hold any letter where the shell takes it: `日=1` and `for 日 in a` in ksh, yash and zsh.
+- `A=>file cmd` is an empty assignment with a redirection. The parser refused it.
+- The checks that ask what a variable holds see it for each caller of a function. Where one caller
+  has it as a `local`, SC2128 and SC2178 no longer lose the array of another, and SC2086 is gone if
+  each caller has a number.
+- SC3054 also reports an array in an expression, as in `$((a[1] + 1))`, in a script for `sh`, `dash`
+  or busybox.
+- SC2119 and SC2120 count `$1` in the redirections of a function, as in `f() { a; } >"$1"`.
+- SC2288 no longer reports `>file [ a = b ]` and `A=1 [ a = b ]`, which are tests.
+- SC2001 looks at each line of a `sed` script, and SC2072 at each line of a value.
+- SC2146 and SC2156 know each shell that `find` can run, and each test that `find` has.
+- `$((echo – foo) )` no longer gets SC1100. It is a subshell, and the dash is text.
+- A letter outside ASCII or a no-break space in an rc file gives the same error as in a directive.
+- `--enable=clarify-parse-errors` also says more where SC1072 has "Unexpected .".
+- Every check and the parser ask what the shell of the script itself does. `mksh`, `oksh` and `loksh`
+  were checked as `ksh`, `zsh`, `osh` and `brush` as `bash`, and `yash`, `posh` and `bosh` as `sh`.
+  So SC2030 and SC2031 now report `echo a | read -r x; echo "$x"` in `mksh`, and no longer in `zsh`.
+- `f() echo hi` and `f() [[ $1 ]]` are valid in `dash`, `ksh`, `zsh`, `mksh`, `bosh` and busybox,
+  where they run. So are `&;` in `zsh`, `ksh` and `bosh`, and a `!` alone in `zsh`, `ksh` and `bosh`.
+- SC3040 also reports the options of bash that `zsh` refuses, such as `set -o posix`.
+- SC3059 also reports `${a^}` in `ksh`, which refuses the whole script for it.
+- SC2154 and SC2034 read the code that `eval` gets, as in `eval 'm=1'; echo "$m"`.
+- SC2154 and SC2034 use the name that a variable holds at that place. For
+  `n=x; n=y; printf -v "$n" 5; echo "$x"`, SC2154 said nothing, though only `y` is set. The same
+  goes for a name from a subshell, from one element of an array, or behind `declare +n`.
+- `${x:=value}` gives `x` that value where it is empty. SC2086 no longer reports `$x` in
+  `x=; : "${x:=5}"; echo $x`, and does in `x=5; [ "$1" ] && x=; : "${x:=a b}"; echo $x`.
+- SC9006 and SC2190 look at what `a` is at that place. One `local -A a` in a function no longer makes
+  SC2190 report every `a=(1 2)` in the script, or hides an SC9006.
+- SC2154 and SC2034 read the text that `echo` and `printf` give, as in
+  `eval "$(printf '%s=5' "$name")"`.
+- SC2154 and SC2034 know the variables of zsh, such as `match`, `path`, `status` and `funcstack`, and
+  those that only ksh, mksh, yash or posh has.
+- `declare "$n=new"` only sets the variable that `n` names, so SC2034 still reports the value that it had.
+  `export "$n"`, `declare -p "$n"` and `declare "$n+=new"` use it.
+- `test -v x` uses `x`, as `[ -v x ]` does, so SC2034 no longer reports it.
+- `set -m "$(..)"` switches the option after the shell expanded its words, for SC2030 and SC2031.
+- zsh runs a function without a name right away, as in `() { echo "$1"; } a` and `function { a; }`. Both were
+  syntax errors here.
+- `set --errexit`, `set --allexport` and their short forms, such as `set --err`, set the option in `ksh` and
+  `yash`.
+- A brace expansion as a command, as in `{echo,hi} there`, is valid where the shell has them. ShellCheck and
+  the parser refused the script. Braces in braces, as in `{$({$(..)})}`, no longer take seconds to read.
+- zsh closes a group without a `;`, as in `f() { echo hi }`, and has `{ ..; } always { ..; }`. Both were syntax
+  errors here.
+- `{}` as the name of a command, as in `{} 2>/dev/null`, no longer ends the parse. Each shell reads
+  it, and SC2288 reports it. Empty bodies such as `{ }`, `( )`, `do done` and `then fi`, empty
+  conditions such as `while do`, and a `;` right after `then` or `do` are errors only in the shells
+  that refuse them. `mksh` and `yash` take `f() { }`, and `zsh` and `ksh` take `then ;`.
+- SC2030 and SC2031 also report a pipeline above `shopt -s lastpipe`, and one with `set -m`, where
+  bash runs the last command in a subshell.
+- SC9002 also reports a script whose EXIT trap calls a function that a later `finish() { :; }`
+  replaces. It is silent when a function that the script calls sets the EXIT trap, and when the
+  function in the trap cleans up through another one.
 
 ## [2.0.0] - 2026-12-12
 

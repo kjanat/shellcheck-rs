@@ -18,7 +18,7 @@ need neither `gh` nor network access.
 
 ```yaml
 - repo: https://github.com/kjanat/actionlint
-  rev: v1.17.0
+  rev: v1.17.1
   hooks:
     - id: actionlint-shellcheck
       additional_dependencies:
@@ -119,7 +119,8 @@ two failures.
 ## Development
 
 ```sh
-cd go && go vet ./... && go test -race ./...
+go -C go vet ./... && \
+go -C go test -race ./...
 ```
 
 To verify every real release archive with network blocked for `gh`, first

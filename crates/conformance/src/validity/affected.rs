@@ -392,7 +392,7 @@ source = { kind = "image" }
             .split_once("\n[[cell]]\nshell = \"netbsd-sh\"")
             .unwrap();
         repo.change(crate::validity::MATRIX, kept);
-        assert!(!repo.since_base().contains(&"netbsd-sh:11".to_string()));
+        assert!(!repo.since_base().iter().any(|cell| cell == "netbsd-sh:11"));
     }
 
     #[test]

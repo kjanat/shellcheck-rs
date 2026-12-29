@@ -3,6 +3,9 @@ allow-panic-in-tests  = true
 allow-unwrap-in-tests = true
 doc-valid-idents      = ["CheckStyle", "EditorConfig", "SC1xxx", "SC2xxx", "ShellCheck", ".."]
 
+# A regular expression has memory to work in, and its text never changes.
+ignore-interior-mutability = ["regex::Regex"]
+
 # A test runs the conformance commands inside the CI job that tests them. Asked directly, it would
 # write annotations and step outputs into that job.
 disallowed-methods = [

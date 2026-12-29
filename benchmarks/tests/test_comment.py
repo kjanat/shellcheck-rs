@@ -1,6 +1,6 @@
 """The Bench comment on pull requests: `.github/scripts/bench-comment.jq` and
 `.github/scripts/bench-comment.sh`. The script runs with the real `gh`, which talks
-to a small GitHub on a socket, and with the real report command."""
+to a small GitHub on a socket."""
 
 import contextlib
 import io
@@ -22,6 +22,7 @@ from urllib.parse import parse_qs, urlsplit
 import numpy as np
 
 from bench.analyze import analyze
+from bench.report import actions_summary
 from bench.schema import Precheck, Round, Samples, Scenario
 from tests.test_memory import MIB, SELFTEST_ORDERS, _synthetic_run
 
@@ -407,12 +408,9 @@ class PostTests(unittest.TestCase):
         (self.root / "config.yml").write_text(
             f"http_unix_socket: {self.root / 'socket'}\n"
         )
-        # The real one downloads its settings, and no test may depend on that.
-        kprint = self.root / "kprint"
-        kprint.write_text("#!/bin/sh\nexec cat\n")
-        kprint.chmod(0o755)
         write(self.root, results("same"))
         (self.root / "report.md").write_text(json.loads(measured("same"))[2])
+        (self.root / "summary.md").write_text(actions_summary(self.root, ARTIFACT_URL))
 
     def run_script(self, *arguments: str, result: str = "success") -> None:
         done = subprocess.run(
@@ -420,7 +418,6 @@ class PostTests(unittest.TestCase):
             cwd=ROOT,
             env={
                 **os.environ,
-                "PATH": f"{self.root}:{os.environ['PATH']}",
                 "GH_CONFIG_DIR": str(self.root),
                 "GH_TOKEN": "token",
                 "GITHUB_REPOSITORY": "kjanat/shellcheck-rs",
@@ -476,7 +473,7 @@ class PostTests(unittest.TestCase):
             body = self.github.body(bench)
             self.assertEqual(body.count("These numbers are old"), 1)
             self.assertIn("OLD NUMBERS", body)
-            self.assertIn(f"[A newer run]({RUN_URL}) measures `{HEAD[:12]}`", body)
+            self.assertIn(f"[the newer run]({RUN_URL}) for `{HEAD[:12]}`", body)
             self.assertLess(
                 body.index("These numbers are old"), body.index("OLD NUMBERS")
             )
@@ -506,7 +503,7 @@ class PostTests(unittest.TestCase):
             self.assertIn(f"**No result** for `{HEAD[:12]}`: the benchmark did", body)
             self.assertIn(RUN_URL, body)
 
-    def test_results_that_master_cannot_read_become_a_link(self):
+    def test_results_that_cannot_be_read_become_a_link(self):
         run, summary = results("same")
         write(self.root, (run, {**summary, "version": 99}))
         unknown = self.posted()
@@ -521,7 +518,7 @@ class PostTests(unittest.TestCase):
             self.assertEqual(body.count("## PR #7"), 1)
 
     def test_a_missing_full_report_keeps_the_headline(self):
-        (self.root / "report.md").unlink()
+        (self.root / "summary.md").unlink()
         body = self.posted()
         self.assertIn("matches master exactly on 1 workload", body)
         self.assertIn("The full report could not be shown here", body)
@@ -536,10 +533,10 @@ class WorkflowTests(unittest.TestCase):
             name = str(file.relative_to(ROOT))
             self.assertTrue(any(fnmatch(name, pattern) for pattern in patterns), name)
 
-    def test_the_comment_job_also_runs_after_a_failure(self):
-        job = WORKFLOW.read_text().split("\n  comment:\n", 1)[1]
-        self.assertRegex(job, r"\n    if: \$\{\{ !cancelled\(\) && ")
-        self.assertIn("RESULT: ${{ needs.measure.result }}", job)
+    def test_the_comment_is_also_written_after_a_failure(self):
+        step = WORKFLOW.read_text().split("- name: Comment results\n", 1)[1]
+        self.assertRegex(step, r"\n        if: \$\{\{ !cancelled\(\) && ")
+        self.assertIn("RESULT: ${{ job.status }}", step)
 
 
 if __name__ == "__main__":

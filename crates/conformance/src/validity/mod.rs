@@ -24,7 +24,7 @@ pub const MATRIX: &str = "validity/matrix.toml";
 pub const SPECS: &str = "validity/specs";
 pub const OUTCOMES: &str = "validity/outcomes.toml";
 pub const REPORT: &str = "validity/REPORT.md";
-pub const RULES: &str = "crates/rshellcheck-core/src/dialect_rules.rs";
+pub const RULES: &str = "crates/rshellcheck-core/src/shells/recorded_outcomes.rs";
 pub const DOCKERFILES: &str = "docker/shells";
 pub const REGISTRY: &str = "ghcr.io/kjanat/shellcheck-rs";
 pub const SOURCE_URL: &str = "https://github.com/kjanat/shellcheck-rs";
@@ -43,7 +43,7 @@ pub enum Step {
     Cells,
     /// Print the ids of the cells whose image must be built as a JSON array.
     Affected,
-    /// Write the added dialects' outcomes to `dialect_rules.rs`.
+    /// Write the added dialects' outcomes to `recorded_outcomes.rs`.
     Rules,
 }
 

@@ -42,6 +42,7 @@ mod oracle;
 mod oracle_script;
 mod port;
 mod real_scripts;
+mod recent;
 mod schemas;
 mod script_files;
 mod shells;
@@ -49,6 +50,7 @@ mod snapshot;
 mod syntax_errors;
 mod unanswered;
 mod validity;
+mod workers;
 #[cfg(test)]
 mod workflow;
 
@@ -65,7 +67,6 @@ use clap::Parser;
 use clap::ValueEnum;
 use rshellcheck::formatter::fixer;
 use rshellcheck::formatter::json1;
-use rshellcheck::options::parse_dialect;
 use rshellcheck_core::interface::CheckSpec;
 use rshellcheck_core::interface::NoExternalSources;
 use rshellcheck_core::interface::PositionedComment;
@@ -208,7 +209,14 @@ pub fn port_keys(
     filename: &str,
     shell: Option<&str>,
 ) -> Result<Vec<CommentKey>, String> {
-    port_keys_with(script, filename, shell, &[])
+    thread_local! {
+        static LATEST: recent::Recent<Result<Vec<CommentKey>, String>> =
+            const { recent::Recent::new() };
+    }
+    let ask = || Some(port_keys_with(script, filename, shell, &[]));
+    LATEST
+        .with(|latest| latest.answer(script, filename, shell, ask))
+        .unwrap_or_else(|| Err("no answer".to_string()))
 }
 
 /// As [`port_keys`], with optional checks enabled — what `--enable` passes.
@@ -245,7 +253,7 @@ fn port_comments(
     let result = rshellcheck_core::checker::check_script_as(
         Rc::new(NoExternalSources),
         &spec,
-        shell.and_then(parse_dialect),
+        shell.and_then(rshellcheck_core::Dialect::from_name),
     );
     result.comments
 }
@@ -625,7 +633,7 @@ fn audit(args: &Args) -> Result<bool, String> {
             fuzz::sample_scripts(&scripts.clone(), args.fuzzing.seed, args.fuzzing.iterations);
         scripts.extend(generated);
         for script in &scripts {
-            for site in rshellcheck_core::parser::audit_commitment_backtracks("-", script) {
+            for site in rshellcheck_core::script::parser::audit_commitment_backtracks("-", script) {
                 let e = sites.entry(site).or_insert_with(|| (0, script.clone()));
                 e.0 += 1;
                 if script.len() < e.1.len() {

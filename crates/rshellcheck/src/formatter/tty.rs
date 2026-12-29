@@ -34,15 +34,6 @@ pub struct WikiEntry {
     message: String,
 }
 
-const fn severity_text(sev: Severity) -> &'static str {
-    match sev {
-        Severity::ErrorC => "error",
-        Severity::WarningC => "warning",
-        Severity::InfoC => "info",
-        Severity::StyleC => "style",
-    }
-}
-
 fn rank_error(c: &PositionedComment) -> (char, Severity, i64) {
     let rank = if UNINTERESTING.contains(&c.comment.code) {
         'Z'
@@ -71,7 +62,7 @@ fn cute_indent(c: &PositionedComment) -> String {
     format!(
         "{indent}{arrow} SC{} ({}): {}",
         c.comment.code,
-        severity_text(c.comment.severity),
+        c.comment.severity.as_str(),
         c.comment.message
     )
 }
@@ -173,7 +164,7 @@ pub fn render_file(
         out.push_str(&color("source", &line));
         out.push('\n');
         for c in &group {
-            out.push_str(&color(severity_text(c.comment.severity), &cute_indent(c)));
+            out.push_str(&color(c.comment.severity.as_str(), &cute_indent(c)));
             out.push('\n');
         }
         out.push('\n');

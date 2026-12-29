@@ -8,8 +8,8 @@
 # the list worth working from, rather than a coverage percentage.
 #
 # Run it scoped, not whole-tree: 7499 mutants at ~10s each is days, not hours.
-# `mise run mutants -- --file crates/rshellcheck-core/src/ast_lib.rs`, or
-# `-- --shard k/n` to sweep the lot across runs. Paths in filters are relative
+# `mise exec -- mutants --file crates/rshellcheck-core/src/facts/words.rs`, or
+# `--shard k/n` to sweep the lot across runs. Paths in filters are relative
 # to the repository root, which is what the tool prints.
 
 # The harness is not the thing under test. Mutating the comparison logic in

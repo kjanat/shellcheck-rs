@@ -38,9 +38,8 @@ fn attr(name: &str, value: &str) -> String {
 
 const fn severity(sev: Severity) -> &'static str {
     match sev {
-        Severity::ErrorC => "error",
-        Severity::WarningC => "warning",
-        _ => "info",
+        Severity::StyleC => Severity::InfoC.as_str(),
+        named => named.as_str(),
     }
 }
 

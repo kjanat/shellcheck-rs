@@ -14,11 +14,12 @@ use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::ops::Range;
 
-use rshellcheck_core::ast::Id;
-use rshellcheck_core::ast::InnerToken;
-use rshellcheck_core::ast::Token;
-use rshellcheck_core::ast_lib::get_literal_string;
-use rshellcheck_core::parser::ParseOutput;
+use rshellcheck_core::Severity;
+use rshellcheck_core::script::literals::get_literal_string;
+use rshellcheck_core::script::parser::ParseOutput;
+use rshellcheck_core::script::tree::Id;
+use rshellcheck_core::script::tree::InnerToken;
+use rshellcheck_core::script::tree::Token;
 
 use super::Deviation;
 use super::FATAL_PARSE_CODES;
@@ -85,12 +86,34 @@ impl Difference<'_> {
     }
 
     fn parsed(&self) -> ParseOutput {
-        rshellcheck_core::parser::parse_script_with(
+        rshellcheck_core::script::parser::parse_script_with(
             self.filename,
             self.script,
             self.shell.is_some(),
             shell_hint(self.filename, self.shell),
         )
+    }
+
+    /// The classes of what else differs where the oracle misreads some commands and gives other
+    /// findings of `codes` for them. `edits` gives the edits for one that it reads right, and
+    /// those commands.
+    fn where_misread(
+        &self,
+        others: &[&'static Deviation],
+        codes: &'static [i64],
+        edits: impl Fn(&Self, &[&CommentKey]) -> (Edits, Vec<Range<usize>>),
+    ) -> Option<Vec<&'static Deviation>> {
+        let findings = self.findings(codes);
+        if findings.is_empty() {
+            return None;
+        }
+        let (edits, misread) = edits(self, &findings);
+        let changes = Changes {
+            misread,
+            codes: Some(codes),
+            ..Changes::default()
+        };
+        self.on_the_edited_script(others, &edits, self.port, &changes)
     }
 
     /// The classes of what else differs on the script with `edits`. `expected` is what the port
@@ -205,11 +228,8 @@ fn bytes_of(lines: &Lines, key: &CommentKey) -> Option<Range<usize>> {
 }
 
 /// ShellCheck's order of findings: by place, level, code and message.
-fn order(a: &CommentKey, b: &CommentKey) -> Ordering {
-    let level = |key: &CommentKey| {
-        let levels = ["error", "warning", "info", "style"];
-        levels.iter().position(|level| *level == key.level)
-    };
+pub(super) fn order(a: &CommentKey, b: &CommentKey) -> Ordering {
+    let level = |key: &CommentKey| Severity::from_name(&key.level);
     let by_place = (a.line, a.column).cmp(&(b.line, b.column));
     let by_kind = || (level(a), a.code, &a.message).cmp(&(level(b), b.code, &b.message));
     by_place.then_with(by_kind)
@@ -452,18 +472,8 @@ pub(super) fn text_over_lines(
         oracle,
         runner,
     };
-    let findings = difference.findings(&WHOLE_TEXT_CODES);
-    if findings.is_empty() {
-        return None;
-    }
-    let (edits, misread) = on_one_line(&difference, &findings);
     let others = super::except(classes, &super::TEXT_OVER_LINES);
-    let changes = Changes {
-        misread,
-        codes: Some(&WHOLE_TEXT_CODES),
-        ..Changes::default()
-    };
-    difference.on_the_edited_script(&others, &edits, port, &changes)
+    difference.where_misread(&others, &WHOLE_TEXT_CODES, on_one_line)
 }
 
 /// The edits that put the texts of these findings on one line, and the commands with them.
@@ -717,17 +727,10 @@ pub(super) fn short_escapes(
         oracle,
         runner,
     };
-    if difference.findings(&ESCAPE_CODES).is_empty() {
-        return None;
-    }
-    let (edits, misread) = with_full_escapes(script, &difference.parsed());
     let others = super::except(classes, &super::SHORT_ESCAPE);
-    let changes = Changes {
-        misread,
-        codes: Some(&ESCAPE_CODES),
-        ..Changes::default()
-    };
-    difference.on_the_edited_script(&others, &edits, port, &changes)
+    difference.where_misread(&others, &ESCAPE_CODES, |difference, _| {
+        with_full_escapes(difference.script, &difference.parsed())
+    })
 }
 
 /// The edits that give each escape in `$'..'` all its digits, where the oracle takes a backslash
@@ -1175,6 +1178,16 @@ mod tests {
             "#!/bin/bash\necho \"$1\" | sed '\ns/a/b/'\n",
             "#!/bin/bash\necho \"$1\" | sed '# c\ns/a/b/'\n",
             "#!/bin/bash\necho \"$1\" | sed 's/a/b/ # c\n# d'\n",
+        ] {
+            let (mut port, oracle) = answers(&runner, script, "-");
+            assert_eq!(port, oracle, "{script}");
+            // Nothing explains a port that misses it.
+            port.retain(|k| k.code != 2001);
+            assert!(port.len() < oracle.len(), "{script}");
+            let found = sanctioned(script, "-", None, &port, &oracle, Some(&runner));
+            assert_eq!(ids(&found), [""; 0], "{script}");
+        }
+        for script in [
             "#!/bin/bash\necho \"$1\" | sed '{\ns/a/b/\n}'\n",
             "#!/bin/bash\necho \"$1\" | sed 's/a/b/\\\nw'\n",
             "#!/bin/bash\necho \"$1\" | sed \"s/\\//\\\\\n/g\"\n",
@@ -1317,7 +1330,8 @@ mod tests {
             ("a 'b\tc'\td\n", ((1, 1), "0"), "a0 'b\tc'\td\n"),
             ("a 'b\n'\tc\n\td\n", ((4, 5), " "), "a 'b '       c\n\td\n"),
         ] {
-            let parsed = rshellcheck_core::parser::parse_script_with("-", script, true, None);
+            let parsed =
+                rshellcheck_core::script::parser::parse_script_with("-", script, true, None);
             let edits = Edits([edit].into());
             let edited = edits.with_the_same_tabs(script, &parsed).applied_to(script);
             assert_eq!(edited.as_deref(), Some(expected), "{script}");
@@ -1406,7 +1420,8 @@ mod tests {
             (r"\x1\n\c\x1\n", None),
         ] {
             let script = format!("a=$'{text}'\n");
-            let parsed = rshellcheck_core::parser::parse_script_with("-", &script, true, None);
+            let parsed =
+                rshellcheck_core::script::parser::parse_script_with("-", &script, true, None);
             let edited = with_full_escapes(&script, &parsed).0.applied_to(&script);
             assert_eq!(edited, full.map(|full| format!("a=$'{full}'\n")), "{text}");
         }
@@ -1591,7 +1606,7 @@ mod tests {
             return;
         };
         for script in [
-            "#!/bin/bash\ndeclare -A m; nl=1\nput() {\n  local -n map=$1\n  map[en–nl]=$2\n}\n\
+            "#!/bin/bash\ndeclare -A m; nl=1\nput() {\n  local -n map=$1\n  map[en–nl]=$2\n  echo \"${map[*]}\"\n}\n\
              put m 3; echo \"${m[@]}\"\n",
             "#!/bin/bash\neval \"declare -A a\"; a[x – 1]=2\n",
             "#!/bin/bash\nx=-A; declare $x a; a=([x – 1]=2)\n",

@@ -24,6 +24,7 @@
 //! `--formats-every` also compares what the two commands print for a part of the scripts (see
 //! [`crate::formats`]).
 
+use crate::workers::in_parallel;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -541,29 +542,17 @@ fn compare_each<'path>(
     shell: Option<&str>,
     workers: usize,
 ) -> Result<Vec<(&'path Path, Comparison)>, String> {
-    let shares: Result<Vec<_>, String> = std::thread::scope(|scope| {
-        let mut running = Vec::with_capacity(workers);
-        for worker in 0..workers {
-            running.push(scope.spawn(move || {
-                let share: Vec<PathBuf> = paths
-                    .iter()
-                    .skip(worker)
-                    .step_by(workers)
-                    .cloned()
-                    .collect();
-                compare_with(&(tools.new_oracle)()?, tools.port, &share, shell)
-            }));
-        }
-        running
-            .into_iter()
-            .map(|worker| {
-                worker
-                    .join()
-                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-            })
-            .collect()
-    });
-    let mut shares: Vec<_> = shares?.into_iter().map(Vec::into_iter).collect();
+    let first: Vec<usize> = (0..workers).collect();
+    let shares = in_parallel(&first, workers, |first| {
+        let share: Vec<PathBuf> = paths
+            .iter()
+            .skip(*first)
+            .step_by(workers)
+            .cloned()
+            .collect();
+        compare_with(&(tools.new_oracle)()?, tools.port, &share, shell)
+    })?;
+    let mut shares: Vec<_> = shares.into_iter().map(Vec::into_iter).collect();
     Ok(paths
         .iter()
         .enumerate()
@@ -574,12 +563,13 @@ fn compare_each<'path>(
 /// Whether a file is a script in a shell the port knows, by its first line or else its extension.
 fn is_shell_script(path: &Path, first_line: &str) -> bool {
     if let Some(interpreter) = first_line.strip_prefix("#!") {
-        let executable = rshellcheck_core::ast_lib::executable_from_shebang(interpreter.trim());
-        return crate::parse_dialect(&executable).is_some();
+        let executable =
+            rshellcheck_core::script::which_shell::executable_from_shebang(interpreter.trim());
+        return rshellcheck_core::Dialect::from_name(&executable).is_some();
     }
     path.extension()
         .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| crate::parse_dialect(extension).is_some())
+        .is_some_and(|extension| rshellcheck_core::Dialect::from_name(extension).is_some())
 }
 
 /// The line that says how many scripts were found below `directory`. Like the path of each script,

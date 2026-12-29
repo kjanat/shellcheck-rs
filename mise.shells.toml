@@ -1,0 +1,29 @@
+#:schema https://mise.jdx.dev/schema/mise.json
+#:tombi toml-version = "v1.1.0"
+#
+# The shells that mise can install without a build: `MISE_ENV=shells mise install`.
+# A file of its own, so that the usual environment keeps the shells of the system.
+#
+# dash, ksh93, mksh, oksh, loksh, posh, bosh and osh have no binaries to download.
+# The images in `validity/matrix.toml` have them.
+
+[tools]  # tombi: format.rules.table-keys-order = "ascending"
+bash  = "5.3"
+brush = "0.5.0"
+tcsh  = "6.24.16"
+yash  = "2.62"
+zsh   = "5.9.3"
+
+"http:busybox" = {
+  version = "1.35.0",
+  url     = "https://busybox.net/downloads/binaries/{{ version }}-x86_64-linux-musl/busybox",
+  bin     = "busybox",
+  os      = ["linux/x64"],
+}
+
+[tool_alias]  # tombi: format.rules.table-keys-order = "ascending"
+bash  = "conda:bash"
+brush = "github:reubeno/brush[version_prefix=brush-shell-v]"
+tcsh  = "conda:tcsh"
+yash  = "conda:yash"
+zsh   = "conda:zsh"

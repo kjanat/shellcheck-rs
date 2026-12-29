@@ -32,6 +32,7 @@ defaults: { run: { shell: "bash -euo pipefail {0}" } }
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
+  GH_TOKEN: ${{ github.token }}
 
 jobs:
   plan:
@@ -39,46 +40,18 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     outputs:
-      matrix: ${{ steps.plan.outputs.matrix }}
-      rust: ${{ steps.plan.outputs.rust }}
-      cross: ${{ steps.plan.outputs.cross }}
-      ndk: ${{ steps.plan.outputs.ndk }}
+      version: ${{ steps.plan.outputs.version }}
       label: ${{ steps.plan.outputs.label }}
-      tag: ${{ steps.plan.outputs.tag }}
       publish: ${{ steps.plan.outputs.publish }}
       registry_only: ${{ steps.plan.outputs.registry_only }}
-      commit: ${{ steps.plan.outputs.commit }}
+      matrix: ${{ steps.plan.outputs.matrix }}
     steps:
-      - &co0
+      - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with: { persist-credentials: false, fetch-depth: 0 }
-      - &node26
-        uses: &node actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with: { node-version: "26" }
-      - &releaseToolingRuntime
-        name: Install release tooling
-        run: npm ci --prefix .github/release --omit=dev --ignore-scripts --no-audit --no-fund
-      - name: Resolve once
-        id: plan
-        env: { PUBLISH_EXISTING: "${{ inputs.publish_existing }}", GH_TOKEN: "${{ github.token }}" }
-        run: node .github/release/release-binary-build-and-packaging-pipeline.ts plan
-
-  tooling:
-    name: Test release tooling
-    needs: plan
-    runs-on: ubuntu-26.04
-    timeout-minutes: 5
-    steps:
-      - *co0
-      - *node26
-      - name: Install release tooling
-        run: npm ci --prefix .github/release --ignore-scripts --no-audit --no-fund
-      - &installRust
-        name: Install Rust
-        env: { TOOLCHAIN: "${{ needs.plan.outputs.rust }}" }
-        run: rustup install "${TOOLCHAIN}" --profile minimal --default
-      - run: npm run --prefix .github/release typecheck
-      - run: npm test --prefix .github/release
+      - id: plan
+        env: { PUBLISH_EXISTING: "${{ inputs.publish_existing }}" }
+        run: .github/release/release.sh plan
 
   check:
     name: Rust tests and snapshot
@@ -87,21 +60,15 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     steps:
-      - &co1
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with: { persist-credentials: false }
-      - *installRust
-      - name: Cache Cargo
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      - *checkout
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: &cargoCachePaths |
+          path: &cargoCache |
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: release-check-${{ runner.os }}-${{ needs.plan.outputs.rust }}-${{ hashFiles('Cargo.lock', '.cargo/**') }}-${{ hashFiles('crates/**', 'rust/**') }}
-          restore-keys: release-check-${{ runner.os }}-${{ needs.plan.outputs.rust }}-${{ hashFiles('Cargo.lock', '.cargo/**') }}-
-      # Oracle-dependent CLI integration tests run in rust.yml, which builds
-      # the Haskell oracle. This job gates releases on unit tests and snapshots.
+          key: release-check-${{ hashFiles('Cargo.lock', '.cargo/**', 'crates/**') }}
+          restore-keys: release-check-
       - run: cargo test --workspace --locked --lib --bins
       - run: cargo run --release --locked -p conformance -- snapshot
 
@@ -114,60 +81,43 @@ jobs:
     strategy:
       fail-fast: false
       max-parallel: 6
-      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+      matrix: "${{ fromJSON(needs.plan.outputs.matrix) }}"
     env:
-      TARGET: ${{ matrix.target }}
-      LABEL: ${{ needs.plan.outputs.label }}
-      CROSS_VERSION: ${{ needs.plan.outputs.cross }}
-      NDK_VERSION: ${{ needs.plan.outputs.ndk }}
+      ${{ insert }}: ${{ matrix }} # yes this is valid, stfu.
+      ${{ insert }}: ${{ needs.plan.outputs }}
+      MISE_ENV: release
+      MISE_ENABLE_TOOLS: "${{ contains(matrix.target, 'android') && 'cross,android-sdk' || 'cross' }}"
+      ANDROID_SDK_ACCEPT_LICENSES: "1"
     steps:
-      - *co1
-      - *node26
-      - name: Install Rust
-        shell: bash
-        env: { TOOLCHAIN: "${{ needs.plan.outputs.rust }}" }
-        run: rustup install "${TOOLCHAIN}" --profile minimal --default --target "${TARGET}"
-      - name: Cache Rust compilation
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - *checkout
+      - &mise
+        uses: kjanat/mise-action@f60f3913dadcd73bd6bc07982ece93d705bf74bc # v6
+      - &bash
+        name: Install Bash
+        # macOS has Bash 3.2, and release.sh needs 4.4.
+        if: runner.os == 'macOS'
+        run: brew install bash
+      - &target
+        run: rustup toolchain install && rustup target add "${target:-wasm32-unknown-unknown}"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: *cargoCachePaths
-          key: release-${{ matrix.target }}-${{ needs.plan.outputs.rust }}-${{ hashFiles('Cargo.lock', '.cargo/**') }}-${{ hashFiles('crates/**', 'rust/**') }}
-          restore-keys: release-${{ matrix.target }}-${{ needs.plan.outputs.rust }}-${{ hashFiles('Cargo.lock', '.cargo/**') }}-
-      - name: Cache cross
-        if: matrix.backend == 'cross'
-        id: cross
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/bin/cross
-          key: release-cross-${{ runner.os }}-${{ runner.arch }}-${{ needs.plan.outputs.cross }}
-      - name: Install cross
-        if: matrix.backend == 'cross' && steps.cross.outputs.cache-hit != 'true'
-        run: cargo install cross --locked --version "${CROSS_VERSION}"
-      - name: Install Android NDK
-        if: matrix.backend == 'android'
-        run: '"${ANDROID_HOME:?}/cmdline-tools/latest/bin/sdkmanager" "ndk;${NDK_VERSION}"'
-      - *releaseToolingRuntime
-      - name: Build and smoke-test
-        run: node .github/release/release-binary-build-and-packaging-pipeline.ts build
+          path: *cargoCache
+          key: release-${{ matrix.target }}-${{ hashFiles('Cargo.lock', '.cargo/**', 'crates/**') }}
+          restore-keys: release-${{ matrix.target }}-
+      - run: .github/release/release.sh build "${target}"
       - name: Smoke-test on FreeBSD
         if: contains(matrix.target, 'freebsd')
         uses: vmactions/freebsd-vm@ce0e1b31d546d0c27ad43c9ec18f10bca2487915 # v1.6.1
         with:
           release: "15.1"
-          envs: TARGET
+          envs: target version
           copyback: false
-          prepare: pkg install -y node26
-          run: node .github/release/release-binary-build-and-packaging-pipeline.ts smoke
-      - name: Package binary
-        run: node .github/release/release-binary-build-and-packaging-pipeline.ts pack
-      - name: Upload binary
-        uses: &ul actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+          run: sh .github/release/smoke.sh "${version}" "build/${target}/rshellcheck"
+      - uses: &upload actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: binary-${{ matrix.target }}
-          path: dist/*
-          overwrite: true
+          path: build/
           if-no-files-found: error
-          compression-level: 0
           retention-days: 7
 
   bindings:
@@ -176,572 +126,205 @@ jobs:
     if: needs.plan.outputs.registry_only != 'true'
     runs-on: ubuntu-26.04
     timeout-minutes: 20
+    env: { MISE_ENABLE_TOOLS: "node,npm,python,uv" }
     steps:
-      - *co1
-      - &py
-        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with: { version: "0.14.0" }
-      - *node26
-      - *releaseToolingRuntime
-      - name: Install Rust
-        env: { TOOLCHAIN: "${{ needs.plan.outputs.rust }}" }
-        run: rustup install "${TOOLCHAIN}" --profile minimal --default --target wasm32-unknown-unknown
-      - name: Build portable core
-        run: cargo build --release --locked -p rshellcheck-wasm --target wasm32-unknown-unknown
-      - name: Test platform selection
-        run: npm run test:native
-      - name: Build distributions
-        run: node .github/release/wasm-binding-npm-and-python-distributions.ts build dist-bindings
-      - name: Test distributions
-        run: node .github/release/wasm-binding-npm-and-python-distributions.ts test dist-bindings
-      - name: Upload npm package
-        uses: *ul
+      - *checkout
+      - *mise
+      - *target
+      - run: cargo build --release --locked -p rshellcheck-wasm --target wasm32-unknown-unknown
+      - run: npm run test:native
+      - run: .github/release/release.sh bindings
+      - uses: *upload
         with:
-          name: binding-npm
-          path: dist-bindings/*.tgz
-          if-no-files-found: error
-          retention-days: 14
-      - name: Upload wheel
-        uses: *ul
-        with:
-          name: binding-python-wheel
-          path: dist-bindings/*.whl
-          if-no-files-found: error
-          retention-days: 14
-      - name: Upload sdist
-        uses: *ul
-        with:
-          name: binding-python-sdist
-          path: dist-bindings/*.tar.gz
-          if-no-files-found: error
-          retention-days: 14
-      - name: Upload manifest
-        uses: *ul
-        with:
-          name: binding-manifest
-          path: dist-bindings/binding-packages.json
+          name: bindings
+          path: dist/
           if-no-files-found: error
           retention-days: 14
 
   assemble:
     name: Verify release files
-    needs: [plan, tooling, check, build, bindings]
+    needs: [plan, check, build, bindings]
     runs-on: ubuntu-26.04
-    timeout-minutes: 5
-    env: { LABEL: "${{ needs.plan.outputs.label }}" }
+    timeout-minutes: 15
+    env:
+      ${{ insert }}: ${{ needs.plan.outputs }}
+      MISE_ENABLE_TOOLS: node,npm,python,uv
     steps:
-      - *co1
-      - *py
-      - *node26
-      - *releaseToolingRuntime
-      - name: Download binaries
-        uses: &dl actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with: { pattern: "binary-*", path: dist, merge-multiple: true }
-      - name: Check targets, add checksums
-        run: node .github/release/release-binary-build-and-packaging-pipeline.ts assemble
-      - name: Download bindings
-        uses: *dl
-        with: { pattern: "binding-*", path: dist, merge-multiple: true }
-      - name: Package npm binaries
-        run: node .github/release/native-cli-npm-platform-packages.ts build dist
-      - name: Test npm installation
-        run: node .github/release/native-cli-npm-platform-packages.ts test dist
-      - name: Build native wheels
-        run: |
-          node .github/release/native-cli-python-platform-wheels.ts build dist
-          node .github/release/native-cli-python-platform-wheels.ts test dist
-      - name: Prepare source for the SBOM
-        run: mkdir -p sbom-source && tar -xzf "dist/rshellcheck-${LABEL}-source.tar.gz" -C sbom-source --strip-components=1
-      - name: Generate SBOM
-        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+      - *checkout
+      - *mise
+      - uses: &download actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { pattern: "binary-*", path: build, merge-multiple: true }
+      - uses: *download
+        with: { name: bindings, path: dist }
+      - run: .github/release/release.sh assemble
+      - run: mkdir "${RUNNER_TEMP}/source"
+          && tar -xzf "dist/rshellcheck-${label}-source.tar.gz"
+          -C "${RUNNER_TEMP}/source" --strip-components=1
+      - uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         env:
           SYFT_SOURCE_NAME: rshellcheck
           SYFT_SOURCE_VERSION: ${{ needs.plan.outputs.label }}
         with:
-          path: sbom-source
+          path: ${{ runner.temp }}/source
           format: spdx-json
           syft-version: v1.54.0
           output-file: dist/source.spdx.json
           upload-artifact: false
           upload-release-assets: false
           dependency-snapshot: false
-      - name: Validate SBOM, add checksums
-        run: node .github/release/source-sbom-validation-and-release-payload-checksums.ts dist
-          --lockfile sbom-source/Cargo.lock
-      - name: Upload release files
-        uses: *ul
+      - run: .github/release/release.sh sums "${RUNNER_TEMP}/source/Cargo.lock"
+      - &uploadPayload
+        uses: *upload
         with:
           name: rshellcheck-${{ needs.plan.outputs.label }}
-          path: dist/*
-          overwrite: true
+          path: dist/
           if-no-files-found: error
           compression-level: 0
           retention-days: 14
 
   registry-payload:
-    permissions: { contents: read, actions: read }
-    name: Repackage for registries
+    name: Repackage the published release
     needs: plan
-    if: needs.plan.outputs.registry_only == 'true' && github.repository == 'kjanat/shellcheck-rs' && !(inputs.registry == 'npm' && inputs.artifact_run_id != '')
+    if: needs.plan.outputs.registry_only == 'true' && inputs.artifact_run_id == '' && github.repository == 'kjanat/shellcheck-rs'
     runs-on: ubuntu-26.04
     timeout-minutes: 15
-    env:
-      REGISTRY: ${{ inputs.registry }}
-      RELEASE_SOURCE_COMMIT: ${{ needs.plan.outputs.commit }}
-      LABEL: ${{ needs.plan.outputs.label }}
-      TAG: ${{ needs.plan.outputs.tag }}
-      TARGETS: ${{ needs.plan.outputs.matrix }}
-      GH_TOKEN: ${{ github.token }}
+    env: { "${{ insert }}": "${{ needs.plan.outputs }}", MISE_ENABLE_TOOLS: "node,npm,python,uv" }
     steps:
-      - *co0
-      - *py
-      - *node26
-      - *releaseToolingRuntime
-      - name: Download release files
-        uses: *dl
-        if: inputs.artifact_run_id != ''
-        with:
-          name: rshellcheck-${{ needs.plan.outputs.label }}
-          path: dist
-          run-id: ${{ inputs.artifact_run_id }}
-          github-token: ${{ github.token }}
-      - name: Verify, package, smoke test
-        if: inputs.artifact_run_id == ''
-        run: |
-          original="${RUNNER_TEMP}/published-release"
-          node .github/release/published-release-download-and-attestation-verification.ts "${original}"
-          wasm_module="${RUNNER_TEMP}/published.wasm"
-          node .github/release/wasm-binding-npm-and-python-distributions.ts extract-module "${original}" "${wasm_module}"
-          node .github/release/wasm-binding-npm-and-python-distributions.ts build dist --wasm "${wasm_module}"
-          node .github/release/wasm-binding-npm-and-python-distributions.ts test dist
-          for target in $(jq -er '.include[].target' <<< "${TARGETS}"); do
-            cp "${original}/rshellcheck-${LABEL}-${target}".* dist/
-          done
-          node .github/release/native-cli-npm-platform-packages.ts build dist
-          node .github/release/native-cli-npm-platform-packages.ts test dist
-          node .github/release/native-cli-python-platform-wheels.ts build dist
-          node .github/release/native-cli-python-platform-wheels.ts test dist
-          cd dist
-          find . -maxdepth 1 -type f -printf '%P\0' | LC_ALL=C sort -z | xargs -0 sha256sum > "${RUNNER_TEMP}/SHA256SUMS"
-          mv "${RUNNER_TEMP}/SHA256SUMS" SHA256SUMS
-      - name: Verify resumed files
-        if: inputs.artifact_run_id != ''
-        run: |
-          (cd dist && sha256sum --check SHA256SUMS)
-          node .github/release/release-binary-build-and-packaging-pipeline.ts verify-identity --directory dist \
-            binding-packages.json native-packages.json
-          if [[ "${REGISTRY}" != npm ]]; then
-            if [[ ! -f dist/native-wheels.json ]]; then
-              node .github/release/native-cli-python-platform-wheels.ts build dist
-              node .github/release/native-cli-python-platform-wheels.ts test dist
-              (cd dist && sha256sum rshellcheck-*-py3-none-*.whl native-wheels.json >> SHA256SUMS)
-            fi
-            node .github/release/release-binary-build-and-packaging-pipeline.ts verify-identity --directory dist \
-              native-wheels.json
-          fi
-      - name: Upload release files
-        uses: *ul
-        with:
-          name: rshellcheck-${{ needs.plan.outputs.label }}
-          path: dist/*
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 14
+      - *checkout
+      - *mise
+      - run: .github/release/release.sh resume
+      - *uploadPayload
 
   publish:
     name: Publish GitHub release
     needs: [plan, assemble]
     if: needs.plan.outputs.publish == 'true' && github.repository == 'kjanat/shellcheck-rs'
     runs-on: ubuntu-26.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     permissions: { contents: write, id-token: write, attestations: write }
-    env:
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
-      TAG: ${{ needs.plan.outputs.tag }}
-      LABEL: ${{ needs.plan.outputs.label }}
+    env: { "${{ insert }}": "${{ needs.plan.outputs }}" }
     steps:
-      - name: Download release files
-        uses: *dl
-        with: { name: "rshellcheck-${{ needs.plan.outputs.label }}", path: dist }
-      - name: Verify checksums
-        working-directory: dist
-        run: sha256sum --check SHA256SUMS
-      - name: Sign build provenance
-        id: provenance
-        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
-        with: { subject-path: dist/* }
-      - name: Attest SBOM
-        id: sbom
-        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
-        with:
-          subject-path: dist/rshellcheck-${{ env.LABEL }}-source.tar.gz
-          sbom-path: dist/source.spdx.json
-      - name: Verify signatures
-        env:
-          PROVENANCE_BUNDLE: ${{ steps.provenance.outputs.bundle-path }}
-          SBOM_BUNDLE: ${{ steps.sbom.outputs.bundle-path }}
-        run: |
-          identity=(
-            --repo "${GH_REPO}" --signer-workflow "${GH_REPO}/.github/workflows/release.yml"
-            --source-digest "${GITHUB_SHA}" --source-ref "${GITHUB_REF}"
-          )
-          for asset in dist/*; do
-            gh attestation verify "${asset}" --bundle "${PROVENANCE_BUNDLE}" "${identity[@]}"
-          done
-          gh attestation verify "dist/rshellcheck-${LABEL}-source.tar.gz" \
-            --bundle "${SBOM_BUNDLE}" --predicate-type https://spdx.dev/Document/v2.3 "${identity[@]}"
-          cp "${PROVENANCE_BUNDLE}" dist/provenance.sigstore.json
-          cp "${SBOM_BUNDLE}" dist/source-sbom.sigstore.json
-      - name: Upload draft, then publish
-        run: |
-          # Recover an interrupted draft; never overwrite a published release.
-          if gh release view "${TAG}" --json isDraft > release.json 2> release-error.txt; then
-            jq -e '.isDraft == true' release.json
-          else
-            # An auth/network error must not be mistaken for a missing release.
-            if ! grep -qi 'release not found' release-error.txt; then
-              cat release-error.txt >&2
-              exit 1
-            fi
-            flags=()
-            if [[ "${LABEL}" == *-* ]]; then flags+=(--prerelease); fi
-            gh release create "${TAG}" --verify-tag --draft \
-              --title "rshellcheck ${LABEL}" --generate-notes "${flags[@]}"
-          fi
-          gh release upload "${TAG}" dist/* --clobber
-          gh release view "${TAG}" --json assets > release.json
-          if ! diff <(find dist -mindepth 1 -maxdepth 1 -printf '%f\n' | LC_ALL=C sort) \
-            <(jq -r '.assets[].name' release.json | LC_ALL=C sort); then
-            echo "Release assets differ from dist: < missing, > extra" >&2
-            exit 1
-          fi
-          # Publication happens only after every upload completes.
-          gh release edit "${TAG}" --draft=false
-          gh release view "${TAG}" --json url,isDraft > release.json
-          jq -e '.isDraft == false' release.json
-          jq -r '.url' release.json
-
-  # Without a release to publish, `publish` is skipped and the image is only built.
-  container:
-    name: Package CLI container
-    needs: [plan, assemble, publish, registry-payload]
-    if: ${{ (inputs.registry == '' || inputs.registry == 'all') && !cancelled() && ((needs.assemble.result == 'success' && (needs.publish.result == 'success' || needs.publish.result == 'skipped')) || needs.registry-payload.result == 'success') }}
-    runs-on: ubuntu-26.04
-    timeout-minutes: 10
-    permissions: { contents: read, packages: write, id-token: write, attestations: write }
-    env:
-      LABEL: ${{ needs.plan.outputs.label }}
-      SOURCE_COMMIT: ${{ needs.plan.outputs.commit }}
-      PUBLISH: ${{ needs.plan.outputs.publish == 'true' && github.repository == 'kjanat/shellcheck-rs' }}
-    steps:
-      - *co1
-      - *node26
-      - *releaseToolingRuntime
-      - name: Download release files
-        uses: *dl
-        with: { name: "rshellcheck-${{ needs.plan.outputs.label }}", path: dist }
-      - name: Prepare static binaries
-        shell: bash
-        run: |
-          (cd dist && sha256sum --check SHA256SUMS)
-          for pair in amd64:x86_64-unknown-linux-musl arm64:aarch64-unknown-linux-musl 386:i686-unknown-linux-musl arm:armv7-unknown-linux-musleabihf; do
-            arch="${pair%%:*}"
-            target="${pair#*:}"
-            mkdir -p "docker/cli/${arch}"
-            tar -xzf "dist/rshellcheck-${LABEL}-${target}.tar.gz" --strip-components=1 \
-              -C "docker/cli/${arch}" "rshellcheck-${LABEL}-${target}/rshellcheck"
-          done
-          cp LICENSE docker/cli/LICENSE.txt
-      - name: Set up Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - name: Smoke-test CLI image
-        run: |
-          docker buildx build --platform linux/amd64 --load -t rshellcheck-test docker/cli
-          docker run --rm rshellcheck-test --version
-          printf '#!/bin/sh\necho ok\n' > docker/cli/clean.sh
-          docker run --rm -v "${PWD}/docker/cli:/w:ro" rshellcheck-test clean.sh
-          # shellcheck disable=SC2016
-          printf '#!/bin/sh\necho $var\n' > docker/cli/warning.sh
-          status=0
-          docker run --rm -v "${PWD}/docker/cli:/w:ro" rshellcheck-test -f quiet warning.sh || status=$?
-          test "${status}" -eq 1
-      - name: Log in to GHCR
-        uses: &dockerLogin docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        if: env.PUBLISH == 'true'
-        with: &dockerLoginOptions { registry: ghcr.io, username: "${{ github.actor }}", password: "${{ github.token }}" }
-      - name: Build multi-platform image
-        id: image
-        shell: bash
-        env: { GH_TOKEN: "${{ github.token }}" }
-        run: |
-          args=(--output "type=oci,dest=cli-image.tar")
-          if [[ "${PUBLISH}" == true ]]; then
-            args=(--push)
-            tags="$(node .github/release/container-image-tags-of-release.ts)"
-            while IFS= read -r tag; do args+=(--tag "${tag}"); done <<< "${tags}"
-          fi
-          docker buildx build --platform linux/amd64,linux/arm64,linux/386,linux/arm/v7 \
-            --label "org.opencontainers.image.version=${LABEL}" \
-            --label "org.opencontainers.image.revision=${SOURCE_COMMIT}" \
-            --provenance=mode=max --sbom=true --metadata-file image.json "${args[@]}" docker/cli
-          digest="$(jq -er '."containerimage.digest"' image.json)"
-          echo "digest=${digest}" >> "${GITHUB_OUTPUT}"
-      - name: Attest published image
-        if: env.PUBLISH == 'true'
-        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
-        with:
-          subject-name: ghcr.io/kjanat/shellcheck-rs
-          subject-digest: ${{ steps.image.outputs.digest }}
-          push-to-registry: false
-
-  binary-images:
-    name: Package binary images
-    needs: [plan, assemble, publish, registry-payload]
-    if: ${{ (inputs.registry == '' || inputs.registry == 'all') && !cancelled() && ((needs.assemble.result == 'success' && (needs.publish.result == 'success' || needs.publish.result == 'skipped')) || needs.registry-payload.result == 'success') }}
-    runs-on: ubuntu-26.04
-    timeout-minutes: 15
-    permissions: { contents: read, packages: write }
-    env:
-      LABEL: ${{ needs.plan.outputs.label }}
-      TARGETS: ${{ needs.plan.outputs.matrix }}
-      SOURCE_COMMIT: ${{ needs.plan.outputs.commit }}
-      IMAGE: ghcr.io/kjanat/shellcheck-rs/binaries
-      PUBLISH: ${{ needs.plan.outputs.publish == 'true' && github.repository == 'kjanat/shellcheck-rs' }}
-    steps:
-      - *co1
-      - name: Download release files
-        uses: *dl
-        with: { name: "rshellcheck-${{ needs.plan.outputs.label }}", path: dist }
-      - name: Set up Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - name: Log in to GHCR
-        uses: *dockerLogin
-        if: env.PUBLISH == 'true'
-        with: *dockerLoginOptions
-      - name: Package every binary
-        shell: bash
-        run: |
-          (cd dist && sha256sum --check SHA256SUMS)
-          targets="$(jq -er '.include[].target' <<< "${TARGETS}")"
-          while IFS= read -r target; do
-            stem="rshellcheck-${LABEL}-${target}"
-            context="${RUNNER_TEMP}/binary-${target}"
-            mkdir -p "${context}/payload"
-            cp docker/binaries/Dockerfile docker/binaries/.dockerignore "${context}/"
-            binary=rshellcheck
-            if [[ "${target}" == *windows* ]]; then
-              binary=rshellcheck.exe
-              for file in "${binary}" LICENSE.txt BUILD.json; do
-                unzip -p "dist/${stem}.zip" "${stem}/${file}" > "${context}/payload/${file}"
-              done
-            else
-              tar -xzf "dist/${stem}.tar.gz" --strip-components=1 -C "${context}/payload" \
-                "${stem}/${binary}" "${stem}/LICENSE.txt" "${stem}/BUILD.json"
-            fi
-            chmod 755 "${context}/payload/${binary}"
-            tag="${IMAGE}:${LABEL}-${target}"
-            args=(--platform linux/amd64 --tag "${tag}"
-              --label "org.opencontainers.image.version=${LABEL}"
-              --label "org.opencontainers.image.revision=${SOURCE_COMMIT}"
-              --label "io.rshellcheck.target=${target}")
-            docker buildx build "${args[@]}" --load "${context}"
-            container="$(docker create "${tag}")"
-            trap 'docker rm "${container}" >/dev/null' EXIT
-            for file in "${binary}" LICENSE.txt BUILD.json; do
-              docker cp "${container}:/${file}" "${context}/copied"
-              cmp "${context}/payload/${file}" "${context}/copied"
-            done
-            docker rm "${container}"
-            trap - EXIT
-            if [[ "${PUBLISH}" == true ]]; then
-              docker buildx build "${args[@]}" --push --provenance=mode=max --sbom=true "${context}"
-              docker buildx imagetools inspect "${tag}"
-            fi
-          done <<< "${targets}"
-
-  npm-plan:
-    name: Plan missing npm publications
-    needs: [plan, publish, registry-payload]
-    if: ${{ inputs.registry != 'pypi' && !cancelled() && needs.plan.result == 'success' && (needs.publish.result == 'success' || needs.registry-payload.result == 'success' || (needs.plan.outputs.registry_only == 'true' && inputs.registry == 'npm' && inputs.artifact_run_id != '')) && needs.plan.outputs.publish == 'true' && github.repository == 'kjanat/shellcheck-rs' }}
-    runs-on: ubuntu-26.04
-    timeout-minutes: 10
-    permissions: { contents: read, actions: read }
-    outputs:
-      matrix: ${{ steps.npm.outputs.matrix }}
-      native: ${{ steps.npm.outputs.native }}
-      wasm: ${{ steps.npm.outputs.wasm }}
-      launcher: ${{ steps.npm.outputs.launcher }}
-    env:
-      RELEASE_SOURCE_COMMIT: ${{ needs.plan.outputs.commit }}
-      NPM_PLAN: "true"
-    steps: &NpmPublishSteps
-      - *co0
-      - name: Install Node
-        uses: *node
-        with: { node-version: "26", registry-url: "https://registry.npmjs.org" }
-      - *releaseToolingRuntime
-      - name: Download release files
-        uses: *dl
+      - *checkout
+      - &payload
+        uses: *download
         with:
           name: rshellcheck-${{ needs.plan.outputs.label }}
           path: dist
           run-id: ${{ inputs.artifact_run_id || github.run_id }}
           github-token: ${{ github.token }}
-      - name: Verify checksums
-        working-directory: dist
-        run: sha256sum --check SHA256SUMS
-      - name: Plan or publish to npm
-        id: npm
-        run: node .github/release/npm-registry-publication.ts dist
+      - run: .github/release/release.sh identity
+      - id: provenance
+        uses: &attest actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with: { subject-path: dist/* }
+      - id: sbom
+        uses: *attest
+        with:
+          subject-path: dist/rshellcheck-${{ needs.plan.outputs.label }}-source.tar.gz
+          sbom-path: dist/source.spdx.json
+      - env:
+          PROVENANCE: ${{ steps.provenance.outputs.bundle-path }}
+          SBOM: ${{ steps.sbom.outputs.bundle-path }}
+        run: .github/release/release.sh github_release "${PROVENANCE}" "${SBOM}"
+
+  # Without a release to publish, `publish` is skipped and the images are only built.
+  images:
+    name: Package container images
+    needs: [plan, assemble, publish, registry-payload]
+    if: ${{ (inputs.registry == '' || inputs.registry == 'all') && !cancelled() && ((needs.assemble.result == 'success' && (needs.publish.result == 'success' || needs.publish.result == 'skipped')) || needs.registry-payload.result == 'success' || (needs.plan.outputs.registry_only == 'true' && inputs.artifact_run_id != '')) }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    permissions: { contents: read, actions: read, packages: write, id-token: write, attestations: write }
+    env:
+      ${{ insert }}: ${{ needs.plan.outputs }}
+      PUSH_IMAGES: ${{ needs.plan.outputs.publish == 'true' && github.repository == 'kjanat/shellcheck-rs' }}
+    steps:
+      - *checkout
+      - *payload
+      - &buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - &login
+        if: env.PUSH_IMAGES == 'true'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - id: images
+        run: .github/release/release.sh images "${PUSH_IMAGES}"
+      - if: env.PUSH_IMAGES == 'true'
+        uses: *attest
+        with:
+          subject-name: ghcr.io/${{ github.repository }}
+          subject-digest: ${{ steps.images.outputs.digest }}
+          push-to-registry: false
 
   npm:
-    name: Publish ${{ matrix.package }}
-    needs: [plan, npm-plan]
-    if: ${{ !cancelled() && needs.npm-plan.result == 'success' && needs.npm-plan.outputs.native == 'true' }}
-    strategy: { fail-fast: false, matrix: "${{ fromJSON(needs.npm-plan.outputs.matrix) }}" }
-    env: { NPM_PACKAGE: "${{ matrix.package }}", RELEASE_SOURCE_COMMIT: "${{ needs.plan.outputs.commit }}" }
-    environment:
-      name: npm
-      url: https://www.npmjs.com/package/${{ matrix.package }}/v/${{ needs.plan.outputs.label }}
-    runs-on: ubuntu-26.04
-    timeout-minutes: 15
-    permissions: { contents: read, actions: read, id-token: write }
-    steps: *NpmPublishSteps
-
-  npm-wasm:
-    name: Publish WASM to npm
-    needs: [plan, npm-plan]
-    if: ${{ !cancelled() && needs.npm-plan.result == 'success' && needs.npm-plan.outputs.wasm == 'true' }}
-    runs-on: ubuntu-26.04
-    timeout-minutes: 15
-    permissions: { contents: read, actions: read, id-token: write }
-    environment:
-      name: npm
-      url: https://www.npmjs.com/package/@kjanat/rshellcheck-wasm/v/${{ needs.plan.outputs.label }}
-    env:
-      RELEASE_SOURCE_COMMIT: ${{ needs.plan.outputs.commit }}
-      NPM_PACKAGE: "@kjanat/rshellcheck-wasm"
-    steps: *NpmPublishSteps
-
-  npm-launcher:
-    name: Publish @kjanat/rshellcheck
-    needs: [plan, npm-plan, npm]
-    if: ${{ !cancelled() && needs.npm-plan.result == 'success' && needs.npm-plan.outputs.launcher == 'true' && (needs.npm.result == 'success' || needs.npm-plan.outputs.native == 'false') }}
-    runs-on: ubuntu-26.04
-    timeout-minutes: 15
-    permissions: { contents: read, actions: read, id-token: write }
-    environment:
-      name: npm
-      url: https://www.npmjs.com/package/@kjanat/rshellcheck/v/${{ needs.plan.outputs.label }}
-    env:
-      RELEASE_SOURCE_COMMIT: ${{ needs.plan.outputs.commit }}
-      NPM_PACKAGE: "@kjanat/rshellcheck"
-    steps: *NpmPublishSteps
-
-  pypi:
-    name: Publish WASM to PyPI
+    name: Publish to npm
     needs: [plan, publish, registry-payload]
-    environment:
-      name: pypi
-      url: https://pypi.org/project/rshellcheck-wasm/${{ needs.plan.outputs.label }}/
-    if: ${{ inputs.registry != 'npm' && !cancelled() && (needs.publish.result == 'success' || needs.registry-payload.result == 'success') && needs.plan.outputs.publish == 'true' && github.repository == 'kjanat/shellcheck-rs' }}
+    if: ${{ inputs.registry != 'pypi' && !cancelled() && needs.plan.result == 'success' && (needs.publish.result == 'success' || needs.registry-payload.result == 'success' || (needs.plan.outputs.registry_only == 'true' && inputs.artifact_run_id != '')) && needs.plan.outputs.publish == 'true' && github.repository == 'kjanat/shellcheck-rs' }}
     runs-on: ubuntu-26.04
-    timeout-minutes: 15
-    permissions: { contents: read, id-token: write }
+    timeout-minutes: 30
+    permissions: { contents: read, actions: read, id-token: write }
+    environment: npm
+    env: { "${{ insert }}": "${{ needs.plan.outputs }}", MISE_ENABLE_TOOLS: "node,npm" }
     steps:
-      - *py
-      - name: Download release files
-        uses: *dl
-        with: { name: "rshellcheck-${{ needs.plan.outputs.label }}", path: dist }
-      - name: Verify checksums
-        working-directory: dist
-        run: sha256sum --check SHA256SUMS
-      - name: Publish to PyPI
-        run: uv publish --trusted-publishing always --check-url https://pypi.org/simple/
-          dist/rshellcheck_wasm-*.whl dist/rshellcheck_wasm-*.tar.gz
+      - *checkout
+      - *mise
+      - *payload
+      - run: .github/release/release.sh npm_publish
 
-  native-wheel-smoke:
+  wheel:
     name: Wheel on ${{ matrix.runner }}
     needs: [plan, assemble, registry-payload]
-    if: ${{ inputs.registry != 'npm' && !cancelled() && (needs.assemble.result == 'success' || needs.registry-payload.result == 'success') }}
-    strategy:
-      fail-fast: false
-      matrix: { runner: [ubuntu-26.04, windows-2025, macos-26] }
+    if: ${{ inputs.registry != 'npm' && !cancelled() && (needs.assemble.result == 'success' || needs.registry-payload.result == 'success' || inputs.artifact_run_id != '') }}
+    strategy: { fail-fast: false, matrix: { runner: [ubuntu-26.04, windows-2025, macos-26] } }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
-    env: { RELEASE_SOURCE_COMMIT: "${{ needs.plan.outputs.commit }}" }
+    permissions: { contents: read, actions: read }
+    env: { "${{ insert }}": "${{ needs.plan.outputs }}", MISE_ENABLE_TOOLS: "python,uv" }
     steps:
-      - *co0
-      - *py
-      - *node26
-      - *releaseToolingRuntime
-      - name: Download release files
-        uses: *dl
-        with: { name: "rshellcheck-${{ needs.plan.outputs.label }}", path: dist }
-      - name: Test wheel offline
-        run: node .github/release/native-cli-python-platform-wheels.ts test dist
+      - *checkout
+      - *mise
+      - *bash
+      - *payload
+      - run: .github/release/release.sh wheel_test
 
-  pypi-native:
-    name: Publish native Python wheels
-    needs: [plan, publish, registry-payload, native-wheel-smoke]
-    if: ${{ needs.native-wheel-smoke.result == 'success' && inputs.registry != 'npm' && !cancelled() && (needs.publish.result == 'success' || needs.registry-payload.result == 'success') && needs.plan.outputs.publish == 'true' && github.repository == 'kjanat/shellcheck-rs' }}
+  pypi:
+    name: Publish to PyPI
+    needs: [plan, publish, registry-payload, wheel]
+    if: ${{ needs.wheel.result == 'success' && inputs.registry != 'npm' && !cancelled() && (needs.publish.result == 'success' || needs.registry-payload.result == 'success' || (needs.plan.outputs.registry_only == 'true' && inputs.artifact_run_id != '')) && needs.plan.outputs.publish == 'true' && github.repository == 'kjanat/shellcheck-rs' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 15
-    permissions: { contents: read, id-token: write }
-    environment:
-      name: pypi
-      url: https://pypi.org/project/rshellcheck/${{ needs.plan.outputs.label }}/
+    permissions: { contents: read, actions: read, id-token: write }
+    environment: pypi
+    env: { "${{ insert }}": "${{ needs.plan.outputs }}", MISE_ENABLE_TOOLS: "uv" }
     steps:
-      - *py
-      - name: Download release files
-        uses: *dl
-        with: { name: "rshellcheck-${{ needs.plan.outputs.label }}", path: dist }
-      - name: Verify checksums
-        working-directory: dist
-        run: sha256sum --check SHA256SUMS
-      - name: Publish native wheels
-        run: uv publish --trusted-publishing always --check-url https://pypi.org/simple/
-          dist/rshellcheck-*-py3-none-*.whl
+      - *checkout
+      - *mise
+      - *payload
+      - run: .github/release/release.sh identity
+      - run: uv publish --trusted-publishing always
+          dist/*.whl
+          dist/rshellcheck_wasm-*.tar.gz
 
   upstream-aliases:
     name: Move stable aliases
-    needs: [plan, npm-plan, npm, npm-wasm, npm-launcher, pypi, pypi-native, container, binary-images]
-    env:
-      REGISTRY: ${{ inputs.registry || 'all' }}
-      RELEASE_SOURCE_COMMIT: ${{ needs.plan.outputs.commit }}
-    if: ${{ !cancelled() && needs.npm-plan.result == 'success' && (needs.npm.result == 'success' || needs.npm-plan.outputs.native == 'false') && (needs.npm-wasm.result == 'success' || needs.npm-plan.outputs.wasm == 'false') && (needs.npm-launcher.result == 'success' || needs.npm-plan.outputs.launcher == 'false') && (inputs.registry == 'npm' || (needs.pypi.result == 'success' && needs.pypi-native.result == 'success' && needs.container.result == 'success' && needs.binary-images.result == 'success')) && needs.plan.outputs.publish == 'true' && !contains(needs.plan.outputs.label, '-') && github.repository == 'kjanat/shellcheck-rs' }}
+    needs: [plan, npm, pypi, images]
+    if: ${{ !cancelled() && needs.npm.result == 'success' && (inputs.registry == 'npm' || (needs.pypi.result == 'success' && needs.images.result == 'success')) && needs.plan.outputs.publish == 'true' && !contains(needs.plan.outputs.label, '-') && github.repository == 'kjanat/shellcheck-rs' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 15
-    environment:
-      name: npm
-      url: https://www.npmjs.com/package/@kjanat/rshellcheck/v/${{ needs.plan.outputs.label }}
-    concurrency:
-      group: release-upstream-aliases
-      cancel-in-progress: false
+    environment: npm
+    concurrency: { group: release-upstream-aliases, cancel-in-progress: false }
     permissions: { contents: write, actions: read, packages: write, id-token: write }
+    env:
+      ${{ insert }}: ${{ needs.plan.outputs }}
+      MISE_ENABLE_TOOLS: node,npm
+      PUSH_IMAGES: true
+      REGISTRY: ${{ inputs.registry || 'all' }}
     steps:
-      - *co0
-      - name: Install Node
-        uses: *node
-        with: { node-version: "26", registry-url: "https://registry.npmjs.org" }
-      - run: npm install --global npm@latest
-      - *releaseToolingRuntime
-      - name: Set up Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - name: Log in to GHCR
-        uses: *dockerLogin
-        with: *dockerLoginOptions
-      - name: Download release files
-        uses: *dl
-        with:
-          name: rshellcheck-${{ needs.plan.outputs.label }}
-          path: dist
-          run-id: ${{ inputs.artifact_run_id || github.run_id }}
-          github-token: ${{ github.token }}
-      - name: Verify release payload
-        working-directory: dist
-        run: sha256sum --check SHA256SUMS
-      - name: Promote upstream aliases
-        env: { GH_TOKEN: "${{ github.token }}" }
-        run: node .github/release/upstream-alias-promotion-after-stable-release.ts dist
+      - *checkout
+      - *mise
+      - *buildx
+      - *login
+      - *payload
+      - run: .github/release/release.sh aliases "${REGISTRY}"

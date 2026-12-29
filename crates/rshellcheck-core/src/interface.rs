@@ -8,6 +8,8 @@
 
 use std::collections::BTreeMap;
 
+use crate::script::parser::ParseNote;
+
 /// `ErrorMessage`.
 pub type ErrorMessage = String;
 /// `Code`: the number of a diagnostic, such as 2086 for SC2086.
@@ -49,11 +51,13 @@ pub trait System {
     /// first) and the sourced name, produce the filename to read.
     fn find_source(
         &self,
-        current_script: &str,
-        external_sources: Option<bool>,
-        source_paths: &[String],
+        _current_script: &str,
+        _external_sources: Option<bool>,
+        _source_paths: &[String],
         name: &str,
-    ) -> String;
+    ) -> String {
+        name.to_string()
+    }
 }
 
 /// `newSystemInterface`: reads nothing and resolves a name to itself.
@@ -67,16 +71,6 @@ impl System for NullSystem {
         _file: &str,
     ) -> Result<String, ErrorMessage> {
         Err("Not implemented".to_string())
-    }
-
-    fn find_source(
-        &self,
-        _current_script: &str,
-        _external_sources: Option<bool>,
-        _source_paths: &[String],
-        name: &str,
-    ) -> String {
-        name.to_string()
     }
 }
 
@@ -98,16 +92,6 @@ impl System for NoExternalSources {
         file: &str,
     ) -> Result<String, ErrorMessage> {
         Err(not_an_input(external_sources, file))
-    }
-
-    fn find_source(
-        &self,
-        _current_script: &str,
-        _external_sources: Option<bool>,
-        _source_paths: &[String],
-        name: &str,
-    ) -> String {
-        name.to_string()
     }
 }
 
@@ -221,16 +205,6 @@ impl System for MockSystem {
             None => Err("File not included in mock.".to_string()),
         }
     }
-
-    fn find_source(
-        &self,
-        _current_script: &str,
-        _external_sources: Option<bool>,
-        _source_paths: &[String],
-        name: &str,
-    ) -> String {
-        name.to_string()
-    }
 }
 
 /// `ShellCheck.Interface.Shell`.
@@ -276,6 +250,15 @@ pub enum Severity {
 }
 
 impl Severity {
+    /// Each severity, the most severe first.
+    pub const ALL: [Self; 4] = [Self::ErrorC, Self::WarningC, Self::InfoC, Self::StyleC];
+
+    /// The severity that [`Self::as_str`] gives `name` for.
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|s| s.as_str() == name)
+    }
+
     /// Lowercase name used by JSON/GCC formatters ("error", "warning", ...).
     #[must_use]
     pub const fn as_str(self) -> &'static str {
@@ -403,7 +386,7 @@ pub struct PositionedComment {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TokenComment {
     /// `tcId`.
-    pub id: crate::ast::Id,
+    pub id: crate::script::tree::Id,
     /// `tcComment`.
     pub comment: Comment,
     /// `tcFix`.
@@ -437,44 +420,6 @@ pub enum ColorOption {
 }
 
 /// A half-open range of codes `[from, to)`, as carried by
-/// A configuration file that failed to parse, as reported by SC1134.
-///
-/// The Haskell driver reads the rc file inside the parser
-/// (`Parser.readConfigFile`), so a failure there becomes a parse problem at its
-/// position in the configuration file. This port reads rc files in the CLI, so
-/// the failure travels on the spec instead and the checker emits the comment;
-/// the message is assembled exactly as `errorFor` does.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RcParseProblem {
-    /// The rc file path, as it was used to open the file.
-    pub filename: String,
-    /// 1-based line of the parse failure (`sourceLine $ errorPos err`).
-    pub line: i64,
-    /// 1-based column of the parse failure (`sourceColumn $ errorPos err`).
-    pub column: i64,
-    /// `getStringFromParsec`'s suggestion: the explicit `fail` message plus a
-    /// period, or empty when the failure carried no message.
-    pub suggestion: String,
-}
-
-/// A note or problem that parsing an rc file reports, positioned in the rc
-/// file.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RcParseNote {
-    /// The rc file path, as it was used to open the file.
-    pub filename: String,
-    /// 1-based line.
-    pub line: i64,
-    /// 1-based column.
-    pub column: i64,
-    /// How serious the note is.
-    pub severity: Severity,
-    /// The `SC` code number.
-    pub code: Code,
-    /// The message text.
-    pub message: String,
-}
-
 /// What an rc file contributes to a check.
 ///
 /// Upstream `readScriptFile` reads the rc file itself, puts its annotations in
@@ -483,17 +428,15 @@ pub struct RcParseNote {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RcDirectives {
     /// `rcAnnotations`, in file order.
-    pub annotations: Vec<crate::ast::Annotation>,
-    /// Set when the rc file itself could not be parsed; the checker turns it
-    /// into the SC1134 comment and no rc directive takes effect.
-    pub parse_problem: Option<RcParseProblem>,
+    pub annotations: Vec<crate::script::tree::Annotation>,
     /// The parse notes of an rc file that parsed (`readConfig`'s
     /// `mapM_ addParseNote`). Like the script's own parse notes, they are
     /// dropped when the script does not parse.
-    pub parse_notes: Vec<RcParseNote>,
+    pub parse_notes: Vec<ParseNote>,
     /// The parse problems of the rc file, such as SC1017, which stand whether
-    /// or not the rc file or the script parses.
-    pub parse_problems: Vec<RcParseNote>,
+    /// or not the rc file or the script parses. SC1134 is the one of a file that
+    /// did not parse, and then no directive applies.
+    pub parse_problems: Vec<ParseNote>,
 }
 
 /// `ShellCheck.Interface.CheckSpec`.
@@ -552,7 +495,7 @@ pub struct CheckResult {
     pub comments: Vec<PositionedComment>,
     /// The internal error that stopped the dataflow analysis, where upstream
     /// dies. The checks that need it did not run, so `comments` is incomplete.
-    pub dataflow_error: Option<crate::cfg::InternalError>,
+    pub dataflow_error: Option<crate::facts::control_flow::InternalError>,
     /// The sourced files that were read, by resolved name, each once, in the
     /// order they were first read. A file that was refused, missing or
     /// recursively sourced is not in it.
@@ -560,7 +503,7 @@ pub struct CheckResult {
 }
 
 /// Position span map: token id -> (start, end).
-pub type PositionMap = BTreeMap<crate::ast::Id, (Position, Position)>;
+pub type PositionMap = BTreeMap<crate::script::tree::Id, (Position, Position)>;
 
 #[cfg(test)]
 mod decode_tests {

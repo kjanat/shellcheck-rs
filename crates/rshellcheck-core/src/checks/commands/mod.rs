@@ -1,26 +1,107 @@
 //! Port of `ShellCheck.Checks.Commands`: per-command checks, registered in the
 //! order of the Haskell `commandChecks` list.
+
+pub(crate) mod alias;
+pub(crate) mod cd;
+pub(crate) mod chmod;
+pub(crate) mod cp_mv_ln;
+pub(crate) mod declare_and_export;
+pub(crate) mod echo;
+pub(crate) mod eval;
+pub(crate) mod exec;
+pub(crate) mod exit_and_return;
+pub(crate) mod expr;
+pub(crate) mod find;
+pub(crate) mod getopts;
+pub(crate) mod glob_as_an_option;
+pub(crate) mod grep;
+pub(crate) mod hidden_exit_status;
+pub(crate) mod let_command;
+pub(crate) mod mkdir;
+pub(crate) mod not_a_command;
+pub(crate) mod printf;
+pub(crate) mod read;
+pub(crate) mod rm;
+pub(crate) mod runs_the_output;
+pub(crate) mod set;
+pub(crate) mod source;
+pub(crate) mod ssh;
+pub(crate) mod su;
+pub(crate) mod sudo;
+pub(crate) mod tempfile;
+pub(crate) mod time;
+pub(crate) mod tr;
+pub(crate) mod trap;
+pub(crate) mod unreachable;
+pub(crate) mod unset;
+pub(crate) mod which;
+pub(crate) mod xargs;
+
 use std::collections::HashMap;
 
-use crate::analyzer_lib::Check;
-use crate::analyzer_lib::Checker;
-use crate::analyzer_lib::Out;
-use crate::analyzer_lib::Parameters;
-use crate::ast::InnerToken;
-use crate::ast::Token;
-use crate::ast_lib::basename;
-use crate::ast_lib::get_literal_string;
-use crate::ast_lib::only_literal_string;
-use crate::data::DECLARING_COMMANDS;
-use crate::data::PRIVILEGE_ELEVATION_COMMANDS;
-use crate::interface::PositionedComment;
+use crate::checks::finding::Out;
+use crate::checks::registry::Check;
+use crate::checks::registry::Checker;
+use crate::facts::context::Parameters;
+use crate::script::literals::basename;
+use crate::script::literals::get_literal_string;
+use crate::script::literals::only_literal_string;
+use crate::script::tree::InnerToken;
+use crate::script::tree::Token;
+use crate::shells::known_commands::PRIVILEGE_ELEVATION_COMMANDS;
+use crate::shells::known_commands::declaring_commands;
 
-pub(crate) mod builtins;
-pub(crate) mod common;
-pub(crate) mod coreutils;
-pub(crate) mod find;
-pub(crate) mod sudo;
-
+use crate::checks::commands::alias::check_aliases_expand_early;
+use crate::checks::commands::alias::check_aliases_uses_args;
+use crate::checks::commands::chmod::check_chmod_dashr;
+use crate::checks::commands::cp_mv_ln::check_cp_arguments;
+use crate::checks::commands::cp_mv_ln::check_ln_arguments;
+use crate::checks::commands::cp_mv_ln::check_mv_arguments;
+use crate::checks::commands::declare_and_export::check_arg_comparison;
+use crate::checks::commands::declare_and_export::check_backreferencing_declaration;
+use crate::checks::commands::declare_and_export::check_exported_expansions;
+use crate::checks::commands::declare_and_export::check_local_scope;
+use crate::checks::commands::declare_and_export::check_masked_returns;
+use crate::checks::commands::declare_and_export::check_multiple_declaring;
+use crate::checks::commands::echo::check_unquoted_echo_spaces;
+use crate::checks::commands::echo::check_unused_echo_escapes;
+use crate::checks::commands::echo::check_uuoe_cmd;
+use crate::checks::commands::eval::check_eval_array;
+use crate::checks::commands::exit_and_return::check_exit;
+use crate::checks::commands::exit_and_return::check_return;
+use crate::checks::commands::expr::check_expr;
+use crate::checks::commands::find::check_find_action_precedence;
+use crate::checks::commands::find::check_find_exec_with_single_argument;
+use crate::checks::commands::find::check_find_name_glob;
+use crate::checks::commands::find::check_find_redirections;
+use crate::checks::commands::find::check_find_without_path;
+use crate::checks::commands::find::check_injectable_find_sh;
+use crate::checks::commands::getopts::check_while_getopts_case;
+use crate::checks::commands::grep::check_deprecated_egrep;
+use crate::checks::commands::grep::check_deprecated_fgrep;
+use crate::checks::commands::grep::check_egrep_sends_pipefail;
+use crate::checks::commands::grep::check_fgrep_sends_pipefail;
+use crate::checks::commands::grep::check_grep_re;
+use crate::checks::commands::grep::check_grep_sends_pipefail;
+use crate::checks::commands::let_command::check_let_usage;
+use crate::checks::commands::mkdir::check_mkdir_dash_pm;
+use crate::checks::commands::printf::check_printf_var;
+use crate::checks::commands::read::check_read_expansions;
+use crate::checks::commands::rm::check_catastrophic_rm;
+use crate::checks::commands::set::check_set_assignment;
+use crate::checks::commands::source::check_source_args;
+use crate::checks::commands::ssh::check_ssh_command_string;
+use crate::checks::commands::su::check_interactive_su;
+use crate::checks::commands::sudo::check_sudo_args;
+use crate::checks::commands::sudo::check_sudo_redirect;
+use crate::checks::commands::tempfile::check_deprecated_tempfile;
+use crate::checks::commands::time::check_time_parameters;
+use crate::checks::commands::time::check_timed_command;
+use crate::checks::commands::tr::check_tr;
+use crate::checks::commands::trap::check_nonportable_signals;
+use crate::checks::commands::trap::check_trap_quotes;
+use crate::checks::commands::unset::check_unset_globs;
+use crate::checks::commands::xargs::check_xargs_dashi;
 use CommandName::Basename;
 use CommandName::Exactly;
 
@@ -162,91 +243,77 @@ impl Check for CommandTable {
 /// Every command check, in the order of the Haskell `commandChecks` list.
 fn all_checks() -> Vec<CommandCheck> {
     let mut checks = vec![
-        coreutils::check_tr(),
-        find::check_find_name_glob(),
-        coreutils::check_expr(),
-        coreutils::check_grep_re(),
-        builtins::check_trap_quotes(),
-        builtins::check_return(),
-        builtins::check_exit(),
-        find::check_find_exec_with_single_argument(),
-        coreutils::check_unused_echo_escapes(),
-        find::check_injectable_find_sh(),
-        find::check_find_action_precedence(),
-        coreutils::check_mkdir_dash_pm(),
-        builtins::check_nonportable_signals(),
-        coreutils::check_interactive_su(),
-        coreutils::check_ssh_command_string(),
-        builtins::check_printf_var(),
-        coreutils::check_uuoe_cmd(),
-        builtins::check_set_assignment(),
-        builtins::check_exported_expansions(),
-        builtins::check_aliases_uses_args(),
-        builtins::check_aliases_expand_early(),
-        builtins::check_unset_globs(),
-        find::check_find_without_path(),
-        coreutils::check_time_parameters(),
-        coreutils::check_timed_command(),
-        builtins::check_local_scope(),
-        coreutils::check_deprecated_tempfile(),
-        coreutils::check_deprecated_egrep(),
-        coreutils::check_deprecated_fgrep(),
-        builtins::check_while_getopts_case(),
-        coreutils::check_catastrophic_rm(),
-        builtins::check_let_usage(),
-        coreutils::check_mv_arguments(),
-        coreutils::check_cp_arguments(),
-        coreutils::check_ln_arguments(),
-        find::check_find_redirections(),
-        builtins::check_read_expansions(),
-        builtins::check_source_args(),
-        coreutils::check_chmod_dashr(),
-        coreutils::check_xargs_dashi(),
-        coreutils::check_unquoted_echo_spaces(),
-        builtins::check_eval_array(),
-        coreutils::check_grep_sends_pipefail(),
-        coreutils::check_egrep_sends_pipefail(),
-        coreutils::check_fgrep_sends_pipefail(),
+        check_tr(),
+        check_find_name_glob(),
+        check_expr(),
+        check_grep_re(),
+        check_trap_quotes(),
+        check_return(),
+        check_exit(),
+        check_find_exec_with_single_argument(),
+        check_unused_echo_escapes(),
+        check_injectable_find_sh(),
+        check_find_action_precedence(),
+        check_mkdir_dash_pm(),
+        check_nonportable_signals(),
+        check_interactive_su(),
+        check_ssh_command_string(),
+        check_printf_var(),
+        check_uuoe_cmd(),
+        check_set_assignment(),
+        check_exported_expansions(),
+        check_aliases_uses_args(),
+        check_aliases_expand_early(),
+        check_unset_globs(),
+        check_find_without_path(),
+        check_time_parameters(),
+        check_timed_command(),
+        check_local_scope(),
+        check_deprecated_tempfile(),
+        check_deprecated_egrep(),
+        check_deprecated_fgrep(),
+        check_while_getopts_case(),
+        check_catastrophic_rm(),
+        check_let_usage(),
+        check_mv_arguments(),
+        check_cp_arguments(),
+        check_ln_arguments(),
+        check_find_redirections(),
+        check_read_expansions(),
+        check_source_args(),
+        check_chmod_dashr(),
+        check_xargs_dashi(),
+        check_unquoted_echo_spaces(),
+        check_eval_array(),
+        check_grep_sends_pipefail(),
+        check_egrep_sends_pipefail(),
+        check_fgrep_sends_pipefail(),
     ];
     // ++ map checkArgComparison ("alias" : declaringCommands)
-    for cmd in std::iter::once("alias").chain(DECLARING_COMMANDS.iter().copied()) {
-        checks.push(builtins::check_arg_comparison(cmd));
+    for cmd in std::iter::once("alias").chain(declaring_commands()) {
+        checks.push(check_arg_comparison(cmd));
     }
     // ++ map checkMaskedReturns declaringCommands
-    for cmd in DECLARING_COMMANDS.iter().copied() {
-        checks.push(builtins::check_masked_returns(cmd));
+    for cmd in declaring_commands() {
+        checks.push(check_masked_returns(cmd));
     }
     // ++ map checkMultipleDeclaring declaringCommands
-    for cmd in DECLARING_COMMANDS.iter().copied() {
-        checks.push(builtins::check_multiple_declaring(cmd));
+    for cmd in declaring_commands() {
+        checks.push(check_multiple_declaring(cmd));
     }
     // ++ map checkBackreferencingDeclaration declaringCommands
-    for cmd in DECLARING_COMMANDS.iter().copied() {
-        checks.push(builtins::check_backreferencing_declaration(cmd));
+    for cmd in declaring_commands() {
+        checks.push(check_backreferencing_declaration(cmd));
     }
     // ++ map checkSudoArgs privilegeElevationCommands
     for cmd in PRIVILEGE_ELEVATION_COMMANDS.iter().copied() {
-        checks.push(sudo::check_sudo_args(cmd));
+        checks.push(check_sudo_args(cmd));
     }
     // ++ map checkSudoRedirect privilegeElevationCommands
     for cmd in PRIVILEGE_ELEVATION_COMMANDS.iter().copied() {
-        checks.push(sudo::check_sudo_redirect(cmd));
+        checks.push(check_sudo_redirect(cmd));
     }
     checks
-}
-
-/// The SC2064 warnings the port withholds for trap actions whose plain
-/// variables its analysis judges stable.
-#[must_use]
-pub fn withheld_trap_warnings(params: &Parameters) -> Vec<PositionedComment> {
-    let check = builtins::withheld_trap_quotes();
-    let mut out = Out::new();
-    params
-        .root
-        .visit_preorder(&mut |t| check.run(params, t, &mut out));
-    out.iter()
-        .map(|tc| crate::checker::token_to_position(tc, &params.token_positions))
-        .collect()
 }
 
 /// `getChecker commandChecks`: adds every command check to `c` as one node check.
@@ -262,11 +329,11 @@ pub fn register(c: &mut Checker) {
 #[allow(non_snake_case)]
 mod tests {
     use super::*;
-    use crate::analyzer_lib::Out;
-    use crate::analyzer_lib::style;
-    use crate::ast::Id;
-    use crate::cfg::get_generic_opts;
-    use crate::cfg::get_opts;
+    use crate::checks::finding::Out;
+    use crate::checks::finding::style;
+    use crate::script::commands::get_generic_opts;
+    use crate::script::commands::get_opts;
+    use crate::script::tree::Id;
     use crate::test_support::collect;
 
     type Opts = Vec<(String, (Token, Token))>;

@@ -13,8 +13,9 @@ use super::spec;
 use super::spec::Kind;
 use super::spec::Spec;
 use crate::port_keys;
+use crate::workers::in_parallel;
 use rshellcheck_core::Dialect;
-use rshellcheck_core::dialect_policy::Policy;
+use rshellcheck_core::report::codes_per_shell::Policy;
 
 pub fn run(args: &ValidityArgs) -> Result<bool, String> {
     let matrix = matrix::load()?;
@@ -260,46 +261,6 @@ fn outcome_of<'a>(cases: impl Iterator<Item = &'a Case<'a>> + Clone) -> (Outcome
         .clone()
 }
 
-fn in_parallel<T: Sync, R: Send>(
-    items: &[T],
-    workers: usize,
-    work: impl Fn(&T) -> Result<R, String> + Sync,
-) -> Result<Vec<R>, String> {
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let failed = std::sync::atomic::AtomicBool::new(false);
-    let mut done: Vec<(usize, Result<R, String>)> = std::thread::scope(|scope| {
-        let handles: Vec<_> = (0..workers.clamp(1, items.len().max(1)))
-            .map(|_| {
-                scope.spawn(|| {
-                    let mut finished = Vec::new();
-                    while !failed.load(std::sync::atomic::Ordering::Relaxed) {
-                        let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        let Some(item) = items.get(index) else {
-                            break;
-                        };
-                        let result = work(item);
-                        if result.is_err() {
-                            failed.store(true, std::sync::atomic::Ordering::Relaxed);
-                        }
-                        finished.push((index, result));
-                    }
-                    finished
-                })
-            })
-            .collect();
-        handles
-            .into_iter()
-            .flat_map(|handle| {
-                handle
-                    .join()
-                    .unwrap_or_else(|_| vec![(usize::MAX, Err("cell worker panicked".to_string()))])
-            })
-            .collect()
-    });
-    done.sort_by_key(|(index, _)| *index);
-    done.into_iter().map(|(_, result)| result).collect()
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Baseline {
     Verify,
@@ -529,7 +490,7 @@ fn port_check_claim(
     let on_snippet = codes(snippet)?;
     let on_fixed = codes(fixed)?;
     let floor_by_design = claim == Claim::Absent
-        && keeps_floor_by_design(dialect, snippet)
+        && has_floor_codes_by_design(dialect, snippet)
         && !on_fixed.contains(&spec.code);
     if floor_by_design || claim.agrees(spec.code, dialect, recorded, &on_snippet, &on_fixed) {
         return Ok((claim.outcome(), String::new()));
@@ -540,11 +501,11 @@ fn port_check_claim(
     ))
 }
 
-fn keeps_floor_by_design(dialect: &str, script: &str) -> bool {
+fn has_floor_codes_by_design(dialect: &str, script: &str) -> bool {
     let Some(dialect) = Dialect::from_name(dialect) else {
         return false;
     };
-    rshellcheck_core::parser::parse_script("-", script)
+    rshellcheck_core::script::parser::parse_script("-", script)
         .root
         .is_some_and(|root| dialect.is_added() && Policy::of(dialect, &root) == Policy::Floor)
 }
@@ -616,43 +577,18 @@ mod tests {
 
     #[test]
     fn added_dialect_scripts_that_change_options_keep_the_floor() {
-        assert!(keeps_floor_by_design("yash", "set -e; [ -o errexit ]\n"));
-        assert!(keeps_floor_by_design("yash", "set -o errtrace\n"));
-        assert!(!keeps_floor_by_design("yash", "[ -o errexit ]\n"));
-        assert!(!keeps_floor_by_design("sh", "set -e; [ -o errexit ]\n"));
-    }
-
-    #[test]
-    fn parallel_cells_keep_matrix_order() {
-        let items: Vec<u64> = (0..40).collect();
-        let squares = in_parallel(&items, 4, |n| {
-            std::thread::sleep(std::time::Duration::from_millis(40 - n));
-            Ok(n * n)
-        })
-        .unwrap();
-        assert_eq!(squares, items.iter().map(|n| n * n).collect::<Vec<_>>());
-    }
-
-    #[test]
-    fn a_failing_cell_fails_the_run_and_stops_new_cells() {
-        let started = std::sync::atomic::AtomicUsize::new(0);
-        let items: Vec<usize> = (0..100).collect();
-        let result = in_parallel(&items, 2, |n| {
-            started.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            if *n == 3 {
-                Err(format!("cell {n} broke"))
-            } else {
-                Ok(*n)
-            }
-        });
-        assert_eq!(result, Err("cell 3 broke".to_string()));
-        assert!(started.load(std::sync::atomic::Ordering::Relaxed) < items.len());
-    }
-
-    #[test]
-    fn no_cells_and_one_worker_both_work() {
-        assert_eq!(in_parallel(&Vec::<u8>::new(), 4, |n| Ok(*n)), Ok(vec![]));
-        assert_eq!(in_parallel(&[1, 2, 3], 0, |n| Ok(n + 1)), Ok(vec![2, 3, 4]));
+        assert!(has_floor_codes_by_design(
+            "yash",
+            "set -f; [ -o errexit ]\n"
+        ));
+        assert!(has_floor_codes_by_design("yash", "set -o errtrace\n"));
+        // With these, the shell reads and runs each construct as it does without them.
+        assert!(!has_floor_codes_by_design(
+            "yash",
+            "set -e; [ -o errexit ]\n"
+        ));
+        assert!(!has_floor_codes_by_design("yash", "[ -o errexit ]\n"));
+        assert!(!has_floor_codes_by_design("sh", "set -e; [ -o errexit ]\n"));
     }
 
     fn port_check(

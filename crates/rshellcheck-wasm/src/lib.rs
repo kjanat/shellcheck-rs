@@ -6,7 +6,9 @@ use rshellcheck_core::Severity;
 use rshellcheck_core::interface::ExtendedAnalysisMode;
 use rshellcheck_core::interface::InsertionPoint;
 use rshellcheck_core::interface::System;
-use rshellcheck_core::parser::read_extended_analysis_value;
+#[cfg(feature = "schema")]
+use rshellcheck_core::script::parser::EXTENDED_ANALYSIS_VALUES;
+use rshellcheck_core::script::parser::read_extended_analysis_value;
 use serde::Deserialize;
 use serde::Deserializer;
 use serde_json::Value;
@@ -51,7 +53,21 @@ pub struct Request {
     extended_analysis: Option<ExtendedAnalysisValue>,
     /// The minimum severity, `style` when unset.
     #[serde(default)]
-    severity: Option<RequestSeverity>,
+    severity: Option<SeverityName>,
+}
+
+fn unsupported<E: serde::de::Error>(what: &str, name: &str) -> E {
+    E::custom(format!("unsupported {what}: {name}"))
+}
+
+/// What `read` makes of a name in the request.
+fn known_name<'de, D: Deserializer<'de>, T>(
+    deserializer: D,
+    what: &str,
+    read: fn(&str) -> Option<T>,
+) -> Result<T, D::Error> {
+    let name = String::deserialize(deserializer)?;
+    read(&name).ok_or_else(|| unsupported(what, &name))
 }
 
 /// A shell name that [`Dialect::from_name`] accepts.
@@ -60,10 +76,7 @@ struct ShellName(Dialect);
 
 impl<'de> Deserialize<'de> for ShellName {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let name = String::deserialize(deserializer)?;
-        Dialect::from_name(&name)
-            .map(Self)
-            .ok_or_else(|| serde::de::Error::custom(format!("unsupported shell: {name}")))
+        known_name(deserializer, "shell", Dialect::from_name).map(Self)
     }
 }
 
@@ -96,9 +109,7 @@ impl<'de> Deserialize<'de> for ExtendedAnalysisValue {
             Raw::Bool(false) => Ok(Self(ExtendedAnalysisMode::None)),
             Raw::Name(name) => read_extended_analysis_value(&name)
                 .map(Self)
-                .ok_or_else(|| {
-                    serde::de::Error::custom(format!("unsupported extended analysis: {name}"))
-                }),
+                .ok_or_else(|| unsupported("extended analysis", &name)),
         }
     }
 }
@@ -113,32 +124,32 @@ impl schemars::JsonSchema for ExtendedAnalysisValue {
         schemars::json_schema!({
             "anyOf": [
                 { "type": "boolean" },
-                { "type": "string", "enum": ["full", "local", "none", "true", "false"] }
+                { "type": "string", "enum": EXTENDED_ANALYSIS_VALUES.map(|(name, _)| name) }
             ]
         })
     }
 }
 
 /// The minimum severity a request reports.
-#[derive(Deserialize, Default, Clone, Copy)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "lowercase")]
-enum RequestSeverity {
-    #[default]
-    Style,
-    Info,
-    Warning,
-    Error,
+struct SeverityName(Severity);
+
+impl<'de> Deserialize<'de> for SeverityName {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        known_name(deserializer, "severity", Severity::from_name).map(Self)
+    }
 }
 
-impl From<RequestSeverity> for Severity {
-    fn from(severity: RequestSeverity) -> Self {
-        match severity {
-            RequestSeverity::Style => Self::StyleC,
-            RequestSeverity::Info => Self::InfoC,
-            RequestSeverity::Warning => Self::WarningC,
-            RequestSeverity::Error => Self::ErrorC,
-        }
+#[cfg(feature = "schema")]
+impl schemars::JsonSchema for SeverityName {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "SeverityName".into()
+    }
+
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({
+            "type": "string",
+            "enum": Severity::ALL.map(Severity::as_str)
+        })
     }
 }
 
@@ -158,10 +169,6 @@ impl System for VirtualFiles {
             .cloned()
             .ok_or_else(|| format!("{file} was not supplied in files"))
     }
-
-    fn find_source(&self, _: &str, _: Option<bool>, _: &[String], name: &str) -> String {
-        name.to_owned()
-    }
 }
 
 fn analyze(input: &[u8]) -> Result<Value, String> {
@@ -170,7 +177,7 @@ fn analyze(input: &[u8]) -> Result<Value, String> {
     }
     let req: Request = serde_json::from_slice(input).map_err(|e| e.to_string())?;
     let shell = req.shell.map(|ShellName(dialect)| dialect);
-    let severity = Severity::from(req.severity.unwrap_or_default());
+    let severity = req.severity.map_or(Severity::StyleC, |SeverityName(s)| s);
     let system = VirtualFiles(req.files);
     let spec = CheckSpec {
         script: req.script,

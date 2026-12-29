@@ -14,5 +14,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with: { persist-credentials: false }
+      # The formatter starts several `rustfmt` at once, and each would install the toolchain.
+      - run: rustup toolchain install
       - uses: kjanat/actions@fmt
       - uses: autofix-ci/action@v1

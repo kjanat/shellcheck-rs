@@ -1,26 +1,31 @@
-//! Privilege-elevation checks (sudo/doas/run0) from `ShellCheck.Checks.Commands`.
+//! `sudo`, `doas` and `run0`: redirections and builtins that stay outside.
+//!
+//! SC2024, SC2232
+
 use super::CommandCheck;
 use super::CommandName::Basename;
-use crate::analyzer_lib::Out;
-use crate::analyzer_lib::arguments;
-use crate::analyzer_lib::get_closest_command;
-use crate::analyzer_lib::info;
-use crate::analyzer_lib::warn;
-use crate::ast::InnerToken;
-use crate::ast::Token;
-use crate::ast_lib;
-use crate::ast_lib::oversimplify_concat;
-use crate::cfg::get_bsd_opts;
+use crate::checks::finding::Out;
+use crate::checks::finding::info;
+use crate::checks::finding::warn;
+use crate::facts::places::get_closest_command;
+use crate::script::commands::arguments;
+use crate::script::commands::get_bsd_opts;
+use crate::script::literals::get_literal_string;
+use crate::script::literals::oversimplify_concat;
+use crate::script::tree::InnerToken;
+use crate::script::tree::Token;
+use crate::shells::known_commands::DECLARATION_COMMANDS;
 
-pub(super) fn check_sudo_args(cmd: &'static str) -> CommandCheck {
+pub fn check_sudo_args(cmd: &'static str) -> CommandCheck {
     CommandCheck::new(Basename(cmd), move |_params, te, out| {
         let Some(opts) = get_bsd_opts("vAknSbEHPa:g:h:p:u:c:T:r:", arguments(te)) else {
             return;
         };
         // find (null . fst) opts  -> first operand
         if let Some((_, (command_arg, _))) = opts.iter().find(|(name, _)| name.is_empty())
-            && let Some(command) = ast_lib::get_literal_string(command_arg)
-            && SUDO_BUILTINS.contains(&command.as_str())
+            && let Some(command) = get_literal_string(command_arg)
+            && (SUDO_BUILTINS.contains(&command.as_str())
+                || DECLARATION_COMMANDS.contains(&command.as_str()))
         {
             warn(
                 out,
@@ -37,7 +42,7 @@ pub(super) fn check_sudo_args(cmd: &'static str) -> CommandCheck {
 /// `checkSudoRedirect cmd` for each of `privilegeElevationCommands`: a
 /// redirect on the enclosing `T_Redirecting` applies to the shell, not the
 /// elevated command.
-pub(super) fn check_sudo_redirect(cmd: &'static str) -> CommandCheck {
+pub fn check_sudo_redirect(cmd: &'static str) -> CommandCheck {
     CommandCheck::new(Basename(cmd), move |params, t, out| {
         let Some(t_redir) = get_closest_command(params, t) else {
             return;
@@ -50,10 +55,10 @@ pub(super) fn check_sudo_redirect(cmd: &'static str) -> CommandCheck {
     })
 }
 
-const SUDO_BUILTINS: [&str; 25] = [
-    "cd", "command", "declare", "eval", "exec", "exit", "export", "hash", "history", "local",
-    "popd", "pushd", "read", "readonly", "return", "set", "source", "trap", "type", "typeset",
-    "ulimit", "umask", "unset", "wait", "builtin",
+/// The builtins that `sudo` does not find, besides [`DECLARATION_COMMANDS`].
+const SUDO_BUILTINS: [&str; 20] = [
+    "cd", "command", "eval", "exec", "exit", "hash", "history", "popd", "pushd", "read", "return",
+    "set", "source", "trap", "type", "ulimit", "umask", "unset", "wait", "builtin",
 ];
 
 fn sudo_redirect_warn_about(redir: &Token, out: &mut Out) {
@@ -141,8 +146,6 @@ mod tests {
             "run0 cmd > /dev/null 2>&1"
         ));
     }
-
-    // checkSudoArgs
 
     #[test]
     fn prop_checkSudoArgs1() {

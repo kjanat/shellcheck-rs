@@ -8,8 +8,14 @@ license         = "GPL-3.0-or-later"
 dependencies    = []
 
 [project.urls]
-Issues     = "https://github.com/kjanat/shellcheck-rs/issues"
-Repository = "https://github.com/kjanat/shellcheck-rs"
+changelog     = "https://github.com/kjanat/shellcheck-rs/blob/master/CHANGELOG.md"
+documentation = "https://docs.rs/rshellcheck"
+download      = "https://github.com/kjanat/shellcheck-rs/releases/latest"
+funding       = "https://github.com/sponsors/kjanat"
+issues        = "https://github.com/kjanat/shellcheck-rs/issues"
+releasenotes  = "https://github.com/kjanat/shellcheck-rs/releases"
+security      = "https://github.com/kjanat/shellcheck-rs/security/advisories/new"
+source        = "https://github.com/kjanat/shellcheck-rs"
 
 [project.scripts]
 rshellcheck = "rshellcheck:main"
@@ -22,4 +28,5 @@ build-backend = "setuptools.build_meta"
 extend = "../../../pyproject.toml"
 
 [tool.setuptools]
-packages = ["rshellcheck"]
+package-data = { "rshellcheck.bin" = ["*"] }
+packages     = ["rshellcheck", "rshellcheck.bin"]

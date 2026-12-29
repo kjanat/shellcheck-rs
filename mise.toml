@@ -1,7 +1,7 @@
 #:tombi toml-version = "v1.1.0"
 # Project toolchain, managed by mise (https://mise.jdx.dev).
 #
-# Unpinned tools track "latest"; mise.lock records exact resolutions.
+# Unpinned tools track "latest".
 # Binding development uses explicit Node, Go and Python versions.
 # The optional upstream oracle installs its Haskell tools separately.
 #
@@ -11,109 +11,79 @@
 min_version.soft = "2026.11.3"
 min_version.hard = "2026.11.2"
 
-[tools]
-cargo-mutants  = { prefix = "27", depends = ["cargo-binstall"] }
-droast         = { prefix = "1", depends = ["cargo-binstall"] }
-kprint         = "latest"
-tombi          = "1"
-cargo-binstall = "1"
-go             = "1.27"
-node           = "26"
-python         = "3.15"                                           # PyPI packages under bindings/
-uv             = "0.13"
-npm            = "12"
+[settings]  # tombi: format.rules.table-keys-order = "ascending"
+cargo.binstall_native                = true
+experimental                         = true
+idiomatic_version_file_disable_files = ["rust"]
+idiomatic_version_file_enable_tools  = ["python", "go"]
+minimum_release_age                  = "0s"
+python.uv_venv_auto                  = "source"
 
-[tools."http:actionlint"]
-version          = "master"
-url              = 'https://pkg.pr.new/kjanat/actionlint/@kjanat-actionlint/actionlint-{{ os(macos="darwin", windows="win32") }}-{{ arch() }}@{{ version }}'
-format           = "tar.gz"
-strip_components = 1
-bin_path         = "bin"
+[env]  # tombi: format.rules.table-keys-order = "ascending"
+UV_PUBLISH_CHECK_URL = "https://pypi.org/simple/"
 
-[tools.rust]
-version    = "latest"
-components = ["rustfmt", "clippy", "rust-src"]
+[tools]  # tombi: format.rules.table-keys-order = "ascending"
+cargo-mutants = "27"
+droast        = "latest"
+go            = "latest"
+golangci-lint = "latest"
+kprint        = "latest"
+node          = "26"
+npm           = "12"
+python        = "latest"  # PyPI packages under bindings/
+tombi         = "latest"
+uv            = "latest"
 
-[tool_alias]
+[tool_alias]  # tombi: format.rules.table-keys-order = "ascending"
 cargo-mutants = "cargo:cargo-mutants"
 droast        = "cargo:dockerfile-roast"
-kprint        = "npm:@kprint/kprint[allow_low_downloads=true,trust_policy_excludes=*]"
+kprint        = "github:kjanat/kprint"
 tombi         = "aqua:tombi-toml/tombi"
 
-[wrappers.actionlint]
-command = "mise"
-args    = ["exec", "--no-deps", "http:actionlint", "--", "actionlint"]
-
-[wrappers.uv-ruff]
-command = "uv"
-args    = ["run", "ruff"]
-
-[wrappers.uv-ty]
-command = "uv"
-args    = ["run", "ty"]
-
-[wrappers.uv-basedpyright]
-command = "uv"
-args    = ["run", "basedpyright"]
-
-[wrappers."rshellcheck-dev"]
-command = "cargo"
-args    = ["rshellcheck"]
-
-[wrappers."dprint"]
-command = "kprint"
-
-[wrappers."shellcheck-dev"]
-command = "cargo"
-args    = ["rshellcheck"]
-
-[deps.uv]
-auto = true
-
-[settings]
-# Backend plugins are experimental, so they must be enabled explicitly.
-experimental                        = true
-minimum_release_age                 = "0s"
-idiomatic_version_file_enable_tools = ["python", "go"]
-
-[settings.python]
-uv_venv_auto = "source"
-
-[tasks]
-[tasks.format]
-alias = ["f", "fmt", "kfmt"]
-run   = "kprint fmt"
+[wrappers]  # tombi: format.rules.table-keys-order = "ascending"
+actionlint = { command = "npx", args = ["-fy", "--silent", "--allow-remote=all", "https://pkg.pr.new/@kjanat/actionlint@master"] }
+dprint     = { command = "kprint" }
 
 # Refactor safety net
-# The oracle answers "does the port agree with ShellCheck?". These three answer
-# the questions a refactor asks instead: did anything change, is any of it
-# untested, and would the tests have noticed?
-
+# The oracle answers "does the port agree with ShellCheck?". The wrappers
+# `snapshot` and `mutants` and the task `coverage` answer the questions a
+# refactor asks instead: did anything change, is any of it untested, and would
+# the tests have noticed?
+#
+# Whether the tests would catch a behaviour change at all. Scope it to the file
+# being worked on: `mise exec -- mutants --file crates/rshellcheck-core/src/facts/control_flow.rs`.
+mutants  = { command = "cargo", args = ["mutants"] }
 # Characterization: fail if the port's own output moved anywhere in the corpus.
-# Needs no oracle. `mise run snapshot -- --write` re-freezes it.
-[tasks.snapshot]
-run = "cargo conformance-snapshot"
+# Needs no oracle. `mise exec -- snapshot --write` re-freezes it.
+snapshot = { command = "cargo", args = ["conformance-snapshot"] }
 
-# What the snapshot corpus actually exercises, per file.
-[tasks.coverage]
-run = [
-  "cargo llvm-cov clean --workspace",
-  "cargo llvm-cov --no-report run --release -p conformance -- snapshot",
-  "cargo llvm-cov report --release --summary-only",
-]
+uv-basedpyright = { command = "uv", args = ["run", "basedpyright"] }
+uv-ruff         = { command = "uv", args = ["run", "ruff"] }
+uv-ty           = { command = "uv", args = ["run", "ty"] }
 
-[tasks.check-py]
-run = [
+rshellcheck-dev = { command = "cargo", args = ["rshellcheck"] }
+shellcheck-dev  = { command = "cargo", args = ["rshellcheck"] }
+
+[deps.uv]  # tombi: format.rules.table-keys-order = "ascending"
+auto = true
+
+[tasks]  # tombi: format.rules.table-keys-order = "ascending"
+check-py.run = [
   "uv-ruff check",
   "uv-ty check",
   "uv-basedpyright",
 ]
-
-# Whether the tests would catch a behaviour change at all. Scope it to the file
-# being worked on: `mise run mutants -- --file crates/rshellcheck-core/src/cfg.rs`.
-[tasks.mutants]
-run = "cargo mutants"
-
-[tasks.oracle]
-description = "Fetch and build the pinned upstream conformance oracle (requires GHC/Cabal)"
-run         = "tools/oracle.sh"
+# What the snapshot corpus actually exercises, per file.
+coverage.run = [
+  "cargo llvm-cov clean --workspace",
+  "cargo llvm-cov --no-report run --release -p conformance -- snapshot",
+  "cargo llvm-cov report --release --summary-only",
+]
+format       = {
+  alias = ["f", "fmt", "kfmt"],
+  run   = "kprint fmt",
+}
+oracle       = {
+  description = "Fetch and build the pinned upstream conformance oracle (requires GHC/Cabal)",
+  file        = "tools/oracle.sh",
+}

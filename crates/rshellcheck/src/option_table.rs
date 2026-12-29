@@ -6,9 +6,6 @@
 pub const SUPPORTED_FORMATS: &[&str] =
     &["checkstyle", "diff", "gcc", "json", "json1", "quiet", "tty"];
 
-/// The `-S`/`--severity` values, most severe first.
-pub const SEVERITIES: [&str; 4] = ["error", "warning", "info", "style"];
-
 /// The `-C`/`--color` values.
 pub const COLORS: [&str; 3] = ["auto", "always", "never"];
 

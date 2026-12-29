@@ -22,7 +22,7 @@ once. [benchmarks/](benchmarks/README.md) explains the method. To measure it on 
 
 ```sh
 mise -E bench install
-mise -E bench run bench -- --omarchy
+mise -E bench exec -- bench --omarchy
 ```
 
 ## Example

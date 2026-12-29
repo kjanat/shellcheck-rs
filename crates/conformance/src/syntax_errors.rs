@@ -222,7 +222,7 @@ fn line_of(judged: &Judged<'_>) -> String {
 
 /// The options with which bash is asked about a script. A script can turn `extglob` on itself, and
 /// `-n` doesn't run its `shopt`, so the option is on for each script.
-const BASH_OPTIONS: [&str; 5] = ["--noprofile", "--norc", "-O", "extglob", "-n"];
+pub const BASH_OPTIONS: [&str; 5] = ["--noprofile", "--norc", "-O", "extglob", "-n"];
 
 /// The first line of `bash --version`, and the options. Another bash can judge a script
 /// differently, and so can one with other options, so a run says what it asked.
@@ -244,12 +244,19 @@ fn bash_asked() -> Result<String, String> {
 /// What bash says about a script it refuses. A bash that ends without a verdict is an error.
 pub fn bash_refusal(script: &str) -> Result<Option<String>, String> {
     let mut bash = Command::new("bash");
-    bash.args(BASH_OPTIONS)
-        .env("LC_ALL", "C")
-        .stderr(Stdio::piped());
+    bash.args(BASH_OPTIONS).stderr(Stdio::piped());
     let output = crate::shells::answer_on(&mut bash, script);
     let output = output.map_err(|error| format!("ask bash: {error}"))?;
     verdict_of(&output)
+}
+
+/// Whether bash warns that a here document has no line with this end token.
+pub fn bash_wants(script: &str, token: &str) -> Option<bool> {
+    let mut bash = Command::new("bash");
+    bash.arg("-n").stderr(Stdio::piped());
+    let output = crate::shells::answer_on(&mut bash, script).ok()?;
+    let messages = String::from_utf8_lossy(&output.stderr);
+    Some(messages.contains(&format!("(wanted `{token}')")))
 }
 
 /// Whether a script is valid as far as it goes: bash reads it, or refuses it only for its end. `None`
@@ -265,19 +272,42 @@ pub fn bash_reads_to_the_end(script: &str) -> Option<bool> {
     Some(refusal.is_none_or(is_for_the_end))
 }
 
-/// [`bash_reads_to_the_end`] for dash.
-pub fn dash_reads_to_the_end(script: &str) -> Option<bool> {
-    let mut dash = Command::new("dash");
-    dash.arg("-n").stderr(Stdio::piped());
-    let output = crate::shells::answer_on(&mut dash, script).ok()?;
+/// [`bash_reads_to_the_end`] for `dash`, `busybox` and `ksh`. Ksh names an open quote or keyword as
+/// unmatched.
+pub fn reads_to_the_end(interpreter: &str, script: &str) -> Option<bool> {
+    const ENDS: [&str; 7] = [
+        "end of file unexpected",
+        "unexpected end of file",
+        "`end of file' unexpected",
+        "nterminated quoted string",
+        "EOF in ",
+        "missing '",
+        "' unmatched",
+    ];
+    let mut shell = Command::new(interpreter);
+    if interpreter == "busybox" {
+        shell.arg("sh");
+    }
+    shell.arg("-n").stderr(Stdio::piped());
+    let output = crate::shells::answer_on(&mut shell, script).ok()?;
     let is_accepted = crate::shells::verdict(output.status.code()?)?;
     let message = String::from_utf8_lossy(&output.stderr);
-    let ends = [
-        "end of file unexpected",
-        "Unterminated quoted string",
-        "EOF in ",
-    ];
-    Some(is_accepted || ends.iter().any(|end| message.contains(end)))
+    Some(is_accepted || ENDS.iter().any(|end| message.contains(end)))
+}
+
+/// Whether zsh reads each word of a script. It has no message for a script that ends too early: it
+/// names the last word that it read.
+pub fn zsh_reads_to_the_end(script: &str) -> Option<bool> {
+    let output =
+        crate::shells::answer_on(Command::new("zsh").arg("-n").stderr(Stdio::piped()), script)
+            .ok()?;
+    let is_accepted = crate::shells::verdict(output.status.code()?)?;
+    let message = String::from_utf8_lossy(&output.stderr);
+    let word = message
+        .split_once("parse error near `")
+        .and_then(|(_, word)| word.trim_end().strip_suffix('\''));
+    let is_the_last = |word: &str| word == "\\n" || script.trim_end().ends_with(word);
+    Some(is_accepted || message.contains("unmatched ") || word.is_some_and(is_the_last))
 }
 
 /// The message with which bash refuses a script, or `None` where it reads the script to its end.
@@ -376,7 +406,11 @@ mod tests {
             ),
         ] {
             assert_eq!(bash_reads_to_the_end(script), Some(bash), "bash: {script}");
-            assert_eq!(dash_reads_to_the_end(script), Some(dash), "dash: {script}");
+            assert_eq!(
+                reads_to_the_end("dash", script),
+                Some(dash),
+                "dash: {script}"
+            );
         }
     }
 

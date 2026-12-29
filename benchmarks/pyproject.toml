@@ -1,7 +1,7 @@
 [project]
 name            = "shellcheck-bench"
 version         = "0.0.0"
-requires-python = ">= 3.14"
+requires-python = ">= 3.15"
 license         = "MIT"
 dependencies    = [
   "numpy>=2.5.3",
@@ -34,7 +34,7 @@ venvPath      = "."
 venv          = ".venv"
 
 [tool.ruff]
-target-version = "py314"
+target-version = "py315"
 include        = ["src/**/*.py", "tests/**/*.py"]
 preview        = true
 

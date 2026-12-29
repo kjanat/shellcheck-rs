@@ -8,6 +8,7 @@ use rshellcheck_core::CheckSpec;
 use rshellcheck_core::Dialect;
 use rshellcheck_core::Shell;
 use rshellcheck_core::checker::check_script_as;
+use rshellcheck_core::interface::ExtendedAnalysisMode;
 use rshellcheck_core::interface::MockSystem;
 use rshellcheck_core::interface::NoExternalSources;
 use rshellcheck_core::interface::PositionedComment;
@@ -789,7 +790,8 @@ fn is_analysed(shell: Shell, script: &str) -> bool {
 }
 
 /// Bash runs each of these functions, and ksh those without the keyword `function`. Dash and busybox
-/// run those with their own compound commands.
+/// run those with their own compound commands. busybox has `[[`, and to dash that is a command, which
+/// can be the body too.
 #[test]
 fn a_function_body_is_any_compound_command() {
     for script in [
@@ -821,11 +823,12 @@ fn a_function_body_is_any_compound_command() {
         "f() select i in 1; do echo; done",
     ] {
         let is_for_ksh = !script.starts_with("function");
+        let has_brackets = script.contains("[[");
         for (shell, expected) in [
             (Shell::Bash, true),
             (Shell::Ksh, is_for_ksh),
-            (Shell::Dash, false),
-            (Shell::BusyboxSh, false),
+            (Shell::Dash, has_brackets && is_for_ksh),
+            (Shell::BusyboxSh, has_brackets),
         ] {
             assert_eq!(is_analysed(shell, script), expected, "{shell:?}: {script}");
         }
@@ -1232,13 +1235,11 @@ fn a_test_with_such_a_word_in_another_place_still_does_not_parse() {
         "[[ -e == $1 ]]",
         "[[ -y ==\n$1 ]]",
         "[ $1 == ]x ]",
-        "[ -foo == $1 ]",
     ] {
         assert!(!is_analysed(Shell::Bash, script), "{script}");
     }
-    for shell in [Shell::Ksh, Shell::Dash] {
-        assert!(!is_analysed(shell, "[[ $1 == ]]x ]]"), "{shell:?}");
-    }
+    assert!(!is_analysed(Shell::Dash, "[[ $1 == ]]x ]]"));
+    assert!(is_analysed(Shell::Ksh, "[[ $1 == ]]x ]]"));
 }
 
 /// Bash gives each of these its value.
@@ -1293,17 +1294,23 @@ fn the_middle_of_a_conditional_expression_takes_an_assignment() {
         "echo \"$((1 ? 2 : 1 ? a = 2 : b = 3)) $a\"",
     ] {
         for shell in [Shell::Bash, Shell::Dash, Shell::Sh] {
-            assert!(codes(shell, script).contains(&1102), "{shell:?}: {script}");
+            let codes = codes(shell, script);
+            assert!(
+                codes.contains(&9004) && !codes.contains(&1102),
+                "{shell:?}: {script}"
+            );
         }
     }
 }
 
-/// Neither shell runs any of these. The error is the one of ShellCheck.
+/// Neither shell runs any of these.
 #[test]
 fn the_middle_of_a_conditional_expression_assigns_only_to_a_variable() {
     let is_read = |shell, operand: &str| {
         let codes = codes(shell, &format!(": \"$((1 ? {operand} = 4 : 5))\""));
-        !codes.iter().any(|code| [1072, 1102].contains(code))
+        !codes
+            .iter()
+            .any(|code| [1072, 1102, 3054, 9004].contains(code))
     };
     let both = [Shell::Bash, Shell::Dash, Shell::Sh];
     for operand in [
@@ -1349,12 +1356,11 @@ fn the_middle_of_a_conditional_expression_assigns_only_to_a_variable() {
             assert!(is_read(shell, operand), "{shell:?}: {operand}");
         }
     }
-    // Dash has no arrays, no comma and no quotes there. It takes `b${a}`, but the port reads that for
-    // bash only.
+    assert!(is_read(Shell::Bash, "b${a}") && is_read(Shell::Dash, "b${a}"));
+    // Dash has no arrays, no comma and no quotes there.
     for operand in [
         "a[1]",
         "${a}[1]",
-        "b${a}",
         "\"$!\"a",
         "\"a\"",
         "\"$a\"",
@@ -1779,13 +1785,56 @@ fn a_dash_of_a_word_processor_is_one_where_an_operator_belongs() {
         assert_eq!(codes(Shell::Bash, test), expected, "{test}");
     }
     // The shell refuses the test, and what stands below it is still read.
-    let codes = codes(Shell::Bash, "[ \"$1\" –a \"$2\" ]\necho $x");
-    assert_eq!(
-        codes.iter().filter(|code| **code == 1100).count(),
-        1,
-        "{codes:?}"
-    );
-    assert!(codes.contains(&2086), "{codes:?}");
+    for (test, expected) in [
+        ("[ \"$1\" –a \"$2\" ]", vec![1100, 2166]),
+        ("[ \"$1\" —o \"$2\" ]", vec![1100, 2166]),
+        ("[ \\( –f –f \\) ]", vec![1100]),
+    ] {
+        let mut expected = expected;
+        expected.push(2086);
+        assert_eq!(
+            codes(Shell::Bash, &format!("{test}\necho $1")),
+            expected,
+            "{test}"
+        );
+    }
+}
+
+/// Each shell takes a word where no operator can stand for a text, whatever it looks like: bash,
+/// dash, busybox, ksh93, mksh, yash and zsh agree on these, but that zsh has no `\<`.
+#[test]
+fn a_word_like_an_operator_is_a_text_where_none_belongs() {
+    let words = ["-f", "-n", "-foo", "-é", "–f", "\\)", "foo", "\"$1\"", "!"];
+    let tests = |left: &str, operator: &str| -> String {
+        let forms = words.map(|right| {
+            let test = format!("{left} {operator} {right}");
+            format!(
+                "[ {test} ]\n[ ! {test} ]\n[ \\( {test} \\) ]\n[ {test} -a \"$2\" ]\n\
+                 [ {left} \\\n {operator} {right} 2>/dev/null ]\n"
+            )
+        });
+        forms.concat()
+    };
+    for shell in [Shell::Bash, Shell::Dash, Shell::Ksh] {
+        for left in &words[..8] {
+            for operator in ["=", "!=", "\"=\"", "\\<", "-nt"] {
+                let codes = codes(shell, &format!("{}echo $1", tests(left, operator)));
+                let is_read = codes.last() == Some(&2086) && !codes.contains(&1100);
+                assert!(is_read, "{shell:?} {left} {operator}");
+            }
+        }
+    }
+    let text_before_a = "[ -f -a \"$1\" ]";
+    let regex = "[ -f =~ \"$1\" ]";
+    assert!(is_analysed(Shell::Bash, text_before_a) && is_analysed(Shell::Ksh, regex));
+    for (shell, test) in [
+        (Shell::Dash, text_before_a),
+        (Shell::BusyboxSh, text_before_a),
+        (Shell::Bash, regex),
+        (Shell::Dash, regex),
+    ] {
+        assert!(!is_analysed(shell, test), "{shell:?} {test}");
+    }
 }
 
 /// `/etc/rc.common` of `OpenWrt` sources the script, and reads these variables.
@@ -2185,6 +2234,163 @@ fn an_array_is_one_in_its_own_scope_only() {
     }
 }
 
+/// How the scripts use an array without an index.
+fn array_warnings(script: &str) -> Vec<i64> {
+    let codes = codes(Shell::Bash, script).into_iter();
+    codes.filter(|c| matches!(c, 2128 | 2178 | 2179)).collect()
+}
+
+/// Each script ran in bash, with `declare -p a` in the place of the `echo`. The warnings say where
+/// `a` is an array.
+#[test]
+fn an_array_is_one_on_the_paths_that_make_it_one() {
+    for (script, expected) in [
+        (
+            "a=(1 2); f() { : <(local a=x); echo \"$a\"; }; f",
+            vec![2128],
+        ),
+        (": <(a=(1 2)); a=x; echo \"$a\"", vec![]),
+        (": >(a=(1 2)); a=x; echo \"$a\"", vec![]),
+        ("f() { local a=x; : <(a=(1 2)); echo \"$a\"; }; f", vec![]),
+        ("a=(1 2); f() { cat <(local a=x; echo \"$a\"); }; f", vec![]),
+        ("a=(1 2); unset a; a=x; echo \"$a\"", vec![]),
+        ("a=(1 2); unset -v a; a+=x; echo \"$a\"", vec![]),
+        ("a=(1 2); f() { unset a; }; f; a=x; echo \"$a\"", vec![]),
+        (
+            "a=(1 2); f() { unset a; }; a=x; echo \"$a\"",
+            vec![2178, 2128],
+        ),
+        (
+            "if true; then a=(1 2); else a=x; fi; echo \"$a\"",
+            vec![2128],
+        ),
+        (
+            "case $# in 0) a=(1 2);; *) a=x;; esac; echo \"$a\"",
+            vec![2128],
+        ),
+        ("for i in 1 2; do echo \"$a\"; a=(1 2); done", vec![2128]),
+        (
+            "for i in 1; do a=(1 2); unset a; done; a=x; echo \"$a\"",
+            vec![],
+        ),
+        (
+            "while true; do a=(1 2); break; done; echo \"$a\"",
+            vec![2128],
+        ),
+        ("f() { echo \"$a\"; }; f; a=(1 2)", vec![]),
+        ("f() { echo \"$a\"; }; a=(1 2); f", vec![2128]),
+        (
+            "f() { a=x; }; g() { local a=(1 2); f; echo \"$a\"; }; g",
+            vec![2178, 2128],
+        ),
+        (
+            "f() { a=(1 2); }; g() { local a; f; echo \"$a\"; }; g",
+            vec![2128],
+        ),
+        (
+            "f() { a=(1 2); }; g() { local a; f; }; g; a=x; echo \"$a\"",
+            vec![],
+        ),
+        (
+            "f() { unset a; }; g() { local a=(1 2); f; a=x; echo \"$a\"; }; g",
+            vec![],
+        ),
+        ("a=(1 2); a=x f; echo \"$a\"", vec![2128]),
+        ("a=(1 2); a=x; echo \"$a\"", vec![2178, 2128]),
+        ("a=(1 2); a[0]=x; echo \"$a\"", vec![2128]),
+        ("a[1]=x; echo \"$a\"", vec![2128]),
+        ("a=x; a[1]=y; echo \"$a\"", vec![2128]),
+        ("a=x; a+=(y); echo \"$a\"", vec![2128]),
+        ("read -ra a <<< \"1 2\"; echo \"$a\"", vec![2128]),
+        ("mapfile -t a <<< \"1\"; echo \"$a\"", vec![2128]),
+        ("a=(1 2); read -r a <<< \"1 2\"; echo \"$a\"", vec![]),
+        ("declare -A a; a[k]=v; echo \"$a\"", vec![2128]),
+        ("a=(1 2); true | a=x; echo \"$a\"", vec![2178, 2128]),
+        ("true | a=(1 2); a=x; echo \"$a\"", vec![]),
+        ("shopt -s lastpipe; true | a=(1 2); echo \"$a\"", vec![2128]),
+        ("a=(1 2); { a=x; } & echo \"$a\"", vec![2178, 2128]),
+        ("f() { return; a=(1 2); }; f; a=x; echo \"$a\"", vec![]),
+        ("a=(1 2); echo \"${a:0:1}\"", vec![]),
+        ("a=(1 2); echo \"${a%2}\"", vec![]),
+    ] {
+        assert_eq!(array_warnings(script), expected, "{script}");
+    }
+    // Without the data flow, the order of the lines decides.
+    let without = "# shellcheck extended-analysis=false\n";
+    for (script, expected) in [
+        ("a=x; echo \"$a\"; a=(1 2)", vec![]),
+        ("a=(1 2); echo \"$a\"", vec![2128]),
+        ("a=(1 2); f() { local a=x; echo \"$a\"; }", vec![]),
+    ] {
+        assert_eq!(
+            array_warnings(&format!("{without}{script}")),
+            expected,
+            "{script}"
+        );
+    }
+}
+
+/// The option decides where the declaration runs. Each script ran in bash.
+#[test]
+fn a_local_variable_inherits_an_array_where_the_option_is_on() {
+    for (script, expected) in [
+        (
+            "a=(1 2); shopt -s localvar_inherit; shopt -u localvar_inherit; f() { local a=x; echo \"$a\"; }; f",
+            vec![],
+        ),
+        (
+            "a=(1 2); f() { local a=x; echo \"$a\"; }; f; shopt -s localvar_inherit",
+            vec![],
+        ),
+        (
+            "a=(1 2); on() { shopt -s localvar_inherit; }; f() { local a=x; echo \"$a\"; }; f",
+            vec![],
+        ),
+        (
+            "a=(1 2); on() { shopt -s localvar_inherit; }; f() { local a=x; echo \"$a\"; }; on; f",
+            vec![2178, 2128],
+        ),
+        (
+            "a=(1 2); f() { (shopt -s localvar_inherit; local a=x; echo \"$a\"); }; f",
+            vec![2178, 2128],
+        ),
+        (
+            "a=(1 2); f() { (shopt -s localvar_inherit); local a=x; echo \"$a\"; }; f",
+            vec![],
+        ),
+        (
+            "a=(1 2); f() { : <(shopt -s localvar_inherit); local a=x; echo \"$a\"; }; f",
+            vec![],
+        ),
+        (
+            "a=(1 2); shopt -s localvar_inherit; f() { (shopt -u localvar_inherit; local a=x; echo \"$a\"); }; f",
+            vec![],
+        ),
+        (
+            "a=(1 2); shopt -s localvar_inherit nullglob; f() { local a=x; echo \"$a\"; }; f",
+            vec![2178, 2128],
+        ),
+        (
+            "a=(1 2); builtin shopt -s localvar_inherit; f() { local a=x; echo \"$a\"; }; f",
+            vec![2178, 2128],
+        ),
+        (
+            "a=(1 2); shopt localvar_inherit; f() { local a=x; echo \"$a\"; }; f",
+            vec![],
+        ),
+        (
+            "a=(1 2); if true; then shopt -s localvar_inherit; fi; f() { local a=x; echo \"$a\"; }; f",
+            vec![2178, 2128],
+        ),
+        (
+            "a=(1 2); shopt -s localvar_inherit; f() { local a=x; shopt -u localvar_inherit; local a; echo \"$a\"; }; f",
+            vec![2178, 2128],
+        ),
+    ] {
+        assert_eq!(array_warnings(script), expected, "{script}");
+    }
+}
+
 /// Each shell runs the `echo`. ShellCheck stops at the test.
 #[test]
 fn a_test_that_is_wrong_does_not_hide_what_follows() {
@@ -2241,7 +2447,7 @@ fn a_comparison_behind_a_quoted_bracket_is_still_reported() {
 fn a_comment_on_a_word_of_a_wrong_test_comes_once() {
     for test in ["[ $10 ] b", "[ a b $10 ]", "[ $10 = a b ]"] {
         let script = format!("#!/bin/bash\n{test}\n");
-        let parsed = rshellcheck_core::parser::parse_script_with("-", &script, false, None);
+        let parsed = rshellcheck_core::script::parser::parse_script_with("-", &script, false, None);
         let is_the_comment = |code: &i64| *code == 1037;
         let found = parsed.notes.iter().map(|note| note.code);
         assert_eq!(found.filter(is_the_comment).count(), 1, "{test}");
@@ -2264,9 +2470,10 @@ fn a_test_that_no_command_can_be_still_ends_the_parse() {
         "[ a ] b (c)",
         "if[ a b ]",
     ] {
-        let codes = codes(Shell::Bash, &format!("{test}\necho $x"));
-        assert!(!codes.contains(&2154), "{test}: {codes:?}");
+        let codes = codes(Shell::Bash, &format!("{test}\necho $1"));
+        assert!(!codes.contains(&2086), "{test}: {codes:?}");
     }
+    assert_eq!(codes(Shell::Bash, "[ a = b ]\necho $1"), [2050, 2086]);
 }
 
 /// Each level was read twice at the level around it.
@@ -2281,5 +2488,1710 @@ fn wrong_tests_inside_each_other_take_no_longer_than_others() {
         let codes = codes(Shell::Bash, &script);
         let errors = codes.iter().filter(|code| matches!(code, 1073 | 1140));
         assert_eq!(errors.count(), 41, "{open}");
+    }
+}
+
+/// `find` runs a shell under any name and path, and `-o` binds each test of a name the same.
+#[test]
+fn find_knows_every_shell_and_every_test_of_a_name() {
+    for shell in ["/bin/sh", "/usr/bin/env bash", "zsh", "busybox ash", "mksh"] {
+        let script = format!("find . -exec {shell} -c 'rm {{}}' \\;");
+        assert!(codes(Shell::Bash, &script).contains(&2156), "{script}");
+        let script = format!("find . -exec {shell} -c 'rm \"$1\"' _ {{}} \\;");
+        assert!(!codes(Shell::Bash, &script).contains(&2156), "{script}");
+    }
+    assert!(!codes(Shell::Bash, "find . -exec csharp -c 'rm {}' \\;").contains(&2156));
+    for test in ["-name", "-path", "-ipath", "-lname", "-ilname", "-regex"] {
+        let script = format!("find . {test} a -o {test} b -print");
+        assert!(codes(Shell::Bash, &script).contains(&2146), "{script}");
+        let script = format!("find . \\( {test} a -o {test} b \\) -print");
+        assert!(!codes(Shell::Bash, &script).contains(&2146), "{script}");
+    }
+}
+
+/// Each expression ran in the last version of each shell. `!` is where the shell refuses it.
+#[test]
+fn only_a_variable_can_be_assigned_to() {
+    let shells = [
+        Dialect::Bash,
+        Dialect::Dash,
+        Dialect::BusyboxSh,
+        Dialect::Ksh,
+        Dialect::Mksh,
+        Dialect::Yash,
+        Dialect::Bosh,
+    ];
+    for (expression, refused) in [
+        ("2 = 3", "!!!!!!!"),
+        ("a % 2 = 0", "!!!!!!!"),
+        ("a ? a % 2 = 0 : 1", "!!!!!!!"),
+        ("a ? 1 : b = 2", "!!!.!!."),
+        ("a ? 1 : (b = 2)", "......."),
+        ("a ? b = 2 : 1", "......."),
+        ("(a) = 2", "!!!!..!"),
+        ("a + b = 2", "!!!!!!."),
+        ("! b = 2", "!!!!!!."),
+        ("a++ = 2", "!!!!!!!"),
+        ("a = 2 = 3", "!!!!!!!"),
+        ("$# = 2", "!!!!!!!"),
+        ("2$n = 2", "!!!!!!!"),
+        ("$n = 2", "......."),
+        ("x$n = 2", "......."),
+        ("a = b = 2", "......."),
+        ("a <= b", "......."),
+    ] {
+        for (shell, mark) in shells.iter().zip(refused.chars()) {
+            let found = codes_as(Some(*shell), &format!("x=$(({expression})); echo \"$x\""));
+            assert_eq!(
+                found.contains(&9004),
+                mark == '!',
+                "{shell:?}: {expression}"
+            );
+            assert!(!found.contains(&1102), "{shell:?}: {expression}");
+        }
+    }
+}
+
+/// `${a.b}` is a variable of ksh93. The rest ran in 27 versions of the shells, and each refuses it.
+#[test]
+fn text_behind_a_name_is_no_expansion() {
+    for bad in [
+        "a b", "a ", "a;b", "a!", "a&b", "a|b", "a\"b\"", "1 b", "@ b", "!a b", "#a b", "a[0] b",
+        "a.b",
+    ] {
+        let script = format!("a=1; b=2; echo \"${{{bad}}}\" \"$a$b\"\n");
+        assert!(codes(Shell::Bash, &script).contains(&9005), "{script}");
+    }
+    for good in [
+        "a", "a:-b c", "a#* }", "a/ /b", "a^^", "a@Q", "!a*", "!a@", "#a", "#", "a[0]", "a[@]:1",
+        "a: -1", "@:1", "a:=;",
+    ] {
+        let script = format!("a=1; echo \"${{{good}}}\" \"$a\"\n");
+        assert!(!codes(Shell::Bash, &script).contains(&9005), "{script}");
+    }
+    let indirection = codes(Shell::Bash, "a=1; n=1; echo \"${a_$n}\" \"$a\"");
+    assert!(
+        indirection.contains(&2082) && !indirection.contains(&9005),
+        "{indirection:?}"
+    );
+    assert!(!codes(Shell::Ksh, "a=(b=1); echo \"${a.b}\"\n").contains(&9005));
+}
+
+/// Bash ends each with a syntax error.
+#[test]
+fn a_coprocess_is_no_function() {
+    for script in [
+        "coproc f() { a; }",
+        "coproc function f { a; }",
+        "coproc n f() { a; }",
+    ] {
+        assert!(codes(Shell::Bash, script).contains(&9003), "{script}");
+    }
+    for script in ["coproc f { a; }", "coproc { a; }", "coproc f (a)"] {
+        assert!(!codes(Shell::Bash, script).contains(&9003), "{script}");
+    }
+}
+
+/// The shell expands the redirection in each call, with the arguments of the call.
+#[test]
+fn a_function_reads_its_arguments_in_its_redirections() {
+    assert!(codes(Shell::Bash, "f() { echo; } >\"$1\"\nf\n").contains(&2120));
+    assert!(!codes(Shell::Bash, "f() { echo; } >\"$1\"\nf a\n").contains(&2120));
+    assert!(!codes(Shell::Bash, "f() { echo; }\nf >\"$1\"\n").contains(&2120));
+}
+
+/// Bash prints the value of each variable, or sets it, through another name.
+#[test]
+fn a_variable_can_be_reached_by_its_name() {
+    for script in [
+        "f() { local -n r=$1; r=5; }; f x; echo \"$x\"",
+        "f() { local -n r=$1; echo \"$r\"; }; y=3; f y",
+        "x=1; declare -n r=x; echo \"$r\"",
+        "xv=1; n=v; eval \"$n=\\$x$n\"; echo \"$v\"",
+        "declare -n r=x; r=1; echo \"$x\"",
+        "f() { local -n r=$1; r=(1 2); }; f a; echo \"${a[@]}\"",
+        "f() { echo \"${!1}\"; }; v=2; f v",
+        "f() { printf -v \"$1\" %s 5; }; f x; echo \"$x\"",
+        "f() { read -r \"$1\"; }; f x; echo \"$x\"",
+        "f() { : \"${!1:=5}\"; }; f x; echo \"$x\"",
+        "f() { eval \"$1=5\"; }; f x; echo \"$x\"",
+        "f() { g \"$1\"; }; g() { local -n r=$1; r=5; }; f x; echo \"$x\"",
+        "f() { local -n r=$1; shift; local -n s=$1; r=$s; }; a=1; f b a; echo \"$b\"",
+        "f() { printf -v \"$2\" %s \"$1\"; }; f a x; echo \"$x\"",
+        "f() { local n=$2; local m=$n; printf -v \"$m\" 5; }; f a x; echo \"$x\"",
+        "f() { local n; for n in \"$@\"; do printf -v \"$n\" 5; done; }; f a x; echo \"$x$a\"",
+        "f() { local n=a; read -r n <<<\"$1\"; printf -v \"$n\" 5; }; f x; echo \"$x\"",
+        "f() { printf -v \"$3\" 5; }; f \"$@\" x; echo \"$x\"",
+        "f() { g a \"$1\"; }; g() { printf -v \"$2\" 5; }; f x; echo \"$x\"",
+        "f() { g \"$@\"; }; g() { printf -v \"$2\" 5; }; f a x; echo \"$x\"",
+        // The script itself shows the name.
+        "f() { local n=x; printf -v \"$n\" 5; }; f; echo \"$x\"",
+        "n=x; printf -v \"$n\" 5; echo \"$x\"",
+        "n=x; f() { printf -v \"$n\" 5; }; f; echo \"$x\"",
+        "f() { printf -v \"$1\" 5; }; n=x; f \"$n\"; echo \"$x\"",
+        "for n in x y; do printf -v \"$n\" 5; done; echo \"$x$y\"",
+        "names=(x y); for n in \"${names[@]}\"; do printf -v \"$n\" 5; done; echo \"$x$y\"",
+        "n=x; x=1; echo \"${!n}\"",
+        "f() { local n=; g \"$1\"; printf -v \"$n\" 5; }; g() { n=$1; }; f x; echo \"$x\"",
+        "declare -n r=x; declare -n s=r; s=1; echo \"$x\"",
+        "declare -n r; x=1; r=x; echo \"$r\"",
+        "f() { local -n r; r=$1; echo \"$r\"; }; x=1; f x",
+        "x=1; y=1; declare -n r; for r in x y; do echo \"$r\"; done",
+        "declare -n r=a; for r in x y; do r=1; done; echo \"$x$y\"",
+        "declare -n r; if [ $# = 0 ]; then r=x; else r=y; fi; r=5; echo \"$x$y\"",
+        "declare -n r; r=x; r=5; unset -n r; declare -n r; r=y; r=5; echo \"$x$y\"",
+        "f() { local -n r; g; r=5; }; g() { r=x; }; f; echo \"$x\"",
+        "declare -n r=x; r=y; printf -v \"$r\" 5; echo \"$y\"",
+        "f() { echo \"${!1}\"; }; a=(1 2); f \"a[@]\"",
+        "f() { local -n r=$1; read -r r; }; f x; echo \"$x\"",
+        "f() { local -n r=$1; g r; }; g() { printf -v \"$1\" 5; }; f x; echo \"$x\"",
+    ] {
+        let found = codes(Shell::Bash, script);
+        assert!(
+            !found.contains(&2034) && !found.contains(&2154),
+            "{script}: {found:?}"
+        );
+    }
+    for (script, code) in [
+        ("f() { local -n r=$1; }; f x", 2034),
+        // A declaration neither reads nor sets the variable.
+        ("declare -n r=x; echo \"$x\"", 2154),
+        // Only the first word is a name.
+        ("declare -n r; r=x; r=y; echo \"$y\"", 2154),
+        (
+            "f() { local -n r=$1; r=y; }; g() { local -n r; r=$1; }; f x; echo \"$y\"",
+            2154,
+        ),
+        (
+            "f() { local -n r=$1; echo \"$r\"; }; f x; echo \"$x\"",
+            2154,
+        ),
+        ("f() { local -n r=$1; r=5; }; x=1; f x", 2034),
+        ("declare -n r=x; declare -n r=y", 2034),
+        // The function always sets the same variable.
+        (
+            "f() { local n=x; printf -v \"$n\" 5; }; f y; echo \"$x$y\"",
+            2154,
+        ),
+        ("n=x; f() { printf -v \"$n\" 5; }; f y; echo \"$x$y\"", 2154),
+        // Reading a variable sets nothing, and setting it reads nothing.
+        ("f() { echo \"${!1}\"; }; f x; echo \"$x\"", 2154),
+        ("f() { echo \"${!1:-a}\"; }; f x; echo \"$x\"", 2154),
+        ("f() { printf -v \"$1\" %s 5; }; x=1; f x", 2034),
+        ("f() { read -r \"$1\"; }; x=1; f x", 2034),
+        ("f() { echo \"$1\"; }; v=2; f v", 2034),
+        (
+            "f() { local -n r=$1; unused=1; r=1; }; f x; echo \"$x\"",
+            2034,
+        ),
+        ("f() { local -n r=$1; r=1; }; f x; echo \"$y\"", 2154),
+        // The other arguments are no names.
+        (
+            "f() { printf -v \"$1\" %s \"$2\"; }; f x y; echo \"$x$y\"",
+            2154,
+        ),
+        (
+            "f() { local n=$1; printf -v \"$n\" %s \"$2\"; }; f x y; echo \"$x$y\"",
+            2154,
+        ),
+        (
+            "f() { g \"$2\" \"$1\"; }; g() { printf -v \"$2\" 5; }; f x y; echo \"$x$y\"",
+            2154,
+        ),
+        (
+            "f() { local -n r=$1; echo \"$r$2\"; }; x=1; y=1; f x y",
+            2034,
+        ),
+        (
+            "f() { read -rp \"$1\" answer; echo \"$answer\"; }; f x; echo \"$x\"",
+            2154,
+        ),
+    ] {
+        assert!(codes(Shell::Bash, script).contains(&code), "{script}");
+    }
+}
+
+/// Bash sets the variable that the whole text names.
+#[test]
+fn a_name_can_have_text_around_it() {
+    for script in [
+        "f() { printf -v \"${1}_a\" 5; }; f x; echo \"$x_a\"",
+        "f() { local n=a_$1; printf -v \"${n}_b\" 5; }; f x; echo \"$a_x_b\"",
+        "f() { eval \"$1_a=5\"; }; f x; echo \"$x_a\"",
+        "f() { eval \"${1}_a=\\$$2\"; }; y=1; f x y; echo \"$x_a$y\"",
+        "f() { local c=\"export $1=5\"; eval \"$c\"; }; f x; echo \"$x\"",
+        "f() { printf -v \"$1_$2\" 5; }; f a b; echo \"$a_b\"",
+        "f() { declare -g \"$1=5\"; }; f x; echo \"$x\"",
+        "f() { declare -g \"$1=$#\"; }; f x; echo \"$x\"",
+        "f() { declare -g \"$1=$((1 + 1))\"; }; f x; echo \"$x\"",
+        "f() { printf -v \"$1$#\" 5; }; f x; echo \"$x1\"",
+        "f() { declare -g \"$1 5\"; }; f x=5; echo \"$x\"",
+        "f() { declare -g \"$1\"; }; f x=5; echo \"$x\"",
+        "f() { printf -v \"$1[0]\" 5; }; f x; echo \"${x[0]}\"",
+        "for n in {x,y}_a; do printf -v \"$n\" 5; done; echo \"$x_a$y_a\"",
+        "for n in {1..3}; do printf -v \"x$n\" 5; done; echo \"$x1$x2\"",
+        "for n in {a..c}; do printf -v \"x$n\" 5; done; echo \"$xa$xb\"",
+        "f() { local n=; printf -v \"${n}x\" 5; }; f; echo \"$x\"",
+        "f() { local n=x; g; printf -v \"$n\" 5; }; g() { n=y; }; f; echo \"$y\"",
+        "f() { local n=; g; printf -v \"$n\" 5; }; g() { h; }; h() { n=y; }; f; echo \"$y\"",
+        "f() { local n=x; g; }; g() { printf -v \"$n\" 5; }; f; echo \"$x\"",
+        "f() { local n=${1:-x}; printf -v \"$n\" 5; }; f y; echo \"$y\"",
+        "n=x; eval \"echo; $n=5\"; echo \"$x\"",
+        "n=x; eval \"$n=5 y$n=6\"; echo \"$x$yx\"",
+        "b=5; n=b; eval \"a=\\$$n\"; echo \"$a\"",
+        "n=x; eval \"read -r $n\" <<<5; echo \"$x\"",
+        "n=x; eval \"printf -v $n 5\"; echo \"$x\"",
+        "n=x; eval \": \\${$n:=5}\"; echo \"$x\"",
+        "n=x; eval \"(($n = 5))\"; echo \"$x\"",
+        "n=x; eval \"local=1 $n=5\"; echo \"$x\"",
+        "c='x=1; y=2'; eval \"$c\"; echo \"$x$y\"",
+        "n=x; (printf -v \"$n\" 5; echo \"$x\")",
+        "g() { echo \"$x\"; }; n=x; (printf -v \"$n\" 5; g)",
+        "f() { printf -v \"$1\" 5; }; (f x; echo \"$x\")",
+        "f() { printf -v \"$1\" 5; }; y=$(f x); f x; echo \"$x$y\"",
+        "f() (g x; echo \"$x\"); g() { printf -v \"$1\" 5; }; f",
+        "f() { set -e \"$2\"; printf -v \"$1\" 5; }; f x y; echo \"$y\"",
+        "f() { set - \"$2\"; printf -v \"$1\" 5; }; f x y; echo \"$y\"",
+    ] {
+        let found = codes(Shell::Bash, script);
+        assert!(!found.contains(&2154), "{script}: {found:?}");
+    }
+    for script in [
+        "f() { printf -v \"${1}_a\" 5; }; f x; echo \"$x_a$x\"",
+        "f() { eval \"$1_a=5\"; }; f x; echo \"$x_a$x\"",
+        // The function has an `n` of its own.
+        "n=a; f() { local n=; printf -v \"${n}x\" 5; }; f; echo \"$x$ax\"",
+        "f() { local n=x; g; printf -v \"$n\" 5; }; g() { local n=y; }; f; echo \"$x$y\"",
+        "f() { local n=x; printf -v \"$n\" 5; }; g() { n=y; }; g; f; echo \"$x$y\"",
+        "f() { printf -v \"$1$2\" 5; }; f a b; f c d; echo \"$ab$cd$ad\"",
+        "for n in {1..3}; do printf -v \"x$n\" 5; done; echo \"$x1$x_a\"",
+        "f() { printf -v \"$1$#\" 5; }; f x; echo \"$x1$x_a\"",
+        // The code only reads the variable, or has its name as a text.
+        "f() { local v; eval \"v=\\$$1\"; echo \"$v\"; }; f x; echo \"$x\"",
+        "n=x; eval \"echo \\${$n}\"; echo \"$x\"",
+        "n=x; eval \"echo $n\"; echo \"$x\"",
+        "n=x; eval \"printf %s $n\"; echo \"$x\"",
+        "n=x; eval \"y=$n\"; echo \"$x\"",
+        // A subshell keeps the variable.
+        "n=x; y=$(printf -v \"$n\" 5); echo \"$x$y\"",
+        "n=x; true | printf -v \"$n\" 5; echo \"$x\"",
+        "n=x; cat <(printf -v \"$n\" 5); echo \"$x\"",
+        "f() { printf -v \"$1\" 5; }; y=$(f x); echo \"$x$y\"",
+        "(declare -n r; r=x; r=5); echo \"$x\"",
+        "f() { set -e; printf -v \"$1\" 5; }; f x y; echo \"$x$y\"",
+        "f() { set +eo pipefail; printf -v \"$1\" 5; }; f x y; echo \"$x$y\"",
+        "n=x; echo \"$x\"; (printf -v \"$n\" 5; echo \"$x\")",
+        "n=x; (printf -v \"$n\" 5; echo \"$x\"); echo \"$x\"",
+    ] {
+        assert!(codes(Shell::Bash, script).contains(&2154), "{script}");
+    }
+}
+
+/// An option of `set` gives a function no arguments.
+#[test]
+fn only_other_words_than_the_options_of_set_are_arguments() {
+    let lacks_arguments = |set: &str| {
+        codes(Shell::Bash, &format!("f() {{ {set}; echo \"$1\"; }}\nf")).contains(&2120)
+    };
+    for set in [
+        "set -e",
+        "set +e",
+        "set -eo pipefail",
+        "set +o pipefail",
+        "set -",
+        "set +",
+    ] {
+        assert!(lacks_arguments(set), "{set}");
+    }
+    for set in [
+        "set x",
+        "set -- -x",
+        "set -e x",
+        "set -o pipefail x",
+        "set - x",
+        "set $x",
+    ] {
+        assert!(!lacks_arguments(set), "{set}");
+    }
+}
+
+/// Bash runs each of the first, where a `]` or `]]` of its own still comes. It misses that one in the
+/// others.
+#[test]
+fn a_word_in_a_test_can_end_with_brackets() {
+    let is_refused = |test: &str| {
+        let found = codes(Shell::Bash, &format!("if {test}; then echo; fi"));
+        found.contains(&1072)
+    };
+    for test in [
+        "[[ a[b[0]] -gt 1 ]]",
+        "[[ 1 -lt a[b[0]] ]]",
+        "[[ -v a[b[0]] ]]",
+        "[[ a[b[$i]] -gt 1 ]]",
+        "[[ a[m[k]] -gt 1 ]]",
+        "[[ a[b[0]]+1 -gt 1 ]]",
+        "[[ a[b[c[0]]] -gt 1 ]]",
+        "[[ $x = [a]] ]]",
+        "[[ $x = a] ]]",
+        "[[ $x = a]] ]]",
+        "[[ a] = $x ]]",
+        "[[ a]] = $x ]]",
+        "[[ $x = [[:alpha:]] ]]",
+        "[[ $x = b[[:alpha:]] ]]",
+        "[[ $x = b[[:alpha:]]] ]]",
+        "[[ $x == *[[] ]]",
+        "[[ $x == *[]] ]]",
+        "[[ $x == *[]a] ]]",
+        "[[ $x = \"$y\"] ]]",
+        "[ a[b[0]] = x ]",
+        "[ $x = a] ]",
+        "[ a] = $x ]",
+        "[ $x = [a]] ]",
+        "[ $x = \"$y\"] ]",
+        "[[ $x = a] && $y = \"]]\" ]]",
+    ] {
+        assert!(!is_refused(test), "{test}");
+    }
+    for test in [
+        "[[ -n $x]]",
+        "[[ $x = b]]",
+        "[[ $x = a[0]]]",
+        "[[ $x = b]] && [[ $y = c ]]",
+        "[ \"$x\" = b]",
+        "[ \"$x\" = b] && [ $y = c ]",
+        "[ -n $x]",
+        "[[ $x = b]] || echo \" ]] \"",
+        "[ $x = b] # ]",
+    ] {
+        assert!(is_refused(test), "{test}");
+    }
+}
+
+/// Bash reads the `#!` line of a sourced file as a comment.
+#[test]
+fn the_shebang_of_a_sourced_file_sets_no_options() {
+    let codes = |script: &str, sourced: &str| -> Vec<i64> {
+        let spec = CheckSpec {
+            script: format!("#!/bin/bash\n{script}\n"),
+            ..CheckSpec::default()
+        };
+        let files = MockSystem::new(&[("./lib.sh", sourced)]);
+        check_script_as(Rc::new(files), &spec, None)
+            .comments
+            .iter()
+            .map(|comment| comment.comment.code)
+            .collect()
+    };
+    let monitor = "shopt -s lastpipe; . ./lib.sh; echo a | read -r x; echo \"$x\"";
+    assert!(!codes(monitor, "#!/bin/bash -m\n:\n").contains(&2031));
+    assert!(codes(monitor, "#!/bin/bash\nset -m\n").contains(&2031));
+    // Without `set -e` the script goes on in the wrong directory.
+    let errexit = ". ./lib.sh; cd /a; rm b";
+    assert!(codes(errexit, "#!/bin/bash -e\n:\n").contains(&2164));
+    assert!(!codes(errexit, "#!/bin/bash\nset -e\n").contains(&2164));
+    let noglob = ". ./lib.sh; a='*'; echo $a";
+    assert!(codes(noglob, "#!/bin/bash -f\n:\n").contains(&2086));
+}
+
+/// Dash and busybox stop at the `[` with a syntax error.
+#[test]
+fn an_array_in_an_expression_is_reported_where_the_shell_has_none() {
+    for script in ["echo \"$((a[1] + 1))\"", "x=$((a[1] = 4)); echo \"$x\""] {
+        for shell in [Shell::Sh, Shell::Dash, Shell::BusyboxSh] {
+            assert!(codes(shell, script).contains(&3054), "{shell:?}: {script}");
+        }
+        assert!(!codes(Shell::Bash, script).contains(&3054), "{script}");
+    }
+}
+
+/// Each caller has another variable `a`.
+#[test]
+fn a_function_sees_the_variable_of_each_caller() {
+    let counts = |script: &str, code| {
+        let found = codes(Shell::Bash, script);
+        found.into_iter().filter(|found| *found == code).count()
+    };
+    for (script, code, count) in [
+        (
+            "f() { a=${b[0]}; }\ng() { a=(); f; }\nh() { local a; f; }\ng; h; echo \"${a[@]}\"\n",
+            2178,
+            1,
+        ),
+        (
+            "f() { echo \"$a\"; }\nh() { local a=1; f; }\na=(1 2); f; h\n",
+            2128,
+            1,
+        ),
+        (
+            "f() { echo \"$a\"; }\nh() { local a=(1); f; echo \"${a[@]}\"; }\na=1; f; h\n",
+            2128,
+            1,
+        ),
+        (
+            "f() { echo \"$a\"; }\nh() { local a=(1); echo \"${a[@]}\"; }\na=1; f; h\n",
+            2128,
+            0,
+        ),
+        // With an `exit` in a function.
+        (
+            "f() { [ -n \"$1\" ] || exit; echo \"$a\"; }\nh() { local a=1; f 1; }\na=(1 2); f 1; h\n",
+            2128,
+            1,
+        ),
+        // The `local a` of `f` is another variable again.
+        (
+            "f() { local a=1; echo \"$a\"; }\nh() { local a=2; f; echo \"$a\"; }\na=(1 2); f; h; echo \"${a[@]}\"\n",
+            2178,
+            0,
+        ),
+        // Both are numbers.
+        (
+            "f() { echo $a; }\nh() { local a=1; f; }\na=2; f; h\n",
+            2086,
+            0,
+        ),
+        (
+            "f() { echo $a; }\nh() { local a=1; f; }\na='x y'; f; h\n",
+            2086,
+            1,
+        ),
+    ] {
+        assert_eq!(counts(script, code), count, "{script}");
+    }
+}
+
+/// Bash names the `{1,`, and the `;` behind it is not wrong.
+#[test]
+fn an_open_brace_list_stops_the_parser_behind_its_last_element() {
+    for (list, column) in [("{1,", 18), ("{,", 17), ("{a,b", 19), ("{n}", 17)] {
+        let spec = CheckSpec {
+            script: format!("for ((i=0; i<{list}; i++)); do echo; done\n"),
+            ..CheckSpec::default()
+        };
+        let bash = Some(Dialect::from(Shell::Bash));
+        let comments = check_script_as(Rc::new(NoExternalSources), &spec, bash).comments;
+        let stop = comments.iter().find(|found| found.comment.code == 1072);
+        assert_eq!(stop.map(|found| found.start.column), Some(column), "{list}");
+    }
+}
+
+/// zsh, ksh and yash print 0 for the first and 3 for the second.
+#[test]
+fn a_division_of_whole_numbers_loses_the_rest_also_in_zsh() {
+    for (script, is_reported) in [
+        ("echo $((6 / 8 * 4))", true),
+        ("echo $((6.0 / 8 * 4))", false),
+        ("echo $((6 / 8. * 4))", false),
+        ("echo $((${#PWD} / (2 + 1) * 4))", true),
+        ("typeset -i n=6; echo $((n / 8 * 4))", true),
+        ("n=6.0; echo $((n / 8 * 4))", false),
+        ("echo $(($1 / 8 * 4))", false),
+    ] {
+        for dialect in [Dialect::Zsh, Dialect::Ksh] {
+            let codes = codes_as(Some(dialect), script);
+            assert_eq!(codes.contains(&2017), is_reported, "{dialect:?}: {script}");
+        }
+    }
+}
+
+/// Also without the flow of the values, which has its own list.
+#[test]
+fn the_file_that_runs_now_is_the_first_element() {
+    for extended_analysis in [None, Some(ExtendedAnalysisMode::None)] {
+        let spec = CheckSpec {
+            script: "#!/bin/bash\necho \"$BASH_SOURCE $FUNCNAME\"\necho \"$BASH_VERSINFO\"\n"
+                .into(),
+            extended_analysis,
+            ..CheckSpec::default()
+        };
+        let result = check_script_as(Rc::new(NoExternalSources), &spec, None);
+        let places = result.comments.iter().map(|comment| {
+            let place = &comment.start;
+            (comment.comment.code, place.line)
+        });
+        assert_eq!(places.collect::<Vec<_>>(), [(2128, 3)]);
+    }
+}
+
+#[test]
+fn a_shell_without_a_command_does_not_get_it_from_a_function_that_cannot_run() {
+    for (script, code, is_reported) in [
+        ("shopt() { :; }; shopt -s x", 3044, false),
+        ("shopt() { :; }; command shopt -s x", 3044, true),
+        ("exec -c echo hi", 3038, true),
+        ("exec -c ls", 3038, true),
+        ("exec echo hi", 3038, false),
+        ("jobs --lp", 3045, true),
+        ("jobs -lp", 3045, false),
+    ] {
+        let codes = codes(Shell::Dash, script);
+        assert_eq!(codes.contains(&code), is_reported, "{script}: {codes:?}");
+    }
+}
+
+/// zsh runs the second group of a function before a `return` or an `exit` in the first one leaves
+/// it. Outside of a function, `exit` leaves at once.
+#[test]
+fn an_always_group_runs_before_the_function_ends() {
+    for (script, unreachable) in [
+        ("f() { { return; } always { echo a; }; }; f; echo b", 0),
+        ("f() { { exit; } always { echo a; }; }; f", 0),
+        (
+            "f() { { { exit; } always { echo a; }; echo b; } always { echo c; }; }; f",
+            1,
+        ),
+        ("f() { { return; } always { echo a; }; echo b; }; f", 1),
+        (
+            "f() { { [ -e x ] && return; } always { echo a; }; echo b; }; f",
+            0,
+        ),
+        ("{ exit; } always { echo a; }; echo b", 1),
+        ("{ (exit); } always { echo a; }; echo b", 0),
+    ] {
+        let codes = codes_as(Some(Dialect::Zsh), script);
+        let found = codes.iter().filter(|code| **code == 2317).count();
+        assert_eq!(found, unreachable, "{script}: {codes:?}");
+    }
+    let value_after = |script: &str| codes_as(Some(Dialect::Zsh), script).contains(&2170);
+    assert!(value_after(
+        "f() { { x=1; return; } always { x=a; }; }; f; [ $x -eq x ]"
+    ));
+    // The second group of the outer block runs too.
+    let nested = "f() { { { exit; } always { a; }; b; } always { [ -e c ]; echo $?; }; }; f";
+    assert!(codes_as(Some(Dialect::Zsh), nested).contains(&2319));
+}
+
+#[test]
+fn a_here_document_in_a_trap_has_its_place_in_the_script() {
+    use rshellcheck_core::interface::Position as FilePosition;
+    use rshellcheck_core::script::parser::ParseSpec;
+    use rshellcheck_core::script::parser::parse_script_detailed;
+    for (script, word, text) in [
+        ("trap 'cat <<E\nx\nE\n' EXIT\n", "E", "x\nE"),
+        ("trap \"cat <<\\$E\nx\n\\$E\n\" EXIT\n", "\\$E", "x\n\\$E"),
+        ("echo \"`cat <<\\\\E\nx\nE\n`\"\n", "\\\\E", "x\nE"),
+        ("cat <<E\nx\nE\n", "E", "x\nE"),
+        ("cat <<''\nx\n\n", "''", "x\n"),
+    ] {
+        let spec = ParseSpec {
+            script: script.into(),
+            ..ParseSpec::default()
+        };
+        let parsed = parse_script_detailed(&spec);
+        let [document] = &parsed.here_documents[..] else {
+            panic!("{script}: {:?}", parsed.here_documents);
+        };
+        let at = |place: &FilePosition| {
+            let number = |one_based: i64| usize::try_from(one_based - 1).unwrap();
+            let lines_before = script.split_inclusive('\n').take(number(place.line));
+            lines_before.map(str::len).sum::<usize>() + number(place.column)
+        };
+        for ((start, end), expected) in [(&document.word, word), (&document.text, text)] {
+            assert_eq!(&script[at(start)..at(end)], expected, "{script}");
+        }
+        assert!(document.has_end_token, "{script}");
+    }
+    let spec = ParseSpec {
+        script: "cat <<''\n".into(),
+        ..ParseSpec::default()
+    };
+    assert!(!parse_script_detailed(&spec).here_documents[0].has_end_token);
+
+    let documents = |script: &str| {
+        let spec = ParseSpec {
+            script: script.into(),
+            ..ParseSpec::default()
+        };
+        parse_script_detailed(&spec).here_documents
+    };
+    // The text of the trap has no places of its own, and both documents are there.
+    let both = documents("trap $'cat <<A\\nx\\nA\\ncat <<B\\ny\\nB\\n' EXIT\n");
+    let ends: Vec<_> = both.iter().map(|document| &document.end_token).collect();
+    assert_eq!(ends, ["A", "B"]);
+    // Each trap in the trap starts on a first line of its own.
+    let both = documents(
+        "trap $'trap $\\'a\\\\ncat <<A\\\\nx\\\\nA\\\\n\\' INT; trap $\\'a\\\\ncat <<B\\\\ny\\\\nB\\\\n\\' TERM' EXIT\n",
+    );
+    let ends: Vec<_> = both.iter().map(|document| &document.end_token).collect();
+    assert_eq!(ends, ["A", "B"]);
+    // The parser reads an index twice.
+    assert_eq!(documents("a[$(cat <<E\n1\nE\n)]=x\n").len(), 1);
+    assert_eq!(documents("let $(cat <<E\n1\nE\n)\n").len(), 1);
+    assert_eq!(documents("let \"a[$(cat <<E\n1\nE\n)]=7\"\n").len(), 1);
+    // The parser finds this one in the second reading, when the quotes are gone.
+    assert_eq!(documents("let 'a[$(cat <<E\n1\nE\n)]=7'\n").len(), 1);
+    // The comment makes it read the word again.
+    assert_eq!(documents("let $(cat <<E\n1\nE\n) # c\n").len(), 1);
+    // The parser stops in the text of the first one.
+    let both = documents("cat <<A <<'B'\n$(( \nA\n");
+    let ends: Vec<_> = both.iter().map(|document| &document.end_token).collect();
+    assert_eq!(ends, ["A", "B"]);
+    // The end token of the shell, also where the parser never comes to the text.
+    let open = documents("cat <<'a'b $(\n");
+    assert_eq!(open[0].end_token, "ab");
+    // It also reads the text of backticks on its own, here one that it refuses.
+    assert_eq!(documents("`<<F $((l\n`\n").len(), 1);
+    // A document without text starts where it ends.
+    let empty = &documents("echo `cat <<E\\\n`\n")[0].text;
+    assert_eq!(
+        (empty.0.line, empty.0.column),
+        (empty.1.line, empty.1.column)
+    );
+}
+
+/// ksh93 refuses a script with one of the first four, also where it never runs them.
+#[test]
+fn ksh_has_no_case_modification() {
+    for (expansion, expected) in [
+        ("${a^}", 1),
+        ("${a,,}", 1),
+        ("${a[1]^^b}", 1),
+        ("${a[b[0]]^}", 1),
+        ("${@^}", 1),
+        ("${a#^}", 0),
+        // The `]` and the `^` are a part of the text behind `:-`.
+        ("${a[0]:-x]^}", 0),
+        ("${a[0]:-\nx]^}", 0),
+        ("${a/b/c}", 0),
+        ("${!a}", 0),
+    ] {
+        let mut found = codes(Shell::Ksh, &format!("echo \"{expansion}\""));
+        found.retain(|code| (3001..=3099).contains(code));
+        assert_eq!(found.len(), expected, "{expansion}: {found:?}");
+        assert!(found.iter().all(|code| *code == 3059), "{expansion}");
+    }
+}
+
+/// bash, ksh and mksh leave the other elements of `a` as they are. zsh, osh and yash replace it.
+#[test]
+fn an_array_stays_one_when_a_command_writes_its_first_element() {
+    for (script, in_bash, in_osh) in [
+        ("a=(1 2); read -r a; echo \"$a\"", &[][..], &[][..]),
+        ("a=(1 2); read -r a; a+=b; echo \"$a\"", &[2179], &[]),
+        ("a=(1 2); read -r a; a=b; echo \"$a\"", &[2178], &[]),
+        ("a=(1 2); read -r a; a+=(b); echo \"$a\"", &[2128], &[2128]),
+        ("a=(1 2); a=5; echo \"$a\"", &[2178, 2128], &[2178]),
+        ("a=(1 2); printf -v a 5; echo \"$a\"; a+=6", &[2179], &[]),
+    ] {
+        for (dialect, expected) in [(Dialect::Bash, in_bash), (Dialect::Osh, in_osh)] {
+            let mut found = codes_as(Some(dialect), script);
+            found.retain(|code| [2128, 2178, 2179].contains(code));
+            assert_eq!(found, expected, "{dialect:?}: {script}");
+        }
+    }
+}
+
+/// Before `local a`, a function writes to the `a` of the function that called it. After it, to its
+/// own.
+#[test]
+fn a_function_writes_to_the_variable_of_its_caller_until_it_has_its_own() {
+    let outer = "outer() { local a=old; inner; echo \"$a\"; }";
+    for (inner, expected) in [
+        ("a=(1 2); local a", &[2128][..]),
+        ("a=(1 2); local a=3; a=4", &[2128]),
+        ("local a=3; a=4", &[]),
+        ("local a=(1 2)", &[]),
+        ("local a; a=(1 2)", &[]),
+        ("a=(1 2)", &[2128]),
+        ("(a=(1 2))", &[]),
+        ("deeper; local a=3", &[2128]),
+        ("local a; deeper", &[]),
+    ] {
+        let script = format!("{outer}; inner() {{ {inner}; }}; deeper() {{ a=(1 2); }}; outer");
+        let mut found = codes_as(Some(Dialect::Bash), &script);
+        found.retain(|code| [2128, 2178, 2179].contains(code));
+        // The assignment of an array to a variable that holds text is no mistake.
+        assert_eq!(found, expected, "{script}");
+    }
+}
+
+/// Without the data flow, an array of a subshell or a function ends with it all the same.
+#[test]
+fn an_array_ends_with_its_scope_without_the_data_flow() {
+    for (script, expected) in [
+        ("a=text; (a=(1 2)); echo \"$a\"", false),
+        ("a=text; f() { local a=(1 2); }; f; echo \"$a\"", false),
+        ("a=(1 2); f() { local a=text; echo \"$a\"; }; f", false),
+        ("a=(1 2); f() { local a=text; }; f; echo \"$a\"", true),
+        ("a=(1 2); (a=(3)); echo \"$a\"", true),
+        ("f() { a=(1 2); }; f; echo \"$a\"", true),
+        ("f() { (local a=x); a=(1 2); }; f; echo \"$a\"", true),
+        ("f() { local a=(1 2); (local a=x); echo \"$a\"; }; f", true),
+        ("a=(1 2); f() { (local a; echo \"$a\"); }; f", false),
+        ("f() { local a=(1 2); local a; echo \"$a\"; }; f", true),
+        ("a=(1 2); f() { local a; echo \"$a\"; }; f", false),
+        ("a=(1 2); f() { local -I a; echo \"$a\"; }; f", true),
+        (
+            "shopt -s localvar_inherit; a=(1 2); f() { local a; echo \"$a\"; }; f",
+            true,
+        ),
+        (
+            "(shopt -s localvar_inherit); a=(1 2); f() { local a; echo \"$a\"; }; f",
+            false,
+        ),
+        ("f() { local -a a; a+=(1 2); echo \"$a\"; }; f", true),
+        ("f() { local -a a; read -r a <<<x; echo \"$a\"; }; f", false),
+        ("f() { local -a a; a[1]=1; }; f; echo \"$a\"", false),
+        ("f() { local -a a; echo \"$a\"; }; f", true),
+        (
+            "f() { local a=x; declare -ga a=(1 2); echo \"$a\"; }; f",
+            false,
+        ),
+        (
+            "f() { local a; declare -ga a=(1 2); }; f; echo \"$a\"",
+            true,
+        ),
+        (
+            "f() { local a; (declare -ga a=(1 2); echo \"$a\"); }; f; echo \"$a\"",
+            false,
+        ),
+    ] {
+        let script = format!("# shellcheck extended-analysis=false\n{script}");
+        let found = codes_as(Some(Dialect::Bash), &script).contains(&2128);
+        assert_eq!(found, expected, "{script}");
+    }
+}
+
+/// `exit` leaves the function after the `always` group, also with a command behind it.
+#[test]
+fn a_dead_command_after_exit_does_not_go_on_after_always() {
+    for (first, is_dead) in [
+        ("exit", true),
+        ("exit; :", true),
+        ("return; :", true),
+        ("a && exit; :", false),
+        ("if a; then exit; else return; fi; :", true),
+    ] {
+        let script = format!("f() {{ {{ {first}; }} always {{ b; }}; echo after; }}; f");
+        let spec = CheckSpec {
+            script: script.clone(),
+            ..CheckSpec::default()
+        };
+        let result = check_script_as(Rc::new(NoExternalSources), &spec, Some(Dialect::Zsh));
+        let at = i64::try_from(script.find("echo after").unwrap()).unwrap() + 1;
+        let found = result
+            .comments
+            .iter()
+            .any(|found| found.comment.code == 2317 && found.start.column == at);
+        assert_eq!(found, is_dead, "{script}");
+    }
+}
+
+/// ShellCheck loses the number when it leaves the function with the `local`.
+#[test]
+fn a_number_in_the_local_of_a_caller_needs_no_quotes() {
+    for (script, expected) in [
+        (
+            "get() { b=$((1)); echo $b; }\nset_it() { local b=$1; get; echo \"$b\"; }",
+            false,
+        ),
+        (
+            "get() { b=$((1)); echo $b; }\nset_it() { b=$1; get; echo \"$b\"; }",
+            false,
+        ),
+        (
+            "get() { echo $b; }\nset_it() { local b=$1; get; echo \"$b\"; }",
+            true,
+        ),
+    ] {
+        let found = codes_as(Some(Dialect::Bash), script).contains(&2086);
+        assert_eq!(found, expected, "{script}");
+    }
+}
+
+/// In code for `eval`, also through a variable, only some words set `m`.
+#[test]
+fn code_in_a_variable_sets_a_name_where_the_shell_does() {
+    for (code, sets) in [
+        ("m=1", true),
+        ("a=\"b c\" m=1", true),
+        ("a=(1 2) m=1", true),
+        ("if true; then m=1; fi", true),
+        ("f(){ m=1; }; f", true),
+        ("case a in a) m=1;; esac", true),
+        ("export m=1", true),
+        ("echo \"$((m=1))\"", true),
+        (": \"${m:=1}\"", true),
+        ("read -r a m", true),
+        ("printf -v m a", true),
+        ("for m in 1; do :; done", true),
+        ("eval \"m=1\"", true),
+        ("m=1 true; m=2", true),
+        ("echo m=1", false),
+        ("m=1 true", false),
+        ("(m=1)", false),
+        ("true | read m", false),
+        ("trap \"m=1\" EXIT", false),
+        ("true; echo m=1", false),
+        ("echo $(true) m=1", false),
+        ("((a)); echo m=1", false),
+        ("echo ${a} m=1", false),
+        ("echo a\\ m=1", false),
+        ("echo \"a; m=1\"", false),
+        ("eval \"echo m=1\"", false),
+        ("export a=\"x m=1\"", false),
+        ("env m=1 true", false),
+        ("a-m=1", false),
+        ("for i in m=1; do :; done", false),
+    ] {
+        let script = format!("code='{code}'; eval \"$code\"; echo \"$m\"");
+        let warns = codes_as(Some(Dialect::Bash), &script).contains(&2154);
+        assert_eq!(warns, !sets, "{code}");
+        let script = format!("eval '{code}'; echo \"$m\"");
+        let warns = codes_as(Some(Dialect::Bash), &script).contains(&2154);
+        assert_eq!(warns, !sets, "eval '{code}'");
+    }
+}
+
+/// `eval` puts its arguments behind each other before it reads them.
+#[test]
+fn the_arguments_of_eval_are_one_command() {
+    for (script, sets) in [
+        ("n=m; eval \"$n=1\"", true),
+        ("n=m; eval -- \"$n=1\"", true),
+        ("n=m; eval export \"$n=1\"", true),
+        ("n=m; builtin eval -- \"$n=1\"", true),
+        ("f() { builtin eval -- \"$1=\\$2\"; }; f m 1", true),
+        ("n=m; eval a=1 \"$n=1\"", true),
+        ("n=m; eval m \"=1\"", false),
+        ("n=m; eval echo \"$n=1\"", false),
+        ("n=m; eval echo m=1", false),
+        ("n=m; eval \"$n=1\" true", false),
+        ("n=m; eval \"echo $n; $n=1\"", true),
+        ("n=m; eval \"echo $n; x=1\"", false),
+        ("n=m; eval \"eval $n=1\"", true),
+        ("n=m; eval \"$n=1 | cat\"", false),
+        ("n=m; eval \"echo '(('; echo $n\"", false),
+        ("f() { eval \"$1; y=2\"; }; f m=1", true),
+        ("f() { printf -v \"$1\" 5; }; eval 'f m'", true),
+        ("f() { eval \"$1 m=1\"; }; f export", true),
+        ("f() { eval \"$1 m=1\"; }; f echo", false),
+        ("f() { eval \"read $1 x\" <<<5; }; f '-p m'", false),
+        ("f() { eval \"$1 m=1; $2\"; }; f 'if true; then' fi", true),
+        ("f() { eval \"($1)\"; }; f m=1", false),
+        ("f() { eval \"eval '$1'\"; }; f m=1", true),
+        ("f() { eval \"export $1\"; }; f 'x=5 m=6'", true),
+        ("f() { eval \"read -r $1\" <<<5; }; f 'x m'", true),
+        ("n=m; eval \"env $n=1 true\"", false),
+        ("n=m; eval \"($n=1)\"", false),
+        ("n=m; eval \"if true; then $n=1; fi\"", true),
+    ] {
+        let script = format!("{script}; echo \"$m\"");
+        let warns = codes_as(Some(Dialect::Bash), &script).contains(&2154);
+        assert_eq!(warns, !sets, "{script}");
+    }
+}
+
+/// Code for `eval` reads a variable where it expands one, or calculates with its name.
+#[test]
+fn code_for_eval_reads_what_it_expands() {
+    for (script, reads) in [
+        ("m=1; eval 'echo $m'", true),
+        ("m=1; eval 'echo $((m + 1))'", true),
+        ("m=1; eval \"eval 'echo \\$m'\"", true),
+        ("m=1; n=m; eval \"echo \\$$n\"", true),
+        ("m=1; n=m; eval \"echo \\${$n}\"", true),
+        ("m=1; f() { eval \"echo $1\"; }; f '$m'", true),
+        ("m=1; f() { eval \"$1\"; }; f 'echo $m'", true),
+        ("m=1; f() { echo \"${!1}\"; }; eval 'f m'", true),
+        (
+            "m=1; f() { c='echo \"$NAME\"'; eval \"${c//NAME/$1}\"; }; f m",
+            true,
+        ),
+        (
+            "m=1; f() { c='echo \"$m$NAME\"'; eval \"${c//NAME/${1:-x}}\"; }; f",
+            true,
+        ),
+        ("m=1; eval 'echo m'", false),
+        ("m=1; n=m; eval \"echo $n\"", false),
+        ("m=1; eval \"echo '\\$m'\"", false),
+        ("m=1; eval 'echo \\$m'", false),
+    ] {
+        let warns = codes_as(Some(Dialect::Bash), script).contains(&2034);
+        assert_eq!(warns, !reads, "{script}");
+    }
+}
+
+/// What an expansion does to a name decides which variable the shell sets.
+#[test]
+fn a_changed_name_is_the_name_of_another_variable() {
+    for (script, sets) in [
+        ("f() { printf -v \"${1#pre}\" 5; }; f prem", true),
+        // The shell refuses a name with another text around it.
+        ("f() { printf -v \"$1\" 5; }; f ' m'", false),
+        ("f() { printf -v \"$1\" 5; }; f 'm '", false),
+        ("f() { printf -v \"$1\" 5; }; f -m", false),
+        ("f() { read -r \"$1\" <<<5; }; f ' m'", false),
+        ("f() { declare -g \"$1=5\"; }; f ' m'", false),
+        ("f() { eval \"$1=5\"; }; f ' m'", true),
+        ("f() { printf -v \"$1\" 5; }; f 'm[0]'", true),
+        ("f() { printf -v \"${1#pre}\" 5; }; f m", true),
+        ("f() { printf -v \"${1#m}\" 5; }; f m", false),
+        ("f() { printf -v \"${1%%x}\" 5; }; f mx", true),
+        ("f() { printf -v \"${1,,}\" 5; }; f M", true),
+        ("f() { printf -v \"${1/m/n}\" 5; }; f m", false),
+        ("f() { printf -v \"${1/n/m}\" 5; }; f n", true),
+        ("f() { printf -v \"${1/n/$2}\" 5; }; f n m", true),
+        ("f() { printf -v \"${1/m/$2}\" 5; }; f m n", false),
+        ("f() { printf -v \"${1//[^a-z]/_}\" 5; }; f m", true),
+        ("f() { printf -v \"${1##*/}\" 5; }; f a/b/m", true),
+        ("f() { n=$1-x; printf -v \"${n%-*}\" 5; }; f m", true),
+        ("f() { printf -v \"${1:0:1}\" 5; }; f mist", true),
+        ("f() { printf -v \"${1#$2}\" 5; }; f m", false),
+        ("f() { printf -v \"${1^^}\" 5; }; f m", false),
+        ("f() { n=pre_$1; printf -v \"${n#pre_}\" 5; }; f m", true),
+        ("f() { n=${1#a_}; printf -v \"${n%_b}\" 5; }; f a_m_b", true),
+        ("f() { printf -v \"${1:-m}\" 5; }; f", true),
+        ("f() { eval \"m$1=5\"; }; f", true),
+        // The script doesn't show what the variable of that name holds.
+        ("n=m; eval \"DISK=${!n}\"; echo \"$DISK\"", false),
+        ("f() { printf -v \"x_${1/a/b}\" 5; }; f a", false),
+        // More numbers than there is time to try.
+        (
+            "printf -v \"m$#$#$#$#$#$#$#$#$#$#$#$#$#$#$#$#$#$#$#$#$#$#$#$#$#$#$#$# z\" 5",
+            false,
+        ),
+    ] {
+        let script = format!("{script}; echo \"$m\"");
+        let warns = codes_as(Some(Dialect::Bash), &script).contains(&2154);
+        assert_eq!(warns, !sets, "{script}");
+    }
+    let long = "m1111111111111111111111111111111111111111y";
+    let script = format!("printf -v \"m{} z\" 5; echo \"${long}\"", "$#".repeat(32));
+    assert!(codes(Shell::Bash, &script).contains(&2154));
+}
+
+/// `echo ref` prints a text. Only a function can do something with the variable of that name.
+#[test]
+fn a_command_gets_a_text_and_a_function_a_name() {
+    for (command, sets) in [("echo", false), ("grep", false), ("f", true)] {
+        let script = format!("declare -n r=m; {command} r; echo \"$m\"");
+        let warns = codes(Shell::Bash, &script).contains(&2154);
+        assert_eq!(warns, !sets, "{script}");
+    }
+    let declares = "eval 'declare -A a'; a[x]=1";
+    assert!(codes(Shell::Bash, declares).contains(&2034));
+}
+
+/// Another `declare -n r` leaves the variable that `r` stands for.
+#[test]
+fn a_reference_keeps_its_variable() {
+    for (script, sets) in [
+        ("declare -n r=x; declare -n r; r=m", false),
+        ("declare -n r=m; declare -n r; r=5", true),
+        ("r=m; declare -n r; r=5", true),
+        ("declare -n r=x; unset -n r; declare -n r; r=m; r=5", true),
+        ("f() { local r; local -n r; r=m; r=5; }; f", true),
+    ] {
+        let script = format!("{script}; echo \"$m\"");
+        let warns = codes(Shell::Bash, &script).contains(&2154);
+        assert_eq!(warns, !sets, "{script}");
+    }
+}
+
+/// A `local` of the same name hides a reference from the commands behind it.
+#[test]
+fn a_local_variable_can_hide_a_reference() {
+    for (function, sets) in [
+        ("local r=v", false),
+        ("local r; r=v", false),
+        ("local r; (r=v)", false),
+        ("local r; read -r r", false),
+        ("local r; g r", false),
+        ("declare r=v", false),
+        ("r=v", true),
+        ("g r", true),
+        ("r=v; local r=w", true),
+        ("if [ \"$1\" ]; then local r; fi; r=v", true),
+        ("(local r); r=v", true),
+        ("local r; declare -n r=m; r=v", true),
+        ("declare -g r=v", true),
+    ] {
+        let script = format!(
+            "declare -n r=m; g() {{ local -n q=$1; q=v; }}; f() {{ {function}; }}; f; echo \"$m\""
+        );
+        let warns = codes(Shell::Bash, &script).contains(&2154);
+        assert_eq!(warns, !sets, "{script}");
+    }
+    // The value is still that of the reference.
+    let reads = "m=1; declare -n r=m; f() { local r=$r; echo \"$r\"; }; f";
+    assert!(!codes(Shell::Bash, reads).contains(&2034));
+}
+
+/// Zsh runs `() { ..; } a b` with arguments and local variables of its own.
+#[test]
+fn a_function_without_a_name_is_a_function() {
+    let warns = |script: &str| codes_as(Some(Dialect::Zsh), script).contains(&2154);
+    assert!(!warns("() { eval \"$1=5\"; } m; echo \"$m\""));
+    assert!(!warns(
+        "f() { () { eval \"$1=5\"; } \"$1\"; }; f m; echo \"$m\""
+    ));
+    assert!(warns("() { eval \"$1=5\"; } x; echo \"$m\""));
+    // What is local ends with the function.
+    for (script, is_an_array) in [
+        ("() { local x=(1 2); }; x=a; echo \"$x\"", false),
+        ("x=(1 2); () { local x=a; }; x=text; echo \"$x\"", true),
+        ("() { x=(1 2); }; x=a; echo \"$x\"", true),
+    ] {
+        let warns = codes_as(Some(Dialect::Zsh), script).contains(&2178);
+        assert_eq!(warns, is_an_array, "{script}");
+    }
+}
+
+/// The operand of an expansion can have any text on a line of its own.
+#[test]
+fn a_line_in_an_expansion_is_no_expansion() {
+    for script in [
+        "echo \"${a:-\nx^}\"",
+        "echo \"${a:-\nx/b}\"",
+        "echo \"${a:-\n!x}\"",
+    ] {
+        let found = codes(Shell::Dash, script);
+        assert!(
+            !found.iter().any(|code| (3053..3061).contains(code)),
+            "{script}: {found:?}"
+        );
+    }
+    assert!(codes(Shell::Dash, "echo \"${a^\n}\"").contains(&3059));
+}
+
+/// Yash and ksh take the start of a name for the option, if only one has it.
+#[test]
+fn a_shortened_option_has_to_fit_one_option() {
+    for (dialect, name, is_errexit) in [
+        (Dialect::Yash, "er", false),
+        (Dialect::Yash, "err", false),
+        (Dialect::Yash, "erre", true),
+        (Dialect::Yash, "errexit", true),
+        (Dialect::Yash, "noerre", false),
+        (Dialect::Ksh, "e", false),
+        (Dialect::Ksh, "er", true),
+        (Dialect::Ksh, "errr", false),
+        (Dialect::Bash, "erre", false),
+    ] {
+        let script = format!("set -o {name}\ncd /a\necho");
+        // `cd` can fail without an end of the script.
+        let warns = codes_as(Some(dialect), &script).contains(&2164);
+        assert_eq!(warns, !is_errexit, "{dialect:?} {name}");
+    }
+    let refused =
+        |name: &str| codes_as(Some(Dialect::Yash), &format!("set -o {name}")).contains(&3040);
+    assert_eq!(
+        ["er", "errex", "nocl", "noc"].map(refused),
+        [true, false, false, true]
+    );
+    // `noglob` is `glob` switched off.
+    for (dialect, name, is_noglob) in [
+        (Dialect::Ksh, "noglob", true),
+        (Dialect::Ksh, "noglo", false),
+        (Dialect::Ksh, "glob", false),
+        (Dialect::Yash, "noglob", true),
+        (Dialect::Yash, "nog", true),
+        (Dialect::Bash, "noglob", true),
+    ] {
+        let warns = codes_as(Some(dialect), &format!("set -o {name}\nrm *")).contains(&2035);
+        assert_eq!(warns, !is_noglob, "{dialect:?} {name}");
+    }
+}
+
+/// With `set -e`, `((0))` ends the script and runs the trap.
+#[test]
+fn a_calculation_is_work_for_an_exit_trap() {
+    for (work, warns) in [("((0))", false), ("[[ a = b ]]", false), ("", true)] {
+        let script = format!("set -e\ntrap 'rm f' INT\ntrap 'rm f' EXIT\n{work}\ntrap - EXIT\n");
+        assert_eq!(
+            codes(Shell::Bash, &script).contains(&9002),
+            warns,
+            "{script}"
+        );
+    }
+}
+
+/// A subshell starts with the array of the script, also behind a local variable of that name.
+#[test]
+fn a_global_array_is_one_in_a_subshell_of_a_function() {
+    for (value, is_an_array) in [("(1 2)", true), ("1", false)] {
+        let script =
+            format!("a={value}; f() {{ local a=x; (declare -g a=text); }}; f; echo \"${{a[0]}}\"");
+        for has_flow in [true, false] {
+            let script = format!("# shellcheck extended-analysis={has_flow}\n{script}\n");
+            assert_eq!(
+                codes(Shell::Bash, &script).contains(&2178),
+                is_an_array,
+                "{script}"
+            );
+        }
+    }
+}
+
+/// ksh refuses the command, and the parse stops with both documents still without a text.
+#[test]
+fn a_refused_here_document_is_still_in_the_list() {
+    use rshellcheck_core::script::parser::ParseSpec;
+    use rshellcheck_core::script::parser::parse_script_detailed;
+    let spec = ParseSpec {
+        script: "#!/bin/ksh\necho $(cat <<E <<F)\n1\nE\n2\nF\n".into(),
+        ..ParseSpec::default()
+    };
+    let documents = parse_script_detailed(&spec).here_documents;
+    let ends: Vec<_> = documents
+        .iter()
+        .map(|document| &document.end_token)
+        .collect();
+    assert_eq!(ends, ["E", "F"]);
+}
+
+/// `() { ..; } "$1"` hands the argument of the function around it to the one without a name.
+#[test]
+fn an_argument_of_a_function_without_a_name_is_read_outside_of_it() {
+    for (script, reads) in [
+        ("f() { () { :; } \"$1\"; }; f", true),
+        ("f() { () { echo \"$1\"; } a; }; f", false),
+        ("f() { () { echo \"$1\"; } \"$1\"; }; f", true),
+    ] {
+        let warns = codes_as(Some(Dialect::Zsh), script).contains(&2120);
+        assert_eq!(warns, reads, "{script}");
+    }
+}
+
+/// Each row was run in bash 5.2 and 5.3: whether `x` has a value behind the command. Where the row
+/// names more shells, those give the same answer.
+#[test]
+fn a_variable_has_a_value_behind_each_command_that_sets_it() {
+    const ALL: &[Dialect] = &[Dialect::Bash, Dialect::Ksh, Dialect::Mksh, Dialect::Dash];
+    const KORN: &[Dialect] = &[Dialect::Bash, Dialect::Ksh, Dialect::Mksh];
+    const BASH: &[Dialect] = &[Dialect::Bash];
+    for (shells, command, sets) in [
+        (ALL, "read -r x", true),
+        (ALL, "command read -r x", true),
+        (ALL, "command -p read -r x", true),
+        (ALL, "command -- read -r x", true),
+        (ALL, "command -v read x", false),
+        (ALL, "command -pv read x", false),
+        (KORN, "read -r -d x y", false),
+        (KORN, "read -rd x y", false),
+        (KORN, "read -d '' -r x", true),
+        (KORN, "read -ra x", true),
+        (BASH, "builtin command read -r x", true),
+        (BASH, "command builtin read -r x", true),
+        (BASH, "command mapfile -t x", true),
+        (BASH, "mapfile -d x y", false),
+        (BASH, "printf -v x a", true),
+        (BASH, "command printf -v x a", true),
+        (BASH, "command wait -n -p x", true),
+        (ALL, "command getopts a x -a", true),
+        (ALL, "command export x=5", true),
+        (ALL, "command readonly x=5", true),
+        (BASH, "command declare x=5", true),
+        (ALL, "export \"x=$HOME\"", true),
+        (BASH, "declare \"x=$HOME\"", true),
+        (BASH, "declare x\\=5", true),
+        (BASH, "declare \"x+=5\"", true),
+        (KORN, "command let x=5", true),
+    ] {
+        for shell in shells {
+            let script = format!("{command}; echo \"$x\"");
+            let warns = codes_as(Some(*shell), &script).contains(&2154);
+            assert_eq!(warns, !sets, "{shell:?}: {script}");
+        }
+    }
+}
+
+/// Whether `$x` gives other arguments than `"$x"` in bash 5.2 and 5.3, where `read` gets `a b` and
+/// `HOME` has a space. Without a value, `$x` gives no argument at all.
+#[test]
+fn a_command_behind_command_changes_the_value() {
+    for (script, differs) in [
+        ("x=5; command read -r x; echo $x", true),
+        ("x=5; command export \"x=$HOME\"; echo $x", true),
+        ("x='a b'; command export x=5; echo $x", false),
+        ("x='a b'; command declare x=5; echo $x", false),
+        ("x='a b'; command unset x; echo $x", true),
+        ("x='a b'; command -v export x=5; echo $x", true),
+    ] {
+        let warns = codes_as(Some(Dialect::Bash), script).contains(&2086);
+        assert_eq!(warns, differs, "{script}");
+    }
+}
+
+/// bash 5.2 and 5.3 give an array behind each command that should warn.
+#[test]
+fn a_command_that_fills_an_array_makes_one() {
+    for (command, is_an_array) in [
+        ("readarray -t x", true),
+        ("command readarray -t x", true),
+        ("read -ra x", true),
+        ("read -r x", false),
+    ] {
+        let script = format!("{command}; x=\"a b\"; echo \"$x\"");
+        let warns = codes_as(Some(Dialect::Bash), &script).contains(&2178);
+        assert_eq!(warns, is_an_array, "{script}");
+    }
+}
+
+/// Checks that the script sets `m` as bash 5.2 and 5.3 do, where `echo "$m"` comes behind it.
+fn assert_sets_m(scripts: &[(&str, bool)]) {
+    for (script, sets) in scripts {
+        let warns = codes(Shell::Bash, &format!("{script}; echo \"$m\"")).contains(&2154);
+        assert_eq!(warns, !sets, "{script}");
+    }
+}
+
+/// Whether bash 5.2 and 5.3 do anything with the `old` in `m`, whatever way its name is written.
+#[test]
+fn a_declaration_uses_a_value_where_it_passes_it_on() {
+    for (declaration, uses) in [
+        ("declare NAME=new", false),
+        ("declare NAME", false),
+        ("readonly NAME=new", false),
+        ("typeset -r NAME", false),
+        ("declare NAME+=new", true),
+        ("readonly NAME+=new", true),
+        ("declare -p NAME", true),
+        ("declare -x NAME", true),
+        ("export NAME", true),
+        ("command export NAME", true),
+        ("export -n NAME", true),
+    ] {
+        for name in ["m", "\"$n\"", "\"${n}\""] {
+            let declaration = declaration.replace("NAME", name);
+            let script = format!("n=m; m=old; {declaration}; echo \"$n\"");
+            let warns = codes(Shell::Bash, &script).contains(&2034);
+            assert_eq!(warns, !uses, "{script}");
+        }
+    }
+    // The value has the `+=` in it, or the text that the function gets.
+    for (script, uses) in [
+        ("n=m+=new; m=old; declare \"$n\"", true),
+        ("n=m=new; m=old; declare \"$n\"", false),
+        ("f() { declare -g \"$1=new\"; }; m=old; f m", false),
+        ("f() { declare -g \"$1+=new\"; }; m=old; f m", true),
+        ("f() { export \"$1\"; }; m=old; f m", true),
+    ] {
+        let warns = codes(Shell::Bash, script).contains(&2034);
+        assert_eq!(warns, !uses, "{script}");
+    }
+}
+
+/// The text of `n` is the one that the shell gave it last, in bash 5.2 and 5.3.
+#[test]
+fn a_name_has_the_text_that_the_variable_holds_there() {
+    assert_sets_m(&[
+        (r#"n=m; n=out; printf -v "$n" 5"#, false),
+        (r#"n=out; n=m; printf -v "$n" 5"#, true),
+        (
+            r#"n=out; if [ "$#" = 0 ]; then n=m; fi; printf -v "$n" 5"#,
+            true,
+        ),
+        (r#"n=out; n=m true; printf -v "$n" 5"#, false),
+        (r#"n=o; n+=ut; printf -v "$n" 5"#, false),
+        (r#"n=; n+=m; printf -v "$n" 5"#, true),
+        (r#"a=out; n=$a; a=m; printf -v "$n" 5"#, false),
+        (r#"a=m; n=$a; a=out; printf -v "$n" 5"#, true),
+        (r#"f() { printf -v "$n" 5; }; n=out; f; n=m"#, false),
+        (r#"f() { printf -v "$n" 5; }; n=out; f; n=m; f"#, true),
+        (r#"f() { local n=m; }; n=out; f; printf -v "$n" 5"#, false),
+        (r#"f() { n=m; }; n=out; f; printf -v "$n" 5"#, true),
+        (r#"for n in out; do printf -v "$n" 5; done; n=m"#, false),
+        (
+            r#"n=out; while [ "$n" != m ]; do n=m; done; printf -v "$n" 5"#,
+            true,
+        ),
+        (
+            r#"n=; for i in 1; do n=${n}m; done; printf -v "$n" 5"#,
+            true,
+        ),
+        (
+            r#"f() { if [ "$1" ]; then n=m; f; else printf -v "$n" 5; fi; }; n=out; f 1"#,
+            true,
+        ),
+        (r#"export "n=m"; printf -v "$n" 5"#, true),
+        (r#": "${n:=m}"; printf -v "$n" 5"#, true),
+    ]);
+}
+
+/// What a subshell does with a name or a variable ends with it.
+#[test]
+fn a_name_from_a_subshell_stays_in_the_subshell() {
+    assert_sets_m(&[
+        (r#"n=out; (n=m); printf -v "$n" 5"#, false),
+        (r#"n=out; echo x | { n=m; }; printf -v "$n" 5"#, false),
+        (r#"n=out; f() { (n=m); }; f; printf -v "$n" 5"#, false),
+        (r#"f() { printf -v "$n" 5; }; n=m; (f)"#, false),
+        (r#"f() { g; }; g() { printf -v "$n" 5; }; n=m; (f)"#, false),
+        (
+            r#"f() { g; }; g() { printf -v "$n" 5; }; n=m; (f); f"#,
+            true,
+        ),
+    ]);
+}
+
+/// Only the element with that number or key names the variable.
+#[test]
+fn an_element_of_an_array_can_be_a_name() {
+    assert_sets_m(&[
+        (r#"names=(out m); printf -v "${names[0]}" 5"#, false),
+        (r#"names=(out m); printf -v "${names[1]}" 5"#, true),
+        (r#"names=(out m); printf -v "$names" 5"#, false),
+        (r#"names=(m out); printf -v "$names" 5"#, true),
+        (r#"names=(out m); i=1; printf -v "${names[$i]}" 5"#, true),
+        (r#"i=1; names=(m out); printf -v "${names[i-1]}" 5"#, true),
+        (r#"names=(out m); printf -v "${names[-1]}" 5"#, true),
+        (
+            r#"names=(out); names[1]=m; printf -v "${names[0]}" 5"#,
+            false,
+        ),
+        (
+            r#"names=(out); names+=(m); printf -v "${names[1]}" 5"#,
+            true,
+        ),
+        (r#"names=(out m); names=x; printf -v "${names[1]}" 5"#, true),
+        (r#"names=([3]=m [0]=out); printf -v "${names[3]}" 5"#, true),
+        (r#"names=([3]=m [0]=out); printf -v "${names[0]}" 5"#, false),
+        (r#"names=([3]=out m); printf -v "${names[4]}" 5"#, true),
+        (
+            r#"declare -A names=([a]=out [b]=m); printf -v "${names[a]}" 5"#,
+            false,
+        ),
+        (
+            r#"declare -A names=([a]=out [b]=m); printf -v "${names[b]}" 5"#,
+            true,
+        ),
+        (
+            r#"names=(out m); for n in "${names[@]}"; do printf -v "$n" 5; done"#,
+            true,
+        ),
+    ]);
+}
+
+/// A write through `ref` sets `m` only while `ref` stands for it.
+#[test]
+fn a_reference_stands_for_a_variable_until_the_script_ends_that() {
+    assert_sets_m(&[
+        ("declare -n ref=m; ref=5", true),
+        ("declare -n ref=m; declare +n ref; ref=5", false),
+        ("declare -n ref=m; typeset +n ref; read -r ref <<<5", false),
+        ("declare -n ref=m; unset -n ref; ref=5", false),
+        (
+            r#"declare -n ref=m; if [ "$#" = 1 ]; then declare +n ref; fi; ref=5"#,
+            true,
+        ),
+        ("declare -n ref=m; (declare +n ref); ref=5", true),
+        ("f() { declare +n ref; }; declare -n ref=m; f; ref=5", true),
+        (
+            "declare -n ref=m; declare +n ref; declare -n ref=m; ref=5",
+            true,
+        ),
+        ("declare -n ref=other; declare -n ref=m; ref=5", true),
+        ("declare -n ref=other; declare -n other=m; ref=5", true),
+        ("declare -n ref=m; (ref=5)", false),
+        ("declare -n ref=m; (ref=5); ref=6", true),
+        ("declare -n ref=m; f() { ref=5; }; (f)", false),
+        ("declare -n ref=m; f() { ref=5; }; f", true),
+        ("f() { local -n r=$1; (r=5); }; f m", false),
+    ]);
+}
+
+/// A name can have an index behind it, and a value only for `declare`.
+#[test]
+fn the_shell_refuses_a_name_with_more_behind_it() {
+    assert_sets_m(&[
+        (r#"n=m; printf -v "$n bad" 5"#, false),
+        (r#"n=m; printf -v "$n[1" 5"#, false),
+        (r#"n=m; printf -v "$n[0]" 5"#, true),
+        (r#"n=m; read -r "$n=x" <<<5"#, false),
+        (r#"n=m; declare "$n=5""#, true),
+        (r#"n=m; declare "$n bad=5""#, false),
+        (r#"n=m; builtin mapfile -d "$n" out </dev/null"#, false),
+        (r#"n=m; builtin mapfile "$n" <<<5"#, true),
+    ]);
+}
+
+/// `$'..'` has a character for each escape, and a function in the code its own variables.
+#[test]
+fn code_for_eval_can_have_escapes_and_functions() {
+    assert_sets_m(&[
+        (r#"code=$'m=5\x20true'; eval "$code""#, false),
+        (r#"code='m=5 true'; eval "$code""#, false),
+        (r#"code=$'m=5\x3btrue'; eval "$code""#, true),
+        (r#"n=$'\x6d'; printf -v "$n" 5"#, true),
+        (r#"code='f() { local m=5; }; f'; eval "$code""#, false),
+        (r#"code='f() { m=5; }; f'; eval "$code""#, true),
+        ("eval 'f() { local m; m=5; }; f'", false),
+        ("eval 'f() { local m; }; f; m=5'", true),
+        ("eval 'f() { declare -g m=5; }; f'", true),
+    ]);
+}
+
+/// bash 5.2 and 5.3 find a value in `m` only where the shell that sets `n` to it can come.
+#[test]
+fn a_subshell_sets_the_variable_for_itself() {
+    for (script, sets) in [
+        ("n=out; (n=m); printf -v \"$n\" 5; echo \"$m\"", false),
+        (
+            "n=out; echo x | { n=m; }; printf -v \"$n\" 5; echo \"$m\"",
+            false,
+        ),
+        (
+            "n=out; f() { (n=m); }; f; printf -v \"$n\" 5; echo \"$m\"",
+            false,
+        ),
+        ("n=out; (n=m; printf -v \"$n\" 5; echo \"$m\")", true),
+        ("n=out; (n=m; (printf -v \"$n\" 5; echo \"$m\"))", true),
+        (
+            "g() { printf -v \"$n\" 5; echo \"$m\"; }; (n=m; g); g",
+            true,
+        ),
+        (
+            "f() { if [ \"$1\" ]; then (n=m; f); else printf -v \"$n\" 5; echo \"$m\"; fi; }; f 1",
+            true,
+        ),
+        ("n=m; printf -v \"$n\" 5; echo \"$m\"", true),
+    ] {
+        let warns = codes_as(Some(Dialect::Bash), script).contains(&2154);
+        assert_eq!(warns, !sets, "{script}");
+    }
+}
+
+/// bash 5.2.21 says `b\[0\]: syntax error` where `a` is no associative array at that place.
+#[test]
+fn an_array_is_associative_where_its_declaration_counts() {
+    let test = "[[ a[b[0]] -gt 0 ]]";
+    for (script, stops) in [
+        (
+            format!("declare -A a; f() {{ local -a a=(1 2) b=(0); {test}; }}; f"),
+            true,
+        ),
+        (
+            format!("f() {{ local -A a; a[x]=1; }}; f; a=(1 2) b=(0); {test}"),
+            true,
+        ),
+        (
+            format!("declare -A a=([x]=1); f() {{ local -a b=(0); {test}; }}; f"),
+            false,
+        ),
+        (format!("declare -A a=([x]=1); b=(0); {test}"), false),
+        (
+            format!("g() {{ {test}; }}; f() {{ local -A a=([q]=1); g; }}; b=(0); f"),
+            false,
+        ),
+    ] {
+        let warns = codes_as(Some(Dialect::Bash), &script).contains(&9006);
+        assert_eq!(warns, stops, "{script}");
+    }
+}
+
+/// bash, dash, ksh, zsh and busybox give `x` the text of `:=` only where it is empty or unset.
+#[test]
+fn a_default_changes_a_variable_without_a_value() {
+    for (script, is_split) in [
+        ("x=; : \"${x:=a b}\"; echo $x", true),
+        ("unset x; : \"${x:=a b}\"; echo $x", true),
+        ("unset x; : \"${x=a b}\"; echo $x", true),
+        ("x=5; : \"${x:=a b}\"; echo $x", false),
+        ("x=$#; : \"${x:=a b}\"; echo $x", false),
+        ("x=5; [ \"$1\" ] && x=; : \"${x:=a b}\"; echo $x", true),
+        ("x=5; [ \"$1\" ] && x=; : \"${x:=6}\"; echo $x", false),
+        ("x=; y='a b'; : \"${x:=$y}\"; echo $x", true),
+        ("x=; y=5; : \"${x:=$y}\"; echo $x", false),
+    ] {
+        let warns = codes(Shell::Bash, script).contains(&2086);
+        assert_eq!(warns, is_split, "{script}");
+    }
+}
+
+/// The name or the code that `echo` and `printf` give, in bash 5.2 and 5.3.
+#[test]
+fn a_name_can_come_from_the_output_of_echo_and_printf() {
+    assert_sets_m(&[
+        ("n=m; printf -v \"$(printf 'x%s' \"$n\")\" 5", false),
+        ("n=m; printf -v \"$(printf '%s' \"$n\")\" 5", true),
+        ("n=m; printf -v \"$(printf '%s\\n' \"$n\")\" 5", true),
+        ("n=m; printf -v \"$(echo \"$n\")\" 5", true),
+        ("n=m; printf -v \"$(echo \"x$n\")\" 5", false),
+        ("n=m; printf -v \"$(echo $n)\" 5", true),
+        ("n=m; eval \"$(printf '%s=5' \"$n\")\"", true),
+        ("n=m; eval \"$(printf '%s=%d' \"$n\" 5)\"", true),
+        ("n=m; eval \"$(printf 'x_%s=5' \"$n\")\"", false),
+        ("n=m; eval \"$(printf '%s=5;' x \"$n\")\"", true),
+        ("n=m; eval \"$(printf 'x=%s; %s=5' \"$n\")\"", false),
+        ("n=m; eval \"$(echo \"$n=5\")\"", true),
+        // Only the line feeds at the end go.
+        ("n=m; printf -v \"$(printf '%s\\n\\n' \"$n\")\" 5", true),
+        ("n=m; printf -v \"$(printf '%s\\n' \"$n\" x)\" 5", false),
+        ("n=x; printf -v \"$(printf '%s\\n' m \"$n\")\" 5", false),
+        ("n=x; eval \"$(printf '%s=5\\n' m \"$n\")\"", true),
+        ("n=$'m\\n'; printf -v \"$(printf '%s' \"$n\")\" 5", true),
+        ("n=$'m\\n'; printf -v \"$(echo \"$n\")\" 5", true),
+        ("n=$'m\\n' e=; printf -v \"$(echo \"$n$e\")\" 5", true),
+        ("e=; printf -v \"$(printf 'm\\n%s' \"$e\")\" 5", true),
+        ("n=$'m\\n'; printf -v \"$(printf '%sx' \"$n\")\" 5", false),
+        ("n=$'m\\n'; printf -v \"$(printf 'x%s' \"$n\")\" 5", false),
+        ("n=$'m\\n'; printf -v \"$n\" 5", false),
+        (
+            "n=$'m\\n'; printf -v \"$(printf '%s' \"$n\" | tr a-z a-z)\" 5",
+            true,
+        ),
+        // The words of the command itself, and not of the one before it.
+        ("printf -v \"$(builtin printf '%s' m)\" 5", true),
+        ("printf -v \"$(command echo m)\" 5", true),
+        ("n=m; printf -v \"$(builtin echo \"x$n\")\" 5", false),
+        // An option of `echo` isn't printed, and can come from a variable.
+        ("printf -v \"$(echo -n m)\" 5", true),
+        ("printf -v \"$(echo -n -e m)\" 5", true),
+        ("n=m; printf -v \"$(echo -n \"x$n\")\" 5", false),
+        ("printf -v \"$(echo -n x; echo m)\" 5", false),
+        ("printf -v \"$(echo -x m)\" 5", false),
+        ("f=-n; printf -v \"$(echo \"$f\" m)\" 5", true),
+        ("f=-e; printf -v \"$(echo \"$f\" m)\" 5", true),
+        ("f=n; printf -v \"$(echo \"-$f\" m)\" 5", true),
+        ("f=-n; printf -v \"$(echo \"$f\" \"$f\" m)\" 5", true),
+        ("f=-n; eval \"$(echo \"$f\" m=5)\"", true),
+        ("f=-n k=m; printf -v \"$(echo \"$f\" \"x$k\")\" 5", false),
+        ("f=x; printf -v \"$(echo \"$f\" m)\" 5", false),
+        ("f='-n x'; printf -v \"$(echo \"$f\" m)\" 5", false),
+        ("f=-n; printf -v \"$(echo x \"$f\" m)\" 5", false),
+        ("f=-n; printf -v \"$(echo \"$f\" x; echo m)\" 5", false),
+        // The `%` of an escape is no sign for a value.
+        ("n=m; printf -v \"$(printf '\\x25s' \"$n\")\" 5", false),
+        ("n=m; printf -v \"$(printf '\\45s' \"$n\")\" 5", false),
+        ("n=5; printf -v \"$(printf '\\x6d' \"$n\")\" 5", true),
+        ("n=5; eval \"$(printf '\\x6d=%s' \"$n\")\"", true),
+        // One command behind another.
+        ("n=m; printf -v \"$(printf 'x%s' \"$n\"; :)\" 5", false),
+        ("n=m; printf -v \"$(printf '%s' \"$n\"; :)\" 5", true),
+        ("n=m; printf -v \"$(:; echo \"$n\")\" 5", true),
+        ("n=m; printf -v \"$(printf x; echo \"$n\")\" 5", false),
+        ("n=m; printf -v \"$(echo x; echo \"$n\")\" 5", false),
+        ("n=m; eval \"`echo \"x$n=5\"`\"", false),
+        ("eval \"$(echo m=5)\"", true),
+        ("eval \"$(echo x m=5)\"", false),
+        (
+            "n=m; f() { printf '%s' \"$1\"; }; printf -v \"$(f \"$n\")\" 5",
+            true,
+        ),
+        (
+            "n=m; printf -v \"$(printf '%s' \"$n\" | tr a-z a-z)\" 5",
+            true,
+        ),
+        // The escapes and options count for the text that a variable holds.
+        ("printf -v \"$(printf '\\0m')\" 5", true),
+        ("n='m=5\\x20true'; eval \"$(echo -e \"$n\")\"", false),
+        ("n='m=5\\x20true'; eval \"$(echo -n \"$n\")\"", true),
+        (
+            "n='m=5\\x20true' f=-e; eval \"$(echo \"$f\" \"$n\")\"",
+            false,
+        ),
+        ("n='x\\nm=5'; eval \"$(echo -e \"$n\")\"", true),
+        ("n='x\\nm=5'; eval \"$(echo \"$n\")\"", false),
+        ("n='x\\nm=5'; eval \"$(echo -e -E \"$n\")\"", false),
+        ("n='%s'; printf -v \"$(printf \"$n\" m)\" 5", true),
+        ("n='\\x6d'; printf -v \"$(printf '%b' \"$n\")\" 5", true),
+        ("n='\\x6d'; printf -v \"$(printf '%s' \"$n\")\" 5", false),
+        ("n=m; eval \"$(printf '%s=%q' \"$n\" 'a b')\"", true),
+        ("n='x;m=5'; eval \"$(printf 'y=%s' \"$n\")\"", true),
+        ("n='x;m=5'; eval \"$(printf 'y=%q' \"$n\")\"", false),
+        // The arguments of a function.
+        ("f() { eval \"$(echo \"$1=5\")\"; }; f m", true),
+        ("f() { eval \"$(echo \"$1=5\")\"; }; f x", false),
+        ("f() { eval \"$(echo \"x$1=5\")\"; }; f \"$@\"", false),
+        ("n=é; printf -v \"${n/é/m}\" 5", true),
+    ]);
+}
+
+/// `$r` gives what the variable holds that `r` stands for, and not its name, in bash 5.2 and 5.3.
+#[test]
+fn a_name_can_come_from_what_a_reference_stands_for() {
+    assert_sets_m(&[
+        ("declare -n r=m; printf -v \"$r\" 5", false),
+        ("t=m; declare -n r=t; printf -v \"$r\" 5", true),
+        ("declare -n r=m; printf -v r 5", true),
+        ("r=m; printf -v \"$r\" 5", true),
+        ("r=m; f() { local -n r=x; }; f; printf -v \"$r\" 5", true),
+    ]);
+}
+
+/// Bash 5.2 and 5.3 only show the variable, or a function, for these.
+#[test]
+fn a_declaration_that_shows_something_sets_nothing() {
+    for name in ["m", "\"$n\""] {
+        for (command, sets) in [
+            ("declare -p", false),
+            ("declare -f", false),
+            ("typeset -F", false),
+            ("readonly -p", false),
+            ("export -f", false),
+            ("declare", true),
+            ("readonly", true),
+            ("declare -r", true),
+        ] {
+            assert_sets_m(&[(&format!("n=m; {command} {name}"), sets)]);
+        }
+    }
+}
+
+/// `print -l ${(k)parameters}` of zsh 5.9 has each of these but `match`, which `=~` fills in.
+#[test]
+fn zsh_has_variables_of_its_own() {
+    for script in [
+        "[[ ab =~ \"(.)\" ]] && echo \"$match[1]\"",
+        "echo \"${funcsourcetrace[1]}\"",
+        "false; echo \"$status\"",
+        "echo \"$path[1]\"",
+        "echo \"$commands[ls]\"",
+    ] {
+        assert!(
+            !codes_as(Some(Dialect::Zsh), script).contains(&2154),
+            "{script}"
+        );
+        assert!(codes(Shell::Bash, script).contains(&2154), "{script}");
+    }
+    for script in ["WORDCHARS=x", "path=(/bin)", "RPROMPT=x"] {
+        assert!(
+            !codes_as(Some(Dialect::Zsh), script).contains(&2034),
+            "{script}"
+        );
+        assert!(codes(Shell::Bash, script).contains(&2034), "{script}");
+    }
+}
+
+/// `test ref = x` compares texts. Only `test -v ref` asks for the variable that `ref` stands for.
+#[test]
+fn a_test_reads_a_reference_behind_v() {
+    for (test, reads) in [
+        ("test -v ref", true),
+        ("test 1 = 1 -a -v ref", true),
+        ("test ref = other", false),
+        ("test -n ref", false),
+    ] {
+        let script = format!("missing=5; declare -n ref=missing; {test}");
+        let warns = codes(Shell::Bash, &script).contains(&2034);
+        assert_eq!(warns, !reads, "{script}");
+    }
+}
+
+/// `a=(1 2)` gives bash 5.2 and 5.3 the key `1` where the array is associative, and else two elements.
+#[test]
+fn an_array_needs_keys_where_it_is_associative() {
+    for (script, needs_keys) in [
+        ("declare -A a=(1 2); echo \"${a[1]}\"", true),
+        ("declare -A a; a=(1 2); echo \"${a[1]}\"", true),
+        ("f() { local -A a=(1 2); echo \"${a[1]}\"; }; f", true),
+        ("declare -A a; f() { a=(1 2); }; f; echo \"${a[1]}\"", true),
+        (
+            "f() { local -A a; a[x]=1; echo \"${a[x]}\"; }; f; a=(1 2); echo \"${a[1]}\"",
+            false,
+        ),
+        (
+            "declare -A a; a[x]=1; f() { local -a a=(1 2); echo \"${a[1]}\"; }; f",
+            false,
+        ),
+        (
+            "a=(1 2); echo \"${a[1]}\"; unset a; declare -A a; a[x]=1",
+            false,
+        ),
+    ] {
+        let warns = codes(Shell::Bash, script).contains(&2190);
+        assert_eq!(warns, needs_keys, "{script}");
     }
 }

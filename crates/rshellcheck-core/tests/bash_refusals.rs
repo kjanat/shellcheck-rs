@@ -6,7 +6,7 @@ use rshellcheck_core::PositionedComment;
 use rshellcheck_core::Shell;
 use rshellcheck_core::SyntaxError;
 use rshellcheck_core::check_script;
-use rshellcheck_core::syntax_error::ErrorKind;
+use rshellcheck_core::script::syntax_error::ErrorKind;
 
 fn spec(script: &str) -> CheckSpec {
     CheckSpec {
@@ -365,7 +365,7 @@ fn nothing_after_an_unclosed_index_gets_an_error() {
     let error = syntax_error_in("a=(\\$(b))").unwrap();
     assert_eq!((error.code, error.byte_range), (9003, 5..6));
     assert_eq!(places("a[$\\\n{v:-[}"), [(1, 2)]);
-    assert_eq!(places("[[ -y == ]\\\n]"), []);
+    assert_eq!(places("[[ -y == ]\\\n]"), [(1, 4)]);
     assert_eq!(
         places("x\n# shellcheck disable=SC9003\na | then\nb | then"),
         [(4, 5)]
@@ -819,4 +819,53 @@ fn the_first_of_two_syntax_errors_wins() {
     assert_eq!(syntax_error_in(script).unwrap().byte_range, 4..8);
     let script = "(`fi`)\na | then\n";
     assert_eq!(syntax_error_in(script).unwrap().byte_range, 2..4);
+}
+
+#[test]
+fn a_test_can_break_its_line_only_where_bash_reads_on() {
+    let place = |script: &str| -> Vec<(i64, i64)> {
+        let refusals = refusals(&spec(script)).into_iter();
+        refusals.map(|(line, column, _)| (line, column)).collect()
+    };
+    for refused in [
+        "[[ -f\n$1 ]]",
+        "[[ -f #c\n$1 ]]",
+        "[[ $1\n]]",
+        "[[ $1 #c\n]]",
+        "[[ $1\n\n]]",
+        "[[ $1\n&& y ]]",
+        "[[ $1\n|| y\n]]",
+    ] {
+        assert_eq!(place(refused), [(1, 4)], "{refused}");
+    }
+    for refused in [
+        "[[ a =\nb ]]",
+        "[[ a = #c\nb ]]",
+        "[[ a <\nb ]]",
+        "[[ a =~\nb ]]",
+        "[[ ! -f\nx ]]",
+        "[[ ! $1\n]]",
+        "[[ ( $1\n) ]]",
+    ] {
+        assert_eq!(place(refused), [(1, 6)], "{refused}");
+    }
+    for accepted in [
+        "[[ -f \\\n$1 ]]",
+        "[[ x \\\n]]",
+        "[[ a ]\\\n]",
+        "[[ x && #c\ny ]]",
+        "[[ !\nx ]]",
+        "[[ (\nx ) ]]",
+        "[[ ( -f x\n) ]]",
+        "[[ ( x )\n&& y ]]",
+        "[[ -f x\n&& y ]]",
+        "[[ a = b\n#c\n|| y ]]",
+        "[[ -n 'a\nb' ]]",
+        "[[ 'a\nb' ]]",
+        "[[ \n-f x ]]",
+        "[ -f \\\nx ]",
+    ] {
+        assert_eq!(place(accepted), [], "{accepted}");
+        assert!(syntax_error_in(accepted).is_none(), "{accepted}");
+    }
 }

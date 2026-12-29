@@ -59,8 +59,9 @@ them idempotent, or have the signal handler exit and leave cleanup to EXIT.
 This is a focused heuristic, not resource-lifetime or trap-reachability analysis.
 An EXIT trap of the same shell with a recognized cleanup counts, whatever it
 cleans up. So does one that calls a function of the script with such a command in
-it, whatever its name. The check does not look at what that function calls in turn,
-or at a later command that replaces or removes it.
+it, whatever its name, or with a call to another one that has. When the script replaces
+the function for good by one that does nothing, as in `finish() { :; }`, it does not
+count. The check does not look at a later command that removes the trap.
 
 A trap that also names ERR, or RETURN inside a function, is left alone: bash runs it
 when a command fails or the function returns, so it is not signal-only. EXIT still
@@ -72,7 +73,7 @@ when the subshell ends or when the function returns.
 
 A subshell is `( )`, a command or process substitution, a part of a pipeline, a
 background command or a coprocess. With `shopt -s lastpipe` the last part of a
-pipeline is none. An EXIT trap in a subshell covers nothing outside it. An EXIT trap
+pipeline is none, unless `set -m` is on or the option comes later in the script. An EXIT trap in a subshell covers nothing outside it. An EXIT trap
 covers the signal traps in the pipelines, background commands, coprocesses and
 process substitutions below it. `( )` and `$( )` need an EXIT trap of their own.
 
@@ -84,7 +85,8 @@ trap 'rm -f "$tmp"' EXIT
 
 A function runs in the shell that calls it: an EXIT trap of the shell or function
 that defines it covers a signal trap set inside it. An EXIT trap set inside a
-function covers nothing outside, because the function may never be called.
+function covers the shell or function that calls it, as in
+`init() { trap 'rm -f "$tmp"' EXIT; }; init`. Without a call it covers nothing outside.
 
 The check does not prove that registration executes, remains installed, or
 releases a resource. Arbitrary helper names in a signal trap, dynamically assembled
@@ -96,14 +98,15 @@ signal-only cleanup is intentional.
 
 An error for a bash script that ShellCheck's grammar accepts and bash refuses:
 
-| Script            | What bash does                                                       |
-| ----------------- | -------------------------------------------------------------------- |
-| `git[ "$a"`       | Reads an array index from `git[` to the end of the script, and stops |
-| `a=(1 [b)`        | The same, from bash 4.0 on                                           |
-| `a=(1 (2 3))`     | Refuses the assignment, and goes on with the next line               |
-| `a \| then b`     | Stops at a keyword that can't start a command                        |
-| `[[ $a -xz $b ]]` | Stops at an operator it does not know, and at `-a` and `-o`          |
-| `time \|\| a`     | Stops at an operator after a `time` without a command                |
+| Script              | What bash does                                                       |
+| ------------------- | -------------------------------------------------------------------- |
+| `git[ "$a"`         | Reads an array index from `git[` to the end of the script, and stops |
+| `a=(1 [b)`          | The same, from bash 4.0 on                                           |
+| `a=(1 (2 3))`       | Refuses the assignment, and goes on with the next line               |
+| `a \| then b`       | Stops at a keyword that can't start a command                        |
+| `[[ $a -xz $b ]]`   | Stops at an operator it does not know, and at `-a` and `-o`          |
+| `time \|\| a`       | Stops at an operator after a `time` without a command                |
+| `coproc f() { a; }` | Stops at the `(`: a coprocess can't define a function                |
 
 The error stands at the text that bash refuses. Where another error covers the same text, such as
 SC2108 for `-a`, only that error appears. `ParsedScript::syntax_error` returns the refusal as data.
@@ -139,6 +142,50 @@ example: the parser reads a comment, and bash reads a command substitution in an
 reports nothing below a place where the parser took the text for something else than bash does, such as
 a no-break space before a command (SC1018) or `if[` (SC1069).
 
+## SC9004
+
+An error for an assignment in `$(( ))`, `(( ))` or an array index to something that is no variable:
+
+```sh
+echo "$((a % 2 = 0))"    # SC9004 at the `=`: use == to compare
+echo "$((a ? 1 : b = 2))"
+```
+
+The shell stops there when it reads the expression. An operand with an expansion can still give a
+name, so `$n = 2` and `x$n = 2` are left alone, and `2$n = 2` is not.
+
+The shells differ. ksh93 and bosh read `a ? 1 : b = 2` as `a ? 1 : (b = 2)`, and the others as
+`(a ? 1 : b) = 2`. zsh, mksh, oksh, loksh, yash and posh take `(a) = 2`. The check follows the dialect
+of the script.
+
+## SC9005
+
+An error for text behind the name in `${ }` that no shell can expand, such as `${a b}`, `${a!}`,
+`${1 b}` and `${a;b}`. The shell stops with "bad substitution" when it gets there. ShellCheck reads
+these as an expansion of `a`.
+
+`${a.b}` is a variable of ksh93, so a ksh script gets no error for it.
+
+## SC9006
+
+A warning for an index in an index, in an arithmetic expression where the shell also expands something:
+
+```sh
+echo "$((a[b[0]] + ${1:-0}))"    # SC9006 at `b[0]`: write a[$((b[0]))]
+echo "$((a[b[0]] + 1))"          # nothing is expanded here
+[[ a[b[0]] -gt 1 ]]              # SC9006, with or without an expansion
+```
+
+The script is valid. Bash 5.2 to 5.3.2 stops at it with "invalid arithmetic operator", because it puts
+backslashes before the brackets of `b[0]` and doesn't take them out again. Patch 3 of bash 5.3 fixes that.
+Bash 4.0 to 5.1 has no such error. `a[$((b[0]))]` works in all of them. Where `b[0]` is not set, it reads 0,
+and `a[${b[0]}]` stops at the empty index. With `set -u`, both stop there.
+
+The shell reads `$((b[0]))` before the rest of the expression, so also in `$((0 && a[$((b[0]))]))`. Where that
+matters, as with `set -u` or `b[i++]`, use an `if` around it.
+
+The check is for bash scripts. It leaves `let`, `${a[b[0]]}` and associative arrays alone, which work.
+
 ## RSC1001
 
 An invariant of the control flow graph or of its dataflow analysis did not hold.
@@ -173,46 +220,40 @@ WASM response carries it as `sources`.
 
 `--shell`, rc `shell=`, `# shellcheck shell=`, EditorConfig `shellcheck.shell`
 and the shebang accept these dialects beyond upstream's sh, bash, dash, ksh and
-busybox. Each is checked with the rules of its floor, the upstream shell its
-grammar extends. No SC1071 or SC1008 is reported for them.
+busybox: `zsh`, `osh`, `brush`, `mksh`, `oksh`, `loksh`, `yash`, `posh`, `bosh`,
+`freebsd-sh` and `netbsd-sh`. No SC1071 or SC1008 is reported for them.
 
-| Dialect      | Floor |
-| ------------ | ----- |
-| `zsh`        | bash  |
-| `osh`        | bash  |
-| `brush`      | bash  |
-| `mksh`       | ksh   |
-| `oksh`       | ksh   |
-| `loksh`      | ksh   |
-| `yash`       | sh    |
-| `posh`       | sh    |
-| `bosh`       | sh    |
-| `freebsd-sh` | sh    |
-| `netbsd-sh`  | sh    |
+Every check and the parser ask what that shell itself does. Each answer comes from a
+run in every version that `validity/matrix.toml` pins, and is that of the newest one
+where they differ. `echo a | read -r x; echo "$x"` gets SC2031 in bash, brush, mksh,
+oksh, loksh, dash, busybox, yash and posh, and not in ksh, zsh, osh and bosh, which
+print `a`. `f() echo hi` is a syntax error in bash and valid in dash.
 
 ```sh
 rshellcheck --shell zsh script.zsh
 ```
 
-A dialect's own rules come from `validity/outcomes.toml`, where each diagnostic
+Which codes a shell gets comes from `validity/outcomes.toml` too, where each diagnostic
 is run in the real shell at each pinned version. `cargo validity rules` writes
-them to `crates/rshellcheck-core/src/dialect_rules.rs`, one entry per code,
+them to `crates/rshellcheck-core/src/shells/recorded_outcomes.rs`, one entry per code,
 dialect, version and outcome. A code applies to a dialect when the table has no
 entry for it, or when any version records `reproduces`; it is dropped when every
 version records `absent`. Other outcomes carry no weight. The matrix runs each
 shell with its default options. A script that runs `setopt`, `unsetopt`,
-`emulate`, `eval`, `.`, `source`, `alias`, or `set` with an option flag keeps every code of its floor, also
+`emulate`, `eval`, `.`, `source`, `alias`, or `set` with an option flag keeps every code, also
 behind a zsh precommand modifier such as `builtin`. So does a script whose
 shebang passes the interpreter an option flag, as in `#!/bin/zsh -y` or
 `#!/usr/bin/env -S zsh -y` (also `-Szsh -y`), or a zsh script that assigns to the special
 `options` array. A zsh script with `options[shwordsplit]=on` keeps
 SC2086. Writes to zsh's `functions`, `aliases`, `galiases`, `saliases` or their
-`dis_` variants also keep floor codes: their values can define commands that change options.
+`dis_` variants also keep every code: their values can define commands that change options.
 Zsh `autoload` and its function-attribute equivalents (`functions -u`/`-U`,
-or `typeset`, `declare` and `readonly` with `-f` and `-u`/`-U`) also keep floor
-codes. Plain `functions`/`typeset` listings and ordinary variable attributes do not trigger this guard.
+or `typeset`, `declare` and `readonly` with `-f` and `-u`/`-U`) also keep every
+code. Plain `functions`/`typeset` listings and ordinary variable attributes do not trigger this guard.
 GNU `env -S` quoting, escapes and comments are decoded when identifying the
-interpreter and checking its flags. Dynamic expansions or unsupported `env` arguments keep floor codes.
+interpreter and checking its flags. Dynamic expansions or unsupported `env` arguments keep every code.
+Keeping every code has one exception. Such a zsh script gets none of SC3001 to SC3099 but SC3040,
+because options of zsh change what these are about.
 A text that `env` can't split, such as `-S 'zsh` with its open quote, names no interpreter and gets
 SC1008. So does `-S '' zsh`: `env` splits it, and then looks for a program with an empty name. A
 program that comes from a variable, as in `-S ${SHELL}`, is unknown and

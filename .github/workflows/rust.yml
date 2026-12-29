@@ -8,8 +8,10 @@ on:
       - "clippy.toml"
       - "kprint.toml"
       - "rustfmt.toml"
+      - "rust-toolchain.toml"
       - "tombi.toml"
       - ".github/actionlint.yaml"
+      - ".github/scripts/**"
       - ".github/workflows/**"
       - "**/Cargo.*"
       - ".cargo/**"
@@ -41,13 +43,13 @@ jobs:
             uses: kjanat/actionlint/preview@master
             with:
               ref: master
-              flags: --network-stats --experimental -o pretty --summary --ignore script-interpolation
+              flags: --network-stats --experimental -o pretty --summary --dependency-findings=full
           - name: actionlint (shell)
             env: { status: 0 }
             run: |
               npx -y --allow-remote=all https://pkg.pr.new/kjanat/actionlint/@kjanat/actionlint@master check -v \
                 --network-stats --experimental -o github -o pretty --summary \
-                --ignore script-interpolation \
+                --dependency-findings=full \
                 2>"${RUNNER_TEMP}/actionlint.stderr" || status=$?
               echo "::group::actionlint stderr"
               cat "${RUNNER_TEMP}/actionlint.stderr"
@@ -58,16 +60,14 @@ jobs:
     name: "Format, clippy, workflows"
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    # dprint formats .rs and .toml through `mise exec -- rustfmt|tombi`, so the
-    # toolchain comes from mise.toml. Binding runtimes are tested separately.
-    env: { MISE_DISABLE_TOOLS: "python,node,go" }
     steps:
       - name: Checkout repository
         uses: *CO
         with: { persist-credentials: false }
 
-      - name: Install the toolchain (mise)
-        uses: kjanat/mise-action@v6
+      # The formatter starts several `rustfmt` at once, and each would install the toolchain.
+      - name: Install Rust
+        run: rustup toolchain install
 
       - name: Check formatting
         uses: kjanat/kprint-check@dba421fd570d9b83e93b6d90e04cc746fadd7507 # v4
@@ -90,7 +90,7 @@ jobs:
       - name: Install Rust
         id: rust
         run: |
-          rustup install stable --profile minimal --default
+          rustup toolchain install
           echo "release=$(rustc --version --verbose | awk '/^release:/ { print $2 }')" >> "${GITHUB_OUTPUT}"
 
       - name: Cache cargo
@@ -201,7 +201,7 @@ jobs:
 
       - &installRust
         name: Install Rust
-        run: rustup install stable --profile minimal --default
+        run: rustup toolchain install
 
       - name: Package core and CLI
         run: cargo package --locked --package rshellcheck-core --package rshellcheck
@@ -214,6 +214,37 @@ jobs:
         run: |
           tar -xzf target/package/rshellcheck-core-*.crate -C "${RUNNER_TEMP}"
           cargo test --doc --locked --manifest-path "${RUNNER_TEMP}"/rshellcheck-core-*/Cargo.toml
+
+  shell-table:
+    name: Shell table
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: { contents: read, pull-requests: write }
+    steps:
+      - name: Checkout repository
+        uses: *CO
+        with: { persist-credentials: false }
+
+      - name: Print the recorded runs per message and shell
+        run: |
+          python3 .github/scripts/shell-table.py validity > "${RUNNER_TEMP}/table.md"
+          cat "${RUNNER_TEMP}/table.md" >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Comment on the pull request
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          comments="repos/${GITHUB_REPOSITORY}/issues/${PR}/comments"
+          id="$(gh api --paginate "${comments}" --jq '
+            .[] | select(.user.login == "github-actions[bot]" and (.body | startswith("## 🐚"))) | .id
+          ' | tail -n 1)"
+          if [[ -n "${id}" ]]; then
+            gh api --method PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${id}" -F body=@"${RUNNER_TEMP}/table.md" --silent
+          else
+            gh api --method POST "${comments}" -F body=@"${RUNNER_TEMP}/table.md" --silent
+          fi
 
   validity-smoke:
     name: Validity smoke

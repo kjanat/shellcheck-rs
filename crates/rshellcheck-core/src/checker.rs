@@ -1,29 +1,34 @@
 //! Port of `ShellCheck.Checker`: the parse -> analyze -> resolve -> filter ->
 //! sort pipeline that turns a [`CheckSpec`] into a [`CheckResult`].
 
-use crate::analytics;
-use crate::analyzer_lib;
-use crate::ast::Id;
-use crate::data::shell_from_filename;
-use crate::dialect::Dialect;
-use crate::dialect_policy;
+use crate::checks::optional;
+use crate::checks::registry;
+use crate::facts::context::get_enable_directives;
+use crate::facts::context::make_parameters_as;
 use crate::interface::CheckResult;
 use crate::interface::CheckSpec;
-use crate::interface::Code;
-use crate::interface::Comment;
 use crate::interface::NoExternalSources;
-use crate::interface::Position;
 use crate::interface::PositionedComment;
-use crate::interface::RcParseNote;
-use crate::interface::RcParseProblem;
-use crate::interface::Severity;
 use crate::interface::System;
-use crate::interface::TokenComment;
-use crate::parser;
-use crate::parser::DetailedParse;
-use crate::parser::ParseNote;
-use crate::parser::ParseOutput;
-use crate::syntax_error::SyntaxError;
+use crate::report::codes_per_shell;
+use crate::report::order::in_order;
+use crate::report::places::note_to_positioned;
+use crate::report::places::token_to_position;
+use crate::report::syntax_errors::clarify_parse_errors;
+use crate::report::syntax_errors::withhold_refusals_with_another_error;
+use crate::report::turned_off::Silencers;
+use crate::report::turned_off::annotation_ignores;
+use crate::report::turned_off::should_include;
+use crate::script::parser::DetailedParse;
+use crate::script::parser::ParseOutput;
+use crate::script::parser::ParseSpec;
+use crate::script::parser::parse_script_as;
+use crate::script::parser::refusals_of_bash;
+use crate::script::syntax_error::SyntaxError;
+use crate::script::which_shell::determine_dialect;
+use crate::script::which_shell::shell_from_filename;
+use crate::shells::dialect::Dialect;
+use crate::shells::feature::Feature;
 use std::rc::Rc;
 
 /// `checkScript` with the default interface: no sourced file is ever read, and
@@ -73,37 +78,27 @@ impl<'spec> ParsedScript<'spec> {
 
     /// Parse as [`check_script_as`] does.
     pub fn parse_as(sys: Rc<dyn System>, spec: &'spec CheckSpec, dialect: Option<Dialect>) -> Self {
-        let mut parsed = parser::parse_script_as(
-            &parser::ParseSpec {
+        let mut parsed = parse_script_as(
+            &ParseSpec {
                 filename: spec.filename.clone(),
                 script: spec.script.clone(),
                 check_sourced: spec.check_sourced,
                 shell_flag_specified: dialect.is_some(),
                 shell_hint: shell_from_filename(&spec.filename),
-                rc_annotations: spec.rc.as_ref().map_or_default(|rc| rc.annotations.clone()),
-                rc_notes: spec
-                    .rc
-                    .as_ref()
-                    .map_or_default(|rc| rc.parse_notes.iter().map(rc_parse_note).collect()),
-                rc_problems: spec.rc.as_ref().map_or_default(|rc| {
-                    rc.parse_problems
-                        .iter()
-                        .map(rc_parse_note)
-                        .chain(rc.parse_problem.as_ref().map(rc_problem_note))
-                        .collect()
-                }),
+                rc: spec.rc.as_deref().cloned().unwrap_or_default(),
                 sys,
             },
             dialect,
         );
-        let is_for_bash = parsed.output.root.as_ref().is_some_and(|root| {
+        let refusals_are_known = parsed.output.root.as_ref().is_some_and(|root| {
             let fallback = shell_from_filename(&spec.filename);
-            dialect.unwrap_or_else(|| analyzer_lib::determine_dialect(fallback, root))
-                == Dialect::Bash
+            dialect
+                .unwrap_or_else(|| determine_dialect(fallback, root))
+                .has(Feature::RefusalsAreKnown)
         });
-        if is_for_bash {
+        if refusals_are_known {
             let mut errors = Vec::from_iter(parsed.syntax_error.take());
-            for refusal in parser::refusals_of_bash(&spec.script, &parsed) {
+            for refusal in refusals_of_bash(&spec.script, &parsed) {
                 parsed.output.notes.push(refusal.note);
                 errors.push(refusal.error);
             }
@@ -145,11 +140,11 @@ impl<'spec> ParsedScript<'spec> {
 
         // Keep upstream-compatible wording by default; callers can opt into more
         // useful fatal-error context without changing diagnostic codes or spans.
-        let clarify = analytics::optional_checks::clarify_parse_errors_enabled;
+        let clarify = optional::clarify_parse_errors_enabled;
         let clarify_enabled = spec.optional_checks.iter().any(|name| clarify(name))
             || spec.rc.as_ref().is_some_and(|rc| {
                 rc.annotations.iter().any(
-                    |a| matches!(a, crate::ast::Annotation::EnableComment(name) if clarify(name)),
+                    |a| matches!(a, crate::script::tree::Annotation::EnableComment(name) if clarify(name)),
                 )
             });
         if clarify_enabled {
@@ -163,20 +158,19 @@ impl<'spec> ParsedScript<'spec> {
         // Analysis comments (SC2xxx/SC3xxx): resolved from ids via the position map.
         let dataflow_error = if let Some(root) = parse.root {
             // `asOptionalChecks = getEnableDirectives root ++ csOptionalChecks spec`
-            let mut optional = analyzer_lib::get_enable_directives(&root);
+            let mut optional = get_enable_directives(&root);
             optional.extend(spec.optional_checks.iter().cloned());
             let fallback = shell_from_filename(&spec.filename);
-            let checked_as =
-                dialect.unwrap_or_else(|| analyzer_lib::determine_dialect(fallback, &root));
-            let params = analyzer_lib::make_parameters_as(
+            let checked_as = dialect.unwrap_or_else(|| determine_dialect(fallback, &root));
+            let params = make_parameters_as(
                 root,
                 parse.positions,
                 dialect,
                 fallback,
                 spec.extended_analysis,
             );
-            let analysis = analytics::analyze_with(&params, &optional);
-            let policy = dialect_policy::Policy::of(checked_as, &params.root);
+            let analysis = registry::analyze_with(&params, &optional);
+            let policy = codes_per_shell::Policy::of(checked_as, &params.root);
             let mut silencers = Silencers::default();
             for tc in analysis {
                 if annotation_ignores(
@@ -185,7 +179,7 @@ impl<'spec> ParsedScript<'spec> {
                     tc.id,
                     tc.comment.code,
                     spec.check_sourced,
-                ) || !policy.keeps(tc.comment.code)
+                ) || !policy.shows(checked_as, tc.comment.code)
                 {
                     continue;
                 }
@@ -200,273 +194,26 @@ impl<'spec> ParsedScript<'spec> {
         positioned.retain(|pc| should_include(pc, spec));
         withhold_refusals_with_another_error(&mut positioned);
 
-        // Sort by (file, line, column, severity, code, message), then nub away
-        // exact duplicates and preserve the first occurrence. Upstream nubs
-        // first, with the same result. Duplicates share a key, and the stable
-        // sort leaves each run of one key in its original order.
-        positioned.sort_by(|a, b| order_key(a).cmp(&order_key(b)));
-        positioned = nub_sorted(positioned);
-
         CheckResult {
             filename: spec.filename.clone(),
-            comments: positioned,
+            comments: in_order(positioned),
             dataflow_error,
             sources: parse.sources,
         }
     }
 }
 
-/// Drop an SC9003 where another error already covers its text. SC2148 stands at the start of any
-/// script without a shebang.
-fn withhold_refusals_with_another_error(comments: &mut Vec<PositionedComment>) {
-    let errors: Vec<(Position, Position)> = comments
-        .iter()
-        .filter(|other| {
-            other.comment.severity == Severity::ErrorC
-                && other.comment.code != 9003
-                && other.comment.code != 2148
-        })
-        .map(|other| (other.start.clone(), other.end.clone()))
-        .collect();
-    comments.retain(|refusal| {
-        refusal.comment.code != 9003
-            || !errors
-                .iter()
-                .any(|(start, end)| *start <= refusal.start && refusal.start <= *end)
-    });
-}
-
-/// Improve presentation only: diagnostic positions and parsing decisions stay
-/// unchanged, and no new finding is introduced by this optional check.
-fn clarify_parse_errors(notes: &mut Vec<ParseNote>) {
-    let failed_at: Vec<_> = notes
-        .iter()
-        .filter(|n| n.code == 1073)
-        .map(|n| n.start.clone())
-        .collect();
-    // Failed alternatives can leave two context frames at the same opening
-    // token. Naming a nonexistent enclosing command is less useful than just
-    // showing the actual failing construct there.
-    notes.retain(|n| n.code != 1009 || !failed_at.contains(&n.start));
-    let arithmetic = notes
-        .iter()
-        .any(|n| n.code == 1073 && n.message.contains("((..))"));
-    for note in notes {
-        if note.code == 1073 {
-            note.message = note.message.replace(
-                "ksh-style ${ ..; } command expansion",
-                "${ ..; } command expansion (commands followed by '; }')",
-            );
-        }
-        if note.code == 1072 && note.message.trim() == "Fix any mentioned problems and try again." {
-            note.message = if arithmetic {
-                "Incomplete arithmetic expression. Check for a missing operand or closing parenthesis."
-            } else {
-                "Unexpected token or end of input. Check the syntax of the construct identified above."
-            }.into();
-        }
-    }
-}
-
-/// Port of `filterByAnnotation` / `isAnnotationIgnoringCode`: a comment is
-/// ignored if any ancestor `T_Annotation` disables its code -- or if it comes
-/// from inside a sourced file (`T_Include`) and `--check-sourced` was not given
-/// (`shouldIgnoreFor _ T_Include {} = not $ asCheckSourced asSpec`).
-fn annotation_ignores(
-    params: &analyzer_lib::Parameters,
-    silencers: &mut Silencers,
-    id: Id,
-    code: Code,
-    check_sourced: bool,
-) -> bool {
-    use crate::ast::Annotation;
-    use crate::ast::InnerToken;
-    // Walk from the comment's token up to the root via the parent map, checking
-    // each ancestor token (getPath semantics). Only annotations and includes
-    // can decide, and the walk visits only those.
-    let mut at = silencers.nearest(params, id);
-    while let Some(sid) = at {
-        if let Some(tok) = params.id_map.get(&sid) {
-            if !check_sourced && matches!(&*tok.inner, InnerToken::T_Include(_)) {
-                return true;
-            }
-            if let InnerToken::T_Annotation { annotations, .. } = &*tok.inner {
-                for a in annotations {
-                    if let Annotation::DisableComment(from, to) = a
-                        && code >= *from
-                        && code < *to
-                    {
-                        return true;
-                    }
-                }
-            }
-        }
-        at = silencers.nearest(params, sid);
-    }
-    false
-}
-
-/// Maps an id to its nearest strict ancestor that is a `T_Annotation` or a
-/// `T_Include`. [`annotation_ignores`] asks only about those tokens.
-/// Lookups fill the map, and every token a lookup passes gets the same
-/// answer.
-#[derive(Default)]
-struct Silencers(crate::idhash::IdMap<Id, Option<Id>>);
-
-impl Silencers {
-    fn nearest(&mut self, params: &analyzer_lib::Parameters, id: Id) -> Option<Id> {
-        use crate::ast::InnerToken;
-        let silences = |pid: &Id| {
-            params.id_map.get(pid).is_some_and(|t| {
-                matches!(
-                    &*t.inner,
-                    InnerToken::T_Annotation { .. } | InnerToken::T_Include(_)
-                )
-            })
-        };
-        let mut climbed = Vec::new();
-        let mut cur = id;
-        let answer = loop {
-            if let Some(&known) = self.0.get(&cur) {
-                break known;
-            }
-            climbed.push(cur);
-            match params.parent_map.get(&cur) {
-                None => break None,
-                Some(pid) if silences(pid) => break Some(*pid),
-                Some(&pid) => cur = pid,
-            }
-        };
-        for c in climbed {
-            self.0.insert(c, answer);
-        }
-        answer
-    }
-}
-
-/// `readConfigFile`'s failure branch:
-/// `parseProblemAt (errorPos err) ErrorC 1134 $ errorFor ..`. Report the error
-/// at its location in the config file (e.g. .shellcheckrc or .editorconfig),
-/// not at the current position in the script being checked. It is a parse
-/// problem, emitted whether or not the script itself parses.
-fn rc_problem_note(problem: &RcParseProblem) -> ParseNote {
-    let pos = Position {
-        file: problem.filename.clone(),
-        line: problem.line,
-        column: problem.column,
-    };
-    ParseNote {
-        start: pos.clone(),
-        end: pos,
-        severity: Severity::ErrorC,
-        code: 1134,
-        message: format!(
-            "Failed to process {}, line {}: {} Fix any mentioned problems and try again.",
-            crate::ast_lib::e4m(&problem.filename),
-            problem.line,
-            problem.suggestion
-        ),
-    }
-}
-
-/// A note or problem from parsing the rc file, at its position there.
-fn rc_parse_note(note: &RcParseNote) -> ParseNote {
-    let pos = Position {
-        file: note.filename.clone(),
-        line: note.line,
-        column: note.column,
-    };
-    ParseNote {
-        start: pos.clone(),
-        end: pos,
-        severity: note.severity,
-        code: note.code,
-        message: note.message.clone(),
-    }
-}
-
-fn note_to_positioned(n: &ParseNote) -> PositionedComment {
-    PositionedComment {
-        start: n.start.clone(),
-        end: n.end.clone(),
-        comment: Comment {
-            severity: n.severity,
-            code: n.code,
-            message: n.message.clone(),
-        },
-        fix: None,
-    }
-}
-
-pub(crate) fn token_to_position(
-    tc: &TokenComment,
-    positions: &std::collections::BTreeMap<Id, (Position, Position)>,
-) -> PositionedComment {
-    let (start, end) = positions.get(&tc.id).cloned().unwrap_or_default();
-    PositionedComment {
-        start,
-        end,
-        comment: tc.comment.clone(),
-        fix: tc.fix.clone(),
-    }
-}
-
-fn should_include(pc: &PositionedComment, spec: &CheckSpec) -> bool {
-    let code = pc.comment.code;
-    let severity = pc.comment.severity;
-    if severity > spec.min_severity {
-        return false;
-    }
-    spec.included_warnings.as_ref().map_or_else(
-        || !spec.excluded_warnings.contains(&code),
-        |included| included.contains(&code),
-    )
-}
-
-/// `nub` for comments sorted by [`order_key`]. A duplicate can only follow
-/// its first occurrence inside their run of equal keys.
-fn nub_sorted(v: Vec<PositionedComment>) -> Vec<PositionedComment> {
-    let mut out: Vec<PositionedComment> = Vec::with_capacity(v.len());
-    // The index in `out` where the run of the last comment's key begins.
-    let mut run = 0;
-    for pc in v {
-        if out
-            .get(run)
-            .is_some_and(|first| order_key(first) != order_key(&pc))
-        {
-            run = out.len();
-        }
-        if !out[run..].iter().any(|x| x == &pc) {
-            out.push(pc);
-        }
-    }
-    out
-}
-
-type OrderKey<'a> = (&'a str, i64, i64, Severity, Code, &'a str);
-
-fn order_key(pc: &PositionedComment) -> OrderKey<'_> {
-    (
-        &pc.start.file,
-        pc.start.line,
-        pc.start.column,
-        pc.comment.severity,
-        pc.comment.code,
-        &pc.comment.message,
-    )
-}
-
 #[cfg(test)]
 #[allow(non_snake_case)]
 mod source_tests {
     //! The properties of `ShellCheck.Checker`, which upstream runs against
-    //! `mockedSystemInterface`. The ones that read an rc file are in
-    //! `rshellcheck::rc`, where this port reads it.
+    //! `mockedSystemInterface`.
     use super::*;
     use crate::interface::ErrorMessage;
     use crate::interface::ExtendedAnalysisMode;
     use crate::interface::MockSystem;
     use crate::interface::Shell;
+    use crate::script::parser::parse_config;
     use std::cell::RefCell;
 
     /// `getErrors`: the codes, sorted.
@@ -1475,13 +1222,13 @@ mod source_tests {
         // The AST shape the checks match on: `T_SourceCommand includer
         // (T_Include script)`, with the sourced file's positions under its own
         // resolved name.
-        use crate::ast::InnerToken;
-        let parse = crate::parser::parse_script_spec(&crate::parser::ParseSpec {
+        use crate::script::tree::InnerToken;
+        let parse = crate::script::parser::parse_script_spec(&crate::script::parser::ParseSpec {
             filename: "main.sh".to_string(),
             script: "source lib\n".to_string(),
             check_sourced: true,
             sys: Rc::new(MockSystem::new(&[("lib", "echo $x\n")])),
-            ..crate::parser::ParseSpec::default()
+            ..crate::script::parser::ParseSpec::default()
         });
         let root = parse.root.expect("parses");
         let mut found = None;
@@ -1763,7 +1510,7 @@ mod source_tests {
     }
 
     #[test]
-    fn an_added_dialect_shebang_is_checked_as_its_floor() {
+    fn the_shebang_of_an_added_dialect_decides() {
         assert_eq!(check("#!/bin/zsh\necho $x\n"), vec![2154]);
         assert_eq!(check("#!/bin/posh\n[[ -n $1 ]]\n"), vec![3010]);
         assert_eq!(check("#!/bin/yash\n[[ -n $1 ]]\n"), Vec::<i64>::new());
@@ -2038,6 +1785,340 @@ mod source_tests {
         );
     }
 
+    /// `checkWithRcIncludesAndSourcePath`. `mockRcFile` is never read when
+    /// `csIgnoreRC` is set, so neither is `rc`.
+    fn check_with_rc_includes(
+        rc: impl FnOnce() -> &'static str,
+        includes: &[(&str, &str)],
+        find: impl Fn(&str, Option<bool>, &[String], &str) -> String + 'static,
+        mut spec: CheckSpec,
+    ) -> Vec<i64> {
+        if !spec.ignore_rc {
+            spec.rc = Some(Box::new(parse_config(".shellcheckrc", rc())));
+        }
+        let sys = FindSourceMock {
+            files: MockSystem::new(includes),
+            find: Box::new(find),
+            asked: RefCell::new(Vec::new()),
+        };
+        errors(Rc::new(sys), &spec)
+    }
+
+    /// `checkWithRc`.
+    fn check_with_rc(rc: impl FnOnce() -> &'static str, spec: CheckSpec) -> Vec<i64> {
+        check_with_rc_includes(rc, &[], |_, _, _, name| name.to_string(), spec)
+    }
+
+    fn script(s: &str) -> CheckSpec {
+        CheckSpec {
+            script: s.to_string(),
+            ..CheckSpec::default()
+        }
+    }
+
+    fn sourcing(s: &str) -> CheckSpec {
+        CheckSpec {
+            filename: "dir/myscript".to_string(),
+            check_sourced: true,
+            ..script(s)
+        }
+    }
+
+    #[test]
+    fn prop_readsRcFile() {
+        assert_eq!(
+            check_with_rc(|| "disable=2086", script("#!/bin/sh\necho $1")),
+            Vec::<i64>::new()
+        );
+    }
+
+    #[test]
+    fn prop_kshCoprocessRc() {
+        assert_eq!(
+            check_with_rc(|| "shell=ksh\n", script("#!/bin/bash\ntrue|&")),
+            Vec::<i64>::new()
+        );
+    }
+
+    #[test]
+    fn prop_kshCoprocessDirectiveOverridesRc() {
+        assert_eq!(
+            check_with_rc(
+                || "shell=bash\n",
+                script("#!/bin/bash\n#shellcheck shell=ksh\ntrue|&")
+            ),
+            Vec::<i64>::new()
+        );
+    }
+
+    #[test]
+    fn prop_canUseNoRC() {
+        let spec = CheckSpec {
+            ignore_rc: true,
+            ..script("#!/bin/sh\necho $1")
+        };
+        assert_eq!(check_with_rc(|| "disable=2086", spec), vec![2086]);
+    }
+
+    #[test]
+    fn prop_NoRCWontLookAtFile() {
+        let spec = CheckSpec {
+            ignore_rc: true,
+            ..script("#!/bin/sh\necho $1")
+        };
+        assert_eq!(check_with_rc(|| panic!("Fail"), spec), vec![2086]);
+    }
+
+    #[test]
+    fn prop_brokenRcGetsWarning() {
+        assert_eq!(
+            check_with_rc(|| "rofl", script("#!/bin/sh\necho $1")),
+            vec![1134, 2086]
+        );
+    }
+
+    #[test]
+    fn prop_unknownRcDirectiveGetsWarning() {
+        assert_eq!(
+            check_with_rc(|| "foo=bar", script("#!/bin/sh\necho $1")),
+            vec![1107, 2086]
+        );
+    }
+
+    #[test]
+    fn a_script_level_disable_drops_rc_notes_and_problems() {
+        // `isScriptLevelDisabled`: the rc file's own `disable=` and the
+        // script's both cover what the rc file reported.
+        assert_eq!(
+            check_with_rc(|| "disable=SC1107\nfoo=bar", script("#!/bin/sh\necho $1")),
+            vec![2086]
+        );
+        assert_eq!(
+            check_with_rc(
+                || "foo=bar",
+                script("#!/bin/sh\n# shellcheck disable=SC1107\necho $1")
+            ),
+            vec![2086]
+        );
+        assert_eq!(
+            check_with_rc(
+                || "foo bar",
+                script("#!/bin/sh\n# shellcheck disable=SC1134\necho $1")
+            ),
+            vec![2086]
+        );
+        // A script that does not parse drops the notes but no problem.
+        assert_eq!(
+            check_with_rc(|| "foo=bar", script("#!/bin/sh\necho $1\nif\n")),
+            vec![1072, 1073]
+        );
+        assert_eq!(
+            check_with_rc(|| "disable=SC1017\r\n", script("#!/bin/sh\necho $1\nif\n")),
+            vec![1017, 1072, 1073]
+        );
+    }
+
+    #[test]
+    fn prop_canEnableOptionalsWithRc() {
+        assert_eq!(
+            check_with_rc(
+                || "enable=avoid-nullary-conditions",
+                script("#!/bin/sh\n[ \"$1\" ]")
+            ),
+            vec![2244]
+        );
+    }
+
+    #[test]
+    fn prop_rcCanAllowExternalSources() {
+        assert_eq!(
+            check_with_rc_includes(
+                || "external-sources=true",
+                &[("resolved/mylib", "echo $1")],
+                |script, external, _, name| {
+                    assert_eq!(
+                        (script, external, name),
+                        ("dir/myscript", Some(true), "mylib")
+                    );
+                    "resolved/mylib".to_string()
+                },
+                sourcing("#!/bin/bash\nsource mylib"),
+            ),
+            vec![2086]
+        );
+    }
+
+    #[test]
+    fn prop_rcCanDenyExternalSources() {
+        assert_eq!(
+            check_with_rc_includes(
+                || "external-sources=false",
+                &[("resolved/mylib", "echo $1")],
+                |script, external, _, name| {
+                    assert_eq!(
+                        (script, external, name),
+                        ("dir/myscript", Some(false), "mylib")
+                    );
+                    "resolved/mylib".to_string()
+                },
+                sourcing("#!/bin/bash\nsource mylib"),
+            ),
+            vec![2086]
+        );
+    }
+
+    #[test]
+    fn prop_rcCanLeaveExternalSourcesUnspecified() {
+        assert_eq!(
+            check_with_rc_includes(
+                || "",
+                &[("resolved/mylib", "echo $1")],
+                |script, external, _, name| {
+                    assert_eq!((script, external, name), ("dir/myscript", None, "mylib"));
+                    "resolved/mylib".to_string()
+                },
+                sourcing("#!/bin/bash\nsource mylib"),
+            ),
+            vec![2086]
+        );
+    }
+
+    #[test]
+    fn prop_fileCanDisableExternalSources() {
+        assert_eq!(
+            check_with_rc_includes(
+                || "external-sources=true",
+                &[("withExternal", "echo $1"), ("withoutExternal", "_=`foo`")],
+                |script, external, _, name| {
+                    match (script, external, name) {
+                        ("dir/myscript", Some(true), "withExternal")
+                        | ("dir/myscript", Some(false), "withoutExternal") => name.to_string(),
+                        unexpected => panic!("Unexpected {unexpected:?}"),
+                    }
+                },
+                sourcing(
+                    "#!/bin/bash\ntrue\nsource withExternal\n# shellcheck external-sources=false\nsource withoutExternal"
+                ),
+            ),
+            vec![2006, 2086]
+        );
+    }
+
+    #[test]
+    fn prop_fileCannotEnableExternalSources2() {
+        assert_eq!(
+            check_with_rc_includes(
+                || "external-sources=false",
+                &[("foo", "true")],
+                |script, external, _, name| {
+                    assert_eq!(
+                        (script, external, name),
+                        ("dir/myscript", Some(false), "foo")
+                    );
+                    "foo".to_string()
+                },
+                sourcing("#!/bin/bash\n# shellcheck external-sources=true\nsource foo"),
+            ),
+            vec![1144]
+        );
+    }
+
+    #[test]
+    fn prop_rcCanSuppressEarlyProblems1() {
+        assert_eq!(
+            check_with_rc(|| "disable=1071", script("#!/usr/bin/python\necho $1")),
+            Vec::<i64>::new()
+        );
+    }
+
+    #[test]
+    fn prop_rcCanSuppressEarlyProblems2() {
+        assert_eq!(
+            check_with_rc(|| "disable=1104", script("!/bin/bash\necho 'hello world'")),
+            Vec::<i64>::new()
+        );
+    }
+
+    #[test]
+    fn prop_rcCanSuppressDfa() {
+        assert_eq!(
+            check_with_rc(
+                || "extended-analysis=false",
+                script("#!/bin/sh\nexit; foo;")
+            ),
+            Vec::<i64>::new()
+        );
+    }
+
+    #[test]
+    fn prop_fileCanSuppressDfa() {
+        assert_eq!(
+            check_with_rc(
+                || "",
+                script("#!/bin/sh\n# shellcheck extended-analysis=false\nexit; foo;")
+            ),
+            Vec::<i64>::new()
+        );
+    }
+
+    #[test]
+    fn prop_fileWinsWhenSuppressingDfa1() {
+        assert_eq!(
+            check_with_rc(
+                || "extended-analysis=true",
+                script("#!/bin/sh\n# shellcheck extended-analysis=false\nexit; foo;")
+            ),
+            Vec::<i64>::new()
+        );
+    }
+
+    #[test]
+    fn prop_fileWinsWhenSuppressingDfa2() {
+        assert_eq!(
+            check_with_rc(
+                || "extended-analysis=false",
+                script("#!/bin/sh\n# shellcheck extended-analysis=true\nexit; foo;")
+            ),
+            vec![2317]
+        );
+    }
+
+    #[test]
+    fn prop_flagWinsWhenSuppressingDfa1() {
+        let spec = CheckSpec {
+            extended_analysis: Some(ExtendedAnalysisMode::Full),
+            ..script("#!/bin/sh\n# shellcheck extended-analysis=none\nexit; foo;")
+        };
+        assert_eq!(
+            check_with_rc(|| "extended-analysis=false", spec),
+            vec![2317]
+        );
+    }
+
+    #[test]
+    fn prop_flagWinsWhenSuppressingDfa2() {
+        let spec = CheckSpec {
+            extended_analysis: Some(ExtendedAnalysisMode::None),
+            ..script("#!/bin/sh\n# shellcheck extended-analysis=full\nexit; foo;")
+        };
+        assert_eq!(
+            check_with_rc(|| "extended-analysis=true", spec),
+            Vec::<i64>::new()
+        );
+    }
+
+    #[test]
+    fn shell_accepts_an_added_dialect() {
+        assert_eq!(
+            check_with_rc(|| "shell=posh", script("[[ -n $1 ]]")),
+            vec![3010]
+        );
+        assert_eq!(
+            check_with_rc(|| "shell=bash", script("[[ -n $1 ]]")),
+            Vec::<i64>::new()
+        );
+    }
+
     fn check_file(filename: &str, script: &str) -> Vec<i64> {
         check_with_spec(
             &[],
@@ -2272,108 +2353,11 @@ mod source_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::interface::Severity;
 
-    use crate::analyzer_lib::INJECTED_DATAFLOW_ERROR;
-    use crate::cfg::InternalError;
+    use crate::facts::context::INJECTED_DATAFLOW_ERROR;
+    use crate::facts::control_flow::InternalError;
     use crate::interface::ExtendedAnalysisMode;
-
-    #[test]
-    fn annotation_ignores_equals_the_plain_climb() {
-        use crate::ast::Annotation;
-        use crate::ast::InnerToken;
-        let params = crate::test_support::params_for(
-            "# shellcheck disable=SC2034\n\
-             f() {\n\
-               # shellcheck disable=SC2086\n\
-               { echo $a; x=1\n\
-                 # shellcheck disable=SC2154,SC2016\n\
-                 echo '$b' $c; }\n\
-               echo $d\n\
-             }\n\
-             # shellcheck disable=SC2046\n\
-             echo $(ls) $e\n",
-        );
-        let climb = |id, code| {
-            let mut cur = id;
-            while let Some(&pid) = params.parent_map.get(&cur) {
-                if let Some(tok) = params.id_map.get(&pid)
-                    && let InnerToken::T_Annotation { annotations, .. } = &*tok.inner
-                    && annotations.iter().any(|a| {
-                        matches!(a, Annotation::DisableComment(from, to) if code >= *from && code < *to)
-                    })
-                {
-                    return true;
-                }
-                cur = pid;
-            }
-            false
-        };
-        let mut silencers = Silencers::default();
-        let (mut ignored, mut reported) = (0, 0);
-        for _ in 0..2 {
-            for &id in params.id_map.keys() {
-                for code in [2016, 2034, 2046, 2086, 2154, 2155] {
-                    let expected = climb(id, code);
-                    assert_eq!(
-                        annotation_ignores(&params, &mut silencers, id, code, true),
-                        expected,
-                        "{id:?} SC{code}"
-                    );
-                    if expected {
-                        ignored += 1;
-                    } else {
-                        reported += 1;
-                    }
-                }
-            }
-        }
-        assert!(ignored > 50 && reported > 50);
-    }
-
-    #[test]
-    fn sorting_then_nub_equals_upstream_nub_then_sort() {
-        let mut seed: u64 = 0x9E37_79B9_7F4A_7C15;
-        let mut next = |bound: i64| {
-            seed = seed
-                .wrapping_mul(6_364_136_223_846_793_005)
-                .wrapping_add(1_442_695_040_888_963_407);
-            i64::try_from(seed >> 33).unwrap_or(0) % bound
-        };
-        let at = |line, column| Position {
-            file: String::new(),
-            line,
-            column,
-        };
-        for _ in 0..300 {
-            // The values come from small ranges. Keys repeat, and comments with
-            // one key differ only in their end or code.
-            let comments: Vec<PositionedComment> = (0..next(40))
-                .map(|_| {
-                    let (line, column) = (1 + next(2), 1 + next(3));
-                    PositionedComment {
-                        start: at(line, column),
-                        end: at(line, column + next(2)),
-                        comment: Comment {
-                            severity: Severity::WarningC,
-                            code: 2000 + next(2),
-                            message: String::new(),
-                        },
-                        fix: None,
-                    }
-                })
-                .collect();
-            let mut upstream: Vec<PositionedComment> = Vec::new();
-            for pc in &comments {
-                if !upstream.contains(pc) {
-                    upstream.push(pc.clone());
-                }
-            }
-            upstream.sort_by(|a, b| order_key(a).cmp(&order_key(b)));
-            let mut sorted = comments;
-            sorted.sort_by(|a, b| order_key(a).cmp(&order_key(b)));
-            assert_eq!(nub_sorted(sorted), upstream);
-        }
-    }
 
     fn with_dataflow_error(spec: &CheckSpec) -> CheckResult {
         INJECTED_DATAFLOW_ERROR.with(|e| e.set(Some(InternalError("Missing root"))));
@@ -2402,7 +2386,6 @@ mod tests {
             CheckSpec {
                 rc: Some(Box::new(RcDirectives {
                     annotations: vec![Annotation::DisableComment(0, 1_000_000)],
-                    parse_problem: None,
                     ..RcDirectives::default()
                 })),
                 ..CheckSpec::default()
@@ -2444,9 +2427,9 @@ mod tests {
         assert_eq!(check_script(&spec).dataflow_error, None);
     }
 
-    use crate::ast::Annotation;
     use crate::interface::RcDirectives;
-    use crate::interface::RcParseProblem;
+    use crate::script::parser::parse_config;
+    use crate::script::tree::Annotation;
 
     fn spec(script: &str) -> CheckSpec {
         CheckSpec {
@@ -2471,7 +2454,6 @@ mod tests {
                     .iter()
                     .map(|&(from, to)| Annotation::DisableComment(from, to))
                     .collect(),
-                parse_problem: None,
                 ..RcDirectives::default()
             })),
             ..spec(script)
@@ -2585,18 +2567,12 @@ mod tests {
     }
 
     #[test]
-    fn unparsable_rc_becomes_sc1134() {
+    fn an_unparsable_rc_applies_nothing_and_becomes_sc1134() {
         let spec = CheckSpec {
-            rc: Some(Box::new(RcDirectives {
-                annotations: Vec::new(),
-                parse_problem: Some(RcParseProblem {
-                    filename: "/tmp/.shellcheckrc".to_string(),
-                    line: 2,
-                    column: 7,
-                    suggestion: "Expected '=' after directive key.".to_string(),
-                }),
-                ..RcDirectives::default()
-            })),
+            rc: Some(Box::new(parse_config(
+                "/tmp/.shellcheckrc",
+                "disable=all\nfoobar x",
+            ))),
             ..spec("echo $x\n")
         };
         let result = check_script(&spec);
@@ -2628,16 +2604,7 @@ mod tests {
     #[test]
     fn an_unparsable_rc_is_reported_even_when_the_script_does_not_parse() {
         let spec = CheckSpec {
-            rc: Some(Box::new(RcDirectives {
-                annotations: Vec::new(),
-                parse_problem: Some(RcParseProblem {
-                    filename: "rc".to_string(),
-                    line: 1,
-                    column: 1,
-                    suggestion: String::new(),
-                }),
-                ..RcDirectives::default()
-            })),
+            rc: Some(Box::new(parse_config("rc", "shell="))),
             ..spec("if true\n")
         };
         let result = check_script(&spec);

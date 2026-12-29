@@ -1,0 +1,3 @@
+toolchain.profile    = "default"
+toolchain.channel    = "nightly"
+toolchain.components = ["rustfmt", "clippy", "rust-src"]

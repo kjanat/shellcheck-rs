@@ -350,10 +350,10 @@
 ---
   echo before
   echo `cat <<EOF
->           ^^ SC1039 UnterminatedHereDocument { end_token: "EOF", near_miss: Some(32..35) }, the shell goes on
   hi
    EOF
   `
+> no error
 ---
   cat <<EOF
   $(echo a; fi)
@@ -405,8 +405,8 @@
   hello
 ---
   x=$(cat <<EOF
->         ^^ SC1119 UnterminatedHereDocument { end_token: "EOF", near_miss: Some(14..18) }, the shell goes on
   EOF)
+> no error
 ---
   x=$(cat <<EOF
 >         ^^ SC1039 UnterminatedHereDocument { end_token: "EOF", near_miss: Some(16..19) }
@@ -482,7 +482,7 @@
   x
 ---
   if [[ $a == \[ && $b == *\] ]]; then c; fi
->    ^^ SC1072 UnreadableTest, the shell goes on
+> no error
 ---
   cat <<$(echo 'EOF')
   $(echo EOF)
@@ -564,8 +564,8 @@
   	EOF)
 ---
   x=$(cat <<-EOF
->         ^^^ SC1119 UnterminatedHereDocument { end_token: "EOF", near_miss: Some(16..20) }, the shell goes on
   	EOF)
+> no error
 ---
   echo
   # shellcheck source=foo

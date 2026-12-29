@@ -1,0 +1,136 @@
+//! A command or function that never runs.
+//!
+//! SC2317, SC2329
+
+use crate::checks::finding::Out;
+use crate::checks::finding::info;
+use crate::facts::context::Parameters;
+use crate::facts::places::begins_an_unreachable_function;
+use crate::facts::places::begins_unreachable_code;
+use crate::script::tree::InnerToken;
+use crate::script::tree::Token;
+
+pub fn check_command_is_unreachable(params: &Parameters, t: &Token, out: &mut Out) {
+    match &*t.inner {
+        InnerToken::T_Pipeline { .. } if begins_unreachable_code(params, t) => info(
+            out,
+            t.id(),
+            2317,
+            "Command appears to be unreachable. Check usage (or ignore if invoked indirectly).",
+        ),
+        InnerToken::T_Function { .. } if begins_an_unreachable_function(params, t) => info(
+            out,
+            t.id(),
+            2329,
+            "This function is never invoked. Check usage (or ignored if invoked indirectly).",
+        ),
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+#[allow(non_snake_case)]
+mod tests {
+    use super::check_command_is_unreachable;
+    use crate::test_support::emits;
+
+    #[test]
+    fn prop_checkCommandIsUnreachable1() {
+        assert!(emits(check_command_is_unreachable, "foo; bar; exit; baz"));
+    }
+
+    #[test]
+    fn prop_checkCommandIsUnreachable2() {
+        assert!(emits(
+            check_command_is_unreachable,
+            "die() { exit; }; foo; bar; die; baz"
+        ));
+    }
+
+    #[test]
+    fn prop_checkCommandIsUnreachable3() {
+        assert!(!(emits(check_command_is_unreachable, "foo; bar || exit; baz")));
+    }
+
+    #[test]
+    fn prop_checkCommandIsUnreachable4() {
+        assert!(
+            !(emits(
+                check_command_is_unreachable,
+                "f() { foo; };    # Maybe sourced"
+            ))
+        );
+    }
+
+    #[test]
+    fn prop_checkCommandIsUnreachable5() {
+        assert!(emits(
+            check_command_is_unreachable,
+            "f() { foo; }; exit  # Not sourced"
+        ));
+    }
+
+    #[test]
+    fn prop_checkCommandIsUnreachable6() {
+        assert!(
+            !(emits(
+                check_command_is_unreachable,
+                "f() { case x in *) : ;;& foo) return;; esac; echo x; }; f"
+            ))
+        );
+    }
+
+    #[test]
+    fn prop_checkCommandIsUnreachable7() {
+        assert!(emits(
+            check_command_is_unreachable,
+            "f() { case x in *) return;; foo) return;; esac; echo x; }; f"
+        ));
+    }
+
+    #[test]
+    fn prop_checkCommandIsUnreachable8() {
+        assert!(emits(
+            check_command_is_unreachable,
+            "f() { case x in foo) : ;;& *) return;; esac; echo x; }; f"
+        ));
+    }
+
+    #[test]
+    fn prop_checkCommandIsUnreachable9() {
+        assert!(
+            !(emits(
+                check_command_is_unreachable,
+                "f() { case x in *) : ;;& foo) return;; bar) return;; esac; echo x; }; f"
+            ))
+        );
+    }
+
+    #[test]
+    fn prop_checkCommandIsUnreachable10() {
+        assert!(
+            !(emits(
+                check_command_is_unreachable,
+                "f() { case x in *) : ;& foo) : ;;& bar) return;; esac; echo x; }; f"
+            ))
+        );
+    }
+
+    #[test]
+    fn prop_checkCommandIsUnreachable11() {
+        assert!(emits(
+            check_command_is_unreachable,
+            "f() { case x in *) : ;& foo) return;; esac; echo x; }; f"
+        ));
+    }
+
+    #[test]
+    fn prop_checkCommandIsUnreachable12() {
+        assert!(
+            !(emits(
+                check_command_is_unreachable,
+                "f() { case x in *) : ;;& foo) return;; *) :;; esac; echo x; }; f"
+            ))
+        );
+    }
+}

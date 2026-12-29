@@ -568,17 +568,17 @@ mod tests {
     fn a_push_build_keeps_attestations_outside_the_image() {
         let a = args(&cell(), true);
         for flag in ["--push", "--provenance=false", "--sbom=false"] {
-            assert!(a.contains(&flag.to_string()), "{flag} missing from {a:?}");
+            assert!(a.iter().any(|arg| arg == flag), "{flag} missing from {a:?}");
         }
-        assert!(!a.contains(&"--load".to_string()));
+        assert!(!a.iter().any(|arg| arg == "--load"));
     }
 
     #[test]
     fn a_local_build_loads_and_never_pushes() {
         let a = args(&cell(), false);
-        assert!(a.contains(&"--load".to_string()));
-        assert!(!a.contains(&"--push".to_string()));
-        assert!(!a.contains(&"--cache-to".to_string()));
+        assert!(a.iter().any(|arg| arg == "--load"));
+        assert!(!a.iter().any(|arg| arg == "--push"));
+        assert!(!a.iter().any(|arg| arg == "--cache-to"));
     }
 
     #[test]
@@ -611,7 +611,10 @@ mod tests {
             "org.opencontainers.image.version=5.3",
             "org.opencontainers.image.title=shell-bash",
         ] {
-            assert!(a.contains(&label.to_string()), "{label} missing from {a:?}");
+            assert!(
+                a.iter().any(|arg| arg == label),
+                "{label} missing from {a:?}"
+            );
         }
         assert!(
             !a.iter()

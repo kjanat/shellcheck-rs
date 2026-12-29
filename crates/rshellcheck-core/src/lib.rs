@@ -8,13 +8,13 @@
 //!
 //! Pipeline (see [`checker`]):
 //! 1. [`parser`] : source -> AST + id/position map + SC1xxx parse comments
-//! 2. [`analyzer_lib`] + [`analytics`] / [`checks`] : AST -> `TokenComment`s
+//! 2. [`checks`] : AST -> `TokenComment`s
 //!    (SC2xxx from `Analytics`, per-command checks from `Checks.Commands`, dialect checks from `Checks.ShellSupport`)
 //! 3. [`checker`] : resolve ids to positions, filter, dedup, sort
 //!
-//! The three check shapes are [`analyzer_lib::Check`] (a plain function or closure),
+//! The three check shapes are [`checks::registry::Check`] (a plain function or closure),
 //! `checks::commands::CommandCheck` (Haskell's `CommandCheck name f`)
-//! and `checks::shell_support::ForShell` (`ForShell shells f`).
+//! and `checks::registry::ForShell` (`ForShell shells f`).
 
 #![doc(
     html_logo_url = "https://cdn.jsdelivr.net/gh/kjanat/shellcheck-rs@f666e756494d37a132ae6a37c44dc6b3fe01a57e/doc/shellcheck_logo.svg",
@@ -24,27 +24,16 @@
 // point, and computing their layout goes deeper than the default 128 queries.
 #![recursion_limit = "256"]
 
-pub mod ast;
+pub mod facts;
 pub mod interface;
+pub mod report;
+pub mod script;
+pub mod shells;
 
-pub mod analytics;
-pub mod analyzer_lib;
-pub mod ast_lib;
-pub mod cfg;
-pub mod cfg_analysis;
 pub mod checker;
 pub mod checks;
-pub mod data;
-pub mod dialect;
-pub mod dialect_policy;
-mod dialect_rules;
-pub mod editor_config;
-mod env_split;
 pub mod idhash;
-pub mod parser;
-mod pseudo_glob;
 pub mod regex_lib;
-pub mod syntax_error;
 pub mod tdfa;
 #[cfg(test)]
 mod test_support;
@@ -54,12 +43,22 @@ mod test_support;
 #[doc = include_str!("../README.md")]
 struct ReadmeDoctests;
 
-pub use analytics::optional_checks::OptionalCheck;
-pub use analytics::optional_checks::optional_checks;
 pub use checker::ParsedScript;
 pub use checker::check_script;
-pub use dialect::Dialect;
-pub use syntax_error::SyntaxError;
+pub use checks::optional::OptionalCheck;
+pub use checks::optional::optional_checks;
+pub use script::syntax_error::SyntaxError;
+pub use shells::dialect::Dialect;
+
+// The paths that these modules had before.
+pub use facts::control_flow as cfg;
+pub use facts::data_flow as cfg_analysis;
+pub use facts::last_commands;
+pub use script::editor_config;
+pub use script::parser;
+pub use script::syntax_error;
+pub use script::tree as ast;
+pub use shells::dialect;
 
 pub use interface::CheckResult;
 pub use interface::CheckSpec;

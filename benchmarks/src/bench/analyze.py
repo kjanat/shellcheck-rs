@@ -432,7 +432,7 @@ def main(argv: list[str] | None = None) -> None:
         )
         if not runs:
             sys.exit(
-                "bench: no results under .bench/results; run `mise run bench:run` first"
+                "bench: no results under .bench/results; run `mise -E bench exec -- bench run --plan .bench/plan.json` first"
             )
         results = runs[-1].parent
     analyze(results, plots=args.plots, resamples=RESAMPLES)

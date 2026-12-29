@@ -1,7 +1,6 @@
 # Renders the head of the Bench pull request comment from `summary.json`.
 # Usage: jq -r --arg pr N --arg head SHA --slurpfile run run.json -f bench-comment.jq summary.json
-# The base branch owns this file, but the measured revision writes the data. So
-# it fails on a version it does not know, and `bench-comment.sh` posts a link.
+# It fails on a version it does not know, and `bench-comment.sh` posts a link.
 def f2: (. * 100 | round) as $n | "\($n / 100 | floor).\($n % 100 | tostring | if length < 2 then "0" + . else . end)";
 def percent: (. - 1) * 1000 | round / 10 | if . == 0 then 0 else . end;
 def positive: type == "number" and . > 0;

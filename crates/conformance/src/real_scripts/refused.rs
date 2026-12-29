@@ -10,17 +10,18 @@
 //! than the one where the port stops, so the run names these scripts as well. A script that no shell
 //! gives an answer for fails the run with an error, because it may be one of those that this counts.
 
+use crate::workers::in_parallel;
 use std::path::Path;
 use std::process::Command;
 use std::rc::Rc;
 use std::time::Duration;
 
 use actions_rs::Annotation;
-use rshellcheck_core::ast_lib::executable_from_shebang;
 use rshellcheck_core::interface::NoExternalSources;
 use rshellcheck_core::interface::decode_bytes;
-use rshellcheck_core::parser::ParseSpec;
-use rshellcheck_core::parser::parse_script_ignoring_disables;
+use rshellcheck_core::script::parser::ParseSpec;
+use rshellcheck_core::script::parser::parse_script_ignoring_disables;
+use rshellcheck_core::script::which_shell::executable_from_shebang;
 
 use super::on_one_line;
 use super::path_on_one_line;
@@ -62,34 +63,9 @@ impl Refused {
             })
             .map(|(path, _)| *path)
             .collect();
-        let judge_share = |worker: usize| -> Result<Vec<_>, String> {
-            let share = paths.iter().enumerate().skip(worker).step_by(workers);
-            share
-                .filter_map(|(index, path)| {
-                    let judged = judge(path, shell).transpose()?;
-                    Some(judged.map(|judged| (index, judged)))
-                })
-                .collect()
-        };
-        let shares: Result<Vec<_>, String> = std::thread::scope(|scope| {
-            let mut running = Vec::with_capacity(workers);
-            for worker in 0..workers {
-                let judge_share = &judge_share;
-                running.push(scope.spawn(move || judge_share(worker)));
-            }
-            running
-                .into_iter()
-                .map(|worker| {
-                    worker
-                        .join()
-                        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-                })
-                .collect()
-        });
-        let mut judged = shares?.concat();
-        judged.sort_by_key(|(index, _)| *index);
+        let judged = in_parallel(&paths, workers, |path| judge(path, shell))?;
         let mut refused = Self::default();
-        for (_, judged) in judged {
+        for judged in judged.into_iter().flatten() {
             match judged {
                 Judged::Valid(report) => refused.valid.push(report),
                 Judged::Unjudged(report) => refused.unjudged.push(report),
@@ -219,7 +195,8 @@ fn stop(script: &str, filename: &str, shell: Option<&str>) -> Option<String> {
         sys: Rc::new(NoExternalSources),
         ..ParseSpec::default()
     };
-    let parsed = parse_script_ignoring_disables(&spec, shell.and_then(crate::parse_dialect));
+    let parsed =
+        parse_script_ignoring_disables(&spec, shell.and_then(rshellcheck_core::Dialect::from_name));
     let Some(error) = parsed.syntax_error else {
         let has_tree = parsed.output.root.is_some();
         return (!has_tree).then(|| "without an error".to_string());
@@ -276,7 +253,7 @@ fn options(shell: &str) -> &'static [&'static [&'static str]] {
     match shell {
         "bash" => &[
             &["--noprofile", "--norc", "-n"],
-            &["--noprofile", "--norc", "-O", "extglob", "-n"],
+            &crate::syntax_errors::BASH_OPTIONS,
         ],
         "busybox" => &[&["sh", "-n"]],
         _ => &[&["-n"]],

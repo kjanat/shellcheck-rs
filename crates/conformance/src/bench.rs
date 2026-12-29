@@ -7,10 +7,10 @@
 //! | phase          | what it is                                             |
 //! | -------------- | ------------------------------------------------------ |
 //! | `parse`        | `parser::parse_script_spec` — source to AST             |
-//! | `maps`         | `analyzer_lib::build_maps` — the id/parent maps         |
-//! | `cfg`          | `cfg_analysis::analyze_control_flow` — graph + dataflow |
+//! | `maps`         | `context::build_maps`      — the id/parent maps         |
+//! | `cfg`          | `analyze_control_flow` — graph + dataflow |
 //! | `params-other` | the rest of `make_parameters` (mostly `variableFlow`)   |
-//! | `checks`       | `analytics::analyze_with` — the tree and node walks     |
+//! | `checks`       | `registry::analyze_with` — the tree and node walks     |
 //! | `resolve`      | `checkScript`'s positioning, filter, nub and sort       |
 //!
 //! `maps` and `cfg` are timed by running the same pure functions the real
@@ -29,12 +29,13 @@ use std::path::Path;
 use std::time::Duration;
 use std::time::Instant;
 
-use rshellcheck_core::analytics;
-use rshellcheck_core::analyzer_lib;
-use rshellcheck_core::cfg::CFGParameters;
-use rshellcheck_core::cfg_analysis;
+use rshellcheck_core::Dialect;
+use rshellcheck_core::checks::registry;
+use rshellcheck_core::facts::context;
+use rshellcheck_core::facts::control_flow::CFGParameters;
+use rshellcheck_core::facts::data_flow::analyze_control_flow;
 use rshellcheck_core::interface::CheckSpec;
-use rshellcheck_core::parser;
+use rshellcheck_core::script::parser;
 
 use crate::Args;
 use crate::corpus;
@@ -139,34 +140,22 @@ fn time_port(script: &str, filename: &str) -> Result<Split, String> {
     // Phase 2/3: the two pure sub-phases of `make_parameters`, timed on their
     // own so the rest of it can be reported as a residual.
     let t1 = Instant::now();
-    let _maps = analyzer_lib::build_maps(&root);
+    let _maps = context::build_maps(&root);
     let d_maps = t1.elapsed();
 
     let t2 = Instant::now();
-    let _cfg = cfg_analysis::analyze_control_flow(
-        &CFGParameters {
-            cf_lastpipe: false,
-            cf_pipefail: false,
-            cf_source_as_boundary: false,
-        },
-        &root,
-    );
+    let _cfg = analyze_control_flow(CFGParameters::default(), Dialect::DEFAULT, &root);
     let d_cfg = t2.elapsed();
 
     // Phase 4: the real `make_parameters`, which redoes both of the above.
     let t3 = Instant::now();
-    let params = analyzer_lib::make_parameters_ext(
-        root,
-        parse.positions,
-        None,
-        None,
-        spec.extended_analysis,
-    );
+    let params =
+        context::make_parameters_ext(root, parse.positions, None, None, spec.extended_analysis);
     let d_params = t3.elapsed();
 
     // Phase 5: the check walks.
     let t4 = Instant::now();
-    let analysis = analytics::analyze_with(&params, &[]);
+    let analysis = registry::analyze_with(&params, &[]);
     let d_checks = t4.elapsed();
     let n = analysis.len();
     drop(params);

@@ -100,7 +100,7 @@
           "ref": "master",
           "setup": {
             "job": "prepare",
-            "commands": "cargo update --workspace\nnpm install --package-lock-only\nuv lock\ncargo test --workspace --locked --lib --bins"
+            "commands": ["cargo update --workspace", "npm install --package-lock-only", "uv lock", "cargo test --workspace --locked --lib --bins"]
           }
         },
         "versionLands": "via-version-pr"
@@ -146,7 +146,7 @@
           "ref": "master",
           "setup": {
             "job": "prepare",
-            "commands": "go -C go mod tidy; go -C go mod tidy -diff"
+            "commands": ["go -C go mod tidy", "go -C go mod tidy -diff"]
           }
         }
       },

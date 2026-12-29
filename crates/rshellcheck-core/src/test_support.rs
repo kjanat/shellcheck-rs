@@ -4,17 +4,22 @@
 //! checker applies.
 #![cfg(test)]
 
-use crate::analyzer_lib::Check;
-use crate::analyzer_lib::Out;
-use crate::analyzer_lib::Parameters;
-use crate::analyzer_lib::get_path;
-use crate::analyzer_lib::make_parameters;
-use crate::ast::Annotation;
-use crate::ast::InnerToken;
-use crate::ast::Token;
+use crate::checker::check_script_as;
+use crate::checks::finding::Out;
+use crate::checks::registry::Check;
+use crate::facts::context::Parameters;
+use crate::facts::context::get_path;
+use crate::facts::context::make_parameters;
+use crate::interface::CheckSpec;
 use crate::interface::Code;
+use crate::interface::NoExternalSources;
 use crate::interface::Shell;
-use crate::parser::parse_script;
+use crate::script::parser::parse_script;
+use crate::script::tree::Annotation;
+use crate::script::tree::InnerToken;
+use crate::script::tree::Token;
+use crate::shells::dialect::Dialect;
+use std::rc::Rc;
 
 /// The message of the first `code` that the whole pipeline reports on `script`.
 pub fn message_of(script: &str, code: Code) -> String {
@@ -52,7 +57,7 @@ pub fn params_for_shell(script: &str, shell: Shell) -> Parameters {
 }
 
 /// `filterByAnnotation`: drop comments a `# shellcheck disable=` covers.
-fn is_ignored(params: &Parameters, code: Code, id: crate::ast::Id) -> bool {
+fn is_ignored(params: &Parameters, code: Code, id: crate::script::tree::Id) -> bool {
     let Some(token) = params.id_map.get(&id).cloned() else {
         return false;
     };
@@ -72,7 +77,7 @@ fn is_ignored(params: &Parameters, code: Code, id: crate::ast::Id) -> bool {
 fn run_and_get_comments(params: &Parameters, f: impl FnOnce(&Parameters, &Token) -> Out) -> Out {
     // Exercise the optimized dispatcher and its exhaustive reference on every
     // check fixture, including all optional checks, before testing one rule.
-    let _ = crate::analytics::analyze_with(params, &["all".to_string()]);
+    let _ = crate::checks::registry::analyze_with(params, &["all".to_string()]);
     let mut out = f(params, &params.root);
     out.retain(|c| !is_ignored(params, c.comment.code, c.id));
     out
@@ -82,7 +87,9 @@ fn run_and_get_comments(params: &Parameters, f: impl FnOnce(&Parameters, &Token)
 fn run_node(params: &Parameters, f: impl Check) -> Out {
     run_and_get_comments(params, move |params, root| {
         let mut out = Out::new();
-        root.visit_preorder(&mut |t| f.run(params, t, &mut out));
+        if f.is_for(params.dialect) {
+            root.visit_preorder(&mut |t| f.run(params, t, &mut out));
+        }
         out
     })
 }
@@ -101,7 +108,9 @@ pub fn emits(f: impl Check, s: &str) -> bool {
 pub fn tree_emits(f: impl Check, s: &str) -> bool {
     !run_and_get_comments(&params_for(s), move |params, root| {
         let mut out = Out::new();
-        f.run(params, root, &mut out);
+        if f.is_for(params.dialect) {
+            f.run(params, root, &mut out);
+        }
         out
     })
     .is_empty()
@@ -127,4 +136,43 @@ pub fn emits_code_shell(f: impl Check, s: &str, code: i64, shell: Shell) -> bool
     run_node(&params_for_shell(s, shell), f)
         .iter()
         .any(|c| c.comment.code == code)
+}
+
+/// Which of the `shells` get `code` for the script.
+pub fn shells_with(shells: &str, code: i64, script: &str) -> String {
+    let has_finding = |name: &&str| {
+        let dialect = Dialect::from_name(name).expect("a shell");
+        let spec = CheckSpec {
+            script: format!("{script}\n"),
+            ..CheckSpec::default()
+        };
+        check_script_as(Rc::new(NoExternalSources), &spec, Some(dialect))
+            .comments
+            .iter()
+            .any(|c| c.comment.code == code)
+    };
+    let found: Vec<&str> = shells.split(' ').filter(has_finding).collect();
+    found.join(" ")
+}
+
+/// The codes of a bash script, with everything that belongs to a run.
+pub fn codes_in_bash(script: &str) -> Vec<i64> {
+    crate::check_script(&CheckSpec {
+        filename: "test.bash".into(),
+        script: script.into(),
+        ..CheckSpec::default()
+    })
+    .comments
+    .into_iter()
+    .map(|c| c.comment.code)
+    .collect()
+}
+
+/// Upstream runs its dialect checks without a look at the shell. Here a script that names none is for `sh`.
+pub fn emits_for_sh(f: impl Check, s: &str) -> bool {
+    if s.starts_with("#!") {
+        emits(f, s)
+    } else {
+        emits_shell(f, s, Shell::Sh)
+    }
 }

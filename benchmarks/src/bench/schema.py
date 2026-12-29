@@ -265,9 +265,9 @@ class Samples(BaseModel):
         return len(self.times)
 
 
-# `.github/scripts/bench-comment.jq` of the base branch reads the files that a
-# pull request writes. Raise `Run.version` or `Summary.version` there and here
-# when a field that it reads changes its shape or meaning.
+# `.github/scripts/bench-comment.jq` reads the files that these make. Raise
+# `Run.version` or `Summary.version` there and here when a field that it reads
+# changes its shape or meaning.
 class Run(BaseModel):
     version: int
     created: str
