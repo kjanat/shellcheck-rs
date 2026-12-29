@@ -7,6 +7,7 @@ use crate::checks::finding::info;
 use crate::checks::finding::warn;
 use crate::facts::context::Parameters;
 use crate::facts::context::get_path;
+use crate::facts::expansions::after_an_index;
 use crate::facts::expansions::get_braced_modifier;
 use crate::facts::expansions::get_braced_reference;
 use crate::facts::variables::ALL_HIDDEN;
@@ -200,29 +201,14 @@ fn is_guarded(dialect: Dialect, t: &Token) -> bool {
             .chars()
             .skip_while(|c| is_variable_char(dialect, *c))
             .collect();
-        guard_regex_match(&rest)
+        let modifier = after_an_index(&rest);
+        modifier
+            .strip_prefix(':')
+            .unwrap_or(modifier)
+            .starts_with(['-', '?'])
     } else {
         false
     }
-}
-
-/// `^(\[.*\])?:?[-?]`.
-fn guard_regex_match(s: &str) -> bool {
-    let b: Vec<char> = s.chars().collect();
-    let mut i = 0;
-    // optional [ ... ]
-    if i < b.len() && b[i] == '[' {
-        // greedy up to last ']'
-        if let Some(last) = b.iter().rposition(|c| *c == ']')
-            && last > i
-        {
-            i = last + 1;
-        }
-    }
-    if i < b.len() && b[i] == ':' {
-        i += 1;
-    }
-    i < b.len() && (b[i] == '-' || b[i] == '?')
 }
 
 // Levenshtein distance (`dist`)
@@ -750,6 +736,15 @@ mod tests {
     }
 
     /// Each script with the variable that bash has set, and the one that it hasn't.
+    // With `set -u`, bash 5.2, bash 5.3 and ksh print `b]` and `[b]`.
+    #[test]
+    fn a_text_for_an_unset_element_can_hold_brackets() {
+        for word in ["${x[0]-b]}", "${x[0]:-[b]}", "${x[0]?b]}"] {
+            let script = format!("#!/bin/bash\necho \"{word}\"");
+            assert!(!tree_emits(check_unassigned_references, &script), "{word}");
+        }
+    }
+
     #[test]
     fn the_other_text_can_stand_behind_an_index() {
         for (script, set, unset) in [
