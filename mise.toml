@@ -12,11 +12,12 @@ min_version.soft = "2026.11.3"
 min_version.hard = "2026.11.2"
 
 [settings]  # tombi: format.rules.table-keys-order = "ascending"
-cargo.binstall_native               = true
-experimental                        = true
-idiomatic_version_file_enable_tools = ["python", "go", "rust"]
-minimum_release_age                 = "0s"
-python.uv_venv_auto                 = "source"
+cargo.binstall_native                = true
+experimental                         = true
+idiomatic_version_file_disable_files = ["rust"]
+idiomatic_version_file_enable_tools  = ["python", "go"]
+minimum_release_age                  = "0s"
+python.uv_venv_auto                  = "source"
 
 [env]  # tombi: format.rules.table-keys-order = "ascending"
 UV_PUBLISH_CHECK_URL = "https://pypi.org/simple/"
@@ -29,8 +30,7 @@ golangci-lint = "latest"
 kprint        = "latest"
 node          = "26"
 npm           = "12"
-python        = "latest"                                                                # PyPI packages under bindings/
-rust          = { version = "latest", components = ["rustfmt", "clippy", "rust-src"] }
+python        = "latest"  # PyPI packages under bindings/
 tombi         = "latest"
 uv            = "latest"
 
