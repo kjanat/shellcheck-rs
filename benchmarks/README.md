@@ -124,7 +124,7 @@ Compatible intermediate Cargo, h2r extraction, and Cabal state survives between 
 
 On pull requests that touch benchmark or relevant Rust inputs, CI compares the base and merge revisions with the same benchmark suite from the workflow checkout. Dispatch Bench manually for the full upstream/Rust/h2r comparison. CI resolves candidates, prepares them in separate jobs, and measures all three together on one runner. It caches finished binaries separately from compatible build layers and dependency downloads, and preserves partial build state when failure handling can finish. A new commit supersedes the previous benchmark for the same PR.
 
-The results go into one comment on the pull request. A new run first marks the numbers in it as old, and a run that fails takes them out. `.github/scripts/bench-comment.sh` and `bench-comment.jq` write the comment. CI runs them from the base branch, so a change of them shows in comments only after its merge. `tests/test_comment.py` runs them before that. They know the format versions of `run.json` and `summary.json`, and for any other version the comment is only a link to the run.
+The results go into one comment on the pull request. A new run first marks the numbers in it as old. The job that measures replaces them at its end, or takes them out when it fails. `.github/scripts/bench-comment.sh` and `bench-comment.jq` write the comment, and `tests/test_comment.py` tests them. They know the format versions of `run.json` and `summary.json`, and for any other version the comment is only a link to the run.
 
 ## Development
 

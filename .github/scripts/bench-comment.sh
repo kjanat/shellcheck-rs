@@ -5,9 +5,9 @@
 #   bench-comment.sh result DIRECTORY   replace them with the results of this run
 #
 # Needs GH_TOKEN, GITHUB_REPOSITORY, PR, HEAD_SHA and RUN_URL, and for `result`
-# also RESULT (how the measure job ended) and ARTIFACT_URL. Call it from the
-# root of a checkout of the base branch: this is trusted code that reads data of
-# the pull request, and what it cannot read becomes a link.
+# also RESULT (how the measuring went) and ARTIFACT_URL. DIRECTORY has run.json,
+# summary.json and summary.md, and what cannot be read becomes a link. Call it
+# from the root of the checkout.
 set -euo pipefail
 
 start='<!-- rshellcheck-bench:start -->'
@@ -39,7 +39,7 @@ mark_pending() {
 	if [[ -z "${comment}" ]]; then return; fi
 	old_body
 	jq -nr --rawfile old "${work}/old.md" --arg start "${start}" --arg pending "${pending}" \
-		--arg note "**These numbers are old.** [A newer run](${RUN_URL}) measures \`${HEAD_SHA:0:12}\` and has not reported yet." '
+		--arg note "**These numbers are old.** See [the newer run](${RUN_URL}) for \`${HEAD_SHA:0:12}\`." '
     ($old | rtrimstr("\n") | gsub("[^\n]*" + $pending + "\\s*"; "")) as $old
       | "\($note) \($pending)\n\n" as $note
       | ($old | split($start)) as $parts
@@ -61,12 +61,12 @@ section() {
 		printf '**No result** for %s: the benchmark did not finish. See the %s.\n\n' "${revision}" "${evidence}"
 	elif ! render "$1"; then
 		printf '%s\n\n' "${title}"
-		printf 'The results for %s cannot be shown here: master does not know their format, or they could not be read. See the %s.\n\n' "${revision}" "${evidence}"
+		printf 'The results for %s cannot be shown here, because they could not be read. See the %s.\n\n' "${revision}" "${evidence}"
 	else
 		cat "${work}/head.md"
-		if bench summary "$1" --artifact-url "${ARTIFACT_URL}" >"${work}/report.md"; then
+		if [[ -s "$1/summary.md" ]]; then
 			printf '<details><summary>Full report</summary>\n\n'
-			cat "${work}/report.md"
+			cat "$1/summary.md"
 			printf '\n</details>\n\n'
 		else
 			printf 'The full report could not be shown here. See the %s.\n\n' "${evidence}"

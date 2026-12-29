@@ -39,36 +39,26 @@ env:
   MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
 
 jobs:
-  outdate:
-    name: Mark the old comment
-    # A fork's token cannot write comments.
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-slim
-    timeout-minutes: 10
+  resolve:
+    name: Resolve candidates
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
     permissions: { contents: read, pull-requests: write }
+    outputs:
+      candidates: ${{ steps.plan.outputs.candidates }}
     steps:
-      # The jobs with a write token run only code of the base branch.
       - uses: actions/checkout@v7
-        with: { ref: "${{ github.event.pull_request.base.sha }}", persist-credentials: false }
-      - name: Say that newer numbers are on their way
-        # The base of the pull request that adds the script does not have it.
-        if: hashFiles('.github/scripts/bench-comment.sh') != ''
+        with: { persist-credentials: false }
+      - name: Mark the old comment
+        # A fork's token cannot write comments.
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: bash .github/scripts/bench-comment.sh pending
-
-  resolve:
-    name: Resolve candidates
-    runs-on: ubuntu-26.04
-    timeout-minutes: 15
-    outputs:
-      candidates: ${{ steps.plan.outputs.candidates }}
-    steps:
-      - uses: actions/checkout@v7
-        with: { persist-credentials: false }
       - uses: kjanat/mise-action@v6
       - name: Test the benchmark suite
         run: mise run bench:selftest
@@ -188,10 +178,10 @@ jobs:
 
   measure:
     name: Measure candidates
-    outputs: { artifact: "${{ steps.results.outputs.artifact-url }}" }
     needs: [resolve, prepare]
     runs-on: ubuntu-26.04
     timeout-minutes: 360
+    permissions: { contents: read, pull-requests: write }
     env:
       out: .bench/results/ci
     steps:
@@ -252,36 +242,18 @@ jobs:
           retention-days: 90
       - name: Publish summary
         env: { ARTIFACT_URL: "${{ steps.results.outputs.artifact-url }}" }
-        run: bench summary ${{ env.out }} --artifact-url "${ARTIFACT_URL}"
-          >>"${GITHUB_STEP_SUMMARY}"
-
-  comment:
-    name: Comment results
-    needs: [outdate, measure]
-    # Also after a failure, so that old numbers do not pass for new ones. A
-    # cancelled run leaves the comment to the run that replaces it.
-    if: ${{ !cancelled() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
-    runs-on: ubuntu-slim
-    timeout-minutes: 10
-    permissions: { contents: read, pull-requests: write }
-    steps:
-      - uses: actions/checkout@v7
-        with: { ref: "${{ github.event.pull_request.base.sha }}", persist-credentials: false }
-      # Without these tools or results, the comment links to the run.
-      - uses: kjanat/mise-action@v6
-        if: needs.measure.result == 'success'
-        continue-on-error: true
-      - uses: actions/download-artifact@v8
-        if: needs.measure.result == 'success'
-        continue-on-error: true
-        with: { name: bench-results, path: .bench/results/ci }
-      - name: Post results
-        if: hashFiles('.github/scripts/bench-comment.sh') != ''
+        run: |
+          bench summary "${out}" --artifact-url "${ARTIFACT_URL}" >"${out}/summary.md"
+          cat "${out}/summary.md" >>"${GITHUB_STEP_SUMMARY}"
+      - name: Comment results
+        # Also after a failure, so that old numbers do not pass for new ones. A
+        # cancelled run leaves the comment to the run that replaces it.
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          ARTIFACT_URL: ${{ needs.measure.outputs.artifact }}
-          RESULT: ${{ needs.measure.result }}
-        run: bash .github/scripts/bench-comment.sh result .bench/results/ci
+          ARTIFACT_URL: ${{ steps.results.outputs.artifact-url }}
+          RESULT: ${{ job.status }}
+        run: bash .github/scripts/bench-comment.sh result "${out}"
