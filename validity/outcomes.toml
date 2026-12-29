@@ -4307,7 +4307,7 @@ outcome = "absent"
 code    = 3008
 shell   = "bosh"
 version = "2024-03-21"
-outcome = "reproduces"
+outcome = "absent"
 
 [[row]]
 code    = 3008
@@ -11359,40 +11359,46 @@ version = "1.37.0"
 outcome = "absent"
 
 [[row]]
-code    = 3037
-shell   = "dash"
-version = "0.5.8"
-outcome = "reproduces"
+code     = 3037
+shell    = "dash"
+version  = "0.5.8"
+outcome  = "differs"
+observed = 'reproduces for the first script, absent for "echo -n a; echo"'
 
 [[row]]
-code    = 3037
-shell   = "dash"
-version = "0.5.9.1"
-outcome = "reproduces"
+code     = 3037
+shell    = "dash"
+version  = "0.5.9.1"
+outcome  = "differs"
+observed = 'reproduces for the first script, absent for "echo -n a; echo"'
 
 [[row]]
-code    = 3037
-shell   = "dash"
-version = "0.5.10.2"
-outcome = "reproduces"
+code     = 3037
+shell    = "dash"
+version  = "0.5.10.2"
+outcome  = "differs"
+observed = 'reproduces for the first script, absent for "echo -n a; echo"'
 
 [[row]]
-code    = 3037
-shell   = "dash"
-version = "0.5.11.5"
-outcome = "reproduces"
+code     = 3037
+shell    = "dash"
+version  = "0.5.11.5"
+outcome  = "differs"
+observed = 'reproduces for the first script, absent for "echo -n a; echo"'
 
 [[row]]
-code    = 3037
-shell   = "dash"
-version = "0.5.12"
-outcome = "reproduces"
+code     = 3037
+shell    = "dash"
+version  = "0.5.12"
+outcome  = "differs"
+observed = 'reproduces for the first script, absent for "echo -n a; echo"'
 
 [[row]]
-code    = 3037
-shell   = "dash"
-version = "0.5.13"
-outcome = "reproduces"
+code     = 3037
+shell    = "dash"
+version  = "0.5.13"
+outcome  = "differs"
+observed = 'reproduces for the first script, absent for "echo -n a; echo"'
 
 [[row]]
 code    = 3037
@@ -11467,10 +11473,11 @@ version = "0.38.0"
 outcome = "absent"
 
 [[row]]
-code    = 3037
-shell   = "posh"
-version = "0.14.1"
-outcome = "reproduces"
+code     = 3037
+shell    = "posh"
+version  = "0.14.1"
+outcome  = "differs"
+observed = 'reproduces for the first script, absent for "echo -n a; echo"'
 
 [[row]]
 code    = 3037
@@ -17856,7 +17863,7 @@ outcome = "absent"
 code    = 3062
 shell   = "bosh"
 version = "2024-03-21"
-outcome = "reproduces"
+outcome = "absent"
 
 [[row]]
 code    = 3062
@@ -18374,7 +18381,7 @@ outcome = "absent"
 code    = 3064
 shell   = "bosh"
 version = "2024-03-21"
-outcome = "reproduces"
+outcome = "absent"
 
 [[row]]
 code    = 3064
