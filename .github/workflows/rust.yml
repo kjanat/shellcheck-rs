@@ -60,9 +60,6 @@ jobs:
     name: "Format, clippy, workflows"
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    # Rust comes from rust-toolchain.toml: the formatter runs the nightly rustfmt.
-    # Binding runtimes are tested separately.
-    env: { MISE_DISABLE_TOOLS: "python,node,go" }
     steps:
       - name: Checkout repository
         uses: *CO
@@ -71,9 +68,6 @@ jobs:
       # The formatter starts several `rustfmt` at once, and each would install the toolchain.
       - name: Install Rust
         run: rustup toolchain install
-
-      - name: Install the other tools (mise)
-        uses: kjanat/mise-action@v6
 
       - name: Check formatting
         uses: kjanat/kprint-check@dba421fd570d9b83e93b6d90e04cc746fadd7507 # v4

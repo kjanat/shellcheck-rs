@@ -61,8 +61,6 @@ jobs:
     timeout-minutes: 20
     steps:
       - *checkout
-      - &mise
-        uses: kjanat/mise-action@f60f3913dadcd73bd6bc07982ece93d705bf74bc # v6
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: &cargoCache |
@@ -88,10 +86,17 @@ jobs:
       ${{ insert }}: ${{ matrix }} # yes this is valid, stfu.
       ${{ insert }}: ${{ needs.plan.outputs }}
       MISE_ENV: release
+      MISE_ENABLE_TOOLS: "${{ contains(matrix.target, 'android') && 'cross,android-sdk' || 'cross' }}"
       ANDROID_SDK_ACCEPT_LICENSES: "1"
     steps:
       - *checkout
-      - *mise
+      - &mise
+        uses: kjanat/mise-action@f60f3913dadcd73bd6bc07982ece93d705bf74bc # v6
+      - &bash
+        name: Install Bash
+        # macOS has Bash 3.2, and release.sh needs 4.4.
+        if: runner.os == 'macOS'
+        run: brew install bash
       - &target
         run: rustup toolchain install && rustup target add "${target:-wasm32-unknown-unknown}"
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -121,6 +126,7 @@ jobs:
     if: needs.plan.outputs.registry_only != 'true'
     runs-on: ubuntu-26.04
     timeout-minutes: 20
+    env: { MISE_ENABLE_TOOLS: "node,npm,python,uv" }
     steps:
       - *checkout
       - *mise
@@ -142,6 +148,7 @@ jobs:
     timeout-minutes: 15
     env:
       ${{ insert }}: ${{ needs.plan.outputs }}
+      MISE_ENABLE_TOOLS: node,npm,python,uv
     steps:
       - *checkout
       - *mise
@@ -181,7 +188,7 @@ jobs:
     if: needs.plan.outputs.registry_only == 'true' && inputs.artifact_run_id == '' && github.repository == 'kjanat/shellcheck-rs'
     runs-on: ubuntu-26.04
     timeout-minutes: 15
-    env: { "${{ insert }}": "${{ needs.plan.outputs }}" }
+    env: { "${{ insert }}": "${{ needs.plan.outputs }}", MISE_ENABLE_TOOLS: "node,npm,python,uv" }
     steps:
       - *checkout
       - *mise
@@ -259,7 +266,7 @@ jobs:
     timeout-minutes: 30
     permissions: { contents: read, actions: read, id-token: write }
     environment: npm
-    env: { "${{ insert }}": "${{ needs.plan.outputs }}" }
+    env: { "${{ insert }}": "${{ needs.plan.outputs }}", MISE_ENABLE_TOOLS: "node,npm" }
     steps:
       - *checkout
       - *mise
@@ -274,10 +281,11 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
     permissions: { contents: read, actions: read }
-    env: { "${{ insert }}": "${{ needs.plan.outputs }}" }
+    env: { "${{ insert }}": "${{ needs.plan.outputs }}", MISE_ENABLE_TOOLS: "python,uv" }
     steps:
       - *checkout
       - *mise
+      - *bash
       - *payload
       - run: .github/release/release.sh wheel_test
 
@@ -289,7 +297,7 @@ jobs:
     timeout-minutes: 15
     permissions: { contents: read, actions: read, id-token: write }
     environment: pypi
-    env: { "${{ insert }}": "${{ needs.plan.outputs }}" }
+    env: { "${{ insert }}": "${{ needs.plan.outputs }}", MISE_ENABLE_TOOLS: "uv" }
     steps:
       - *checkout
       - *mise
@@ -310,6 +318,7 @@ jobs:
     permissions: { contents: write, actions: read, packages: write, id-token: write }
     env:
       ${{ insert }}: ${{ needs.plan.outputs }}
+      MISE_ENABLE_TOOLS: node,npm
       PUBLISH: true
       REGISTRY: ${{ inputs.registry || 'all' }}
     steps:
