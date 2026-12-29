@@ -21,6 +21,7 @@ pub(crate) mod prefix_assignments;
 mod printed;
 pub(crate) mod pseudo_glob;
 pub(crate) mod quotes_in_values;
+pub(crate) mod redirections;
 pub(crate) mod references;
 pub mod returned_status;
 pub mod scopes;

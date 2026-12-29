@@ -3,6 +3,7 @@
 use crate::facts::context::Parameters;
 use crate::facts::places::is_function;
 use crate::script::commands::is_command;
+use crate::script::commands::only_command;
 use crate::script::tree::Id;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
@@ -107,13 +108,8 @@ pub fn subshells_with_only_tests(params: &Parameters, root: &Token) -> Vec<(Id, 
 
 /// Whether `t` is `[ .. ]`, `[[ .. ]]` or `test ..`, and nothing else.
 pub fn is_one_test(t: &Token) -> bool {
-    if let InnerToken::T_Pipeline {
-        separators,
-        commands,
-    } = &*t.inner
-        && separators.is_empty()
-        && commands.len() == 1
-        && let InnerToken::T_Redirecting { cmd, .. } = &*commands[0].inner
+    if let Some(command) = only_command(t)
+        && let InnerToken::T_Redirecting { cmd, .. } = &*command.inner
     {
         return matches!(&*cmd.inner, InnerToken::T_Condition { .. }) || is_command(cmd, "test");
     }

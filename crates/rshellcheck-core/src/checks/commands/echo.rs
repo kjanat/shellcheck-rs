@@ -13,6 +13,7 @@ use crate::facts::places::get_closest_command;
 use crate::facts::words::token_is_just_command_output;
 use crate::regex_lib::mk_regex;
 use crate::script::commands::arguments;
+use crate::script::commands::only_command;
 use crate::script::literals::get_literal_string;
 use crate::script::literals::only_literal_string;
 use crate::script::tree::InnerToken;
@@ -29,12 +30,10 @@ pub fn check_uuoe_var(_params: &Parameters, t: &Token, out: &mut Out) {
     if cmds.len() != 1 {
         return;
     }
-    let pipeline = &cmds[0];
-    let commands = match &*pipeline.inner {
-        InnerToken::T_Pipeline { commands, .. } if commands.len() == 1 => commands,
-        _ => return,
+    let Some(command) = only_command(&cmds[0]) else {
+        return;
     };
-    let InnerToken::T_Redirecting { cmd: c, .. } = &*commands[0].inner else {
+    let InnerToken::T_Redirecting { cmd: c, .. } = &*command.inner else {
         return;
     };
     // checkUnqualifiedCommand "echo": first word literal (unqualified) == "echo".

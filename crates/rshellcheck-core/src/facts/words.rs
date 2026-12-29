@@ -2,6 +2,7 @@
 use crate::facts::context::Parameters;
 use crate::facts::control_flow::CFVariableProp;
 use crate::facts::data_flow::SpaceStatus;
+use crate::script::commands::only_command;
 use crate::script::literals::get_word_parts;
 use crate::script::literals::is_array_expansion;
 use crate::script::literals::is_command_substitution;
@@ -321,13 +322,15 @@ pub(crate) fn is_constant(token: &Token) -> bool {
 pub(crate) fn is_only_redirection(mut t: &Token) -> bool {
     loop {
         t = match &*t.inner {
-            InnerToken::T_Pipeline { commands, .. } if commands.len() == 1 => &commands[0],
             InnerToken::T_Annotation { token, .. } => token,
             InnerToken::T_Redirecting { redirs, cmd } if !redirs.is_empty() => cmd,
             InnerToken::T_SimpleCommand { assignments, words } => {
                 return assignments.is_empty() && words.is_empty();
             }
-            _ => return false,
+            _ => match only_command(t) {
+                Some(command) => command,
+                None => return false,
+            },
         };
     }
 }

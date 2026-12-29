@@ -6,12 +6,13 @@ use crate::checks::finding::Out;
 use crate::checks::finding::err;
 use crate::checks::finding::warn;
 use crate::facts::context::Parameters;
+use crate::facts::redirections::redirection_of_the_output;
 use crate::script::literals::get_literal_string;
 use crate::script::tree::Id;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
 
-pub fn check_expansion_with_redirection(params: &Parameters, t: &Token, out: &mut Out) {
+pub fn check_expansion_with_redirection(_params: &Parameters, t: &Token, out: &mut Out) {
     let (InnerToken::T_DollarExpansion(list)
     | InnerToken::T_Backticked(list)
     | InnerToken::T_DollarBraceCommandExpansion { list, .. }) = &*t.inner
@@ -19,81 +20,35 @@ pub fn check_expansion_with_redirection(params: &Parameters, t: &Token, out: &mu
         return;
     };
     if list.len() == 1 {
-        ewr_check(params, t.id(), &list[0], out);
+        ewr_check(t.id(), &list[0], out);
     }
 }
 
-fn ewr_check(params: &Parameters, capture_id: Id, pipe: &Token, out: &mut Out) {
-    if let InnerToken::T_Pipeline { commands, .. } = &*pipe.inner
-        && let Some(last) = commands.last()
-    {
-        ewr_check_cmd(params, capture_id, last, out);
-    }
+fn ewr_check(capture_id: Id, pipe: &Token, out: &mut Out) {
+    let InnerToken::T_Pipeline { commands, .. } = &*pipe.inner else {
+        return;
+    };
+    let Some(redirection) = commands.last().and_then(redirection_of_the_output) else {
+        return;
+    };
+    warn(
+        out,
+        capture_id,
+        2327,
+        "This command substitution will be empty because the command's output gets redirected away.",
+    );
+    let msg = if discards_the_output(redirection) {
+        "This redirection takes output away from the command substitution."
+    } else {
+        "This redirection takes output away from the command substitution (use tee to duplicate)."
+    };
+    err(out, redirection.id(), 2328, msg);
 }
 
-enum EwrStep {
-    Stop,
-    Emit(Id, bool),
-    Continue,
-}
-
-fn ewr_walk(t: &Token) -> EwrStep {
-    if let InnerToken::T_FdRedirect { fd, target } = &*t.inner {
-        // T_FdRedirect _ _ (T_IoDuplicate _ _ "1") -> stop
-        if let InnerToken::T_IoDuplicate { num, .. } = &*target.inner
-            && num == "1"
-        {
-            return EwrStep::Stop;
-        }
-        // T_FdRedirect id "1" (T_IoDuplicate _ _ _) -> stop
-        if fd == "1"
-            && let InnerToken::T_IoDuplicate { .. } = &*target.inner
-        {
-            return EwrStep::Stop;
-        }
-        // T_FdRedirect id "" (T_IoDuplicate _ op _) | op in [GREATAND, Greater] -> emit True
-        if fd.is_empty()
-            && let InnerToken::T_IoDuplicate { op, .. } = &*target.inner
-            && matches!(&*op.inner, InnerToken::T_GREATAND | InnerToken::T_Greater)
-        {
-            return EwrStep::Emit(t.id(), true);
-        }
-        // T_FdRedirect id str (T_IoFile _ op file) | str in ["","1"] && op in [DGREAT, Greater]
-        if (fd.is_empty() || fd == "1")
-            && let InnerToken::T_IoFile { op, file } = &*target.inner
-            && matches!(&*op.inner, InnerToken::T_DGREAT | InnerToken::T_Greater)
-        {
-            let suggest = get_literal_string(file).as_deref() != Some("/dev/null");
-            return EwrStep::Emit(t.id(), suggest);
-        }
-    }
-    EwrStep::Continue
-}
-
-fn ewr_check_cmd(_params: &Parameters, capture_id: Id, redir_cmd: &Token, out: &mut Out) {
-    if let InnerToken::T_Redirecting { redirs, .. } = &*redir_cmd.inner {
-        for r in redirs {
-            match ewr_walk(r) {
-                EwrStep::Stop => return,
-                EwrStep::Emit(redir_id, suggest_tee) => {
-                    warn(
-                        out,
-                        capture_id,
-                        2327,
-                        "This command substitution will be empty because the command's output gets redirected away.",
-                    );
-                    let msg = if suggest_tee {
-                        "This redirection takes output away from the command substitution (use tee to duplicate)."
-                    } else {
-                        "This redirection takes output away from the command substitution."
-                    };
-                    err(out, redir_id, 2328, msg);
-                    return;
-                }
-                EwrStep::Continue => {}
-            }
-        }
-    }
+fn discards_the_output(redirection: &Token) -> bool {
+    matches!(&*redirection.inner, InnerToken::T_FdRedirect { target, .. }
+        if matches!(&*target.inner, InnerToken::T_IoFile { file, .. }
+            if get_literal_string(file).as_deref() == Some("/dev/null")))
 }
 
 #[cfg(test)]

@@ -9,6 +9,7 @@ use crate::facts::places::get_closest_command;
 use crate::facts::places::is_a_script_for_a_shell;
 use crate::facts::places::is_expanded_later;
 use crate::regex_lib::mk_regex;
+use crate::script::commands::argument_run_by;
 use crate::script::commands::get_command_basename;
 use crate::script::commands::simple_command_words;
 use crate::script::literals::get_literal_string;
@@ -17,7 +18,6 @@ use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
 use crate::shells::dialect::Dialect;
 use crate::shells::feature::Feature;
-use crate::shells::known_commands::FIND_ACTIONS_WITH_A_COMMAND;
 use std::sync::LazyLock;
 
 pub fn check_single_quoted_variables(params: &Parameters, t: &Token, out: &mut Out) {
@@ -147,25 +147,10 @@ fn matches_sed_contra(dialect: Dialect, s: &str) -> bool {
 }
 
 fn get_find_command(cmd: &Token) -> String {
-    let Some(words) = simple_command_words(cmd) else {
-        return "find".to_string();
-    };
-    let lits: Vec<Option<String>> = words.iter().map(get_literal_string).collect();
-    // dropWhile (not in execFlags)
-    let start = lits.iter().position(|x| {
-        x.as_deref()
-            .is_some_and(|s| FIND_ACTIONS_WITH_A_COMMAND.contains(&s))
-    });
-    start.map_or_else(
-        || "find".to_string(),
-        |idx| {
-            // cmd is at idx+1 (flag:cmd:rest)
-            match lits.get(idx + 1) {
-                Some(Some(c)) => c.clone(),
-                _ => "find".to_string(),
-            }
-        },
-    )
+    simple_command_words(cmd)
+        .and_then(|words| argument_run_by("find", words))
+        .and_then(get_literal_string)
+        .unwrap_or_else(|| "find".to_string())
 }
 
 fn get_git_command(cmd: &Token) -> String {

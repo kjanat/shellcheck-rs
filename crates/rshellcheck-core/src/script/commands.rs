@@ -4,10 +4,12 @@ use crate::script::literals::get_literal_string;
 use crate::script::literals::get_literal_string_def;
 use crate::script::literals::get_literal_string_ext;
 use crate::script::literals::get_word_parts;
+use crate::script::literals::only_literal_string;
 use crate::script::literals::oversimplify;
 use crate::script::tree::Id;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
+use crate::shells::known_commands::FIND_ACTIONS_WITH_A_COMMAND;
 use std::collections::HashMap;
 
 /// `arguments`: the words after the command name.
@@ -79,6 +81,38 @@ pub(crate) fn get_command(mut t: &Token) -> Option<&Token> {
             InnerToken::T_Annotation { token, .. } => token,
             _ => return None,
         };
+    }
+}
+
+/// The command of a pipeline that has only one.
+pub(crate) fn only_command(t: &Token) -> Option<&Token> {
+    match &*t.inner {
+        InnerToken::T_Pipeline { commands, .. } => match commands.as_slice() {
+            [command] => Some(command),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The argument that a program such as `sudo`, `xargs` or `find -exec` runs as a command.
+pub(crate) fn argument_run_by<'t>(program: &str, args: &'t [Token]) -> Option<&'t Token> {
+    let behind_the_options = || {
+        args.iter()
+            .skip_while(|arg| only_literal_string(arg).starts_with('-'))
+    };
+    match program {
+        "chroot" | "screen" | "sudo" | "doas" | "run0" | "xargs" | "tmux" => {
+            behind_the_options().next()
+        }
+        "timeout" | "ssh" => behind_the_options().nth(1),
+        "find" => args
+            .iter()
+            .skip_while(|arg| {
+                !FIND_ACTIONS_WITH_A_COMMAND.contains(&only_literal_string(arg).as_str())
+            })
+            .nth(1),
+        _ => None,
     }
 }
 
@@ -249,7 +283,6 @@ pub(crate) fn head_id(t: &Token) -> Id {
 pub(crate) fn is_test_command(mut t: &Token) -> bool {
     use InnerToken::T_Annotation;
     use InnerToken::T_Condition;
-    use InnerToken::T_Pipeline;
     use InnerToken::T_Redirecting;
     use InnerToken::T_SimpleCommand;
     loop {
@@ -258,8 +291,10 @@ pub(crate) fn is_test_command(mut t: &Token) -> bool {
             T_SimpleCommand { .. } => return is_command(t, "test"),
             T_Redirecting { cmd, .. } => cmd,
             T_Annotation { token, .. } => token,
-            T_Pipeline { commands, .. } if commands.len() == 1 => &commands[0],
-            _ => return false,
+            _ => match only_command(t) {
+                Some(command) => command,
+                None => return false,
+            },
         };
     }
 }

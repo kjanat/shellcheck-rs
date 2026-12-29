@@ -3,31 +3,18 @@
 //! SC2194, SC2195, SC2221, SC2222
 
 use crate::checks::finding::Out;
+use crate::checks::finding::on_which_line;
 use crate::checks::finding::warn;
 use crate::facts::context::Parameters;
-use crate::facts::pseudo_glob::PseudoGlob;
-use crate::facts::pseudo_glob::pseudo_glob_is_superset_of;
-use crate::facts::pseudo_glob::pseudo_globs_can_overlap;
-use crate::facts::pseudo_glob::word_to_exact_pseudo_glob;
-use crate::facts::pseudo_glob::word_to_pseudo_glob;
+use crate::facts::pseudo_glob::patterns_behind_a_wider_one;
+use crate::facts::pseudo_glob::patterns_that_never_match;
 use crate::facts::words::is_constant;
-use crate::script::tree::CaseType;
-use crate::script::tree::Id;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
 
 /// SC2194 / SC2195 / SC2221 / SC2222 — `checkUnmatchableCases`.
 pub fn check_unmatchable_cases(params: &Parameters, t: &Token, out: &mut Out) {
     if let InnerToken::T_CaseExpression { word, cases } = &*t.inner {
-        // all patterns
-        let all_patterns: Vec<&Token> = cases.iter().flat_map(|(_, ps, _)| ps.iter()).collect();
-        // only CaseBreak branches for shadowing
-        let break_patterns: Vec<&Token> = cases
-            .iter()
-            .filter(|(ct, _, _)| *ct == CaseType::CaseBreak)
-            .flat_map(|(_, ps, _)| ps.iter())
-            .collect();
-
         if is_constant(word) {
             warn(
                 out,
@@ -36,64 +23,36 @@ pub fn check_unmatchable_cases(params: &Parameters, t: &Token, out: &mut Out) {
                 "This word is constant. Did you forget the $ on a variable?",
             );
         } else {
-            let target = word_to_pseudo_glob(word);
-            for candidate in &all_patterns {
-                if !pseudo_globs_can_overlap(&target, &word_to_pseudo_glob(candidate)) {
-                    warn(
-                        out,
-                        candidate.id(),
-                        2195,
-                        "This pattern will never match the case statement's word. Double check them.",
-                    );
-                }
+            for pattern in patterns_that_never_match(word, cases) {
+                warn(
+                    out,
+                    pattern.id(),
+                    2195,
+                    "This pattern will never match the case statement's word. Double check them.",
+                );
             }
         }
 
-        // dominators = zip exactGlobs (tails (drop 1 fuzzyGlobs))
-        let exact_globs: Vec<(&Token, Option<Vec<PseudoGlob>>)> = break_patterns
-            .iter()
-            .map(|p| (*p, word_to_exact_pseudo_glob(p)))
-            .collect();
-        let fuzzy_globs: Vec<(&Token, Vec<PseudoGlob>)> = break_patterns
-            .iter()
-            .map(|p| (*p, word_to_pseudo_glob(p)))
-            .collect();
-
-        for (i, (glob_tok, exact)) in exact_globs.iter().enumerate() {
-            if let Some(x) = exact {
-                // rest = fuzzy_globs[i+1 ..]
-                let rest = &fuzzy_globs[(i + 1).min(fuzzy_globs.len())..];
-                if let Some((first_tok, _)) =
-                    rest.iter().find(|(_, p)| pseudo_glob_is_superset_of(x, p))
-                {
-                    warn(
-                        out,
-                        glob_tok.id(),
-                        2221,
-                        &format!(
-                            "This pattern always overrides a later one{}",
-                            pattern_context(params, first_tok.id())
-                        ),
-                    );
-                    warn(
-                        out,
-                        first_tok.id(),
-                        2222,
-                        &format!(
-                            "This pattern never matches because of a previous pattern{}",
-                            pattern_context(params, glob_tok.id())
-                        ),
-                    );
-                }
-            }
+        for (earlier, later) in patterns_behind_a_wider_one(cases) {
+            warn(
+                out,
+                earlier.id(),
+                2221,
+                &format!(
+                    "This pattern always overrides a later one{}",
+                    on_which_line(params, later.id())
+                ),
+            );
+            warn(
+                out,
+                later.id(),
+                2222,
+                &format!(
+                    "This pattern never matches because of a previous pattern{}",
+                    on_which_line(params, earlier.id())
+                ),
+            );
         }
-    }
-}
-
-fn pattern_context(params: &Parameters, id: Id) -> String {
-    match params.token_positions.get(&id) {
-        Some((start, _)) => format!(" on line {}.", start.line),
-        None => ".".to_string(),
     }
 }
 

@@ -8,6 +8,7 @@ use crate::checks::finding::warn;
 use crate::facts::context::Parameters;
 use crate::facts::places::is_a_test_with_an_error;
 use crate::script::commands::head_id;
+use crate::script::commands::only_command;
 use crate::script::keywords::UNARY_TEST_OPS;
 use crate::script::keywords::is_binary_test_op;
 use crate::script::literals::get_leading_unquoted_string;
@@ -77,7 +78,6 @@ fn subshell_check(id: Id, mut t: &Token, out: &mut Out) {
     use InnerToken::T_AndIf;
     use InnerToken::T_Banged;
     use InnerToken::T_OrIf;
-    use InnerToken::T_Pipeline;
     use InnerToken::T_Redirecting;
     use InnerToken::T_SimpleCommand;
     loop {
@@ -87,17 +87,13 @@ fn subshell_check(id: Id, mut t: &Token, out: &mut Out) {
             _ => break,
         };
     }
-    match &*t.inner {
-        T_Pipeline { commands, .. } if commands.len() == 1 => {
-            if let T_Redirecting { cmd, .. } = &*commands[0].inner
-                && let T_SimpleCommand { assignments, words } = &*cmd.inner
-                && assignments.is_empty()
-                && words.len() >= 2
-            {
-                subshell_check_params(id, &words[0], &words[1], out);
-            }
-        }
-        _ => {}
+    if let Some(command) = only_command(t)
+        && let T_Redirecting { cmd, .. } = &*command.inner
+        && let T_SimpleCommand { assignments, words } = &*cmd.inner
+        && assignments.is_empty()
+        && words.len() >= 2
+    {
+        subshell_check_params(id, &words[0], &words[1], out);
     }
 }
 

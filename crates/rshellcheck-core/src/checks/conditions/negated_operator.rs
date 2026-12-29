@@ -6,6 +6,7 @@ use crate::checks::finding::Out;
 use crate::checks::finding::style;
 use crate::facts::context::Parameters;
 use crate::script::commands::is_command;
+use crate::script::commands::only_command;
 use crate::script::literals::get_literal_string;
 use crate::script::tree::ConditionType;
 use crate::script::tree::InnerToken;
@@ -34,13 +35,7 @@ pub fn check_unnecessarily_inverted_test(_params: &Parameters, t: &Token, out: &
         let InnerToken::T_Banged(inner) = &*t.inner else {
             return None;
         };
-        let InnerToken::T_Pipeline { commands, .. } = &*inner.inner else {
-            return None;
-        };
-        let [only] = commands.as_slice() else {
-            return None;
-        };
-        let InnerToken::T_Redirecting { cmd, .. } = &*only.inner else {
+        let InnerToken::T_Redirecting { cmd, .. } = &*only_command(inner)?.inner else {
             return None;
         };
         Some(cmd)

@@ -14,6 +14,7 @@ use crate::script::commands::get_all_flags;
 use crate::script::commands::get_command_name;
 use crate::script::commands::get_command_sequences;
 use crate::script::commands::is_command;
+use crate::script::commands::only_command;
 use crate::script::literals::oversimplify;
 use crate::script::tree::Id;
 use crate::script::tree::InnerToken;
@@ -90,16 +91,7 @@ fn cd_candidate(mut t: &Token) -> Option<&Token> {
     while let InnerToken::T_Annotation { token, .. } = &*t.inner {
         t = token;
     }
-    match &*t.inner {
-        InnerToken::T_Pipeline { commands, .. } if commands.len() == 1 => {
-            if is_command(&commands[0], "cd") {
-                Some(&commands[0])
-            } else {
-                None
-            }
-        }
-        _ => None,
-    }
+    only_command(t).filter(|command| is_command(command, "cd"))
 }
 
 fn find_cd_pair(list: &[&Token]) -> Option<Id> {

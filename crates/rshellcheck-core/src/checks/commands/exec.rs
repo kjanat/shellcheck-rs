@@ -7,6 +7,7 @@ use crate::checks::finding::warn;
 use crate::facts::context::Parameters;
 use crate::facts::words::is_assignment;
 use crate::script::commands::get_command_name;
+use crate::script::commands::only_command;
 use crate::script::literals::get_literal_string;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
@@ -34,10 +35,7 @@ pub fn check_spurious_exec(params: &Parameters, t: &Token, out: &mut Out) {
 }
 
 fn spurious_cleanup(t: &Token) -> bool {
-    if let InnerToken::T_Pipeline { commands, .. } = &*t.inner
-        && commands.len() == 1
-    {
-        let cmd = &commands[0];
+    if let Some(cmd) = only_command(t) {
         let is_match = get_command_name(cmd).is_some_and(|name| {
             crate::shells::known_commands::STATUS_COMMANDS.contains(&name.as_str())
         });
@@ -73,10 +71,8 @@ fn do_list(cmds: &[Token], in_loop: bool, out: &mut Out) {
 }
 
 fn comment_if_exec(mut t: &Token, out: &mut Out) {
-    while let InnerToken::T_Pipeline { commands, .. } = &*t.inner
-        && commands.len() == 1
-    {
-        t = &commands[0];
+    while let Some(command) = only_command(t) {
+        t = command;
     }
     if let InnerToken::T_Redirecting { cmd, .. } = &*t.inner
         && let InnerToken::T_SimpleCommand { words, .. } = &*cmd.inner

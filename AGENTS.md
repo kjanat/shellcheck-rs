@@ -61,6 +61,7 @@ facts/               What is true about this script?
   quotes_in_values.rs  the variables with quotes in their value
   scopes.rs            what is left of a variable after a subshell or function
   places.rs            what a command or word is in, and whether it always runs
+  redirections.rs      where a command reads its input and writes its output
   numbers.rs           what is a number, and which kind
   positional_parameters.rs  which functions use `$1`, `$2`, ..
   functions_and_aliases.rs  which ones there are, and what uses them too early

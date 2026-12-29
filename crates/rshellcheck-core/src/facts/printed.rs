@@ -4,6 +4,7 @@ use crate::facts::words::will_become_multiple_args;
 use crate::script::commands::effective_arguments;
 use crate::script::commands::get_command;
 use crate::script::commands::get_command_name;
+use crate::script::commands::only_command;
 use crate::script::literals::decode_escapes;
 use crate::script::literals::get_literal_string;
 use crate::script::tree::InnerToken;
@@ -78,10 +79,7 @@ impl Printers {
 }
 
 fn printer<'t>(params: &Parameters, command: &'t Token) -> Option<(Prints, &'t [Token])> {
-    let command = match &*command.inner {
-        InnerToken::T_Pipeline { commands, .. } if commands.len() == 1 => &commands[0],
-        _ => command,
-    };
+    let command = only_command(command).unwrap_or(command);
     if matches!(&*command.inner, InnerToken::T_Redirecting { redirs, .. } if !redirs.is_empty()) {
         return None;
     }

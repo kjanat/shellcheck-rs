@@ -8,6 +8,7 @@ use crate::checks::finding::Out;
 use crate::checks::finding::warn;
 use crate::facts::places::body_of_the_while_loop;
 use crate::facts::variables::sets_variable;
+use crate::script::commands::only_command;
 use crate::script::literals::e4m;
 use crate::script::literals::get_literal_string;
 use crate::script::literals::get_word_parts;
@@ -89,20 +90,12 @@ pub fn check_while_getopts_case() -> CommandCheck {
 
 /// `findCase`.
 fn getopts_find_case(mut t: &Token) -> Option<&Token> {
-    loop {
-        t = match &*t.inner {
-            InnerToken::T_Annotation { token, .. } => token,
-            InnerToken::T_Pipeline { commands, .. } if commands.len() == 1 => &commands[0],
-            _ => break,
-        };
+    while let InnerToken::T_Annotation { token, .. } = &*t.inner {
+        t = token;
     }
-    match &*t.inner {
+    match &*only_command(t)?.inner {
         InnerToken::T_Redirecting { cmd, .. } => {
-            if matches!(&*cmd.inner, InnerToken::T_CaseExpression { .. }) {
-                Some(cmd)
-            } else {
-                None
-            }
+            matches!(&*cmd.inner, InnerToken::T_CaseExpression { .. }).then_some(cmd)
         }
         _ => None,
     }

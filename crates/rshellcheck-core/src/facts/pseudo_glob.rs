@@ -1,5 +1,7 @@
 //! `PseudoGlob` of `ShellCheck.ASTLib`: which strings a word can match.
 use crate::script::literals::get_word_parts;
+use crate::script::tree::CaseClause;
+use crate::script::tree::CaseType;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
 
@@ -173,6 +175,38 @@ pub fn pseudo_glob_is_superset_of(x: &[PseudoGlob], y: &[PseudoGlob]) -> bool {
         }
     }
     false
+}
+
+/// The patterns of a `case` that its word can never match.
+pub fn patterns_that_never_match<'t>(word: &Token, cases: &'t [CaseClause]) -> Vec<&'t Token> {
+    let word = word_to_pseudo_glob(word);
+    cases
+        .iter()
+        .flat_map(|(_, patterns, _)| patterns)
+        .filter(|pattern| !pseudo_globs_can_overlap(&word, &word_to_pseudo_glob(pattern)))
+        .collect()
+}
+
+/// Each pattern of a `case` that matches all that a later one matches, with the first such later one.
+pub fn patterns_behind_a_wider_one(cases: &[CaseClause]) -> Vec<(&Token, &Token)> {
+    // After `;&` and `;;&`, a later pattern still gets its turn.
+    let patterns: Vec<(&Token, Vec<PseudoGlob>)> = cases
+        .iter()
+        .filter(|(end, _, _)| *end == CaseType::CaseBreak)
+        .flat_map(|(_, patterns, _)| patterns)
+        .map(|pattern| (pattern, word_to_pseudo_glob(pattern)))
+        .collect();
+    let mut found = Vec::new();
+    for (i, (earlier, _)) in patterns.iter().enumerate() {
+        if let Some(wider) = word_to_exact_pseudo_glob(earlier)
+            && let Some((later, _)) = patterns[i + 1..]
+                .iter()
+                .find(|(_, later)| pseudo_glob_is_superset_of(&wider, later))
+        {
+            found.push((*earlier, *later));
+        }
+    }
+    found
 }
 
 #[cfg(test)]

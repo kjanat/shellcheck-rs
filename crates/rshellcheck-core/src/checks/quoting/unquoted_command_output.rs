@@ -8,6 +8,7 @@ use crate::facts::context::Parameters;
 use crate::facts::places::used_as_command_name;
 use crate::facts::words::is_quote_free;
 use crate::script::commands::get_command_name;
+use crate::script::commands::only_command;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
 
@@ -33,7 +34,6 @@ fn get_command_name_from_expansion(t: &Token) -> Option<String> {
     use InnerToken::T_Backticked;
     use InnerToken::T_DollarBraceCommandExpansion;
     use InnerToken::T_DollarExpansion;
-    use InnerToken::T_Pipeline;
     let list: &[Token] = match &*t.inner {
         T_DollarExpansion(l) | T_Backticked(l) | T_DollarBraceCommandExpansion { list: l, .. }
             if l.len() == 1 =>
@@ -42,10 +42,7 @@ fn get_command_name_from_expansion(t: &Token) -> Option<String> {
         }
         _ => return None,
     };
-    match &*list[0].inner {
-        T_Pipeline { commands, .. } if commands.len() == 1 => get_command_name(&commands[0]),
-        _ => None,
-    }
+    get_command_name(only_command(&list[0])?)
 }
 
 fn should_be_split(t: &Token) -> bool {

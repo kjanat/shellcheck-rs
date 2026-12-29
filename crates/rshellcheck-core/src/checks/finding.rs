@@ -10,6 +10,14 @@ use crate::interface::Severity;
 use crate::interface::TokenComment;
 use crate::script::tree::Id;
 
+/// The end of a message that names the line of a token.
+pub(crate) fn on_which_line(params: &Parameters, id: Id) -> String {
+    params.token_positions.get(&id).map_or_else(
+        || ".".to_string(),
+        |(start, _)| format!(" on line {}.", start.line),
+    )
+}
+
 /// `surroundWith`.
 pub(crate) fn surround_with(params: &Parameters, id: Id, s: &str) -> Fix {
     fix_with(vec![
