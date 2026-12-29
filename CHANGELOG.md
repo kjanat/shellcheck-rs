@@ -4,21 +4,12 @@
 
 ### Added
 
-- `rshellcheck_core::parser::parse_script_detailed` also returns the syntax
-  error of a script as one `SyntaxError` value: its kind, the bytes to blame,
-  where the parser stopped, the constructs that were open, and whether the shell
-  stops there too. A here document names the first line that resembles its end.
 - `rshellcheck_core::parser::parse_script_as` takes the dialect that `--shell`
   names, also one that ShellCheck lacks. `DetailedParse::dialect` is the dialect
   the script was read as.
-- `rshellcheck_core::ParsedScript` parses a script once and gives its syntax error,
-  its tree and, through `check`, the comments of `check_script`.
 - `rshellcheck_core::parser::parse_script_ignoring_disables` parses a script as
   `parse_script_as` does, but as if no directive disabled a code. So it also returns
   the syntax error that a `disable=` hides.
-- SC9003, an error for a bash script that ShellCheck accepts and bash refuses,
-  such as `git[ "$a"`, `a | then b`, `a=(1 (2 3))` and `[[ $a -xz $b ]]`.
-  `ParsedScript::syntax_error` returns it too.
 - SC9003 also reports `coproc f() { a; }`: in bash a coprocess can't define a function.
 - SC9004, an error for an assignment to something that is no variable, as in `$((n % 2 = 0))`.
 - SC9005, an error for text behind a name that no shell can expand, as in `${a b}` and `${a!}`.
@@ -28,11 +19,6 @@
 - `DetailedParse::here_documents` has the place of the word and the text of each here document.
 - `rshellcheck_core::cfg::build_graph_as` and `cfg_analysis::analyze_control_flow_as` take the dialect
   of the script. The functions without `_as` always read the variable names of bash.
-- The Go installer has the command `rshellcheck`:
-  `go install github.com/kjanat/shellcheck-rs/go/v3/cmd/rshellcheck@latest`.
-  `cmd/shellcheck` still installs it as `shellcheck`.
-- The Go WASM binding has the package `rshellcheck`:
-  `github.com/kjanat/shellcheck-rs/bindings/wasm/go/v3/rshellcheck`.
 - Each `@rshellcheck/rshellcheck-<os>-<cpu>` package exports its executable, so
   `import.meta.resolve('@rshellcheck/rshellcheck-linux-x64')` finds it.
 
@@ -73,11 +59,6 @@
   through `node_modules`, or in a browser through an import map. Outside Node.js it needs
   the `platform` and `arch` arguments.
 - `@kjanat/rshellcheck` needs Node.js 22.18 or later in the 22 line, or 24.2 and later.
-
-### Deprecated
-
-- Package `shellcheck` in the root of the Go WASM binding. It still works. Import
-  package `rshellcheck` instead.
 
 ### Fixed
 
@@ -124,8 +105,6 @@
 - With `-x`, a `return` in a sourced file no longer makes the rest of the script unreachable
   (SC2317, SC2329).
 - SC1083 no longer reports the braces of a Git revision, such as `HEAD^{tree}` and `stash@{0}`.
-- A test that goes on after a backslash and a line break, such as `[[ $a \` and
-  `!= $b ]]`, is valid. The parser refused it.
 - `coproc` with a backslash and a line break in it, such as `co\` and `proc { a; }`, is
   valid in a bash script. The parser refused it, as ShellCheck does.
 - In a script for `sh` or `dash`, `sel\` and `ect a b`, and `function\` and ` () { a; }`,
@@ -147,27 +126,10 @@
   parse error.
 - A dash such as `–` in the index of an assignment, as in `a[x – 1]=2`, no longer gets
   SC1100. The array can be associative, and then the index is any text.
-- `builtin declare -A map` and `command declare -A map` declare an associative
-  array, so its keys no longer get SC2154.
 - `coproc (ls)`, `coproc NAME (ls)` and `coproc NAME ((x))` no longer end the parse in bash.
   ShellCheck takes the word before the parenthesis for the name of a function.
 - SC2164 is silent for a function that ends in `a=($(cd dir))`, `a[0]=$(cd dir)`,
   `x=${y:-$(cd dir)}` or `x=$(cd dir) y=<(cmd)`. The function returns the failure of the `cd`.
-- SC1133 also reports a line in a `case` expression, or after `select x`, that starts
-  with `|`, `||`, `&&` or `&`.
-- SC2333 and SC2334 ("always false") and SC2055, SC2056 and SC2252 ("always true") stay
-  silent when both tests compare with the same value, such as
-  `[[ $a -eq 1 && $a -eq "1" ]]`, and when the value changes in between, such as
-  `(( a++ == 1 && a++ == 2 ))`. ShellCheck warns there.
-- SC2016 reads two backticks on different lines of a quoted text as a command only
-  when a command name follows the first one. SC2022 looks at each line of a `grep`
-  pattern, and SC2089 also reports a quote before a line break.
-- SC2141 reads a short escape such as `IFS=$'\x5n'` as `\x5` and `n`, and
-  `IFS=$'\x1\n'` as `\x1` and a line feed. ShellCheck finds a backslash there.
-- A here document with a partly quoted word, such as `<<'a'b`, ends at the line
-  `ab`, as in the shell. ShellCheck 0.12.0 reads it as unterminated. A line `'a'b`
-  does not end it. The text below that line was read as commands, and a quote in it
-  could be a syntax error.
 - No line ends a here document whose word holds a byte that is not UTF-8, such as
   `<<$'\xff�'`. A line of two U+FFFD characters did. `<<$'\uFFFD'` ends at the
   line with that character, and was read as unterminated.
@@ -396,6 +358,51 @@
   replaces. It is silent when a function that the script calls sets the EXIT trap, and when the
   function in the trap cleans up through another one.
 
+## [2.1.0] - 2026-12-24
+
+### Added
+
+- `rshellcheck_core::parser::parse_script_detailed` also returns the syntax
+  error of a script as one `SyntaxError` value: its kind, the bytes to blame,
+  where the parser stopped, the constructs that were open, and whether the shell
+  stops there too. A here document names the first line that resembles its end.
+- `rshellcheck_core::ParsedScript` parses a script once and gives its syntax error,
+  its tree and, through `check`, the comments of `check_script`.
+- SC9003, an error for a bash script that ShellCheck accepts and bash refuses,
+  such as `git[ "$a"`, `a | then b`, `a=(1 (2 3))` and `[[ $a -xz $b ]]`.
+  `ParsedScript::syntax_error` returns it too.
+- The Go installer has the command `rshellcheck`:
+  `go install github.com/kjanat/shellcheck-rs/go/v2/cmd/rshellcheck@latest`.
+  `cmd/shellcheck` still installs it as `shellcheck`.
+- The Go WASM binding has the package `rshellcheck`:
+  `github.com/kjanat/shellcheck-rs/bindings/wasm/go/v2/rshellcheck`.
+
+### Deprecated
+
+- Package `shellcheck` in the root of the Go WASM binding. It still works. Import
+  package `rshellcheck` instead.
+
+### Fixed
+
+- A test that goes on after a backslash and a line break, such as `[[ $a \` and
+  `!= $b ]]`, is valid. The parser refused it.
+- `builtin declare -A map` and `command declare -A map` declare an associative
+  array, so its keys no longer get SC2154.
+- SC1133 also reports a line in a `case` expression, or after `select x`, that starts
+  with `|`, `||`, `&&` or `&`.
+- SC2333 and SC2334 ("always false") and SC2055, SC2056 and SC2252 ("always true") stay
+  silent when both tests compare with the same value, such as
+  `[[ $a -eq 1 && $a -eq "1" ]]`, and when the value changes in between, such as
+  `(( a++ == 1 && a++ == 2 ))`. ShellCheck warns there.
+- SC2016 reads two backticks on different lines of a quoted text as a command only
+  when a command name follows the first one. SC2022 looks at each line of a `grep`
+  pattern, and SC2089 also reports a quote before a line break.
+- SC2141 reads a short escape such as `IFS=$'\x5n'` as `\x5` and `n`, and
+  `IFS=$'\x1\n'` as `\x1` and a line feed. ShellCheck finds a backslash there.
+- A here document with a partly quoted word, such as `<<'a'b`, ends at the line
+  `ab`, as in the shell. ShellCheck 0.12.0 reads it as unterminated. A line `'a'b`
+  does not end it.
+
 ## [2.0.0] - 2026-12-12
 
 Upstream: ShellCheck 0.12.0 at [koalaman/shellcheck@<tt>5e068a5</tt>](https://github.com/koalaman/shellcheck/commit/5e068a5700cfc7e21db525029ec393626d36fbd4).
@@ -619,7 +626,8 @@ the upstream 0.11.0 release:
 
 - SC3003: removed since ANSI C string is specified in POSIX.1-2024
 
-[Unreleased]: https://github.com/kjanat/shellcheck-rs/compare/rshellcheck-v2.0.0...HEAD
+[Unreleased]: https://github.com/kjanat/shellcheck-rs/compare/rshellcheck-v2.1.0...HEAD
+[2.1.0]: https://github.com/kjanat/shellcheck-rs/compare/rshellcheck-v2.0.0...rshellcheck-v2.1.0
 [2.0.0]: https://github.com/kjanat/shellcheck-rs/compare/rshellcheck-v1.2.0...rshellcheck-v2.0.0
 [1.2.0]: https://github.com/kjanat/shellcheck-rs/compare/rshellcheck-v1.1.0...rshellcheck-v1.2.0
 [1.1.0]: https://github.com/kjanat/shellcheck-rs/compare/rshellcheck-v1.0.0...rshellcheck-v1.1.0

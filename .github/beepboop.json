@@ -13,7 +13,13 @@
       ],
       "versionScope": "one-for-stream",
       "versionFiles": [
-        { "path": "package.json", "format": "json", "key": ["version"] }
+        { "path": "package.json", "format": "json", "key": ["version"] },
+        { "path": "CHANGELOG.md", "format": "keep-a-changelog" },
+        { "path": "bindings/native/npm/package.json", "format": "text", "pattern": "\"@rshellcheck/rshellcheck-[a-z0-9-]+\": \"(?<version>[^\"\\n]+)\"" },
+        { "path": "README.md", "format": "text", "pattern": "version: \"(?<version>[0-9]+\\.[0-9]+\\.[0-9]+(?:-(?:alpha|beta|rc)[0-9.]*)?)\" # Omit" },
+        { "path": "action.yml", "format": "text", "pattern": "(?:[Rr]elease version (?:\\(|such as )|, v|rshellcheck-v)(?<version>[0-9]+\\.[0-9]+\\.[0-9]+(?:-(?:alpha|beta|rc)[0-9.]*)?)" },
+        { "path": "go/README.md", "format": "text", "pattern": "cmd/shellcheck@v(?<version>[0-9]+\\.[0-9]+\\.[0-9]+(?:-(?:alpha|beta|rc)[0-9.]*)?)" },
+        { "path": ".github/release/README.md", "format": "text", "pattern": "(?:rshellcheck(?:-wasm)?==|kjanat/shellcheck-rs(?:/binaries)?:)(?<version>[0-9]+\\.[0-9]+\\.[0-9]+(?:-(?:alpha|beta|rc)[0-9.]*)?)" }
       ],
       "mustPublish": [
         "pkg:npm/%40kjanat/rshellcheck",

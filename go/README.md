@@ -30,8 +30,8 @@ this command inside the hook environment.
 
 ## What the first run does
 
-1. Reads the module version from the build info. `v3.0.0` selects the GitHub
-   release tagged `rshellcheck-v3.0.0`. Source-pinned Go pseudo-versions select
+1. Reads the module version from the build info. `vVERSION` selects the GitHub
+   release tagged `rshellcheck-vVERSION`. Source-pinned Go pseudo-versions select
    the native version bundled with that wrapper source: currently `0.11.0`.
 2. Maps `GOOS/GOARCH` to a release target. Linux uses the static musl build.
    Supported: linux amd64, 386, arm64, arm; darwin amd64, arm64; windows
@@ -96,17 +96,17 @@ signed subjects; binary pins must come from those verified archives.
 
 ## Releasing
 
-Beepboop tags each port release and its Go modules on the same commit. For
-3.0.0 it creates `rshellcheck-v3.0.0` for the binaries, `go/v3.0.0` for
-this installer and `bindings/wasm/go/v3.0.0` for the WASM binding.
+Beepboop tags each port release and its Go modules on the same commit:
+`rshellcheck-vVERSION` for the binaries, `go/vVERSION` for this installer and
+`bindings/wasm/go/vVERSION` for the WASM binding.
 
-A fix to this command alone ships as `go/v<version>-wrapper.<n>` on the fix
-commit, with `n` counting from 1, for a pre-release `go/v3.0.0-rc.1-wrapper.1`.
-That build runs the same `rshellcheck-v<version>` binaries. Go treats the tag
+A fix to this command alone ships as `go/vVERSION-wrapper.N` on the fix
+commit, with `N` counting from 1, for a pre-release `go/vVERSION-rc.1-wrapper.1`.
+That build runs the same `rshellcheck-vVERSION` binaries. Go treats the tag
 as a pre-release, so users pin it explicitly:
 
 ```sh
-go install github.com/kjanat/shellcheck-rs/go/v3/cmd/rshellcheck@v3.0.0-wrapper.1
+go install github.com/kjanat/shellcheck-rs/go/v3/cmd/rshellcheck@vVERSION-wrapper.1
 ```
 
 ## Exit codes
