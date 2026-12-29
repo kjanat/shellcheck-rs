@@ -58,7 +58,7 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: bash .github/scripts/bench-comment.sh pending
       - uses: kjanat/mise-action@v6
-        with: { install_args: uv shellcheck }
+        with: { install_args: uv shellcheck hyperfine kprint }
       - name: Test the benchmark suite
         run: mise run bench:selftest
       - name: Compare with the base branch

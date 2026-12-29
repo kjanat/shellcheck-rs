@@ -8,6 +8,7 @@ on:
       - "clippy.toml"
       - "kprint.toml"
       - "rustfmt.toml"
+      - "rust-toolchain.toml"
       - "tombi.toml"
       - ".github/actionlint.yaml"
       - ".github/scripts/**"
@@ -59,15 +60,19 @@ jobs:
     name: "Format, clippy, workflows"
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    # dprint formats .rs and .toml through `mise exec -- rustfmt|tombi`, so the
-    # toolchain comes from mise.toml. Binding runtimes are tested separately.
+    # Rust comes from rust-toolchain.toml: the formatter runs the nightly rustfmt.
+    # Binding runtimes are tested separately.
     env: { MISE_DISABLE_TOOLS: "python,node,go" }
     steps:
       - name: Checkout repository
         uses: *CO
         with: { persist-credentials: false }
 
-      - name: Install the toolchain (mise)
+      # The formatter starts several `rustfmt` at once, and each would install the toolchain.
+      - name: Install Rust
+        run: rustup toolchain install
+
+      - name: Install the other tools (mise)
         uses: kjanat/mise-action@v6
 
       - name: Check formatting
@@ -91,7 +96,7 @@ jobs:
       - name: Install Rust
         id: rust
         run: |
-          rustup install stable --profile minimal --default
+          rustup toolchain install
           echo "release=$(rustc --version --verbose | awk '/^release:/ { print $2 }')" >> "${GITHUB_OUTPUT}"
 
       - name: Cache cargo
@@ -202,7 +207,7 @@ jobs:
 
       - &installRust
         name: Install Rust
-        run: rustup install stable --profile minimal --default
+        run: rustup toolchain install
 
       - name: Package core and CLI
         run: cargo package --locked --package rshellcheck-core --package rshellcheck

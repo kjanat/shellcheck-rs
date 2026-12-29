@@ -37,7 +37,7 @@ jobs:
 
       - &installRust
         name: Install Rust
-        run: rustup install stable --profile minimal --default
+        run: rustup toolchain install
 
       - name: Pin sources
         run: cargo validity pin

@@ -66,7 +66,7 @@ selects the compatibility version and the moving aliases described below.
    signature of that commit as verified. The workflow runs Rust tests and the
    behavior snapshot, builds and smoke-tests the 15 [native targets](release.sh),
    and tests the installable bindings. The builds use `Cargo.lock`, the Rust
-   toolchain of `mise.toml`, pinned cross and Android toolchains, and at most
+   toolchain of `rust-toolchain.toml`, pinned cross and Android toolchains, and at most
    six concurrent target jobs.
 5. The workflow assembles the archives and distribution packages, scans the
    source with Syft for its SPDX SBOM and license inventory, and generates
