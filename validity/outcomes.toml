@@ -11480,10 +11480,11 @@ outcome  = "differs"
 observed = 'reproduces for the first script, absent for "echo -n a; echo"'
 
 [[row]]
-code    = 3037
-shell   = "tcsh"
-version = "6.24.16"
-outcome = "reproduces"
+code     = 3037
+shell    = "tcsh"
+version  = "6.24.16"
+outcome  = "differs"
+observed = 'reproduces for the first script, absent for "echo -n a; echo"'
 
 [[row]]
 code    = 3037
@@ -12524,7 +12525,7 @@ code     = 3041
 shell    = "tcsh"
 version  = "6.24.16"
 outcome  = "differs"
-observed = 'snippet [status 0 stdout "ok\n" stderr "set: Variable name must begin with a letter."] fixed [status 0 stdout "addsuffix\t\nanyerror\t\nargv\t()\ncdtohome\t\ncsubstnonl\t\ncwd\t/tmp/run47b\ndirstack\t/tmp/run47b\necho_style\tboth\neuid\t65534\neuser\tnobody\ngid\t65534\ngroup\tnogroup\nhistory\t100\nhome\t/tmp\nkillring\t30\nnokanji\t\nowd\t\npath\t(/usr/local/sbin /usr/local/bin /usr/sbin /usr/bin /sbin /bin)\nprompt\t%# \nprompt2\t%R? \nprompt3\tCORRECT>%R (y|n|e|a)? \nshell\t/usr/local/bin/tcsh\nshlvl\t1\nstatus\t0\ntcsh\t6.24.16\ntty\t\nuid\t65534\nuser\tnobody\nversion\ttcsh 6.24.16 (Astron) 2025-07-09 (x86_64-unknown-linux) options wide,nls,dl,al,kan,sm,rh,color,filec\nok\n" stderr ""]'
+observed = 'snippet [status 0 stdout "ok\n" stderr "set: Variable name must begin with a letter."] fixed [status 0 stdout "addsuffix\t\nanyerror\t\nargv\t()\ncdtohome\t\ncsubstnonl\t\ncwd\t/tmp/run48b\ndirstack\t/tmp/run48b\necho_style\tboth\neuid\t65534\neuser\tnobody\ngid\t65534\ngroup\tnogroup\nhistory\t100\nhome\t/tmp\nkillring\t30\nnokanji\t\nowd\t\npath\t(/usr/local/sbin /usr/local/bin /usr/sbin /usr/bin /sbin /bin)\nprompt\t%# \nprompt2\t%R? \nprompt3\tCORRECT>%R (y|n|e|a)? \nshell\t/usr/local/bin/tcsh\nshlvl\t1\nstatus\t0\ntcsh\t6.24.16\ntty\t\nuid\t65534\nuser\tnobody\nversion\ttcsh 6.24.16 (Astron) 2025-07-09 (x86_64-unknown-linux) options wide,nls,dl,al,kan,sm,rh,color,filec\nok\n" stderr ""]'
 
 [[row]]
 code    = 3041
@@ -12792,7 +12793,7 @@ code     = 3042
 shell    = "tcsh"
 version  = "6.24.16"
 outcome  = "differs"
-observed = 'snippet [status 0 stdout "1\n" stderr "set: Variable name must begin with a letter."] fixed [status 0 stdout "addsuffix\t\nanyerror\t\nargv\t()\ncdtohome\t\ncsubstnonl\t\ncwd\t/tmp/run48b\ndirstack\t/tmp/run48b\necho_style\tboth\neuid\t65534\neuser\tnobody\ngid\t65534\ngroup\tnogroup\nhistory\t100\nhome\t/tmp\nkillring\t30\nnokanji\t\nowd\t\npath\t(/usr/local/sbin /usr/local/bin /usr/sbin /usr/bin /sbin /bin)\nprompt\t%# \nprompt2\t%R? \nprompt3\tCORRECT>%R (y|n|e|a)? \nshell\t/usr/local/bin/tcsh\nshlvl\t1\nstatus\t0\ntcsh\t6.24.16\ntty\t\nuid\t65534\nuser\tnobody\nversion\ttcsh 6.24.16 (Astron) 2025-07-09 (x86_64-unknown-linux) options wide,nls,dl,al,kan,sm,rh,color,filec\n0\n" stderr ""]'
+observed = 'snippet [status 0 stdout "1\n" stderr "set: Variable name must begin with a letter."] fixed [status 0 stdout "addsuffix\t\nanyerror\t\nargv\t()\ncdtohome\t\ncsubstnonl\t\ncwd\t/tmp/run49b\ndirstack\t/tmp/run49b\necho_style\tboth\neuid\t65534\neuser\tnobody\ngid\t65534\ngroup\tnogroup\nhistory\t100\nhome\t/tmp\nkillring\t30\nnokanji\t\nowd\t\npath\t(/usr/local/sbin /usr/local/bin /usr/sbin /usr/bin /sbin /bin)\nprompt\t%# \nprompt2\t%R? \nprompt3\tCORRECT>%R (y|n|e|a)? \nshell\t/usr/local/bin/tcsh\nshlvl\t1\nstatus\t0\ntcsh\t6.24.16\ntty\t\nuid\t65534\nuser\tnobody\nversion\ttcsh 6.24.16 (Astron) 2025-07-09 (x86_64-unknown-linux) options wide,nls,dl,al,kan,sm,rh,color,filec\n0\n" stderr ""]'
 
 [[row]]
 code    = 3042
