@@ -5,7 +5,7 @@
 use crate::checks::finding::Out;
 use crate::checks::finding::warn;
 use crate::facts::context::Parameters;
-use crate::facts::words::is_number;
+use crate::facts::numbers::is_number;
 use crate::script::tree::AssignmentMode;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;

@@ -5,6 +5,7 @@
 use crate::checks::finding::Out;
 use crate::checks::finding::warn;
 use crate::facts::context::Parameters;
+use crate::facts::places::is_captured;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
 
@@ -51,43 +52,6 @@ pub fn check_stderr_redirect(params: &Parameters, redir: &Token, out: &mut Out) 
             "To redirect stdout+stderr, 2>&1 must be last (or use '{ cmd > file; } 2>&1' to clarify).",
         );
     }
-}
-
-/// `isParentOf parentMap ancestor child`: is `ancestor` on the path from `child`
-/// to the root?
-fn is_parent_of(params: &Parameters, ancestor: &Token, child: &Token) -> bool {
-    let mut cur = Some(child);
-    while let Some(node) = cur {
-        if node.id() == ancestor.id() {
-            return true;
-        }
-        cur = params.parent(node);
-    }
-    false
-}
-
-/// `isCaptured`: any `usesOutput` on the path from `redir` to root.
-fn is_captured(params: &Parameters, redir: &Token) -> bool {
-    let mut cur = Some(redir);
-    while let Some(node) = cur {
-        let uses = match &*node.inner {
-            InnerToken::T_Pipeline { commands, .. } => {
-                commands.len() > 1
-                    && !commands
-                        .last()
-                        .is_some_and(|last| is_parent_of(params, last, redir))
-            }
-            InnerToken::T_ProcSub { .. }
-            | InnerToken::T_DollarExpansion(_)
-            | InnerToken::T_Backticked(_) => true,
-            _ => false,
-        };
-        if uses {
-            return true;
-        }
-        cur = params.parent(node);
-    }
-    false
 }
 
 #[cfg(test)]

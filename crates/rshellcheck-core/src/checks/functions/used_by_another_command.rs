@@ -20,7 +20,8 @@ use crate::shells::known_commands::FIND_ACTIONS_WITH_A_COMMAND;
 use std::collections::HashMap;
 
 pub fn check_functions_used_externally(params: &Parameters, root: &Token, out: &mut Out) {
-    let functions_aliases = functions_and_aliases(root);
+    let functions = params.functions();
+    let aliases = aliases(root);
 
     let pattern_context = |id: Id| -> String {
         match params.token_positions.get(&id) {
@@ -45,7 +46,7 @@ pub fn check_functions_used_externally(params: &Parameters, root: &Token, out: &
         let cmd_id = cmd_token.id();
         for (_, arg) in candidates {
             if let Some(literal_arg) = get_unquoted_literal(arg)
-                && let Some(&definition_id) = functions_aliases.get(&literal_arg) {
+                && let Some(&definition_id) = functions.get(&literal_arg).or_else(|| aliases.get(&literal_arg)) {
                     warn(
                         out,
                         arg.id(),
@@ -63,39 +64,27 @@ pub fn check_functions_used_externally(params: &Parameters, root: &Token, out: &
     });
 }
 
-/// `functions t` + `aliases t`, unioned left-biased (functions win).
-fn functions_and_aliases(root: &Token) -> HashMap<String, Id> {
-    // functions: Map.fromList over the preorder list; last-in-list wins, i.e.
-    // the FIRST function encountered in preorder is retained (the list is built
-    // by prepending). We reproduce "first encountered wins".
-    let mut functions: HashMap<String, Id> = HashMap::new();
-    let mut aliases: HashMap<String, Id> = HashMap::new();
-    root.visit_preorder(&mut |t| match &*t.inner {
-        InnerToken::T_Function { name, .. } => {
-            functions.entry(name.clone()).or_insert_with(|| t.id());
-        }
-        InnerToken::T_SimpleCommand { words, .. }
-            if !words.is_empty() && is_unqualified_command(t, "alias") =>
-        {
-            for (name, arg) in names_of_aliases(&words[1..]) {
-                aliases.entry(name).or_insert_with(|| arg.id());
-            }
-        }
-        _ => {}
-    });
-    // Map.union functions aliases  (left-biased: functions override aliases)
-    let mut combined = aliases;
-    for (k, v) in functions {
-        combined.insert(k, v);
-    }
-    combined
-}
-
 /// `skipOver t list` = drop everything up to and including the token `t`.
 fn skip_over(tok: &Token, list: &[Token]) -> Vec<Token> {
     list.iter()
         .position(|c| c.id() == tok.id())
         .map_or_else(Vec::new, |i| list[i + 1..].to_vec())
+}
+
+/// The aliases that the script defines, each with its first definition.
+fn aliases(root: &Token) -> HashMap<String, Id> {
+    let mut aliases = HashMap::new();
+    root.visit_preorder(&mut |t| {
+        if let InnerToken::T_SimpleCommand { words, .. } = &*t.inner
+            && !words.is_empty()
+            && is_unqualified_command(t, "alias")
+        {
+            for (name, arg) in names_of_aliases(&words[1..]) {
+                aliases.entry(name).or_insert_with(|| arg.id());
+            }
+        }
+    });
+    aliases
 }
 
 /// `getPotentialCommands name argAndString`.

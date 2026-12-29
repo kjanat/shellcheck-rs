@@ -9,7 +9,7 @@ use crate::checks::finding::replace_end;
 use crate::checks::finding::replace_start;
 use crate::facts::context::Parameters;
 use crate::facts::places::in_condition;
-use crate::facts::places::is_function_body;
+use crate::facts::unread_status::non_returning_commands;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
 
@@ -19,47 +19,6 @@ pub fn check_useless_bang(params: &Parameters, t: &Token, out: &mut Out) {
     }
     for c in non_returning_commands(params, t) {
         check_bang(params, c, out);
-    }
-}
-
-fn drop_last<T>(v: &[T]) -> &[T] {
-    if v.is_empty() { v } else { &v[..v.len() - 1] }
-}
-
-/// `getNonReturningCommands`.
-fn non_returning_commands<'a>(params: &Parameters, mut t: &'a Token) -> Vec<&'a Token> {
-    while let InnerToken::T_Annotation { token, .. } = &*t.inner {
-        t = token;
-    }
-    match &*t.inner {
-        InnerToken::T_Script { commands, .. } => drop_last(commands).iter().collect(),
-        InnerToken::T_BraceGroup(list) => {
-            if is_function_body(params, t) {
-                drop_last(list).iter().collect()
-            } else {
-                list.iter().collect()
-            }
-        }
-        InnerToken::T_Subshell(list) => drop_last(list).iter().collect(),
-        InnerToken::T_WhileExpression { condition, body }
-        | InnerToken::T_UntilExpression { condition, body } => {
-            let mut v: Vec<&Token> = drop_last(condition).iter().collect();
-            v.extend(body.iter());
-            v
-        }
-        InnerToken::T_ForIn { body, .. } | InnerToken::T_ForArithmetic { body, .. } => {
-            body.iter().collect()
-        }
-        InnerToken::T_IfExpression { clauses, elses } => {
-            let mut v: Vec<&Token> = Vec::new();
-            for (cond, then) in clauses {
-                v.extend(drop_last(cond).iter());
-                v.extend(then.iter());
-            }
-            v.extend(elses.iter());
-            v
-        }
-        _ => vec![],
     }
 }
 

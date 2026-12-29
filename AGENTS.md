@@ -58,8 +58,10 @@ facts/               What is true about this script?
   compared_values.rs   whether a value can equal two constants, one after the other
   scopes.rs            what is left of a variable after a subshell or function
   places.rs            in a function, loop or subshell, and whether it always runs
+  numbers.rs           what is a number, and which kind
   positional_parameters.rs  which functions use `$1`, `$2`, ..
   returned_status.rs   whether a function returns the status of a command
+  unread_status.rs     the commands whose status nobody reads
   control_flow.rs      which code runs after which
   data_flow.rs         what is in each variable when that code runs
   arrays.rs            which variables are arrays, and where one is used as text

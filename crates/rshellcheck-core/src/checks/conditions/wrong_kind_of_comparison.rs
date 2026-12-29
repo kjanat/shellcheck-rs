@@ -7,14 +7,13 @@ use crate::checks::finding::Out;
 use crate::checks::finding::err;
 use crate::checks::finding::warn;
 use crate::facts::context::Parameters;
-use crate::facts::data_flow::NumericalStatus;
-use crate::facts::expansions::get_braced_reference;
+use crate::facts::numbers::can_be_a_number;
+use crate::facts::numbers::is_fraction;
 use crate::facts::words::is_quotes;
 use crate::script::keywords::ARITHMETIC_BINARY_TEST_OPS;
 use crate::script::literals::get_literal_string_def;
 use crate::script::literals::get_word_parts;
 use crate::script::literals::only_literal_string;
-use crate::script::literals::oversimplify;
 use crate::script::names::is_variable_name;
 use crate::script::tree::ConditionType;
 use crate::script::tree::InnerToken;
@@ -35,7 +34,7 @@ pub fn check_number_comparisons(params: &Parameters, t: &Token, out: &mut Out) {
     let lacks_or_equal =
         (escaped_works || double_brackets_work) && !shell.has(Feature::OrEqualInATest);
 
-    if is_num(params, lhs) || is_num(params, rhs) {
+    if can_be_a_number(params, lhs) || can_be_a_number(params, rhs) {
         if is_lt_gt(op) {
             err(
                 out,
@@ -160,65 +159,6 @@ fn invert_comparison(op: &str) -> &'static str {
         ">=" => "<",
         _ => "",
     }
-}
-
-fn is_fraction(t: &Token) -> bool {
-    let o = oversimplify(t);
-    // The regular expression looks at each line.
-    o.len() == 1 && o[0].split('\n').any(matches_float)
-}
-
-/// `matchRegex "^[-+]?[0-9]+\.[0-9]+$"` — implemented directly to avoid a regex dep.
-const fn matches_float(s: &str) -> bool {
-    let bytes = s.as_bytes();
-    let mut i = 0usize;
-    let n = bytes.len();
-    if i < n && (bytes[i] == b'+' || bytes[i] == b'-') {
-        i += 1;
-    }
-    let start_int = i;
-    while i < n && bytes[i].is_ascii_digit() {
-        i += 1;
-    }
-    if i == start_int {
-        return false; // need at least one digit
-    }
-    if i >= n || bytes[i] != b'.' {
-        return false;
-    }
-    i += 1;
-    let start_frac = i;
-    while i < n && bytes[i].is_ascii_digit() {
-        i += 1;
-    }
-    if i == start_frac {
-        return false; // need at least one digit after the dot
-    }
-    i == n
-}
-
-/// `isNum`: whether the operand is (or may be) a number.
-fn is_num(params: &Parameters, t: &Token) -> bool {
-    let parts = get_word_parts(t);
-    if parts.len() == 1 {
-        match &*parts[0].inner {
-            InnerToken::T_DollarArithmetic(_) => return true,
-            InnerToken::T_DollarBraced { op: content, .. } => {
-                let id = parts[0].id();
-                let str = oversimplify(content).concat();
-                let var = get_braced_reference(params.dialect, &str);
-                return (|| {
-                    let cfga = params.cfg_analysis.as_ref()?;
-                    let state = cfga.get_incoming_state(id)?;
-                    Some(state.numerical_status(&var)? >= NumericalStatus::NumericalStatusMaybe)
-                })()
-                .unwrap_or(false);
-            }
-            _ => {}
-        }
-    }
-    let o = oversimplify(t);
-    o.len() == 1 && o[0].chars().all(|c| c.is_ascii_digit())
 }
 
 /// `numChar x = isDigit x || x `elem` "+-. "`.

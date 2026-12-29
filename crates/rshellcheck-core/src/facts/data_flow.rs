@@ -538,22 +538,6 @@ impl ProgramState {
     }
 }
 
-/// Free-function forms matching the Haskell exports.
-#[must_use]
-pub fn variable_may_be_declared_integer(state: &ProgramState, var: &str) -> Option<bool> {
-    state.variable_may_be_declared_integer(var)
-}
-/// See if every execution path declares the variable readonly.
-#[must_use]
-pub fn variable_must_be_declared_readonly(state: &ProgramState, var: &str) -> Option<bool> {
-    state.variable_must_be_declared_readonly(var)
-}
-/// See if any execution path suggests the variable may contain an integer.
-#[must_use]
-pub fn variable_may_be_assigned_integer(state: &ProgramState, var: &str) -> Option<bool> {
-    state.variable_may_be_assigned_integer(var)
-}
-
 /// The result of the data flow analysis.
 #[derive(Debug, Clone)]
 pub struct CFGAnalysis {

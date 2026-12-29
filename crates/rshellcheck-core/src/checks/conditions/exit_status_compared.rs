@@ -5,6 +5,8 @@
 use crate::checks::finding::Out;
 use crate::checks::finding::style;
 use crate::facts::context::Parameters;
+use crate::facts::places::is_first_command_in_function;
+use crate::facts::places::is_only_test_in_command;
 use crate::script::literals::get_literal_string;
 use crate::script::literals::get_word_parts;
 use crate::script::literals::oversimplify;
@@ -58,78 +60,6 @@ fn checks_success_lhs(op: &str) -> bool {
 
 fn checks_success_rhs(op: &str) -> bool {
     !matches!(op, "-ne" | "!=")
-}
-
-fn is_only_test_in_command(params: &Parameters, t: &Token) -> bool {
-    let mut cur = t;
-    loop {
-        let Some(p) = params.parent(cur) else {
-            return false;
-        };
-        match &*p.inner {
-            InnerToken::T_Condition { .. } | InnerToken::T_Arithmetic(_) => return true,
-            InnerToken::TA_Sequence(v) if v.len() == 1 => {
-                if let Some(gp) = params.parent(p)
-                    && matches!(&*gp.inner, InnerToken::T_Arithmetic(_))
-                {
-                    return true;
-                }
-                cur = p;
-            }
-            InnerToken::TC_Unary { op, .. } | InnerToken::TA_Unary { op, .. } if op == "!" => {
-                cur = p;
-            }
-            InnerToken::TC_Group { .. } | InnerToken::TA_Parenthesis(_) => cur = p,
-            _ => return false,
-        }
-    }
-}
-
-fn get_first_command_in_function(mut t: &Token) -> &Token {
-    use InnerToken::T_AndIf;
-    use InnerToken::T_Annotation;
-    use InnerToken::T_BraceGroup;
-    use InnerToken::T_Function;
-    use InnerToken::T_IfExpression;
-    use InnerToken::T_OrIf;
-    use InnerToken::T_Pipeline;
-    use InnerToken::T_Redirecting;
-    use InnerToken::T_Subshell;
-    loop {
-        t = match &*t.inner {
-            T_Function { body, .. } => body,
-            T_BraceGroup(cmds) | T_Subshell(cmds) if !cmds.is_empty() => &cmds[0],
-            T_Annotation { token, .. } => token,
-            T_AndIf { lhs, .. } | T_OrIf { lhs, .. } => lhs,
-            T_Pipeline { commands, .. } if !commands.is_empty() => &commands[0],
-            T_Redirecting { cmd, .. } if matches!(&*cmd.inner, T_IfExpression { .. }) => cmd,
-            T_IfExpression { clauses, .. } if !clauses.is_empty() && !clauses[0].0.is_empty() => {
-                &clauses[0].0[0]
-            }
-            _ => return t,
-        };
-    }
-}
-
-fn is_first_command_in_function(params: &Parameters, t: &Token) -> bool {
-    // The innermost function around `t`, and the command in it that `t` belongs to. That is the body
-    // itself in `f() [[ $? == 0 ]]`, where no `T_Redirecting` stands between them.
-    let mut command = None;
-    let mut c = t;
-    loop {
-        match &*c.inner {
-            InnerToken::T_Redirecting { .. } => command = command.or(Some(c)),
-            InnerToken::T_Function { body, .. } => {
-                let command = command.unwrap_or(body);
-                return command.id() == get_first_command_in_function(c).id();
-            }
-            _ => {}
-        }
-        match params.parent(c) {
-            Some(parent) => c = parent,
-            None => return false,
-        }
-    }
 }
 
 fn rz_check(params: &Parameters, t: &Token, op: &str, lhs: &Token, rhs: &Token, out: &mut Out) {

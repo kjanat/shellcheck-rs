@@ -4,6 +4,7 @@
 
 use crate::checks::finding::Out;
 use crate::checks::finding::warn;
+use crate::facts::arrays::array_with_the_index;
 use crate::facts::context::Parameters;
 use crate::facts::context::get_path;
 use crate::facts::expansions::get_braced_modifier;
@@ -43,8 +44,7 @@ pub fn check_array_value_used_as_index(params: &Parameters, _root: &Token, out: 
             }
             StackData::Reference(_base, token, name) => {
                 if let Some((loop_tok, arrays)) = var_map.get(name)
-                    && let Some((array_ref, array_name)) =
-                        avi_get_array_if_used_as_index(params, name, token)
+                    && let Some((array_ref, array_name)) = array_with_the_index(params, name, token)
                     && let Some((loop_word, _)) = arrays.iter().find(|(_, n)| *n == array_name)
                 {
                     let loop_id = loop_tok.id();
@@ -84,107 +84,6 @@ fn avi_get_array_name(dialect: Dialect, t: &Token) -> Option<String> {
         }
     }
     None
-}
-
-/// Returns (arrayRef token, arrayName).
-fn avi_get_array_if_used_as_index<'a>(
-    params: &'a Parameters,
-    name: &str,
-    t: &'a Token,
-) -> Option<(Token, String)> {
-    match &*t.inner {
-        InnerToken::T_DollarBraced { op, .. } => {
-            let reference = get_braced_reference(params.dialect, &oversimplify_concat(op));
-            if reference != name {
-                return None;
-            }
-            // parent must be T_NormalWord
-            let parent_word = params.parent(t)?;
-            if !matches!(&*parent_word.inner, InnerToken::T_NormalWord(_)) {
-                return None;
-            }
-            // grandparent must be T_DollarBraced whose op word-parts are [Literal, index, Literal, ..]
-            let grandparent = params.parent(parent_word)?;
-            let InnerToken::T_DollarBraced {
-                op: parent_list, ..
-            } = &*grandparent.inner
-            else {
-                return None;
-            };
-            let gp_parts = word_parts(parent_list);
-            if gp_parts.len() < 3 {
-                return None;
-            }
-            if !matches!(&*gp_parts[0].inner, InnerToken::T_Literal(_)) {
-                return None;
-            }
-            let index = gp_parts[1];
-            if !matches!(&*gp_parts[2].inner, InnerToken::T_Literal(_)) {
-                return None;
-            }
-            let str = oversimplify_concat(parent_word);
-            let modifier = get_braced_modifier(params.dialect, &str);
-            if index.id() != t.id() {
-                return None;
-            }
-            if !modifier.starts_with("[${VAR}]") {
-                return None;
-            }
-            Some((t.clone(), get_braced_reference(params.dialect, &str)))
-        }
-        InnerToken::T_NormalWord(_) => {
-            let parent = params.parent(t)?;
-            let InnerToken::T_DollarBraced {
-                op: parent_list, ..
-            } = &*parent.inner
-            else {
-                return None;
-            };
-            let str = oversimplify_concat(t);
-            let modifier = get_braced_modifier(params.dialect, &str);
-            let _ = parent_list;
-            if !modifier.starts_with(&format!("[{name}]")) {
-                return None;
-            }
-            let pstr = oversimplify_concat(match &*parent.inner {
-                InnerToken::T_DollarBraced { op, .. } => op,
-                _ => return None,
-            });
-            Some((parent.clone(), get_braced_reference(params.dialect, &pstr)))
-        }
-        InnerToken::TA_Variable {
-            name: reference,
-            indices,
-        } if indices.is_empty() => {
-            if reference != name {
-                return None;
-            }
-            // parent TA_Sequence [element] where element == t
-            let seq = params.parent(t)?;
-            let seq_elems = match &*seq.inner {
-                InnerToken::TA_Sequence(l) if l.len() == 1 => l,
-                _ => return None,
-            };
-            if seq_elems[0].id() != t.id() {
-                return None;
-            }
-            // parent TA_Variable arrayName [element] where element == seq
-            let arr = params.parent(seq)?;
-            match &*arr.inner {
-                InnerToken::TA_Variable {
-                    name: array_name,
-                    indices,
-                } if indices.len() == 1 => {
-                    if indices[0].id() != seq.id() {
-                        return None;
-                    }
-                    Some((arr.clone(), array_name.clone()))
-                }
-                _ => None,
-            }
-        }
-        _ => None,
-    }
 }
 
 #[cfg(test)]

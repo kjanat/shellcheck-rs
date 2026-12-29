@@ -1,7 +1,5 @@
 //! What a word can become: its text, its wildcards, and whether it splits (`ShellCheck.ASTLib`).
 use crate::facts::context::Parameters;
-use crate::facts::expansions::get_unmodified_parameter_expansion;
-use crate::script::literals::get_unquoted_literal;
 use crate::script::literals::get_word_parts;
 use crate::script::literals::is_array_expansion;
 use crate::script::literals::is_command_substitution;
@@ -9,34 +7,7 @@ use crate::script::literals::oversimplify_concat;
 use crate::script::tree::ConditionType;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
-use crate::shells::dialect::Dialect;
 use crate::shells::feature::Feature;
-
-pub(crate) fn is_number(
-    dialect: Dialect,
-    state: &crate::facts::data_flow::ProgramState,
-    word: &Token,
-) -> bool {
-    let unquoted_literal = get_unquoted_literal(word);
-    let is_empty = unquoted_literal.as_deref() == Some("");
-    let is_unquoted_number = !is_empty
-        && unquoted_literal
-            .as_ref()
-            .is_some_and(|s| s.chars().all(|c| c.is_ascii_digit()));
-    let is_numerical_variable_name = unquoted_literal
-        .as_ref()
-        .and_then(|str| state.variable_may_be_assigned_integer(str))
-        .unwrap_or(false);
-    let is_numerical_variable_expansion = match &*word.inner {
-        InnerToken::T_NormalWord(parts) if parts.len() == 1 => {
-            get_unmodified_parameter_expansion(dialect, &parts[0])
-                .and_then(|str| state.variable_may_be_assigned_integer(&str))
-                .unwrap_or(false)
-        }
-        _ => false,
-    };
-    is_unquoted_number || is_numerical_variable_name || is_numerical_variable_expansion
-}
 
 /// `isQuoteFreeContext` with `strict = True` (so for/select contexts are NOT
 /// treated as quoting).

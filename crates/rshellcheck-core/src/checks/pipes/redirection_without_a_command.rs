@@ -6,7 +6,7 @@ use crate::checks::finding::Out;
 use crate::checks::finding::err;
 use crate::checks::finding::warn;
 use crate::facts::context::Parameters;
-use crate::facts::context::get_path;
+use crate::facts::places::is_a_whole_substitution;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
 
@@ -14,7 +14,7 @@ pub fn check_redirected_nowhere(params: &Parameters, token: &Token, out: &mut Ou
     if let InnerToken::T_Pipeline { commands, .. } = &*token.inner {
         if commands.len() == 1 {
             if let Some(redir) = rn_get_dangling_redirect(&commands[0])
-                && !rn_is_in_expansion(params, token)
+                && !is_a_whole_substitution(params, token)
             {
                 warn(
                     out,
@@ -47,24 +47,6 @@ fn rn_get_dangling_redirect(token: &Token) -> Option<&Token> {
         return redirs.first();
     }
     None
-}
-
-fn rn_is_in_expansion(params: &Parameters, t: &Token) -> bool {
-    let mut t = t.clone();
-    loop {
-        let path = get_path(params, &t);
-        // NE.tail: ancestors only.
-        let Some(parent) = path.get(1) else {
-            return false;
-        };
-        match &*parent.inner {
-            InnerToken::T_DollarExpansion(l) | InnerToken::T_Backticked(l) if l.len() == 1 => {
-                return true;
-            }
-            InnerToken::T_Annotation { .. } => t = parent.clone(),
-            _ => return false,
-        }
-    }
 }
 
 #[cfg(test)]

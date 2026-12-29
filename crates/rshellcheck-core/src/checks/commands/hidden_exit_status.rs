@@ -6,76 +6,19 @@ use crate::checks::finding::Out;
 use crate::checks::finding::info;
 use crate::facts::context::Parameters;
 use crate::facts::context::get_path;
+use crate::facts::unread_status::commands_with_a_hidden_status;
 use crate::script::commands::get_all_flags;
 use crate::script::commands::get_command;
 use crate::script::commands::get_command_basename;
 use crate::script::tree::InnerToken;
 use crate::script::tree::Token;
 
-/// `containsSimpleCommand`: does this subtree run a command at all?
-fn contains_simple_command(t: &Token) -> bool {
-    let mut found = false;
-    t.visit_preorder(&mut |n| {
-        if matches!(&*n.inner, InnerToken::T_SimpleCommand { .. }) {
-            found = true;
-        }
-    });
-    found
-}
-
-/// `allButLastSimpleCommands`: of the parts that run a command, every one but
-/// the last — the last one's exit status is the one that survives.
-fn all_but_last_simple_commands(cmds: &[Token]) -> Vec<&Token> {
-    let mut with_commands: Vec<&Token> =
-        cmds.iter().filter(|c| contains_simple_command(c)).collect();
-    with_commands.pop();
-    with_commands
-}
-
 /// `checkExtraMaskedReturns` (optional: `check-extra-masked-returns`): a
 /// command whose exit status is thrown away because something else's status is
 /// what the shell keeps.
 pub fn check_extra_masked_returns(params: &Parameters, root: &Token, out: &mut Out) {
-    // `removeTransparentCommands`: `time cmd` reports `cmd`'s status, so drop
-    // the `time` and judge what it wraps.
-    let transparent = remove_transparent_commands(root);
-
-    let mut masked: Vec<Token> = Vec::new();
-    transparent.visit_preorder(&mut |t| {
-        let lists: Vec<&Token> = match &*t.inner {
-            InnerToken::T_Arithmetic(list)
-            | InnerToken::T_Condition { token: list, .. }
-            | InnerToken::T_HereString(list) => vec![list],
-            InnerToken::T_Array(list)
-            | InnerToken::T_DoubleQuoted(list)
-            | InnerToken::T_NormalWord(list) => all_but_last_simple_commands(list),
-            InnerToken::T_HereDoc { body, .. } => body.iter().collect(),
-            InnerToken::T_Pipeline { commands, .. } if !params.has_pipefail() => {
-                all_but_last_simple_commands(commands)
-            }
-            InnerToken::T_ProcSub { list, .. } => list.iter().collect(),
-            InnerToken::T_SimpleCommand { assignments, words } if !words.is_empty() => {
-                assignments.iter().chain(words.iter().skip(1)).collect()
-            }
-            InnerToken::T_SimpleCommand { assignments, .. } => {
-                all_but_last_simple_commands(assignments)
-            }
-            _ => Vec::new(),
-        };
-        for list in lists {
-            list.visit_preorder(&mut |n| match &*n.inner {
-                InnerToken::T_SimpleCommand { words, .. } if !words.is_empty() => {
-                    masked.push(n.clone());
-                }
-                InnerToken::T_Condition { .. } => masked.push(n.clone()),
-                _ => {}
-            });
-        }
-    });
-
-    for t in masked {
-        // The ids survive `removeTransparentCommands`, so the original token is
-        // what the path helpers need.
+    for t in commands_with_a_hidden_status(params, root) {
+        // `time` is gone from this copy. The path helpers need the original.
         let Some(original) = params.id_map.get(&t.id()) else {
             continue;
         };
@@ -92,26 +35,6 @@ pub fn check_extra_masked_returns(params: &Parameters, root: &Token, out: &mut O
             "Consider invoking this command separately to avoid masking its return value (or use '|| true' to ignore).",
         );
     }
-}
-
-/// `isTransparentCommand`: `time` passes its child's exit status through.
-fn remove_transparent_commands(t: &Token) -> Token {
-    // `doTransform go` rewrites every node and preserves ids. Upstream
-    // rewrites the children first. A `time` word is a plain literal, and
-    // nothing nested in a command changes whether its first word is `time`.
-    // Rewriting each node before its remaining children therefore gives the
-    // same tree.
-    let mut copy = t.clone();
-    let mut pending: Vec<&mut Token> = vec![&mut copy];
-    while let Some(n) = pending.pop() {
-        let is_time = matches!(&*n.inner, InnerToken::T_SimpleCommand { words, .. } if !words.is_empty())
-            && get_command_basename(n).as_deref() == Some("time");
-        if is_time && let InnerToken::T_SimpleCommand { words, .. } = n.inner_mut() {
-            words.remove(0);
-        }
-        n.inner_mut().for_each_child_mut(|c| pending.push(c));
-    }
-    copy
 }
 
 fn hardly_ever_fails(t: &Token) -> bool {
