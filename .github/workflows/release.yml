@@ -1,5 +1,5 @@
 name: Release rshellcheck
-run-name: ${{ inputs.publish_existing && format('Publish {0} to {1}', inputs.publish_existing, inputs.registry == 'npm' && 'npm' || inputs.registry == 'pypi' && 'PyPI' || 'npm, PyPI and GHCR') || (github.ref_type == 'tag' && format('Release {0}', github.ref_name)) || format('Validate release packaging for {0}', github.head_ref || github.ref_name) }}
+run-name: ${{ inputs.beepboop_title || (inputs.beepboop_release_tag && format('Publish {0}', inputs.beepboop_release_tag)) || (github.ref_type == 'tag' && format('Release {0}', github.ref_name)) || format('Validate release packaging for {0}', github.head_ref || github.ref_name) }}
 
 on:
   push:
@@ -7,25 +7,22 @@ on:
   # Every pull request: the `master` ruleset requires these jobs, and a job
   # that a path filter skips never reports.
   pull_request: null
+  # Beepboop fills these in when it runs the current workflow for a release that failed.
   workflow_dispatch:
     inputs:
-      publish_existing:
-        description: "Publish registries from an existing immutable release tag (blank builds only)"
+      beepboop_execution_id:
+        description: Beepboop execution
         type: string
-        default: ""
-      registry:
-        description: "Registries to publish"
-        type: choice
-        options: [all, npm, pypi]
-        default: all
-      artifact_run_id:
-        description: "Resume publication using the unchanged payload from this release workflow run"
+      beepboop_release_tag:
+        description: Existing release tag (blank builds only)
         type: string
-        default: ""
+      beepboop_title:
+        description: Beepboop run title
+        type: string
 
 permissions: { contents: read }
 concurrency:
-  group: "release-${{ github.ref }}"
+  group: "release-${{ inputs.beepboop_release_tag && format('refs/tags/{0}', inputs.beepboop_release_tag) || github.ref }}"
   # A new PR revision may replace an old build; a release must finish intact.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 defaults: { run: { shell: "bash -euo pipefail {0}" } }
@@ -51,10 +48,7 @@ jobs:
         uses: actions/checkout@v7
         with: { persist-credentials: false, fetch-depth: 0 }
       - id: plan
-        env:
-          PUBLISH_EXISTING: ${{ inputs.publish_existing }}
-          ARTIFACT_RUN_ID: ${{ inputs.artifact_run_id }}
-          REGISTRY: ${{ inputs.registry }}
+        env: { RELEASE_TAG: "${{ inputs.beepboop_release_tag }}" }
         run: .github/release/release.sh plan
 
   check:
@@ -191,6 +185,7 @@ jobs:
           upload-release-assets: false
           dependency-snapshot: false
       - run: .github/release/release.sh sums "${RUNNER_TEMP}/source/Cargo.lock"
+      - run: .github/release/release.sh npm_publish --dry-run
       - &uploadPayload
         uses: *upload
         with:
@@ -201,15 +196,14 @@ jobs:
           retention-days: 14
 
   registry-payload:
-    name: Repackage the published release
+    name: Download the published release
     needs: plan
-    if: needs.plan.outputs.registry_only == 'true' && inputs.artifact_run_id == '' && github.repository == 'kjanat/shellcheck-rs'
+    if: needs.plan.outputs.registry_only == 'true' && github.repository == 'kjanat/shellcheck-rs'
     runs-on: ubuntu-26.04
     timeout-minutes: 15
-    env: { "${{ insert }}": "${{ needs.plan.outputs }}", MISE_ENABLE_TOOLS: "node,npm,python,uv" }
+    env: { "${{ insert }}": "${{ needs.plan.outputs }}" }
     steps:
       - *checkout
-      - *mise
       - run: .github/release/release.sh resume
       - *uploadPayload
 
@@ -228,8 +222,6 @@ jobs:
         with:
           name: rshellcheck-${{ needs.plan.outputs.label }}
           path: dist
-          run-id: ${{ inputs.artifact_run_id || github.run_id }}
-          github-token: ${{ github.token }}
       - run: .github/release/release.sh identity
       - id: provenance
         uses: &attest actions/attest@v4
@@ -248,7 +240,7 @@ jobs:
   images:
     name: Package container images
     needs: [plan, assemble, publish, registry-payload]
-    if: ${{ (inputs.registry == '' || inputs.registry == 'all') && !cancelled() && ((needs.assemble.result == 'success' && (needs.publish.result == 'success' || needs.publish.result == 'skipped')) || needs.registry-payload.result == 'success' || (needs.plan.outputs.registry_only == 'true' && inputs.artifact_run_id != '')) }}
+    if: ${{ !cancelled() && ((needs.assemble.result == 'success' && (needs.publish.result == 'success' || needs.publish.result == 'skipped')) || needs.registry-payload.result == 'success') }}
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     permissions: { contents: read, actions: read, packages: write, id-token: write, attestations: write }
@@ -279,7 +271,7 @@ jobs:
   npm:
     name: Publish to npm
     needs: [plan, publish, registry-payload]
-    if: ${{ inputs.registry != 'pypi' && !cancelled() && needs.plan.result == 'success' && (needs.publish.result == 'success' || needs.registry-payload.result == 'success' || (needs.plan.outputs.registry_only == 'true' && inputs.artifact_run_id != '')) && needs.plan.outputs.publish == 'true' && github.repository == 'kjanat/shellcheck-rs' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.publish.result == 'success' || needs.registry-payload.result == 'success') && needs.plan.outputs.publish == 'true' && github.repository == 'kjanat/shellcheck-rs' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     permissions: { contents: read, actions: read, id-token: write }
@@ -294,7 +286,7 @@ jobs:
   wheel:
     name: Wheel on ${{ matrix.runner }}
     needs: [plan, assemble, registry-payload]
-    if: ${{ inputs.registry != 'npm' && !cancelled() && (needs.assemble.result == 'success' || needs.registry-payload.result == 'success' || inputs.artifact_run_id != '') }}
+    if: ${{ !cancelled() && (needs.assemble.result == 'success' || needs.registry-payload.result == 'success') }}
     strategy: { fail-fast: false, matrix: { runner: [ubuntu-26.04, windows-2025, macos-26] } }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
@@ -313,7 +305,7 @@ jobs:
   pypi:
     name: Publish to PyPI
     needs: [plan, publish, registry-payload, wheel]
-    if: ${{ needs.wheel.result == 'success' && inputs.registry != 'npm' && !cancelled() && (needs.publish.result == 'success' || needs.registry-payload.result == 'success' || (needs.plan.outputs.registry_only == 'true' && inputs.artifact_run_id != '')) && needs.plan.outputs.publish == 'true' && github.repository == 'kjanat/shellcheck-rs' }}
+    if: ${{ !cancelled() && needs.wheel.result == 'success' && (needs.publish.result == 'success' || needs.registry-payload.result == 'success') && needs.plan.outputs.publish == 'true' && github.repository == 'kjanat/shellcheck-rs' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     permissions: { contents: read, actions: read, id-token: write }
@@ -331,7 +323,7 @@ jobs:
   upstream-aliases:
     name: Move stable aliases
     needs: [plan, npm, pypi, images]
-    if: ${{ !cancelled() && needs.npm.result == 'success' && (inputs.registry == 'npm' || (needs.pypi.result == 'success' && needs.images.result == 'success')) && needs.plan.outputs.publish == 'true' && !contains(needs.plan.outputs.label, '-') && github.repository == 'kjanat/shellcheck-rs' }}
+    if: ${{ !cancelled() && needs.npm.result == 'success' && needs.pypi.result == 'success' && needs.images.result == 'success' && needs.plan.outputs.publish == 'true' && !contains(needs.plan.outputs.label, '-') && github.repository == 'kjanat/shellcheck-rs' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     environment: npm
@@ -341,11 +333,10 @@ jobs:
       ${{ insert }}: ${{ needs.plan.outputs }}
       MISE_ENABLE_TOOLS: node,npm
       PUSH_IMAGES: true
-      REGISTRY: ${{ inputs.registry || 'all' }}
     steps:
       - *checkout
       - *mise
       - *buildx
       - *login
       - *payload
-      - run: .github/release/release.sh aliases "${REGISTRY}"
+      - run: .github/release/release.sh aliases

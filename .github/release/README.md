@@ -86,7 +86,7 @@ aliases described below.
    `rshellcheck-core` before `rshellcheck`. The [stream configuration](../beepboop.json)
    records the required publications and their dependencies.
 
-Pull requests and manual runs of `release.yml` with a blank `publish_existing`
+Pull requests and manual runs of `release.yml` with a blank `beepboop_release_tag`
 build downloadable artifacts with the commit SHA in the archive names. Use
 `start-release.yml` to initiate a new release. For an existing immutable
 release, see [Resume registry publication](#resume-registry-publication).
@@ -250,49 +250,30 @@ git ls-remote --tags origin "rshellcheck-v$version*" "go/v$version*"
 
 ## Resume registry publication
 
-When a registry or alias job fails after the GitHub release is published,
-dispatch the workflow on the tag of the release.
-Set `release_tag` to the published tag (`rshellcheck-vVERSION`) and
-`original_run_id` to the release workflow run that built its payload. The workflow reuses that payload and checks its integrity:
+When a registry or alias job fails after the GitHub release is published, open
+the failed `observe-release` run in Beepboop:
+
+- **Retry** reruns the failed jobs with the workflow and `release.sh` of the
+  release tag. Use it when a registry or GitHub had an outage.
+- **Run latest workflow** runs `release.yml` of `master` for the release tag. Use it
+  when the workflow or `release.sh` had a mistake: merge the fix first.
+
+The workflow of `master` downloads the published release, verifies its attestation,
+checksums and commit signature, and publishes the same files. Packages that a
+registry already holds are skipped, and a registry job fails when the registry
+holds other contents. The container images are built and pushed again.
+
+Without Beepboop, start the same run with the tag of the release:
 
 ```sh
-gh workflow run release.yml --repo kjanat/shellcheck-rs --ref "$release_tag" \
-  -f publish_existing="$release_tag" -f registry=all -f artifact_run_id="$original_run_id"
+gh workflow run release.yml --repo kjanat/shellcheck-rs --ref master \
+  -f beepboop_release_tag="$release_tag"
 ```
 
-The release must be published and immutable, and its commit signature
-verified. `registry` limits the dispatch to `npm` or `pypi`.
-
-A job that fails because of a mistake in `release.sh` fails again on the tag, which
-holds the same script. Merge the fix, then dispatch on `master` with `registry=npm`
-or `registry=pypi`: the packages still come from the release run, and only the
-script is new. Afterwards re-run the failed jobs of the release run. They find the
-packages in the registry and move the aliases.
-
-GitHub deletes the payload of a run after 14 days. After that, leave out
-`artifact_run_id`: the workflow then downloads the published release, verifies its
-attestation and checksums, and builds the npm and Python packages from its files.
-
-```sh
-gh workflow run release.yml --repo kjanat/shellcheck-rs --ref "$release_tag" \
-  -f publish_existing="$release_tag" -f registry=all
-```
-
-A package that is built again can differ from the first one, as the wheel and the
-source distribution of `rshellcheck-wasm` do. A registry job fails when the
-registry already holds such a file with other contents. It overwrites nothing.
-With `registry=all` the aliases then stay where they are. When only npm lacks
-files, use `registry=npm`: it publishes those and moves the npm aliases without
-waiting for PyPI.
-
-Resuming an older release leaves the image tag `latest` alone when a newer stable
-release is published. Two things still need care:
-
-- The dispatch runs the workflow of the release tag. In releases through 2.1.0
-  that workflow always moves the image tag `latest`. When a newer release exists,
-  resume those with `registry=npm` or `registry=pypi`.
-- An npm package that was still missing gets the npm tag `latest`, also when it is
-  older. Put the tag back with `npm dist-tag add NAME@NEWEST latest`.
+This works for 3.0.0 and later. When you resume an older release than the newest
+one, the image tag `latest` stays where it is, but an npm package that was still
+missing gets the npm tag `latest`. Put the tag back with
+`npm dist-tag add NAME@NEWEST latest`.
 
 ## Docker
 

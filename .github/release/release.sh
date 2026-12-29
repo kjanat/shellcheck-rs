@@ -25,7 +25,8 @@ member() {
 # The payload in dist belongs to the commit of the release, and SHA256SUMS lists it.
 identity() {
 	(cd dist && sha256sum --check --quiet SHA256SUMS)
-	[[ $(gzip -dc "dist/rshellcheck-${LABEL}-source.tar.gz" | git get-tar-commit-id) == "${COMMIT:?}" ]] || fail "dist belongs to another commit"
+	gzip -dc "dist/rshellcheck-${LABEL}-source.tar.gz" >"${TMPDIR}/source.tar"
+	[[ $(git get-tar-commit-id <"${TMPDIR}/source.tar") == "${COMMIT:?}" ]] || fail "dist belongs to another commit"
 }
 checksums() { (cd dist && find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%P\0' | LC_ALL=C sort -z | xargs -0 sha256sum >../SHA256SUMS && mv ../SHA256SUMS .); }
 # The oldest macOS that the executables run on.
@@ -50,17 +51,16 @@ check() {
 }
 
 plan() {
-	local version tag commit label publish=false
-	version=$(cargo metadata --no-deps --format-version 1 --locked | jq -r '[.packages[] | select(.name | test("^rshellcheck(-core)?$")).version] | unique
-		| if length == 1 then .[0] else error("rshellcheck and rshellcheck-core have other versions") end')
+	local version tag commit label publish=false crate
+	version=$(yq -p toml -oy .package.version crates/rshellcheck/Cargo.toml)
+	crate=$(yq -p toml -oy .package.version crates/rshellcheck-core/Cargo.toml)
+	[[ ${version} == "${crate}" ]] || fail "rshellcheck has version ${version} and rshellcheck-core has ${crate}"
 	commit=$(git rev-parse HEAD) tag=rshellcheck-v${version}
 	for module in go bindings/wasm/go; do
 		(($(sed -n 's|^module .*/v||p' "${module}/go.mod") >= ${version%%.*})) || fail "the module path in ${module}/go.mod must end in /v${version%%.*}"
 	done
-	if [[ -n ${PUBLISH_EXISTING:-} ]]; then
-		tag=${PUBLISH_EXISTING} version=${PUBLISH_EXISTING#rshellcheck-v}
-		[[ ${GITHUB_REF:?} == "refs/tags/${tag}" || (-n ${ARTIFACT_RUN_ID:-} && ${REGISTRY:?} != all) ]] \
-			|| fail "dispatch on the ref ${tag}, or with artifact_run_id and registry npm or pypi"
+	if [[ -n ${RELEASE_TAG:-} ]]; then
+		tag=${RELEASE_TAG} version=${RELEASE_TAG#rshellcheck-v}
 		commit=$(git rev-parse --verify "refs/tags/${tag}^{commit}")
 		[[ $(gh release view "${tag}" --json isDraft,isImmutable --jq '.isDraft == false and .isImmutable') == true ]] || fail "${tag} is no immutable published release"
 		publish=true
@@ -73,7 +73,7 @@ plan() {
 	fi
 	label=${version}
 	if [[ ${publish} == true ]]; then verified "${commit}"; else label+=-dev.${commit::12}; fi
-	printf '%s\n' "version=${version}" "label=${label}" "commit=${commit}" "publish=${publish}" "registry_only=$([[ -n ${PUBLISH_EXISTING:-} ]] && echo true || echo false)" \
+	printf '%s\n' "version=${version}" "label=${label}" "commit=${commit}" "publish=${publish}" "registry_only=$([[ -n ${RELEASE_TAG:-} ]] && echo true || echo false)" \
 		"matrix=$(jq -c '{include: [.[].target | {target: ., runner: (if test("windows") then (if startswith("aarch64") then "windows-11-vs2026-arm" else "windows-2025-vs2026" end)
 			else "ubuntu-26.04" end)}]}' bindings/native/npm/platforms.json)" \
 		| tee -a "${GITHUB_OUTPUT:-/dev/null}"
@@ -199,9 +199,9 @@ wheel_test() {
 	smoke "${scripts}/rshellcheck${exe}"
 }
 
-# bindings [MODULE]: the WASM module as the npm package and the Python wheel and sdist of the binding in dist, each installed and run.
+# bindings: the WASM module as the npm package and the Python wheel and sdist of the binding in dist, each installed and run.
 bindings() {
-	local wasm=${1:-target/wasm32-unknown-unknown/release/rshellcheck_wasm.wasm} work upstream url archive
+	local wasm=target/wasm32-unknown-unknown/release/rshellcheck_wasm.wasm work upstream url archive
 	work=$(mktemp -d) upstream=$(jq -r .version tools/oracle.json) url=https://github.com/koalaman/shellcheck/commit/$(jq -r .revision tools/oracle.json)
 	mkdir -p dist
 	cp -RL bindings/wasm/js "${work}/js" && cp "${wasm}" "${work}/js/rshellcheck_wasm.wasm"
@@ -242,19 +242,13 @@ sums() {
 	checksums
 }
 
-# resume: rebuilds dist for the registries from the published release, after checking its attestation and checksums.
+# resume: the files of the published release in dist, after checking their attestation and checksums.
 resume() {
-	local tag=rshellcheck-v${LABEL} release
-	release=$(mktemp -d)
-	gh release download "${tag}" --repo "${repository}" --dir "${release}"
-	gh attestation verify "${release}/SHA256SUMS" --bundle "${release}/provenance.sigstore.json" --repo "${repository}" \
+	local tag=rshellcheck-v${LABEL}
+	gh release download "${tag}" --repo "${repository}" --dir dist
+	gh attestation verify dist/SHA256SUMS --bundle dist/provenance.sigstore.json --repo "${repository}" \
 		--signer-workflow "${repository}/.github/workflows/release.yml" --source-ref "refs/tags/${tag}" --source-digest "${COMMIT:?}"
-	(cd "${release}" && sha256sum --check SHA256SUMS)
-	mkdir -p dist && cp "${release}/rshellcheck-${LABEL}"-*.tar.gz "${release}/rshellcheck-${LABEL}"-*.zip dist/
-	tar -xOzf "${release}"/kjanat-rshellcheck-wasm-*.tgz --wildcards 'package/*.wasm' >"${release}/core.wasm"
-	bindings "${release}/core.wasm"
-	packages
-	checksums
+	identity
 }
 
 # github_release PROVENANCE SBOM: verifies both bundles, uploads dist to a draft release and publishes it.
@@ -312,7 +306,21 @@ images() {
 	done
 }
 
-# npm_publish: publishes each npm archive of dist that npm lacks, the launcher last.
+# on_npm PACKAGE@VERSION: its integrity on npm, or nothing when npm lacks it.
+on_npm() {
+	local answer code
+	if answer=$(npm view "$1" dist.integrity --json 2>/dev/null); then
+		jq -r 'if type == "array" then .[0] else . end' <<<"${answer}"
+	else
+		code=$(jq -r '.error.code // empty' <<<"${answer}")
+		[[ ${code} == E404 ]] || fail "$1: npm did not answer: ${answer}"
+	fi
+}
+
+# npm_tag PACKAGE TAG: the version that TAG names. `npm view` can answer with the version from before a move.
+npm_tag() { npm dist-tag ls "$1" | sed -n "s/^$2: //p"; }
+
+# npm_publish [--dry-run]: publishes each npm archive of dist that npm lacks, the launcher last. A dry run only lets npm read them.
 npm_publish() {
 	local archive spec integrity published tag
 	identity
@@ -320,16 +328,21 @@ npm_publish() {
 	for archive in ./dist/*.tgz; do
 		tar -xOzf "${archive}" package/package.json | jq -r --arg file "${archive}" '"\(has("optionalDependencies")) \(.name)@\(.version) \($file)"'
 	done | sort | while read -r _ spec archive; do
-		integrity=sha512-$(openssl dgst -sha512 -binary "${archive}" | base64 -w0)
-		published=$(npm view "${spec}" dist.integrity) || published=
-		if [[ ${published} == "${integrity}" ]]; then continue; fi
-		if [[ -n ${published} ]]; then fail "${spec}: npm holds other contents"; fi
 		if [[ ${spec#@} == *@*-* ]]; then tag=next; else tag=latest; fi
+		if [[ ${1:-} == --dry-run ]]; then
+			npm pack "${archive}" --dry-run --loglevel error
+			continue
+		fi
+		integrity=sha512-$(openssl dgst -sha512 -binary "${archive}" | base64 -w0)
+		published=$(on_npm "${spec}")
+		if [[ ${published} == "${integrity}" ]]; then echo "${spec}: on npm already" && continue; fi
+		[[ -z ${published} ]] || fail "${spec}: npm holds other contents"
+		echo "${spec}: not on npm yet, publishing"
 		npm publish "${archive}" --provenance --tag "${tag}"
 	done
 }
 
-# aliases REGISTRIES: moves the upstream-VERSION tags on npm, and unless REGISTRIES is npm on GHCR and Git, to this stable release.
+# aliases: moves the upstream-VERSION tags on npm, GHCR and Git to this stable release.
 aliases() {
 	local version=${VERSION:?} commit=${COMMIT:?} alias previous name current target names=()
 	alias=upstream-$(git show "${commit}:tools/oracle.json" | jq -r .version)
@@ -339,13 +352,12 @@ aliases() {
 	identity
 	for archive in dist/*.tgz; do names+=("$(tar -xOzf "${archive}" package/package.json | jq -r .name)"); done
 	for name in "${names[@]}"; do
-		current=$(npm view "${name}" "dist-tags.${alias}")
+		current=$(npm_tag "${name}" "${alias}")
 		if ! stable_after "${version}" "${current}"; then echo "${alias} of ${name} names the newer release ${current}" && return; fi
 	done
 	for name in "${names[@]}"; do
-		if [[ $(npm view "${name}" "dist-tags.${alias}") != "${version}" ]]; then npm dist-tag add "${name}@${version}" "${alias}"; fi
+		if [[ $(npm_tag "${name}" "${alias}") != "${version}" ]]; then npm dist-tag add "${name}@${version}" "${alias}"; fi
 	done
-	if [[ $1 == npm ]]; then return; fi
 	for target in "" $(targets); do
 		local from=${image}:${version} to=${image}:${alias}
 		if [[ -n ${target} ]]; then from=${image}/binaries:${version}-${target} to=${image}/binaries:${alias}-${target}; fi
