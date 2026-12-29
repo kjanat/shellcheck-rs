@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- The npm packages are published again. npm has no version 3.0.0 of them.
+
 ## [3.0.0] - 2026-12-29
 
 ### Added

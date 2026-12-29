@@ -313,7 +313,8 @@ images() {
 npm_publish() {
 	local archive spec integrity published tag
 	identity
-	for archive in dist/*.tgz; do
+	# npm takes dist/NAME.tgz for a GitHub repository, so the path starts with a dot.
+	for archive in ./dist/*.tgz; do
 		tar -xOzf "${archive}" package/package.json | jq -r --arg file "${archive}" '"\(has("optionalDependencies")) \(.name)@\(.version) \($file)"'
 	done | sort | while read -r _ spec archive; do
 		integrity=sha512-$(openssl dgst -sha512 -binary "${archive}" | base64 -w0)
