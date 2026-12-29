@@ -48,7 +48,7 @@ jobs:
       matrix: ${{ steps.plan.outputs.matrix }}
     steps:
       - &checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        uses: actions/checkout@v7
         with: { persist-credentials: false, fetch-depth: 0 }
       - id: plan
         env:
@@ -65,7 +65,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - *checkout
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - uses: actions/cache@v6
         with:
           path: &cargoCache |
             ~/.cargo/registry
@@ -95,10 +95,10 @@ jobs:
     steps:
       - *checkout
       - &mise
-        uses: kjanat/mise-action@f60f3913dadcd73bd6bc07982ece93d705bf74bc # v6
+        uses: kjanat/mise-action@v6
       - &target
         run: rustup toolchain install && rustup target add "${target:-wasm32-unknown-unknown}"
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - uses: actions/cache@v6
         with:
           path: *cargoCache
           key: release-${{ matrix.target }}-${{ hashFiles('Cargo.lock', '.cargo/**', 'crates/**') }}
@@ -106,13 +106,13 @@ jobs:
       - run: .github/release/release.sh build "${target}"
       - name: Smoke-test on FreeBSD
         if: contains(matrix.target, 'freebsd')
-        uses: vmactions/freebsd-vm@ce0e1b31d546d0c27ad43c9ec18f10bca2487915 # v1.6.1
+        uses: vmactions/freebsd-vm@v1.6.2
         with:
           release: "15.1"
           envs: target version
           copyback: false
           run: sh .github/release/smoke.sh "${version}" "build/${target}/rshellcheck"
-      - uses: &upload actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: &upload actions/upload-artifact@v7
         with:
           name: binary-${{ matrix.target }}
           path: build/
@@ -128,7 +128,7 @@ jobs:
     env: { "${{ insert }}": "${{ needs.plan.outputs }}" }
     steps:
       - *checkout
-      - uses: &download actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - uses: &download actions/download-artifact@v8
         with: { pattern: "binary-*-apple-darwin", path: build, merge-multiple: true }
       - run: |
           oldest=$(sed -n 's/^MACOSX_DEPLOYMENT_TARGET = "\(.*\)"$/\1/p' .cargo/config.toml)
@@ -178,7 +178,7 @@ jobs:
       - run: mkdir "${RUNNER_TEMP}/source"
           && tar -xzf "dist/rshellcheck-${label}-source.tar.gz"
           -C "${RUNNER_TEMP}/source" --strip-components=1
-      - uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+      - uses: anchore/sbom-action@v0.24.4
         env:
           SYFT_SOURCE_NAME: rshellcheck
           SYFT_SOURCE_VERSION: ${{ needs.plan.outputs.label }}
@@ -232,7 +232,7 @@ jobs:
           github-token: ${{ github.token }}
       - run: .github/release/release.sh identity
       - id: provenance
-        uses: &attest actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        uses: &attest actions/attest@v4
         with: { subject-path: dist/* }
       - id: sbom
         uses: *attest
@@ -259,10 +259,10 @@ jobs:
       - *checkout
       - *payload
       - &buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        uses: docker/setup-buildx-action@v4.4.1
       - &login
         if: env.PUSH_IMAGES == 'true'
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        uses: docker/login-action@v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}

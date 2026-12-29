@@ -36,7 +36,7 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Checkout repository
-        uses: &CO actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        uses: &CO actions/checkout@v7
         with: { persist-credentials: false }
       - parallel:
           - name: actionlint (preview action)
@@ -70,7 +70,7 @@ jobs:
         run: rustup toolchain install
 
       - name: Check formatting
-        uses: kjanat/kprint-check@dba421fd570d9b83e93b6d90e04cc746fadd7507 # v4
+        uses: kjanat/kprint-check@v4
 
       - name: Clippy
         run: cargo lint
@@ -94,7 +94,7 @@ jobs:
           echo "release=$(rustc --version --verbose | awk '/^release:/ { print $2 }')" >> "${GITHUB_OUTPUT}"
 
       - name: Cache cargo
-        uses: &CA actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        uses: &CA actions/cache@v6
         env: { CACHE_PREFIX: "${{ format('{0}-{1}-cargo-{2}', runner.os, runner.arch, steps.rust.outputs.release) }}" }
         with:
           path: |
@@ -122,7 +122,7 @@ jobs:
       - name: Setup Haskell
         if: &NoCacheHit steps.oracle.outputs.cache-hit != 'true'
         id: haskell
-        uses: haskell-actions/setup@9f3ac506801e8cf9661c4418b85eac599d33e426 # v2
+        uses: haskell-actions/setup@v2
         with: { ghc-version: "${{ env.ghc-version }}" }
 
       - name: Cache Haskell build
@@ -179,7 +179,7 @@ jobs:
       # the artifact is a whole report, and a comparison that ran and left none gets a warning here.
       - name: Keep the sanctioned real scripts
         if: ${{ !cancelled() && steps.real.conclusion != 'skipped' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: actions/upload-artifact@v7
         with:
           name: sanctioned-real-scripts
           path: ${{ runner.temp }}/sanctioned-real-scripts.txt
