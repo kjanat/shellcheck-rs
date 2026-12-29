@@ -1279,7 +1279,8 @@ impl Parser {
     }
 
     /// Whether the body of a `select` starts right after the name. Upstream wants a separator
-    /// before it. Each shell with a `select` takes `select x do`, and the others stop at the `do`.
+    /// before it. Each shell with a `select` takes `select x do`. For the others it is a command,
+    /// and they stop at the `done`.
     async fn body_of_a_select_ahead(&mut self, stk: &mut Stk) -> bool {
         self.parse_dialect.has(Feature::SelectKeyword)
             && (self.peek() == Some('{') || self.whole_keyword_ahead(stk, "do").await)

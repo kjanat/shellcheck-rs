@@ -1592,7 +1592,7 @@ mod coproc_glob_dollar_tests {
                 assert_eq!(fatal_notes(&script), [], "{script:?}");
             }
         }
-        // dash and busybox have no `select`, and stop at the `do`.
+        // dash and busybox have no `select`, and stop at the `done`.
         for shell in ["dash", "busybox"] {
             let script = format!("# shellcheck shell={shell}\nselect x do b; done\n");
             assert_ne!(fatal_notes(&script), [], "{script:?}");

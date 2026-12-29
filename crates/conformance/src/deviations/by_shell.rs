@@ -15,9 +15,9 @@ use crate::oracle::Oracle;
 
 /// The codes that depend on the shell, beside SC3001 to SC3099. The tests of the port that run every
 /// shell have an example of each.
-const CODES: [i64; 31] = [
+const CODES: [i64; 32] = [
     1051, 1053, 1059, 1065, 2023, 2028, 2051, 2072, 2073, 2074, 2079, 2111, 2112, 2113, 2122, 2168,
-    2170, 2176, 2180, 2206, 2207, 2240, 2245, 2255, 2257, 2325, 2326, 2332, 2338, 2339, 2341,
+    2170, 2176, 2180, 2206, 2207, 2240, 2245, 2255, 2257, 2317, 2325, 2326, 2332, 2338, 2339, 2341,
 ];
 
 /// The shells of which both tools know something.
