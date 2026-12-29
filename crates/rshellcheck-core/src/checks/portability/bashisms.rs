@@ -535,7 +535,7 @@ fn check_echo(p: &Parameters, words: &[Token], out: &mut Out) {
         return;
     };
     if taken.is_empty() {
-        warn_msg(out, p, arg.id(), 3037, "echo flags are");
+        warn_unlisted(out, p, arg.id(), 3037, "echo flags are", |_| false);
     } else if !letters.chars().all(|c| taken.contains(c)) {
         let taken: Vec<String> = taken.chars().map(|c| format!("-{c}")).collect();
         let taken = taken.join(" and ");
@@ -1735,6 +1735,21 @@ mod tests {
             ),
         ] {
             assert_eq!(shells_with(code, script), without, "SC{code}: {script}");
+        }
+    }
+
+    /// `echo -e a` prints `a` in FreeBSD 14.5 and 15.1 and in NetBSD 10.2 and 11.0, and `-e a` in the others.
+    #[test]
+    fn echo_takes_flags_in_the_sh_of_freebsd_and_netbsd() {
+        for (dialect, is_reported) in [
+            (Dialect::FreebsdSh, false),
+            (Dialect::NetbsdSh, false),
+            (Dialect::Bosh, true),
+            (Dialect::Yash, true),
+        ] {
+            let name = dialect.name();
+            let reported = crate::test_support::shells_with(name, 3037, "echo -e a");
+            assert_eq!(!reported.is_empty(), is_reported, "{name}");
         }
     }
 
