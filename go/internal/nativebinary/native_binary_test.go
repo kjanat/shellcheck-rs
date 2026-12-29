@@ -479,9 +479,14 @@ func TestEnsureWaitsForAnotherInstaller(t *testing.T) {
 	if err := os.WriteFile(lock, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
+	// Like the installer, put the binary in place in one step: `ensure` returns as soon as it exists.
+	written := filepath.Join(rel.dir, "written")
+	if err := os.WriteFile(written, []byte("installed elsewhere"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	go func() {
 		time.Sleep(300 * time.Millisecond)
-		os.WriteFile(rel.binary(), []byte("installed elsewhere"), 0o755)
+		os.Rename(written, rel.binary())
 		os.Remove(lock)
 	}()
 	binary, err := rel.ensure(fake.server.Client())
