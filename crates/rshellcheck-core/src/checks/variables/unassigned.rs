@@ -701,6 +701,24 @@ mod tests {
         ));
     }
 
+    /// What bash 5.2 and 5.3 print for the variable: a local one inherits the text of a name reference,
+    /// and stands for no other variable.
+    #[test]
+    fn a_local_that_inherits_a_reference_sets_no_other_variable() {
+        for (function, is_unset) in [
+            ("f() { ref=value; }", false),
+            ("f() { local -I ref; ref=value; }", true),
+            (
+                "shopt -s localvar_inherit; f() { local ref; ref=value; }",
+                true,
+            ),
+        ] {
+            let script = format!("declare -n ref=missing; {function}; f; echo \"$missing\"");
+            let is_reported = tree_emits(check_unassigned_references, &script);
+            assert_eq!(is_reported, is_unset, "{script}");
+        }
+    }
+
     #[test]
     fn bats_run_unassigned_references() {
         for (script, expected) in [

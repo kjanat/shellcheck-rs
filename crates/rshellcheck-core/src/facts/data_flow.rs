@@ -861,6 +861,28 @@ fn remove_properties(props: &BTreeSet<CFVariableProp>, state: &VariableState) ->
     }
 }
 
+/// What a local variable gets from the one with this state that it hides. Of a variable that stands for
+/// another one, that is the name of the other one, as a text.
+fn inherited(hidden: &VariableState) -> VariableState {
+    let reference = BTreeSet::from([CFVariableProp::CFVPReference]);
+    let is_reference = |props: &BTreeSet<_>| props.is_superset(&reference);
+    let mut state = remove_properties(&reference, hidden);
+    let props = &hidden.variable_properties;
+    if props.iter().any(is_reference) {
+        let name = VariableValue {
+            literal_value: None,
+            space_status: SpaceStatus::SpaceStatusClean,
+            numerical_status: NumericalStatus::NumericalStatusUnknown,
+        };
+        state.variable_value = if props.iter().all(is_reference) {
+            name
+        } else {
+            merge_variable_value(&state.variable_value, &name)
+        };
+    }
+    state
+}
+
 const fn merge_space_status(a: SpaceStatus, b: SpaceStatus) -> SpaceStatus {
     use SpaceStatus::SpaceStatusClean;
     use SpaceStatus::SpaceStatusDirty;
@@ -1738,7 +1760,7 @@ impl<'g> Ctx<'g> {
             None,
         );
         if own.is_none() {
-            let hidden = self.read_variable(name);
+            let hidden = inherited(&self.read_variable(name));
             let start = if inherits.is_some() {
                 hidden
             } else {
