@@ -2062,7 +2062,8 @@ impl<'g> Ctx<'g> {
         } = before.variable_value;
         let has_a_text = literal_value.is_some_and(|text| text != LiteralText::EMPTY)
             || numerical_status == NumericalStatus::NumericalStatusDefinitely;
-        if !has_a_text {
+        // An array with a text in one element can have none in another.
+        if !has_a_text || *value == CFValue::CFValueArray {
             let after = self.written_state(name, value, &before.variable_properties, writer);
             self.write_variable(name, merge_variable_state(&before, &after));
         }

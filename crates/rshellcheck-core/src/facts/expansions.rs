@@ -123,22 +123,27 @@ pub fn get_braced_modifier(dialect: Dialect, s: &str) -> String {
 /// What follows the index in `text`, where it starts with one. An index can hold brackets in pairs.
 #[must_use]
 pub fn after_an_index(text: &str) -> &str {
-    let mut depth = 0;
+    if !text.starts_with('[') {
+        return text;
+    }
+    after_the_brackets(text, &mut 0).unwrap_or(text)
+}
+
+/// What follows the bracket in `text` that closes the first of the `depth` open ones.
+fn after_the_brackets<'a>(text: &'a str, depth: &mut usize) -> Option<&'a str> {
     let mut chars = text.char_indices();
     while let Some((at, c)) = chars.next() {
         match c {
-            '[' => depth += 1,
-            ']' => depth -= 1,
+            '[' => *depth += 1,
+            ']' if *depth <= 1 => return Some(&text[at + 1..]),
+            ']' => *depth -= 1,
             '\\' => {
                 chars.next();
             }
             _ => {}
         }
-        if depth == 0 {
-            return if c == ']' { &text[at + 1..] } else { text };
-        }
     }
-    text
+    None
 }
 
 /// The matches of `[_a-zA-Z][_a-zA-Z0-9]*`, with the letters of the dialect.
@@ -175,8 +180,10 @@ pub(crate) fn get_offset_references(dialect: Dialect, mods: &str) -> Vec<String>
         .map_or_else(Vec::new, |m| variable_names_in(dialect, m.as_str()))
 }
 
-/// The text behind the sign of `${name-text}`, `${name=text}` or `${name+text}`, also with a `:`.
+/// The text behind the sign of `${name-text}`, `${name=text}` or `${name+text}`, also with a `:` or
+/// an index.
 pub(crate) struct OtherText<'a> {
+    pub(crate) has_index: bool,
     pub(crate) sign: char,
     /// The literal text that it starts with, and what stands behind that.
     pub(crate) start: &'a str,
@@ -190,14 +197,28 @@ impl<'a> OtherText<'a> {
             InnerToken::T_NormalWord(parts) => &parts[..],
             _ => std::slice::from_ref(op),
         };
-        let (first, parts) = parts.split_first()?;
-        let InnerToken::T_Literal(text) = &*first.inner else {
-            return None;
+        let (first, mut parts) = parts.split_first()?;
+        let literal = |part: &'a Token| match &*part.inner {
+            InnerToken::T_Literal(text) => Some(text.as_str()),
+            _ => None,
         };
-        let modifier = text.strip_prefix(name)?;
+        let mut modifier = literal(first)?.strip_prefix(name)?;
+        let has_index = modifier.starts_with('[');
+        if has_index {
+            let mut depth = 0;
+            let mut after = after_the_brackets(modifier, &mut depth);
+            // An index can hold expansions and quotes.
+            while after.is_none() {
+                let (part, others) = parts.split_first()?;
+                parts = others;
+                after = literal(part).and_then(|text| after_the_brackets(text, &mut depth));
+            }
+            modifier = after?;
+        }
         let modifier = modifier.strip_prefix(':').unwrap_or(modifier);
         let sign = modifier.chars().next().filter(|c| "-=+".contains(*c))?;
         Some(Self {
+            has_index,
             sign,
             start: &modifier[1..],
             parts,

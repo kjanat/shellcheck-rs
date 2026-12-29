@@ -547,9 +547,9 @@ fn texts_of_an_expansion(params: &Parameters, t: &Token, op: &Token, scope: Scop
     let modifier = get_braced_modifier(dialect, &text);
     let mut texts = other_texts(params, op, &name, scope);
     // `${n:+text}` never gives what the variable holds.
-    if !modifier.trim_start_matches(':').starts_with('+') {
-        let after = after_an_index(&modifier).len();
-        let index = modifier[..modifier.len() - after].strip_prefix('[');
+    let after = after_an_index(&modifier);
+    if !after.trim_start_matches(':').starts_with('+') {
+        let index = modifier[..modifier.len() - after.len()].strip_prefix('[');
         let index = index.and_then(|index| index.strip_suffix(']'));
         let with_index = |index: &str| {
             let state = params.state_before(t);

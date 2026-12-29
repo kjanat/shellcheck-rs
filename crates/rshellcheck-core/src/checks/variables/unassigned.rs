@@ -748,4 +748,34 @@ mod tests {
             );
         }
     }
+
+    /// Each script with the variable that bash has set, and the one that it hasn't.
+    #[test]
+    fn the_other_text_can_stand_behind_an_index() {
+        for (script, set, unset) in [
+            (r#"arr=(b); printf -v "${arr[0]:+a}" %s v"#, "a", "b"),
+            (r#"arr=(b); i=0; printf -v "${arr[$i]:+a}" %s v"#, "a", "b"),
+            (r#"arr=(b); i=0; printf -v "${arr[${i}]+a}" %s v"#, "a", "b"),
+            (
+                r#"arr=(b); printf -v "${arr[${arr[0]:+0}]:+a}" %s v"#,
+                "a",
+                "b",
+            ),
+            (
+                r#"declare -A arr=([k]=b); printf -v "${arr[k]+a}" %s v"#,
+                "a",
+                "b",
+            ),
+            (r#"arr=(b); printf -v "${arr[1]:-a}" %s v"#, "a", "c"),
+            (r#": "${a[0]:=x}""#, "a", "b"),
+            (r#"i=0; : "${a[$i]=x}""#, "a", "b"),
+        ] {
+            let warns_about = |name| {
+                let script = format!("#!/bin/bash\n{script}; echo \"${{{name}[0]}}\"");
+                tree_emits(check_unassigned_references, &script)
+            };
+            assert!(!warns_about(set), "{script}: {set}");
+            assert!(warns_about(unset), "{script}: {unset}");
+        }
+    }
 }

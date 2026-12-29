@@ -140,4 +140,23 @@ mod tests {
             "#!/bin/sh\nPIPESTATUS=foo"
         ));
     }
+
+    /// In bash, each of these scripts makes `x` an array.
+    #[test]
+    fn a_default_for_an_element_makes_an_array() {
+        for script in [
+            r#": "${x[1]:=b}"; echo "$x""#,
+            r#"x=a; : "${x[1]:=b}"; echo "$x""#,
+            r#"i=1; : "${x[$i]=b}"; x=new; echo "${x[@]}""#,
+        ] {
+            assert!(tree_emits(check_array_without_index, script), "{script}");
+        }
+        for script in [
+            r#": "${x:=b}"; echo "$x""#,
+            r#"x=a; echo "${x[1]:-b}"; echo "$x""#,
+            r#": "${x[1]:=b}"; echo "${x[1]}""#,
+        ] {
+            assert!(!tree_emits(check_array_without_index, script), "{script}");
+        }
+    }
 }

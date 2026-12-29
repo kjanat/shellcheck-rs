@@ -340,10 +340,12 @@ fn get_modified_variables(dialect: Dialect, t: &Token) -> Vec<(Token, Token, Str
 
         T_DollarBraced { op, .. } => {
             let name = get_braced_reference(dialect, &oversimplify_concat(op));
-            if OtherText::of(op, &name).is_some_and(|text| text.sign == '=') {
-                vec![own(name, DataString(SourceFrom(vec![op.clone()])))]
-            } else {
-                vec![]
+            let source = || SourceFrom(vec![op.clone()]);
+            match OtherText::of(op, &name) {
+                Some(text) if text.sign != '=' => vec![],
+                Some(text) if text.has_index => vec![own(name, DataArray(source()))],
+                Some(_) => vec![own(name, DataString(source()))],
+                None => vec![],
             }
         }
 

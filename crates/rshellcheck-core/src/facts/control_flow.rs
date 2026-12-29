@@ -1473,10 +1473,14 @@ impl Builder {
         let Some(text) = OtherText::of(op, &reference).filter(|text| text.sign == '=') else {
             return total_read;
         };
-        let start = CFStringPart::CFStringLiteral(text.start.to_string());
-        let parts = text.parts.iter();
-        let parts = parts.flat_map(|part| token_to_parts(self.dialect, part));
-        let value = CFValue::CFValueComputed(id, std::iter::once(start).chain(parts).collect());
+        let value = if text.has_index {
+            CFValue::CFValueArray
+        } else {
+            let start = CFStringPart::CFStringLiteral(text.start.to_string());
+            let parts = text.parts.iter();
+            let parts = parts.flat_map(|part| token_to_parts(self.dialect, part));
+            CFValue::CFValueComputed(id, std::iter::once(start).chain(parts).collect())
+        };
         let write = apply_single(id, CFEffect::CFWriteDefault(reference, value));
         let write = self.new_node_range(write);
         self.link_range(total_read, write)
