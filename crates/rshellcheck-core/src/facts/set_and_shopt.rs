@@ -272,7 +272,12 @@ mod tests {
 
     #[test]
     fn set_with_the_name_of_an_option() {
-        use Dialect::{Bash, Dash, Ksh, Mksh, Yash, Zsh};
+        use Dialect::Bash;
+        use Dialect::Dash;
+        use Dialect::Ksh;
+        use Dialect::Mksh;
+        use Dialect::Yash;
+        use Dialect::Zsh;
         for (dialect, script, is_on) in [
             (Ksh, "set --errexit", true),
             (Yash, "set --errexit a", true),
