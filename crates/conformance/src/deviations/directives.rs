@@ -10,24 +10,24 @@ use rshellcheck_core::script::parser::parse_script_ignoring_disables;
 use rshellcheck_core::script::tree::InnerToken;
 
 use super::CARRIAGE_RETURN;
-use super::Deviation;
-use super::Lines;
 use super::agree_or_explain;
 use super::answer_for_a_twin;
 use super::answer_in_the_dialect;
-use super::blanks_for;
-use super::carriage_return_at;
-use super::carriage_returns_behind_backslashes;
-use super::carriage_returns_in_directives;
-use super::directive_in;
-use super::is_disabled;
+use super::carriage_returns::blanks_for;
+use super::carriage_returns::carriage_return_at;
+use super::carriage_returns::carriage_returns_behind_backslashes;
+use super::carriage_returns::carriage_returns_in_directives;
+use super::carriage_returns::directive_in;
+use super::carriage_returns::with_blanks_from;
+use super::carriage_returns::with_text_at;
+use super::classes::Deviation;
+use super::dialects::is_disabled;
+use super::dialects::parsed_root;
+use super::dialects::port_dialect;
+use super::dialects::shell_accepts;
+use super::dialects::shell_hint;
+use super::lines::Lines;
 use super::oracle_on_a_twin;
-use super::parsed_root;
-use super::port_dialect;
-use super::shell_accepts;
-use super::shell_hint;
-use super::with_blanks_from;
-use super::with_text_at;
 use crate::CommentKey;
 use crate::oracle::Oracle;
 
@@ -336,7 +336,7 @@ struct Findings {
 }
 
 impl Findings {
-    fn of(directive: &Misplaced, keys: &[CommentKey]) -> Self {
+    pub fn of(directive: &Misplaced, keys: &[CommentKey]) -> Self {
         let mut found = Self::default();
         for k in keys.iter().filter(|k| directive.holds(k)) {
             let list = match k.code {
@@ -520,8 +520,8 @@ pub(super) fn without_a_command(
 #[cfg(test)]
 mod tests {
     use super::super::sanctioned;
-    use super::super::tests::assert_a_false_parse_error;
-    use super::super::tests::ids;
+    use super::super::testing::assert_a_false_parse_error;
+    use super::super::testing::ids;
     use super::*;
 
     #[test]

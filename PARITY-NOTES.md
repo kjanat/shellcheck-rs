@@ -1512,6 +1512,42 @@ twin has `coproc ""LIST (echo hi)`, or braces around the body where there is no 
 
 ---
 
+### 25. A quoted closing bracket, or a plain one as operand, ends the parse
+
+**Reproduce**
+
+```sh
+cat > quoted.sh <<'EOF'
+a=$1
+[ "$a" = b "]" && echo $a
+EOF
+bash quoted.sh b; dash quoted.sh b; shellcheck -s bash quoted.sh
+```
+
+**What the shells do.** Both print `b`, and so do ksh and zsh. `[` is an ordinary command that wants
+`]` as its last word, and the shell removes the quotes before it runs a command. So `"]"`, `']'` and
+`\]` all end the test. In `[ "$a" = "]" ]` and `[ "$a" = ] ]` the first one is not the last word, and is
+an operand. Bash, ksh, busybox, mksh and zsh compare only the last word with `]`, and dash its first
+character. In `[[ .. ]]` the end is a keyword, and bash refuses a quoted one.
+
+**You get**
+
+```
+-:2:1: error: Couldn't parse this test expression. Fix to allow more checks. [SC1073]
+-:2:12: error: Expected test to end here (don't wrap commands in []/[[]]). Fix any mentioned problems and try again. [SC1072]
+```
+
+**What's wrong.** The parser reads the quoted bracket as one more operand, and takes any plain one for
+the end. The rest of the file gets no check.
+
+**Port: fixed, not reproduced.** Deviation `upstream-false-parse-error`. The port takes the last word of
+`[ .. ]` for its end when it is `"]"`, `']'` or `\]`. For `[[ .. ]]` it still gives upstream's error.
+
+The harness asks as in item 16. The twin has a plain bracket in the same column: `[ "$a" = b   ]`. For
+a plain one as operand it is `[ "$a" = "]" ]`.
+
+---
+
 ## Consistent but surprising
 
 ### 6. An error positioned inside quotes that were never quotes
