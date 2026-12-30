@@ -20,6 +20,7 @@ jobs:
         with: { persist-credentials: false }
 
       - name: Print the recorded runs per message and shell
+        shell: bash
         run: python3 .github/scripts/shell-table.py validity
           | tee -a "${GITHUB_STEP_SUMMARY}"
           | tee "${RUNNER_TEMP}/table.md"
