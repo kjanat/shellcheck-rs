@@ -63,7 +63,8 @@ manifest_version() {
 # plan: the version, label and targets of a build. Without RELEASE_COMMIT the label names a development version.
 plan() {
 	local version commit label
-	version=$(manifest_version) commit=$(git rev-parse HEAD) label=${version}
+	version=$(manifest_version)
+	commit=$(git rev-parse HEAD) label=${version}
 	if [[ -n ${RELEASE_COMMIT:-} ]]; then verified "${commit}"; else label+=-dev.${commit::12}; fi
 	printf '%s\n' "version=${version}" "label=${label}" "commit=${commit}" \
 		"matrix=$(jq -c '{include: [.[].target | {target: ., runner: (if test("windows") then (if startswith("aarch64") then "windows-11-vs2026-arm" else "windows-2025-vs2026" end)
@@ -95,7 +96,8 @@ plan_publication() {
 		# After a failed registry the release is still a draft, and one registry can be repaired from the files of the run.
 		[[ (-n ${run} && ${REGISTRY:?} != all) || $(gh release view "${tag}" --json isDraft,isImmutable --jq '.isDraft == false and .isImmutable') == true ]] || fail "${tag} is no immutable published release"
 	else
-		version=$(manifest_version) commit=$(git rev-parse HEAD) tag=rshellcheck-v${version}
+		version=$(manifest_version)
+		commit=$(git rev-parse HEAD) tag=rshellcheck-v${version}
 		[[ ${GITHUB_REF:?} == "refs/tags/${tag}" ]] || fail "the tag must be ${tag}"
 		for module in go bindings/wasm/go; do
 			[[ $(git rev-parse "refs/tags/${module}/v${version}^{commit}") == "${commit}" ]] || fail "${module}/v${version} must tag ${commit}"

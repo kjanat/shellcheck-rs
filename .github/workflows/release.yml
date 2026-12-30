@@ -174,7 +174,7 @@ jobs:
   release:
     name: Publish GitHub release
     needs: [plan, draft, images, npm, pypi]
-    if: github.event_name == 'push'
+    if: ${{ !cancelled() && needs.draft.result == 'success' && needs.images.result == 'success' && needs.npm.result == 'success' && needs.pypi.result == 'success' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions: { contents: write }
@@ -186,7 +186,7 @@ jobs:
     outputs:
       promoted: ${{ steps.promote.outputs.promoted }}
     needs: [plan, npm, pypi, images, release]
-    if: ${{ !cancelled() && !failure() && needs.npm.result == 'success' && (inputs.registry == 'npm' || (needs.pypi.result == 'success' && needs.images.result == 'success')) && !contains(needs.plan.outputs.label, '-') }}
+    if: ${{ !cancelled() && !failure() && needs.npm.result == 'success' && (inputs.registry == 'npm' || (needs.pypi.result == 'success' && needs.images.result == 'success')) && (github.event_name != 'push' || needs.release.result == 'success') && !contains(needs.plan.outputs.label, '-') }}
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     environment: npm

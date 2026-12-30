@@ -301,6 +301,13 @@ gh workflow run release.yml --repo kjanat/shellcheck-rs --ref "$release_tag" \
   -f publish_existing="$release_tag" -f registry=all
 ```
 
+This needs a published release. When a registry job failed and the release is still a draft,
+rerunning the failed jobs no longer works either. Check the draft and publish it first:
+
+```sh
+gh release edit "$release_tag" --repo kjanat/shellcheck-rs --draft=false
+```
+
 A package that is built again can differ from the first one, as the wheel and the
 source distribution of `rshellcheck-wasm` do. A registry job fails when the
 registry already holds such a file with other contents. It overwrites nothing.
