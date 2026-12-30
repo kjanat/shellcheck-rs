@@ -33,6 +33,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with: { persist-credentials: false }
+      - name: Install browser deps
+        background: true
+        id: browser-install
+        run: npm run install:browser --workspace=@kjanat/rshellcheck-wasm -- --with-deps
       - name: Install Rust
         run: rustup toolchain install && rustup target add wasm32-unknown-unknown
       - uses: actions/setup-node@v7
@@ -66,10 +70,9 @@ jobs:
       - name: Go parity and cancellation
         working-directory: bindings/wasm/go
         run: go test -race -v ./...
+      - wait: [browser-install]
       - name: Browser worker parity
-        run: |
-          npm run install:browser --workspace=@kjanat/rshellcheck-wasm -- --with-deps
-          npm run test:browser
+        run: npm run test:browser
       - name: Assemble library
         run: |
           mkdir -p dist/wasm
