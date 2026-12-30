@@ -1107,7 +1107,12 @@ impl Parser {
     /// Whether a word is next that starts with a plain `]` and is an operand, as in `[ "$a" = ] ]`:
     /// the bracket that ends the test still comes.
     async fn has_a_bracket_as_operand(&mut self, stk: &mut Stk, single: bool) -> bool {
+        let starts_a_word = self
+            .idx
+            .checked_sub(1)
+            .is_some_and(|before| [' ', '\t', '\n'].contains(&self.input[before]));
         single
+            && starts_a_word
             && self.peek() == Some(']')
             && self
                 .peek_at(1)
@@ -2066,6 +2071,13 @@ mod tests {
             r#"[ "$a" = ] ] >/dev/null"#,
         ] {
             assert!(is_ok(script, Parser::read_condition_command), "{script}");
+        }
+    }
+
+    #[test]
+    fn a_bracket_behind_an_operator_or_the_opening_one_is_no_operand() {
+        for script in ["[-n] $c ]", "[]] -e o ]"] {
+            assert!(!is_ok(script, Parser::read_condition), "{script}");
         }
     }
 
