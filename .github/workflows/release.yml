@@ -219,7 +219,7 @@ jobs:
     if: needs.plan.outputs.publish == 'true' && github.repository == 'kjanat/shellcheck-rs'
     runs-on: ubuntu-26.04
     timeout-minutes: 10
-    permissions: { contents: write, id-token: write, attestations: write }
+    permissions: { contents: read, id-token: write, attestations: write }
     env: { "${{ insert }}": "${{ needs.plan.outputs }}" }
     steps:
       - *checkout
@@ -242,7 +242,15 @@ jobs:
       - env:
           PROVENANCE: ${{ steps.provenance.outputs.bundle-path }}
           SBOM: ${{ steps.sbom.outputs.bundle-path }}
-        run: .github/release/release.sh github_release "${PROVENANCE}" "${SBOM}"
+        run: .github/release/release.sh bundles "${PROVENANCE}" "${SBOM}"
+      - uses: kjanat/beepboop/actions/begin@v1
+        with: { stream: rshellcheck }
+      - uses: kjanat/beepboop/actions/publish-tagged-release@v1
+        with:
+          changelog: CHANGELOG.md
+          asset-directory: dist
+          title: rshellcheck ${{ needs.plan.outputs.label }}
+          prerelease: ${{ contains(needs.plan.outputs.label, '-') }}
 
   # Without a release to publish, `publish` is skipped and the images are only built.
   images:
