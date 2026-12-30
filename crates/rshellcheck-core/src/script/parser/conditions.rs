@@ -1572,7 +1572,8 @@ impl Parser {
             if single {
                 stk.run(|stk| self.read_redirect_list(stk)).await?;
             }
-            let is_substitution = self.peek_at(1) == Some('(') && self.peek() != Some('(');
+            let is_substitution =
+                matches!(self.peek(), Some('<' | '>')) && self.peek_at(1) == Some('(');
             match self.peek() {
                 None | Some('\n' | ';') => return Err(()),
                 Some(c) if is_operator(c) && !is_substitution => {
