@@ -6,11 +6,10 @@ use crate::checks::finding::Out;
 use crate::checks::finding::info;
 use crate::checks::finding::warn;
 use crate::facts::context::Parameters;
-use crate::facts::one_sided_variables::names_that_are_set;
+use crate::facts::misspelled_names::KnownNames;
 use crate::facts::one_sided_variables::variables_only_read;
 use crate::facts::variables::ALL_HIDDEN;
 use crate::facts::variables::Hidden;
-use crate::script::names::is_variable_name;
 use crate::script::tree::Token;
 use crate::shells::known_commands::COMMON_COMMANDS;
 
@@ -31,14 +30,17 @@ pub fn check_unassigned_references_impl(
     out: &mut Out,
     include_globals: bool,
 ) {
-    unassigned_references_except(params, root, ALL_HIDDEN, out, include_globals);
+    let meant_by = KnownNames::meant_by;
+    unassigned_references_where(params, root, ALL_HIDDEN, meant_by, out, include_globals);
 }
 
-/// SC2153 and SC2154, where only what `hidden` counts sets a variable without its name.
-pub fn unassigned_references_except(
-    params: &Parameters,
+/// SC2153 and SC2154, where only what `hidden` counts sets a variable without its name, and `meant_by`
+/// tells which variable a name in capitals is a misspelling of.
+pub fn unassigned_references_where<'a>(
+    params: &'a Parameters,
     root: &Token,
     hidden: Hidden,
+    meant_by: impl Fn(&KnownNames<'a>, &str) -> Option<&'a str>,
     out: &mut Out,
     include_globals: bool,
 ) {
@@ -46,18 +48,14 @@ pub fn unassigned_references_except(
     if found.is_empty() {
         return;
     }
-    let written_vars: Vec<String> = names_that_are_set(params)
-        .into_iter()
-        .filter(|name| is_variable_name(params.dialect, name))
-        .map(str::to_string)
-        .collect();
+    let names = KnownNames::of(params);
     for (var, place) in &found {
         if include_globals || is_local(var) {
             // SC2154
             let optional_tip = if COMMON_COMMANDS.contains(&var.as_str()) {
                 format!(" (for output from commands, use \"$({var} ...)\" )")
             } else {
-                get_best_match(var, &written_vars)
+                closest_name(var, &names.set)
                     .map_or_else(String::new, |m| format!(" (did you mean '{m}'?)"))
             };
             warn(
@@ -68,7 +66,7 @@ pub fn unassigned_references_except(
             );
         } else {
             // SC2153
-            if let Some(m) = get_best_match(var, &written_vars) {
+            if let Some(m) = meant_by(&names, var) {
                 info(
                     out,
                     place.id(),
@@ -92,9 +90,11 @@ fn match_score(var: &str, candidate: &str) -> usize {
     }
 }
 
-fn get_best_match(var: &str, written_vars: &[String]) -> Option<String> {
+/// The name that is one or two letters away from `var`.
+#[must_use]
+pub fn closest_name<'a>(var: &str, written_vars: &[&'a str]) -> Option<&'a str> {
     // sortBy (comparing snd) is stable; keep first-min by original order.
-    let mut best: Option<(&String, usize)> = None;
+    let mut best: Option<(&'a str, usize)> = None;
     for x in written_vars {
         let score = match_score(var, x);
         match &best {
@@ -105,7 +105,7 @@ fn get_best_match(var: &str, written_vars: &[String]) -> Option<String> {
     let (m, score) = best?;
     let l = m.chars().count();
     let good = (l > 3 && score <= 1) || (l > 7 && score <= 2);
-    if good { Some(m.clone()) } else { None }
+    good.then_some(m)
 }
 
 // Levenshtein distance (`dist`)

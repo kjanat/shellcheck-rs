@@ -1,16 +1,16 @@
 //! Tests `[ .. ]` that both tools find wrong, where the oracle stops and the shell runs a command
 //! with the name `[`.
 
-use super::Deviation;
-use super::Edit;
-use super::Lines;
-use super::Place;
 use super::agree_or_explain;
 use super::answer_in_the_dialect;
-use super::columns_after_edits;
-use super::moved_to;
+use super::classes::Deviation;
+use super::empty_negations::moved_to;
+use super::lines::Lines;
+use super::spellings::Edit;
+use super::spellings::Place;
+use super::spellings::columns_after_edits;
+use super::spellings::with_edits;
 use super::times;
-use super::with_edits;
 use crate::CommentKey;
 use crate::oracle::Oracle;
 

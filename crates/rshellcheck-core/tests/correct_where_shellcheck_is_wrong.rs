@@ -1193,7 +1193,7 @@ fn a_test_without_a_place_for_its_operator_still_does_not_parse() {
     }
 }
 
-/// For bash only a whole word `]]` ends a test, and `-foo` is a word where an operator is behind it.
+/// For bash only a whole word `]]` or `]` ends a test, and `-foo` is a word where an operator is behind it.
 #[test]
 fn a_test_can_have_words_that_look_like_its_end_or_an_operator() {
     for script in [
@@ -1213,6 +1213,7 @@ fn a_test_can_have_words_that_look_like_its_end_or_an_operator() {
         "[[ -foo == \"$1\" ]]",
         "[[ ! -foo =~ ^$1 ]]",
         "[[ -foo -ef ]x ]]",
+        "[ $1 == ]x ]",
     ] {
         assert!(is_analysed(Shell::Bash, script), "{script}");
     }
@@ -1220,7 +1221,58 @@ fn a_test_can_have_words_that_look_like_its_end_or_an_operator() {
     assert_eq!(codes(Shell::Bash, script), [2050, 2086]);
 }
 
-/// Bash refuses each of these but the last two, which are commands. Upstream's errors stay for all.
+/// The `]` behind the substitution belongs to `echo`.
+#[test]
+fn a_bracket_outside_a_substitution_does_not_end_the_test_in_it() {
+    for script in [
+        "echo $( [ ] ) ]",
+        "echo $( [ $1 ] ) ]",
+        "( [ $1 ] ) && echo ]",
+        "[ $1 = ] -o $1 = $(echo a; echo b) ]",
+    ] {
+        assert!(is_analysed(Shell::Bash, script), "{script}");
+        assert!(is_analysed(Shell::Dash, script), "{script}");
+    }
+}
+
+/// The parenthesis is the text that `$1` stands for.
+#[test]
+fn a_parenthesis_in_an_expansion_does_not_end_the_test() {
+    for script in [
+        "[ a] != ${1:-)} ]",
+        "[ $1 = ] -o a = ${1:-)} ]",
+        "[ $1 = ] -o a = `echo ')'` ]",
+    ] {
+        assert!(is_analysed(Shell::Bash, script), "{script}");
+        assert!(is_analysed(Shell::Dash, script), "{script}");
+    }
+}
+
+/// The file of a redirection is no argument of `[`.
+#[test]
+fn a_file_with_the_name_of_a_bracket_does_not_end_the_test() {
+    for script in [
+        "[ $1 ! ] 2> \"]\"",
+        "[ ! ] 2> \"]\"",
+        "[ ] 2> \"]\"",
+        "[ $1 ] < \"]\"",
+        "[ $1 = ] ] 2> \"]\"",
+        "[ $1 = ] 2>&1 ]",
+        "[ $1 = ] 2> x ]",
+        "[ a] = a] > - ]",
+    ] {
+        assert!(is_analysed(Shell::Bash, script), "{script}");
+        assert!(is_analysed(Shell::Dash, script), "{script}");
+    }
+}
+
+/// The second backslash is text, so the line feed ends the command.
+#[test]
+fn a_bracket_on_the_line_below_two_backslashes_closes_no_test() {
+    assert!(!is_analysed(Shell::Bash, "[ $1 = x \\\\\n]"));
+}
+
+/// Bash refuses each of these but the last one. Upstream's errors stay for all.
 #[test]
 fn a_test_with_such_a_word_in_another_place_still_does_not_parse() {
     for script in [
@@ -1234,7 +1286,6 @@ fn a_test_with_such_a_word_in_another_place_still_does_not_parse() {
         "[[ -y ]]x ]]",
         "[[ -e == $1 ]]",
         "[[ -y ==\n$1 ]]",
-        "[ $1 == ]x ]",
     ] {
         assert!(!is_analysed(Shell::Bash, script), "{script}");
     }
@@ -2836,6 +2887,11 @@ fn a_word_in_a_test_can_end_with_brackets() {
         "[[ $x = a]] ]]",
         "[[ a] = $x ]]",
         "[[ a]] = $x ]]",
+        "[[ a] == a] && ( x ) ]]",
+        "[[ a] == a] &&( x ) ]]",
+        "[[ a] == b ||( x ) ]]",
+        "[[ a] != <(:) ]]",
+        "[[ ( a] == a] ) || ( x && y ) ]]",
         "[[ $x = [[:alpha:]] ]]",
         "[[ $x = b[[:alpha:]] ]]",
         "[[ $x = b[[:alpha:]]] ]]",

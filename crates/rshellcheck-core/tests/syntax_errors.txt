@@ -78,10 +78,10 @@
     eq "$b" ]&& echo a
 ---
   [ "$a" $operator "$b" ']' && [ "$a" $operator "$b" \]
-> ^ SC1072 UnreadableTest, the shell goes on
+> no error
 ---
   [ "$a" $operator "$b" "]"
-> ^ SC1072 UnreadableTest, the shell goes on
+> no error
 ---
   if [[ $a \
       != $b ]]; then echo a; fi

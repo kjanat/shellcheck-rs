@@ -32,7 +32,7 @@ for it. Put code where it fits best: the map only shows where it is today.
 - Each upstream `prop_` becomes a `#[test] fn prop_<sameCamelName>()` in the
   `tests` module of the file holding the check. Keep upstream numbering.
 - Rust-only regressions use a descriptive snake_case name in the same module.
-- A deviation class in `deviations.rs` carries two negative tests: a shifted
+- A deviation class carries two negative tests: a shifted
   span and an unrelated extra finding both break the sanction.
 
 ## Documents
@@ -52,7 +52,7 @@ for it. Put code where it fits best: the map only shows where it is today.
 
 Rules:
 
-- The PARITY-NOTES header lists every class id in `deviations.rs`. Adding a
+- The PARITY-NOTES header lists every class id in `deviations/classes.rs`. Adding a
   class updates the header and adds a section.
 - A port bug gets a GitHub issue.
 - A snapshot change ships in the same commit as the behaviour change, with
@@ -66,7 +66,7 @@ date with its changes. We don't copy its mistakes.
 
 - A false alarm, a missed bug or a refused valid script is a bug here too, also
   when ShellCheck has it. Run the script in the shell to find out who is right.
-- Record the difference as a class in `deviations.rs`, so that the comparison
+- Record the difference as a deviation class, so that the comparison
   still finds the ones nobody meant to make.
 - Where both are right, keep ShellCheck's codes, messages, spans and order.
 
@@ -81,7 +81,8 @@ A deviation class is a predicate, never a list of scripts.
 
 ## Adding a sanctioned deviation
 
-1. Add a `Deviation` const and a predicate in `deviations.rs`. The predicate
+1. Add a `Deviation` const in `deviations/classes.rs`, and a predicate in the file
+   under `deviations/` for that subject. The predicate
    checks that all remaining findings equal the oracle's and fails closed
    when evidence is missing.
 2. Add the two negative tests.

@@ -643,9 +643,7 @@ impl Parser {
             // token left off -- before the outer one rewinds -- so that is
             // where the error lands.
             let takes_spacing = self.peek() != Some('}');
-            for _ in 0..n {
-                self.bump();
-            }
+            self.bump_by(n);
             // The comment that the spacing behind the keyword can end with is no directive.
             if takes_spacing && self.at_annotation_prefix() {
                 let _ = self.read_comment();
@@ -668,9 +666,7 @@ impl Parser {
         let n = self.keyword_len(stk).await?;
         let takes_spacing = self.peek() != Some('}');
         let m = self.mark();
-        for _ in 0..n {
-            self.bump();
-        }
+        self.bump_by(n);
         if takes_spacing {
             self.spacing();
         }
@@ -959,9 +955,7 @@ impl Parser {
         let m = self.mark();
         // try { string "coproc"; spacing1 }
         if let Some(length) = self.split_coproc() {
-            for _ in 0..length {
-                self.bump();
-            }
+            self.bump_by(length);
         } else if self.string("coproc").is_err() {
             self.reset(m);
             return Err(());
@@ -2591,9 +2585,7 @@ impl Parser {
             (Some('>'), _) => (InnerToken::T_Greater, 1),
             _ => return None,
         };
-        for _ in 0..len {
-            self.bump();
-        }
+        self.bump_by(len);
         let id = self.next_id_between(start, self.pos());
         Some(Token::new(id, inner))
     }
@@ -2874,9 +2866,7 @@ impl Parser {
             }
             if ends_at_a_parenthesis && let Some(length) = length_before_a_parenthesis(hd, &line) {
                 self.reset(line_start);
-                for _ in 0..length {
-                    self.bump();
-                }
+                self.bump_by(length);
                 read.end = Some(self.pos());
                 return read;
             }

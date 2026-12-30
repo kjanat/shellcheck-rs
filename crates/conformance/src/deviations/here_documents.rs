@@ -4,19 +4,19 @@
 //! `((..))`, and ends it at a line with the end token only. The shell reads many constructs to
 //! their close first, and a substitution can close before the text starts or without an end token.
 
-use super::Deviation;
-use super::HERE_DOCUMENT_TEXT;
-use super::Lines;
 use super::agree_or_explain;
 use super::answer_in_the_dialect;
-use super::arguments_to_parse;
+use super::classes::Deviation;
+use super::classes::HERE_DOCUMENT_TEXT;
 use super::codes;
+use super::dialects::arguments_to_parse;
+use super::dialects::interpreter;
+use super::dialects::shell_accepts;
+use super::dialects::shell_hint;
 use super::equal_scripts::order;
 use super::except;
 use super::index_at_column;
-use super::interpreter;
-use super::shell_accepts;
-use super::shell_hint;
+use super::lines::Lines;
 use super::times;
 use crate::CommentKey;
 use crate::oracle::Oracle;
@@ -588,8 +588,8 @@ impl TwinWriter<'_> {
 #[cfg(test)]
 mod tests {
     use super::super::sanctioned;
-    use super::super::tests::ids;
-    use super::super::tests::key;
+    use super::super::testing::ids;
+    use super::super::testing::key;
     use super::*;
 
     fn twin(script: &str, shell: Option<&str>, place: EndToken) -> Option<(String, Vec<TwinLine>)> {
