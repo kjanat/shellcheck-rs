@@ -32,7 +32,7 @@ jobs:
           query: '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("## 🐚"))) | .id'
           comments: repos/${{ github.repository }}/issues/${{ github.event.pull_request.number }}/comments
           commentsId: repos/${{ github.repository }}/issues/comments
-          table: ${{ runner.temp }}
+          table: ${{ runner.temp }}/table.md
         run: |
           id="$(gh api --paginate "${comments}" --jq "${query}" | tail -n 1)"
           if [[ -n "${id}" ]]; then gh api --method PATCH "${commentsId}/${id}" -F body=@"${table}" --silent
