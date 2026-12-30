@@ -21,12 +21,12 @@ use rshellcheck_core::script::tree::Id;
 use rshellcheck_core::script::tree::InnerToken;
 use rshellcheck_core::script::tree::Token;
 
-use super::Deviation;
 use super::FATAL_PARSE_CODES;
-use super::Lines;
 use super::agree_or_explain;
+use super::classes::Deviation;
+use super::dialects::shell_hint;
+use super::lines::Lines;
 use super::oracle_on_a_twin;
-use super::shell_hint;
 use crate::CommentKey;
 use crate::oracle::Oracle;
 
@@ -331,7 +331,7 @@ struct Places<'a> {
 }
 
 impl<'a> Places<'a> {
-    fn of(script: &'a str, edited: &'a str, edits: &Edits) -> Self {
+    pub fn of(script: &'a str, edited: &'a str, edits: &Edits) -> Self {
         let (mut from, mut to) = (0, 0);
         let mut changed = Vec::new();
         for (&(start, end), text) in &edits.0 {
@@ -930,9 +930,9 @@ fn unicode_operators(
 #[cfg(test)]
 mod tests {
     use super::super::sanctioned;
-    use super::super::tests::answering;
-    use super::super::tests::ids;
-    use super::super::tests::key;
+    use super::super::testing::answering;
+    use super::super::testing::ids;
+    use super::super::testing::key;
     use super::*;
 
     /// Both tools' findings on a script.

@@ -4,11 +4,11 @@
 
 use rshellcheck_core::Dialect;
 
-use super::Lines;
+use super::dialects::port_dialect;
+use super::dialects::runs_in;
 use super::equal_scripts::order;
+use super::lines::Lines;
 use super::oracle_on_a_twin;
-use super::port_dialect;
-use super::runs_in;
 use super::times;
 use crate::CommentKey;
 use crate::oracle::Oracle;

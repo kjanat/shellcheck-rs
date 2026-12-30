@@ -7,10 +7,10 @@ use rshellcheck_core::script::literals::get_literal_string;
 use rshellcheck_core::script::tree::InnerToken;
 use rshellcheck_core::script::tree::Token;
 
-use super::Lines;
 use super::by_shell::is_a_name;
+use super::dialects::port_parameters;
+use super::lines::Lines;
 use super::oracle_on_a_twin;
-use super::port_parameters;
 use super::times;
 use crate::CommentKey;
 use crate::oracle::Oracle;
@@ -159,4 +159,65 @@ fn without_locals(script: &str, filename: &str, shell: Option<&str>, name: &str)
         twin.replace_range(command.start..end, &lines.join("\n"));
     }
     Some(twin)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::deviations::codes;
+    use crate::deviations::sanctioned;
+    use crate::deviations::testing::both;
+    use crate::deviations::testing::ids;
+    use crate::deviations::testing::key;
+
+    /// The value of a `local` that a function only reads can be any text.
+    #[test]
+    fn a_number_in_the_local_of_a_caller_needs_a_twin_without_the_local() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        let shell = Some("bash");
+        for (script, expected) in [
+            (
+                "get() { b=$((1)); echo $b; }\nset_it() { local b=$1; get; echo \"$b\"; }\n",
+                true,
+            ),
+            (
+                "get() { b=$((1)); echo ${b}; }\nset_it() { local b; get; echo \"$b\"; }\n",
+                true,
+            ),
+            (
+                "get() { echo $b; }\nset_it() { local b=$1; get; echo \"$b\"; }\n",
+                false,
+            ),
+            // The function leaves the text of the script as it is.
+            ("b='a b'\nf() { local b=1; }\nf\necho $b\n", false),
+            ("f() { b='a b'; local b=1; }\nf\necho $b\n", false),
+            // The `local` has two lines, and what stands below it stays there.
+            (
+                "f() {\n  local \\\n    b=$1 \\\n    c\n  c=$b\n  echo $b\n}\nf \"$1\"\n",
+                false,
+            ),
+        ] {
+            let (port, oracle) = both(script, shell, &runner);
+            let quotes = |keys: &[CommentKey]| codes(keys).contains(&2086);
+            assert!(quotes(&oracle), "{script}");
+            assert_eq!(quotes(&port), !expected, "{script}");
+            let mut silent = port;
+            silent.retain(|key| key.code != 2086);
+            let classes = |port: &[CommentKey], runner| {
+                ids(&sanctioned(script, "-", shell, port, &oracle, runner))
+            };
+            let expected = expected.then_some("locals-of-a-caller");
+            let expected: Vec<_> = expected.into_iter().collect();
+            assert_eq!(classes(&silent, Some(&runner)), expected, "{script}");
+            assert_eq!(classes(&silent, None), [""; 0], "{script}");
+            let unrelated = [&silent[..], &[key(9999)]].concat();
+            assert_eq!(classes(&unrelated, Some(&runner)), [""; 0], "{script}");
+            let mut shifted = oracle.clone();
+            let is_it = |key: &&mut CommentKey| key.code == 2086;
+            shifted.iter_mut().find(is_it).expect("a finding").column += 1;
+            assert_eq!(classes(&shifted, Some(&runner)), [""; 0], "{script}");
+        }
+    }
 }
