@@ -10,11 +10,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - name: Checkout repository
-        uses: &CO actions/checkout@v7
+      - &checkout
+        name: Checkout repository
+        uses: actions/checkout@v7
         with: { persist-credentials: false }
 
-      - &installRust
+      - &rust
         name: Install Rust
         run: rustup toolchain install
 
@@ -25,21 +26,23 @@ jobs:
     name: Package crates
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env: { locked: "${{ case(vars.LOCKED == 'true', '--locked', '') }}" }
     steps:
-      - name: Checkout repository
-        uses: *CO
-        with: { persist-credentials: false }
-
-      - *installRust
+      - *checkout
+      - *rust
 
       - name: Package core and CLI
-        run: cargo package --locked --package rshellcheck-core --package rshellcheck
+        run: cargo package ${{ env.locked }}
+          --package rshellcheck-core
+          --package rshellcheck
 
       - name: Build public library docs
         env: { RUSTDOCFLAGS: "-D warnings" }
-        run: cargo doc --locked --no-deps --lib -p rshellcheck-core -p rshellcheck
+        run: cargo doc --no-deps --lib ${{ env.locked }}
+          -p rshellcheck-core
+          -p rshellcheck
 
       - name: Test core docs
-        run: |
-          tar -xzf target/package/rshellcheck-core-*.crate -C "${RUNNER_TEMP}"
-          cargo test --doc --locked --manifest-path "${RUNNER_TEMP}"/rshellcheck-core-*/Cargo.toml
+        run: tar -xzf target/package/rshellcheck-core-*.crate -C "${RUNNER_TEMP}";
+          cargo test --doc --manifest-path "${RUNNER_TEMP}"/rshellcheck-core-*/Cargo.toml
+          ${{ env.locked }}
