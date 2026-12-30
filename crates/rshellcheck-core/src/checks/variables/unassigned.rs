@@ -91,6 +91,7 @@ fn match_score(var: &str, candidate: &str) -> usize {
 }
 
 /// The name that is one or two letters away from `var`.
+#[must_use]
 pub fn closest_name<'a>(var: &str, written_vars: &[&'a str]) -> Option<&'a str> {
     // sortBy (comparing snd) is stable; keep first-min by original order.
     let mut best: Option<(&'a str, usize)> = None;
