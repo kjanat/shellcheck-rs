@@ -69,18 +69,7 @@
             "pkg:cargo/rshellcheck-core",
             "pkg:cargo/rshellcheck"
           ],
-          "needs": ["observe-release"],
-          "needsJobs": {
-            "observe-release": [
-              "plan",
-              "check",
-              "build",
-              "macos",
-              "bindings",
-              "assemble",
-              "registry-payload"
-            ]
-          },
+          "needs": ["release"],
           "setup": {
             "commands": "beepboop publish",
             "credentials": {
@@ -88,7 +77,7 @@
             }
           }
         },
-        "observe-release": {
+        "publish": {
           "file": "release.yml",
           "mode": "observe",
           "ref": "refs/tags/rshellcheck-v*",
@@ -135,7 +124,7 @@
             "prefix": "rshellcheck-v"
           },
           "setup": {
-            "job": "promote",
+            "job": "tag",
             "tagPrefix": "rshellcheck-v"
           }
         }

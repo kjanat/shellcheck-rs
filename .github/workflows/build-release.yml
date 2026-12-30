@@ -1,0 +1,213 @@
+name: Build rshellcheck
+run-name: Build the release files for ${{ github.head_ref || github.ref_name }}
+
+on:
+  # Every pull request: the `master` ruleset requires these jobs, and a job
+  # that a path filter skips never reports.
+  pull_request: null
+  workflow_dispatch: null
+  workflow_call:
+    inputs:
+      source:
+        description: Commit to release (blank builds the checkout as a development version)
+        type: string
+        required: true
+
+permissions: { contents: read }
+concurrency:
+  group: "build-release-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}"
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+defaults: { run: { shell: "bash -euo pipefail {0}" } }
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  plan:
+    name: Plan release
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      label: ${{ steps.plan.outputs.label }}
+      commit: ${{ steps.plan.outputs.commit }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - &checkout
+        uses: actions/checkout@v7
+        with: { persist-credentials: false, fetch-depth: 0, ref: "${{ inputs.source }}" }
+      - id: plan
+        env: { RELEASE_COMMIT: "${{ inputs.source }}" }
+        run: .github/release/release.sh plan
+
+  check:
+    name: Rust tests and snapshot
+    needs: plan
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - *checkout
+      - uses: actions/cache@v6
+        with:
+          path: &cargoCache |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: release-check-${{ hashFiles('Cargo.lock', '.cargo/**', 'crates/**') }}
+          restore-keys: release-check-
+      - run: cargo test --workspace --locked --lib --bins
+      - run: cargo run --release --locked -p conformance -- snapshot
+
+  build:
+    name: ${{ matrix.target }}
+    needs: plan
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix: "${{ fromJSON(needs.plan.outputs.matrix) }}"
+    env:
+      ${{ insert }}: ${{ matrix }} # yes this is valid, stfu.
+      ${{ insert }}: ${{ needs.plan.outputs }}
+      ANDROID_SDK_ACCEPT_LICENSES: "1"
+      MISE_ENV: release
+      MISE_ENABLE_TOOLS: "${{ case(contains(matrix.target, 'android'), 'cross,android-sdk', contains(matrix.target, 'darwin'), 'cargo-zigbuild,zig', 'cross') }}"
+    steps:
+      - *checkout
+      - &mise
+        uses: kjanat/mise-action@v6
+      - &target
+        run: rustup toolchain install && rustup target add "${target:-wasm32-unknown-unknown}"
+      - uses: actions/cache@v6
+        with:
+          path: *cargoCache
+          key: release-${{ matrix.target }}-${{ hashFiles('Cargo.lock', '.cargo/**', 'crates/**') }}
+          restore-keys: release-${{ matrix.target }}-
+      - run: .github/release/release.sh build "${target}"
+      - name: Smoke-test on FreeBSD
+        if: contains(matrix.target, 'freebsd')
+        uses: vmactions/freebsd-vm@v1.6.2
+        with:
+          release: "15.1"
+          envs: target version
+          copyback: false
+          run: sh .github/release/smoke.sh "${version}" "build/${target}/rshellcheck"
+      - uses: &upload actions/upload-artifact@v7
+        with:
+          name: binary-${{ matrix.target }}
+          path: build/
+          if-no-files-found: error
+          retention-days: 7
+
+  macos:
+    name: Smoke-test on macOS
+    needs: [plan, build]
+    runs-on: macos-26
+    timeout-minutes: 10
+    env: { "${{ insert }}": "${{ needs.plan.outputs }}" }
+    steps:
+      - *checkout
+      - uses: &download actions/download-artifact@v8
+        with: { pattern: "binary-*-apple-darwin", path: build, merge-multiple: true }
+      - run: |
+          oldest=$(sed -n 's/^MACOSX_DEPLOYMENT_TARGET = "\(.*\)"$/\1/p' .cargo/config.toml)
+          for target in aarch64-apple-darwin x86_64-apple-darwin; do
+            vtool -show-build "build/${target}/rshellcheck" | grep -E "^ *minos ${oldest:?}$"
+            chmod +x "build/${target}/rshellcheck"
+            .github/release/smoke.sh "${version}" "build/${target}/rshellcheck"
+          done
+
+  bindings:
+    name: Package bindings
+    needs: plan
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    env: { MISE_ENABLE_TOOLS: "node,npm,python,uv" }
+    steps:
+      - *checkout
+      - *mise
+      - *target
+      - run: cargo build --release --locked -p rshellcheck-wasm --target wasm32-unknown-unknown
+      - run: npm run test:native
+      - run: .github/release/release.sh bindings
+      - uses: *upload
+        with:
+          name: bindings
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
+
+  assemble:
+    name: Verify release files
+    needs: [plan, check, build, macos, bindings]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    env:
+      ${{ insert }}: ${{ needs.plan.outputs }}
+      MISE_ENABLE_TOOLS: node,npm,python,uv
+    steps:
+      - *checkout
+      - *mise
+      - uses: *download
+        with: { pattern: "binary-*", path: build, merge-multiple: true }
+      - uses: *download
+        with: { name: bindings, path: dist }
+      - run: .github/release/release.sh assemble
+      - run: mkdir "${RUNNER_TEMP}/source"
+          && tar -xzf "dist/rshellcheck-${label}-source.tar.gz"
+          -C "${RUNNER_TEMP}/source" --strip-components=1
+      - uses: anchore/sbom-action@v0.24.4
+        env:
+          SYFT_SOURCE_NAME: rshellcheck
+          SYFT_SOURCE_VERSION: ${{ needs.plan.outputs.label }}
+        with:
+          path: ${{ runner.temp }}/source
+          format: spdx-json
+          syft-version: v1.54.0
+          output-file: dist/source.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+          dependency-snapshot: false
+      - run: .github/release/release.sh sums "${RUNNER_TEMP}/source/Cargo.lock"
+      - uses: *upload
+        with:
+          name: rshellcheck-${{ needs.plan.outputs.label }}
+          path: dist/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  images:
+    name: Package container images
+    needs: [plan, assemble]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    env: { "${{ insert }}": "${{ needs.plan.outputs }}" }
+    steps:
+      - *checkout
+      - &payload
+        uses: *download
+        with:
+          name: rshellcheck-${{ needs.plan.outputs.label }}
+          path: dist
+      - uses: docker/setup-buildx-action@v4.4.1
+      - run: .github/release/release.sh images false
+
+  wheel:
+    name: Wheel on ${{ matrix.runner }}
+    needs: [plan, assemble]
+    strategy: { fail-fast: false, matrix: { runner: [ubuntu-26.04, windows-2025, macos-26] } }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    env: { "${{ insert }}": "${{ needs.plan.outputs }}", MISE_ENABLE_TOOLS: "python,uv" }
+    steps:
+      - *checkout
+      - *mise
+      - name: Install Bash
+        # macOS has Bash 3.2, and release.sh needs 4.4.
+        if: runner.os == 'macOS'
+        run: brew install bash
+      - *payload
+      - run: .github/release/release.sh wheel_test
