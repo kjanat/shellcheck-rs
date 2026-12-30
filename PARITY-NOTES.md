@@ -13,7 +13,7 @@ port's findings for a twin of the script that it does parse),
 `arrays-by-flow`, `interpreter-path-typo`, `upstream-function-tail-cd`,
 `completed-statement-notes`, `unclosed-test-quote`, `env-split-shebang`,
 `variables-of-rc-common`, `added-dialect`, `stable-trap-variables`, `equal-constants`,
-`variables-by-name`, `variables-of-commands`, `by-shell`, `backticks-over-lines`, `brace-list-with-a-dollar`,
+`variables-by-name`, `variables-of-commands`, `misspelled-name`, `by-shell`, `backticks-over-lines`, `brace-list-with-a-dollar`,
 `signal-only-cleanup-trap`, `refused-by-bash`, `refused-when-it-runs`, `split-keyword`,
 `braces-of-a-revision`, `locals-of-a-caller`, `guard-after-line-feed`, `bats-test-without-name`, `letters-outside-ascii`,
 `text-over-lines`, `short-escape`, `unicode-minus`, `late-here-document`,
@@ -2377,6 +2377,42 @@ function, a nameref, `eval`, `printf -v`, `read`, `${!name}` and an array of nam
 these warnings. Where only a subshell sets the variable, as in `(printf -v "$n" 5; echo "$x"); echo "$x"`,
 it warns at the first place that the subshell does not come to: the last `$x` here, which bash leaves
 empty. The harness accepts such a difference when `variables_by_name` in
+`crates/conformance/src/deviations/differences.rs` reports the same one.
+
+---
+
+## SC2153: two names that look alike
+
+```sh
+printf '%s\n' 'GIT_AUTHOR_DATE=now; echo "$GIT_AUTHOR_NAME"' | shellcheck -f gcc -s bash -
+printf '%s\n' 'VERSION=1; echo "$VERSOIN"' | shellcheck -f gcc -s bash -
+```
+
+```
+-:1:1: warning: GIT_AUTHOR_DATE appears unused. Verify use (or export if used externally). [SC2034]
+-:1:28: note: Possible misspelling: GIT_AUTHOR_NAME may not be assigned. Did you mean GIT_AUTHOR_DATE? [SC2153]
+```
+
+```
+-:1:1: warning: VERSION appears unused. Verify use (or export if used externally). [SC2034]
+```
+
+**What's wrong.** ShellCheck counts the letters that differ. `NAME` and `DATE` differ in two, and are two
+words. `VERSOIN` and `VERSION` differ in two as well, and one of them is no word. ShellCheck allows two only
+in a name of more than seven letters, so it warns about the first and not about the second.
+
+**Port: diverges.** Deviation `misspelled-name`. The port splits both names at each `_`. It warns where
+
+- the names are the same without the `_`, as `ISO_PATH` and `ISOPATH`,
+- one word has one typo, the script has that word nowhere else, and the name stands there once or twice, or
+- the name set has 12 letters or more and stands in the script three times or more, and the other one stands
+  there once and has one typo.
+
+A typo is one letter that is missing, added or another one, or two neighbours that are swapped. These are
+other names: `DISK1` and `DISK2` (digits), `USER` and `USERS` (a plural), `CFLAGS` and `FFLAGS` (the first
+letter), `ROOT` and `root` (capitals). The tip in SC2154 for a name with small letters is ShellCheck's.
+
+The harness accepts such a difference when `misspelled_names` in
 `crates/conformance/src/deviations/differences.rs` reports the same one.
 
 ---

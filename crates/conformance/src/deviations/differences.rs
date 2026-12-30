@@ -16,6 +16,7 @@ use rshellcheck_core::checks::finding::warn;
 use rshellcheck_core::checks::has_range_with_an_expansion;
 use rshellcheck_core::checks::indices_in_arrays_where;
 use rshellcheck_core::checks::two_constants;
+use rshellcheck_core::checks::unassigned_references_by_distance;
 use rshellcheck_core::checks::unassigned_references_except;
 use rshellcheck_core::checks::unused_assignments_except;
 use rshellcheck_core::checks::variables_in_traps;
@@ -110,6 +111,15 @@ pub(super) fn variables_by_name(params: &Parameters) -> Difference {
             by_name: false,
             ..ALL_HIDDEN
         },
+    )
+}
+
+/// SC2153. The port looks for a typo, and ShellCheck counts the letters that differ.
+pub(super) fn misspelled_names(params: &Parameters) -> Difference {
+    Difference::between(
+        params,
+        |out| unassigned_references_except(params, &params.root, ALL_HIDDEN, out, false),
+        |out| unassigned_references_by_distance(params, &params.root, out),
     )
 }
 

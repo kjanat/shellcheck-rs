@@ -68,6 +68,12 @@ pub const VARIABLES_BY_NAME: Deviation = Deviation {
            and upstream only sees the names that stand in the script as variables",
 };
 
+pub const MISSPELLED_NAME: Deviation = Deviation {
+    id: "misspelled-name",
+    what: "the port gives SC2153 for a name with a typo, and upstream for any two names that differ in \
+           one or two letters",
+};
+
 pub const VARIABLES_OF_COMMANDS: Deviation = Deviation {
     id: "variables-of-commands",
     what: "the port knows more of the variables that a command sets or uses: behind `command`, in quotes, \
@@ -232,6 +238,7 @@ pub const CLASSES: &[&Deviation] = &[
     &VARIABLES_OF_RC_COMMON,
     &VARIABLES_BY_NAME,
     &VARIABLES_OF_COMMANDS,
+    &MISSPELLED_NAME,
     &STABLE_TRAP_VARIABLES,
     &BRACE_LIST_WITH_A_DOLLAR,
     &ARRAYS_BY_FLOW,
