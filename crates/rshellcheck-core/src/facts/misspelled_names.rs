@@ -64,28 +64,18 @@ impl<'a> KnownNames<'a> {
 
     /// Whether one word of the name has a typo, and the script has that word nowhere else.
     fn has_a_typo_in_a_word(&self, name: &str, other: &str) -> bool {
-        let (words, others) = (words_of(name), words_of(other));
-        if words.len() != others.len() {
-            return false;
-        }
-        let mut different = words
-            .iter()
-            .zip(&others)
-            .filter(|(word, other)| word != other);
-        let (Some((word, other)), None) = (different.next(), different.next()) else {
-            return false;
-        };
-        other.chars().count() >= SHORTEST_WORD
-            && is_one_typo(word, other)
-            && self.times_written(name) < OFTEN
-            && !self.is_written_elsewhere(word, name)
+        the_word_with_a_typo(name, other).is_some_and(|(word, other)| {
+            other.chars().count() >= SHORTEST_WORD
+                && self.times_written(name) < OFTEN
+                && !self.is_written_elsewhere(&word, name)
+        })
     }
 
     /// Whether the name is long, one typo away from the other, and stands there once where the other
     /// does often.
     fn is_a_rare_form(&self, name: &str, other: &str) -> bool {
         other.chars().count() >= LONG_NAME
-            && is_one_typo(name, other)
+            && the_word_with_a_typo(name, other).is_some()
             && self.times_written(name) == 1
             && self.times_written(other) >= OFTEN
     }
@@ -137,6 +127,20 @@ fn digits(name: &str) -> impl Iterator<Item = char> {
 /// `ISO_PATH` and `ISOPATH`.
 fn has_the_same_letters(name: &str, other: &str) -> bool {
     other.chars().count() >= SHORTEST_WORD && words_of(name).concat() == words_of(other).concat()
+}
+
+/// The only word that differs between the names, and the word it is a typo of.
+fn the_word_with_a_typo(name: &str, other: &str) -> Option<(String, String)> {
+    let (words, others) = (words_of(name), words_of(other));
+    if words.len() != others.len() {
+        return None;
+    }
+    let mut different = words
+        .into_iter()
+        .zip(others)
+        .filter(|(word, other)| word != other);
+    let pair = different.next()?;
+    (different.next().is_none() && is_one_typo(&pair.0, &pair.1)).then_some(pair)
 }
 
 /// The words of a name in capitals: `MY`, `FILE` and `NAME` for `MY_fileName`.
@@ -250,6 +254,20 @@ mod tests {
         assert!(tree_emits(check_unassigned_references, set_and_read_twice));
         let twice = format!("{once} $BUNDLE_REPO_URL");
         assert!(!tree_emits(check_unassigned_references, &twice));
+    }
+
+    #[test]
+    fn a_long_name_with_another_word_is_no_misspelling() {
+        for (set, read) in [
+            ("PROJECT_CFLAGS", "PROJECT_FFLAGS"),
+            ("BACKUP_USER_DIR", "BACKUP_USERS_DIR"),
+        ] {
+            let script = format!("{set}=1; echo ${set} ${set}; echo ${read}");
+            assert!(
+                !tree_emits(check_unassigned_references, &script),
+                "{script}"
+            );
+        }
     }
 
     #[test]
