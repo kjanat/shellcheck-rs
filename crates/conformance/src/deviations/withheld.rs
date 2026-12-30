@@ -6,6 +6,7 @@ use super::classes::BY_SHELL;
 use super::classes::Deviation;
 use super::classes::EQUAL_CONSTANTS;
 use super::classes::FUNCTION_TAIL_CD;
+use super::classes::MISSPELLED_NAME;
 use super::classes::SIGNAL_ONLY_CLEANUP_TRAP;
 use super::classes::STABLE_TRAP_VARIABLES;
 use super::classes::VARIABLES_BY_NAME;
@@ -66,6 +67,9 @@ pub const WITHHELD: &[(&Deviation, &[i64], OwnWarnings)] = &[
     (&VARIABLES_OF_COMMANDS, &VARIABLE_CODES, |params| {
         super::differences::variables_of_commands(params).withheld
     }),
+    (&MISSPELLED_NAME, &[2153], |params| {
+        super::differences::misspelled_names(params).withheld
+    }),
     (&FUNCTION_TAIL_CD, &[2164], |params| {
         super::differences::returned_directory_changes(params).withheld
     }),
@@ -89,6 +93,9 @@ pub const ADDED: &[(&Deviation, &[i64], OwnWarnings)] = &[
         &[2034, 2086, 2128, 2153, 2154, 2178, 2179, 2324],
         |params| super::differences::variables_of_commands(params).added,
     ),
+    (&MISSPELLED_NAME, &[2153], |params| {
+        super::differences::misspelled_names(params).added
+    }),
     (&FUNCTION_TAIL_CD, &[2164], |params| {
         super::differences::returned_directory_changes(params).added
     }),
@@ -361,6 +368,74 @@ mod tests {
         let oracle = crate::oracle_keys(&comments);
         assert!(codes(&oracle).contains(&2128));
         assert!(sanctioned(script, "-", None, &[], &oracle, None).is_empty());
+    }
+
+    /// ShellCheck takes the closest name, and knows no variable that `eval` sets.
+    #[test]
+    fn a_name_that_looks_alike_and_is_set_by_eval_is_sanctioned() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        let script =
+            "#!/bin/bash\nGIT_AUTHOR_DATE=1\neval 'GIT_AUTHOR_NAME=x'\necho \"$GIT_AUTHOR_NAME\"\n";
+        let (comments, _) = runner.check_one(script, None).expect("oracle runs");
+        let oracle = crate::oracle_keys(&comments);
+        let port = crate::port_keys(script, "-", None).expect("port");
+        assert!(codes(&oracle).contains(&2153));
+        assert!(!codes(&port).contains(&2153));
+        let classes = ids(&sanctioned(script, "-", None, &port, &oracle, None));
+        assert!(classes.contains(&"variables-by-name"), "{classes:?}");
+    }
+
+    #[test]
+    fn a_misspelled_name_is_sanctioned_at_its_place_only() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        let check = |script: &str| {
+            let (comments, _) = runner.check_one(script, None).expect("oracle runs");
+            let port = crate::port_keys(script, "-", None).expect("port");
+            (port, crate::oracle_keys(&comments))
+        };
+        for (script, withheld, added) in [
+            (
+                "#!/bin/bash\nGIT_AUTHOR_DATE=1\necho \"$GIT_AUTHOR_NAME\"\n",
+                1,
+                0,
+            ),
+            ("#!/bin/bash\nVERSION=1\necho \"$VERSOIN\"\n", 0, 1),
+            // ShellCheck means another variable.
+            (
+                "#!/bin/bash\nVERSION=1 VERSOIL=2\necho \"$VERSOIN\"\n",
+                1,
+                1,
+            ),
+        ] {
+            let (port, oracle) = check(script);
+            let sanctions = |port: &[CommentKey], oracle: &[CommentKey]| {
+                ids(&sanctioned(script, "-", None, port, oracle, None))
+            };
+            let count =
+                |keys: &[CommentKey]| codes(keys).iter().filter(|code| **code == 2153).count();
+            assert_eq!(
+                (count(&oracle), count(&port)),
+                (withheld, added),
+                "{script}"
+            );
+            let mut classes = sanctions(&port, &oracle);
+            classes.dedup();
+            assert_eq!(classes, ["misspelled-name"], "{script}");
+            let mut unrelated = oracle.clone();
+            unrelated.push(key(9999));
+            assert_eq!(sanctions(&port, &unrelated), [""; 0], "{script}");
+            let (mut port, mut oracle) = (port, oracle);
+            let shifted = if withheld > 0 { &mut oracle } else { &mut port };
+            let place = shifted.iter().position(|key| key.code == 2153);
+            shifted[place.expect("SC2153")].column += 1;
+            assert_eq!(sanctions(&port, &oracle), [""; 0], "{script}");
+        }
+        let (port, oracle) = check("#!/bin/bash\nVERSION=1\necho \"$VERSIO\"\n");
+        assert_eq!(port, oracle);
     }
 
     #[test]

@@ -10,18 +10,20 @@ use rshellcheck_core::checks::check_cleanup_traps;
 use rshellcheck_core::checks::check_plus_equals_number;
 use rshellcheck_core::checks::check_spacefulness_cfg;
 use rshellcheck_core::checks::check_unchecked_cd_pushd_popd;
+use rshellcheck_core::checks::closest_name;
 use rshellcheck_core::checks::directory_changes_unless;
 use rshellcheck_core::checks::finding::Out;
 use rshellcheck_core::checks::finding::warn;
 use rshellcheck_core::checks::has_range_with_an_expansion;
 use rshellcheck_core::checks::indices_in_arrays_where;
 use rshellcheck_core::checks::two_constants;
-use rshellcheck_core::checks::unassigned_references_except;
+use rshellcheck_core::checks::unassigned_references_where;
 use rshellcheck_core::checks::unused_assignments_except;
 use rshellcheck_core::checks::variables_in_traps;
 use rshellcheck_core::facts::command_effects::get_modified_variable_command;
 use rshellcheck_core::facts::context::Parameters;
 use rshellcheck_core::facts::context::make_parameters_as;
+use rshellcheck_core::facts::misspelled_names::KnownNames;
 use rshellcheck_core::facts::places::is_function_body;
 use rshellcheck_core::facts::returned_status::ends_with;
 use rshellcheck_core::facts::returned_status::is_followed_by_status_passthrough;
@@ -113,6 +115,29 @@ pub(super) fn variables_by_name(params: &Parameters) -> Difference {
     )
 }
 
+/// SC2153. The port looks for a typo, and ShellCheck counts the letters that differ.
+pub(super) fn misspelled_names(params: &Parameters) -> Difference {
+    Difference::between(
+        params,
+        |out| unassigned_references_with(params, ALL_HIDDEN, KnownNames::meant_by, out),
+        |out| unassigned_references_with(params, ALL_HIDDEN, closest_in_letters, out),
+    )
+}
+
+/// `getBestMatch`: ShellCheck takes the closest name for the one that is meant.
+fn closest_in_letters<'a>(names: &KnownNames<'a>, var: &str) -> Option<&'a str> {
+    closest_name(var, &names.set)
+}
+
+fn unassigned_references_with<'a>(
+    params: &'a Parameters,
+    hidden: Hidden,
+    meant_by: impl Fn(&KnownNames<'a>, &str) -> Option<&'a str>,
+    out: &mut Out,
+) {
+    unassigned_references_where(params, &params.root, hidden, meant_by, out, false);
+}
+
 /// Where SC2034, SC2153 and SC2154 differ from those of a port that only knows of `hidden`.
 fn variables_without(params: &Parameters, hidden: Hidden) -> Difference {
     Difference::between(
@@ -174,10 +199,15 @@ pub(super) fn arrays_by_flow(params: &Parameters) -> Difference {
     )
 }
 
-/// The SC2034, SC2153 and SC2154 of a script, where the port knows of `hidden`.
+/// The SC2034, SC2153 and SC2154 of a script, where the port knows of `hidden`. SC2153 is there as the
+/// port gives it and as ShellCheck does, so what is compared is only what each knows.
 fn check_variables_with(params: &Parameters, hidden: Hidden, out: &mut Out) {
     unused_assignments_except(params, &params.root, hidden, out);
-    unassigned_references_except(params, &params.root, hidden, out, false);
+    unassigned_references_with(params, hidden, KnownNames::meant_by, out);
+    let mut by_letters = Out::new();
+    unassigned_references_with(params, hidden, closest_in_letters, &mut by_letters);
+    by_letters.retain(|finding| !out.contains(finding));
+    out.extend(by_letters);
 }
 
 /// `isLastCommandInFunction`: whether the last command of a function in braces holds `t`, whatever

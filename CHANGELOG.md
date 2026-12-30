@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Changed
+
+- SC2153 looks for a typo in a name instead of counting the letters that differ. It now
+  reports `$VERSOIN` where the script sets `VERSION`, and no longer takes
+  `$GIT_AUTHOR_NAME` for a misspelling of `GIT_AUTHOR_DATE`.
+
 ### Fixed
 
 - A test with a quoted closing bracket, such as `[ "$a" = b "]"`, is no longer refused.
