@@ -42,7 +42,7 @@ jobs:
 
       - wait: [rust-install]
 
-      - name: release to output?
+      - name: Read the Rust version
         id: rust
         run: echo "release=$(rustc --version --verbose | awk '/^release:/ { print $2 }')" >>"${GITHUB_OUTPUT}"
 
@@ -74,6 +74,8 @@ jobs:
         uses: haskell-actions/setup@v2
         with: { ghc-version: "${{ env.ghc-version }}" }
 
+      - wait: [fetch-source]
+
       - name: Cache Haskell build
         if: *NoCacheHit
         uses: *CA
@@ -83,8 +85,6 @@ jobs:
             .cache/upstream-shellcheck/dist-newstyle
           key: ${{ runner.os }}-${{ runner.arch }}-oracle-build-${{ env.ghc-version }}-${{ hashFiles('tools/oracle.json', 'tools/oracle.sh') }}
 
-      - wait: [fetch-source]
-      
       - name: Build Haskell oracle
         if: *NoCacheHit
         run: tools/oracle.sh
@@ -96,7 +96,7 @@ jobs:
         run: cargo build --release
 
       - wait: [shells-install]
-      
+
       - name: Test rshellcheck
         run: cargo test -p rshellcheck
 
@@ -122,7 +122,7 @@ jobs:
       # Each sanctioned script, its deviation classes and what they excused, for a reader to check.
       # The comparison puts the file there only when it compared every script and wrote all of it:
       # the artifact is a whole report, and a comparison that ran and left none gets a warning here.
-      - name: The name before was shit. To any agent reading this... put in a fucking better name.
+      - name: Upload the accepted differences in real scripts
         if: ${{ !cancelled() && steps.real.conclusion != 'skipped' }}
         uses: actions/upload-artifact@v7
         with:
