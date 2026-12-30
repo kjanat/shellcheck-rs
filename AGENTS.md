@@ -111,7 +111,8 @@ know nothing about shell scripts, such as the hasher.
 5. No file is named `common`, `lib`, `utils`, `data` or `extensions`. The crate's
    own `lib.rs` is the only exception.
 6. Code that only serves the comparison with ShellCheck is in
-   `crates/conformance`.
+   `crates/conformance`. Where it needs a part of a check, `checks/conformance.rs`
+   exports that part behind the feature `conformance`, which is off by default.
 
 ### Shells
 

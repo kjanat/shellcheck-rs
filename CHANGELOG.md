@@ -7,6 +7,9 @@
 - SC2153 looks for a typo in a name instead of counting the letters that differ. It now
   reports `$VERSOIN` where the script sets `VERSION`, and no longer takes
   `$GIT_AUTHOR_NAME` for a misspelling of `GIT_AUTHOR_DATE`.
+- `rshellcheck_core::checks` no longer exports single checks and parts of them, such as
+  `check_unchecked_cd_pushd_popd` and `arrays_by_order`. They only serve the comparison with ShellCheck
+  and are now in `checks::conformance`, behind the feature `conformance`, which is off by default.
 
 ### Fixed
 

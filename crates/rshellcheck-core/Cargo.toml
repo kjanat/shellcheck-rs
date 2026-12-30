@@ -13,6 +13,11 @@ keywords               = ["bash", "lint", "shell", "shellcheck", "static-analysi
 categories             = ["development-tools", "parser-implementations"]
 include                = ["/src/**/*.rs", "/README.md", "/LICENSE"]
 
+[features]
+# The parts of checks that `crates/conformance` compares with ShellCheck. Not for other use: they can
+# change in any release.
+conformance = []
+
 [lib]
 name = "rshellcheck_core"
 path = "src/lib.rs"

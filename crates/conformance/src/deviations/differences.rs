@@ -2,24 +2,24 @@
 //!
 //! The port and ShellCheck read the same facts here. Each function names what the port knows more.
 
-use rshellcheck_core::checks::arrays_by_order;
-use rshellcheck_core::checks::brace_expansion_vars_where;
-use rshellcheck_core::checks::check_array_assignment_indices;
-use rshellcheck_core::checks::check_array_without_index;
-use rshellcheck_core::checks::check_cleanup_traps;
-use rshellcheck_core::checks::check_plus_equals_number;
-use rshellcheck_core::checks::check_spacefulness_cfg;
-use rshellcheck_core::checks::check_unchecked_cd_pushd_popd;
-use rshellcheck_core::checks::closest_name;
-use rshellcheck_core::checks::directory_changes_unless;
+use rshellcheck_core::checks::conformance::arrays_by_order;
+use rshellcheck_core::checks::conformance::brace_expansion_vars_where;
+use rshellcheck_core::checks::conformance::check_array_assignment_indices;
+use rshellcheck_core::checks::conformance::check_array_without_index;
+use rshellcheck_core::checks::conformance::check_cleanup_traps;
+use rshellcheck_core::checks::conformance::check_plus_equals_number;
+use rshellcheck_core::checks::conformance::check_spacefulness_cfg;
+use rshellcheck_core::checks::conformance::check_unchecked_cd_pushd_popd;
+use rshellcheck_core::checks::conformance::closest_name;
+use rshellcheck_core::checks::conformance::directory_changes_unless;
+use rshellcheck_core::checks::conformance::has_range_with_an_expansion;
+use rshellcheck_core::checks::conformance::indices_in_arrays_where;
+use rshellcheck_core::checks::conformance::two_constants;
+use rshellcheck_core::checks::conformance::unassigned_references_where;
+use rshellcheck_core::checks::conformance::unused_assignments_except;
+use rshellcheck_core::checks::conformance::variables_in_traps;
 use rshellcheck_core::checks::finding::Out;
 use rshellcheck_core::checks::finding::warn;
-use rshellcheck_core::checks::has_range_with_an_expansion;
-use rshellcheck_core::checks::indices_in_arrays_where;
-use rshellcheck_core::checks::two_constants;
-use rshellcheck_core::checks::unassigned_references_where;
-use rshellcheck_core::checks::unused_assignments_except;
-use rshellcheck_core::checks::variables_in_traps;
 use rshellcheck_core::facts::command_effects::get_modified_variable_command;
 use rshellcheck_core::facts::context::Parameters;
 use rshellcheck_core::facts::context::make_parameters_as;

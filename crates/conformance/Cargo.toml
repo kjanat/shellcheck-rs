@@ -14,7 +14,7 @@ actions-rs.workspace       = true
 clap.workspace             = true
 json-schema-sort.workspace = true
 rshellcheck                = { workspace = true, features = ["schema"] }
-rshellcheck-core.workspace = true
+rshellcheck-core           = { workspace = true, features = ["conformance"] }
 rshellcheck-wasm           = { workspace = true, features = ["schema"] }
 schemars.workspace         = true
 serde.workspace            = true
