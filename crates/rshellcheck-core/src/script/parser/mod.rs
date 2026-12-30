@@ -745,6 +745,13 @@ impl Parser {
         Some(c)
     }
 
+    /// [`Self::bump`] over so many characters.
+    fn bump_by(&mut self, characters: usize) {
+        for _ in 0..characters {
+            self.bump();
+        }
+    }
+
     const fn eof(&self) -> bool {
         self.idx >= self.input.len()
     }
@@ -926,9 +933,7 @@ impl Parser {
     /// with it rather than being dropped by the reading.
     pub(super) fn fail_past(&mut self, n: usize, message: &str) {
         self.fail_after(message, |p| {
-            for _ in 0..n {
-                p.bump();
-            }
+            p.bump_by(n);
         });
     }
 

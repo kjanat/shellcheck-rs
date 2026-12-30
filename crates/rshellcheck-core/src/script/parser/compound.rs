@@ -173,9 +173,7 @@ impl Parser {
         // "Unexpected ", which is where Parsec's error ends up.
         if let Some(n) = self.keyword_end(stk).await {
             let m = self.mark();
-            for _ in 0..n {
-                self.bump();
-            }
+            self.bump_by(n);
             // Inside `optional . lookAhead`, so the failure itself goes nowhere:
             // only its message and position survive.
             let _: PResult<()> = self.fail_recoverable("Unexpected ");
@@ -397,9 +395,7 @@ impl Parser {
         let failure = self.failure.clone();
         let pending = self.pending_heredocs.clone();
         let bodies = self.heredoc_bodies.len();
-        for _ in 0..offset {
-            self.bump();
-        }
+        self.bump_by(offset);
         let read = !self.allspacing(stk).await.is_empty();
         if !read {
             self.record_failure_as("Expected whitespace", true, true);
@@ -470,9 +466,7 @@ impl Parser {
     pub(super) async fn consume_keyword(&mut self, stk: &mut Stk, kw: &str) -> PResult<()> {
         let start = self.pos();
         if let Some(length) = self.split_keyword(kw) {
-            for _ in 0..length {
-                self.bump();
-            }
+            self.bump_by(length);
             self.keywords.push((start, self.pos()));
             return Ok(());
         }
@@ -480,9 +474,7 @@ impl Parser {
             self.warn_keyword_needs_space(kw);
         }
         if self.keyword_ahead(stk, kw).await {
-            for _ in 0..kw.chars().count() {
-                self.bump();
-            }
+            self.bump_by(kw.chars().count());
             self.keywords.push((start, self.pos()));
             Ok(())
         } else {
@@ -1375,9 +1367,7 @@ impl Parser {
         let brace_pos = line.rfind(" {").ok_or(())?;
         let name = line[..brace_pos].trim_end().to_string();
         // consume exactly name.chars().count() chars
-        for _ in 0..name.chars().count() {
-            self.bump();
-        }
+        self.bump_by(name.chars().count());
         self.spacing();
         let body = self.read_brace_group(stk).await?;
         let id = self.next_id_between(start, self.pos());
@@ -1922,9 +1912,7 @@ impl Parser {
                 // character it requires may be a line feed -- `function\nfoo\n{`
                 // is a function definition whose `{` is missing.
                 let end = if let Some((length, next)) = p.function_over_lines() {
-                    for _ in 0..length {
-                        p.bump();
-                    }
+                    p.bump_by(length);
                     let end = p.pos();
                     for _ in length..next {
                         p.bump();

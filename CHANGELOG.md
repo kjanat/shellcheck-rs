@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- A test with a quoted closing bracket, such as `[ "$a" = b "]"`, is no longer refused.
+  `[` is a command, and the shell removes the quotes before it runs one.
+
 ## [3.0.0] - 2026-12-29
 
 ### Added

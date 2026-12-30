@@ -4940,6 +4940,7 @@ fn spellings(script: &str, filename: &str, shell: Option<&str>) -> Option<Vec<Sp
         found.extend(coprocess_in_parentheses(token, &span));
         found.extend(test_as_a_command(token, &span));
         found.extend(redirection_in_a_test(&lines, token, &span));
+        found.extend(quoted_end_of_a_test(&lines, token, &span));
         found.extend(lone_exclamation_mark(&lines, token, &span));
         found.extend(arithmetic_for_upstream(token, &span));
         found.extend(words_with_a_bracket(&lines, token, &span));
@@ -5486,7 +5487,8 @@ fn test_as_a_command(
     let [bracket, .., end] = words.as_slice() else {
         return Vec::new();
     };
-    if !assignments.is_empty() || !is_bare(bracket, "[") || !is_bare(end, "]") {
+    let ends = rshellcheck_core::script::literals::get_literal_string(end);
+    if !assignments.is_empty() || !is_bare(bracket, "[") || ends.as_deref() != Some("]") {
         return Vec::new();
     }
     let place = span(bracket).zip(span(end));
@@ -5541,6 +5543,35 @@ fn redirection_in_a_test(
         })
     };
     places.map(spelling).collect()
+}
+
+/// `[ -n "$a"   ]` for `[ -n "$a" "]"`.
+fn quoted_end_of_a_test(
+    lines: &Lines,
+    token: &Token,
+    span: &impl Fn(&Token) -> Option<Span>,
+) -> Vec<Option<Spelling>> {
+    use rshellcheck_core::script::tree::InnerToken;
+    if !matches!(&*token.inner, InnerToken::T_Condition { .. }) {
+        return Vec::new();
+    }
+    let Some((start, end)) = span(token) else {
+        return vec![None];
+    };
+    let spellings = [("\\]", " ]"), ("\"]\"", "  ]"), ("']'", "  ]")];
+    let spelling = spellings.iter().find_map(|&(quoted, plain)| {
+        let at = (end.0, end.1 - width(quoted));
+        let is_written = lines.text_of((at, end)).is_some_and(|text| text == quoted);
+        is_written.then(|| Spelling {
+            probe: "[ 1 -eq 1 \"]\" && [ 1 -eq 1 ']' && [ 1 -eq 1 \\]\n".to_string(),
+            edits: vec![Edit::new(at, quoted, plain)],
+            advice: &[],
+            place: (start, end),
+            loses: Vec::new(),
+            follow: &[],
+        })
+    });
+    spelling.map(Some).into_iter().collect()
 }
 
 /// `[ x ]` for `[ ! ]`: a test of one word.
@@ -9984,6 +10015,25 @@ mod tests {
             port.retain(|key| key.code < 2000);
             let (comments, _) = runner.check_one(script, shell).expect("oracle runs");
             assert_eq!(port, crate::oracle_keys(&comments), "{script}");
+        }
+    }
+
+    /// The oracle answers for `[ "$1" = b   ]`.
+    #[test]
+    fn a_quoted_end_of_a_test_needs_the_oracles_answer_for_a_plain_one() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        for script in [
+            "if [ $1 = b \"]\"; then echo $x; fi\n",
+            "[ -n $1 ']' && echo $x\n",
+            "[ \"$1\" -gt 0 \\]; echo $x\n",
+            "[ $1 = b \"]\" >$f; echo $x\n",
+            "[ $1 $o 0 \"]\"; echo $x\n",
+        ] {
+            for shell in ["bash", "dash", "sh"] {
+                assert_only_the_exact_findings_are_sanctioned(&runner, shell, script);
+            }
         }
     }
 
