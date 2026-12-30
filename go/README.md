@@ -22,7 +22,7 @@ need neither `gh` nor network access.
   hooks:
     - id: actionlint-shellcheck
       additional_dependencies:
-        - github.com/kjanat/shellcheck-rs/go/v3/cmd/shellcheck@v3.0.0
+        - github.com/kjanat/shellcheck-rs/go/v3/cmd/shellcheck@v3.1.0
 ```
 
 actionlint looks for `shellcheck` on `PATH`, which is where `go install` puts

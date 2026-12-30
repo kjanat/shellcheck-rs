@@ -1,6 +1,6 @@
 {
 	"name": "@kjanat/rshellcheck",
-	"version": "3.0.0",
+	"version": "3.1.0",
 	"description": "Native Rust ShellCheck CLI",
 	"bugs": {
 		"url": "https://github.com/kjanat/shellcheck-rs/issues"
@@ -30,21 +30,21 @@
 		"README.md"
 	],
 	"optionalDependencies": {
-		"@rshellcheck/rshellcheck-android-arm": "3.0.0",
-		"@rshellcheck/rshellcheck-android-arm64": "3.0.0",
-		"@rshellcheck/rshellcheck-android-ia32": "3.0.0",
-		"@rshellcheck/rshellcheck-android-x64": "3.0.0",
-		"@rshellcheck/rshellcheck-darwin-arm64": "3.0.0",
-		"@rshellcheck/rshellcheck-darwin-x64": "3.0.0",
-		"@rshellcheck/rshellcheck-freebsd-ia32": "3.0.0",
-		"@rshellcheck/rshellcheck-freebsd-x64": "3.0.0",
-		"@rshellcheck/rshellcheck-linux-arm": "3.0.0",
-		"@rshellcheck/rshellcheck-linux-arm64": "3.0.0",
-		"@rshellcheck/rshellcheck-linux-ia32": "3.0.0",
-		"@rshellcheck/rshellcheck-linux-x64": "3.0.0",
-		"@rshellcheck/rshellcheck-win32-arm64": "3.0.0",
-		"@rshellcheck/rshellcheck-win32-ia32": "3.0.0",
-		"@rshellcheck/rshellcheck-win32-x64": "3.0.0"
+		"@rshellcheck/rshellcheck-android-arm": "3.1.0",
+		"@rshellcheck/rshellcheck-android-arm64": "3.1.0",
+		"@rshellcheck/rshellcheck-android-ia32": "3.1.0",
+		"@rshellcheck/rshellcheck-android-x64": "3.1.0",
+		"@rshellcheck/rshellcheck-darwin-arm64": "3.1.0",
+		"@rshellcheck/rshellcheck-darwin-x64": "3.1.0",
+		"@rshellcheck/rshellcheck-freebsd-ia32": "3.1.0",
+		"@rshellcheck/rshellcheck-freebsd-x64": "3.1.0",
+		"@rshellcheck/rshellcheck-linux-arm": "3.1.0",
+		"@rshellcheck/rshellcheck-linux-arm64": "3.1.0",
+		"@rshellcheck/rshellcheck-linux-ia32": "3.1.0",
+		"@rshellcheck/rshellcheck-linux-x64": "3.1.0",
+		"@rshellcheck/rshellcheck-win32-arm64": "3.1.0",
+		"@rshellcheck/rshellcheck-win32-ia32": "3.1.0",
+		"@rshellcheck/rshellcheck-win32-x64": "3.1.0"
 	},
 	"engines": {
 		"node": "^22.18.0 || >=24.2.0"

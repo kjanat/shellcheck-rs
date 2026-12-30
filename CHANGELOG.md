@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [3.1.0] - 2026-12-30
+
 ### Changed
 
 - SC2153 looks for a typo in a name instead of counting the letters that differ. It now
@@ -648,7 +650,8 @@ the upstream 0.11.0 release:
 
 - SC3003: removed since ANSI C string is specified in POSIX.1-2024
 
-[Unreleased]: https://github.com/kjanat/shellcheck-rs/compare/rshellcheck-v3.0.0...HEAD
+[Unreleased]: https://github.com/kjanat/shellcheck-rs/compare/rshellcheck-v3.1.0...HEAD
+[3.1.0]: https://github.com/kjanat/shellcheck-rs/compare/rshellcheck-v3.0.0...rshellcheck-v3.1.0
 [3.0.0]: https://github.com/kjanat/shellcheck-rs/compare/rshellcheck-v2.1.0...rshellcheck-v3.0.0
 [2.1.0]: https://github.com/kjanat/shellcheck-rs/compare/rshellcheck-v2.0.0...rshellcheck-v2.1.0
 [2.0.0]: https://github.com/kjanat/shellcheck-rs/compare/rshellcheck-v1.2.0...rshellcheck-v2.0.0
