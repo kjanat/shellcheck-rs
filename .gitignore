@@ -29,7 +29,7 @@ stack.yaml.lock
 
 target/
 
-# Locally built Haskell oracle binary (also where rust.yml stages it).
+# Locally built Haskell oracle binary (also where conformance.yml stages it).
 /.cache/
 
 # cargo-mutants working directories (the report is read, not kept).

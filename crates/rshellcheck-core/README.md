@@ -2,7 +2,7 @@
 
 [![rshellcheck-core on crates.io](https://img.shields.io/crates/v/rshellcheck-core?label=rshellcheck-core&logo=rust&labelColor=B7410E&color=black)](https://crates.io/crates/rshellcheck-core)
 [![rshellcheck-core on docs.rs](https://img.shields.io/docsrs/rshellcheck-core?logo=docsdotrs&label=docs.rs)](https://docs.rs/rshellcheck-core)
-[![Rust conformance](https://github.com/kjanat/shellcheck-rs/actions/workflows/rust.yml/badge.svg)](https://github.com/kjanat/shellcheck-rs/actions/workflows/rust.yml)
+[![Conformance](https://github.com/kjanat/shellcheck-rs/actions/workflows/conformance.yml/badge.svg)](https://github.com/kjanat/shellcheck-rs/actions/workflows/conformance.yml)
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue)](https://github.com/kjanat/shellcheck-rs/blob/master/LICENSE)
 
 The parser and analyzer of [rshellcheck](https://crates.io/crates/rshellcheck), a

@@ -33,43 +33,61 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with: { persist-credentials: false }
-      - name: Install Rust
-        run: rustup toolchain install && rustup target add wasm32-unknown-unknown
-      - uses: actions/setup-node@v7
-        with: { node-version: "26", cache: npm, cache-dependency-path: package-lock.json }
       - uses: actions/setup-go@v7
         with: { go-version-file: "bindings/wasm/go/go.mod", cache-dependency-path: bindings/wasm/go/go.sum }
-      - uses: actions/setup-python@v7
-        with: { python-version-file: ".python-version" }
+        background: true
+        id: setup-go
       - name: Install uv
+        background: true
+        id: setup-uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - parallel:
+          - uses: actions/setup-python@v7
+            with: { python-version-file: ".python-version" }
+          - uses: actions/setup-node@v7
+            with: { node-version: "26", cache: npm, cache-dependency-path: package-lock.json }
+          - name: Install Rust
+            run: rustup toolchain install && rustup target add wasm32-unknown-unknown
+
+      - name: Install Node workspace
+        run: npm ci --include=dev
+      - name: Install browser deps
+        background: true
+        id: browser-install
+        run: npm run install:browser --workspace=@kjanat/rshellcheck-wasm -- --with-deps
+
       - uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: "wasm-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock', '.cargo/**') }}-${{ hashFiles('crates/**', 'rust/**') }}"
-          restore-keys: "wasm-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock', '.cargo/**') }}-"
+          key: wasm-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock', '.cargo/**') }}-${{ hashFiles('crates/**', 'rust/**') }}
+          restore-keys: wasm-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock', '.cargo/**') }}-
+
       - name: Build module and reference
         run: |
           cargo build --release --locked -p rshellcheck-wasm --target wasm32-unknown-unknown
           cargo build --release --locked -p rshellcheck-wasm --example check
           cargo test --locked -p rshellcheck-wasm
           node bindings/wasm/generate-native-parity-fixtures.mjs
-      - name: Install Node workspace
-        run: npm ci --include=dev
+
       - name: Test Node
         run: npm run test:wasm
+
+      - wait: [setup-uv]
       - name: Python parity and fuel limits
         run: uv run --locked python -m unittest discover -s bindings/wasm/python -v
+
+      - wait: [setup-go]
       - name: Go parity and cancellation
         working-directory: bindings/wasm/go
         run: go test -race -v ./...
+
+      - wait: [browser-install]
       - name: Browser worker parity
-        run: |
-          npm run install:browser --workspace=@kjanat/rshellcheck-wasm -- --with-deps
-          npm run test:browser
+        run: npm run test:browser
+
       - name: Assemble library
         run: |
           mkdir -p dist/wasm

@@ -1,0 +1,29 @@
+name: Lint code
+
+on: { push: { branches: [master] }, pull_request: null }
+concurrency: { group: "${{ github.workflow }}-${{ github.ref }}", cancel-in-progress: true }
+permissions: { contents: read }
+
+jobs:
+  format:
+    name: Format
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - &checkout
+        name: Checkout repository
+        uses: actions/checkout@v7
+        with: { persist-credentials: false }
+
+      - &rust
+        name: Install Rust
+        run: rustup toolchain install
+
+      - name: Check formatting
+        uses: kjanat/kprint-check@v4
+
+  clippy:
+    name: Clippy
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps: [*checkout, *rust, { name: Clippy, run: cargo lint }]

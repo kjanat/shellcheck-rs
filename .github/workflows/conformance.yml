@@ -1,0 +1,136 @@
+name: Conformance
+
+on: { push: { branches: [master] }, pull_request: null }
+concurrency: { group: "${{ github.workflow }}-${{ github.ref }}", cancel-in-progress: true }
+permissions: { contents: read }
+env: { ghc-version: "${{ vars.GHC_VERSION || '9.6.6' }}" }
+
+jobs:
+  conformance:
+    name: Compare with ShellCheck
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - parallel:
+          - name: Checkout repository
+            uses: actions/checkout@v7
+            with: { persist-credentials: false }
+          - name: Remove shellcheck from runner
+            run: sudo apt-get remove -y shellcheck 2>/dev/null || true
+
+      # The gate and the fuzzer ask ksh and busybox whether they accept a script.
+      - name: Install zsh, fish, ksh and busybox
+        id: shells-install
+        background: true
+        run: sudo apt-get install -y --no-install-recommends zsh fish ksh93u+m busybox
+
+      - name: Install Rust
+        id: rust-install
+        background: true
+        run: rustup toolchain install
+
+      - name: Fetch pinned upstream source
+        id: fetch-source
+        background: true
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: tools/oracle.sh --fetch-only
+
+      - name: Fetch real scripts
+        id: fetch-scripts
+        background: true
+        run: tools/real-scripts.sh
+
+      - wait: [rust-install]
+
+      - name: Read the Rust version
+        id: rust
+        run: echo "release=$(rustc --version --verbose | awk '/^release:/ { print $2 }')" >>"${GITHUB_OUTPUT}"
+
+      - name: Cache cargo
+        uses: &CA actions/cache@v6
+        env: { CACHE_PREFIX: "${{ format('{0}-{1}-cargo-{2}', runner.os, runner.arch, steps.rust.outputs.release) }}" }
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ format('{0}-{1}-{2}', env.CACHE_PREFIX, hashFiles('Cargo.lock', '**/Cargo.toml', '.cargo/**'), hashFiles('crates/**')) }}
+          restore-keys: |
+            ${{ format('{0}-{1}-', env.CACHE_PREFIX, hashFiles('Cargo.lock', '**/Cargo.toml', '.cargo/**')) }}
+            ${{ format('{0}-',     env.CACHE_PREFIX) }}
+
+      - name: Cache Haskell oracle
+        id: oracle
+        uses: *CA
+        with:
+          path: |
+            .cache/shellcheck-oracle
+            .cache/shellcheck-oracle.json
+          key: ${{ format('{0}-{1}-oracle-ghc{2}-{3}', runner.os, runner.arch, env.ghc-version, hashFiles('tools/oracle.json', 'tools/oracle.sh')) }}
+
+      - name: Setup Haskell
+        if: &NoCacheHit steps.oracle.outputs.cache-hit != 'true'
+        id: haskell
+        uses: haskell-actions/setup@v2
+        with: { ghc-version: "${{ env.ghc-version }}" }
+
+      - wait: [fetch-source]
+
+      - name: Cache Haskell build
+        if: *NoCacheHit
+        uses: *CA
+        with:
+          path: |
+            ${{ steps.haskell.outputs.cabal-store }}
+            .cache/upstream-shellcheck/dist-newstyle
+          key: ${{ runner.os }}-${{ runner.arch }}-oracle-build-${{ env.ghc-version }}-${{ hashFiles('tools/oracle.json', 'tools/oracle.sh') }}
+
+      - name: Build Haskell oracle
+        if: *NoCacheHit
+        run: tools/oracle.sh
+
+      - name: Verify cached oracle identity
+        run: tools/oracle.sh --verify-only
+
+      - name: Build Rust port (release)
+        run: cargo build --release
+
+      - wait: [shells-install]
+
+      - name: Test rshellcheck
+        run: cargo test -p rshellcheck
+
+      - name: Test the conformance harness
+        # Without this a test that asks the oracle or reads the upstream tree
+        # passes unrun when that is not where the test looks for it.
+        env: { CONFORMANCE_REQUIRE_ORACLE: "1" }
+        run: cargo test --locked -p conformance
+
+      - name: Conformance gate
+        run: cargo conformance-gate
+
+      - name: Differential fuzz
+        env: { "${{ insert }}": "${{ fromJSON(vars.FUZZ) }}" }
+        run: cargo conformance-fuzz
+
+      - wait: [fetch-scripts]
+
+      - name: Compare real scripts
+        id: real
+        run: cargo conformance-real --sanctioned-report "${RUNNER_TEMP}/sanctioned-real-scripts.txt"
+
+      # Each sanctioned script, its deviation classes and what they excused, for a reader to check.
+      # The comparison puts the file there only when it compared every script and wrote all of it:
+      # the artifact is a whole report, and a comparison that ran and left none gets a warning here.
+      - name: Upload the accepted differences in real scripts
+        if: ${{ !cancelled() && steps.real.conclusion != 'skipped' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: sanctioned-real-scripts
+          path: ${{ runner.temp }}/sanctioned-real-scripts.txt
+          if-no-files-found: warn
+
+      - name: Typed syntax errors against bash
+        # A script that differs in the comparison says nothing about this check.
+        if: ${{ !cancelled() && steps.real.conclusion != 'skipped' }}
+        run: cargo conformance-syntax --scripts .cache/real-scripts

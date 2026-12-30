@@ -1,0 +1,62 @@
+name: Shell results
+
+on: { push: { branches: [master] }, pull_request: null }
+concurrency: { group: "${{ github.workflow }}-${{ github.ref }}", cancel-in-progress: true }
+permissions: { contents: read }
+
+env:
+  BASH_VERSION: "5.3"
+  DASH_VERSION: "0.5.13"
+
+jobs:
+  table:
+    name: Post the results table
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: { contents: read, pull-requests: write }
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with: { persist-credentials: false }
+
+      - name: Print the recorded runs per message and shell
+        shell: bash
+        run: python3 .github/scripts/shell-table.py validity
+          | tee -a "${GITHUB_STEP_SUMMARY}"
+          | tee "${RUNNER_TEMP}/table.md"
+
+      - name: Comment on the pull request
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          query: '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("## 🐚"))) | .id'
+          comments: repos/${{ github.repository }}/issues/${{ github.event.pull_request.number }}/comments
+          commentsId: repos/${{ github.repository }}/issues/comments
+          table: ${{ runner.temp }}/table.md
+        run: |
+          id="$(gh api --paginate "${comments}" --jq "${query}" | tail -n 1)"
+          if [[ -n "${id}" ]]; then gh api --method PATCH "${commentsId}/${id}" -F body=@"${table}" --silent
+          else gh api --method POST "${comments}" -F body=@"${table}" --silent; fi
+
+  check:
+    name: Check bash and dash
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with: { persist-credentials: false }
+
+      - name: Install Rust
+        run: rustup toolchain install
+
+      - name: Build bash and dash
+        run: cargo validity build
+          --cell bash:${{ env.BASH_VERSION }}
+          --cell dash:${{ env.DASH_VERSION }}
+
+      - name: Compare with the recorded results
+        run: cargo validity
+          --cell bash:${{ env.BASH_VERSION }}
+          --cell dash:${{ env.DASH_VERSION }}
