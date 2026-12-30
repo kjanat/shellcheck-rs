@@ -1086,8 +1086,11 @@ impl Parser {
             return Some(1);
         }
         let text = &self.input[self.idx..];
-        let mut spellings = ["\\]", "\"]\"", "']'"].iter();
-        let length = spellings.find_map(|bracket| end_of_the_word(text, bracket))?;
+        // Between single quotes, a backslash before a line feed is text.
+        let in_single_quotes = || text.starts_with(&['\'', ']', '\'']).then_some(3);
+        let length = end_of_the_word(text, "\\]")
+            .or_else(|| end_of_the_word(text, "\"]\""))
+            .or_else(in_single_quotes)?;
         if !single || !is_the_end_of_a_word(text, length) {
             return None;
         }
@@ -2007,6 +2010,18 @@ mod tests {
             r#"[ "$a" = "]" "]""#,
         ] {
             assert!(is_ok(script, Parser::read_condition), "{script}");
+        }
+    }
+
+    #[test]
+    fn a_continued_line_in_double_quotes_does_not_change_the_last_word() {
+        assert!(is_ok("[ -n $a \"\\\n]\"", Parser::read_condition));
+    }
+
+    #[test]
+    fn a_backslash_and_a_line_feed_in_single_quotes_are_part_of_the_last_word() {
+        for script in ["[ -n $a '\\\n]'", "[ -n $a ']\\\n'"] {
+            assert!(!is_ok(script, Parser::read_condition), "{script}");
         }
     }
 
