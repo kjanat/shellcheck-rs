@@ -71,8 +71,8 @@ jobs:
           compression-level: 0
           retention-days: 14
 
-  publish:
-    name: Publish GitHub release
+  draft:
+    name: Upload to a draft release
     needs: plan
     if: github.event_name == 'push'
     runs-on: ubuntu-26.04
@@ -109,10 +109,11 @@ jobs:
           asset-directory: dist
           title: rshellcheck ${{ needs.plan.outputs.label }}
           prerelease: ${{ contains(needs.plan.outputs.label, '-') }}
+          draft: true
 
   images:
     name: Publish container images
-    needs: [plan, publish, registry-payload]
+    needs: [plan, draft, registry-payload]
     if: ${{ !cancelled() && !failure() && needs.plan.result == 'success' && (inputs.registry == '' || inputs.registry == 'all') }}
     runs-on: ubuntu-26.04
     timeout-minutes: 20
@@ -139,7 +140,7 @@ jobs:
 
   npm:
     name: Publish to npm
-    needs: [plan, publish, registry-payload]
+    needs: [plan, draft, registry-payload]
     if: ${{ !cancelled() && !failure() && needs.plan.result == 'success' && inputs.registry != 'pypi' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 30
@@ -154,7 +155,7 @@ jobs:
 
   pypi:
     name: Publish to PyPI
-    needs: [plan, publish, registry-payload]
+    needs: [plan, draft, registry-payload]
     if: ${{ !cancelled() && !failure() && needs.plan.result == 'success' && inputs.registry != 'npm' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 15
@@ -170,12 +171,22 @@ jobs:
           dist/*.whl
           dist/rshellcheck_wasm-*.tar.gz
 
+  release:
+    name: Publish GitHub release
+    needs: [plan, draft, images, npm, pypi]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions: { contents: write }
+    steps:
+      - run: gh release edit "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" --draft=false
+
   upstream-aliases:
     name: Move stable registry aliases
     outputs:
       promoted: ${{ steps.promote.outputs.promoted }}
-    needs: [plan, npm, pypi, images]
-    if: ${{ !cancelled() && needs.npm.result == 'success' && (inputs.registry == 'npm' || (needs.pypi.result == 'success' && needs.images.result == 'success')) && !contains(needs.plan.outputs.label, '-') }}
+    needs: [plan, npm, pypi, images, release]
+    if: ${{ !cancelled() && !failure() && needs.npm.result == 'success' && (inputs.registry == 'npm' || (needs.pypi.result == 'success' && needs.images.result == 'success')) && !contains(needs.plan.outputs.label, '-') }}
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     environment: npm

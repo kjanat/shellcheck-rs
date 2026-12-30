@@ -81,9 +81,10 @@ aliases described below.
    artifact attestations and verifies its workflow identity and source commit.
    Beepboop's
    [publish-tagged-release](https://github.com/kjanat/beepboop/tree/master/packages/actions/actions/publish-tagged-release)
-   then publishes the GitHub release with that payload and the section of the
-   version in [CHANGELOG.md](../../CHANGELOG.md). After that, the registry
-   jobs publish the npm packages, PyPI distributions and GHCR images.
+   then uploads that payload to a draft of the GitHub release, with the section of the
+   version in [CHANGELOG.md](../../CHANGELOG.md) as its notes. After that, the registry
+   jobs publish the npm packages, PyPI distributions and GHCR images. When all of them
+   succeeded, the draft becomes the public, immutable release.
 6. Beepboop also dispatches [publish-crates.yml](../workflows/publish-crates.yml)
    once the tags exist. The Cargo publisher sends
    `rshellcheck-core` before `rshellcheck`. The [stream configuration](../beepboop.json)
@@ -190,7 +191,7 @@ Python formats, then installs each into a separate temporary environment and
 checks clean and diagnostic-producing scripts.
 Release checksums and tagged-release provenance attestations cover the packages.
 Tagged releases publish `@kjanat/rshellcheck-wasm` and the native CLI package
-`@kjanat/rshellcheck` to npm after GitHub release publication succeeds. The WASM wheel and source distribution publish to PyPI as
+`@kjanat/rshellcheck` to npm once the draft of the GitHub release holds all files. The WASM wheel and source distribution publish to PyPI as
 `rshellcheck-wasm` and require Python 3.12 or newer.
 
 The native Python CLI publishes separately as `rshellcheck` for Python 3.9
@@ -262,8 +263,11 @@ already cached by the Go module proxy.
 
 ## Resume registry publication
 
-When a registry or alias job fails after the GitHub release is published,
-dispatch the workflow on the tag of the release.
+When a registry job fails, the GitHub release stays a draft. Rerun the failed jobs of
+that `release.yml` run: once they succeed, the same run publishes the release.
+
+When an alias job fails, the GitHub release is already published.
+Dispatch the workflow on the tag of the release.
 Set `release_tag` to the published tag (`rshellcheck-vVERSION`) and
 `original_run_id` to the run that built its payload: the `release-rshellcheck.yml` run,
 or through 3.1.0 the `release.yml` run of the tag. The workflow reuses that payload and checks its integrity:
@@ -273,8 +277,8 @@ gh workflow run release.yml --repo kjanat/shellcheck-rs --ref "$release_tag" \
   -f publish_existing="$release_tag" -f registry=all -f artifact_run_id="$original_run_id"
 ```
 
-The release must be published and immutable, and its commit signature
-verified. For a Git alias retry, the repository owner must dispatch the full
+With `registry=all` the release must be published and immutable. Its commit signature
+must always be verified. For a Git alias retry, the repository owner must dispatch the full
 workflow on that tag with `registry=all`. Beepboop checks the successful
 “Promote all stable registry aliases” job on the same run attempt. Rerunning
 only failed jobs can omit that proof. A partial dispatch with `registry=npm`
@@ -283,8 +287,9 @@ or `registry=pypi` cannot move the Git alias.
 A job that fails because of a mistake in `release.sh` fails again on the tag, which
 holds the same script. Merge the fix, then dispatch on `master` with `registry=npm`
 or `registry=pypi`: the packages still come from the release run, and only the
-script is new. Afterwards dispatch the full workflow on the release tag as
-above. If the tagged script still cannot complete a full promotion, fix the
+script is new. Afterwards rerun the failed jobs of the run of the tag, which skip the
+packages that are published. When the release was already published, dispatch the full
+workflow on the release tag as above. If the tagged script still cannot complete a full promotion, fix the
 problem in a new patch release.
 
 GitHub deletes the payload of a run after 14 days. After that, leave out
@@ -359,7 +364,7 @@ owner `kjanat`, repository `shellcheck-rs`, workflow `release.yml`, environment
 `pypi`. PyPI can create the project on the first OIDC publication; no initial
 manual upload or permanent token is needed.
 
-The PyPI jobs run after GitHub release publication and upload the verified
+The PyPI job runs once the draft of the GitHub release holds all files, and uploads the verified
 WASM wheel, source distribution and native wheels. A retry uses
 `uv publish --check-url` to skip files PyPI already holds with the same contents.
 GitHub release attestations cover these files.

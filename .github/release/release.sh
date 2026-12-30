@@ -92,7 +92,8 @@ plan_publication() {
 		[[ ${GITHUB_REF:?} == "refs/tags/${tag}" || (-n ${run} && ${REGISTRY:?} != all) ]] \
 			|| fail "dispatch on the ref ${tag}, or with artifact_run_id and registry npm or pypi"
 		commit=$(git rev-parse --verify "refs/tags/${tag}^{commit}")
-		[[ $(gh release view "${tag}" --json isDraft,isImmutable --jq '.isDraft == false and .isImmutable') == true ]] || fail "${tag} is no immutable published release"
+		# After a failed registry the release is still a draft, and one registry can be repaired from the files of the run.
+		[[ (-n ${run} && ${REGISTRY:?} != all) || $(gh release view "${tag}" --json isDraft,isImmutable --jq '.isDraft == false and .isImmutable') == true ]] || fail "${tag} is no immutable published release"
 	else
 		version=$(manifest_version) commit=$(git rev-parse HEAD) tag=rshellcheck-v${version}
 		[[ ${GITHUB_REF:?} == "refs/tags/${tag}" ]] || fail "the tag must be ${tag}"
