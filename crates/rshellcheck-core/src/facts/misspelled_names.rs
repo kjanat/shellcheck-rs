@@ -7,6 +7,7 @@
 use crate::facts::context::Parameters;
 use crate::facts::one_sided_variables::names_that_are_set;
 use crate::facts::variables::StackData;
+use crate::script::literals::get_literal_string;
 use crate::script::names::is_variable_name;
 use crate::script::tree::InnerToken;
 use std::cell::OnceCell;
@@ -101,19 +102,28 @@ impl<'a> KnownNames<'a> {
             }
         }
         self.params.root.visit_preorder(&mut |token| {
-            if let InnerToken::T_Literal(text)
-            | InnerToken::T_SingleQuoted(text)
-            | InnerToken::T_DollarSingleQuoted(text)
-            | InnerToken::T_Function { name: text, .. }
-            | InnerToken::T_Assignment { var: text, .. }
-            | InnerToken::T_ForIn { var: text, .. }
-            | InnerToken::T_SelectIn { var: text, .. }
-            | InnerToken::TA_Variable { name: text, .. } = &*token.inner
-            {
-                let names = text.split(|c: char| !c.is_alphanumeric() && c != '_');
-                for name in names.filter(|name| !name.is_empty()) {
-                    *written.entry(name.to_string()).or_default() += 1;
+            let coproc_name;
+            let text = match &*token.inner {
+                InnerToken::T_Literal(text)
+                | InnerToken::T_SingleQuoted(text)
+                | InnerToken::T_DollarSingleQuoted(text)
+                | InnerToken::T_Function { name: text, .. }
+                | InnerToken::T_Assignment { var: text, .. }
+                | InnerToken::T_ForIn { var: text, .. }
+                | InnerToken::T_SelectIn { var: text, .. }
+                | InnerToken::T_FdRedirect { fd: text, .. }
+                | InnerToken::TA_Variable { name: text, .. } => text,
+                InnerToken::T_CoProc {
+                    name: Some(name), ..
+                } => {
+                    coproc_name = get_literal_string(name).unwrap_or_default();
+                    &coproc_name
                 }
+                _ => return,
+            };
+            let names = text.split(|c: char| !c.is_alphanumeric() && c != '_');
+            for name in names.filter(|name| !name.is_empty()) {
+                *written.entry(name.to_string()).or_default() += 1;
             }
         });
         written
@@ -249,11 +259,21 @@ mod tests {
                      check 'clone $BUNDLE_REPO_URI; fetch $BUNDLE_REPO_URI'";
         let once = format!("{often}; echo $BUNDLE_REPO_URL");
         assert!(tree_emits(check_unassigned_references, &once));
-        let set_and_read_twice =
-            "BUNDLE_REPO_URI=1; echo $BUNDLE_REPO_URI $BUNDLE_REPO_URI $BUNDLE_REPO_URL";
-        assert!(tree_emits(check_unassigned_references, set_and_read_twice));
         let twice = format!("{once} $BUNDLE_REPO_URL");
         assert!(!tree_emits(check_unassigned_references, &twice));
+    }
+
+    #[test]
+    fn every_way_to_set_a_name_counts_as_one_place() {
+        for set in [
+            "BUNDLE_REPO_URI=1",
+            "exec {BUNDLE_REPO_URI}>/tmp/f",
+            "coproc BUNDLE_REPO_URI { cat; }",
+        ] {
+            let read = "echo $BUNDLE_REPO_URI $BUNDLE_REPO_URI $BUNDLE_REPO_URL";
+            let script = format!("{set}; {read}");
+            assert!(tree_emits(check_unassigned_references, &script), "{script}");
+        }
     }
 
     #[test]
