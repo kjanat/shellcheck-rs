@@ -1,0 +1,45 @@
+name: Crates
+
+on: { push: { branches: [master] }, pull_request: null }
+concurrency: { group: "${{ github.workflow }}-${{ github.ref }}", cancel-in-progress: true }
+permissions: { contents: read }
+
+jobs:
+  test:
+    name: Test rshellcheck-core
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: &CO actions/checkout@v7
+        with: { persist-credentials: false }
+
+      - &installRust
+        name: Install Rust
+        run: rustup toolchain install
+
+      - name: Test rshellcheck-core
+        run: cargo test -p rshellcheck-core
+
+  package:
+    name: Package crates
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: *CO
+        with: { persist-credentials: false }
+
+      - *installRust
+
+      - name: Package core and CLI
+        run: cargo package --locked --package rshellcheck-core --package rshellcheck
+
+      - name: Build public library docs
+        env: { RUSTDOCFLAGS: "-D warnings" }
+        run: cargo doc --locked --no-deps --lib -p rshellcheck-core -p rshellcheck
+
+      - name: Test core docs
+        run: |
+          tar -xzf target/package/rshellcheck-core-*.crate -C "${RUNNER_TEMP}"
+          cargo test --doc --locked --manifest-path "${RUNNER_TEMP}"/rshellcheck-core-*/Cargo.toml

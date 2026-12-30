@@ -1,0 +1,32 @@
+name: Lint workflows
+
+on: { push: { branches: [master] }, pull_request: null }
+concurrency: { group: "${{ github.workflow }}-${{ github.ref }}", cancel-in-progress: true }
+permissions: { contents: read }
+
+jobs:
+  actionlint:
+    name: actionlint
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with: { persist-credentials: false }
+      - parallel:
+          - name: actionlint (preview action)
+            uses: kjanat/actionlint/preview@master
+            with:
+              ref: master
+              flags: --network-stats --experimental -o pretty --summary --dependency-findings=full
+          - name: actionlint (shell)
+            env: { status: 0 }
+            run: |
+              npx -y --allow-remote=all https://pkg.pr.new/kjanat/actionlint/@kjanat/actionlint@master check -v \
+                --network-stats --experimental -o github -o pretty --summary \
+                --dependency-findings=full \
+                2>"${RUNNER_TEMP}/actionlint.stderr" || status=$?
+              echo "::group::actionlint stderr"
+              cat "${RUNNER_TEMP}/actionlint.stderr"
+              echo "::endgroup::"
+              exit "${status}"
