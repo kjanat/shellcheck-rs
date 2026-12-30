@@ -370,6 +370,7 @@ impl Parser {
             self.cond_spacing(stk).await;
             self.idx != end
                 && self.read_test_redirections(stk, single, true).await.is_ok()
+                && !self.has_a_bracket_as_operand(stk, single).await
                 && self.closing_bracket_ahead(stk, single).await.is_some()
         };
         self.go_back_to(before);
@@ -1079,8 +1080,8 @@ impl Parser {
     }
 
     /// The length of the bracket that ends the test, where it is next. `[` is a command that takes its
-    /// last word for the closing bracket, however that is quoted. In `[ "$a" = "]" ]` the quoted one
-    /// is an operand. See PARITY-NOTES.md, `upstream-false-parse-error`.
+    /// last word for the closing bracket, also when that is `"]"`, `']'` or `\]`. In `[ "$a" = "]" ]`
+    /// the quoted one is an operand. See PARITY-NOTES.md, `upstream-false-parse-error`.
     async fn closing_bracket_ahead(&mut self, stk: &mut Stk, single: bool) -> Option<usize> {
         if self.peek() == Some(']') {
             return Some(1);
@@ -1103,8 +1104,22 @@ impl Parser {
         .await
     }
 
+    /// Whether a word is next that starts with a plain `]` and is an operand, as in `[ "$a" = ] ]`:
+    /// the bracket that ends the test still comes.
+    async fn has_a_bracket_as_operand(&mut self, stk: &mut Stk, single: bool) -> bool {
+        single
+            && self.peek() == Some(']')
+            && self
+                .peek_at(1)
+                .is_some_and(|next| !"\r\n;&|)".contains(next))
+            && self.has_the_closing_bracket_later(stk, single).await
+    }
+
     /// Whether no word is next, but the end of the test or an operator of the shell itself.
     async fn lacks_operand(&mut self, stk: &mut Stk, single: bool) -> bool {
+        if self.has_a_bracket_as_operand(stk, single).await {
+            return false;
+        }
         if single && self.closing_bracket_ahead(stk, single).await.is_some() {
             return true;
         }
@@ -1456,7 +1471,7 @@ impl Parser {
         // not a word. The error is recorded from past it, where the `fail`
         // inside the lookahead happens.
         let starts_with_brackets = !single && self.is_word_after_brackets();
-        if !starts_with_brackets {
+        if !starts_with_brackets && !self.has_a_bracket_as_operand(stk, single).await {
             let m = self.mark();
             self.spacing();
             if self.closing_bracket_ahead(stk, single).await.is_some() {
@@ -1501,7 +1516,7 @@ impl Parser {
         if !is_array_index
             && tail.ends_with(']')
             && !contains_open_bracket
-            && !self.has_the_closing_bracket_later(single)
+            && !self.has_the_closing_bracket_later(stk, single).await
         {
             let bracket = if single { "]" } else { "]]" };
             self.problem_at(
@@ -1529,17 +1544,28 @@ impl Parser {
     }
 
     /// Whether the `]` or `]]` that ends the test still comes on this line, as a word of its own.
-    fn has_the_closing_bracket_later(&self, single: bool) -> bool {
+    async fn has_the_closing_bracket_later(&mut self, stk: &mut Stk, single: bool) -> bool {
         let is_the_word = |text: &[char], word: &str| {
             end_of_the_word(text, word).is_some_and(|end| is_the_end_of_a_word(text, end))
         };
         let mut quote = None;
-        let mut at = self.idx;
+        // The word here is not a later one.
+        let mut at = self.idx + usize::from(self.peek() == Some(']'));
         while let Some(&character) = self.input.get(at) {
             let starts_a_word = quote.is_none()
                 && at
                     .checked_sub(1)
                     .is_some_and(|before| [' ', '\t'].contains(&self.input[before]));
+            if starts_a_word && ['\\', '"', '\''].contains(&character) {
+                let offset = at - self.idx;
+                let closes_the_test = self.peek_ahead(stk, async |p, stk| {
+                    p.bump_by(offset);
+                    Ok(p.closing_bracket_ahead(stk, single).await.is_some())
+                });
+                if closes_the_test.await == Some(true) {
+                    return true;
+                }
+            }
             let text = &self.input[at..];
             match character {
                 _ if quote == Some(character) => quote = None,
@@ -1996,6 +2022,8 @@ mod tests {
             r#"[ ! "]""#,
             r#"[ "$a" = b "]" >/dev/null 2>&1"#,
             r#"[ "$a" = b 2>/dev/null "]""#,
+            r#"[ -n a] "]""#,
+            r#"[ -n a] "]" >/dev/null"#,
         ] {
             assert!(is_ok(script, Parser::read_condition_command), "{script}");
         }
@@ -2023,6 +2051,27 @@ mod tests {
         for script in ["[ -n $a '\\\n]'", "[ -n $a ']\\\n'"] {
             assert!(!is_ok(script, Parser::read_condition), "{script}");
         }
+    }
+
+    #[test]
+    fn a_plain_bracket_before_the_last_word_is_an_operand() {
+        for script in [
+            r#"[ "$a" = ] ]"#,
+            r#"[ "$a" = ]b ]"#,
+            r#"[ "$a" = ] "]""#,
+            "[ -n ] ]",
+            "[ ! ] ]",
+            r#"[ ] = "$a" ]"#,
+            r#"[ "$a" = ] -o "$a" = b ]"#,
+            r#"[ "$a" = ] ] >/dev/null"#,
+        ] {
+            assert!(is_ok(script, Parser::read_condition_command), "{script}");
+        }
+    }
+
+    #[test]
+    fn a_bracket_without_a_space_needs_a_closing_one_at_the_end() {
+        assert!(!is_ok(r#"[ -n a] "]" x"#, Parser::read_condition));
     }
 
     #[test]

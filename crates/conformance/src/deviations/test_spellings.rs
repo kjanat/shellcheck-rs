@@ -141,7 +141,7 @@ pub fn bracket_at_the_end(
     })
 }
 
-/// `[[ $a == \]]b ]]` for `[[ $a == ]]b ]]`.
+/// `[[ $a == \]]b ]]` for `[[ $a == ]]b ]]`, and `[ $a = "]" ]` for `[ $a = ] ]`.
 pub fn words_with_a_bracket(
     lines: &Lines,
     token: &Token,
@@ -154,27 +154,22 @@ pub fn words_with_a_bracket(
         let start = span(word).and_then(|(start, _)| lines.byte_at(start.0, start.1));
         start.is_some_and(|start| script[start..].starts_with(text))
     };
-    let (first, last, words) = match &*token.inner {
-        InnerToken::TC_Binary {
-            typ: DoubleBracket,
-            op,
-            lhs,
-            rhs,
-        } => {
+    let (typ, first, last, words) = match &*token.inner {
+        InnerToken::TC_Binary { typ, op, lhs, rhs } => {
             // Upstream reads any text as a regular expression.
             let operand = (op != "=~").then_some(rhs);
-            (lhs, rhs, std::iter::once(lhs).chain(operand).collect())
+            (typ, lhs, rhs, std::iter::once(lhs).chain(operand).collect())
         }
         // After `!` stands another test.
         InnerToken::TC_Unary {
-            typ: DoubleBracket,
+            typ,
             op,
             token: operand,
-        } if op != "!" => (operand, operand, vec![operand]),
+        } if op != "!" => (typ, operand, operand, vec![operand]),
         InnerToken::TC_Nullary {
-            typ: DoubleBracket,
+            typ,
             token: operand,
-        } => (operand, operand, vec![operand]),
+        } => (typ, operand, operand, vec![operand]),
         _ => return Vec::new(),
     };
     let spelling = |word: &Token| {
@@ -186,9 +181,19 @@ pub fn words_with_a_bracket(
         } else {
             span(last)?.1
         };
+        let start = span(word)?.0;
+        // Upstream refuses `[ $a = \] ]` too.
+        let (probe, edit) = if *typ == DoubleBracket {
+            ("[[ a != ]]b && ! ]c == ]d ]]\n", Edit::before(start, "\\"))
+        } else {
+            (
+                "[ a != ] ] && [ a != ]b ]\n",
+                Edit::new(start, "]", "\"]\""),
+            )
+        };
         Some(Spelling {
-            probe: "[[ a != ]]b && ! ]c == ]d ]]\n".to_string(),
-            edits: vec![Edit::before(span(word)?.0, "\\")],
+            probe: probe.to_string(),
+            edits: vec![edit],
             advice: if hides_a_line {
                 &[
                     1019, 1027, 1033, 1046, 1047, 1050, 1056, 1058, 1061, 1062, 1140,
@@ -526,6 +531,8 @@ mod tests {
             "a=$1; [[ $a ]] && [[ foo] ]]; echo $x\n",
             "a=$1; [[ foo = \"$a\"] ]]; echo $x\n",
             "a=$1; [ $a = foo] ]; echo $x\n",
+            "a=$1; [ $a = ] ]; echo $x\n",
+            "a=$1; [ $a = ] ] || [ ]b != \"$a\" ]; echo $x\n",
             // The oracle reads the pattern, and trips over `i$1`.
             "a=$1; ((i$1 >= 0)); [[ $a == [\"$x\"] ]]\n",
         ] {

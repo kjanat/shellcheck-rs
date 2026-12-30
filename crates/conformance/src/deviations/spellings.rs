@@ -592,6 +592,7 @@ mod tests {
             ),
             ("bash", "((a?b=1:2, a?b=1,c:2, ${n}a[1], a${n}))"),
             ("bash", "[[ -y == ]]x ]]"),
+            ("dash", "[ $a = ] ]"),
             (
                 "dash",
                 "f() if a; then b; fi; f() while a; do b; done; f() until a; do b; done",

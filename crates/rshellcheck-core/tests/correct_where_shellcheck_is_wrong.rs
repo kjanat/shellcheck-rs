@@ -1193,7 +1193,7 @@ fn a_test_without_a_place_for_its_operator_still_does_not_parse() {
     }
 }
 
-/// For bash only a whole word `]]` ends a test, and `-foo` is a word where an operator is behind it.
+/// For bash only a whole word `]]` or `]` ends a test, and `-foo` is a word where an operator is behind it.
 #[test]
 fn a_test_can_have_words_that_look_like_its_end_or_an_operator() {
     for script in [
@@ -1213,6 +1213,7 @@ fn a_test_can_have_words_that_look_like_its_end_or_an_operator() {
         "[[ -foo == \"$1\" ]]",
         "[[ ! -foo =~ ^$1 ]]",
         "[[ -foo -ef ]x ]]",
+        "[ $1 == ]x ]",
     ] {
         assert!(is_analysed(Shell::Bash, script), "{script}");
     }
@@ -1220,7 +1221,7 @@ fn a_test_can_have_words_that_look_like_its_end_or_an_operator() {
     assert_eq!(codes(Shell::Bash, script), [2050, 2086]);
 }
 
-/// Bash refuses each of these but the last two, which are commands. Upstream's errors stay for all.
+/// Bash refuses each of these but the last one. Upstream's errors stay for all.
 #[test]
 fn a_test_with_such_a_word_in_another_place_still_does_not_parse() {
     for script in [
@@ -1234,7 +1235,6 @@ fn a_test_with_such_a_word_in_another_place_still_does_not_parse() {
         "[[ -y ]]x ]]",
         "[[ -e == $1 ]]",
         "[[ -y ==\n$1 ]]",
-        "[ $1 == ]x ]",
     ] {
         assert!(!is_analysed(Shell::Bash, script), "{script}");
     }
