@@ -32,6 +32,6 @@ pub use self::variables::array_without_an_index::arrays_by_order;
 pub use self::variables::array_without_an_index::check_array_without_index;
 pub use self::variables::indices_in_an_array::check_array_assignment_indices;
 pub use self::variables::indices_in_an_array::indices_in_arrays_where;
-pub use self::variables::unassigned::unassigned_references_by_distance;
-pub use self::variables::unassigned::unassigned_references_except;
+pub use self::variables::unassigned::closest_name;
+pub use self::variables::unassigned::unassigned_references_where;
 pub use self::variables::unused::unused_assignments_except;

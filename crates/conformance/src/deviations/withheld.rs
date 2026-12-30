@@ -370,6 +370,23 @@ mod tests {
         assert!(sanctioned(script, "-", None, &[], &oracle, None).is_empty());
     }
 
+    /// ShellCheck takes the closest name, and knows no variable that `eval` sets.
+    #[test]
+    fn a_name_that_looks_alike_and_is_set_by_eval_is_sanctioned() {
+        let Some(runner) = crate::oracle::test_oracle() else {
+            return;
+        };
+        let script =
+            "#!/bin/bash\nGIT_AUTHOR_DATE=1\neval 'GIT_AUTHOR_NAME=x'\necho \"$GIT_AUTHOR_NAME\"\n";
+        let (comments, _) = runner.check_one(script, None).expect("oracle runs");
+        let oracle = crate::oracle_keys(&comments);
+        let port = crate::port_keys(script, "-", None).expect("port");
+        assert!(codes(&oracle).contains(&2153));
+        assert!(!codes(&port).contains(&2153));
+        let classes = ids(&sanctioned(script, "-", None, &port, &oracle, None));
+        assert!(classes.contains(&"variables-by-name"), "{classes:?}");
+    }
+
     #[test]
     fn a_misspelled_name_is_sanctioned_at_its_place_only() {
         let Some(runner) = crate::oracle::test_oracle() else {

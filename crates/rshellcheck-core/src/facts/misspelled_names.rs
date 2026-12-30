@@ -21,15 +21,17 @@ const LONG_NAME: usize = 12;
 /// A name that stands in the script this often is no slip.
 const OFTEN: usize = 3;
 
+/// The names in a script, to find the one that a misspelled name means.
 pub struct KnownNames<'a> {
     params: &'a Parameters,
     /// The variables that the script sets.
     pub set: Vec<&'a str>,
-    /// Each name in the script, with how often it stands in a text or behind a `$`.
+    /// Each name in the script, with how often it stands there.
     written: OnceCell<HashMap<String, usize>>,
 }
 
 impl<'a> KnownNames<'a> {
+    /// The names in the script of `params`.
     #[must_use]
     pub fn of(params: &'a Parameters) -> Self {
         let set = names_that_are_set(params).into_iter();
@@ -112,7 +114,11 @@ impl<'a> KnownNames<'a> {
             if let InnerToken::T_Literal(text)
             | InnerToken::T_SingleQuoted(text)
             | InnerToken::T_DollarSingleQuoted(text)
-            | InnerToken::T_Function { name: text, .. } = &*token.inner
+            | InnerToken::T_Function { name: text, .. }
+            | InnerToken::T_Assignment { var: text, .. }
+            | InnerToken::T_ForIn { var: text, .. }
+            | InnerToken::T_SelectIn { var: text, .. }
+            | InnerToken::TA_Variable { name: text, .. } = &*token.inner
             {
                 let names = text.split(|c: char| !c.is_alphanumeric() && c != '_');
                 for name in names.filter(|name| !name.is_empty()) {
@@ -229,6 +235,8 @@ mod tests {
         assert!(tree_emits(check_unassigned_references, twice));
         let often = format!("{twice}; p4d -p $P4DPORT");
         assert!(!tree_emits(check_unassigned_references, &often));
+        let in_arithmetic = format!("{twice}; echo $((P4DPORT + 1))");
+        assert!(!tree_emits(check_unassigned_references, &in_arithmetic));
     }
 
     #[test]
@@ -237,6 +245,9 @@ mod tests {
                      check 'clone $BUNDLE_REPO_URI; fetch $BUNDLE_REPO_URI'";
         let once = format!("{often}; echo $BUNDLE_REPO_URL");
         assert!(tree_emits(check_unassigned_references, &once));
+        let set_and_read_twice =
+            "BUNDLE_REPO_URI=1; echo $BUNDLE_REPO_URI $BUNDLE_REPO_URI $BUNDLE_REPO_URL";
+        assert!(tree_emits(check_unassigned_references, set_and_read_twice));
         let twice = format!("{once} $BUNDLE_REPO_URL");
         assert!(!tree_emits(check_unassigned_references, &twice));
     }

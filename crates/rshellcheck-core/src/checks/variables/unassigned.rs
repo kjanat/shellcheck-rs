@@ -30,14 +30,17 @@ pub fn check_unassigned_references_impl(
     out: &mut Out,
     include_globals: bool,
 ) {
-    unassigned_references_except(params, root, ALL_HIDDEN, out, include_globals);
+    let meant_by = KnownNames::meant_by;
+    unassigned_references_where(params, root, ALL_HIDDEN, meant_by, out, include_globals);
 }
 
-/// SC2153 and SC2154, where only what `hidden` counts sets a variable without its name.
-pub fn unassigned_references_except(
-    params: &Parameters,
+/// SC2153 and SC2154, where only what `hidden` counts sets a variable without its name, and `meant_by`
+/// tells which variable a name in capitals is a misspelling of.
+pub fn unassigned_references_where<'a>(
+    params: &'a Parameters,
     root: &Token,
     hidden: Hidden,
+    meant_by: impl Fn(&KnownNames<'a>, &str) -> Option<&'a str>,
     out: &mut Out,
     include_globals: bool,
 ) {
@@ -46,32 +49,13 @@ pub fn unassigned_references_except(
         return;
     }
     let names = KnownNames::of(params);
-    let meant_by = |var: &str| names.meant_by(var);
-    report(&found, &names.set, out, include_globals, meant_by);
-}
-
-/// `checkUnassignedReferences`, with SC2153 as `ShellCheck` gives it: for each name that is one or two
-/// letters away from a variable that the script sets.
-pub fn unassigned_references_by_distance(params: &Parameters, root: &Token, out: &mut Out) {
-    let found = variables_only_read(params, root, ALL_HIDDEN);
-    let set = KnownNames::of(params).set;
-    report(&found, &set, out, false, |var| get_best_match(var, &set));
-}
-
-fn report<'a>(
-    found: &[(String, Token)],
-    set: &[&'a str],
-    out: &mut Out,
-    include_globals: bool,
-    meant_by: impl Fn(&str) -> Option<&'a str>,
-) {
-    for (var, place) in found {
+    for (var, place) in &found {
         if include_globals || is_local(var) {
             // SC2154
             let optional_tip = if COMMON_COMMANDS.contains(&var.as_str()) {
                 format!(" (for output from commands, use \"$({var} ...)\" )")
             } else {
-                get_best_match(var, set)
+                closest_name(var, &names.set)
                     .map_or_else(String::new, |m| format!(" (did you mean '{m}'?)"))
             };
             warn(
@@ -82,7 +66,7 @@ fn report<'a>(
             );
         } else {
             // SC2153
-            if let Some(m) = meant_by(var) {
+            if let Some(m) = meant_by(&names, var) {
                 info(
                     out,
                     place.id(),
@@ -106,7 +90,8 @@ fn match_score(var: &str, candidate: &str) -> usize {
     }
 }
 
-fn get_best_match<'a>(var: &str, written_vars: &[&'a str]) -> Option<&'a str> {
+/// The name that is one or two letters away from `var`.
+pub fn closest_name<'a>(var: &str, written_vars: &[&'a str]) -> Option<&'a str> {
     // sortBy (comparing snd) is stable; keep first-min by original order.
     let mut best: Option<(&'a str, usize)> = None;
     for x in written_vars {

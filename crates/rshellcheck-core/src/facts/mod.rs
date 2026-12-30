@@ -12,7 +12,7 @@ pub(crate) mod errexit;
 pub mod expansions;
 pub(crate) mod functions_and_aliases;
 pub mod last_commands;
-pub(crate) mod misspelled_names;
+pub mod misspelled_names;
 pub(crate) mod nested_indices;
 pub(crate) mod numbers;
 pub(crate) mod one_sided_variables;
