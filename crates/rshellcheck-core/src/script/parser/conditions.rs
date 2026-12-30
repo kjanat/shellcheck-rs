@@ -1559,10 +1559,14 @@ impl Parser {
         };
         let mut quote = None;
         let mut substitutions = 0;
+        let mut redirected_file = None;
         // The word here is not a later one.
         let mut at = self.idx + usize::from(self.peek() == Some(']'));
         while let Some(&character) = self.input.get(at) {
-            let starts_a_word = quote.is_none() && substitutions == 0 && self.is_behind_a_space(at);
+            let starts_a_word = quote.is_none()
+                && substitutions == 0
+                && redirected_file != Some(at)
+                && self.is_behind_a_space(at);
             if starts_a_word && ['\\', '"', '\''].contains(&character) {
                 let offset = at - self.idx;
                 let closes_the_test = self.peek_ahead(stk, async |p, stk| {
@@ -1587,6 +1591,13 @@ impl Parser {
                 ')' if substitutions > 0 => substitutions -= 1,
                 _ if substitutions > 0 => {}
                 '\n' | ';' => return false,
+                // The file is no argument of `[`.
+                '<' | '>' if single => {
+                    let skipped = text.iter().take_while(|c| "<>&|- \t".contains(**c));
+                    at += skipped.count();
+                    redirected_file = Some(at);
+                    continue;
+                }
                 // Between `[[` and `]]` these belong to the test.
                 ')' | '&' | '|' if single => return false,
                 '#' if starts_a_word => return false,

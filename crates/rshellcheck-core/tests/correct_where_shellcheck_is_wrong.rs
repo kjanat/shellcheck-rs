@@ -1235,6 +1235,23 @@ fn a_bracket_outside_a_substitution_does_not_end_the_test_in_it() {
     }
 }
 
+/// The file of a redirection is no argument of `[`.
+#[test]
+fn a_file_with_the_name_of_a_bracket_does_not_end_the_test() {
+    for script in [
+        "[ $1 ! ] 2> \"]\"",
+        "[ ! ] 2> \"]\"",
+        "[ ] 2> \"]\"",
+        "[ $1 ] < \"]\"",
+        "[ $1 = ] ] 2> \"]\"",
+        "[ $1 = ] 2>&1 ]",
+        "[ $1 = ] 2> x ]",
+    ] {
+        assert!(is_analysed(Shell::Bash, script), "{script}");
+        assert!(is_analysed(Shell::Dash, script), "{script}");
+    }
+}
+
 /// The second backslash is text, so the line feed ends the command.
 #[test]
 fn a_bracket_on_the_line_below_two_backslashes_closes_no_test() {
