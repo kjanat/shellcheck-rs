@@ -257,25 +257,12 @@ resume() {
 	checksums
 }
 
-# github_release PROVENANCE SBOM: verifies both bundles, uploads dist to a draft release and publishes it.
-github_release() {
-	local tag=rshellcheck-v${LABEL} asset draft flags=()
-	local who=(--repo "${repository}" --signer-workflow "${repository}/.github/workflows/release.yml" --source-digest "${GITHUB_SHA:?}" --source-ref "${GITHUB_REF:?}")
+# bundles PROVENANCE SBOM: verifies both attestation bundles and adds them to dist.
+bundles() {
+	local asset who=(--repo "${repository}" --signer-workflow "${repository}/.github/workflows/release.yml" --source-digest "${GITHUB_SHA:?}" --source-ref "${GITHUB_REF:?}")
 	for asset in dist/*; do gh attestation verify "${asset}" --bundle "$1" "${who[@]}"; done
 	gh attestation verify "dist/rshellcheck-${LABEL}-source.tar.gz" --bundle "$2" --predicate-type https://spdx.dev/Document/v2.3 "${who[@]}"
 	cp "$1" dist/provenance.sigstore.json && cp "$2" dist/source-sbom.sigstore.json
-	if ! draft=$(gh release view "${tag}" --json isDraft --jq .isDraft 2>&1); then
-		[[ ${draft} == *"release not found"* ]] || fail "${draft}"
-		if [[ ${LABEL} == *-* ]]; then flags=(--prerelease); fi
-		gh release create "${tag}" --verify-tag --draft --title "rshellcheck ${LABEL}" --generate-notes "${flags[@]}"
-	elif [[ ${draft} != true ]]; then
-		fail "${tag} is published already"
-	fi
-	gh release upload "${tag}" dist/* --clobber
-	diff <(find dist -maxdepth 1 -type f -printf '%f\n' | LC_ALL=C sort) <(gh release view "${tag}" --json assets --jq '.assets[].name' | LC_ALL=C sort) \
-		|| fail "the release assets differ from dist: < missing, > extra"
-	gh release edit "${tag}" --draft=false
-	gh release view "${tag}" --json isDraft,url --jq 'if .isDraft then error("still a draft") else .url end'
 }
 
 # images PUSH: the CLI image and one copy-only image per target, smoke-tested, and pushed when PUSH is true.
@@ -361,6 +348,6 @@ aliases() {
 }
 
 case ${1:-} in
-	plan | build | assemble | packages | wheel_test | bindings | sums | resume | github_release | images | npm_publish | aliases | identity) "$@" ;;
-	*) fail "usage: release.sh plan|build|assemble|packages|wheel_test|bindings|sums|resume|github_release|images|npm_publish|aliases|identity" ;;
+	plan | build | assemble | packages | wheel_test | bindings | sums | resume | bundles | images | npm_publish | aliases | identity) "$@" ;;
+	*) fail "usage: release.sh plan|build|assemble|packages|wheel_test|bindings|sums|resume|bundles|images|npm_publish|aliases|identity" ;;
 esac

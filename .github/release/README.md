@@ -77,10 +77,12 @@ aliases described below.
 5. The workflow assembles the archives and distribution packages, scans the
    source with Syft for its SPDX SBOM and license inventory, and generates
    SHA-256 checksums. The publication job signs the payload with GitHub
-   artifact attestations, verifies its workflow identity and source commit,
-   and uploads it to a draft before publishing the GitHub release. After
-   that, the registry jobs publish the npm packages, PyPI distributions and
-   GHCR images.
+   artifact attestations and verifies its workflow identity and source commit.
+   Beepboop's
+   [publish-tagged-release](https://github.com/kjanat/beepboop/tree/master/packages/actions/actions/publish-tagged-release)
+   then publishes the GitHub release with that payload and the section of the
+   version in [CHANGELOG.md](../../CHANGELOG.md). After that, the registry
+   jobs publish the npm packages, PyPI distributions and GHCR images.
 6. Beepboop observes the tagged workflow and dispatches [publish-crates.yml](../workflows/publish-crates.yml)
    when the configured prerequisite jobs finish. The Cargo publisher sends
    `rshellcheck-core` before `rshellcheck`. The [stream configuration](../beepboop.json)
