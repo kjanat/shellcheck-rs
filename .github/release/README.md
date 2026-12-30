@@ -78,7 +78,8 @@ aliases described below.
    source with Syft for its SPDX SBOM and license inventory, and generates
    SHA-256 checksums. The publication job signs the payload with GitHub
    artifact attestations, verifies its workflow identity and source commit,
-   and uploads it to a draft before publishing the GitHub release. After
+   and uploads it to a draft before publishing the GitHub release. The release
+   notes are the section of the version in [CHANGELOG.md](../../CHANGELOG.md). After
    that, the registry jobs publish the npm packages, PyPI distributions and
    GHCR images.
 6. Beepboop observes the tagged workflow and dispatches [publish-crates.yml](../workflows/publish-crates.yml)

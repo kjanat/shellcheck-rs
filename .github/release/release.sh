@@ -257,9 +257,20 @@ resume() {
 	checksums
 }
 
+# notes: the section of the release in CHANGELOG.md, with each item on one line, and a link to all changes since the version before it.
+notes() {
+	perl -0777 -e '
+		my ($label, $url) = splice @ARGV, 0, 2;
+		my ($section, $previous) = <> =~ /^## \[\Q$label\E\][^\n]*\n+(.*?)^## \[([^\]]+)\]/ms or die "CHANGELOG.md has no section for $label\n";
+		$section =~ s/\n +(?!- )/ /g;
+		$section =~ s{\]\((?!https?:|#)}{]($url/blob/rshellcheck-v$label/}g;
+		print "$section**Full changelog**: $url/compare/rshellcheck-v$previous...rshellcheck-v$label\n";
+	' "${LABEL:?}" "https://github.com/${repository}" CHANGELOG.md
+}
+
 # github_release PROVENANCE SBOM: verifies both bundles, uploads dist to a draft release and publishes it.
 github_release() {
-	local tag=rshellcheck-v${LABEL} asset draft flags=()
+	local tag=rshellcheck-v${LABEL} asset draft notes flags=()
 	local who=(--repo "${repository}" --signer-workflow "${repository}/.github/workflows/release.yml" --source-digest "${GITHUB_SHA:?}" --source-ref "${GITHUB_REF:?}")
 	for asset in dist/*; do gh attestation verify "${asset}" --bundle "$1" "${who[@]}"; done
 	gh attestation verify "dist/rshellcheck-${LABEL}-source.tar.gz" --bundle "$2" --predicate-type https://spdx.dev/Document/v2.3 "${who[@]}"
@@ -267,7 +278,8 @@ github_release() {
 	if ! draft=$(gh release view "${tag}" --json isDraft --jq .isDraft 2>&1); then
 		[[ ${draft} == *"release not found"* ]] || fail "${draft}"
 		if [[ ${LABEL} == *-* ]]; then flags=(--prerelease); fi
-		gh release create "${tag}" --verify-tag --draft --title "rshellcheck ${LABEL}" --generate-notes "${flags[@]}"
+		notes=$(notes)
+		gh release create "${tag}" --verify-tag --draft --title "rshellcheck ${LABEL}" --notes "${notes}" "${flags[@]}"
 	elif [[ ${draft} != true ]]; then
 		fail "${tag} is published already"
 	fi
