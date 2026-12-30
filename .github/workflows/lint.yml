@@ -10,12 +10,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - name: Checkout repository
-        uses: &CO actions/checkout@v7
+      - &checkout
+        name: Checkout repository
+        uses: actions/checkout@v7
         with: { persist-credentials: false }
 
-      # The formatter starts several `rustfmt` at once, and each would install the toolchain.
-      - &installRust
+      - &rust
         name: Install Rust
         run: rustup toolchain install
 
@@ -26,12 +26,4 @@ jobs:
     name: Clippy
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    steps:
-      - name: Checkout repository
-        uses: *CO
-        with: { persist-credentials: false }
-
-      - *installRust
-
-      - name: Clippy
-        run: cargo lint
+    steps: [*checkout, *rust, { name: Clippy, run: cargo lint }]
