@@ -7,6 +7,7 @@ use crate::checks::commands::CommandName::Exactly;
 use crate::checks::finding::Out;
 use crate::checks::finding::err;
 use crate::checks::finding::warn;
+#[cfg(feature = "conformance")]
 use crate::checks::registry::Check;
 use crate::facts::cleanup_traps::traps_that_miss_the_exit;
 use crate::facts::context::Parameters;
@@ -35,6 +36,7 @@ pub fn check_trap_quotes() -> CommandCheck {
 
 /// SC2064 for the variables in the actions of all traps: those that can change until the trap runs, or
 /// the `stable` ones.
+#[cfg(feature = "conformance")]
 pub fn variables_in_traps(params: &Parameters, stable: bool, out: &mut Out) {
     let check = trap_quotes(stable);
     params

@@ -6,6 +6,7 @@ use crate::checks::finding::Out;
 use crate::checks::finding::warn;
 use crate::facts::arrays::ArrayUse;
 use crate::facts::arrays::used_as_text;
+#[cfg(feature = "conformance")]
 use crate::facts::arrays::used_as_text_by_order;
 use crate::facts::context::Parameters;
 use crate::script::tree::AssignmentMode;
@@ -17,6 +18,7 @@ pub fn check_array_without_index(params: &Parameters, _root: &Token, out: &mut O
 }
 
 /// `checkArrayWithoutIndex`, which goes by the order of the lines.
+#[cfg(feature = "conformance")]
 pub fn arrays_by_order(
     params: &Parameters,
     from_the_start: impl Iterator<Item = &'static str>,
