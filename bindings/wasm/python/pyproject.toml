@@ -1,6 +1,6 @@
 [project]
 name            = "rshellcheck-wasm"
-version         = "3.0.0"
+version         = "3.1.0"
 description     = "ShellCheck core WASM bindings for Python"
 readme          = "README.md"
 requires-python = ">=3.12"

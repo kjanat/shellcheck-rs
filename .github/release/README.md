@@ -226,8 +226,8 @@ version that each npm alias names, requires a verified release commit, and
 moves an alias only forward.
 
 PyPI consumers pin the port version, for example
-`pip install rshellcheck==3.0.0` for the native CLI or
-`pip install rshellcheck-wasm==3.0.0` for the binding.
+`pip install rshellcheck==3.1.0` for the native CLI or
+`pip install rshellcheck-wasm==3.1.0` for the binding.
 
 ## Roll out signed Git aliases
 
@@ -319,7 +319,7 @@ The image runs `rshellcheck` directly and defaults to `/w`, so mounted files
 can be passed by relative path:
 
 ```sh
-docker run --rm -v "${PWD}:/w:ro" ghcr.io/kjanat/shellcheck-rs:3.0.0 script.sh
+docker run --rm -v "${PWD}:/w:ro" ghcr.io/kjanat/shellcheck-rs:3.1.0 script.sh
 ```
 
 The minimal image contains the static CLI and license, with no shell or package
@@ -333,7 +333,7 @@ Every release target also has a copy-only image tagged
 release binary, `/LICENSE.txt` and `/BUILD.json`.
 
 ```sh
-id=$(docker create ghcr.io/kjanat/shellcheck-rs/binaries:3.0.0-x86_64-apple-darwin)
+id=$(docker create ghcr.io/kjanat/shellcheck-rs/binaries:3.1.0-x86_64-apple-darwin)
 docker cp "$id:/rshellcheck" ./rshellcheck
 docker rm "$id"
 chmod +x ./rshellcheck
@@ -347,7 +347,7 @@ architectures, pass `--platform linux/amd64` to `docker create`.
 Linux applications can copy the matching binary directly:
 
 ```dockerfile
-COPY --from=ghcr.io/kjanat/shellcheck-rs/binaries:3.0.0-x86_64-unknown-linux-musl /rshellcheck /usr/local/bin/rshellcheck
+COPY --from=ghcr.io/kjanat/shellcheck-rs/binaries:3.1.0-x86_64-unknown-linux-musl /rshellcheck /usr/local/bin/rshellcheck
 ```
 
 ## PyPI setup

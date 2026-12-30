@@ -6,7 +6,7 @@ branding:
   color: orange
 inputs:
   version:
-    description: Release version (3.0.0, v3.0.0, or rshellcheck-v3.0.0), or latest.
+    description: Release version (3.1.0, v3.1.0, or rshellcheck-v3.1.0), or latest.
     default: latest
   token:
     description: GitHub token used to download release assets.
@@ -57,7 +57,7 @@ runs:
           version="${version#v}"
         fi
         if [[ ! "${version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
-          echo '::error::Expected latest or a release version such as 3.0.0.'
+          echo '::error::Expected latest or a release version such as 3.1.0.'
           exit 1
         fi
         tag="rshellcheck-v${version}"
