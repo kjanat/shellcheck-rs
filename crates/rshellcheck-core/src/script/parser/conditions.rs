@@ -1552,67 +1552,59 @@ impl Parser {
         matches!(before, [.., ' ' | '\t'])
     }
 
-    /// Whether the `]` or `]]` that ends the test still comes on this line, as a word of its own.
+    /// Whether the `]` or `]]` that ends the test still comes, as a word of its own behind the word here.
     async fn has_the_closing_bracket_later(&mut self, stk: &mut Stk, single: bool) -> bool {
-        let is_the_word = |text: &[char], word: &str| {
-            end_of_the_word(text, word).is_some_and(|end| is_the_end_of_a_word(text, end))
-        };
-        let mut quote = None;
-        let mut substitutions = 0;
-        let mut redirected_file = None;
-        // The word here is not a later one.
-        let mut at = self.idx + usize::from(self.peek() == Some(']'));
-        while let Some(&character) = self.input.get(at) {
-            let starts_a_word = quote.is_none()
-                && substitutions == 0
-                && redirected_file != Some(at)
-                && self.is_behind_a_space(at);
-            if starts_a_word && ['\\', '"', '\''].contains(&character) {
-                let offset = at - self.idx;
-                let closes_the_test = self.peek_ahead(stk, async |p, stk| {
-                    p.bump_by(offset);
-                    Ok(p.closing_bracket_ahead(stk, single).await.is_some())
-                });
-                if closes_the_test.await == Some(true) {
-                    return true;
-                }
+        self.peek_ahead(stk, async |p, stk| {
+            let is_at_the_word_here = p.peek() == Some(']');
+            if is_at_the_word_here {
+                stk.run(|stk| p.read_normal_word(stk)).await?;
             }
-            let text = &self.input[at..];
-            match character {
-                _ if quote == Some(character) => quote = None,
-                '\\' if quote != Some('\'') => at += 1,
-                _ if quote.is_some() => {}
-                '"' | '\'' => quote = Some(character),
-                '$' | '<' | '>' if text.get(1) == Some(&'(') => {
-                    substitutions += 1;
-                    at += 1;
-                }
-                '(' if substitutions > 0 => substitutions += 1,
-                ')' if substitutions > 0 => substitutions -= 1,
-                _ if substitutions > 0 => {}
-                '\n' | ';' => return false,
-                // The file is no argument of `[`.
-                '<' | '>' if single => {
-                    let skipped = text.iter().take_while(|c| "<>&|- \t".contains(**c));
-                    at += skipped.count();
-                    redirected_file = Some(at);
+            p.skip_to_the_closing_bracket(stk, single).await
+        })
+        .await
+        .is_some()
+    }
+
+    async fn skip_to_the_closing_bracket(&mut self, stk: &mut Stk, single: bool) -> PResult<()> {
+        let is_operator = |c: char| "&|()<>".contains(c);
+        loop {
+            self.spacing();
+            if single {
+                stk.run(|stk| self.read_redirect_list(stk)).await?;
+            }
+            let is_substitution = self.peek_at(1) == Some('(') && self.peek() != Some('(');
+            match self.peek() {
+                None | Some('\n' | ';') => return Err(()),
+                Some(c) if is_operator(c) && !is_substitution => {
+                    if single {
+                        return Err(());
+                    }
+                    self.bump();
                     continue;
-                }
-                // Between `[[` and `]]` these belong to the test.
-                ')' | '&' | '|' if single => return false,
-                '#' if starts_a_word => return false,
-                // The next test, with a closing bracket of its own.
-                '[' if starts_a_word && is_the_word(text, if single { "[" } else { "[[" }) => {
-                    return false;
-                }
-                ']' if starts_a_word && is_the_word(text, if single { "]" } else { "]]" }) => {
-                    return true;
                 }
                 _ => {}
             }
-            at += 1;
+            if self.is_whole_word_next(if single { "[" } else { "[[" }) {
+                // The next test, with a closing bracket of its own.
+                return Err(());
+            }
+            let is_closed = if single {
+                let is_quoted = self.peek() != Some(']');
+                self.is_whole_word_next("]")
+                    || is_quoted && self.closing_bracket_ahead(stk, single).await.is_some()
+            } else {
+                self.is_whole_word_next("]]")
+            };
+            if is_closed {
+                return Ok(());
+            }
+            stk.run(|stk| self.read_normal_word(stk)).await?;
         }
-        false
+    }
+
+    fn is_whole_word_next(&self, word: &str) -> bool {
+        let text = &self.input[self.idx..];
+        end_of_the_word(text, word).is_some_and(|end| is_the_end_of_a_word(text, end))
     }
 
     /// Whether a word is next that starts with `]` or `]]`, as in `[[ $a == ]]b ]]`. For the shell only

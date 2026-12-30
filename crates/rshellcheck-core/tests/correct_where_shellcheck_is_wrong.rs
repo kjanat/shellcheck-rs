@@ -1235,6 +1235,19 @@ fn a_bracket_outside_a_substitution_does_not_end_the_test_in_it() {
     }
 }
 
+/// The parenthesis is the text that `$1` stands for.
+#[test]
+fn a_parenthesis_in_an_expansion_does_not_end_the_test() {
+    for script in [
+        "[ a] != ${1:-)} ]",
+        "[ $1 = ] -o a = ${1:-)} ]",
+        "[ $1 = ] -o a = `echo ')'` ]",
+    ] {
+        assert!(is_analysed(Shell::Bash, script), "{script}");
+        assert!(is_analysed(Shell::Dash, script), "{script}");
+    }
+}
+
 /// The file of a redirection is no argument of `[`.
 #[test]
 fn a_file_with_the_name_of_a_bracket_does_not_end_the_test() {
@@ -1246,6 +1259,7 @@ fn a_file_with_the_name_of_a_bracket_does_not_end_the_test() {
         "[ $1 = ] ] 2> \"]\"",
         "[ $1 = ] 2>&1 ]",
         "[ $1 = ] 2> x ]",
+        "[ a] = a] > - ]",
     ] {
         assert!(is_analysed(Shell::Bash, script), "{script}");
         assert!(is_analysed(Shell::Dash, script), "{script}");
