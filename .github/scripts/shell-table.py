@@ -79,9 +79,13 @@ def table(validity: Path) -> str:
     return "\n".join([
         "## 🐚 Every message, run in every shell",
         "",
+        "<details><summary>Show the table</summary>",
+        "",
         LEGEND,
         "",
         *lines,
+        "",
+        "</details>",
     ])
 
 

@@ -337,14 +337,16 @@ jobs:
           dist/rshellcheck_wasm-*.tar.gz
 
   upstream-aliases:
-    name: Move stable aliases
+    name: Move stable registry aliases
+    outputs:
+      promoted: ${{ steps.promote.outputs.promoted }}
     needs: [plan, npm, pypi, images]
     if: ${{ !cancelled() && needs.npm.result == 'success' && (inputs.registry == 'npm' || (needs.pypi.result == 'success' && needs.images.result == 'success')) && needs.plan.outputs.publish == 'true' && !contains(needs.plan.outputs.label, '-') && github.repository == 'kjanat/shellcheck-rs' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     environment: npm
     concurrency: { group: release-upstream-aliases, cancel-in-progress: false }
-    permissions: { contents: write, actions: read, packages: write, id-token: write }
+    permissions: { contents: read, actions: read, packages: write, id-token: write }
     env:
       ${{ insert }}: ${{ needs.plan.outputs }}
       MISE_ENABLE_TOOLS: node,npm
@@ -356,4 +358,36 @@ jobs:
       - *buildx
       - *login
       - *payload
-      - run: .github/release/release.sh aliases "${REGISTRY}"
+      - id: promote
+        run: .github/release/release.sh aliases "${REGISTRY}"
+
+  registry-promotion:
+    name: Promote all stable registry aliases
+    needs: upstream-aliases
+    if: ${{ !cancelled() && needs.upstream-aliases.result == 'success' && needs.upstream-aliases.outputs.promoted == 'true' && (inputs.registry == '' || inputs.registry == 'all') }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - run: echo "All registry aliases promoted."
+
+  git-alias:
+    name: Publish signed upstream tag
+    needs: registry-promotion
+    if: ${{ !cancelled() && needs.registry-promotion.result == 'success' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions: { contents: read, id-token: write }
+    steps:
+      - name: Register the release tag push
+        if: github.event_name == 'push'
+        uses: kjanat/beepboop/actions/begin@v1
+        with:
+          stream: rshellcheck
+          operation: observe-release
+      - name: Request promotion for this release tag
+        run: |
+          origin=https://beepboop.kjanat.dev
+          token=$(curl --fail-with-body --silent --show-error -H "Authorization: Bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=${origin}" | jq -er .value)
+          echo "::add-mask::${token}"
+          curl --fail-with-body --silent --show-error -H "Authorization: Bearer ${token}" --json '{"kind":"aliases"}' "${origin}/api/workflow/promote-refs"

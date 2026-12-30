@@ -213,8 +213,11 @@ derived from `tools/oracle.json`:
   and all platform packages.
 - Docker: `ghcr.io/kjanat/shellcheck-rs:upstream-0.12.0` and
   `ghcr.io/kjanat/shellcheck-rs/binaries:upstream-0.12.0-TARGET`.
-- Git: the moving tag `upstream-0.12.0` points to our release commit, not the
-  original upstream commit. Existing `rshellcheck-v*` release tags stay fixed.
+- Beepboop signs the Git alias `upstream-0.12.0` at our immutable release
+  commit. It reads `tools/oracle.json` there and checks the approved
+  `rshellcheck-v*` tag object before moving the alias. Only a successful
+  full promotion or full resume requests this update. A failed Git update
+  fails the job and can be retried without rebuilding the release.
 
 These aliases track our latest stable release based on that upstream version,
 including the upstream changes identified by the exact revision in
@@ -226,29 +229,35 @@ PyPI consumers pin the port version, for example
 `pip install rshellcheck==3.0.0` for the native CLI or
 `pip install rshellcheck-wasm==3.0.0` for the binding.
 
+## Roll out signed Git aliases
+
+Deploy Beepboop’s server-side ref publisher and publish the matching Actions
+release to `v1` before using the updated release workflows. Merge the workflow
+and policy together **before starting a release**. Beepboop records the policy
+with the approved release. A full resume uses that same policy and the workflow
+on the release tag.
+
+For example, `rshellcheck-v3.0.0` predates this policy. Rerunning that workflow
+cannot create a signed Git alias under the new policy. To publish
+`upstream-0.12.0`, make a new stable patch with the same upstream version in
+`tools/oracle.json` and complete all registry promotions. The alias will point
+to that patch. Leave the historical tag and approval unchanged.
+
 ## Repair the release tags
 
-The maintainer who started the release repairs it when it stops halfway. Do it
-soon: once `go/vVERSION` exists, `go install` finds the version, and the installed
-command fails on its first run until the GitHub release is published.
-
-A release has three tags on one commit. List them and the commits they point to:
+Beepboop publishes all three version tags in one transaction. If a request
+fails, inspect the tags and their peeled commit IDs:
 
 ```sh
-git ls-remote --tags origin "rshellcheck-v$version*" "go/v$version*"
+git ls-remote --tags origin "rshellcheck-v$version*" "go/v$version*" "bindings/wasm/go/v$version*"
 ```
 
-- **A tag is missing.** Rerun the failed job of
-  [release-rshellcheck.yml](../workflows/release-rshellcheck.yml). If that does not
-  make the tag, push it by hand on the commit that the other tags point to. Push
-  `rshellcheck-vVERSION` last, because it starts [release.yml](../workflows/release.yml).
-- **The `Plan release` job failed because a Go tag was missing.** Add the tag and
-  then rerun the original run with `gh run rerun "$run_id" --failed`. A new Go tag
-  does not start the workflow, and a manual dispatch only publishes a release that
-  exists.
-- **A tag points to the wrong commit, or the signature of the commit is not
-  verified.** Release a new patch version. Do not move the tag: the Go module proxy
-  keeps the commit it saw first.
+Retry the approved release through Beepboop if publication failed or the
+response was lost. Beepboop checks the existing objects before retrying.
+Do not push missing tags by hand. If an existing version tag conflicts with
+the approved release or the commit signature cannot be verified, investigate
+and publish a new patch. Moving an existing tag cannot correct a version
+already cached by the Go module proxy.
 
 ## Resume registry publication
 
@@ -263,13 +272,18 @@ gh workflow run release.yml --repo kjanat/shellcheck-rs --ref "$release_tag" \
 ```
 
 The release must be published and immutable, and its commit signature
-verified. `registry` limits the dispatch to `npm` or `pypi`.
+verified. For a Git alias retry, the repository owner must dispatch the full
+workflow on that tag with `registry=all`. Beepboop checks the successful
+“Promote all stable registry aliases” job on the same run attempt. Rerunning
+only failed jobs can omit that proof. A partial dispatch with `registry=npm`
+or `registry=pypi` cannot move the Git alias.
 
 A job that fails because of a mistake in `release.sh` fails again on the tag, which
 holds the same script. Merge the fix, then dispatch on `master` with `registry=npm`
 or `registry=pypi`: the packages still come from the release run, and only the
-script is new. Afterwards re-run the failed jobs of the release run. They find the
-packages in the registry and move the aliases.
+script is new. Afterwards dispatch the full workflow on the release tag as
+above. If the tagged script still cannot complete a full promotion, fix the
+problem in a new patch release.
 
 GitHub deletes the payload of a run after 14 days. After that, leave out
 `artifact_run_id`: the workflow then downloads the published release, verifies its

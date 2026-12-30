@@ -26,21 +26,8 @@ jobs:
           execution-id: ${{ inputs.beepboop_execution_id }}
           stream: go
           operation: release
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ fromJSON(steps.beepboop.outputs.context).sourceSha }}
-          persist-credentials: false
-      - id: beepboop_token
-        uses: kjanat/beepboop/actions/token@v1
-        with:
-          execution-id: ${{ steps.beepboop.outputs.execution-id }}
-          permission-contents: write
       - id: beepboop_refs
         uses: kjanat/beepboop/actions/publish-refs@v1
-        with:
-          token: ${{ steps.beepboop_token.outputs.token }}
-        env:
-          ${{ insert }}: ${{ fromJSON(steps.beepboop_token.outputs.git-identity || '{}') }}
       - uses: kjanat/beepboop/actions/report@v1
         if: ${{ !cancelled() && steps.beepboop.outcome == 'success' }}
         with:
