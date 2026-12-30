@@ -316,12 +316,11 @@ npm_publish() {
 	done
 }
 
-# aliases REGISTRIES: moves the upstream-VERSION tags on npm, and unless REGISTRIES is npm on GHCR and Git, to this stable release.
+# aliases REGISTRIES: moves the upstream-VERSION tags on npm, and unless REGISTRIES is npm on GHCR, to this stable release.
 aliases() {
-	local version=${VERSION:?} commit=${COMMIT:?} alias previous name current target names=()
+	local version=${VERSION:?} commit=${COMMIT:?} alias name current target names=()
 	alias=upstream-$(git show "${commit}:tools/oracle.json" | jq -r .version)
 	if ! stable_after "${version}" ""; then echo "${version} is a prerelease" && return; fi
-	previous=$(git rev-parse -q --verify "refs/tags/${alias}^{commit}") || previous=
 	verified "${commit}"
 	identity
 	for archive in dist/*.tgz; do names+=("$(tar -xOzf "${archive}" package/package.json | jq -r .name)"); done
@@ -338,13 +337,7 @@ aliases() {
 		if [[ -n ${target} ]]; then from=${image}/binaries:${version}-${target} to=${image}/binaries:${alias}-${target}; fi
 		docker buildx imagetools create --tag "${to}" "${from%:*}@$(docker buildx imagetools inspect "${from}" --format '{{.Manifest.Digest}}')"
 	done
-	if [[ ${previous} == "${commit}" ]]; then
-		echo "${alias} already tags ${commit}"
-	elif [[ -n ${previous} ]]; then
-		gh api --method PATCH "repos/${repository}/git/refs/tags/${alias}" -f "sha=${commit}" -F force=true
-	else
-		gh api --method POST "repos/${repository}/git/refs" -f "ref=refs/tags/${alias}" -f "sha=${commit}"
-	fi
+	printf 'promoted=true\n' >>"${GITHUB_OUTPUT:?}"
 }
 
 case ${1:-} in
