@@ -1087,11 +1087,11 @@ impl Parser {
             return Some(1);
         }
         let text = &self.input[self.idx..];
-        // Between single quotes, a backslash before a line feed is text.
-        let in_single_quotes = || text.starts_with(&['\'', ']', '\'']).then_some(3);
-        let length = end_of_the_word(text, "\\]")
-            .or_else(|| end_of_the_word(text, "\"]\""))
-            .or_else(in_single_quotes)?;
+        // Between single quotes and behind another backslash, one before a line feed is text.
+        let length = [&['\'', ']', '\''][..], &['\\', ']']]
+            .into_iter()
+            .find_map(|word| text.starts_with(word).then_some(word.len()))
+            .or_else(|| end_of_the_word(text, "\"]\""))?;
         if !single || !is_the_end_of_a_word(text, length) {
             return None;
         }
@@ -1107,12 +1107,8 @@ impl Parser {
     /// Whether a word is next that starts with a plain `]` and is an operand, as in `[ "$a" = ] ]`:
     /// the bracket that ends the test still comes.
     async fn has_a_bracket_as_operand(&mut self, stk: &mut Stk, single: bool) -> bool {
-        let starts_a_word = self
-            .idx
-            .checked_sub(1)
-            .is_some_and(|before| [' ', '\t', '\n'].contains(&self.input[before]));
         single
-            && starts_a_word
+            && self.is_behind_a_space(self.idx)
             && self.peek() == Some(']')
             && self
                 .peek_at(1)
@@ -1548,19 +1544,25 @@ impl Parser {
         Ok(w)
     }
 
+    fn is_behind_a_space(&self, at: usize) -> bool {
+        let mut before = &self.input[..at];
+        while let [rest @ .., '\\', '\n'] = before {
+            before = rest;
+        }
+        matches!(before, [.., ' ' | '\t'])
+    }
+
     /// Whether the `]` or `]]` that ends the test still comes on this line, as a word of its own.
     async fn has_the_closing_bracket_later(&mut self, stk: &mut Stk, single: bool) -> bool {
         let is_the_word = |text: &[char], word: &str| {
             end_of_the_word(text, word).is_some_and(|end| is_the_end_of_a_word(text, end))
         };
         let mut quote = None;
+        let mut substitutions = 0;
         // The word here is not a later one.
         let mut at = self.idx + usize::from(self.peek() == Some(']'));
         while let Some(&character) = self.input.get(at) {
-            let starts_a_word = quote.is_none()
-                && at
-                    .checked_sub(1)
-                    .is_some_and(|before| [' ', '\t'].contains(&self.input[before]));
+            let starts_a_word = quote.is_none() && substitutions == 0 && self.is_behind_a_space(at);
             if starts_a_word && ['\\', '"', '\''].contains(&character) {
                 let offset = at - self.idx;
                 let closes_the_test = self.peek_ahead(stk, async |p, stk| {
@@ -1577,7 +1579,14 @@ impl Parser {
                 '\\' if quote != Some('\'') => at += 1,
                 _ if quote.is_some() => {}
                 '"' | '\'' => quote = Some(character),
-                '\n' | ';' => return false,
+                '$' | '<' | '>' if text.get(1) == Some(&'(') => {
+                    substitutions += 1;
+                    at += 1;
+                }
+                '(' if substitutions > 0 => substitutions += 1,
+                ')' if substitutions > 0 => substitutions -= 1,
+                _ if substitutions > 0 => {}
+                '\n' | ';' | ')' => return false,
                 '&' | '|' if single => return false,
                 '#' if starts_a_word => return false,
                 // The next test, with a closing bracket of its own.
@@ -2069,6 +2078,8 @@ mod tests {
             r#"[ ] = "$a" ]"#,
             r#"[ "$a" = ] -o "$a" = b ]"#,
             r#"[ "$a" = ] ] >/dev/null"#,
+            "[ \"$a\" = ] \\\n]",
+            "[ \"$a\" = \\\n] ]",
         ] {
             assert!(is_ok(script, Parser::read_condition_command), "{script}");
         }

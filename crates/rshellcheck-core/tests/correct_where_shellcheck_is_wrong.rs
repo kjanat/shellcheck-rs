@@ -1221,6 +1221,26 @@ fn a_test_can_have_words_that_look_like_its_end_or_an_operator() {
     assert_eq!(codes(Shell::Bash, script), [2050, 2086]);
 }
 
+/// The `]` behind the substitution belongs to `echo`.
+#[test]
+fn a_bracket_outside_a_substitution_does_not_end_the_test_in_it() {
+    for script in [
+        "echo $( [ ] ) ]",
+        "echo $( [ $1 ] ) ]",
+        "( [ $1 ] ) && echo ]",
+        "[ $1 = ] -o $1 = $(echo a; echo b) ]",
+    ] {
+        assert!(is_analysed(Shell::Bash, script), "{script}");
+        assert!(is_analysed(Shell::Dash, script), "{script}");
+    }
+}
+
+/// The second backslash is text, so the line feed ends the command.
+#[test]
+fn a_bracket_on_the_line_below_two_backslashes_closes_no_test() {
+    assert!(!is_analysed(Shell::Bash, "[ $1 = x \\\\\n]"));
+}
+
 /// Bash refuses each of these but the last one. Upstream's errors stay for all.
 #[test]
 fn a_test_with_such_a_word_in_another_place_still_does_not_parse() {
