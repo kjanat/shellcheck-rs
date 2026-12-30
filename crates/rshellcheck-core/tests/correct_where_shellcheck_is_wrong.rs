@@ -2856,6 +2856,8 @@ fn a_word_in_a_test_can_end_with_brackets() {
         "[[ $x = a]] ]]",
         "[[ a] = $x ]]",
         "[[ a]] = $x ]]",
+        "[[ a] == a] && ( x ) ]]",
+        "[[ ( a] == a] ) || ( x && y ) ]]",
         "[[ $x = [[:alpha:]] ]]",
         "[[ $x = b[[:alpha:]] ]]",
         "[[ $x = b[[:alpha:]]] ]]",

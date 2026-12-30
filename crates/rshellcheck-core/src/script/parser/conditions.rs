@@ -1586,8 +1586,9 @@ impl Parser {
                 '(' if substitutions > 0 => substitutions += 1,
                 ')' if substitutions > 0 => substitutions -= 1,
                 _ if substitutions > 0 => {}
-                '\n' | ';' | ')' => return false,
-                '&' | '|' if single => return false,
+                '\n' | ';' => return false,
+                // Between `[[` and `]]` these belong to the test.
+                ')' | '&' | '|' if single => return false,
                 '#' if starts_a_word => return false,
                 // The next test, with a closing bracket of its own.
                 '[' if starts_a_word && is_the_word(text, if single { "[" } else { "[[" }) => {
