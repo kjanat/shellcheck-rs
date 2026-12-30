@@ -204,7 +204,10 @@ pub(super) fn arrays_by_flow(params: &Parameters) -> Difference {
 fn check_variables_with(params: &Parameters, hidden: Hidden, out: &mut Out) {
     unused_assignments_except(params, &params.root, hidden, out);
     unassigned_references_with(params, hidden, KnownNames::meant_by, out);
-    unassigned_references_with(params, hidden, closest_in_letters, out);
+    let mut by_letters = Out::new();
+    unassigned_references_with(params, hidden, closest_in_letters, &mut by_letters);
+    by_letters.retain(|finding| !out.contains(finding));
+    out.extend(by_letters);
 }
 
 /// `isLastCommandInFunction`: whether the last command of a function in braces holds `t`, whatever
