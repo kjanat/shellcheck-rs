@@ -337,7 +337,6 @@ aliases() {
 		if [[ -n ${target} ]]; then from=${image}/binaries:${version}-${target} to=${image}/binaries:${alias}-${target}; fi
 		docker buildx imagetools create --tag "${to}" "${from%:*}@$(docker buildx imagetools inspect "${from}" --format '{{.Manifest.Digest}}')"
 	done
-	printf 'promoted=true\n' >>"${GITHUB_OUTPUT:?}"
 }
 
 case ${1:-} in

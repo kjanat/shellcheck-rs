@@ -215,9 +215,9 @@ derived from `tools/oracle.json`:
   `ghcr.io/kjanat/shellcheck-rs/binaries:upstream-0.12.0-TARGET`.
 - Beepboop points the lightweight Git tag `upstream-0.12.0` at our immutable
   release commit. It reads `tools/oracle.json` there and checks the approved
-  `rshellcheck-v*` tag object before moving the alias. Only a successful
-  full promotion or full resume requests this update. A failed Git update
-  fails the job and can be retried without rebuilding the release.
+  `rshellcheck-v*` tag object before moving the alias. It does this on its own
+  server once `release.yml` has succeeded, as the `aliases` operation in
+  `.github/beepboop.json`. If that fails, retry `aliases` in Beepboop.
 
 These aliases track our latest stable release based on that upstream version,
 including the upstream changes identified by the exact revision in
@@ -229,13 +229,10 @@ PyPI consumers pin the port version, for example
 `pip install rshellcheck==3.1.0` for the native CLI or
 `pip install rshellcheck-wasm==3.1.0` for the binding.
 
-## Roll out Git aliases
+## Git aliases need the policy of their release
 
-Deploy Beepboop’s server-side ref publisher and publish the matching Actions
-release to `v1` before using the updated release workflows. Merge the workflow
-and policy together **before starting a release**. Beepboop records the policy
-with the approved release. A full resume uses that same policy and the workflow
-on the release tag.
+Beepboop records the alias policy with the approved release, and a full resume
+uses that same policy.
 
 For example, `rshellcheck-v3.0.0` predates this policy. Rerunning that workflow
 cannot create a Git alias under the new policy. To publish
@@ -272,11 +269,9 @@ gh workflow run release.yml --repo kjanat/shellcheck-rs --ref "$release_tag" \
 ```
 
 The release must be published and immutable, and its commit signature
-verified. For a Git alias retry, the repository owner must dispatch the full
-workflow on that tag with `registry=all`. Beepboop checks the successful
-“Promote all stable registry aliases” job on the same run attempt. Rerunning
-only failed jobs can omit that proof. A partial dispatch with `registry=npm`
-or `registry=pypi` cannot move the Git alias.
+verified. Beepboop moves the Git tag `upstream-VERSION` itself once this
+workflow has succeeded for the release. If that failed, retry the `aliases`
+operation in Beepboop.
 
 A job that fails because of a mistake in `release.sh` fails again on the tag, which
 holds the same script. Merge the fix, then dispatch on `master` with `registry=npm`

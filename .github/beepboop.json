@@ -92,14 +92,6 @@
           "file": "release.yml",
           "mode": "observe",
           "ref": "refs/tags/rshellcheck-v*",
-          "refs": {
-            "phase": "aliases",
-            "prefix": "rshellcheck-v",
-            "promotionJob": "Promote all stable registry aliases",
-            "aliases": [
-              { "prefix": "upstream-", "metadata": { "file": "tools/oracle.json", "key": "version" }, "kind": "lightweight" }
-            ]
-          },
           "publications": [
             "pkg:npm/%40kjanat/rshellcheck",
             "pkg:npm/%40kjanat/rshellcheck-wasm",
@@ -108,6 +100,16 @@
             "pkg:github/kjanat/shellcheck-rs"
           ],
           "needs": ["release"]
+        },
+        "aliases": {
+          "needs": ["observe-release"],
+          "refs": {
+            "phase": "aliases",
+            "prefix": "rshellcheck-v",
+            "aliases": [
+              { "prefix": "upstream-", "metadata": { "file": "tools/oracle.json", "key": "version" }, "kind": "lightweight" }
+            ]
+          }
         }
       },
       "prepare": {
