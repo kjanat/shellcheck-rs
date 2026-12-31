@@ -40,9 +40,8 @@ Windows and macOS assets are not Authenticode-signed or Apple-notarized.
 ## Release flow
 
 rshellcheck follows its own semantic version. `rshellcheck --version` reports it
-and the version of ShellCheck that it is compatible with. The upstream pin in
-[tools/oracle.json](../../tools/oracle.json) selects that version and the moving
-aliases described below.
+and the version of ShellCheck that it is compatible with, which is set in
+[tools/oracle.json](../../tools/oracle.json).
 
 1. After the readiness changes land on `master`, start the `rshellcheck` stream
    with the port version:
@@ -204,90 +203,71 @@ release archive of that target. Installation requires no scripts or compiler.
 offline install. All npm archives are part of the signed GitHub release payload;
 `release.sh npm_publish` publishes those that npm lacks, the launcher last.
 
-## Follow an upstream version
+## Install by ShellCheck version
 
-After the npm, PyPI and GHCR jobs succeed, a stable release advances aliases
-derived from `tools/oracle.json`:
+Every stable release moves these to itself. The version is the one in
+`tools/oracle.json`; prereleases and older releases move nothing.
 
-- npm: `@kjanat/rshellcheck@upstream-0.12.0`, with the same dist-tag on WASM
-  and all platform packages.
+- npm: `@kjanat/rshellcheck@upstream-0.12.0`, also on the WASM and platform packages.
 - Docker: `ghcr.io/kjanat/shellcheck-rs:upstream-0.12.0` and
   `ghcr.io/kjanat/shellcheck-rs/binaries:upstream-0.12.0-TARGET`.
-- Git: `upstream-0.12.0`, an unsigned tag. Beepboop moves it to the new release
-  after `release.yml` succeeds. If that fails, retry `aliases` in Beepboop.
+- Git: the unsigned tag `upstream-0.12.0`. Beepboop moves it after `release.yml`
+  succeeds. If that fails, retry `aliases` in Beepboop.
 
-These aliases track our latest stable release based on that upstream version,
-including the upstream changes identified by the exact revision in
-`tools/oracle.json`. Prereleases do not advance them. Promotion checks the
-version that each npm alias names, requires a verified release commit, and
-moves an alias only forward.
+PyPI has no such names. Pin our own version there: `pip install rshellcheck==3.1.0`
+or `pip install rshellcheck-wasm==3.1.0`.
 
-PyPI consumers pin the port version, for example
-`pip install rshellcheck==3.1.0` for the native CLI or
-`pip install rshellcheck-wasm==3.1.0` for the binding.
+## A release tag is missing
 
-## Repair the release tags
-
-Beepboop publishes all three version tags in one transaction. If a request
-fails, inspect the tags and their peeled commit IDs:
+Beepboop pushes the three version tags together. See which ones exist:
 
 ```sh
 git ls-remote --tags origin "rshellcheck-v$version*" "go/v$version*" "bindings/wasm/go/v$version*"
 ```
 
-Retry the approved release through Beepboop if publication failed or the
-response was lost. Beepboop checks the existing objects before retrying.
-Do not push missing tags by hand. If an existing version tag conflicts with
-the approved release or the commit signature cannot be verified, investigate
-and publish a new patch. Moving an existing tag cannot correct a version
-already cached by the Go module proxy.
+Retry the release in Beepboop. Do not push the tags by hand. If a tag is on the
+wrong commit, or GitHub does not show that commit as verified, release a new patch.
+Moving the tag does not help: the Go module proxy remembers the old one.
 
 ## Resume registry publication
 
-When a registry or alias job fails after the GitHub release is published,
-dispatch the workflow on the tag of the release.
-Set `release_tag` to the published tag (`rshellcheck-vVERSION`) and
-`original_run_id` to the release workflow run that built its payload. The workflow reuses that payload and checks its integrity:
+If npm, PyPI or Docker fails after the GitHub release is out, run the workflow
+again on the release tag. `release_tag` is that tag (`rshellcheck-vVERSION`) and
+`original_run_id` is the run that built the release:
 
 ```sh
 gh workflow run release.yml --repo kjanat/shellcheck-rs --ref "$release_tag" \
   -f publish_existing="$release_tag" -f registry=all -f artifact_run_id="$original_run_id"
 ```
 
-The release must be published and immutable, and its commit signature
-verified. Beepboop moves the Git tag after this workflow succeeds.
+This uses the files of that run again and checks them first. It only works for a
+published, immutable release whose commit GitHub shows as verified.
 
-A job that fails because of a mistake in `release.sh` fails again on the tag, which
-holds the same script. Merge the fix, then dispatch on `master` with `registry=npm`
-or `registry=pypi`: the packages still come from the release run, and only the
-script is new. Afterwards dispatch the full workflow on the release tag as
-above. If the tagged script still cannot complete a full promotion, fix the
-problem in a new patch release.
-
-GitHub deletes the payload of a run after 14 days. After that, leave out
-`artifact_run_id`: the workflow then downloads the published release, verifies its
-attestation and checksums, and builds the npm and Python packages from its files.
+GitHub deletes those files after 14 days. Then leave out `artifact_run_id`. The
+workflow downloads the binaries from the GitHub release, checks them, and builds the
+npm and Python packages again:
 
 ```sh
 gh workflow run release.yml --repo kjanat/shellcheck-rs --ref "$release_tag" \
   -f publish_existing="$release_tag" -f registry=all
 ```
 
-A package that is built again can differ from the first one, as the wheel and the
-source distribution of `rshellcheck-wasm` do. A registry job fails when the
-registry already holds such a file with other contents. It overwrites nothing.
-With `registry=all` the aliases then stay where they are. When only npm lacks
-files, use `registry=npm`: it publishes those and moves the npm aliases without
-waiting for PyPI.
+A package that is built again can differ from the first one; the wheel and source
+distribution of `rshellcheck-wasm` do. If the registry already has the first one,
+the job fails and overwrites nothing. The `upstream-` names then stay where they
+are. If only npm lacks files, use `registry=npm`: it does not wait for PyPI.
 
-Resuming an older release leaves the image tag `latest` alone when a newer stable
-release is published. Two things still need care:
+If the mistake is in `release.sh` itself, running it on the tag fails again, because
+the tag has the old script. Merge the fix and run the workflow on `master` with
+`registry=npm` or `registry=pypi`. Then run it on the release tag with
+`registry=all`. If that still fails, release a new patch.
 
-- The dispatch runs the workflow of the release tag. In releases through 2.1.0
-  that workflow always moves the image tag `latest`. When a newer release exists,
-  resume those with `registry=npm` or `registry=pypi`.
+When you resume an older release:
+
+- Releases through 2.1.0 always move the Docker tag `latest`. Use `registry=npm`
+  or `registry=pypi` for those. Newer ones leave `latest` alone.
 - An npm package that was still missing gets the npm tag `latest`, also when it is
-  older. Put the tag back with `npm dist-tag add NAME@NEWEST latest`.
+  older. Put it back with `npm dist-tag add NAME@NEWEST latest`.
 
 ## Docker
 
