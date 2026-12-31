@@ -1,123 +1,39 @@
-# rshellcheck binary releases
+# rshellcheck
 
-`rshellcheck` is the Rust ShellCheck port. Extract the archive, put `rshellcheck`
-(or `rshellcheck.exe`) on your PATH, and run `rshellcheck --version`.
+`rshellcheck` is ShellCheck in Rust. Extract the archive, put `rshellcheck` (or
+`rshellcheck.exe`) on your PATH and run `rshellcheck --version`.
 
-`completions/` holds the completion scripts for Bash (`rshellcheck.bash`), Zsh
-(`_rshellcheck`), Fish (`rshellcheck.fish`) and PowerShell (`rshellcheck.ps1`);
-`rshellcheck --completions=SHELL` prints the same scripts.
-`build.rs` writes the scripts and their bundle, `release-assets.json`, into its
-Cargo-owned `OUT_DIR`. The release
-builder reads Cargo's messages for the final binary build, including cached
-builds, and copies that build's asset bundle next to the binary as
-`rshellcheck.assets.json`. The packager archives the files that bundle lists.
+The archive also has:
 
-The binary is GPL-3.0-or-later; see `LICENSE.txt`. `BUILD.json` records the source
-commit, Cargo version, Rust toolchain and binary SHA-256. The release builder
-stops when `Cargo.toml`, `Cargo.lock`, `.cargo` or `crates` have changes that are
-not committed.
-Each GitHub release also includes the corresponding source archive,
-`source.spdx.json`, `DEPENDENCY-LICENSES.md`, `SHA256SUMS`, and Sigstore
-attestation bundles.
+- `completions/`: tab completion for Bash, Zsh, Fish and PowerShell.
+  `rshellcheck --completions=SHELL` prints the same scripts.
+- `LICENSE.txt`: GPL-3.0-or-later.
+- `BUILD.json`: the commit, the Rust version and the SHA-256 of the binary.
+
+The rest of this page is about checking a download, installing it in other ways, and
+making a release.
 
 ## Platforms
 
-| OS      | Architectures                       | Runtime / compatibility                                     |
-| ------- | ----------------------------------- | ----------------------------------------------------------- |
-| Windows | x86, x64, ARM64                     | MSVC, static C runtime; Windows 10+                         |
-| Linux   | x86, x64, ARMv7 hard-float, ARM64   | Static musl binaries; no glibc dependency                   |
-| macOS   | Intel x64, Apple Silicon            | macOS 11+; separate native binaries                         |
-| FreeBSD | x86, x64                            | FreeBSD 12.3+ sysroot via cross 0.2.5; system libc required |
-| Android | armeabi-v7a, arm64-v8a, x86, x86_64 | NDK r30, API 23+; command-line executables, not APKs        |
+| OS      | Architectures                       | Needs                                    |
+| ------- | ----------------------------------- | ---------------------------------------- |
+| Windows | x86, x64, ARM64                     | Windows 10 or newer                      |
+| Linux   | x86, x64, ARMv7 hard-float, ARM64   | Nothing; the binaries are static         |
+| macOS   | Intel, Apple Silicon                | macOS 11 or newer                        |
+| FreeBSD | x86, x64                            | FreeBSD 12.3 or newer                    |
+| Android | armeabi-v7a, arm64-v8a, x86, x86_64 | API 23 or newer, and a shell like Termux |
 
-There are no 32-bit macOS builds. Windows ARM32 and obsolete ARMv5/ARMv6 variants
-are omitted. FreeBSD ARM64 is not in this matrix because the pinned cross
-release does not ship that image. Android binaries require an Android shell
-(such as adb or Termux); they are not ordinary Linux executables.
+The Android files are command-line programs, not APKs. There is no build for FreeBSD
+ARM64, because `cross` has no image for it.
 
-Windows and macOS assets are not Authenticode-signed or Apple-notarized.
-
-## Release flow
-
-rshellcheck follows its own semantic version. `rshellcheck --version` reports it
-and the version of ShellCheck that it is compatible with, which is set in
-[tools/oracle.json](../../tools/oracle.json).
-
-1. After the readiness changes land on `master`, start the `rshellcheck` stream
-   with the port version:
-
-   ```sh
-   gh workflow run start-release.yml --repo kjanat/shellcheck-rs --ref master -f stream=rshellcheck -f version=VERSION
-   ```
-
-   Before a new major version, move both Go modules to the new `/vN` in a pull request
-   of its own. Beepboop reads their paths before it changes a file, and the first release
-   of a path needs the version itself, not `major`. `Plan release` fails without the move.
-
-2. Beepboop selects the source commit and dispatches [prepare-release.yml](../workflows/prepare-release.yml).
-   Its preparation action applies the stream version to the managed manifests and to
-   the `versionFiles` of [beepboop.json](../beepboop.json): the changelog, the platform
-   packages of npm and the versions in the documentation.
-   The workflow refreshes the Cargo, npm and uv locks, runs the locked Rust
-   workspace tests and submits a version PR. Review the versions, dependency
-   pins, lockfiles and packaging checks in that PR before merging it.
-3. Merging the version PR starts [release-rshellcheck.yml](../workflows/release-rshellcheck.yml).
-   Beepboop creates the release refs from the approved version commit:
-   the release tag `rshellcheck-vVERSION`, the installer module tag `go/vVERSION` and
-   the WASM binding tag `bindings/wasm/go/vVERSION`.
-4. The port tag triggers [release.yml](../workflows/release.yml).
-   The planner checks the port tag against the manifest versions and verifies
-   that both Go module tags point to the release commit and that GitHub shows the
-   signature of that commit as verified. The workflow runs Rust tests and the
-   behavior snapshot, builds and smoke-tests the 15 [native targets](release.sh),
-   and tests the installable bindings. The builds use `Cargo.lock`, the Rust
-   toolchain of `rust-toolchain.toml`, pinned cross, Zig and Android toolchains, and at
-   most six concurrent target jobs.
-5. The workflow assembles the archives and distribution packages, scans the
-   source with Syft for its SPDX SBOM and license inventory, and generates
-   SHA-256 checksums. The publication job signs the payload with GitHub
-   artifact attestations and verifies its workflow identity and source commit.
-   Beepboop's
-   [publish-tagged-release](https://github.com/kjanat/beepboop/tree/master/packages/actions/actions/publish-tagged-release)
-   then publishes the GitHub release with that payload and the section of the
-   version in [CHANGELOG.md](../../CHANGELOG.md). After that, the registry
-   jobs publish the npm packages, PyPI distributions and GHCR images.
-6. Beepboop observes the tagged workflow and dispatches [publish-crates.yml](../workflows/publish-crates.yml)
-   when the configured prerequisite jobs finish. The Cargo publisher sends
-   `rshellcheck-core` before `rshellcheck`. The [stream configuration](../beepboop.json)
-   records the required publications and their dependencies.
-
-Pull requests and manual runs of `release.yml` with a blank `publish_existing`
-build downloadable artifacts with the commit SHA in the archive names. Use
-`start-release.yml` to initiate a new release. For an existing immutable
-release, see [Resume registry publication](#resume-registry-publication).
-
-Every binary receives clean-script and diagnostic smoke tests, including
-version and exit status. Windows and x86 Linux binaries run natively.
-`cargo-zigbuild` builds the macOS binaries on Linux, and one Apple Silicon
-runner runs both, the Intel one through Rosetta 2. ARM Linux binaries run under
-QEMU from their cross image. Each Android binary runs under QEMU user mode with
-the Android 9 system libraries from its own cross image. FreeBSD binaries run
-in a FreeBSD 15.1 VM, the x86 one through its 32-bit compatibility libraries.
-The Rust release gate runs local behavior snapshots; the separate conformance
-workflow compares against the Haskell oracle.
-
-The release steps are the commands of `release.sh`, each run from this checkout
-as `.github/release/release.sh COMMAND`; the comment above each function says
-what it does. `smoke.sh` is the smoke test of every binary, also in the FreeBSD
-VM. The release targets are the `target` values of
-`bindings/native/npm/platforms.json`. The steps need `jq`, `file`, `zip`, `uv`,
-`node`, `gh` and `openssl`. A step that fails from a GitHub outage runs again
-when its job is rerun.
-
-The platform choices follow [Rust's supported targets](https://doc.rust-lang.org/rustc/platform-support.html),
-[GitHub's hosted runner labels](https://docs.github.com/en/actions/reference/runners/github-hosted-runners),
-and the [Android NDK LTS](https://developer.android.com/ndk/downloads).
+The Windows and macOS binaries have no Microsoft or Apple signature, so those systems
+can warn you about them.
 
 ## Verify a release
 
-Download your archive, `SHA256SUMS`, and `provenance.sigstore.json`. Verify the
-archive against the release workflow identity (replace the example version):
+Every release has a signed statement that says which workflow built each file, from
+which commit. Download your archive and `provenance.sigstore.json`, then run this with
+your version:
 
 ```sh
 gh attestation verify rshellcheck-VERSION-x86_64-unknown-linux-musl.tar.gz \
@@ -127,14 +43,14 @@ gh attestation verify rshellcheck-VERSION-x86_64-unknown-linux-musl.tar.gz \
   --bundle provenance.sigstore.json
 ```
 
-Supply `--source-digest COMMIT_SHA` to require a particular reviewed commit.
-Omit `--bundle` to retrieve the attestation from GitHub instead. The bundle
-contains a signed statement binding each subject's digest to the workflow;
-this authenticates the bytes without separate `.asc` signatures. Bundles are
-published after checksumming, so `SHA256SUMS` does not list the bundles themselves.
-The checksum file is itself a signed provenance subject.
+Add `--source-digest COMMIT_SHA` to accept one commit only. Without `--bundle`, `gh`
+downloads the statement from GitHub. `SHA256SUMS` has the checksum of every file except
+the two `.sigstore.json` files.
 
-To verify the source SBOM attestation:
+The release also lists the dependencies of the source: `source.spdx.json`, and their
+licenses in `DEPENDENCY-LICENSES.md`. `NOASSERTION` there means that the scanner found no
+license. The list includes packages that only development uses, and leaves out system
+libraries. To check it:
 
 ```sh
 gh attestation verify rshellcheck-VERSION-source.tar.gz \
@@ -145,63 +61,30 @@ gh attestation verify rshellcheck-VERSION-source.tar.gz \
   --bundle source-sbom.sigstore.json
 ```
 
-`source.spdx.json` inventories dependencies discoverable from the released source
-and lockfiles, including workspace and development dependencies. It is **not** a
-per-target inventory of linked binary code, system libraries, SDKs or cross images.
-It is attested against the source archive only. `DEPENDENCY-LICENSES.md` lists
-scanner-reported license expressions; `NOASSERTION` remains explicit. It does not
-replace dependency license texts or establish license compliance. The project's
-full license remains in every binary archive.
+The statement uses the [SLSA](https://slsa.dev/spec/v1.0/provenance) format. We claim no
+SLSA level, and building the same commit twice can give different files.
 
-## SLSA scope
+## npm and Python
 
-[SLSA provenance v1](https://slsa.dev/spec/v1.0/provenance) is the signed statement
-format. It records the GitHub Actions build identity and source revision.
-[Build levels](https://slsa.dev/spec/v1.1/levels) describe broader guarantees about
-the builder and its isolation; using the format alone does not establish a level.
-This project does not claim a certified SLSA level, reproducible builds, or a
-hardened isolated builder. Signing occurs in the publication job after the build
-and assembly jobs complete; it is not an independent observation of each compiler
-invocation. Build caches and cross-compilation images remain part of the trust
-boundary. Authenticode signing and Apple notarization are not provided.
+| Package                    | Where | What                                                           |
+| -------------------------- | ----- | -------------------------------------------------------------- |
+| `@kjanat/rshellcheck`      | npm   | The command, for every platform above                          |
+| `@kjanat/rshellcheck-wasm` | npm   | The library, for Node and browsers                             |
+| `rshellcheck`              | PyPI  | The command, for Windows, macOS and Linux; Python 3.9 or newer |
+| `rshellcheck-wasm`         | PyPI  | The library; Python 3.12 or newer                              |
 
-See [GitHub artifact attestations](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/use-artifact-attestations)
-for the signing and verification model.
+The commands are the same binaries as in the archives. Installing runs no scripts and
+needs no compiler.
 
-## JavaScript and Python distributions
+The library is `await createChecker()` in JavaScript and `Checker()` in Python. Both
+bring their own WASM file; you can also pass your own bytes. In a browser, that file has
+to stay next to `shellcheck.mjs`. Bundlers can find it as
+`@kjanat/rshellcheck-wasm/wasm`.
 
-The shared WASM core ships in three installable assets:
+You can also install the library from the files of a GitHub release:
 
-- `kjanat-rshellcheck-wasm-VERSION.tgz`: install with `npm install ./FILE.tgz`.
-- `rshellcheck_wasm-VERSION-py3-none-any.whl`: install with `pip install ./FILE.whl`.
-- `rshellcheck_wasm-VERSION.tar.gz`: Python source distribution; installation
-  builds a wheel without requiring Rust, because the WASM module is included.
-
-All three contain the same core WASM binary and the project license. Installed
-JavaScript callers can use `await createChecker()` and Python callers can use
-`Checker()` without supplying WASM bytes. Passing explicit bytes remains supported.
-Browsers fetch the WASM next to `shellcheck.mjs`; bundlers must preserve that asset,
-which is also exported as `@kjanat/rshellcheck-wasm/wasm`.
-
-CI builds the WASM with the release Rust toolchain, builds the npm tarball and both
-Python formats, then installs each into a separate temporary environment and
-checks clean and diagnostic-producing scripts.
-Release checksums and tagged-release provenance attestations cover the packages.
-Tagged releases publish `@kjanat/rshellcheck-wasm` and the native CLI package
-`@kjanat/rshellcheck` to npm after GitHub release publication succeeds. The WASM wheel and source distribution publish to PyPI as
-`rshellcheck-wasm` and require Python 3.12 or newer.
-
-The native Python CLI publishes separately as `rshellcheck` for Python 3.9
-or newer. Its wheels bundle the verified release binaries for Windows, macOS
-and Linux; one wheel carries both the `manylinux` and the `musllinux` tag. The
-workflow smoke-tests an offline wheel install on each OS.
-
-The native CLI has one optional platform package per entry of
-`bindings/native/npm/platforms.json`, holding the same verified binary as the
-release archive of that target. Installation requires no scripts or compiler.
-`release.sh packages` packs them and the launcher, and runs the CLI from an
-offline install. All npm archives are part of the signed GitHub release payload;
-`release.sh npm_publish` publishes those that npm lacks, the launcher last.
+- `npm install ./kjanat-rshellcheck-wasm-VERSION.tgz`
+- `pip install ./rshellcheck_wasm-VERSION-py3-none-any.whl`
 
 ## Install by ShellCheck version
 
@@ -216,6 +99,95 @@ Every stable release moves these to itself. The version is the one in
 
 PyPI has no such names. Pin our own version there: `pip install rshellcheck==3.1.0`
 or `pip install rshellcheck-wasm==3.1.0`.
+
+## Docker
+
+`ghcr.io/kjanat/shellcheck-rs:VERSION` runs on Linux amd64, arm64, 386 and arm/v7.
+`latest` is the newest stable release. The image starts in `/w`, so mount your files
+there:
+
+```sh
+docker run --rm -v "${PWD}:/w:ro" ghcr.io/kjanat/shellcheck-rs:3.1.0 script.sh
+```
+
+The image has the binary and the license, and no shell.
+
+### Copy a binary without installing an archive tool
+
+`ghcr.io/kjanat/shellcheck-rs/binaries:VERSION-TARGET` has the binary of one platform,
+with `/LICENSE.txt` and `/BUILD.json`. You copy from it and never start it:
+
+```sh
+id=$(docker create ghcr.io/kjanat/shellcheck-rs/binaries:3.1.0-x86_64-apple-darwin)
+docker cp "$id:/rshellcheck" ./rshellcheck
+docker rm "$id"
+chmod +x ./rshellcheck
+```
+
+For Windows the file is `/rshellcheck.exe`. If your computer is not amd64, add
+`--platform linux/amd64` to `docker create`; Docker sees every one of these images as
+amd64.
+
+In a Dockerfile:
+
+```dockerfile
+COPY --from=ghcr.io/kjanat/shellcheck-rs/binaries:3.1.0-x86_64-unknown-linux-musl /rshellcheck /usr/local/bin/rshellcheck
+```
+
+## Release flow
+
+rshellcheck has its own version. `rshellcheck --version` prints it, and the ShellCheck
+version that it follows, which is set in
+[tools/oracle.json](../../tools/oracle.json).
+
+1. Start the release:
+
+   ```sh
+   gh workflow run start-release.yml --repo kjanat/shellcheck-rs --ref master -f stream=rshellcheck -f version=VERSION
+   ```
+
+   For a new major version, first move both Go modules to the new `/vN` in their own pull
+   request. `Plan release` fails without it. For the first release of such a path, give
+   the version itself, not `major`.
+
+2. Beepboop runs [prepare-release.yml](../workflows/prepare-release.yml). It writes the
+   new version everywhere, updates the lockfiles, runs the Rust tests and opens the
+   version PR. [beepboop.json](../beepboop.json) says which files have a version in them.
+3. Review and merge that PR. Beepboop then runs
+   [release-rshellcheck.yml](../workflows/release-rshellcheck.yml), which pushes three
+   tags: `rshellcheck-vVERSION`, `go/vVERSION` and `bindings/wasm/go/vVERSION`.
+4. The first tag starts [release.yml](../workflows/release.yml). It stops if the tags are
+   not all on this commit, or if GitHub does not show the commit as verified. Then it
+   runs the tests, and builds and tries every binary and package.
+5. It signs the files and publishes the GitHub release, with the text for this version
+   from [CHANGELOG.md](../../CHANGELOG.md). After that come npm, PyPI and Docker.
+6. Beepboop runs [publish-crates.yml](../workflows/publish-crates.yml) for crates.io:
+   `rshellcheck-core` first, then `rshellcheck`.
+
+Pull requests also run `release.yml`. They build everything and publish nothing. If a
+release stopped halfway, see [Resume registry publication](#resume-registry-publication).
+
+### How the binaries are built and tried
+
+Every binary has to print its version, accept a clean script and report a problem in a
+bad one. `smoke.sh` does that:
+
+| Binary         | Built on | Tried on                                      |
+| -------------- | -------- | --------------------------------------------- |
+| Windows        | Windows  | Windows                                       |
+| Linux x86, x64 | Linux    | Linux                                         |
+| Linux ARM      | Linux    | QEMU                                          |
+| macOS          | Linux    | An Apple Silicon Mac; Intel through Rosetta 2 |
+| FreeBSD        | Linux    | A FreeBSD virtual machine                     |
+| Android        | Linux    | QEMU, with Android's system libraries         |
+
+Each step is a command of [release.sh](release.sh), and the comment above its function
+says what it does. Run one as `.github/release/release.sh COMMAND`. You need `jq`, `file`,
+`zip`, `uv`, `node`, `gh` and `openssl`. The list of platforms is
+`bindings/native/npm/platforms.json`. A build stops if `Cargo.toml`, `Cargo.lock`,
+`.cargo` or `crates` has changes that you did not commit.
+
+If GitHub was down, rerun the failed job.
 
 ## A release tag is missing
 
@@ -269,54 +241,8 @@ When you resume an older release:
 - An npm package that was still missing gets the npm tag `latest`, also when it is
   older. Put it back with `npm dist-tag add NAME@NEWEST latest`.
 
-## Docker
-
-Releases publish `ghcr.io/kjanat/shellcheck-rs:VERSION` for Linux amd64,
-arm64, 386 and arm/v7. A stable release also updates `latest`, unless a newer
-one is published.
-The image runs `rshellcheck` directly and defaults to `/w`, so mounted files
-can be passed by relative path:
-
-```sh
-docker run --rm -v "${PWD}:/w:ro" ghcr.io/kjanat/shellcheck-rs:3.1.0 script.sh
-```
-
-The minimal image contains the static CLI and license, with no shell or package
-manager. BuildKit includes SBOM and provenance attestations; GitHub also records
-an attestation for the published image digest.
-
-### Copy a binary without installing an archive tool
-
-Every release target also has a copy-only image tagged
-`ghcr.io/kjanat/shellcheck-rs/binaries:VERSION-TARGET`. These contain the exact
-release binary, `/LICENSE.txt` and `/BUILD.json`.
-
-```sh
-id=$(docker create ghcr.io/kjanat/shellcheck-rs/binaries:3.1.0-x86_64-apple-darwin)
-docker cp "$id:/rshellcheck" ./rshellcheck
-docker rm "$id"
-chmod +x ./rshellcheck
-```
-
-Windows targets contain `/rshellcheck.exe` instead. The image is never started:
-its Linux/amd64 container metadata is only an extraction envelope, while the
-tag and `BUILD.json` identify the binary's actual target. On other Docker host
-architectures, pass `--platform linux/amd64` to `docker create`.
-
-Linux applications can copy the matching binary directly:
-
-```dockerfile
-COPY --from=ghcr.io/kjanat/shellcheck-rs/binaries:3.1.0-x86_64-unknown-linux-musl /rshellcheck /usr/local/bin/rshellcheck
-```
-
 ## PyPI setup
 
-Register a trusted publisher for both `rshellcheck-wasm` and `rshellcheck` in PyPI:
-owner `kjanat`, repository `shellcheck-rs`, workflow `release.yml`, environment
-`pypi`. PyPI can create the project on the first OIDC publication; no initial
-manual upload or permanent token is needed.
-
-The PyPI jobs run after GitHub release publication and upload the verified
-WASM wheel, source distribution and native wheels. A retry uses
-`uv publish --check-url` to skip files PyPI already holds with the same contents.
-GitHub release attestations cover these files.
+Add a trusted publisher for `rshellcheck` and one for `rshellcheck-wasm` on PyPI: owner
+`kjanat`, repository `shellcheck-rs`, workflow `release.yml`, environment `pypi`. PyPI
+makes the project on the first upload, so you need no token and no upload by hand.
