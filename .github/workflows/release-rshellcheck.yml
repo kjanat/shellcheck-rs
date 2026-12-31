@@ -1,4 +1,4 @@
-name: Publish rshellcheck release
+name: Build and tag rshellcheck
 on:
   workflow_dispatch:
     inputs:
@@ -11,7 +11,33 @@ on:
         required: false
         type: string
 jobs:
-  promote:
+  begin:
+    name: Begin release
+    permissions:
+      contents: read
+      id-token: write
+    runs-on: ubuntu-latest
+    outputs:
+      sourceSha: ${{ fromJSON(steps.beepboop.outputs.context).sourceSha }}
+    steps:
+      - uses: kjanat/beepboop/actions/begin@v1
+        id: beepboop
+        with:
+          execution-id: ${{ inputs.beepboop_execution_id }}
+          stream: rshellcheck
+          operation: release
+    timeout-minutes: 10
+  build:
+    name: Build
+    needs: begin
+    permissions:
+      contents: read
+    uses: ./.github/workflows/build-release.yml
+    with:
+      source: ${{ needs.begin.outputs.sourceSha }}
+  tag:
+    name: Tag release
+    needs: build
     permissions:
       contents: read
       id-token: write
@@ -43,5 +69,5 @@ jobs:
                 "outcome": "${{ steps.beepboop_refs.outcome == 'success' && 'succeeded' || 'failed' }}"
               }
             ]
-    timeout-minutes: 90
+    timeout-minutes: 15
 run-name: ${{ inputs.beepboop_title || github.workflow }}

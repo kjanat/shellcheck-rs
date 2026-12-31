@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# release.sh COMMAND [ARGUMENT...]: one step of .github/workflows/release.yml. README.md in this directory explains them.
-# The steps after `plan` read its outputs $version, $label and $commit from the environment.
+# release.sh COMMAND [ARGUMENT...]: one step of build-release.yml or release.yml in .github/workflows. README.md in this directory explains them.
+# The steps after a plan read its outputs $version, $label and $commit from the environment.
 set -euo pipefail
 shopt -s inherit_errexit
 cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/../.."
@@ -49,34 +49,63 @@ check() {
 	if [[ $2 == *windows* ]] && grep -aqiE 'vcruntime|msvcp[0-9]|ucrtbase|api-ms-win-crt' "$1"; then fail "$1 links the C runtime dynamically"; fi
 }
 
-plan() {
-	local version tag commit label publish=false
+# manifest_version: the version of the manifests, which the Go modules can carry too.
+manifest_version() {
+	local version
 	version=$(cargo metadata --no-deps --format-version 1 --locked | jq -r '[.packages[] | select(.name | test("^rshellcheck(-core)?$")).version] | unique
 		| if length == 1 then .[0] else error("rshellcheck and rshellcheck-core have other versions") end')
-	commit=$(git rev-parse HEAD) tag=rshellcheck-v${version}
 	for module in go bindings/wasm/go; do
 		(($(sed -n 's|^module .*/v||p' "${module}/go.mod") >= ${version%%.*})) || fail "the module path in ${module}/go.mod must end in /v${version%%.*}"
 	done
-	if [[ -n ${PUBLISH_EXISTING:-} ]]; then
-		tag=${PUBLISH_EXISTING} version=${PUBLISH_EXISTING#rshellcheck-v}
-		[[ ${GITHUB_REF:?} == "refs/tags/${tag}" || (-n ${ARTIFACT_RUN_ID:-} && ${REGISTRY:?} != all) ]] \
-			|| fail "dispatch on the ref ${tag}, or with artifact_run_id and registry npm or pypi"
-		commit=$(git rev-parse --verify "refs/tags/${tag}^{commit}")
-		[[ $(gh release view "${tag}" --json isDraft,isImmutable --jq '.isDraft == false and .isImmutable') == true ]] || fail "${tag} is no immutable published release"
-		publish=true
-	elif [[ ${GITHUB_EVENT_NAME:-} == push && ${GITHUB_REF:-} == refs/tags/* ]]; then
-		[[ ${GITHUB_REF} == "refs/tags/${tag}" ]] || fail "the tag must be ${tag}"
-		for module in go bindings/wasm/go; do
-			[[ $(git rev-parse "refs/tags/${module}/v${version}^{commit}") == "${commit}" ]] || fail "${module}/v${version} must tag ${commit}"
-		done
-		publish=true
-	fi
-	label=${version}
-	if [[ ${publish} == true ]]; then verified "${commit}"; else label+=-dev.${commit::12}; fi
-	printf '%s\n' "version=${version}" "label=${label}" "commit=${commit}" "publish=${publish}" "registry_only=$([[ -n ${PUBLISH_EXISTING:-} ]] && echo true || echo false)" \
+	echo "${version}"
+}
+
+# plan: the version, label and targets of a build. Without RELEASE_COMMIT the label names a development version.
+plan() {
+	local version commit label
+	version=$(manifest_version)
+	commit=$(git rev-parse HEAD) label=${version}
+	if [[ -n ${RELEASE_COMMIT:-} ]]; then verified "${commit}"; else label+=-dev.${commit::12}; fi
+	printf '%s\n' "version=${version}" "label=${label}" "commit=${commit}" \
 		"matrix=$(jq -c '{include: [.[].target | {target: ., runner: (if test("windows") then (if startswith("aarch64") then "windows-11-vs2026-arm" else "windows-2025-vs2026" end)
 			else "ubuntu-26.04" end)}]}' bindings/native/npm/platforms.json)" \
 		| tee -a "${GITHUB_OUTPUT:-/dev/null}"
+}
+
+# payload_run VERSION: the newest release run that built the files of VERSION. A pull request can name its artifact the same.
+payload_run() {
+	local runs run
+	runs=$(gh api "repos/${repository}/actions/artifacts?name=rshellcheck-$1&per_page=100" --jq '[.artifacts[] | select(.expired | not).workflow_run.id] | unique | reverse[]')
+	for run in ${runs}; do
+		if gh api "repos/${repository}/actions/runs/${run}" \
+			--jq '.event == "workflow_dispatch" and .path == ".github/workflows/release-rshellcheck.yml"' | grep -qx true; then
+			echo "${run}" && return
+		fi
+	done
+	fail "no release run holds the files of $1"
+}
+
+# plan_publication: the release to publish, and the run that holds its files, or none to rebuild them from the GitHub release.
+plan_publication() {
+	local version tag commit run=${ARTIFACT_RUN_ID:-}
+	if [[ -n ${PUBLISH_EXISTING:-} ]]; then
+		tag=${PUBLISH_EXISTING} version=${PUBLISH_EXISTING#rshellcheck-v}
+		[[ ${GITHUB_REF:?} == "refs/tags/${tag}" || (-n ${run} && ${REGISTRY:?} != all) ]] \
+			|| fail "dispatch on the ref ${tag}, or with artifact_run_id and registry npm or pypi"
+		commit=$(git rev-parse --verify "refs/tags/${tag}^{commit}")
+		# After a failed registry the release is still a draft, and one registry can be repaired from the files of the run.
+		[[ (-n ${run} && ${REGISTRY:?} != all) || $(gh release view "${tag}" --json isDraft,isImmutable --jq '.isDraft == false and .isImmutable') == true ]] || fail "${tag} is no immutable published release"
+	else
+		version=$(manifest_version)
+		commit=$(git rev-parse HEAD) tag=rshellcheck-v${version}
+		[[ ${GITHUB_REF:?} == "refs/tags/${tag}" ]] || fail "the tag must be ${tag}"
+		for module in go bindings/wasm/go; do
+			[[ $(git rev-parse "refs/tags/${module}/v${version}^{commit}") == "${commit}" ]] || fail "${module}/v${version} must tag ${commit}"
+		done
+		run=$(payload_run "${version}")
+	fi
+	verified "${commit}"
+	printf '%s\n' "version=${version}" "label=${version}" "commit=${commit}" "payload_run=${run}" | tee -a "${GITHUB_OUTPUT:-/dev/null}"
 }
 
 # build TARGET: the binary and the completions it embeds in build/TARGET, smoke-tested where this runner can run it.
@@ -130,7 +159,7 @@ assemble() {
 		mkdir -p "${stage}"
 		install -m 755 "build/${target}/${bin}" "${stage}/"
 		cp LICENSE "${stage}/LICENSE.txt"
-		sed "s|(\.\./workflows/release\.yml)|(https://github.com/${repository}/blob/${commit}/.github/workflows/release.yml)|; s|(release\.sh)|(https://github.com/${repository}/blob/${commit}/.github/release/release.sh)|" \
+		sed "s|(\.\./workflows/|(https://github.com/${repository}/blob/${commit}/.github/workflows/|; s|(release\.sh)|(https://github.com/${repository}/blob/${commit}/.github/release/release.sh)|" \
 			.github/release/README.md >"${stage}/README.md"
 		while IFS= read -r -d '' name && IFS= read -r -d '' text; do
 			mkdir -p "${stage}/${name%/*}" && printf '%s' "${text}" >"${stage}/${name}"
@@ -341,6 +370,6 @@ aliases() {
 }
 
 case ${1:-} in
-	plan | build | assemble | packages | wheel_test | bindings | sums | resume | bundles | images | npm_publish | aliases | identity) "$@" ;;
-	*) fail "usage: release.sh plan|build|assemble|packages|wheel_test|bindings|sums|resume|bundles|images|npm_publish|aliases|identity" ;;
+	plan | plan_publication | build | assemble | packages | wheel_test | bindings | sums | resume | bundles | images | npm_publish | aliases | identity) "$@" ;;
+	*) fail "usage: release.sh plan|plan_publication|build|assemble|packages|wheel_test|bindings|sums|resume|bundles|images|npm_publish|aliases|identity" ;;
 esac
