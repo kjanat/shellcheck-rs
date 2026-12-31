@@ -156,9 +156,9 @@ version that it follows, which is set in
 3. Review and merge that PR. Beepboop then runs
    [release-rshellcheck.yml](../workflows/release-rshellcheck.yml), which pushes three
    tags: `rshellcheck-vVERSION`, `go/vVERSION` and `bindings/wasm/go/vVERSION`.
-4. The first tag starts [release.yml](../workflows/release.yml). It stops if the tags are
-   not all on this commit, or if GitHub does not show the commit as verified. Then it
-   runs the tests, and builds and tries every binary and package.
+4. Beepboop starts [release.yml](../workflows/release.yml) on the first tag. It stops if
+   the tags are not all on this commit, or if GitHub does not show the commit as
+   verified. Then it runs the tests, and builds and tries every binary and package.
 5. It signs the files and publishes the GitHub release, with the text for this version
    from [CHANGELOG.md](../../CHANGELOG.md). After that come npm, PyPI and Docker.
 6. Beepboop runs [publish-crates.yml](../workflows/publish-crates.yml) for crates.io:

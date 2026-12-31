@@ -69,9 +69,9 @@
             "pkg:cargo/rshellcheck-core",
             "pkg:cargo/rshellcheck"
           ],
-          "needs": ["observe-release"],
+          "needs": ["publish-release"],
           "needsJobs": {
-            "observe-release": [
+            "publish-release": [
               "plan",
               "check",
               "build",
@@ -88,9 +88,8 @@
             }
           }
         },
-        "observe-release": {
+        "publish-release": {
           "file": "release.yml",
-          "mode": "observe",
           "ref": "refs/tags/rshellcheck-v*",
           "publications": [
             "pkg:npm/%40kjanat/rshellcheck",
@@ -102,7 +101,7 @@
           "needs": ["release"]
         },
         "aliases": {
-          "needs": ["observe-release"],
+          "needs": ["publish-release"],
           "refs": {
             "phase": "aliases",
             "prefix": "rshellcheck-v",

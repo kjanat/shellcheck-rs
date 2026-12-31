@@ -1,14 +1,18 @@
 name: Release rshellcheck
-run-name: ${{ inputs.publish_existing && format('Publish {0} to {1}', inputs.publish_existing, inputs.registry == 'npm' && 'npm' || inputs.registry == 'pypi' && 'PyPI' || 'npm, PyPI and GHCR') || (github.ref_type == 'tag' && format('Release {0}', github.ref_name)) || format('Validate release packaging for {0}', github.head_ref || github.ref_name) }}
+run-name: ${{ inputs.beepboop_title || inputs.publish_existing && format('Publish {0} to {1}', inputs.publish_existing, inputs.registry == 'npm' && 'npm' || inputs.registry == 'pypi' && 'PyPI' || 'npm, PyPI and GHCR') || format('Validate release packaging for {0}', github.head_ref || github.ref_name) }}
 
 on:
-  push:
-    tags: ["rshellcheck-v*"]
   # Every pull request: the `master` ruleset requires these jobs, and a job
   # that a path filter skips never reports.
   pull_request: null
   workflow_dispatch:
     inputs:
+      beepboop_execution_id:
+        description: Beepboop execution
+        type: string
+      beepboop_title:
+        description: Beepboop run title
+        type: string
       publish_existing:
         description: "Publish registries from an existing immutable release tag (blank builds only)"
         type: string
@@ -52,6 +56,7 @@ jobs:
         with: { persist-credentials: false, fetch-depth: 0 }
       - id: plan
         env:
+          EXECUTION_ID: ${{ inputs.beepboop_execution_id }}
           PUBLISH_EXISTING: ${{ inputs.publish_existing }}
           ARTIFACT_RUN_ID: ${{ inputs.artifact_run_id }}
           REGISTRY: ${{ inputs.registry }}
@@ -244,7 +249,10 @@ jobs:
           SBOM: ${{ steps.sbom.outputs.bundle-path }}
         run: .github/release/release.sh bundles "${PROVENANCE}" "${SBOM}"
       - uses: kjanat/beepboop/actions/begin@v1
-        with: { stream: rshellcheck }
+        with:
+          execution-id: ${{ inputs.beepboop_execution_id }}
+          stream: rshellcheck
+          operation: publish-release
       - uses: kjanat/beepboop/actions/publish-tagged-release@v1
         with:
           changelog: CHANGELOG.md

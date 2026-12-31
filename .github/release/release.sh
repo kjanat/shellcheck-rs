@@ -64,8 +64,8 @@ plan() {
 		commit=$(git rev-parse --verify "refs/tags/${tag}^{commit}")
 		[[ $(gh release view "${tag}" --json isDraft,isImmutable --jq '.isDraft == false and .isImmutable') == true ]] || fail "${tag} is no immutable published release"
 		publish=true
-	elif [[ ${GITHUB_EVENT_NAME:-} == push && ${GITHUB_REF:-} == refs/tags/* ]]; then
-		[[ ${GITHUB_REF} == "refs/tags/${tag}" ]] || fail "the tag must be ${tag}"
+	elif [[ -n ${EXECUTION_ID:-} ]]; then
+		[[ ${GITHUB_REF:?} == "refs/tags/${tag}" ]] || fail "the tag must be ${tag}"
 		for module in go bindings/wasm/go; do
 			[[ $(git rev-parse "refs/tags/${module}/v${version}^{commit}") == "${commit}" ]] || fail "${module}/v${version} must tag ${commit}"
 		done
