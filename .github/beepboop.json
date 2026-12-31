@@ -132,7 +132,8 @@
           ],
           "refs": {
             "phase": "version",
-            "prefix": "rshellcheck-v"
+            "prefix": "rshellcheck-v",
+            "signed": true
           },
           "setup": {
             "job": "promote",
@@ -175,7 +176,8 @@
           "publications": ["pkg:golang/github.com/kjanat/shellcheck-rs/go/v3"],
           "refs": {
             "phase": "version",
-            "prefix": "go/v"
+            "prefix": "go/v",
+            "signed": true
           },
           "setup": {
             "job": "promote",
