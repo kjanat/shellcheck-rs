@@ -216,7 +216,7 @@ jobs:
       - run: echo "All registry aliases promoted."
 
   git-alias:
-    name: Publish signed upstream tag
+    name: Move upstream tag
     needs: registry-promotion
     if: ${{ !cancelled() && needs.registry-promotion.result == 'success' }}
     runs-on: ubuntu-26.04
