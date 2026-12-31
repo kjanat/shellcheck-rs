@@ -86,7 +86,7 @@
             "prefix": "rshellcheck-v",
             "promotionJob": "Promote all stable registry aliases",
             "aliases": [
-              { "prefix": "upstream-", "metadata": { "file": "tools/oracle.json", "key": "version" }, "kind": "lightweight" }
+              { "prefix": "upstream-", "metadata": { "file": "tools/oracle.json", "key": "version" }, "kind": "signed" }
             ]
           },
           "publications": [
