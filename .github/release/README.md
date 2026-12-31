@@ -213,8 +213,8 @@ derived from `tools/oracle.json`:
   and all platform packages.
 - Docker: `ghcr.io/kjanat/shellcheck-rs:upstream-0.12.0` and
   `ghcr.io/kjanat/shellcheck-rs/binaries:upstream-0.12.0-TARGET`.
-- Beepboop signs the Git alias `upstream-0.12.0` at our immutable release
-  commit. It reads `tools/oracle.json` there and checks the approved
+- Beepboop points the lightweight Git tag `upstream-0.12.0` at our immutable
+  release commit. It reads `tools/oracle.json` there and checks the approved
   `rshellcheck-v*` tag object before moving the alias. Only a successful
   full promotion or full resume requests this update. A failed Git update
   fails the job and can be retried without rebuilding the release.
@@ -229,7 +229,7 @@ PyPI consumers pin the port version, for example
 `pip install rshellcheck==3.1.0` for the native CLI or
 `pip install rshellcheck-wasm==3.1.0` for the binding.
 
-## Roll out signed Git aliases
+## Roll out Git aliases
 
 Deploy Beepboop’s server-side ref publisher and publish the matching Actions
 release to `v1` before using the updated release workflows. Merge the workflow
@@ -238,7 +238,7 @@ with the approved release. A full resume uses that same policy and the workflow
 on the release tag.
 
 For example, `rshellcheck-v3.0.0` predates this policy. Rerunning that workflow
-cannot create a signed Git alias under the new policy. To publish
+cannot create a Git alias under the new policy. To publish
 `upstream-0.12.0`, make a new stable patch with the same upstream version in
 `tools/oracle.json` and complete all registry promotions. The alias will point
 to that patch. Leave the historical tag and approval unchanged.
