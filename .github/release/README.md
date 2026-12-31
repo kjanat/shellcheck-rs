@@ -198,8 +198,8 @@ git ls-remote --tags origin "rshellcheck-v$version*" "go/v$version*" "bindings/w
 ```
 
 Retry the release in Beepboop. Do not push the tags by hand. If a tag is on the
-wrong commit, or GitHub does not show that commit as verified, release a new patch.
-Moving the tag does not help: the Go module proxy remembers the old one.
+wrong commit, or GitHub does not show the tag and that commit as verified, release a new
+patch. Moving the tag does not help: the Go module proxy remembers the old one.
 
 ## Resume registry publication
 

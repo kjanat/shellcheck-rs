@@ -17,6 +17,22 @@ binary() { if [[ $1 == *windows* ]]; then echo rshellcheck.exe; else echo rshell
 # Whether $1 is a stable version and no older than $2.
 stable_after() { [[ $1 != *-* && $(printf '%s\n' "$1" "$2" | sort -V | tail -n 1) == "$1" ]]; }
 verified() { [[ $(gh api "repos/${repository}/commits/$1" --jq .commit.verification.verified) == true ]] || fail "the signature of $1 is not verified"; }
+# Tag $1 is signed, and GitHub shows the signature as verified.
+signed() {
+	local object
+	object=$(gh api "repos/${repository}/git/ref/tags/$1" --jq 'select(.object.type == "tag").object.sha')
+	[[ -n ${object} && $(gh api "repos/${repository}/git/tags/${object}" --jq .verification.verified) == true ]] || fail "the tag $1 has no verified signature"
+}
+# The release that the image $1 has, or nothing when there is no such image.
+image_version() {
+	local image error
+	if image=$(docker buildx imagetools inspect "$1" --format '{{json .Image}}' 2>"${TMPDIR}/inspect"); then
+		jq -er 'first(.. | objects | .["org.opencontainers.image.version"]? // empty)' <<<"${image}"
+		return
+	fi
+	error=$(<"${TMPDIR}/inspect")
+	[[ ${error} == *": not found" ]] || fail "cannot read $1: ${error}"
+}
 # member TARGET FILE: FILE from the release archive of TARGET in dist.
 member() {
 	local stem=rshellcheck-${LABEL}-$1
@@ -50,7 +66,7 @@ check() {
 }
 
 plan() {
-	local version tag commit label publish=false
+	local version tag commit label name publish=false
 	version=$(cargo metadata --no-deps --format-version 1 --locked | jq -r '[.packages[] | select(.name | test("^rshellcheck(-core)?$")).version] | unique
 		| if length == 1 then .[0] else error("rshellcheck and rshellcheck-core have other versions") end')
 	commit=$(git rev-parse HEAD) tag=rshellcheck-v${version}
@@ -72,6 +88,9 @@ plan() {
 		publish=true
 	fi
 	label=${version}
+	if [[ ${publish} == true && -z ${PUBLISH_EXISTING:-} ]]; then
+		for name in "${tag}" "go/v${version}" "bindings/wasm/go/v${version}"; do signed "${name}"; done
+	fi
 	if [[ ${publish} == true ]]; then verified "${commit}"; else label+=-dev.${commit::12}; fi
 	printf '%s\n' "version=${version}" "label=${label}" "commit=${commit}" "publish=${publish}" "registry_only=$([[ -n ${PUBLISH_EXISTING:-} ]] && echo true || echo false)" \
 		"matrix=$(jq -c '{include: [.[].target | {target: ., runner: (if test("windows") then (if startswith("aarch64") then "windows-11-vs2026-arm" else "windows-2025-vs2026" end)
@@ -317,6 +336,7 @@ npm_publish() {
 }
 
 # aliases REGISTRIES: moves the upstream-VERSION tags on npm, and unless REGISTRIES is npm on GHCR, to this stable release.
+# A tag that names a newer release stays, and the others still move.
 aliases() {
 	local version=${VERSION:?} commit=${COMMIT:?} alias name current target names=()
 	alias=upstream-$(git show "${commit}:tools/oracle.json" | jq -r .version)
@@ -326,15 +346,21 @@ aliases() {
 	for archive in dist/*.tgz; do names+=("$(tar -xOzf "${archive}" package/package.json | jq -r .name)"); done
 	for name in "${names[@]}"; do
 		current=$(npm view "${name}" "dist-tags.${alias}")
-		if ! stable_after "${version}" "${current}"; then echo "${alias} of ${name} names the newer release ${current}" && return; fi
-	done
-	for name in "${names[@]}"; do
-		if [[ $(npm view "${name}" "dist-tags.${alias}") != "${version}" ]]; then npm dist-tag add "${name}@${version}" "${alias}"; fi
+		if ! stable_after "${version}" "${current}"; then
+			echo "${alias} of ${name} names the newer release ${current}"
+		elif [[ ${current} != "${version}" ]]; then
+			npm dist-tag add "${name}@${version}" "${alias}"
+		fi
 	done
 	if [[ $1 == npm ]]; then return; fi
 	for target in "" $(targets); do
 		local from=${image}:${version} to=${image}:${alias}
 		if [[ -n ${target} ]]; then from=${image}/binaries:${version}-${target} to=${image}/binaries:${alias}-${target}; fi
+		current=$(image_version "${to}")
+		if ! stable_after "${version}" "${current}"; then
+			echo "${to} names the newer release ${current}"
+			continue
+		fi
 		docker buildx imagetools create --tag "${to}" "${from%:*}@$(docker buildx imagetools inspect "${from}" --format '{{.Manifest.Digest}}')"
 	done
 }
